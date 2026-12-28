@@ -1554,6 +1554,7 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 	s.pushState()
 	s.lookLimits(c.id)
 	s.tellHeld(c.id)
+	s.startReady(c.id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

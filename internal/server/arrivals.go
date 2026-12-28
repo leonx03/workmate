@@ -732,6 +732,9 @@ func (s *Server) startArrived(x arrival) {
 	if err == nil {
 		_, err = s.newSession(l, wire.Session{ID: x.ID, Role: x.Role, Place: where, Computer: x.Computer, Folder: x.Folder, Account: x.Account, Model: x.Model, Effort: x.Effort}, acc.Kind, x.Text, x.By, x.Files)
 	}
+	if err != nil && acc == nil && s.stillLooks(l, x.Account) {
+		return // it goes on when the app tells what it found
+	}
 	if err != nil && !errors.Is(err, store.ErrUnknown) { // that is a session that was deleted already
 		x.Step, x.Problem = "", &wire.Trouble{Kind: wire.TroubleSession, Text: clip(whyNot(err), 1000)}
 		if err := s.arrivals.put(x); err != nil {
@@ -743,6 +746,29 @@ func (s *Server) startArrived(x arrival) {
 		log.Printf("storage: %v", err) // the next start finds the session
 	}
 	l.send(wire.Command{Type: wire.Arrive, Arrive: &wire.Arriving{ID: x.ID, Do: wire.ArriveOver}})
+}
+
+// stillLooks reports whether an app that just started did not look yet at an account that
+// can be the one for this choice. It links before it knows who is signed in.
+func (s *Server) stillLooks(l *link, account string) bool {
+	kind, chosen := strings.CutPrefix(account, auto)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(l.hello.Accounts, func(a wire.Account) bool {
+		return a.Unseen && (chosen && a.Kind == kind || a.ID == account)
+	})
+}
+
+// startReady begins what waits for its session only, once there is news of the accounts.
+func (s *Server) startReady(computer string) {
+	s.arrivals.turn.Lock()
+	defer s.arrivals.turn.Unlock()
+	for _, x := range s.arrivals.list() {
+		if x.Computer == computer && x.Ready && x.Problem == nil {
+			s.startArrived(x)
+			s.pushState()
+		}
+	}
 }
 
 // whyNot is why a session cannot start, for a person. What is wrong with the storage is

@@ -698,6 +698,106 @@ func TestAStartOutlivesTheServer(t *testing.T) {
 	}
 }
 
+// An app that just started links before it knows who is signed in. A start goes on by itself
+// then, in whatever order the folder and the accounts come.
+func TestAStartOutlivesTheApp(t *testing.T) {
+	begins := func(account string) (y *yard, id string, news func(change func(a *wire.Account))) {
+		t.Helper()
+		y = newYard(t)
+		id = y.begins(fields{"account": account})
+		y.job()
+		y.off()
+		seen := slices.Clone(y.hello.Accounts)
+		for i, a := range seen {
+			y.hello.Accounts[i] = wire.Account{ID: a.ID, Name: a.Name, Kind: a.Kind, Models: []wire.Model{}, Unseen: true}
+		}
+		y.on()
+		if got := y.job(); got.ID != id || got.Do != wire.ArriveGet {
+			t.Fatalf("%+v", got)
+		}
+		return y, id, func(change func(a *wire.Account)) {
+			t.Helper()
+			list := slices.Clone(seen)
+			for i := range list {
+				if change != nil {
+					change(&list[i])
+				}
+			}
+			if code := y.do("pc", "key", "POST", "/api/app/accounts", list); code != 204 {
+				t.Fatal(code)
+			}
+		}
+	}
+	const text = "build a shop\nwith a secret door"
+	there := func(id string) wire.Arrived {
+		return wire.Arrived{ID: id, N: 1, Made: wire.Made{Folder: true, Linked: true}, There: true}
+	}
+	waits := func(y *yard, id, when string) {
+		t.Helper()
+		y.quiet(when)
+		if x, _, _ := y.sees("phone", id); x.Problem != nil || x.Step != wire.StepStart || x.Text != text || len(y.srv.store.List()) > 0 {
+			t.Errorf("%s: %+v, problem %+v", when, x, x.Problem)
+		}
+	}
+
+	y, id, news := begins(auto + wire.Claude)
+	news(nil)
+	y.tells(there(id))
+	if c := y.begun(id, text); c.Account != "a" {
+		t.Errorf("the accounts first: %+v", c)
+	}
+
+	y, id, news = begins(auto + wire.Claude)
+	y.tells(there(id))
+	waits(y, id, "the folder first")
+	y.off()
+	y.on()
+	waits(y, id, "the folder first, and linked anew")
+	news(func(a *wire.Account) { // of the one that may work there nobody knows yet
+		if a.ID == "a" {
+			*a = wire.Account{ID: "a", Kind: wire.Claude, Unseen: true}
+		}
+	})
+	waits(y, id, "news of another one")
+	news(nil)
+	if c := y.begun(id, text); c.Account != "a" {
+		t.Errorf("the folder first: %+v", c)
+	}
+	news(nil)
+	if y.quiet("news again"); len(y.srv.store.List()) != 1 {
+		t.Error("there is not one session")
+	}
+
+	// If there is really no account, a person hears so.
+	fails := func(y *yard, id, when string) {
+		t.Helper()
+		y.quiet(when)
+		if x, _, _ := y.sees("phone", id); x.Problem == nil || x.Problem.Kind != wire.TroubleSession || !slices.Contains(x.Ways, wire.WayAgain) || len(y.srv.store.List()) > 0 {
+			t.Errorf("%s: %+v", when, x)
+		}
+	}
+	out := func(a *wire.Account) { a.SignedIn, a.Problem = false, "Not signed in." }
+	y, id, news = begins(auto + wire.Claude)
+	news(out)
+	y.tells(there(id))
+	fails(y, id, "nobody is signed in, and then the folder")
+	y, id, news = begins(auto + wire.Claude)
+	y.tells(there(id))
+	news(out)
+	fails(y, id, "the folder, and then nobody is signed in")
+	news(nil)
+	fails(y, id, "nothing is tried by itself after a problem")
+	// One of another kind says nothing about it.
+	y, id, news = begins(auto + wire.Claude)
+	news(func(a *wire.Account) {
+		if out(a); a.ID == "b" {
+			*a = wire.Account{ID: "b", Kind: wire.OpenAI, Unseen: true}
+		}
+	})
+	y.tells(there(id))
+	fails(y, id, "only one of another kind is not looked at yet")
+}
+
 // The server stops between the parts of its last step. One session comes of it.
 func TestABreakAroundTheSession(t *testing.T) {
 	// The folder was there, and the session not yet.

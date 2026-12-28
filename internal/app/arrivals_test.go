@@ -894,6 +894,21 @@ func TestFromThePressToTheSession(t *testing.T) {
 	}
 }
 
+// The server waits with a start as long as an account was not looked at. A look that finds
+// nothing is one too.
+func TestAnAccountThatWasNotLookedAt(t *testing.T) {
+	a, home := newApp(t)
+	a.opt.Agent.Claude = filepath.Join(home, "no-agent")
+	list := a.accounts()
+	if len(list) == 0 || slices.ContainsFunc(list, func(x wire.Account) bool { return !x.Unseen }) {
+		t.Errorf("at first: %+v", list)
+	}
+	a.readUsage(t.Context(), a.Config().Accounts[0])
+	if x := a.accounts()[0]; x.Unseen || x.SignedIn {
+		t.Errorf("after a look: %+v", x)
+	}
+}
+
 // The connection goes away while it works, and the server hears how it ended when the app
 // is back.
 func TestTheAnswerIsLost(t *testing.T) {

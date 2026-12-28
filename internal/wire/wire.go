@@ -1534,6 +1534,7 @@ type Account struct {
 	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
 	Sandbox  bool    `json:"sandbox"`           // it can work in the sandbox: it signed in there, or needs no sign-in
 	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
+	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
 }
 
 // How an own server is, that Workmate can start.
