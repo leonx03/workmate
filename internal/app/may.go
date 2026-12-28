@@ -294,22 +294,19 @@ func (a *App) interrupt(session string, only ...string) {
 // realModel is the full name of a model. Short names can mean another model
 // tomorrow, so the rights go by the full one. Empty means unknown.
 func (a *App) realModel(ctx context.Context, x agent.Account, model string) string {
-	if model == "" {
-		return ""
-	}
-	y := a.withModels(ctx, x)
+	y := a.withModels(ctx, x, model != "")
 	return rights.Real(&y, model)
 }
 
 // usualModel is the full name of the model that an account takes if a message names
 // none. Empty means unknown.
 func (a *App) usualModel(ctx context.Context, x agent.Account) string {
-	return a.withModels(ctx, x).Usual
+	return a.withModels(ctx, x, true).Usual
 }
 
-// withModels gives what is known of an account. Just after the start it asks for its
-// models first.
-func (a *App) withModels(ctx context.Context, x agent.Account) wire.Account {
+// withModels gives what is known of an account. With ask, and just after the start, it
+// asks for its models first.
+func (a *App) withModels(ctx context.Context, x agent.Account, ask bool) wire.Account {
 	look := func() (wire.Account, bool) {
 		for _, y := range a.accounts() {
 			if y.ID == x.ID {
@@ -319,7 +316,7 @@ func (a *App) withModels(ctx context.Context, x agent.Account) wire.Account {
 		return wire.Account{}, true
 	}
 	y, known := look()
-	if !known {
+	if !known && ask {
 		a.readUsage(ctx, x)
 		y, _ = look()
 	}
