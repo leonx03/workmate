@@ -552,9 +552,10 @@ func (r *run) track(ev *wire.Event) {
 	}
 }
 
-// leaves keeps what a step that ended may have left running. What an earlier one left
-// goes first: all that is new since then is new since this one too. The caller holds
-// the lock.
+// leaves keeps what a step that ended may have left running. Steps can overlap, and end
+// in another order than they began, so together with what another one left only those
+// programs were there before that both of them found. If one of them does not know what
+// it found, nobody knows. The caller holds the lock.
 func (p *pausing) leaves(x *step) {
 	switch {
 	case x.left == nil:
@@ -562,7 +563,15 @@ func (p *pausing) leaves(x *step) {
 		p.left = x.left
 	default: // another one, so that a look that began before this does not count
 		left := *p.left
-		left.looked = time.Time{}
+		left.looked, left.before = time.Time{}, nil
+		if p.left.before != nil && x.left.before != nil {
+			left.before = map[int]bool{}
+			for id := range p.left.before {
+				if x.left.before[id] {
+					left.before[id] = true
+				}
+			}
+		}
 		p.left = &left
 	}
 }

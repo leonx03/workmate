@@ -280,6 +280,13 @@ func (p *programs) runs(ids ...int) {
 	}
 }
 
+// hides makes that nobody can see what runs.
+func (p *programs) hides() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now = nil
+}
+
 // What a command may have left running is looked at when it has ended, also while the
 // agent works on, and it only counts as long as there is something.
 func TestWhatACommandLeftIsLookedAtOnceItEnded(t *testing.T) {
@@ -340,13 +347,103 @@ func TestWhatACommandLeftIsLookedAtOnceItEnded(t *testing.T) {
 
 	// Where nobody can look it counts.
 	x, p = begin()
-	p.mu.Lock()
-	p.now = nil
-	p.mu.Unlock()
+	p.hides()
 	does(x, "1", serve)
 	x.says(result("1"))
 	x.h.Steps()
 	is(x, "it cannot be seen", true)
+}
+
+// Commands can overlap, and end in another order than they began. What one of them
+// left counts then, also if it was there already when another one began.
+func TestWhatCommandsThatOverlapLeave(t *testing.T) {
+	const serve = `{"command":"serve &"}`
+	begin := func() (*held, *programs) {
+		x, p := newHeld(t, wire.Claude, wire.Yes), &programs{}
+		x.h.Looks = -1 // also on a coarse clock
+		x.r.group = p
+		return x, p
+	}
+	does := func(x *held, id string) { x.says(use(id, "Bash", serve), hooked(id, "Bash", serve)) }
+	is := func(x *held, what string, want bool) {
+		t.Helper()
+		x.h.Steps() // it looks
+		x.r.mu.Lock()
+		defer x.r.mu.Unlock()
+		if got := x.r.pause.left != nil; got != want {
+			t.Errorf("%s: left is %v", what, got)
+		}
+	}
+
+	// 3 is what the first left, and 4 is of the first too, until that ends.
+	x, p := begin()
+	p.runs(1)
+	does(x, "1")
+	p.runs(1, 3)
+	does(x, "2")
+	p.runs(1, 3, 4)
+	x.says(result("2"))
+	is(x, "the second ended", true)
+	x.says(result("1"))
+	p.runs(1, 3)
+	is(x, "the second to begin ended first", true)
+	p.runs(1)
+	is(x, "all is gone", false)
+
+	// Each of three leaves one, and they end in each order.
+	for _, order := range []string{"123", "132", "213", "231", "312", "321"} {
+		for _, stays := range []int{11, 12, 13} {
+			x, p := begin()
+			p.runs(1)
+			does(x, "1")
+			p.runs(1, 11)
+			does(x, "2")
+			p.runs(1, 11, 12)
+			does(x, "3")
+			p.runs(1, 11, 12, 13, 14)
+			for _, id := range order {
+				x.says(result(string(id)))
+				x.h.Steps()
+			}
+			p.runs(1, stays)
+			is(x, fmt.Sprintf("ended as %s, %d stays", order, stays), true)
+			p.runs(1)
+			is(x, "ended as "+order+", all is gone", false)
+		}
+	}
+
+	// If it is not known what ran before one of them, it is not known of both.
+	for _, unknown := range []string{"1", "2"} {
+		for _, order := range []string{"12", "21"} {
+			x, p := begin()
+			for _, id := range []string{"1", "2"} {
+				if p.runs(1); id == unknown {
+					p.hides()
+				}
+				does(x, id)
+			}
+			p.runs(1, 3)
+			for _, id := range order {
+				x.says(result(string(id)))
+				x.h.Steps()
+			}
+			p.runs(1)
+			is(x, "not known of "+unknown+", ended as "+order, true)
+		}
+	}
+
+	// A turn that ends takes its steps in any order.
+	for range 20 {
+		x, p := begin()
+		p.runs(1)
+		does(x, "1")
+		p.runs(1, 3)
+		does(x, "2")
+		x.says(turned)
+		is(x, "the turn ended", true)
+		p.runs(1)
+		is(x, "the turn ended and all is gone", false)
+	}
 }
 
 // The list names it in one line.
