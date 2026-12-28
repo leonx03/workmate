@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/memory"
@@ -54,4 +55,43 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 	if use < got {
 		t.Errorf("it counts as %d MB", use>>20)
 	}
+}
+
+// The first measure of a process looks up the function of Windows, and that can
+// move the stack. Each depth needs a process of its own, which measures itself.
+func TestTheFirstMeasureHoldsWhenTheStackMoves(t *testing.T) {
+	if depth, err := strconv.Atoi(os.Getenv("WORKMATE_TEST_DEPTH")); err == nil {
+		self, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := &group{cmd: &exec.Cmd{Process: self}}
+		g.started()
+		use := make(chan uint64)
+		go func() { // a new one begins with a small stack
+			atDepth(depth, func() { use <- used(map[string]*group{"s": g})["s"] })
+		}()
+		if <-use == 0 {
+			t.Error("it counts as 0")
+		}
+		return
+	}
+	for depth := 0; depth < 120; depth += 3 { // it went wrong at four depths in a row
+		c := exec.Command(os.Args[0], "-test.run", "^TestTheFirstMeasureHoldsWhenTheStackMoves$")
+		c.Env = append(os.Environ(), "WORKMATE_TEST_DEPTH="+strconv.Itoa(depth))
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Errorf("depth %d: %v\n%s", depth, err, out)
+		}
+	}
+}
+
+//go:noinline
+func atDepth(n int, f func()) byte {
+	var pad [64]byte
+	if n == 0 {
+		f()
+		return pad[0]
+	}
+	pad[n%64] = byte(n)
+	return atDepth(n-1, f) + pad[(n+1)%64]
 }
