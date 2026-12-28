@@ -206,15 +206,22 @@ func (a *App) settleFirst() {
 }
 
 // bound looks at each folder that a person links again: in an unlinked one it is only for
-// the repository that it leads to now.
+// the repository that it leads to now, also if nothing says any more which one that was.
+// Only one that surely has no git, and was for none, is linked as any other folder.
 func (a *App) bound(old, now []wire.Folder, changes []wire.Change, s rights.Setting) ([]wire.Folder, error) {
 	for _, c := range changes {
-		was, f := rights.Find(old, c.Folder), rights.Find(now, c.Folder)
-		if c.What != wire.Local || c.To != wire.No || was == nil || !was.Local || was.OnlyFor == "" || f == nil || f.Local {
+		f := rights.Find(now, c.Folder)
+		if c.What != wire.Local || c.To != wire.No || !rights.Local(old, c.Folder) || f == nil || f.Local {
 			continue
 		}
-		if !rights.Held(rights.Outer(now, c.Folder)) {
-			now = rights.Unbind(now, c.Folder, s)
+		up := rights.Outer(now, c.Folder)
+		if !rights.Held(up) {
+			if f.OnlyFor != "" {
+				now = rights.Unbind(now, c.Folder, s)
+			}
+			continue
+		}
+		if f.OnlyFor == "" && !rights.IsOnly(up) && surelyNoGit(c.Folder) {
 			continue
 		}
 		repo, err := a.leadsTo(context.Background(), now, c.Folder)
@@ -224,6 +231,14 @@ func (a *App) bound(old, now []wire.Folder, changes []wire.Change, s rights.Sett
 		now = rights.OnlyTo(now, c.Folder, repo)
 	}
 	return now, nil
+}
+
+// surelyNoGit reports whether a folder is there and is no repository. If its disk is away,
+// nobody knows.
+func surelyNoGit(dir string) bool {
+	_, err := os.ReadDir(dir)
+	_, git := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && errors.Is(git, fs.ErrNotExist)
 }
 
 // unbound lets a folder go along when the unlinked one around it is linked again. The next

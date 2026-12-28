@@ -930,8 +930,94 @@ func TestTheWorkFolderMovesWithoutTheYes(t *testing.T) {
 		t.Fatalf("the test proves nothing: %+v", x.rules())
 	}
 	ok(t, x.a.SetRoot(x.beside))
-	if f := rights.Find(x.a.Config().Folders, x.beside); f == nil || !f.Local || f.OnlyFor != "" || pushes(x.a, x.beside) != wire.No {
+	if f := rights.Find(x.a.Config().Folders, x.beside); f == nil || !f.Local || f.OnlyFor != "me/shop" || pushes(x.a, x.beside) != wire.No {
 		t.Errorf("%+v", f)
+	}
+	// It is no repository, so it cannot be linked for one.
+	if err := x.a.ChangeHere(wire.Change{Folder: x.beside, What: wire.Local, To: wire.No}); err == nil || pushes(x.a, x.beside) != wire.No {
+		t.Errorf("linked again without git: %v", err)
+	}
+}
+
+// Under an unlinked folder "Link again" is for one repository, also if nothing says any
+// more which one it was.
+func TestLinkedAgainWithoutTheMark(t *testing.T) {
+	unlink := wire.Change{Folder: "", What: wire.Local, To: wire.Yes}
+	for _, m := range []struct {
+		what string
+		do   func(x *lone)
+	}{
+		{"the folder around it was linked for a while", func(x *lone) {
+			let(t, x.a, wire.Change{Folder: x.shop, Account: "o", What: wire.Net, To: wire.No}) // so it keeps rules of its own
+			let(t, x.a, wire.Change{Folder: x.root, What: wire.Local, To: wire.No})
+			let(t, x.a, wire.Change{Folder: x.root, What: wire.Local, To: wire.Yes})
+		}},
+		{"an older version forgot it", func(x *lone) {
+			let(t, x.a, wire.Change{Folder: x.shop, What: wire.Local, To: wire.Yes})
+			x.a.keep(func(c *Config) {
+				c.Folders = rights.Clone(c.Folders)
+				rights.Find(c.Folders, x.shop).OnlyFor = ""
+			})
+		}},
+		{"it had no rules of its own", func(x *lone) {
+			let(t, x.a, wire.Change{Folder: x.shop, What: wire.Link, To: wire.No})
+		}},
+	} {
+		t.Run(m.what, func(t *testing.T) {
+			x := newLone(t)
+			m.do(x)
+			if f := x.rules(); f != nil && (!f.Local || f.OnlyFor != "") || pushes(x.a, x.shop) != wire.No {
+				t.Fatalf("the test proves nothing: %+v", f)
+			}
+			again := []wire.Change{{Folder: x.shop, What: wire.Local, To: wire.No}}
+			if x.rules() == nil {
+				again = slices.Insert(again, 0, wire.Change{Folder: x.shop, What: wire.Link, To: wire.Yes})
+			}
+			for what, how := range map[string][]string{
+				"pushing goes elsewhere": {"config", "remote.origin.pushurl", x.url("me/site")},
+				"it is not GitHub":       {"config", "remote.origin.pushurl", "https://git.example/me/shop.git"},
+				"git cannot tell":        {"config", "include.path", "../more"},
+			} {
+				write(t, "[broken", x.shop, "more")
+				gitIn(t, x.shop, how...)
+				if err := x.a.Change("me", true, false, again...); err == nil || !strings.Contains(err.Error(), "stays unlinked") || pushes(x.a, x.shop) != wire.No {
+					t.Errorf("%s: %v %+v", what, err, x.rules())
+				}
+				ok(t, os.Remove(filepath.Join(x.shop, "more")))
+				gitIn(t, x.shop, "config", "--unset", how[1])
+			}
+			ok(t, os.Rename(x.shop, x.shop+" away"))
+			if err := x.a.Change("me", true, false, again...); err == nil || pushes(x.a, x.shop) != wire.No {
+				t.Errorf("nobody can see it: %v %+v", err, x.rules())
+			}
+			ok(t, os.Rename(x.shop+" away", x.shop))
+			ok(t, x.a.Change("me", true, false, again...))
+			if f := x.rules(); f == nil || !rights.IsOnly(f) || f.OnlyFor != "me/shop" {
+				t.Fatalf("%+v", f)
+			}
+			gitIn(t, x.shop, "remote", "set-url", "origin", x.url("me/site"))
+			ok(t, x.a.settleOpened(t.Context()))
+			if !shutFor(x.a, x.shop) {
+				t.Errorf("another address: %+v", x.rules())
+			}
+		})
+	}
+	// Without git it goes as before, and so does one that is open already.
+	x := newLone(t)
+	unlink.Folder = x.beside
+	let(t, x.a, wire.Change{Folder: x.beside, What: wire.Link, To: wire.Yes}, unlink)
+	let(t, x.a, wire.Change{Folder: x.beside, What: wire.Local, To: wire.No})
+	if f := rights.Find(x.a.Config().Folders, x.beside); f == nil || f.Local || f.OnlyFor != "" {
+		t.Errorf("a folder without git: %+v", f)
+	}
+	x.a.keep(func(c *Config) {
+		c.Folders = rights.Clone(c.Folders)
+		rights.Find(c.Folders, x.shop).OnlyFor = ""
+	})
+	ok(t, x.a.settleOpened(t.Context()))
+	let(t, x.a, wire.Change{Folder: x.shop, What: wire.Local, To: wire.No}, wire.Change{Folder: x.shop, Account: "o", What: wire.Net, To: wire.No})
+	if f := x.rules(); f == nil || f.Local || f.OnlyFor != "" {
+		t.Errorf("one that was open before this: %+v", f)
 	}
 }
 

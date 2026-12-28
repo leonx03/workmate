@@ -253,8 +253,8 @@ func (a *App) SetRoot(path string) error {
 		now = append(now, wire.Folder{Path: path, Sandbox: true, Who: map[string]wire.Rule{}})
 		if f := rights.Find(now, path); old != nil {
 			like(f, old)
-			if f.OnlyFor != "" { // such a yes does not move along
-				f.Local, f.OnlyFor = true, ""
+			if f.OnlyFor != "" { // such a yes does not move along, but what it was for does
+				f.Local = true
 			}
 			if a.wide(path) {
 				for id := range f.Who {
