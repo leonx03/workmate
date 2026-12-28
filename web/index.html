@@ -1802,6 +1802,12 @@ function deskBar(s) {
   left.tick = () => { left.textContent = `▣ ${d.state === 'live' ? 'Works' : 'Waits'} in ${d.program}${deskFull() ? '' : ' on ' + deskAt(s.id)} · ${minutesLeft(d)}` }; left.tick();
   return el('div', {class: 'uses'}, left, el('button', {class: 'b', 'aria-label': 'Stop using the desktop', onclick: tellDesk(s.id, 'stop')}, '■ Stop'), deskFull() ? el('button', {class: 'b', onclick: () => fullDesk(false)}, 'Back') : '');
 }
+// unheard says that the computer does not have yet what somebody pressed. It has the look
+// of the line with Stop, so it is there on the whole screen too.
+function unheard(s) {
+  const what = {stop: 'Stop', resume: 'Go on', skip: 'Skip'}[s.unheard ? 'stop' : deskOf(s.id)?.unheard];
+  return what ? el('div', {class: 'uses bad', role: 'status', 'data-k': 'unheard'}, `${deskAt(s.id)} does not answer. ${what} did not arrive yet, and goes on trying.`) : '';
+}
 // deskSays is in one line what happens there, or what it waits for.
 function deskSays(id) {
   const d = deskOf(id) || {}, at = deskAt(id);
@@ -2266,7 +2272,7 @@ function drawHead() {
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     leadTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + (s.apart ? nameOf(c) : c.name)), el('span', {}, whereOf(s)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
-    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), tasks(s), deskBar(s)]);
+    whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), tasks(s), deskBar(s), unheard(s)]);
   drawDesk(); showNow(); fill(); // what waits on the desktop is known only now
 }
 // bareNote says why a session without a folder cannot go on, and what to do.
@@ -4452,7 +4458,7 @@ const on = {
     state.desktops ||= {};
     const was = state.desktops[m.session];
     if (m.desk.state) state.desktops[m.session] = m.desk; else delete state.desktops[m.session];
-    if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program) draw(); else drawDesk(); showNow() }
+    if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
     if (was?.state !== m.desk.state) redrawAsks();
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },

@@ -28,9 +28,10 @@ const (
 	mostSteps = 10 // in one call
 	// Characters in one step. DeskDive ends a step after 60 seconds. It waits 15 ms
 	// between characters, and up to 32 where the clock of Windows is coarse.
-	mostText = 1500
-	mostWait = 5 * time.Second
-	nearby   = 12 // pixels of the screen; a click within that is on the same place
+	mostText  = 1500
+	mostWait  = 5 * time.Second
+	goneMarks = 3  // marks that are missing before a line can count as silent
+	nearby    = 12 // pixels of the screen; a click within that is on the same place
 )
 
 var (
@@ -131,6 +132,7 @@ func (d *desks) shut(session string) {
 // grant is a program that a person let a session use for more than one run, with
 // the account that it had. Without a time it is until the end of the session.
 type grant struct {
+	run     int64 // the use for which it was given
 	account string
 	program desk.Program
 	until   time.Time
@@ -163,6 +165,7 @@ func (d *desks) forget(session string) {
 const fetching = "busy"
 
 type waiter struct {
+	run    int64
 	take   chan bool
 	cancel context.CancelFunc
 }
@@ -170,6 +173,8 @@ type waiter struct {
 // task is what a person approved: one program, for a while, and not longer than
 // the turn.
 type task struct {
+	run     int64 // its number, higher than of the one before
+	yes     int64 // the use for which the yes was given that it began on without a question; 0 if a person said yes to this one
 	session string
 	program desk.Program
 	goal    string
@@ -179,7 +184,7 @@ type task struct {
 	shut  chan struct{} // closed once its driver is closed too
 	timer *time.Timer
 	poke  chan string // from a person: wire.DeskResume or wire.DeskSkip
-	mute  atomic.Bool // the server gives no answer
+	mute  atomic.Bool // the server gives no answer, or it is not certain yet that a new line works
 	why   string      // it ended; desks.mu guards it
 
 	call sync.Mutex // held during a call of the agent
@@ -191,6 +196,8 @@ type task struct {
 	shown  desk.Picture // that the model saw last
 	window desk.Window  // in front at that time
 	sure   time.Time    // the server was there after this
+	marks  []time.Time  // when the app asked for those that did not come on the line yet
+	marked bool         // the server knows of marks
 	gap    time.Time    // since when the connection can be broken that hold did not look at yet; zero if it was there
 
 	// Of a call of the agent, so call guards these.
@@ -566,6 +573,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 	d.mu.Lock()
 	turn := d.ended[session]
 	d.mu.Unlock()
+	run := d.waitsAnew()
 	goal := line(q.Task)
 	if goal == "" {
 		return no("say in one sentence what you will do")
@@ -599,7 +607,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		}
 	}
 	for {
-		if err := a.waitDesk(session, p, goal); err != nil {
+		if err := a.waitDesk(session, run, p, goal); err != nil {
 			return no("%v", err)
 		}
 		d.shut(session)
@@ -620,7 +628,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 				rest = wire.DeskHours(chosen)
 			}
 			if rest {
-				g = grant{account: w.Account, program: p}
+				g = grant{run: run, account: w.Account, program: p}
 				if chosen != 0 {
 					g.until = a.opt.Desk.Now().Add(time.Duration(chosen) * time.Minute)
 				}
@@ -640,7 +648,10 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		if !g.until.IsZero() {
 			long = min(long, g.until.Sub(now))
 		}
-		t := &task{session: session, program: p, goal: goal, until: now.Add(long), sure: time.Now(), done: make(chan struct{}), shut: make(chan struct{}), poke: make(chan string, 1)}
+		t := &task{run: run, session: session, program: p, goal: goal, until: now.Add(long), sure: time.Now(), done: make(chan struct{}), shut: make(chan struct{}), poke: make(chan string, 1)}
+		if g.run != run {
+			t.yes = g.run
+		}
 		d.mu.Lock()
 		if d.ended[session] != turn {
 			d.mu.Unlock()
@@ -716,11 +727,11 @@ func (d *desks) of(session string) *task {
 
 // waitDesk waits until no other session has the desktop. A person can let this
 // one take it over.
-func (a *App) waitDesk(session string, p desk.Program, goal string) error {
+func (a *App) waitDesk(session string, run int64, p desk.Program, goal string) error {
 	d := &a.desks
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mine := &waiter{take: make(chan bool, 1), cancel: cancel}
+	mine := &waiter{run: run, take: make(chan bool, 1), cancel: cancel}
 	d.mu.Lock()
 	t := d.task
 	if t == nil || t.session == session {
@@ -740,7 +751,7 @@ func (a *App) waitDesk(session string, p desk.Program, goal string) error {
 		if !a.atWork(session) {
 			cancel()
 		}
-		a.showDesk(session, wire.Desktop{State: wire.DeskTaken, Program: p.Name, Task: goal, By: t.session}, nil)
+		a.showDesk(session, wire.Desktop{State: wire.DeskTaken, Run: run, Program: p.Name, Task: goal, By: t.session}, nil)
 		select {
 		case <-t.done:
 		case yes := <-mine.take:
@@ -801,7 +812,7 @@ func (a *App) finishTask(t *task, state, why string) {
 	}
 	d.mu.Unlock()
 	close(t.shut)
-	a.showDesk(t.session, wire.Desktop{State: state, Now: why, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
+	a.showDesk(t.session, wire.Desktop{State: state, Run: t.run, Now: why, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 }
 
 // dropTask closes the driver of a task. The next call of its agent can start one.
@@ -908,7 +919,8 @@ func (a *App) unwatched() error {
 	return errors.New(a.says("there was no connection with the server", lostData) + ", so nobody could watch or stop it")
 }
 
-// alone reports whether nobody can watch a task or stop it from afar.
+// alone reports whether nobody can watch a task or stop it from afar. After a break that
+// is so until a mark comes on the new line: what a person pressed meanwhile is before it.
 func (a *App) alone(t *task) bool { return t.mute.Load() || a.LinkState() != Linked }
 
 // broken reports the same, also if the connection is back since then.
@@ -958,31 +970,74 @@ func (a *App) deskLost() {
 	a.desks.mu.Lock()
 	t := a.desks.task
 	a.desks.mu.Unlock()
-	a.lose(t)
+	if a.lose(t); t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.marks = nil; t.marked {
+		t.mute.Store(true)
+	}
 }
 
 // tend asks the server all the time whether it is there, because the end of a
-// connection can go unnoticed for long. Without it a task ends soon.
+// connection can go unnoticed for long. Without it a task ends soon. With each question it
+// asks for a mark on the line for commands, because only that one brings a Stop. If the
+// server answers and that line is silent, the app makes another one. For the task that is
+// a break like any other: what a person pressed since the last mark did not come. Once new
+// lines turn out to be no better, it goes by the answers alone, as with an older server.
 func (a *App) tend(t *task, most time.Duration) {
 	last := time.Now() // that it was there
+	var gone *downlink // the line that the app gave up
 	for {
-		asked := time.Now()
-		if a.LinkState() == Linked && a.beat(min(deskMute, time.Until(last.Add(most)))) {
-			last = time.Now()
-			t.mu.Lock()
-			t.sure = asked
-			t.mu.Unlock()
-			t.mute.Store(false)
-		} else {
-			t.mute.Store(true)
-			a.lose(t)
-			if time.Since(last) >= most {
-				a.endTask(t, wire.DeskEnded, a.lonely())
-				return
+		asked, status, silent := time.Now(), 0, false
+		a.mu.Lock()
+		on, linked := a.line, a.link == Linked
+		if a.cfg.Home == HomeHere {
+			on = nil // it is in this program, and has no marks
+		}
+		a.mu.Unlock()
+		if linked && (on == nil || on != gone) {
+			status = a.beat(t, asked, on != nil, min(deskMute, time.Until(last.Add(most))))
+		}
+		t.mu.Lock()
+		switch status {
+		case http.StatusAccepted:
+			t.marked = true
+			if limit := a.patience.limit(); limit > 0 {
+				silent = len(t.marks) >= goneMarks && on.silent(limit)
+			} else {
+				t.sure = asked
+				t.mute.Store(false)
 			}
+		case http.StatusOK: // it is busy to begin the line
+			t.marks = nil
+		case 0:
+			t.marks = nil
+			t.mute.Store(true)
+		default:
+			t.marks, t.sure = nil, asked
+			t.mute.Store(false)
+		}
+		mute := t.mute.Load()
+		t.mu.Unlock()
+		if status == 0 {
+			a.lose(t)
+		}
+		if silent {
+			a.journal.write("the line from the server is silent")
+			a.patience.silent()
+			gone = on
+			on.anew()
+		}
+		if status != 0 { // also while the task is mute: something big can stand before the mark
+			last = time.Now()
+		} else if time.Since(last) >= most {
+			a.endTask(t, wire.DeskEnded, a.lonely())
+			return
 		}
 		next := deskBeat
-		if t.mute.Load() {
+		if mute || silent {
 			next = min(deskBeat/8, max(time.Until(last.Add(most)), 0))
 		}
 		select {
@@ -993,10 +1048,20 @@ func (a *App) tend(t *task, most time.Duration) {
 	}
 }
 
-func (a *App) beat(limit time.Duration) bool {
+// beat gives how the server answers, or 0 if it does not. The mark is noted before it is
+// asked for, because it can come before the answer.
+func (a *App) beat(t *task, asked time.Time, mark bool, limit time.Duration) (status int) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	return a.post(ctx, "/api/app/ping", nil) == nil
+	path := "/api/app/ping"
+	if mark {
+		path += fmt.Sprint("?mark=", asked.UnixMilli())
+		t.mu.Lock()
+		t.marks = append(t.marks, asked)
+		t.mu.Unlock()
+	}
+	status, _ = a.posts(ctx, path, nil)
+	return status
 }
 
 // hold waits as long as a task is alone, and says why it ended if it did. It gives
@@ -1041,19 +1106,27 @@ func (a *App) deskBack() {
 
 const stoppedBy = "The user stopped your use of the desktop. Do not ask for it again unless they want that."
 
-// deskWord carries out what a person pressed on the page.
-func (a *App) deskWord(session, word string) {
+// deskWord carries out what a person pressed on the page. It can come late, or twice. So
+// about says for which use or wait it was, and it does nothing to a later one; 0 is
+// whatever there is now. A Stop takes the yes for longer away that there was, and also
+// ends a later use that began on that.
+func (a *App) deskWord(session, word string, about int64) {
 	d := &a.desks
 	switch word {
 	case wire.DeskStop:
 		d.mu.Lock()
 		x := d.waits[session]
-		delete(d.yes, session)
+		left := slices.DeleteFunc(d.yes[session], func(g grant) bool { return about == 0 || g.run <= about })
+		if delete(d.yes, session); len(left) > 0 {
+			d.yes[session] = left
+		}
 		d.mu.Unlock()
-		if x != nil {
+		if x != nil && (about == 0 || x.run <= about) {
 			offer(x.take, false)
 		}
-		a.endDesk(session, wire.DeskEnded, stoppedBy)
+		if t := d.of(session); t != nil && (about == 0 || t.run <= about || t.yes > 0 && t.yes <= about) && d.detach(t, stoppedBy) {
+			go a.finishTask(t, wire.DeskEnded, "") // closing takes a moment
+		}
 	case wire.DeskTake:
 		d.mu.Lock()
 		x := d.waits[session]
@@ -1062,7 +1135,11 @@ func (a *App) deskWord(session, word string) {
 			offer(x.take, true)
 		}
 	case wire.DeskResume, wire.DeskSkip:
-		if t := d.of(session); t != nil {
+		d.mu.Lock()
+		v := d.views[session]
+		mine := about == 0 || v != nil && v.now.Wait == about
+		d.mu.Unlock()
+		if t := d.of(session); t != nil && mine {
 			offer(t.poke, word)
 		}
 	}
@@ -1160,7 +1237,7 @@ func (a *App) showTask(t *task, state, now string, jpeg []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.task == t && t.driver != nil {
-		show := wire.Desktop{State: state, Now: now, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}
+		show := wire.Desktop{State: state, Run: t.run, Now: now, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}
 		if state != wire.DeskLive { // only a call of the agent waits
 			show.Wait = t.wait
 		}
@@ -1535,7 +1612,7 @@ func (a *App) showPause(t *task, why string, asks bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.task == t {
-		a.showLocked(t.session, wire.Desktop{State: wire.DeskPaused, Now: why, Asks: asks, Wait: t.wait, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
+		a.showLocked(t.session, wire.Desktop{State: wire.DeskPaused, Run: t.run, Now: why, Asks: asks, Wait: t.wait, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 	}
 }
 
@@ -1955,7 +2032,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 				h = &desk.Halt{State: now}
 				continue
 			}
-			t.hand = time.Now()
+			if t.hand = time.Now(); h.State != desk.Reviewing {
+				t.last = time.Time{} // a person let it go on, on the card
+			}
 		case <-ctx.Done():
 			return end(a.whyEnded(t).Error())
 		}

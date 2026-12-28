@@ -375,7 +375,7 @@ func TestTheEndsOfAWaitAfterABreak(t *testing.T) {
 	}
 	t.Run("Skip", func(t *testing.T) {
 		b, out := begins(t)
-		b.app.deskWord("s", wire.DeskSkip)
+		b.app.deskWord("s", wire.DeskSkip, 0)
 		if r := b.hears(out); !r.OK || !strings.Contains(r.Text, skipped) {
 			t.Errorf("%+v", r)
 		}
@@ -384,7 +384,7 @@ func TestTheEndsOfAWaitAfterABreak(t *testing.T) {
 		do  func(*App)
 		why string
 	}{
-		"Stop":                   {func(a *App) { a.deskWord("s", wire.DeskStop) }, stoppedBy},
+		"Stop":                   {func(a *App) { a.deskWord("s", wire.DeskStop, 0) }, stoppedBy},
 		"the end of the time":    {func(a *App) { a.endTask(a.desks.of("s"), wire.DeskOver, timeUp) }, timeUp},
 		"the end of the turn":    {func(a *App) { a.deskTurn("s", false) }, turnOver},
 		"a break that lasts":     {func(a *App) { a.setLink(Connecting); a.tend(a.desks.of("s"), time.Millisecond) }, "gone for too long"},
@@ -402,7 +402,7 @@ func TestTheEndsOfAWaitAfterABreak(t *testing.T) {
 		b, out := begins(t)
 		first := b.asks(out)
 		b.links("")
-		b.app.deskWord("s", wire.DeskResume)
+		b.app.deskWord("s", wire.DeskResume, 0)
 		soon(t, "it goes on", func() bool { return !b.now().Asks })
 		b.somebody(time.Now().Add(time.Hour))
 		b.links(Linked)
@@ -428,6 +428,21 @@ func TestTheEndsOfAWaitAfterABreak(t *testing.T) {
 		b.links(Linked)
 		if r := b.hears(out); !r.OK || b.runs != 0 {
 			t.Errorf("%d DeskDives more: %+v", b.runs, r)
+		}
+	})
+	// That person ended the wait, so a break from before it asks for no second one.
+	t.Run("the same after a step and a break", func(t *testing.T) {
+		b := newBreaks(t)
+		b.hears(b.act(aKey))
+		b.set(func() { b.state = desk.Paused })
+		out := b.act()
+		soon(t, "it is paused", func() bool { return b.shows() == wire.DeskPaused })
+		b.links("")
+		b.links(Linked)
+		time.Sleep(2 * deskTick)
+		b.set(func() { b.uses(time.Now()); b.state = "running" })
+		if r := b.hears(out); !r.OK || b.runs != 0 || b.now().Asks {
+			t.Errorf("%d DeskDives more, the page has %+v: %+v", b.runs, b.now(), r)
 		}
 	})
 }

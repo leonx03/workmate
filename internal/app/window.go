@@ -325,7 +325,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		t := a.desks.task
 		a.desks.mu.Unlock()
 		if t != nil {
-			a.deskWord(t.session, wire.DeskStop)
+			a.deskWord(t.session, wire.DeskStop, 0)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
