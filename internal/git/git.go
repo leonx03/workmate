@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -37,7 +38,8 @@ func turn(folder string) (done func()) {
 var errNoGit = errors.New("git is not installed on this computer")
 
 // run starts git in dir. What an agent may have written in the repository does
-// not get a chance to start programs here: no hooks and no file monitor.
+// not get a chance to start programs here: no hooks, no file monitor, and nothing
+// that is not on this computer is fetched. The last one is not so with lazily.
 func run(ctx context.Context, dir string, args ...string) (string, error) {
 	return runWith(ctx, nil, dir, args...)
 }
@@ -73,16 +75,87 @@ func start(ctx context.Context, env []string, dir string, in io.Reader, out, pro
 	if err != nil {
 		return errNoGit
 	}
-	c := exec.CommandContext(ctx, path, append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}, args...)...)
+	if onlyByName(ctx, path) {
+		if env, err = offByName(ctx, path, dir, env); err != nil {
+			return err
+		}
+	}
+	c := command(ctx, path, dir, env, append(slices.Clone(safe), args...)...)
+	c.Stdin, c.Stdout, c.Stderr = in, out, problem
+	return c.Run()
+}
+
+// command is git as start runs it, without what keeps programs from running.
+func command(ctx context.Context, path, dir string, env []string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, path, append([]string{"-C", dir}, args...)...)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
 		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
-	}), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	}), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1")
 	c.Env = append(c.Env, env...)
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
-	c.Stdin, c.Stdout, c.Stderr = in, out, problem
-	return c.Run()
+	return c
+}
+
+// lazily lets git fetch what a repository left at its address.
+var lazily = []string{"GIT_NO_LAZY_FETCH=0"}
+
+// safe goes with each command. The settings can hold hooks too, and git has a
+// switch for each event of githooks(5).
+var safe = func() []string {
+	out := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}
+	for _, event := range strings.Fields(`applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
+		post-commit pre-rebase post-checkout post-merge pre-push pre-receive update proc-receive post-receive post-update reference-transaction
+		push-to-checkout pre-auto-gc post-rewrite sendemail-validate fsmonitor-watchman p4-changelist p4-prepare-changelist p4-post-changelist
+		p4-pre-submit post-index-change`) {
+		out = append(out, "-c", "hook."+event+".enabled=false")
+	}
+	return out
+}()
+
+// versions remembers what onlyByName found, for each git that was on this
+// computer. It can get another one while Workmate runs.
+var versions sync.Map
+
+// onlyByName reports whether this git has hooks in its settings and no switch for
+// an event yet. That is 2.54, and one that does not say what it is.
+func onlyByName(ctx context.Context, path string) bool {
+	key := path
+	if info, err := os.Stat(path); err == nil {
+		key += info.ModTime().String()
+	}
+	if known, ok := versions.Load(key); ok {
+		return known.(bool)
+	}
+	said, err := command(ctx, path, ".", nil, "version").Output()
+	if err != nil {
+		return true
+	}
+	is := !strings.HasPrefix(string(said), "git version ") || strings.HasPrefix(string(said), "git version 2.54.")
+	versions.Store(key, is)
+	return is
+}
+
+// offByName switches off each hook that the settings name.
+func offByName(ctx context.Context, path, dir string, env []string) ([]string, error) {
+	list, err := command(ctx, path, dir, env, "config", "--null", "--name-only", "--get-regexp", `^hook\.`).Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 && ctx.Err() == nil {
+		return env, nil // there are none
+	} else if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, key := range strings.Split(string(list), "\x00") {
+		if i := strings.LastIndex(key, "."); i > len("hook.") {
+			names[key[len("hook."):i]] = true
+		}
+	}
+	off := []setting{}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		off = append(off, setting{key: "hook." + n + ".enabled", value: "false"})
+	}
+	return also(env, off), nil
 }
 
 // failed keeps the problem of a git that is not there as it is.
@@ -150,7 +223,7 @@ func WorktreeFrom(ctx context.Context, folder, path, branch, start string, hide 
 		if known {
 			args = []string{"worktree", "add", path, branch}
 		}
-		if _, err := run(ctx, folder, args...); err != nil {
+		if _, err := runWith(ctx, lazily, folder, args...); err != nil {
 			// Half a copy would look like deleted files.
 			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()
@@ -288,7 +361,7 @@ var (
 // Git keeps a log per copy, so work of other sessions is not in it, and a
 // branch that was only looked at does not count.
 func Worked(ctx context.Context, dir string) ([]string, error) {
-	log, err := run(ctx, dir, "log", "--walk-reflogs", "--format=%gs", "-n", "2000", "HEAD", "--")
+	log, err := run(ctx, dir, "log", "--no-show-signature", "--walk-reflogs", "--format=%gs", "-n", "2000", "HEAD", "--")
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +546,7 @@ func Holds(ctx context.Context, folder, name, inside string) (bool, error) {
 
 // Bundle writes a branch or HEAD with its whole history.
 func Bundle(ctx context.Context, folder, name string, w io.Writer) error {
-	return into(ctx, folder, w, "bundle", "create", "--quiet", "-", name)
+	return intoWith(ctx, lazily, folder, w, "bundle", "create", "--quiet", "-", name)
 }
 
 // Take reads a bundle that a session made in its sandbox, and moves branch to

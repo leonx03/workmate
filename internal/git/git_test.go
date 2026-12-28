@@ -112,6 +112,104 @@ func TestHooksDoNotRun(t *testing.T) {
 	}
 }
 
+// leaves gives a command that writes a line in a file, and says if one ran since
+// it was last asked.
+func leaves(t *testing.T) (command string, ran func() bool) {
+	t.Helper()
+	proof := filepath.Join(t.TempDir(), "proof")
+	return "echo ran >> '" + filepath.ToSlash(proof) + "'", func() bool {
+		_, err := os.Stat(proof)
+		os.Remove(proof)
+		return err == nil
+	}
+}
+
+// signed puts a commit with a signature on top of a branch. Nothing has to be
+// able to check it.
+func signed(t *testing.T, dir string) {
+	t.Helper()
+	text := in(t, dir, "cat-file", "commit", "HEAD")
+	head, message, _ := strings.Cut(text, "\n\n")
+	file := filepath.Join(t.TempDir(), "commit")
+	write(t, file, head+"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\n"+message+"\n")
+	in(t, dir, "reset", "-q", "--soft", in(t, dir, "hash-object", "-t", "commit", "-w", file))
+}
+
+// Since 2.54 git has hooks in its settings too, and a log can start a program for
+// the signatures.
+func TestNoProgramInTheSettingsRuns(t *testing.T) {
+	ctx, r := t.Context(), repo(t)
+	command, ran := leaves(t)
+	program := filepath.Join(t.TempDir(), "program")
+	write(t, program, "#!/bin/sh\n"+command+"\n")
+	signed(t, r)
+	in(t, r, "config", "log.showSignature", "true")
+	in(t, r, "config", "gpg.program", filepath.ToSlash(program))
+	in(t, r, "log", "-1")
+	if !ran() {
+		t.Fatal("no signature is looked at, so the test proves nothing")
+	}
+	in(t, r, "config", "hook.proof.command", command)
+	for _, event := range []string{"post-checkout", "reference-transaction", "post-index-change"} {
+		in(t, r, "config", "--add", "hook.proof.event", event)
+	}
+	in(t, r, "checkout", "-q", "-b", "other")
+	if !ran() {
+		t.Log("this git has no hooks in its settings, so only signatures are tried")
+	}
+	dir, at := filepath.Join(r, Dir, "x"), in(t, r, "rev-parse", "HEAD")
+	ran()
+	for _, x := range []struct {
+		name string
+		do   func() error
+	}{
+		{"making a copy", func() error { _, err := Worktree(ctx, r, dir, "workmate/x"); return err }},
+		{"reading the log", func() error { _, err := Worked(ctx, dir); return err }},
+		{"making a branch", func() error { return Start(ctx, r, "workmate/y", at) }},
+		{"changing a name", func() error { return changeRefs(ctx, r, origins, nil, map[string]string{"main": at}) }},
+		{"removing a copy", func() error { return Remove(ctx, r, dir, "workmate/x") }},
+	} {
+		if err := x.do(); err != nil {
+			t.Errorf("%s: %v", x.name, err)
+		}
+		if ran() {
+			t.Errorf("%s started a program that the repository names", x.name)
+		}
+	}
+}
+
+// Git 2.54 can only switch them off by their names, whatever signs those have.
+func TestHooksInSettingsGoOffByName(t *testing.T) {
+	r := repo(t)
+	command, ran := leaves(t)
+	for _, name := range []string{"plain", "a=b", "with.dot and space"} {
+		in(t, r, "config", "hook."+name+".command", command)
+		in(t, r, "config", "hook."+name+".event", "post-checkout")
+	}
+	path, _ := exec.LookPath("git")
+	env, err := offByName(t.Context(), path, r, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=x.y", "GIT_CONFIG_VALUE_0=z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(path, "-C", r, "config", "--get-regexp", `^(hook\..*\.enabled|x\.y)$`)
+	c.Env = append(os.Environ(), env...)
+	out, _ := c.Output()
+	if got, want := strings.Fields(strings.ReplaceAll(string(out), "with.dot and space", "w")), []string{"x.y", "z", "hook.a=b.enabled", "false", "hook.plain.enabled", "false", "hook.w.enabled", "false"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+	c = exec.Command(path, "-C", r, "checkout", "-q", "-b", "other")
+	c.Env = append(os.Environ(), env...)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if ran() {
+		t.Error("a hook ran that was switched off by its name")
+	}
+	if env, err := offByName(t.Context(), path, repo(t), nil); err != nil || len(env) > 0 {
+		t.Errorf("without hooks: %q %v", env, err)
+	}
+}
+
 func TestWorked(t *testing.T) {
 	ctx, r := t.Context(), repo(t)
 	in(t, r, "branch", "looked-at")

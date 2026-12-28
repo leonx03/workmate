@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -16,15 +18,26 @@ type setting struct{ scope, key, value string }
 
 // with gives settings to one command. They go along in the environment, so they
 // are not in the list of programs and in no file.
-func with(list []setting) (env []string) {
+func with(list []setting) (env []string) { return also(nil, list) }
+
+// also adds settings to those that go along already. A person can have some in
+// the environment too, and those stay.
+func also(env []string, list []setting) []string {
 	if len(list) == 0 {
-		return nil
+		return env
 	}
-	env = []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(list))}
-	for i, s := range list {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, s.value))
+	n := 0
+	for _, e := range append(os.Environ(), env...) {
+		if count, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT="); ok {
+			n, _ = strconv.Atoi(count)
+		}
 	}
-	return env
+	env = slices.Clone(env)
+	for _, s := range list {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, s.value))
+		n++
+	}
+	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
 }
 
 // signIn lets git sign in to GitHub.
@@ -73,7 +86,7 @@ func besides(ctx context.Context, folder, temp, url, token string) (a aside, don
 			return a, nil, err
 		}
 	}
-	a.env = append(with(append(personal(ctx, folder, a.dir, url), signIn(token)...)), "GIT_OBJECT_DIRECTORY="+at[0])
+	a.env = append(with(append(personal(ctx, folder, a.dir, url), signIn(token)...)), "GIT_OBJECT_DIRECTORY="+at[0], lazily[0])
 	return a, done, nil
 }
 

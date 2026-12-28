@@ -21,7 +21,7 @@ var sorts = Sorts{Built: func(n string) bool { return n == "node_modules" }, Clo
 func gitFor(t *testing.T) func(dir string, args ...string) string {
 	return func(dir string, args ...string) string {
 		t.Helper()
-		out, err := run(t.Context(), dir, append([]string{"-c", "user.name=me", "-c", "user.email=me@example.com", "-c", "core.autocrlf=false"}, args...)...)
+		out, err := runWith(t.Context(), lazily, dir, append([]string{"-c", "user.name=me", "-c", "user.email=me@example.com", "-c", "core.autocrlf=false"}, args...)...)
 		if err != nil {
 			t.Fatal(args, err)
 		}
