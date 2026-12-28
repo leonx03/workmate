@@ -3264,8 +3264,10 @@ function openWay() {
   }, b).then(() => { if (form && b.isConnected) show() });
   const way = (how, name, main) => { const b = el('button', {class: main ? 'b main' : 'b', onclick: () => how === 'choose' ? again() : press(how, b)}, name); if (how !== 'choose') buttons.push([b, how]); return b };
   const again = () => { hub = null; const [owner, called] = w.get.repo.split('/'); fresh = {...fresh, other: true, f: around, get: w.get.new ? {mode: 'new', owner, name: called, open: !!w.get.public} : {mode: 'list'}}; hold(); inPlace(openWay); $('main').querySelector('.hub')?.focus() };
-  // leaves is what goes and what stays, before a person throws it away.
-  const leaves = () => ['Throw this start away?', `The task${w.files?.length ? ' and its files go' : ' goes'}.`, w.made.folder && !w.made.linked || w.get.new && w.made.folder ? `The folder ${placeName(c, w.folder)} was made for this. It goes if nothing else is in it. Else it stays.` : '', w.made.repo ? `github.com/${w.get.repo} stays on GitHub. You can delete it there yourself.` : ''].filter(Boolean).join('\n\n');
+  // leaves is what goes and what stays, before a person throws it away. The app only takes a new folder
+  // that is not linked yet and in which nobody did anything. A clone, and one that was there, always stay.
+  const at = `The folder ${placeName(c, w.folder)}`, stays = w.made.linked ? `${at} stays, linked to github.com/${w.get.repo}.` : !w.made.folder ? last && `${at} stays as it is.` : !w.get.new ? `${at} stays, with ${w.get.repo} in it.` : lost ? `${at} stays on that computer.` : `${at} was made for this. It goes if nothing else is in it. Else it stays.`;
+  const leaves = () => ['Throw this start away?', `The task${w.files?.length ? ' and its files go' : ' goes'}.`, stays, w.made.repo ? `github.com/${w.get.repo} stays on GitHub. You can delete it there yourself.` : ''].filter(Boolean).join('\n\n');
   const ways = w.ways.filter(x => may && !(lost && x !== 'leave') && !(away && !['stop', 'leave'].includes(x)) && !(x === 'again' && w.window && !inWindow(c)));
   const NAMES = {there: 'Go there', again: 'Try again', other: 'Choose another', bare: 'Start without GitHub', stop: 'Stop', leave: 'Throw away'}, order = Object.keys(NAMES).filter(x => ways.includes(x) && !(last && x === 'again'));
   const send = other ? way('other', 'Get it and start', true) : last && form ? way('again', 'Start', true) : null;

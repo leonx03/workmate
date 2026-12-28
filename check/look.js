@@ -3088,6 +3088,17 @@ const states = {
     for (const x of ['The task goes.', 'The folder work / clients / price-list was made for this. It goes if nothing else is in it. Else it stays.', 'github.com/robin-example/price-list stays on GitHub. You can delete it there yourself.']) if (!asked.includes(x)) throw new Error('it asks: ' + asked);
     p.once('dialog', d => d.accept()); await wayDo(p, 'Throw away'); same(await sentNow(p), {id: 'g1', n: 1, do: 'leave'}); await p.waitForFunction(() => !location.hash.slice(1));
   }},
+  // It says of the folder what the app does with it: only a new one that is not linked yet can go.
+  ...Object.fromEntries(Object.entries({
+    clone: [{made: made('folder')}, 'The folder work / clients / tide-table stays, with harbour-lane/tide-table in it.'],
+    linked: [{made: made('folder', 'linked')}, 'The folder work / clients / tide-table stays, linked to github.com/harbour-lane/tide-table.'],
+    new: [{get: fresh1, made: made('folder', 'repo', 'sent', 'linked')}, 'The folder work / clients / price-list stays, linked to github.com/robin-example/price-list.'],
+    there: [{folder: shop, problem: {kind: 'session', text: 'no account may work there now'}, ways: ['again', 'leave']}, 'The folder work / clients / webshop stays as it is.'],
+    nothing: [{}, ''],
+  }).map(([name, [more, want]]) => ['way-leave-' + name, {at: 'g/g1', data: waitsIn(stuck('stopped', 'It was stopped.', more)), act: async p => {
+    let asked = ''; p.once('dialog', d => { asked = d.message(); d.dismiss() }); await wayDo(p, 'Throw away'); const folder = asked.split('\n\n').filter(x => x.startsWith('The folder')).join(' '); if (!asked.startsWith('Throw this start away?') || folder !== want) throw new Error('it asks: ' + asked);
+  }}])),
+  'way-leave-removed': {at: 'g/g1', on: 'phone', data: waitsIn({computer: 'c9', folder: away + '/price-list', get: fresh1, made: made('folder'), step: '', ways: ['stop', 'leave']}), act: async p => { let asked = ''; p.once('dialog', d => { asked = d.message(); d.dismiss() }); await wayDo(p, 'Throw away'); if (!/The folder .*price-list stays on that computer\./.test(asked)) throw new Error('it asks: ' + asked) }},
   // The session is there: the page goes to it, and what was typed meanwhile goes along.
   'way-over': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.')), act: async p => {
     await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('One more thing'); await p.evaluate(() => on.state(window.stateNow = {...state, arrivals: [], sessions: [...state.sessions, {...state.sessions.find(s => s.id === 's2'), id: 'g1', title: 'Look at the tides'}]}));
