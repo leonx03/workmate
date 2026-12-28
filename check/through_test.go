@@ -407,7 +407,7 @@ func TestThrough(t *testing.T) {
 		// Two minutes is more than an update takes. A question of the agent, one of a tool
 		// of Workmate, and an agent that nobody hears while it has much to say.
 		const long = 2 * time.Minute
-		for name, say := range map[string]string{"question": "run: echo ask", "tool": `call: push {"branch":"main"}`, "unread": "first: run: seq 1 20000 then: fill: 60000"} {
+		for name, say := range map[string]string{"question": "run: echo ask >> long.txt", "tool": `call: push {"branch":"main"}`, "unread": "first: run: seq 1 20000 then: fill: 60000"} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				x := newThrough(t)

@@ -594,12 +594,20 @@ func (p *player) app() *Host {
 
 var random = regexp.MustCompile(`(workmate-|left-)[a-z0-9]{26}|(initialize|get_context_usage|interrupt|set_model|apply_flag_settings|stop_task)\d{10,}`)
 
-// normal gives a random name a number, in the order in which they come. The caller
-// holds the lock.
+// normal gives a random name a number, in the order in which those of its kind come.
+// Not of all kinds together: events and input are written at the same time, so which
+// of those two is first says nothing. The caller holds the lock.
 func (p *player) normal(s string) string {
 	return random.ReplaceAllStringFunc(s, func(s string) string {
 		if p.names[s] == "" {
-			p.names[s] = fmt.Sprint(strings.TrimRight(s, "0123456789")[:4], "#", len(p.names)+1)
+			kind := strings.TrimRight(s, "0123456789")[:4] + "#"
+			n := 1
+			for _, x := range p.names {
+				if strings.HasPrefix(x, kind) {
+					n++
+				}
+			}
+			p.names[s] = fmt.Sprint(kind, n)
 		}
 		return p.names[s]
 	})
