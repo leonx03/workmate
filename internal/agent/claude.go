@@ -2,6 +2,7 @@ package agent
 
 import (
 	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -86,6 +87,35 @@ type claude struct {
 	shown  map[string]bool // the tools of this turn that the server heard of
 	shells map[string]bool // of those, the commands without a result
 	behind bool            // something went to the background since the last result
+
+	// Claude Code can be in a turn of its own when it gets a message, before Workmate read
+	// that. It takes the message along at the next step of that turn, or begins with it
+	// after that turn. Newer ones tell which. The lock of the run is for these.
+	sent  string // the name of the last message
+	tells bool   // it says when it begins with a message
+	began bool   // it did with the last one, or never will
+	first bool   // a turn of its own goes before that one
+}
+
+// newName gives a message a name of its own, in the form that Claude Code asks for.
+func newName() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// ownEnd reports whether what ended is a turn of its own, and the message still waits. An
+// answer to a message has no origin.
+func (c *claude) ownEnd(l line) bool {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	if !c.tells || c.began || c.sent == "" || len(l.Origin) == 0 || string(l.Origin) == "null" {
+		return false
+	}
+	c.first = false
+	c.r.forget()
+	return true
 }
 
 // show tells of a tool, once. That comes before the tool may do anything, so
@@ -163,7 +193,8 @@ func (c *claude) begin(t turn) error {
 	if t.compact {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
-	return c.r.sendTurn(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	c.sent, c.began, c.first = newName(), false, false
+	return c.r.sendTurn(map[string]any{"type": "user", "uuid": c.sent, "message": map[string]any{"role": "user", "content": text}})
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -183,7 +214,14 @@ func stamp() int64 {
 	}
 }
 
-func (c *claude) interrupt() error { return c.control(map[string]any{"subtype": "interrupt"}) }
+func (c *claude) interrupt() error {
+	if c.first && !c.began { // else it begins with the message once its own turn is stopped
+		if err := c.control(map[string]any{"subtype": "cancel_async_message", "message_uuid": c.sent}); err != nil {
+			return err
+		}
+	}
+	return c.control(map[string]any{"subtype": "interrupt"})
+}
 
 func (c *claude) answer(id string, input json.RawMessage, ok bool) error {
 	return c.reply(id, input, ok, "Refused by the user.")
@@ -219,6 +257,9 @@ type line struct {
 	Tasks     json.RawMessage `json:"tasks"`
 	Synthetic bool            `json:"isSynthetic"` // a message that Claude Code wrote itself
 	Status    string          `json:"status"`
+	Origin    json.RawMessage `json:"origin"` // of a result: what began that turn, if no message did
+	About     string          `json:"command_uuid"`
+	State     string          `json:"state"` // of the message with that name
 
 	CompactResult string `json:"compact_result"`
 	CompactError  string `json:"compact_error"`
@@ -342,12 +383,21 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		}
 	case "system":
 		if l.Subtype == "init" && c.greeted {
+			r.mu.Lock()
+			c.first = c.tells && !c.began && c.sent != ""
+			r.mu.Unlock()
 			r.itself()
 		}
 		c.tasks(l.Subtype, raw, emit)
 		// Claude Code can put any tool in the background by itself.
 		c.behind = c.behind || l.Subtype == "task_started" && string(l.Behind) == "true" || l.Subtype == "background_tasks_changed" && len(l.Tasks) > len("[]")
 		c.system(l, raw, emit)
+	case "command_lifecycle":
+		r.mu.Lock()
+		if c.tells = true; l.About == c.sent && l.State != "queued" {
+			c.began = true
+		}
+		r.mu.Unlock()
 	case "control_response":
 		c.usage(l, emit)
 		c.heard(l)
@@ -381,6 +431,11 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "result":
 		clear(c.shown)
 		c.count(raw)
+		if c.ownEnd(l) {
+			c.failed = ""
+			c.measure()
+			return
+		}
 		problem := ""
 		if l.IsError {
 			problem = wire.Problem(l.Result)

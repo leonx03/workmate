@@ -346,19 +346,100 @@ func TestATurnOfItsOwnWhileMessagesWait(t *testing.T) {
 
 	// Stop during its own turn, while they still wait.
 	x = inOwn(t)
-	if back := x.h.Interrupt("s", "two"); !slices.Equal(back, []string{"two"}) || x.answered() != "" {
-		t.Errorf("given back: %q", back)
+	if back := x.h.Interrupt("s", "gone"); len(back) > 0 || x.answered() != "" {
+		t.Errorf("a Stop of what is over did something, and gave back %q", back)
 	}
-	is(x, "one was taken back", "", 2)
-	if back := x.h.Interrupt("s"); len(back) > 0 || !strings.Contains(x.answered(), `"interrupt"`) {
+	if back := x.h.Interrupt("s", "two"); !slices.Equal(back, []string{"two"}) || !strings.Contains(x.answered(), `"interrupt"`) {
 		t.Errorf("Stop did not reach its own turn, and gave back %q", back)
 	}
+	is(x, "one was taken back", "", 2)
 	x.says(ends)
 	x.h.Lift()
 	if got := x.answered(); !strings.Contains(got, "message one") {
 		t.Errorf("what waited did not follow: %s", got)
 	}
 	is(x, "after Stop", "one", 1)
+}
+
+// A message can go out just when Claude Code begins a turn by itself, before Workmate read
+// that. The lines are as the real one gives them: it takes the message along at the next
+// step of its own turn, or begins with it afterwards. The message has one end in both.
+func TestAMessageJustWhenTheAgentBeginsByItself(t *testing.T) {
+	const begins, own, ends = `{"type":"system","subtype":"init"}`, `{"type":"result","origin":{"kind":"task-notification"}}`, `{"type":"result"}`
+	goes := func(t *testing.T) (*held, func(state string) string) {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.says(`{"type":"command_lifecycle","command_uuid":"before","state":"completed"}`, ends)
+		x.answered()
+		x.events = nil
+		if err := x.r.say(&turn{id: "m", text: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		var sent struct{ UUID string }
+		for l := range strings.Lines(x.answered()) {
+			if strings.Contains(l, "hello") {
+				json.Unmarshal([]byte(l), &sent)
+			}
+		}
+		if len(sent.UUID) != 36 {
+			t.Fatalf("the message has the name %q", sent.UUID)
+		}
+		return x, func(state string) string {
+			return fmt.Sprintf(`{"type":"command_lifecycle","command_uuid":%q,"state":%q}`, sent.UUID, state)
+		}
+	}
+	over := func(x *held) (n int) {
+		for _, ev := range x.events {
+			if ev.Kind == wire.Done {
+				n++
+			}
+		}
+		return n
+	}
+	is := func(x *held, when string, done, turns int) {
+		x.t.Helper()
+		if n := over(x); n != done || x.r.turns != turns || x.r.begun != (turns > 0) || x.r.now.id != "m" {
+			x.t.Errorf("%s: %d ends, %d turns, begun %v, the turn of %q", when, n, x.r.turns, x.r.begun, x.r.now.id)
+		}
+	}
+	t.Run("it begins afterwards", func(t *testing.T) {
+		x, state := goes(t)
+		x.says(state("queued"), begins, own)
+		is(x, "its own turn ended", 0, 1)
+		x.says(state("started"), begins, ends)
+		is(x, "the message is answered", 1, 0)
+	})
+	t.Run("its own turn takes it along", func(t *testing.T) {
+		x, state := goes(t)
+		x.says(state("queued"), begins, state("started"), state("completed"), own)
+		is(x, "both are over", 1, 0)
+	})
+	t.Run("an ordinary message", func(t *testing.T) {
+		x, state := goes(t)
+		x.says(state("queued"), state("started"), begins)
+		if x.h.Interrupt("s", "m"); strings.Contains(x.answered(), "cancel_async_message") {
+			t.Error("it is taken back, and it began")
+		}
+		x.says(ends)
+		is(x, "it is answered", 1, 0)
+	})
+	t.Run("Stop", func(t *testing.T) {
+		x, state := goes(t)
+		x.says(state("queued"), begins)
+		x.h.Interrupt("s", "m")
+		if got := x.answered(); !strings.Contains(got, `"cancel_async_message"`) || strings.Index(got, "cancel_async_message") > strings.Index(got, `"interrupt"`) {
+			t.Errorf("the message would begin after Stop: %s", got)
+		}
+		x.says(state("cancelled"), own)
+		is(x, "all is stopped", 1, 0)
+	})
+	t.Run("an older one tells nothing", func(t *testing.T) {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.says(ends)
+		x.events = nil
+		x.r.say(&turn{id: "m", text: "hello"})
+		x.says(begins, own)
+		is(x, "as before", 1, 0)
+	})
 }
 
 // What comes before a message is asked for when its turn begins: not for one that waits,
