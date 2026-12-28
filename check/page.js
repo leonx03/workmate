@@ -740,5 +740,15 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.waitForFunction(() => location.hash.startsWith('#g/') || location.hash.startsWith('#s/')); await w.waitForFunction(() => location.hash.startsWith('#s/'), null, {timeout: 60000});
   await w.getByText('You said: hello from the prices', {exact: true}).waitFor();
   must(fs.existsSync(`${web}/someone/price-list.git`) && fs.existsSync(linked + '/price-list/.git'), 'a new repository is on the made-up GitHub and in its folder, with a session');
+  // In a folder that is not linked, the window asks first, and opens only the new one.
+  const apart = linked + '/client'; await w.evaluate(at => call('POST', '/app/folder/change', {folder: at, what: 'local', to: 'yes'}), apart);
+  await w.waitForFunction(at => rightsOf(computer(me.id), at)?.local, apart);
+  await w.evaluate(at => go(spotAt('new', me.id, at)), apart); await begin(w, 'New repository'); await w.getByRole('textbox', {name: 'Name', exact: true}).fill('open-one');
+  await w.getByRole('textbox', {name: 'Message'}).fill('hello from the open one'); await w.getByRole('button', {name: 'Create and start', exact: true}).click();
+  await w.getByText('Link only this new folder?').waitFor(); await w.getByText('client/open-one will be, to github.com/someone/open-one.').waitFor(); await shot(w, 'window-link-only-this');
+  must(!fs.existsSync(apart + '/open-one') && !fs.existsSync(`${web}/someone/open-one.git`), 'before the yes nothing is made in a folder that is not linked');
+  await w.getByRole('button', {name: 'Link this one and start'}).click(); await w.waitForFunction(() => location.hash.startsWith('#s/'), null, {timeout: 60000});
+  await w.getByText('You said: hello from the open one', {exact: true}).waitFor();
+  must(await w.evaluate(at => { const f = p => rightsOf(computer(me.id), p); return f(at).local && f(at + '/open-one').onlyFor === 'someone/open-one' && !f(at + '/open-one').local }, apart), 'after it only the new folder is linked, and to that repository alone');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

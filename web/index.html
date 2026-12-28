@@ -215,7 +215,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 /* What a coordinator remembers: the words as they were written. */
 .kept{display:block;width:100%;min-height:44px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.kept small{display:block;font-size:13px;color:var(--dim)}.kept .half{color:var(--hott)}.kept:hover b{text-decoration:underline}.state{margin-top:8px}.said{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
-.hub{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.hub:focus{outline:none}.hub .ops{margin:0}.hub .says{display:grid;gap:6px}.ops.from{align-items:center}.ops.from>.dim{flex:1 1 180px}
+.hub{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.hub:focus{outline:none}.hub .ops{margin:0}.hub .says{display:grid;gap:6px}.hub.asks{border-left-color:var(--z)}.asks ul{margin:0;padding-left:2ch;display:grid;gap:6px}.ops.from{align-items:center}.ops.from>.dim{flex:1 1 180px}
 .found{display:grid}.found .repo{border-top:1px solid var(--line);padding:8px 0;flex-wrap:nowrap}.found .repo .b{flex:none}.found .repo>div:first-child{flex:1 1 0;min-width:0}.hub .go li{padding-left:2ch;text-indent:-2ch}.hub .go li::before{text-indent:0}.hub .go .bad::before{content:"✕"}.hub .go .wait1{color:var(--dim)}.pg textarea[readonly]{color:var(--dim)}.back1{padding:10px 14px;border-left:3px solid var(--z);background:var(--up);font-size:14px;overflow-wrap:anywhere}
 .pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A page that a session made. The bar is always there, so it never passes for Workmate. */
@@ -2960,7 +2960,7 @@ function openNew() {
   // Where a repository from GitHub comes, the folder around that counts for the rules and the place.
   const place = () => list[folder.value], area = () => place() && git.into(), here = () => { const p = place(); return p ? mayWork(p.c, area()) : {} }, bare = !!place() && !place().f;
   let ruled = null; // the folder that the rules were shown for; none until the page is ready
-  const git = hubBox(() => [place()?.c, place()?.f], to => { fresh = {...fresh, c: place().c.id, f: to, get: undefined, by: true}; hold(); inPlace(openNew) }, () => ruled == null ? 0 : ruled !== area() ? moved() : (showRules(), showSend()));
+  const git = hubBox(() => [place()?.c, place()?.f], to => { fresh = {...fresh, c: place().c.id, f: to, get: undefined, by: true}; hold(); inPlace(openNew) }, () => ruled == null ? 0 : (unasked(), ruled !== area()) ? moved() : (showRules(), showSend()));
   const start = () => { const p = place(); return p ? startOf(folderName(p.c, area())) : {} }, begin = () => modelOf(here(), start(), first) || usual(here(), last, first);
   const first = (kind, model) => { const p = place(); return p && seatFor(p.c, area(), spot.place, kind, model) };
   aim = null; const THEN = 'A session can begin', why = place() ? aimAt(place().c.id, place().f, THEN) : '';
@@ -3011,7 +3011,7 @@ function openNew() {
   // What went wrong with a start from GitHub stays there, beside the button.
   const said = el('div', {class: 'bad halt', role: 'alert', hidden: true}), tell = (text, id) => { said.hidden = !text; said.replaceChildren(text, id ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('g/' + id)}, 'Look at it')) : '') };
   const went = (r, to) => { unsure = null; keepPick(to); localStorage.removeItem('draft/new'); localStorage.removeItem('meant'); go((r.session ? 's/' : 'g/') + r.id, true) };
-  const send = el('button', {class: 'b main', onclick: () => startOnce(async () => {
+  const press = yes => startOnce(async () => {
     if (!spot.place) return;
     // Read together, because somebody can choose something else while the files go.
     const p = place(), sure = () => { const no = cannot(p.c.id, p.f, THEN); if (no) throw new Error(no) }; sure();
@@ -3019,10 +3019,11 @@ function openNew() {
     if (git.get()) {
       if (!text.value.trim() && !files.list.length) { text.focus(); return note('Write first what should be done.') }
       const all = {computer: p.c.id, folder: git.target(), get: git.wants(), place: spot.place, role: role.value, ...to, text: text.value}; let id = ''; tell('');
-      try { went(await files.send(async ids => { sure(); const q = namely('/api/arrivals', {...all, files: ids}).body; id = q.id; if (inWindow(p.c)) await sayYes(q, 1); return call('POST', '/api/arrivals', q) }), to) }
+      try { const goes = inWindow(p.c) && await goesOut(all, yes); went(await files.send(async ids => { sure(); const q = namely('/api/arrivals', {...all, files: ids}).body; id = q.id; if (goes) await sayYes(q, 1, goes); return call('POST', '/api/arrivals', q) }), to) }
       catch (e) {
-        if (noAnswer(e)) unsure = {id, text: all.text, n: files.list.length, went: r => { files.empty(); went(r, to) }};
-        tell(noAnswer(e) ? 'There was no answer, so it is not known whether this began. Press once more: it only begins once.' : sentence(e.message), e.arrival); said.scrollIntoView({block: 'nearest'});
+        if (e.asks) return askLocal(e.asks, low, press);
+        if (id && noAnswer(e)) unsure = {id, text: all.text, n: files.list.length, went: r => { files.empty(); went(r, to) }};
+        tell(!id && noAnswer(e) ? 'There was no answer. Nothing began. Try it again.' : noAnswer(e) ? 'There was no answer, so it is not known whether this began. Press once more: it only begins once.' : sentence(e.message), e.arrival); said.scrollIntoView({block: 'nearest'});
       }
       return;
     }
@@ -3030,7 +3031,10 @@ function openNew() {
     const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: text.value, files: ids}) });
     keepPick(to);
     localStorage.removeItem('draft/new'); localStorage.removeItem('meant'); go('s/' + r.id, true);
-  }, send)}, 'Start');
+  }, send);
+  const send = el('button', {class: 'b main', onclick: () => press()}, 'Start'), low = el('div', {}, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)), lowNow = [...low.childNodes];
+  // The question is for what was chosen then.
+  const unasked = () => { if (low.firstChild !== lowNow[0]) low.replaceChildren(...lowNow) };
   const moved = () => { ruled = area(); who.move(here(), begin()); showUsage(); showSpots(); showStart(); showSend() };
   showUsage(); showSpots(); showStart(); showSend(); ruled = area();
   const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c), round = bare && roundBare(place().c);
@@ -3038,7 +3042,7 @@ function openNew() {
   const none = alone() && !computer(me.id).online ? 'No session can start now. The bar on top says why. This page follows by itself.' : state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? state.computers.map(c => `${c.name} is ${notThere(c)}.`).join(' ') + ' Check that the computer is on, has a connection and runs Workmate.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
     el('div', {class: 'pg'}, ...(list.length && (loaded || state.computers.length) ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), folder), ...(why ? [el('div', {class: 'step', role: 'status'}, ...stop ? [stop.title ? el('b', {}, stop.title) : '', el('p', {}, stop.text), stop.open ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: stop.open}, 'Open Settings')) : ''] : [why])] :
-      bare ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known] : [rules, fromWhere, making, git, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, spot]), text, hints, files.row, files.input, about, said, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)] : [el('p', {}, none), free.length && state.computers.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => anew(spotAt('new', free[0].id))}, 'Start without a folder')) : ''])));
+      bare ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known] : [rules, fromWhere, making, git, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, spot]), text, hints, files.row, files.input, about, said, low] : [el('p', {}, none), free.length && state.computers.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => anew(spotAt('new', free[0].id))}, 'Start without a folder')) : ''])));
   if (loaded) stay(fresh.by);
   if (!why && !bare) { git.show(); showRules() }
   for (const k of ['input', 'click']) $('main').querySelector('.pg').addEventListener(k, () => stay(true));
@@ -3048,11 +3052,25 @@ function openNew() {
 // After the press the server keeps the start, and #g/ID is the page of it, on each device.
 // It says how far it is, or what went wrong with the ways on. Once the session is there, that opens.
 const noAnswer = e => !e.status || [408, 502, 503, 504].includes(e.status);
+// goesOut asks the app what such a folder lets go to GitHub. In one that is not linked a person first
+// says yes to exactly that: yes is what they saw. If that is not so any more it throws what to ask.
+async function goesOut({folder, get}, yes) {
+  const goes = await call('GET', `/app/get?folder=${encodeURIComponent(folder)}&repo=${encodeURIComponent(get.repo)}`), key = JSON.stringify([folder, get.repo, !!get.new, !!get.public, goes.local, goes.push, goes.merge]);
+  if (goes.local && yes !== key) throw Object.assign(new Error('Read the question first.'), {asks: {key, folder, get, goes}});
+  return goes;
+}
 // sayYes gives the app the word of its own window. It takes nothing from there without that.
-async function sayYes({id, computer, folder, get}, n) {
-  const goes = await call('GET', `/app/get?folder=${encodeURIComponent(folder)}&repo=${encodeURIComponent(get.repo)}`);
-  if (goes.local) throw new Error(`${base(goes.local)} is not linked to GitHub, and what is in it stays on this computer. Choose another folder.`);
-  await call('POST', '/app/get', {...goes, id, n, computer, folder, repo: get.repo, new: !!get.new, public: !!get.public});
+const sayYes = ({id, computer, folder, get}, n, goes) => call('POST', '/app/get', {...goes, id, n, computer, folder, repo: get.repo, new: !!get.new, public: !!get.public});
+// askLocal is that question, in the place of the buttons that led to it.
+function askLocal({key, folder, get, goes}, slot, yes) {
+  const up = base(goes.local), name = [up, ...folder.slice(goes.local.length).split(/[\\/]/).filter(Boolean)].join('/'), was = [...slot.childNodes], line = t => t && el('li', {}, t);
+  const no = () => { slot.replaceChildren(...was); slot.querySelector('.b.main')?.focus() };
+  const box = el('div', {class: 'step hub asks', role: 'group', 'aria-label': 'Link only this new folder?', tabindex: '-1'}, el('b', {}, 'Link only this new folder?'), el('ul', {}, ...[
+    `${up} is not linked to GitHub. ${name} will be, to github.com/${get.repo}.`, `All that is in the new folder can go there, also what sessions in ${up} put in it.`,
+    goes.push === 'yes' ? `Agents in it may push there: without asking, as ${up} says.` : goes.push === 'ask' ? 'Agents in it may push there: after asking you.' : '',
+    goes.merge ? `Merging into the main branch of ${get.repo} was approved for good before. That counts here too.` : '', `${up} and all else in it stay as they are. This yes is only for this one folder.`].map(line).filter(Boolean)),
+    el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => { no(); yes(key) }}, 'Link this one and start'), el('button', {class: 'b', onclick: no}, 'Cancel')));
+  slot.replaceChildren(box); box.focus({preventScroll: true}); box.scrollIntoView({block: 'nearest'});
 }
 // beganAnyway goes to a start of which the answer was lost, if it turns out to be there and nobody changed the task since.
 let unsure = null; // {id, text, n, went}
@@ -3132,7 +3150,7 @@ function openWay() {
   folder.disabled = !other; folder.value = String(Math.max(0, list.findIndex(p => p.f === fresh.f)));
   const place = () => list[folder.value], area = () => other ? git.into() || place().f : around, here = () => mayWork(c, area());
   let ruled = null;
-  const git = hubBox(() => [c, place()?.f], to => { fresh = {...fresh, f: to, get: {mode: 'list'}}; hold(); inPlace(openWay) }, () => ruled == null ? 0 : ruled !== area() ? moved() : show(),
+  const git = hubBox(() => [c, place()?.f], to => { fresh = {...fresh, f: to, get: {mode: 'list'}}; hold(); inPlace(openWay) }, () => ruled == null ? 0 : (unasked(), ruled !== area()) ? moved() : show(),
     {way: w, cancel: () => { fresh = {...fresh, other: false, get: undefined, f: around, toIn: around}; hold(); inPlace(openWay) }});
   const first = (kind, model) => seatFor(c, area(), spot.place, kind, model), begin = {account: w.account, model: w.model, effort: w.effort};
   const rules = dim(), known = el('div', {}), role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager')); role.value = fresh.role ?? w.role ?? '';
@@ -3157,21 +3175,24 @@ function openWay() {
   if (form && (!held || onWay.filed !== w.n && !held.mine)) bags.set(key, [...theirs(), ...(held || []).filter(x => !x.id)]);
   onWay.filed = w.n;
   const files = form && bag(key, text, () => seeing(here(), who), () => false);
-  const press = (how, b) => startOnce(async () => {
+  const press = (how, b, yes) => startOnce(async () => {
     const says = !['stop', 'leave'].includes(how), mine = onWay; mine.said = null;
     if (says && !text.value.trim() && !files.list.length) { text.focus(); return note('Write first what should be done.') }
     if (how === 'leave' && !confirm(leaves())) return;
+    const to = {id, computer: c.id, folder: how === 'other' ? git.target() : w.folder, get: how === 'other' ? git.wants() : w.get}; let goes = null;
     const say = async ids => {
-      const start = says && {id, computer: c.id, folder: how === 'other' ? git.target() : w.folder, get: how === 'other' ? git.wants() : w.get, place: spot.place, role: role.value, ...pick(who), text: text.value, files: ids};
-      if (inWindow(c) && (how === 'other' || how === 'again' && !w.bare && !last)) await sayYes(start, w.n + 1);
+      const start = says && {...to, place: spot.place, role: role.value, ...pick(who), text: text.value, files: ids};
+      if (goes) await sayYes(to, w.n + 1, goes);
       return call('POST', '/api/arrivals/' + id, {n: w.n, do: how, ...(says && {start})});
     };
     try {
+      if (inWindow(c) && (how === 'other' || how === 'again' && !w.bare && !last)) goes = await goesOut(to, yes);
       const r = says ? await files.send(say) : await say();
       if (says || how === 'leave') { localStorage.removeItem(wayDraft(id)); bags.delete(key); fresh = {}; hold() }
       if (how === 'leave') { onWay = null; go('', true); return note('It is thrown away.') }
       if (r.session) return toSession(id);
     } catch (e) {
+      if (e.asks) return askLocal(e.asks, b.closest('.slot'), key => press(how, b, key));
       if (e.status === 404) mine.gone = true;
       else mine.said = {text: noAnswer(e) ? 'There was no answer, so it is not known whether that was done. This is how it is now.' : sentence(e.message) + (e.status === 409 && !e.arrival ? ' This is how it is now.' : ''), id: e.arrival};
     }
@@ -3192,12 +3213,14 @@ function openWay() {
       waySteps(w, c),
       lost ? el('div', {}, 'So this cannot go on. Copy the task, and throw this away when you do not need it.') : away ? el('div', {}, p ? `${nameUp(c)} is ${notThere(c)}. When it is back you can go on here.` : `${nameUp(c)} is ${notThere(c)}. This goes on by itself when it is back.`) : p ? form ? el('div', {}, last ? 'You can choose another account or model below, and start.' : 'Your task is still in the box below.') : '' : stops ? '' : dim('You can leave this page. It goes on, and the session starts when this is ready.'),
       p && w.window && w.ways.includes('again') && may && !away && !inWindow(c) ? el('div', {}, `To try it again, go to the Workmate window on ${n}.`) : '', may ? '' : dim(`This can be changed in the Workmate window on ${n}, or on a linked phone.`),
-      order.length || lost ? ops(...order.map(x => way(x === 'other' ? 'choose' : x, NAMES[x], x === main)), lost ? copy(() => text.value) : '') : '');
+      order.length || lost ? el('div', {class: 'slot'}, ops(...order.map(x => way(x === 'other' ? 'choose' : x, NAMES[x], x === main)), lost ? copy(() => text.value) : '')) : '');
   };
+  const low = el('div', {class: 'slot'}, ops(form ? el('button', {class: 'b', onclick: files.open}, 'Add files') : '', send || '')), lowNow = [...low.childNodes];
+  const unasked = () => { if (low.firstChild !== lowNow[0]) low.replaceChildren(...lowNow) };
   const m = modelsOf(c, w.account).find(m => m.id === w.model), told = said || problem && {text: problem};
   const alert = told ? el('div', {class: 'bad halt', role: 'alert'}, told.text, told.id ? ops(el('button', {class: 'b', onclick: () => go('g/' + told.id)}, 'Look at it')) : '') : '';
   page(el('label', {}, el('span', {class: 'lb'}, 'Folder'), folder), form ? rules : '', other ? git : step(), other ? '' : alert,
-    ...form ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), spot, text, hints, files.row, files.input, other ? alert : '', ops(el('button', {class: 'b', onclick: files.open}, 'Add files'), send || '')]
+    ...form ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), spot, text, hints, files.row, files.input, other ? alert : '', low]
       : [el('div', {}, el('span', {class: 'lb'}, 'Model'), el('div', {}, [m?.name || w.model, w.effort].filter(Boolean).join(' · '))), text, ...added(w.files || [], id)]);
   if (form) { if (other) git.show(); ruled = area(); spot.show(); show() }
 }
@@ -3423,7 +3446,11 @@ function vpnCard(act) {
 // possible there. Not linked is the ordinary state, so that is a line and never a
 // button. What is in the folder comes in is, the folder around it whose rules
 // count in from, and the one whose repositories it gets in up.
-function withGitHub(x, f, change, is, from, up) {
+function withGitHub(x, f, ...more) {
+  const why = f.local && f.onlyFor && el('div', {class: 'dim sm', role: 'status'}, `This folder was linked to ${f.onlyFor} only, because the one around it is not linked to GitHub. It is closed again: somebody unlinked it, or what is here is not the same folder any more. Look at what is in it before you link it again.`), all = linksAt(x, f, ...more);
+  return why ? [...all.slice(0, 1), why, ...all.slice(1)] : all;
+}
+function linksAt(x, f, change, is, from, up) {
   const here = APP && app && x.id === me.id, now = here && app.repos?.[f.path] || {}, repos = f.repos || [], list = rulesOn(x), names = l => l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0];
   const dim = t => el('div', {class: 'dim sm'}, t), line = (title, ...t) => el('div', {}, el('b', {}, title), ...t.filter(Boolean).map(dim)), ops = (...b) => b.some(Boolean) ? el('div', {class: 'ops'}, ...b.filter(Boolean)) : '';
   const button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text), open = path => button('Open ' + base(path), () => go(spotAt('f', x.id, path)));
