@@ -204,7 +204,13 @@ const Now = "HEAD"
 // branch. For a name the settings of git count, and for HEAD they do not.
 const byName = "\ue338"
 
-func plainly(s string) string { return strings.ReplaceAll(s, byName, "") }
+// elsewhere stands before a > with which PowerShell sends what a program says to
+// another place. Without it that is a part of a word.
+const elsewhere = "\ue339"
+
+var unmarked = strings.NewReplacer(byName, "", elsewhere, "")
+
+func plainly(s string) string { return unmarked.Replace(s) }
 
 // A Switch is a step to another branch. If it is not made there, the name can
 // also be a file.
@@ -262,7 +268,7 @@ func Landings(command string, w Where) (list []Landing) {
 		judged[g.Dir] = true
 		// With -C it is about another folder than where it runs.
 		_, args, _ := p.git()
-		if begin := strings.Join(p.words[:len(p.words)-len(args)], " "); x.anywhere(p) && len(begins) < folders && !slices.Contains(begins, begin) {
+		if begin := strings.Join(p.words[:max(0, len(p.words)-len(args))], " "); x.anywhere(p) && len(begins) < folders && !slices.Contains(begins, begin) {
 			begins = append(begins, begin)
 			for _, p.dir = range x.been {
 				at := g
@@ -318,21 +324,14 @@ func (p program) repo() (does string, args []string, dir string, lost bool) {
 	if p.name() != "git" {
 		return "", nil, dir, lost
 	}
-	also := map[string]string{} // the commands that it makes itself
-	set := func(s string, known bool) {
-		key, value, _ := strings.Cut(s, "=")
-		key = strings.ToLower(key)
+	set := func(s string) {
+		key, _, _ := strings.Cut(strings.ToLower(s), "=")
 		lost = lost || steers.MatchString(key)
-		if name, ok := strings.CutPrefix(key, "alias."); ok {
-			if also[name] = value; !known {
-				also[name] = "$"
-			}
-		}
 	}
 	for args = p.words[1:]; len(args) > 0 && strings.HasPrefix(args[0], "-"); args = args[1:] {
 		lost = lost || strings.HasPrefix(args[0], "--git-dir") || strings.HasPrefix(args[0], "--work-tree")
 		if s, ok := strings.CutPrefix(args[0], "--config-env="); ok {
-			set(s, false)
+			set(s)
 		}
 		if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}, args[0]) && len(args) > 1 {
 			switch args[0] {
@@ -340,7 +339,7 @@ func (p program) repo() (does string, args []string, dir string, lost bool) {
 				lost = lost || dim(dir, args[1])
 				dir = p.to(dir, args[1])
 			case "-c", "--config-env":
-				set(args[1], args[0] == "-c")
+				set(args[1])
 			}
 			args = args[1:]
 		}
@@ -348,17 +347,38 @@ func (p program) repo() (does string, args []string, dir string, lost bool) {
 	if len(args) == 0 {
 		return "", nil, dir, lost
 	}
-	if to, ok := also[strings.ToLower(args[0])]; ok {
-		if strings.ContainsAny(to, "$!") { // it can do anything
-			if strings.Contains(to, "$") || strings.Contains(to, "push") {
-				return "push", nil, dir, true
-			}
-			return "", nil, dir, lost
-		} else if words := strings.Fields(to); len(words) > 0 {
-			args = append(words, args[1:]...)
+	return args[0], args[1:], dir, lost
+}
+
+// ofGit are commands of git. Another meaning that a setting gives them does not count.
+var ofGit = strings.Fields(`push send-pack switch checkout tag branch commit merge worktree add am apply archive bisect blame bundle cat-file cherry cherry-pick clean clone config describe diff
+	fetch for-each-ref format-patch gc grep init log ls-files ls-remote ls-tree merge-base mv notes pull range-diff rebase reflog remote reset restore rev-list rev-parse revert rm
+	shortlog show show-ref sparse-checkout stash status submodule symbolic-ref update-index update-ref version`)
+
+// itsOwn reports whether a word is a command that the program gives git itself.
+func (p program) itsOwn(does string, args []string) bool {
+	return does != "" && !slices.Contains(ofGit, does) && slices.ContainsFunc(p.words[:max(0, len(p.words)-len(args)-1)], func(s string) bool {
+		key, _, _ := strings.Cut(strings.ToLower(strings.TrimPrefix(s, "--config-env=")), "=")
+		return strings.TrimSuffix(key, ".command") == "alias."+strings.ToLower(does)
+	})
+}
+
+// bare gives the words without where PowerShell sends what the program says.
+func (p program) bare() []string {
+	if !slices.ContainsFunc(p.said, func(s string) bool { return strings.Contains(s, elsewhere) }) {
+		return p.said
+	}
+	out := p.said[:1:1]
+	for i := 1; i < len(p.said); i++ {
+		word, _, found := strings.Cut(p.said[i], elsewhere)
+		if !found || len(word) > 1 || word != "" && !strings.Contains("*0123456789", word) {
+			out = append(out, word)
+		}
+		if found && strings.HasSuffix(p.said[i], ">") { // the place is the next word
+			i++
 		}
 	}
-	return args[0], args[1:], dir, lost
+	return out
 }
 
 // steers is a setting of git that can change where a push goes, or that cannot be
@@ -368,8 +388,11 @@ var steers = regexp.MustCompile(`^(?:push|remote|branch|checkout|url|include|inc
 var letters = regexp.MustCompile(`^-[a-zA-Z]+$`)
 
 func (p program) push() (g Landing, ok bool) {
-	p.words = p.said
+	p.words = p.bare()
 	does, args, dir, lost := p.repo()
+	if p.itsOwn(does, args) {
+		does, args = "push", nil
+	}
 	if does != "push" && does != "send-pack" || dry(args) {
 		return g, false
 	}
@@ -816,7 +839,7 @@ func ofText(s string) (repo string, known bool) {
 // A $ stands for what cannot be known.
 type program struct {
 	words []string
-	said  []string // the same, with byName in them
+	said  []string // the same, with byName and elsewhere in them
 	dir   string
 	id    int  // of the spot where it runs
 	sure  bool // it can only be in that folder
@@ -1717,7 +1740,7 @@ func (x *outs) pieces(command string) {
 	end := func() {
 		word()
 		if len(words) > 2 && strings.HasPrefix(words[0], "$") && words[1] == "=" {
-			name, value := strings.ToLower(words[0][1:]), strings.Join(words[2:], " ")
+			name, value := strings.ToLower(words[0][1:]), strings.ReplaceAll(strings.Join(words[2:], " "), elsewhere, "")
 			delete(asked, name)
 			delete(unsure, name)
 			if in.set = append(in.set, name); mixed {
@@ -1929,6 +1952,9 @@ func (x *outs) pieces(command string) {
 				now.WriteByte(c)
 			}
 		default:
+			if c == '>' && x.power && !(x.cmd && i > 0 && command[i-1] == '^') && !strings.HasSuffix(now.String(), ">") {
+				now.WriteString(elsewhere)
+			}
 			mixed = mixed || x.power && (c == ',' || c == '^' && i+1 < len(command) && command[i+1] == '"') // more words than one, or no quote
 			now.WriteByte(c)
 			open = true
@@ -2081,9 +2107,9 @@ func (x *outs) add(words []string) {
 	}
 }
 
-// spoken gives words without byName.
+// spoken gives words without byName and elsewhere.
 func spoken(words []string) []string {
-	if !slices.ContainsFunc(words, func(s string) bool { return strings.Contains(s, byName) }) {
+	if !slices.ContainsFunc(words, func(s string) bool { return strings.ContainsAny(s, byName+elsewhere) }) {
 		return words
 	}
 	words = slices.Clone(words)
@@ -2122,6 +2148,7 @@ func (x *outs) run(p program) {
 
 // follow keeps to which branch git goes, and which tags it makes.
 func (x *outs) follow(p program) {
+	p.words = spoken(p.bare())
 	does, args, dir, lost := p.repo()
 	at := spotted{dir, p.id}
 	if lost {
@@ -2156,7 +2183,6 @@ var (
 	calm = strings.Fields(`--quiet --progress --no-progress --force --discard-changes --merge --no-merge --detach --guess --no-guess --ignore-other-worktrees
 		--no-ignore-other-worktrees --recurse-submodules --no-recurse-submodules --overlay --no-overlay --overwrite-ignore --no-overwrite-ignore --end-of-options`)
 	restores = strings.Fields("--patch --ours --theirs --pathspec-from-file --pathspec-file-nul")
-	redirect = regexp.MustCompile(`^[\d*]?>`)
 )
 
 // stepTo gives the branch that git goes to. An option that is not known here makes that
@@ -2178,10 +2204,6 @@ func stepTo(does string, args []string) (s Switch, ok bool) {
 		case a == "--" && does == "checkout" && i+1 < len(args):
 			i, files = len(args), true
 		case a == "--":
-		case redirect.MatchString(a): // as PowerShell has it
-			if strings.HasSuffix(a, ">") {
-				i++
-			}
 		case a == "-" || !strings.HasPrefix(a, "-"):
 			names = append(names, a)
 		case option == "--create" || option == "--force-create" || option == "--orphan":

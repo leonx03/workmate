@@ -2,6 +2,8 @@ package kinds
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"strings"
 	"testing"
 )
 
@@ -110,7 +112,8 @@ func TestSettingsInACommand(t *testing.T) {
 	}{
 		{true, []string{
 			"git -c push.default=upstream push", "git -c PUSH.Default=upstream push origin x", "git -c remote.pushDefault=fork push", "git -c branch.x.merge=refs/heads/y push", "git -c url.a.insteadOf=b push origin x", "git -c include.path=x push", "git -c includeIf.gitdir:x.path=y push", "git -c alias.p=push push", "git -c user.name=x -c push.default=upstream push",
-			"git -c push.followTags push", "git -c $X push", "git -c $X=y push", "git --config-env=push.default=X push", "git --config-env push.default=X push", "git -c alias.p=push p", "git -c alias.p='push origin x' p", "git -c alias.p='!git push' p", "git --config-env=alias.p=X p",
+			"git -c push.followTags push", "git -c $X push", "git -c $X=y push", "git --config-env=push.default=X push", "git --config-env push.default=X push", "git -c alias.p=push p", "git -c alias.p='push origin x' p", "git -c alias.p='!git push' p", "git --config-env=alias.p=X p", "git --config-env alias.p=X p",
+			"git -c alias.push=status push origin main", "git -c 'alias.push=!ls' push origin main", "git -c alias.p='push origin a b c d' p", "git -c alias.P=push p x", "git -c alias.p=push P", "git -c alias.p.command=push p", "git -c alias.st=status st", "git -c alias.x='!ls' x", "git -c alias.p=b -c alias.b='push origin main' p", "git -c alias.p='--no-pager push origin main' p", "git -c alias.p p",
 			"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream git push", "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream; git push", "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='push.default' GIT_CONFIG_VALUE_0=upstream git push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=x git push",
 			"GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=remote.origin.push GIT_CONFIG_VALUE_1=y git push", "GIT_CONFIG_COUNT=1 git push", "GIT_CONFIG_GLOBAL=x git push", "GIT_CONFIG_PARAMETERS=\"'a.b=c'\" git push origin x", "GIT_CONFIG_SYSTEM=x git push", "GIT_COMMON_DIR=x git push",
 		}},
@@ -138,7 +141,7 @@ func TestSettingsInACommand(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{"git -c push.default=upstream status", "git -c alias.st=status st", "git -c alias.st='status -s' st", "git --config-env=push.default=X log", "git -c alias.x='!ls' x"} {
+	for _, c := range []string{"git -c push.default=upstream status", "git --config-env=push.default=X log", "git -c alias.p='push origin main' status", "git -c alias.status=push status", "git -c alias.p=push log p"} {
 		if list := Landings(c, inShop(false)); len(list) != 0 {
 			t.Errorf("%q: %+v", c, list)
 		}
@@ -180,5 +183,57 @@ func TestTheStepsToABranch(t *testing.T) {
 	}
 	if list := Landings("git -c branch.autoSetupMerge=always switch -c x && git push origin x", inShop(false)); len(list) != 1 || !list[0].Fresh {
 		t.Errorf("a step with settings of its own: %+v", list)
+	}
+}
+
+// Where PowerShell sends what a program says is no part of what it does. Between
+// quotes, and in another shell, it is a word.
+func TestWhereItIsSent(t *testing.T) {
+	for c, want := range map[string]string{
+		"git push 2>&1": "push HEAD", "git push 2>&1 | Out-String": "push HEAD", "git push > out.txt": "push HEAD", "git push *> out.txt": "push HEAD", "git push origin x *> out.txt": "push origin x", "git push origin x 2>$null": "push origin x", "git push origin x 2> $null": "push origin x", "git push origin x >> out.txt": "push origin x", "git push origin x>out.txt": "push origin x",
+		"git push origin main 2>&1": "push origin main", "git push origin main *> out.txt": "push origin main", "git push origin main>out.txt": "push origin main", "git push 2>$null origin main": "push origin main", "git push > out.txt origin main": "push origin main", "git push origin x2>&1": "push origin x2",
+		"git push origin '>x:main'": "push origin main", "git push origin '2>' main": "push origin 2>,main", "git push origin `>x:main": "push origin main", "git switch main 2>$null; git push origin HEAD": "push on main true origin HEAD", "git switch main>out.txt; git push": "push on main true HEAD", "git switch -c y x > $null; git push": "push on y true HEAD",
+		"cmd /c 'git push origin main 2>&1'": "push origin main", "cmd /c 'git push origin ^>x:main'": "push origin main", "$b = git branch --show-current 2>$null; git push origin $b": "push origin HEAD",
+	} {
+		if got := landed(Landings(c, inShop(true)), inShop(true).Dir); got != want {
+			t.Errorf("PowerShell: %q: %q, want %q", c, got, want)
+		}
+	}
+	for c, want := range map[string]string{
+		"git push 2>&1": "push HEAD", "git push origin x > out.txt": "push origin x", "git push origin '>x:main'": "push origin main", "git push origin '>' main": "push origin >,main", "git push origin \\>x:main": "push origin main",
+	} {
+		if got := landed(Landings(c, inShop(false)), inShop(false).Dir); got != want {
+			t.Errorf("%q: %q, want %q", c, got, want)
+		}
+	}
+}
+
+// Whatever a command is, it is read to its end.
+func TestNoCommandStopsTheProgram(t *testing.T) {
+	words := strings.Fields(`git git git git git push push push p st switch checkout tag commit merge branch status log gh pr merge 3 -R me/shop origin fork main x HEAD @ @{-1} - -- + : +x :x x: x:y +HEAD:main heads/x refs/tags/t tags/t refs/ ^x $X $ --output=f +--output=f:x
+		-C -C -c -c ../x web alias.p=push alias.p='push_origin_a_b_c_d' alias.push=status alias.p alias. = push.default=x user.name=x --config-env --config-env=alias.p=X --config-env= --git-dir --git-dir=x --work-tree --namespace -u -d -n -o -b -B -c -Cx -tdirect -t -fBmain --orphan --create= --force-create --conflict --track=inherit --new
+		--delete --tags --all --mirror --repo --repo= --no-follow-tags --follow-tags -a -m -am -l > >> 2> 2>&1 *> >x '>x' '' "" ; ; && || | & ( ) { } $( ) \x60 cd popd env sudo xargs wsl timeout alias g=git g bash sh cmd /c pwsh eval if then fi for in do done GIT_DIR=x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.x A=x`)
+	r := rand.New(rand.NewPCG(3, 38))
+	for i := range 4000 {
+		list := []string{}
+		if i%2 == 0 {
+			list = append(list, "git")
+		}
+		for range 1 + r.IntN(12) {
+			list = append(list, strings.ReplaceAll(words[r.IntN(len(words))], "_", " "))
+		}
+		c := strings.Join(list, " ")
+		func() {
+			defer func() {
+				if why := recover(); why != nil {
+					t.Errorf("%q: %v", c, why)
+				}
+			}()
+			for _, power := range []bool{false, true} {
+				Landings(c, inShop(power))
+				Release(c, inShop(power))
+				AtGitHub(c, inShop(power))
+			}
+		}()
 	}
 }
