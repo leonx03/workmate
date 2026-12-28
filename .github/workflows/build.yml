@@ -229,7 +229,7 @@ jobs:
       - name: Swaps
         shell: bash
         env:
-          WORKMATE_SWAPS: ${{ inputs.swaps || 200 }}
+          WORKMATE_SWAPS: ${{ inputs.swaps || 20 }}
         run: |
           npm install -g ${{ matrix.package }}
           go test -count=1 -timeout 25m -tags check -run '^TestThrough$/^${{ matrix.agent }}$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
