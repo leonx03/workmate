@@ -379,6 +379,15 @@ You set this per account, for example your Claude account. Under **Per model** y
 
 **What came later asks first**, unless a person [chose that agents go on](#how-agents-work-on-a-computer), in every folder or only in the sandbox. Then a new model or account goes on, except in a folder that is only for others. Else a yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
 
+**Only these models.** A folder can be kept for some models. Every other one may not work there, also one that comes out later, one that Workmate does not know, and an account that is added later. The page has no button for it yet.
+
+- It is no right of its own, so an older app keeps to it too: each account is on Never in that folder, the models with a tick have a yes, and no later account may come. The app reads it back from that (`internal/rights/models.go`). A folder where later accounts may still come, or where one account asks first, is not one of these.
+- The window saves it in one step, with one line in the history. A session at work with another model stops, and one with a tick goes on. Who is refused hears which models may.
+- An empty choice, an unknown account and a short name are refused. A model that no account offers any more can keep its tick.
+- Folders inside with rules of their own can go along. One where the same models could work gets the choice whole. Any other one only loses what has no tick. If they do not go along, one still follows this folder for each account that has no rule there. It gets no tick by that, so that account cannot work there.
+- **Every model** gives the accounts with a tick all their models again. An account where each of those asked first keeps asking. The others stay on Never, and later ones still may not come.
+- On other computers with the folder only what was taken away counts. A tick gives no model more there: if it asked first or was on Never on that computer, nothing can work there until a person ticks it in the window of that one. Every model takes nothing away, so nothing of it goes there.
+
 **A turn keeps its account and model.** The rights of a session follow the account and model of the turn at work. A message for another model waits for that turn, and the rights change when its own turn begins, by the rules of that moment. A message for another account is refused while an agent is at work, and then nothing changes. One at rest is ended first.
 
 **Subagents get no other model.** Claude Code gives each subagent the model of the session, whatever is asked for it, and does not go to another model by itself when one refuses. Codex cannot hold its subagents to a model, so there they are off. One small thing is left: Claude Code can let the smallest model of the same account summarize a web page or make a title. If a whole provider has to stay out, set the account to never.

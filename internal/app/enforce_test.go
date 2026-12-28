@@ -145,3 +145,51 @@ func TestANoForAnAccountEndsItsSessions(t *testing.T) {
 		}
 	}
 }
+
+// A session at work with a model that loses its tick stops, also in a folder inside.
+// One with a tick goes on.
+func TestOnlyTheseModelsStopsTheOthers(t *testing.T) {
+	m := newMemoryTest(t, 64<<30)
+	twoModels(m.App, "default")
+	dir := m.cfg.Folders[0].Path
+	inner := folder(t, dir, "inner")
+	who := map[string]wire.Rule{"default": {}}
+	m.keep(func(c *Config) {
+		c.Folders = []wire.Folder{{Path: dir, Sandbox: true, Direct: true, Who: who}, {Path: inner, Sandbox: true, Direct: true, Who: who, Set: map[string][]string{"default": {wire.Who}}}}
+	})
+	at := map[string]struct{ in, model string }{"big": {dir, "big"}, "small": {dir, "small"}, "inner-big": {inner, "big"}, "inner-small": {inner, "small"}}
+	say := func(session, text string) {
+		x := at[session]
+		m.prepare(t.Context(), wire.Command{Session: session, Folder: x.in, Account: "default", Model: x.model, Place: wire.Direct, Text: text},
+			agent.Job{Session: session, Folder: x.in, Account: m.cfg.Accounts[0], Model: x.model})
+	}
+	for session := range at {
+		say(session, "think")
+	}
+	m.until("all are at work", func() bool { return m.opt.Agent.Busy() == 4 && len(m.preparing()) == 0 })
+	onlyModels(t, m.App, map[string]any{"folder": dir, "picks": map[string][]string{"default": {"big-1"}}, "inside": true})
+	write := func(session string) string {
+		return m.decide(session, agent.Action{What: wire.Write, Paths: []string{filepath.Join(at[session].in, "x.txt")}})
+	}
+	if write("small") != wire.No || write("inner-small") != wire.No || write("big") == wire.No || write("inner-big") == wire.No {
+		t.Error("the choice does not count at once, or for the wrong session")
+	}
+	m.until("two have stopped", func() bool { return m.has("small", wire.Stopped) && m.has("inner-small", wire.Stopped) })
+	for _, session := range []string{"big", "inner-big"} {
+		if m.has(session, wire.Stopped) || !m.opt.Agent.Working(session) {
+			t.Errorf("%s has a tick and stopped", session)
+		}
+	}
+	if n, why := m.count("small", wire.Stopped); n != 1 || !strings.Contains(why, "big-1") {
+		t.Errorf("%d times: %s", n, why)
+	}
+	// It does not begin again either, and goes on with a model that may.
+	say("small", "hello")
+	m.until("a message is refused", func() bool { return m.count1("small", wire.Stopped) == 2 })
+	if m.has("small", wire.Done) {
+		t.Error("it went on without a tick")
+	}
+	at["small"] = struct{ in, model string }{dir, "big"}
+	say("small", "hello")
+	m.until("it goes on with another model", func() bool { return m.has("small", wire.Done) })
+}
