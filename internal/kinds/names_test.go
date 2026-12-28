@@ -213,13 +213,19 @@ func TestNoCommandStopsTheProgram(t *testing.T) {
 	words := strings.Fields(`git git git git git push push push p st switch checkout tag commit merge branch status log gh pr merge 3 -R me/shop origin fork main x HEAD @ @{-1} - -- + : +x :x x: x:y +HEAD:main heads/x refs/tags/t tags/t refs/ ^x $X $ --output=f +--output=f:x
 		-C -C -c -c ../x web alias.p=push alias.p='push_origin_a_b_c_d' alias.push=status alias.p alias. = push.default=x user.name=x --config-env --config-env=alias.p=X --config-env= --git-dir --git-dir=x --work-tree --namespace -u -d -n -o -b -B -c -Cx -tdirect -t -fBmain --orphan --create= --force-create --conflict --track=inherit --new
 		--delete --tags --all --mirror --repo --repo= --no-follow-tags --follow-tags -a -m -am -l > >> 2> 2>&1 *> >x '>x' '' "" ; ; && || | & ( ) { } $( ) \x60 cd popd env sudo xargs wsl timeout alias g=git g bash sh cmd /c pwsh eval if then fi for in do done GIT_DIR=x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.x A=x`)
+	begins := []string{"-c alias.p=push", "-c alias.p='push origin a b c d'", "-c 'alias.p=!git push'", "-c alias.push=status", "-c alias.push='status a b c d'", "-c user.name=x", "-c push.default=x", "--config-env alias.p=X", "--config-env=alias.p=X", "-c alias.p", "-c", "-C ../x", "-C", "--git-dir=x", "--git-dir", "--no-pager"}
+	does := []string{"p", "p", "push", "push", "send-pack", "switch", "checkout", "tag", "status", "st"}
 	r := rand.New(rand.NewPCG(3, 38))
 	for i := range 4000 {
-		list := []string{}
-		if i%2 == 0 {
-			list = append(list, "git")
+		list, most := []string{}, 12
+		if i%2 == 0 { // what stands before the command of git, that, and a few words
+			list, most = append(list, "git"), 4
+			for range r.IntN(3) {
+				list = append(list, begins[r.IntN(len(begins))])
+			}
+			list = append(list, does[r.IntN(len(does))])
 		}
-		for range 1 + r.IntN(12) {
+		for range r.IntN(most) {
 			list = append(list, strings.ReplaceAll(words[r.IntN(len(words))], "_", " "))
 		}
 		c := strings.Join(list, " ")
