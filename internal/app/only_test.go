@@ -213,6 +213,116 @@ func TestAShortNameTakesNoKeptFolderAlong(t *testing.T) {
 	}
 }
 
+// keptRepos links two repositories to a folder, with the clone of me/shop kept for some
+// models. Inside a second folder, that is kept itself and has me/site, is an open one.
+func keptRepos(t *testing.T, a *App, home string) (dir, open string) {
+	t.Helper()
+	withGitHub(t, a, home, "me/shop", "me/site")
+	dir, shut := folder(t, home, "work"), folder(t, home, "shut")
+	open = folder(t, shut, "open")
+	shop := filepath.Join(dir, "shop")
+	for _, f := range []string{dir, shut, open} {
+		if rights.Find(a.Config().Folders, f) == nil {
+			if err := a.LinkFolder(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	let(t, a, link(dir, "me/shop", wire.Yes), link(dir, "me/site", wire.Yes), link(shut, "me/site", wire.Yes))
+	a.getRepos(t.Context())
+	if err := a.LinkFolder(shop); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "opus"}, {ID: "big", Real: "big-1"}}}
+	a.mu.Unlock()
+	a.keep(func(c *Config) {
+		c.Folders = rights.Clone(c.Folders)
+		for i := range c.Folders {
+			f := &c.Folders[i]
+			f.Sandbox, f.Direct = true, true
+			f.Who["c"] = wire.Rule{Use: wire.Yes, Write: wire.Yes, Run: wire.Yes}
+			delete(f.Models, "c")
+			delete(f.Known, "c")
+			if f.Path == shop || f.Path == shut {
+				f.Who["c"] = wire.Rule{Use: wire.No, Write: wire.Yes, Run: wire.Yes}
+				f.Models["c"] = map[string]string{"opus": wire.Yes, "big-1": wire.Yes}
+			}
+		}
+	})
+	return dir, open
+}
+
+// A linked repository that is kept for some models does not come along under a short name,
+// and neither do those of a kept folder around the one of the session.
+func TestAShortNameGetsNoKeptRepository(t *testing.T) {
+	a, home := newApp(t)
+	dir, open := keptRepos(t, a, home)
+	for _, x := range []struct{ session, folder, real, want string }{
+		{"shortwork1", dir, "opus", "me/site"},
+		{"fullywork1", dir, "big-1", "me/shop me/site"},
+		{"shortopen1", open, "opus", ""},
+		{"fullyopen1", open, "big-1", "me/site"},
+	} {
+		a.works.change(x.session, func(w *work) {
+			w.Folder, w.Account, w.Place, w.Model, w.Real = x.folder, "c", wire.Direct, x.real, x.real
+		})
+		top, err := a.place(t.Context(), wire.Command{Session: x.session, Folder: x.folder, Account: "c", Model: x.real, Place: wire.Direct})
+		if err != nil {
+			t.Errorf("%s: %v", x.session, err)
+			continue
+		}
+		got := []string{}
+		for _, name := range []string{"shop", "site"} { // what is on the disk counts
+			if b, err := os.ReadFile(filepath.Join(top, name, "is.txt")); err == nil {
+				got = append(got, string(b))
+			}
+		}
+		if s := strings.Join(got, " "); s != x.want || len(a.works.get(x.session).Copies) != len(got) {
+			t.Errorf("%s has %q in its copy, want %q", x.session, s, x.want)
+		}
+	}
+}
+
+// The same for what goes into a sandbox.
+func TestAShortNameTakesNoKeptRepositoryIntoTheSandbox(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("agent")
+	dir, open := keptRepos(t, d.App, filepath.Dir(d.cfg.Folders[0].Path))
+	d.keep(func(c *Config) {
+		c.Accounts = slices.Clone(c.Accounts)
+		c.Accounts[0].Sandbox = true
+	})
+	for _, x := range []struct{ session, folder, model, want string }{
+		{"shortwork1", dir, "opus", "work/site"},
+		{"fullywork1", dir, "big", "work/shop work/site"},
+		{"shortopen1", open, "opus", ""},
+		{"fullyopen1", open, "big", "open/site"},
+	} {
+		before := len(d.calls())
+		d.prepare(t.Context(), wire.Command{Session: x.session, Folder: x.folder, Account: "c", Model: x.model, Place: wire.Sandbox, Text: "hello"},
+			agent.Job{Session: x.session, Folder: x.folder, Account: d.Config().Accounts[0], Model: x.model})
+		d.until(x.session+" ends", func() bool { return d.has(x.session, wire.Done) || d.has(x.session, wire.Stopped) })
+		d.works.pending.Wait()
+		if d.has(x.session, wire.Stopped) {
+			t.Errorf("%s: %s", x.session, d.stopped(x.session))
+		}
+		got := []string{}
+		for line := range strings.Lines(d.calls()[before:]) {
+			if _, in, ok := strings.Cut(line, "/opt/box/take-in "); ok {
+				got = append(got, strings.Fields(in)[0])
+			}
+		}
+		slices.Sort(got)
+		if s := strings.Join(got, " "); s != x.want || len(d.works.get(x.session).Copies) != len(got) {
+			t.Errorf("%s took %q into its sandbox, want %q", x.session, s, x.want)
+		}
+		if d.works.get(x.session).Box == "" {
+			t.Errorf("%s has no sandbox", x.session)
+		}
+	}
+}
+
 // On another computer a short name can mean another model than here. What the computer
 // of the session says counts, and without that such a name opens nothing.
 func TestAnotherComputerDoesNotTrustAShortName(t *testing.T) {
