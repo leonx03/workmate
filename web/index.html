@@ -2801,7 +2801,7 @@ function spotBox(at, account, changed) {
 // only stands in hub, for as long as such a page is open.
 let hub = null; // {c, all, one, list, text}: of one computer, with answers of GET /api/repos
 let hubNews = () => {}; // the open page looks again at what it knows
-let sentTo = null; // {c, f, repo}: a repository that was there already, so its folder was chosen
+let wentTo = null; // {c, f, repo}: a repository that was there already, so its folder was chosen
 async function askHub(c, folder, repo = '') {
   if (hub?.c !== c.id) hub = {c: c.id, one: {}, list: []};
   const mine = hub, put = x => { if (repo) mine.one[repo.toLowerCase()] = x; else { mine.all = x; mine.list = x.repos || [] } };
@@ -2855,7 +2855,7 @@ function hubBox(at, folder, changed, {way, cancel} = {}) {
   // What the start that chooses again has on its way itself is not in the way of it.
   const hereIn = (from, name) => way && name.toLowerCase() === way.get.repo.toLowerCase() && from.coming?.includes(name.toLowerCase()) ? {} : ({at: from.here?.[name.toLowerCase()], coming: from.coming?.includes(name.toLowerCase())});
   const lookAt = repo => { const x = comings().find(x => x.computer === at()[0].id && x.get.repo.toLowerCase() === repo.toLowerCase()); return x ? button('Look at it', () => go('g/' + x.id), {'aria-label': 'Look at it: ' + repo}) : '' };
-  const goThere = (repo, path) => { sentTo = {c: at()[0].id, f: path, repo}; folder(path) };
+  const goThere = (repo, path) => { wentTo = {c: at()[0].id, f: path, repo}; folder(path) };
   const comes = () => {
     const [c, f] = at(), n = name() || '…', up = rules();
     return el('div', {}, `It comes in ${placeName(c, join(into, n))}, `, heldBack(up) ? `linked as the only one there: ${base(up.path)} is not linked to GitHub, so Workmate asks you first.` : `linked at once, and follows the rules of ${base(up?.path || into)}.`,
@@ -2919,7 +2919,7 @@ function hubBox(at, folder, changed, {way, cancel} = {}) {
   box.get = get; box.into = () => get() && into || at()[1]; box.target = target;
   box.show = () => {
     const [c, f] = at(), g = get(); into = f ? homeFor(c, f) : ''; soft = () => {};
-    const no = g && stop(), sent = sentTo && sentTo.c === c?.id && sentTo.f === f && !g && `${sentTo.repo} is in Workmate already. The session starts in its folder, ${placeName(c, f)}.`;
+    const no = g && stop(), sent = wentTo && wentTo.c === c?.id && wentTo.f === f && !g && `${wentTo.repo} is in Workmate already. The session starts in its folder, ${placeName(c, f)}.`;
     box.replaceChildren(!g ? sent ? el('div', {class: 'back1', role: 'status'}, sent) : '' : no ? step('', el('div', {}, no), ops(quit())) : g.mode === 'got' ? chosen(g) : list(g));
   };
   // news draws it again, but not a field that somebody types in.
@@ -2930,7 +2930,7 @@ function hubBox(at, folder, changed, {way, cancel} = {}) {
     if (mine && !box.contains(document.activeElement)) ([...box.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent) === key) || matchMedia('(pointer:fine)').matches && box.querySelector('input') || box.querySelector('.step'))?.focus({preventScroll: true});
   };
   // begins opens it, and offer says in one line that an older app cannot.
-  box.begins = button('From GitHub', () => { const [c] = at(); sentTo = null; if (c.gets && mayGet(c)) hub = null; set({mode: 'list'}) });
+  box.begins = button('From GitHub', () => { const [c] = at(); wentTo = null; if (c.gets && mayGet(c)) hub = null; set({mode: 'list'}) });
   box.offer = () => { const [c, f] = at(), old = !!c && !c.gets; into = f ? homeFor(c, f) : ''; box.begins.hidden = old; return old ? 'From GitHub: ' + tooOld(c).replace('U', 'u') : '' };
   // ready says that all is chosen that a start needs.
   box.ready = () => {
@@ -4559,7 +4559,7 @@ function draw() {
   if (changed && PHONE.matches && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() }
   if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
-  view = v; if (changed) { hub = sentTo = null; known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
+  view = v; if (changed) { hub = wentTo = null; known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
   if (changed) arrive();
   if ((returns || !begun) && !SUBS.test(v)) unstamp();
   begun = true;
