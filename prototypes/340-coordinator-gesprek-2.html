@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Prototype: the conversation with a coordinator</title>
+<!-- A prototype with made-up words, to choose from. It is no code of the app and is thrown away later. -->
+<style>/* ---- The style of the app, copied from web/index.html ---- */
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
+/* One left edge, one width for what you read, one step in. In rem, so small text lines up with the rest. */
+--edge:16px;--w:44rem;--in:1.1rem}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;
+display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,h3,h4,p,ul,ol,pre,blockquote{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
+a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.cmd{gap:1.5ch;max-width:100%}.cmd .sm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none;overflow-wrap:anywhere}
+/* An update of Workmate: one line above everything, and what it waits for under that. The conversation keeps at least half of the screen. */
+#upd{flex:none;font-size:14px;border-bottom:1px solid var(--line)}#upd>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:44px;padding:0 var(--edge);white-space:nowrap;background:var(--up)}#upd>button::before{content:"▸"}#upd>[aria-expanded=true]::before{content:"▾"}
+#upd>button b,#upd>button time{flex:none}#upd>button span{overflow:hidden;text-overflow:ellipsis}#upd>button time{margin-left:auto}#upd.asks>button{background:var(--hot);color:var(--on)}#upd.wrong>button b{color:var(--hott)}
+#updin{display:flex;flex-direction:column;max-height:min(46vh,460px);padding:10px 0}#updin>p,#updin>.ops{flex:none;padding:0 var(--edge)}#updin>p{max-width:calc(var(--w) + 2*var(--edge))}#updwho{overflow-y:auto;margin-top:6px;border:solid var(--line);border-width:1px 0}#updwho:empty{display:none}
+#updwho .row{min-height:44px}#updwho .row:not(:first-child){border-top:1px solid var(--line)}#updwho .row small{white-space:normal;overflow-wrap:anywhere}.waited{padding:0 var(--edge) 10px calc(var(--edge) + var(--in));max-width:calc(var(--w) + 2*var(--edge));overflow-wrap:anywhere}.waited>:first-child{display:flex;gap:1.2ch}.waited time{color:var(--dim)}.waited .most{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#body{flex:1;display:flex;min-height:0}
+#side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#list,#in,#crew{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.gone b{color:var(--dim)}.awaynote{flex:none;margin:12px var(--edge) 8px;padding:10px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.prs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 1.5ch;font-size:13px}.prs:empty{display:none}.pr{color:var(--dim);text-decoration:none}.pr::before{content:"◌ "}
+.pr.approved{color:var(--ink);font-weight:650}.pr.approved::before{content:"✓ "}.pr.changes{color:var(--hott);font-weight:650}.pr.changes::before{content:"± "}.pr.merged::before{content:"● "}.pr.closed::before{content:"✕ "}
+#head .prs{flex-flow:column;gap:0;padding:6px var(--edge);border-bottom:1px solid var(--line);max-height:132px;overflow-y:auto}#head .prs:empty{display:none}#head .pr{display:flex;gap:1ch;align-items:center;flex:none;min-height:44px}@media(pointer:fine){#head .pr{min-height:28px}}#head .pr:hover{text-decoration:underline}#head .pr b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head .pr span{white-space:nowrap;flex:none}
+/* A pull request that goes in by itself, with the button that stops it. */
+.land{display:flex;align-items:center;gap:12px;flex:none}.land>:first-child{flex:1 1 0;min-width:0}.land .b{flex:none;padding:0 10px;font-size:13px}@media(pointer:fine){.land .b{min-height:28px}}.pc>.land{padding:4px var(--edge) 4px 0}.pc>.land .runs{padding-right:0}.runs>.whole:last-child{white-space:normal}
+#head .land{padding-block:3px}#head .land .pr{flex:1 1 0}#head .land .pr span{white-space:normal;flex:0 1 auto}#head .land .pr b{flex:1 1 0}
+#head .tasks{border-bottom:1px solid var(--line);padding:0 var(--edge)}#head .tasks summary{min-height:44px;padding:6px 0;flex-wrap:wrap}#head .tasks summary>b{flex:none;font-weight:650}.tasks summary>span{flex:1;width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tasks time{flex:none;white-space:nowrap}
+/* One part for each task. What is done is full, what is to do is open, and the one of now is higher. */
+.parts{flex:1 0 100%;display:flex;align-items:center;gap:3px;height:12px}.parts i{flex:1;max-width:64px;height:6px;border:1px solid var(--dim)}.parts .done{background:var(--dim)}.parts .busy{height:12px;background:var(--z);border-color:var(--ink)}.parts .stuck{height:12px;background:var(--hot);border-color:var(--ink)}.tasks .busy>div{font-weight:650}.tasks .busy .dim{font-weight:400}
+.tasks ol{list-style:none;margin:0 0 10px;padding:0;max-height:38vh;overflow-y:auto;font-size:13px;max-width:var(--w)}.tasks li{display:flex;gap:1ch;padding:4px 0;overflow-wrap:anywhere}.tasks li .g{width:1ch;flex:none}.tasks .stuck .g{color:var(--hott);font-weight:700}
+.foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
+.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
+/* What the session does now, above the message box: at work, waiting for you, or done. */
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
+.how{flex:1 0 100%}.other{margin-top:12px}.starts{display:flex;margin:0 var(--edge) 8px;flex:none}.starts .b{flex:1;justify-content:center}.now span{overflow:hidden;text-overflow:ellipsis}.now time{flex:none}.now time:last-child{margin-left:auto;padding-left:1.2ch}.now .dur:empty{display:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}
+.now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}.now.waits::before{content:"○"}
+.head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+/* The sign lines up with the edge; the area to tap is larger. */
+.head .i{margin:0 -14px}.head .i+.i{margin-left:-10px}
+.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.upto{min-height:44px;flex:none;border-bottom:1px solid var(--line);font-size:14px}
+.seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
+.seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
+.seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
+.seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+/* The scrollbar stands in the margin, so the text ends where the message box does. */
+@media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}#log::-webkit-scrollbar-thumb:hover{background:var(--dim)}}
+#log>*{margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.a>*+*,.a li>*+*,.a blockquote>*+*{margin-top:12px}.a>*+h3,.a>*+h4{margin-top:22px}.a p{white-space:pre-wrap}.a h3,.a h4{font-size:15px;line-height:1.4}.a h3{font-size:18px}
+.a ul,.a ol{padding-left:var(--in)}.a li+li,.a li>ul,.a li>ol{margin-top:4px}.a ::marker{color:var(--dim)}.a blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--dim)}.a hr{width:100%;border:0;border-top:1px solid var(--line);margin:18px 0}
+.cp{display:flex;align-items:flex-start;background:var(--side);border-left:3px solid var(--line)}.cp pre{flex:1;padding:8px 12px;overflow-x:auto;font:inherit;font-size:13px;tab-size:4}
+/* Beside the code, never over it, and as wide for each word it says. */
+.cp button{flex:none;width:calc(6ch + 24px);min-height:36px;text-align:center;font-size:13px;color:var(--dim);user-select:none;-webkit-user-select:none}.cp button:hover{background:var(--up);color:var(--ink)}.cp pre:empty+button{visibility:hidden}@media(pointer:coarse){.cp pre{padding-block:12px}.cp button{min-height:44px}}
+#told{position:fixed;top:0;left:0;clip-path:inset(50%);pointer-events:none}
+.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.a a{color:inherit;text-underline-offset:3px;unicode-bidi:isolate}.a a:hover{background:var(--up)}
+.tb{overflow-x:auto}.tb table{border-collapse:collapse;font-size:14px;line-height:1.45;overflow-wrap:break-word}.tb th,.tb td{padding:7px 18px 7px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap}.tb th{border-color:var(--ink)}.tb .num{text-align:right;white-space:nowrap}.tb :last-child{padding-right:0}
+#log>.ln+.ln,#log>.late{margin-top:-14px}.r.spin::before{width:1ch}
+.ln>button{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button,.end{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.given .o{white-space:normal;overflow-wrap:anywhere;padding:6px 0}
+.left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
+/* A turn that waits for a usage limit: why, until when, and what a person can do. Its raw error is not shown. */
+.wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait>[role=alert]{scroll-margin-bottom:22px}.wait .ops .b{max-width:100%;padding-block:6px;overflow-wrap:anywhere}#log>.raw{display:none}
+/* A message that was not carried out: what happened, and what a person can do. */
+.fell p{margin:0;font-size:13px;color:var(--dim)}.fell [role=alert]{margin-top:8px;color:var(--hott)}
+.ln.went>button{grid-template-columns:22px minmax(0,1fr) auto;padding-block:6px}.ln.went>button>:nth-child(2){max-width:none;white-space:normal}
+.bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
+.end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}
+.ask .because{margin:6px 0 0;overflow-wrap:anywhere}
+.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
+.ask pre.first{max-height:30vh}
+.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.later .b{overflow-wrap:anywhere}.hours{display:inline-flex;align-items:center;gap:8px}.ask .hours input{width:5em;height:44px;margin:0;padding:0 10px;background:none;color:inherit;border:1.5px solid var(--on)}.mode p{margin:8px 0 12px}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ops[hidden]{display:none}.halt{overflow-wrap:anywhere}.halt b{font-weight:inherit}.halt p{margin:4px 0 0}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.odd{background:var(--hot);color:var(--on)}
+.cmp{display:flex;flex-wrap:wrap;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
+.cmp:focus-within{border-color:var(--ink)}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px;white-space:normal}dialog h2{margin:14px 0 10px var(--in);overflow-wrap:anywhere}dialog p{margin:0 0 8px var(--in)}.put h2,.put p,dialog.put .ops{margin-left:0}dialog::backdrop{background:#0009}
+summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;list-style:none}summary::before{content:"▸";width:1ch}[open]>summary::before{content:"▾"}summary::-webkit-details-marker{display:none}summary>b{flex:1}
+.chat{position:relative;display:inline-block;width:17px;height:12px;border:1.5px solid;margin-bottom:4px;flex:none}.chat::after{content:"";position:absolute;left:2px;top:100%;border:solid;border-width:5px 5px 0 0;border-color:currentcolor #0000}.chat.on{background:currentcolor}
+/* Two sidebars: the folders, and what is in the one that is open. The threads of a coordinator stand on the right. Each folds to a strip. */
+#sub{width:340px;flex:none;background:var(--bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#threads{width:320px;flex:none;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}#threads>.head{padding:0 4px 0 0;gap:0}#threads>.head .fold{margin:0}.row.lead{flex:1;min-height:56px}
+#side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}#side:not(.thin) .foot:has(#up:not([hidden])){flex-wrap:wrap}#side:not(.thin) #up{flex:1 0 100%}
+#side>.head{padding-right:4px}#side>.head .i{margin:0}
+/* The second column is one folder: where it is, who leads it, its sessions, and what is in it. */
+#sub>.loc{display:block;padding:0;min-height:0}.where{display:flex;align-items:flex-start;padding:0 4px 0 var(--edge)}.where .fold{margin:0;height:36px}
+.path{display:flex;flex:1;font-size:13px;color:var(--dim)}.path>*{line-height:36px;white-space:nowrap}.path button{flex:0 1000000 auto;min-width:2.4ch;overflow:hidden;text-overflow:ellipsis}.path .short{flex-shrink:0}.path .near{flex-shrink:100}.path button:first-child{flex-shrink:1}.path i{flex:none;padding:0 .7ch;font-style:normal}.path.deep i{padding:0 .2ch}.path.most{flex-wrap:wrap;row-gap:8px}.path button:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.here{display:flex;align-items:center;min-height:48px;padding:0 4px 6px var(--edge)}#sub .here h2{font-size:18px;line-height:1.3;white-space:normal;overflow:visible;overflow-wrap:anywhere}#sub .here .i{margin:0}#sub .here .up{margin-left:-14px}
+#in{display:flex;flex-direction:column}#in>*{flex:none}#in>:empty{display:none}#in .boss{margin:14px 12px 0;width:calc(100% - 24px);padding:8px 12px}.boss>.st{align-self:baseline}
+.part{padding-block:14px 8px}.ph{display:flex;align-items:center;gap:1ch;min-height:44px;padding:0 var(--edge)}.ph h3{font-size:15px;line-height:1.4}.ph .b{margin-left:auto;min-height:36px;padding:0 12px;font-size:13px}#in .part>.none{padding-block:4px 12px}
+/* What is in the folder lies on the ground of the first column: another surface, no other colour. */
+#in>.dirs{flex:1 0 auto;margin-top:14px;padding-bottom:16px;background:var(--side);border-top:1px solid var(--line)}#in>:empty+.dirs{margin-top:0;border-top:0}
+@media(max-width:700px),(pointer:coarse){.path>*{line-height:44px}.where .fold{height:44px}.ph .b{min-height:44px}}
+#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
+#crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
+/* In a sidebar a title gets two lines before it is cut off. */
+#in .row b,.job b,.pc>.row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.cap{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:36px;padding:6px var(--edge) 0;font-size:13px;font-weight:400;color:var(--dim)}.cap span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Which folder holds what is open. */
+.row.in,:is(#sub,#threads) .row[aria-current=true]{box-shadow:inset 4px 0 var(--z)}:is(#sub,#threads) .row[aria-current=true]{background:var(--up);color:var(--ink)}:is(#sub,#threads) .row[aria-current=true] small,:is(#sub,#threads) .row[aria-current=true] .st:not(.running){color:var(--dim)}
+.rule{border-top:1px solid var(--line);margin-top:10px}
+/* Who works under a session: a sign, what it is for and how long; under that what it does now. */
+.job{grid-template-columns:24px minmax(0,1fr) auto;gap:0;padding-block:7px;min-height:44px}.job>.st{justify-self:start}.job>.st::before{margin:0}.job>.st.asking{padding:0 4px}.job>time{font-size:13px;color:var(--dim);white-space:nowrap;padding-left:10px}
+.job>small,.job>.prs{grid-column:2/-1}.job>small{display:flex;gap:1ch;align-items:baseline}.job>small>span{overflow:hidden;text-overflow:ellipsis}.job>small>time{flex:none;margin-left:auto}.job .chat{width:12px;height:9px;border-width:1px;margin:0 0 3px}.job .chat::after{border-width:3px 3px 0 0}
+.job.past b{color:var(--dim);font-weight:400}.only{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:8px var(--edge) 14px;flex:none}.only p{flex:1 1 24ch;margin:0}
+.subs .row{padding-inline:0}.subs .rows{max-height:38vh;overflow-y:auto}.subs summary{min-height:44px;font-size:14px}.subs summary>b{font-weight:650}
+.row.job>.is{grid-column:2}.job>.whole{white-space:normal;overflow-wrap:anywhere}
+/* One piece of work: what it is, how far it is, its pull requests, and who works on it. */
+.pc{padding:4px 0}.pc+.pc{border-top:1px solid var(--line)}.pc>.row{padding-block:3px}@media(pointer:fine){.pc>.row{min-height:0}}@media(pointer:coarse){.pc>.row{min-height:44px}}
+.track{display:flex;gap:3px;padding:2px var(--edge) 3px}.track span{flex:1 1 auto;text-align:center;font-size:13px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.track .done{background:var(--up);color:var(--ink)}.track .at{background:var(--up);border-color:var(--ink);color:var(--ink);font-weight:700}.track .go{background-color:var(--z);color:var(--on)}.track .you{background-color:var(--hot);color:var(--on)}
+/* Stripes: only the coordinator said it. */
+.track .said{background-image:repeating-linear-gradient(135deg,var(--line) 0 2px,#0000 2px 7px)}.track .said:is(.go,.you){background-image:repeating-linear-gradient(135deg,#0002 0 2px,#0000 2px 7px)}
+.runs{display:flex;gap:1ch;padding:0 var(--edge) 3px;font-size:13px;color:var(--dim)}.runs .st{flex:none}.runs .st::before{margin:0}.runs>:not(:last-child){flex:none}.runs>:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.runs>.pr{white-space:normal}
+/* What is in a folder stands a step in under it. */
+.fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+/* A folder with a coordinator is heavier, and does not open like the others. */
+.fo.quiet b{font-weight:400;color:var(--dim)}#list .fo.quiet[aria-current=true] b{color:var(--ink)}
+/* A computer: its name with a line above it, and its folders a step in under it. */
+.row.fo.dev b{font-weight:700;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}.fo.dev small{white-space:normal}.fo.dev~.fo.dev{border-top:1.5px solid var(--line);margin-top:14px;padding-top:12px}#list .cap{padding-left:calc(var(--edge) + var(--deep,0rem))}#list .awaynote{margin-top:14px}
+.fo.lead{width:calc(100% - 24px - var(--deep,0rem));margin:6px 12px 6px calc(12px + var(--deep,0rem));padding:8px 10px;border:2px solid var(--ink);background:var(--bg);min-height:60px}.fo.lead b{font-weight:700}.fo.lead .chat{width:14px;height:10px;margin:0 1ch 3px 0}.fo.lead:hover,#list .fo.lead[aria-current=true]{background:var(--up)}
+/* Folded: letters for the folders, a name on its side for the rest. */
+#side.thin{width:60px}#sub.thin,#threads.thin{width:48px;background:var(--side)}#side.thin>.head{padding:0;justify-content:center}#side.thin h2,#side.thin .foot span:not(.st){display:none}#sub.thin>:not(.spine),#threads.thin>:not(.spine){display:none}
+#side.thin #list{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 0;scrollbar-width:none}#side.thin .foot{flex-direction:column;align-items:center;padding:8px 0}#side.thin .foot .b{position:relative;flex:none;width:44px;padding:0;font-size:18px}
+.mk{position:relative;width:44px;height:44px;flex:none;display:grid;place-items:center;font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--bg)}.mk:hover{background:var(--up)}.mk.gone{color:var(--dim)}.mk.dev{border-color:transparent;background:none;font-size:13px;font-weight:700}.mk.dev~.mk.dev::after{content:"";position:absolute;left:0;right:0;top:-6px;border-top:1.5px solid var(--line)}.mk.lead{border:2px solid var(--ink);font-weight:700}.mk[aria-current=true]{background:var(--ink);color:var(--bg)}.mk.in::before{content:"";position:absolute;left:-9px;top:-1px;bottom:-1px;width:4px;background:var(--z)}
+#side.thin .st{position:absolute;right:-7px;top:-6px;padding:0 4px;line-height:18px}#side.thin .st::before,.spine .st.asking::before{content:none}
+.spine{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px 0}.spine:hover{background:var(--up)}.spine.in{box-shadow:inset 4px 0 var(--z)}.spine b{writing-mode:vertical-rl;font-weight:600;max-height:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st.mine{color:var(--hott)}.st.mine::before{content:"±"}
+.tabs{display:flex;flex:none;border-bottom:1px solid var(--line)}.tabs button{flex:1 1 auto;padding:0 6px;white-space:nowrap;min-height:44px;display:flex;align-items:center;justify-content:center;gap:1ch;font-weight:600;color:var(--dim)}.tabs [aria-current=true]{color:var(--ink);box-shadow:inset 0 -3px var(--z)}
+.th{display:grid;min-height:44px;align-content:center;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;width:100%;padding:10px 14px;border:1.5px solid var(--line);line-height:1.4}.th b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th small{font-size:13px;color:var(--dim);grid-column:1/-1}.th:hover:not(:disabled){border-color:var(--ink)}.th:disabled{color:var(--dim);cursor:default}
+#head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
+#head dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 2ch;margin:0;padding:0 var(--edge) 10px calc(var(--edge) + 2ch)}#head dt{color:var(--dim)}#head dd{margin:0;overflow-wrap:anywhere}
+/* In a window it is one line, and the folder is in the line above. */
+@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}
+.run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
+dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
+dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
+.m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who select{width:auto;min-height:44px;padding-block:0;border:1.5px solid var(--line);font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* How full the conversation is: a bar with a notch where it is compacted. */
+.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
+.c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
+.spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
+#fill{border:1.5px solid var(--ink);margin:0 var(--edge) 8px;padding:14px;max-width:var(--w);max-height:min(62vh,560px);overflow-y:auto;font-size:14px;flex:0 1 auto}
+#fill .top{display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline;justify-content:space-between;margin-bottom:14px}#fill .top b{font-size:22px;line-height:1.2}#fill .mt{height:30px}#fill p{margin-top:12px}
+#fill dl{display:grid;grid-template-columns:2ch 1fr auto;gap:2px 1ch;margin:14px 0 0}#fill dt,#fill dd{margin:0}#fill dd{text-align:right}#fill dl i{width:12px;height:12px;align-self:center}
+.spot{display:grid;gap:10px}.spot>:empty{display:none}.opt{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 11px;width:100%;min-height:56px;align-items:center;border:1.5px solid var(--line);padding:9px 12px}.opt:hover:not(:disabled){border-color:var(--ink)}.opt:disabled{cursor:not-allowed;color:var(--dim)}
+.opt i{width:20px;height:20px;border:1.5px solid;display:grid;place-items:center;font-style:normal;font-weight:700;line-height:1}.opt:disabled i{border-color:var(--line)}.opt small{grid-column:2;font-size:13px;color:var(--dim)}.opt[aria-pressed=true] small{color:inherit}.may{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:8px;margin-top:12px}.may .opt{align-content:start}.may .opt:not([aria-pressed=true]){background:var(--bg)}.may .opt b{overflow-wrap:anywhere}.may+p{margin-top:10px}.spot .step{border-color:var(--hot)}.spot .step .ops{margin-top:10px}
+.duo{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}.duo button{border:1.5px solid var(--line);padding:8px 12px;min-height:56px;font-weight:700}.duo button+button{border-left:0}.duo small{display:block;font-weight:400;font-size:13px}.duo [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}.duo button:hover:not([aria-pressed=true]){background:var(--up)}
+#fill label{display:block;margin-top:14px}#fill label span{display:flex;justify-content:space-between;gap:12px}.kp{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.kp input{flex:1 1 220px;min-height:44px;border:1.5px solid var(--line)}
+input[type=range]{appearance:none;height:44px;background:none;padding:0;cursor:pointer}input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line)}input[type=range]::-moz-range-track{height:4px;background:var(--line)}input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:28px;margin-top:-12px;background:var(--ink)}input[type=range]::-moz-range-thumb{width:14px;height:28px;background:var(--ink);border:0;border-radius:0}
+.warn{background:var(--hot);color:var(--on);margin:0 var(--edge) 8px;padding:10px 14px;font-size:14px;flex:none}.warn .b{border-color:var(--on)}.warn .b.main{background:var(--on);color:#fff}
+.cutoff{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.packed>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:4px 1.5ch;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.packed>div:first-child::after{content:"";flex:1;border-top:1px solid var(--line)}.packed b.is{color:var(--on);background:var(--z);padding:0 8px}
+.packed .a{margin-top:8px;padding-left:12px;border-left:3px solid var(--line);font-size:13px;color:var(--dim)}.packed .a :is(h3,h4){font-size:inherit}.packed .a.short{max-height:6.4em;line-height:1.6;overflow:hidden}.packed .more{min-height:36px;margin-top:6px;padding-left:15px;font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}.packed .more:hover{color:var(--ink)}@media(pointer:coarse){.packed .more{min-height:44px}}
+textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
+.cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
+/* Files with a message: before it is sent, and in the conversation. */
+.att,.fl{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
+.chips{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;flex:1 0 100%}.chips:empty{display:none}.att .no{display:flex;align-items:center;gap:8px;flex:1 0 100%}.no span{flex:1;overflow-wrap:anywhere}.no button{flex:none}.no button:not(:hover){color:var(--ink)}
+#newer{display:flex;align-items:center;gap:10px;flex:none;min-height:48px;padding:2px var(--edge);font-size:13px;line-height:1.35;background:var(--up);border-bottom:1px solid var(--line)}#newer span{flex:0 1 auto}#newer .b{flex:none}
+.chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
+.chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
+.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
+/* The first start asks one thing at a time, in the middle. What stands beside it is not there yet. */
+body.first :is(#side,#sub,#threads,#pre,#upd,#newer){display:none!important}body.first main{display:flex!important}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px;overflow-wrap:anywhere}.pg.first>.dim:first-child{margin-bottom:0}.pg.first>.dim+h1{margin-top:4px}.pg.first h1{outline:0}
+/* The same sign as on the list of models. */
+select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
+.pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
+.pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
+.pg label{display:block}.wds{line-height:1.9}.wds button{line-height:1.3;margin:3px 0;text-decoration:underline;text-underline-offset:3px}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+.it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.aims{list-style:none;padding:0;margin:10px 0 14px}.aims li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0}.aims li>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.num{text-align:right;font-variant-numeric:tabular-nums}.step details>.aims{margin-top:0}.step details>p+div{margin-top:12px!important}@media(max-width:700px){.aims li:has(.num){display:block}.num{text-align:left;margin-top:4px}}
+/* A step that is still to do: it gets the whole width, under what it belongs to. */
+.step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops,.it .ops.low{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+/* Measurements: a name, how large a share, and the number. */
+.tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
+.diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
+/* What a coordinator remembers: the words as they were written. */
+.kept{display:block;width:100%;min-height:44px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.kept small{display:block;font-size:13px;color:var(--dim)}.kept .half{color:var(--hott)}.kept:hover b{text-decoration:underline}.state{margin-top:8px}.said{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
+.pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A page that a session made. The bar is always there, so it never passes for Workmate. */
+#pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
+#pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
+#pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.full #side,body.full #sub,body.full #threads,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+/* The desktop: a line in the head, and the live picture at the end of the conversation. */
+.uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
+.desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
+/* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
+body.desk #upd,body.desk #newer,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
+body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:0;background:var(--bg)}body.desk #log>.desk{flex:1 0 50%;min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0;max-width:none}body.desk #log>.desk>:not(img){margin:0;padding:8px var(--edge)}body.desk .desk .big{display:none}body.desk #log>.desk>img{flex:1 1 0;min-height:0;height:0;margin:0;border:0;object-fit:contain}body.desk #log>.ask{order:1;margin:0;flex:none}body.desk .desk p{margin:0}
+.ask [aria-pressed=true],.step .b[aria-pressed=true]{background:var(--z);color:var(--on)}
+.file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
+@media(min-width:701px){.back{display:none}}
+@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
+.undone:not(.pg){padding:14px var(--edge)}.undone:not(.pg) .it+.it{margin-top:14px}.undone>.it:first-child{border:0;padding:0}#badname:not(:empty){margin-top:8px}
+/* On a phone the message and Send are always on the screen. What is above the conversation gives way first, then the
+   conversation; the sizes go by the height that is left, so also with the keyboard up. */
+@media(max-width:700px){main{container:page/size;overflow-y:auto}
+#head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
+body:not(.desk) #head:has(>.uses){min-height:118px}body:not(.desk) #head>.uses{position:sticky;bottom:0}
+main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>#fill{max-height:none}
+#head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
+.who:has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
+.cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
+@container page (max-width:350px){.who>.fill .mt{display:none}}
+@container page (max-height:700px){.who>.fill~span{display:none}}
+@container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur,#head:has(>.uses)~.now:not(.asks){display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
+@container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
+
+/* ---- Only of this prototype, on top of the style of the app ---- */
+body{padding-bottom:44px}
+#pro{position:fixed;right:8px;bottom:6px;z-index:9;min-height:32px;height:32px;padding:0 12px;font-size:13px;font-weight:600;background:var(--ink);color:var(--bg)}
+#panel{position:fixed;right:8px;bottom:44px;z-index:9;width:min(420px,calc(100vw - 16px));max-height:min(78vh,720px);overflow-y:auto;background:var(--bg);border:1.5px solid var(--ink);padding:14px}
+#panel h3{font-size:14px;margin:16px 0 6px}#panel h3:first-child{margin-top:0}#panel p,#panel li{font-size:13px;color:var(--dim)}#panel ul{padding-left:18px}#panel li{margin-top:4px}
+#panel .pickone{display:grid;gap:6px}#panel .pickone.side{grid-template-columns:repeat(3,1fr)}#panel .b{min-height:44px;font-size:13px;padding:6px 10px;width:100%}#panel .b[aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+.live time,.now time{flex:none}
+/* The mark of a thread: two letters, as in the narrow list of folders. The same on every place. */
+.mk{flex:none;display:inline-block;width:26px;height:22px;line-height:22px;text-align:center;font-size:12px;font-weight:700;background:var(--up);color:var(--ink);border:1px solid var(--line);line-height:20px}
+.asks>.mk,.mk.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.mk.failed{border-color:var(--hott);color:var(--hott)}
+.mt5{margin-top:5px}.opn{flex:none;padding:0 12px;font-size:13px;min-height:36px}@media(pointer:coarse),(max-width:700px){.opn{min-height:44px}}
+.lnk{font-weight:600;text-decoration:underline;text-underline-offset:3px;min-height:32px}@media(pointer:coarse),(max-width:700px){.lnk{min-height:44px}}
+.word{font-size:13px;color:var(--dim)}.word.failed,.word.asks{color:var(--hott);font-weight:650}
+.dotline{display:flex;gap:4px 1.2ch;flex-wrap:wrap;align-items:baseline;font-size:13px;color:var(--dim)}
+.whole-msg{margin-top:8px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim)}
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.clamp.two{-webkit-line-clamp:2}.clamp>*+*{margin-top:6px!important}
+.more{font-size:13px;font-weight:600;color:var(--dim);min-height:32px}@media(max-width:700px){.more{min-height:44px}}.more:hover{color:var(--ink)}
+/* One line for all the work of a turn: how many steps, how long, and whom it gave work. */
+#log>.turnline{margin:-8px 0 12px}.turnline>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}@media(max-width:700px){.turnline>button{min-height:44px}}
+.turnline>button::before{content:"▸";flex:none}.turnline>button[aria-expanded=true]::before{content:"▾"}.turnline>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.turnline>button::after{content:"";flex:1 1 20px;min-width:12px;border-top:1px solid var(--line)}.turnline .bad{flex:none}
+.stepsin{margin:0 0 8px 1ch;padding-left:12px;border-left:3px solid var(--line);font-size:13px}.stepsin div{display:flex;gap:1.2ch;padding:3px 0;color:var(--dim)}.stepsin b{flex:none;width:11ch;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stepsin span{color:var(--ink);overflow-wrap:anywhere;flex:1}
+/* What was started: one box, a line for each thread. */
+.began{border:1.5px solid var(--line)}.began>p{padding:8px 12px 2px;font-size:13px;color:var(--dim)}.began button{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:4px 12px}.began button+button{border-top:1px solid var(--line)}.began button:hover{background:var(--side)}.began b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A: a message from a thread. */
+.msg{display:flex;flex-wrap:wrap;gap:0 10px;align-items:flex-start;border:1.5px solid var(--line);background:var(--side)}.msg>.tap{flex:1 1 0;display:grid;grid-template-columns:26px minmax(0,1fr);gap:0 11px;align-items:start;padding:10px 0 11px 12px;line-height:1.45}.msg>.tap:hover b{text-decoration:underline}.msg>.opn{margin:8px 8px 0 0}.msg .sh{display:block;margin-top:5px;overflow-wrap:anywhere}.msg .word{display:block}.msg .word::after{content:" ▸"}.msg .tap[aria-expanded=true] .word::after{content:" ▾"}.msg>.whole-msg{flex:1 0 100%;margin:0 12px 12px 49px;color:var(--ink)}@media(max-width:700px){.msg>.whole-msg{margin-left:12px}.msg .sh{margin-left:-37px;margin-right:-60px}}
+.msg.asks{border-color:var(--hott)}.msg.failed{border-color:var(--hott)}
+.ev{display:flex;align-items:center;gap:11px;border:1.5px solid var(--line);padding:4px 4px 4px 12px;background:var(--side)}.ev>span:nth-child(2){flex:1;overflow-wrap:anywhere;line-height:1.4;padding:4px 0}
+#log>.msg,#log>.ev{margin-bottom:12px}#log>*+.msg,#log>*+.ev{margin-top:4px}
+.asked{border-left:4px solid var(--hot);padding:2px 0 2px 12px}.asked.past{border-color:var(--line)}.asked .more{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+/* What waits for the user. */
+.w{padding:14px var(--edge)}.w+.w{border-top:1px solid var(--line)}.w .top{display:flex;align-items:center;gap:11px;margin-bottom:8px}.w .top>span:nth-child(2){flex:1;font-size:13px;color:var(--dim);overflow-wrap:anywhere;line-height:1.4}.w>p{margin-top:4px;font-size:14px}
+.opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.opts .b{min-height:44px;padding:8px 14px;line-height:1.35}.opts .b small{display:block;font-size:13px;font-weight:400}.opts .own{border-style:dashed;font-weight:400}@media(max-width:700px){.opts .b{flex:1 1 100%}}
+.w .file{margin-top:10px;padding:6px 6px 6px 12px;flex-wrap:nowrap}.w .file>div:first-child{flex:1 1 0}.w .file .b{padding:0 10px;font-size:13px}
+#tray{flex:none;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;background:var(--bg);max-height:min(56vh,460px);overflow-y:auto}#tray+.now{margin-top:0}
+#tray .w{padding-inline:14px}
+button.now{width:auto;text-align:start}.now.asks .go{margin-left:auto;font-weight:650;flex:none}
+@media(max-width:700px){.now.asks.short{display:flex}}
+/* A: which thread it is about, in one dim line above the text. The curve runs from the text up to the bubble. */
+.tls{display:grid}.tl{display:flex;align-items:center;gap:8px;min-height:28px;max-width:100%;font-size:13px;color:var(--dim);position:relative}.tl>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}.tl:hover{color:var(--ink)}.tl:hover>span:last-child{text-decoration-color:currentcolor}
+.tl .chat{width:14px;height:10px;margin-bottom:3px}.tl.curve{padding-left:22px}
+.tl.curve::before{content:"";position:absolute;left:5px;top:50%;bottom:0;width:12px;border:solid var(--dim);border-width:1.5px 0 0 1.5px;border-top-left-radius:9px;opacity:.7}.tl.curve:not(:first-child)::after{content:"";position:absolute;left:5px;top:0;height:calc(50% + 8px);border-left:1.5px solid var(--dim);opacity:.7}
+.tls+*{margin-top:3px}@media(pointer:coarse),(max-width:700px){.tl{min-height:44px}.tl.curve:last-child{margin-bottom:-9px}.tl.curve:last-child::before{bottom:9px}.tl.curve:first-child{margin-top:-8px}}
+#log>.spoken{margin-top:4px}.w>.tl{margin-bottom:4px}
+/* A choice in the thread itself. */
+.one{border:1.5px solid var(--hott)}.one>.body{padding:10px 12px}.one .w{padding:0}
+.about{display:flex;align-items:center;gap:8px;flex:1 0 100%;padding:2px 2px 2px 12px;border-bottom:1px solid var(--line);font-size:13px}.about .chat{flex:none}.about span:not(.chat){flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hit{animation:hit 1.6s}@keyframes hit{0%,60%{outline:2px solid var(--hot);outline-offset:2px}100%{outline:2px solid #0000;outline-offset:2px}}
+@media(prefers-reduced-motion:reduce){.hit{animation:none;outline:2px solid var(--hot)}}
+#side .fake{padding:8px 16px;line-height:1.4}#side .fake.s1{padding-left:34px}#side .fake.s2{padding-left:52px}#side .boxed{margin:4px 12px 8px 66px;padding:8px 12px;border:1.5px solid var(--ink);box-shadow:inset 4px 0 var(--z);background:var(--up);line-height:1.4}
+@media(max-width:1099px) and (min-width:701px){#side{display:none}}
+#toast{position:fixed;left:16px;right:16px;top:12px;z-index:10;margin:auto;max-width:44rem;background:var(--ink);color:var(--bg);padding:10px 14px;font-size:14px}
+.pathline{display:flex;align-items:center;gap:1ch;min-height:44px;padding:0 var(--edge);font-size:14px;border-bottom:1px solid var(--line)}.pathline::before{content:"▸"}.pathline>:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* An ask of a thread. */
+#bars{display:contents}#heard{position:fixed;clip-path:inset(50%);pointer-events:none}
+#log>.askq{margin-bottom:22px}.askq .asked{margin-top:5px;padding:4px 0 4px 12px}.askq.over .was{margin-top:2px}#log>.askq.over{margin-bottom:12px}
+.asked pre,.w pre,.one pre{background:var(--side);border:1px solid var(--line);padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:9.5em;overflow-y:auto}
+.asked p,.w p.sm,.one p.sm{margin-top:4px}.where{margin-top:8px;padding:8px 10px;background:var(--up);font-size:14px}.yn .b{justify-content:center;min-width:110px}@media(max-width:700px){.yn .b{flex:1 1 0}}
+.longer{margin-top:12px;padding-top:8px;border-top:1px solid var(--line)}.pastin .was{padding:4px 0}
+.tl.way{gap:6px}.tl.way .chat{margin-right:2px}.tl.way button{min-height:inherit;min-width:4ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;flex:0 100 auto}.tl.way button:last-child{flex:0 1 auto}.tl.way i{font-style:normal;flex:none}.tl.way button:hover{color:var(--ink);text-decoration-color:currentcolor}
+
+#head .runs .pr { white-space: normal; min-width: 0; flex: 1 1 0 }
+</style>
+</head>
+<body>
+<div id="body">
+<nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2></div><div id="list"><div class="fake"><b>desktop</b><div class="dim sm">this computer</div></div><div class="fake s1 dim">work</div><div class="fake s2 dim">clients</div><div class="boxed"><b>webshop</b><div class="sm">the coordinator</div></div><div class="fake s2 dim">notes</div></div></nav>
+<div id="heard" role="status"></div>
+<main id="main"></main>
+<aside id="threads" aria-label="Threads"></aside>
+</div>
+<div id="panel" role="dialog" aria-label="Prototype" hidden></div>
+<button id="pro" data-prototype-button aria-expanded="false" aria-controls="panel">Prototype</button>
+<script>
+// One made-up evening of a coordinator: 12 turns, 5 threads, 2 choices that wait.
+// The same words go to the real page (to see how it is now) and to the prototype.
+const EVENING = (() => {
+  const THREADS = [
+    {id: 't1', mark: 'OB', title: 'Order button on small phones', word: 'merged', kind: 'idle', model: 'Opus 5.6', track: 5, pr: {n: 41, state: 'merged', title: 'Order button on small phones'}},
+    {id: 't2', mark: 'SP', title: 'Faster start page', word: 'merges when green', kind: 'off', model: 'Opus 5.6', track: 3, pr: {n: 42, state: 'review', checks: 'running', title: 'Load the pictures of the start page later'}},
+    {id: 't3', mark: 'IN', title: 'Invoices as PDF', word: 'waits for you', kind: 'asking', model: 'Sonnet 5.6', track: 0},
+    {id: 't4', mark: 'PH', title: 'Photos on the product page', word: 'waits for you', kind: 'asking', model: 'Sonnet 5.6', track: 0},
+    {id: 't5', mark: 'RV', title: 'Review of the pull requests', word: 'ready', kind: 'idle', model: 'Opus 5.6', track: 0},
+  ];
+  const S = (tool, text, ok = true) => ({tool, text, ok}), W = (name, text) => S('mcp__workmate__' + name, text);
+  const TURNS = [
+    {at: '19:02', you: 'Tonight: the order button on small phones, the slow start page and invoices as PDF. And see what we can do with the photos on the product page.', ms: 94000,
+      steps: [W('sessions', 'list'), S('Bash', 'gh issue list'), S('Read', 'README.md'), S('Read', 'docs/checkout.md'), {remark: 'Four pieces that do not touch each other, so I start them at the same time.'},
+        {start: 't1'}, W('step', 'Order button: building'), {start: 't2'}, W('step', 'Start page: building'), {start: 't3'}, {start: 't4'}, S('Bash', 'git log --oneline -5')],
+      say: 'Four threads are at work. I come back when something is done or needs you.'},
+    {at: '19:41', from: 't1', kind: 'ready', word: 'ready for review', short: 'The button has room on every phone from 320 pixels. The cause was a fixed width.', pr: 41, ms: 66000,
+      report: 'The order button now fits on every phone from 320 pixels wide.\n\nThe cause was a fixed width of 340 pixels in cart.css. It is a maximum now. I tried it at 320, 360 and 390 pixels, light and dark.\n\nChanged: cart.css, order-button.test.js. All 48 tests pass. Pull request #41.',
+      steps: [W('read session', 'Order button on small phones'), S('Bash', 'gh pr view 41'), S('Bash', 'gh pr diff 41'), S('Read', 'cart.css'), {start: 't5'}, W('step', 'Order button: in review')],
+      say: 'The order button is done, in #41. Another thread looks at it before I ask you to merge.'},
+    {at: '19:58', from: 't5', kind: 'ready', word: 'review done', short: 'Nothing holds #41 up. One small remark about a name in the test.', pr: 41, ms: 31000,
+      report: 'Review of #41. Nothing blocks it.\n\nNot urgent: the test is called "wide", but it tests a narrow phone.\n\nI ran the tests again: 48 pass.',
+      steps: [W('read session', 'Review of the pull requests'), S('Bash', 'gh pr checks 41'), W('step', 'Order button: ready')],
+      say: 'The review of the order button found nothing that holds it up, and the checks are green.\n\n**Shall I merge #41?**',
+      asks: {id: 'w1', about: 't1', q: 'Shall I merge #41?', done: 'yes'}},
+    {at: '20:05', you: 'yes', answers: 'w1', ms: 22000,
+      steps: [S('Bash', 'gh pr view 41'), W('merge pull request', '#41'), W('step', 'Order button: merged')],
+      event: {from: 't1', kind: 'merged', word: 'merged', short: '#41 is on the main branch.', pr: 41},
+      say: '#41 is merged. The order button goes live with the next release.'},
+    {at: '20:17', from: 't2', kind: 'quiet', word: 'checks running', short: 'The pictures load later now. #42 is open and its checks run.', pr: 42, ms: 18000,
+      report: 'The start page waits for 14 large pictures. Those below the screen load later now. Pull request #42 is open, its checks run.',
+      steps: [W('read session', 'Faster start page'), S('Bash', 'gh pr view 42'), W('step', 'Start page: ready')],
+      say: 'The start page has a pull request, #42. Its checks run now, so there is nothing for you to do.'},
+    {at: '20:24', from: 't2', kind: 'failed', word: 'checks failed', short: 'The check “cart” failed on #42: the picture in the cart does not load any more.', pr: 42, by: 'github', ms: 41000,
+      report: 'The checks of #42 failed for commit 5d1e0c2: "cart".\n\nExpected 3 pictures in the cart, found 0.',
+      steps: [S('Bash', 'gh run view --log-failed', true), S('Read', 'cart.test.js'), S('Bash', 'npm test cart', false), W('write session', 'Faster start page: repair the check'), W('step', 'Start page: fixing')],
+      say: 'A check of #42 failed: the pictures in the cart did not load any more. I sent it back to the thread, with the cause.'},
+    {at: '20:40', from: 't4', kind: 'asks', word: 'asks you', short: 'There are three ways to show the photos. You can try them on one page.', ms: 77000,
+      report: 'I made one page with three ways to show the photos of a product. All of them work on a phone.\n\nA: one large photo, swipe for the next.\nB: a grid of four.\nC: large, with small ones under it.\n\nA loads the fastest. C shows best that there is more.',
+      steps: [W('read session', 'Photos on the product page'), {file: 'product-photos.html', size: '38 KB'}, S('Read', 'product-photos.html'), S('Bash', 'node check.js product-photos.html')],
+      say: 'The photos of a product can be shown in three ways. I put them on one page, so you can try them on your phone.\n\n- **A. One large photo.** You swipe for the next one. It loads the fastest, but not everybody sees that there are more.\n- **B. A grid of four.** Everything is there at once, but on a phone each photo is small.\n- **C. One large photo with small ones under it.** You see at once that there are more, and you can tap the one you want.\n\nI advise C. It takes 60 pixels more, and in the shops that I looked at most people know it. Zoom works the same in all three.\n\n**Which one do you want: A, B or C?**',
+      asks: {id: 'w2', about: 't4', q: 'How do we show the photos of a product?', more: 'Try the three ways on the page first.', file: 'product-photos.html', advice: 2, why: 'You see at once that there are more photos.',
+        options: ['A. One large photo', 'B. A grid of four', 'C. Large, with small ones']}},
+    {at: '20:52', you: 'how far is the start page?', ms: 12000,
+      steps: [W('sessions', 'list'), S('Bash', 'gh pr checks 42')],
+      say: 'The thread repairs the check that failed. The page itself is done: it opens in 1.1 seconds, and that was 3.4.'},
+    {at: '21:10', from: 't3', kind: 'asks', word: 'asks you', short: 'An order can come in more than one parcel. Then it must know what goes on an invoice.', ms: 58000,
+      report: 'The PDF works for one order. One thing is not in the issue: an order can come in more than one parcel, sometimes weeks apart.\n\nOne invoice per order: simple, but the customer gets it before everything is there.\nOne per parcel: always right, but more invoices.\n\nThe bookkeeping can read both.',
+      steps: [W('read session', 'Invoices as PDF'), S('Grep', 'invoice'), S('Read', 'orders.js'), S('Read', 'invoice.js'), S('Bash', 'npm test invoice')],
+      say: 'The invoice as PDF works. One thing has to be decided first: an order can come in more than one parcel, sometimes weeks apart.\n\nI advise one invoice for each order. That is what customers know, and it can be changed later.\n\n**One invoice for each order, or one for each parcel?**',
+      asks: {id: 'w3', about: 't3', q: 'One invoice for each order, or for each parcel?', more: 'An order can come in more than one parcel, sometimes weeks apart.', advice: 0, why: 'It is what customers know, and you can change it later.',
+        options: ['For each order', 'For each parcel']}},
+    {at: '21:26', from: 't2', kind: 'quiet', word: 'ready for review', short: 'The cart shows its pictures again and all checks passed.', pr: 42, ms: 35000,
+      report: 'Repaired: the cart is above the fold, so its pictures load at once again. All checks of #42 passed.',
+      steps: [W('read session', 'Faster start page'), S('Bash', 'gh pr checks 42'), W('write session', 'Review of the pull requests: look at #42'), W('step', 'Start page: in review')],
+      say: 'The check of #42 is repaired. The other thread reviews it now.'},
+    {at: '21:48', from: 't5', kind: 'wants', word: 'change needed', short: 'One thing has to change in #42: without JavaScript there are no pictures at all.', pr: 42, ms: 49000,
+      report: 'Review of #42.\n\nBlocks it: without JavaScript there are no pictures at all. Use loading="lazy" of the browser.\n\nNot urgent: the test waits a fixed second.',
+      steps: [W('read session', 'Review of the pull requests'), S('Bash', 'gh pr diff 42'), S('Read', 'start.js'), W('write session', 'Faster start page: use loading="lazy"'), W('step', 'Start page: fixing')],
+      say: 'The review of #42 found one thing that has to change: without JavaScript there were no pictures at all. The thread repairs that now. The browser can do this by itself, so the code even gets shorter.'},
+    {at: '22:05', from: 't2', kind: 'ready', word: 'merges when green', short: 'The browser loads the pictures by itself now. The start page opens in 1.1 seconds, that was 3.4.', pr: 42, ms: 27000,
+      report: 'Done. The browser now loads the pictures later by itself, also without JavaScript. The start page opens in 1.1 seconds on a slow phone, that was 3.4. #42 is brought up to date, its checks run.',
+      steps: [W('read session', 'Faster start page'), S('Bash', 'gh pr diff 42'), S('Bash', 'gh pr checks 42'), W('merge pull request', '#42 when green'), W('step', 'Start page: ready')],
+      say: 'The start page is done: it opens in 1.1 seconds, and that was 3.4. #42 goes in by itself once its checks are green.'},
+  ];
+  return {THREADS, TURNS};
+})();
+
+'use strict';
+// A prototype with made-up words. Nothing here is code of the app.
+//
+// TO PUT IN ANOTHER LOOK: add one entry to LOOKS, further down. It says how the
+// conversation is drawn (`log`), and whether what waits has its bar (`wait`: 'tray' or 'none'). Everything else stays: the evening, the threads, going there and back.
+const $ = id => document.getElementById(id), PHONE = matchMedia('(max-width:700px)');
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k in e && typeof v === 'boolean') e[k] = v;
+    else if (v != null && v !== false) e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(x => x != null && x !== '' && x !== false));
+  return e;
+}
+// ---- What there is ----
+const SCENES = {
+  evening: 'The evening: 2 choices wait', work: 'The coordinator is at work', calm: 'Nothing waits', much: 'Much waits, long words, one stopped', empty: 'Just begun',
+};
+const LONG = 'Move the texts of all the mails to customers to one place, and check that every language that the shop has is still complete after that';
+let look = 'a', scene = 'ask1', view = 's0', at = '', D = null, picked = {}, extra = [], working = null, about = null, openTray = false, timers = [];
+const unfolded = new Set, places = new Map; // what is unfolded, and where somebody was: they outlive a new drawing
+function make() {
+  const d = structuredClone(EVENING), t = id => d.THREADS.find(x => x.id === id);
+  if (scene === 'calm') { for (const x of d.TURNS) if (x.asks && x.asks.id !== 'w1') x.asks.done = x.asks.options[x.asks.advice]; for (const id of ['t3', 't4']) Object.assign(t(id), {word: 'working', kind: 'running'}) }
+  if (scene === 'empty') { d.TURNS.length = 1; d.THREADS.length = 4; for (const x of d.THREADS) Object.assign(x, {word: 'working', kind: 'running', pr: null, track: 0}) }
+  if (scene === 'much') {
+    d.THREADS.push({id: 't6', mark: 'MA', title: LONG, word: 'stopped', kind: 'failed', model: 'Opus 5.6', track: 0}, {id: 't7', mark: 'AD', title: 'Old addresses', word: 'waits for you', kind: 'asking', model: 'Sonnet 5.6', track: 0});
+    d.TURNS.push({at: '22:09', from: 't6', kind: 'failed', word: 'stopped', short: 'It stopped halfway: the account that it works with has reached its limit until tomorrow morning at 08:40, and no other account may do this work now.', ms: 9000, report: 'You have reached your limit.', steps: [{tool: 'mcp__workmate__read_session', text: LONG, ok: true}],
+      say: 'The thread for the mails reached the limit of its account.', asks: {id: 'w4', about: 't6', q: 'Go on with another account now, or wait until tomorrow morning?', more: 'Half of the mails is moved. Nothing is lost in either case.', advice: 1, why: 'There is no hurry.', options: ['Go on with another account', 'Wait until 08:40']}},
+      {at: '22:14', from: 't7', kind: 'asks', word: 'asks you', short: 'There are 312 addresses of customers who ordered nothing in ten years.', ms: 14000, report: '312 addresses are older than ten years.', steps: [{tool: 'mcp__workmate__read_session', text: 'Old addresses', ok: true}],
+        say: 'There are 312 old addresses.', asks: {id: 'w5', about: 't7', q: 'May the 312 old addresses be deleted?', more: 'This cannot be undone. A copy of the list is in the thread.', options: ['Yes, delete them', 'No, keep them']}});
+  }
+  addAsks(d);
+  return d;
+}
+const thread = id => D.THREADS.find(x => x.id === id);
+const asksOf = () => D.TURNS.filter(t => t.asks).map(t => ({...t.asks, at: t.at}));
+const answerOf = w => w.done || picked[w.id];
+const waits = () => asksOf().filter(w => !answerOf(w));
+// How a thread is for the eye. One that has a choice open waits for you, in every variant.
+const isNow = th => { if (th.asks) return ['asks you', 'asking']; const w = asksOf().filter(x => x.about === th.id), open = w.some(x => !answerOf(x)); return open ? ['waits for you', 'asking'] : th.kind === 'asking' || w.some(x => picked[x.id]) ? ['working', 'running'] : [th.word, th.kind] };
+const st = ([word, kind]) => el('span', {class: 'st ' + kind}, word);
+const lasted = ms => { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + s % 60 + 's' };
+// A little markdown: paragraphs, a list and bold.
+const bold = t => t.split(/\*\*(.+?)\*\*/).map((x, i) => i % 2 ? el('strong', {}, x) : x);
+function prose(text) {
+  return el('div', {class: 'a'}, text.split('\n\n').map(p => p.startsWith('- ') ? el('ul', {}, p.split('\n').map(l => el('li', {}, bold(l.slice(2))))) : el('p', {}, bold(p))));
+}
+const plain = t => t.replace(/^mcp__(.+?)__/, (_, a) => a[0].toUpperCase() + a.slice(1) + ': ').replaceAll('_', ' ');
+const nameOf = s => s.tool.startsWith('mcp__') ? ['Workmate', s.tool.replace('mcp__workmate__', '') + ': ' + s.text] : [s.tool, s.text];
+const toolsOf = t => t.steps.map(s => s.start ? {tool: 'mcp__workmate__start session', text: thread(s.start)?.title || '', ok: true} : s).filter(s => s.tool);
+const DID = [[/^Bash$/, 'ran', 'command'], [/^Read$/, 'read', 'file'], [/^Grep$/, 'searched', 'time']];
+function sums(list) {
+  const out = DID.map(([is, did, what]) => [list.filter(s => is.test(s.tool)).length, did, what]).filter(x => x[0]).map(([n, did, what]) => `${did} ${n} ${what}${n > 1 ? 's' : ''}`);
+  if (list.some(s => s.tool.startsWith('mcp__'))) out.push('used Workmate');
+  const s = out.join(', '); return s[0].toUpperCase() + s.slice(1);
+}
+// ---- Going to a thread and back ----
+function go(to, from) {
+  if (view === 's0' && $('log')) places.set('s0', {top: $('log').scrollTop, end: atEnd(), key: document.activeElement?.dataset.k || ''});
+  view = to; at = from || ''; address(); draw();
+}
+const atEnd = () => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 60 };
+let own = '';
+function address() { own = '#' + look + (scene === 'evening' ? '' : '.' + scene) + (view === 's0' ? '' : '/' + view); try { if (location.hash !== own) location.hash = own } catch {} }
+addEventListener('hashchange', () => { if (location.hash === own) return; read(); draw() });
+function read() {
+  const [l, v] = location.hash.slice(1).split('/'), [k, sc] = l.split('.'), was = view, scened = SCENES[sc] ? sc : k ? 'evening' : scene;
+  if (LOOKS[k]) look = k;
+  if (scened !== scene) { scene = scened; timers.forEach(clearTimeout); begin() }
+  if (was === 's0' && v && $('log')) places.set('s0', {top: $('log').scrollTop, end: atEnd(), key: document.activeElement?.dataset.k || ''});
+  view = v && (v === 'crew' || /^t\d+$/.test(v)) ? v : 's0'; at = ''; own = location.hash;
+}
+// Every button that opens a thread is this one, so it looks and works the same everywhere.
+const opener = (id, key, seen = 'Open') => el('button', {class: 'b opn', 'data-k': key + '/open', 'aria-label': 'Open ' + thread(id).title, onclick: () => go(id, key)}, seen);
+const mark = (id, kind = '') => el('span', {class: 'mk ' + kind, 'aria-hidden': 'true'}, thread(id).mark);
+// flip is something that unfolds, and stays so when the page is drawn again.
+function flip(key, closed, open, inside, cls = 'more') {
+  const on = unfolded.has(key);
+  return [el('button', {class: cls, 'data-k': key, 'aria-expanded': String(on), onclick: () => { on ? unfolded.delete(key) : unfolded.add(key); draw() }}, on ? open : closed), on ? inside() : ''];
+}
+// ---- Parts that the variants share ----
+const sign = m => ({asks: '! ', failed: '✕ ', merged: '● ', wants: '± '}[m.kind] || (m.word === 'merges when green' ? '○ ' : '✓ '));
+// Where nothing is hidden there is nothing to unfold.
+const honestFolds = () => { for (const p of document.querySelectorAll('.clamp')) if (p.scrollHeight <= p.clientHeight + 2) { p.classList.remove('clamp'); if (p.nextSibling) p.nextSibling.hidden = true } };
+const stepList = t => el('div', {class: 'stepsin'}, t.steps.map(s => s.remark ? el('div', {}, el('span', {}, s.remark)) : s.file ? el('div', {}, el('b', {}, 'Shared'), el('span', {}, s.file)) : (([n, x]) => el('div', {}, el('b', {}, n), el('span', {}, x), s.ok === false ? el('i', {class: 'bad', style: 'font-style:normal'}, 'failed') : ''))(nameOf(s.start ? {tool: 'mcp__workmate__start session', text: thread(s.start)?.title || ''} : s))));
+// turnLine is all the work of one turn, in one line under what was said.
+function turnLine(t, i) {
+  const list = toolsOf(t), bad = list.filter(s => s.ok === false).length, sent = t.steps.filter(s => /write session/.test(s.tool || '')).map(s => s.text.split(':')[0]);
+  const text = `${list.length} step${list.length === 1 ? '' : 's'} in ${lasted(t.ms)} · ${t.at}` + (sent.length && look === 'b' ? ` · ${sent.join(', ')} goes on` : '');
+  return el('div', {class: 'turnline'}, flip('steps' + i, [el('span', {}, text), bad ? el('span', {class: 'bad'}, bad + ' failed') : ''], [el('span', {}, text)], () => stepList(t), ''));
+}
+const you = (text, k) => el('div', {class: 'u', 'data-t': k}, el('div', {}, text));
+const file = t => (t.steps || []).filter(s => s.file).map(s => fileRow(s.file, s.size));
+const fileRow = (name, size) => el('div', {class: 'file'}, el('div', {}, el('b', {}, name), el('div', {class: 'dim sm'}, 'Page' + (size ? ' · ' + size : ''))), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => toast(`Here the page ${name} opens. This prototype does not have it.`)}, 'Open the page')));
+const started = t => { const ids = t.steps.filter(s => s.start && thread(s.start)).map(s => s.start); return ids.length ? el('div', {class: 'began'}, el('p', {}, ids.length > 1 ? `Started ${ids.length} threads` : 'Started a thread'), ids.map(id => el('button', {'data-k': 'began/' + id, onclick: () => go(id)}, mark(id), el('b', {}, thread(id).title), st(isNow(thread(id)))))) : '' };
+// Without its question: that stands with the choice.
+const words = t => t.asks ? t.say.replace(/\n\n\*\*[^*]+\*\*$/, '') : t.say;
+// What the coordinator says. Longer than some lines is folded.
+function says(t, i, most = 190) {
+  const text = words(t), key = 'say' + i, long = text.length > most, on = unfolded.has(key), p = prose(text);
+  if (!long) return p;
+  if (!on) p.classList.add('clamp', ...(t.asks ? ['two'] : []));
+  return el('div', {}, p, el('button', {class: 'more', 'data-k': key, 'aria-expanded': String(on), onclick: () => { on ? unfolded.delete(key) : unfolded.add(key); draw() }}, on ? 'Show less' : 'Show all'));
+}
+// In the conversation only one line says that something was asked. The choice itself has one place.
+function askedLine(t) {
+  const w = t.asks, a = answerOf(w);
+  return el('div', {class: 'asked' + (a ? ' past' : ''), 'data-w': w.id}, el('b', {}, w.q), el('div', {class: 'dotline'}, a ? 'You said: ' + a : el('button', {class: 'more', 'data-k': 'to/' + w.id, onclick: () => toWait(w.id)}, 'Answer')), a && w.file ? fileRow(w.file) : '');
+}
+// choice is one thing that waits for the user, with its buttons.
+function choice(w, {bare} = {}) {
+  const pick = (o, i) => el('button', {class: 'b' + (i === w.advice ? ' main' : ''), 'data-k': `pick/${w.id}/${i}`, onclick: () => answer(w, o)}, el('span', {}, o, i === w.advice ? el('small', {}, 'Advice') : ''));
+  return el('div', {class: 'w', 'data-choice': w.id, tabindex: '-1'},
+    bare ? '' : look === 'a' ? toThread(w.about, 'w/' + w.id) : el('div', {class: 'top'}, mark(w.about, 'asks'), el('span', {}, thread(w.about).title, ' · ', w.at), opener(w.about, 'w/' + w.id)),
+    el('b', {}, w.q), w.more ? el('p', {class: 'dim'}, w.more) : '', w.file ? fileRow(w.file) : '',
+    el('div', {class: 'opts'}, (w.options || ['Yes', 'No']).map(pick), el('button', {class: 'b own', 'data-k': 'own/' + w.id, onclick: () => { about = w; openTray = false; draw(); $('box').focus() }}, 'Something else…')),
+    w.why ? el('p', {class: 'dim'}, 'Why this advice: ' + w.why) : '');
+}
+function toWait(id) {
+  openTray = true; draw();
+  const c = document.querySelector(`[data-choice="${id}"]`); if (!c) return;
+  c.scrollIntoView({block: 'nearest'}); c.classList.add('hit'); c.focus({preventScroll: true});
+}
+const clock = () => scene === 'much' ? '22:16' : scene === 'empty' ? '19:06' : '22:07';
+const REPLY = {w2: ['The photos get a large one with small ones under it.', 'The photos'], w3: ['The invoices go on with that.', 'The invoices']};
+function answer(w, text, typed) {
+  picked[w.id] = text; about = null; if (!waits().length) openTray = false;
+  extra.push({at: clock(), you: `${thread(w.about).title}: ${text}`, wait: true});
+  reply(`Good: ${typed ? 'I pass that on' : text[0].toLowerCase() + text.slice(1).replace(/^\. /, '')}. The thread “${thread(w.about).title}” goes on with it.`, w.about);
+}
+function send(text) {
+  if (about) return answer(about, text, true);
+  extra.push({at: clock(), you: text, wait: true});
+  reply('This is a prototype, so I do nothing with that. In the app the answer stands here.');
+}
+function reply(text, to) {
+  working = 'Thinks'; draw(); end();
+  timers.push(setTimeout(() => { working = null; const last = extra.at(-1); Object.assign(last, {wait: false, say: text, ms: 6000, steps: to ? [{tool: 'mcp__workmate__write session', text: thread(to).title + ': the answer', ok: true}] : [{tool: 'mcp__workmate__sessions', text: 'list', ok: true}]}); const stick = view === 's0' && atEnd(); draw(); if (stick) end() }, 1400));
+}
+const end = () => { const l = $('log'); if (l && view === 's0') l.scrollTop = l.scrollHeight };
+let toasted; function toast(text) { $('toast')?.remove(); const t = el('div', {id: 'toast', role: 'status'}, text); document.body.append(t); clearTimeout(toasted); toasted = setTimeout(() => t.remove(), 3500) }
+
+// ---- The variants ----
+const LOOKS = {
+  now: {name: 'As it is now', about: 'The page of today with the same evening.', wait: 'none', log: () => turns().flatMap((t, i) => {
+    if (t.live) return liveSteps();
+    // As in the app: steps fold, but each card, file and long text breaks the row of steps.
+    const out = [t.you ? you(t.you, i) : ''], run = [], flush = () => { if (!run.length) return; const list = run.splice(0), k = `run${i}/${out.length}`, on = unfolded.has(k);
+      const bad = list.filter(s => s.ok === false).length, [n, x] = list.length > 1 ? [list.length + ' steps', sums(list)] : nameOf(list[0]);
+      out.push(el('div', {class: 'ln'}, el('button', {'aria-expanded': String(on), 'data-k': k, onclick: () => { on ? unfolded.delete(k) : unfolded.add(k); draw() }}, el('span', {class: 'g'}), el('span', {}, n), el('span', {class: 'o'}, x), el('span', {class: 'r sm'}, list.length > 1 ? bad ? bad + ' failed' : '' : 'done')), on ? el('div', {class: 'bx'}, list.map(s => nameOf(s).join(': ')).join('\n')) : '')) };
+    for (const s of t.steps || []) {
+      if (s.start) { flush(); const th = thread(s.start); if (th) out.push(el('button', {class: 'th', 'data-k': 'began/' + th.id, onclick: () => go(th.id)}, el('b', {}, th.title), st(th.kind === 'running' ? ['working', 'running'] : ['ready', 'idle']), el('small', {}, 'webshop · ' + th.model), th.pr ? el('div', {class: 'prs'}, prOf(th)) : '')) }
+      else if (s.file) { flush(); out.push(fileRow(s.file, s.size)) }
+      else if (s.remark) { flush(); out.push(prose(s.remark)) }
+      else run.push(s);
+    }
+    flush(); if (t.say) out.push(prose(t.say), el('button', {class: 'end'}, 'Done in ' + lasted(t.ms)));
+    return out;
+  })},
+  // THE LEADING ONE. The coordinator speaks; above its text one line for each thread that it is about.
+  a: {name: 'A. A line above the answer', about: 'Above what the coordinator says stands which thread it is about. A tap opens that thread.', wait: 'tray', log: () => turns().flatMap((t, i) => t.live ? liveSteps() : t.ask ? askCard(t.ask) : t.kind === 'quiet' ? quietLine(t, i) : [t.you ? you(t.you, i) : '', t.say ? spoken(t, i) : '', t.asks ? askedLine(t) : '', t.say ? turnLine(t, i) : ''])},
+  b: {name: 'B. The thread speaks for itself', about: 'Each message of a thread is a box with its name, how it is and one or two sentences. Under it what the coordinator says.', wait: 'tray',
+    message(m, i) {
+      const th = thread(m.from), key = 'msg' + i, cls = m.kind === 'asks' ? 'asks' : m.kind === 'failed' ? 'failed' : '';
+      if (m.kind === 'merged') return el('div', {class: 'ev', 'data-t': i}, mark(m.from), el('span', {}, el('b', {}, th.title), ' ', el('span', {class: 'word'}, '● merged' + (m.pr ? ' #' + m.pr : ''))), opener(m.from, key));
+      const on = unfolded.has(key);
+      // The text is what you tap for the whole message, so it needs no row of its own.
+      return el('div', {class: 'msg ' + cls, 'data-t': i}, el('button', {class: 'tap', 'data-k': key, 'aria-expanded': String(on), title: on ? 'Fold' : 'Whole message', onclick: () => { on ? unfolded.delete(key) : unfolded.add(key); draw() }}, mark(m.from, cls), el('span', {}, el('b', {}, th.title), el('span', {class: 'word ' + cls}, `${sign(m)}${m.word}${m.pr && !m.short.includes('#' + m.pr) ? ' · #' + m.pr : ''} · ${m.at}`), el('span', {class: 'sh'}, m.short))), opener(m.from, key),
+        on ? el('div', {class: 'whole-msg'}, m.report) : '');
+    },
+    log: () => turns().flatMap((t, i) => t.live ? liveSteps() : t.ask ? askCard(t.ask) : t.kind === 'quiet' ? quietLine(t, i) : [t.you ? you(t.you, i) : LOOKS.b.message(t, i), t.event ? LOOKS.b.message({...t.event, at: t.at}, i + 'e') : '', t.say ? says(t, i) : '', started2(t), file(t).length && !t.asks ? file(t) : '', t.asks ? askedLine(t) : '', t.say ? turnLine(t, i) : ''].flat())},
+};
+// aboutOf says which threads a turn is about: who woke the coordinator, whom it gave work, and whom it started.
+const aboutOf = t => [...new Set([t.you ? '' : t.from, ...t.steps.map(s => s.start || /write session/.test(s.tool || '') && D.THREADS.find(x => s.text.startsWith(x.title))?.id)])].filter(id => id && thread(id));
+const bubble = () => el('span', {class: 'chat', 'aria-hidden': 'true'});
+const toThread = (id, key, curve) => el('button', {class: 'tl' + (curve ? ' curve' : ''), 'data-k': key + '/tl/' + id, 'aria-label': 'Open the thread ' + thread(id).title, onclick: () => go(id, key)}, bubble(), el('span', {}, thread(id).title));
+const spoken = (t, i) => { const ids = aboutOf(t); return ids.length ? el('div', {class: 'spoken', 'data-t': i}, el('div', {class: 'tls'}, ids.map(id => toThread(id, 'msg' + i, true))), says(t, i)) : says(t, i) };
+const started2 = t => t.steps?.some(s => s.start) ? started(t) : '';
+const quietLine = (t, i) => el('div', {class: 'turnline', 'data-t': i}, flip('quiet' + i, el('span', {}, `${t.at} · nothing for you: ${thread(t.from).title}, ${t.word}`), el('span', {}, `${t.at} · ${thread(t.from).title}`), () => el('div', {class: 'whole-msg'}, t.short + '\n\n' + t.say), ''));
+const many = n => n === 1 ? '1 waits' : n + ' wait';
+const works = () => scene === 'work' || scene === 'ask5';
+const turns = () => [...D.TURNS, ...works() && !working ? [{live: true}] : [], ...look === 'now' ? [] : D.ASKS.map(a => ({ask: a})), ...extra];
+const prOf = th => el('span', {class: 'pr ' + th.pr.state}, `#${th.pr.n} ` + (th.pr.state === 'merged' ? 'merged' : 'waiting for review · checks running · merges when green'));
+
+// ---- The screen around it ----
+function bar() {
+  const n = [...waits(), ...open()].sort((a, b) => a.at < b.at ? -1 : 1), w = LOOKS[look].wait, first = open()[0];
+  const one = (kind, head, text, more) => el(more ? 'button' : 'div', {class: 'now ' + kind, 'data-k': 'bar', ...more && {onclick: more}}, el('b', {}, head), el('span', {}, text));
+  const busy = working || works() && 'Bash: gh pr checks 42', merge = !['work', 'empty'].includes(scene);
+  const rest = busy ? one('busy', 'Working', busy) : scene === 'empty' ? one('waits', 'Waits for 4 sessions', D.THREADS.map(t => t.title).join(', ')) : merge ? one('waits', 'Waits to merge', '#42, once its checks are green') : one('', 'Ready', 'Your turn');
+  // Today the bar names the thread that asks, but only while the coordinator is at rest.
+  if (w === 'none') return [first && !busy ? one('waits', 'Waits for 1 session', 'Asks you: ' + thread(first.from).title) : rest];
+  if (!n.length) return [rest];
+  const names = [...new Set(n.map(x => thread(x.about || x.from).title))].join(', ');
+  const asks = el('button', {class: 'now asks', 'data-k': 'bar', 'aria-expanded': String(openTray), onclick: () => { openTray = !openTray; stays.clear(); draw() }}, el('b', {}, many(n.length) + ' for you'), el('span', {}, names), el('i', {class: 'go', style: 'font-style:normal'}, openTray ? 'Fold' : 'Answer'));
+  return [openTray ? el('div', {id: 'tray', role: 'region', 'aria-label': 'Waits for you'}, [...waits(), ...inTray()].sort((a, b) => a.at < b.at ? -1 : 1).map(x => x.about ? choice(x) : askRow(x))) : '', asks, busy ? rest : ''];
+}
+const STEPS = ['build', 'review', 'PR', 'checks', 'merge'];
+function column() {
+  const how = th => th.asks ? ['asks you', 'asking'] : look === 'now' ? th.kind === 'asking' ? ['ready', 'idle'] : [th.word, th.kind] : isNow(th), of = th => { const [w, k] = how(th); return w === 'merged' ? 'Done' : k === 'asking' || k === 'failed' ? 'Waiting for you' : k === 'running' || k === 'off' ? 'On its way' : 'At rest' };
+  const mine = D.THREADS.filter(t => !t.up), box = $('threads'), n = mine.filter(t => of(t) === 'Waiting for you').length; box.hidden = false;
+  const tabs = PHONE.matches ? tabsOf(n) : '';
+  box.replaceChildren(el('div', {class: 'head'}, PHONE.matches ? [back(), el('h2', {}, 'Coordinator of the webshop')] : el('button', {class: 'row lead', 'aria-current': String(view === 's0'), onclick: () => go('s0')}, el('b', {}, 'Coordinator of the webshop'), el('small', {}, 'the coordinator'))), tabs,
+    el('div', {id: 'crew'}, ['Waiting for you', 'On its way', 'At rest', 'Done'].map(g => { const some = mine.filter(t => of(t) === g); return some.length ? el('details', {open: true, class: g === 'Waiting for you' ? 'hot' : ''}, el('summary', {}, el('b', {}, g), el('span', {class: 'dim'}, String(some.length))), some.map(t => el('div', {class: 'pc'}, el('button', {class: 'row', 'data-k': 'col/' + t.id, 'aria-current': String(view === t.id), onclick: () => go(t.id)}, el('b', {}, look !== 'b' ? '' : [mark(t.id), ' '], t.title), st(how(t))),
+      el('div', {class: 'track'}, STEPS.map((s, i) => el('span', {class: i < t.track && i > 1 ? 'done' : i === t.track && t.pr ? 'at go' : ''}, s + (i < 2 ? ' ?' : '')))), t.pr ? el('div', {class: 'runs'}, prOf(t)) : '', D.THREADS.some(x => x.up === t.id) ? el('div', {class: 'runs'}, el('span', {}, 'manager · 1 thread' + (t.asks ? ', waiting for you' : ''))) : ''))) : '' })));
+}
+const back = () => el('button', {class: 'i', 'aria-label': 'Back', onclick: () => view === 's0' ? toast('Here the list of folders comes.') : go('s0')}, '←');
+const tabsOf = n => el('nav', {class: 'tabs', 'aria-label': 'Conversation and who works'}, el('button', {'aria-current': String(view !== 'crew'), onclick: () => go('s0')}, 'Coordinator'), el('button', {'aria-current': String(view === 'crew'), onclick: () => go('crew')}, 'Who works', n ? el('span', {class: 'st asking'}, String(n)) : ''), el('button', {onclick: () => toast('Here the folder opens.')}, 'Folder'));
+const seg = model => el('div', {class: 'seg'}, el('span', {}, '● desktop'), el('span', {}, 'webshop'), el('span', {}, model + ' · high'));
+function composer() {
+  const input = el('textarea', {id: 'box', rows: '1', placeholder: about ? 'Your answer' : 'Message', 'aria-label': 'Message', onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); press() } }}), press = () => { const t = input.value.trim(); if (!t) return input.focus(); input.value = ''; typed = ''; send(t) };
+  input.value = typed; input.oninput = () => typed = input.value;
+  return [el('div', {class: 'who'}, el('button', {class: 'b pick', onclick: () => toast('Here you choose the model, as now.')}, 'Opus 5.6 · high · personal ▾')), el('div', {class: 'cmp'}, about ? el('div', {class: 'about'}, look === 'b' ? mark(about.about, 'asks') : bubble(), el('span', {}, 'About: ' + about.q), el('button', {class: 'i', 'aria-label': 'Not about this', onclick: () => { about = null; draw() }}, '✕')) : '', el('button', {class: 'plus', 'aria-label': 'Add files', onclick: () => toast('Here you add files, as now.')}, '+'), input, el('button', {class: 'send', onclick: press}, 'Send'))];
+}
+let typed = '';
+function drawThread(id) {
+  const th = thread(id), mine = D.TURNS.map((t, i) => ({...t, i})).filter(t => t.from === id), begun = D.TURNS.find(t => t.steps.some(s => s.start === id)), key = at.replace(/^(msg|lg)/, '');
+  const log = el('div', {id: 'log'}, el('div', {class: 'ln'}, el('button', {}, el('span', {class: 'g'}), el('span', {}, 'Task'), el('span', {class: 'o'}, 'from ' + (thread(th.up)?.title || 'Coordinator of the webshop')), el('span', {class: 'sm'}, begun?.at || ''))),
+    !mine.length ? prose('I look at how it works now.') : '', mine.flatMap(t => [el('div', {class: 'ln'}, el('button', {}, el('span', {class: 'g'}), el('span', {}, '14 steps'), el('span', {class: 'o'}, 'Ran 5 commands, read 7 files, changed 2 files'))), el('div', {'data-i': t.i}, prose(t.report)), el('button', {class: 'end'}, 'Done at ' + t.at)]));
+  const w = waits().filter(x => x.about === id), q = D.ASKS.filter(a => a.from === id), left = waits().length + open().length;
+  $('main').replaceChildren(el('button', {class: 'row upto', 'data-k': 'up', onclick: () => go('s0')}, el('b', {}, '← Back to Coordinator of the webshop'), look !== 'now' && left ? st([many(left) + ' for you', 'asking']) : ''),
+    el('div', {id: 'head'}, el('div', {class: 'head'}, el('h2', {}, th.title), st(look === 'now' && th.kind === 'asking' ? ['ready', 'idle'] : isNow(th))), seg(th.model), th.pr ? el('div', {class: 'runs', style: 'padding-block:8px'}, prOf(th)) : ''), log,
+    ...look !== 'now' ? w.map(x => el('div', {class: 'one asks', style: 'margin:0 var(--edge) 8px;flex:none;overflow-y:auto'}, el('div', {class: 'body'}, choice(x, {bare: true})))) : [],
+    ...q.map(a => el('div', {class: a.over ? 'pastin' : 'one asks', style: 'margin:0 var(--edge) 8px;flex:none;overflow-y:auto'}, el('div', {class: 'body'}, askBody(a, 'in/' + a.id, true)))),
+    th.asks ? el('div', {class: 'now asks'}, el('b', {}, 'Waits for you'), el('span', {}, q[0] ? (q[0].secret ? 'May I use Bash?' : q[0].q) : 'One of its sessions asks')) : el('div', {class: 'now' + (q.length ? ' busy' : '')}, el('b', {}, q.length ? 'Working' : 'Ready'), el('span', {}, q.length ? 'Goes on' : 'The coordinator goes on with it')), composer()[1]);
+  const hit = key !== '' && log.querySelector(`[data-i="${parseInt(key)}"]`);
+  if (hit) { hit.scrollIntoView({block: 'start'}); hit.classList.add('hit') } else log.scrollTop = log.scrollHeight;
+}
+const headState = () => { const n = waits().length + open().length; return look !== 'now' && n ? st([many(n) + ' for you', 'asking']) : working || works() ? st(['working', 'running']) : st(['waits', 'off']) };
+let drawnAs = '';
+function draw() {
+  const boxed = document.activeElement?.id === 'box' && [$('box').selectionStart, $('box').selectionEnd];
+  D = make(); const old = $('log'), here = look + scene + view, same = drawnAs === here && old, keepAt = same ? old.scrollTop : 0, key = document.activeElement?.dataset?.k, trayAt = $('tray')?.scrollTop || 0;
+  if (view !== 's0' && view !== 'crew' && !thread(view)) view = 's0';
+  document.body.className = view === 'crew' ? 'open crew' : 'open'; drawnAs = here;
+  column(); $('pro').textContent = 'Prototype: ' + (look === 'now' ? 'now' : look.toUpperCase());
+  if (view !== 's0' && view !== 'crew') return drawThread(view);
+  const n = waits().length + open().length, log = el('div', {id: 'log', tabindex: '-1'}, LOOKS[look].log());
+  $('main').replaceChildren(...[el('div', {id: 'head'}, el('div', {class: 'head'}, PHONE.matches ? back() : '', el('h2', {}, 'Coordinator of the webshop'), headState()), PHONE.matches ? tabsOf(look === 'now' ? 0 : n) : '', seg('Opus 5.6'), el('div', {class: 'pathline'}, el('span', {}, 'D:\\work\\clients\\webshop'), el('span', {class: 'dim'}, 'coordinator · direct'))), log, el('div', {id: 'bars'}, bar()), ...composer()].filter(Boolean));
+  honestFolds();
+  const from = places.get('s0');
+  if (same) log.scrollTop = keepAt;
+  else if (from) { places.delete('s0'); from.end ? log.scrollTop = log.scrollHeight : log.scrollTop = from.top; if (from.key) $('main').querySelector(`[data-k="${CSS.escape(from.key)}"]`)?.focus({preventScroll: true}) }
+  else log.scrollTop = scene === 'empty' ? 0 : log.scrollHeight;
+  if (same && key) document.querySelector(`[data-k="${CSS.escape(key)}"]`)?.focus({preventScroll: true});
+  if (same && boxed && $('box')) { $('box').focus({preventScroll: true}); $('box').setSelectionRange(...boxed) }
+  const t = $('tray'); if (t && same) t.scrollTop = trayAt;
+}
+const liveSteps = () => el('div', {class: 'ln'}, el('button', {}, el('span', {class: 'g'}), el('span', {}, 'Bash'), el('span', {class: 'o'}, 'gh pr checks 42'), el('span', {class: 'r sm spin'})));
+function panel() {
+  const p = $('panel'), set = (k, v) => () => { if (k === 'look') { look = v; openTray = false } if (k === 'scene') scene = v; if (k === 'light') { light = v; document.documentElement.style.colorScheme = v } if (k !== 'light') { timers.forEach(clearTimeout); picked = {}; extra = []; working = null; about = null; view = 's0'; unfolded.clear(); places.clear(); drawnAs = ''; openTray = false; begin(); address(); draw(); afterBegin() } panel() };
+  const pick = (k, now, list, side) => el('div', {class: 'pickone' + (side ? ' side' : ''), role: 'group'}, list.map(([v, name, says]) => el('button', {class: 'b', 'aria-pressed': String(v === now), onclick: set(k, v)}, el('span', {}, name, says ? el('small', {style: 'display:block;font-weight:400'}, says) : ''))));
+  const variants = [el('h3', {}, 'Variant'), pick('look', look, Object.entries(LOOKS).map(([k, l]) => [k, l.name + (k === 'a' ? ' (advice)' : ''), l.about]))];
+  p.replaceChildren(el('h3', {}, 'New: a thread asks you something'), pick('scene', scene, Object.entries(SCENES).filter(x => /^ask/.test(x[0]))), el('h3', {}, 'The conversation without asks'), pick('scene', scene, Object.entries(SCENES).filter(x => !/^ask/.test(x[0]))), ...variants, el('h3', {}, 'Light or dark'), pick('light', light, [['', 'Device'], ['light', 'Light'], ['dark', 'Dark']], true),
+    el('h3', {}, 'What was assumed'), el('ul', {}, ['All names and words are made up. The choice between A and B is still open; the asks look the same in both.', 'You answer, not the coordinator. Your answer goes to the thread, and the coordinator does not hear of it.', 'Only Approve and Refuse stand here. What counts for longer stands in the thread.', 'A question of a thread is left out after 10 minutes, as now.', 'While you type, read further up or have a button in sight, nothing scrolls. For half a second after something moved, a press on such a button does not count.', 'Of a private session not even the title shows.'].map(t => el('li', {}, t))));
+}
+let light = '';
+$('pro').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('pro').setAttribute('aria-expanded', String(!p.hidden)); if (!p.hidden) panel() };
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (!$('panel').hidden) return $('pro').click(); if (openTray) { openTray = false; return draw() } if (view !== 's0') go('s0') });
+document.addEventListener('pointerdown', e => { if (!$('panel').hidden && !e.target.closest('#panel,#pro')) $('pro').click() });
+PHONE.addEventListener('change', () => draw());
+// ---- Asks of threads, in the conversation of the coordinator ----
+// An ask is a step of a thread that waits for a person. It shows here with the line of its
+// thread above it. The answer goes to that thread; the model of the coordinator has no part in it.
+const ASKS = {
+  push: {id: 'q1', from: 't2', at: '22:08', until: '22:18', q: 'May I push this branch?', why: 'It goes to GitHub, and the checks start there.', detail: 'git push origin start-page-pictures\n\n2 commits, 3 files: start.js, start.css, start.test.js', short: 'push the branch'},
+  mail: {id: 'q2', from: 't3', at: '22:09', until: '22:19', q: 'May I use Bash?', why: 'This command uses the internet.', detail: 'npm install pdf-lines@2.4.1', short: 'npm install pdf-lines'},
+  site: {id: 'q3', from: 't3', at: '22:10', until: '22:20', q: 'May I read from this site?', why: 'It wants the rules for invoices.', detail: 'https://rules.example/invoices', short: 'read rules.example'},
+  long: {id: 'q4', from: 't4', at: '22:11', until: '22:21', q: 'May I use Bash?', why: 'It deletes files that are not in git.', detail: 'rm -r build/photos-old\nrm -r build/photos-try-1\nrm -r build/photos-try-2\nrm -r build/photos-try-3\nrm -r build/photos-try-4\nrm -r build/photos-try-5\nrm -r build/cache\nls build', short: 'delete 7 folders in build'},
+  deep: {id: 'q5', from: 't9', at: '22:08', until: '22:18', q: 'May I use Bash?', why: 'This command uses the internet.', detail: 'curl https://bank.example/test/status', short: 'read the status of the test bank'},
+};
+Object.assign(SCENES, {ask1: '1. One ask', ask2: '2. Asks of more threads', ask3: '3. From two levels down', ask4: '4. Answered elsewhere, too late, stopped', ask5: '5. While it works and you type', ask6: '6. Only at the PC, or in the thread', ask7: '7. A private session'});
+let answered = {}, arrived = false, stays = new Map, movedAt = 0;
+// addAsks puts in the threads and asks of a scene. What was answered here lies over it.
+function addAsks(d) {
+  if (!/^ask/.test(scene)) return d.ASKS = [];
+  const t = id => d.THREADS.find(x => x.id === id), choices = scene === 'ask2' ? ['w1', 'w2'] : ['w1', 'w2', 'w3'];
+  for (const x of d.TURNS) if (x.asks && choices.includes(x.asks.id) && !x.asks.done) x.asks.done = x.asks.options[x.asks.advice];
+  for (const id of ['t3', 't4']) Object.assign(t(id), {word: 'working', kind: 'running'});
+  const list = {
+    ask1: [ASKS.push], ask2: [ASKS.push, ASKS.mail, ASKS.site, ASKS.long], ask3: [ASKS.deep],
+    ask4: [{...ASKS.push, over: {how: 'elsewhere', at: '22:09'}}, {...ASKS.mail, over: {how: 'left', at: '22:19'}}, {...ASKS.long, over: {how: 'stopped', at: '22:13'}}, {...ASKS.site, id: 'q9', at: '22:21', until: '22:31', raced: true}],
+    ask5: arrived ? [ASKS.push] : [],
+    ask6: [{id: 'q6', from: 't4', at: '22:08', until: '22:18', here: true, q: 'May I change the setup?', why: 'This gives an agent more rights.', detail: 'webshop: Sonnet 5.6, run commands: ask to yes', short: 'change the setup'},
+      {id: 'q7', from: 't3', at: '22:09', until: '22:19', far: 'laptop', q: 'May I read this on laptop?', why: 'The old invoices are only there.', detail: 'invoices/2024', short: 'read a folder on laptop'},
+      {id: 'q8', from: 't2', at: '22:10', desk: true, q: 'The desktop waits for a click', why: 'You have to see the screen for this, and that is in the thread.', short: 'a click on the desktop'}],
+    ask7: [{id: 'q10', from: 't10', at: '22:08', until: '22:18', q: 'Waits for you', secret: true}],
+  }[scene];
+  if (scene === 'ask3') d.THREADS.push({id: 't8', mark: 'NC', title: 'New checkout', word: 'working', kind: 'running', model: 'Opus 5.6', track: 0}, {id: 't9', up: 't8', mark: 'PB', title: 'Payment through the bank', word: 'working', kind: 'running', model: 'Sonnet 5.6', track: 0});
+  if (scene === 'ask7') d.THREADS.push({id: 't10', mark: '··', title: 'A private session', word: 'working', kind: 'running', model: 'an own model', track: 0, secret: true});
+  d.ASKS = list.map(a => ({...a, over: answered[a.id] || a.over}));
+  for (const a of d.ASKS) if (!a.over) for (let x = t(a.from); x; x = t(x.up)) Object.assign(x, {asks: true});
+  if (scene === 'ask4') Object.assign(t('t4'), {word: 'stopped', kind: 'failed'});
+}
+const open = () => D.ASKS.filter(a => !a.over), wayTo = id => { const out = []; for (let x = thread(id); x; x = thread(x.up)) out.unshift(x); return out };
+// askLine is the line above an ask. For one deeper down it says the way: manager, then session.
+const askLine = (a, key, curve) => { const way = wayTo(a.from); return way.length < 2 ? toThread(a.from, key, curve) : el('div', {class: 'tl way' + (curve ? ' curve' : '')}, bubble(), way.flatMap((x, i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', el('button', {'data-k': key + '/tl/' + x.id, 'aria-label': 'Open the thread ' + x.title, onclick: () => go(x.id, key)}, x.title)])) };
+// What becomes of an ask, in one dim line. No button is left.
+function pastText(a) {
+  const {how, at} = a.over, what = a.secret ? '' : ' · ' + a.short;
+  return {approved: `✓ You approved${what} · ${at}`, refused: `✕ You refused${what} · ${at}`, elsewhere: `✓ Approved on your tablet${what} · ${at}`, raced: `✓ Approved on your tablet just before you${what} · ${at}. Your answer was not used.`,
+    left: `○ Left out at ${at}, nobody answered${what}. The thread goes on with the rest.`, stopped: `○ Not needed any more, the thread was stopped${what} · ${at}`}[how];
+}
+const saysNo = text => el('p', {class: 'where'}, text);
+// askBody is the question with its buttons, or why there are none here. inside is in the thread itself.
+function askBody(a, key, inside) {
+  if (a.over) return el('p', {class: 'was dim sm'}, pastText(a));
+  const press = ok => el('button', {class: ok ? 'b main' : 'b', 'data-k': `${key}/${ok ? 'yes' : 'no'}`, onclick: ev => answerAsk(a, ok, ev)}, ok ? 'Approve' : 'Refuse');
+  const to = text => el('button', {class: 'b', 'data-k': key + '/to', onclick: () => go(a.from, key)}, text);
+  if (a.secret && !inside) return el('div', {}, el('b', {}, 'Waits for you'), saysNo('What it asks shows only in the session itself.'), el('div', {class: 'ops'}, to('Open the session')));
+  const phone = PHONE.matches, no = a.here && phone ? 'This gives more rights, so you can only approve it in the Workmate window on the PC “desktop”. You can refuse it here.' : a.far && !phone ? 'You can answer this on your phone, or in the Workmate window on “laptop”.' : '';
+  return el('div', {}, el('b', {}, a.secret ? 'May I use Bash?' : a.q), a.why ? el('p', {class: 'dim sm'}, a.why) : '', a.detail ? el('pre', {tabindex: '0'}, a.detail) : '', a.secret ? el('p', {class: 'dim sm'}, 'Here the whole ask stands, as now.') : '',
+    no ? saysNo(no) : '', a.desk ? el('div', {class: 'ops'}, to('Open the thread')) : a.far && no ? '' : el('div', {class: 'ops yn'}, no ? '' : press(true), press(false)),
+    a.until ? el('p', {class: 'dim sm'}, `Without an answer this is left out at ${a.until}.`) : '',
+    inside && !a.desk && !no ? el('div', {class: 'dim sm longer'}, 'Or do not ask again for this:', el('div', {class: 'ops'}, el('button', {class: 'b', onclick: ev => answerAsk(a, true, ev)}, 'Approve for this session'))) : '');
+}
+// askCard is one ask in the conversation: the line of its thread, and under it the question.
+const askCard = a => el('div', {class: 'spoken askq' + (a.over ? ' over' : ''), 'data-ask': a.id}, el('div', {class: 'tls'}, askLine(a, 'ask/' + a.id, true)), el('div', {class: a.over ? '' : 'asked'}, askBody(a, 'ask/' + a.id)));
+// In the place where all waits, one that was answered keeps its height until you fold it. So
+// nothing slides under a finger.
+const askRow = a => el('div', {class: 'w', 'data-choice': a.id, tabindex: '-1', ...a.over && {style: `min-height:${stays.get(a.id) || 0}px`}}, askLine(a, 'row/' + a.id), askBody(a, 'row/' + a.id));
+const inTray = () => D.ASKS.filter(a => !a.over || stays.has(a.id));
+function answerAsk(a, ok, ev) {
+  if (Date.now() - movedAt < 500) return; // something just moved: this press was meant for what stood there
+  const row = ev.currentTarget.closest('#tray .w'); if (row) stays.set(a.id, row.offsetHeight);
+  answered[a.id] = {how: a.raced ? 'raced' : ok ? 'approved' : 'refused', at: a.at.replace(/\d$/, n => Math.min(9, +n + 1))};
+  movedAt = Date.now(); D = make(); if (!open().length && !waits().length) { openTray = false; stays.clear() }
+  draw(); tellNow(pastText({...a, over: answered[a.id]}));
+}
+const tellNow = text => $('heard').textContent = text; // for who listens to the page
+// arrive is a new ask while you do something. Only the bar changes and a card comes at the end:
+// what you read, type or are about to press stays where it is.
+function arrive() {
+  if (scene !== 'ask5' || arrived) return;
+  arrived = true;
+  if (view !== 's0' || !$('log')) return draw();
+  const l = $('log'), end = atEnd(), typing = document.activeElement === $('box'), near = [...l.querySelectorAll('.asked .b')].some(b => { const r = b.getBoundingClientRect(), g = l.getBoundingClientRect(); return r.bottom > g.top && r.top < g.bottom });
+  D = make(); const top = l.scrollTop; for (const a of open()) l.append(askCard(a));
+  $('bars').replaceChildren(...bar().filter(Boolean)); $('main').querySelector('.head .st').replaceWith(headState()); column();
+  l.scrollTop = end && !typing && !near ? l.scrollHeight : top; tellNow('Faster start page asks you: ' + open()[0].q);
+}
+// What a scene begins with: in the fifth you read halfway up, and typed something.
+function begin() {
+  answered = {}; arrived = false; stays.clear(); typed = '';
+  if (scene === 'ask5') { typed = 'And can the start page also show the new'; timers.push(setTimeout(arrive, 2500)) }
+}
+function afterBegin() {
+  if (scene !== 'ask5' || view !== 's0' || arrived) return;
+  $('log').scrollTop = $('log').scrollHeight * .55; const b = $('box'); b.focus({preventScroll: true}); b.setSelectionRange(b.value.length, b.value.length);
+}
+read(); if (scene === 'ask5' && !typed) begin(); draw(); afterBegin();
+</script>
+</body>
+</html>
