@@ -6,9 +6,18 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
+
+// given is one part of the conversation as Codex sends it.
+type given struct {
+	Type    string          `json:"type"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	Output  json.RawMessage `json:"output"`
+}
 
 // responses answers Codex. Its newer models get their tools as functions of a
 // piece of JavaScript, so that is how a command is asked for here.
@@ -18,18 +27,19 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		Reasoning struct {
 			Effort string `json:"effort"`
 		} `json:"reasoning"`
-		Input []struct {
-			Type    string          `json:"type"`
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-			Output  json.RawMessage `json:"output"`
-		} `json:"input"`
+		Input []given `json:"input"`
 	}
 	body, _ := io.ReadAll(r.Body)
 	if busy(w, body) {
 		return
 	}
-	if err := json.Unmarshal(body, &req); err != nil || len(req.Input) == 0 {
+	err := json.Unmarshal(body, &req)
+	// A note of Codex itself about commands of earlier turns that ended. It can come after
+	// the output of a script, and is nothing to answer.
+	req.Input = slices.DeleteFunc(req.Input, func(x given) bool {
+		return x.Type == "message" && strings.HasPrefix(strings.TrimSpace(plain(x.Content)), "<command_sessions>")
+	})
+	if err != nil || len(req.Input) == 0 {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
