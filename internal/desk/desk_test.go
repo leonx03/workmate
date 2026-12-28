@@ -98,9 +98,13 @@ func fake(mode string) {
 				continue
 			case "invalid":
 				fault = map[string]any{"code": -32602, "message": "Text must not be empty"}
+			case "fault":
+				fault = map[string]any{"code": -32000, "message": "No display connected"}
 			case "late": // the end of its time for a step, also halfway a text
-				fault = map[string]any{"code": -32000, "message": "deadline exceeded"}
-			case "reviewing", "nack", "failed", "unknown":
+				say(map[string]any{"status": "failed", "reason": "Model deadline exceeded"})
+			case "letter": // Windows does not take a character, also halfway a text
+				say(map[string]any{"status": "failed", "reason": "Desktop operation failed: SendInput (0/2)"})
+			case "reviewing", "nack", "unknown":
 				say(map[string]any{"status": mode, "reason": "too old"})
 			default:
 				act, _ := q.Params.Arguments["action"].(map[string]any)
@@ -111,7 +115,7 @@ func fake(mode string) {
 				say(map[string]any{"status": "executed"})
 			}
 		}
-		out := map[string]any{"jsonrpc": "2.0", "id": q.ID, "result": map[string]any{"content": content, "isError": (mode == "nack" || mode == "failed") && q.Params.Name == "desktop_act"}}
+		out := map[string]any{"jsonrpc": "2.0", "id": q.ID, "result": map[string]any{"content": content, "isError": slices.Contains([]string{"nack", "late", "letter"}, mode) && q.Params.Name == "desktop_act"}}
 		if fault != nil {
 			out = map[string]any{"jsonrpc": "2.0", "id": q.ID, "error": fault}
 		}
@@ -201,7 +205,7 @@ func TestHalts(t *testing.T) {
 // TestWhatIsCertainlyNotDone: after any other error a part of a text can be
 // there, and who types it again types it twice.
 func TestWhatIsCertainlyNotDone(t *testing.T) {
-	for mode, want := range map[string]bool{"nack": true, "failed": true, "invalid": true, "busy": true, "late": false, "paused": false, "stuck": false, "stopped": false, "reviewing": false, "unknown": false} {
+	for mode, want := range map[string]bool{"nack": true, "invalid": true, "busy": true, "late": false, "letter": false, "fault": false, "paused": false, "stuck": false, "stopped": false, "reviewing": false, "unknown": false} {
 		d, _ := begin(t, mode)
 		if err := d.Do(t.Context(), Step{Do: Type, Text: "x"}); err == nil || Untouched(err) != want {
 			t.Errorf("%s: %v, certain: %v", mode, err, !want)

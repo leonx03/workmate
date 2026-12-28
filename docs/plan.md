@@ -575,7 +575,7 @@ For own models you say which ones read images. If the server of a model says tha
 - The window in front has not moved since the picture that the model points at.
 - The key does not switch to another program, open the start menu or the like.
 
-While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. DeskDive still gets the text in one piece, because it judges the whole of it. A step has at most 1500 characters, because DeskDive ends each step after 60 seconds; a longer text goes in several steps. If typing goes wrong, the model hears that a part can be there and looks before it types the rest, unless DeskDive refused the text before it began. A program that does not come to the front is not used.
+While a text is typed, Workmate keeps looking at the window in front, and ends DeskDive at once when another one comes there. DeskDive still gets the text in one piece, because it judges the whole of it. A step has at most 1500 characters, because DeskDive ends each step after 60 seconds; a longer text goes in several steps. If typing goes wrong, the model hears that a part can be there and looks before it types the rest, unless it is certain that nothing was typed. A program that does not come to the front is not used.
 
 The window of Workmate, the terminals that Workmate knows, the desktop of Windows itself, DeskDive and programs that show a phone or another computer can never be approved. Workmate knows terminals by the name of the program and by the class of the window. The class also gives away the console window of a program that was approved. A terminal inside the window of another program, such as an editor, is only seen if it is a window of its own to Windows.
 

@@ -1228,7 +1228,7 @@ func TestATextThatFailsHalfway(t *testing.T) {
 	c.begin(1, 10)
 	text := map[string]any{"do": "type", "text": "a long text"}
 	const part = "something of the text can be there"
-	c.m.set(func() { c.m.fails = errors.New("DeskDive says: deadline exceeded") })
+	c.m.set(func() { c.m.fails = errors.New("DeskDive did not finish this: failed Model deadline exceeded") })
 	if got := c.act(text, click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, part) || strings.Contains(got.text, "not done") {
 		t.Errorf("the time was over: %+v", got)
 	}

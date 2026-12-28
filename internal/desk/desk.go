@@ -473,11 +473,13 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	if !a.Result.IsError && slices.Contains([]string{"executed", "verified", "applied_unverified"}, got.Status) {
 		return nil
 	}
-	why := "DeskDive did not do this: " + strings.TrimSpace(got.Status+" "+got.Reason)
-	if got.Status == "nack" || got.Status == "failed" { // both only before it begins
-		return &Refused{why}
+	why := strings.TrimSpace(got.Status + " " + got.Reason)
+	if got.Status == "nack" { // only before it begins
+		return &Refused{"DeskDive did not do this: " + why}
 	}
-	return errors.New(why)
+	// "failed" is a refusal too, but also the end of its time for a step and a
+	// character that Windows does not take, and those come halfway a text.
+	return errors.New("DeskDive did not finish this: " + why)
 }
 
 // Close lets go of the mouse and keyboard and ends DeskDive. It may be called

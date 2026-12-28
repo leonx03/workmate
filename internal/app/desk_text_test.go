@@ -58,7 +58,7 @@ func TestWhatTheModelHearsOfAText(t *testing.T) {
 		err     error
 		certain bool
 	}{
-		"the time was over": {errors.New("DeskDive says: deadline exceeded"), false},
+		"the time was over": {errors.New("DeskDive did not finish this: failed Model deadline exceeded"), false},
 		"it is gone":        {errors.New("DeskDive stopped"), false},
 		"a pause":           {&desk.Halt{State: desk.Paused}, false},
 		"a refusal":         {&desk.Refused{Why: "DeskDive did not do this: nack"}, true},
