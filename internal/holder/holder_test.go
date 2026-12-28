@@ -988,6 +988,37 @@ func TestWhoMayLink(t *testing.T) {
 			t.Errorf("a pipe of another file: %v", err)
 		}
 	})
+	t.Run("below a link to a folder", func(t *testing.T) { // which is another path to the same file
+		below := func(file string) string {
+			to := filepath.Join(t.TempDir(), "link")
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", to, filepath.Dir(file)).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			t.Cleanup(func() { os.Remove(to) }) // only the link
+			return filepath.Join(to, filepath.Base(file))
+		}
+		other := at{file: below(s.file), sessions: s.sessions}
+		var err error
+		if other.name, err = Start(other.file, s.sessions); err != nil {
+			t.Fatal(err)
+		}
+		if got := says(below(self), role("dial", other.name, other.file, s.sessions)); got != "linked, with 0 agents" {
+			t.Errorf("it says %q", got)
+		}
+		// And a holder that knows Workmate by the other path.
+		c := exec.Command(s.file, below(self), s.sessions)
+		out, err := c.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		name, _ := bufio.NewReader(out).ReadString('\n')
+		if got := says(self, role("dial", strings.TrimSpace(name), s.file, s.sessions)); got != "linked, with 0 agents" {
+			t.Errorf("it says %q", got)
+		}
+	})
 	t.Run("fewer rights", func(t *testing.T) { fewerRights(t, s) })
 	t.Run("another user", func(t *testing.T) { anotherUser(t, s) })
 	t.Run("broken", func(t *testing.T) { brokenGreetings(t, s) })

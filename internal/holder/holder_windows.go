@@ -175,7 +175,7 @@ func (s *server) stranger() string {
 		return "it cannot be seen who this is"
 	case inside:
 		return "a session started this program"
-	case !strings.EqualFold(file, s.app):
+	case !same(file, s.app):
 		return "this is not Workmate"
 	}
 	return ""

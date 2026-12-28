@@ -177,6 +177,14 @@ func who(pid uint32, sessions windows.Handle) (file string, inside bool, err err
 	return windows.UTF16ToString(name[:n]), inside, nil
 }
 
+// same says whether two paths lead to one file, because a link to a folder gives a file
+// another path. If that cannot be seen, they do not.
+func same(a, b string) bool {
+	x, err1 := os.Stat(a)
+	y, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(x, y)
+}
+
 func isIn(process, job windows.Handle) (bool, error) {
 	var is int32
 	if ok, _, err := isProcessInJob.Call(uintptr(process), uintptr(job), uintptr(unsafe.Pointer(&is))); ok == 0 {
@@ -247,7 +255,7 @@ func genuine(h windows.Handle, file, sessions string) error {
 	if err != nil {
 		return fmt.Errorf("nobody can see who has the pipe of the holder: %w", err)
 	}
-	if inside || !strings.EqualFold(is, file) {
+	if inside || !same(is, file) {
 		return errors.New("another program has the pipe of the holder")
 	}
 	return nil
