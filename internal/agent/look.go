@@ -80,6 +80,8 @@ func (r *run) wake() error {
 		return errStopped
 	}
 	r.restLater()
+	r.renew()
+	r.latest = nil
 	return r.p.wake()
 }
 

@@ -302,10 +302,10 @@ func TestANewerMessageWaitsForTheOlder(t *testing.T) {
 // ended. A last line of the old one, that it began by itself, does not send it again.
 func TestAMessageDoesNotGoOutTwice(t *testing.T) {
 	h, end, heard, say, leave := afterOne(t, "speaks")
-	var before []string // it is asked for again, but there is no more of it
+	var before []string // it is asked for again, and then only the last counts
 	h.Begin = func(_, id string, _ *string) (string, error) {
 		if before = append(before, id); len(before) > 1 {
-			return "", nil
+			return "newer ", nil
 		}
 		return "news ", nil
 	}
@@ -330,7 +330,7 @@ func TestAMessageDoesNotGoOutTwice(t *testing.T) {
 		t.Errorf("the turn that began by itself ended with %q", got)
 	}
 	<-r.gone
-	if got := heard(); got != "one news" {
+	if got := heard(); got != "one newer" {
 		t.Errorf("the agents got %q, and what comes before was asked for %q", got, before)
 	}
 }
