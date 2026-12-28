@@ -1,0 +1,121 @@
+package store
+
+import (
+	"errors"
+	"os"
+	"slices"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// A message that ended before an agent carried it out stays with its session, so that a
+// person can send it again. All of it follows from the steps, so it is also there after
+// a restart, and for conversations from before.
+
+// givenBack is a message that no agent got.
+type givenBack struct {
+	msg  wire.Event
+	halt bool // a person stopped it
+}
+
+// ErrWentOn says that a message is not to be sent again.
+var ErrWentOn = errors.New("this was sent again already, or the conversation went on")
+
+// undoes says which message of a person ends with this step without being carried out. It
+// comes before end, which forgets the turn.
+func (s *session) undoes(ev wire.Event) *wire.Undone {
+	by := func(halt bool) string {
+		if halt {
+			return s.sum.Halter
+		}
+		return ""
+	}
+	was := s.ends
+	s.ends = nil
+	// The end of a turn has what that took before it, and that of a message without one not.
+	if len(s.back) > 0 && s.turned == nil {
+		b := s.back[0]
+		if s.back = s.back[1:]; b.msg.Cut == "" {
+			if !fromPerson(b.msg) {
+				return nil
+			}
+			return &wire.Undone{Seq: b.msg.Seq, End: ev.Seq, By: by(b.halt)}
+		}
+	}
+	if ev.Kind == wire.Stopped {
+		s.back = nil
+	}
+	b := s.now
+	if s.sum.Parked {
+		b = s.cut
+	} else if b == nil {
+		b = was
+	}
+	if b == nil || !b.own {
+		return nil
+	}
+	halt := b.halt || b == was || s.sum.Parked || s.turned != nil && s.turned.Halted
+	if !halt && (ev.Cut != "" || ev.Kind == wire.Done && ev.Text == "") {
+		return nil // it can go on, or it ended well
+	}
+	return &wire.Undone{Seq: b.seq, End: ev.Seq, Sent: true, Did: b.said, By: by(halt)}
+}
+
+// fromPerson reports whether a person wrote a message.
+func fromPerson(ev wire.Event) bool {
+	return ev.Kind == wire.User && ev.From == "" && ev.By != wire.Self && ev.Cut == ""
+}
+
+// goesOn lets go of what this step makes old. A message that no agent got only goes when a
+// person writes: what others send meanwhile, or an agent does by itself, takes no place of it.
+func (s *session) goesOn(ev wire.Event) {
+	switch ev.Kind {
+	case wire.User:
+		s.keepUndone(func(x wire.Undone) bool {
+			return !x.Sent && x.Seq != ev.Again && (ev.Again > 0 || !fromPerson(ev))
+		})
+	case wire.Text, wire.Tool:
+		if ev.Tool == wire.Self {
+			return
+		}
+		fallthrough
+	case wire.Compact:
+		s.keepUndone(func(x wire.Undone) bool { return !x.Sent })
+	}
+}
+
+func (s *session) keepUndone(rule func(wire.Undone) bool) {
+	if !slices.ContainsFunc(s.sum.Undone, func(x wire.Undone) bool { return !rule(x) }) {
+		return
+	}
+	s.sum.Undone = slices.DeleteFunc(slices.Clone(s.sum.Undone), func(x wire.Undone) bool { return !rule(x) })
+}
+
+func (s *session) isUndone(seq int64) bool {
+	return slices.ContainsFunc(s.sum.Undone, func(x wire.Undone) bool { return x.Seq == seq })
+}
+
+// Undone returns a message that was not carried out, as it was sent.
+func (s *Store) Undone(id string, seq int64) (wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.Event{}, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.gone {
+		return wire.Event{}, ErrUnknown
+	} else if !ses.isUndone(seq) {
+		return wire.Event{}, ErrWentOn
+	}
+	f, err := os.Open(ses.path)
+	if err != nil {
+		return wire.Event{}, err
+	}
+	defer f.Close()
+	evs, err := ses.read(f, nil, seq-1, seq)
+	if err != nil {
+		return wire.Event{}, err
+	}
+	return evs[0], nil
+}

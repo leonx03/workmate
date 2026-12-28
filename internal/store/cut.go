@@ -18,6 +18,7 @@ type begun struct {
 	msg  wire.Event // with which it began
 	text string     // what the person asked, also when it goes on after a cut
 	seq  int64      // of that
+	own  bool       // a person asked it, and no other session or Workmate
 	said bool       // the agent did something since
 	did  bool       // the same, but not counting what it did before a cut
 	last *begun     // what was cut off before this one, to go back to if no agent gets this
@@ -64,7 +65,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 		return
 	}
 	was := s.cut
-	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
+	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
 	s.wait = nil
 	if was != nil && (was.limited || msg.Cut != "") {
 		s.now.prior, s.now.hide = was.earlier(), was.hide
@@ -77,7 +78,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	}
 	if msg.Cut != "" && was != nil {
 		s.now.held, s.now.at = was.held, was.at
-		s.now.text, s.now.seq, s.now.said, s.now.limited = was.text, was.seq, was.said, was.limited
+		s.now.text, s.now.seq, s.now.own, s.now.said, s.now.limited = was.text, was.seq, was.own, was.said, was.limited
 		s.now.idle = msg.By == wire.Self && (msg.Cut == wire.CutLimit || was.idle && !was.did)
 		if !was.did {
 			s.now.tells = was.tells
@@ -443,6 +444,44 @@ func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 	var evs []wire.Event
 	for _, p := range ses.pending {
 		if name := CommandID(p); ses.halts[name] && !(known && ses.there[name]) {
+			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
+		}
+	}
+	if evs == nil {
+		return nil, nil
+	}
+	return ses.addLocked(evs)
+}
+
+// Leaves keeps that a message goes to the computer now, so that the agent can get it.
+func (s *Store) Leaves(id, name string) {
+	ses, err := s.get(id)
+	if err != nil {
+		return
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	ses.gives(name)
+}
+
+func (s *session) gives(name string) {
+	if s.gave == nil {
+		s.gave = map[string]bool{}
+	}
+	s.gave[name] = true
+}
+
+// SettleHere ends the messages that a person stopped before they went to the computer.
+func (s *Store) SettleHere(id string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	var evs []wire.Event
+	for _, p := range ses.pending {
+		if name := CommandID(p); ses.halts[name] && !ses.gave[name] && !ses.there[name] {
 			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
 		}
 	}

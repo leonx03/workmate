@@ -92,6 +92,7 @@ func TestHowABrokenTurnIsTold(t *testing.T) {
 		"by itself, without a why": {line: fmt.Sprintf(broke, ""), want: brokeOff},
 		"with a reason beside it":  {line: fmt.Sprintf(broke, inner+`,"No conversation found"`), want: "No conversation found"},
 		"a limit":                  {line: `{"type":"result","subtype":"success","is_error":true,"result":"You have hit your usage limit"}`, want: "You have hit your usage limit"},
+		"with it as the result":    {line: `{"type":"result","subtype":"error_during_execution","is_error":true,"result":` + inner + `}`, want: brokeOff},
 		"a good end":               {line: turned},
 	} {
 		x := newHeld(t, cmp.Or(c.kind, wire.Claude), wire.Yes)

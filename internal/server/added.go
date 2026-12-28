@@ -255,25 +255,54 @@ func (s *Server) forMessage(w http.ResponseWriter, c caller, l *link, acc *wire.
 	if len(ids) == 0 {
 		return nil, true
 	}
-	s.mu.Lock()
-	takes := l.hello.Files
-	s.mu.Unlock()
-	if !takes {
-		http.Error(w, "Workmate on that computer is too old to take files; update it there first", http.StatusConflict)
+	list, err := s.added.waiting(c.id, ids)
+	if no := s.takes(l, acc, model, list); no != nil {
+		refuse(w, no)
 		return nil, false
 	}
-	list, err := s.added.waiting(c.id, ids)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return nil, false
 	}
+	return list, true
+}
+
+// takes says why a computer or a model does not take these files, if that is so.
+func (s *Server) takes(l *link, acc *wire.Account, model string, list []wire.File) error {
+	s.mu.Lock()
+	takes := l.hello.Files
+	s.mu.Unlock()
+	if !takes {
+		return refusal{http.StatusConflict, "Workmate on that computer is too old to take files; update it there first"}
+	}
 	image := slices.ContainsFunc(list, func(x wire.File) bool { return x.Type != "" })
 	i := slices.IndexFunc(acc.Models, func(m wire.Model) bool { return m.ID == model })
 	if image && i >= 0 && acc.Models[i].Images == wire.No {
-		http.Error(w, acc.Models[i].Name+" cannot see images; choose another model or remove them", http.StatusBadRequest)
-		return nil, false
+		return refusal{http.StatusBadRequest, acc.Models[i].Name + " cannot see images; choose another model or remove them"}
 	}
-	return list, true
+	return nil
+}
+
+// stillThere says which files of a message that goes again are gone.
+func (s *Server) stillThere(session string, list []wire.File) error {
+	gone := []string{}
+	for _, f := range list {
+		x, ok := s.added.get(f.ID)
+		if ok = ok && x.Session == session; ok {
+			_, err := os.Stat(filepath.Join(s.added.dir, f.ID))
+			ok = err == nil
+		}
+		if !ok {
+			gone = append(gone, f.Name)
+		}
+	}
+	switch len(gone) {
+	case 0:
+		return nil
+	case 1:
+		return refusal{http.StatusConflict, gone[0] + " is not on the server any more, so nothing was sent. Choose Edit to send it without that file"}
+	}
+	return refusal{http.StatusConflict, strings.Join(gone, ", ") + " are not on the server any more, so nothing was sent. Choose Edit to send it without those files"}
 }
 
 // giveFiles puts them with the session, and writes the answer if that fails.

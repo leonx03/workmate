@@ -78,12 +78,15 @@ type session struct {
 	told   map[wire.Fault]bool
 	parts  parts // which steps are of a subagent
 	kept   Kept
-	left   []LeftOut // the steps that nobody answered in time
-	anew   int64     // place since which those count for vain
-	looked int64     // place since which those count in the row
-	begins []place   // of the messages with which something begins, also of reports
-	lands  []landed  // in the order in which they came
-	still  bool      // a person stopped it or put it away, and nobody wrote to it since
+	left   []LeftOut       // the steps that nobody answered in time
+	anew   int64           // place since which those count for vain
+	looked int64           // place since which those count in the row
+	begins []place         // of the messages with which something begins, also of reports
+	lands  []landed        // in the order in which they came
+	still  bool            // a person stopped it or put it away, and nobody wrote to it since
+	gave   map[string]bool // of pending, the messages that may have left the server
+	back   []givenBack     // messages that no turn began with, and of which the end did not come yet
+	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -226,6 +229,9 @@ func load(path, id string) (*session, error) {
 					return nil, err
 				}
 			}
+			for _, p := range ses.pending { // the server before this one can have passed it on
+				ses.gives(CommandID(p))
+			}
 			return ses, nil
 		}
 		if err != nil {
@@ -239,6 +245,9 @@ func decode(line []byte) wire.Event {
 	var ev wire.Event
 	if json.Unmarshal(line, &ev) != nil || ev.Kind == "" {
 		return wire.Event{Kind: wire.Lost}
+	}
+	if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+		ev.Text = wire.Problem(ev.Text) // an older version kept inner words of an agent
 	}
 	return ev
 }
@@ -263,6 +272,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.seen[ev.Src] = ev.N
 	}
 	s.parted(ev)
+	s.goesOn(ev)
 	state := s.sum.State
 	switch ev.Kind {
 	case wire.Created:
@@ -422,12 +432,18 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			break
 		}
+		// Only an app that tells of a message before its turn also says when none begins.
+		knows := s.there[ev.ID] || ev.Src == ""
 		delete(s.there, ev.ID)
+		delete(s.gave, ev.ID)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
 			if CommandID(p) != ev.ID {
 				keep = append(keep, p)
 			} else if ForAgent(p.Kind) {
+				if knows && !ev.OK {
+					s.back = append(s.back, givenBack{p, s.halts[ev.ID]})
+				}
 				s.begin(p, ev.OK)
 				s.turns++
 			}
@@ -479,6 +495,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Halter = ev.By
 		if s.wait != nil {
 			s.stopped(s.cut)
+			s.ends = s.cut
 			s.cut, s.wait, s.later = nil, nil, nil
 		}
 		s.stop()
@@ -487,6 +504,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		was := s.sum.State
 		s.sum.Compacting, s.sum.Packing = false, 0
 		s.wentWell(ev)
+		undone := s.undoes(ev)
 		s.end(ev)
 		s.turned = nil
 		s.ended = ev.Seq
@@ -521,6 +539,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
 		}
+		if undone != nil {
+			s.sum.Undone = append(slices.Clone(s.sum.Undone), *undone)
+			if n := len(s.sum.Undone) - wire.MostUndone; n > 0 {
+				s.sum.Undone = s.sum.Undone[n:]
+			}
+		}
 	}
 	if s.sum.State != state || s.sum.At == 0 {
 		s.sum.At = ev.At
@@ -533,6 +557,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.sum.Cut = s.cut != nil && s.wait == nil && s.sum.State == wire.Failed
 	if s.sum.Limit = nil; s.sum.State == wire.Failed {
 		s.sum.Limit = s.wait
+	}
+	if s.sum.Limit != nil || s.sum.Cut || s.sum.Parked || s.atWork() {
+		s.keepUndone(func(x wire.Undone) bool { return !x.Sent }) // that turn goes on, or has a button for it
 	}
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 	s.keepNow(ev)
@@ -739,6 +766,9 @@ func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
 	defer ses.mu.Unlock()
 	if slices.Contains(ses.said, ev.ID) {
 		return nil, nil
+	}
+	if ev.Again > 0 && !ses.isUndone(ev.Again) {
+		return nil, ErrWentOn
 	}
 	return ses.addLocked([]wire.Event{ev})
 }
