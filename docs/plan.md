@@ -520,6 +520,8 @@ Workmate gets the repository first, under names of its own, and compares. Only i
 
 **Create on GitHub** makes a new repository and sends the folder there. Only a person can do this, in the window of that computer: not a phone, not an agent, and not the sandbox. What is on GitHub cannot be taken back for sure, so everything is on the screen first.
 
+The server and the app can also begin a session in a repository that they get or make for it (`internal/server/arrivals.go`, `internal/app/arrivals.go`). No page offers that yet. There a phone can have a new one made, but only a private one with an empty commit, in a folder that is linked. The app decides that by its own rules.
+
 - **Owner, name, and who can see it.** It is private, unless you choose public. Public says that everybody can see it, with the name and email address in the commits.
 - **A folder without git** goes as one commit. You see each file and folder in it, with its size, and choose with ticks. Without a tick are: what looks like a sign-in or a key, what a program made, and what is too large. What stays gets its name in `.gitignore`. What `.gitignore` names already, links, empty folders, other repositories, folders with a sign-in, and folders inside that are unlinked themselves cannot go.
 - **A folder with git** sends the branch that it is on, with its history. You see how many commits, and what stays: other branches, and files in no commit. If a name in the history looks like a sign-in or a key, or a file there is large, it says so. What looks like a key goes only if you say so.

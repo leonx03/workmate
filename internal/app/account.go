@@ -111,8 +111,8 @@ func (a *App) accounts() []wire.Account {
 	defer a.mu.Unlock()
 	out := []wire.Account{}
 	for _, x := range a.cfg.Accounts {
-		u := a.usage[x.ID]
-		u.ID, u.Name, u.Kind, u.Sandbox = x.ID, x.Name, x.Kind, x.Sandbox || x.Kind == wire.Own
+		u, seen := a.usage[x.ID]
+		u.ID, u.Name, u.Kind, u.Sandbox, u.Unseen = x.ID, x.Name, x.Kind, x.Sandbox || x.Kind == wire.Own, !seen
 		u.Models = append([]wire.Model{}, u.Models...)
 		for i := range u.Models {
 			u.Models[i].Sees = u.Models[i].Images != wire.No && sees(x, rights.Real(&u, u.Models[i].ID))
