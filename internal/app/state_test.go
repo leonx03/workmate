@@ -21,7 +21,7 @@ var statePlaces = map[string]string{
 	"packs": isEmpty,                                    // during a summary
 	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
 
-	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, // on disk
+	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "telling": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain,
 	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain, "newest": isAgain, "laid": isAgain,
 	"lives": isAgain, "boxes": isAgain, "lands": isAgain,
