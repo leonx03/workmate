@@ -36,6 +36,8 @@ const (
 var (
 	deskPace = time.Second           // between pictures while nothing happens, and between looks whether a pause is over
 	deskEye  = 50 * time.Millisecond // between looks at the window in front while DeskDive types
+	deskTick = 50 * time.Millisecond // that Windows can be off about when the mouse or keyboard was used
+	deskHand = 5 * time.Second       // that a person who used the mouse or keyboard counts as there
 	deskAsk  = 2 * deskEye           // that DeskDive may take to say why, once another window is there
 	deskBeat = 2 * time.Second       // between questions whether the server still answers
 	deskMute = 3 * time.Second       // that it may take for an answer
@@ -53,6 +55,7 @@ type Desk interface {
 	Front() (desk.Window, error)
 	At(x, y int) (desk.Window, error)
 	Raise(p desk.Program) (desk.Window, error)
+	Used() time.Time // when the mouse or keyboard was last used, also by DeskDive; zero if nobody knows
 	Now() time.Time
 }
 
@@ -82,6 +85,7 @@ func (d realDesk) Programs() ([]desk.Program, error)         { return desk.Progr
 func (d realDesk) Front() (desk.Window, error)               { return desk.Front() }
 func (d realDesk) At(x, y int) (desk.Window, error)          { return desk.At(x, y) }
 func (d realDesk) Raise(p desk.Program) (desk.Window, error) { return desk.Raise(p) }
+func (d realDesk) Used() time.Time                           { return desk.Used() }
 func (d realDesk) Now() time.Time                            { return time.Now() }
 
 // desks keeps who uses the desktop. One session at a time does.
@@ -101,6 +105,16 @@ type desks struct {
 	ended  map[string]int     // turns of each session, because a yes is for one
 	yes    map[string][]grant // what a person approved for some hours, or for the rest of a session; never on disk
 	shuts  map[string]*task   // the last task of a session, while its driver closes
+	wait   int64              // number of the last wait for a person
+}
+
+// waitsAnew gives the next number of a wait for a person. It goes by the time, so that
+// it is also higher after a restart.
+func (d *desks) waitsAnew() int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.wait = max(d.wait+1, time.Now().UnixMilli())
+	return d.wait
 }
 
 // shut waits until the driver of the last task of a session is closed. Only then
@@ -183,6 +197,9 @@ type task struct {
 	idle   *idle       // the last click changed nothing
 	front  desk.Window // when the last step began
 	eye    *eye        // of a text that waits for a click at the computer
+	still  time.Time   // since when DeskDive leaves the mouse and keyboard alone; zero if it may use them
+	taken  bool        // DeskDive said that a person uses them
+	wait   int64       // number of the last wait for a person
 	landed []clicked
 }
 
@@ -1067,7 +1084,11 @@ func (a *App) showTask(t *task, state, now string, jpeg []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.task == t && t.driver != nil {
-		a.showLocked(t.session, wire.Desktop{State: state, Now: now, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, jpeg)
+		show := wire.Desktop{State: state, Now: now, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}
+		if state != wire.DeskLive { // only a call of the agent waits
+			show.Wait = t.wait
+		}
+		a.showLocked(t.session, show, jpeg)
 	}
 }
 
@@ -1372,7 +1393,8 @@ func (a *App) stillMay(t *task) error {
 // can press Go on, also when all is well with its data. There the task ends, with every
 // yes of the session, and the page and the model hear why; part says that some of a
 // text can be there. The connection can be gone meanwhile, so the page hears of the
-// pause again and again.
+// pause again and again. It counts as a question, unless a person used the mouse or
+// keyboard just before: that one is there and knows.
 func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
 	if a.Config().Home == HomeHere {
 		why = strings.ToUpper(why[:1]) + why[1:] + ", so the task on the desktop ended."
@@ -1385,17 +1407,47 @@ func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
 		}
 		return "", a.whyEnded(t)
 	}
-	a.showTask(t, wire.DeskPaused, "", nil)
+	t.wait = a.desks.waitsAnew()
+	known := t.taken || !t.still.IsZero()
+	asks := known && !t.taken && !a.touched(t.still, time.Now().Add(-deskHand))
+	a.showPause(t, why, asks)
 	a.dropTask(t)
+	still := time.Now() // what comes after this is not of DeskDive
 	for {
+		if !known && a.touched(still, still) {
+			known = true
+		} else if !known && time.Since(still) >= deskHand {
+			known, asks = true, true
+			a.showPause(t, why, true)
+		}
 		select {
 		case word = <-t.poke:
+			if asks {
+				a.showPause(t, why, false)
+			}
 			return word, nil
 		case <-t.done:
 			return "", a.whyEnded(t)
 		case <-time.After(deskPace):
 			a.showAgain(t.session)
 		}
+	}
+}
+
+// touched reports whether a person used the mouse or keyboard after both times. Since
+// still DeskDive did not; Windows counts in steps of some milliseconds.
+func (a *App) touched(still, after time.Time) bool {
+	at := a.opt.Desk.Used()
+	return at.After(still.Add(deskTick)) && at.After(after)
+}
+
+// showPause is showTask for a task that waits in yielded, also once its driver is gone.
+func (a *App) showPause(t *task, why string, asks bool) {
+	d := &a.desks
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.task == t {
+		a.showLocked(t.session, wire.Desktop{State: wire.DeskPaused, Now: why, Asks: asks, Wait: t.wait, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 	}
 }
 
@@ -1531,6 +1583,7 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 		t.eye = e
 	} else if why := e.shut(); ended(why, err) {
 		if why == otherFront {
+			t.taken = paused(err)
 			return errFront
 		}
 		return fmt.Errorf("%s, %w", why, errCut) // also if all of it was typed: DeskDive is gone
@@ -1545,6 +1598,12 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 func stopped(err error) bool {
 	h := (*desk.Halt)(nil)
 	return errors.As(err, &h) && h.State == desk.Stopped
+}
+
+// paused reports whether DeskDive says that a person uses the mouse or keyboard.
+func paused(err error) bool {
+	h := (*desk.Halt)(nil)
+	return errors.As(err, &h) && h.State == desk.Paused
 }
 
 // ended reports whether a step is over because of what the eye saw, and not because
@@ -1564,6 +1623,7 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 	if a.alone(t) {
 		return a.unwatched()
 	}
+	t.still, t.taken = time.Time{}, false
 	if s.Do == "wait" {
 		a.showTask(t, wire.DeskLive, s.say(), nil)
 		pause(ctx, time.Duration(s.Seconds*float64(time.Second)))
@@ -1649,6 +1709,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		}
 		if shown != h.State {
 			shown = h.State
+			t.still, t.taken, t.wait = time.Now(), paused(h), a.desks.waitsAnew()
 			t.unsay()
 		}
 		a.showTask(t, state, "", nil)
@@ -1695,7 +1756,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			if e != nil && now != desk.Reviewing {
 				if e.text && !halts { // it is typed now, and the picture comes after it
 					e.to <- approved
-					clicked = true
+					clicked, t.still = true, time.Time{}
 					a.showTask(t, wire.DeskLive, "", nil)
 					_, err = x.Look(e.ctx, t.window.Bounds)
 					if ctx.Err() != nil {
@@ -1704,6 +1765,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 					}
 				}
 				if ended(e.shut(), err) {
+					t.taken = paused(err)
 					continue
 				}
 				e = nil

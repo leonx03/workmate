@@ -260,6 +260,88 @@ func TestADesktopThatWaits(t *testing.T) {
 	p.says(id, "", 0)
 }
 
+// A pause asks only if the app says that nobody seems to be there. The app numbers each
+// wait, so that a second one in the same step of the session is new, and the same one is
+// not, also when the connection broke.
+func TestAPausedDesktopAsksIfNobodyIsThere(t *testing.T) {
+	n, pc := leadNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	n.takes(id)
+	hello := n.srv.linkOf(pc).hello
+	hello.Live = []string{id}
+	desk := func(state string, asks bool, wait int64) {
+		t.Helper()
+		if got := n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: state, Asks: asks, Wait: wait}); got != 200 {
+			t.Fatal(got)
+		}
+	}
+	word := func() { n.happen(id, wire.Event{Kind: wire.Text, Text: "a word in between"}) }
+	again := func() {
+		t.Helper()
+		old := n.srv.linkOf(pc)
+		_, cut := n.connect("pc", "key", hello)
+		t.Cleanup(cut)
+		n.until("it is linked again", func() bool { return n.srv.linkOf(pc) != old && len(n.srv.Desktops()) == 0 })
+	}
+	asks := func(at, wait int64) {
+		t.Helper()
+		if x := n.now(id); x == nil || x.Kind != wire.NeedAsk || x.Seq != at || x.Wait != wait {
+			t.Errorf("%+v, not at %d, wait %d", x, at, wait)
+		}
+	}
+	quiet := func() {
+		t.Helper()
+		if x := n.now(id); x != nil {
+			t.Errorf("it needs a person: %+v", x)
+		}
+	}
+	desk(wire.DeskPaused, false, 1)
+	quiet()
+	word()
+	at := n.session(id).Last
+	desk(wire.DeskPaused, true, 1)
+	asks(at, 1)
+	word()
+	desk(wire.DeskPaused, true, 1)
+	asks(at, 1)
+	again()
+	desk(wire.DeskPaused, true, 1)
+	asks(at, 1)
+	desk(wire.DeskPaused, false, 1) // Go on
+	quiet()
+	// All in one step of the session.
+	at = n.session(id).Last
+	for wait, state := range []string{wire.DeskReview, wire.DeskPaused, wire.DeskReview, wire.DeskStuck, wire.DeskPaused} {
+		desk(state, state == wire.DeskPaused, int64(wait+2))
+		asks(at, int64(wait+2))
+	}
+	desk(wire.DeskReview, false, 7)
+	again() // and what came of it meanwhile
+	desk(wire.DeskPaused, true, 8)
+	asks(at, 8)
+	desk(wire.DeskPaused, true, 9) // the server never heard that it went on
+	asks(at, 9)
+	word() // of a subagent
+	n.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"})
+	asks(n.session(id).Last, 0)
+	n.happen(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
+	asks(at, 9)
+	desk(wire.DeskPaused, false, 9) // a person is there after all
+	quiet()
+	// An older app gives no number.
+	desk(wire.DeskLive, false, 0)
+	at = n.session(id).Last
+	desk(wire.DeskReview, false, 0)
+	word()
+	desk(wire.DeskReview, false, 0)
+	asks(at, 0)
+	again()
+	desk(wire.DeskReview, false, 0)
+	asks(at, 0)
+	desk("", false, 0)
+	quiet()
+}
+
 // The one that leads hears how work ended, so nobody else has to. Only a person
 // can answer a question.
 func TestWorkThatIsLed(t *testing.T) {
