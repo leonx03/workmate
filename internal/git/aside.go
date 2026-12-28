@@ -26,18 +26,23 @@ func also(env []string, list []setting) []string {
 	if len(list) == 0 {
 		return env
 	}
-	n := 0
-	for _, e := range append(os.Environ(), env...) {
-		if count, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT="); ok {
-			n, _ = strconv.Atoi(count)
-		}
-	}
+	n := along(env)
 	env = slices.Clone(env)
 	for _, s := range list {
 		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, s.value))
 		n++
 	}
 	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
+}
+
+// along is how many settings go along already.
+func along(env []string) (n int) {
+	for _, e := range append(os.Environ(), env...) {
+		if count, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT="); ok {
+			n, _ = strconv.Atoi(count)
+		}
+	}
+	return n
 }
 
 // signIn lets git sign in to GitHub.
@@ -86,7 +91,7 @@ func besides(ctx context.Context, folder, temp, url, token string) (a aside, don
 			return a, nil, err
 		}
 	}
-	a.env = append(with(append(personal(ctx, folder, a.dir, url), signIn(token)...)), "GIT_OBJECT_DIRECTORY="+at[0], lazily[0])
+	a.env = append(also(personal(ctx, folder, a.dir, url), signIn(token)), "GIT_OBJECT_DIRECTORY="+at[0], lazily[0])
 	return a, done, nil
 }
 
@@ -107,41 +112,53 @@ func settings(ctx context.Context, env []string, dir string) (out []setting, err
 	return out, nil
 }
 
-// placed gives what a person wrote for folders in this place, in settings of
-// their own. The list is of the folder. For the repository aside in dir, git
-// finds the rest by itself.
-func placed(ctx context.Context, env []string, dir string, list []setting) (out []setting, err error) {
-	theirs := func(s setting) bool { return s.scope == "global" || s.scope == "system" }
-	if !slices.ContainsFunc(list, func(s setting) bool { return theirs(s) && strings.HasPrefix(s.key, "includeif.") }) {
-		return nil, nil
+// placed adds to env what makes the settings of the person count in the repository
+// aside in dir as they do in the folder, of which this is the list. A person can
+// write some for one place only, and then git does not find the same ones there. The
+// last value of a key counts, and an empty one can begin a list again. So then all
+// of them go along in the order of git, and git does not read the files of the
+// person itself.
+func placed(ctx context.Context, env []string, dir string, list []setting) ([]string, error) {
+	theirs := func(list []setting) (out []setting) {
+		for _, s := range list {
+			if (s.scope == "system" || s.scope == "global") && !strings.HasPrefix(s.key, "include") {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	if !slices.ContainsFunc(list, func(s setting) bool {
+		return (s.scope == "system" || s.scope == "global") && strings.HasPrefix(s.key, "includeif.")
+	}) {
+		return env, nil
 	}
 	there, err := settings(ctx, env, dir)
 	if err != nil {
 		return nil, err
 	}
-	known := map[setting]int{}
-	for _, s := range there {
-		known[s]++
+	all := theirs(list)
+	if slices.Equal(all, theirs(there)) {
+		return env, nil
 	}
-	for _, s := range list {
-		if known[s]--; known[s] < 0 && theirs(s) && !strings.HasPrefix(s.key, "include") {
-			out = append(out, s)
-		}
+	// What the person has in the environment comes after the files.
+	for i := range along(nil) {
+		n := strconv.Itoa(i)
+		all = append(all, setting{key: os.Getenv("GIT_CONFIG_KEY_" + n), value: os.Getenv("GIT_CONFIG_VALUE_" + n)})
 	}
-	return out, nil
+	return also(append(slices.Clone(env), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_COUNT=0"), all), nil
 }
 
 // personal is placed for an address. Of the folder it takes only that some of its
 // files are still at that address.
-func personal(ctx context.Context, folder, dir, url string) []setting {
+func personal(ctx context.Context, folder, dir, url string) []string {
 	list, _ := settings(ctx, nil, folder)
-	out, _ := placed(ctx, nil, dir, list)
+	env, _ := placed(ctx, nil, dir, list)
 	if slices.ContainsFunc(list, func(s setting) bool {
 		return s.scope == "local" && strings.HasPrefix(s.key, "remote.") && strings.HasSuffix(s.key, ".promisor") && s.value == "true"
 	}) {
-		out = append(out, setting{key: "remote.origin.url", value: url}, setting{key: "remote.origin.promisor", value: "true"})
+		env = also(env, []setting{{key: "remote.origin.url", value: url}, {key: "remote.origin.promisor", value: "true"}})
 	}
-	return out
+	return env
 }
 
 func (a aside) run(ctx context.Context, args ...string) (string, error) {

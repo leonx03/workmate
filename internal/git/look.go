@@ -112,13 +112,13 @@ func lookIn(ctx context.Context, folder string, full, sub bool) (out found, err 
 	}
 
 	env := []string{"GIT_DIR=" + dir, "GIT_WORK_TREE=" + top, "GIT_INDEX_FILE=" + index, "GIT_OBJECT_DIRECTORY=" + filepath.Join(dir, "objects"), "GIT_OPTIONAL_LOCKS=0"}
-	theirs, err := placed(ctx, env, dir, list)
+	env, err = placed(ctx, env, dir, list)
 	if err != nil {
 		return out, err
 	}
 	known, skipped := filters(list, keys)
 	out.skipped = skipped
-	env = also(env, slices.Concat(theirs, taken(list), known))
+	env = also(env, append(taken(list), known...))
 	b.Reset()
 	// Git LFS writes its hooks where they belong, and a file cannot hold them.
 	if err := intoWith(ctx, env, folder, &b, "-c", "core.hooksPath="+filepath.ToSlash(filepath.Join(dir, "hooks")), "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."); err != nil {

@@ -476,6 +476,33 @@ func TestRemoveLosesNoWork(t *testing.T) {
 	}
 }
 
+// A copy with a file that git shows stays, in whatever order the person hides some.
+func TestRemoveKeepsTheOrderOfThePerson(t *testing.T) {
+	const branch = "workmate/x"
+	for name := range orders {
+		t.Run(name, func(t *testing.T) {
+			r, shows := ordered(t, name)
+			ctx, dir := t.Context(), filepath.Join(r, Dir, "x")
+			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range shows {
+				put(t, dir, map[string]string{f: "work"})
+				if err := Remove(ctx, r, dir, branch); err != ErrWork {
+					t.Errorf("%s: %v", f, err)
+				}
+				if b, err := os.ReadFile(filepath.Join(dir, f)); string(b) != "work" {
+					t.Fatalf("%s is gone: %v", f, err)
+				}
+				os.Remove(filepath.Join(dir, f))
+			}
+			if err := Remove(ctx, r, dir, branch); err != nil {
+				t.Errorf("without work: %v", err)
+			}
+		})
+	}
+}
+
 // The look of Workmate is the only one before a copy goes, so what git itself kept
 // back stays too, and nothing that the folder names is started.
 func TestRemoveGoesByTheLookAlone(t *testing.T) {

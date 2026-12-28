@@ -344,6 +344,93 @@ func TestALookUsesTheFiltersOfThePerson(t *testing.T) {
 	}
 }
 
+// orders are the ways in which a person can set one value more than once. A list
+// of names hides draft.txt or note.tmp, and the last one that is set counts.
+var orders = map[string]struct {
+	system, global string // drafts, notes and here stand for a list, or an includeIf with one
+	env            string
+	folder         string
+	shows          []string
+}{
+	"again after the include":       {global: "drafts here\nnotes", shows: []string{"draft.txt"}},
+	"the include after it":          {global: "notes\ndrafts here", shows: []string{"note.tmp"}},
+	"the include in between":        {global: "drafts\nnotes here\ndrafts", shows: []string{"note.tmp"}},
+	"the same again":                {global: "drafts\nnotes here\ndrafts\nnotes", shows: []string{"draft.txt"}},
+	"the include for all computers": {system: "drafts here", global: "notes", shows: []string{"draft.txt"}},
+	"all computers, then an own":    {system: "drafts", global: "notes here", shows: []string{"draft.txt"}},
+	"emptied after the include":     {global: "drafts here\nnone", shows: []string{"draft.txt", "note.tmp"}},
+	"emptied by the include":        {global: "drafts\nnone here", shows: []string{"draft.txt", "note.tmp"}},
+	"the environment last":          {global: "drafts here\ndrafts", env: "notes", shows: []string{"draft.txt"}},
+	"the folder after the person":   {global: "drafts here\ndrafts", folder: "notes", shows: []string{"draft.txt"}},
+	"only for the look itself":      {global: "notes\ndrafts aside", shows: []string{"draft.txt"}},
+}
+
+// ordered sets one of orders for a test, and makes a repository for which it counts.
+func ordered(t *testing.T, name string) (dir string, shows []string) {
+	t.Helper()
+	x, lists := orders[name], filepath.ToSlash(t.TempDir())
+	write(t, filepath.Join(lists, "drafts"), "draft*\n")
+	write(t, filepath.Join(lists, "notes"), "*.tmp\n")
+	list := func(name string) string {
+		if name == "none" {
+			return ""
+		}
+		return lists + "/" + name
+	}
+	text := func(lines string) (out string) {
+		for l := range strings.Lines(lines) {
+			name, where, included := strings.Cut(strings.TrimSpace(l), " ")
+			set := "[core]\n\texcludesFile = " + list(name) + "\n"
+			if included {
+				write(t, filepath.Join(lists, "with-"+name), set)
+				set = "[includeIf \"gitdir/i:" + map[string]string{"here": "**/theirs/**", "aside": "**/workmate-look-*"}[where] + "\"]\n\tpath = " + lists + "/with-" + name + "\n"
+			}
+			out += set
+		}
+		return out
+	}
+	own(t, text(x.global))
+	if x.system != "" {
+		write(t, filepath.Join(lists, "system"), text(x.system))
+		t.Setenv("GIT_CONFIG_SYSTEM", lists+"/system")
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+	}
+	if x.env != "" {
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+		t.Setenv("GIT_CONFIG_VALUE_0", list(x.env))
+	}
+	dir = filepath.Join(t.TempDir(), "theirs")
+	os.Mkdir(dir, 0o755)
+	in(t, dir, "init", "-q")
+	put(t, dir, map[string]string{"a.txt": "a"})
+	in(t, dir, "add", ".")
+	in(t, dir, "commit", "-q", "-m", "x")
+	if x.folder != "" {
+		in(t, dir, "config", "core.excludesFile", list(x.folder))
+	}
+	return dir, x.shows
+}
+
+// What a person sets counts in the order in which git reads it, also where a part
+// of it is for one place.
+func TestALookKeepsTheOrderOfThePerson(t *testing.T) {
+	for name := range orders {
+		t.Run(name, func(t *testing.T) {
+			r, shows := ordered(t, name)
+			leavesNothing(t)
+			put(t, r, map[string]string{"draft.txt": "d", "note.tmp": "n"})
+			want := []string{}
+			for _, f := range shows {
+				want = append(want, "?? "+f)
+			}
+			if got := sameAsGit(t, r); !slices.Equal(got, want) {
+				t.Errorf("%q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestMain lets this program stand in for git-crypt, where that is not there. It
 // only takes the words that Workmate gives, and closes a file with the key.
 func TestMain(m *testing.M) {
