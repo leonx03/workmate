@@ -139,7 +139,7 @@ func (a *App) SetMode(mode string, shown *Opening) error {
 // say yes to one that asks, for the session.
 func (a *App) inFolder(w work, f *wire.Folder, command bool) string {
 	r := rights.Of(f, w.Account)
-	to := rights.Least(rights.Level(f, w.Account, w.Real), rights.Least(r.Write, wire.Yes))
+	to := rights.Least(rights.Reach(f, w.Account, w.Real), rights.Least(r.Write, wire.Yes))
 	if command {
 		if to = rights.Least(to, r.Run); !rights.GoesOn(f, w.Account) {
 			to = rights.Least(to, wire.Asks)

@@ -1007,6 +1007,7 @@ type Far struct {
 	Kind    string `json:"kind,omitempty"`
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Real    string `json:"real,omitempty"` // the full name of the model at work, as the app of the session says it; empty is not known
 }
 
 // FarStep is what the computer that carries out a Far says about it.
@@ -1550,6 +1551,7 @@ type Account struct {
 	Checked  int64   `json:"checked,omitempty"` // Unix milliseconds
 	Sandbox  bool    `json:"sandbox"`           // it can work in the sandbox: it signed in there, or needs no sign-in
 	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
+	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
 }
 
