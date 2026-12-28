@@ -36,6 +36,7 @@ const (
 var (
 	deskPace = time.Second           // between pictures while nothing happens, and between looks whether a pause is over
 	deskEye  = 50 * time.Millisecond // between looks at the window in front while DeskDive types
+	deskAsk  = 2 * deskEye           // that DeskDive may take to say why, once another window is there
 	deskBeat = 2 * time.Second       // between questions whether the server still answers
 	deskMute = 3 * time.Second       // that it may take for an answer
 	deskLone = 15 * time.Second      // that a task may last while nobody can reach it
@@ -1445,7 +1446,7 @@ func (a *App) watch(ctx context.Context, t *task, x DeskDriver, text bool, at in
 				continue
 			}
 			if at == onCard && e.why == otherFront {
-				switch state := stateOf(x, 2*deskEye); {
+				switch state := stateOf(x, deskAsk); {
 				case slices.Contains([]string{desk.Paused, desk.Stuck, desk.Stopped}, state), // the step is off already, and a person lets it go on
 					!text && state != "" && state != desk.Reviewing: // it was done, and that can bring up a window
 					e.why = ""

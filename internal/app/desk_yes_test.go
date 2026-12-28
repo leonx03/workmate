@@ -78,6 +78,12 @@ func (d *cardDriver) Do(_ context.Context, s desk.Step) error {
 			}
 			halt := false
 			d.c.set(func() {
+				select {
+				case <-d.gone: // also if the next letter was due at the same moment
+					halt = true
+					return
+				default:
+				}
 				if halt = d.c.state != "running"; !halt {
 					d.c.got = append(d.c.got, d.c.front.Program.Name)
 				}
