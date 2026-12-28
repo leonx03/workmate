@@ -1064,6 +1064,7 @@ type About struct {
 // computer. No server is asked.
 type Only struct {
 	Files    int     `json:"files,omitempty"`    // that are in no commit
+	Skipped  string  `json:"skipped,omitempty"`  // filters that were not started, so Files can be too high
 	Branches []Ahead `json:"branches,omitempty"` // the one with the most first
 	More     int     `json:"more,omitempty"`     // branches that are not in the list
 	Problem  string  `json:"problem,omitempty"`  // it could not be seen

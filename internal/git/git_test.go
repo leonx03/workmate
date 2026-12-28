@@ -112,6 +112,104 @@ func TestHooksDoNotRun(t *testing.T) {
 	}
 }
 
+// leaves gives a command that writes a line in a file, and says if one ran since
+// it was last asked.
+func leaves(t *testing.T) (command string, ran func() bool) {
+	t.Helper()
+	proof := filepath.Join(t.TempDir(), "proof")
+	return "echo ran >> '" + filepath.ToSlash(proof) + "'", func() bool {
+		_, err := os.Stat(proof)
+		os.Remove(proof)
+		return err == nil
+	}
+}
+
+// signed puts a commit with a signature on top of a branch. Nothing has to be
+// able to check it.
+func signed(t *testing.T, dir string) {
+	t.Helper()
+	text := in(t, dir, "cat-file", "commit", "HEAD")
+	head, message, _ := strings.Cut(text, "\n\n")
+	file := filepath.Join(t.TempDir(), "commit")
+	write(t, file, head+"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\n"+message+"\n")
+	in(t, dir, "reset", "-q", "--soft", in(t, dir, "hash-object", "-t", "commit", "-w", file))
+}
+
+// Since 2.54 git has hooks in its settings too, and a log can start a program for
+// the signatures.
+func TestNoProgramInTheSettingsRuns(t *testing.T) {
+	ctx, r := t.Context(), repo(t)
+	command, ran := leaves(t)
+	program := filepath.Join(t.TempDir(), "program")
+	write(t, program, "#!/bin/sh\n"+command+"\n")
+	signed(t, r)
+	in(t, r, "config", "log.showSignature", "true")
+	in(t, r, "config", "gpg.program", filepath.ToSlash(program))
+	in(t, r, "log", "-1")
+	if !ran() {
+		t.Fatal("no signature is looked at, so the test proves nothing")
+	}
+	in(t, r, "config", "hook.proof.command", command)
+	for _, event := range []string{"post-checkout", "reference-transaction", "post-index-change"} {
+		in(t, r, "config", "--add", "hook.proof.event", event)
+	}
+	in(t, r, "checkout", "-q", "-b", "other")
+	if !ran() {
+		t.Log("this git has no hooks in its settings, so only signatures are tried")
+	}
+	dir, at := filepath.Join(r, Dir, "x"), in(t, r, "rev-parse", "HEAD")
+	ran()
+	for _, x := range []struct {
+		name string
+		do   func() error
+	}{
+		{"making a copy", func() error { _, err := Worktree(ctx, r, dir, "workmate/x"); return err }},
+		{"reading the log", func() error { _, err := Worked(ctx, dir); return err }},
+		{"making a branch", func() error { return Start(ctx, r, "workmate/y", at) }},
+		{"changing a name", func() error { return changeRefs(ctx, r, origins, nil, map[string]string{"main": at}) }},
+		{"removing a copy", func() error { return Remove(ctx, r, dir, "workmate/x") }},
+	} {
+		if err := x.do(); err != nil {
+			t.Errorf("%s: %v", x.name, err)
+		}
+		if ran() {
+			t.Errorf("%s started a program that the repository names", x.name)
+		}
+	}
+}
+
+// Git 2.54 can only switch them off by their names, whatever signs those have.
+func TestHooksInSettingsGoOffByName(t *testing.T) {
+	r := repo(t)
+	command, ran := leaves(t)
+	for _, name := range []string{"plain", "a=b", "with.dot and space"} {
+		in(t, r, "config", "hook."+name+".command", command)
+		in(t, r, "config", "hook."+name+".event", "post-checkout")
+	}
+	path, _ := exec.LookPath("git")
+	env, err := offByName(t.Context(), path, r, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=x.y", "GIT_CONFIG_VALUE_0=z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(path, "-C", r, "config", "--get-regexp", `^(hook\..*\.enabled|x\.y)$`)
+	c.Env = append(os.Environ(), env...)
+	out, _ := c.Output()
+	if got, want := strings.Fields(strings.ReplaceAll(string(out), "with.dot and space", "w")), []string{"x.y", "z", "hook.a=b.enabled", "false", "hook.plain.enabled", "false", "hook.w.enabled", "false"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+	c = exec.Command(path, "-C", r, "checkout", "-q", "-b", "other")
+	c.Env = append(os.Environ(), env...)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if ran() {
+		t.Error("a hook ran that was switched off by its name")
+	}
+	if env, err := offByName(t.Context(), path, repo(t), nil); err != nil || len(env) > 0 {
+		t.Errorf("without hooks: %q %v", env, err)
+	}
+}
+
 func TestWorked(t *testing.T) {
 	ctx, r := t.Context(), repo(t)
 	in(t, r, "branch", "looked-at")
@@ -375,6 +473,206 @@ func TestRemoveLosesNoWork(t *testing.T) {
 	}
 	if known, _ := has(ctx, r, "refs/heads/"+branch); !known {
 		t.Error("a commit is lost")
+	}
+}
+
+// A copy with a file that git shows stays, in whatever order the person hides some.
+func TestRemoveKeepsTheOrderOfThePerson(t *testing.T) {
+	const branch = "workmate/x"
+	for name := range orders {
+		t.Run(name, func(t *testing.T) {
+			r, shows := ordered(t, name)
+			ctx, dir := t.Context(), filepath.Join(r, Dir, "x")
+			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range shows {
+				put(t, dir, map[string]string{f: "work"})
+				if err := Remove(ctx, r, dir, branch); err != ErrWork {
+					t.Errorf("%s: %v", f, err)
+				}
+				if b, err := os.ReadFile(filepath.Join(dir, f)); string(b) != "work" {
+					t.Fatalf("%s is gone: %v", f, err)
+				}
+				os.Remove(filepath.Join(dir, f))
+			}
+			if err := Remove(ctx, r, dir, branch); err != nil {
+				t.Errorf("without work: %v", err)
+			}
+		})
+	}
+}
+
+// The look of Workmate is the only one before a copy goes, so what git itself kept
+// back stays too, and nothing that the folder names is started.
+func TestRemoveGoesByTheLookAlone(t *testing.T) {
+	const branch = "workmate/x"
+	own(t, "")
+	leavesNothing(t)
+	shop := func(t *testing.T, command string) string {
+		return filtered(t, "shop", "mine", func(dir string) { in(t, dir, "config", "filter.mine.clean", command+"; tr a-z A-Z") })
+	}
+	first := nested(t)
+	withSub := func(t *testing.T, _ string) string {
+		dir := filepath.Join(t.TempDir(), "shop")
+		if err := os.CopyFS(dir, os.DirFS(first)); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	for name, x := range map[string]struct {
+		folder func(t *testing.T, command string) string
+		do     func(t *testing.T, r, dir string)
+		goes   bool
+		work   bool // it says that there is work
+	}{
+		"nothing done":                {shop, func(t *testing.T, r, dir string) {}, true, false},
+		"a file that git cannot read": {shop, func(t *testing.T, r, dir string) { put(t, dir, map[string]string{"one.bin": "the first file"}) }, false, true},
+		"locked":                      {shop, func(t *testing.T, r, dir string) { in(t, r, "worktree", "lock", dir) }, false, false},
+		"a submodule": {withSub, func(t *testing.T, r, dir string) {
+			in(t, dir, "submodule", "update", "-q", "--init", "--recursive")
+		}, false, false},
+		"work in an ignored one": {withSub, func(t *testing.T, r, dir string) {
+			in(t, dir, "submodule", "update", "-q", "--init", "--recursive")
+			in(t, r, "config", "submodule.lib/sub.ignore", "all")
+			in(t, r, "config", "diff.ignoreSubmodules", "all")
+			put(t, dir, map[string]string{"lib/sub/deep/new": "n"})
+		}, false, true},
+		"one that was emptied": {withSub, func(t *testing.T, r, dir string) {
+			in(t, dir, "submodule", "update", "-q", "--init")
+			in(t, dir, "submodule", "deinit", "-q", "-f", "--all")
+		}, false, false},
+		"one never filled": {withSub, func(t *testing.T, r, dir string) {}, true, false},
+		"no index": {shop, func(t *testing.T, r, dir string) {
+			write(t, in(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "index"), "broken")
+		}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			command, ran := leaves(t)
+			ctx, r := t.Context(), x.folder(t, command)
+			dir := filepath.Join(r, Dir, "x")
+			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+				t.Fatal(err)
+			}
+			x.do(t, r, dir)
+			ran()
+			err := Remove(ctx, r, dir, branch)
+			if x.goes != (err == nil) || x.work != (err == ErrWork) {
+				t.Error(err)
+			}
+			_, gone := os.Stat(filepath.Join(dir, ".git"))
+			if known, _ := has(ctx, r, "refs/heads/"+branch); x.goes == (gone == nil) || known == x.goes {
+				t.Errorf("copy: %v, branch there: %v", gone, known)
+			}
+			if ran() {
+				t.Error("it started a program that the folder names")
+			}
+		})
+	}
+}
+
+// Commits come out of a sandbox in a bundle. Only what is in there moves the
+// branch, whatever the settings of the folder say.
+func TestTakeGoesByNothingInTheFolder(t *testing.T) {
+	const branch = "workmate/x"
+	own(t, "")
+	leavesNothing(t)
+	ctx, r, box := t.Context(), repo(t), filepath.Join(t.TempDir(), "box")
+	in(t, r, "clone", "-q", fileURL(r), box)
+	was := in(t, box, "rev-parse", "HEAD")
+	commits(t, box, 2)
+	now, dir := in(t, box, "rev-parse", "HEAD"), t.TempDir()
+	bundle := func(name string, args ...string) string {
+		p := filepath.Join(dir, name)
+		in(t, box, append([]string{"bundle", "create", "-q", p}, args...)...)
+		return p
+	}
+	whole, rest := bundle("whole", "HEAD"), bundle("rest", "HEAD", "^"+was)
+	at := func() string { c, _ := run(ctx, r, "rev-parse", "--quiet", "--verify", "refs/heads/"+branch); return c }
+
+	in(t, box, "checkout", "-q", "--orphan", "else")
+	in(t, box, "commit", "-q", "--allow-empty", "-m", "another history")
+	other := bundle("other", "HEAD")
+	command, ran := leaves(t)
+	in(t, r, "config", "url."+filepath.ToSlash(other)+".insteadOf", filepath.ToSlash(whole))
+	in(t, r, "config", "--add", "url."+filepath.ToSlash(other)+".insteadOf", whole)
+	in(t, r, "config", "core.alternateRefsCommand", command+"; true")
+	in(t, r, "config", "hook.proof.command", command)
+	in(t, r, "config", "hook.proof.event", "reference-transaction")
+	write(t, filepath.Join(r, ".git", "objects", "info", "alternates"), filepath.ToSlash(filepath.Join(repo(t), ".git", "objects"))+"\n")
+	take := func(dir, file string) error {
+		t.Helper()
+		ran() // git itself did, for what the test did before
+		err := Take(ctx, dir, file, branch)
+		if ran() {
+			t.Error("it started a program that the folder names")
+		}
+		return err
+	}
+
+	before := everything(t, r)
+	if err := take(r, whole); err != nil || at() != now {
+		t.Errorf("a whole one: %s %v, want %s", at(), err, now)
+	}
+	for p, x := range everything(t, r) {
+		if was, ok := before[p]; !strings.HasPrefix(p, filepath.Join(r, ".git")+string(filepath.Separator)) && (!ok || was != x) {
+			t.Errorf("it changed %s", p)
+		}
+	}
+	in(t, r, "update-ref", "refs/heads/"+branch, was)
+	if err := take(r, rest); err != nil || at() != now {
+		t.Errorf("one that goes on from what is here: %s %v, want %s", at(), err, now)
+	}
+	if err := take(r, other); err != nil || at() == now {
+		t.Errorf("another history has to take its place: %s %v", at(), err)
+	}
+	in(t, r, "update-ref", "refs/heads/"+branch, was)
+
+	// The folder can be at a commit on no branch, and work goes on from there.
+	in(t, r, "checkout", "-q", "--detach")
+	in(t, r, "commit", "-q", "--allow-empty", "-m", "on no branch")
+	loose := in(t, r, "rev-parse", "HEAD")
+	in(t, box, "fetch", "-q", fileURL(r), "HEAD")
+	in(t, box, "checkout", "-q", "--detach", "FETCH_HEAD")
+	commits(t, box, 1)
+	if err := take(r, bundle("loose", "HEAD", "^"+loose)); err != nil || at() != in(t, box, "rev-parse", "HEAD") {
+		t.Errorf("one that goes on from a commit on no branch: %s %v", at(), err)
+	}
+	in(t, r, "update-ref", "refs/heads/"+branch, was)
+
+	commits(t, box, 1)
+	b, _ := os.ReadFile(bundle("next", "HEAD"))
+	b[len(b)-30] ^= 0xff
+	broken := filepath.Join(dir, "broken")
+	write(t, broken, string(b))
+	for name, x := range map[string]struct{ dir, file string }{"broken": {r, broken}, "not there": {r, filepath.Join(dir, "gone")}, "what it goes on from is not here": {repo(t), rest}} {
+		if name == "what it goes on from is not here" {
+			in(t, x.dir, "commit", "-q", "--amend", "-m", "another first one")
+			in(t, x.dir, "reflog", "expire", "--expire=now", "--all")
+			in(t, x.dir, "gc", "-q", "--prune=now")
+		}
+		if err := take(x.dir, x.file); err == nil {
+			t.Errorf("%s: it took it", name)
+		}
+	}
+	if at() != was {
+		t.Errorf("the branch moved to %s", at())
+	}
+
+	// A branch on which somebody works does not move, also while that is halfway.
+	copied := filepath.Join(r, Dir, "x")
+	if _, err := Worktree(ctx, r, copied, branch); err != nil {
+		t.Fatal(err)
+	}
+	if err := take(r, whole); err == nil || at() != was {
+		t.Errorf("in use: %s %v", at(), err)
+	}
+	in(t, copied, "commit", "-q", "--allow-empty", "-m", "more")
+	last := at()
+	in(t, copied, "-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "--keep-empty", "HEAD~1")
+	if err := take(r, whole); err == nil || at() != last {
+		t.Errorf("halfway a rebase: %s %v", at(), err)
 	}
 }
 
