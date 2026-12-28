@@ -1650,6 +1650,21 @@ What this does not stop is under [Safety](#safety).
 
 The tests end the app hard at random moments, until 100 times another app went on: no line, message or question was lost or there twice, and where the agent had not been let go, nothing was left of it.
 
+### The proof of a release
+
+**Built, and not used yet.** No build has a key, so each release is refused with "no key", and the app does not look for one: `release.Looks` is off. All of it is in `internal/release`.
+
+A release has one small file, `release.signed`: a line with its form, the name of the key and the signature, and then a list as JSON. In the list are the repository, the version and its number, the commit and its time, what is new, and of each file the name, what it is for, the system, the size and the SHA-256, packed and unpacked. The signature is Ed25519.
+
+- **In this order**: the size of the list (at most 256 KB), the signature, the name of the repository, the form, and the number. Who asks for the list gets nothing of it before the signature is right, only that it is refused.
+- **Only for this.** The words `workmate release 1` are signed with the list, so nothing else that the same key signed can pass for a release.
+- **A file name is only a name**: letters, digits, dots, hyphens and underscores, without a folder, and none twice, also not with other capitals.
+- **The number follows from the name**: `2026.12.28` is 2026122801, and `2026.12.28.2` is 2026122802. A build gets only the name, with `-X` in `server.Release`, so the two cannot differ.
+- **No way back.** A release has to be higher than the one that runs, and not lower than the highest that was ever proved on that computer. That highest one itself may be looked at again, because it is proved once more before the button and before the update.
+- **An own build** has no number. It is offered a release only if the commit of that is newer than its own, which Go writes in the program (`vcs.time`). One that does not know its time is offered nothing.
+- **The keys and the address are fixed in the program.** Only a build can give others, with `-X`, for a test. There is no setting and no variable in the environment for them, and only `127.0.0.1` may be without https.
+- **The form stays readable** for apps that people have. A list may get more fields. Another form gets a file of its own beside this one.
+
 ### The update button
 
 Under the list, with New session and Settings, there is a button **Update** as long as a version is ready. While an update goes on the same place says so, and leads to the line above everything. Without either there is nothing.
