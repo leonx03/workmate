@@ -406,7 +406,8 @@ type noted struct {
 	t    *testing.T
 	a    *App
 	dir  string
-	kind string
+	kind string // of the account c; the other one is o
+	who  string // the account that gets the messages
 	talk string // as the server knows the conversation
 	mu   sync.Mutex
 	list []wire.Note
@@ -417,11 +418,15 @@ func newNoted(t *testing.T, kind string) *noted {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &noted{t: t, dir: dir, kind: kind}
+	n := &noted{t: t, dir: dir, kind: kind, who: "c"}
 	n.rules("one")
 	n.boot()
 	t.Cleanup(func() { n.stop() })
-	linkDirect(t, n.a, folder(t, dir, "work"))
+	work := folder(t, dir, "work")
+	linkDirect(t, n.a, work)
+	if err := n.a.Change("me", true, false, wire.Change{Folder: work, Account: "o", What: wire.Who, To: wire.Yes}); err != nil {
+		t.Fatal(err)
+	}
 	return n
 }
 
@@ -443,8 +448,12 @@ func (n *noted) boot() {
 	}
 	n.a.boxes.ready = true // no Docker
 	n.a.relink = func() {}
+	other := wire.OpenAI
+	if n.kind == other {
+		other = wire.Claude
+	}
 	n.a.keep(func(c *Config) {
-		c.Server, c.Accounts = "server", []agent.Account{{ID: "c", Name: "Seat", Kind: n.kind, Dir: folder(n.t, n.dir, "seat")}}
+		c.Server, c.Accounts = "server", []agent.Account{{ID: "c", Name: "Seat", Kind: n.kind, Dir: folder(n.t, n.dir, "seat")}, {ID: "o", Name: "Other", Kind: other, Dir: folder(n.t, n.dir, "other")}}
 	})
 }
 
@@ -475,7 +484,7 @@ func (n *noted) heard() (list []string) {
 }
 
 func (n *noted) command(kind, id, text string) wire.Command {
-	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: "c", Agent: n.talk, Text: text}
+	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Text: text}
 }
 
 // gives hands a message to the app, until the agent has it or it waits in line.
@@ -727,7 +736,7 @@ func TestNoNewsOfNotesGetsLost(t *testing.T) {
 func TestNotesOfASessionFromBefore(t *testing.T) {
 	n := newNoted(t, wire.Claude)
 	n.says("a (ends)")
-	n.a.works.change("s", func(w *work) { w.First = "" })
+	n.a.works.change("s", func(w *work) { w.First = nil })
 	n.says("b (ends)")
 	n.got("b", noNews)
 	n.summary()
@@ -740,4 +749,94 @@ func TestNotesOfASessionFromBefore(t *testing.T) {
 	n.got("e", "one>two")
 	n.says("f (ends)")
 	n.got("f", allNews)
+}
+
+// Each account of a session has a conversation of its own. News for it only goes by what
+// that one got, whatever another account got meanwhile, and names no note that is not for it.
+func TestNotesOfTwoAccounts(t *testing.T) {
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		t.Run(kind, func(t *testing.T) {
+			n := newNoted(t, kind)
+			rules := func(is string) {
+				n.rules(is)
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				for _, only := range []string{"claude", "chatgpt"} {
+					n.list = append(n.list, wire.Note{Kind: wire.Skill, Name: "for-" + only, About: only + " does it " + is, Text: "how", Models: []string{only}, N: 2})
+				}
+			}
+			says := func(text, want string) {
+				t.Helper()
+				n.says(text + " (ends)")
+				n.got(text, want)
+				for _, s := range n.heard() {
+					if strings.Contains(s, text+" (") && strings.Contains(s, map[bool]string{true: "chatgpt", false: "claude"}[(n.who == "c") == (kind == wire.Claude)]) {
+						t.Errorf("%s names what is not for its account: %q", text, s)
+					}
+				}
+			}
+			rules("one")
+			says("a1", noNews)
+			rules("two")
+			says("a2", "one>two")
+
+			// The other one ends before it has a conversation, so the first goes on in its own.
+			flag := n.file() + ".unnamed"
+			if err := os.WriteFile(flag, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			n.who, n.talk = "o", ""
+			n.says("o1 (ends)")
+			if !gone(flag) {
+				t.Fatal("the flag is not there")
+			}
+			n.who = "c"
+			says("a3", noNews)
+			n.summary()
+			says("a4", "one>two")
+			says("a5", noNews)
+
+			// Now it does begin one.
+			n.who, n.talk = "o", ""
+			says("o2", noNews)
+			rules("three")
+			says("o3", "two>three")
+			n.summary()
+			says("o4", "two>three")
+
+			// And then the first one begins another.
+			n.who, n.talk = "c", ""
+			says("a6", noNews)
+			n.summary()
+			says("a7", noNews)
+			rules("four")
+			says("a8", "three>four")
+			n.summary()
+			says("a9", "three>four")
+			says("a10", noNews)
+		})
+	}
+}
+
+// A new conversation of the same account has nothing of the one before it.
+func TestNotesOfANewConversation(t *testing.T) {
+	n := newNoted(t, wire.Claude)
+	n.says("a (ends)")
+	n.rules("two")
+	n.says("b (ends)")
+	n.summary()
+	n.stop()
+	n.boot() // else its agent is known to have one
+	n.talk = ""
+	n.says("c (ends)")
+	n.got("c", noNews)
+	n.summary()
+	n.says("d (ends)")
+	n.got("d", noNews)
+	n.rules("three")
+	n.says("e (ends)")
+	n.got("e", "two>three")
+	n.summary()
+	n.says("f (ends)")
+	n.got("f", "two>three")
 }

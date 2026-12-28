@@ -57,8 +57,8 @@ type work struct {
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash; empty if that is not sure
-	First  string            `json:"first,omitempty"`  // the notes that the conversation began with, which a summary leaves there; empty if it is from before this was kept
-	Packed bool              `json:"packed,omitempty"` // a summary took the place of what changed since First
+	First  map[string]string `json:"first,omitempty"`  // the same, of what each began with, which a summary leaves there; none if it is from before this was kept
+	Packed map[string]bool   `json:"packed,omitempty"` // those where a summary took the place of what changed since First
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
 	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
@@ -287,9 +287,10 @@ func (w *works) told() map[string]bool {
 	defer w.mu.Unlock()
 	all := map[string]bool{}
 	for _, x := range w.all {
-		all[x.First] = true
-		for _, hash := range x.Told {
-			all[hash] = true
+		for _, list := range []map[string]string{x.Told, x.First} {
+			for _, hash := range list {
+				all[hash] = true
+			}
 		}
 	}
 	return all

@@ -95,6 +95,9 @@ func answersAsAgent() {
 		}
 		text := m.Message.Content
 		file := os.Getenv(actsAsAgent)
+		if _, err := os.Stat(file + ".unnamed"); err == nil {
+			os.Exit(3)
+		}
 		if file != "1" {
 			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
 			hears(file, text)
@@ -189,6 +192,10 @@ func answersAsCodex(file string) {
 				return
 			}
 			ends(`,"error":{"message":"too long"}`)
+		}
+		if _, err := os.Stat(file + ".unnamed"); err == nil && m.Method == "thread/start" {
+			fmt.Printf(`{"id":%s,"error":{"message":"not now"}}`+"\n", m.ID)
+			continue
 		}
 		result := `{}`
 		if strings.HasPrefix(m.Method, "thread/") {

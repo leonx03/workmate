@@ -107,39 +107,43 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 // news gives what a conversation has to hear of its notes before a message whose turn
 // begins, or nothing. It only counts as told once that turn ended well. Until then, and
 // so also after a crash, nobody knows what the agent has, and then it gets all of its notes.
+// Each account has a conversation of its own, so this only goes by what that one got.
 func (a *App) news(session, account, text string, first *string) string {
-	told := func(hash string, more func(*work)) work {
-		return a.works.change(session, func(w *work) {
-			w.Told = maps.Clone(w.Told)
-			if w.Told == nil {
-				w.Told = map[string]string{}
-			}
-			w.Told[account] = hash
-			more(w)
-		})
-	}
 	now, w := hashOf(text), a.works.get(session)
 	if first != nil { // a new conversation got these as its instructions
 		hash := hashOf(*first)
-		w = told(hash, func(w *work) { w.First, w.Packed = hash, false })
+		w = a.works.change(session, func(w *work) {
+			w.Told, w.First, w.Packed = having(w.Told, account, hash), having(w.First, account, hash), having(w.Packed, account, false)
+		})
 		a.keepTold(hash, *first)
 	}
-	had := w.Told[account]
+	had, packed := w.Told[account], w.Packed[account]
 	switch {
-	case !w.Packed && had == now:
+	case !packed && had == now:
 		return ""
-	case w.Packed && had == now:
-		had = w.First
-	case w.Packed: // the summary can still tell of what changed before it
+	case packed && had == now:
+		had = w.First[account]
+	case packed: // the summary can still tell of what changed before it
 		had = ""
 	}
 	news := notes.News(a.toldText(had), text)
-	told("", func(w *work) { w.Packed = false })
+	a.works.change(session, func(w *work) {
+		w.Told, w.Packed = having(w.Told, account, ""), having(w.Packed, account, false)
+	})
 	a.hears.Store(session, func() {
-		told(now, func(*work) {})
+		a.works.change(session, func(w *work) { w.Told = having(w.Told, account, now) })
 		a.keepTold(now, text)
 	})
 	return news
+}
+
+// having gives a copy of a list that has this too.
+func having[V any](list map[string]V, key string, value V) map[string]V {
+	if list = maps.Clone(list); list == nil {
+		list = map[string]V{}
+	}
+	list[key] = value
+	return list
 }
 
 // keepsNews follows what becomes of the news in a conversation. A summary takes its
@@ -149,16 +153,20 @@ func (a *App) keepsNews(session string, ev wire.Event) {
 	switch ev.Kind {
 	case wire.Compacting, wire.Compacted:
 		w := a.works.get(session)
+		first := w.First[w.Account]
+		packed := func(is bool) {
+			a.works.change(session, func(x *work) { x.Packed = having(x.Packed, w.Account, is) })
+		}
 		if ev.Kind == wire.Compacting || ev.OK {
-			if !w.Packed && (w.First == "" || w.Told[w.Account] != w.First) {
-				a.works.change(session, func(w *work) { w.Packed = true })
+			if !w.Packed[w.Account] && (first == "" || w.Told[w.Account] != first) {
+				packed(true)
 				a.packs.Store(session, true)
 			}
 			if ev.OK {
 				a.packs.Delete(session)
 			}
 		} else if _, undo := a.packs.LoadAndDelete(session); undo {
-			a.works.change(session, func(w *work) { w.Packed = false })
+			packed(false)
 		}
 	case wire.Done, wire.Stopped:
 		a.packs.Delete(session)
