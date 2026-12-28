@@ -105,6 +105,19 @@ func (h *Halt) Error() string {
 	return "busy with something else"
 }
 
+// Refused says that DeskDive turned a step down before it did any of it.
+type Refused struct{ Why string }
+
+func (r *Refused) Error() string { return r.Why }
+
+// Untouched reports whether it is certain that nothing of a step happened. Any
+// other error can also come halfway: a pause and the end of the time of a step
+// read the same before the first letter of a text and after it.
+func Untouched(err error) bool {
+	r, h := (*Refused)(nil), (*Halt)(nil)
+	return errors.As(err, &r) || errors.As(err, &h) && h.State == Busy
+}
+
 // Driver is a DeskDive that runs.
 type Driver struct {
 	cmd  *exec.Cmd
@@ -279,6 +292,8 @@ func (a answer) err() error {
 		return &Halt{Busy}
 	case a.Error.Code == -32001:
 		return &Halt{a.Error.Data.State}
+	case a.Error.Code == -32602: // it looks at what is asked before it begins
+		return &Refused{"DeskDive says: " + a.Error.Message}
 	}
 	return errors.New("DeskDive says: " + a.Error.Message)
 }
@@ -458,7 +473,11 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	if !a.Result.IsError && slices.Contains([]string{"executed", "verified", "applied_unverified"}, got.Status) {
 		return nil
 	}
-	return errors.New("DeskDive did not do this: " + strings.TrimSpace(got.Status+" "+got.Reason))
+	why := "DeskDive did not do this: " + strings.TrimSpace(got.Status+" "+got.Reason)
+	if got.Status == "nack" || got.Status == "failed" { // both only before it begins
+		return &Refused{why}
+	}
+	return errors.New(why)
 }
 
 // Close lets go of the mouse and keyboard and ends DeskDive. It may be called
