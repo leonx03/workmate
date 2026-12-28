@@ -140,6 +140,21 @@ func TestStoppingEndsAllOfIt(t *testing.T) {
 	}
 }
 
+// A stop can come before the command took its first step.
+func TestAStopAtTheStart(t *testing.T) {
+	t.Parallel()
+	for i := range 20 {
+		ctx, stop := context.WithCancel(t.Context())
+		go func() { time.Sleep(time.Duration(i) * time.Millisecond); stop() }()
+		began := time.Now()
+		if _, err := carry(ctx, Task{"s1", "Start-Sleep 60", t.TempDir()}); err == nil {
+			t.Error("it went well")
+		} else if took := time.Since(began); took > 2500*time.Millisecond {
+			t.Errorf("stopped after %d ms, it ran for %v", i, took)
+		}
+	}
+}
+
 func until(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {

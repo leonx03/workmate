@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,9 @@ func (h notHeld) Run(_ context.Context, t admin.Task) (string, error) {
 // TestAdmin lets the real Claude Code and the real Codex call the tool, with Admin off,
 // switched on from a phone, and off again.
 func TestAdmin(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows has the tool")
+	}
 	model := fakeModel(t, t.TempDir()) // before the home folder changes, as Go keeps its own things there
 	home, err := os.MkdirTemp("", "workmate-check-*")
 	if err != nil {

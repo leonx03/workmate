@@ -94,3 +94,33 @@ func TestAnAppThatDoesNotKnowAdmin(t *testing.T) {
 		t.Errorf("%d", got)
 	}
 }
+
+// A coordinator puts a session away in its own way, and that takes Admin away too.
+func TestASupervisorPutsAwayWhatHasAdmin(t *testing.T) {
+	n, pc := supervisorNet(t)
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	if _, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "start", Folder: "/w/a", Account: "c", Model: "small", Text: "the hall", Title: "Hall"}); err != "" {
+		t.Fatal(err)
+	}
+	kid := ""
+	for _, x := range n.srv.store.List() {
+		if x.Parent == boss {
+			kid = x.ID
+		}
+	}
+	n.finish(kid, "done")
+	hello := n.srv.linkOf(pc).hello
+	hello.Admin = &wire.Admin{Ready: true, Sessions: map[string]wire.AdminOn{kid: {}}}
+	cmds, _ := n.connect("pc", "key", hello)
+	if _, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "archive", To: kid}); err != "" || !n.session(kid).Archived {
+		t.Fatal("not archived: ", err)
+	}
+	for {
+		if c := command(t, cmds); c.Type == wire.UseAdmin {
+			if c.Text != wire.AdminDrop || c.Session != kid {
+				t.Errorf("%+v", c)
+			}
+			return
+		}
+	}
+}

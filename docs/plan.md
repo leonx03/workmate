@@ -754,26 +754,27 @@ What this does not stop is under [Safety](#safety).
 
 ## Administrator rights on Windows
 
-A step that needs administrator rights shows a prompt of Windows, and all waits until somebody clicks at the computer. With **Admin** on, a session runs such commands without that prompt, with every model. It is only there on Windows, for an account that is an administrator.
+A step that needs administrator rights shows a prompt of Windows, and all waits until somebody clicks at the computer. With **Admin** on, a session runs such commands without that prompt, with every model. It is only there on Windows. An account that is no administrator sees the switch too, and hears at the setup that it cannot have it.
 
 **The switch.** It is in the bar above the message box, on one line with the model and the usage. A person chooses until when: until somebody switches it off, or 1, 4 or 8 hours. Settings has one switch for all sessions of a computer, also new ones, and there one session can stay off. Switching it on for all again clears that. While it is on for all, every page with the folders says so, with a button that switches all of it off.
 
 - **It stays as it was** after a restart of Workmate or the computer, with the same end. The end is a moment and not a length, and each command looks at it.
-- **Archiving or deleting a session** switches it off for that one. A session that another one starts does not get it, unless it is on for all.
+- **Archiving or deleting a session** switches it off for that one. One that a person switched off while it is on for all stays off, also when it is taken back. A session that another one starts does not get it, unless it is on for all.
 - **The first time is at the computer**, in the window of Workmate: Windows asks once, and the helper is set up. After that a phone can switch it on too. This is the one exception to [the rule that only the window gives more rights](#reading). It needs a device that may approve. Every device can switch it off.
 - **An agent cannot switch it on**, and neither can a computer that runs agents. The window does not take it while a session uses the desktop.
-- **Where agents only work in the sandbox**, it cannot be on.
+- **Where agents only work in the sandbox**, it cannot be on. Choosing that switches it off everywhere.
 
-**The tool.** `run_as_admin` takes a command for PowerShell, a folder and a reason. It is always in the list, because a conversation of ChatGPT that goes on gets no new tools. It looks at each call whether Admin is on. If not, it runs nothing, and the agent hears to go on with the rest and to say which step waits.
+**The tool.** `run_as_admin` takes a command for PowerShell, a folder and a reason. On Windows it is always in the list, because a conversation of ChatGPT that goes on gets no new tools. It looks at each call whether Admin is on. If not, it runs nothing, and the agent hears to go on with the rest and to say which step waits.
 
 - **The switch is the yes**, so no command asks. An account with Never for commands or for changing files in that folder cannot use it.
 - **A session in the sandbox can have it too.** Its command then runs outside the sandbox, on the computer. The page says that before it goes on.
-- **A command** gets 10 minutes, no window, and gives back the last 32 KB of what it said. Stopping the session, switching Admin off or the end of the time stops it, with all that it started.
+- **A command** gets 10 minutes, no window, and gives back the last 32 KB of what it said. Stopping the session, switching Admin off or the end of the time stops it, with all that it started itself. What it let Windows start, such as a service or a scheduled task, goes on.
+- **Linking a device or replacing Workmate** is for a person, so a command that names that is refused.
 - **What ran** stands in Settings: each command with its session, time and result, and who switched Admin on or off. Without a line in that log nothing runs.
 
 **The helper** is a program of its own, `workmate-admin.exe`, so that neither the window nor the network part ever has these rights (`internal/admin`).
 
-- The setup copies it to `Program Files`, where only an administrator can write, with the user, the place of Workmate and a public key. It makes one scheduled task without a time of its own, `\Workmate\Admin`. Starting that task needs no prompt.
+- The setup copies it to `Program Files`, where only an administrator can write and no other user can read, with the user, the place of Workmate and a public key. It makes one scheduled task without a time of its own, `\Workmate\Admin`. Starting that task needs no prompt.
 - It starts with the first switch that goes on and ends with the last that goes off, or when Workmate ends.
 - It takes one connection on a named pipe: from this computer, from the same user, from the program file that was given at the setup, and with an answer to a new challenge that is signed with the key. The app looks in turn whether the other end is the helper in `Program Files`.
 - **An update** lays the new helper beside the app, once the new app works. The copy that was set up stays, until a version speaks another language with it. Then the next switch asks for the setup again, at the computer. A copy of Workmate in another place asks for that too.
@@ -1653,7 +1654,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 - **Never from a session**, also not to put a version ready. A command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves). If it is started all the same, it refuses when it sees that a session did so:
   - All that a session starts carries a sign: whatever agent it has, on Windows and Linux, and also a command that it gives to another computer. The app does not carry it, so what the app itself starts for a person can go on. There is no word or setting that lets a session through.
   - The sign is in the environment, and also where clearing that does not take it away. On Windows all of it is in one job object, which nothing in it can leave. On Linux the program looks at everything above it, up to the agent, and a command from another computer holds a file open.
-  - **This is no wall.** A session directly on the computer has the rights of the person. It is not seen when the session lets something else start the program that was not started by a session: the task scheduler or a service, WMI, `systemd-run`, `cron`, `ssh` to the same computer, or a window that is open already, also through [the desktop](#the-desktop). On Linux it is not seen either when an agent clears the environment and also ends all that is between it and the program. A copy of the program that was changed looks at nothing. A sandbox does not reach the app at all.
+  - **This is no wall.** A session directly on the computer has the rights of the person. It is not seen when the session lets something else start the program that was not started by a session: the task scheduler or a service, WMI, a command [as administrator](#administrator-rights-on-windows) that hides it, `systemd-run`, `cron`, `ssh` to the same computer, or a window that is open already, also through [the desktop](#the-desktop). On Linux it is not seen either when an agent clears the environment and also ends all that is between it and the program. A copy of the program that was changed looks at nothing. A sandbox does not reach the app at all.
   - A terminal that a session opened counts as the session. Start the program from one of your own.
 - **An app that is its own server** is asked through a socket in its settings, `server/admin.sock`. It opens that once it holds the lock of its folder, and only for who has the rights of the person on that computer. It knows updates and nothing else: listing, letting in or removing a device is not there. App and server end and start together, so the socket goes and comes with them, and silence there is no failure for the first 5 minutes. If it cannot be opened, for example because the path is too long, `workmate.log` says so, and the app works on without updates of this kind.
 

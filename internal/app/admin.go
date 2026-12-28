@@ -125,13 +125,15 @@ type admins struct {
 
 	mu      sync.Mutex
 	kept    adminKept
-	busy    bool
+	busy    bool   // somebody is switching it on
+	turning string // for which session; empty is all of them
+	cut     bool   // and meanwhile somebody switched that off
 	problem string
-	offs    int // how often it was switched off, so that an off counts for an on that is under way
 	runs    map[string]map[*adminRun]bool
 
 	telling sync.Mutex
 
+	prompt sync.Mutex // held while Windows asks a person; taken before helper
 	helper sync.Mutex // held while the helper starts or stops; taken before mu
 	held   AdminHeld
 }
@@ -261,19 +263,30 @@ func (a *App) tellsAdmin() {
 // SetAdmin is what a person says about it. here is the window of this computer: only
 // there Windows can ask, so only there the helper is set up.
 func (a *App) SetAdmin(q wire.AdminWord, by string, here bool) error {
+	return a.takeAdmin(q, by, here)()
+}
+
+// takeAdmin takes a word at once, and gives what is left to do, which can take long. So
+// words count in the order in which they came: an off that follows an on always wins.
+func (a *App) takeAdmin(q wire.AdminWord, by string, here bool) (rest func() error) {
+	no := func(err error) func() error { return func() error { return err } }
 	if !a.opt.Admin.Here() {
-		return admin.ErrSystem
+		return no(admin.ErrSystem)
 	}
 	switch q.Do {
 	case wire.AdminTurnOn:
-		return a.adminOn(q, by, here)
+		if err := a.adminMay(q); err != nil {
+			return no(err)
+		}
+		return func() error { return a.adminOn(q, by, here) }
 	case wire.AdminTurnOff, wire.AdminNone, wire.AdminDrop:
 		return a.adminOff(q, by)
 	}
-	return errors.New("unreadable request")
+	return no(errors.New("unreadable request"))
 }
 
-func (a *App) adminOn(q wire.AdminWord, by string, here bool) error {
+// adminMay looks whether it can be switched on, and says that somebody is at it.
+func (a *App) adminMay(q wire.AdminWord) error {
 	x := &a.admins
 	if !slices.Contains(wire.AdminMinutes, q.Minutes) {
 		return errors.New("Admin cannot be on for that long")
@@ -285,18 +298,21 @@ func (a *App) adminOn(q wire.AdminWord, by string, here bool) error {
 		return errAdminBoxed
 	}
 	x.mu.Lock()
+	defer x.mu.Unlock()
 	if x.busy {
-		x.mu.Unlock()
 		return errors.New("Admin is being switched on already")
 	}
-	x.busy, x.problem = true, ""
-	offs := x.offs
-	x.mu.Unlock()
+	x.busy, x.turning, x.cut, x.problem = true, q.Session, false, ""
+	return nil
+}
+
+func (a *App) adminOn(q wire.AdminWord, by string, here bool) error {
+	x := &a.admins
 	a.tellAdmin()
 	err := a.adminStart(here)
 	x.mu.Lock()
 	x.busy = false
-	if err == nil && x.offs != offs {
+	if err == nil && x.cut {
 		err = errors.New("Admin was switched off while it was being switched on")
 	}
 	if err == nil {
@@ -363,10 +379,19 @@ func (a *App) adminStart(here bool) error {
 	case !here:
 		return fmt.Errorf("%w. That is at the computer itself: switch Admin on there, in the Workmate window", err)
 	default:
+		// The key first, or a restart would need the setup once more.
+		x.mu.Lock()
+		err := x.save()
+		x.mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("Admin stays off, because its key cannot be written down: %w", err)
+		}
 		x.helper.Lock()
 		x.letGo()
-		err := a.opt.Admin.Setup(x.public())
 		x.helper.Unlock()
+		x.prompt.Lock()
+		err = a.opt.Admin.Setup(x.public())
+		x.prompt.Unlock()
 		if err != nil {
 			return err
 		}
@@ -404,17 +429,27 @@ func (x *admins) letGo() {
 	}
 }
 
-func (a *App) adminOff(q wire.AdminWord, by string) error {
+// adminOff switches it off at once. What is left is to tell that, and to end the helper.
+func (a *App) adminOff(q wire.AdminWord, by string) (rest func() error) {
 	x := &a.admins
 	x.mu.Lock()
-	was, known := x.any(), false
-	x.offs++
+	defer x.mu.Unlock()
+	was := x.any()
+	if q.Do == wire.AdminNone || q.Session == x.turning || q.Do == wire.AdminTurnOff && x.turning == "" {
+		x.cut = true
+	}
+	if own, known := x.kept.Sessions[q.Session]; q.Do == wire.AdminDrop && (!known || own.Off && x.kept.All != nil) {
+		// Off stays off: somebody can take the session back while it is on for all.
+		for r := range x.runs[q.Session] {
+			r.stop(errAdminHalt)
+		}
+		return func() error { return nil }
+	}
 	x.problem = ""
 	switch {
 	case q.Do == wire.AdminNone:
 		x.kept.All, x.kept.Sessions = nil, map[string]wire.AdminOn{}
 	case q.Do == wire.AdminDrop:
-		_, known = x.kept.Sessions[q.Session]
 		delete(x.kept.Sessions, q.Session)
 	case q.Session == "":
 		x.kept.All = nil
@@ -428,28 +463,22 @@ func (a *App) adminOff(q wire.AdminWord, by string) error {
 	default:
 		delete(x.kept.Sessions, q.Session)
 	}
-	if q.Do == wire.AdminDrop && !known {
-		for r := range x.runs[q.Session] {
-			r.stop(errAdminHalt)
-		}
-		x.mu.Unlock()
-		return nil
-	}
 	if was {
 		x.past(q, by)
 	}
 	x.end(errAdminOff)
 	err := x.save() // off counts at once, whatever the disk does
-	x.mu.Unlock()
-	a.adminLook(errAdminOff)
-	a.tellAdmin()
-	if q.Do == wire.AdminTurnOff && q.Session != "" {
-		a.adminTold(q.Session, "Admin is off", q, by)
+	return func() error {
+		a.adminLook(errAdminOff)
+		a.tellAdmin()
+		if q.Do == wire.AdminTurnOff && q.Session != "" {
+			a.adminTold(q.Session, "Admin is off", q, by)
+		}
+		if err != nil {
+			return fmt.Errorf("Admin is off, but that cannot be written down, so it can be on again after a restart: %w", err)
+		}
+		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("Admin is off, but that cannot be written down, so it can be on again after a restart: %w", err)
-	}
-	return nil
 }
 
 // adminTold puts a switch in the conversation, for who reads it later.
@@ -460,7 +489,7 @@ func (a *App) adminTold(session, what string, q wire.AdminWord, by string) {
 	id, now := store.NewID(), time.Now().UnixMilli()
 	how := "Switched by " + cmp.Or(by, "somebody") + "."
 	if q.Minutes > 0 {
-		how += fmt.Sprintf(" It ends by itself after %d hours.", q.Minutes/60)
+		how += fmt.Sprintf(" It ends by itself after %d hour%s.", q.Minutes/60, map[bool]string{true: "s"}[q.Minutes > 60])
 	}
 	a.record(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: what, At: now})
 	a.record(session, wire.Event{Kind: wire.Result, ID: id, OK: true, Text: how, At: now})
@@ -550,14 +579,16 @@ func (a *App) RemoveAdmin(by string) error {
 	if !a.opt.Admin.Here() {
 		return admin.ErrSystem
 	}
-	if err := a.adminOff(wire.AdminWord{Do: wire.AdminNone}, by); err != nil {
+	if err := a.SetAdmin(wire.AdminWord{Do: wire.AdminNone}, by, true); err != nil {
 		return err
 	}
 	x := &a.admins
 	x.helper.Lock()
 	x.letGo()
-	err := a.opt.Admin.Remove()
 	x.helper.Unlock()
+	x.prompt.Lock()
+	err := a.opt.Admin.Remove()
+	x.prompt.Unlock()
 	a.tellAdmin()
 	return err
 }
@@ -582,6 +613,12 @@ var adminTool = agent.Tool{Name: "run_as_admin", Description: "Runs one PowerShe
 		"reason":  str("Why this needs administrator rights, in one sentence for the user."),
 	}}}
 
+func init() {
+	if admin.Here { // on another system it could never work
+		tools = append(tools, adminTool)
+	}
+}
+
 const adminNot = "Admin is off for this session, so nothing ran. Go on with what can be done without it, and tell the user which step waits: they can switch Admin on in the bar below the conversation."
 
 // mayAdmin says why a session may not run a command as administrator, if it may not,
@@ -603,6 +640,8 @@ func (a *App) mayAdmin(w work, command string) error {
 		return errors.New("this account may not run commands in this folder, so not as administrator either")
 	case stays(list, w) && kinds.GitHub(command), a.refused(w, act) != "", kinds.Pushes(command, true), kinds.Merges(command, true):
 		return errors.New("a push, a merge or something else at GitHub needs no administrator rights; do that in the usual way")
+	case kinds.Serves(command, true):
+		return errors.New("only a person links devices or replaces Workmate, so that does not run as administrator")
 	}
 	return nil
 }

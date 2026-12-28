@@ -129,7 +129,11 @@ func (a *App) SetMode(mode string, shown *Opening) error {
 			a.know(&next.Folders[i], false)
 		}
 	}
-	return a.put(cfg.Name, "", next, []string{text})
+	err := a.put(cfg.Name, "", next, []string{text})
+	if err == nil && mode == wire.ModeSandbox && a.opt.Admin.Here() {
+		go a.takeAdmin(wire.AdminWord{Do: wire.AdminNone}, cfg.Name, true)()
+	}
+	return err
 }
 
 // ---- Folders with a rule of their own, for a command from elsewhere ----

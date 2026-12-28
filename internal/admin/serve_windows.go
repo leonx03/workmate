@@ -296,6 +296,9 @@ func carry(ctx context.Context, t Task) (string, error) {
 		c.Wait()
 		return "", err
 	}
+	if ctx.Err() != nil { // the stop can have come before the job held anything
+		windows.TerminateJobObject(job, 1)
+	}
 	err = c.Wait()
 	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
 		err = nil // it is finished; something that it started held its output

@@ -404,3 +404,72 @@ func TestTheWindowSwitchesAdmin(t *testing.T) {
 		t.Errorf("off while a session has the mouse: %d", got)
 	}
 }
+
+// The last word counts, in whatever order the slow part of each is done.
+func TestAdminWordsKeepTheirOrder(t *testing.T) {
+	a, m := withAdmin(t)
+	m.set = true
+	on := a.takeAdmin(turn("on", "direct"), "phone", false)
+	off := a.takeAdmin(turn("off", "direct"), "phone", false)
+	off()
+	if err := on(); err == nil || a.hasAdmin("direct") {
+		t.Errorf("on, and then off: %v", err)
+	}
+	a.SetAdmin(turn("on", "direct"), "phone", false)
+	off = a.takeAdmin(turn("off", "direct"), "phone", false)
+	on = a.takeAdmin(turn("on", "direct"), "phone", false)
+	if err := on(); err != nil {
+		t.Error(err)
+	}
+	if off(); !a.hasAdmin("direct") {
+		t.Error("off, and then on: it is off")
+	}
+	// One that is about another session is no reason to stop.
+	on = a.takeAdmin(turn("on", "boxed"), "phone", false)
+	a.SetAdmin(turn("drop", "direct"), "", false)
+	if err := on(); err != nil || !a.hasAdmin("boxed") || a.hasAdmin("direct") {
+		t.Errorf("beside a session that is put away: %v", err)
+	}
+	// Off for one is lost when it goes on for all after that, so then it does not go on.
+	on = a.takeAdmin(turn("on", ""), "phone", false)
+	a.SetAdmin(turn("off", "direct"), "phone", false)
+	if err := on(); err == nil || a.hasAdmin("direct") {
+		t.Errorf("on for all, and then off for one: %v", err)
+	}
+}
+
+// A session that a person switched off stays off when it is put away and taken back.
+func TestAdminStaysOffAfterTheArchive(t *testing.T) {
+	a, _ := withAdmin(t)
+	a.SetAdmin(turn("on", ""), "pc", true)
+	a.SetAdmin(turn("off", "direct"), "phone", false)
+	a.SetAdmin(turn("drop", "direct"), "", false)
+	if a.hasAdmin("direct") || !a.hasAdmin("boxed") {
+		t.Error("putting it away gave it back")
+	}
+}
+
+func TestOnlyTheSandboxSwitchesAdminOff(t *testing.T) {
+	a, _ := withAdmin(t)
+	a.SetAdmin(turn("on", ""), "pc", true)
+	a.SetAdmin(turn("on", "direct"), "pc", true)
+	if err := a.SetMode(wire.ModeSandbox, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a.hasAdmin("direct") || a.hasAdmin("boxed") {
+		t.Error("it is still on")
+	}
+}
+
+func TestNoUpdateAsAdministrator(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", ""), "pc", true)
+	for _, c := range []string{`C:\x\workmate-update.exe -app a -new b`, "docker compose exec server workmate-server approve abc"} {
+		if r := asAdmin(a, "direct", c); r.OK {
+			t.Errorf("%s runs", c)
+		}
+	}
+	if ran, _, _ := m.counts(); ran != 0 {
+		t.Error("it ran")
+	}
+}

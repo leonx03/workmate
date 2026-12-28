@@ -215,6 +215,9 @@ func install(user, app, key string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	if err := shut(dir, user, true); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -234,6 +237,32 @@ func install(user, app, key string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, settings), b, 0o644)
+}
+
+// shut leaves the folder to administrators. The user of the setup may read in it and
+// start the helper. Others may not even read: there can be a password in a command, and
+// so in the log. All that comes in it later gets the same.
+func shut(dir, user string, owner bool) error {
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;" + user + ")")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	what := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	var who *windows.SID
+	if owner { // an owner may change who may what
+		if who, _, err = sd.Owner(); err != nil {
+			return err
+		}
+		what |= windows.OWNER_SECURITY_INFORMATION
+	}
+	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, what, who, nil, dacl, nil); err != nil {
+		return fmt.Errorf("the folder of the helper cannot be closed for others: %w", err)
+	}
+	return nil
 }
 
 func uninstall() error {

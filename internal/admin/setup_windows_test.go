@@ -12,6 +12,42 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Nobody else on the computer can read what comes in the folder of the helper.
+func TestOthersCannotReadTheLog(t *testing.T) {
+	dir := t.TempDir()
+	me, err := mySID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := filepath.Join(dir, "early.txt") // one that was there before the setup
+	if err := os.WriteFile(early, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Making the administrators its owner takes their rights; TestForReal does that.
+	if err := shut(dir, me, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, logged), []byte("x"), 0o644); err == nil {
+		t.Error("the user can write there")
+	}
+	if b, err := os.ReadFile(early); err != nil || string(b) != "x" {
+		t.Errorf("the user cannot read there: %v", err)
+	}
+	for _, name := range []string{dir, early} {
+		sd, err := windows.GetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := sd.String(); strings.Count(s, "(") != 3 || !strings.Contains(s, me) || !strings.Contains(s, ";;;BA)") || !strings.Contains(s, ";;;SY)") {
+			t.Errorf("who may what with %s: %s", name, s)
+		}
+	}
+	// So that it can be taken away.
+	open, _ := windows.SecurityDescriptorFromString("D:(A;OICI;FA;;;" + me + ")")
+	dacl, _, _ := open.DACL()
+	windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
 // TestForReal sets the helper up on this computer, so it needs a person for the
 // prompts of Windows: WORKMATE_ADMIN is the program that was built.
 func TestForReal(t *testing.T) {
@@ -71,6 +107,14 @@ func TestForReal(t *testing.T) {
 	if f, err := os.Create(filepath.Join(dir, "x.dll")); err == nil {
 		f.Close()
 		t.Error("a program without those rights can put a file beside the helper")
+	}
+	for _, name := range []string{"", program, settings, logged} { // another user of this computer may not read the log
+		sd, err := windows.GetNamedSecurityInfo(filepath.Join(dir, name), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
+		if err != nil {
+			t.Error(err)
+		} else if s := sd.String(); !strings.HasPrefix(s, "O:BA") || strings.Contains(s, ";;;BU)") || strings.Contains(s, ";;;WD)") || strings.Contains(s, ";;;AU)") {
+			t.Errorf("who may what with %q: %s", name, s)
+		}
 	}
 	tasks, _ := system("schtasks.exe")
 	if exec.Command(tasks, "/change", "/tn", task, "/tr", "cmd.exe").Run() == nil {

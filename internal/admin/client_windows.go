@@ -183,7 +183,12 @@ func Log(most int) ([]Line, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readLog(filepath.Join(dir, logged), most)
+	list, err := readLog(filepath.Join(dir, logged), most)
+	if err != nil || len(list) >= most {
+		return list, err
+	}
+	old, err := readLog(filepath.Join(dir, logged+".old"), most-len(list))
+	return append(list, old...), err
 }
 
 func readLog(file string, most int) ([]Line, error) {

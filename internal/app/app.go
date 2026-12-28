@@ -563,6 +563,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
 	a.deskBack()
+	if a.opt.Admin.Here() {
+		a.tellAdmin() // it can have changed while it connected
+	}
 
 	go func() {
 		for ctx.Err() == nil {
@@ -644,8 +647,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == wire.UseAdmin {
+		rest := a.takeAdmin(wire.AdminWord{Session: c.Session, Do: c.Text, Minutes: c.Minutes}, c.By, false)
 		go func() {
-			if err := a.SetAdmin(wire.AdminWord{Session: c.Session, Do: c.Text, Minutes: c.Minutes}, c.By, false); err != nil {
+			if err := rest(); err != nil {
 				a.adminFailed(err)
 			}
 		}()
