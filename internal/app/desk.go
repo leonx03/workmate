@@ -329,6 +329,7 @@ func (a *App) SetDesk(on bool) error {
 	go a.tellFolders(context.Background())
 	if on {
 		go a.fetchDesk()
+		a.aimAll()
 	}
 	return nil
 }
@@ -353,10 +354,10 @@ func (a *App) fetchDesk() {
 
 // deskState is what the window shows about it.
 func (a *App) deskState() map[string]any {
-	d, on := &a.desks, a.Config().Desk
+	d, on, aims := &a.desks, a.Config().Desk, a.aimState()
 	d.mu.Lock() // the last of all locks, because the agent can have its own and wait for it
 	defer d.mu.Unlock()
-	out := map[string]any{"here": a.opt.Desk.Here(), "on": on, "busy": d.fetch == fetching, "problem": "", "at": ""}
+	out := map[string]any{"here": a.opt.Desk.Here(), "on": on, "busy": d.fetch == fetching, "problem": "", "at": "", "aims": aims}
 	if d.fetch != fetching {
 		out["problem"] = d.fetch
 	}
@@ -376,11 +377,16 @@ func (a *App) SetSees(account, model string, on bool) error {
 				x.Sees = slices.DeleteFunc(slices.Clone(x.Sees), func(m string) bool { return m == model })
 				if on && known {
 					x.Sees = append(x.Sees, model)
+				} else {
+					x.Aims = without(x.Aims, model)
 				}
 			}
 		}
 	})
 	a.recheckDesk()
+	if on && known && err == nil && a.Config().Desk {
+		go a.aim(account, model)
+	}
 	go a.tellAccounts(context.Background())
 	return err
 }

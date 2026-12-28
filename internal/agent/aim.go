@@ -15,6 +15,22 @@ import (
 // Spot is where a model points in a picture.
 type Spot struct{ X, Y float64 }
 
+// Outcome is what a test found of how an own model points.
+type Outcome struct {
+	Model string `json:"model"` // its full name
+	Way   string `json:"way"`   // Scale or Pixels; empty if it aims badly in both
+	Hits  int    `json:"hits"`  // buttons that it hit, in the best way
+	Of    int    `json:"of"`
+	Off   int    `json:"off"` // the furthest hit from the middle of its button, in pixels of the screen
+	At    int64  `json:"at"`
+}
+
+// Ways in which a model points in a picture.
+const (
+	Scale  = "scale"  // from 0 to 1000, both ways
+	Pixels = "pixels" // of the picture
+)
+
 // Aim asks an own model to point at the middle of buttons in a picture, all in
 // one question, and gives the places in that order. How tells the model in what
 // it points. It uses the API that Claude Code uses for own models too.

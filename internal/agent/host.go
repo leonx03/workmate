@@ -143,7 +143,8 @@ type Account struct {
 	URL  string `json:"url,omitempty"` // of a server with own models
 	Key  string `json:"key,omitempty"` // for that server, if it wants one
 
-	Sees []string `json:"sees,omitempty"` // own models that read pictures, by their full names
+	Sees []string  `json:"sees,omitempty"` // own models that read pictures, by their full names
+	Aims []Outcome `json:"aims,omitempty"` // how those point; it stays on this computer
 
 	Start string `json:"start,omitempty"` // the script or program that starts that server
 	Args  string `json:"args,omitempty"`  // what it gets, with spaces between

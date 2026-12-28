@@ -116,6 +116,7 @@ type App struct {
 	fars    fars
 	files   noteFiles
 	desks   desks
+	aims    aims
 	runs    runs
 	update  updating
 	lands   landings
