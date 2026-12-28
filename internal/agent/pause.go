@@ -91,7 +91,17 @@ type later struct {
 // request is a tool of Workmate that is under way, as the line that asked for it.
 type request struct {
 	later
-	again bool // it is carried out once more, from the start
+	again bool            // it is carried out once more, from the start
+	what  string          // the tool and its input: two with the same are as good as each other
+	ask   string          // its question, that was open when another app had this: until that has its answer, it does nothing
+	begin func(no *Reply) // carries that one out, or only gives this answer; with the lock held
+	yes   *yes            // what a person said to that question, until it asks exactly that again
+}
+
+// yes is an answer that counts for what was shown, once.
+type yes struct {
+	hash string
+	Said
 }
 
 // remains is what a command may have left running, without a name.
@@ -146,33 +156,36 @@ func (h *Host) lift(to int32) {
 	h.stage.Store(to)
 	var wg sync.WaitGroup
 	for _, r := range h.runs() {
-		wg.Go(func() {
-			r.work.Lock() // as if the agent asked it now, one by one
-			defer r.work.Unlock()
-			r.mu.Lock()
-			list := r.pause.later
-			r.pause.later = nil
-			if to == goes {
-				r.pause.notes = nil // it hears that in a message
-				if r.pause.left != nil {
-					r.pause.left.let = false
-				}
-			}
-			for id, q := range r.asks { // before an equal step can ask
-				if q.got != nil {
-					r.release(id, q)
-				}
-			}
-			r.mu.Unlock()
-			for _, x := range list {
-				r.p.handle(x.line, r.emit)
-			}
-			r.mu.Lock()
-			r.next()
-			r.mu.Unlock()
-		})
+		wg.Go(func() { r.lifted(to) })
 	}
 	wg.Wait()
+}
+
+// lifted hands on what waited in a session.
+func (r *run) lifted(to int32) {
+	r.work.Lock() // as if the agent asked it now, one by one
+	defer r.work.Unlock()
+	r.mu.Lock()
+	list := r.pause.later
+	r.pause.later = nil
+	if to == goes {
+		r.pause.notes = nil // it hears that in a message
+		if r.pause.left != nil {
+			r.pause.left.let = false
+		}
+	}
+	for id, q := range r.asks { // before an equal step can ask
+		if q.got != nil {
+			r.release(id, q)
+		}
+	}
+	r.mu.Unlock()
+	for _, x := range list {
+		r.p.handle(x.line, r.emit)
+	}
+	r.mu.Lock()
+	r.next()
+	r.mu.Unlock()
 }
 
 // Steps lists the long work and the steps that run. While holding it is all that
@@ -296,7 +309,7 @@ func (h *Host) park(ended map[string][]string, atOnce bool) []*run {
 // that wants to reach something waits for it. The command gets the whole answer,
 // because it has to hear whether a person refused it or nobody answered.
 func (h *Host) AskWithin(session string, ev wire.Event) Said {
-	got, _ := h.askedIn(session, ev, true)
+	got, _ := h.askedIn(session, ev, true, "")
 	got.OK = got.OK && !got.Nobody
 	return got
 }
@@ -404,33 +417,83 @@ func (r *run) keepAsks() (list []string) {
 // ---- Tools of Workmate that are under way ----
 
 // carry carries out a tool of Workmate, beside all else because it may have to wait for
-// a person. What say makes of the outcome goes to the agent.
+// a person. What say makes of the outcome goes to the agent. One whose question is open
+// already only begins once a person said yes to that; see give.
 func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply) any) {
 	r.mu.Lock()
-	finds := r.finds
-	if slices.ContainsFunc(r.under, func(y request) bool { return y.again && y.id == x.id }) {
-		finds = nil
+	defer r.mu.Unlock()
+	finds, i := r.finds, slices.IndexFunc(r.under, func(y request) bool { return y.again && y.id == x.id })
+	if i < 0 {
+		i, r.under = len(r.under), append(r.under, request{later: x})
 	} else {
-		r.under = append(r.under, request{later: x})
+		finds = nil
 	}
-	r.mu.Unlock()
-	go func() {
-		if finds != nil { // else it could take the question of one that only looks like it
-			<-finds
+	begin := func(no *Reply) {
+		go func() {
+			if finds != nil { // else it could take the question of one that only looks like it
+				<-finds
+			}
+			if no == nil {
+				got := r.host.Call(r.session, tool, input)
+				no = &got
+			}
+			says := say(*no)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.under = slices.DeleteFunc(r.under, func(y request) bool { return y.id == x.id })
+			r.found()
+			r.sendLocked(says)
+		}()
+	}
+	if r.under[i].what = tool + " " + string(input); r.under[i].ask != "" {
+		r.under[i].begin = begin
+	} else {
+		begin(nil)
+	}
+}
+
+// asker gives the tool that does nothing until this question has its answer, if there
+// is one. The caller holds the lock.
+func (r *run) asker(id string) *request {
+	if i := slices.IndexFunc(r.under, func(x request) bool { return id != "" && x.ask == id }); i >= 0 {
+		return &r.under[i]
+	}
+	return nil
+}
+
+// goesOn gives such a tool its answer. After a yes it is carried out from the start, so
+// by the rights of now. After a no it is not, because a newer rule may not ask at all:
+// then the agent hears what the tool would have said. The caller holds the lock.
+func (r *run) goesOn(x *request, q question, got Said) {
+	if x.ask = ""; got.OK && !got.Nobody {
+		x.yes = &yes{q.hash, got}
+		x.begin(nil)
+		return
+	}
+	no := q.no
+	if got.Nobody {
+		no = wire.NobodyText
+	}
+	x.begin(&Reply{Text: no})
+}
+
+// said takes the yes to exactly this, from a tool that goes on after it. The caller
+// holds the lock.
+func (r *run) said(hash string) (Said, bool) {
+	for i, x := range r.under {
+		if x.yes != nil && hash != "" && x.yes.hash == hash {
+			r.under[i].yes = nil
+			return x.yes.Said, true
 		}
-		says := say(r.host.Call(r.session, tool, input))
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.under = slices.DeleteFunc(r.under, func(y request) bool { return y.id == x.id })
-		r.found()
-		r.sendLocked(says)
-	}()
+	}
+	return Said{}, false
 }
 
 // redo carries out from the start what was under way when another app kept this
-// session. Only a tool that did nothing yet may be among that. Its question is open
-// already, so it takes that one, with an answer that came meanwhile. It is called once,
-// before the agent is heard again, and not while steps are held.
+// session. Only a tool that did nothing yet may be among that. One of which it is known
+// what it asked waits for that answer first. Else its question is open already, so it
+// takes that one, with an answer that came meanwhile. It is called once, before the
+// agent is heard again, and not while steps are held.
 func (r *run) redo() {
 	r.work.Lock()
 	defer r.work.Unlock()
@@ -452,7 +515,7 @@ func (r *run) redo() {
 func (r *run) takes(q question) bool {
 	for _, id := range slices.Sorted(maps.Keys(r.asks)) {
 		open := r.asks[id]
-		if !open.alone || q.hash == "" || open.hash != q.hash {
+		if !open.alone || q.hash == "" || open.hash != q.hash || r.asker(id) != nil {
 			continue
 		}
 		open.alone, open.done = false, q.done
@@ -474,13 +537,15 @@ func (r *run) found() {
 	}
 	alone, coming := []string{}, -r.pause.idles
 	for _, x := range r.under {
-		if x.again {
+		if x.again && x.ask == "" {
 			coming++
 		}
 	}
 	for id, q := range r.asks {
 		if q.alone {
-			alone = append(alone, id)
+			if r.asker(id) == nil {
+				alone = append(alone, id)
+			}
 		} else if q.done != nil && !q.within {
 			coming--
 		}
