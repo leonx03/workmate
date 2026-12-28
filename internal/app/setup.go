@@ -165,7 +165,7 @@ func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string)
 // shutClones keeps the clone of each repository that a folder does not have any
 // more away from GitHub. It follows the folder around it otherwise, and could
 // still push. One that is not there can still come: it is being fetched, or its
-// disk is away. So it gets its rules too, and settleClones looks at it later.
+// disk is away. So it gets its rules too, and settleClone looks at it later.
 func (a *App) shutClones(old, now []wire.Folder, s rights.Setting) []wire.Folder {
 	for _, was := range old {
 		f := rights.Find(now, was.Path)
@@ -442,7 +442,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 		a.tellFolders(context.Background())
 		a.tellMissing(context.Background(), false)
 	}()
-	a.repos.pending.Go(func() { a.getRepos(context.Background()) })
+	a.startRepos()
 	a.readyAhead()
 	return nil
 }
