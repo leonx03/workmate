@@ -562,10 +562,24 @@ func Bundle(ctx context.Context, folder, name string, w io.Writer) error {
 
 // Take reads a bundle that a session made in its sandbox, and moves branch to
 // what is in it. Everything in the bundle is checked, no hook runs, and no
-// file outside .git changes.
+// file outside .git changes. It happens aside, so the settings of the folder do
+// not count.
 func Take(ctx context.Context, folder, bundle, branch string) error {
-	_, err := run(ctx, folder, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-recurse-submodules", bundle, "+HEAD:refs/heads/"+branch)
+	bundle, err := filepath.Abs(bundle)
+	if err != nil {
+		return err
+	}
+	a, done, err := besides(ctx, folder, "", bundle, "")
+	if err != nil {
+		return err
+	}
+	defer done()
+	commit, err := a.take(ctx, folder, bundle)
+	if err != nil {
+		return err
+	}
+	// Git refuses this for a branch on which somebody works, also halfway a rebase.
+	_, err = run(ctx, folder, "branch", "--force", "--no-track", "--", branch, commit)
 	return err
 }
 

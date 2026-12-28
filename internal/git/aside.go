@@ -159,15 +159,7 @@ func (a aside) fetch(ctx context.Context, folder, url string) (heads map[string]
 	if err != nil {
 		return nil, "", err
 	}
-	var list strings.Builder
-	seen := map[string]bool{}
-	for _, id := range strings.Fields(have) {
-		if !seen[id] {
-			seen[id] = true
-			fmt.Fprintf(&list, "%s refs/have/%08d\n", id, len(seen))
-		}
-	}
-	if err := os.WriteFile(filepath.Join(a.dir, "packed-refs"), []byte(list.String()), 0o600); err != nil {
+	if err := a.knows(strings.Fields(have)); err != nil {
 		return nil, "", err
 	}
 	if _, err := a.run(ctx, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false", "fetch", "--quiet", "--no-tags",
@@ -187,4 +179,40 @@ func (a aside) fetch(ctx context.Context, folder, url string) (heads map[string]
 		}
 	}
 	return heads, strings.TrimSpace(head), nil
+}
+
+// knows gives a name to what the folder has already, in a repository that has no
+// names yet.
+func (a aside) knows(ids []string) error {
+	var list strings.Builder
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			fmt.Fprintf(&list, "%s refs/have/%08d\n", id, len(seen))
+		}
+	}
+	return os.WriteFile(filepath.Join(a.dir, "packed-refs"), []byte(list.String()), 0o600)
+}
+
+// take gets the commits out of a bundle, and returns the last one. No name in the
+// folder leads to them yet.
+func (a aside) take(ctx context.Context, folder, bundle string) (string, error) {
+	// A bundle can go on from any commit that is here, also from one on no branch.
+	have, err := run(ctx, folder, "for-each-ref", "--format=%(objectname)")
+	if err != nil {
+		return "", err
+	}
+	ids := strings.Fields(have)
+	if at, err := run(ctx, folder, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"); err == nil {
+		ids = append(ids, at)
+	}
+	if err := a.knows(ids); err != nil {
+		return "", err
+	}
+	if _, err := a.run(ctx, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false", "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-recurse-submodules", "--", bundle, "+HEAD:"+newRefs+"taken"); err != nil {
+		return "", err
+	}
+	return a.run(ctx, "rev-parse", "--verify", newRefs+"taken^{commit}")
 }

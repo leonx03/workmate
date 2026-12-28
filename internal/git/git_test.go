@@ -545,6 +545,110 @@ func TestRemoveGoesByTheLookAlone(t *testing.T) {
 	}
 }
 
+// Commits come out of a sandbox in a bundle. Only what is in there moves the
+// branch, whatever the settings of the folder say.
+func TestTakeGoesByNothingInTheFolder(t *testing.T) {
+	const branch = "workmate/x"
+	own(t, "")
+	leavesNothing(t)
+	ctx, r, box := t.Context(), repo(t), filepath.Join(t.TempDir(), "box")
+	in(t, r, "clone", "-q", fileURL(r), box)
+	was := in(t, box, "rev-parse", "HEAD")
+	commits(t, box, 2)
+	now, dir := in(t, box, "rev-parse", "HEAD"), t.TempDir()
+	bundle := func(name string, args ...string) string {
+		p := filepath.Join(dir, name)
+		in(t, box, append([]string{"bundle", "create", "-q", p}, args...)...)
+		return p
+	}
+	whole, rest := bundle("whole", "HEAD"), bundle("rest", "HEAD", "^"+was)
+	at := func() string { c, _ := run(ctx, r, "rev-parse", "--quiet", "--verify", "refs/heads/"+branch); return c }
+
+	in(t, box, "checkout", "-q", "--orphan", "else")
+	in(t, box, "commit", "-q", "--allow-empty", "-m", "another history")
+	other := bundle("other", "HEAD")
+	command, ran := leaves(t)
+	in(t, r, "config", "url."+filepath.ToSlash(other)+".insteadOf", filepath.ToSlash(whole))
+	in(t, r, "config", "--add", "url."+filepath.ToSlash(other)+".insteadOf", whole)
+	in(t, r, "config", "core.alternateRefsCommand", command+"; true")
+	in(t, r, "config", "hook.proof.command", command)
+	in(t, r, "config", "hook.proof.event", "reference-transaction")
+	write(t, filepath.Join(r, ".git", "objects", "info", "alternates"), filepath.ToSlash(filepath.Join(repo(t), ".git", "objects"))+"\n")
+	take := func(dir, file string) error {
+		t.Helper()
+		ran() // git itself did, for what the test did before
+		err := Take(ctx, dir, file, branch)
+		if ran() {
+			t.Error("it started a program that the folder names")
+		}
+		return err
+	}
+
+	before := everything(t, r)
+	if err := take(r, whole); err != nil || at() != now {
+		t.Errorf("a whole one: %s %v, want %s", at(), err, now)
+	}
+	for p, x := range everything(t, r) {
+		if was, ok := before[p]; !strings.HasPrefix(p, filepath.Join(r, ".git")+string(filepath.Separator)) && (!ok || was != x) {
+			t.Errorf("it changed %s", p)
+		}
+	}
+	in(t, r, "update-ref", "refs/heads/"+branch, was)
+	if err := take(r, rest); err != nil || at() != now {
+		t.Errorf("one that goes on from what is here: %s %v, want %s", at(), err, now)
+	}
+	if err := take(r, other); err != nil || at() == now {
+		t.Errorf("another history has to take its place: %s %v", at(), err)
+	}
+	in(t, r, "update-ref", "refs/heads/"+branch, was)
+
+	// The folder can be at a commit on no branch, and work goes on from there.
+	in(t, r, "checkout", "-q", "--detach")
+	in(t, r, "commit", "-q", "--allow-empty", "-m", "on no branch")
+	loose := in(t, r, "rev-parse", "HEAD")
+	in(t, box, "fetch", "-q", fileURL(r), "HEAD")
+	in(t, box, "checkout", "-q", "--detach", "FETCH_HEAD")
+	commits(t, box, 1)
+	if err := take(r, bundle("loose", "HEAD", "^"+loose)); err != nil || at() != in(t, box, "rev-parse", "HEAD") {
+		t.Errorf("one that goes on from a commit on no branch: %s %v", at(), err)
+	}
+	in(t, r, "update-ref", "refs/heads/"+branch, was)
+
+	commits(t, box, 1)
+	b, _ := os.ReadFile(bundle("next", "HEAD"))
+	b[len(b)-30] ^= 0xff
+	broken := filepath.Join(dir, "broken")
+	write(t, broken, string(b))
+	for name, x := range map[string]struct{ dir, file string }{"broken": {r, broken}, "not there": {r, filepath.Join(dir, "gone")}, "what it goes on from is not here": {repo(t), rest}} {
+		if name == "what it goes on from is not here" {
+			in(t, x.dir, "commit", "-q", "--amend", "-m", "another first one")
+			in(t, x.dir, "reflog", "expire", "--expire=now", "--all")
+			in(t, x.dir, "gc", "-q", "--prune=now")
+		}
+		if err := take(x.dir, x.file); err == nil {
+			t.Errorf("%s: it took it", name)
+		}
+	}
+	if at() != was {
+		t.Errorf("the branch moved to %s", at())
+	}
+
+	// A branch on which somebody works does not move, also while that is halfway.
+	copied := filepath.Join(r, Dir, "x")
+	if _, err := Worktree(ctx, r, copied, branch); err != nil {
+		t.Fatal(err)
+	}
+	if err := take(r, whole); err == nil || at() != was {
+		t.Errorf("in use: %s %v", at(), err)
+	}
+	in(t, copied, "commit", "-q", "--allow-empty", "-m", "more")
+	last := at()
+	in(t, copied, "-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "--keep-empty", "HEAD~1")
+	if err := take(r, whole); err == nil || at() != last {
+		t.Errorf("halfway a rebase: %s %v", at(), err)
+	}
+}
+
 // Sessions that begin at the same moment each get their copy.
 func TestCopiesAtOnce(t *testing.T) {
 	for range 8 {
