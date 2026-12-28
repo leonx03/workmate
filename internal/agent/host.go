@@ -1596,7 +1596,7 @@ func (r *run) read(out io.Reader) {
 			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
 		}
 		if why == "" {
-			why = ended.last
+			why = wire.Problem(ended.last)
 		}
 		if why == "" {
 			why = "the agent stopped"
