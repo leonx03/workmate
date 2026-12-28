@@ -15,10 +15,10 @@ import (
 )
 
 // carded is a desktop on which each step waits for a click on a card. As the
-// real one, it then types letter by letter, whatever is in front, and gives a
-// picture only after the last one.
+// real one, it gives a picture only after the step.
 type carded struct {
 	Desk
+	app   *App
 	mu    sync.Mutex
 	front desk.Window
 	state string
@@ -122,7 +122,7 @@ func waits(t *testing.T, s deskStep) (*carded, chan agent.Reply, context.CancelF
 	}
 	c := &carded{front: notesOpen, yes: make(chan bool, 1)}
 	a := &App{link: Linked, outbox: &outbox{}}
-	a.opt.Desk, a.opt.Agent = c, &agent.Host{}
+	c.app, a.opt.Desk, a.opt.Agent = a, c, &agent.Host{}
 	a.desks.quit = make(chan struct{})
 	a.desks.views = map[string]*view{"s": {sending: true}} // so nothing goes to a server
 	d := &cardDriver{c: c, gone: make(chan struct{})}
@@ -173,8 +173,8 @@ const (
 
 var command = deskStep{Do: desk.Type, Text: strings.Repeat("shutdown ", 100)}
 
-// TestTypingAfterAYesWatchesTheWindow: the text goes to what is in front, also
-// after a person approved it at the computer.
+// TestTypingAfterAYesWatchesTheWindow: a text that a person approved at the
+// computer has the same watch as any other.
 func TestTypingAfterAYesWatchesTheWindow(t *testing.T) {
 	c, out, _ := waits(t, command)
 	c.set(func() { c.front = theCard }) // which can come to the front for the click
@@ -249,6 +249,21 @@ func TestAPersonWhoTakesOverIsNotRushed(t *testing.T) {
 	}
 	stop()
 	modelHears(t, out)
+}
+
+// TestATextThatWaitsEndsWithTheConnection: nobody could stop it from afar then. An
+// app that works alone names no server.
+func TestATextThatWaitsEndsWithTheConnection(t *testing.T) {
+	for home, want := range map[string]string{"": "The connection with the server was gone for a while", HomeHere: lostData} {
+		c, out, _ := waits(t, command)
+		links := func(to string) { c.app.mu.Lock(); defer c.app.mu.Unlock(); c.app.cfg.Home, c.app.link = home, to }
+		links("")
+		soon(t, "it ends", func() (yes bool) { c.set(func() { yes = c.ends == 1 }); return })
+		links(Linked)
+		if text := modelHears(t, out); !strings.Contains(text, want+", so the last step was called off") || !strings.Contains(text, partThere) || strings.Contains(text, "server") != (home == "") || c.typed() != 0 {
+			t.Errorf("%q, %d letters: %s", home, c.typed(), text)
+		}
+	}
 }
 
 // TestStopEndsATextAfterAYes: it types on by itself, so it has to be ended.

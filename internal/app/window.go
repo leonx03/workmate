@@ -67,11 +67,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		},
 		Transport: trips(a.fromWindow),
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			why := "the server cannot be reached"
-			if a.Config().Home == HomeHere {
-				why = "Workmate cannot reach its data on this computer now"
-			}
-			http.Error(w, why, http.StatusBadGateway)
+			http.Error(w, a.says("the server cannot be reached", noData), http.StatusBadGateway)
 		},
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +108,7 @@ func (a *App) Window(d Desktop) http.Handler {
 				}
 			}
 			if !a.answeredFor(m[1], q.ID, q.OK, true, q.Minutes, q.Keep) {
-				http.Error(w, "this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", http.StatusConflict)
+				http.Error(w, a.says("this question is not open on this computer; answer it on a phone, or in the window of the computer it is about", "this question is not open any more"), http.StatusConflict)
 			} else {
 				a.record(m[1], wire.Event{Kind: wire.Answer, ID: q.ID, OK: q.OK, Keep: q.Keep, Minutes: q.Minutes, By: a.Config().Name, At: time.Now().UnixMilli()})
 				w.WriteHeader(http.StatusNoContent)

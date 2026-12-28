@@ -236,8 +236,8 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 	if do == "start" && q.Account == "" && err != nil && strings.HasSuffix(err.Error(), " does not have this model; show_sessions gives the names") {
 		return "The server is older than Workmate on this computer and only starts sessions with the account of this one, which does not have this model. Nothing started. Leave the model out, or tell the user to update the server.", false
 	}
-	if errors.Is(err, errNoServer) && slices.Contains([]string{"start", "manage", "send"}, do) {
-		return "The server did not answer. It may have got this, so look with show_sessions before you do it again.", false
+	if (errors.Is(err, errNoServer) || errors.Is(err, errNoData)) && slices.Contains([]string{"start", "manage", "send"}, do) {
+		return a.says("The server", "Workmate") + " did not answer. It may have got this, so look with show_sessions before you do it again.", false
 	} else if err != nil {
 		return err.Error(), false
 	}
@@ -312,7 +312,20 @@ func (a *App) foldersFor(session, path string) (string, bool) {
 	return strings.Join(out, "\n"), true
 }
 
-var errNoServer = errors.New("the server cannot be reached; try again later")
+const noData = "Workmate cannot reach its data on this computer now"
+
+var (
+	errNoServer = errors.New("the server cannot be reached; try again later")
+	errNoData   = errors.New(noData + "; try again later")
+)
+
+// noServer is the error for a server that gives no answer, also if that is in this app.
+func (a *App) noServer() error {
+	if a.Config().Home == HomeHere {
+		return errNoData
+	}
+	return errNoServer
+}
 
 func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 	b, err := json.Marshal(q)
@@ -327,7 +340,7 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 	}
 	resp, err := a.client().Do(r)
 	if err != nil {
-		return got, errNoServer
+		return got, a.noServer()
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

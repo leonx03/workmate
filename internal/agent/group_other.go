@@ -7,12 +7,12 @@ import (
 	"syscall"
 )
 
-type group struct{ cmd *exec.Cmd }
+type group struct{ direct }
 
 func newGroup(c *exec.Cmd, _ string) *group {
 	ownGroup(c)
 	sign(c, "agent")
-	return &group{c}
+	return &group{direct{cmd: c}}
 }
 
 func (g *group) started() {}

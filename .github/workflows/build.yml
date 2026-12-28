@@ -52,20 +52,29 @@ jobs:
         run: |
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           export WORKMATE_DIR=$RUNNER_TEMP/app WORKMATE_MEASURE=1 WORKMATE_CONTROL_URL=http://127.0.0.1:9
+          # One that uses a server, so that it begins with its part of the network too.
+          mkdir "$WORKMATE_DIR" && echo '{"home": "server"}' > "$WORKMATE_DIR/config.json"
           for i in 1 2 3; do timeout 60 xvfb-run -a dbus-run-session bin/workmate 2>/dev/null | tee -a start.txt; done
           test $(grep -c usable start.txt) = 3
+          test -e "$WORKMATE_DIR/network"
+          # And a new one, on an empty folder and a computer without any network.
+          sudo unshare -n sh -c 'ip link set lo up && exec sudo -u "$1" env HOME="$2" WORKMATE_DIR="$3" WORKMATE_MEASURE=1 timeout 60 xvfb-run -a dbus-run-session bin/workmate' sh "$USER" "$HOME" "$RUNNER_TEMP/alone" 2>/dev/null | tee alone.txt
+          ls -A "$RUNNER_TEMP/alone"
+          grep -q usable alone.txt
+          test -f "$RUNNER_TEMP/alone/config.json" && test ! -e "$RUNNER_TEMP/alone/network"
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
   linux-check:
     # Two parts beside each other. What the first one runs, the second one skips
-    # by the same name, so a new test is always in one of them.
+    # by the same name, so a new test is always in one of them. TestAlone is in neither:
+    # it only runs where there is no network, in a step of its own.
     name: linux-check (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - {part: page, tests: "-run '^TestQuickCheck$'"}
-          - {part: rest, tests: "-skip '^TestQuickCheck$'"}
+          - {part: rest, tests: "-skip '^(TestQuickCheck|TestAlone)$'"}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -84,6 +93,17 @@ jobs:
       - name: Sound
         if: matrix.part == 'page'
         run: NODE_PATH=$(npm root -g) node check/sound.js
+      - name: Alone, without a network
+        # First it is built, because that can need the network. Then it runs in a network
+        # of its own that has nothing but loopback, as an ordinary user. The test fails if
+        # it finds more.
+        if: matrix.part == 'page'
+        run: |
+          go build ./cmd/fake-model && go test -c -tags check -o "$RUNNER_TEMP/alone.test" ./check
+          cd check
+          sudo unshare -n sh -c 'ip link set lo up && exec sudo -u "$1" env HOME="$2" PATH="$3" NODE_PATH="$4" CHECK_SHOTS="$5" GOPROXY=off "$6" -test.count=1 -test.timeout 5m -test.run "^TestAlone$" -test.v' sh "$USER" "$HOME" "$PATH" "$(npm root -g)" "$(mkdir -p ../look && cd ../look && pwd)" "$RUNNER_TEMP/alone.test" 2>&1 | tee alone.txt | grep --line-buffered -vE '^20'
+          grep -q -- '--- PASS: TestAlone ' alone.txt
+        shell: bash
       - name: Quick check
         run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
@@ -146,6 +166,8 @@ jobs:
         shell: pwsh
         run: |
           $env:WORKMATE_DIR = "$env:RUNNER_TEMP\app"; $env:WORKMATE_MEASURE = "1"; $env:WORKMATE_CONTROL_URL = "http://127.0.0.1:9"
+          # One that uses a server, so that it begins with its part of the network too.
+          New-Item -ItemType Directory $env:WORKMATE_DIR | Out-Null; Set-Content "$env:WORKMATE_DIR\config.json" '{"home": "server"}'
           foreach ($i in 1..3) {
             $p = Start-Process bin\workmate.exe -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
             Start-Sleep 5
@@ -157,6 +179,22 @@ jobs:
             Get-Content out.txt
             if (-not (Select-String -Quiet usable out.txt)) { Get-Content err.txt; throw "the window did not start" }
           }
+          if (-not (Test-Path "$env:WORKMATE_DIR\network")) { throw "one that uses a server has no folder network, so the look below says nothing" }
+          # And a new one, on an empty folder: no connection, no port and no folder network.
+          $env:WORKMATE_DIR = "$env:RUNNER_TEMP\alone"; $env:WORKMATE_CONTROL_URL = $null
+          $p = Start-Process bin\workmate.exe -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          $looks = 0; $end = (Get-Date).AddSeconds(60)
+          while (-not $p.HasExited) {
+            if ((Get-Date) -gt $end) { $p.Kill(); Get-Content err.txt; throw "the window did not start" }
+            $all = @(Get-NetTCPConnection); $own = @($all | Where-Object OwningProcess -eq $p.Id)
+            if ($own) { $own | Format-Table | Out-String; $p.Kill(); throw "an app that nobody linked uses the network" }
+            if ($all -and (Select-String -Quiet usable out.txt)) { $looks++ }
+            Start-Sleep -Milliseconds 300
+          }
+          Get-Content out.txt; "$looks looks at its connections with the window open"
+          if ($looks -lt 2) { Get-Content err.txt; throw "it was not looked at while it ran" }
+          Get-ChildItem $env:WORKMATE_DIR | ForEach-Object Name
+          if (-not (Test-Path "$env:WORKMATE_DIR\config.json") -or (Test-Path "$env:WORKMATE_DIR\network")) { throw "the folder is not that of a new app" }
       # Also there when a test in another part fails. So the README leads only to
       # builds that succeeded.
       - uses: actions/upload-artifact@v4

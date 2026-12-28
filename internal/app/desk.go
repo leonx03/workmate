@@ -872,7 +872,17 @@ func (a *App) deskTurn(session string, halted bool) {
 
 // ---- Without the server ----
 
-const lonely = "The connection with the server was gone for too long, so nobody could watch or stop this. Use start to ask again, if the task still needs the desktop."
+const lostData = "Workmate could not reach its data on this computer" // the words of an app that works alone
+
+// lonely is why a task ended that nobody could watch.
+func (a *App) lonely() string {
+	return a.says("The connection with the server was gone for too long", lostData) + ", so nobody could watch or stop this. Use start to ask again, if the task still needs the desktop."
+}
+
+// unwatched is why a step is not done that nobody could watch.
+func (a *App) unwatched() error {
+	return errors.New(a.says("there was no connection with the server", lostData) + ", so nobody could watch or stop it")
+}
 
 // alone reports whether nobody can watch a task or stop it from afar.
 func (a *App) alone(t *task) bool { return t.mute.Load() || a.LinkState() != Linked }
@@ -888,7 +898,7 @@ func (a *App) tend(t *task, most time.Duration) {
 		} else {
 			t.mute.Store(true)
 			if time.Since(last) >= most {
-				a.endTask(t, wire.DeskEnded, lonely)
+				a.endTask(t, wire.DeskEnded, a.lonely())
 				return
 			}
 		}
@@ -1290,7 +1300,7 @@ func (a *App) click(ctx context.Context, t *task, x DeskDriver, step int, s desk
 		return err
 	}
 	if a.alone(t) {
-		return errAlone
+		return a.unwatched()
 	}
 	if do.X, do.Y, err = a.reach(t, s.X, s.Y); err != nil {
 		return err
@@ -1356,7 +1366,6 @@ func (a *App) again(t *task) (DeskDriver, context.Context, error) {
 }
 
 var (
-	errAlone   = errors.New("there was no connection with the server, so nobody could watch or stop it")
 	errHalfway = errors.New("something of the text can be there; look before you type the rest")
 	errCut     = fmt.Errorf("so the typing stopped; %w", errHalfway) // by Workmate, which ended DeskDive for it
 )
@@ -1368,10 +1377,7 @@ const (
 	approved        // a person did
 )
 
-const (
-	otherFront = "another window came to the front"
-	cutOff     = "the connection with the server broke"
-)
+const otherFront = "another window came to the front"
 
 // eye looks at the window in front all the time that a step can reach it.
 type eye struct {
@@ -1403,14 +1409,14 @@ func (a *App) watch(ctx context.Context, t *task, x DeskDriver, text bool, at in
 			case <-time.After(deskEye):
 			}
 			w, err := a.opt.Desk.Front()
-			// Until the first look after the click it has to be the very same window.
+			// Before the text is under way it has to be the very same window.
 			// The card counts too, as long as it can be there.
 			same := w.ID == t.front.ID || at == begun || was == approved
 			switch {
 			case err != nil || !(w.Of(t.program) && same || at != approved && w.Program.Itself()):
 				e.why = otherFront
 			case a.alone(t):
-				e.why = cutOff
+				e.why = a.says("the connection with the server broke", lostData)
 			default:
 				continue
 			}
@@ -1476,7 +1482,7 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 		return err
 	}
 	if a.alone(t) {
-		return errAlone
+		return a.unwatched()
 	}
 	if s.Do == "wait" {
 		a.showTask(t, wire.DeskLive, s.say(), nil)
@@ -1547,7 +1553,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 	if e == nil && h.State == desk.Reviewing {
 		e = a.watch(ctx, t, x, false, onCard)
 	}
-	const gone = "The connection with the server was gone for a while, so the last step was called off. Look well at what is there now."
+	gone := func() string {
+		return a.says("The connection with the server was gone for a while", lostData) + ", so the last step was called off. Look well at what is there now."
+	}
 	for shown := ""; ; {
 		state := map[string]string{desk.Paused: wire.DeskPaused, desk.Stuck: wire.DeskStuck, desk.Reviewing: wire.DeskReview}[h.State]
 		if h.State == desk.Stopped {
@@ -1577,14 +1585,14 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			if ctx.Err() != nil {
 				return end(a.whyEnded(t).Error())
 			}
-			word, note = wire.DeskResume, gone
-			if why := e.shut(); why != cutOff {
+			word, note = wire.DeskResume, gone()
+			if why := e.shut(); why == otherFront {
 				note = "Then " + why + ", so Workmate ended the last step. Look well at what is there now."
 			}
 			before, note, e = strings.TrimSpace(before+" "+note), "", nil
 		case <-time.After(deskPace / 2):
 			if a.alone(t) { // else a click at the computer still lets the step happen
-				word, note = wire.DeskResume, gone
+				word, note = wire.DeskResume, gone()
 				break
 			}
 			now, err := x.State(ctx)

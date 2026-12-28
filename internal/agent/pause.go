@@ -406,7 +406,7 @@ func (r *run) track(ev *wire.Event) {
 	case wire.Tool:
 		var left *remains
 		r.mu.Lock()
-		look := ev.Behind && p.left == nil && r.cmd != nil
+		look := ev.Behind && p.left == nil && r.group != nil
 		r.mu.Unlock()
 		if look { // before the command can begin
 			left = &remains{id: leftName + strings.ToLower(rand.Text()), text: ev.Text, since: time.Now()}

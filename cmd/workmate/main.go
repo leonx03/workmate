@@ -83,7 +83,7 @@ func run() error {
 	defer node.Close()
 	runner := &agent.Host{}
 	leave := func() { quitting.Store(true); core.Quit(); ui.Quit() }
-	core, err := app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner, Close: leave})
+	core, err := app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner, Close: leave, Ask: true})
 	if err != nil {
 		return err
 	}
