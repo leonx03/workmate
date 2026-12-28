@@ -294,20 +294,35 @@ func (a *App) interrupt(session string, only ...string) {
 // realModel is the full name of a model. Short names can mean another model
 // tomorrow, so the rights go by the full one. Empty means unknown.
 func (a *App) realModel(ctx context.Context, x agent.Account, model string) string {
-	look := func() (string, bool) {
+	y := a.withModels(ctx, x, model != "")
+	return rights.Real(&y, model)
+}
+
+// usualModel is the full name of the model that an account takes if a message names
+// none. Empty means unknown. It asks the account only where a folder has a setting for
+// single models.
+func (a *App) usualModel(ctx context.Context, x agent.Account) string {
+	ask := slices.ContainsFunc(a.Config().Folders, func(f wire.Folder) bool { return rights.PerModel(&f, x.ID) })
+	return a.withModels(ctx, x, ask).Usual
+}
+
+// withModels gives what is known of an account. With ask, and just after the start, it
+// asks for its models first.
+func (a *App) withModels(ctx context.Context, x agent.Account, ask bool) wire.Account {
+	look := func() (wire.Account, bool) {
 		for _, y := range a.accounts() {
 			if y.ID == x.ID {
-				return rights.Real(&y, model), len(y.Models) > 0
+				return y, len(y.Models) > 0
 			}
 		}
-		return "", true
+		return wire.Account{}, true
 	}
-	name, known := look()
-	if !known && model != "" { // just started
+	y, known := look()
+	if !known && ask {
 		a.readUsage(ctx, x)
-		name, _ = look()
+		y, _ = look()
 	}
-	return name
+	return y
 }
 
 // models are the full names of the models that an account has now.
@@ -366,11 +381,21 @@ func may(list []wire.Folder, w work) error {
 		}
 		return err
 	}
-	if rights.Level(rights.Around(list, w.Folder), w.Account, w.Real) == wire.Asks && !slices.Contains(w.Uses, w.Account+" "+w.Real) {
+	f := rights.Around(list, w.Folder)
+	if rights.Unsure(f, w.Account, w.Real) {
+		return errWhich
+	}
+	// Without a setting for single models a yes from before the name was known stays one.
+	before := w.Model == "" && !rights.PerModel(f, w.Account) && slices.Contains(w.Uses, w.Account+" ")
+	if rights.Level(f, w.Account, w.Real) == wire.Asks && !before && !slices.Contains(w.Uses, w.Account+" "+w.Real) {
 		return errNotYet
 	}
 	return nil
 }
+
+// errWhich is for a model that is not known, where one of the account never may. A yes
+// would be about a model that nobody can name.
+var errWhich = errors.New("Workmate cannot tell which model would do this, and this account has one that may not work in this folder; choose a model and send it again")
 
 var errNotYet = errors.New("this model asks first in this folder; send a message to be asked")
 
@@ -384,6 +409,8 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	name := a.accountName(w.Account)
 	if w.Real != "" {
 		name += " with " + w.Real
+	} else if rights.PerModel(rights.Around(a.rules(w), w.Folder), w.Account) {
+		name += " with a model that Workmate does not know"
 	}
 	got := a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who), Detail: a.startDetail(w, name)})
 	if !got.OK {

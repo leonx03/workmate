@@ -380,6 +380,8 @@ You set this per account, for example your Claude account. Under **Per model** y
 
 **What came later asks first**, unless a person [chose that agents go on](#how-agents-work-on-a-computer), in every folder or only in the sandbox. Then a new model or account goes on, except in a folder that is only for others. Else a yes for an account holds for the models that it has at that moment. A new model, a new account, and a model that Workmate does not know get no more than a question. The folder shows which models are new, with a button to say yes to those too. Short names such as "opus" mean another model after a release, so the rights go by the full name.
 
+**A message that names no model** keeps to the setting of the model that does it. Workmate looks up which one the agent would take by itself, and starts the agent with that name. So another one cannot take its place, a question names it, and its rule counts in every linked folder that the session reaches, also on another computer. If Workmate cannot tell which one it is, or does not know the name in the message, it asks first and says so. In a folder where one of the account is on never, it then refuses: the session does not start there, and one from elsewhere gets nothing there. An earlier yes without a known model changes nothing about that.
+
 **Only these models.** A folder can be kept for some models. Every other one may not work there, also one that comes out later, one that Workmate does not know, and an account that is added later. The page has no button for it yet.
 
 - It is no right of its own, so an older app keeps to it too: each account is on Never in that folder, the models with a tick have a yes, and no later account may come. The app reads it back from that (`internal/rights/models.go`). A folder where later accounts may still come, or where one account asks first, is not one of these.
@@ -520,6 +522,8 @@ Workmate gets the repository first, under names of its own, and compares. Only i
 #### Creating a repository
 
 **Create on GitHub** makes a new repository and sends the folder there. Only a person can do this, in the window of that computer: not a phone, not an agent, and not the sandbox. What is on GitHub cannot be taken back for sure, so everything is on the screen first.
+
+The server and the app can also begin a session in a repository that they get or make for it (`internal/server/arrivals.go`, `internal/app/arrivals.go`). No page offers that yet. There a phone can have a new one made, but only a private one with an empty commit, in a folder that is linked. The app decides that by its own rules.
 
 - **Owner, name, and who can see it.** It is private, unless you choose public. Public says that everybody can see it, with the name and email address in the commits.
 - **A folder without git** goes as one commit. You see each file and folder in it, with its size, and choose with ticks. Without a tick are: what looks like a sign-in or a key, what a program made, and what is too large. What stays gets its name in `.gitignore`. What `.gitignore` names already, links, empty folders, other repositories, folders with a sign-in, and folders inside that are unlinked themselves cannot go.

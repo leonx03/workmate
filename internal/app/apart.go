@@ -232,7 +232,7 @@ func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
 		return out
 	}
 	for _, f := range list {
-		if f.Path == w.Folder || rights.Level(&f, w.Account, w.Real) != wire.No {
+		if f.Path == w.Folder || rights.Reach(&f, w.Account, w.Real) != wire.No {
 			continue
 		}
 		out = with(out, with([]string{f.Path}, ownNames(f.Path)...)...)

@@ -59,7 +59,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 			return "This account may not run commands in this folder, so it may not do that elsewhere either.", false
 		}
 	}
-	it := wire.Far{Session: session, To: q.Computer, Do: q.Do, Path: q.Path, Command: q.Command, Reason: line(q.Reason)}
+	it := wire.Far{Session: session, To: q.Computer, Do: q.Do, Path: q.Path, Command: q.Command, Reason: line(q.Reason), Real: w.Real}
 	if q.Do != "list" {
 		if a.boxedIn(w) {
 			return errBoxed.Error(), false
@@ -615,7 +615,9 @@ func (a *App) visit(x *far) (w work, goes bool) {
 	w = work{Account: stranger, Real: x.Model, Place: wire.Direct, Places: w.Places}
 	for _, y := range a.accounts() {
 		if y.Kind == x.Kind && strings.EqualFold(y.Name, x.Account) {
-			w.Account, w.Real = y.ID, rights.Real(&y, x.Model)
+			if w.Account, w.Real = y.ID, rights.Real(&y, x.Model); x.Model == "" && slices.Contains(a.models(y.ID), x.Real) {
+				w.Real = x.Real // the session names none, and that computer knows which one works
+			}
 			break
 		}
 	}
@@ -713,7 +715,7 @@ func (a *App) farHolds(x *far, act agent.Action) (why string, err error) {
 		}
 	}
 	switch {
-	case to == wire.No && rights.Level(folders[0], w.Account, w.Real) == wire.No:
+	case to == wire.No && rights.Reach(folders[0], w.Account, w.Real) == wire.No:
 		return "", errFarNever
 	case to == wire.No:
 		return "", errors.New("This account may not do that in " + folders[0].Path + ".")

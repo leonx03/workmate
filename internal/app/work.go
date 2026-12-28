@@ -380,10 +380,19 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			}
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
+		if c.Model == "" && real == "" {
+			// The agent gets the name of the model that it would take. So it is known for
+			// the rules of each folder that the session reaches, also on another computer.
+			real = a.usualModel(ctx, job.Account)
+			job.Model = real
+		}
 		first := woke == nil && c.Type == wire.User && c.Agent == "" && c.History == "" // nothing was said before
 		turn := func(w *work) {
 			w.Outside = job.Account.Kind != wire.Own && (w.Outside || first && w.Account == "")
-			if w.Account != c.Account || w.Real != real {
+			if was, now := w.Account+" ", c.Account+" "+real; w.Account == c.Account && w.Real == "" && w.Model == "" && c.Model == "" {
+				// The same model as before, and only its name is new: a yes to leave the sandbox stays.
+				w.Out, w.Wide = strings.Replace(w.Out, was, now, 1), strings.Replace(w.Wide, was, now, 1)
+			} else if w.Account != c.Account || w.Real != real {
 				w.Out, w.Wide = "", ""
 			}
 			w.Folder, w.Account, w.Place, w.Model, w.Real, w.Role, w.Apart = c.Folder, c.Account, c.Place, c.Model, real, c.Role, c.Apart

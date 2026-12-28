@@ -252,6 +252,41 @@ func forPeople(t *testing.T) (out []string) {
 	return out
 }
 
+// A start in a repository that comes from this computer, by the window or by the app, is
+// never one of a phone: the app then wants the yes of its own window.
+func TestAStartFromHereIsNotOfAPhone(t *testing.T) {
+	h := open(t)
+	b, _ := json.Marshal(wire.Hello{Name: "pc", Folders: []string{"/x"}, Files: true, Looks: true, Gets: true, Accounts: []wire.Account{{ID: "a", Name: "A", Kind: wire.Claude, SignedIn: true, Models: []wire.Model{{ID: "m"}}}},
+		Rights: []wire.Folder{{Path: "/x", Direct: true, Local: true, Who: map[string]wire.Rule{"a": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes}}}}})
+	resp, err := h.ask(t.Context(), h.App(), "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), "")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatal(resp, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	lines := bufio.NewReader(resp.Body)
+	pc := h.me(h.App()).ID
+	for what, by := range map[string]http.RoundTripper{"the app": h.App(), "the window": h.Person()} {
+		id := store.NewID()
+		if code, text := h.do(by, "POST", "/api/arrivals", `{"id":"`+id+`","computer":"`+pc+`","folder":"/x/`+id+`","account":"a","model":"m","text":"go","get":{"repo":"me/`+id+`","new":true,"public":true},"phone":true}`); code != 200 {
+			t.Fatal(what, code, text)
+		}
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			var c wire.Command
+			if v, ok := strings.CutPrefix(line, "data: "); !ok || json.Unmarshal([]byte(v), &c) != nil || c.Arrive == nil {
+				continue
+			}
+			if c.Arrive.ID != id || c.Arrive.Phone {
+				t.Errorf("%s: %+v", what, c.Arrive)
+			}
+			break
+		}
+	}
+}
+
 // Only the connection says who asks. Whatever stands in a request of the app, it stays
 // the app.
 func TestNothingInARequestMakesAPerson(t *testing.T) {

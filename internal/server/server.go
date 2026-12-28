@@ -55,11 +55,13 @@ type Server struct {
 	rooms   *rooms
 	starts  *starts
 	desks   desktops
-	updates *updates
-	nobody  nobodies
-	limits  limits
-	mux     *http.ServeMux
-	closing closing
+
+	arrivals *arrivals
+	updates  *updates
+	nobody   nobodies
+	limits   limits
+	mux      *http.ServeMux
+	closing  closing
 
 	latest    sync.Mutex // held from reading what is so until it is sent; taken before mu
 	mu        sync.Mutex
@@ -159,6 +161,10 @@ func New(opt Options) (_ *Server, err error) {
 	if err != nil {
 		return nil, unreadable("starts.json", err)
 	}
+	comes, err := openArrivals(filepath.Join(opt.Dir, "arrivals.json"))
+	if err != nil {
+		return nil, unreadable("arrivals.json", err)
+	}
 	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"), opt.Update)
 	if err != nil {
 		return nil, unreadable("update.json", err)
@@ -172,16 +178,20 @@ func New(opt Options) (_ *Server, err error) {
 		return nil, unreadable("files/list.json", err)
 	}
 	added, err := openFiles(filepath.Join(opt.Dir, "added"), wire.MaxAdded)
-	if err == nil { // what waited for a message, or lost its session
-		err = added.drop(func(x wire.File) bool {
-			_, err := st.Session(x.Session)
-			return err != nil
-		})
-	}
 	if err != nil {
 		return nil, unreadable("added/list.json", err)
 	}
-	s := &Server{updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
+	has := func(id string) bool { _, err := st.Session(id); return err == nil }
+	if err = comes.settle(has); err != nil {
+		return nil, unreadable("arrivals.json", err)
+	}
+	if err = added.drop(func(x wire.File) bool { // what waited for a message, or lost its session
+		_, comes := comes.get(x.Session)
+		return !comes && !has(x.Session)
+	}); err != nil {
+		return nil, unreadable("added/list.json", err)
+	}
+	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
@@ -255,6 +265,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/update", s.computer(s.updateHere))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("GET /api/repos", s.viewer(s.repos))
+	s.mux.HandleFunc("POST /api/arrivals", s.viewer(s.arrive))
+	s.mux.HandleFunc("GET /api/arrivals/{id}", s.viewer(s.oneArrival))
+	s.mux.HandleFunc("POST /api/arrivals/{id}", s.viewer(s.arrivalWord))
+	s.mux.HandleFunc("POST /api/app/arrival", s.computer(s.arrived))
 	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
 	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
@@ -404,7 +419,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -416,7 +431,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer = l.hello.Offer
+			c.Offer, c.Gets = l.hello.Offer, l.hello.Gets
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -661,39 +676,51 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if !ok {
 		return
 	}
-	title := titleOf(q.Text, files)
-	if q.Role == wire.Coordinator {
-		// It stays, whatever the first message was about.
-		at := strings.TrimRight(q.Folder, `/\`)
-		title = "Coordinator of " + clip(at[strings.LastIndexAny(at, `/\`)+1:], 60)
-	}
-	if q.Role != "" {
-		q.Text = s.withRole(l, q.Role, q.Folder, acc.Kind, q.Model, q.Text)
-	}
 	if !s.giveFiles(w, id, files) {
 		return
 	}
-	id, evs, err := func() (string, []wire.Event, error) {
-		s.choosing.Lock()
-		defer s.choosing.Unlock()
-		// Another message can have gone first, so this is the choice that counts.
-		acc, auto, err := s.forNew(l, q.Folder, where, q.Account, q.Model, q.Apart)
-		if err != nil {
-			return "", nil, err
-		}
-		return s.store.Create(wire.Session{ID: id, Role: q.Role, Place: where, Apart: q.Apart, Title: title, Computer: q.Computer, Folder: q.Folder, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own}, q.Text, c.name, inMessage(files)...)
-	}()
+	fresh, err := s.newSession(l, wire.Session{ID: id, Role: q.Role, Place: where, Apart: q.Apart, Computer: q.Computer, Folder: q.Folder, Account: q.Account, Model: q.Model, Effort: q.Effort}, acc.Kind, q.Text, c.name, files)
 	if err != nil {
 		s.dropFiles(files)
 		refuse(w, err)
 		return
 	}
-	if evs == nil { // it came twice at the same time
+	if !fresh { // it came twice at the same time
 		s.dropFiles(files)
+	}
+	reply(w, map[string]string{"id": id})
+}
+
+// newSession is the end of each way in which a person starts one: a press, and an arrival
+// of which the folder came. All of it was checked already, and the files are with it. The
+// row has the account as the person chose it, of this kind. Without fresh it was there.
+func (s *Server) newSession(l *link, row wire.Session, kind, text, by string, files []wire.File) (fresh bool, err error) {
+	row.Title = titleOf(text, files)
+	if row.Role == wire.Coordinator {
+		// It stays, whatever the first message was about.
+		at := strings.TrimRight(row.Folder, `/\`)
+		row.Title = "Coordinator of " + clip(at[strings.LastIndexAny(at, `/\`)+1:], 60)
+	}
+	if row.Role != "" {
+		text = s.withRole(l, row.Role, row.Folder, kind, row.Model, text)
+	}
+	id, evs, err := func() (string, []wire.Event, error) {
+		s.choosing.Lock()
+		defer s.choosing.Unlock()
+		// Another message can have gone first, so this is the choice that counts.
+		acc, auto, err := s.forNew(l, row.Folder, row.Place, row.Account, row.Model, row.Apart)
+		if err != nil {
+			return "", nil, err
+		}
+		row.Account, row.Auto, row.Own = acc.ID, auto, acc.Kind == wire.Own
+		return s.store.Create(row, text, by, inMessage(files)...)
+	}()
+	if err != nil {
+		return false, err
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
-	reply(w, map[string]string{"id": id})
+	return evs != nil, nil
 }
 
 // refusal is why a message is not taken, for the person who sent it.
@@ -1203,6 +1230,9 @@ func (s *Server) Remove(id string) error {
 	if err := s.devices.remove(id); err != nil {
 		return err
 	}
+	if err := s.arrivals.cleaned("", id); err != nil { // it never comes back to say so
+		log.Printf("storage: %v", err)
+	}
 	s.mu.Lock()
 	if l := s.computers[id]; l != nil {
 		l.close()
@@ -1217,9 +1247,10 @@ func (s *Server) Remove(id string) error {
 	return nil
 }
 
-// Empty reports whether there is no session, note or shared file.
+// Empty reports whether there is no session, note or shared file, and no start that
+// waits for its folder.
 func (s *Server) Empty() bool {
-	return len(s.store.List()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0
+	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0
 }
 
 // Devices lists linked and waiting devices.
@@ -1481,6 +1512,11 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	for _, cmd := range s.arrivalsOn(l) {
+		if !send(sse("command", cmd)) {
+			return
+		}
+	}
 	s.farConnected(c.id, l)
 	s.pushState()
 
@@ -1521,6 +1557,7 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 	s.pushState()
 	s.lookLimits(c.id)
 	s.tellHeld(c.id)
+	s.startReady(c.id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

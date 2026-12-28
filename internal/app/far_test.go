@@ -50,6 +50,12 @@ func (n *network) boot(name, dir string, d Desk) (a *App, stop func()) {
 // session starts one that stays at work.
 func (n *network) session(phone *http.Client, a *App, dir, account string) string {
 	n.t.Helper()
+	return n.sessionOf(phone, a, dir, account, "m")
+}
+
+// sessionOf is that with a model, or without a name for one.
+func (n *network) sessionOf(phone *http.Client, a *App, dir, account, model string) string {
+	n.t.Helper()
 	id := ""
 	for _, d := range n.srv.Devices() {
 		if d.Name == a.Config().Name {
@@ -60,7 +66,7 @@ func (n *network) session(phone *http.Client, a *App, dir, account string) strin
 	text := ""
 	eventually(n.t, "the server knows the folder", func() bool {
 		var code int
-		code, text = n.do(phone, "POST", "/api/sessions", map[string]string{"computer": id, "folder": dir, "account": account, "model": "m", "place": wire.Direct, "text": "hello"}, &made)
+		code, text = n.do(phone, "POST", "/api/sessions", map[string]string{"computer": id, "folder": dir, "account": account, "model": model, "place": wire.Direct, "text": "hello"}, &made)
 		return code == 200
 	})
 	eventually(n.t, "at work: "+text, func() bool {
@@ -414,6 +420,45 @@ func TestASessionThatLeftAsks(t *testing.T) {
 	n.answer(phone, s, q.ID, false)
 	if r := get(t, c); r.ok {
 		t.Errorf("%+v", r)
+	}
+}
+
+// The other computer hears which model works in a session that names none.
+func TestTheModelThatNobodyNamesIsKnownElsewhere(t *testing.T) {
+	n, phone := newNetwork(t)
+	here, there := n.computer("here"), n.computer("there")
+	work := folder(t, filepath.Dir(here.opt.Dir), "work")
+	linkDirect(t, here, work)
+	place := folder(t, filepath.Dir(there.opt.Dir), "stuff")
+	os.WriteFile(filepath.Join(place, "note.txt"), []byte("plum"), 0o600)
+	linkDirect(t, there, place)
+	if err := there.SetFar(true); err != nil {
+		t.Fatal(err)
+	}
+	usual := func(a *App, model string) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.usage["c"] = wire.Account{SignedIn: true, Usual: model, Models: []wire.Model{{ID: "big", Real: "big-1"}, {ID: "small", Real: "small-1"}}}
+	}
+	usual(there, "small-1") // what is usual there says nothing about a session here
+	let(t, there, wire.Change{Folder: place, Account: "c", Model: "big-1", What: wire.Who, To: wire.No})
+	for _, model := range []string{"big-1", "small-1"} {
+		usual(here, model)
+		s := n.sessionOf(phone, here, work, "c", "")
+		if w := here.works.get(s); w.Real != model {
+			t.Fatalf("it goes by %q, not %s", w.Real, model)
+		}
+		ask := func(do string) chan result {
+			return use(here, s, "use_computer", map[string]any{"do": do, "computer": "there", "path": place})
+		}
+		eventually(t, "the switch is known", func() bool { return strings.Contains(get(t, ask("list")).text, "there (") })
+		c := ask("look")
+		if model == "small-1" {
+			n.answer(phone, s, n.ask(phone, s, 1).ID, true)
+		}
+		if r := get(t, c); r.ok != (model == "small-1") || r.ok != strings.Contains(r.text, "note.txt") || !r.ok && !strings.Contains(r.text, "never work there") {
+			t.Errorf("%s: %+v", model, r)
+		}
 	}
 }
 

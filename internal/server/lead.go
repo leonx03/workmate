@@ -596,7 +596,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 // modelRules ends the line of a folder that has a rule for single models.
 func modelRules(folders []wire.Folder, f *wire.Folder, accounts []wire.Account) string {
 	if _, only := rights.Only(folders, f); only {
-		return "; only these models: " + cmp.Or(leaves(f, accounts), "none")
+		return "; only these models: " + cmp.Or(modelsLeft(f, accounts), "none")
 	}
 	never, asks, some := []string{}, []string{}, ""
 	for _, a := range accounts {
@@ -604,7 +604,7 @@ func modelRules(folders []wire.Folder, f *wire.Folder, accounts []wire.Account) 
 			continue
 		}
 		if rights.Of(f, a.ID).Use == wire.No {
-			some += "; " + a.Name + " only with: " + leaves(f, []wire.Account{a})
+			some += "; " + a.Name + " only with: " + modelsLeft(f, []wire.Account{a})
 			continue
 		}
 		for _, m := range a.Models {
@@ -629,9 +629,9 @@ func modelRules(folders []wire.Folder, f *wire.Folder, accounts []wire.Account) 
 	return some
 }
 
-// leaves names the models that the rules of a folder do not refuse, as the list of models
+// modelsLeft names the models that the rules of a folder do not refuse, as the list of models
 // calls them. That is no promise: the app decides when one begins.
-func leaves(f *wire.Folder, accounts []wire.Account) string {
+func modelsLeft(f *wire.Folder, accounts []wire.Account) string {
 	names, says := []string{}, map[string]string{}
 	add := func(name, level, more string) {
 		if level == wire.No {
@@ -693,7 +693,7 @@ func (s *Server) refuses(l *link, folder, model, nothing string, does func(a wir
 		}
 	}
 	left := "The rules there leave no model."
-	if names := leaves(f, accounts); names != "" {
+	if names := modelsLeft(f, accounts); names != "" {
 		left = "The rules there leave these models: " + names + "."
 	}
 	return what + " may not work in that folder, and " + nothing + ". " + left + " Only the user can change that."

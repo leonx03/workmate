@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -100,6 +102,108 @@ func (a *App) lookIn(ctx context.Context, c wire.Command) {
 	if b, err := json.Marshal(out); err == nil {
 		a.post(ctx, "/api/app/looked", b)
 	}
+}
+
+// Limits for the list of repositories. A test makes the first shorter.
+var reposTime = 27 * time.Second // the server waits a little longer
+
+const aboutSize = 100 // characters of what a repository is about
+
+// tellRepos tells the server, for a person who asks now, what the sign-in of this
+// computer can reach on GitHub. None of it goes into a log.
+func (a *App) tellRepos(ctx context.Context, c wire.Command) {
+	out := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}
+	short, cancel := context.WithTimeout(ctx, reposTime)
+	defer cancel()
+	if err := a.workable(c.Folder); err != nil {
+		out.Problem = err.Error()
+	} else {
+		x := a.onGitHub(short, c.Text)
+		out.GitHub = &x
+	}
+	if b, err := json.Marshal(out); err == nil {
+		a.post(ctx, "/api/app/looked", b)
+	}
+}
+
+// onGitHub is that list, or what is known of one repository that somebody typed.
+func (a *App) onGitHub(ctx context.Context, repo string) (out wire.GitHub) {
+	out.Repos = []wire.OnGitHub{}
+	if out.Signed = a.opt.GitHub.SignedIn(ctx); !out.Signed {
+		out.Problem = plainHub(github.ErrNoSignIn)
+		return out
+	}
+	// The disk and GitHub at the same time, because a person waits for both.
+	var here map[string]string
+	var coming map[string]bool
+	var disk sync.WaitGroup
+	disk.Go(func() { here, coming, out.Part = a.whereRepos(ctx) })
+	list, err := []github.Repo{}, error(nil)
+	if repo == "" {
+		var owners []github.Owner
+		var why error
+		disk.Go(func() { owners, why = a.opt.GitHub.Owners(ctx) })
+		list, out.More, err = a.opt.GitHub.Repos(ctx)
+		disk.Wait()
+		for _, o := range owners {
+			out.Owners = append(out.Owners, wire.Owner{Name: o.Name, Org: o.Org})
+		}
+		if err == nil {
+			err = why
+		}
+	} else {
+		if err = goodRepoName(repo); err == nil {
+			var r github.Repo
+			var found bool
+			if r, found, err = a.opt.GitHub.Find(ctx, repo); err == nil && !found {
+				err = errors.New(notFoundText(repo))
+			} else if err == nil {
+				list = append(list, r)
+			}
+		}
+		disk.Wait()
+	}
+	if err != nil {
+		out.Problem = plainHub(err)
+	}
+	for _, r := range list {
+		about := []rune(r.About)
+		if len(about) > aboutSize {
+			about = append(about[:aboutSize-1], '…')
+		}
+		out.Repos = append(out.Repos, wire.OnGitHub{Name: r.Name, About: string(about), Private: r.Private, Old: r.Old, Fork: r.Fork, Pushed: r.Pushed, Size: r.Size, Push: r.Push})
+		name := strings.ToLower(r.Name)
+		if at, ok := here[name]; ok {
+			if out.Here == nil {
+				out.Here = map[string]string{}
+			}
+			if out.Here[name] = at; coming[name] {
+				out.Coming = append(out.Coming, name)
+			}
+		}
+	}
+	return out
+}
+
+// notFoundText is one message for two things, because GitHub does not tell them apart.
+func notFoundText(repo string) string {
+	return repo + " was not found on GitHub, or this sign-in may not see it."
+}
+
+// plainHub says in plain words why GitHub gave no answer.
+func plainHub(err error) string {
+	limited, signOn := (*github.Limited)(nil), (*github.SignOn)(nil)
+	switch {
+	case errors.Is(err, github.ErrNoSignIn):
+		return "This computer has no sign-in to GitHub that works. Run gh auth login on this computer, and look again."
+	case errors.As(err, &limited) && !limited.Until.IsZero():
+		return "GitHub got too many requests and asks to wait until " + limited.Until.Local().Format("15:04") + "."
+	case errors.As(err, &limited), errors.As(err, &signOn):
+		return err.Error() + "."
+	case errors.Is(err, github.ErrUnreachable), errors.Is(err, context.DeadlineExceeded):
+		return "GitHub cannot be reached now."
+	}
+	return err.Error()
 }
 
 // isRepo reports whether a folder is the top of a repository of its own. A part

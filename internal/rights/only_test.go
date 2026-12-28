@@ -57,6 +57,14 @@ func TestAFolderForOneRepository(t *testing.T) {
 	if up := Outer(was, "/w/shop"); up == nil || up.Path != "/w" || Outer(was, "/w") != nil || !Held(up) || !Held(&was[1]) || Held(&open[0]) || Held(nil) {
 		t.Errorf("around it is %+v", up)
 	}
+	// On Windows the rules of Shop count for shop, so they are not those around it.
+	win := []wire.Folder{{Path: `C:\w\Shop`}, {Path: `C:\w`, Local: true}, {Path: `C:\w\shopping`}}
+	if up := Outer(win, `C:\w\shop`); up == nil || up.Path != `C:\w` {
+		t.Errorf("around it is %+v", up)
+	}
+	if got := Named(win, `c:\W\shop\`); !slices.Equal(got, []string{`C:\w\Shop`}) || len(Named(win, `C:\w\none`)) > 0 {
+		t.Errorf("%v", got)
+	}
 }
 
 func TestReachesOneRepository(t *testing.T) {
