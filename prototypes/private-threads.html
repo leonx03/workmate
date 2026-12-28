@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Private threads (prototype)</title>
+<!-- A prototype on made-up data. No code of the app, nothing from the network. Values are those of design/tokens.css. -->
+<style>
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;
+--edge:16px;--w:44rem;--in:1.1rem}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;display:flex;flex-direction:column}
+h1,h2,h3,p,ul{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}h3{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}
+.b{min-height:44px;padding:6px 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600;overflow-wrap:anywhere}
+.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#body{flex:1;display:flex;min-height:0}
+#side{width:300px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#rows{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.head{display:flex;align-items:center;gap:10px;padding:6px var(--edge);min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.head .i{margin:0 -14px}.back{display:none}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.cap{padding:16px var(--edge) 4px;font-size:13px;color:var(--dim)}
+.foot{padding:10px 12px;border-top:1px solid var(--line)}.foot .b{width:100%;justify-content:center}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"✓"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
+.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before,.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.now.busy::before{animation:none!important}}
+/* What kind of thread this is. It is always there, above the conversation. */
+.lock{flex:none;background:var(--side);border-bottom:1px solid var(--line);font-size:14px}
+.lock>p{padding:10px var(--edge);max-width:calc(var(--w) + 2*var(--edge))}.lock b.tag{background:var(--z);color:var(--on);padding:1px 8px;margin-right:1ch}.lock.half b.tag{background:none;color:var(--ink);outline:1.5px solid var(--ink);outline-offset:-1.5px}
+.lock details{border-top:1px solid var(--line)}summary{display:flex;align-items:center;gap:1ch;min-height:44px;padding:0 var(--edge);cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸";width:1ch;flex:none}[open]>summary::before{content:"▾"}
+.shut{padding:0 var(--edge) 12px calc(var(--edge) + 2ch);max-width:calc(var(--w) + 2*var(--edge));max-height:38vh;overflow-y:auto}
+.shut>div{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:8px 0}.shut>div+div{border-top:1px solid var(--line)}.shut .b{flex:none}
+.opened{background:var(--hot);color:var(--on);padding:10px var(--edge);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.opened span{flex:1 1 26ch}.opened .b{border-color:var(--on);flex:none}
+#log{flex:1;overflow-y:auto;min-height:0}.in{max-width:calc(var(--w) + 2*var(--edge));padding:18px var(--edge) 28px;display:flex;flex-direction:column;gap:18px}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0;overflow-wrap:anywhere}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.u small{display:block;font-weight:400;font-size:13px;color:var(--dim)}
+.ln{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;min-height:36px;align-items:center;color:var(--dim);font-size:14px}.ln::before{content:"·";text-align:center}.ln span:nth-child(2){color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}.ask p{margin-top:6px;overflow-wrap:anywhere}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.out{border:1.5px solid var(--line);padding:12px 14px}.out.no{border-color:var(--hott)}.out.no h3{color:var(--hott)}.out>p{margin-top:8px;font-size:14px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 2ch;margin:8px 0 0}dt{color:var(--dim)}dd{margin:0;font-weight:650;overflow-wrap:anywhere}.ask dt{color:inherit}.ask dd{font-weight:400}
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:6px 12px;flex:none;font-size:14px;border:1.5px solid var(--line);color:var(--dim)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}.now b{color:var(--ink);flex:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!"}
+.now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}
+.cmp{display:flex;align-items:flex-end;margin:0 var(--edge) 68px;border:1.5px solid var(--line);flex:none}.cmp:focus-within{border-color:var(--ink)}
+.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}
+textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%;min-height:44px;border-radius:0}.cmp textarea{height:44px;flex:1}
+/* New session */
+.pg{flex:1;overflow-y:auto;min-height:0}.pg>div{max-width:calc(var(--w) + 2*var(--edge));padding:20px var(--edge) 90px;display:flex;flex-direction:column;gap:22px}
+.pg .lb{display:block;font-weight:650;margin-bottom:6px}.pg select,.pg input,.pg textarea,dialog input{border:1.5px solid var(--line)}.pg textarea{min-height:96px}.pg :is(select,input,textarea):focus,dialog input:focus{border-color:var(--ink)}
+.pg .ops{margin-top:0}.seg2{display:flex;flex-wrap:wrap;gap:8px}.seg2 .b{flex:1 1 auto;justify-content:center}[aria-pressed=true]{background:var(--z)!important;color:var(--on);border-color:var(--z)!important}
+.field{border:1.5px solid var(--line);padding:12px 14px;display:grid;gap:10px}.field+.field{margin-top:8px}.field .top{display:flex;gap:8px;align-items:center}.field .top input{flex:1}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chip{display:flex;align-items:center;min-height:44px;background:var(--side);padding-left:12px;font-size:14px;max-width:100%}.chip.fix{padding-right:12px;color:var(--dim)}.chip .i{font-size:14px}.addone{display:flex;gap:8px}.addone .b{flex:none}
+.step{background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.step.wrong{border-color:var(--hott)}.step b{display:block}
+dialog{margin:auto;width:min(500px,calc(100vw - 24px));max-height:86vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:16px}dialog::backdrop{background:#0009}dialog h2{font-size:18px;line-height:1.3;margin-bottom:10px}dialog p+p{margin-top:8px}dialog label{display:block;margin-top:14px}dialog .seg2{margin-top:12px}dialog .ops{justify-content:flex-end}dialog .step{margin-top:12px}dialog .ask{margin-top:12px}
+.pick{display:grid;gap:8px;margin-top:12px}.pick .b{width:100%;justify-content:space-between;gap:12px}.pick .b span{font-weight:400;font-size:13px}
+/* The controls of the prototype itself */
+[data-prototype-button]{position:fixed;right:12px;bottom:12px;min-width:44px;height:44px;padding:0 12px;background:var(--bg);border:1.5px dashed var(--ink);font-size:13px;z-index:5}
+#proto{position:fixed;right:12px;bottom:64px;width:min(360px,calc(100vw - 24px));max-height:calc(100vh - 80px);overflow-y:auto;background:var(--bg);border:1.5px dashed var(--ink);padding:14px;z-index:6;font-size:13px}#proto h3{margin:12px 0 6px;font-size:13px}#proto h3:first-child{margin-top:0}#proto .seg2 .b{font-size:13px;padding:4px 8px}#proto ul{padding-left:18px}#proto li+li{margin-top:4px}
+@media(max-width:700px){#side{display:none;width:100%;border:0}body.list #side{display:flex}body.list main{display:none}.back{display:grid}.head .back+h2{margin-left:4px}.foot{padding-right:76px}.ln{grid-template-columns:22px minmax(0,auto) minmax(0,1fr) auto}.shut{padding-left:var(--edge)}}
+@media(min-width:701px){.cmp{margin-bottom:14px;margin-right:76px}.now{margin-right:76px}}
+</style>
+</head>
+<body>
+<div id="body">
+<nav id="side" aria-label="Threads"></nav>
+<main id="main"></main>
+</div>
+<dialog id="dlg"></dialog>
+<button data-prototype-button aria-expanded="false" aria-controls="proto">proto</button>
+<section id="proto" hidden aria-label="Prototype"></section>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k in e && typeof v === 'boolean') e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(x => x != null && x !== false));
+  return e;
+}
+const btn = (text, onclick, main, more) => el('button', {class: 'b' + (main ? ' main' : ''), onclick, ...more}, text);
+
+// ---- Made-up data ----
+const TASK = 'Read the letter that you got. Say what kind it is, and whether it has to be answered this week.';
+const LETTER = 'letter-041.pdf', CANNOT = 'cannot tell', MOST = 4096;
+const STACK = [LETTER, 'letter-042.pdf', 'letter-043.pdf'], ANSWERS = [['invoice', 'yes'], ['letter', 'no'], ['other', CANNOT]];
+const more = () => { const f = STACK.find(x => !S.files.includes(x)); if (f) S.files.push(f); draw() };
+const NAME = {private: 'Private', shielded: 'Shielded'};
+const fresh = () => ({
+  view: 'ask', computer: 'private', run: 'none', // none, working, answered, refused, ended
+  asker: 'lead', fields: [{name: 'kind', list: ['invoice', 'letter', 'other']}, {name: 'urgent', yes: true}],
+  site: '', left: '', gone: false, files: [LETTER], error: '',
+});
+let S = fresh();
+const choices = f => [...(f.yes ? ['yes', 'no'] : f.list), CANNOT];
+const many = () => S.fields.reduce((n, f) => n * choices(f).length, 1);
+const word = () => NAME[S.computer] || 'Private';
+const go = view => { S.view = view; S.error = ''; document.body.classList.toggle('list', view === 'list'); draw() };
+
+// ---- The list ----
+function side() {
+  const on = v => ({'aria-current': String(S.view === v)});
+  const state = {none: null, working: ['running', 'at work'], answered: ['', 'finished'], refused: ['running', 'at work'], ended: ['failed', 'no answer']}[S.run];
+  $('side').replaceChildren(
+    el('div', {class: 'head'}, el('h2', {}, 'Office')),
+    el('div', {id: 'rows'},
+      el('button', {class: 'row', ...on('ask'), onclick: () => go('ask')}, el('b', {}, 'Coordinator of Office'), S.run === 'none' && !S.gone ? el('span', {class: 'st asking'}, 'asks') : el('span', {class: 'st'}, 'done'), el('small', {}, 'Claude · started 09:12')),
+      el('div', {class: 'cap'}, 'Private threads'),
+      state && !S.gone ? el('button', {class: 'row', ...on('thread'), onclick: () => go('thread')}, el('b', {}, 'What kind of letter is this'), el('span', {class: 'st ' + state[0]}, state[1]), el('small', {}, word() + ' · local model' + (S.files.length > 1 ? ' · 1 of ' + S.files.length : ''))) :
+        el('p', {class: 'sm dim', style: 'padding:4px var(--edge)'}, 'None yet. A private thread works on a local model, and only you can read it.')),
+    el('div', {class: 'foot'}, btn('+ New private thread', () => go('start'), true)));
+}
+const back = () => el('button', {class: 'i back', 'aria-label': 'Back', onclick: () => go('list')}, '‹');
+const box = () => el('div', {class: 'cmp'}, el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), el('button', {}, 'Send'));
+
+// ---- What the asking thread sees ----
+function asker() {
+  const says = S.fields.map(f => [el('dt', {}, f.name), el('dd', {}, choices(f).join(' | '))]);
+  const files = el('div', {class: 'chips', style: 'margin-top:4px'}, ...S.files.map(f => el('span', {class: 'chip', style: 'color:var(--ink)'}, f, el('button', {class: 'i', 'aria-label': 'Take away ' + f, onclick: () => { S.files = S.files.filter(x => x !== f); draw() }}, '✕'))), btn('Add files', more));
+  const start = () => { S.run = 'working'; go('thread'); play() };
+  const question = S.computer === 'none' ? el('div', {class: 'out no', role: 'alert'}, el('h3', {}, 'The private thread did not start'), el('p', {}, 'Private threads need the sandbox, and Docker does not run on this computer. Start Docker and ask again. Nothing was sent to the local model.')) :
+    el('div', {class: 'ask', role: 'group', 'aria-label': 'Question'}, el('b', {}, 'Start a private thread on the local model?'),
+      el('p', {}, 'This thread asks for it. It cannot read along. It gets one choice for each line below, once, and nothing else.'),
+      el('pre', {}, TASK),
+      el('dl', {}, ...says.flat()),
+      S.computer === 'shielded' ? el('p', {}, el('b', {}, 'Shielded, not private: '), 'agents may work directly on this computer, and those have your rights here.') : null,
+      el('p', {style: 'margin-top:12px'}, el('b', {}, 'It gets to read')), files, el('p', {class: 'sm'}, 'You choose this. The thread that asks sees no names. Each file gets a private thread of its own with exactly this task, at most 20.'),
+      el('div', {class: 'ops'}, btn(S.files.length > 1 ? `Start ${S.files.length} threads` : 'Start', start, true), btn('Refuse', () => { S.gone = true; draw() })));
+  const heard = {
+    working: el('div', {class: 'out'}, el('h3', {}, 'Private thread: at work'), el('p', {class: 'dim'}, 'You can read it. This thread hears only when it is over.')),
+    answered: el('div', {class: 'out'}, el('h3', {}, S.files.length > 1 ? `${S.files.length} private threads: finished` : 'Private thread: finished'), el('dl', {}, ...(S.files.length > 1 ? S.files.map((_, n) => [el('dt', {}, 'file ' + (n + 1)), el('dd', {}, S.fields.map((f, i) => f.name + ' ' + (ANSWERS[n % 3][i] || CANNOT)).join(' · '))]) : S.fields.map((f, i) => [el('dt', {}, f.name), el('dd', {}, ANSWERS[0][i] || CANNOT)])).flat()), el('p', {class: 'dim'}, 'This is all that this thread gets.')),
+    ended: el('div', {class: 'out no'}, el('h3', {}, 'Private thread: finished without an answer'), el('p', {class: 'dim'}, 'This thread does not hear why. You can see it in the private thread.')),
+  };
+  heard.refused = heard.working;
+  const after = {answered: S.files.length > 1 ? 'File 1 is an invoice that has to be answered this week. File 2 can wait. File 3 is worth a look of your own.' : 'One letter is an invoice and has to be answered this week. I put it first on the list. I do not know what is in it: open the private thread if you want to read that.', ended: 'I got no answer about this letter. Do you want to look at it yourself?'}[S.run];
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of Office')),
+    el('div', {id: 'log'}, el('div', {class: 'in'},
+      el('div', {class: 'u'}, el('div', {}, 'Go through the post of today and tell me what is urgent.')),
+      el('p', {}, 'The post is not for me to read. I ask a private thread on your local model for two facts about it.'),
+      S.gone && S.run === 'none' ? el('div', {class: 'out no'}, el('h3', {}, 'Refused'), el('p', {class: 'dim'}, 'You did not start the private thread.')) : S.run === 'none' ? question : heard[S.run],
+      after ? el('p', {}, after) : null)),
+    S.run === 'none' && !S.gone && S.computer !== 'none' ? el('div', {class: 'now asks'}, el('b', {}, 'Waits for you')) : el('div', {class: 'now'}, el('b', {}, 'Done')), box());
+}
+
+// ---- The private thread, as the person sees it ----
+const CLOSED = [['internet', 'Internet', 'It reaches no site. Only the local model on this computer.'], ['file', 'Shared files', 'What it makes stays in its sandbox.'], ['commits', 'Commits', 'No commit, branch or push leaves it.']];
+function thread() {
+  if (S.gone || S.run === 'none') return $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Private thread')), el('div', {class: 'pg'}, el('div', {}, el('p', {class: 'dim'}, S.gone ? 'This private thread was deleted, with its files.' : 'There is no private thread yet. Start one, or approve the one that the coordinator asks for.'), el('div', {class: 'ops'}, btn('+ New private thread', () => { S.gone = false; go('start') }, true)))));
+  const half = S.computer === 'shielded';
+  const who = S.asker === 'lead' ? 'Coordinator of Office gets one choice for each question, and nothing else.' : 'No thread hears anything of it.';
+  const line = S.site ? el('div', {class: 'opened', role: 'status'}, el('span', {}, el('b', {}, 'Open: ' + S.site), ', ' + S.left + '. What this thread knows can leave through it.'), btn('Close now', () => { S.site = ''; draw() })) : null;
+  const shut = el('details', {}, el('summary', {}, el('span', {}, 'Closed: ' + (S.site ? 'other sites' : 'internet') + ', shared files, commits')),
+    el('div', {class: 'shut'}, ...CLOSED.map(([k, t, d]) => el('div', {}, el('div', {}, el('b', {}, t), el('div', {class: 'sm dim'}, k === 'internet' && S.site ? 'It reaches ' + S.site + ' and no other site.' : d)), btn('Open…', () => dialogs[k](), false, {'aria-label': 'Open ' + t.toLowerCase()})))));
+  const bad = n => el('div', {class: 'out no'}, el('h3', {}, 'Not passed on'), el('dl', {}, el('dt', {}, 'kind'), el('dd', {}, 'invoice from a garage, 240 euros')), el('p', {}, `“kind” can only be ${choices(S.fields[0]).join(', ')}. The thread that asked hears nothing of this. Try ${n} of 3.`));
+  const read = [el('div', {class: 'u'}, el('div', {}, TASK, el('small', {}, S.asker === 'lead' ? 'From Coordinator of Office · with ' + LETTER : 'From you · with ' + LETTER))), el('div', {class: 'ln'}, el('span', {}, 'Read'), el('span', {}, LETTER), el('span', {}, '✓'))];
+  const text = el('p', {}, 'The letter is a bill of 240 euros from Example Garage for a small repair. It has to be paid before Friday, so it cannot wait until next week.');
+  const rest = {
+    working: [],
+    answered: [text, el('div', {class: 'out'}, el('h3', {}, S.asker === 'lead' ? 'This went to Coordinator of Office' : 'The answer'), el('dl', {}, ...S.fields.flatMap((f, i) => [el('dt', {}, f.name), el('dd', {}, ANSWERS[0][i] || CANNOT)])), el('p', {class: 'dim'}, 'Once, at 09:14. What you write here from now on goes to no other thread.'))],
+    refused: [text, bad(1)],
+    ended: [text, bad(3), el('div', {class: 'out'}, el('h3', {}, 'No answer went out'), el('p', {}, 'After three tries Workmate stops. The thread that asked only hears “finished without an answer”. You can go on here yourself.'))],
+  }[S.run];
+  const now = {working: ['busy', 'At work', 'reads the letter'], refused: ['busy', 'At work', 'tries again'], answered: ['', 'Done', ''], ended: ['wrong', 'No answer', 'nothing went out']}[S.run];
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'What kind of letter is this'), el('button', {class: 'i', 'aria-label': 'More', onclick: () => dialogs.more()}, '⋯')),
+    el('div', {class: 'lock' + (half ? ' half' : '')}, el('p', {}, el('b', {class: 'tag'}, word()), half ? 'No thread can read this through Workmate. But agents may work directly on this computer, and those have your rights here. ' : 'Only you can read this. ', who), line, shut),
+    el('div', {id: 'log'}, el('div', {class: 'in'}, ...read, ...rest)),
+    el('div', {class: 'now ' + now[0]}, el('b', {}, now[1]), el('span', {}, now[2])), box());
+}
+let timer;
+function play() { clearTimeout(timer); timer = setTimeout(() => { if (S.run === 'working') { S.run = 'answered'; draw() } }, 2600) }
+
+// ---- Start one yourself ----
+function start() {
+  const wrong = S.computer === 'none';
+  const about = {
+    private: ['Private', 'Agents work only in the sandbox on this computer. So no other thread can get at this one, also not outside Workmate.'],
+    shielded: ['Shielded, not private', 'No thread can read it through Workmate. But agents may work directly on this computer, and those have your rights here. For a private thread, choose “Only in the sandbox” in Settings.'],
+    none: ['A private thread cannot start here', 'It needs the sandbox, and Docker does not run on this computer. Start Docker. This page follows by itself.'],
+  }[S.computer];
+  const text = el('textarea', {'aria-label': 'Task'}); text.value = TASK;
+  const fields = S.fields.map((f, i) => {
+    const name = el('input', {value: f.name, 'aria-label': 'Name', maxlength: 40, onchange: () => { f.name = name.value.trim() || 'question ' + (i + 1); draw() }});
+    const add = el('input', {placeholder: 'Another choice', 'aria-label': 'Another choice', maxlength: 40, onkeydown: e => { if (e.key === 'Enter') put() }});
+    const put = () => {
+      const t = add.value.trim();
+      const why = !t ? 'Write a choice first.' : !/\p{L}{2}/u.test(t) ? 'Use words. A choice of only digits could hand over a number piece by piece.' : f.list.includes(t) ? 'This choice is there already.' : f.list.length >= 8 ? 'At most 8 choices.' : '';
+      if (!why) f.list.push(t);
+      S.error = !why && many() > MOST ? (f.list.pop(), 'Together these questions could then say too much. Take a choice or a question away first.') : why; draw();
+    };
+    return el('div', {class: 'field'}, el('div', {class: 'top'}, name, S.fields.length > 1 ? el('button', {class: 'i', 'aria-label': 'Take away ' + f.name, onclick: () => { S.fields.splice(i, 1); S.error = ''; draw() }}, '✕') : null),
+      el('div', {class: 'seg2', role: 'group', 'aria-label': 'Kind of answer'}, btn('Yes or no', () => { f.yes = true; draw() }, false, {'aria-pressed': String(!!f.yes)}), btn('One of a list', () => { f.yes = false; f.list ||= ['this', 'that']; draw() }, false, {'aria-pressed': String(!f.yes)})),
+      f.yes ? null : el('div', {class: 'chips'}, ...f.list.map((c, n) => el('span', {class: 'chip'}, c, el('button', {class: 'i', 'aria-label': 'Take away ' + c, disabled: f.list.length < 3, onclick: () => { f.list.splice(n, 1); draw() }}, '✕'))), el('span', {class: 'chip fix'}, CANNOT)),
+      f.yes ? null : el('div', {class: 'addone'}, add, btn('Add', put)));
+  });
+  const to = el('select', {onchange: () => { S.asker = to.value; draw() }}, el('option', {value: 'me'}, 'Only me'), el('option', {value: 'lead'}, 'Coordinator of Office')); to.value = S.asker;
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New private thread')), el('div', {class: 'pg'}, el('div', {},
+    el('div', {class: 'step' + (wrong ? ' wrong' : ''), role: 'status'}, el('b', {}, about[0]), about[1]),
+    el('label', {}, el('span', {class: 'lb'}, 'Model'), el('select', {}, el('option', {}, 'Local model, on this computer'))),
+    el('label', {}, el('span', {class: 'lb'}, 'Task'), text),
+    el('div', {}, el('span', {class: 'lb'}, 'It gets to read'), el('div', {class: 'chips'}, ...S.files.map(f => el('span', {class: 'chip'}, f, el('button', {class: 'i', 'aria-label': 'Take away ' + f, onclick: () => { S.files = S.files.filter(x => x !== f); draw() }}, '✕'))), btn('Add files', more))),
+    el('div', {}, el('label', {}, el('span', {class: 'lb'}, 'Who gets the answer'), to), el('p', {class: 'dim sm', style: 'margin-top:6px'}, S.asker === 'lead' ? 'It gets only the choices below. It cannot read the thread.' : 'No thread hears anything. You read the answer in the thread.')),
+    S.asker === 'lead' ? el('div', {}, el('span', {class: 'lb'}, 'What the answer can be'), ...fields,
+      S.error ? el('p', {class: 'bad sm', role: 'alert', style: 'margin-top:8px'}, S.error) : null,
+      el('p', {class: 'dim sm', style: 'margin:8px 0'}, `${many().toLocaleString('en')} different answers are possible, of at most ${MOST.toLocaleString('en')}. It answers once. Every question also has “${CANNOT}”.`),
+      btn('+ Question', () => { S.error = S.fields.length >= 6 ? 'At most 6 questions.' : many() * 3 > MOST ? 'Together these questions could then say too much.' : ''; if (!S.error) S.fields.push({name: 'question ' + (S.fields.length + 1), yes: true}); draw() })) : null,
+    el('div', {class: 'step'}, 'Internet, shared files and commits are closed. You can open one later, inside the thread. A private thread stays private: it never goes to a cloud model.'),
+    el('div', {class: 'ops'}, btn('Start', () => { S.gone = false; S.run = 'working'; go('thread'); play() }, true, {disabled: wrong})))));
+}
+
+// ---- Opening one thing, and what the net says ----
+const show = (...kids) => { $('dlg').replaceChildren(...kids.flat().filter(Boolean)); if (!$('dlg').open) $('dlg').showModal(); ($('dlg').querySelector('[data-safe]') || $('dlg').querySelector('.ops .b')).focus() };
+const shut = () => $('dlg').close();
+const FILES = {
+  'reply.md': ['found', 'made here'], 'summary.md': ['clean', 'made here'], 'scan.png': ['blind', 'image'],
+};
+const dialogs = {
+  internet(site = 'pay.example.com') {
+    let time = 'until this answer is finished';
+    const at = el('input', {value: site, 'aria-label': 'Site'}), open = btn('Open this site', () => { S.site = at.value.trim() || site; S.left = time; shut(); draw() }, true);
+    const pick = (t, v) => btn(t, e => { time = v; for (const b of e.target.parentNode.children) b.setAttribute('aria-pressed', String(b === e.target)) }, false, {'aria-pressed': String(v === time)});
+    show(el('h2', {}, 'Open one site for this thread?'), el('p', {}, 'What this thread knows can leave through this site. Workmate cannot see what is sent, and cannot take it back.'),
+      el('label', {}, 'Site', at), el('div', {class: 'seg2', role: 'group', 'aria-label': 'How long'}, pick('This answer', 'until this answer is finished'), pick('1 hour', 'for 1 hour')),
+      el('div', {class: 'step'}, 'The check for keys, card numbers and IBANs does not work here: the connection is encrypted.'),
+      el('div', {class: 'ops'}, btn('Cancel', shut), open));
+  },
+  file() {
+    show(el('h2', {}, 'Take one file out?'), el('p', {}, 'You get a copy. The thread cannot do this itself. From then on it is an ordinary file, and other threads may read it where you put it.'),
+      el('div', {class: 'pick'}, ...Object.entries(FILES).map(([n, [k, d]]) => btn([n, el('span', {class: 'dim'}, d)], () => dialogs.net(n, k)))), el('div', {class: 'ops'}, btn('Cancel', shut)));
+  },
+  commits() {
+    show(el('h2', {}, 'Take the commits out?'), el('p', {}, 'One commit with 2 files goes to a branch on this computer. Other threads in this folder can read it then, and nothing pushes it by itself.'),
+      el('p', {class: 'dim'}, 'Its message and its files are checked first.'), el('div', {class: 'ops'}, btn('Cancel', shut), btn('Check them', () => dialogs.net('1 commit', 'clean'), true)));
+  },
+  net(name, kind) {
+    const saved = () => show(el('h2', {}, 'Taken out'), el('p', {}, name + ' is a copy outside the private thread now.'), el('div', {class: 'ops'}, btn('Close', shut, true)));
+    const said = {
+      found: el('div', {class: 'ask', role: 'alert'}, el('b', {}, 'Stopped: 1 IBAN and 1 card number'), el('p', {}, `In ${name}, lines 12 and 31. Workmate does not show or keep what it found. Look at the file in the thread.`)),
+      blind: el('div', {class: 'step wrong', role: 'alert'}, el('b', {}, 'Workmate cannot look inside this file'), 'It is an image. Look at it yourself before you take it out.'),
+      clean: el('div', {class: 'step', role: 'status'}, el('b', {}, 'Nothing found'), 'The check knows keys, card numbers and IBANs. Names, addresses and all else it does not see.'),
+    }[kind];
+    show(el('h2', {}, name), said, el('div', {class: 'ops'}, ...(kind === 'clean' ? [btn('Cancel', shut), btn('Take it out', saved, true)] : [btn('Take it out all the same', saved), btn('Leave it in', shut, true, {'data-safe': ''})])));
+  },
+  more() {
+    show(el('h2', {}, 'What kind of letter is this'), el('div', {class: 'pick'},
+      btn(['Another local model', el('span', {class: 'dim'}, 'on this computer')], shut), btn(['Cloud model', el('span', {}, 'never for this thread')], () => {}, false, {disabled: true}), btn('Delete…', () => dialogs.gone())), el('div', {class: 'ops'}, btn('Close', shut)));
+  },
+  gone() {
+    show(el('h2', {}, 'Delete this private thread?'), el('p', {}, 'The conversation, its files and its sandbox go, and the key they were locked with. This cannot be undone.'),
+      el('p', {}, 'What stays: the two choices that Coordinator of Office got, and what you took out yourself.'), el('div', {class: 'ops'}, btn('Cancel', shut), btn('Delete', () => { S.gone = true; shut(); go('list') }, true)));
+  },
+};
+
+// ---- The prototype itself ----
+const SCENES = {
+  ask: ['The coordinator asks for one', () => {}],
+  stack: ['The coordinator asks, for three files', () => { S.files = [...STACK] }],
+  start: ['Start one yourself', () => { S.view = 'start' }],
+  toomuch: ['Start: a choice that is refused', () => { S.view = 'start'; S.error = 'Use words. A choice of only digits could hand over a number piece by piece.' }],
+  working: ['You: at work', () => { S.view = 'thread'; S.run = 'working' }],
+  thread: ['You: finished', () => { S.view = 'thread'; S.run = 'answered' }],
+  asker: ['The asking thread: what it got', () => { S.run = 'answered' }],
+  askerstack: ['The asking thread: three files', () => { S.files = [...STACK]; S.run = 'answered' }],
+  refused: ['You: an answer is refused', () => { S.view = 'thread'; S.run = 'refused' }],
+  ended: ['You: no answer after 3 tries', () => { S.view = 'thread'; S.run = 'ended' }],
+  askernone: ['The asking thread: no answer', () => { S.run = 'ended' }],
+  open: ['Open a site', () => { S.view = 'thread'; S.run = 'answered'; return dialogs.internet }],
+  opened: ['A site is open', () => { S.view = 'thread'; S.run = 'answered'; S.site = 'pay.example.com'; S.left = 'for 1 hour' }],
+  file: ['Take a file out', () => { S.view = 'thread'; S.run = 'answered'; return dialogs.file }],
+  net: ['The check finds something', () => { S.view = 'thread'; S.run = 'answered'; return () => dialogs.net('reply.md', 'found') }],
+  blind: ['The check cannot look inside', () => { S.view = 'thread'; S.run = 'answered'; return () => dialogs.net('scan.png', 'blind') }],
+  delete: ['Delete it', () => { S.view = 'thread'; S.run = 'answered'; return dialogs.gone }],
+  list: ['The list', () => { S.view = 'list'; S.run = 'answered' }],
+};
+const COMPUTERS = [['private', 'Only sandbox: private'], ['shielded', 'Also direct work: shielded'], ['none', 'No Docker: refused']];
+function scene(hash) {
+  const [name, ...more] = hash.replace('#', '').split('.'), at = SCENES[name] ? name : 'ask', was = S.computer;
+  clearTimeout(timer); if ($('dlg').open) shut();
+  S = fresh(); S.computer = COMPUTERS.find(([k]) => more.includes(k))?.[0] || (hash ? was : 'private');
+  if (more.includes('dark') || more.includes('light')) document.documentElement.style.colorScheme = more.includes('dark') ? 'dark' : 'light';
+  const then = SCENES[at][1](); document.body.classList.toggle('list', S.view === 'list'); draw(); then?.();
+  if (more.includes('unfold')) document.querySelector('.lock details').open = true;
+  if (more.includes('proto')) $('proto').hidden = false;
+}
+function proto() {
+  $('proto').replaceChildren(el('h3', {}, 'Go to'), el('div', {class: 'seg2'}, ...Object.entries(SCENES).map(([k, [t]]) => btn(t, () => { $('proto').hidden = true; if (location.hash === '#' + k) scene('#' + k); else location.hash = k }))),
+    el('h3', {}, 'This computer'), el('div', {class: 'seg2'}, ...COMPUTERS.map(([k, t]) => btn(t, () => { S.computer = k; draw() }, false, {'aria-pressed': String(S.computer === k)}))),
+    el('h3', {}, 'Light or dark'), el('div', {class: 'seg2'}, ...[['light', 'Light'], ['dark', 'Dark'], ['', 'Device']].map(([k, t]) => btn(t, () => { document.documentElement.style.colorScheme = k }))),
+    el('h3', {}, 'Assumed'), el('ul', {}, ...['All data is made up.', 'One look, because the brandbook fixes it.', 'The three states of the computer show question 1 for the owner.', '“For three files” shows question 2.'].map(t => el('li', {}, t))));
+}
+function draw() { side(); ({ask: asker, start, thread, list: S.run === 'none' ? asker : thread})[S.view](); proto(); document.querySelector('[data-prototype-button]').setAttribute('aria-expanded', String(!$('proto').hidden)) }
+document.querySelector('[data-prototype-button]').onclick = () => { $('proto').hidden = !$('proto').hidden; draw() };
+addEventListener('hashchange', () => scene(location.hash));
+scene(location.hash);
+
+// #check measures every scene at this width and writes what is wrong in the title of the page.
+if (location.hash === '#check') {
+  const wrong = [], phone = innerWidth < 701;
+  addEventListener('error', e => wrong.push(e.message));
+  for (const k of Object.keys(SCENES)) for (const [c] of COMPUTERS) {
+    scene('#' + k + '.' + c + (SCENES[k][0].startsWith('You') ? '.unfold' : ''));
+    const at = k + '.' + c, seen = e => e.checkVisibility() && e.getBoundingClientRect().width;
+    if (document.documentElement.scrollWidth > innerWidth) wrong.push(at + ' scrolls sideways');
+    for (const e of document.querySelectorAll('#body *, dialog[open] *')) if (seen(e)) {
+      const r = e.getBoundingClientRect(), name = e.tagName + ' ' + (e.textContent || e.ariaLabel || '').slice(0, 30);
+      if (r.right > innerWidth + 1 || r.left < -1) wrong.push(at + ' out of the screen: ' + name);
+      if (phone && e.matches('button, input, select, textarea, summary') && r.height < 43.5) wrong.push(at + ' too low to tap: ' + name);
+      if (e.matches('.b, h3, dd, dt, .tag') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline') wrong.push(at + ' cut off: ' + name);
+    }
+    for (const o of document.querySelectorAll('.ops')) if (o.querySelectorAll('.main').length > 1) wrong.push(at + ' two main buttons');
+    const send = document.querySelector('.cmp button'), p = document.querySelector('[data-prototype-button]').getBoundingClientRect();
+    if (send && seen(send)) { const s = send.getBoundingClientRect(); if (s.right > p.left && s.bottom > p.top) wrong.push(at + ' the prototype button covers Send'); if (s.bottom > innerHeight) wrong.push(at + ' Send is off the screen') }
+  }
+  document.body.replaceChildren(el('pre', {id: 'result'}, innerWidth + ' wide: ' + ([...new Set(wrong)].join('\n') || 'nothing wrong')));
+}
+</script>
+</body>
+</html>
