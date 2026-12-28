@@ -43,6 +43,9 @@ func testEveryday(t *testing.T, among bool) {
 		temp = setTemp(t, home)
 	}
 	copy := folder(t, dir, ".workmate", "one")
+	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "first")
+	gitIn(t, dir, "worktree", "add", "-q", "-b", "workmate/one", copy)
 	put := func(parts ...string) {
 		p := filepath.Join(parts...)
 		folder(t, filepath.Dir(p))
@@ -55,7 +58,6 @@ func testEveryday(t *testing.T, among bool) {
 			put(top, f)
 		}
 	}
-	put(copy, ".git")
 	put(temp, "try", "build", "x")
 	put(temp, "claude-1000", "x", "0a1b2c3d-1111-4222-8333-0123456789ac", "scratchpad", "x")
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("build/\ndist/\nout/\ntmp/\ndata/\n.cache/\n.venv/\nnode_modules/\ncoverage/\n__pycache__/\n.workmate/\n"), 0o600); err != nil {
