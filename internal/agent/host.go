@@ -85,6 +85,7 @@ type Host struct {
 	Mark string
 
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
+	trial         *trial        // for tests
 
 	mu      sync.Mutex
 	all     map[string]*run
@@ -94,6 +95,12 @@ type Host struct {
 	beside  atomic.Int64 // how many questions there were beside the work; see look.go
 
 	talks sync.Map // the last conversation of each session, as a talk
+}
+
+// trial lets a test stand between the sessions and their agents.
+type trial struct {
+	made  func(process) process // gives what a session gets instead of the agent that would start
+	heard func(line []byte)     // is told of each line, just before it is handled
 }
 
 // Action is what an agent wants to do.
@@ -234,6 +241,8 @@ type run struct {
 	gauge gauge
 	pause pausing
 	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
+	heard int64      // bytes of what the agent said that were handled; work guards this and the next one
+	deaf  bool       // nothing more is heard here: the agent said all, or another app goes on with it
 
 	gone chan struct{} // closed when the program has ended
 }
@@ -566,6 +575,9 @@ func (h *Host) start(j Job) (*run, error) {
 	p, err := h.process(j, env, args)
 	if err != nil {
 		return nil, err
+	}
+	if h.trial != nil {
+		p = h.trial.made(p)
 	}
 	if err := p.start(); err != nil {
 		return nil, err
@@ -1427,12 +1439,21 @@ func (r *run) read(out io.Reader) {
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
-		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
-			r.feed.fresh.Store(false)
-			r.work.Lock()
-			r.p.handle(raw, emit)
+		r.work.Lock()
+		if r.deaf {
 			r.work.Unlock()
+			return // another app goes on with it, from the first byte that was not handled here
 		}
+		if line := bytes.TrimSpace(raw); len(line) > 0 {
+			r.feed.fresh.Store(false)
+			if r.host.trial != nil {
+				r.host.trial.heard(line)
+			}
+			r.p.handle(line, emit)
+		}
+		r.heard += int64(len(raw))
+		r.deaf = err != nil
+		r.work.Unlock()
 		if err != nil {
 			break
 		}

@@ -98,6 +98,13 @@ func (f *feed) came() int64 {
 	return f.in
 }
 
+// rests gives how much came in, and whether the agent took all of that.
+func (f *feed) rests() (int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.in, f.busy == nil && f.err == nil && !f.closed
+}
+
 // lacks reports whether an agent that is gone surely did not get all of the first so
 // many bytes.
 func (f *feed) lacks(upto int64) bool {

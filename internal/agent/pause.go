@@ -145,33 +145,36 @@ func (h *Host) lift(to int32) {
 	h.stage.Store(to)
 	var wg sync.WaitGroup
 	for _, r := range h.runs() {
-		wg.Go(func() {
-			r.work.Lock() // as if the agent asked it now, one by one
-			defer r.work.Unlock()
-			r.mu.Lock()
-			list := r.pause.later
-			r.pause.later = nil
-			if to == goes {
-				r.pause.notes = nil // it hears that in a message
-				if r.pause.left != nil {
-					r.pause.left.let = false
-				}
-			}
-			for id, q := range r.asks { // before an equal step can ask
-				if q.got != nil {
-					r.release(id, q)
-				}
-			}
-			r.mu.Unlock()
-			for _, x := range list {
-				r.p.handle(x.line, r.emit)
-			}
-			r.mu.Lock()
-			r.next()
-			r.mu.Unlock()
-		})
+		wg.Go(func() { r.lifted(to) })
 	}
 	wg.Wait()
+}
+
+// lifted hands on what waited in a session.
+func (r *run) lifted(to int32) {
+	r.work.Lock() // as if the agent asked it now, one by one
+	defer r.work.Unlock()
+	r.mu.Lock()
+	list := r.pause.later
+	r.pause.later = nil
+	if to == goes {
+		r.pause.notes = nil // it hears that in a message
+		if r.pause.left != nil {
+			r.pause.left.let = false
+		}
+	}
+	for id, q := range r.asks { // before an equal step can ask
+		if q.got != nil {
+			r.release(id, q)
+		}
+	}
+	r.mu.Unlock()
+	for _, x := range list {
+		r.p.handle(x.line, r.emit)
+	}
+	r.mu.Lock()
+	r.next()
+	r.mu.Unlock()
 }
 
 // Steps lists the long work and the steps that run. While holding it is all that
