@@ -576,6 +576,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		go a.lookIn(ctx, c) // a disk can be slow
 		return
 	}
+	if c.Type == wire.Repos {
+		go a.tellRepos(ctx, c)
+		return
+	}
 	if c.Type == wire.UseDesk {
 		go a.deskWord(c.Session, c.Text) // closing takes a moment
 		return

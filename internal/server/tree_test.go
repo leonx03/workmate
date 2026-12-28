@@ -1,14 +1,100 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
+
+// The names of the repositories pass through: only for a person who asks, and nothing of
+// them stays.
+func TestTheRepositoriesOfAComputer(t *testing.T) {
+	var logged bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logged)
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("other", "key2")
+	n.join("phone", "")
+	n.join("browser", "")
+	zero := int64(0)
+	h := withFolder(&zero)
+	h.Addrs, h.Looks = []string{"addr-of-browser"}, true
+	at := "/api/repos?computer=" + pc + "&folder=" + url.QueryEscape("/home/me/Shop/in")
+	if got := n.do("phone", "", "GET", at, nil); got != 409 {
+		t.Errorf("a computer that is off: %d", got)
+	}
+	n.connect("pc", "key", h)
+	if code, why := n.text("phone", "GET", at, nil); code != 409 || strings.TrimSpace(why) != "Update Workmate on pc first." {
+		t.Errorf("an older app: %d %q", code, why)
+	}
+	h.Gets = true
+	cmds, _ := n.connect("pc", "key", h)
+	if st := n.srv.state(); !st.Computers[0].Gets && !st.Computers[1].Gets {
+		t.Error("the page does not hear that it can")
+	}
+	for who, key := range map[string]string{"stranger": "", "browser": "", "other": "key2"} {
+		if got := n.do(who, key, "GET", at, nil); got != 403 {
+			t.Errorf("%s sees the list: %d", who, got)
+		}
+	}
+	if got := n.do("phone", "", "GET", "/api/repos?computer="+pc+"&folder=/elsewhere", nil); got != 400 {
+		t.Errorf("a folder that is not linked: %d", got)
+	}
+
+	list := &wire.GitHub{Signed: true, Repos: []wire.OnGitHub{{Name: "me/very-secret", About: "a-plan", Private: true}}, Here: map[string]string{"me/very-secret": "/home/me/Shop/x"}}
+	for _, c := range []struct{ who, key, more, text string }{{"phone", "", "", ""}, {"pc", "key", "", ""}, {"phone", "", "&repo=me%2Ftyped", "me/typed"}} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			x := command(t, cmds)
+			if x.Type != wire.Repos || x.Folder != "/home/me/Shop/in" || x.Text != c.text {
+				t.Errorf("%+v", x)
+			}
+			n.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: x.ID, Folders: []wire.Entry{}, GitHub: list})
+		}()
+		resp := n.request(t.Context(), c.who, c.key, "GET", at+c.more, nil)
+		var got wire.Looked
+		json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		<-done
+		if resp.StatusCode != 200 || !reflect.DeepEqual(got.GitHub, list) || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %s %+v", c.who, resp.Status, got.GitHub)
+		}
+	}
+	old := reposTime
+	reposTime = 20 * time.Millisecond
+	if got := n.do("phone", "", "GET", at, nil); got != 504 {
+		t.Errorf("no answer: %d", got)
+	}
+	reposTime = old
+
+	state, _ := json.Marshal(n.srv.state())
+	_, diagnosis := n.text("phone", "GET", "/api/diagnostics", nil)
+	for what, text := range map[string]string{"the log": logged.String(), "the state": string(state), "the diagnosis": diagnosis} {
+		if strings.Contains(text, "secret") || strings.Contains(text, "a-plan") {
+			t.Errorf("%s has a name of the list", what)
+		}
+	}
+	for name, text := range all(t, n.srv.opt.Dir) {
+		if strings.Contains(text, "secret") || strings.Contains(text, "a-plan") {
+			t.Errorf("%s keeps a name of the list", name)
+		}
+	}
+	n.srv.mu.Lock()
+	defer n.srv.mu.Unlock()
+	if len(n.srv.looking) > 0 {
+		t.Error("a question stays open")
+	}
+}
 
 func TestLookingOnTheDiskOfAComputer(t *testing.T) {
 	n := newNet(t)

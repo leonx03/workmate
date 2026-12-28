@@ -253,6 +253,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/update", s.computer(s.updateHere))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("GET /api/repos", s.viewer(s.repos))
 	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
 	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
@@ -413,7 +414,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer = l.hello.Offer
+			c.Offer, c.Gets = l.hello.Offer, l.hello.Gets
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}

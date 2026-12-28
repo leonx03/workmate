@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,8 @@ type madeUpGitHub struct {
 	refuse int  // a code for who makes a repository
 	made   []string
 	before func(what string) // sees each question first
+	list   []map[string]any  // what this sign-in can reach
+	says   func(r *http.Request) (code int, head http.Header)
 }
 
 func (m *madeUpGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -46,7 +49,19 @@ func (m *madeUpGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(string(b))), Header: http.Header{}, Request: r}, nil
 	}
 	repo := func(n string) map[string]any { return map[string]any{"full_name": n, "private": !m.public[n]} }
+	if m.says != nil {
+		if code, head := m.says(r); code > 0 {
+			resp, err := answer(code, map[string]string{"message": "no"})
+			resp.Header = head
+			return resp, err
+		}
+	}
 	switch {
+	case what == "GET /user/repos" && m.list != nil:
+		per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		from := min((page-1)*per, len(m.list))
+		return answer(200, m.list[from:min(from+per, len(m.list))])
 	case what == "GET /user":
 		return answer(200, map[string]string{"login": "me"})
 	case what == "GET /user/orgs":

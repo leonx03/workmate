@@ -100,9 +100,10 @@ func TestWhichFolderHasWhichRepository(t *testing.T) {
 		"me/shop":   repo("git@github.com:Me/Shop.git", root, "clients", "shop"),
 		"me/twice":  repo("https://github.com/me/twice", root, "twice"),
 		"me/fork":   repo("https://github.com/me/fork", root, "fork"),
-		"them/fork": filepath.Join(root, "fork"),
+		"them/only": repo("", root, "only"),
 	}
-	gitIn(t, want["me/fork"], "remote", "add", "upstream", "https://github.com/them/fork")
+	gitIn(t, want["me/fork"], "remote", "add", "upstream", "https://github.com/them/fork") // which is not here by that
+	gitIn(t, want["them/only"], "remote", "add", "upstream", "https://github.com/them/only")
 	repo("https://github.com/ME/TWICE.git", root, "a", "longer", "twice")
 	repo("https://git.example.com/me/elsewhere.git", root, "elsewhere")
 	repo("", root, "nowhere")
@@ -121,7 +122,7 @@ func TestWhichFolderHasWhichRepository(t *testing.T) {
 	gitIn(t, want["me/shop"], "worktree", "add", "-q", filepath.Join(root, "clients", ".workmate", "abc"))
 	gitIn(t, want["me/shop"], "worktree", "add", "-q", filepath.Join(root, "s"))
 	gone := repo("https://github.com/me/gone", root, "gone")
-	if _, part := a.whereRepos(t.Context()); part {
+	if _, _, part := a.whereRepos(t.Context()); part {
 		t.Error("it did not look everywhere")
 	}
 	if err := a.DeleteFolder(t.Context(), gone, nil); err != nil {
@@ -129,8 +130,8 @@ func TestWhichFolderHasWhichRepository(t *testing.T) {
 	}
 	look := func(what string) {
 		t.Helper()
-		if here, part := a.whereRepos(t.Context()); part || !maps.Equal(here, want) {
-			t.Errorf("%s: %v %v", what, here, part)
+		if here, coming, part := a.whereRepos(t.Context()); part || !maps.Equal(here, want) || len(coming) > 0 {
+			t.Errorf("%s: %v %v %v", what, here, coming, part)
 		}
 	}
 	look("at first")
@@ -157,8 +158,62 @@ func TestWhichFolderHasWhichRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(want, "me/outside")
-	if here, part := a.whereRepos(t.Context()); !part || !maps.Equal(here, want) {
+	if here, _, part := a.whereRepos(t.Context()); !part || !maps.Equal(here, want) {
 		t.Errorf("a disk is away: %v %v", here, part)
+	}
+}
+
+// A repository that is linked and not there yet is on its way to its place, so nothing
+// else gets that, and it does not come a second time.
+func TestARepositoryThatIsStillFetched(t *testing.T) {
+	a, home := newApp(t)
+	web := withGitHub(t, a, home, "me/shop")
+	root := folder(t, home, "work")
+	a.SetRoot(root)
+	team := folder(t, root, "team")
+	a.LinkFolder(team)
+	away := filepath.Join(web, "me", "shop.away")
+	if err := os.Rename(filepath.Join(web, "me", "shop.git"), away); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, link(team, "me/Shop", wire.Yes))
+	a.repos.pending.Wait()
+	place := filepath.Join(team, "Shop")
+	here, coming, part := a.whereRepos(t.Context())
+	if there(place) || part || here["me/shop"] != place || !coming["me/shop"] {
+		t.Errorf("%v %v %v", here, coming, part)
+	}
+	for _, name := range []string{"Shop", "shop"} {
+		if _, err := a.canHold(team, name); err == nil || !strings.Contains(err.Error(), "me/Shop") {
+			t.Errorf("the place of it is free for %s: %v", name, err)
+		}
+	}
+	if _, err := a.canHold(root, "Shop"); err != nil {
+		t.Errorf("the same name elsewhere: %v", err)
+	}
+	if err := os.Rename(away, filepath.Join(web, "me", "shop.git")); err != nil {
+		t.Fatal(err)
+	}
+	a.getRepos(t.Context())
+	if here, coming, _ := a.whereRepos(t.Context()); here["me/shop"] != place || len(coming) > 0 {
+		t.Errorf("after it came: %v %v", here, coming)
+	}
+}
+
+func TestAPlaceInARepositoryThatIsNotLinked(t *testing.T) {
+	a, home := newApp(t)
+	big := folder(t, home, "big")
+	folder(t, big, ".git")
+	part := folder(t, big, "part")
+	a.LinkFolder(part)
+	if _, err := a.canHold(part, "one"); err == nil || !strings.Contains(err.Error(), big) {
+		t.Errorf("a linked folder in a repository: %v", err)
+	}
+	if err := a.SetRoot(part); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.canHold(part, "one"); err != nil {
+		t.Errorf("the work folder holds the projects, wherever it is: %v", err)
 	}
 }
 
@@ -188,14 +243,14 @@ func TestWhereItStopsLooking(t *testing.T) {
 	} {
 		back()
 		x.set()
-		if here, part := a.whereRepos(t.Context()); part != x.part || !maps.Equal(here, x.want) {
+		if here, _, part := a.whereRepos(t.Context()); part != x.part || !maps.Equal(here, x.want) {
 			t.Errorf("%s: %v %v", what, here, part)
 		}
 	}
 	back()
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
-	if _, part := a.whereRepos(ctx); !part {
+	if _, _, part := a.whereRepos(ctx); !part {
 		t.Error("who asked has left")
 	}
 }

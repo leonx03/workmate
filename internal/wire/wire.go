@@ -774,7 +774,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Serve, Pausing, Landing or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Serve, Pausing, Landing or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -1036,7 +1036,49 @@ type Looked struct {
 	Folders []Entry `json:"folders"`
 	Repo    bool    `json:"repo,omitempty"` // the folder is in a repository, so what is in it does not show
 	About   *About  `json:"about,omitempty"`
+	GitHub  *GitHub `json:"github,omitempty"` // of Repos
 	Problem string  `json:"problem,omitempty"`
+}
+
+// Repos is the Command to tell which repositories the sign-in of a computer can reach,
+// for a new folder in Folder. With a Text it is about that one, as owner/name. The app
+// answers with Looked, and nobody keeps or logs what is in it.
+const Repos = "repos"
+
+// GitHub is that list. What went wrong is in it, because the page then still offers
+// something else.
+type GitHub struct {
+	Signed bool       `json:"signed"` // a sign-in was found
+	Repos  []OnGitHub `json:"repos"`  // the last used ones first
+	More   bool       `json:"more,omitempty"`
+	Owners []Owner    `json:"owners,omitempty"` // for whom a new one can be made; the person first
+
+	// Here says in which folder a repository of the list is already, by owner/name in
+	// small letters. Those in Coming are still being fetched to there. With Part not all
+	// folders could be looked at.
+	Here   map[string]string `json:"here,omitempty"`
+	Coming []string          `json:"coming,omitempty"`
+	Part   bool              `json:"part,omitempty"`
+
+	Problem string `json:"problem,omitempty"`
+}
+
+// OnGitHub is one repository there.
+type OnGitHub struct {
+	Name    string `json:"name"` // owner/name
+	About   string `json:"about,omitempty"`
+	Private bool   `json:"private,omitempty"`
+	Old     bool   `json:"old,omitempty"` // archived
+	Fork    bool   `json:"fork,omitempty"`
+	Pushed  int64  `json:"pushed,omitempty"` // the last push, in Unix milliseconds
+	Size    int64  `json:"size,omitempty"`   // in kilobytes, as GitHub counts
+	Push    bool   `json:"push,omitempty"`   // the sign-in may push to it
+}
+
+// Owner is who can have repositories there.
+type Owner struct {
+	Name string `json:"name"`
+	Org  bool   `json:"org,omitempty"`
 }
 
 // The Text of a Look that also asks what the folder has to do with GitHub. An
@@ -1107,6 +1149,7 @@ type Hello struct {
 	Doing    []string  `json:"doing"`  // each Far that it is at work on
 	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
 	Looks    bool      `json:"looks"`  // it knows Look and Make
+	Gets     bool      `json:"gets"`   // it knows Repos, Arrive and Arrivals
 	Files    bool      `json:"files"`  // it takes files with a message; an older app would drop them
 	VPN      bool      `json:"vpn"`    // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
@@ -1400,6 +1443,7 @@ type Computer struct {
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
 	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
+	Gets     bool      `json:"gets,omitempty"`  // it can begin a session in a repository from GitHub
 	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own

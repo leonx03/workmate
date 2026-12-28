@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -228,6 +231,115 @@ func TestWhatAFolderHasToDoWithGitHub(t *testing.T) {
 	}
 	if a.lookIn(t.Context(), wire.Command{Type: wire.Look, Folder: home, Text: wire.AskGitHub}); got.About != nil || got.Problem == "" {
 		t.Error("it tells about a folder that is not linked")
+	}
+}
+
+// The list of repositories goes to who asked, with what is here already, and into no log.
+func TestTheRepositoriesToChooseFrom(t *testing.T) {
+	a, home := newApp(t)
+	m := withMadeUp(t, a, home, "me/shop", "me/late")
+	root, _ := open(t, a, home)
+	gitIn(t, root, "clone", "-q", a.opt.GitHub.Web+"/me/shop.git", "my-shop")
+	team := folder(t, root, "team")
+	a.LinkFolder(team)
+	os.Rename(filepath.Join(m.web, "me", "late.git"), filepath.Join(m.web, "me", "late.away"))
+	let(t, a, link(team, "me/late", wire.Yes))
+	a.repos.pending.Wait()
+	m.list = []map[string]any{
+		{"full_name": "me/Shop", "description": strings.Repeat("é", 150), "private": true, "size": 700000, "pushed_at": "2026-12-01T10:00:00Z", "permissions": map[string]bool{"push": true}},
+		{"full_name": "studio/open", "private": false, "fork": true, "archived": true},
+		{"full_name": "me/late", "private": true},
+	}
+	var got wire.Looked
+	asks := func(folder, repo string) *wire.GitHub {
+		t.Helper()
+		got = wire.Looked{}
+		a.tellRepos(t.Context(), wire.Command{Type: wire.Repos, ID: "q", Folder: folder, Text: repo})
+		if got.ID != "q" {
+			t.Fatalf("%+v", got)
+		}
+		return got.GitHub
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewDecoder(r.Body).Decode(&got) }))
+	defer s.Close()
+	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
+	a.opt.Client = &http.Client{Transport: &http.Transport{}} // the other one is GitHub here
+
+	x := asks(root, "")
+	if x == nil || !x.Signed || x.Problem != "" || x.Part || x.More || len(x.Repos) != 3 {
+		t.Fatalf("%+v", x)
+	}
+	one, two := x.Repos[0], x.Repos[1]
+	if len([]rune(one.About)) != aboutSize || !one.Private || !one.Push || one.Size != 700000 || one.Pushed == 0 || one.Old || one.Fork || !two.Old || !two.Fork || two.Private || two.Push {
+		t.Errorf("%+v", x.Repos)
+	}
+	if want := map[string]string{"me/shop": filepath.Join(root, "my-shop"), "me/late": filepath.Join(team, "late")}; !reflect.DeepEqual(x.Here, want) || !slices.Equal(x.Coming, []string{"me/late"}) {
+		t.Errorf("%v %v", x.Here, x.Coming)
+	}
+	if !reflect.DeepEqual(x.Owners, []wire.Owner{{Name: "me"}, {Name: "studio", Org: true}}) {
+		t.Errorf("%+v", x.Owners)
+	}
+	if asks(home, ""); got.GitHub != nil || got.Problem == "" {
+		t.Errorf("a folder that is not linked: %+v", got)
+	}
+	// One that somebody typed.
+	if x = asks(root, "me/shop"); len(x.Repos) != 1 || x.Here["me/shop"] == "" || x.Owners != nil || x.Problem != "" {
+		t.Errorf("%+v", x)
+	}
+	for _, repo := range []string{"me/none", "shop", "--upload-pack=x/y"} {
+		if x = asks(root, repo); len(x.Repos) != 0 || x.Problem == "" {
+			t.Errorf("%s: %+v", repo, x)
+		}
+	}
+	places, most := placesDeep, m.list
+	placesDeep = 0
+	if x = asks(root, ""); !x.Part {
+		t.Error("it does not say that it did not look everywhere")
+	}
+	placesDeep = places
+	for range 1000 {
+		m.list = append(m.list, map[string]any{"full_name": "me/many", "description": strings.Repeat("<", 200)})
+	}
+	if x = asks(root, ""); !x.More || len(x.Repos) != 1000 {
+		t.Errorf("more than a thousand: %v, %d", x.More, len(x.Repos))
+	}
+	m.list = most
+
+	// What goes wrong is in the answer, in plain words.
+	head := func(more ...string) http.Header {
+		h := http.Header{}
+		for i := 0; i < len(more); i += 2 {
+			h.Set(more[i], more[i+1])
+		}
+		return h
+	}
+	for want, says := range map[string]func(*http.Request) (int, http.Header){
+		"asks to wait until": func(*http.Request) (int, http.Header) { return 403, head("Retry-After", "60") },
+		"asks to wait.":      func(*http.Request) (int, http.Header) { return 429, head() },
+		"team-x first wants a single sign-on": func(*http.Request) (int, http.Header) {
+			return 403, head("X-GitHub-SSO", "required; url=https://github.com/orgs/team-x/sso?authorization_request=secret")
+		},
+	} {
+		m.says = says
+		if x = asks(root, ""); !strings.Contains(x.Problem, want) || strings.Contains(x.Problem, "secret") || len(x.Repos) != 0 {
+			t.Errorf("%q: %+v", want, x)
+		}
+	}
+	m.says = nil
+	m.off = true
+	if x = asks(root, ""); x.Problem != "GitHub cannot be reached now." {
+		t.Errorf("no connection: %+v", x)
+	}
+	m.off = false
+	a.opt.GitHub = &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}
+	if x = asks(root, ""); x.Signed || !strings.Contains(x.Problem, "gh auth login") {
+		t.Errorf("no sign-in: %+v", x)
+	}
+	log, _ := os.ReadFile(a.journal.path)
+	for _, secret := range []string{"studio/open", "me/Shop", "me/many"} {
+		if strings.Contains(string(log), secret) {
+			t.Errorf("%s is in the log", secret)
+		}
 	}
 }
 
