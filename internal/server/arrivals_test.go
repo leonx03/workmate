@@ -588,7 +588,11 @@ func TestTheWaysOnAfterAProblem(t *testing.T) {
 				if slices.Contains(want, do) {
 					continue
 				}
-				if code, _ := y.word("phone", "", id, 1, do, y.form(nil)); code != 409 {
+				form := y.form(nil)
+				if do == there {
+					form = nil // with one it is about another choice
+				}
+				if code, _ := y.word("phone", "", id, 1, do, form); code != 409 {
 					t.Errorf("%s: %s counts: %d", kind, do, code)
 				}
 			}
@@ -606,6 +610,163 @@ func TestTheWaysOnAfterAProblem(t *testing.T) {
 			}
 		}
 	}
+}
+
+// looks answers the next question of the server about a repository, as the app does.
+func (y *yard) looks(repo string, hub wire.GitHub, first func()) (done chan struct{}) {
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		c, open := <-y.heard
+		if !open || c.Type != wire.Repos || c.Folder != "/w" || c.Text != repo {
+			y.t.Errorf("it asks %+v", c)
+			return
+		}
+		if first != nil {
+			first()
+		}
+		hub.Signed = true
+		y.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID, Folders: []wire.Entry{}, GitHub: &hub})
+	}()
+	return done
+}
+
+// After a problem somebody chooses another repository, and that is in Workmate already. The
+// app says in which folder. The session starts there, and the old choice is left.
+func TestGoThereWithAnotherChoice(t *testing.T) {
+	const site = "me/Site"
+	is := func(at string) wire.GitHub { return wire.GitHub{Here: map[string]string{"me/site": at}} }
+	y := newYard(t)
+	_, file := y.bring("phone", "", "i.png", strings.NewReader(png))
+	stuck := func(more fields) string {
+		t.Helper()
+		id := y.begins(more)
+		y.job()
+		y.tells(wire.Arrived{ID: id, N: 1, Made: wire.Made{Folder: true}, Problem: &wire.Trouble{Kind: wire.TroubleRefused, Text: "no"}})
+		return id
+	}
+	id := stuck(fields{"files": []string{file.ID}, "get": wire.Get{Repo: "me/shop", New: true}})
+	form := func(more fields) fields { // the page has no say in the folder
+		return y.form(fields{"folder": "/other/of-the-page", "text": "look at it", "files": []string{file.ID}, "get": wire.Get{Repo: site}}).with(more)
+	}
+	same := func(what string) {
+		t.Helper()
+		y.quiet(what)
+		x, _, _ := y.sees("phone", id)
+		if x.N != 1 || x.Problem == nil || x.Get.Repo != "me/shop" || x.Folder != "/w/shop" || !x.Made.Folder || len(x.Files) != 1 || x.Text != "build a shop\nwith a secret door" || len(y.srv.store.List()) > 0 {
+			t.Errorf("%s: it changed: %+v", what, x)
+		}
+	}
+	// Refused before the app is asked anything.
+	for what, c := range map[string]struct {
+		who, key string
+		n        int64
+		form     fields
+		code     int
+	}{
+		"a browser beside agents": {"browser", "", 1, form(nil), 403},
+		"another computer":        {"other", "key2", 1, form(nil), 403},
+		"an older number":         {"tablet", "", 0, form(nil), 409},
+		"no repository":           {"phone", "", 1, form(fields{"get": wire.Get{Repo: "me/a/site"}}), 400},
+		"no choice":               {"phone", "", 1, nil, 409},
+	} {
+		if code, why := y.word(c.who, c.key, id, c.n, wire.WayThere, c.form); code != c.code {
+			t.Errorf("%s: %d %s", what, code, why)
+		}
+		same(what)
+	}
+	// And after it: by what the app says, or by the checks of a new session there.
+	for what, c := range map[string]struct {
+		hub  wire.GitHub
+		form fields
+		code int
+		why  string
+	}{
+		"it is not there":       {wire.GitHub{}, form(nil), 409, site + " is not in Workmate there any more"},
+		"nobody could look":     {wire.GitHub{Problem: "GitHub cannot be reached now"}, form(nil), 409, "GitHub cannot be reached now"},
+		"on its way":            {wire.GitHub{Here: map[string]string{"me/site": "/w/site"}, Coming: []string{"me/site"}}, form(nil), 409, site + " is on its way already"},
+		"the folder of itself":  {is("/w/Shop"), form(nil), 409, "that is the folder of this start itself"},
+		"no folder of Workmate": {is("/elsewhere/site"), form(nil), 400, "this folder is not in one that Workmate may work in"},
+		"not this account":      {is("/w/site"), form(fields{"account": "b"}), 400, "no account that may work here can use this model"},
+		"not in the sandbox":    {is("/w/site"), form(fields{"place": wire.Sandbox}), 400, errNoSandbox.Error()},
+		"blind":                 {is("/w/site"), form(fields{"model": "blind"}), 400, ""},
+		"an empty task":         {is("/w/site"), form(fields{"text": " ", "files": []string{}}), 400, "the message is empty"},
+	} {
+		done := y.looks(site, c.hub, nil)
+		code, why := y.word("phone", "", id, 1, wire.WayThere, c.form)
+		if <-done; code != c.code || c.why != "" && why != c.why {
+			t.Errorf("%s: %d %s", what, code, why)
+		}
+		same(what)
+	}
+
+	// Pressed twice at the same time, and once more after that: one session.
+	codes, hub := make(chan int, 2), is("/w/site")
+	for range 2 {
+		go func() {
+			code, _ := y.word("phone", "", id, 1, wire.WayThere, form(nil))
+			codes <- code
+		}()
+	}
+	hub.Signed = true
+	for _, c := range []wire.Command{y.hears(), y.hears()} { // both ask before one has an answer
+		y.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID, Folders: []wire.Entry{}, GitHub: &hub})
+	}
+	if one, two := <-codes, <-codes; one != 200 || two != 200 {
+		t.Fatal(one, two)
+	}
+	if got := y.job(); got.ID != id || got.Do != wire.ArriveLeave {
+		t.Errorf("the old choice: %+v", got)
+	}
+	if c := y.hears(); c.Type != wire.User || c.Session != id || c.Folder != "/w/site" || c.Text != "look at it" || len(c.Files) != 1 {
+		t.Errorf("%+v", c)
+	}
+	if got := y.job(); got.ID != id || got.Do != wire.ArriveLeave {
+		t.Errorf("the old choice, until it is left: %+v", got)
+	}
+	if code, why := y.word("phone", "", id, 1, wire.WayThere, form(nil)); code != 200 || !strings.Contains(why, `"session":true`) {
+		t.Errorf("the same press again: %d %s", code, why)
+	}
+	y.quiet("the same press again")
+	if len(y.srv.store.List()) != 1 || len(y.srv.arrivals.list()) > 0 {
+		t.Errorf("%+v", y.srv.store.List())
+	}
+	// The app hears it again until it says that it left the old choice.
+	y.off()
+	y.on()
+	if got := y.job(); got.ID != id || got.Do != wire.ArriveLeave {
+		t.Errorf("%+v", got)
+	}
+	y.tells(wire.Arrived{ID: id, Left: true})
+	y.off()
+	if known := y.on(); len(known) > 0 {
+		t.Errorf("%v", known)
+	}
+	if c := y.hears(); c.Type != wire.User || c.Session != id { // it did not say that it has the message
+		t.Errorf("%+v", c)
+	}
+
+	// Another device was first while the app looked. And one on its way goes nowhere.
+	id = stuck(fields{"folder": "/w/next", "get": wire.Get{Repo: "me/next", New: true}})
+	done := y.looks(site, is("/w/site"), func() {
+		if code, why := y.word("tablet", "", id, 1, wire.WayBare, nil); code != 200 {
+			t.Error(code, why)
+		}
+	})
+	code, why := y.word("phone", "", id, 1, wire.WayThere, form(fields{"files": []string{}}))
+	if <-done; code != 409 || why != "this start changed in the meantime" {
+		t.Errorf("%d %s", code, why)
+	}
+	y.job()
+	if code, _ := y.word("phone", "", id, 2, wire.WayThere, form(fields{"files": []string{}})); code != 409 {
+		t.Errorf("on its way: %d", code)
+	}
+	y.quiet("on its way")
+}
+
+func (f fields) with(more fields) fields {
+	maps.Copy(f, more)
+	return f
 }
 
 // What is in the form below a problem counts for the next try, with the files that stay,

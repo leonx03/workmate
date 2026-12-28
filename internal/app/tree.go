@@ -118,6 +118,7 @@ func (a *App) tellRepos(ctx context.Context, c wire.Command) {
 	if err := a.workable(c.Folder); err != nil {
 		out.Problem = err.Error()
 	} else {
+		a.opt.GitHub.Again() // a person can have signed in since the last time
 		x := a.onGitHub(short, c.Text)
 		out.GitHub = &x
 	}

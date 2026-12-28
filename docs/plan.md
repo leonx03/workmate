@@ -486,8 +486,41 @@ A folder can have one or more repositories from GitHub. Behind its gear, under *
   - Making the copy for a session is not like this yet: that still uses the filters of the folder.
 - **Linking gives more**, so it is only possible in the window of that computer; an agent can propose it. [Unlinking](#linked-to-github-or-not) is possible on a phone too. It removes no files, stops pushing from sessions that have a copy, and closes the clone as well: that gets rules of its own that keep it away from GitHub. Otherwise it would follow the folder around it, and a session in the clone could still push. Linking it again takes that off.
 - **In a folder that follows the one around it** you can add one as well. That folder then gets its own rules, which begin as a copy, without the repositories of the folder around it.
-- **A new folder** in the window is not linked, unless you choose **Link a repository** or [Create on GitHub](#creating-a-repository) there. **Begin with git here**, on the page of an empty folder, gives each session a copy of its own.
+- **A new folder** is not linked. Its page has **Link a repository** and [Create on GitHub](#creating-a-repository). To begin a session in a repository that is not on the computer yet, use [From GitHub](#a-session-in-a-repository-from-github). **Begin with git here**, on the page of an empty folder, gives each session a copy of its own.
 - A folder that is a repository itself can be linked to [one repository that it goes with](#linking-a-folder-that-has-git). One that is a repository, or is in one, cannot have others beside it. A session that starts there works as in any other repository, also if it is a clone that Workmate made: it begins at the commit that the clone is on.
+
+#### A session in a repository from GitHub
+
+On **New session**, beside **New folder**, stands **From GitHub**. There you choose a repository that the sign-in of the computer can use, type an `owner/name`, or make a new one. Nothing is made before you press **Get it and start** or **Create and start**. The new folder comes in the folder that you chose. If that is a repository itself, it comes beside it. It is linked at once and follows the rules of the folder around it. Who only chooses a folder sees nothing more than before.
+
+- **The list** is asked for when you open it, and nothing keeps it: not the server, not the browser. It has at most 1000, the last changed first, and says of each if it is on the computer already. An organisation can keep its repositories from Workmate until one of its owners approves that.
+- **After the press the server keeps the start** until the session is there, with its task and files, in `arrivals.json`. With the app alone that is on that computer. So the page can be closed, the phone put away, and Workmate or the computer started again: it goes on. Here it is called an arrival (`internal/server/arrivals.go`, `internal/app/arrivals.go`).
+- **It has an address of its own**, `#g/ID`, on each linked device. The page shows the steps. In the list it stands in the folder around the new one, as "Getting owner/name". When the session is there, that page goes to it.
+- **If something goes wrong**, the page says what, what is there already, and which ways there are: Try again, Choose another, Go there, Start without GitHub, or Throw away. The task, the files and the model stand below it and can be changed. Nothing is tried again by itself. **Go there** starts the session in the folder that has the repository already; also when you choose another one that turns out to be there. The app says which folder that is, not the page, and the checks are those of any new session there. It then waits for a human, with the same [sound](#a-sound) as a session that is stuck.
+- **Nothing is made twice.** The page makes the ID, so the same press again, or one of which the answer was lost, is the same start. Of two devices the first one counts, and the other one shows what is so now. What you typed there stays.
+- **Throw away** says what goes and what stays. The task and its files go. A new folder that is not linked yet goes only if nothing else is in it. One that is linked, and a repository that was fetched, stay. A repository on GitHub always stays; you delete it there yourself.
+- At most 20 starts wait at the same time. They never go by themselves, because the task is in them. If the computer was removed, you can copy the task.
+
+| | A linked phone | The window of that computer |
+| --- | --- | --- |
+| Get a repository in a linked folder | Yes | Yes |
+| Make a private one there | Yes | Yes |
+| Make a public one | No | Yes |
+| Anything in a folder that is not linked | No, but Start without GitHub | Yes, after a question |
+
+The page only offers what is possible there and says why the rest is not. The app decides, by its own rules, whatever the page or the server says. For a start from its window it needs the word of that window, for exactly this folder and repository. Another computer sees the same without buttons, and an agent has no way in.
+
+**What this gives that was not there before.** A phone sees the names, owners and descriptions of all repositories that the computer can use, private ones too, as long as somebody has the list open. A phone can put a repository on the computer in a linked folder, where agents may push if the rules there say so. It can make a private repository with one empty commit. No other folder gets other rules.
+
+##### In a folder that is not linked
+
+There the window asks first, before anything is made: **Link only this new folder?** It says which folder goes to which repository, that all in it can go there, and whether agents may push without a question. If merging into its main branch was approved for good before, it says that too. The folder around it and all else in it stay as they are.
+
+- The new folder stays closed until the last step. Then it opens for that one repository, and pushing or merging to another one is refused. Directly on the computer a command is no wall, as always.
+- The yes is for one try. **Try again** asks again, and so does Workmate if the rules became wider than the question said.
+- The yes belongs to the folder that was there. If the folder is gone, or something else is in its place, it closes again. So it does after deleting and putting back. Its page says why, with **Link again**. Moving and renaming outside Workmate take the yes away too, because the new path has no rules of its own.
+
+**Not proven yet:** all of this was only tried with a made-up GitHub.
 
 ### Linked to GitHub or not
 
@@ -503,6 +536,7 @@ The page of a folder says whether it is linked to GitHub and to what, with only 
 | Holds linked repositories | Each one, with busy or what went wrong | Unlink for each, Link a repository. For a new one, make a new folder in it |
 | Gets those of a folder around it | Those, and where they are linked | Link a repository, Unlink only this folder |
 | Unlinked | Not linked, and what it was linked to | Link again; for a repository itself also Link another, Create on GitHub |
+| Was [open for one repository](#in-a-folder-that-is-not-linked), and is closed again | The same, and why | The same |
 | On its way to GitHub | The steps, and which one is busy | None |
 | Created, not sent | Not linked yet, and what went wrong | Send again, Leave it unlinked |
 | The computer is not signed in to GitHub | Not linked, and how to sign in | Look again |
@@ -542,7 +576,7 @@ Workmate gets the repository first, under names of its own, and compares. Only i
 
 **Create on GitHub** makes a new repository and sends the folder there. Only a person can do this, in the window of that computer: not a phone, not an agent, and not the sandbox. What is on GitHub cannot be taken back for sure, so everything is on the screen first.
 
-The server and the app can also begin a session in a repository that they get or make for it (`internal/server/arrivals.go`, `internal/app/arrivals.go`). No page offers that yet. There a phone can have a new one made, but only a private one with an empty commit, in a folder that is linked. The app decides that by its own rules.
+A new and empty one, to begin a session in, can also be made on [New session](#a-session-in-a-repository-from-github). A phone can do that too, but only a private one in a folder that is linked.
 
 - **Owner, name, and who can see it.** It is private, unless you choose public. Public says that everybody can see it, with the name and email address in the commits.
 - **A folder without git** goes as one commit. You see each file and folder in it, with its size, and choose with ticks. Without a tick are: what looks like a sign-in or a key, what a program made, and what is too large. What stays gets its name in `.gitignore`. What `.gitignore` names already, links, empty folders, other repositories, folders with a sign-in, and folders inside that are unlinked themselves cannot go.
@@ -818,7 +852,7 @@ With one computer there is nothing to tell apart: its name shows nowhere, and al
 
 - **Where it is**: the folders around it from the top on, on one line, and with more than one computer that computer first. Each part opens that folder, so one press goes to any folder above it. Without room the long names in the middle get shorter first, and with more than eight layers the line wraps. Under it stand an arrow to the folder right above, the name of the folder itself, which is never cut off, and the gear for [its settings](#linking-folders). A folder without a [coordinator](#coordinator-and-manager) also has a balloon there, to begin with one. This part stays in its place while the rest scrolls.
 - **The coordinator**, if there is one: a box with how it is doing, how many threads it has and how many of those are at work, and in red how many wait for you. The threads themselves are not in this sidebar.
-- **Sessions**, with their number and **+ New session**, where you can also make a new folder. What waits for a human stands first.
+- **Sessions**, with their number and **+ New session**, where you can also make a new folder or begin [in a repository from GitHub](#a-session-in-a-repository-from-github). One that is still on its way stands here too. What waits for a human stands first.
 - **Folders**, with their number, on the ground of the first sidebar. Each has in red what waits in it and in all deeper ones, and a balloon if it has a coordinator. It always opens its own page, so every folder can be reached, also without sessions. If there are none, this part is not there.
 
 The page of a computer has first its [sessions without a folder](#sessions-without-a-folder), with **+ New session**, and then its folders. A session in a folder stands on the page of that folder. With one computer that page is called Without a folder and has only those sessions. Its gear opens Settings.
