@@ -1556,6 +1556,7 @@ func (x *outs) pieces(command string) {
 			case ';', '\n':
 				over()
 			case '&', '|':
+				x.spot.dead = x.spot.dead && i+1 < len(command) && command[i+1] == c // else that was in a shell of its own
 				if i+1 < len(command) && command[i+1] == c {
 					i++
 					and(c == '|')
