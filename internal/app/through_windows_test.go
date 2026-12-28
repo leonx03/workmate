@@ -343,6 +343,68 @@ func TestAWrongHolderIsNeverStarted(t *testing.T) {
 	}
 }
 
+// The program that is started is the one that was looked at.
+func TestTheHolderThatStartsIsTheOneThatWasLookedAt(t *testing.T) {
+	carrying(t, true)
+	k := newKeeper(t)
+	program, name, err := k.app.carries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, one, two := filepath.Join(k.dir, "app", holderDir), folder(t, k.dir, "one"), folder(t, k.dir, "two")
+	putFile(t, filepath.Join(two, name))
+	leads := links()["junction"]
+	leads(t, one, at)
+	path, letGo, err := k.app.holderFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer letGo()
+	if err := os.Remove(at); err != nil {
+		t.Fatal(err)
+	}
+	leads(t, two, at)
+	if b, err := os.ReadFile(filepath.Join(at, name)); err != nil || string(b) != "x" {
+		t.Fatalf("the folder leads nowhere else, so this says nothing: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(program) {
+		t.Errorf("another file would start: %d bytes, %v", len(b), err)
+	}
+}
+
+// Nobody can change, replace or remove the file while it is looked at and started.
+func TestTheHolderStaysTheSameWhileItStarts(t *testing.T) {
+	carrying(t, true)
+	k := newKeeper(t)
+	path, letGo, err := k.app.holderFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := putFile(t, filepath.Join(k.dir, "other"))
+	ways := map[string]func() error{
+		"written": func() error {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err == nil {
+				f.Close()
+			}
+			return err
+		},
+		"replaced": func() error { return os.Rename(other, path) },
+		"removed":  func() error { return os.Remove(path) },
+	}
+	for how, try := range ways {
+		if try() == nil {
+			t.Errorf("it can be %s", how)
+		}
+	}
+	letGo()
+	for _, how := range []string{"written", "replaced", "removed"} {
+		if err := ways[how](); err != nil {
+			t.Errorf("it cannot be %s after that, so this says nothing: %v", how, err)
+		}
+	}
+}
+
 // Files of other versions go when the app starts. One that is in use stays, and does not
 // keep the app waiting, and neither goes what is not of the holder.
 func TestOldHoldersGo(t *testing.T) {

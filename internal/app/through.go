@@ -96,7 +96,8 @@ func (a *App) holderSays(problem string) {
 }
 
 // holderFile gives the file of the holder, for one start. It is the one that this app
-// carries, whole, and nobody can change it until letGo is called.
+// carries, whole, and nobody can change it until letGo is called. The path is that of the file
+// that was looked at.
 func (a *App) holderFile() (path string, letGo func(), err error) {
 	x := &a.through
 	x.disk.Lock()
@@ -105,18 +106,18 @@ func (a *App) holderFile() (path string, letGo func(), err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	path = filepath.Join(a.opt.Dir, holderDir, name)
+	at := filepath.Join(a.opt.Dir, holderDir, name)
 	want := sha256.Sum256(program)
-	if letGo, err = pinned(path, want); err == nil {
+	if path, letGo, err = pinned(at, want); err == nil {
 		return path, letGo, nil
 	}
 	// It is not there, or it is not that. Then it is never started, but replaced.
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
 		return "", nil, err
 	}
 	for end := time.Now().Add(busyTime); ; time.Sleep(100 * time.Millisecond) {
-		if err = store.WriteFile(path, program); err == nil {
-			letGo, err = pinned(path, want)
+		if err = store.WriteFile(at, program); err == nil {
+			path, letGo, err = pinned(at, want)
 		}
 		if err == nil {
 			return path, letGo, nil
