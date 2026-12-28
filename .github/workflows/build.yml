@@ -15,8 +15,9 @@ env:
   # One test makes a user of its own and removes it, to see that it cannot reach the
   # agents of another one. That may only happen on a computer that is thrown away.
   WORKMATE_TEST_USER: 1
-  # The app lacks parts of the network library, see "Size" in the plan. All tests here are
-  # built with the same list, from cmd/workmate/tags, and those with a network look at it.
+  # The app lacks parts of the network library, see "Size" in the plan. All tests here but
+  # linux-server are built with the same list, from cmd/workmate/tags, and those with a
+  # network look at it.
   WORKMATE_TEST_TAGS: 1
 jobs:
   linux-build:
@@ -131,14 +132,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
         with: {name: look, path: look/, if-no-files-found: ignore}
+  linux-server:
+    # The server goes to people with all parts of the network library, and all other tests
+    # here run without some. So its connection, port 443 and certificates are tested as it is.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        # The first job that ends keeps its files for the next time, and this one has only few.
+        with: {go-version-file: go.mod, cache: false}
+      - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
   # Green only when all parts are.
   linux:
-    needs: [linux-build, linux-check]
+    needs: [linux-build, linux-check, linux-server]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }}" = "success success"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }}" = "success success success"
   windows-test:
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test

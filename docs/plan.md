@@ -1304,11 +1304,12 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
 
-The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: the checks, the README and all tests at GitHub use it, and a test fails if one of them does not. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them.
+The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: the checks, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |
-| `webclient`, `serve`, `drive`, `appconnectors` | Tailscale's own web page, Serve and Funnel, shared folders, and being a connector for others. Each needs a setting on this computer that Workmate never makes, and the network cannot switch it on |
+| `webclient` | Tailscale's own page about this device. It is on by itself, but only the app itself can reach it, and it never does. Showing it to other devices needs a setting that Workmate never makes |
+| `serve`, `drive`, `appconnectors` | Serve and Funnel, shared folders, and being a connector for others. Each needs a setting on this computer that Workmate never makes, and the network cannot switch it on |
 | `netlog` | Logs of connections for Tailscale. Workmate always has all logs to Tailscale switched off |
 | `debugeventbus`, `hujsonconf` | A debug page, and comments in a settings file. Only Tailscale's own service uses them |
 | `routecheck` | Which of several routers answers. Without a part that Workmate never had, the answer is the same |
