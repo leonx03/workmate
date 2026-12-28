@@ -59,7 +59,7 @@ type codex struct {
 func (c *codex) show(id, tool, text, detail string, emit func(wire.Event)) {
 	if id != "" && !c.shown[id] {
 		c.shown[id] = true
-		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput), Behind: tool == "Command" && lingers(detail)})
+		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput), Behind: tool == "Command" && lingers(detail, false)})
 	}
 }
 

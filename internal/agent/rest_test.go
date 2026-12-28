@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -254,6 +256,207 @@ func TestAStoppedTurnLeavesNothingToWaitFor(t *testing.T) {
 	lists(`{"data":[]}`)
 	x.r.rested()
 	x.there("Codex", false)
+}
+
+// programs is an agent of which the test says what it runs.
+type programs struct {
+	process
+	mu  sync.Mutex
+	now map[int]bool
+}
+
+func (p *programs) programs() (map[int]bool, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.now), p.now != nil
+}
+
+func (p *programs) runs(ids ...int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now = map[int]bool{}
+	for _, id := range ids {
+		p.now[id] = true
+	}
+}
+
+// hides makes that nobody can see what runs.
+func (p *programs) hides() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now = nil
+}
+
+// What a command may have left running is looked at when it has ended, also while the
+// agent works on, and it only counts as long as there is something.
+func TestWhatACommandLeftIsLookedAtOnceItEnded(t *testing.T) {
+	const serve = `{"command":"serve &"}`
+	begin := func() (*held, *programs) {
+		x, p := newHeld(t, wire.Claude, wire.Yes), &programs{}
+		x.h.Looks = -1 // also on a coarse clock
+		x.r.group = p
+		p.runs(1, 2)
+		return x, p
+	}
+	left := func(x *held) bool { x.r.mu.Lock(); defer x.r.mu.Unlock(); return x.r.pause.left != nil }
+	is := func(x *held, what string, want bool) {
+		t.Helper()
+		for range 200 {
+			if left(x) == want {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if left(x) != want {
+			t.Errorf("%s: left is %v", what, !want)
+		}
+	}
+	does := func(x *held, id, input string) { x.says(use(id, "Bash", input), hooked(id, "Bash", input)) }
+
+	x, _ := begin()
+	does(x, "1", serve)
+	x.want("it runs", "step 1")
+	x.says(result("1"))
+	is(x, "nothing is there any more", false)
+
+	x, p := begin()
+	does(x, "1", serve)
+	p.runs(1, 2, 3)
+	x.says(result("1"))
+	does(x, "2", makeIt)
+	x.h.Steps()
+	is(x, "it still runs", true)
+	p.runs(1, 2)
+	x.h.Steps() // the next step goes on meanwhile
+	is(x, "it is gone during the next step", false)
+	x.want("only the step", "step 2")
+
+	// A look before a command began says nothing about what it leaves.
+	x, p = begin()
+	does(x, "1", serve)
+	p.runs(1, 2, 3)
+	x.says(result("1"))
+	is(x, "the first runs", true)
+	does(x, "2", serve)
+	p.runs(1, 2)
+	x.h.Steps()
+	is(x, "the first is gone", false)
+	p.runs(1, 2, 4)
+	x.says(result("2"))
+	is(x, "the second runs", true)
+
+	// Where nobody can look it counts.
+	x, p = begin()
+	p.hides()
+	does(x, "1", serve)
+	x.says(result("1"))
+	x.h.Steps()
+	is(x, "it cannot be seen", true)
+}
+
+// Commands can overlap, and end in another order than they began. What one of them
+// left counts then, also if it was there already when another one began.
+func TestWhatCommandsThatOverlapLeave(t *testing.T) {
+	const serve = `{"command":"serve &"}`
+	begin := func() (*held, *programs) {
+		x, p := newHeld(t, wire.Claude, wire.Yes), &programs{}
+		x.h.Looks = -1 // also on a coarse clock
+		x.r.group = p
+		return x, p
+	}
+	does := func(x *held, id string) { x.says(use(id, "Bash", serve), hooked(id, "Bash", serve)) }
+	is := func(x *held, what string, want bool) {
+		t.Helper()
+		x.h.Steps() // it looks
+		x.r.mu.Lock()
+		defer x.r.mu.Unlock()
+		if got := x.r.pause.left != nil; got != want {
+			t.Errorf("%s: left is %v", what, got)
+		}
+	}
+
+	// 3 is what the first left, and 4 is of the first too, until that ends.
+	x, p := begin()
+	p.runs(1)
+	does(x, "1")
+	p.runs(1, 3)
+	does(x, "2")
+	p.runs(1, 3, 4)
+	x.says(result("2"))
+	is(x, "the second ended", true)
+	x.says(result("1"))
+	p.runs(1, 3)
+	is(x, "the second to begin ended first", true)
+	p.runs(1)
+	is(x, "all is gone", false)
+
+	// Each of three leaves one, and they end in each order.
+	for _, order := range []string{"123", "132", "213", "231", "312", "321"} {
+		for _, stays := range []int{11, 12, 13} {
+			x, p := begin()
+			p.runs(1)
+			does(x, "1")
+			p.runs(1, 11)
+			does(x, "2")
+			p.runs(1, 11, 12)
+			does(x, "3")
+			p.runs(1, 11, 12, 13, 14)
+			for _, id := range order {
+				x.says(result(string(id)))
+				x.h.Steps()
+			}
+			p.runs(1, stays)
+			is(x, fmt.Sprintf("ended as %s, %d stays", order, stays), true)
+			p.runs(1)
+			is(x, "ended as "+order+", all is gone", false)
+		}
+	}
+
+	// If it is not known what ran before one of them, it is not known of both.
+	for _, unknown := range []string{"1", "2"} {
+		for _, order := range []string{"12", "21"} {
+			x, p := begin()
+			for _, id := range []string{"1", "2"} {
+				if p.runs(1); id == unknown {
+					p.hides()
+				}
+				does(x, id)
+			}
+			p.runs(1, 3)
+			for _, id := range order {
+				x.says(result(string(id)))
+				x.h.Steps()
+			}
+			p.runs(1)
+			is(x, "not known of "+unknown+", ended as "+order, true)
+		}
+	}
+
+	// A turn that ends takes its steps in any order.
+	for range 20 {
+		x, p := begin()
+		p.runs(1)
+		does(x, "1")
+		p.runs(1, 3)
+		does(x, "2")
+		x.says(turned)
+		is(x, "the turn ended", true)
+		p.runs(1)
+		is(x, "the turn ended and all is gone", false)
+	}
+}
+
+// The list names it in one line.
+func TestWhatIsLeftIsNamedShort(t *testing.T) {
+	for text, want := range map[string]string{
+		"serve &":                      "serve &",
+		"cat > a <<'E'\nx\nE\nserve &": "cat > a <<'E' …",
+		strings.Repeat("é", 101):       strings.Repeat("é", 100) + " …",
+	} {
+		if got := firstLine(text); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
 }
 
 // A command can leave something running without a name. Then it is about the programs.
