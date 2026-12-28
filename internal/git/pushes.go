@@ -205,8 +205,13 @@ var atTime = regexp.MustCompile(`@\{(\d+)\}$`)
 // Along gives a tag that would go along with what is sent to a remote, or nothing.
 // Git sends each one with a text that leads to what the remote then has. One counts if
 // it is of something that the remote does not have yet, or if it is newer than what was
-// last heard of that remote.
-func (p Pushes) Along(ctx context.Context, remote string, sent ...string) (string, error) {
+// last heard of that remote. With all each branch here is sent.
+func (p Pushes) Along(ctx context.Context, remote string, all bool, sent ...string) (string, error) {
+	for _, s := range sent {
+		if strings.HasPrefix(s, "-") {
+			return "", fmt.Errorf("%q is not a name", s)
+		}
+	}
 	list, err := run(ctx, p.dir, "for-each-ref", "--format=%(objecttype)|%(*objecttype)|%(*objectname)|%(taggerdate:unix)|%(refname:strip=2)", "refs/tags")
 	if err != nil {
 		return "", err
@@ -246,7 +251,11 @@ func (p Pushes) Along(ctx context.Context, remote string, sent ...string) (strin
 	}
 	sent = slices.DeleteFunc(slices.Clone(sent), func(s string) bool { return strings.HasPrefix(s, "^") })
 	begin := []string{"rev-list", "--ignore-missing"}
-	fresh, err := run(ctx, p.dir, slices.Concat(begin, sent, []string{"--not"}, there, []string{"--"})...)
+	sent = append(append([]string{"--end-of-options"}, sent...), "--")
+	if all {
+		sent = append([]string{"--branches"}, sent...)
+	}
+	fresh, err := run(ctx, p.dir, slices.Concat(begin, []string{"--not"}, there, []string{"--not"}, sent)...)
 	if err != nil {
 		return "", err
 	}
@@ -279,7 +288,7 @@ func (p Pushes) Along(ctx context.Context, remote string, sent ...string) (strin
 	for _, t := range tags {
 		ask = append(ask, t.of)
 	}
-	apart, err := run(ctx, p.dir, slices.Concat(ask, []string{"--not"}, sent, there, []string{"--"})...)
+	apart, err := run(ctx, p.dir, slices.Concat(ask, []string{"--not"}, there, sent)...)
 	if err != nil {
 		return "", err
 	}

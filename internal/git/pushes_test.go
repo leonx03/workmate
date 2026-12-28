@@ -413,7 +413,7 @@ func TestTagsThatGoAlong(t *testing.T) {
 			if from != "" {
 				sent = append(sent, from)
 			}
-			got, err := p.Along(t.Context(), f[0], sent...)
+			got, err := p.Along(t.Context(), f[0], false, sent...)
 			if along, _ := p.Tags(); err != nil || !along || got != x.want {
 				t.Errorf("%q %v %v, want %q", got, along, err, x.want)
 			}
@@ -437,8 +437,24 @@ func TestTagsThatGoAlong(t *testing.T) {
 	}
 	over, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
-	if got, err := p.Along(over, "origin", "x"); err == nil {
+	if got, err := p.Along(over, "origin", false, "x"); err == nil {
 		t.Errorf("no time left: %q", got)
+	}
+	notes := filepath.Join(base, "notes.txt")
+	write(t, notes, "keep")
+	for _, name := range []string{"--output=notes.txt", "--output=new.txt", "-x", "--branches"} {
+		if got, err := p.Along(t.Context(), "origin", false, "x", name); err == nil {
+			t.Errorf("%s is no name: %q", name, got)
+		}
+	}
+	if got, err := os.ReadFile(notes); err != nil || string(got) != "keep" {
+		t.Errorf("a file changed: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "new.txt")); err == nil {
+		t.Error("there is a new file")
+	}
+	if got, err := p.Along(t.Context(), "origin", true, "gone"); err != nil || got != "deep" {
+		t.Errorf("each branch: %q %v", got, err)
 	}
 	for key, want := range map[string][2]bool{"true": {true, true}, "YES": {true, true}, "false": {}, "0": {}} {
 		in(t, base, "config", "push.followTags", key)

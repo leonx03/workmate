@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ func TestEveryWayToWriteAName(t *testing.T) {
 		"git tag main && git push origin --delete main",
 		"git push origin autumn:new", "git push origin tags/autumn:new", "git push origin refs/tags/autumn:new", "git push origin +autumn:new", "git push origin autumn:heads/new", "git push origin v1.2:new", "git tag new && git push origin new:other", "git push origin $X:new",
 		"git switch main -- && git push origin HEAD", "git checkout main -- && git push origin HEAD", "git switch @{-1} && git push origin HEAD", "git checkout @{-1} && git push origin HEAD", "git switch --force-create main fix && git push origin HEAD", "git switch --force-create=main fix && git push origin HEAD", "git switch -Cmain fix && git push origin HEAD", "git checkout -fBmain fix && git push", "git switch --new-option main && git push origin HEAD",
+		"git -c alias.push=status push origin main", "git -c 'alias.push=!ls' push origin main", "git -c alias.p='push origin a b c d' p", "git -c alias.P='push origin main' p", "git -c alias.switch=status switch main && git push origin HEAD",
 		"git -c push.default=upstream push", "git -c push.default=upstream push origin fix", "git -c remote.pushDefault=fork push", "git --config-env=push.default=X push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream git push", "export GIT_CONFIG_GLOBAL=x; git push",
 	)
 	judged(t, a, "copy", wire.Yes,
@@ -201,6 +203,15 @@ func TestATagThatGoesAlong(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_DATE", "1400000000 +0000")
 		gitIn(t, dir, "tag", "-a", "old", "-m", "x")
 		judged(t, a, "copy", wire.Yes, pushes...)
+		for c, want := range map[string]string{
+			"git push 2>&1": wire.Yes, "git push 2>&1 | Out-String": wire.Yes, "git push origin fix *> out.txt": wire.Yes, "git push origin fix 2>$null": wire.Yes, "git push -u origin HEAD > out.txt": wire.Yes,
+			"git push origin main 2>&1": wire.Asks, "git push origin main *> out.txt": wire.Asks, "git push origin main>out.txt": wire.Asks, "git switch main 2>&1 | Out-Null; git push": wire.Asks, "git push origin '>x:main'": wire.Asks,
+		} {
+			act := agent.Action{What: wire.Run, Command: c, Now: begins(a, "copy"), Power: true}
+			if got := a.decide("copy", act); got != want {
+				t.Errorf("PowerShell: %s, want %s: %s (%s)", got, want, c, a.why("copy", act))
+			}
+		}
 	})
 	gitIn(t, dir, "config", "tag.gpgSign", "true")
 	judged(t, a, "copy", wire.Asks, "git tag new && git push")
@@ -209,6 +220,15 @@ func TestATagThatGoesAlong(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_DATE", "1600000000 +0000")
 	gitIn(t, dir, "tag", "-a", "autumn", "-m", "x")
 	judged(t, a, "copy", wire.Asks, pushes...)
+	keep := filepath.Join(a.works.get("copy").Dir, "notes.txt")
+	put1(t, keep, "keep")
+	judged(t, a, "copy", wire.Asks, "git push origin +--output=notes.txt:x", "git push origin +--output=new.txt:x", "git switch -c --output=notes.txt && git push", "git push origin $X:refs/heads/x")
+	if got, err := os.ReadFile(keep); err != nil || string(got) != "keep" {
+		t.Errorf("a file changed: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(keep), "new.txt")); err == nil {
+		t.Error("there is a new file")
+	}
 	judged(t, a, "copy", wire.Yes, "git push --no-follow-tags", "git push --no-follow-tags origin fix")
 	act := agent.Action{What: wire.Run, Command: "git push", Now: begins(a, "copy")}
 	if got := a.why("copy", act); got != whyRelease+": the tag autumn" {

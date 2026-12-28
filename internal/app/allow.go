@@ -638,11 +638,9 @@ func (d bound) more(ctx context.Context, g kinds.Landing) (lands bool, tag strin
 			sent = append(sent, s.Start)
 		}
 	}
-	if g.All || slices.ContainsFunc(sent, func(s string) bool { return strings.ContainsAny(s, "$*") }) {
-		sent = append(sent, "--branches")
-	}
+	every := g.All || slices.ContainsFunc(sent, func(s string) bool { return strings.ContainsAny(s, "$*") })
 	for _, r := range d.remotes {
-		if tag, err := d.ways.Along(ctx, r, sent...); err != nil {
+		if tag, err := d.ways.Along(ctx, r, every, sent...); err != nil {
 			return lands, cmp.Or(d.ways.Now, kinds.Now), err
 		} else if tag != "" {
 			return lands, tag, nil
