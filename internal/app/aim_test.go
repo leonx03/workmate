@@ -333,3 +333,22 @@ func TestAClickThatChangesNothing(t *testing.T) {
 		t.Errorf("a change that takes a moment: %+v", got)
 	}
 }
+
+// TestNothingComesUnderAClick: what is allowed can change while the picture
+// before a click is taken.
+func TestNothingComesUnderAClick(t *testing.T) {
+	for name, change := range map[string]func(c *deskCase){
+		"another window":     func(c *deskCase) { c.m.front = 1 },
+		"the window moved":   func(c *deskCase) { c.m.moved = 7 },
+		"a console":          func(c *deskCase) { c.m.class = []string{"ConsoleWindowClass"} },
+		"no server any more": func(c *deskCase) { c.a.desks.of(c.id).mute.Store(true) },
+		"the right went":     func(c *deskCase) { c.a.keep(func(x *Config) { x.Desk = false }) },
+	} {
+		c := newDesk(t)
+		c.begin(1, 10)
+		c.m.set(func() { c.m.during = func() { change(c) } })
+		if got := c.act(click(5, 5)); strings.Contains(got.text, "Did 1") || len(c.m.done()) != 0 {
+			t.Errorf("%s: it was clicked: %+v", name, got)
+		}
+	}
+}

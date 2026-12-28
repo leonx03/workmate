@@ -1184,7 +1184,7 @@ func (a *App) tells(t *task, p desk.Picture) string {
 	x, err := a.accountOf(w.Account)
 	if err != nil {
 		t.way = asIs
-		return fmt.Sprintf("The picture is %d x %d pixels.", p.Width, p.Height)
+		return fmt.Sprintf("The picture is %d x %d pixels, and places are pixels in it.", p.Width, p.Height)
 	}
 	o, known := outcome(x, w.Real)
 	t.way = o.Way
@@ -1254,7 +1254,7 @@ func (a *App) reach(t *task, x, y float64) (px, py int, err error) {
 // click clicks and finds out whether the window changed. One that changed
 // nothing is not done again on the same place, unless the model looked closer
 // or the window looks different by now.
-func (a *App) click(ctx context.Context, t *task, x DeskDriver, step int, do desk.Step) error {
+func (a *App) click(ctx context.Context, t *task, x DeskDriver, step int, s deskStep, do desk.Step) error {
 	before, err := x.Look(ctx, t.window.Bounds)
 	if err != nil {
 		return err
@@ -1264,6 +1264,16 @@ func (a *App) click(ctx context.Context, t *task, x DeskDriver, step int, do des
 	}
 	if i := t.idle; i != nil && max(i.x-do.X, do.X-i.x, i.y-do.Y, do.Y-i.y) <= nearby {
 		return errHeld
+	}
+	// The picture took a moment, and another window can be there by now.
+	if err := a.stillMay(t); err != nil {
+		return err
+	}
+	if a.alone(t) {
+		return errAlone
+	}
+	if do.X, do.Y, err = a.reach(t, s.X, s.Y); err != nil {
+		return err
 	}
 	if err := x.Do(ctx, do); err != nil {
 		return err
@@ -1399,7 +1409,7 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 		return a.typed(ctx, t, x, do)
 	}
 	if s.Do == desk.Click {
-		return a.click(ctx, t, x, step, do)
+		return a.click(ctx, t, x, step, s, do)
 	}
 	return x.Do(ctx, do)
 }

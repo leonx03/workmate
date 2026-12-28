@@ -42,6 +42,7 @@ type madeUp struct {
 	fixed  bool                   // no program comes to the front
 	class  []string               // of all windows
 	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
+	during func()                 // happens while the next picture is taken
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -117,6 +118,10 @@ func (d *madeUpDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	d.m.shots++
+	if d.m.during != nil {
+		d.m.during()
+		d.m.during = nil
+	}
 	p := desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}
 	if d.m.screen != nil {
 		p.JPEG = d.m.screen(d.m)
