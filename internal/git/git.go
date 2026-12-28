@@ -105,10 +105,28 @@ func (f *failure) Error() string {
 	return "git: " + f.text
 }
 
+// ended gives what git said, if it ended by itself with this code. On Windows a
+// git that was stopped ends with 1 too, so there must be time left.
+func ended(ctx context.Context, err error, code int) (text string, ok bool) {
+	var f *failure
+	var e *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &f) || !errors.As(f.err, &e) || e.ExitCode() != code {
+		return "", false
+	}
+	return f.text, true
+}
+
+// no reports whether git gave the answer no to a question that it was asked
+// with --quiet. Any other error means that the answer is not known.
+func no(ctx context.Context, err error) bool {
+	text, ok := ended(ctx, err, 1)
+	return ok && text == ""
+}
+
 // has reports whether a name stands for a commit.
 func has(ctx context.Context, dir, name string) (bool, error) {
 	_, err := run(ctx, dir, "rev-parse", "--quiet", "--verify", name+"^{commit}")
-	if f := (*failure)(nil); errors.As(err, &f) && f.text == "" {
+	if no(ctx, err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -268,12 +286,24 @@ func At(ctx context.Context, dir string) string {
 	return "commit " + c
 }
 
-// Branch returns the branch that dir is on, or nothing.
+// Branch returns the branch that dir is on, or nothing, also if that is not
+// known. What decides whether something asks uses BranchOf.
 func Branch(ctx context.Context, dir string) string {
-	// Not the short name: with a tag of the same name that is heads/ and the name.
-	b, _ := run(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
-	b, _ = strings.CutPrefix(b, "refs/heads/")
+	b, _ := BranchOf(ctx, dir)
 	return b
+}
+
+// BranchOf returns the branch that dir is on, or nothing if it is on none. With
+// an error that is not known.
+func BranchOf(ctx context.Context, dir string) (string, error) {
+	// Not the short name: with a tag of the same name that is heads/ and the name.
+	b, err := run(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
+	if no(ctx, err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(b, "refs/heads/"), nil
 }
 
 var (
@@ -394,30 +424,104 @@ func plain(address string) string {
 	return ""
 }
 
-// Main returns the names that the main branch can have: the one that origin
-// says, or else the two usual ones.
+// Main, PushesTo and HasTag guess if it is not known. They go once nothing
+// decides by them any more.
 func Main(ctx context.Context, dir string) []string {
-	if name, err := run(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && strings.HasPrefix(name, "origin/") {
-		return []string{strings.TrimPrefix(name, "origin/")}
+	if names, err := MainOf(ctx, dir, "origin"); err == nil {
+		return names
 	}
 	return []string{"main", "master"}
 }
 
-// PushesTo returns where a push goes that names nothing. The branch is empty if
-// that cannot be told.
 func PushesTo(ctx context.Context, dir string) (remote, branch string) {
-	if to, err := run(ctx, dir, "rev-parse", "--abbrev-ref", "@{push}"); err == nil {
-		if remote, branch, ok := strings.Cut(to, "/"); ok {
-			return remote, branch
-		}
+	if remote, branch, err := PushOf(ctx, dir); err == nil {
+		return remote, branch
 	}
-	return "origin", Branch(ctx, dir)
+	return "origin", ""
 }
 
-// HasTag reports whether there is a tag with this name.
 func HasTag(ctx context.Context, folder, tag string) bool {
-	ok, _ := has(ctx, folder, "refs/tags/"+tag)
+	ok, _ := IsTag(ctx, folder, tag)
 	return ok
+}
+
+// aRemote reports whether a push goes to a remote with a name, and not to an
+// address or a folder.
+func aRemote(to string) bool {
+	return !strings.ContainsAny(to, `:\~`) && !strings.HasPrefix(to, "/") && !strings.HasPrefix(to, ".")
+}
+
+// MainOf returns the names that the main branch can have for a push to a remote
+// or an address: the one that origin says, and the one that this remote says. If
+// one of them says nothing here, the two usual names count for it. With an error
+// it is not known.
+func MainOf(ctx context.Context, dir, remote string) (names []string, err error) {
+	usual, from := []string{"main", "master"}, []string{"origin"}
+	if remote != "origin" {
+		from = append(from, remote)
+	}
+	for _, r := range from {
+		says := usual
+		if aRemote(r) {
+			if says, err = mainAt(ctx, dir, r, usual); err != nil {
+				return nil, err
+			}
+		}
+		for _, n := range says {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	return names, nil
+}
+
+func mainAt(ctx context.Context, dir, remote string, usual []string) ([]string, error) {
+	at := "refs/remotes/" + remote + "/"
+	unknown := fmt.Errorf("it is not known here what the main branch of %s is", remote)
+	// In full: git makes the short name longer if something else has it too.
+	head, err := run(ctx, dir, "symbolic-ref", "--quiet", at+"HEAD")
+	if err == nil {
+		if name, ok := strings.CutPrefix(head, at); ok && name != "" {
+			return []string{name}, nil
+		}
+		return nil, unknown
+	} else if !no(ctx, err) {
+		return nil, err
+	}
+	list, err := run(ctx, dir, "for-each-ref", "--format=%(refname)", at)
+	if err != nil {
+		return nil, err
+	}
+	if known := strings.Fields(list); len(known) > 0 && !slices.ContainsFunc(usual, func(n string) bool { return slices.Contains(known, at+n) }) {
+		return nil, unknown
+	}
+	return usual, nil
+}
+
+// PushOf returns where a push goes that names nothing. The branch is empty if
+// the folder is on none. With an error it is not known.
+func PushOf(ctx context.Context, dir string) (remote, branch string, err error) {
+	to, err := run(ctx, dir, "rev-parse", "--symbolic-full-name", "@{push}")
+	if err == nil {
+		if to, ok := strings.CutPrefix(to, "refs/remotes/"); ok {
+			if remote, branch, ok := strings.Cut(to, "/"); ok {
+				return remote, branch, nil
+			}
+		}
+	} else if _, ok := ended(ctx, err, 128); !ok { // with that git says that there is no such place
+		return "", "", err
+	}
+	if branch, err = BranchOf(ctx, dir); err != nil {
+		return "", "", err
+	}
+	return "origin", branch, nil
+}
+
+// IsTag reports whether there is a tag with this name. With an error that is not
+// known.
+func IsTag(ctx context.Context, folder, name string) (bool, error) {
+	return has(ctx, folder, "refs/tags/"+name)
 }
 
 // GitHubToken returns a sign-in to GitHub that is on this computer already: of
@@ -458,10 +562,25 @@ func Commit(ctx context.Context, folder, name string) (string, error) {
 	return run(ctx, folder, "rev-parse", "--verify", name+"^{commit}")
 }
 
-// HasBranch reports whether there is a branch with this name.
+// HasBranch reports whether there is a branch with this name. It is also no if
+// that is not known. What decides whether something asks uses IsBranch.
 func HasBranch(ctx context.Context, folder, branch string) bool {
-	ok, _ := has(ctx, folder, "refs/heads/"+branch)
+	ok, _ := IsBranch(ctx, folder, branch)
 	return ok
+}
+
+// IsBranch reports whether there is a branch with this name. With an error that
+// is not known.
+func IsBranch(ctx context.Context, folder, name string) (bool, error) {
+	return has(ctx, folder, "refs/heads/"+name)
+}
+
+// Outside reports whether git says that a folder is in no repository. It is no if
+// git could not tell.
+func Outside(ctx context.Context, folder string) bool {
+	_, err := run(ctx, folder, "rev-parse", "--git-dir")
+	text, ok := ended(ctx, err, 128)
+	return ok && strings.Contains(text, "not a git repository (or any ")
 }
 
 // Holds reports whether a folder inside a repository is part of what is
