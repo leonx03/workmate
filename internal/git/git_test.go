@@ -396,7 +396,7 @@ func TestNotKnownIsNotNo(t *testing.T) {
 
 	// A tag does not have to be of a commit.
 	in(t, r, "tag", "tree", "HEAD^{tree}")
-	if yes, err := IsTag(t.Context(), r, "tree"); err == nil || yes {
+	if yes, err := IsTag(t.Context(), r, "tree"); err != nil || !yes {
 		t.Errorf("a tag of a tree: %v %v", yes, err)
 	}
 
@@ -406,6 +406,69 @@ func TestNotKnownIsNotNo(t *testing.T) {
 	ask("the folder is of another person", t.Context(), r)
 	if Outside(t.Context(), r) {
 		t.Error("a repository that git refuses is one")
+	}
+}
+
+// With git 2.54 there is a question about hooks before each other one. If that
+// goes wrong, git was not asked, whatever the code was that it ended with.
+func TestAFaultAboutHooksIsNotNo(t *testing.T) {
+	r := repo(t)
+	path, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := path + info.ModTime().String()
+	was := onlyByName(t.Context(), path)
+	versions.Store(key, true)
+	t.Cleanup(func() { versions.Store(key, was) })
+	if yes, err := IsTag(t.Context(), r, "nothing"); yes || err != nil {
+		t.Errorf("without a fault: %v %v", yes, err)
+	}
+	t.Setenv("GIT_TRACE", "1") // so it says something, and ends with 1 as there are no hooks
+	if yes, err := IsTag(t.Context(), r, "nothing"); yes || err == nil {
+		t.Errorf("a tag: %v %v", yes, err)
+	}
+	if yes, err := IsBranch(t.Context(), r, "nothing"); yes || err == nil {
+		t.Errorf("a branch: %v %v", yes, err)
+	}
+	if got, err := BranchOf(t.Context(), r); got != "" || err == nil {
+		t.Errorf("it is on %q %v", got, err)
+	}
+	if got, err := MainOf(t.Context(), r, "origin"); got != nil || err == nil {
+		t.Errorf("the main branch is %q %v", got, err)
+	}
+	if remote, branch, err := PushOf(t.Context(), r); remote != "" || branch != "" || err == nil {
+		t.Errorf("it pushes to %q %q %v", remote, branch, err)
+	}
+	if Outside(t.Context(), t.TempDir()) {
+		t.Error("it is not known whether that is in a repository")
+	}
+}
+
+// A name counts also if what it stands for is not on this computer: nothing is
+// fetched for a question, but git can do that for the push itself.
+func TestANameWithoutItsCommitIsThere(t *testing.T) {
+	r := repo(t)
+	lone := in(t, r, "commit-tree", "-m", "lone", "HEAD^{tree}")
+	in(t, r, "tag", "light", lone)
+	in(t, r, "tag", "-a", "-m", "x", "full", "HEAD")
+	in(t, r, "branch", "lone", lone)
+	for _, id := range []string{lone, in(t, r, "rev-parse", "refs/tags/full")} {
+		if err := os.Remove(filepath.Join(r, ".git", "objects", id[:2], id[2:])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"light", "full"} {
+		if yes, err := IsTag(t.Context(), r, name); !yes || err != nil {
+			t.Errorf("the tag %s: %v %v", name, yes, err)
+		}
+	}
+	if yes, err := IsBranch(t.Context(), r, "lone"); !yes || err != nil {
+		t.Errorf("the branch: %v %v", yes, err)
 	}
 }
 

@@ -35,7 +35,10 @@ func turn(folder string) (done func()) {
 	return m.(*sync.Mutex).Unlock
 }
 
-var errNoGit = errors.New("git is not installed on this computer")
+var (
+	errNoGit    = errors.New("git is not installed on this computer")
+	errNotAsked = errors.New("git was not asked")
+)
 
 // run starts git in dir. What an agent may have written in the repository does
 // not get a chance to start programs here: no hooks, no file monitor, and nothing
@@ -86,7 +89,9 @@ func command(ctx context.Context, env []string, dir string, args ...string) (*ex
 	}
 	if onlyByName(ctx, path) {
 		if env, err = offByName(ctx, path, dir, env); err != nil {
-			return nil, err
+			// Not the error itself: its code would look like an answer to the question
+			// that git did not get.
+			return nil, &failure{"it is not known which hooks the settings name: " + err.Error(), errNotAsked}
 		}
 	}
 	return bare(ctx, path, dir, env, append(slices.Clone(safe), args...)...), nil
@@ -165,9 +170,9 @@ func offByName(ctx context.Context, path, dir string, env []string) ([]string, e
 	return also(env, off), nil
 }
 
-// failed keeps the problem of a git that is not there as it is.
+// failed keeps the problem of a git that is not there or was not asked as it is.
 func failed(text string, err error) error {
-	if errors.Is(err, errNoGit) {
+	if f := (*failure)(nil); errors.Is(err, errNoGit) || errors.As(err, &f) {
 		return err
 	}
 	return &failure{strings.TrimSpace(text), err}
@@ -206,6 +211,16 @@ func no(ctx context.Context, err error) bool {
 // has reports whether a name stands for a commit.
 func has(ctx context.Context, dir, name string) (bool, error) {
 	_, err := run(ctx, dir, "rev-parse", "--quiet", "--verify", name+"^{commit}")
+	if no(ctx, err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// there reports whether there is a branch or a tag with this full name, also if
+// what it stands for is not on this computer or is no commit.
+func there(ctx context.Context, dir, ref string) (bool, error) {
+	_, err := run(ctx, dir, "rev-parse", "--quiet", "--verify", ref)
 	if no(ctx, err) {
 		return false, nil
 	}
@@ -591,7 +606,7 @@ func PushOf(ctx context.Context, dir string) (remote, branch string, err error) 
 // IsTag reports whether there is a tag with this name. With an error that is not
 // known.
 func IsTag(ctx context.Context, folder, name string) (bool, error) {
-	return has(ctx, folder, "refs/tags/"+name)
+	return there(ctx, folder, "refs/tags/"+name)
 }
 
 // GitHubToken returns a sign-in to GitHub that is on this computer already: of
@@ -632,17 +647,17 @@ func Commit(ctx context.Context, folder, name string) (string, error) {
 	return run(ctx, folder, "rev-parse", "--verify", name+"^{commit}")
 }
 
-// HasBranch reports whether there is a branch with this name. It is also no if
-// that is not known. What decides whether something asks uses IsBranch.
+// HasBranch reports whether there is a branch with this name, with its commit. It
+// is also no if that is not known. What decides whether something asks uses IsBranch.
 func HasBranch(ctx context.Context, folder, branch string) bool {
-	ok, _ := IsBranch(ctx, folder, branch)
+	ok, _ := has(ctx, folder, "refs/heads/"+branch)
 	return ok
 }
 
 // IsBranch reports whether there is a branch with this name. With an error that
 // is not known.
 func IsBranch(ctx context.Context, folder, name string) (bool, error) {
-	return has(ctx, folder, "refs/heads/"+name)
+	return there(ctx, folder, "refs/heads/"+name)
 }
 
 // Outside reports whether git says that a folder is in no repository. It is no if
