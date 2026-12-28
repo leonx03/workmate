@@ -594,7 +594,9 @@ type player struct {
 	in     []string
 	asks   []string
 	talk   string
-	slow   chan struct{} // closed when the tool of Workmate that takes long has ended
+
+	timed bool          // a tool of Workmate ends where the recording says, and not at once
+	tool  chan struct{} // closed when the one that runs has ended
 
 	ms, askedMS int64 // when this step was, and when the size was last asked
 	asked       time.Time
@@ -650,28 +652,33 @@ func (p *player) app() *Host {
 		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return Reply{Text: "refused"}
 		}
-		var in struct{ Seconds float64 }
-		json.Unmarshal(input, &in)
-		if in.Seconds > 0 { // the agent went on meanwhile, so it ends where the recording says
-			slow := make(chan struct{})
+		if p.timed {
+			tool := make(chan struct{})
 			p.mu.Lock()
-			p.slow = slow
+			p.tool = tool
 			p.mu.Unlock()
-			<-slow
+			<-tool
 		}
 		return Reply{Text: "pushed", OK: true}
 	}
 	return h
 }
 
-// pushed ends the tool that takes long, if there is one.
-func (p *player) pushed() {
+// pushed ends the tool that runs, if this is where it did: Claude Code gets the answer
+// before Workmate tells of it, and Codex after that.
+func (p *player) pushed(x seenLine) {
+	ends := strings.Contains(x.In, `"pushed"`)
+	if p.kind == wire.OpenAI {
+		ends = x.Event != nil && x.Event.Kind == wire.Result && x.Event.Text == "pushed"
+	}
 	p.mu.Lock()
-	slow := p.slow
-	p.slow = nil
+	tool := p.tool
+	if ends {
+		p.tool = nil
+	}
 	p.mu.Unlock()
-	if slow != nil {
-		close(slow)
+	if ends && tool != nil {
+		close(tool)
 		p.settle()
 	}
 }
@@ -803,9 +810,9 @@ func (p *player) settle() {
 		why := r.quiet()
 		_, all := r.feed.rests()
 		p.mu.Lock()
-		slow := p.slow != nil
+		runs := p.tool != nil
 		p.mu.Unlock()
-		return all && r.finds == nil && (why != notTool || slow) && why != notLook && why != notSent
+		return all && r.finds == nil && (why != notTool || runs) && why != notLook && why != notSent
 	})
 }
 
@@ -877,10 +884,9 @@ func TestRecorded(t *testing.T) {
 		t.Run(strings.TrimSuffix(filepath.Base(file), ".jsonl"), func(t *testing.T) {
 			t.Parallel()
 			p, was, list := newPlayer(t), &player{names: map[string]string{}}, readRecording(t, file)
+			p.timed = true // the agent can say something before the answer, also if that comes at once
 			for _, x := range list {
-				if x.Event != nil && x.Event.Text == "pushed" || strings.Contains(x.In, `"pushed"`) {
-					p.pushed()
-				}
+				p.pushed(x)
 				switch {
 				case x.Event != nil:
 					was.events = append(was.events, was.event(*x.Event))
