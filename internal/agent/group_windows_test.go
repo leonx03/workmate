@@ -67,22 +67,30 @@ func TestTheFirstMeasureHoldsWhenTheStackMoves(t *testing.T) {
 		}
 		g := &group{cmd: &exec.Cmd{Process: self}}
 		g.started()
-		use := make(chan uint64)
+		look := func() bool { return used(map[string]*group{"s": g})["s"] > 0 }
+		if os.Getenv("WORKMATE_TEST_LOOK") == "programs" {
+			look = func() bool { in, _ := g.programs(); return in[os.Getpid()] }
+		}
+		seen := make(chan bool)
 		go func() { // a new one begins with a small stack
-			atDepth(depth, func() { use <- used(map[string]*group{"s": g})["s"] })
+			atDepth(depth, func() { seen <- look() })
 		}()
-		if <-use == 0 {
-			t.Error("it counts as 0")
+		if !<-seen {
+			t.Error("it does not see itself")
 		}
 		return
 	}
-	for depth := 0; depth < 120; depth += 3 { // it went wrong at four depths in a row
-		c := exec.Command(os.Args[0], "-test.run", "^TestTheFirstMeasureHoldsWhenTheStackMoves$")
-		c.Env = append(os.Environ(), "WORKMATE_TEST_DEPTH="+strconv.Itoa(depth))
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Errorf("depth %d: %v\n%s", depth, err, out)
+	try := func(look string, from, to int) {
+		for depth := from; depth < to; depth += 3 { // it went wrong at a few depths in a row
+			c := exec.Command(os.Args[0], "-test.run", "^TestTheFirstMeasureHoldsWhenTheStackMoves$")
+			c.Env = append(os.Environ(), "WORKMATE_TEST_LOOK="+look, "WORKMATE_TEST_DEPTH="+strconv.Itoa(depth))
+			if out, err := c.CombinedOutput(); err != nil {
+				t.Errorf("%s at depth %d: %v\n%s", look, depth, err, out)
+			}
 		}
 	}
+	try("used", 0, 120)
+	try("programs", 230, 330) // its list is large, so the stack moves only further on
 }
 
 //go:noinline

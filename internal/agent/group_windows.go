@@ -91,6 +91,9 @@ func (g *group) programs() (map[int]bool, bool) {
 		all, here uint32
 		ids       [4096]uintptr
 	}
+	var pin runtime.Pinner // as in used
+	pin.Pin(&list)
+	defer pin.Unpin()
 	if windows.QueryInformationJobObject(g.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil) != nil {
 		return nil, false
 	}
