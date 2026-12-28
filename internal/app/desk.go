@@ -987,8 +987,8 @@ func (a *App) deskLost() {
 // a break like any other: what a person pressed since the last mark did not come. Once new
 // lines turn out to be no better, it goes by the answers alone, as with an older server.
 func (a *App) tend(t *task, most time.Duration) {
-	last := time.Now()       // that it was there
-	var gone, seen *downlink // the line that the app gave up, and the last one that the server answered about
+	last := time.Now() // that it was there
+	var gone *downlink // the line that the app gave up
 	for {
 		asked, status, silent := time.Now(), 0, false
 		a.mu.Lock()
@@ -1030,8 +1030,7 @@ func (a *App) tend(t *task, most time.Duration) {
 			gone = on
 			on.anew()
 		}
-		if !mute || status == http.StatusOK || silent || status == http.StatusAccepted && on != seen {
-			seen = on
+		if status != 0 { // also while the task is mute: something big can stand before the mark
 			last = time.Now()
 		} else if time.Since(last) >= most {
 			a.endTask(t, wire.DeskEnded, a.lonely())

@@ -275,7 +275,7 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request, c caller) {
 		status := http.StatusAccepted
 		if l := s.linkOf(c.id); l != nil && !l.open.Load() {
 			status = http.StatusOK
-		} else if l != nil {
+		} else if l != nil && len(l.out) < cap(l.out)/2 { // with more than that before it, a mark is not missed, and may not fill the line
 			l.send(wire.Command{Type: wire.Mark, ID: strconv.FormatInt(n, 10)})
 		}
 		w.WriteHeader(status)

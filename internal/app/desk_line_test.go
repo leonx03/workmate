@@ -40,6 +40,7 @@ type lined struct {
 	older bool          // the server does not know of marks
 	holds time.Duration // that something on the way keeps back what comes, on each line
 	loses bool          // no mark comes through, on each line
+	drips bool          // a big message is under way, on each line
 	slow  time.Duration // that the server takes for an answer
 	beats atomic.Int64  // that were answered
 }
@@ -130,7 +131,7 @@ func (l *lined) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && link {
 		g := &gate{ReadCloser: resp.Body, over: make(chan struct{})}
 		l.mu.Lock()
-		if g.holds = l.holds; l.loses {
+		if g.holds, g.drips = l.holds, l.drips; l.loses {
 			g.skips = 1 << 30
 		}
 		l.mu.Unlock()
@@ -779,5 +780,49 @@ func TestALateStopAndAYes(t *testing.T) {
 			l.lets()
 			l.app.desks.forget(l.id)
 		}
+	}
+}
+
+// TestABigMessageAfterABreak: the marks stand behind it. The server answers and the line
+// is not silent, so the task stays, and no step begins until a mark came. Its own time
+// still ends it.
+func TestABigMessageAfterABreak(t *testing.T) {
+	was := deskLone
+	deskLone = 500 * time.Millisecond
+	t.Cleanup(func() { deskLone = was })
+	lateAfter(t, 100*time.Millisecond)
+	for name, over := range map[string]bool{"the mark comes": false, "the time is over": true} {
+		t.Run(name, func(t *testing.T) {
+			l := newLined(t)
+			task := l.starts()
+			n, _ := l.last()
+			l.mu.Lock()
+			l.drips = true
+			l.mu.Unlock()
+			l.hangs()()
+			soon(t, "another line", func() bool { m, _ := l.last(); return m == n+1 })
+			out := l.key(1)
+			from, end := l.beats.Load(), time.Now().Add(3*deskLone)
+			soon(t, "some time passes", func() bool { return l.beats.Load() >= from+10 && time.Now().After(end) })
+			if m, _ := l.last(); m != n+1 || l.app.desks.of(l.id) != task || !l.app.alone(task) {
+				t.Fatalf("%d lines, and before %d; alone %v, %v", m, n, l.app.alone(task), l.app.whyEnded(task))
+			}
+			l.only()
+			if over {
+				task.timer.Reset(0)
+				if r := l.hears(out); r.OK || !strings.Contains(r.Text, timeUp) {
+					t.Errorf("%+v", r)
+				}
+				soon(t, "the page knows", func() bool { return l.page().State == wire.DeskOver })
+				l.only()
+				return
+			}
+			_, g := l.last()
+			g.set(func() { g.drips = false })
+			if r := l.hears(out); !r.OK || !strings.Contains(r.Text, "Did 1 of 1") {
+				t.Errorf("%+v", r)
+			}
+			l.only(desk.Key)
+		})
 	}
 }

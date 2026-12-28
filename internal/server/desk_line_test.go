@@ -368,3 +368,33 @@ func TestAStopForTheDesktopIsLateUntilTheAppHasIt(t *testing.T) {
 		t.Error("the page still says it")
 	}
 }
+
+// TestMarksLeaveRoomOnTheLine: something big can keep a line busy for long, while the app
+// goes on to ask for marks. What a person wants still goes on it.
+func TestMarksLeaveRoomOnTheLine(t *testing.T) {
+	p := newPressing(t)
+	l := &link{id: p.pc, hello: wire.Hello{Presses: true}, out: make(chan wire.Command, 256), stop: make(chan struct{})}
+	l.open.Store(true)
+	p.srv.mu.Lock()
+	p.srv.computers[p.pc] = l
+	p.srv.mu.Unlock()
+	for range 2 * cap(l.out) {
+		if got := p.do("pc", "POST", "/api/app/ping?mark=1", nil); got != 202 {
+			t.Fatal(got)
+		}
+	}
+	p.shows(wire.Desktop{State: wire.DeskLive, Run: 5})
+	p.press(wire.DeskStop)
+	select {
+	case <-l.stop:
+		t.Fatal("the line ended")
+	default:
+	}
+	n, last := 0, wire.Command{}
+	for len(l.out) > 0 {
+		n, last = n+1, <-l.out
+	}
+	if n < 2 || last.Text != wire.DeskStop {
+		t.Errorf("%d on the line, and at the end %+v", n, last)
+	}
+}
