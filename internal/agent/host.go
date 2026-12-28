@@ -194,9 +194,8 @@ type run struct {
 	account Account
 	notes   string
 	tools   []Tool
-	cmd     *exec.Cmd
-	group   *group // the agent and all that it started
-	stderr  *tail
+	group   process   // the agent and all that it started
+	cmd     *exec.Cmd // of a group; only tests look at it, and nothing else may
 	p       protocol
 	box     Place
 	model   string // it started with
@@ -529,7 +528,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, stderr: &tail{}, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -555,43 +554,22 @@ func (h *Host) start(j Job) (*run, error) {
 			r.size, c.unsized = j.Room.Size, size == 0
 		}
 	}
-	if j.Box != nil {
-		name := "claude"
-		if j.Account.Kind == wire.OpenAI {
-			name = "codex"
-		}
-		var err error
-		if r.cmd, err = j.Box.Agent(context.Background(), j.Folder, env, append([]string{name}, args...)...); err != nil {
-			return nil, err
-		}
-	} else {
-		path, err := h.program(j.Account.Kind)
-		if err != nil {
-			return nil, err
-		}
-		r.cmd = exec.Command(path, args...)
-		r.cmd.Dir = j.Folder
-		r.cmd.Env = env
-	}
-	r.cmd.Stderr = r.stderr
-	r.cmd.WaitDelay = 5 * time.Second
-	r.group = newGroup(r.cmd, h.Mark)
-	stdin, err := r.cmd.StdinPipe()
+	p, err := h.process(j, env, args)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := r.cmd.StdoutPipe()
-	if err != nil {
+	if err := p.start(); err != nil {
 		return nil, err
 	}
-	if err := r.cmd.Start(); err != nil {
-		return nil, fmt.Errorf("the agent did not start: %w", err)
+	p.started()
+	r.group = p
+	if g, ok := p.(*group); ok {
+		r.cmd = g.cmd
 	}
-	r.group.started()
-	r.feed = &feed{to: stdin}
+	r.feed = &feed{to: p}
 	r.feed.fresh.Store(true)
 	r.stdin = r.feed
-	go r.read(stdout)
+	go r.read(p)
 	return r, nil
 }
 
@@ -1340,14 +1318,14 @@ func (h *Host) leavingLocked() *run {
 // in a sandbox is not in it.
 func (h *Host) Memory() map[string]uint64 {
 	h.mu.Lock()
-	groups := map[string]*group{}
+	all := map[string]process{}
 	for id, r := range h.all {
 		if r.box == nil {
-			groups[id] = r.group
+			all[id] = r.group
 		}
 	}
 	h.mu.Unlock()
-	return used(groups)
+	return memories(all)
 }
 
 // Sweep stops what an app that crashed left behind. No agent may run yet.
@@ -1426,7 +1404,7 @@ func (r *run) read(out io.Reader) {
 			break
 		}
 	}
-	err := r.cmd.Wait()
+	ended := r.group.wait()
 	r.group.kill() // commands in the background can outlive their agent
 	if r.box != nil {
 		r.box.Close()
@@ -1478,17 +1456,16 @@ func (r *run) read(out io.Reader) {
 	}
 	r.dropAsks()
 	tell := func() {
-		var x *exec.ExitError
-		if why == "" && r.box != nil && errors.As(err, &x) && x.ExitCode() == 128+9 {
+		if why == "" && r.box != nil && ended.code == 128+9 {
 			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
 		}
 		if why == "" {
-			why = r.stderr.last()
+			why = ended.last
 		}
 		if why == "" {
 			why = "the agent stopped"
-			if err != nil {
-				why += ": " + err.Error()
+			if ended.err != "" {
+				why += ": " + ended.err
 			}
 		}
 		emit(wire.Event{Kind: wire.Turned, Turn: &spent})

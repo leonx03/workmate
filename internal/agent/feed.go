@@ -27,7 +27,7 @@ type feed struct {
 	closed bool
 	err    error
 	in     int64 // bytes that came in
-	out    int64 // and of those, the ones that the pipe took
+	out    int64 // and of those, the ones that the agent's process took
 }
 
 // Write reports that the agent is gone if that shows at once. If it shows later, the
@@ -83,11 +83,10 @@ func (f *feed) write(done chan struct{}) {
 		b := f.left[0]
 		f.left = f.left[1:]
 		f.mu.Unlock()
-		_, err := f.to.Write(b)
+		n, err := f.to.Write(b)
 		f.mu.Lock()
-		if f.err = err; err == nil {
-			f.out += int64(len(b))
-		}
+		f.err = err
+		f.out += int64(n)
 		f.mu.Unlock()
 	}
 }

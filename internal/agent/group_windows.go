@@ -13,7 +13,7 @@ import (
 // group is a job object. Windows ends all that is in it when the app is gone,
 // also after a crash, and refuses it more memory than the limit.
 type group struct {
-	cmd *exec.Cmd
+	direct
 	mu  sync.Mutex
 	job windows.Handle
 }
@@ -21,7 +21,7 @@ type group struct {
 func newGroup(c *exec.Cmd, _ string) *group {
 	ownGroup(c)
 	sign(c, "agent")
-	return &group{cmd: c}
+	return &group{direct: direct{cmd: c}}
 }
 
 func (g *group) started() {
