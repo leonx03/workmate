@@ -132,6 +132,7 @@ func (a *App) fetchNotes(ctx context.Context) error {
 	}
 	if all.New {
 		f.n, f.list = fmt.Sprint(all.N), all.Notes
+		a.newest.hearAll(all)
 	}
 	return nil
 }

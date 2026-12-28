@@ -411,6 +411,7 @@ type noted struct {
 	talk string // as the server knows the conversation
 	mu   sync.Mutex
 	list []wire.Note
+	away bool // the notes cannot be read
 }
 
 func newNoted(t *testing.T, kind string) *noted {
@@ -439,7 +440,18 @@ func (n *noted) boot() {
 	n.a, err = Open(Options{Dir: filepath.Join(n.dir, "app"), Client: &http.Client{Transport: trip(func(r *http.Request) (*http.Response, error) {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		b, _ := json.Marshal(n.list)
+		if n.away {
+			return nil, errors.New("away")
+		}
+		var says any = slices.DeleteFunc(slices.Clone(n.list), func(x wire.Note) bool { return x.Gone })
+		if r.URL.Query().Has("since") {
+			all := wire.AllNotes{New: true, Notes: n.list}
+			for _, x := range n.list {
+				all.N = max(all.N, x.N)
+			}
+			says = all
+		}
+		b, _ := json.Marshal(says)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
 	})}, Agent: &agent.Host{Claude: self, Codex: self, Env: []string{actsAsAgent + "=" + n.file()}},
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})

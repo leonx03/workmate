@@ -75,7 +75,8 @@ type Host struct {
 	// Begin is called when the turn of a message begins, before the agent can
 	// have it. What it gives comes before the message. With an error the agent does
 	// not get the message. If a conversation begins with it, first is what that has as
-	// Notes; else there is none.
+	// Notes; else there is none. It is called again if that agent did not get the message and
+	// a new one does; what it gives then takes the place of what it gave before.
 	Begin func(session, id string, first *string) (before string, err error)
 
 	// Dropped gives back the messages that waited for a turn of an agent that
@@ -172,6 +173,7 @@ type Job struct {
 	Conversation string            // to go on with
 	History      string            // what was said before, for a new conversation
 	Notes        string            // what the user wants it to know
+	Latest       func() string     // if set, Notes as they are by now, for when a new agent gets them
 	Files        map[string]string // of its skills, by the name of the skill
 	Tools        []Tool            // of Workmate, on top of those that every session has
 	Boxed        bool              // it works in a sandbox, and never outside one
@@ -200,7 +202,8 @@ type run struct {
 	folder  string
 	account Account
 	notes   string
-	anew    bool // it began without a conversation
+	latest  func() string // gives those as they are by now, until the agent gets them
+	anew    bool          // it began without a conversation
 	tools   []Tool
 	group   process // the agent and all that it started
 	p       protocol
@@ -280,6 +283,7 @@ type Said struct {
 type turn struct {
 	id                  string // of the message, if Begin has to hear of it
 	text, model, effort string
+	before              string   // what Begin gave, at the start of text
 	images              []string // as data URLs, for an agent that cannot open them itself
 	room                wire.Room
 	compact             bool      // make a summary; text says what must stay
@@ -488,7 +492,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	}
 	// Other notes need a new start. An agent at work keeps those it has, and so
 	// does one in a sandbox without a new one to start in.
-	if r != nil && r.notes != j.Notes && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
+	if r != nil && !r.has(j.Notes) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
 		r = nil
 	}
 	// Neither does an agent hear later of a tool that came or went.
@@ -512,6 +516,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 	if j.Conversation == "" {
 		j.Conversation = h.talk(j.Session, j.Account.ID)
 	}
+	t.text, t.before = strings.TrimPrefix(t.text, t.before), "" // Begin is asked again
 	r, err := h.start(j)
 	if err != nil {
 		return err
@@ -540,7 +545,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, anew: j.Conversation == "", tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, latest: j.Latest, anew: j.Conversation == "", tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -554,7 +559,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Account.Kind == wire.OpenAI {
 		r.p = newCodex(r, j)
 	} else {
-		c := &claude{r: r, model: j.Model, effort: j.Effort, brief: j.brief()}
+		c := &claude{r: r, model: j.Model, effort: j.Effort}
 		if j.Conversation == "" {
 			c.used = &tally{}
 		}
@@ -617,8 +622,25 @@ func (r *run) measure(t turn) {
 // notBegun says that a turn may not begin. Another agent would not help.
 type notBegun struct{ error }
 
-// begin tells that a turn begins, unless Workmate itself wanted it.
+// has reports whether the agent has these notes.
+func (r *run) has(notes string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.notes == notes
+}
+
+// renew takes the notes as they are by now, if the agent did not get them yet. The
+// caller holds the lock.
+func (r *run) renew() {
+	if r.latest != nil {
+		r.notes = r.latest()
+	}
+}
+
+// begin tells that a turn begins, unless Workmate itself wanted it. After that the agent
+// gets its notes, if it did not have those yet.
 func (r *run) begin(t *turn) error {
+	r.renew()
 	if t.id != "" && r.host.Begin != nil {
 		var first *string
 		if r.anew && r.host.talk(r.session, r.account.ID) == "" {
@@ -628,8 +650,9 @@ func (r *run) begin(t *turn) error {
 		if err != nil {
 			return notBegun{err}
 		}
-		t.text = before + t.text
+		t.text, t.before = before+t.text, before
 	}
+	r.latest = nil
 	return nil
 }
 
@@ -1591,11 +1614,11 @@ const boxNote = `You work in a sandbox that Workmate made: a container with its 
 	`If you need other rights, propose them with propose_setup.`
 
 // brief is what an agent gets to know on top of what it knows itself.
-func (j Job) brief() string {
-	if j.Box == nil {
-		return j.Notes
+func (r *run) brief() string {
+	if r.box == nil {
+		return r.notes
 	}
-	return strings.TrimSpace(boxNote + "\n\n" + j.Notes)
+	return strings.TrimSpace(boxNote + "\n\n" + r.notes)
 }
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays

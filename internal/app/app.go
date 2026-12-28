@@ -109,7 +109,8 @@ type App struct {
 	sends   sends
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
-	hears   sync.Map   // by session, what is done when the turn with news about its notes ended well
+	hears   sync.Map   // by session, a hearing of the turn under way
+	newest  newest
 	packs   sync.Map   // the sessions that count as summarised, while nobody knows whether that works
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex

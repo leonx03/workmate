@@ -82,6 +82,9 @@ func answersAsAgent() {
 			Type    string
 			ID      string `json:"request_id"`
 			Message struct{ Content string }
+			Request struct {
+				Brief string `json:"appendSystemPrompt"`
+			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil {
 			continue
@@ -90,11 +93,14 @@ func answersAsAgent() {
 			packed = false
 			fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"totalTokens":2000,"rawMaxTokens":200000}}}`+"\n", m.ID)
 		}
+		file := os.Getenv(actsAsAgent)
+		if m.Request.Brief != "" && file != "1" {
+			hears(file+".brief", m.Request.Brief)
+		}
 		if m.Type != "user" {
 			continue
 		}
 		text := m.Message.Content
-		file := os.Getenv(actsAsAgent)
 		if _, err := os.Stat(file + ".unnamed"); err == nil {
 			os.Exit(3)
 		}
@@ -176,7 +182,10 @@ func answersAsCodex(file string) {
 		var m struct {
 			ID     json.RawMessage
 			Method string
-			Params struct{ Input []struct{ Text string } }
+			Params struct {
+				Input []struct{ Text string }
+				Brief string `json:"developerInstructions"`
+			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
 			continue
@@ -196,6 +205,9 @@ func answersAsCodex(file string) {
 		if _, err := os.Stat(file + ".unnamed"); err == nil && m.Method == "thread/start" {
 			fmt.Printf(`{"id":%s,"error":{"message":"not now"}}`+"\n", m.ID)
 			continue
+		}
+		if m.Params.Brief != "" {
+			hears(file+".brief", m.Params.Brief)
 		}
 		result := `{}`
 		if strings.HasPrefix(m.Method, "thread/") {
