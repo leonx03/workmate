@@ -1124,6 +1124,11 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 		if err != nil {
 			why = fell(i+1, err)
 			if errors.Is(err, errCut) {
+				if errors.Is(err, errFront) {
+					if _, err := a.yielded(t); err != nil {
+						return no("%s", said(why+" "+err.Error()))
+					}
+				}
 				a.dropTask(t) // it was killed; that is how typing stops at once
 				if x, ctx, err = a.again(t); err != nil {
 					return no("%s", said(why+" "+err.Error()))
@@ -1357,6 +1362,24 @@ func (a *App) stillMay(t *task) error {
 	return nil
 }
 
+// yielded waits until a person lets a task go on whose step has ended without an
+// answer of DeskDive. It could be that somebody took over there, and who that is
+// decides. Nothing of it can happen meanwhile.
+func (a *App) yielded(t *task) (word string, err error) {
+	select {
+	case <-t.poke: // that was about something before this
+	default:
+	}
+	a.showTask(t, wire.DeskPaused, "", nil)
+	a.dropTask(t)
+	select {
+	case word = <-t.poke:
+		return word, nil
+	case <-t.done:
+		return "", a.whyEnded(t)
+	}
+}
+
 // again starts another driver for a task, once somebody can reach it.
 func (a *App) again(t *task) (DeskDriver, context.Context, error) {
 	if err := a.hold(t); err != nil {
@@ -1368,6 +1391,7 @@ func (a *App) again(t *task) (DeskDriver, context.Context, error) {
 var (
 	errHalfway = errors.New("something of the text can be there; look before you type the rest")
 	errCut     = fmt.Errorf("so the typing stopped; %w", errHalfway) // by Workmate, which ended DeskDive for it
+	errFront   = fmt.Errorf(otherFront+", %w", errCut)
 )
 
 // How far a step is, for who keeps an eye on it.
@@ -1449,6 +1473,14 @@ func (e *eye) shut() string {
 	return e.why
 }
 
+// of is ctx, or ends sooner when the step was ended.
+func (e *eye) of(ctx context.Context) context.Context {
+	if e == nil {
+		return ctx
+	}
+	return e.ctx
+}
+
 // cut is closed when the step was ended.
 func (e *eye) cut() <-chan struct{} {
 	if e == nil {
@@ -1467,13 +1499,22 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 	if h := (*desk.Halt)(nil); errors.As(err, &h) && h.State == desk.Reviewing {
 		e.to <- onCard
 		t.eye = e
-	} else if why := e.shut(); why != "" {
+	} else if why := e.shut(); why != "" && !stopped(err) {
+		if why == otherFront {
+			return errFront
+		}
 		return fmt.Errorf("%s, %w", why, errCut) // also if all of it was typed: DeskDive is gone
 	}
 	if err != nil && !desk.Untouched(err) {
 		return fmt.Errorf("%w; %w", err, errHalfway)
 	}
 	return err
+}
+
+// stopped reports whether a person ended DeskDive at the computer.
+func stopped(err error) bool {
+	h := (*desk.Halt)(nil)
+	return errors.As(err, &h) && h.State == desk.Stopped
 }
 
 // deskStep checks one step and does it.
@@ -1578,30 +1619,33 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		if h.State == desk.Reviewing {
 			note = "The last step waited for a click at the computer. The user may have refused it: look whether it happened."
 		}
-		word := ""
+		word, lost := "", "" // why the step ended, if a person may have taken over
 		select {
 		case word = <-t.poke:
 		case <-e.cut():
 			if ctx.Err() != nil {
 				return end(a.whyEnded(t).Error())
 			}
-			word, note = wire.DeskResume, gone()
 			if why := e.shut(); why == otherFront {
-				note = "Then " + why + ", so Workmate ended the last step. Look well at what is there now."
+				lost = "Then " + why + ", so Workmate ended the last step."
+				break
 			}
-			before, note, e = strings.TrimSpace(before+" "+note), "", nil
+			word, before, note = wire.DeskResume, strings.TrimSpace(before+" "+gone()), ""
 		case <-time.After(deskPace / 2):
 			if a.alone(t) { // else a click at the computer still lets the step happen
+				if e.shut() == otherFront {
+					continue
+				}
 				word, note = wire.DeskResume, gone()
 				break
 			}
-			now, err := x.State(ctx)
+			now, err := x.State(e.of(ctx))
 			if ctx.Err() != nil || e != nil && e.ctx.Err() != nil {
 				continue
 			}
 			if err != nil {
-				a.dropTask(t)
-				return end(err.Error())
+				lost = err.Error() + "."
+				break
 			}
 			halts := slices.Contains([]string{desk.Paused, desk.Stuck, desk.Reviewing, desk.Stopped}, now)
 			if e != nil && now != desk.Reviewing {
@@ -1614,7 +1658,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 						continue
 					}
 				}
-				if e.shut() != "" {
+				if e.shut() != "" && !stopped(err) {
 					continue
 				}
 				e = nil
@@ -1622,8 +1666,8 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 					continue
 				}
 				if err != nil {
-					a.dropTask(t)
-					return end(err.Error())
+					lost = err.Error() + "."
+					break
 				}
 			}
 			if halts {
@@ -1632,6 +1676,12 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			}
 		case <-ctx.Done():
 			return end(a.whyEnded(t).Error())
+		}
+		if lost != "" {
+			before, note = strings.TrimSpace(before+" "+lost), "The user let it go on. Look well at what is there now."
+			if word, err = a.yielded(t); err != nil {
+				return end(err.Error())
+			}
 		}
 		if word == wire.DeskSkip {
 			note = "The user skipped the last step. Do not try it again."

@@ -1223,6 +1223,18 @@ func TestATaskEndsWhenNobodyCanWatch(t *testing.T) {
 	}
 }
 
+// letsGoOn is a person who may have taken over, and lets the task go on.
+func (c *deskCase) letsGoOn(out chan result) {
+	c.t.Helper()
+	eventually(c.t, "it waits for Go on", func() bool { return c.state(c.id).State == wire.DeskPaused && c.m.running() == 0 })
+	front := 0
+	c.m.set(func() { front = c.m.front })
+	if len(out) != 0 || front != 1 || c.a.desks.of(c.id) == nil {
+		c.t.Errorf("before Go on: %d replies, window %d in front", len(out), front)
+	}
+	c.press(c.id, wire.DeskResume)
+}
+
 func TestTypingWatchesTheWindow(t *testing.T) {
 	c := newDesk(t)
 	c.begin(1, 10)
@@ -1230,6 +1242,7 @@ func TestTypingWatchesTheWindow(t *testing.T) {
 	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}, click(5, 5)}})
 	eventually(t, "it types", func() bool { return len(c.m.done()) == 1 })
 	c.m.set(func() { c.m.front = 1 }) // Mail comes to the front
+	c.letsGoOn(out)
 	if got := get(t, out); !got.ok || !strings.Contains(got.text, "Step 1 was done in part") || len(c.m.done()) != 1 {
 		t.Errorf("%+v, %d steps", got, len(c.m.done()))
 	}
@@ -1253,6 +1266,7 @@ func TestATaskGoesOnAfterAStepThatWaited(t *testing.T) {
 		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s, click(5, 5)}})
 		eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
 		c.m.set(func() { c.m.front = 1 }) // Mail comes to the front
+		c.letsGoOn(out)
 		if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, "another window came to the front") {
 			t.Errorf("%v: %+v", s["do"], got)
 		}

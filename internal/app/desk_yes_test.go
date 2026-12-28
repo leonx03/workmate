@@ -25,7 +25,9 @@ type carded struct {
 	yes   chan bool // the click
 	got   []string  // the program that was in front, for each letter, key or drag
 	ends  int       // drivers that closed or were killed
-	shows int       // pictures that were given
+	next  int       // times that another driver was asked for, or a window raised
+	late  bool      // no answer about the state comes in time
+	drive *cardDriver
 }
 
 var (
@@ -34,14 +36,20 @@ var (
 	theCard   = desk.Window{ID: 4, Program: desk.Program{Path: `C:\Apps\deskdive.exe`, Name: "DeskDive"}}
 )
 
-func (c *carded) set(f func())                              { c.mu.Lock(); defer c.mu.Unlock(); f() }
-func (c *carded) Here() bool                                { return true }
-func (c *carded) Now() time.Time                            { return time.Now() }
-func (c *carded) Front() (w desk.Window, err error)         { c.set(func() { w = c.front }); return }
-func (c *carded) At(int, int) (desk.Window, error)          { return notesOpen, nil }
-func (c *carded) Raise(desk.Program) (desk.Window, error)   { return notesOpen, nil }
-func (c *carded) Start(context.Context) (DeskDriver, error) { return nil, errors.New("no other one") }
-func (c *carded) typed() (n int)                            { c.set(func() { n = len(c.got) }); return }
+func (c *carded) set(f func())                      { c.mu.Lock(); defer c.mu.Unlock(); f() }
+func (c *carded) Here() bool                        { return true }
+func (c *carded) Now() time.Time                    { return time.Now() }
+func (c *carded) Front() (w desk.Window, err error) { c.set(func() { w = c.front }); return }
+func (c *carded) At(int, int) (desk.Window, error)  { return notesOpen, nil }
+func (c *carded) Raise(desk.Program) (desk.Window, error) {
+	c.set(func() { c.next++ })
+	return notesOpen, nil
+}
+func (c *carded) Start(context.Context) (DeskDriver, error) {
+	c.set(func() { c.next++ })
+	return nil, errors.New("no other one")
+}
+func (c *carded) typed() (n int) { c.set(func() { n = len(c.got) }); return }
 
 type cardDriver struct {
 	c    *carded
@@ -90,13 +98,21 @@ func (d *cardDriver) Look(ctx context.Context, _ desk.Rect) (desk.Picture, error
 	if s, err := d.State(ctx); err != nil || s != "running" {
 		return desk.Picture{}, errors.Join(err, &desk.Halt{State: s})
 	}
-	d.c.set(func() { d.c.shows++ })
 	return desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}, nil
 }
 func (d *cardDriver) Closer(context.Context, int, int) (desk.Picture, error) {
 	return desk.Picture{}, errors.New("not here")
 }
-func (d *cardDriver) State(context.Context) (s string, err error) {
+func (d *cardDriver) State(ctx context.Context) (s string, err error) {
+	late := false
+	d.c.set(func() { late = d.c.late })
+	if late {
+		select {
+		case <-d.gone:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	select {
 	case <-d.gone:
 		return "", errors.New("DeskDive stopped")
@@ -126,6 +142,7 @@ func waits(t *testing.T, s deskStep) (*carded, chan agent.Reply, context.CancelF
 	a.desks.quit = make(chan struct{})
 	a.desks.views = map[string]*view{"s": {sending: true}} // so nothing goes to a server
 	d := &cardDriver{c: c, gone: make(chan struct{})}
+	c.drive = d
 	ctx, stop := context.WithCancel(t.Context())
 	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}),
 		driver: d, turn: ctx, stop: stop, shown: desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}}
@@ -153,6 +170,36 @@ func soon(t *testing.T, what string, is func() bool) {
 			t.Fatal("not in time: " + what)
 		}
 	}
+}
+
+// goesOn sees that the task waits for a person who may have taken over, with no
+// DeskDive that could do something, and lets it go on then.
+func (c *carded) goesOn(t *testing.T, out chan agent.Reply) string {
+	t.Helper()
+	d := &c.app.desks
+	shows := func() string { d.mu.Lock(); defer d.mu.Unlock(); return d.views["s"].now.State }
+	soon(t, "it waits for Go on", func() bool {
+		select {
+		case r := <-out:
+			t.Fatalf("it goes on by itself: %s", r.Text)
+		default:
+		}
+		return shows() == wire.DeskPaused
+	})
+	time.Sleep(5 * deskPace)
+	c.set(func() {
+		if c.next != 0 || c.ends != 1 || len(out) != 0 {
+			t.Errorf("before Go on: %d times on its way again, %d ended, %d replies", c.next, c.ends, len(out))
+		}
+	})
+	d.of("s").poke <- wire.DeskResume
+	text := modelHears(t, out)
+	c.set(func() {
+		if c.next != 1 {
+			t.Errorf("after Go on: %d times on its way again", c.next)
+		}
+	})
+	return text
 }
 
 func modelHears(t *testing.T, out chan agent.Reply) string {
@@ -183,7 +230,7 @@ func TestTypingAfterAYesWatchesTheWindow(t *testing.T) {
 	c.yes <- true
 	soon(t, "it types", func() bool { return c.typed() > 20 })
 	c.set(func() { c.front = mailOpen })
-	text := modelHears(t, out)
+	text := c.goesOn(t, out)
 	if !strings.Contains(text, partThere) || !strings.Contains(text, sawOther) {
 		t.Errorf("the model hears: %s", text)
 	}
@@ -211,7 +258,7 @@ func TestNothingIsTypedInAnotherWindow(t *testing.T) {
 			t.Run(name+", "+s.Do, func(t *testing.T) {
 				c, out, _ := waits(t, s)
 				c.set(func() { c.front = front })
-				text := modelHears(t, out)
+				text := c.goesOn(t, out)
 				c.yes <- true
 				time.Sleep(20 * time.Millisecond)
 				if c.typed() != 0 || c.ends != 1 || !strings.Contains(text, sawOther) || strings.Contains(text, partThere) != (s.Do == desk.Type) {
@@ -250,6 +297,61 @@ func TestAPersonWhoTakesOverIsNotRushed(t *testing.T) {
 	stop()
 	modelHears(t, out)
 }
+
+// TestAPersonIsNeverOverruled: what DeskDive did not tell can be that somebody
+// took over, so a person lets the task go on.
+func TestAPersonIsNeverOverruled(t *testing.T) {
+	key := deskStep{Do: desk.Key, Keys: []string{"enter"}}
+	t.Run("a text after the click", func(t *testing.T) {
+		c, out, _ := waits(t, command)
+		c.yes <- true
+		soon(t, "it types", func() bool { return c.typed() > 20 })
+		c.set(func() { c.front = mailOpen }) // the pause itself never comes
+		c.goesOn(t, out)
+		if n := c.typed(); n == len(command.Text) {
+			t.Error("it typed all of it")
+		}
+	})
+	for _, s := range []deskStep{command, key} {
+		t.Run("no answer in time, "+s.Do, func(t *testing.T) {
+			c, out, _ := waits(t, s)
+			c.set(func() { c.late, c.state, c.front = true, desk.Paused, mailOpen })
+			c.goesOn(t, out)
+		})
+		t.Run("no answer at all, "+s.Do, func(t *testing.T) {
+			c, out, _ := waits(t, s)
+			c.drive.Kill()
+			c.goesOn(t, out)
+		})
+	}
+}
+
+// TestAPlainTextTellsWhyItEnded: one that needed no click ends in the same way, and
+// then the task waits for a person too.
+func TestAPlainTextTellsWhyItEnded(t *testing.T) {
+	a := &App{link: Linked}
+	c := &carded{front: mailOpen}
+	a.opt.Desk = c
+	d := &endless{gone: make(chan struct{})}
+	err := a.typed(t.Context(), &task{program: notesOpen.Program}, d, desk.Step{Do: desk.Type, Text: "a long text"})
+	if !errors.Is(err, errFront) || !strings.Contains(fell(1, err), "Step 1 was done in part: "+sawOther) {
+		t.Errorf("%v", err)
+	}
+	d = &endless{gone: make(chan struct{}), err: &desk.Halt{State: desk.Stopped}}
+	if err := a.typed(t.Context(), &task{program: notesOpen.Program}, d, desk.Step{Do: desk.Type, Text: "a long text"}); !stopped(err) || errors.Is(err, errCut) {
+		t.Errorf("a person stopped it: %v", err)
+	}
+}
+
+// endless types until it is ended.
+type endless struct {
+	DeskDriver
+	gone chan struct{}
+	err  error
+}
+
+func (d *endless) Kill()                               { close(d.gone) }
+func (d *endless) Do(context.Context, desk.Step) error { <-d.gone; return d.err }
 
 // TestATextThatWaitsEndsWithTheConnection: nobody could stop it from afar then. An
 // app that works alone names no server.
