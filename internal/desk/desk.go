@@ -141,6 +141,7 @@ type Driver struct {
 	waits  map[int]chan answer
 	bounds Rect // of the last picture
 	list   []monitor
+	owed   time.Duration // that a text can take which waited for a click
 }
 
 type monitor struct {
@@ -357,7 +358,8 @@ func (d *Driver) State(ctx context.Context) (string, error) {
 }
 
 // Look takes a picture of the screen that has the middle of a part of the
-// desktop, or of all screens if that is not known.
+// desktop, or of all screens if that is not known. DeskDive takes it once the
+// step that it is at is over, also a text that waited for a click.
 func (d *Driver) Look(ctx context.Context, part Rect) (Picture, error) {
 	d.mu.Lock()
 	screen := d.on(part)
@@ -453,7 +455,11 @@ func (d *Driver) observe(ctx context.Context, screen string, part *Rect) (p Pict
 	if part != nil {
 		args["roi"] = part
 	}
-	a, err := d.tool(ctx, callTime, "desktop_observe", args)
+	d.mu.Lock()
+	limit := callTime + d.owed
+	d.owed = 0
+	d.mu.Unlock()
+	a, err := d.tool(ctx, limit, "desktop_observe", args)
 	if err != nil {
 		return p, err
 	}
@@ -527,8 +533,7 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	}
 	a, err := d.tool(ctx, limit, "desktop_act", args)
 	if s.Do == Type && ctx.Err() != nil {
-		d.cmd.Process.Kill()
-		<-d.gone
+		d.Kill()
 	}
 	if err != nil {
 		return err
@@ -538,6 +543,11 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 		return err
 	}
 	if got.Status == Reviewing {
+		if s.Do == Type {
+			d.mu.Lock()
+			d.owed = limit - callTime
+			d.mu.Unlock()
+		}
 		return &Halt{Reviewing}
 	}
 	if !a.Result.IsError && slices.Contains([]string{"executed", "verified", "applied_unverified"}, got.Status) {
@@ -550,6 +560,13 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	// "failed" is a refusal too, but also the end of its time for a step and a
 	// character that Windows does not take, and those come halfway a text.
 	return errors.New("DeskDive did not finish this: " + why)
+}
+
+// Kill ends DeskDive at once. That is for a text only: anything else can hold
+// down what it then does not let go.
+func (d *Driver) Kill() {
+	d.cmd.Process.Kill()
+	<-d.gone
 }
 
 // Close lets go of the mouse and keyboard and ends DeskDive. It may be called

@@ -36,6 +36,7 @@ const (
 var (
 	deskPace = time.Second           // between pictures while nothing happens, and between looks whether a pause is over
 	deskEye  = 50 * time.Millisecond // between looks at the window in front while DeskDive types
+	deskAsk  = 2 * deskEye           // that DeskDive may take to say why, once another window is there
 	deskBeat = 2 * time.Second       // between questions whether the server still answers
 	deskMute = 3 * time.Second       // that it may take for an answer
 	deskLone = 15 * time.Second      // that a task may last while nobody can reach it
@@ -61,6 +62,7 @@ type DeskDriver interface {
 	Closer(ctx context.Context, x, y int) (desk.Picture, error)
 	Do(ctx context.Context, s desk.Step) error
 	State(ctx context.Context) (string, error)
+	Kill() // at once, for a text only
 	Close()
 }
 
@@ -175,9 +177,11 @@ type task struct {
 	window desk.Window  // in front at that time
 
 	// Of a call of the agent, so call guards these.
-	near   bool   // the last picture is a sharp part
-	way    string // how the model was told to give places; empty if it may not
-	idle   *idle  // the last click changed nothing
+	near   bool        // the last picture is a sharp part
+	way    string      // how the model was told to give places; empty if it may not
+	idle   *idle       // the last click changed nothing
+	front  desk.Window // when the last step began
+	eye    *eye        // of a text that waits for a click at the computer
 	landed []clicked
 }
 
@@ -742,7 +746,7 @@ func (a *App) endDesk(session, state, why string) {
 
 func (a *App) endTask(t *task, state, why string) {
 	if a.desks.detach(t, why) {
-		a.finishTask(t, state)
+		a.finishTask(t, state, "")
 	}
 }
 
@@ -762,8 +766,9 @@ func (d *desks) detach(t *task, why string) bool {
 	return true
 }
 
-// finishTask cleans up after a task that is not the current one any more.
-func (a *App) finishTask(t *task, state string) {
+// finishTask cleans up after a task that is not the current one any more. The page
+// shows why it ended, if that is not clear from the state.
+func (a *App) finishTask(t *task, state, why string) {
 	t.timer.Stop()
 	close(t.done)
 	a.dropTask(t)
@@ -774,7 +779,7 @@ func (a *App) finishTask(t *task, state string) {
 	}
 	d.mu.Unlock()
 	close(t.shut)
-	a.showDesk(t.session, wire.Desktop{State: state, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
+	a.showDesk(t.session, wire.Desktop{State: state, Now: why, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 }
 
 // dropTask closes the driver of a task. The next call of its agent can start one.
@@ -796,18 +801,27 @@ func (a *App) stoppedThere(session string, x DeskDriver) bool {
 	if !let {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), deskPace)
+	state := stateOf(x, deskPace)
+	return state == "" || state == desk.Stopped
+}
+
+// stateOf asks a driver what it is at. It is empty without an answer in time.
+func stateOf(x DeskDriver, most time.Duration) string {
+	ctx, cancel := context.WithTimeout(context.Background(), most)
 	defer cancel()
-	stopped := make(chan bool, 1)
+	got := make(chan string, 1)
 	go func() {
 		state, err := x.State(ctx)
-		stopped <- err != nil || state == desk.Stopped
+		if err != nil {
+			state = ""
+		}
+		got <- state
 	}()
 	select {
-	case s := <-stopped:
+	case s := <-got:
 		return s
 	case <-ctx.Done():
-		return true
+		return ""
 	}
 }
 
@@ -854,7 +868,7 @@ func (a *App) deskTurn(session string, halted bool) {
 		state, why = wire.DeskEnded, stoppedBy
 	}
 	if t := d.of(session); t != nil && d.detach(t, why) {
-		go a.finishTask(t, state)
+		go a.finishTask(t, state, "")
 	}
 }
 
@@ -1112,6 +1126,11 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 		if err != nil {
 			why = fell(i+1, err)
 			if errors.Is(err, errCut) {
+				if errors.Is(err, errFront) {
+					if _, err := a.yielded(t, otherFront, true); err != nil {
+						return no("%s", said(why+" "+err.Error()))
+					}
+				}
 				a.dropTask(t) // it was killed; that is how typing stops at once
 				if x, ctx, err = a.again(t); err != nil {
 					return no("%s", said(why+" "+err.Error()))
@@ -1345,6 +1364,38 @@ func (a *App) stillMay(t *task) error {
 	return nil
 }
 
+// yielded waits until a person lets a task go on whose step has ended without an
+// answer of DeskDive. It could be that somebody took over there, and who that is
+// decides. Nothing of it can happen meanwhile. An app that works alone has nobody who
+// can press Go on, also when all is well with its data. There the task ends, with every
+// yes of the session, and the page and the model hear why; part says that some of a
+// text can be there.
+func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
+	if a.Config().Home == HomeHere {
+		why = strings.ToUpper(why[:1]) + why[1:] + ", so the task on the desktop ended."
+		if part {
+			why += " A part of the text can be there."
+		}
+		a.desks.forget(t.session)
+		if a.desks.detach(t, why+" A person may use the computer now. Tell the user that, and that they can ask for it again. Do not ask for the desktop again unless they want that.") {
+			a.finishTask(t, wire.DeskEnded, why)
+		}
+		return "", a.whyEnded(t)
+	}
+	select {
+	case <-t.poke: // that was about something before this
+	default:
+	}
+	a.showTask(t, wire.DeskPaused, "", nil)
+	a.dropTask(t)
+	select {
+	case word = <-t.poke:
+		return word, nil
+	case <-t.done:
+		return "", a.whyEnded(t)
+	}
+}
+
 // again starts another driver for a task, once somebody can reach it.
 func (a *App) again(t *task) (DeskDriver, context.Context, error) {
 	if err := a.hold(t); err != nil {
@@ -1356,44 +1407,133 @@ func (a *App) again(t *task) (DeskDriver, context.Context, error) {
 var (
 	errHalfway = errors.New("something of the text can be there; look before you type the rest")
 	errCut     = fmt.Errorf("so the typing stopped; %w", errHalfway) // by Workmate, which ended DeskDive for it
+	errFront   = fmt.Errorf(otherFront+", %w", errCut)
 )
 
-// typed lets DeskDive type a text in one go, so that it can judge all of it, and
-// keeps an eye on the window that gets it. What else comes to the front, or the
-// end of the connection, ends it at once. If it goes wrong, the model hears that
-// a part can be there, unless it is certain that nothing was typed.
-func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) error {
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	over, seen := make(chan struct{}), make(chan struct{})
+// How far a step is, for who keeps an eye on it.
+const (
+	begun    = iota // DeskDive has it, and can show its card for a click
+	onCard          // it waits for a person to click there
+	approved        // a person did
+)
+
+const (
+	otherFront = "another window came to the front"
+	noAnswer   = "DeskDive gave no answer"
+)
+
+// eye looks at the window in front all the time that a step can reach it.
+type eye struct {
+	ctx  context.Context // ends when something else came there
+	stop context.CancelFunc
+	text bool
+	to   chan int // how far the step is from now on
+	once sync.Once
+	over chan struct{}
+	seen chan struct{} // closed when it looks no more
+	why  string        // it ended the step; read it after seen or ctx
+}
+
+// watch begins to look. What else comes to the front, or the end of the
+// connection, ends a text at once, and calls off a step that waits for a click:
+// the person says yes to it for the window that it began in.
+func (a *App) watch(ctx context.Context, t *task, x DeskDriver, text bool, at int) *eye {
+	e := &eye{text: text, to: make(chan int, 2), over: make(chan struct{}), seen: make(chan struct{})}
+	e.ctx, e.stop = context.WithCancel(ctx)
 	go func() {
-		defer close(seen)
-		for {
+		defer close(e.seen)
+		for was := at; ; was = at {
 			select {
-			case <-over:
+			case <-e.over:
 				return
+			case <-ctx.Done():
+				return
+			case at = <-e.to:
 			case <-time.After(deskEye):
 			}
-			if w, err := a.opt.Desk.Front(); err != nil || !w.Of(t.program) && !w.Program.Itself() {
-				stop(fmt.Errorf("another window came to the front, %w", errCut))
-				return
+			w, err := a.opt.Desk.Front()
+			// Before the text is under way it has to be the very same window.
+			// The card counts too, as long as it can be there.
+			same := w.ID == t.front.ID || at == begun || was == approved
+			switch {
+			case err != nil || !(w.Of(t.program) && same || at != approved && w.Program.Itself()):
+				e.why = otherFront
+			case a.alone(t):
+				e.why = a.says("the connection with the server broke", lostData)
+			default:
+				continue
 			}
-			if a.alone(t) {
-				stop(fmt.Errorf("%s, %w", a.says("the connection with the server broke", lostData), errCut))
-				return
+			if at == onCard && e.why == otherFront {
+				switch state := stateOf(x, deskAsk); {
+				case slices.Contains([]string{desk.Paused, desk.Stuck, desk.Stopped}, state), // the step is off already, and a person lets it go on
+					!text && state != "" && state != desk.Reviewing: // it was done, and that can bring up a window
+					e.why = ""
+					return
+				}
 			}
+			if text {
+				x.Kill()
+			}
+			e.stop()
+			return
 		}
 	}()
-	err := x.Do(ctx, do)
-	close(over)
-	<-seen
-	if cut := context.Cause(ctx); errors.Is(cut, errCut) {
-		return cut // also if all of it was typed: DeskDive is gone
+	return e
+}
+
+// shut ends the looking, and tells why the step was ended if it was.
+func (e *eye) shut() string {
+	if e == nil {
+		return ""
+	}
+	e.once.Do(func() { close(e.over) })
+	<-e.seen
+	e.stop()
+	return e.why
+}
+
+// of is ctx, or ends sooner when the step was ended.
+func (e *eye) of(ctx context.Context) context.Context {
+	if e == nil {
+		return ctx
+	}
+	return e.ctx
+}
+
+// cut is closed when the step was ended.
+func (e *eye) cut() <-chan struct{} {
+	if e == nil {
+		return nil
+	}
+	return e.ctx.Done()
+}
+
+// typed lets DeskDive type a text in one go, so that it can judge all of it, and
+// keeps an eye on the window that gets it. If the text waits for a person, that
+// goes on in halted. If it goes wrong, the model hears that a part can be there,
+// unless it is certain that nothing was typed.
+func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) error {
+	e := a.watch(ctx, t, x, true, begun)
+	err := x.Do(e.ctx, do)
+	if h := (*desk.Halt)(nil); errors.As(err, &h) && h.State == desk.Reviewing {
+		e.to <- onCard
+		t.eye = e
+	} else if why := e.shut(); why != "" && !stopped(err) {
+		if why == otherFront {
+			return errFront
+		}
+		return fmt.Errorf("%s, %w", why, errCut) // also if all of it was typed: DeskDive is gone
 	}
 	if err != nil && !desk.Untouched(err) {
 		return fmt.Errorf("%w; %w", err, errHalfway)
 	}
 	return err
+}
+
+// stopped reports whether a person ended DeskDive at the computer.
+func stopped(err error) bool {
+	h := (*desk.Halt)(nil)
+	return errors.As(err, &h) && h.State == desk.Stopped
 }
 
 // deskStep checks one step and does it.
@@ -1413,6 +1553,7 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 	if do.Button == "" {
 		do.Button = "left"
 	}
+	t.front = t.window
 	if s.Do != desk.Type && s.Do != desk.Key {
 		var at *[2]int
 		clicks := len(t.landed)
@@ -1436,6 +1577,7 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 		if !front.Of(t.program) {
 			return errors.New("another program is in front, or a terminal. Click in " + t.program.Name + " first")
 		}
+		t.front = front
 	}
 	a.showTask(t, wire.DeskLive, s.say(), nil)
 	if s.Do == desk.Type {
@@ -1455,7 +1597,10 @@ func (a *App) pictured(t *task, p desk.Picture, text string) agent.Reply {
 // halted waits when a person is needed, and then lets the model look again.
 func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, before string) agent.Reply {
 	end := func(why string) agent.Reply { return no("%s", strings.TrimSpace(before+" "+why)) }
-	h := (*desk.Halt)(nil)
+	h, part := (*desk.Halt)(nil), errors.Is(err, errHalfway)
+	e := t.eye
+	t.eye = nil
+	defer func() { e.shut() }()
 	if ctx.Err() != nil {
 		return end(a.whyEnded(t).Error())
 	}
@@ -1464,6 +1609,12 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			a.dropTask(t) // it is gone; the next call starts another one
 		}
 		return end(err.Error())
+	}
+	if e == nil && h.State == desk.Reviewing {
+		e = a.watch(ctx, t, x, false, onCard)
+	}
+	gone := func() string {
+		return a.says("The connection with the server was gone for a while", lostData) + ", so the last step was called off. Look well at what is there now."
 	}
 	for shown := ""; ; {
 		state := map[string]string{desk.Paused: wire.DeskPaused, desk.Stuck: wire.DeskStuck, desk.Reviewing: wire.DeskReview}[h.State]
@@ -1487,33 +1638,80 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		if h.State == desk.Reviewing {
 			note = "The last step waited for a click at the computer. The user may have refused it: look whether it happened."
 		}
-		word := ""
+		word, lost := "", "" // why the step ended, if a person may have taken over
 		select {
 		case word = <-t.poke:
-		case <-time.After(deskPace / 2):
-			if a.alone(t) { // else a click at the computer still lets the step happen
-				word, note = wire.DeskResume, a.says("The connection with the server was gone for a while", lostData)+", so the last step was called off. Look well at what is there now."
+		case <-e.cut():
+			if ctx.Err() != nil {
+				return end(a.whyEnded(t).Error())
+			}
+			if why := e.shut(); why == otherFront {
+				lost = "Then " + why + ", so Workmate ended the last step."
 				break
 			}
-			now, err := x.State(ctx)
-			if ctx.Err() != nil {
+			word, before, note = wire.DeskResume, strings.TrimSpace(before+" "+gone()), ""
+		case <-time.After(deskPace / 2):
+			if a.alone(t) { // else a click at the computer still lets the step happen
+				if e.shut() == otherFront {
+					continue
+				}
+				word, note = wire.DeskResume, gone()
+				break
+			}
+			now, err := x.State(e.of(ctx))
+			if ctx.Err() != nil || e != nil && e.ctx.Err() != nil {
 				continue
 			}
 			if err != nil {
-				a.dropTask(t)
-				return end(err.Error())
+				lost = err.Error() + "."
+				break
 			}
-			if slices.Contains([]string{desk.Paused, desk.Stuck, desk.Reviewing, desk.Stopped}, now) {
+			halts := slices.Contains([]string{desk.Paused, desk.Stuck, desk.Reviewing, desk.Stopped}, now)
+			if e != nil && now != desk.Reviewing {
+				if e.text && !halts { // it is typed now, and the picture comes after it
+					e.to <- approved
+					a.showTask(t, wire.DeskLive, "", nil)
+					_, err = x.Look(e.ctx, t.window.Bounds)
+					if ctx.Err() != nil {
+						x.Kill() // it types on by itself
+						continue
+					}
+				}
+				if e.shut() != "" && !stopped(err) {
+					continue
+				}
+				e = nil
+				if errors.As(err, &h) { // a person came in between
+					continue
+				}
+				if err != nil {
+					lost = err.Error() + "."
+					break
+				}
+			}
+			if halts {
 				h = &desk.Halt{State: now}
 				continue
 			}
 		case <-ctx.Done():
 			return end(a.whyEnded(t).Error())
 		}
+		if lost != "" {
+			before, note = strings.TrimSpace(before+" "+lost), "The user let it go on. Look well at what is there now."
+			why := noAnswer
+			if e.shut() == otherFront {
+				why = otherFront
+			}
+			if word, err = a.yielded(t, why, part); err != nil {
+				return end(err.Error())
+			}
+		}
 		if word == wire.DeskSkip {
 			note = "The user skipped the last step. Do not try it again."
 		}
 		if word != "" { // DeskDive has no word for going on, so another one starts
+			e.shut()
+			e = nil
 			a.dropTask(t)
 			if x, ctx, err = a.again(t); err != nil {
 				return end(err.Error())
