@@ -41,15 +41,19 @@ func TestTheTableOfTries(t *testing.T) {
 	} {
 		x.add(y)
 	}
-	x = &tries{path: path} // the app starts again
+	waits := func(x agent.Tried) agent.Tried { x.Waiting = true; return x }
+	x.add(waits(triedOn(1, 15, wire.OpenAI, false, "")))
+	x.add(waits(triedOn(1, 16, wire.OpenAI, true, "")))
+	x.add(waits(triedOn(1, 17, wire.OpenAI, true, agent.TryQuestion))) // about a merge
+	x = &tries{path: path}                                             // the app starts again
 	x.add(triedOn(2, 0, wire.OpenAI, true, agent.TryOther))
 	x.add(triedOn(1, 14, wire.OpenAI, false, ""))
 	x.add(triedOn(2, 1, wire.Own, false, "")) // never
 	x.add(triedOn(2, 1, wire.Claude, true, "something else"))
 	want := triesHead +
-		"2030-01-01  claude-code      4        2      1        1     0         0      0\n" +
-		"2030-01-01  codex            3        1      0        0     1         1      0\n" +
-		"2030-01-02  codex            1        0      0        0     0         0      1\n"
+		"2030-01-01  claude-code      4        0           0        2      1        1     0         0      0\n" +
+		"2030-01-01  codex            6        3           1        2      1        0     1         2      0\n" +
+		"2030-01-02  codex            1        0           0        0      0        0     0         0      1\n"
 	if got := fileOf(t, path); got != want {
 		t.Errorf("it is\n%s\nand not\n%s", got, want)
 	}
@@ -83,19 +87,23 @@ func TestTheTableOfTriesForgets(t *testing.T) {
 
 // What is broken goes with the next try, and the lines that are whole stay.
 func TestABrokenTableOfTries(t *testing.T) {
-	whole := "2030-01-01  codex            3        1      0        0     1         1      0\n"
-	want := triesHead + whole + "2030-01-02  claude-code      1        1      0        0     0         0      0\n"
+	whole := "2030-01-01  codex            6        3           1        2      1        0     1         2      0\n"
+	want := triesHead + whole + "2030-01-02  claude-code      1        0           0        1      0        0     0         0      0\n"
 	for name, text := range map[string]string{
 		"no head":        whole,
 		"another head":   "My notes\n" + whole,
 		"of an editor":   "\ufeff" + strings.ReplaceAll(triesHead+whole, "\n", "\r\n"),
 		"cut off":        triesHead + whole + "2030-01-01  claude-code      4        2",
-		"no numbers":     triesHead + whole + "2030-01-01  claude-code  a b c d e f g\n",
-		"does not add":   triesHead + whole + "2030-01-01  claude-code  9 1 0 0 0 0 0\n",
-		"below nothing":  triesHead + whole + "2030-01-01  claude-code  0 1 -1 0 0 0 0\n",
-		"another agent":  triesHead + whole + "2030-01-01  secret       1 1 0 0 0 0 0\n",
-		"no day":         triesHead + whole + "2030-13-41  claude-code  1 1 0 0 0 0 0\n",
-		"text behind it": triesHead + whole + "2030-01-01  claude-code  1 1 0 0 0 0 0 secret\n",
+		"no numbers":     triesHead + whole + "2030-01-01  claude-code  a b c d e f g h i\n",
+		"does not add":   triesHead + whole + "2030-01-01  claude-code  9 0 0 1 0 0 0 0 0\n",
+		"waits too much": triesHead + whole + "2030-01-01  claude-code  2 3 0 2 0 0 0 0 0\n",
+		"no after a yes": triesHead + whole + "2030-01-01  claude-code  2 1 1 2 0 0 0 0 0\n",
+		"more no":        triesHead + whole + "2030-01-01  claude-code  2 0 1 1 0 1 0 0 0\n",
+		"yes after a no": triesHead + whole + "2030-01-01  claude-code  2 2 0 1 0 1 0 0 0\n",
+		"below nothing":  triesHead + whole + "2030-01-01  claude-code  0 0 0 1 -1 0 0 0 0\n",
+		"another agent":  triesHead + whole + "2030-01-01  secret       1 0 0 1 0 0 0 0 0\n",
+		"no day":         triesHead + whole + "2030-13-41  claude-code  1 0 0 1 0 0 0 0 0\n",
+		"text behind it": triesHead + whole + "2030-01-01  claude-code  1 0 0 1 0 0 0 0 0 secret\n",
 		"not text":       triesHead + whole + "\x00\xff\xfe\x00",
 		"far too long":   triesHead + whole + strings.Repeat("secret ", triesMost),
 	} {
@@ -120,9 +128,13 @@ func TestABrokenTableOfTries(t *testing.T) {
 // Whatever comes in, the file has only the head, days, the two agents and numbers. The
 // head is written out here, so that a new word in it is a choice.
 func TestOnlyNumbersInTheTableOfTries(t *testing.T) {
-	head := "Could a session at work be let go within 15 seconds? at-once and later: yes. The last four: no, because of that.\n\n" +
-		"day         agent        tries  at-once  later  summary  tool  question  other\n"
-	line := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}  (claude-code|codex      )  [ \d]{5}  [ \d]{7}  [ \d]{5}  [ \d]{7}  [ \d]{4}  [ \d]{8}  [ \d]{5}$`)
+	head := "Could a session at work be let go within 15 seconds?\n" +
+		"tries = at-once + later (yes) + summary + tool + question + other (no, because of that).\n" +
+		"waiting = how many of those tries began while it only waited for a person. waiting-no = how many of waiting were a no.\n" +
+		"Share of no, all:             (summary + tool + question + other) / tries\n" +
+		"Share of no, without waiting: (summary + tool + question + other - waiting-no) / (tries - waiting)\n\n" +
+		"day         agent        tries  waiting  waiting-no  at-once  later  summary  tool  question  other\n"
+	line := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}  (claude-code|codex      )  [ \d]{5}  [ \d]{7}  [ \d]{10}  [ \d]{7}  [ \d]{5}  [ \d]{7}  [ \d]{4}  [ \d]{8}  [ \d]{5}$`)
 	path := filepath.Join(t.TempDir(), triesFile)
 	x := &tries{path: path}
 	words := []string{"", wire.Claude, wire.OpenAI, wire.Own, agent.TrySummary, agent.TryTool, agent.TryQuestion, agent.TryOther, "a secret", "2030-01-01", "/home/anna/x", "s-1\n2030-01-01  codex"}
@@ -131,7 +143,7 @@ func TestOnlyNumbersInTheTableOfTries(t *testing.T) {
 	for range 8 { // more sessions at once
 		all.Go(func() {
 			for range 100 {
-				x.add(agent.Tried{At: time.Date(2030, 1, 1+rand.IntN(3), rand.IntN(24), 0, 0, 0, time.Local), Agent: any(), Waited: rand.IntN(2) == 0, Held: any()})
+				x.add(agent.Tried{At: time.Date(2030, 1, 1+rand.IntN(3), rand.IntN(24), 0, 0, 0, time.Local), Agent: any(), Waiting: rand.IntN(2) == 0, Waited: rand.IntN(2) == 0, Held: any()})
 			}
 		})
 	}
@@ -159,7 +171,7 @@ func TestTwoSessionsAtOnceAreBothInTheTable(t *testing.T) {
 		})
 	}
 	both.Wait()
-	if all, err := x.read(); err != nil || all[triesOf{"2030-01-01", "codex"}] != (triesRow{3: 40}) || all[triesOf{"2030-01-01", "claude-code"}] != (triesRow{3: 40}) {
+	if all, err := x.read(); err != nil || all[triesOf{"2030-01-01", "codex"}] != (triesRow{5: 40}) || all[triesOf{"2030-01-01", "claude-code"}] != (triesRow{5: 40}) {
 		t.Errorf("%v, %v", all, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -32,10 +33,11 @@ const (
 
 // Tried is what came of one try.
 type Tried struct {
-	At     time.Time // when it began
-	Agent  string    // wire.Claude or wire.OpenAI
-	Waited bool      // it was not quiet at the first look
-	Held   string    // the kind of what still held it at the end, or nothing if it could be let go
+	At      time.Time // when it began
+	Agent   string    // wire.Claude or wire.OpenAI
+	Waiting bool      // at the first look the session did nothing but wait for a person
+	Waited  bool      // it was not quiet at the first look
+	Held    string    // the kind of what still held it at the end, or nothing if it could be let go
 }
 
 // tryKinds has the kind of each reason that quiet gives.
@@ -83,14 +85,16 @@ func (r *run) tried(ctx context.Context) (t Tried, works bool) {
 	t = Tried{At: time.Now(), Agent: r.account.Kind}
 	held := ""
 	for end := t.At.Add(trySoon); ctx.Err() == nil; time.Sleep(tryAgain) {
-		if why, works, seen := r.glance(); seen {
-			if held == "" && !works {
-				return t, false
+		if x, ok := r.glance(); ok {
+			if held == "" {
+				if t.Waiting = x.waiting; !x.works {
+					return t, false
+				}
 			}
-			if why == "" {
+			if x.why == "" {
 				return t, true
 			}
-			t.Waited, held = true, cmp.Or(tryKinds[why], TryOther)
+			t.Waited, held = true, cmp.Or(tryKinds[x.why], TryOther)
 		}
 		if !time.Now().Before(end) {
 			t.Waited, t.Held = true, cmp.Or(held, TryOther) // without a look, one line was handled all that time
@@ -102,22 +106,84 @@ func (r *run) tried(ctx context.Context) (t Tried, works bool) {
 
 // glance asks quiet, under the same locks as letGo. It never waits for one, so it stands
 // in nobody's way: if one is taken it sees nothing, and the next look comes soon.
-func (r *run) glance() (why string, works, seen bool) {
+func (r *run) glance() (x sight, ok bool) {
 	h := r.host
 	if !r.work.TryLock() {
-		return "", false, false
+		return x, false
 	}
 	defer r.work.Unlock()
 	if !h.mu.TryLock() {
-		return "", false, false
+		return x, false
 	}
 	defer h.mu.Unlock()
 	if !r.mu.TryLock() {
-		return "", false, false
+		return x, false
 	}
 	defer r.mu.Unlock()
-	if why = notThere; h.all[r.session] == r {
-		why = r.quiet()
+	if x.why = notThere; h.all[r.session] == r {
+		x.why = r.quiet()
 	}
-	return why, r.turns > 0, true
+	x.works, x.waiting = r.turns > 0, r.onlyWaits()
+	return x, true
+}
+
+// sight is a session at one look.
+type sight struct {
+	why            string // it is not quiet
+	works, waiting bool   // waiting: it does nothing but wait for a person
+}
+
+// onlyWaits reports whether a question is open and nothing runs beside it: no step,
+// command, helper or tool of Workmate. The helper that asks waits too, and so do the ones
+// around it. The caller holds the lock.
+func (r *run) onlyWaits() bool {
+	p := &r.pause
+	if !r.begun || r.halted || r.now.compact || r.gauge.packs() || p.left != nil && !p.left.let {
+		return false
+	}
+	open, tools := 0, 0
+	around := map[string]bool{} // by the names of the helpers, and of the steps that began them
+	for _, q := range r.asks {
+		switch {
+		case q.looks, q.within: // it has its answer, or a command that runs asks it
+			return false
+		case q.got != nil:
+			continue
+		case q.done != nil || q.alone:
+			tools++
+		}
+		open++
+		x := p.steps[q.step]
+		if x == nil {
+			continue
+		}
+		around[x.parent], around[x.outer] = true, true
+		t := p.tasks[x.helper]
+		for _, y := range p.tasks {
+			if t == nil && x.parent != "" && y.use == x.parent {
+				t = y
+			}
+		}
+		for n := 0; t != nil && n < 20; n++ { // as in outer
+			around[t.id], around[t.use] = true, true
+			if t.behind { // the conversation goes on without it
+				return false
+			}
+			t = p.tasks[t.parent]
+		}
+	}
+	if open == 0 || len(r.under) > tools+p.idles {
+		return false
+	}
+	for _, x := range p.steps {
+		if x.state == stepGoes && !around[x.id] && !strings.HasPrefix(x.tool, ownTools) { // those are in under
+			return false
+		}
+	}
+	for _, t := range p.tasks {
+		if !around[t.id] {
+			return false
+		}
+	}
+	return true
 }

@@ -27,9 +27,13 @@ const (
 	triesFile = "quiet-tries.txt"
 	triesDays = 90       // how long they are kept
 	triesMost = 64 << 10 // bytes that are read; the table is much smaller
-	triesHead = "Could a session at work be let go within 15 seconds? at-once and later: yes. The last four: no, because of that.\n\n" +
-		"day         agent        tries  at-once  later  summary  tool  question  other\n"
-	triesLine = "%-10s  %-11s  %5d  %7d  %5d  %7d  %4d  %8d  %5d\n"
+	triesHead = "Could a session at work be let go within 15 seconds?\n" +
+		"tries = at-once + later (yes) + summary + tool + question + other (no, because of that).\n" +
+		"waiting = how many of those tries began while it only waited for a person. waiting-no = how many of waiting were a no.\n" +
+		"Share of no, all:             (summary + tool + question + other) / tries\n" +
+		"Share of no, without waiting: (summary + tool + question + other - waiting-no) / (tries - waiting)\n\n" +
+		"day         agent        tries  waiting  waiting-no  at-once  later  summary  tool  question  other\n"
+	triesLine = "%-10s  %-11s  %5d  %7d  %10d  %7d  %5d  %7d  %4d  %8d  %5d\n"
 )
 
 var (
@@ -39,14 +43,23 @@ var (
 
 type triesOf struct{ day, agent string }
 
-// triesRow has the numbers of one line: at once, later, and one for each of the kinds.
-type triesRow [6]int
+// triesRow has the numbers of one line, as in the head: waiting and waiting-no, which are in
+// the others too, then at once, later, and one for each of the kinds.
+type triesRow [8]int
+
+const triesOnce = 2 // from here on each try is in one column
 
 func (r triesRow) all() (n int) {
-	for _, x := range r {
+	for _, x := range r[triesOnce:] {
 		n += x
 	}
 	return n
+}
+
+// fits reports whether the tries that only waited can be among the others.
+func (r triesRow) fits() bool {
+	yes := r[triesOnce] + r[triesOnce+1]
+	return r[1] <= r[0] && r[1] <= r.all()-yes && r[0]-r[1] <= yes
 }
 
 // tries keeps the table. An error in it only loses a try, and nobody hears of it.
@@ -59,19 +72,24 @@ type tries struct {
 func (t *tries) add(x agent.Tried) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	name, column := triesAgents[x.Agent], 0
+	name, column := triesAgents[x.Agent], triesOnce
 	if x.Held != "" {
-		column = 2 + slices.Index(triesKinds, x.Held)
+		column = triesOnce + 2 + slices.Index(triesKinds, x.Held)
 	} else if x.Waited {
-		column = 1
+		column++
 	}
 	all, err := t.read()
-	if t.over || name == "" || x.Held != "" && column < 2 || err != nil {
+	if t.over || name == "" || x.Held != "" && column < triesOnce+2 || err != nil {
 		return
 	}
 	at := triesOf{x.At.Format(time.DateOnly), name}
 	row := all[at]
 	row[column]++
+	if x.Waiting {
+		if row[0]++; x.Held != "" {
+			row[1]++
+		}
+	}
 	all[at] = row
 	// Also not what is from after now, from a clock that was wrong: that would stay for years.
 	first, last := x.At.AddDate(0, 0, 1-triesDays).Format(time.DateOnly), x.At.AddDate(0, 0, 1).Format(time.DateOnly)
@@ -128,7 +146,7 @@ func triesRead(line string) (at triesOf, row triesRow, ok bool) {
 		n[i] = int(x)
 	}
 	row = triesRow(n[1:])
-	return triesOf{day.Format(time.DateOnly), parts[1]}, row, row.all() == n[0]
+	return triesOf{day.Format(time.DateOnly), parts[1]}, row, row.all() == n[0] && row.fits()
 }
 
 func triesText(all map[triesOf]triesRow) string {
@@ -136,7 +154,7 @@ func triesText(all map[triesOf]triesRow) string {
 	b.WriteString(triesHead)
 	for _, k := range slices.SortedFunc(maps.Keys(all), func(a, b triesOf) int { return strings.Compare(a.day+a.agent, b.day+b.agent) }) {
 		r := all[k]
-		fmt.Fprintf(&b, triesLine, k.day, k.agent, r.all(), r[0], r[1], r[2], r[3], r[4], r[5])
+		fmt.Fprintf(&b, triesLine, k.day, k.agent, r.all(), r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7])
 	}
 	return b.String()
 }

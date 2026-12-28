@@ -2,14 +2,17 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,6 +65,8 @@ func TestEveryReasonHasAKind(t *testing.T) {
 func TestATry(t *testing.T) {
 	summary := func(r *run) { r.now.compact = true }
 	tool := func(r *run) { r.under = []request{{}} }
+	person := func(r *run) { r.asks["1"] = question{} }
+	merge := func(r *run) { r.under, r.asks["1"] = []request{{}}, question{done: make(chan Said)} } // a no has more to do than say so
 	question := func(r *run) { r.asks["1"] = question{done: make(chan Said), within: true} }
 	stop := func(r *run) { r.halted = true }
 	free := func(r *run) {
@@ -81,6 +86,15 @@ func TestATry(t *testing.T) {
 			held   string
 			took   time.Duration
 		}{
+			"it waits for a person": {at: person},
+			"it waits, with a command": {at: func(r *run) {
+				person(r)
+				r.pause.steps = map[string]*step{"2": {id: "2", tool: "Bash", state: stepGoes}}
+			}},
+			"a question about a merge":      {merge, nil, true, TryQuestion, 15 * time.Second},
+			"a merge that gets its answer":  {merge, []then{{time.Second, free}}, true, "", time.Second},
+			"a yes, and then a tool":        {merge, []then{{time.Second, func(r *run) { free(r); tool(r) }}}, true, TryTool, 15 * time.Second},
+			"a summary, and then a merge":   {summary, []then{{time.Second, func(r *run) { free(r); merge(r) }}}, true, TryQuestion, 15 * time.Second},
 			"quiet":                         {took: 0},
 			"a summary that ends in time":   {summary, []then{{14 * time.Second, free}}, true, "", 14 * time.Second},
 			"a summary that ends too late":  {summary, []then{{16 * time.Second, free}}, true, TrySummary, 15 * time.Second},
@@ -102,9 +116,9 @@ func TestATry(t *testing.T) {
 					for _, x := range c.then {
 						time.AfterFunc(x.after, func() { r.set(func() { x.do(r) }) })
 					}
-					n := 0
+					n, waiting := 0, slices.Contains([]string{"it waits for a person", "a question about a merge", "a merge that gets its answer", "a yes, and then a tool"}, name)
 					r.try(t.Context(), anyone, func(got Tried) {
-						if n++; got != (Tried{At: began, Agent: kind, Waited: c.waited, Held: c.held}) {
+						if n++; got != (Tried{At: began, Agent: kind, Waiting: waiting, Waited: c.waited, Held: c.held}) {
 							t.Errorf("%+v", got)
 						}
 					})
@@ -138,7 +152,7 @@ func TestWhatIsNoTry(t *testing.T) {
 					c.set(r)
 				}
 				r.try(t.Context(), func(string) bool { n++; return c.may == nil || c.may(n) }, func(got Tried) { t.Errorf("%+v", got) })
-				if _, _, seen := r.glance(); !seen {
+				if _, ok := r.glance(); !ok {
 					t.Error("a lock is still held")
 				}
 			})
@@ -158,7 +172,7 @@ func TestWhatIsNoTry(t *testing.T) {
 }
 
 // Each moment of work has the same chance, whatever the session does: this one makes a
-// summary of a minute in each five. The other one hardly works, and the third one never.
+// summary of a minute in each five, and waits for a person in another one. The other one hardly works, and the third one never.
 func TestTheMomentsAreAnyMoment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := atWork(t, wire.Claude)
@@ -174,12 +188,17 @@ func TestTheMomentsAreAnyMoment(t *testing.T) {
 		go func() {
 			for i := 0; ctx.Err() == nil; i++ {
 				time.Sleep(time.Minute)
-				r.set(func() { r.now.compact = i%5 == 0 })
+				r.set(func() {
+					r.now.compact = i%5 == 0
+					if delete(r.asks, "1"); i%5 == 2 { // it waits for a person
+						r.asks["1"] = question{}
+					}
+				})
 				rare.set(func() { rare.turns = map[bool]int{true: 1}[i%10 == 0] })
 			}
 		}()
 		var mu sync.Mutex
-		var all, waited, held, few float64
+		var all, waited, held, waiting, few float64
 		h.TryNowAndThen(ctx, anyone, func(x Tried) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -188,6 +207,9 @@ func TestTheMomentsAreAnyMoment(t *testing.T) {
 				return
 			}
 			all++
+			if x.Waiting {
+				waiting++
+			}
 			if x.Waited {
 				waited++
 			}
@@ -202,6 +224,7 @@ func TestTheMomentsAreAnyMoment(t *testing.T) {
 			"tries for each ten minutes":              {all / (6 * hours), 0.85, 1.15},
 			"tries of the one that works a tenth":     {few / (6 * hours), 0.05, 0.15},
 			"share that was not quiet at once":        {waited / all, 0.14, 0.26},
+			"share that began while it waited":        {waiting / all, 0.14, 0.26},
 			"share that was not quiet for 15 seconds": {held / all, 0.10, 0.20},
 		} {
 			if x[0] < x[1] || x[0] > x[2] {
@@ -211,17 +234,103 @@ func TestTheMomentsAreAnyMoment(t *testing.T) {
 	})
 }
 
+// A session only waits if nothing runs beside the question, as the agents really tell it.
+func TestWhenASessionOnlyWaits(t *testing.T) {
+	item := func(id string) string {
+		return fmt.Sprintf(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":%q,"command":"ask it"}}}`, id)
+	}
+	const ask, look = `{"command":"ask it"}`, `{"prompt":"look"}`
+	by := func(l string) string {
+		return strings.NewReplacer(`"input":{"tool_name"`, `"input":{"agent_id":"a","tool_name"`, `"subtype":"can_use_tool"`, `"subtype":"can_use_tool","agent_id":"a"`).Replace(l)
+	}
+	began := func(id string) string { return use(id, "Agent", look) }
+	helper := func(id, use, behind string) []string {
+		return []string{began(use), hooked(use, "Agent", look), mayI(use, "Agent", look),
+			fmt.Sprintf(`{"type":"system","subtype":"task_started","task_id":%q,"tool_use_id":%q,"task_type":"local_agent","description":"look","is_backgrounded":%s}`, id, use, behind)}
+	}
+	asks := []string{by(hooked("3", "Bash", ask)), by(mayI("3", "Bash", ask))}
+	for name, c := range map[string]struct {
+		kind  string
+		lines []string
+		want  bool
+	}{
+		"nothing asked":                {wire.Claude, nil, false},
+		"a question":                   {wire.Claude, []string{use("1", "Bash", ask), hooked("1", "Bash", ask), mayI("1", "Bash", ask)}, true},
+		"with a command":               {wire.Claude, []string{use("2", "Bash", makeIt), hooked("2", "Bash", makeIt), mayI("2", "Bash", makeIt), use("1", "Bash", ask), hooked("1", "Bash", ask), mayI("1", "Bash", ask)}, false},
+		"a helper asks":                {wire.Claude, slices.Concat(helper("a", "1", "false"), asks), true},
+		"a helper asks, another works": {wire.Claude, slices.Concat(helper("a", "1", "false"), helper("b", "2", "false"), asks), false},
+		"a helper in the background":   {wire.Claude, slices.Concat(helper("a", "1", "true"), asks), false},
+		"a command in the background": {wire.Claude, []string{use("2", "Bash", makeIt), hooked("2", "Bash", makeIt), mayI("2", "Bash", makeIt),
+			`{"type":"system","subtype":"task_started","task_id":"c","tool_use_id":"2","task_type":"local_bash","description":"make it","is_backgrounded":true}`, result("2"),
+			use("1", "Bash", ask), hooked("1", "Bash", ask), mayI("1", "Bash", ask)}, false},
+		"codex: a question":            {wire.OpenAI, []string{item("i1"), wants(wire.OpenAI, 1, "ask it")}, true},
+		"codex: a question, two steps": {wire.OpenAI, []string{item("i2"), item("i1"), wants(wire.OpenAI, 1, "ask it")}, false},
+	} {
+		x := newHeld(t, c.kind, wire.Asks)
+		x.r.feed = &feed{}
+		x.h.Decide = func(_ string, a Action) string {
+			return map[bool]string{true: wire.Asks, false: wire.Yes}[strings.Contains(a.Command, "ask")]
+		}
+		x.says(c.lines...)
+		if got, ok := x.r.glance(); !ok || got.waiting != c.want || !got.works {
+			t.Errorf("%s: %+v, %v; %d questions", name, got, ok, len(x.r.asks))
+		}
+	}
+	both(t, func(t *testing.T, kind string) { // tools of Workmate
+		for name, c := range map[string]struct {
+			no    string
+			tools int
+			run   bool // the last one does something
+			why   string
+		}{"a push": {no: "refused", tools: 1}, "a merge": {tools: 1, why: notWords}, "with a tool that runs": {"refused", 2, true, notTool}} {
+			p, more := partedOf(t, kind), make(chan struct{})
+			var n atomic.Int32
+			h := p.h
+			h.Call = func(session, _ string, _ json.RawMessage) Reply {
+				if int(n.Add(1)) == c.tools && c.run {
+					<-more
+				} else {
+					h.AnsweredOr(session, wire.Event{Tool: "Merge"}, c.no)
+				}
+				return Reply{Text: "done"}
+			}
+			for i := range c.tools {
+				if id := fmt.Sprint(i + 5); kind != wire.OpenAI { // Codex says it in one line
+					p.tape.says(use(id, ownTools+"push", "{}") + "\n" + mayI(id, ownTools+"push", "{}") + "\n")
+				}
+				p.tape.says(pushes(kind, i+5) + "\n")
+			}
+			asked := c.tools
+			if c.run {
+				asked--
+			}
+			p.until("all began", func(r *run) bool { return int(n.Load()) == c.tools && len(r.asks) == asked })
+			p.until(name, func(r *run) bool { return r.quiet() == c.why })
+			p.run().set(func() {
+				if got := p.run().onlyWaits(); got == c.run {
+					t.Errorf("%s: %v", name, got)
+				}
+			})
+			close(more)
+			for _, id := range p.asks {
+				h.Answer("s", id, false, true)
+			}
+			p.settle()
+		}
+	})
+}
+
 // A look never stands in line for a lock, and keeps none.
 func TestALookWaitsForNobody(t *testing.T) {
 	r := atWork(t, wire.Claude)
 	for name, l := range map[string]sync.Locker{"work": &r.work, "the host": &r.host.mu, "the session": &r.mu} {
 		l.Lock()
-		if _, _, seen := r.glance(); seen { // it would never come back if it waited
+		if _, ok := r.glance(); ok { // it would never come back if it waited
 			t.Errorf("%s: it looked without the lock", name)
 		}
 		l.Unlock()
-		if why, works, seen := r.glance(); why != "" || !works || !seen {
-			t.Errorf("%s: %q, %v, %v", name, why, works, seen)
+		if x, ok := r.glance(); x != (sight{works: true}) || !ok {
+			t.Errorf("%s: %+v, %v", name, x, ok)
 		}
 	}
 	synctest.Test(t, func(t *testing.T) { // a line that takes long is no answer yet
@@ -262,7 +371,7 @@ func TestLookingChangesNothing(t *testing.T) {
 					case <-time.After(20 * time.Microsecond):
 					}
 					if r := more.run(); r != nil {
-						if _, _, seen := r.glance(); seen {
+						if _, ok := r.glance(); ok {
 							n++
 						}
 					}
