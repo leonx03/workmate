@@ -30,13 +30,13 @@ func TestTheHolderIsBuiltFirst(t *testing.T) {
 			text = after
 		}
 	}
-	checks, readme := in(".github/workflows/build.yml"), in("README.md")
+	checks, script, readme := in(".github/workflows/build.yml"), in("check/build.sh"), in("README.md")
 	order("the README", readme, "| Windows, in PowerShell | `"+makes+"; $env:"+builds+"; go build ")
 	_, windows, _ := strings.Cut(checks, "\n  windows-build:\n")
-	order("the build for Windows", windows, "\n          "+makes+"\n          "+builds+" go build ", "-o bin/workmate.exe ./cmd/workmate",
-		"\n          go run ./internal/packed/make bin/workmate.exe",
-		"\n          "+carries+"=1 go test ", "-run '^TestTheHolderInThisBuild$' -v ./cmd/workmate\n", "actions/upload-artifact")
-	if n := strings.Count(checks, makes); n != 1 {
+	order("the script", script, "\nwindows)\n", "\n  "+makes+"\n  "+builds+" go build ", `-o "$out/workmate.exe" ./cmd/workmate`,
+		"\n  go run ./internal/packed/make \"$out/workmate.exe\"\n", "\n  ;;\n")
+	order("the build for Windows", windows, "\n          sh check/build.sh windows\n          "+carries+"=1 go test ", "-run '^TestTheHolderInThisBuild$' -v ./cmd/workmate\n", "actions/upload-artifact")
+	if n := strings.Count(checks+script+in(".github/workflows/release.yml"), makes); n != 1 {
 		t.Errorf("the checks make the holder in %d places", n)
 	}
 }

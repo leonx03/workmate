@@ -1394,7 +1394,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 39.7 MB, measured on 28 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 39.8 MB, measured on 28 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
@@ -1403,7 +1403,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
 
-The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: the checks, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
+The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |
@@ -1666,6 +1666,26 @@ A release has one small file, `release.signed`: a line with its form, the name o
 - **An own build** has no number. It is offered a release only if the commit of that is newer than its own, which Go writes in the program (`vcs.time`). One that does not know its time is offered nothing.
 - **The keys and the address are fixed in the program.** Only a build can give others, with `-X`, for a test. There is no setting and no variable in the environment for them, and only `127.0.0.1` may be without https.
 - **The form stays readable** for apps that people have. A list may get more fields. Another form gets a file of its own beside this one.
+
+### The draft of a release
+
+GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft is no release: only who may write in the repository sees it, and no app takes anything of it, because nobody signed it yet. It is not published by itself.
+
+| Step | What happens |
+| --- | --- |
+| Look | It stops if the checks of the newest commit of `main` are not green, if nothing changed for people since the last release, or if there is a draft of that commit already. It tries at five hours of the night, because `main` can still be busy. With the button at GitHub a person asks for one at once |
+| Build | `check/build.sh` builds all programs and the image, as in the checks, now with the name of the release in them |
+| List | `internal/release/make` packs the programs, and writes the list with the size and the SHA-256 of each |
+| Draft | GitHub attests each file: which workflow made it, from which commit. Then the new draft is made, and after that the one of before is deleted |
+
+- **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`.
+- **What is new** comes from the titles of the merged pull requests since the last release: `feat` is new, `fix` is repaired, the rest is left out. A line `News: ...` in the text of a pull request takes the place of its title, also for another kind, and `News: none` leaves it out. At most 50 lines of each, and 160 letters a line. The news of up to 19 releases before it come from the list of the last one, if that is signed with a key that this version trusts. The oldest are left out if the list would be too large.
+- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page of the draft it shows as it was typed, and calls nobody.
+- **The files**: `workmate.exe` and `workmate` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
+- **Few hands.** The workflow uses only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files on and to attest them. Each action stands there by its full commit, nothing comes from npm, and it takes no kept files of the checks, because those run programs from npm. Only the last job may write, and that one runs no code of this repository. It never runs for a pull request. A test looks at all of this.
+- **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. If the name was released meanwhile, no draft is made.
+- **The name has to arrive.** A wrong name would count as an own build without a word, and so would a name that the linker left out. So `check/build.sh` refuses a wrong one, and looks in the app and in the server, also in the image, whether the name is there. An ordinary build has none.
+- **The checks make a release too**, of the programs that they built, and prove it with a key that is made in that run. What only `main` can show is the attesting and the draft itself.
 
 ### The update button
 

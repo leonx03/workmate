@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -29,6 +30,9 @@ func late(make func() http.Handler) http.Handler {
 func measure(started time.Time, ui *application.App) {
 	go func() {
 		<-usable
+		if server.Release != "" {
+			fmt.Println("release", server.Release)
+		}
 		fmt.Printf("usable after %d ms\n", time.Since(started).Milliseconds())
 		time.Sleep(5 * time.Second) // time to read the memory from outside
 		ui.Quit()
