@@ -70,6 +70,9 @@ func (a *App) failed(err error) {
 	case cfg.Home == HomeAsk:
 		return // there is nothing to reach yet
 	case cfg.Home == HomeHere:
+		if errors.Is(err, errNotOpen) {
+			return // connect tries to open it, and knows why that does not work
+		}
 		text = causeHere(err)
 	default:
 		if a.opt.Network != nil {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -160,5 +162,27 @@ func TestAQuestionThatNobodyAnswered(t *testing.T) {
 	}
 	if got, answered := h.Answered("another", wire.Event{Tool: "Leave"}); got.OK || answered {
 		t.Error("a session without an agent answered")
+	}
+}
+
+// The page says which programs still have to be installed.
+func TestLacks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+	h := &Host{}
+	if got := h.Lacks(); !slices.Equal(got, []string{"claude", "codex"}) {
+		t.Errorf("without any: %q", got)
+	}
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bin := filepath.Join(home, ".local", "bin")
+	os.MkdirAll(bin, 0o700)
+	os.WriteFile(filepath.Join(bin, name), []byte("x"), 0o700)
+	if got := h.Lacks(); !slices.Equal(got, []string{"codex"}) {
+		t.Errorf("with Claude Code: %q", got)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,13 +81,28 @@ func (a *App) home() string {
 		}
 		return HomeServer
 	}
-	if _, err := os.Stat(filepath.Join(a.dataDir(), "sessions")); err == nil {
+	if a.hasData() {
 		return HomeHere
 	}
 	if a.cfg.Key == "" && a.opt.Ask {
 		return HomeAsk
 	}
 	return HomeServer
+}
+
+// hasData reports whether there is work in the data folder. If that is there and cannot
+// be followed or read, such as a link to a disk that is not connected, nobody knows. Then
+// it counts as work, so that the window says what is wrong and nothing else is chosen.
+func (a *App) hasData() bool {
+	_, err := os.Stat(filepath.Join(a.dataDir(), "sessions"))
+	if err == nil {
+		return true
+	}
+	if st, err := os.Lstat(a.dataDir()); err != nil || st.Mode().IsRegular() {
+		return false
+	}
+	_, unread := os.ReadDir(a.dataDir())
+	return unread != nil || !errors.Is(err, os.ErrNotExist)
 }
 
 // host is the name by which this app asks its server.
@@ -142,7 +158,23 @@ func (a *App) fromWindow(r *http.Request) (*http.Response, error) {
 	if via == nil {
 		via = http.DefaultTransport
 	}
-	return via.RoundTrip(r)
+	resp, err := via.RoundTrip(r)
+	if err == nil && resp.StatusCode == http.StatusForbidden && a.Config().Home == HomeHere {
+		resp.Body.Close() // the server says to use a phone, and there is none
+		resp.Body, resp.ContentLength = io.NopCloser(strings.NewReader(whyGuarded)), int64(len(whyGuarded))
+		resp.Header.Del("Content-Length")
+	}
+	return resp, err
+}
+
+const whyGuarded = "a session uses this computer now and could press this itself; stop it first"
+
+// guardedText says why the window changes nothing now, and where a person still can.
+func (a *App) guardedText(elsewhere string) string {
+	if a.Config().Home == HomeHere {
+		return whyGuarded
+	}
+	return "a session uses this computer now and could press this itself; " + elsewhere
 }
 
 // openHome opens the server inside this app, if it is not open yet.
@@ -181,7 +213,7 @@ func serverName(name string) (string, error) {
 
 var (
 	errLinked    = errors.New("this computer was linked to a server already, so its work is there")
-	errHasWork   = errors.New("there is work on this computer already: a session, a note, a shared file or a step that waits. It cannot move to a server yet")
+	errHasWork   = errors.New("there is work on this computer already: a session, a note, a shared file or a step that waits. So it stays here")
 	errKeepsHere = errors.New("this Workmate keeps its work on this computer, and uses no server")
 )
 
@@ -208,22 +240,58 @@ func (a *App) SetHome(to, name string) error {
 		return a.toServer(name)
 	case cfg.Home == to:
 		return nil
-	case cfg.Home == HomeServer && cfg.Cut != nil:
+	case cfg.Home == HomeServer && a.wasLinked(cfg):
 		return errLinked
 	case cfg.Home == HomeHere:
 		if err := a.leaveHere(); err != nil {
 			return err
 		}
 	}
+	late := false
 	err = a.change(func(c *Config) {
+		if late = c.Home == HomeServer && c.Cut != nil; late { // somebody let it in just now
+			return
+		}
 		if c.Home, c.Cut, c.Pending = to, nil, nil; to == HomeServer { // those belong to one server
 			c.Server = name
 		}
 	})
+	if late {
+		return errLinked
+	}
 	if err == nil {
 		a.afresh()
 	}
 	return err
+}
+
+// wasLinked reports whether this computer was ever let in by its server. Then there can
+// be work of it.
+func (a *App) wasLinked(cfg Config) bool { return cfg.Cut != nil || a.LinkState() == Linked }
+
+// canChoose reports whether the choice can change now. The page goes by it, and SetHome looks
+// for itself.
+func (a *App) canChoose() bool {
+	if !a.opt.Ask {
+		return false
+	}
+	switch cfg := a.Config(); cfg.Home {
+	case HomeHere:
+		h := a.homes.get()
+		return h != nil && h.Empty() && a.outbox.told()
+	case HomeServer:
+		return !a.wasLinked(cfg)
+	}
+	return true
+}
+
+// homeState is what the page has to know of the choice.
+func (a *App) homeState(into map[string]any) {
+	home := a.Config().Home
+	into["home"], into["again"] = home, a.canChoose()
+	if home == HomeHere {
+		into["data"], into["lacks"] = a.dataDir(), a.opt.Agent.Lacks()
+	}
 }
 
 // leaveHere closes the server inside this app if there is nothing in it. If something

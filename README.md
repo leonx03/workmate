@@ -2,7 +2,7 @@
 
 One place for your AI sessions, on every device and with every model.
 
-Start a session on one computer, follow it on your phone and go on with it on another computer, with Claude, ChatGPT or a model you run yourself. You run Workmate yourself: your sessions stay on your own server.
+Start a session with Claude, ChatGPT or a model you run yourself, in the folders of your computer. With a server of your own you follow it on your phone and go on with it on another computer. You run Workmate yourself: your sessions stay on your own computer or server.
 
 **Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, directly on the computer or, if you choose that for a session, in a sandbox, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
 
@@ -16,12 +16,26 @@ Start a session on one computer, follow it on your phone and go on with it on an
 
 | | What it is | For |
 | --- | --- | --- |
-| `workmate` | The app: the screen, linked folders and the part that starts agents. It can be the server too | Computers you work on |
-| `workmate-server` | Only the server, without a window | A container or a computer that is always on |
+| `workmate` | The app: the screen, linked folders and the part that starts agents. It can keep the sessions itself | Computers you work on |
+| `workmate-server` | Only the server, without a window | A container or a computer that is always on, for a phone or more computers |
 
 ## Try it
 
-You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and on the computer that does the work [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
+### On one computer
+
+You need the app, and [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
+
+**The app does not offer this choice yet.** The pages are built and tested, and a next version switches them on. Until then, use it [with a server](#with-a-server).
+
+1. **Where.** Start `workmate` and choose **Work here**. Your sessions, notes and shared files stay on this computer.
+2. **Folder.** Choose one folder for all your work.
+3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with own models.
+
+There is no copy of your sessions anywhere else. **Settings** says where they are, under **Where your work is kept**.
+
+### With a server
+
+For a phone, or for more than one computer. You need [Tailscale](https://tailscale.com) (a free account is enough), Docker for the server, and on the computer that does the work [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
 1. **Server.** In this folder: `docker compose up --build -d`, then `docker compose logs`. Open the link you see there and sign in.
 2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone. As an app, without an address bar: see [Install it on a phone](#install-it-on-a-phone).
@@ -32,6 +46,8 @@ You need [Tailscale](https://tailscale.com) (a free account is enough), Docker f
 7. **Sandbox**, only if you want it. It is an option for a session, or for all new sessions in a folder. It needs Docker on that computer, and once per account a second sign-in: in **Settings**, under **Sandbox**, choose **Sign in for the sandbox**. Making it takes some minutes, the first time that you use it.
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
+
+### Get the app
 
 The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go:
 
