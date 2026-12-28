@@ -771,7 +771,7 @@ A session is in one group, by who or what has to do something now, and that give
 
 | Group | What is in it |
 | --- | --- |
-| **Waiting for human** | The agent asks something, stopped with an error, or gives no sign of life. Or a pull request needs you: changes requested, failed checks, a review, or merging |
+| **Waiting for human** | The agent asks something, or [its desktop does](#who-needs-a-person). Or it stopped with an error, or gives no sign of life. Or a pull request needs you: changes requested, failed checks, a review, or merging |
 | **Waiting for CI** | The checks of a pull request are running, or it goes in by itself once they are green, and nothing else needs you. So is the coordinator or manager that asked for that |
 | **Waiting for agent** | You sent a message, and no agent works on it yet or any more, because the computer is not reachable. Or it waits for a [usage limit](#a-usage-limit) and goes on by itself soon |
 | **In progress** | The agent is at work |
