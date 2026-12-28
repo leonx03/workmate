@@ -2802,7 +2802,7 @@ const states = {
     await says(p, '.hub', on === 'phone' ? 'Do that once on desktop.' : 'Run “gh auth login” once in a terminal'); await press('Cancel')(p); if (!await begin(p).isEnabled()) throw new Error('without a sign-in nothing starts');
     await p.getByRole('button', {name: 'From GitHub'}).click(); await p.getByRole('button', {name: 'Look again'}).waitFor();
   }},
-  'new-git-nosign-alone': {app: true, at: newIn(clients), data: onlyHere(github({signed: false})), act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'This computer is not signed in to GitHub'); await noServer(p) }},
+  'new-git-nosign-alone': {app: true, at: newIn(clients), data: onlyHere(github({signed: false})), act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await p.getByRole('button', {name: 'Look again'}).waitFor(); await says(p, '.hub', 'This computer is not signed in to GitHub'); await noServer(p) }},
   'new-git-alone': {app: true, at: newIn(clients), data: onlyHere(github({part: true, more: true})), act: async p => { await fromGit(p); await noServer(p); await p.getByRole('button', {name: 'Choose harbour-lane/tide-table'}).click(); await noServer(p); await p.getByRole('button', {name: 'Another one'}).click(); await p.getByRole('button', {name: 'New repository'}).click(); await noServer(p) }},
   // What is chosen says where it comes, and stays there after another folder, going back, and loading again.
   'new-git-chosen': {at: newIn(clients), both: true, data: github(), act: async p => {
