@@ -97,9 +97,11 @@ type agent struct {
 	busy       bool // a message is going in
 	full       bool // nothing more can go in
 
-	broke  string // why the holder ended it
-	exit   *Exit  // after all that it said is here
-	told   bool   // and the app that has it knows
+	out    io.Closer // where it writes
+	most   uint64    // once it was ended, the output is kept up to here
+	broke  string    // why the holder ended it
+	exit   *Exit     // after all that it said is here
+	told   bool      // and the app that has it knows
 	killed bool
 }
 
@@ -523,7 +525,8 @@ func (s *server) begin(a *agent, c Command) (out io.Reader, err error) {
 	if a.in, err = a.cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
-	if out, err = a.cmd.StdoutPipe(); err != nil {
+	said, err := a.cmd.StdoutPipe()
+	if err != nil {
 		return nil, err
 	}
 	if err := a.cmd.Start(); err != nil {
@@ -533,6 +536,7 @@ func (s *server) begin(a *agent, c Command) (out io.Reader, err error) {
 	job, err := confine(pid, s.sessions, c.Memory)
 	if err == nil {
 		s.mu.Lock()
+		a.out = said
 		if a.job = job; a.killed {
 			err = errEnded
 		}
@@ -546,7 +550,7 @@ func (s *server) begin(a *agent, c Command) (out io.Reader, err error) {
 		a.cmd.Wait()
 		return nil, err
 	}
-	return out, nil
+	return said, nil
 }
 
 // confine puts an agent that does not run yet in the job object of all sessions and in one
@@ -627,6 +631,9 @@ func (s *server) hear(a *agent, out io.Reader) {
 		var n int
 		n, err = out.Read(part)
 		s.mu.Lock()
+		if a.killed && a.end >= a.most {
+			n = 0
+		}
 		if i := bytes.LastIndexByte(part[:n], '\n'); i >= 0 {
 			a.line = a.end + uint64(i) + 1
 		}
@@ -697,13 +704,19 @@ func (a *agent) doneLocked(to uint64) error {
 	return nil
 }
 
-// killLocked ends an agent and all that it started. What it said before can still be read.
+// lastTime is for reading what an agent wrote just before it was ended.
+const lastTime = time.Second
+
+// killLocked ends an agent and all that it started. What it said just before can still be
+// read. Somebody else can have the other end of its output open too, so that is closed soon.
 func (a *agent) killLocked() {
 	a.killed = true
 	if a.job != 0 { // else it does not run yet, and never will
 		windows.TerminateJobObject(a.job, 1)
 		windows.CloseHandle(a.job)
 		a.job = 0
+		a.most = a.end + piece
+		time.AfterFunc(lastTime, func() { a.out.Close() })
 	}
 	a.on.Broadcast()
 }

@@ -228,6 +228,8 @@ func playAgent(words []string) {
 			c.Start()
 		}
 		fmt.Println(os.Getpid())
+	case "shares": // tells where it writes, so that somebody else can write there too
+		fmt.Println(os.Getpid(), uintptr(windows.Stdout))
 	case "sign":
 		fmt.Printf("%q %q\n", os.Getenv("ONLY_THIS"), os.Getenv("PATH"))
 	}
@@ -1644,6 +1646,51 @@ func TestAnEndEndsAll(t *testing.T) {
 		case <-time.After(soon):
 			t.Fatal("something still waits")
 		}
+	}
+}
+
+// What an agent wrote to can still be open somewhere else after its end. Then nobody
+// keeps what comes from there, and the app hears of the end all the same.
+func TestOutputAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	k := begins(t).links(t)
+	holder := k.holder(t)
+	a := k.starts(t, "shares")
+	var pid uint32
+	var from, out windows.Handle
+	if _, err := fmt.Fscan(a, &pid, &from); err != nil {
+		t.Fatal(err)
+	}
+	p, err := windows.OpenProcess(windows.PROCESS_DUP_HANDLE, false, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(p)
+	if err := windows.DuplicateHandle(p, from, windows.CurrentProcess(), &out, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		t.Fatal(err)
+	}
+	a.Kill()
+	wrote := make(chan int, 1)
+	go func() {
+		n := 0
+		defer func() { windows.CloseHandle(out); wrote <- n }()
+		for line, end := numbered(1, "line", 0, 30_000), time.Now().Add(4*soon); time.Now().Before(end); n += len(line) {
+			if n > 200<<20 { // a fault here may not fill the computer
+				time.Sleep(10 * time.Millisecond)
+			}
+			var part uint32
+			if windows.WriteFile(out, line, &part, nil) != nil {
+				return
+			}
+		}
+	}()
+	begin := time.Now()
+	got, err := io.Copy(io.Discard, a)
+	x := a.Wait()
+	private, _ := memoryOf(t, holder)
+	t.Logf("%d MB came after the end, the app got %d KB of it and heard of the end after %v; the holder has %d MB", <-wrote>>20, got>>10, time.Since(begin), private>>20)
+	if err != nil || got > 4*piece || x.Code != 1 || time.Since(begin) > 3*soon || private > 40<<20 {
+		t.Errorf("%v, %+v", err, x)
 	}
 }
 
