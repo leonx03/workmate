@@ -244,6 +244,60 @@ func TestAMessageWaitsWhileItIsHeld(t *testing.T) {
 	}
 }
 
+// The agent can take a turn by itself while a message waits for an update. The end of that
+// turn is not the end of the message, so the session is at work once that begins.
+func TestAMessageThatWaitedCountsAfterATurnOfTheAgent(t *testing.T) {
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		t.Run(kind, func(t *testing.T) {
+			begins, ends := `{"type":"system","subtype":"init"}`, `{"type":"result"}`
+			if kind == wire.OpenAI {
+				begins, ends = `{"method":"turn/started","params":{"threadId":"t","turn":{"id":"v"}}}`, `{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}`
+			}
+			x := newHeld(t, kind, wire.Yes)
+			x.says(ends)
+			x.h.Pause()
+			if err := x.r.say(&turn{id: "m", text: "the first"}); err != nil {
+				t.Fatal(err)
+			}
+			x.says(begins, ends)
+			if x.r.turns != 1 || len(x.r.queue) != 1 {
+				t.Errorf("%d turns and %d messages while one waits", x.r.turns, len(x.r.queue))
+			}
+			x.answered()
+
+			x.h.Lift() // the update is called off
+			if got := x.answered(); !strings.Contains(got, "the first") || !x.r.begun {
+				t.Fatalf("it did not begin: %s", got)
+			}
+			if x.r.turns != 1 || !slices.Equal(x.h.Live(), []string{"s"}) || !x.h.Working("s") {
+				t.Errorf("it looks idle: %d turns, live %q", x.r.turns, x.h.Live())
+			}
+			x.h.Emit = func(_ string, ev wire.Event) {
+				if ev.Kind == wire.Ask {
+					go x.h.Answer("s", ev.ID, true, false)
+				}
+			}
+			if !x.h.Ask("s", wire.Event{Tool: "Push"}) {
+				t.Error("a tool got a no without a question")
+			}
+			if err := x.r.say(&turn{id: "n", text: "the second"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := x.answered(); strings.Contains(got, "the second") {
+				t.Errorf("a second message went into the same turn: %s", got)
+			}
+			x.says(ends)
+			if got := x.answered(); !strings.Contains(got, "the second") || x.r.turns != 1 {
+				t.Errorf("the second did not follow: %d turns, %s", x.r.turns, got)
+			}
+			x.says(ends)
+			if len(x.h.Live()) != 0 {
+				t.Error("still busy after all of it")
+			}
+		})
+	}
+}
+
 // What comes before a message is asked for when its turn begins: not for one that waits,
 // and not for what Workmate itself says in a turn or wants after it.
 func TestWhatComesBeforeAMessage(t *testing.T) {
