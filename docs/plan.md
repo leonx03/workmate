@@ -1665,6 +1665,7 @@ A release has one small file, `release.signed`: a line with its form, the name o
 - **No way back.** A release has to be higher than the one that runs, and not lower than the highest that was ever proved on that computer. That highest one itself may be looked at again, because it is proved once more before the button and before the update.
 - **An own build** has no number. It is offered a release only if the commit of that is newer than its own, which Go writes in the program (`vcs.time`). One that does not know its time is offered nothing.
 - **The keys and the address are fixed in the program.** Only a build can give others, with `-X`, for a test. There is no setting and no variable in the environment for them, and only `127.0.0.1` may be without https.
+- **No weak key.** A few public keys, such as 32 zero bytes, take signatures that anybody can make. A build with one of those, for example as a placeholder, trusts no release at all.
 - **The form stays readable** for apps that people have. A list may get more fields. Another form gets a file of its own beside this one.
 
 ### The draft of a release
@@ -1680,12 +1681,38 @@ GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft i
 
 - **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`.
 - **What is new** comes from the titles of the merged pull requests since the last release: `feat` is new, `fix` is repaired, the rest is left out. A line `News: ...` in the text of a pull request takes the place of its title, also for another kind, and `News: none` leaves it out. At most 50 lines of each, and 160 letters a line. The news of up to 19 releases before it come from the list of the last one, if that is signed with a key that this version trusts. The oldest are left out if the list would be too large.
-- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page of the draft it shows as it was typed, and calls nobody.
+- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page of the draft it shows as it was typed, and calls nobody. Its author can still change it after the merge, until the draft is made. The attestation says which workflow made the list, and nothing about these texts: the owner reads them.
 - **The files**: `workmate.exe` and `workmate` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
 - **Few hands.** The workflow uses only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files on and to attest them. Each action stands there by its full commit, nothing comes from npm, and it takes no kept files of the checks, because those run programs from npm. Only the last job may write, and that one runs no code of this repository. It never runs for a pull request. A test looks at all of this.
-- **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. If the name was released meanwhile, no draft is made.
+- **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. It never deletes a release, nor a draft with `release.signed`: that one is the owner's, who is about to release it. If the name was released meanwhile, no draft is made.
+- **Nothing half.** If an upload breaks off, the new draft is deleted and the old one stays. If GitHub does not answer a question, no draft is made.
+- **The image is built with a fixed Go**: the `Dockerfile` names the image of Go by its hash. A newer one is a change of that line.
 - **The name has to arrive.** A wrong name would count as an own build without a word, and so would a name that the linker left out. So `check/build.sh` refuses a wrong one, and looks in the app and in the server, also in the image, whether the name is there. An ordinary build has none.
 - **The checks make a release too**, of the programs that they built, and prove it with a key that is made in that run. What only `main` can show is the attesting and the draft itself.
+
+### How the owner releases
+
+**Built, and not used yet.** `workmate-release` is a program for the owner of the project, in a window of its own. It does all with `gh`, as that is signed in there. A draft becomes a release in no other way.
+
+| Step | What happens |
+| --- | --- |
+| Look | It takes the newest draft that the workflow made. It has to be newer than the newest release, and its name may not be a tag yet |
+| Check | Each file is downloaded and compared with the list. For each one, and for `release.json`, `gh attestation verify` has to prove: this repository, `release.yml` on `refs/heads/main`, the commit of the draft, and a computer of GitHub. A file more or less, or one that is half, ends it |
+| Show | The version, the commit, the files, what was the release before it, and every line of what is new that will be signed, also of older releases |
+| Password | It opens the key in memory. Three tries, and only Enter stops |
+| Sign | `release.signed` goes in the draft and is read back. Then `release.json` goes away |
+| Release | It looks at the draft once more. Only if each file is still the one that was checked, it becomes the release |
+
+- **What is signed is what was shown.** The list stays in memory from the one to the other. A line with something in it that does not show, or that turns the text around, is refused and not cleaned: else the owner reads something else than what is signed.
+- **By its number, never by its name**, because a nightly run can put another draft with the same name in its place. Then nothing is released, and it says to start again.
+- **Cut off at any moment**, the next start looks how far it was and goes on. The same key signs the same list with the same bytes, so what is there already is seen. If only `release.signed` is left in the draft, that has to be of this key. There are never two releases of one name. A test cuts it off before and after each call.
+- **Two keys**, made at the first start: one to release with, and a spare one, whose file goes to a place that the owner chooses. Each has a password of its own, of 12 letters or more. If the first one is lost, the program asks where the file of the spare one is. It makes no new ones once Workmate has keys, because the apps would refuse those.
+- **The key file** holds the key with AES-GCM under the password, through Argon2id with 256 MB and four rounds. All else in the file is protected against changes too. It is in `workmate-release` in the folder for settings of that person, never in a repository, and it never replaces a file that is there.
+- **The password** is typed in the window without showing. It goes nowhere else: not to `gh`, a file, an argument or the environment. So the program takes no words, and refuses if nobody can type.
+- **A key that the program does not know signs nothing.** It then shows the two public lines for `keys.go`. After they are in there, the program has to be built again.
+- **Not from a session**, in the way of [`workmate-update`](#with-sessions-at-work). That is no wall: a session directly on the computer has the rights of the person. The password is what it does not have.
+- **None of it is in the app.** That shares the package `internal/release`, and `check/build.sh` looks whether this part stayed out.
+- **What is left:** the program is as good as the computer and the copy of the source from which it was built, and `gh` is trusted for what it says about an attestation. A signature says that the owner chose this version, not that it is good.
 
 ### The update button
 

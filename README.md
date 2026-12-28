@@ -54,7 +54,7 @@ The app is not released yet. Take it from the latest [build of `main` that succe
 | Windows, in PowerShell | `go generate ./cmd/workmate; $env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
 | Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
 
-`sh check/build.sh windows` and `sh check/build.sh linux` do the same with `workmate-update` beside it, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
+`sh check/build.sh windows` and `sh check/build.sh linux` do the same with `workmate-update` and [`workmate-release`](#release-it) beside it, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
 
 To work on Workmate, `go build ./...` without tags is fine too: that program is only larger. `go generate ./cmd/workmate` makes [the program that holds agents](docs/plan.md#a-program-that-holds-agents), which the app for Windows carries. Without it the app works too, and says in its settings that it has none. Do it again after each change in `internal/holder`; `go run ./internal/packed/make workmate.exe` looks whether an app carries what the source gives now.
 
@@ -133,6 +133,19 @@ Good to know:
 - If it did not work, the page says why. In `replace.json`, `code` is what the program ended with, and `offer` is which version it was.
 
 Your conversations are never put back to an older state. The settings of the app only are if the new app never linked, and if nothing in them changed that could be a right: what you switched off meanwhile stays off.
+
+## Release it
+
+Only for the owner of the project. GitHub makes [a draft](docs/plan.md#the-draft-of-a-release) at night, if something changed for people. `workmate-release` makes it a release. It needs [`gh`](https://cli.github.com), signed in as the owner.
+
+Build it from your own copy of `main` and not from a download, because you give it a password: `go build ./cmd/workmate-release`. Put it outside the repository and start it with a double-click.
+
+- **The first time** it makes two keys. It asks for a password, a folder for the spare key, such as that of a USB stick, and a password for that one. Then it shows two public lines for `internal/release/keys.go`. When those are merged, build the program again.
+- **From then on** it shows the draft and all that is new in it, checks it, and asks for the password. After that it is released. Only Enter stops, and nothing is released.
+- **Cut off?** Start it again. It sees how far it was.
+- **The key is lost?** Start it, and type where the file of the spare key is.
+
+[How the owner releases](docs/plan.md#how-the-owner-releases) says what it checks.
 
 ## Test it
 
