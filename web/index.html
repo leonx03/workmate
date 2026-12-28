@@ -195,7 +195,9 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 .chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
 .chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
 .u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
-.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}
+/* The first start asks one thing at a time, in the middle. What stands beside it is not there yet. */
+body.first :is(#side,#sub,#threads,#pre,#upd){display:none!important}body.first main{display:flex!important}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px;overflow-wrap:anywhere}.first>.dim:first-child{margin-bottom:0}.first>.dim+h1{margin-top:4px}.first h1{outline:0}
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
 .pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
@@ -226,6 +228,7 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 .file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
+.todo{padding:14px var(--edge)}.todo .it+.it{margin-top:14px}.todo .it:first-child,.todos>.it:first-child{border:0;padding:0}#badname:not(:empty){margin-top:8px}
 </style>
 <script>
 // Light or dark is a choice of this device. It is here, and not with the rest, so
@@ -314,6 +317,13 @@ function note(text, stay) {
   if (text && !stay) noteTimer = setTimeout(() => showLink(), 6000);
 }
 const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { note(e.message) } finally { if (b) b.disabled = false } };
+
+// alone says that this Workmate keeps its work on this computer, without a server. Then
+// there is no phone and no other computer either, so no text may send somebody there.
+const alone = () => APP && app?.home === 'here', ownHome = c => alone() && c.id === me.id;
+// mayWipe says who can delete. In a window alone that is the person who sits there, but
+// not while a session has the mouse and could press it. The app looks for itself.
+const mayWipe = () => alone() ? !deskHeld() : me.mayApprove;
 
 // ---- List ----
 const computer = id => state.computers.find(c => c.id === id) || {name: 'unlinked computer', online: false, folders: [], accounts: []};
@@ -779,6 +789,7 @@ function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
   if (!state.sessions.some(inSight)) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
+  if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'todo', 'data-k': 'todo'}, ...todo)) } // else the page beside the list has them
   if (all.sites.length === 1) out.push(awayNote(all.sites[0].c)); // else the line under its name says it
   const {now, mine} = marked(all, open);
   for (const e of all.rows) {
@@ -3907,6 +3918,94 @@ async function openFleet() {
 
 // ---- Which part is shown ----
 // Each page knows from which list it was opened, for the way back.
+// ---- The first start ----
+// Only in the window, and only if its app can ask: it says so with home and again. Until
+// it is known where the work has to be, this is the whole page.
+let intro = {}; // naming: the page for a server is open; busy and wrong: by what was pressed; key: what is drawn
+const hasRoot = () => app.folders?.some(f => f.root);
+function firstPage() {
+  if (!APP || !app?.home) return '';
+  if (app.again && intro.naming) return 'name';
+  if (app.home === 'ask') return 'where';
+  if (app.home === 'server') return app.again ? 'waits' : '';
+  return !hasRoot() ? 'folder' : load('first', '') === 'account' ? 'account' : '';
+}
+function introduce(more) { intro = {...intro, ...more}; draw() }
+// tries does what somebody pressed. What goes wrong stands on the page, beside it.
+const tries = (what, f) => async () => {
+  introduce({busy: {...intro.busy, [what]: true}, wrong: {}});
+  let wrong = ''; try { wrong = await f() } catch (e) { wrong = sentence(e.message) }
+  await askApp(); introduce({busy: {...intro.busy, [what]: false}, wrong: wrong ? {[what]: wrong} : {}});
+};
+const FIRST = {
+  where: () => [step1(1), 'Where do you want to work?',
+    todoRow('On this computer', 'Your sessions, notes and shared files stay here. You need no server.', firstKey('here', 'Work here', tries('here', () => call('POST', '/app/home', {home: 'here'})), true)),
+    todoRow('With my Workmate server', 'Only if you already have one. This computer joins it, and your sessions are kept there.', firstKey('name', 'Use my server', () => introduce({naming: true, wrong: {}}))), saysWrong('here')],
+  folder: () => [step1(2), 'Where is your work?',
+    firstFolder(null, firstKey('folder', 'Choose folder', tries('folder', () => { keep('first', 'account'); return call('POST', '/app/folder/root') }), true)), saysWrong('folder'),
+    app.again ? el('div', {class: 'ops'}, firstKey('back', 'Back', tries('back', () => call('POST', '/app/home', {home: 'ask'})))) : '', saysWrong('back')],
+  account: () => {
+    const any = app.accounts.some(a => a.signedIn), lacks = app.lacks || [];
+    const one = (kind, name, about, program, called) => {
+      const own = app.accounts.filter(a => a.kind === kind), busy = intro.busy?.[kind], none = lacks.includes(program);
+      const sign = tries(kind, () => own.length ? call('POST', `/app/accounts/${own[0].id}/login`) : call('POST', '/app/accounts', {kind, name}));
+      return todoRow(name, about, own.some(a => a.signedIn) ? el('span', {class: 'st idle'}, 'Signed in') : none ? firstKey('get/' + kind, 'How to install', tries('get/' + kind, () => call('POST', '/app/install', {program}))) : firstKey(kind, busy ? 'Look in your browser…' : 'Sign in', sign, kind === 'claude' && !any),
+        none && !own.some(a => a.signedIn) ? `${called} is not installed on this computer.` : '', intro.wrong?.[kind] || intro.wrong?.['get/' + kind]);
+    };
+    const done = () => { keep('first', ''); intro = {}; view = null; go('', true) };
+    return [step1(3), 'Who does the work?', one('claude', 'Claude', 'With your Claude subscription, through Claude Code.', 'claude', 'Claude Code'), one('openai', 'ChatGPT', 'With your ChatGPT subscription, through Codex.', 'codex', 'Codex'),
+      todoRow('A model of your own', 'With the address of its server. Settings asks the rest.', firstKey('own', 'Fill in', () => { done(); adding = 'own'; go('settings'); $('main').querySelector('[aria-label="Kind of account"]')?.closest('.it').scrollIntoView({block: 'center'}) })),
+      el('div', {class: 'ops'}, firstKey('done', any ? 'Done' : 'Later, in Settings', done, any), lacks.length ? firstKey('look', 'Look again', tries('look', async () => { await askApp(); return app.lacks?.length ? 'still' : '' })) : ''),
+      intro.wrong?.look && lacks.length ? el('p', {class: 'dim sm', role: 'status'}, `${lacks.map(x => ({claude: 'Claude Code', codex: 'Codex'}[x])).join(' and ')} ${lacks.length > 1 ? 'are' : 'is'} not found yet. If you installed ${lacks.length > 1 ? 'them' : 'it'} just now, quit Workmate in its tray and open it again.`) : ''];
+  },
+  name: () => {
+    const name = el('input', {'data-k': 'server', 'aria-label': 'Name of your server', 'aria-describedby': 'badname', autocapitalize: 'none', spellcheck: 'false', oninput: () => { intro.name = name.value }, onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) connects() }}); name.value = intro.name ?? app.server;
+    const connects = tries('server', async () => {
+      intro.name = name.value.trim();
+      try { await call('POST', '/app/home', {home: 'server', name: intro.name}); intro.naming = false; intro.name = undefined } catch (e) { if (/not a server name/.test(e.message)) return 'This is not the name of a server.'; throw e }
+    });
+    return ['', 'Your Workmate server', el('div', {}, el('label', {}, el('span', {class: 'lb'}, 'Its name in your Tailscale network'), name), el('div', {class: 'bad sm', id: 'badname', role: 'alert'}, intro.wrong?.server || '')),
+      el('div', {class: 'ops'}, firstKey('server', 'Connect', connects, true), firstKey('back', 'Back', () => introduce({naming: false, name: undefined, wrong: {}})))];
+  },
+  // The bar on top would say the same, so it says nothing meanwhile.
+  waits: () => {
+    const late = whyNot(), other = firstKey('name', 'Other name', () => introduce({naming: true, wrong: {}}), true);
+    const [title, text, key] = app.login ? ['Sign in to Tailscale', 'Once, in your browser. That is how this computer reaches your server.', firstKey('login', 'Sign in', tries('login', () => call('POST', '/app/login')), true)]
+      : app.link === 'waiting' ? ['Almost there', `Open Workmate on a linked phone and choose Link for "${app.name}".`]
+      : late ? [/ is not found\./.test(late) ? 'Not found' : 'No connection yet', late.replace(' in Settings', ''), other]
+      : ['Looking for your server', `Connecting to ${app.server}…`];
+    return ['', title, el('p', {}, text), el('div', {class: 'ops'}, key || '', firstKey('back', 'Choose again', tries('back', () => call('POST', '/app/home', {home: 'ask'})))), saysWrong('login'), saysWrong('back'),
+      el('p', {class: 'dim sm'}, 'You can choose again until this computer was linked for the first time.')];
+  },
+};
+const step1 = n => el('p', {class: 'dim sm'}, `Step ${n} of 3`);
+const firstKey = (what, text, on, main) => el('button', {class: main ? 'b main' : 'b', 'data-k': what, disabled: !!intro.busy?.[what], onclick: on}, text);
+const todoRow = (name, about, key, lacks, wrong) => el('div', {class: 'it'}, el('div', {}, el('b', {}, name), el('div', {class: 'dim sm'}, about), lacks ? el('div', {class: 'bad sm'}, lacks) : '', wrong ? el('div', {class: 'bad sm', role: 'alert'}, wrong) : ''), el('div', {class: 'ops'}, key));
+const saysWrong = what => intro.wrong?.[what] ? el('p', {class: 'bad sm', role: 'alert'}, intro.wrong[what]) : '';
+// drawFirst says whether one of these pages has the window. It only draws what changed,
+// so what somebody types stays.
+function drawFirst() {
+  const page = firstPage(), was = intro.page;
+  document.body.classList.toggle('first', !!page);
+  if (!page) { if (was) { intro = {}; view = null } return false }
+  const {accounts, server, link, login, lacks, again, name} = app, key = JSON.stringify([page, intro.busy, intro.wrong, ...page === 'name' ? [] : [server, link, login, lacks, again, name, whyNot(), accounts.map(a => [a.id, a.kind, a.signedIn])]]);
+  if (intro.key === key) return true;
+  const on = document.activeElement, at = on && on !== document.body ? on.dataset.k : intro.at; // a key that is busy loses it
+  if (ses) { leaving(ses.key); ses = null }
+  Object.assign(intro, {page, key, at: was === page ? at : ''});
+  const [step, title, ...rest] = FIRST[page](), h = el('h1', {tabindex: '-1'}, title);
+  $('main').replaceChildren(el('div', {class: 'pg first'}, ...[step, h, ...rest].filter(Boolean)));
+  if (was !== page) h.focus(); else if (at) $('main').querySelector(`[data-k="${at}"]`)?.focus();
+  return true;
+}
+// stillToDo is what the first start left for later, in an app alone.
+function stillToDo() {
+  if (!alone()) return [];
+  const none = app.accounts.length && app.accounts.every(a => !a.signedIn && a.kind !== 'own' && (a.checked || a.problem));
+  return [!app.chosen && !state.sessions.length && todoRow('How agents work', 'Until you choose, sessions ask first.', el('button', {class: 'b', onclick: () => go('settings')}, 'Choose')),
+    none && todoRow('No account yet', 'A session needs one.', el('button', {class: 'b', onclick: () => { keep('first', 'account'); draw() }}, 'Sign in'))].filter(Boolean);
+}
+
 // Opening what is open already brings back what stands beside it.
 // From the archived sessions a session is opened too, but Settings are above those.
 // more is what goes along in its step in the history: see hold.
@@ -3919,8 +4018,10 @@ function upTo() {
 let begun = false; // whether the first page was drawn
 addEventListener('popstate', () => { returns = true; draw() });
 function draw() {
+let todoSaid = ''; // what is still to do, on the page without a session
   const [asked, over] = location.hash.slice(1).split('?'), v = settle(asked), changed = v !== view, was = ses, page = view;
   if (v !== asked) history.replaceState(history.state, '', '#' + v + (over ? '?' + over : '')); // an older address, without the computer
+  if (drawFirst()) return;
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.
   if (SUBS.test(v) && !PHONE.matches) { view ??= ''; given = v; choose(v, false); return go('', true) }
@@ -3954,7 +4055,7 @@ function draw() {
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
-  else if (changed || !$('main').firstChild) $('main').replaceChildren(el('div', {class: 'pg'}, el('p', {class: 'dim'}, 'Choose a session, or start a new one.')));
+  else { const todo = stillToDo(), says = todo.map(x => x.textContent).join(); if (changed || !$('main').firstChild || todoSaid !== says) { todoSaid = says; $('main').replaceChildren(el('div', {class: todo.length ? 'pg todos' : 'pg'}, ...todo, el('p', {class: 'dim'}, 'Choose a session, or start a new one.'))) } }
 }
 // anew begins with nothing chosen, also if that page is open already. Only what is typed keeps going without a folder: see meant.
 const anew = v => { fresh = {}; go(v) };
@@ -4161,7 +4262,7 @@ const on = {
     if (disks(state) !== disks(s)) asked.clear();
     state = s; keep('state', s); needs(s.sessions);
     // The rules can change on another device too.
-    const rules = JSON.stringify(computer(me.id).rights); if (APP && rules !== rulesSeen) { rulesSeen = rules; askApp() }
+    const rules = JSON.stringify(computer(me.id).rights); if (APP && (rules !== rulesSeen || alone() && !view)) { rulesSeen = rules; askApp() }
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
@@ -4254,7 +4355,7 @@ async function whoami() {
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
   if (!APP) renew(me.page);
   if (/^new/.test(view || '')) showRuns();
-  if ((setting() || view === 'notes' || mayHere()) && old !== JSON.stringify(me)) draw();
+  if ((setting() || view === 'notes' || mayHere() || alone()) && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { update = null; state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
   redrawAsks(); drawUpdate();
   showLink();
@@ -4265,13 +4366,18 @@ let appAsked = 0, appNewest = 0;
 // are not in there, and drawing again would lose what somebody typed.
 // The usage has its own place on the page, so new numbers do not draw it again.
 const appSays = () => JSON.stringify({...app, problem: null, working: null, accounts: app?.accounts?.map(a => a.signedIn && !a.runs ? {...a, limits: null, checked: null, problem: null, plan: null} : a)});
-async function askApp() { const old = appSays(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page) } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (old !== appSays() && mayHere()) draw() }
+async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page) } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
+// whyNot is why there is no connection, once that lasts. In an app alone the window still reaches
+// what it keeps while a full disk stops the work.
+const whyNot = () => app?.problem && (!online || alone()) && Date.now() - app.problem.since > 15000 ? app.problem.text : '';
 function showLink() {
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }
   if (APP && app && app.link === 'waiting') return note(`Almost there. Open Workmate on a linked phone and choose Link for "${app.name}".`, true);
+  // The first pages have no way to Settings yet, so the place stands here. The page itself says the rest.
+  if (firstPage()) return note(alone() ? whyNot().replace('Settings says where it is.', () => `It is in ${app.data}.`) : '', true);
   if (me.waiting) return note('Waiting for approval…', true);
-  if (!online && app?.problem && Date.now() - app.problem.since > 15000) return note(app.problem.text, true);
-  if (!online) return note(APP && app ? `Connecting to ${app.server}…` : 'Connecting…', true);
+  if (whyNot()) return note(whyNot(), true);
+  if (!online) return note(alone() ? 'Starting…' : APP && app ? `Connecting to ${app.server}…` : 'Connecting…', true);
   note('', true);
 }
 
@@ -4332,7 +4438,7 @@ async function comeBack() {
   }
 }
 
-if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
+if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || firstPage() || alone() && !computer(me.id).online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
 draw(); comeBack(); soundOn();
 if (!ses) connect();
 </script>
