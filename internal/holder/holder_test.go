@@ -890,7 +890,7 @@ func TestAHolderThatNobodyLinksTo(t *testing.T) {
 
 // playDial tries to link, and says how that went.
 func playDial(words []string) {
-	k, err := dial(words[0], words[1], words[2], number, 0)
+	k, err := dial(words[0], words[1], words[2], number, linkTime)
 	if err == nil {
 		fmt.Printf("linked, with %d agents\n", len(k.Held))
 		return
@@ -982,7 +982,7 @@ func TestWhoMayLink(t *testing.T) {
 		}
 	})
 	t.Run("another holder", func(t *testing.T) {
-		if _, err := dial(s.name, self, s.sessions, number, 0); err == nil || !strings.Contains(err.Error(), "another program has the pipe") {
+		if _, err := dial(s.name, self, s.sessions, number, linkTime); err == nil || !strings.Contains(err.Error(), "another program has the pipe") {
 			t.Errorf("a pipe of another file: %v", err)
 		}
 	})
@@ -1028,14 +1028,19 @@ func as(t *testing.T, token windows.Token, do func()) {
 	}
 }
 
-// reaches opens the pipe with nothing in between.
+// reaches opens the pipe with nothing in between. While the holder is still turning away
+// the one before, Windows says that it is busy, whoever asks.
 func reaches(name string, with uint32) error {
 	path, _ := windows.UTF16PtrFromString(name)
-	h, err := windows.CreateFile(path, with, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
-	if err == nil {
-		windows.CloseHandle(h)
+	for end := time.Now().Add(linkTime); ; time.Sleep(10 * time.Millisecond) {
+		h, err := windows.CreateFile(path, with, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
+		if err == nil {
+			windows.CloseHandle(h)
+		}
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) || time.Now().After(end) {
+			return err
+		}
 	}
-	return err
 }
 
 func fewerRights(t *testing.T, s at) {
@@ -1049,7 +1054,6 @@ func fewerRights(t *testing.T, s at) {
 			t.Errorf("with all rights: %v", err)
 		}
 	})
-	time.Sleep(200 * time.Millisecond) // until the holder turned that away
 
 	user, err := own.GetTokenUser()
 	if err != nil {
