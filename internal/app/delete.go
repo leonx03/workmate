@@ -243,6 +243,7 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 		if !within(path, f.Path) {
 			return false
 		}
+		f.Local = f.Local || f.OnlyFor != "" // such a yes is for the folder that was there
 		x.Rules = append(x.Rules, f)
 		return true
 	})
@@ -344,7 +345,7 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	local := rights.Local(now, x.Path) // unlinked in the meantime, so what is in it too
 	for _, f := range rights.Clone(x.Rules) {
 		if rights.Find(now, f.Path) == nil {
-			f.Root, f.Local = false, f.Local || local
+			f.Root, f.Local = false, f.Local || local || f.OnlyFor != ""
 			a.known(&f)
 			now = append(now, f)
 		}

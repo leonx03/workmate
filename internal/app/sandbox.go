@@ -463,8 +463,15 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if err != nil {
 		return err.Error(), false
 	}
+	at := []string{w.Folder, p.folder} // these have a say about it; another copy of the session has not
+	if len(w.Copies) > 0 {
+		at = append(at, filepath.Dir(p.folder))
+	}
+	if err := a.settleOpened(ctx, at...); err != nil {
+		return err.Error(), false
+	}
 	if p.level() == wire.No {
-		return "Pushing is not allowed in this folder.", false
+		return "Pushing is not allowed in this folder." + a.wasOnly(at...), false
 	}
 	if err := a.bring(ctx, session); err != nil {
 		return err.Error(), false
@@ -483,16 +490,22 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 	if origin == "" {
 		return "This repository has no origin to push to.", false
 	}
+	if err := a.leadsOnly(ctx, p.folder, at...); err != nil { // nobody is asked for what cannot be
+		return err.Error(), false
+	}
 	if p.level() == wire.Asks && !a.auto(a.works.get(session)) {
 		if _, no := a.asksOr(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
 			Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}, "The user did not approve this push."); no != "" {
 			return no, false
 		}
 	}
+	if err := a.settleOpened(ctx, at...); err != nil { // a person can take a while
+		return err.Error(), false
+	}
 	if now, err := git.Commit(ctx, p.folder, "refs/heads/"+p.branch); err != nil || now != commit || p.level() == wire.No {
 		return "This changed in the meantime. Try again.", false
 	}
-	out, err := git.Push(ctx, p.folder, p.branch, a.opt.GitHub.SignIn(ctx))
+	out, err := a.pushTo(ctx, p.folder, p.branch, at...)
 	if err != nil {
 		return err.Error(), false
 	}

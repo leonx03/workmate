@@ -305,6 +305,48 @@ func TestCreateFromAFolderWithoutGit(t *testing.T) {
 	}
 }
 
+// In a folder that is unlinked itself, only this one opens, and only for the repository
+// that was made. Whatever breaks off before, it is closed.
+func TestCreateInAnUnlinkedFolder(t *testing.T) {
+	a, home := newApp(t)
+	m := withMadeUp(t, a, home)
+	root, dir := open(t, a, home)
+	beside := folder(t, root, "diary")
+	let(t, a, wire.Change{Folder: root, What: wire.Local, To: wire.Yes})
+	write(t, "soup", dir, "soup.md")
+	was := asText(a.Config().Folders, dir)
+	x := see(t, a, dir, "")
+	q := Publish{Path: dir, Owner: "me", Name: "recipes", Mark: x.Mark, Take: ticks(x)}
+	stays := func(when string) {
+		t.Helper()
+		if now := asText(a.Config().Folders, dir); now != was || !shutFor(a, root, beside) {
+			t.Errorf("%s: the folders around it changed:\n%s\n%s", when, was, now)
+		}
+	}
+	m.refuse = 403
+	if err := a.sendAll(t, q); err == nil || !shutFor(a, dir) {
+		t.Error("GitHub refuses, and it opened: ", err)
+	}
+	stays("GitHub refuses")
+	m.refuse = 0
+	m.before = func(what string) {
+		if strings.HasPrefix(what, "POST") && !shutFor(a, root, dir, beside) {
+			t.Error("open while it is on its way")
+		}
+	}
+	if x = see(t, a, dir, ""); x.Problem != "" {
+		t.Fatal(x.Problem)
+	}
+	q.Mark, q.Take = x.Mark, ticks(x)
+	if err := a.sendAll(t, q); err != nil {
+		t.Fatal(err)
+	}
+	if f := rights.Find(a.Config().Folders, dir); f == nil || f.OnlyFor != "me/recipes" || pushes(a, dir) != wire.Yes {
+		t.Errorf("%+v", f)
+	}
+	stays("it is sent")
+}
+
 func TestCreateFromARepository(t *testing.T) {
 	a, home := newApp(t)
 	m := withMadeUp(t, a, home, "me/taken")

@@ -201,7 +201,7 @@ func (a *App) LinkGit(ctx context.Context, path, repo string) (fit string, err e
 	if err := a.pointTo(ctx, path, repo, url, got.Heads, got.Head); err != nil {
 		return "", err
 	}
-	return fitLinked, a.openFor(path, path+": linked to "+repo+" on GitHub")
+	return fitLinked, a.openFor(path, repo, path+": linked to "+repo+" on GitHub")
 }
 
 // pointTo makes origin lead to a repository. What it was before is written down
@@ -310,7 +310,10 @@ func (a *App) closeFor(path string) error {
 // openFor is the last step: the folder is linked, and the ones in it that were
 // closed for this are as they were. It looks and opens in one go, so nobody can
 // unlink something in between.
-func (a *App) openFor(path, text string) error {
+//
+// In a folder that is unlinked itself, it is open for this one repository and no
+// other one, and only if it leads there and nowhere else. All around it stays as it is.
+func (a *App) openFor(path, repo, text string) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	if err := a.stillOpen(path); err != nil {
@@ -325,14 +328,18 @@ func (a *App) openFor(path, text string) error {
 		changes = append(changes, wire.Change{Folder: path, What: wire.Link, To: wire.Yes})
 	}
 	changes = append(changes, wire.Change{Folder: path, What: wire.Local, To: wire.No})
+	held := rights.Held(rights.Outer(cfg.Folders, path)) // then nothing in it opens for all of GitHub either
 	for _, p := range inner {
-		if rights.Find(cfg.Folders, p) != nil {
+		if f := rights.Find(cfg.Folders, p); f != nil && (f.OnlyFor == "" && !held || f.OnlyFor != "" && a.leadsStill(context.Background(), cfg.Folders, f) == nil) {
 			changes = append(changes, wire.Change{Folder: p, What: wire.Local, To: wire.No})
 		}
 	}
-	now, says, _, err := a.planned(changes, true)
+	now, _, _, err := a.planned(changes, true)
 	if err == nil {
-		err = a.replace(cfg.Name, "", now, append([]string{text}, says...))
+		now, err = a.onlyTo(now, path, repo)
+	}
+	if err == nil {
+		err = a.replace(cfg.Name, "", now, append([]string{text}, rights.Describe(cfg.Folders, now, a.accountName)...))
 	}
 	if err == nil {
 		a.sends.mu.Lock()
@@ -356,6 +363,8 @@ func (a *App) sorts(path string) git.Sorts {
 		// The rules that count there, in whatever capitals the history names it.
 		if f := rights.Around(list, p); f != nil && f.Local && f.Path != path && within(path, f.Path) && !slices.Contains(inner, f.Path) {
 			return "Unlinked from GitHub by rules of its own."
+		} else if f != nil && rights.IsOnly(f) && f.Path != path && within(path, f.Path) {
+			return "It is only linked to " + f.OnlyFor + "."
 		}
 		return ""
 	}}
@@ -547,7 +556,7 @@ func (a *App) sendIt(all context.Context, q Publish, repo string, there bool, g 
 	if q.Public {
 		who = "public"
 	}
-	return a.openFor(q.Path, q.Path+": sent to "+repo+" on GitHub, which is "+who)
+	return a.openFor(q.Path, repo, q.Path+": sent to "+repo+" on GitHub, which is "+who)
 }
 
 // LeaveUnsent forgets the address of a repository that nothing was sent to. The

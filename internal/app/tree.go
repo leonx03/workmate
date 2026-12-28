@@ -70,6 +70,8 @@ func (a *App) lookIn(ctx context.Context, c wire.Command) {
 		if out.Path, err = a.freeIn(c.Folder, c.Text); err == nil {
 			if err = os.Mkdir(out.Path, 0o755); errors.Is(err, fs.ErrExist) {
 				err = errTaken
+			} else if err == nil { // it can have the place of one that is gone
+				err = a.settleOpened(ctx, out.Path)
 			}
 		}
 	} else {
