@@ -720,6 +720,114 @@ func TestAnAppThatIsGoneOnlyLater(t *testing.T) {
 	}
 }
 
+// resting is the program in this process, at the moment that the sessions rest and all
+// is laid ready. What it starts gets the environment of this process, so a test that
+// uses it is not beside others.
+func (p *place) resting() *runner {
+	p.t.Helper()
+	p.t.Setenv("WORKMATE_TEST_SERVER", p.at)
+	p.open()
+	r := p.runner()
+	if err := r.begin(context.Background()); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := r.ready(context.Background()); err != nil {
+		p.t.Fatal(err)
+	}
+	r.st.Step, r.st.App = stepApp, partBegun
+	if err := r.save(); err != nil {
+		p.t.Fatal(err)
+	}
+	return r
+}
+
+func (p *place) runner() *runner {
+	r := &runner{t: quick, dir: p.set, out: io.Discard}
+	r.o = options{reach: []string{p.self, "reach", p.at}, app: p.app, fresh: p.fresh, name: "pc", settings: p.set, moved: true}
+	r.reaches()
+	return r
+}
+
+// freeSoon lets go of a file a second after that is so. Until then nothing starts it.
+func freeSoon(free func(), ok func() bool) {
+	go func() {
+		for began := time.Now(); !ok() && time.Since(began) < 20*time.Second; {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(time.Second)
+		free()
+	}()
+}
+
+// No system starts a program that something has open to write. If that is so just after
+// the app was put in place, a good update may not go back for it.
+func TestTheNewAppStartsOnceItsFileIsFree(t *testing.T) {
+	p := newPlace(t, "new")
+	r := p.resting()
+	freeSoon(writes(t, p.app+newExt), func() bool { return !is(p.app+newExt, "") })
+	if err := r.renewApp(); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := runsFrom(p.app); len(list) != 1 || !strings.HasPrefix(linked(p.at), "new-") {
+		t.Errorf("%d apps run, linked %q: %v", len(list), linked(p.at), err)
+	}
+}
+
+// The same for the old one, or no Workmate runs at the end.
+func TestTheOldAppStartsOnceItsFileIsFree(t *testing.T) {
+	p := newPlace(t, "ends")
+	r := p.resting()
+	why := r.renewApp()
+	if why == nil {
+		t.Fatal("it works")
+	}
+	freeSoon(writes(t, p.app+oldExt), func() bool { return slices.Contains(p.server().Asked, "back") }) // that is just before it starts
+	if got := r.goBack(why.Error()); got != exitBack {
+		t.Errorf("%d", got)
+	}
+	p.check("old", outcomeBack)
+}
+
+// The old app was asked to close, and is only gone after the program gave up on that.
+// Somebody has to start it again then, and never while it still runs.
+func TestTheOldAppStartsAgainOnceItIsGone(t *testing.T) {
+	p := newPlace(t, "new")
+	os.WriteFile(filepath.Join(p.at, "deaf"), nil, 0o600)
+	r := p.resting()
+	was := linked(p.at)
+	r.t.Close, r.t.End = 50*time.Millisecond, 100*time.Millisecond
+	r.ends = func(int) error { return errors.New("the system does not let it") }
+	why := r.renewApp()
+	if why == nil {
+		t.Fatal("it was ended")
+	}
+	time.AfterFunc(3*time.Second, func() {
+		list, _ := runsFrom(p.app)
+		for _, pid := range list {
+			end(pid)
+		}
+	})
+	if got := r.goBack(why.Error()); got != exitBack {
+		t.Errorf("%d", got)
+	}
+	p.check("old", outcomeBack)
+	if linked(p.at) == was {
+		t.Error("it was not started again")
+	}
+}
+
+// If a person starts the app while the program tries, it does not start a second one.
+func TestThereAreNeverTwoApps(t *testing.T) {
+	p := newPlace(t, "new")
+	r := p.resting()
+	if gone, began, err := r.start(); gone != nil || began || err != nil {
+		t.Errorf("began %v: %v", began, err)
+	}
+	if list, err := runsFrom(p.app); len(list) != 1 {
+		t.Errorf("%d apps run: %v", len(list), err)
+	}
+}
+
 func TestAFullDiskTouchesNothing(t *testing.T) {
 	p := newPlace(t, "new")
 	p.open()

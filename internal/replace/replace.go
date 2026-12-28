@@ -394,11 +394,30 @@ type runner struct {
 	person bool          // somebody is there to choose
 	leads  bool          // this update is ours, so we may call it off
 	stays  bool          // the new server does not go back
+	leaves bool          // the old app was asked to close and ended, and was not gone yet
 	busy   atomic.Bool   // something is half done, so nobody can stop it now
 
 	// ask gives workmate-server a word of an update. It gives the exit code of that,
 	// and 5 if nothing answers.
 	ask func(ctx context.Context, out io.Writer, args ...string) int
+
+	// Only a test sets these: what runs from the place of the app, and what ends it.
+	looks func() ([]int, error)
+	ends  func(pid int) error
+}
+
+func (r *runner) runs() ([]int, error) {
+	if r.looks != nil {
+		return r.looks()
+	}
+	return runsFrom(r.st.Place)
+}
+
+func (r *runner) end(pid int) error {
+	if r.ends != nil {
+		return r.ends(pid)
+	}
+	return end(pid)
 }
 
 func (r *runner) say(format string, a ...any) {
@@ -897,7 +916,7 @@ func (r *runner) renewApp() error {
 	if err := r.swap(r.st.Place+newExt, r.st.NewSum); err != nil {
 		return fmt.Errorf("the new app could not be put in place: %w", err)
 	}
-	gone, err := r.start()
+	gone, _, err := r.start()
 	if err != nil {
 		return fmt.Errorf("the new app does not start: %w", err)
 	}
@@ -928,11 +947,13 @@ func (r *runner) closeApp() error {
 	if err := rests(); err != nil {
 		return err
 	}
-	return r.endApp()
+	err := r.endApp()
+	r.leaves = err != nil
+	return err
 }
 
 func (r *runner) closed() bool {
-	list, err := runsFrom(r.st.Place)
+	list, err := r.runs()
 	return err == nil && len(list) == 0
 }
 
@@ -941,12 +962,12 @@ func (r *runner) closed() bool {
 func (r *runner) endApp() error {
 	ended := map[int]bool{}
 	for began := time.Now(); ; time.Sleep(min(r.t.Look, 200*time.Millisecond)) {
-		list, why := runsFrom(r.st.Place)
+		list, why := r.runs()
 		if why == nil && len(list) == 0 {
 			return nil
 		}
 		for _, pid := range list {
-			if err := end(pid); err == nil {
+			if err := r.end(pid); err == nil {
 				ended[pid] = true
 			} else if !ended[pid] { // one that is on its way out refuses it too
 				why = err
@@ -969,23 +990,35 @@ func (r *runner) until(d time.Duration, ok func() bool) bool {
 	return true
 }
 
-// start starts the app that is in place, so that it lives on without this program.
-func (r *runner) start() (gone chan struct{}, err error) {
-	c, err := startApart(func() *exec.Cmd {
-		c := exec.Command(r.st.Place)
-		c.Dir = filepath.Dir(r.st.Place)
-		if c.Env = os.Environ(); r.o.moved {
-			c.Env = append(c.Env, "WORKMATE_DIR="+r.dir)
+// start starts the app that is in place, so that it lives on without this program. It
+// tries again for a while, because Windows starts no file that something else has open to
+// write or for itself. Before each try it looks whether one runs, which a person can have
+// started meanwhile: there are never two. Then began is false.
+func (r *runner) start() (gone chan struct{}, began bool, err error) {
+	var c *exec.Cmd
+	if err := patient(r.t.InUse, func() error {
+		list, err := r.runs()
+		if c = nil; err != nil || len(list) > 0 {
+			return err
 		}
-		return c
-	})
-	if err != nil {
-		return nil, err
+		c, err = startApart(func() *exec.Cmd {
+			c := exec.Command(r.st.Place)
+			c.Dir = filepath.Dir(r.st.Place)
+			if c.Env = os.Environ(); r.o.moved {
+				c.Env = append(c.Env, "WORKMATE_DIR="+r.dir)
+			}
+			return c
+		})
+		return err
+	}); err != nil {
+		return nil, false, err
 	}
-	gone = make(chan struct{})
-	go func() { c.Wait(); close(gone) }()
+	if c != nil {
+		gone, began = make(chan struct{}), true
+		go func() { c.Wait(); close(gone) }()
+	}
 	passed("started")
-	return gone, nil
+	return gone, began, nil
 }
 
 // linkedAnew reports whether another start of the app than before is linked. The
@@ -1084,6 +1117,8 @@ func (r *runner) goBack(why string) int {
 	if r.st.App != "" {
 		if err := r.oldApp(); err != nil {
 			left = append(left, "the old app is not back: "+err.Error())
+		} else if err := r.untilGone(); err != nil {
+			left = append(left, err.Error())
 		}
 	}
 	if r.st.Server != "" && !r.stays {
@@ -1092,20 +1127,27 @@ func (r *runner) goBack(why string) int {
 			left = append(left, "the old server is not back: "+err.Error())
 		}
 	}
-	r.wentBack() // before the old app links, because that ends the update
-	started := false
-	if x, err := r.status(context.Background()); err == nil && r.st.App != "" {
-		r.st.know(x) // the app that did not work can still be on its list
-	}
-	if r.st.App != "" && r.closed() {
-		if gone, err := r.start(); err != nil {
-			left = append(left, "the app does not start: "+err.Error())
-		} else if started = true; r.works(gone) != nil {
-			r.say("The old app was started, but is not linked yet.")
+	if x, err := r.status(context.Background()); err == nil {
+		if r.st.App != "" {
+			r.st.know(x) // the app that did not work can still be on its list
+		}
+		if x.Phase == wire.UpdateReady {
+			r.wentBack() // the pages only show it once the old app links, because that ends the update
 		}
 	}
-	if !started {
+	var gone chan struct{}
+	began := false
+	if r.st.App != "" {
+		var err error
+		if gone, began, err = r.start(); err != nil {
+			left = append(left, "the app does not start: "+err.Error())
+		}
+	}
+	r.wentBack()
+	if !began {
 		r.letGo() // what is there still runs, so the sessions go on in there
+	} else if r.works(gone) != nil {
+		r.say("The old app was started, but is not linked yet.")
 	}
 	r.wentBack() // an app that is its own server only hears it now
 	if len(left) > 0 {
@@ -1124,12 +1166,30 @@ func (r *runner) goBack(why string) int {
 	return r.over(exitBack, outcomeBack, why)
 }
 
-// wentBack lets the pages say so. An older server does not know that, and says that
-// Workmate was replaced.
-func (r *runner) wentBack() {
-	if x, err := r.status(context.Background()); err == nil && r.st.mine(x) {
-		r.act("back", clip(r.st.Why, 300))
+// untilGone waits for the old app if it was still on its way out when the update went
+// back, or nobody would start it again. If it does not go in all that time, it only
+// counts as one that goes on if it is linked.
+func (r *runner) untilGone() error {
+	if !r.leaves || r.closed() {
+		return nil
 	}
+	r.say("The old app is still closing. Once it is gone, it is started again.")
+	if r.until(r.t.Gone, r.closed) {
+		return nil
+	}
+	if x, err := r.status(context.Background()); err == nil && slices.ContainsFunc(x.Apps, r.st.ours) {
+		return nil
+	}
+	return errors.New("the old app was asked to close, and it neither ends nor goes on")
+}
+
+// wentBack lets the pages say so. An older server does not know
+// that, and says that Workmate was replaced.
+func (r *runner) wentBack() {
+	if x, err := r.status(context.Background()); err != nil || !r.st.mine(x) {
+		return
+	}
+	r.act("back", clip(r.st.Why, 300))
 }
 
 // never ends it before anything was replaced.

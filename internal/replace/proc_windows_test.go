@@ -48,11 +48,22 @@ func endsWithStarter(t *testing.T, c *exec.Cmd) (end func()) {
 // share of 0 nobody may read it either.
 func holds(t *testing.T, path string, share uint32) (free func()) {
 	t.Helper()
+	return opens(t, path, windows.GENERIC_READ, share)
+}
+
+// writes has a program open to write, so that it cannot start. All else goes on.
+func writes(t *testing.T, path string) (free func()) {
+	t.Helper()
+	return opens(t, path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+}
+
+func opens(t *testing.T, path string, access, share uint32) (free func()) {
+	t.Helper()
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, 0, 0)
+	h, err := windows.CreateFile(name, access, share, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
