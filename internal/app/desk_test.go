@@ -86,7 +86,8 @@ func (m *madeUp) Now() time.Time {
 	defer m.mu.Unlock()
 	return time.Now().Add(m.later)
 }
-func (m *madeUp) set(f func()) { m.mu.Lock(); defer m.mu.Unlock(); f() }
+func (m *madeUp) Used() time.Time { return time.Time{} }
+func (m *madeUp) set(f func())    { m.mu.Lock(); defer m.mu.Unlock(); f() }
 func (m *madeUp) done() []desk.Step {
 	m.mu.Lock()
 	defer m.mu.Unlock()

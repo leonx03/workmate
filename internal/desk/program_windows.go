@@ -30,6 +30,7 @@ var (
 	setForeground   = user32.NewProc("SetForegroundWindow")
 	bringToTop      = user32.NewProc("BringWindowToTop")
 	attachInput     = user32.NewProc("AttachThreadInput")
+	lastInput       = user32.NewProc("GetLastInputInfo")
 )
 
 // real lets Windows speak of real pixels, as DeskDive does, whatever the scale
@@ -238,6 +239,17 @@ func At(x, y int) (Window, error) {
 		w = top
 	}
 	return within(look(windows.HWND(w)), in), nil
+}
+
+// Used tells when the mouse or keyboard was last used, by a person or by a program
+// such as DeskDive. It is zero if Windows does not tell.
+func Used() time.Time {
+	in := struct{ size, at uint32 }{size: 8}
+	if ok, _, _ := lastInput.Call(uintptr(unsafe.Pointer(&in))); ok == 0 {
+		return time.Time{}
+	}
+	ago := int32(uint32(windows.DurationSinceBoot()/time.Millisecond) - in.at) // both start again after 49 days
+	return time.Now().Add(-time.Duration(max(ago, 0)) * time.Millisecond)
 }
 
 // Raise brings a program to the front.

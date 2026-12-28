@@ -3489,6 +3489,8 @@ const states = {
   'desk-full-paused': {at: 's/s3', on: 'phone', data: using('paused'), talk: deskTalk, act: inFull},
   'desk-held-ask': {at: 's/s1', on: 'window', data: using('live'), talk: asks(), act: async p => { await p.getByText('Approve it on your phone').waitFor(); if (await p.getByRole('button', {name: 'Approve', exact: true}).count()) throw new Error('the window approves while an agent has the mouse') }},
   'desk-paused': {at: 's/s3', data: using('paused'), talk: deskTalk},
+  // Not everything that lets the task wait is a person at the computer.
+  ...Object.fromEntries(Object.entries({front: 'another window came to the front', answer: 'DeskDive gave no answer', broke: 'the connection with the server broke'}).map(([name, now]) => ['desk-paused-' + name, {at: 's/s3', data: d => { using('paused', {now, asks: true})(d); d.state.sessions[2].need = {kind: 'ask', seq: 9} }, talk: deskTalk, act: async p => { await p.locator('.desk > b', {hasText: 'Paused: ' + now}).waitFor(); await p.locator('.now', {hasText: 'Paused: ' + now}).waitFor(); if (await p.getByText('somebody uses').count()) throw new Error('it says that a person is there') }}])),
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
   'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
   'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 2)},

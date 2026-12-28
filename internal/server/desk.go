@@ -100,14 +100,18 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	if x.Shot = 0; old != nil && slices.Contains(using, now.State) {
 		x.Shot, x.jpeg = old.Shot, old.jpeg
 	}
-	if now.State == wire.DeskStuck || now.State == wire.DeskReview {
+	if now.State == wire.DeskStuck || now.State == wire.DeskReview || now.State == wire.DeskPaused && now.Asks {
+		// A step that is called off while it waits is still the same wait.
+		same := func(state string, seq int64) bool {
+			return seq > 0 && (state == now.State || now.State == wire.DeskPaused)
+		}
 		if sum, err := s.store.Session(session); err == nil {
 			x.seq = sum.Last
-			if before.state == now.State && before.seq > sum.Ended { // the same turn still waits for it
+			if same(before.state, before.seq) && before.seq > sum.Ended { // the same turn still waits for it
 				x.seq = before.seq
 			}
 		}
-		if old != nil && old.State == now.State {
+		if old != nil && same(old.State, old.seq) {
 			x.seq = old.seq
 		}
 	}

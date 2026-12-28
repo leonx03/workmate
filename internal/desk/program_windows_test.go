@@ -121,6 +121,14 @@ func TestAWindowThatNobodyKnows(t *testing.T) {
 	}
 }
 
+// TestUsed: Windows tells when the mouse or keyboard was used, and that is over.
+func TestUsed(t *testing.T) {
+	boot := time.Now().Add(-windows.DurationSinceBoot() - time.Second)
+	if at := Used(); at.Before(boot) || at.After(time.Now()) {
+		t.Errorf("%v, and Windows began at %v", at, boot)
+	}
+}
+
 // TestTied: what is in the job ends with it, and Windows closes that when
 // Workmate is gone.
 func TestTied(t *testing.T) {

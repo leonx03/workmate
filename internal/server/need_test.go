@@ -260,6 +260,73 @@ func TestADesktopThatWaits(t *testing.T) {
 	p.says(id, "", 0)
 }
 
+// A pause asks only if the app says that nobody seems to be there. A step that waited
+// for a click and was called off then is one wait, also when the connection broke.
+func TestAPausedDesktopAsksIfNobodyIsThere(t *testing.T) {
+	n, pc := leadNet(t)
+	id := n.begin(pc, "/w", "c", "big", "")
+	n.takes(id)
+	hello := n.srv.linkOf(pc).hello
+	hello.Live = []string{id}
+	desk := func(state string, asks bool) {
+		t.Helper()
+		if got := n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: state, Asks: asks}); got != 200 {
+			t.Fatal(got)
+		}
+	}
+	word := func() { n.happen(id, wire.Event{Kind: wire.Text, Text: "a word in between"}) }
+	again := func() {
+		t.Helper()
+		old := n.srv.linkOf(pc)
+		_, cut := n.connect("pc", "key", hello)
+		t.Cleanup(cut)
+		n.until("it is linked again", func() bool { return n.srv.linkOf(pc) != old && len(n.srv.Desktops()) == 0 })
+	}
+	asks := func(at int64) {
+		t.Helper()
+		if x := n.now(id); x == nil || x.Kind != wire.NeedAsk || x.Seq != at {
+			t.Errorf("%+v, not at %d", x, at)
+		}
+	}
+	quiet := func() {
+		t.Helper()
+		if x := n.now(id); x != nil {
+			t.Errorf("it needs a person: %+v", x)
+		}
+	}
+	desk(wire.DeskPaused, false)
+	quiet()
+	word()
+	at := n.session(id).Last
+	desk(wire.DeskPaused, true)
+	asks(at)
+	word()
+	desk(wire.DeskPaused, true)
+	asks(at)
+	again()
+	desk(wire.DeskPaused, true)
+	asks(at)
+	desk(wire.DeskPaused, false) // Go on
+	quiet()
+	desk(wire.DeskLive, false)
+	at = n.session(id).Last
+	desk(wire.DeskReview, false)
+	word()
+	desk(wire.DeskPaused, true)
+	asks(at)
+	desk(wire.DeskLive, false)
+	at = n.session(id).Last
+	desk(wire.DeskReview, false)
+	word()
+	again()
+	desk(wire.DeskPaused, true)
+	asks(at)
+	desk(wire.DeskPaused, false) // a person is there after all
+	quiet()
+	desk("", false)
+	quiet()
+}
+
 // The one that leads hears how work ended, so nobody else has to. Only a person
 // can answer a question.
 func TestWorkThatIsLed(t *testing.T) {
