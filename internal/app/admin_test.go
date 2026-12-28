@@ -30,6 +30,7 @@ type madeAdmin struct {
 	ran           []admin.Task
 	waits         bool // a command goes on until it is stopped
 	in            func()
+	asks          func() // while Windows asks whether it may go
 }
 
 type madeHeld struct {
@@ -55,6 +56,9 @@ func (m *madeAdmin) Setup(ed25519.PublicKey) error {
 	return m.no
 }
 func (m *madeAdmin) Remove() error {
+	if m.asks != nil {
+		m.asks()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.set = false
@@ -446,6 +450,30 @@ func TestAdminStaysOffAfterTheArchive(t *testing.T) {
 	a.SetAdmin(turn("drop", "direct"), "", false)
 	if a.hasAdmin("direct") || !a.hasAdmin("boxed") {
 		t.Error("putting it away gave it back")
+	}
+}
+
+// Without the archive in between, deleting a session ends the helper too.
+func TestDeletingEndsAdmin(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", "direct"), "pc", true)
+	a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: "direct", ID: "f"})
+	soon(t, "the helper stops", func() bool { _, starts, stops := m.counts(); return starts == 1 && stops == 1 })
+	if a.hasAdmin("direct") {
+		t.Error("it still has it")
+	}
+}
+
+// Somebody can switch it on from a phone while Windows asks whether the helper may go.
+func TestRemovingSwitchesAdminOff(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", "direct"), "pc", true)
+	m.asks = func() { a.SetAdmin(turn("on", "boxed"), "phone", false) }
+	if err := a.RemoveAdmin("pc"); err != nil {
+		t.Fatal(err)
+	}
+	if a.hasAdmin("boxed") || a.hasAdmin("direct") {
+		t.Error("it is on without a helper")
 	}
 }
 

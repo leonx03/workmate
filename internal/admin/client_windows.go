@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -188,6 +189,10 @@ func Log(most int) ([]Line, error) {
 		return list, err
 	}
 	old, err := readLog(filepath.Join(dir, logged+".old"), most-len(list))
+	// One that ran while the log was renamed began in the old one and ended in the new one.
+	old = slices.DeleteFunc(old, func(x Line) bool {
+		return x.Running && slices.ContainsFunc(list, func(y Line) bool { return y.At.Equal(x.At) && y.Session == x.Session })
+	})
 	return append(list, old...), err
 }
 

@@ -589,6 +589,9 @@ func (a *App) RemoveAdmin(by string) error {
 	x.prompt.Lock()
 	err := a.opt.Admin.Remove()
 	x.prompt.Unlock()
+	if err == nil { // somebody can have switched it on while Windows asked
+		err = a.SetAdmin(wire.AdminWord{Do: wire.AdminNone}, by, true)
+	}
 	a.tellAdmin()
 	return err
 }

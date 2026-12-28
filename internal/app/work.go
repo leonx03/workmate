@@ -661,7 +661,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.works.inOrder(c.Session, func() {
 		defer a.works.leaves(c.Session, false)
 		a.endDesk(c.Session, "", closedNow)
-		a.adminOff(wire.AdminWord{Session: c.Session, Do: wire.AdminDrop}, "")
+		a.SetAdmin(wire.AdminWord{Session: c.Session, Do: wire.AdminDrop}, "", false)
 		a.opt.Agent.Stop(c.Session)
 		a.sweepAdded()
 		w := a.works.get(c.Session)

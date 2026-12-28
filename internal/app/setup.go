@@ -551,6 +551,9 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	}
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
+	if known(old.Mode) != wire.ModeSandbox && known(next.Mode) == wire.ModeSandbox {
+		go a.takeAdmin(wire.AdminWord{Do: wire.AdminNone}, by, true)() // it is off before this line is over
+	}
 	if old.Far != next.Far {
 		a.farChanged(next.Far)
 	}
