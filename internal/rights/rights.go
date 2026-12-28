@@ -523,11 +523,16 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 				all[id] = true
 			}
 		}
+		// Which models may work here is one line if it is kept for some, now or before.
+		only := saysOnly(old, now, was, &f, name)
+		if only != "" {
+			add(f.Path, "%s", only)
+		}
 		ids := slices.Collect(maps.Keys(all))
 		slices.SortFunc(ids, func(a, b string) int { return strings.Compare(account(a), account(b)) })
 		for _, id := range ids {
 			a, b := Of(was, id), Of(&f, id)
-			if x, y := use(a), use(b); x != y {
+			if x, y := use(a), use(b); x != y && only == "" {
 				add(f.Path, "%s may work here: %s → %s", account(id), x, y)
 			}
 			for _, k := range was.Always[id] {
@@ -548,7 +553,7 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 			}
 			slices.Sort(models)
 			for _, m := range models {
-				if f.Models[id][m] != was.Models[id][m] {
+				if f.Models[id][m] != was.Models[id][m] && only == "" {
 					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, Level(was, id, m), Level(&f, id, m))
 				}
 			}
@@ -561,12 +566,12 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 				}
 			}
 			for _, what := range marks { // what is the same now, but not when the setting changes
-				if x, y := Marked(was, id, what), Marked(&f, id, what); id != "" && x != y && level(was, id, what) == level(&f, id, what) {
+				if x, y := Marked(was, id, what), Marked(&f, id, what); id != "" && x != y && (what != wire.Who || only == "") && level(was, id, what) == level(&f, id, what) {
 					add(f.Path, "%s: %s", account(id), stays(map[string]string{wire.Who: "work here", wire.Auto: "commands directly on this computer without a question"}[what]+names[what], level(&f, id, what), y))
 				}
 			}
 		}
-		if x, y := Marked(was, "", wire.Others), Marked(&f, "", wire.Others); x != y {
+		if x, y := Marked(was, "", wire.Others), Marked(&f, "", wire.Others); x != y && (only == "" || !y) {
 			add(f.Path, "only these accounts may work here, and no later one: %s → %s", yesNo(x), yesNo(y))
 		}
 		if x, y := Marked(was, "", wire.Place), Marked(&f, "", wire.Place); x != y && f.Sandbox == was.Sandbox && f.Direct == was.Direct {
