@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -51,6 +52,12 @@ func begin(t *testing.T, change func(*server)) (caller, *server, chan error) {
 		s.wait = 0
 		s.mu.Unlock()
 		<-over
+	})
+	// Or a caller could be refused only because there is no pipe yet.
+	name, _ := windows.UTF16PtrFromString(s.pipe)
+	until(t, "the pipe is there", func() bool {
+		ok, _, _ := kernel32.NewProc("WaitNamedPipeW").Call(uintptr(unsafe.Pointer(name)), 100)
+		return ok != 0
 	})
 	return caller{s.pipe, exe, key}, s, over
 }
@@ -122,13 +129,12 @@ func TestStoppingEndsAllOfIt(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("it is not stopped")
 			}
-			var was []byte
+			// It writes ten times a second. What it wrote last can be cut off in the middle.
 			until(t, "the child ended", func() bool {
-				b, _ := os.ReadFile(mark)
-				same := len(b) > 0 && string(b) == string(was)
-				was = b
-				time.Sleep(400 * time.Millisecond)
-				return same
+				was, err := os.Stat(mark)
+				time.Sleep(1500 * time.Millisecond)
+				now, err2 := os.Stat(mark)
+				return err == nil && err2 == nil && was.ModTime().Equal(now.ModTime())
 			})
 		})
 	}
@@ -147,8 +153,13 @@ func until(t *testing.T, what string, ok func() bool) {
 func TestOnlyWorkmateMayAsk(t *testing.T) {
 	t.Parallel()
 	try := func(t *testing.T, c caller) error {
-		ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+		ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
 		defer stop()
+		defer func() {
+			if ctx.Err() != nil {
+				t.Error("it took too long, which is no answer")
+			}
+		}()
 		l, err := c.ask(ctx, body{Run: &Task{"s1", "echo in", t.TempDir()}})
 		if err != nil {
 			return err
@@ -218,11 +229,11 @@ func TestOnlyWorkmateMayAsk(t *testing.T) {
 				old = &ask{b, ed25519.Sign(c.key, signed(hi.Nonce, b))}
 			}
 			l.put(old)
-			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
 			err := l.get(ctx, &answer{})
 			stop()
 			windows.CloseHandle(h)
-			if (err == nil) != (i == 0) {
+			if (err == nil) != (i == 0) || errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("time %d: %v", i+1, err)
 			}
 		}
