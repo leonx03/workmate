@@ -1725,6 +1725,7 @@ func TestAPersonUpdatesAtOnce(t *testing.T) {
 			} else {
 				u.prepare() // as a script does
 				u.phase(wire.UpdateGathering)
+				eventually(t, "the app heard of it", func() bool { return u.app.update.id() != "" })
 				u.presses(409, wire.UpdateNow, "another", "")
 				u.presses(204, wire.UpdateNow, u.app.update.id(), "")
 			}
