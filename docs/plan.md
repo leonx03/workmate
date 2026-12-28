@@ -454,7 +454,7 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **What is a wall here, and what is not.** The sandbox is a wall. Directly on the computer it is Workmate that refuses, and only for the reading and writing tools of the agent. A command runs with all your rights, on every system. That is why it asks, and why a yes to a command can reach a closed place too. A wall for that needs a second user on the computer.
 
-**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is not reachable and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder.
+**Widening counts on one computer, narrowing counts everywhere.** Linking a folder or giving more rights is only possible in the window of the computer that has the folder. A phone shows the rights and can take them away; that counts for every linked folder with the same name, on every computer, also on one that is not reachable and comes back later. Accounts are matched by kind and name. Unlinking, and switching the sandbox on or off, stay on one computer. One lost phone therefore cannot open a folder. The one exception is [Admin](#administrator-rights-on-windows), which a phone can switch on once it was set up at the computer.
 
 **Where it is kept.** The rights are on the computer, next to the link itself and [the choice for the computer](#how-agents-work-on-a-computer), with a history of every change that you can put back. The server only passes narrowings on, in a numbered list. It holds no rights that it could give, so whoever takes over the server cannot widen anything. The price: a new computer starts without the rules of the others.
 
@@ -751,6 +751,35 @@ After 15 seconds without the server the task ends.
 **One session at a time.** A second one waits, and its page says who has the desktop. It gets its question when the desktop is free. You can let it take over, or go on without.
 
 What this does not stop is under [Safety](#safety).
+
+## Administrator rights on Windows
+
+A step that needs administrator rights shows a prompt of Windows, and all waits until somebody clicks at the computer. With **Admin** on, a session runs such commands without that prompt, with every model. It is only there on Windows, for an account that is an administrator.
+
+**The switch.** It is in the bar above the message box, on one line with the model and the usage. A person chooses until when: until somebody switches it off, or 1, 4 or 8 hours. Settings has one switch for all sessions of a computer, also new ones, and there one session can stay off. Switching it on for all again clears that. While it is on for all, every page with the folders says so, with a button that switches all of it off.
+
+- **It stays as it was** after a restart of Workmate or the computer, with the same end. The end is a moment and not a length, and each command looks at it.
+- **Archiving or deleting a session** switches it off for that one. A session that another one starts does not get it, unless it is on for all.
+- **The first time is at the computer**, in the window of Workmate: Windows asks once, and the helper is set up. After that a phone can switch it on too. This is the one exception to [the rule that only the window gives more rights](#reading). It needs a device that may approve. Every device can switch it off.
+- **An agent cannot switch it on**, and neither can a computer that runs agents. The window does not take it while a session uses the desktop.
+- **Where agents only work in the sandbox**, it cannot be on.
+
+**The tool.** `run_as_admin` takes a command for PowerShell, a folder and a reason. It is always in the list, because a conversation of ChatGPT that goes on gets no new tools. It looks at each call whether Admin is on. If not, it runs nothing, and the agent hears to go on with the rest and to say which step waits.
+
+- **The switch is the yes**, so no command asks. An account with Never for commands or for changing files in that folder cannot use it.
+- **A session in the sandbox can have it too.** Its command then runs outside the sandbox, on the computer. The page says that before it goes on.
+- **A command** gets 10 minutes, no window, and gives back the last 32 KB of what it said. Stopping the session, switching Admin off or the end of the time stops it, with all that it started.
+- **What ran** stands in Settings: each command with its session, time and result, and who switched Admin on or off. Without a line in that log nothing runs.
+
+**The helper** is a program of its own, `workmate-admin.exe`, so that neither the window nor the network part ever has these rights (`internal/admin`).
+
+- The setup copies it to `Program Files`, where only an administrator can write, with the user, the place of Workmate and a public key. It makes one scheduled task without a time of its own, `\Workmate\Admin`. Starting that task needs no prompt.
+- It starts with the first switch that goes on and ends with the last that goes off, or when Workmate ends.
+- It takes one connection on a named pipe: from this computer, from the same user, from the program file that was given at the setup, and with an answer to a new challenge that is signed with the key. The app looks in turn whether the other end is the helper in `Program Files`.
+- **An update** lays the new helper beside the app, once the new app works. The copy that was set up stays, until a version speaks another language with it. Then the next switch asks for the setup again, at the computer. A copy of Workmate in another place asks for that too.
+- **Remove the helper** in Settings takes the task, the program and the log away, after one prompt.
+
+What it does not stop is under [Safety](#safety).
 
 ## Shared files
 
@@ -1405,6 +1434,9 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - Between the look at what is under a place and the click there is a moment, in which another window can come up there. A wrong click shows only afterwards.
   - The provider of the model sees the whole screen, not only the approved program. What stands on it can try to steer the model.
   - Another agent directly on that computer, with a command that you approved or with [all commands](#all-commands) switched on, can use the mouse without Workmate. A phone that is mirrored on that desktop by a program that Workmate does not know can be used to approve.
+  - With [Admin](#administrator-rights-on-windows) on, a session can change and delete everything on that computer, and nobody reads the command first. In a session in the sandbox there is no wall any more then: a text that the agent reads can steer it to run something as administrator.
+  - Whoever has a linked phone, or takes over the server, can switch Admin on once it was set up. Remove the helper if you do not use it.
+  - The helper refuses other users, other programs and calls from the network. It is no wall against a hostile program that runs as you: that can read the key in the settings, and change Workmate itself. Once the helper is set up, such a program can get administrator rights without a prompt, also while Admin is off.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
   - While agents are [held by a program of their own](#a-program-that-holds-agents), which is off at first: another program of the same user. The holder checks what Windows shows of a program that links, and that is no wall between programs of one user. The number of claims only shows that somebody claimed an agent.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
@@ -1417,6 +1449,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
 | App on Windows | 39.6 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
+| Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
@@ -1615,6 +1648,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 - **Only its own computer.** More than one can be linked to the server, and the server leads one update at a time. The program takes the name of this computer from the settings of the app, and only an update of that one counts for it. As long as another computer is being updated, it does not begin, and it never ends or calls off something there.
 - **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
+- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app.
 - **A version can be put ready** with `-ready`. That replaces nothing, and is what [the button](#the-update-button) starts with `-go`.
 - **Never from a session**, also not to put a version ready. A command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves). If it is started all the same, it refuses when it sees that a session did so:
   - All that a session starts carries a sign: whatever agent it has, on Windows and Linux, and also a command that it gives to another computer. The app does not carry it, so what the app itself starts for a person can go on. There is no word or setting that lets a session through.
@@ -1832,6 +1866,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 ## Not proven yet
 
 - The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
+- Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.

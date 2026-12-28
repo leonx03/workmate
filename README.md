@@ -45,6 +45,10 @@ For a phone, or for more than one computer. You need [Tailscale](https://tailsca
 
 Tailscale signs devices out after a while. For the server, choose **Disable key expiry** in Tailscale's list of machines.
 
+### Administrator rights on Windows
+
+Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same download. Read [what it does not stop](docs/plan.md#safety) first.
+
 ### Get the app
 
 The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get the same program as from there, only 0.4 MB larger, because its page is not packed:
@@ -52,9 +56,10 @@ The app is not released yet. Take it from the latest [build of `main` that succe
 | | Command |
 | --- | --- |
 | Windows, in PowerShell | `go generate ./cmd/workmate; $env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
+| Windows, for Admin | `$env:CGO_ENABLED=0; go build -trimpath -ldflags="-s -w -H windowsgui" ./cmd/workmate-admin` |
 | Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
 
-`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed, and with `workmate-update` and [`workmate-release`](#release-it) beside it, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
+`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed, and with `workmate-update` and [`workmate-release`](#release-it) beside it, for Windows also `workmate-admin`, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
 
 To work on Workmate, `go build ./...` without tags is fine too: that program is only larger. `go generate ./cmd/workmate` makes [the program that holds agents](docs/plan.md#a-program-that-holds-agents), which the app for Windows carries. Without it the app works too, and says in its settings that it has none. Do it again after each change in `internal/holder`; `go run ./internal/packed/make workmate.exe` looks whether an app carries what the source gives now.
 

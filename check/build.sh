@@ -2,8 +2,8 @@
 # Builds what people get, and looks whether it is right and below the limits of the plan.
 # The checks and the releases both use this, so a release is built as what was tested:
 #
-#	sh check/build.sh windows         the app, workmate-update and workmate-release, on Windows
-#	sh check/build.sh linux           these three and the server, on Linux
+#	sh check/build.sh windows         the app, workmate-update, workmate-release and workmate-admin, on Windows
+#	sh check/build.sh linux           the first three and the server, on Linux
 #	sh check/build.sh image           the image of the server, with Docker
 #	sh check/build.sh packages MORE   on Ubuntu: what the app for Linux needs, and MORE
 #
@@ -61,7 +61,9 @@ windows)
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
   right_app "$out/workmate.exe" "$out/workmate-release.exe"
+  below "$out/workmate-admin.exe" 8000000
   ;;
 linux)
   mkdir -p "$out"
