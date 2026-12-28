@@ -1296,7 +1296,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
 | App on Windows | 37.9 MB, measured on 28 December 2026. It was 39.8 MB with the parts below | 40 MB |
-| App on Linux | 38.9 MB with the parts below, measured on 28 December 2026 | 40 MB |
+| App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, not in the app yet | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
