@@ -1735,6 +1735,11 @@ const states = {
   'composer-room': {at: 's/s1', on: 'phone', width: 390, height: 400, data: crowded(d => { d.state.sessions[0].state = 'idle'; d.state.sessions[0].context.used = 160000; d.state.rooms = {'claude/m1': {manual: true}} }), act: async p => {
     await p.locator('.warn').waitFor(); await writes(0)(p); if (await p.locator('.warn').evaluate(e => e.parentElement.clientHeight) < 50) throw new Error('the word about the room is gone');
   }},
+  // A file that was added and taken off again leaves nothing behind, so a newer page comes by itself. A press in a form counts as something filled in, which is not what this looks at.
+  ...Object.fromEntries([['session', 's/s2'], ['new', newIn(shop)], ['lead', leadOf(shop)]].map(([name, at]) => ['files-off-' + name, {at, act: async p => {
+    await choose(p, 1); if (!await p.evaluate(() => { document.activeElement.blur(); return using() })) throw new Error('an added file does not hold a newer page');
+    await p.locator('main .chip button').click(); await p.locator('main .chip').waitFor({state: 'detached'}); if (await p.evaluate(() => { document.activeElement.blur(); filled.clear(); return using() })) throw new Error('the page still waits for something');
+  }}])),
   'composer-newer-loads': {at: 's/s2', act: async p => {
     await p.getByLabel('Message', {exact: true}).fill('half a sentence'); await p.evaluate(() => { window.old = true; renew('new') }); await p.locator('#newer').getByRole('button', {name: 'Reload'}).click();
     await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last); await inBox(p, 'half a sentence');

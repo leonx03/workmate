@@ -1300,7 +1300,7 @@ function bag(key, text, chosen, near, go) {
       const at = row.firstChild?.scrollLeft; row.hidden = !list.length && !list.wrong; row.inert = !!list.busy;
       row.replaceChildren(el('div', {class: 'chips'}, ...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), el('span', {class: 'dim'}, x.says || sizeOf(x.file.size)),
         list.stop ? el('button', {class: 'i', type: 'button', 'aria-label': 'Stop sending ' + x.file.name, title: 'Stop sending', onclick: () => list.stop?.abort(new Error('You stopped it.'))}, '✕')
-          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); list.mine = true; box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '',
+          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); if (x.id) list.mine = true; box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '',
         near() ? el('p', {class: 'dim sm'}, 'Other sessions that work directly in this folder can read these files.') : '');
       if (at) row.firstChild.scrollLeft = at;
     },
