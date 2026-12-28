@@ -885,7 +885,7 @@ func DeskHours(minutes int) bool { return minutes >= 60 && minutes <= 24*60 && m
 type Desktop struct {
 	Program string `json:"program"`
 	Task    string `json:"task"`
-	Now     string `json:"now,omitempty"`  // what it does
+	Now     string `json:"now,omitempty"`  // what it does; with DeskEnded why, if no person did it
 	Until   int64  `json:"until"`          // Unix milliseconds
 	State   string `json:"state"`          // one of the states below; empty means that it is over
 	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it

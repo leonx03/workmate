@@ -746,7 +746,7 @@ func (a *App) endDesk(session, state, why string) {
 
 func (a *App) endTask(t *task, state, why string) {
 	if a.desks.detach(t, why) {
-		a.finishTask(t, state)
+		a.finishTask(t, state, "")
 	}
 }
 
@@ -766,8 +766,9 @@ func (d *desks) detach(t *task, why string) bool {
 	return true
 }
 
-// finishTask cleans up after a task that is not the current one any more.
-func (a *App) finishTask(t *task, state string) {
+// finishTask cleans up after a task that is not the current one any more. The page
+// shows why it ended, if that is not clear from the state.
+func (a *App) finishTask(t *task, state, why string) {
 	t.timer.Stop()
 	close(t.done)
 	a.dropTask(t)
@@ -778,7 +779,7 @@ func (a *App) finishTask(t *task, state string) {
 	}
 	d.mu.Unlock()
 	close(t.shut)
-	a.showDesk(t.session, wire.Desktop{State: state, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
+	a.showDesk(t.session, wire.Desktop{State: state, Now: why, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 }
 
 // dropTask closes the driver of a task. The next call of its agent can start one.
@@ -867,7 +868,7 @@ func (a *App) deskTurn(session string, halted bool) {
 		state, why = wire.DeskEnded, stoppedBy
 	}
 	if t := d.of(session); t != nil && d.detach(t, why) {
-		go a.finishTask(t, state)
+		go a.finishTask(t, state, "")
 	}
 }
 
@@ -1126,7 +1127,7 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 			why = fell(i+1, err)
 			if errors.Is(err, errCut) {
 				if errors.Is(err, errFront) {
-					if _, err := a.yielded(t); err != nil {
+					if _, err := a.yielded(t, otherFront, true); err != nil {
 						return no("%s", said(why+" "+err.Error()))
 					}
 				}
@@ -1365,8 +1366,22 @@ func (a *App) stillMay(t *task) error {
 
 // yielded waits until a person lets a task go on whose step has ended without an
 // answer of DeskDive. It could be that somebody took over there, and who that is
-// decides. Nothing of it can happen meanwhile.
-func (a *App) yielded(t *task) (word string, err error) {
+// decides. Nothing of it can happen meanwhile. An app that works alone has nobody who
+// can press Go on, also when all is well with its data. There the task ends, with every
+// yes of the session, and the page and the model hear why; part says that some of a
+// text can be there.
+func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
+	if a.Config().Home == HomeHere {
+		why = strings.ToUpper(why[:1]) + why[1:] + ", so the task on the desktop ended."
+		if part {
+			why += " A part of the text can be there."
+		}
+		a.desks.forget(t.session)
+		if a.desks.detach(t, why+" A person may use the computer now. Tell the user that, and that they can ask for it again. Do not ask for the desktop again unless they want that.") {
+			a.finishTask(t, wire.DeskEnded, why)
+		}
+		return "", a.whyEnded(t)
+	}
 	select {
 	case <-t.poke: // that was about something before this
 	default:
@@ -1402,7 +1417,10 @@ const (
 	approved        // a person did
 )
 
-const otherFront = "another window came to the front"
+const (
+	otherFront = "another window came to the front"
+	noAnswer   = "DeskDive gave no answer"
+)
 
 // eye looks at the window in front all the time that a step can reach it.
 type eye struct {
@@ -1579,7 +1597,7 @@ func (a *App) pictured(t *task, p desk.Picture, text string) agent.Reply {
 // halted waits when a person is needed, and then lets the model look again.
 func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, before string) agent.Reply {
 	end := func(why string) agent.Reply { return no("%s", strings.TrimSpace(before+" "+why)) }
-	h := (*desk.Halt)(nil)
+	h, part := (*desk.Halt)(nil), errors.Is(err, errHalfway)
 	e := t.eye
 	t.eye = nil
 	defer func() { e.shut() }()
@@ -1680,7 +1698,11 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		}
 		if lost != "" {
 			before, note = strings.TrimSpace(before+" "+lost), "The user let it go on. Look well at what is there now."
-			if word, err = a.yielded(t); err != nil {
+			why := noAnswer
+			if e.shut() == otherFront {
+				why = otherFront
+			}
+			if word, err = a.yielded(t, why, part); err != nil {
 				return end(err.Error())
 			}
 		}

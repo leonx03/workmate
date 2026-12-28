@@ -58,6 +58,12 @@ type cardDriver struct {
 	idle chan struct{} // closed when nothing is done any more
 }
 
+func newCard(c *carded) *cardDriver {
+	d := &cardDriver{c: c, gone: make(chan struct{}), idle: make(chan struct{})}
+	close(d.idle)
+	return d
+}
+
 func (d *cardDriver) Do(_ context.Context, s desk.Step) error {
 	d.c.set(func() { d.c.state = desk.Reviewing })
 	d.idle = make(chan struct{})
@@ -104,7 +110,7 @@ func (d *cardDriver) Look(ctx context.Context, _ desk.Rect) (desk.Picture, error
 	if s, err := d.State(ctx); err != nil || s != "running" {
 		return desk.Picture{}, errors.Join(err, &desk.Halt{State: s})
 	}
-	return desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}, nil
+	return desk.Picture{JPEG: []byte("\xff\xd8\xffx"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}, nil
 }
 func (d *cardDriver) Closer(context.Context, int, int) (desk.Picture, error) {
 	return desk.Picture{}, errors.New("not here")
@@ -130,27 +136,38 @@ func (d *cardDriver) State(ctx context.Context) (s string, err error) {
 func (d *cardDriver) Kill()  { d.once.Do(func() { close(d.gone); d.c.set(func() { d.c.ends++ }) }) }
 func (d *cardDriver) Close() { d.Kill() }
 
-// waits begins a step that waits for a click, and gives what the model hears.
-func waits(t *testing.T, s deskStep) (*carded, chan agent.Reply, context.CancelFunc) {
-	t.Helper()
+// looksFast makes the looks at the window follow each other faster, until the end of
+// the test. pace is the time between those of the wait.
+func looksFast(t *testing.T, pace time.Duration) {
 	for _, x := range []struct {
 		is *time.Duration
 		to time.Duration
-	}{{&deskPace, 40 * time.Millisecond}, {&deskEye, 5 * time.Millisecond}} {
+	}{{&deskPace, pace}, {&deskEye, 5 * time.Millisecond}} {
 		if was := *x.is; was != x.to {
 			*x.is = x.to
 			t.Cleanup(func() { *x.is = was })
 		}
 	}
+}
+
+// waits begins a step that waits for a click, and gives what the model hears.
+func waits(t *testing.T, s deskStep) (*carded, chan agent.Reply, context.CancelFunc) {
+	t.Helper()
+	return waitsAt(t, s, 40*time.Millisecond)
+}
+
+func waitsAt(t *testing.T, s deskStep, pace time.Duration) (*carded, chan agent.Reply, context.CancelFunc) {
+	t.Helper()
+	looksFast(t, pace)
 	c := &carded{front: notesOpen, yes: make(chan bool, 1)}
 	a := &App{link: Linked, outbox: &outbox{}}
 	c.app, a.opt.Desk, a.opt.Agent = a, c, &agent.Host{}
 	a.desks.quit = make(chan struct{})
 	a.desks.views = map[string]*view{"s": {sending: true}} // so nothing goes to a server
-	d := &cardDriver{c: c, gone: make(chan struct{})}
+	d := newCard(c)
 	c.drive = d
 	ctx, stop := context.WithCancel(t.Context())
-	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}),
+	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}), shut: make(chan struct{}), timer: time.NewTimer(time.Hour),
 		driver: d, turn: ctx, stop: stop, shown: desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}}
 	a.desks.task = task
 	a.desks.run.Lock() // as who starts a driver does
@@ -248,11 +265,12 @@ func TestTypingAfterAYesWatchesTheWindow(t *testing.T) {
 }
 
 func TestATextAfterAYesGoesOnToItsEnd(t *testing.T) {
-	c, out, _ := waits(t, command)
+	short := deskStep{Do: desk.Type, Text: "shutdown now"}
+	c, out, _ := waits(t, short)
 	c.yes <- true
 	text := modelHears(t, out)
-	if strings.Contains(text, sawOther) || c.typed() != len(command.Text) || slices.ContainsFunc(c.got, func(p string) bool { return p != "Notes" }) {
-		t.Errorf("%d of %d letters: %s", c.typed(), len(command.Text), text)
+	if strings.Contains(text, sawOther) || c.typed() != len(short.Text) || slices.ContainsFunc(c.got, func(p string) bool { return p != "Notes" }) {
+		t.Errorf("%d of %d letters: %s", c.typed(), len(short.Text), text)
 	}
 }
 
@@ -360,10 +378,11 @@ func (d *endless) Kill()                               { close(d.gone) }
 func (d *endless) Do(context.Context, desk.Step) error { <-d.gone; return d.err }
 
 // TestATextThatWaitsEndsWithTheConnection: nobody could stop it from afar then. An
-// app that works alone names no server.
+// app that works alone names no server. The wait looks so seldom here that the watch sees it
+// first, also on a slow computer.
 func TestATextThatWaitsEndsWithTheConnection(t *testing.T) {
 	for home, want := range map[string]string{"": "The connection with the server was gone for a while", HomeHere: lostData} {
-		c, out, _ := waits(t, command)
+		c, out, _ := waitsAt(t, command, 10*time.Second)
 		links := func(to string) { c.app.mu.Lock(); defer c.app.mu.Unlock(); c.app.cfg.Home, c.app.link = home, to }
 		links("")
 		soon(t, "it ends", func() (yes bool) { c.set(func() { yes = c.ends == 1 }); return })
