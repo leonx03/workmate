@@ -1608,6 +1608,16 @@ const states = {
     await p.waitForFunction(() => window.went.length); await p.locator('.chip').first().waitFor({state: 'detached'}); await inBox(p, ''); if (await p.evaluate(() => went.join(' ')) !== 'f1,f2') throw new Error('sent: ' + await p.evaluate(() => went.join(' ')));
     if (await p.locator('.att').isVisible()) throw new Error('the line stays after it was sent');
   }},
+  // Files can take minutes. What somebody types meanwhile, in the box that they come back to, does not go and is not lost.
+  'files-meanwhile': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { window.went = []; const real = fetch; window.fetch = async (u, o) => /added/.test(u) ? (await new Promise(r => { window.arrives = r }), new Response(JSON.stringify({id: 'f1'}))) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).text), new Response(null, {status: 204})) : real(u, o) });
+    const leave = async () => { await p.evaluate(() => { location.hash = 's/s3' }); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor() }, box = p.getByLabel('Message', {exact: true});
+    await box.fill('one'); await choose(p, 1); await press('Send')(p); await p.getByText('sending…').waitFor(); await leave(); await p.getByText('sending…').waitFor(); await box.fill('one and two');
+    await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.locator('#note', {hasText: 'still on their way'}).waitFor(); await p.evaluate(() => arrives()); await p.locator('.chip').waitFor({state: 'detached'}); await calm(p); await inBox(p, 'one and two');
+    if (await p.evaluate(() => went.join() + '|' + load('draft/s2', '')) !== 'one|one and two') throw new Error(await p.evaluate(() => went.join() + '|' + load('draft/s2', '')));
+    // What did not change is gone from the new box too.
+    await choose(p, 1); await press('Send')(p); await p.getByText('sending…').waitFor(); await leave(); await inBox(p, 'one and two'); await p.evaluate(() => arrives()); await p.locator('.chip').waitFor({state: 'detached'}); await calm(p); await inBox(p, ''); await p.evaluate(() => note(''));
+  }},
   // Without a hand it ends by itself, after more time than a slow phone needs for the largest file.
   'files-late': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
     const [small, most] = await p.evaluate(() => [patience({size: 0}), patience({size: LARGEST})]); if (small < 3e4 || most < 3e5 || most > 6e5) throw new Error(`it waits ${small} to ${most} ms`);
@@ -1665,6 +1675,17 @@ const states = {
     await p.getByLabel('Message', {exact: true}).fill('half a sentence'); const line = p.locator('#newer'); if (await line.isVisible()) throw new Error('it says so without a newer page');
     await p.evaluate(() => { window.old = true; renew('new') }); await line.getByText('New version ready. Your message stays.').waitFor(); await choose(p, 1); await p.evaluate(() => reload());
     await line.getByText('Reloading drops 1 added file; your message stays.').waitFor(); await sendable(p); if (await line.evaluate(e => e.offsetHeight) > 50) throw new Error('it is too high');
+  }},
+  'composer-newer-model': {at: 's/s1', on: 'phone', width: 390, height: 664, data: crowded(), act: async p => {
+    await press(/ ▾$/)(p); const list = p.getByRole('dialog'); await list.locator('summary', {hasText: 'Sonnet 5.6'}).click(); await list.getByRole('button', {name: 'high', exact: true}).filter({visible: true}).last().click();
+    await p.evaluate(() => renew('new')); await p.locator('#newer').getByText('Reloading drops the model you chose; your message stays.').waitFor(); await sendable(p);
+  }},
+  // Who uses the desktop, and its Stop, stay in sight. So does the word that little room is left.
+  'composer-desk': {at: 's/s3', on: 'phone', width: 390, height: 400, data: using('live'), talk: deskTalk, act: async p => {
+    await writes(1)(p); if (!await p.locator('#head .uses button').last().evaluate(b => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) })) throw new Error('the Stop of the desktop is out of sight');
+  }},
+  'composer-room': {at: 's/s1', on: 'phone', width: 390, height: 400, data: crowded(d => { d.state.sessions[0].state = 'idle'; d.state.sessions[0].context.used = 160000; d.state.rooms = {'claude/m1': {manual: true}} }), act: async p => {
+    await p.locator('.warn').waitFor(); await writes(0)(p); if (await p.locator('.warn').evaluate(e => e.parentElement.clientHeight) < 50) throw new Error('the word about the room is gone');
   }},
   'composer-newer-loads': {at: 's/s2', act: async p => {
     await p.getByLabel('Message', {exact: true}).fill('half a sentence'); await p.evaluate(() => { window.old = true; renew('new') }); await p.locator('#newer').getByRole('button', {name: 'Reload'}).click();

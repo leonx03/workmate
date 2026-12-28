@@ -238,13 +238,14 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
    conversation; the sizes go by the height that is left, so also with the keyboard up. */
 @media(max-width:700px){main{container:page/size;overflow-y:auto}
 #head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
-main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:0;overflow-y:auto}main>.awaynote,main>.who:has(.cmd){min-height:44px}main>div>#fill{max-height:none}
+body:not(.desk) #head:has(>.uses){min-height:118px}body:not(.desk) #head>.uses{position:sticky;bottom:0}
+main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>#fill{max-height:none}
 #head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
 .who:has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
 .cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
 @container page (max-width:350px){.who>.fill .mt{display:none}}
 @container page (max-height:700px){.who>.fill~span{display:none}}
-@container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur{display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
+@container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur,#head:has(>.uses)~.now:not(.asks){display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
 @container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
 </style>
 <script>
@@ -1297,7 +1298,7 @@ function bag(key, text, chosen, near, go) {
     // there it can be stopped; the files stay, so it can be tried again.
     async send(message) {
       if (list.stop || list.busy) throw Object.assign(new Error('Not sent. The files of this message are still on their way.'), {told: true});
-      const now = [...list], ids = [], stop = list.stop = new AbortController, draw = () => list.box.draw(); wrong();
+      const now = [...list], ids = [], stop = list.stop = now.length ? new AbortController : null, draw = () => list.box.draw(); wrong();
       try {
         for (const x of now) {
           x.says = 'sending…'; draw();
@@ -1312,7 +1313,7 @@ function bag(key, text, chosen, near, go) {
         list.stop = null; wrong(why, true); draw();
         throw Object.assign(new Error(why), {told: true, shown: true});
       }
-      list.stop = null; list.busy = true; draw();
+      list.stop = null; list.busy = now.length > 0; draw();
       try { const r = await message(ids); now.forEach(drop); return r } finally { for (const x of now) x.says = ''; list.busy = false; draw() }
     }};
   // Text wins: a table or a page also comes with a picture of itself.
@@ -2146,6 +2147,8 @@ async function openSession(id, back, from) {
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
   const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
+  // went takes out what was sent. Files can take minutes: what somebody typed meanwhile stays, also in a box that was drawn since.
+  mine.went = said => { if (input.value !== said) return; const later = load('draft/' + id, ''); clear(); if (later && later !== said) keep('draft/' + id, later) };
   const focus = () => { clear(); setFocus(!focused()) };
   // A message of which the reply got lost, but that is in the conversation, is
   // not sent again. The same words later are a new message.
@@ -2161,8 +2164,10 @@ async function openSession(id, back, from) {
   mine.hint = () => { input.placeholder = focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
-    if (!await gives(input.value, give => files.send(ids => give({text: input.value, files: ids})))) return;
-    clear(); log.scrollTop = log.scrollHeight;
+    const said = input.value;
+    if (!await gives(said, give => files.send(ids => give({text: said, files: ids})))) return;
+    for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
+    log.scrollTop = log.scrollHeight;
   }, button).then(() => mine.arrived());
   // gives sends something to the model that is chosen, once a person agrees with that.
   const gives = async (text, how) => {
@@ -2894,11 +2899,11 @@ function openNew() {
   const send = el('button', {class: 'b main', onclick: () => startOnce(async () => {
     if (!spot.place) return;
     // Read together, because somebody can choose something else while the files go.
-    const p = place(), sure = () => { const no = cannot(p.c.id, p.f, THEN); if (no) throw new Error(no) }; sure();
+    const said = text.value, p = place(), sure = () => { const no = cannot(p.c.id, p.f, THEN); if (no) throw new Error(no) }; sure();
     const to = pick(who), all = p.f ? {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to} : {computer: p.c.id, apart: true, ...to};
-    const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: text.value, files: ids}) });
+    const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: said, files: ids}) });
     keepPick(to);
-    localStorage.removeItem('draft/new'); localStorage.removeItem('meant'); go('s/' + r.id, true);
+    if (load('draft/new', '') === said) { localStorage.removeItem('draft/new'); localStorage.removeItem('meant') } go('s/' + r.id, true);
   }, send)}, 'Start');
   showUsage(); showSpots(); showStart();
   const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c), round = bare && roundBare(place().c);
@@ -2942,10 +2947,10 @@ function openLead() {
   const files = bag(view, text, () => seeing(here(), who), () => !why && spot.place === 'direct', () => send.click());
   const send = el('button', {onclick: () => startOnce(async () => {
     if (!spot.place) return;
-    const to = on.value, sure = () => { const no = stop(to); if (no) throw new Error(no) }; sure();
+    const said = text.value, to = on.value, sure = () => { const no = stop(to); if (no) throw new Error(no) }; sure();
     const all = {computer: to, folder: path, place: spot.place, role: 'coordinator', ...pick(who)}; // together, as for any new session
-    const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: text.value, files: ids}) });
-    localStorage.removeItem(draft); localStorage.removeItem(older); go('s/' + r.id, true);
+    const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: said, files: ids}) });
+    if (load(draft, '') === said) localStorage.removeItem(draft); localStorage.removeItem(older); go('s/' + r.id, true);
   }, send)}, 'Send');
   spot.show();
   $('main').replaceChildren(...head, el('div', {class: 'pg'}, ...why ? [el('p', {role: 'status'}, why)] : [el('p', {}, `Say what has to be done in ${name}.`),
@@ -4612,8 +4617,10 @@ function calm() {
 function showNewer() {
   const box = $('newer'), all = [...bags.values()], files = all.reduce((n, l) => n + l.length, 0);
   box.hidden = !newest || JSON.parse(sessionStorage.getItem('renewed') || '[]')[0] === newest || !using() || all.some(l => l.stop || l.busy); if (box.hidden) return;
-  const goes = [files && many(files, 'added file'), !isForm(view) && [...filled].some(f => f.matches('input, textarea, select')) && 'what you filled in here'].filter(Boolean).join(' and ');
-  const text = 'New version ready. ' + (goes ? `Reloading drops ${goes}; your message stays.` : 'Your message stays.');
+  // A form keeps what is chosen in it, but not a name for a new folder.
+  const left = [...document.querySelectorAll('.cmp textarea')].every(kept), field = isForm(view) ? 'input' : 'input, textarea, select';
+  const goes = [!left && 'your message', files && many(files, 'added file'), ses?.who?.touched && 'the model you chose', [...filled].some(f => f.matches(field)) && 'what you filled in here'].filter(Boolean).join(' and ');
+  const text = 'New version ready. ' + (goes ? `Reloading drops ${goes}${left ? '; your message stays' : ''}.` : 'Your message stays.');
   if (box.firstChild.textContent !== text) box.firstChild.textContent = text;
 }
 $('newer').lastChild.onclick = () => loadAgain();
