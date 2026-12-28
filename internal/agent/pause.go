@@ -511,9 +511,9 @@ func (r *run) said(hash string) (Said, bool) {
 	}
 	x, others, alike := &r.under[i], 0, false
 	for j, y := range r.under {
-		if j != i && y.begin == nil && y.ask == "" && !y.over {
+		if j != i && y.begin == nil && y.ask == "" {
 			others++
-			alike = alike || y.tool == x.tool
+			alike = alike || y.tool == x.tool && !y.over
 		}
 	}
 	for _, q := range r.asks {

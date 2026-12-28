@@ -1585,6 +1585,43 @@ func aYesIsOfTheToolThatAsked(t *testing.T, kind string) {
 	g.stays("after the turn", 1, 1, 0)
 }
 
+// A yes is only given if surely its own tool asks.
+func TestWhoCanHaveAYes(t *testing.T) {
+	own, other := request{tool: "push"}, request{tool: "read"}
+	used, waits := request{tool: "push", over: true}, request{tool: "push", ask: "1"}
+	asks := question{done: make(chan Said)}
+	for name, c := range map[string]struct {
+		beside []request
+		asks   []question
+		gets   bool
+	}{
+		"alone":                                 {nil, nil, true},
+		"one of another name":                   {[]request{other}, nil, true},
+		"an equal one":                          {[]request{own}, nil, false},
+		"an equal one that asks":                {[]request{own}, []question{asks}, true},
+		"an equal one that did not begin":       {[]request{waits}, nil, true},
+		"an equal one, and another one asks":    {[]request{own, other}, []question{asks}, false},
+		"an equal one, and a step asks":         {[]request{own}, []question{{done: asks.done, within: true}}, false},
+		"one that used its yes":                 {[]request{used}, nil, true},
+		"an equal one, and that asks once more": {[]request{own, used}, []question{asks}, false},
+	} {
+		x := newHeld(t, wire.Claude, wire.Asks)
+		x.r.under = append(c.beside, request{tool: "push", yes: &yes{"h", Said{OK: true}}})
+		for i, q := range c.asks {
+			x.r.asks[fmt.Sprint("q", i)] = q
+		}
+		if _, other := x.r.said("another"); other {
+			t.Errorf("%s: it counts for something else", name)
+		}
+		if _, gets := x.r.said("h"); gets != c.gets {
+			t.Errorf("%s: %v", name, gets)
+		}
+		if _, twice := x.r.said("h"); twice {
+			t.Errorf("%s: it counts twice", name)
+		}
+	}
+}
+
 // An answer can come, or be lost, just when a new app knows the session and did not carry
 // anything out yet. The tool hears what it would hear without a new app, and the agent gets
 // nothing else.
