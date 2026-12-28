@@ -36,33 +36,35 @@ var (
 	errNotWords = errors.New("these are not the words of the user; copy them exactly from a message of the user in this conversation")
 )
 
-// leadState keeps where a coordinator is. It needs leads.
-func (s *Server) leadState(me wire.Session, q wire.Lead) (wire.Led, error) {
+// superviseState keeps where a coordinator is. It needs supervising.
+func (s *Server) superviseState(me wire.Session, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
 	text := strings.TrimSpace(q.Text)
 	n := utf8.RuneCountInString(text)
 	switch {
 	case me.Role != wire.Coordinator:
-		return wire.Led{}, errors.New("only a coordinator keeps its state")
+		return wire.SupervisorAnswer{}, errors.New("only a coordinator keeps its state")
 	case text == "":
-		return wire.Led{}, errors.New("give the whole state; nothing changed")
+		return wire.SupervisorAnswer{}, errors.New("give the whole state; nothing changed")
 	case n > maxState || len(text) > maxStateSize:
-		return wire.Led{}, fmt.Errorf("this has %d characters (%d bytes), and at most %d (%d bytes) fit, so it is not kept; the one before is still there. Make it shorter", n, len(text), maxState, maxStateSize)
+		return wire.SupervisorAnswer{}, fmt.Errorf("this has %d characters (%d bytes), and at most %d (%d bytes) fit, so it is not kept; the one before is still there. Make it shorter", n, len(text), maxState, maxStateSize)
 	}
 	return s.keep(me, wire.Event{Kind: wire.KeptState, Text: text}, "Kept.")
 }
 
-func (s *Server) keep(me wire.Session, ev wire.Event, says string) (wire.Led, error) {
+func (s *Server) keep(me wire.Session, ev wire.Event, says string) (wire.SupervisorAnswer, error) {
 	evs, err := s.store.Append(me.ID, ev)
 	if err != nil {
-		return wire.Led{}, errNotKept
+		return wire.SupervisorAnswer{}, errNotKept
 	}
 	s.pushEvents(me.ID, evs)
-	return wire.Led{Text: says}, nil
+	return wire.SupervisorAnswer{Text: says}, nil
 }
 
-// leadDecide keeps a decision of the user, or puts one away. It needs leads.
-func (s *Server) leadDecide(me wire.Session, q wire.Lead) (wire.Led, error) {
-	no := func(text string, x ...any) (wire.Led, error) { return wire.Led{}, fmt.Errorf(text, x...) }
+// superviseDecide keeps a decision of the user, or puts one away. It needs supervising.
+func (s *Server) superviseDecide(me wire.Session, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
+	no := func(text string, x ...any) (wire.SupervisorAnswer, error) {
+		return wire.SupervisorAnswer{}, fmt.Errorf(text, x...)
+	}
 	about, words, why, done := oneLine(q.About), strings.TrimSpace(q.Words), oneLine(q.Why), strings.TrimSpace(q.Done)
 	if me.Role != wire.Coordinator {
 		return no("only a coordinator keeps decisions")
@@ -83,7 +85,7 @@ func (s *Server) leadDecide(me wire.Session, q wire.Lead) (wire.Led, error) {
 	}
 	d, err := s.saidBy(me, words)
 	if err != nil {
-		return wire.Led{}, err
+		return wire.SupervisorAnswer{}, err
 	}
 	d.About = about
 	open, size := []wire.Decision{}, 0
@@ -92,7 +94,7 @@ func (s *Server) leadDecide(me wire.Session, q wire.Lead) (wire.Led, error) {
 			continue
 		}
 		if x.Seq == d.Seq && x.Words == d.Words && x.About == d.About {
-			return wire.Led{Text: "This is kept already, as " + x.ID + "."}, nil
+			return wire.SupervisorAnswer{Text: "This is kept already, as " + x.ID + "."}, nil
 		}
 		open, size = append(open, x), size+len(decision(x))
 	}
@@ -113,8 +115,8 @@ func (s *Server) leadDecide(me wire.Session, q wire.Lead) (wire.Led, error) {
 	return s.keep(me, wire.Event{Kind: wire.Decided, Decision: &d}, says)
 }
 
-func (s *Server) putAway(me wire.Session, all []wire.Decision, words, done, why string) (wire.Led, error) {
-	no := func(text string) (wire.Led, error) { return wire.Led{}, errors.New(text) }
+func (s *Server) putAway(me wire.Session, all []wire.Decision, words, done, why string) (wire.SupervisorAnswer, error) {
+	no := func(text string) (wire.SupervisorAnswer, error) { return wire.SupervisorAnswer{}, errors.New(text) }
 	i := slices.IndexFunc(all, func(x wire.Decision) bool { return x.ID == done })
 	switch {
 	case words != "":
@@ -122,7 +124,7 @@ func (s *Server) putAway(me wire.Session, all []wire.Decision, words, done, why 
 	case i < 0:
 		return no("there is no decision " + clip(done, 40) + "; look_back without find and from gives their names")
 	case all[i].Done != 0:
-		return wire.Led{Text: done + " was put away already."}, nil
+		return wire.SupervisorAnswer{Text: done + " was put away already."}, nil
 	case why == "":
 		return no("say in why it can go: it is carried out, or which decision replaced it")
 	case utf8.RuneCountInString(why) > maxAbout:
@@ -974,26 +976,26 @@ func rowText(kept store.Kept, got recalled) string {
 
 // backKept gives a coordinator what is kept: decisions, state, and what the user wrote
 // that no decision covers.
-func (s *Server) backKept(me wire.Session) (wire.Led, error) {
+func (s *Server) backKept(me wire.Session) (wire.SupervisorAnswer, error) {
 	r, err := s.remember(me, me.Last+1, 0, 0, 0)
 	if err != nil {
-		return wire.Led{}, errNotRead
+		return wire.SupervisorAnswer{}, errNotRead
 	}
 	kept := s.store.Kept(me.ID)
 	text := "Times are in UTC.\n\n" + decidedText(kept.Decisions, math.MaxInt) + stateOf(kept.State, kept.At)
 	open, _, _ := r.unkeptText(min(maxOpen, maxKept-len(text)), nil)
-	return wire.Led{Text: text + open}, nil
+	return wire.SupervisorAnswer{Text: text + open}, nil
 }
 
 // backOpen gives all that the user wrote and that no decision covers, from the oldest on.
-func (s *Server) backOpen(me wire.Session, from int64, skip int) (wire.Led, error) {
+func (s *Server) backOpen(me wire.Session, from int64, skip int) (wire.SupervisorAnswer, error) {
 	from = max(from, 1)
 	r, err := s.remember(me, me.Last+1, 0, from, skip)
 	if err != nil {
-		return wire.Led{}, errNotRead
+		return wire.SupervisorAnswer{}, errNotRead
 	}
 	if len(r.list) == 0 {
-		return wire.Led{Text: "There is nothing of the user from which nothing was kept."}, nil
+		return wire.SupervisorAnswer{Text: "There is nothing of the user from which nothing was kept."}, nil
 	}
 	return backPage("open and ", from, skip, func(each func(told)) error {
 		for _, x := range r.list {

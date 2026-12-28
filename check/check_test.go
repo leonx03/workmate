@@ -410,13 +410,13 @@ func TestQuickCheck(t *testing.T) {
 	w.ownCopies(computer)
 	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
-	w.leadsWithoutNotes(computer)
+	w.supervisesWithoutNotes(computer)
 	step("in a folder without instructions, skills or memory a coordinator and a manager lead, and each hears once what came out")
 
 	w.notes(computer)
 	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
 
-	w.leads(computer)
+	w.supervises(computer)
 	step("a coordinator starts a session and hears what came out; it merges a pull request only after approval, also by itself once its checks are green; an ordinary session can do neither")
 
 	stats, _ := exec.Command("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "workmate-check-server-1").Output()
@@ -784,9 +784,9 @@ func (w *world) ownCopies(computer wire.Computer) {
 	}
 }
 
-// leadsWithoutNotes goes the whole way of leads while nobody gave the agents any
+// supervisesWithoutNotes goes the whole way of supervises while nobody gave the agents any
 // instructions, skill or memory, and leaves nothing of it behind.
-func (w *world) leadsWithoutNotes(computer wire.Computer) {
+func (w *world) supervisesWithoutNotes(computer wire.Computer) {
 	w.t.Helper()
 	none := func() {
 		w.t.Helper()
@@ -805,7 +805,7 @@ func (w *world) leadsWithoutNotes(computer wire.Computer) {
 	for _, s := range w.state().Sessions {
 		was[s.ID] = true
 	}
-	w.leads(computer)
+	w.supervises(computer)
 	none()
 	made := slices.DeleteFunc(w.state().Sessions, func(s wire.Session) bool { return was[s.ID] })
 	// Who was started goes first, so that nobody hears of it any more.
@@ -821,8 +821,8 @@ func (w *world) leadsWithoutNotes(computer wire.Computer) {
 	w.merged.Store("")
 }
 
-// leads lets a coordinator give out work and merge.
-func (w *world) leads(computer wire.Computer) {
+// supervises lets a coordinator give out work and merge.
+func (w *world) supervises(computer wire.Computer) {
 	w.t.Helper()
 	begin := func(role, text string) string {
 		var made struct{ ID string }

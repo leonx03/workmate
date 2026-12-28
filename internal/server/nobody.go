@@ -66,7 +66,7 @@ func (s *Server) watchNobody() {
 // session that is led, computers that are there, an app that knows this answer, and
 // no update. Asks is the computer that the question is about, or empty.
 func (s *Server) leaves(x wire.Session, asks string) (w wait, ok bool) {
-	if !x.Led() {
+	if !x.Supervised() {
 		return w, false
 	}
 	w.by = s.linkOf(x.Computer)
@@ -86,7 +86,7 @@ func (s *Server) leaves(x wire.Session, asks string) (w wait, ok bool) {
 
 // until brings the times of a session up to date, and gives them for its row.
 func (s *Server) until(x wire.Session) map[string]int64 {
-	waits, asks := map[string]wait{}, x.State == wire.Asking && x.Led()
+	waits, asks := map[string]wait{}, x.State == wire.Asking && x.Supervised()
 	if asks {
 		for _, ask := range s.store.Asks(x.ID) {
 			if w, ok := s.leaves(x, ask.Computer); ok && (ask.Computer == "" || s.fars.asks(x.ID, ask.ID)) {
@@ -179,7 +179,7 @@ func (s *Server) lookNobody() (asks bool) {
 		if x.State != wire.Asking && was == nil {
 			continue
 		}
-		asks = asks || x.State == wire.Asking && x.Led()
+		asks = asks || x.State == wire.Asking && x.Supervised()
 		now := s.until(x)
 		for _, ask := range s.nobody.over(x.ID) {
 			s.leaveOut(x.ID, ask)

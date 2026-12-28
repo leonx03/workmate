@@ -88,10 +88,10 @@ func TestWhoCanBeUpdated(t *testing.T) {
 
 // While a session is parked, the one that gave it work hears nothing. It hears once
 // after the real end.
-func TestALeadHearsNothingOfAnUpdate(t *testing.T) {
-	n, pc := leadNet(t)
+func TestASupervisorHearsNothingOfAnUpdate(t *testing.T) {
+	n, pc := supervisorNet(t)
 	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	if _, err := n.ask(wire.Lead{Session: me, Do: "start", Text: "do it"}); err != "" {
+	if _, err := n.ask(wire.SupervisorAsk{Session: me, Do: "start", Text: "do it"}); err != "" {
 		t.Fatal(err)
 	}
 	n.finish(me, "I wait")
@@ -244,11 +244,11 @@ func TestWhatIsWrittenOfAnUpdate(t *testing.T) {
 }
 
 // Who leads a session is asked about its long work, unless what that session wrote
-// is not for the one that leads.
+// is not for the supervisor.
 func TestWhoIsAskedForASession(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	me := n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	starts := func(q wire.Lead) string {
+	starts := func(q wire.SupervisorAsk) string {
 		t.Helper()
 		before := map[string]bool{}
 		for _, x := range n.srv.store.List() {
@@ -271,7 +271,7 @@ func TestWhoIsAskedForASession(t *testing.T) {
 		t.Fatal("nothing started")
 		return ""
 	}
-	work, own := starts(wire.Lead{}), starts(wire.Lead{Model: "qwen"})
+	work, own := starts(wire.SupervisorAsk{}), starts(wire.SupervisorAsk{Model: "qwen"})
 	if !n.session(own).Own {
 		t.Fatalf("%+v", n.session(own))
 	}
@@ -279,11 +279,13 @@ func TestWhoIsAskedForASession(t *testing.T) {
 	who := func(id string) *wire.Command {
 		t.Helper()
 		code, body := n.asks("/api/app/pause", wire.Paused{ID: "u", Phase: "none", Ask: id})
-		var got struct{ Lead *wire.Command }
+		var got struct {
+			Supervisor *wire.Command `json:"lead"`
+		}
 		if code != 200 || json.Unmarshal([]byte(body), &got) != nil {
 			t.Fatal(code, body)
 		}
-		return got.Lead
+		return got.Supervisor
 	}
 	if c := who(work); c != nil {
 		t.Errorf("one without a conversation knows nothing: %+v", c)

@@ -74,10 +74,10 @@ func (s *Server) landable(computer string, q wire.MayLand) wire.Landable {
 	}
 	if under(me) {
 		if _, err := s.store.Session(me.Parent); err != nil {
-			return no(wire.LandOver, errNoLead.Error())
+			return no(wire.LandOver, errNoSupervisor.Error())
 		}
 	}
-	ask := wire.Lead{Session: me.ID, Repo: q.Repo, Number: q.Number, Commit: q.Commit}
+	ask := wire.SupervisorAsk{Session: me.ID, Repo: q.Repo, Number: q.Number, Commit: q.Commit}
 	with, over, err := s.pullOf(me, l, ask)
 	if err != nil {
 		return no(wire.LandOver, err.Error())
@@ -232,7 +232,7 @@ func (s *Server) refused(sum wire.Session, ask, answer wire.Event) error {
 // mergeTool is the Tool of the question about a merge. Its Text is as in owner/name#12.
 const mergeTool = "Merge"
 
-// landsOut reports whether a session that leads others still hears of a pull request
+// landsOut reports whether a supervisor still hears of a pull request
 // that it wants merged: that waits, or its end is still to be told.
 func (s *Server) landsOut(me wire.Session) bool {
 	if me.Role == "" {
@@ -292,7 +292,7 @@ func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
 	for _, x := range ended {
 		ev.Lands = append(ev.Lands, x.ID)
 		have := slices.DeleteFunc(slices.Clone(all), func(y wire.Session) bool {
-			return y.Computer != me.Computer || !hasPR(y, wire.Lead{Repo: x.Repo, Number: x.Number})
+			return y.Computer != me.Computer || !hasPR(y, wire.SupervisorAsk{Repo: x.Repo, Number: x.Number})
 		})
 		if ev.From == me.ID && len(have) > 0 { // without a session it would pass for one of a person
 			ev.From = have[0].ID

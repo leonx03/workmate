@@ -45,7 +45,7 @@ func names(list []waitingAsk) string {
 }
 
 func TestWhatWaitsUnderACoordinator(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	boss, other := n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w", "c", "big", wire.Coordinator)
 	is := func(what string, want ...string) {
 		t.Helper()
@@ -126,7 +126,7 @@ func TestAWayThatGoesRound(t *testing.T) {
 }
 
 func TestWhoSeesWhatWaits(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
 	man, plain := n.thread(pc, boss, wire.Manager, "c", "big"), n.thread(pc, boss, "", "c", "big")
 	for _, id := range []string{man, plain, "nothing"} {
@@ -143,7 +143,7 @@ func TestWhoSeesWhatWaits(t *testing.T) {
 // Of a private session a page hears only that it waits, but with a coordinator on an own
 // model there is nothing to keep from it.
 func TestWhatWaitsInAPrivateSession(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	ask := wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "open the plum cart", Detail: "SECRET", Why: "It wants SECRET", Kinds: []string{"run:SECRET"}, Computer: "", Here: true, Parent: "SECRET"}
 	outside, home := n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
 	n.srv.linkOf(pc).hello.Nobody = true
@@ -187,7 +187,7 @@ func TestUntilWhenAThreadWaits(t *testing.T) {
 
 // A question about another computer says which one, so that the page can say where to answer.
 func TestAQuestionAboutAnotherComputerWaits(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
 	id := n.thread(pc, boss, "", "c", "big")
 	ev := question("far-one-1", "ls")
