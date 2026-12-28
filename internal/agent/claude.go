@@ -71,6 +71,7 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
+	brief        string // that it got
 	used         *tally // by this program, up to the last turn; nothing if it is not known
 	greeted      bool
 	manual       bool              // it does not summarise by itself
@@ -126,8 +127,8 @@ func (c *claude) wake() error {
 	if c.greeted {
 		return nil
 	}
-	c.greeted = true
-	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.r.brief(),
+	c.greeted, c.brief = true, c.r.brief()
+	return c.control(map[string]any{"subtype": "initialize", "sdkMcpServers": []string{"workmate"}, "appendSystemPrompt": c.brief,
 		"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "", "hookCallbackIds": []string{where}, "timeout": whereTime}}}})
 }
 
