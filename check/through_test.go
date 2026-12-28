@@ -32,11 +32,14 @@ type through struct {
 	t     *testing.T
 	relay *agent.Relay
 	job   agent.Job
+	parts map[string]part
 	texts map[string]string // of the messages, by ID
 
-	hand sync.Mutex // held while an app takes over, or a person does something
-	h    *agent.Host
-	back []string // messages that were given back
+	much   atomic.Bool // the agent says so much that swaps follow each other at once
+	trying sync.Mutex  // held while an app tries to take over, or for a slow step
+	hand   sync.Mutex  // held while an app takes over, or a person does something
+	h      *agent.Host
+	back   []string // messages that were given back
 
 	mu    sync.Mutex
 	began time.Time
@@ -71,23 +74,37 @@ func (x *through) app() *agent.Host {
 		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return agent.Reply{Text: "refused"}
 		}
+		var in struct{ Seconds float64 } // what a real one needs; TestRecorded does not wait
+		json.Unmarshal(input, &in)
+		time.Sleep(time.Duration(in.Seconds * float64(time.Second)))
 		return agent.Reply{Text: "pushed", OK: true}
 	}
 	return h
 }
 
-func newThrough(t *testing.T) *through {
+func newThrough(t *testing.T, kind string) *through {
 	folder := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", folder).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("some text\n"), 0o600)
-	x := &through{t: t, relay: &agent.Relay{}, texts: map[string]string{}, began: time.Now()}
-	x.job = agent.Job{Session: "s", Folder: folder, Account: ownModels(t, fakeModel(t, folder)), Model: "own-model", Notes: "[[noted]]"}
+	x := &through{t: t, relay: &agent.Relay{}, parts: partsOf(kind), texts: map[string]string{}, began: time.Now()}
+	x.job = agent.Job{Session: "s", Folder: folder, Notes: "[[noted]]"}
+	if url := fakeModel(t, folder); kind == "codex" {
+		x.job.Account, x.job.Model = openAI(t, url), "gpt-6-sol"
+		f, err := os.OpenFile(filepath.Join(x.job.Account.Dir, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString("request_max_retries = 1\nstream_max_retries = 1\n") // of that provider
+		f.Close()
+	} else {
+		x.job.Account, x.job.Model = ownModels(t, url), "own-model"
+	}
 	x.relay.Log = x.log
 	x.h = x.app()
 	x.relay.Stand(x.h)
-	x.log(agent.Seen{Do: "begin", Text: folder})
+	x.log(agent.Seen{Do: "begin", ID: x.job.Account.Kind, Text: folder})
 	t.Cleanup(func() {
 		x.h.Stop("s")
 		time.Sleep(time.Second) // for the files to be let go
@@ -140,7 +157,12 @@ func (x *through) say(text string) {
 
 func (x *through) wait(kind string) wire.Event {
 	x.t.Helper()
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	return x.waitFor(kind, 30*time.Second)
+}
+
+func (x *through) waitFor(kind string, long time.Duration) wire.Event {
+	x.t.Helper()
+	for end := time.Now().Add(long); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		x.mu.Lock()
 		for x.at < len(x.evs) {
 			ev := x.evs[x.at]
@@ -249,9 +271,36 @@ func (x *through) whole(c *count) {
 	}
 }
 
-// parts are what a conversation can be made of. The last one cannot be followed by
-// another: the made-up model stays busy.
-var parts = map[string]func(x *through, nap func() time.Duration){
+// part is one thing that happens in a conversation. A person waits so long before an answer.
+type part = func(x *through, nap func() time.Duration)
+
+// partsOf gives what a conversation with this agent can be made of. After "error" nothing
+// can follow: the made-up model stays busy.
+func partsOf(kind string) map[string]part {
+	all := maps.Clone(parts)
+	if kind == "codex" {
+		maps.Copy(all, codexParts)
+		delete(all, "helper") // Workmate does not let it have any
+	}
+	return all
+}
+
+// codexParts are those that go in another way with Codex. Its commands are of PowerShell.
+var codexParts = map[string]part{
+	"tools": func(x *through, _ func() time.Duration) {
+		x.say("first: run: echo one then: run: echo two > two.txt")
+		x.wait(wire.Done)
+	},
+	"behind": func(x *through, _ func() time.Duration) {
+		x.say("behind: sleep 14; echo late") // Codex itself waits up to ten seconds for it
+		x.wait(wire.Done)
+		if ev := x.wait(wire.Result); !strings.Contains(ev.Text, "late") { // no turn begins for it
+			x.t.Errorf("what goes on after the turn ended with %q", ev.Text)
+		}
+	},
+}
+
+var parts = map[string]part{
 	"text": func(x *through, _ func() time.Duration) {
 		x.say("hello, these are some words that come one by one")
 		x.wait(wire.Done)
@@ -289,7 +338,7 @@ var parts = map[string]func(x *through, nap func() time.Duration){
 		x.wait(wire.Done) // of the turn that begins because it ended
 	},
 	"summary": func(x *through, _ func() time.Duration) {
-		x.say("the word is plum")
+		x.say("the word is plum and the summary takes 0s")
 		x.wait(wire.Done)
 		j := x.message("the word")
 		x.do(agent.Seen{Do: "compact", ID: j.Message, Text: "the word"}, func(h *agent.Host) error { return h.Compact(j, "the word") })
@@ -310,6 +359,14 @@ var parts = map[string]func(x *through, nap func() time.Duration){
 		x.wait(wire.Tool)
 		x.say("and this comes after it")
 		x.wait(wire.Done)
+		x.wait(wire.Done)
+	},
+	// So much at once, with swaps right after each other, that an app is behind with it
+	// when the next one takes over.
+	"much": func(x *through, _ func() time.Duration) {
+		x.much.Store(true)
+		defer x.much.Store(false)
+		x.say("words: 3000")
 		x.wait(wire.Done)
 	},
 	"error": func(x *through, _ func() time.Duration) {
@@ -374,6 +431,10 @@ func cleaned(all string, folders map[string]string) string {
 		flat := func(s string) string { return regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(s, "-") }
 		all = regexp.MustCompile(`(?i)`+flat(dir)).ReplaceAllLiteralString(all, flat(to))
 	}
+	// Codex tells the name and the version of the computer, and a number for itself.
+	for what, to := range map[string]string{`(serverName\\*":\\*")[^"\\]*`: "${1}computer", `(installationId\\*":\\*")[^"\\]*`: "${1}0", `\(Windows [^)]*\)[^("]*\(`: "(Windows) ("} {
+		all = regexp.MustCompile(what).ReplaceAllString(all, to)
+	}
 	return all
 }
 
@@ -384,45 +445,154 @@ func TestRecord(t *testing.T) {
 	if dir == "" {
 		t.Skip("only to make the recordings again, with WORKMATE_RECORD")
 	}
-	for name, part := range parts {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			x := newThrough(t)
-			defer x.save(filepath.Join(dir, name+".jsonl"), true)
-			part(x, func() time.Duration { return 0 })
-		})
+	for _, kind := range []string{"claude", "codex"} {
+		for name, part := range partsOf(kind) {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				if name == "much" {
+					t.Skip("it is long and shows nothing more")
+				}
+				t.Parallel()
+				x := newThrough(t, kind)
+				if kind == "codex" {
+					name = "codex-" + name
+				}
+				defer x.save(filepath.Join(dir, name+".jsonl"), true)
+				part(x, func() time.Duration { return 0 })
+			})
+		}
 	}
+}
+
+// ---- Steps of Workmate that take long ----
+
+// A session can only be let go once its summary or its tool of Workmate has ended, and
+// with a real model or a real network those take time. So some are slow here, each with one
+// try to take over at a random moment of it.
+//
+// A try stands for a random moment of a session at work, and one in 25 of those falls in a
+// slow step. Nobody measured how often that is in real sessions. It is an estimate, and
+// rather too much than too little: in an hour of work one summary of a minute, because a
+// window takes longer than that to fill, and six pushes, merges or new sessions of ten
+// seconds, together two minutes of the 60. A session that works with the desktop or another
+// computer all the time is not in it. The outcome depends on this number, so throughAll
+// also says up to which share of the time it would be enough.
+//
+// The times are those that a random moment falls in, so long ones come more often than in
+// a list of all steps.
+const oneSlowIn = 25
+
+var slowSteps = []struct {
+	name        string
+	least, most int // seconds
+	step        func(x *through, seconds int, try func())
+}{
+	{"summary", 20, 90, func(x *through, seconds int, try func()) {
+		x.say(fmt.Sprintf("the summary takes %ds", seconds))
+		x.wait(wire.Done)
+		j := x.message("the word")
+		x.do(agent.Seen{Do: "compact", ID: j.Message, Text: "the word"}, func(h *agent.Host) error { return h.Compact(j, "the word") })
+		try()
+		x.waitFor(wire.Compacted, 2*time.Minute)
+		x.wait(wire.Done)
+	}},
+	{"tool", 5, 40, func(x *through, seconds int, try func()) {
+		x.say(fmt.Sprintf(`call: push {"branch":"main","seconds":%d}`, seconds))
+		x.answer(true, 0)
+		try()
+		x.waitFor(wire.Done, 2*time.Minute)
+	}},
+}
+
+// slowly does such a step, if it is time for one. Nobody else tries to take over meanwhile.
+func (x *through) slowly(c *count) {
+	n, due := c.due()
+	if !due {
+		return
+	}
+	x.trying.Lock()
+	defer x.trying.Unlock()
+	s := slowSteps[n%len(slowSteps)]
+	seconds := s.least + rand.IntN(s.most-s.least+1)
+	s.step(x, seconds, func() {
+		at := time.Duration(rand.Int64N(int64(seconds) * int64(time.Second)))
+		time.Sleep(at)
+		got, works := x.swap(0)
+		c.add(got, works, &c.slow)
+		x.t.Logf("a %s of %d seconds, tried after %v: waited %v %s", s.name, seconds, at.Round(time.Second), got.Took.Round(100*time.Millisecond), got.Why)
+	})
+}
+
+// tried are tries to take over while the session was at work.
+type tried struct {
+	all  int
+	took []time.Duration // of those that had to wait and could take over then
+	no   map[string]int  // why the others could not within 15 seconds
+}
+
+func (d tried) fails() (n int) {
+	for _, x := range d.no {
+		n += x
+	}
+	return n
+}
+
+func (d tried) String() string {
+	slices.Sort(d.took)
+	middle, longest := time.Duration(0), time.Duration(0)
+	if n := len(d.took); n > 0 {
+		middle, longest = d.took[n/2], d.took[n-1]
+	}
+	return fmt.Sprintf("%d tries; %d had to wait and could then, half of those within %v and the longest %v; %d not quiet within 15 seconds %v",
+		d.all, len(d.took), middle.Round(time.Millisecond), longest.Round(time.Millisecond), d.fails(), d.no)
 }
 
 // count is what the swaps of all sessions together gave.
 type count struct {
 	mu                   sync.Mutex
 	swaps, works, unlike int
-	tries, no            int // with a session at work
-	ahead                int64
+	ahead                int
 	lines, lost          int // that the agents wrote; conversations in which not each was handled once
 	longest              time.Duration
 	first                string // what that one waited for
-	why                  map[string]int
+	slows                int    // slow steps that began
+	slow, other          tried  // during a slow step, and at other moments
+	much                 tried  // right after each other: these say nothing about how often it goes well
 }
 
-func (c *count) add(s agent.Swapped, works bool) {
+// due says whether it is time for a slow step, and gives its number.
+func (c *count) due() (n int, due bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.slow.all+c.other.all+1 < c.slows*oneSlowIn {
+		return 0, false
+	}
+	c.slows++
+	return c.slows - 1, true
+}
+
+// add counts a try to take over with those of its sort.
+func (c *count) add(s agent.Swapped, works bool, d *tried) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if works {
-		c.tries++
+		if d.all++; s.Why != "" {
+			if d.no == nil {
+				d.no = map[string]int{}
+			}
+			d.no[s.Why]++
+		} else if s.First != "" {
+			d.took = append(d.took, s.Took)
+		}
 	}
 	if s.Why != "" {
-		if works {
-			c.no++
-			c.why[s.Why]++
-		}
 		return
 	}
 	if c.swaps++; works {
 		c.works++
 	}
-	c.ahead += min(s.Ahead, 1)
+	if s.Ahead > 0 {
+		c.ahead++
+	}
 	if s.Took > c.longest {
 		c.longest, c.first = s.Took, s.First
 	}
@@ -431,44 +601,65 @@ func (c *count) add(s agent.Swapped, works bool) {
 	}
 }
 
-// TestThrough lets one app after another take over a session with the real Claude Code,
-// at random moments, and compares all of it with the same session in one app. How often
-// is in WORKMATE_SWAPS.
+// enough says whether there were so many swaps with a session at work, and one for each
+// ten of those with lines that the old app had read and not handled. A slow step is there
+// for each so many tries.
+func (c *count) enough(most int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.works-c.much.all >= most && c.ahead >= (most+9)/10
+}
+
+// TestThrough lets one app after another take over a session with the real agent, at
+// random moments, and compares all of it with the same session in one app. How often is
+// in WORKMATE_SWAPS, for each agent.
 func TestThrough(t *testing.T) {
+	most, err := strconv.Atoi(cmp.Or(os.Getenv("WORKMATE_SWAPS"), "20"))
+	if err != nil || most < 1 {
+		t.Fatalf("WORKMATE_SWAPS is %q, and has to be a number above 0", os.Getenv("WORKMATE_SWAPS"))
+	}
 	if runtime.GOOS != "windows" {
 		t.Skip("only on Windows sessions will go on in another app")
 	}
-	most, _ := strconv.Atoi(cmp.Or(os.Getenv("WORKMATE_SWAPS"), "20"))
+	for _, kind := range []string{"claude", "codex"} {
+		t.Run(kind, func(t *testing.T) { throughAll(t, kind, most) })
+	}
+}
+
+func throughAll(t *testing.T, kind string, most int) {
 	dir := t.TempDir()
-	c := &count{why: map[string]int{}}
-	var left atomic.Int64
-	left.Store(int64(most))
+	c := &count{}
 	t.Run("sessions", func(t *testing.T) {
+		var talks atomic.Int64
 		for i := range 3 {
 			t.Run(fmt.Sprint("random", i), func(t *testing.T) {
 				t.Parallel()
-				for n := 0; left.Load() > 0; n++ {
-					wander(t, c, &left, filepath.Join(dir, fmt.Sprintf("random-%d-%d.jsonl", i, n)))
+				for !c.enough(most) && !t.Failed() {
+					n := int(talks.Add(1))
+					wander(t, kind, c, filepath.Join(dir, fmt.Sprintf("random-%d.jsonl", n)))
 				}
 			})
 		}
 		// Two minutes is more than an update takes. A question of the agent, one of a tool
 		// of Workmate, and an agent that nobody hears while it has much to say.
 		const long = 2 * time.Minute
-		for name, say := range map[string]string{"question": "run: echo ask >> long.txt", "tool": `call: push {"branch":"main"}`, "unread": "first: run: seq 1 20000 then: fill: 60000"} {
+		unread := map[string]string{"claude": "first: run: seq 1 20000 then: fill: 60000", "codex": "first: run: 1..20000 then: words: 10000"}[kind]
+		for name, say := range map[string]string{"question": "run: echo ask >> long.txt", "tool": `call: push {"branch":"main"}`, "unread": unread} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				x := newThrough(t)
+				x := newThrough(t, kind)
 				x.say(say)
 				if name == "unread" {
 					x.wait(wire.Tool)
-					c.add(x.swap(long))
+					s, works := x.swap(long)
+					c.add(s, works, &c.other)
 				} else {
 					id := x.wait(wire.Ask)
 					x.mu.Lock()
 					x.at-- // for answer
 					x.mu.Unlock()
-					c.add(x.swap(long))
+					s, works := x.swap(long)
+					c.add(s, works, &c.other)
 					x.answer(true, 0)
 					if id.ID == "" {
 						t.Error("a question without a name")
@@ -492,19 +683,36 @@ func TestThrough(t *testing.T) {
 		t.Errorf("%d times the new app had another state than the old one", c.unlike)
 	}
 	list, _ := os.ReadDir(dir)
-	t.Logf("swaps done: %d, of which %d with a session at work and %d with lines that were read and not handled; the longest wait for one was %v (%s)", c.swaps, c.works, c.ahead, c.longest.Round(time.Millisecond), c.first)
-	t.Logf("differences: %d in the state right after a swap, %d of %d conversations", c.unlike, unlike, len(list))
-	t.Logf("lines of the agents that were handled: %d; not all that they wrote, once and in order: %d of %d conversations", c.lines, c.lost, len(list))
-	t.Logf("not quiet within 15 seconds: %d of %d tries with a session at work %v", c.no, c.tries, c.why)
-	if c.works < most {
-		t.Errorf("only %d of %d swaps with a session at work", c.works, most)
+	t.Logf("%s, swaps: %d, of which %d with a session at work and %d with lines that were read ahead; the longest wait for one was %v (%s)", kind, c.swaps, c.works, c.ahead, c.longest.Round(time.Millisecond), c.first)
+	t.Logf("%s, differences: %d in the state right after a swap, %d of %d conversations", kind, c.unlike, unlike, len(list))
+	t.Logf("%s, lines of the agent: %d handled; lost, doubled or out of order in %d of %d conversations", kind, c.lines, c.lost, len(list))
+	t.Logf("%s, during a slow step: %v", kind, c.slow)
+	t.Logf("%s, at other moments: %v", kind, c.other)
+	t.Logf("%s, right after each other while it says much, and not in the next line: %v", kind, c.much)
+	// Not a failure: whether that is enough is for who reads it.
+	all, no := c.slow.all+c.other.all, c.slow.fails()+c.other.fails()
+	t.Logf("%s, all together: quiet within 15 seconds in %d of %d tries, that is %.1f of 100", kind, all-no, all, 100*float64(all-no)/float64(max(all, 1)))
+	slow, other := float64(c.slow.fails())/float64(max(c.slow.all, 1)), float64(c.other.fails())/float64(max(c.other.all, 1))
+	if slow > 0.05 && other < 0.05 {
+		t.Logf("%s, 95 of 100 holds as long as slow steps take at most %.0f of 100 of the time that a session works; here %.1f of 100 tries fell in one", kind, 100*(0.05-other)/(slow-other), 100*float64(c.slow.all)/float64(all))
+	}
+	if !c.enough(most) {
+		t.Errorf("only %d swaps with a session at work and %d with lines that were read ahead; %d and %d were asked", c.works-c.much.all, c.ahead, most, (most+9)/10)
 	}
 }
 
+// next is how long it takes until another app tries to take over.
+func (x *through) next() time.Duration {
+	if x.much.Load() {
+		return time.Duration(rand.IntN(30)) * time.Millisecond
+	}
+	return time.Duration(rand.IntN(600)) * time.Millisecond
+}
+
 // wander holds one conversation with all parts in it, while the apps change at random.
-func wander(t *testing.T, c *count, left *atomic.Int64, file string) {
-	x := newThrough(t)
-	order := slices.DeleteFunc(slices.Sorted(maps.Keys(parts)), func(s string) bool { return s == "error" })
+func wander(t *testing.T, kind string, c *count, file string) {
+	x := newThrough(t, kind)
+	order := slices.DeleteFunc(slices.Sorted(maps.Keys(x.parts)), func(s string) bool { return s == "error" })
 	rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 	order = append(order, "error")
 	t.Logf("in this order: %v", order)
@@ -521,17 +729,22 @@ func wander(t *testing.T, c *count, left *atomic.Int64, file string) {
 			select {
 			case <-over:
 				return
-			case <-time.After(time.Duration(rand.IntN(600)) * time.Millisecond):
+			case <-time.After(x.next()):
 			}
-			if x.h.Has("s", x.job.Account.ID) { // only this one changes x.h
+			x.trying.Lock()
+			d := &c.other
+			if x.much.Load() {
+				d = &c.much
+			}
+			if x.h.Has("s", x.job.Account.ID) { // x.h only changes with this lock
 				s, works := x.swap(0)
-				if c.add(s, works); s.Why == "" && works {
-					left.Add(-1) // one that rests is easy, so that does not count
-				}
+				c.add(s, works, d)
 			}
+			x.trying.Unlock()
 		}
 	}()
 	for _, name := range order {
-		parts[name](x, func() time.Duration { return time.Duration(rand.IntN(400)) * time.Millisecond })
+		x.slowly(c)
+		x.parts[name](x, func() time.Duration { return time.Duration(rand.IntN(400)) * time.Millisecond })
 	}
 }
