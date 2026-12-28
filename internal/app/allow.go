@@ -454,7 +454,7 @@ func (a *App) pushThere(w work, act agent.Action) string {
 			real = g.Dir
 		}
 		for _, f := range rules.others(w, real) {
-			if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Level(f, w.Account, w.Real))); f.Local {
+			if level = rights.Least(level, rights.Least(rights.Of(f, w.Account).Push, rights.Reach(f, w.Account, w.Real))); f.Local {
 				level = wire.No
 			}
 		}
