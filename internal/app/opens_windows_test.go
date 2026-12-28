@@ -125,6 +125,34 @@ func TestAPathOnTheNetworkIsOnlyOpenedWhenAllowed(t *testing.T) {
 	answers("a linked folder", [4]string{wire.Yes, wire.Yes, wire.Yes, wire.Yes}, true)
 }
 
+// TestALookGoesByWhatWasSeen: only the action is kept with a question. Made from that
+// again, the look still knows what the person saw, also if the path leads elsewhere now.
+func TestALookGoesByWhatWasSeen(t *testing.T) {
+	a, home := newApp(t)
+	dir := folder(t, home, "work")
+	if err := a.LinkFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	atWork(a, dir, false)
+	opensNothing(t)
+	const path = `P:\shop\x.txt`
+	act := agent.Action{What: wire.Write, Paths: []string{path}, Led: map[string]string{}}
+	if a.after("s", act) == nil || len(act.Led) != 1 {
+		t.Fatalf("what was seen is not kept: %q", act.Led)
+	}
+	if really, ok := a.after("s", act)(); !ok || len(really) > 0 {
+		t.Errorf("the same place is asked anew: %q, %v", really, ok)
+	}
+	act.Led[path] = `P:\old\x.txt`
+	after := a.after("s", act)
+	if really, ok := after(); !ok || !slices.Equal(really, []string{path}) {
+		t.Errorf("another place than the person saw goes on: %q, %v", really, ok)
+	}
+	if really, ok := after(); !ok || len(really) > 0 {
+		t.Errorf("it is asked twice: %q, %v", really, ok)
+	}
+}
+
 // TestWhatIsLookedAtAfterAYes: only then it is known what is there, and what is
 // closed or never stays so.
 func TestWhatIsLookedAtAfterAYes(t *testing.T) {

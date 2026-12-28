@@ -80,10 +80,17 @@ type task struct {
 	recent []string // the last steps of a helper, with their times
 }
 
-// later is what an agent asked while it was held.
+// later is what an agent asked while it was held: its line, that is handled once more
+// then. So the rights are looked at again too.
 type later struct {
-	id string
-	do func()
+	id   string
+	line []byte
+}
+
+// request is a tool of Workmate that is under way, as the line that asked for it.
+type request struct {
+	later
+	again bool // it is carried out once more, from the start
 }
 
 // remains is what a command may have left running, without a name.
@@ -151,19 +158,13 @@ func (h *Host) lift(to int32) {
 				}
 			}
 			for id, q := range r.asks { // before an equal step can ask
-				if q.got == nil {
-					continue
-				}
-				// Gone from disk first, so that it never counts once more.
-				if h.Keeper.Drop(r.session, id) != nil && q.got.OK {
-					r.askAnew(id, q)
-				} else {
-					r.give(id, q, *q.got, false)
+				if q.got != nil {
+					r.release(id, q)
 				}
 			}
 			r.mu.Unlock()
 			for _, x := range list {
-				x.do()
+				r.p.handle(x.line, r.emit)
 			}
 			r.mu.Lock()
 			r.next()
@@ -310,6 +311,7 @@ func (h *Host) Waits(session string) (over func()) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.pause.idles += n
+		r.found()
 	}
 	add(1)
 	return func() { add(-1) }
@@ -398,6 +400,105 @@ func (r *run) keepAsks() (list []string) {
 	return list
 }
 
+// ---- Tools of Workmate that are under way ----
+
+// carry carries out a tool of Workmate, beside all else because it may have to wait for
+// a person. What say makes of the outcome goes to the agent.
+func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply) any) {
+	r.mu.Lock()
+	finds := r.finds
+	if slices.ContainsFunc(r.under, func(y request) bool { return y.again && y.id == x.id }) {
+		finds = nil
+	} else {
+		r.under = append(r.under, request{later: x})
+	}
+	r.mu.Unlock()
+	go func() {
+		if finds != nil { // else it could take the question of one that only looks like it
+			<-finds
+		}
+		says := say(r.host.Call(r.session, tool, input))
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.under = slices.DeleteFunc(r.under, func(y request) bool { return y.id == x.id })
+		r.found()
+		r.sendLocked(says)
+	}()
+}
+
+// redo carries out from the start what was under way when another app kept this
+// session. Only a tool that did nothing yet may be among that. Its question is open
+// already, so it takes that one, with an answer that came meanwhile. It is called once,
+// before the agent is heard again, and not while steps are held.
+func (r *run) redo() {
+	r.work.Lock()
+	defer r.work.Unlock()
+	r.mu.Lock()
+	list := slices.Clone(r.under)
+	for i := range r.under {
+		r.under[i].again = true
+	}
+	r.finds = make(chan struct{})
+	r.found()
+	r.mu.Unlock()
+	for _, x := range list {
+		r.p.handle(x.line, r.emit)
+	}
+}
+
+// takes gives an open question that is alone to the tool that asks exactly that again.
+// The caller holds the lock.
+func (r *run) takes(q question) bool {
+	for _, id := range slices.Sorted(maps.Keys(r.asks)) {
+		open := r.asks[id]
+		if !open.alone || q.hash == "" || open.hash != q.hash {
+			continue
+		}
+		open.alone, open.done = false, q.done
+		r.asks[id] = open
+		if open.got != nil && r.host.stage.Load() != holds {
+			r.release(id, open)
+		}
+		return true
+	}
+	return false
+}
+
+// found looks whether all that is carried out again has its question, or needs none
+// now. A question that is still alone then closes, with its answer: nobody asks exactly
+// that any more. Only after that new tools begin. The caller holds the lock.
+func (r *run) found() {
+	if r.finds == nil {
+		return
+	}
+	alone, coming := []string{}, -r.pause.idles
+	for _, x := range r.under {
+		if x.again {
+			coming++
+		}
+	}
+	for id, q := range r.asks {
+		if q.alone {
+			alone = append(alone, id)
+		} else if q.done != nil && !q.within {
+			coming--
+		}
+	}
+	if len(alone) > 0 && coming > 0 {
+		return
+	}
+	for _, id := range alone {
+		if r.asks[id].got != nil && r.host.Keeper != nil {
+			r.host.Keeper.Drop(r.session, id)
+		}
+		delete(r.asks, id)
+		r.asksChanged()
+		r.host.Emit(r.session, wire.Event{Kind: wire.Answer, ID: id, By: "cancelled"})
+	}
+	close(r.finds)
+	r.finds = nil
+}
+
 // ---- What a run keeps ----
 
 // track follows the steps. It comes with each event, without the lock.
@@ -468,7 +569,7 @@ func (r *run) forget() {
 
 // hold keeps what an agent asks until the update is over, if no step may begin
 // now. Otherwise that step goes from here on.
-func (r *run) hold(id, step string, do func()) bool {
+func (r *run) hold(id, step string, line []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.host.stage.Load() != holds {
@@ -476,7 +577,7 @@ func (r *run) hold(id, step string, do func()) bool {
 		return false
 	}
 	r.mark(step, stepHeld)
-	r.pause.later = append(r.pause.later, later{id, do})
+	r.pause.later = append(r.pause.later, later{id, line})
 	return true
 }
 
@@ -541,7 +642,7 @@ func (r *run) going() (out []wire.Step) {
 	for id, q := range r.asks {
 		if q.within {
 			out = append(out, wire.Step{ID: id, Session: r.session, Kind: wire.StepQuestion, Text: q.text, Since: q.at.UnixMilli()})
-		} else if q.done != nil {
+		} else if q.done != nil || q.alone {
 			asking++
 		}
 	}
@@ -881,7 +982,7 @@ func (c *claude) hook(l line, emit func(wire.Event)) {
 	out, says := map[string]any{}, map[string]any{"hookEventName": "PreToolUse"}
 	if r.host.stage.Load() == gathers && starts(in.Tool, in.Input) {
 		says["permissionDecision"], says["permissionDecisionReason"] = "deny", notNow
-	} else if r.hold(l.RequestID, id, func() { c.hook(l, emit) }) {
+	} else if r.hold(l.RequestID, id, l.raw) {
 		return
 	}
 	if in.Agent == "" { // else a helper would hear it

@@ -62,7 +62,8 @@ type Host struct {
 
 	// After gives what has to be looked at once a person said yes, or nothing. If
 	// that says no, the agent gets a no. If it gives places, the action is really
-	// about those, and the person is asked once more.
+	// about those, and the person is asked once more. It can be asked again for the same
+	// action, because only that is kept with a question.
 	After func(session string, a Action) Afterwards
 
 	// Keeper writes down what is asked, for an update. Without it such questions close.
@@ -108,6 +109,10 @@ type Action struct {
 	URL     string // for wire.Net
 
 	Conversation string // of Claude Code, as the program itself calls it
+
+	// Led is for Host.After alone: where each path led that was not opened, as the person
+	// saw it. After fills it, and goes by it when it gets the same action again.
+	Led map[string]string
 }
 
 // Tool is something an agent can ask of Workmate.
@@ -194,8 +199,7 @@ type run struct {
 	account Account
 	notes   string
 	tools   []Tool
-	group   process   // the agent and all that it started
-	cmd     *exec.Cmd // of a group; only tests look at it, and nothing else may
+	group   process // the agent and all that it started
 	p       protocol
 	box     Place
 	model   string // it started with
@@ -224,6 +228,9 @@ type run struct {
 	halts   int       // how often that happened
 	ended   string    // why Workmate stopped it, if it did
 
+	under []request     // the tools of Workmate that are under way, in the order that they came
+	finds chan struct{} // while those that are carried out again look for their questions; closed after that
+
 	gauge gauge
 	pause pausing
 	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
@@ -241,6 +248,8 @@ type question struct {
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
 	done  chan Said       // for a question of Workmate itself, instead of p
+	alone bool            // the same, but the tool that waits for it still has to ask it again; see redo
+	act   *Action         // what after is about, if there is one: after can be made from it again
 	after Afterwards      // it gives the last word on a yes
 	looks bool            // that is going on now, after a yes
 	hash  string          // of all that was shown; see Same
@@ -563,9 +572,6 @@ func (h *Host) start(j Job) (*run, error) {
 	}
 	p.started()
 	r.group = p
-	if g, ok := p.(*group); ok {
-		r.cmd = g.cmd
-	}
 	r.feed = &feed{to: p}
 	r.feed.fresh.Store(true)
 	r.stdin = r.feed
@@ -830,8 +836,23 @@ func (r *run) askAnew(id string, q question) {
 // newAsk names a question that is not one of an agent.
 func newAsk() string { return "workmate-" + strings.ToLower(rand.Text()) }
 
+// release passes on an answer that waited. The caller holds the lock.
+func (r *run) release(id string, q question) {
+	// Gone from disk first, so that it never counts once more.
+	if k := r.host.Keeper; k != nil && k.Drop(r.session, id) != nil && q.got.OK {
+		r.askAnew(id, q)
+	} else {
+		r.give(id, q, *q.got, false)
+	}
+}
+
 // give passes an answer on to who asked. The caller holds the lock.
 func (r *run) give(id string, asked question, got Said, lost bool) bool {
+	if asked.alone && !lost { // it stays here until its tool is there
+		asked.got = &got
+		r.asks[id] = asked
+		return true
+	}
 	delete(r.asks, id)
 	r.asksChanged()
 	if asked.done != nil {
@@ -896,11 +917,19 @@ func (r *run) settle(id string, q question, got Said) error {
 	return nil
 }
 
-func (r *run) after(a Action) Afterwards {
+// after gives what is looked at once a person said yes, and the action that it can be
+// made from again. Mostly there is neither.
+func (r *run) after(a Action) (Afterwards, *Action) {
 	if r.host.After == nil {
-		return nil
+		return nil, nil
 	}
-	return r.host.After(r.session, a)
+	if a.Led == nil {
+		a.Led = map[string]string{}
+	}
+	if look := r.host.After(r.session, a); look != nil {
+		return look, &a
+	}
+	return nil, nil
 }
 
 func (r *run) real(path string) string {
@@ -942,13 +971,16 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, an
 		r.mu.Unlock()
 		return Said{}, false
 	}
-	if got, ok := r.answered(q.hash); ok {
-		r.mu.Unlock()
-		return got, true
+	if !r.takes(q) {
+		if got, ok := r.answered(q.hash); ok {
+			r.mu.Unlock()
+			return got, true
+		}
+		r.asks[ev.ID] = q
+		r.asksChanged()
+		h.Emit(session, ev)
 	}
-	r.asks[ev.ID] = q
-	r.asksChanged()
-	h.Emit(session, ev)
+	r.found()
 	r.mu.Unlock()
 	got, answered = <-q.done
 	return got, answered
@@ -963,6 +995,7 @@ func (r *run) dropAsks() {
 	}
 	clear(r.asks)
 	r.asksChanged()
+	r.found()
 }
 
 // decide says whether an agent may do something without asking a person.

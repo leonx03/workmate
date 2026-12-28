@@ -156,6 +156,8 @@ func (c *codex) leave(_ string, asked json.RawMessage, about string) error {
 }
 
 type codexLine struct {
+	raw []byte // all of it, as it came
+
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Error  *struct {
@@ -222,6 +224,7 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 	if json.Unmarshal(raw, &l) != nil {
 		return
 	}
+	l.raw = raw
 	if l.Method == "" {
 		if err := c.result(l, emit); err != nil {
 			c.r.stop(err.Error())
@@ -280,31 +283,30 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		}
 		c.show(p.ItemID, "Command", p.Command, p.Command, emit)
 		// The reason is what the model calls it, and can differ each time.
-		c.ask(l.ID, p.ItemID, act, "Command", p.Command, detail, []string{p.Command, p.Cwd, string(p.Network)}, emit)
+		c.ask(l, act, "Command", p.Command, detail, []string{p.Command, p.Cwd, string(p.Network)}, emit)
 	case "item/fileChange/requestApproval":
 		detail := c.edits[p.ItemID]
 		if p.Reason != "" && detail != "" {
 			detail = "reason: " + p.Reason + "\n" + detail
 		}
-		c.ask(l.ID, p.ItemID, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, append([]string{detail}, c.paths[p.ItemID]...), emit)
+		c.ask(l, Action{What: wire.Write, Paths: c.paths[p.ItemID]}, "Edit", "", detail, append([]string{detail}, c.paths[p.ItemID]...), emit)
 	case "item/tool/call":
 		id := p.CallID
 		if id == "" {
 			id = c.prefix + string(l.ID)
 		}
 		c.show(id, ownTools+p.Tool, c.r.saidOf(p.Tool, p.Arguments), pretty(p.Arguments), emit)
-		if c.r.hold(c.prefix+string(l.ID), id, func() { c.handle(raw, emit) }) {
+		if c.r.hold(c.prefix+string(l.ID), id, l.raw) {
 			return
 		}
-		go func() { // it may have to wait for a person
-			got := c.r.host.Call(c.r.session, p.Tool, p.Arguments)
+		c.r.carry(later{c.prefix + string(l.ID), l.raw}, p.Tool, p.Arguments, func(got Reply) any {
 			emit(wire.Event{Kind: wire.Result, ID: id, OK: got.OK, Text: cut(got.Text, maxOutput)}) // never the picture
 			content := []any{map[string]any{"type": "inputText", "text": got.Text}}
 			if len(got.Image) > 0 {
 				content = append(content, map[string]any{"type": "inputImage", "imageUrl": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(got.Image)})
 			}
-			c.r.send(map[string]any{"id": l.ID, "result": map[string]any{"success": got.OK, "contentItems": content}})
-		}()
+			return map[string]any{"id": l.ID, "result": map[string]any{"success": got.OK, "contentItems": content}}
+		})
 	case "serverRequest/resolved":
 		c.r.withdraw(c.prefix+string(p.Request), emit)
 	case "turn/started":
@@ -490,23 +492,25 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 		Behind: i.Type == "commandExecution" && i.Exit == nil && i.Status != "declined"}) // without an exit code it may still run
 }
 
-func (c *codex) ask(id json.RawMessage, step string, act Action, tool, text, detail string, shown []string, emit func(wire.Event)) {
-	may := c.r.decide(act)
+func (c *codex) ask(l codexLine, act Action, tool, text, detail string, shown []string, emit func(wire.Event)) {
+	may, id, step := c.r.decide(act), l.ID, l.Params.ItemID
 	name := c.prefix + string(id)
-	if may != wire.No && c.r.hold(name, step, func() { c.ask(id, step, act, tool, text, detail, shown, emit) }) {
+	if may != wire.No && c.r.hold(name, step, l.raw) {
 		return
 	}
 	var kinds []string
 	why := ""
 	var after Afterwards
+	var about *Action
 	if may == wire.Asks {
-		kinds, why, after = c.r.kinds(act), c.r.why(act), c.r.after(act)
+		kinds, why = c.r.kinds(act), c.r.why(act)
+		after, about = c.r.after(act)
 	}
 	hash := c.r.same(append([]string{tool, why}, shown...)...)
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
-	q := question{raw: id, kinds: kinds, step: step, hash: hash, after: after, ev: ev}
+	q := question{raw: id, kinds: kinds, step: step, hash: hash, act: about, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := c.r.answered(hash); ok {
 			if !got.OK {

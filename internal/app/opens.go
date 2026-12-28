@@ -79,15 +79,20 @@ func (a *App) really(session, path string) string {
 // after gives what is still to be looked at when a person said yes to a change of
 // something that was not opened, or nothing. What is really in another place than
 // the person saw needs a yes for that place: it gives those, each time that they are
-// others than before.
+// others than before. What was seen is in act.Led, so that the same action gives the same.
 func (a *App) after(session string, act agent.Action) agent.Afterwards {
-	w, shown := a.judging(session), map[string]string{}
+	w, shown := a.judging(session), act.Led
+	if shown == nil {
+		shown = map[string]string{}
+	}
 	if act.What != wire.Write || w.Place == wire.Sandbox {
 		return nil
 	}
-	for _, p := range act.Paths {
-		if to, yes := a.unopened(w, p); yes {
-			shown[p] = to
+	if len(shown) == 0 {
+		for _, p := range act.Paths {
+			if to, yes := a.unopened(w, p); yes {
+				shown[p] = to
+			}
 		}
 	}
 	if len(shown) == 0 {
