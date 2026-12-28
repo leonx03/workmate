@@ -40,14 +40,14 @@ const (
 // session. docs/plan.md says why.
 var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[run](): {
-		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "size": stored, "asks": stored, "stale": stored,
+		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
 		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
 		"host":  again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
 		"upto": empty, "again": empty, // of no use any more, once the agent took all of the message
 		"latest": empty, // once the agent has its notes
-		"ending": empty, "ended": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
+		"ending": empty, "ended": empty, "wrong": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
 	},
 	reflect.TypeFor[turn](): {
 		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored,
@@ -63,7 +63,7 @@ var places = map[reflect.Type]map[string]string{
 
 	reflect.TypeFor[later](): {"id": stored, "line": stored},
 	reflect.TypeFor[claude](): {
-		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
+		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "each": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
 		"at": stored, "shown": stored, "shells": stored, "behind": stored, "sent": stored, "tells": stored, "began": stored, "first": stored,
 		"r": again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
 	},

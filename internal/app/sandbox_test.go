@@ -66,6 +66,8 @@ func actsAsDocker(name, here string, args []string) int {
 	case strings.Contains(all, "/opt/box/give-back ") && there("commits"):
 		b, _ := os.ReadFile(filepath.Join(here, "commits"))
 		os.Stdout.Write(b)
+	case strings.Contains(all, "/opt/box/take-in "):
+		io.Copy(io.Discard, os.Stdin) // the commits
 	case strings.Contains(all, "/opt/box/enter login claude ") && there("agent"):
 		if b, _ := os.ReadFile(filepath.Join(here, "agent")); len(b) > 1 { // where it writes what it hears
 			os.Setenv(actsAsAgent, string(b))

@@ -72,8 +72,9 @@ type claude struct {
 	model        string
 	effort       string
 	conversation string
-	brief        string // that it got
-	used         *tally // by this program, up to the last turn; nothing if it is not known
+	brief        string           // that it got
+	used         *tally           // by this program, up to the last turn; nothing if it is not known
+	each         map[string]tally // the same for each model
 	greeted      bool
 	manual       bool              // it does not summarise by itself
 	unsized      bool              // nobody knows how much the model holds
@@ -293,7 +294,10 @@ type line struct {
 		Message json.RawMessage `json:"message"`
 	} `json:"request"`
 	Event struct {
-		Type  string `json:"type"`
+		Type    string `json:"type"`
+		Message struct {
+			Model string `json:"model"`
+		} `json:"message"`
 		Delta struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -344,6 +348,9 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		r.gauge.life()
 	}
 	sub := l.Parent != nil && *l.Parent != ""
+	if !sub && r.otherwise(cmp.Or(l.Event.Message.Model, l.Message.Model)) {
+		return
+	}
 	if c.guess && !sub && (l.Type == "stream_event" || l.Type == "assistant") { // the turn goes on, so no other summary comes
 		c.guess = false
 		c.measure()
@@ -476,6 +483,8 @@ type tally struct {
 	New   int `json:"cacheCreationInputTokens"`
 	Cache int `json:"cacheReadInputTokens"`
 	Out   int `json:"outputTokens"`
+
+	Name string `json:"canonicalModel"` // only of a model that worked since the program started, and not of one that it remembers
 }
 
 // count adds the tokens of a turn. Claude Code counts those of its helpers
@@ -489,11 +498,17 @@ func (c *claude) count(raw []byte) {
 		all.In, all.New, all.Cache, all.Out = all.In+m.In, all.New+m.New, all.Cache+m.Cache, all.Out+m.Out
 	}
 	u := l.Usage
-	turn := tally{u.In, u.New, u.Cache, u.Out}
+	turn := tally{In: u.In, New: u.New, Cache: u.Cache, Out: u.Out}
 	if was := c.used; was != nil && all.In >= was.In && all.New >= was.New && all.Cache >= was.Cache && all.Out >= was.Out {
-		turn = tally{all.In - was.In, all.New - was.New, all.Cache - was.Cache, all.Out - was.Out}
+		turn = tally{In: all.In - was.In, New: all.New - was.New, Cache: all.Cache - was.Cache, Out: all.Out - was.Out}
 	}
 	c.used = &all
+	if c.r.only {
+		c.r.gauge.others(c.others(l.Models))
+	}
+	if l.Models != nil {
+		c.each = l.Models
+	}
 	c.r.gauge.spent(turn.In+turn.New+turn.Cache, turn.Cache, turn.Out, 0)
 }
 

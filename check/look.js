@@ -280,6 +280,20 @@ const pageIs = async (p, want) => {
   if (now.fault) throw new Error(now.fault);
   for (const [k, v] of Object.entries(want)) if (now[k] !== v) throw new Error(`${k} is ${now[k]}, not ${v}`);
 };
+// A new folder in the one that is open. naming opens the box for its name, and types that.
+const newName = p => p.locator('#in').getByLabel('Name of the new folder'), toMake = (p, name) => p.locator('#in').getByRole('button', {name: 'New folder in ' + name, exact: true});
+const naming = (name, path = root + '\\clients') => async p => {
+  await show(path)(p); await toMake(p, path.split('\\').pop()).click(); await focused(p, 'Name of the new folder');
+  if (await toMake(p, path.split('\\').pop()).count()) throw new Error('the button that began it is still there');
+  if (name) await newName(p).fill(name);
+};
+const focused = async (p, want) => { await calm(p); const on = await p.evaluate(() => { const e = document.activeElement; return e.getAttribute('aria-label') || e.textContent }); if (!on.startsWith(want)) throw new Error(`the focus is on "${on}", not on "${want}"`) };
+// makes presses Make, waits for what it says, and looks that the name can be made better at once.
+const makes = (name, text, path) => async p => {
+  await naming(name, path)(p); await p.locator('#in').getByRole('button', {name: 'Make', exact: true}).click(); await p.locator('#in').getByRole('alert').getByText(text).waitFor();
+  await focused(p, 'Name of the new folder'); if (await newName(p).inputValue() !== name) throw new Error('the name that was typed is gone');
+};
+const noName = 'a-name-that-goes-on-and-on-'.repeat(4).slice(0, 100);
 // Folders in each other, from the work folder down, with something in each beside the way.
 const layers = (...names) => d => { d.inIt = {...inIt}; let at = root; for (const [i, name] of names.entries()) { d.inIt[at] = [...i ? ['drafts'] : inIt[root], name]; at += '\\' + name } d.inIt[at] = []; d.state.sessions.push(session('l1', 'Order the paint', 'asking', 6, {folder: at}), session('l2', 'Measure the wall', 'idle', 60, {folder: at})) };
 const longWay = ['everything-for-the-house-and-the-garden', 'the-room-under-the-roof-on-the-north-side', 'paint', 'the-colours-that-we-chose-together-last-summer'], bottom = [root, ...longWay].join('\\'), eight = ['one', 'two-with-more', 'three', 'four', 'five-with-more', 'six', 'seven'];
@@ -831,7 +845,7 @@ const asksIn = (goes, want, not) => ({at: newIn(notes), on: 'window', both: true
   const q = await sentNow(p), yes = await p.evaluate(() => window.yeses); same(q, {folder: notes + '\\tide-table', get: {repo: kite}}); if (yes?.length !== 1) throw new Error('the window says it ' + yes?.length + ' times'); same(yes[0], {id: q.id, n: 1, folder: q.folder, repo: kite, new: false, public: false, local: notes, merge: false, ...goes});
   await p.evaluate(() => go('new/c1/' + encodeURIComponent('D:\\work\\private\\notes'))); await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.asks').waitFor();
 }});
-const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder'}), p.getByRole('button', {name: 'From GitHub'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
+const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder', exact: true}), p.getByRole('button', {name: 'From GitHub'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
 const nothingNew = async p => { if (await p.locator('#in').getByText('New session').count()) throw new Error('a session can begin on a computer that is not reachable') };
 // Archived sessions of every kind: with a long title, in a folder that is not linked any more, a thread, and on a computer that is not reachable.
 const putBy = d => {
@@ -1199,6 +1213,61 @@ const states = {
     await p.locator('main').getByRole('button', {name: 'Back', exact: true}).click(); await goes(p, 'settings', 'back from the page'); await back(); await goes(p, '', 'back from Settings'); await p.goBack(); await p.goBack(); await putRows(p).first().waitFor();
   }},
   'folder-empty': {width: 1200, act: async p => { await folder('school')(p); await inIt_('No sessions here')(p) }},
+  // A new folder in the one that is open: a name, and it is in the list at once.
+  'make-folder': {both: true, width: 1200, act: async p => { await naming()(p); await pageIs(p, {parts: 'Sessions 0, Folders 2', folders: 'bakery, webshop !2'}) }},
+  'make-folder-button': {both: true, width: 1200, act: async p => { await show(root + '\\clients')(p); await toMake(p, 'clients').waitFor() }},
+  'make-folder-done': {both: true, width: 1200, act: async p => {
+    await naming('  Orchard ')(p); await newName(p).press('Enter'); await p.locator('#note').getByText('Made Orchard. It follows the rules of work.', {exact: true}).waitFor();
+    await pageIs(p, {name: 'clients', parts: 'Sessions 0, Folders 3', folders: 'bakery, Orchard, webshop !2'}); await focused(p, 'Orchard'); await toMake(p, 'clients').waitFor();
+    const sent = await p.evaluate(() => JSON.stringify(window.sent)); if (sent !== JSON.stringify([{computer: 'c1', folder: root + '\\clients', name: 'Orchard'}])) throw new Error('it asks for ' + sent);
+    await down(p, 'Orchard').click(); await pageIs(p, {name: 'Orchard', parts: 'Sessions 0, Folders 0'}); await show(root + '\\clients')(p);
+  }},
+  'make-folder-in-work': {width: 1200, act: async p => { await naming('garden', root)(p); await newName(p).press('Enter'); await down(p, 'garden').waitFor(); if (!(await p.locator('#list').textContent()).includes('garden')) throw new Error('it is not in the first column') }},
+  'make-folder-empty': {both: true, width: 1200, act: async p => { await show(root + '\\school')(p); await inIt_('No folders in it.')(p); await pageIs(p, {parts: 'Sessions 0, Folders 0', folders: ''}) }},
+  'make-folder-empty-open': {width: 1200, act: async p => { await naming('', root + '\\school')(p); if (await p.getByText('No folders in it.').count()) throw new Error('it still says that nothing is in it') }},
+  'make-folder-no-name': {width: 1200, act: async p => { await naming('  ')(p); await newName(p).press('Enter'); await focused(p, 'Name of the new folder'); if (await p.evaluate(() => window.sent)) throw new Error('it asks for a folder without a name') }},
+  'make-folder-wrong': {both: true, width: 1200, data: d => { d.makes = 'a name cannot have / \\ : * ? " < > or | in it' }, act: makes('../out', 'A name cannot have / \\ : * ? " < > or | in it.')},
+  'make-folder-taken': {both: true, width: 1200, data: d => { d.makes = 'there is something with this name already' }, act: async p => { await makes('bakery', 'There is something with this name already.')(p); await pageIs(p, {folders: 'bakery, webshop !2'}) }},
+  // After no clear answer it looks for itself, and only says what is known.
+  'make-folder-no-answer': {both: true, width: 1200, data: d => { d.makes = 'lost' }, act: async p => {
+    await makes('orchard', 'There was no answer. Try it again:')(p); await pageIs(p, {folders: 'bakery, webshop !2'}); await p.evaluate(() => { window.makesNow = '' }); await newName(p).press('Enter'); await down(p, 'orchard').waitFor();
+    await show(root + '\\private')(p); await p.evaluate(() => { window.makesNow = 'lost' }); await naming('orchard')(p); await newName(p).press('Enter'); await p.locator('#in').getByRole('alert').getByText('There was no answer.').waitFor();
+  }},
+  'make-folder-no-answer-made': {width: 1200, data: d => { d.makes = 'made-lost' }, act: async p => { await naming('orchard')(p); await newName(p).press('Enter'); await p.locator('#note').getByText('Made orchard.').waitFor(); await pageIs(p, {folders: 'bakery, orchard, webshop !2'}) }},
+  'make-folder-long': {both: true, width: 1200, data: d => { d.makes = 'a name has 1 to 100 characters' }, act: makes(noName + '-more', 'A name has 1 to 100 characters.')},
+  'make-folder-long-done': {both: true, width: 1200, act: async p => { await naming(noName)(p); await newName(p).press('Enter'); await down(p, noName).waitFor(); await wholeNote(p).catch(() => {}) }},
+  'make-folder-busy': {both: true, width: 1200, data: d => { d.makes = 'wait' }, act: async p => {
+    await naming('orchard')(p); await newName(p).press('Enter'); await p.getByRole('button', {name: 'Making…'}).waitFor(); await newName(p).press('Enter'); await newName(p).press('Escape'); await calm(p);
+    if (await p.evaluate(() => window.sent.length) !== 1) throw new Error('it asks twice'); if (await newName(p).inputValue() !== 'orchard') throw new Error('it closed while the computer was busy with it');
+  }},
+  // Who goes to another folder meanwhile hears how it went, and stays there.
+  'make-folder-elsewhere': {width: 1200, data: d => { d.makes = 'wait' }, act: async p => {
+    await naming('orchard')(p); await newName(p).press('Enter'); await p.getByRole('button', {name: 'Making…'}).waitFor(); await show(root + '\\private')(p); await pageIs(p, {name: 'private', folders: 'holiday, notes'}); if (await newName(p).count()) throw new Error('the box went along to another folder');
+    await p.evaluate(() => letGo()); await p.locator('#note').getByText('Made orchard.').waitFor(); await pageIs(p, {name: 'private'}); await show(root + '\\clients')(p); await pageIs(p, {folders: 'bakery, orchard, webshop !2'});
+  }},
+  'make-folder-escape': {width: 1200, at: 's/s2', act: async p => {
+    if (await p.evaluate(() => PHONE.matches)) await show(root + '\\clients')(p);
+    const at = await p.evaluate(() => view);
+    for (const close of [() => newName(p).press('Escape'), () => p.locator('#in').getByRole('button', {name: 'Cancel'}).press('Escape'), () => p.locator('#in').getByRole('button', {name: 'Cancel'}).click()]) {
+      await naming('orchard')(p); await close(); await focused(p, 'New folder in clients'); if (await newName(p).count()) throw new Error('the box is still there');
+    }
+    await naming()(p); if (await newName(p).inputValue()) throw new Error('the old name is still there'); await newName(p).press('Escape');
+    if (at.startsWith('s/') && await p.evaluate(() => view) !== at) throw new Error('Escape left the conversation');
+  }},
+  // News keeps what is typed, the focus and the place in the name, and the arrows walk in the name.
+  'make-folder-news': {width: 1200, act: async p => {
+    await naming('orchard')(p); await newName(p).press('ArrowLeft'); await newName(p).press('ArrowLeft'); await newName(p).press('ArrowUp'); await newName(p).press('End'); await newName(p).press('ArrowLeft');
+    await p.evaluate(() => { state.sessions.push({...state.sessions[0], id: 'n9', title: 'Something new', folder: state.computers[0].folders[0] + '\\clients', state: 'asking'}); drawList() }); await inIt_('Something new')(p); await focused(p, 'Name of the new folder');
+    const is = await newName(p).evaluate(e => e.value + e.selectionStart); if (is !== 'orchard6') throw new Error('after news the name is ' + is);
+  }},
+  'make-folder-off': {both: true, width: 1200, data: gone(NOW - 100 * MIN), act: async p => { await show(notes.replace(/\\notes$/, ''))(p); if (!await toMake(p, 'private').isDisabled()) throw new Error('it can be pressed'); await inIt_('A new folder can be made when desktop is back.')(p) }},
+  'make-folder-off-one': {width: 1200, data: d => { oneComputer(d); gone(NOW - 100 * MIN)(d) }, act: async p => { await show(root + '\\private')(p); await inIt_(/^A new folder can be made when (the|this) computer is back\.$/)(p) }},
+  'make-folder-goes-off': {width: 1200, act: async p => {
+    await naming('orchard')(p); await p.evaluate(() => { Object.assign(state.computers[0], {online: false, linked: state.computers[0].folders, folders: [], rights: null, looks: false}); drawList() }); await inIt_('A new folder can be made when desktop is back.')(p);
+    if (await newName(p).inputValue() !== 'orchard') throw new Error('what was typed is gone');
+  }},
+  // In a repository, what is not linked any more and what is not on the disk no folder is made here.
+  'make-folder-not': {width: 1200, act: async p => { for (const path of [shop, root + '\\clients\\bakery']) { await show(path)(p); await calm(p); if (await p.locator('#in').getByText('New folder').count()) throw new Error('a folder can be made in ' + path) } }},
   'list-folder-problem': {on: 'phone', data: d => { d.state.sessions = []; d.inIt = {} }, act: async p => { await around('work')(p); await inIt_('cannot be read')(p) }},
   // A folder that went out of Workmate leaves the list at once; its sessions are
   // on the page for archived ones, also while the computer is not reachable.
@@ -1248,7 +1317,7 @@ const states = {
   }},
   // The page of a folder: the way to it, its coordinator, its sessions and what is in it.
   'page-five': {both: true, width: 1200, data: layers(...longWay), act: async p => {
-    await show(bottom)(p); await inIt_('Order the paint')(p); await pageIs(p, {way: ['desktop', 'work', ...longWay.slice(0, 3)].join(' / '), name: longWay[3], up: 'Up to paint', parts: 'Sessions 2'});
+    await show(bottom)(p); await inIt_('Order the paint')(p); await pageIs(p, {way: ['desktop', 'work', ...longWay.slice(0, 3)].join(' / '), name: longWay[3], up: 'Up to paint', parts: 'Sessions 2, Folders 0'});
     await p.locator('#sub .path button').nth(2).click(); await pageIs(p, {name: longWay[0], way: 'desktop / work', parts: 'Sessions 0, Folders 2', folders: `drafts, ${longWay[1]} !1`}); await show(bottom)(p); await inIt_('Order the paint')(p);
   }},
   'page-eight': {both: true, width: 1200, data: layers(...eight), act: async p => {
@@ -1289,7 +1358,7 @@ const states = {
   'page-lead': {both: true, width: 1200, data: crew(), act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss', {hasText: 'waiting for you'}).waitFor(); await pageIs(p, {name: 'clients', parts: 'Sessions 0, Folders 2'}); await inIt_('No other sessions here.')(p); if (await p.locator('#sub .head .chat').count()) throw new Error('another coordinator can begin') }},
   'page-lead-none': {both: true, width: 1200, data: d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => { await show(notes)(p); await p.locator('#in .boss', {hasText: 'No open threads'}).waitFor(); await pageIs(p, {name: 'notes', parts: 'Sessions 1'}); await p.locator('#in .boss').click(); await goes(p, 's/n0', 'the box'); await p.goBack(); await show(notes)(p); await calm(p) }},
   'page-lead-off': {width: 1200, data: d => { crew()(d); gone(NOW - 100 * MIN)(d) }, act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss').waitFor(); await inIt_('No sessions here.')(p); await nothingNew(p) }},
-  'page-empty': {both: true, width: 1200, act: async p => { await show(root + '\\school')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0', name: 'school'}) }},
+  'page-empty': {both: true, width: 1200, act: async p => { await show(root + '\\school')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0, Folders 0', name: 'school'}) }},
   'page-only-folders': {width: 1200, act: async p => { await show(root + '\\private')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0, Folders 2', folders: 'holiday, notes'}) }},
   'page-only-sessions': {width: 1200, act: async p => { await show(notes)(p); await inIt_('Clean up the notes')(p); await pageIs(p, {parts: 'Sessions 1', name: 'notes'}) }},
   // A repository is one folder, with the sessions deeper in it, which say where they are. A coordinator there has a folder of its own.
@@ -2898,7 +2967,7 @@ const states = {
   'note-new': {at: 'note/new'},
   'new': {at: 'new'},
   'new-in-folder': {at: addr('new', root + '\\school')},
-  'new-folder': {at: addr('new', shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
+  'new-folder': {at: addr('new', shop), act: async p => { await p.getByRole('button', {name: 'New folder', exact: true}).click(); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
   // A session in a repository from GitHub. The list is there only while somebody asks for it.
   'new-git-list': {at: newIn(clients), both: true, data: github(), act: async p => {
     if (await begin(p).textContent() !== 'Start') throw new Error('it begins with something else than Start');
@@ -4054,7 +4123,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing}) {
+function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = () => `event: state\ndata: ${JSON.stringify(window.stateNow || state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -4122,6 +4191,14 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
     if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live() + last));
     if (at === '/api/folders' && /about=/.test(url)) return tells(/=unsent/.test(url), folder => ({folders: [], about: folder})) || new Promise(() => {});
+    if (at === '/api/folders/new') { // a folder in another one; makes says what goes wrong, and a page can change that
+      const q = JSON.parse(opts.body), says = window.makesNow ?? makes, there = () => { inIt[q.folder] = [...inIt[q.folder], q.name]; inIt[q.folder + '\\' + q.name] = [] }; (window.sent ||= []).push(q);
+      if (says === 'wait') await new Promise(r => { window.letGo = r });
+      if (says === 'lost') return new Response('this computer does not answer', {status: 504});
+      if (says === 'made-lost') { there(); throw new TypeError('no connection') }
+      if (says?.length && says !== 'wait') return new Response(says, {status: 400});
+      there(); return answer({path: q.folder + '\\' + q.name, folders: inIt[q.folder].map(name => ({name}))});
+    }
     if (at === '/api/folders') {
       const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});

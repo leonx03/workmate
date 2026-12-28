@@ -473,6 +473,21 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await inIt(p, 'hello from a new folder').waitFor();
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the folders fit on the phone');
   await shot(p, 'folders');
+  // And one from the page of a folder, by the real app: it is on the disk, and in the list at once.
+  await shelf();
+  const garden = () => p.locator('#in .fo', {hasText: /^garden/}), newOne = () => p.locator('#in').getByRole('button', {name: 'New folder in ' + place, exact: true}), itsName = p.locator('#in').getByLabel('Name of the new folder');
+  await newOne().click();
+  await itsName.fill('../out'); await itsName.press('Enter');
+  await p.locator('#in').getByRole('alert').getByText('A name cannot').waitFor();
+  must(errors.splice(0).every(e => e.includes('400')) && !fs.existsSync(linked + '/../out'), 'a folder in the second column cannot be made outside the one that is open');
+  await itsName.fill('garden'); await p.locator('#in').getByRole('button', {name: 'Make', exact: true}).click();
+  await garden().waitFor();
+  must(!await itsName.count() && fs.statSync(linked + '/garden').isDirectory(), 'a new folder is in the list at once, and on the disk');
+  await newOne().click(); await itsName.fill('garden'); await itsName.press('Enter');
+  await p.locator('#in').getByRole('alert').getByText('There is something with this name already.').waitFor();
+  must(errors.splice(0).every(e => e.includes('400')), 'a name that is taken is refused');
+  await itsName.press('Escape');
+  must(!await itsName.count() && await newOne().evaluate(e => e === document.activeElement), 'Escape closes it');
 
   await shelf();
   await inIt(p, 'keep_tasks').click();

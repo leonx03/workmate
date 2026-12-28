@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -183,6 +184,7 @@ type codexLine struct {
 		Command   string          `json:"command"`
 		Cwd       string          `json:"cwd"`
 		Reason    string          `json:"reason"`
+		Goes      string          `json:"toModel"` // of model/rerouted: another model goes on
 		Network   json.RawMessage `json:"networkApprovalContext"`
 		Item      codexItem       `json:"item"`
 		Tool      string          `json:"tool"`
@@ -224,6 +226,9 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		return
 	}
 	l.raw = raw
+	if c.r.otherwise(cmp.Or(l.Result.Model, l.Params.Goes)) {
+		return
+	}
 	if l.Method == "" {
 		if err := c.result(l, emit); err != nil {
 			c.r.stop(err.Error())

@@ -666,6 +666,8 @@ type Turn struct {
 	Agent  string `json:"agent,omitempty"`  // the version of Claude Code or Codex
 	Halted bool   `json:"halted,omitempty"` // a person stopped it
 	Own    bool   `json:"own,omitempty"`    // Workmate itself wanted this one: a summary
+
+	Others []string `json:"others,omitempty"` // models that worked beside it, for example for a helper; only told of a folder that is kept for some models
 }
 
 // Report is the diagnosis of a session. Like Turn it holds no text of the

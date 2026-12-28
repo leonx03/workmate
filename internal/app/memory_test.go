@@ -164,6 +164,9 @@ func answersAsAgent() {
 		case strings.Contains(text, "which model"):
 			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"runs %s"}]}}`+"\n", model)
 			fmt.Println(`{"type":"result"}`)
+		case strings.Contains(text, "which helpers"):
+			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"helpers run %s"}]}}`+"\n", os.Getenv("CLAUDE_CODE_SUBAGENT_MODEL"))
+			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "think"):
 		case strings.Contains(text, "slow"): // to end, also when it is asked to stop
 			fmt.Println(`{"type":"control_request","request_id":"old","request":{"subtype":"can_use_tool","tool_name":"Odd","input":{}}}`)

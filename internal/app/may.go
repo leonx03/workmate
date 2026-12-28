@@ -416,6 +416,16 @@ func may(list []wire.Folder, w work) error {
 	return nil
 }
 
+// strict reports whether a session works in a folder that is kept for some models.
+func strict(list []wire.Folder, w work) bool {
+	f := rights.Around(list, w.Folder)
+	return f != nil && rights.Strict(f, w.Account)
+}
+
+// errAnew is for a message whose agent was started before its folder was kept for some
+// models. It can use others beside the one that may.
+var errAnew = errors.New("this folder was just kept for some models, so this needs a new agent; send it again")
+
 // errWhich is for a model that is not known, where one of the account never may. A yes
 // would be about a model that nobody can name.
 var errWhich = errors.New("Workmate cannot tell which model would do this, and this account has one that may not work in this folder; choose a model and send it again")

@@ -71,6 +71,7 @@ type work struct {
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
 	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
+	only  bool          // for the turn that begins: its agent only uses this model; see agent.Job.Only
 }
 
 // guest reports whether this is not a session of this computer, but one on another
@@ -386,6 +387,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			real = a.usualModel(ctx, job.Account)
 			job.Model = real
 		}
+		only := false                                                                   // known just before the agent gets the message
 		first := woke == nil && c.Type == wire.User && c.Agent == "" && c.History == "" // nothing was said before
 		turn := func(w *work) {
 			w.Outside = job.Account.Kind != wire.Own && (w.Outside || first && w.Account == "")
@@ -396,6 +398,7 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 				w.Out, w.Wide = "", ""
 			}
 			w.Folder, w.Account, w.Place, w.Model, w.Real, w.Role, w.Apart = c.Folder, c.Account, c.Place, c.Model, real, c.Role, c.Apart
+			w.only = only
 		}
 		a.held.changes(c.Session, job.Message, turn)
 		then := func() work { // the session as it is in the turn of this message
@@ -521,7 +524,12 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		}
 		if err == nil {
 			if err = ctx.Err(); err == nil {
-				err = may(a.rules(then()), then())
+				list := a.rules(then())
+				if err = may(list, then()); err == nil && strict(list, then()) {
+					// The name that was checked. The agent could look up another one for a
+					// short name, just after an update of it.
+					job.Model, job.Only, only = real, true, true
+				}
 			}
 			if err == nil && c.Apart { // it can have waited long since that was looked at
 				err = a.ownThere(c.Folder)

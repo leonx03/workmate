@@ -126,6 +126,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 .part{padding-block:14px 8px}.ph{display:flex;align-items:center;gap:1ch;min-height:44px;padding:0 var(--edge)}.ph h3{font-size:15px;line-height:1.4}.ph .b{margin-left:auto;min-height:36px;padding:0 12px;font-size:13px}#in .part>.none{padding-block:4px 12px}
 /* What is in the folder lies on the ground of the first column: another surface, no other colour. */
 #in>.dirs{flex:1 0 auto;margin-top:14px;padding-bottom:16px;background:var(--side);border-top:1px solid var(--line)}#in>:empty+.dirs{margin-top:0;border-top:0}
+#in .dirs>.fo:focus-visible{outline-offset:-2px}.dirs>.step{margin:4px var(--edge) 12px;background:var(--bg)}.dirs>.step input{border:1.5px solid var(--line);min-height:48px}.dirs>.step input[readonly]{color:var(--dim)}.dirs>.step .bad{margin-top:8px;overflow-wrap:anywhere}
 @media(max-width:700px),(pointer:coarse){.path>*{line-height:44px}.where .fold{height:44px}.ph .b{min-height:44px}}
 #list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
 #crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
@@ -815,6 +816,7 @@ function drawList() {
   if (!there(at) && !SUBS.test(view) && !(at && at === given)) { const s = open && inSight(open) ? open : state.sessions.find(inSight); const f = all.sites.flatMap(x => x.tops)[0]; at = s ? homeOf(s, all) : f ? inFolder(f.c.id, f.path) : '' }
   if (open && !byHand) keep('at', at);
   if (at) around(at);
+  if (making && making.at !== at) making = null;
   const lead = leadAt(), what = inSub(all);
   seat.b = !!at || SUBS.test(view); seat.c = !!lead; seat.bare = what.bare;
   const wide = isOpen('a'), fold = $('folda');
@@ -869,12 +871,48 @@ function folderMarks(all, open) {
   });
 }
 const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = list => [...list].sort((a, b) => ORDER[group(a)] - ORDER[group(b)] || b.updated - a.updated);
+// making is the new folder that somebody gives a name, in the folder that is open: one
+// box that stays the same while the page is drawn again, so what is typed stays too.
+// Another folder closes it. What was asked of the computer goes on then.
+let making = null;
+const inRepo = f => !!f && !f.root && (!!f.repo || inRepo(f.up)); // what is in a repository belongs to that project
+function makeIn(f) {
+  const {c, path, name: around} = f, to = spot(c, path), m = making = {at, to, busy: false};
+  const name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false'}), bad = el('div', {class: 'bad sm', role: 'alert', hidden: true});
+  const says = text => { bad.textContent = text; bad.hidden = !text }, show = () => { name.readOnly = make.disabled = cancel.disabled = m.busy; make.textContent = m.busy ? 'Making…' : 'Make' };
+  const isThere = n => disk.get(to)?.folders.some(e => plain(join(path, e.name)) === plain(join(path, n)));
+  // The person can be in another folder by now. Then the bar on top says how it went.
+  const made = n => {
+    const here = making === m, ruler = rightsOf(computer(c.id), path); if (here) making = null; drawList(); hubNews(); note(`Made ${n}.` + (ruler ? ` It follows the rules of ${base(ruler.path)}.` : ''));
+    if (here) document.querySelector(`#in [data-k="${CSS.escape('in/' + spot(c, join(path, n)))}"]`)?.focus();
+  };
+  const failed = (n, text) => { if (making !== m) return note(`${n} in ${around}: ${text}`); m.busy = false; show(); says(text); name.focus() };
+  const go = async () => {
+    const n = name.value.trim(); if (m.busy) return; if (!n) return name.focus();
+    const was = isThere(n); m.busy = true; says(''); show();
+    try {
+      const got = await call('POST', '/api/folders/new', {computer: c.id, folder: path, name: n});
+      disk.set(to, {on: c.id, path, folders: got.folders, repo: got.repo}); made(n);
+    } catch (e) {
+      if (!noAnswer(e)) return failed(n, sentence(e.message));
+      await look(c.id, path, true);
+      !was && isThere(n) ? made(n) : failed(n, 'There was no answer. Try it again: if the folder was made after all, it says that there is something with this name.');
+    }
+  };
+  const close = () => { if (m.busy) return; making = null; drawList(); document.querySelector(`#in [data-k="${CSS.escape('make/' + f.key)}"]`)?.focus() };
+  const make = el('button', {class: 'b main', onclick: go}, 'Make'), cancel = el('button', {class: 'b', onclick: close}, 'Cancel');
+  m.box = el('div', {class: 'step', 'data-k': 'making', role: 'group', 'aria-label': 'New folder in ' + around, onkeydown: e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() } else if (e.key === 'Enter' && e.target === name) go();
+  }}, name, bad, el('div', {class: 'ops'}, make, cancel));
+  drawList(); name.focus();
+}
 // inSub is what the second sidebar shows of a computer or folder: where it is, its
 // coordinator, its sessions with what waits for a human first, and the folders in it.
 function inSub(all) {
   const {id = '', path = ''} = SUBS.test(at) ? whereIn(at) : {}, site = all.sites.find(x => x.c.id === id), f = site && path ? nodeAt(all.sites, id, path) : null, several = all.sites.length > 1;
   const no = text => el('p', {class: 'none dim sm', 'data-k': 'empty'}, text), part = (name, n, ...more) => el('div', {class: 'ph', 'data-k': 'part/' + name}, el('h3', {}, name), el('span', {class: 'dim'}, String(n)), ...more);
-  const dirs = list => [part('Folders', list.length), ...list.map(dirRow)];
+  const dirs = (list, more = '', ...under) => [part('Folders', list.length, more), ...under, ...list.map(dirRow)];
   if (site && !path) { // the computer itself, with what works there without a folder
     const {c, own, tops} = site, list = byNeed(own), title = several ? c.name : NOFOLDER;
     return {title, key: 'l/' + id, says: several ? howIs(c) : 'This computer', gear: 'settings', list, top: [awayNote(c)],
@@ -886,6 +924,11 @@ function inSub(all) {
   const {c, lead} = f, gone = notFound(id, f.path), list = byNeed(heldBy(f).filter(s => s !== lead)), kids = dirsOf(f), above = []; for (let k = f.up; k; k = k.up) above.unshift({name: k.name, path: k.path, to: inFolder(id, k.path)});
   if (several) above.unshift({name: c.name, path: c.name, to: inFolder(id)});
   const start = here && !gone.length ? el('button', {class: 'b', 'data-k': 'plus/' + f.key, 'aria-label': 'New session in ' + title, onclick: () => anew(spotAt('new', id, f.path))}, '+ New session') : '';
+  // A new folder can come in each folder but a repository. While the computer is not reachable the button says when.
+  const open = making?.at === at, off = !here && !c.online && !c.removed && linkedOn(c, f.path), can = !gone.length && !inRepo(f) && (off || here && c.looks && f.known && !f.problem);
+  const when = off && (ownHome(c) ? awaySays(id, 'A new folder can be made') : `A new folder can be made when ${nameOf(c)} is back.`);
+  const add = can && !open ? el('button', {class: 'b', 'data-k': 'make/' + f.key, 'aria-label': 'New folder in ' + title, ...(off && {'aria-describedby': 'makewhen'}), disabled: off, onclick: () => { const now = nodeAt(folders(), id, f.path); if (now) makeIn(now) }}, '+ New folder') : '';
+  const under = [open ? making.box : '', can && off ? el('p', {class: 'none dim sm', id: 'makewhen', 'data-k': 'when'}, when) : '', kids.length || open || off ? '' : no('No folders in it.')];
   const none = !here ? 'No sessions here.' : lead ? 'No other sessions here.' : 'No sessions here yet.', looking = here && c.looks && !f.known && !kids.length && !gone.length;
   return {f, lead, title, key: 'l/' + f.key, path: f.path, above, says: f.root ? 'Work folder' : f.linked ? 'Other folders' : 'Not linked any more', list,
     lone: here && !gone.length && !lead && (() => go(coordinatorOf(id, f.path) ? 's/' + coordinatorOf(id, f.path).id : spotAt('c', id, f.path))), gear: here || !c.online && !c.removed ? spotAt('f', id, f.path) : '',
@@ -893,7 +936,7 @@ function inSub(all) {
     // A session deeper in the same project says in which folder.
     sessions: gone.length && !list.length ? [] : [part('Sessions', list.length, start), ...list.length ? list.map(s => leadRow(s, plain(s.folder) === plain(f.path) ? [] : [base(s.folder)])) : [no(none)],
       gone.length ? '' : f.problem ? el('p', {class: 'none bad sm', 'data-k': 'problem'}, f.problem) : looking ? el('p', {class: 'none dim sm', 'data-k': 'looking'}, 'Looking…') : ''],
-    folders: kids.length ? dirs(kids) : [], bare: !!lead && !list.length && !kids.length && !gone.length && !f.problem};
+    folders: kids.length || can || open ? dirs(kids, add, ...under) : [], bare: !!lead && !list.length && !kids.length && !gone.length && !f.problem};
 }
 // dirRow is a folder in the second sidebar. It always opens the page of that folder, so the way down goes on.
 function dirRow(f) {
@@ -930,7 +973,7 @@ function drawSub({title, key, path, above = [], says, lone, gear, list, top, ses
 // The arrows walk through a column and to the one beside it; Alt with 1, 2 or 3 folds one.
 for (const box of [$('side'), $('sub'), $('threads')]) box.addEventListener('keydown', e => {
   const by = {ArrowDown: 1, ArrowUp: -1}[e.key], row = Object.keys(COLUMNS).map($).filter(x => x.checkVisibility()), next = row[row.indexOf(box) + {ArrowRight: 1, ArrowLeft: -1}[e.key]];
-  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !by && (!next || PHONE.matches)) return;
+  if (e.target.matches('input') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !by && (!next || PHONE.matches)) return;
   const keys = b => [...b.querySelectorAll('button, summary')].filter(x => x.checkVisibility() && !x.disabled), all = keys(by ? box : next);
   const to = by ? all[all.indexOf(document.activeElement) + by] : all.find(x => x.matches('[aria-current=true]')) || all[0];
   if (to) { e.preventDefault(); to.focus() }
