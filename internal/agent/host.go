@@ -653,6 +653,9 @@ func (r *run) renew() {
 // begin tells that a turn begins, unless Workmate itself wanted it. After that the agent
 // gets its notes, if it did not have those yet.
 func (r *run) begin(t *turn) error {
+	if r.latest != nil && t.job != nil { // not the message that the agent was started for
+		r.latest = t.job.Latest
+	}
 	r.renew()
 	if t.id != "" && r.host.Begin != nil {
 		var first *string
