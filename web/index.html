@@ -4193,6 +4193,7 @@ const goesOn = u => u.phase !== 'done' && u.phase !== 'off';
 const wentOf = u => u.went.filter(x => state.sessions.some(s => s.id === x.session)); // a deleted one did not go anywhere
 function updateSays(u) {
   const c = computer(u.computer), n = new Set(u.steps.map(y => y.session)).size, [bad, on] = ['not', 'on'].map(is => wentOf(u).filter(x => x.state === is).length);
+  if (u.left) return ['wrong', 'The old version is not all back', `The new version did not work: ${full(u.back)} What is not back: ${full(u.left)} Start the update once more to try that again.` + (bad ? ` ${many(bad, 'session')} did not go on.` : '')];
   if (!goesOn(u) && u.back) return ['wrong', 'The old version is back', `The new version did not work: ${full(u.back)} ` + (bad ? `${many(bad, 'session')} did not go on.` : 'All sessions go on in the old one.')];
   if (!goesOn(u)) return [bad ? 'wrong' : '', (u.phase === 'done' ? 'Done' : 'Called off') + (bad ? `, but ${many(bad, 'session')} did not go on` : on ? `, ${many(on, 'session')} went on` : ''),
     u.phase === 'done' ? 'Workmate was replaced.' : `It was called off: ${u.why || 'nobody said why'}.`];

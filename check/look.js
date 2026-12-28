@@ -1953,6 +1953,9 @@ const states = {
   'update-went-back': {data: d => { ready({failed: 'the new version did not start'})(d); updating('done', {over: NOW - MIN, back: 'the new version did not start', went: [after('s3', 'on')]})(d) }, act: async p => {
     await upd('The old version is back', 'The new version did not work: the new version did not start. All sessions go on in the old one.')(p); await p.locator('#up[aria-label="Update"]').waitFor();
   }},
+  // Not all of the old one is back: nothing says that it is, and the button is there to try again.
+  'update-not-back': {both: true, data: d => { ready({failed: 'the new version did not start. And not all of the old version is back: the old app is not back: the app does not end'})(d); updating('off', {over: NOW - MIN, back: 'the new version did not start', left: 'the old app is not back: the app does not end', went: [after('s3', 'on')]})(d) },
+    act: upd('The old version is not all back', 'The new version did not work: the new version did not start. What is not back: the old app is not back: the app does not end. Start the update once more to try that again.', [/Update now|Wait on/])},
   'update-gathering': {at: 's/s3', both: true, data: updating('gathering', {steps: longWork}), act: async p => {
     await upd('Waits for 2 sessions', ['Its session: it goes on well. “It measured 14 of the 20 pages.”', '26m'], [/Wait on/])(p);
     p.once('dialog', d => d.accept()); await p.locator('.waited', {hasText: 'Measure the start page'}).getByRole('button', {name: 'Stop this'}).click();

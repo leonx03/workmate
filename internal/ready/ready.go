@@ -171,6 +171,7 @@ type Went struct {
 	Why     string `json:"why"`
 	Offer   string `json:"offer"` // the ID of what it put there
 	Code    int    `json:"code"`  // with which it ended
+	Left    string `json:"left"`  // what of the old version is not back yet; then it is not over
 }
 
 // Over is the Step of one that ended, Off the Code of one that somebody called off, and

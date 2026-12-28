@@ -1657,6 +1657,16 @@ func TestTheWindowKnowsWhatIsReady(t *testing.T) {
 	if got := u.shows().Offer; got != nil {
 		t.Errorf("it is the version that runs: %+v", got)
 	}
+	// Going back from it stopped halfway. The button is there again, to go on with that.
+	b, _ := json.Marshal(ready.Went{Step: "goingBack", Offer: x.ID, Code: 5, Why: "it did not link", Left: "the old app", Ended: time.Now().UnixMilli()})
+	os.WriteFile(filepath.Join(u.app.opt.Dir, "replace.json"), b, 0o600)
+	if got := u.shows(); got.Offer == nil || got.Offer.ID != x.ID || !strings.Contains(got.Failed, "the old app") {
+		t.Errorf("%+v", got)
+	}
+	os.Remove(filepath.Join(u.app.opt.Dir, "replace.json"))
+	if got := u.shows(); got.Offer != nil || got.Failed != "" {
+		t.Errorf("%+v", got)
+	}
 	if s := u.state(); s.Phase != "" {
 		t.Errorf("an update began: %+v", s)
 	}
