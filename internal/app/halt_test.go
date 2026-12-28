@@ -104,3 +104,33 @@ func TestAStopOfWhatIsNotHereLeavesTheTurn(t *testing.T) {
 		t.Errorf("after the turn: %q", got)
 	}
 }
+
+// The app says that it has a Stop before it says how the message of it ends. The same Stop
+// once more is only confirmed: the message that a person sent again meanwhile goes on.
+func TestAStopIsConfirmedBeforeItsMessageEnds(t *testing.T) {
+	n := newNoted(t, wire.Claude)
+	stop := func(id string) {
+		n.a.do(t.Context(), wire.Command{Type: "stop", ID: id, Session: "s", Only: []string{"user:gone"}})
+	}
+	is := func(what string, want ...string) {
+		t.Helper()
+		if got := n.a.told("s"); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+	}
+	stop("one")
+	want := []string{"stop:one", "user:gone", wire.Done}
+	is("it is not here", want...)
+
+	again := n.gives(wire.User, "a (waits)")
+	n.got("a", noNews)
+	want = append(want, wire.Has+again, again+" begins")
+	is("sent again", want...)
+	stop("one")
+	stop("two")
+	want = append(want, "stop:one", "stop:two")
+	is("the Stop once more, and another one", want...)
+	n.goes()
+	n.rests()
+	is("it ended by itself", append(want, wire.Done)...)
+}

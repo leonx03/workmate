@@ -1641,6 +1641,18 @@ const states = {
     await listens(p, 'photo.png is not on the server any more. Choose Edit to send it without that file'); await p.getByRole('button', {name: 'Send again'}).click();
     await p.locator('.fell [role=alert]', {hasText: 'Not sent. photo.png is not on the server any more.'}).waitFor(); if (await p.getByRole('button', {name: 'Send again'}).isDisabled()) throw new Error('it cannot be tried again');
   }},
+  // A Stop that did not arrive, and then how its message ended: never both of one message.
+  'undone-unheard': {at: 's/s3', both: true, talk: [...talk, WISH, byPhone], data: d => { Object.assign(d.state.sessions[2], {prs: [], state: 'running', unheard: true}) }, act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'Stop did not arrive yet'}); await late.waitFor(); if (await p.locator('.fell').count()) throw new Error('it says already how the message ended');
+    await p.evaluate(([seq, end]) => { on.steps({session: 's3', events: [{seq: end, at: Date.now(), kind: 'done'}]}); on.session({...rowOf('s3'), state: 'idle', unheard: undefined, undone: [{seq, end, by: 'phone'}]}) }, [talk.length + 1, talk.length + 3]);
+    await undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit'); if (await late.count()) throw new Error('it still says that Stop did not arrive');
+  }},
+  // One Stop can be about two: this one never left the server, and the one before it is with the app.
+  'undone-beside-unheard': {...undone([...talk, ['user', {id: 'm0', text: 'Look at the order button first.'}], WISH, byPhone, ['done', {}]], {by: 'phone'}, d => { Object.assign(d.state.sessions[2], {state: 'running', unheard: true}) }), act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'Stop did not arrive yet'}), now = more => p.evaluate(more => on.session({...rowOf('s3'), ...more}), more), says = () => undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit');
+    await late.waitFor(); await says(); await now({unheard: false}); await late.waitFor({state: 'detached'}); await says(); await now({undone: null}); await p.locator('.fell').waitFor({state: 'detached'});
+    await now({unheard: true, undone: await p.evaluate(() => [{seq: ses.last - 2, end: ses.last, by: 'phone'}])}); await late.waitFor(); await says();
+  }},
   // Edit keeps what is typed there already, and a second press adds nothing.
   'undone-edit': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [{id: 'f1', name: 'list.txt', size: 7}, {id: 'gone', name: 'photo.png', size: 9}]}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
     await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f1$/.test(u) ? new Response('made up') : /files\/gone$/.test(u) ? new Response('this file is gone', {status: 404}) : real(u, o) });
