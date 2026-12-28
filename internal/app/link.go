@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -42,6 +45,99 @@ func (a *App) setLink(s string) {
 	}
 	if was != s {
 		a.journal.write(map[string]string{Connecting: "link down", Waiting: "waits for approval", Linked: "link up"}[s])
+	}
+}
+
+var (
+	lineLate = 4 * time.Second // that nothing may come on the line while marks are under way
+	lineGone = silence         // that nothing may come on it at all
+)
+
+const (
+	mostLate = 2   // silent lines, before marks do not count any more
+	goodRow  = 300 // marks in time, about ten minutes, that make up for one silent line
+)
+
+// patience is how long the app waits for a mark. What stands between it and the server can
+// keep back what comes, and then another line is no better.
+type patience struct {
+	mu   sync.Mutex
+	late int // silent lines that nothing made up for, at most mostLate
+	good int // marks in time since then
+}
+
+// limit is lineLate, twice that after a silent line, which is still less than between two
+// ticks of the server, and 0 if only lineGone counts.
+func (p *patience) limit() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.late == mostLate {
+		return 0
+	}
+	return lineLate << p.late
+}
+
+func (p *patience) silent() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.late, p.good = min(p.late+1, mostLate), 0
+}
+
+// came is told how long a mark took.
+func (p *patience) came(after time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.good++; after >= lineLate {
+		p.good = 0
+	} else if p.good == goodRow {
+		p.late, p.good = max(p.late-1, 0), 0
+	}
+}
+
+// downlink is the line on which the server sends its commands, as the app hears it. It
+// can fall silent without an error, while the server still answers all else.
+type downlink struct {
+	from  io.Reader
+	came  func()                    // something did
+	anew  context.CancelFunc        // lets the app make another line
+	since atomic.Pointer[time.Time] // the app hears nothing since then; nil while it carries out what came
+}
+
+// Read keeps how long the app waits. Any part of a message is a sign of life.
+func (l *downlink) Read(p []byte) (int, error) {
+	now := time.Now()
+	l.since.Store(&now)
+	n, err := l.from.Read(p)
+	if l.since.Store(nil); n > 0 {
+		l.came()
+	}
+	return n, err
+}
+
+func (l *downlink) silent(limit time.Duration) bool {
+	at := l.since.Load()
+	return at != nil && time.Since(*at) >= limit
+}
+
+// marked is called when a mark came on the line. What the server sent before it was
+// carried out by then, so also what a person pressed.
+func (a *App) marked(b []byte) {
+	n, _ := strconv.ParseInt(string(b), 10, 64)
+	a.desks.mu.Lock()
+	t := a.desks.task
+	a.desks.mu.Unlock()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for len(t.marks) > 0 && t.marks[0].UnixMilli() <= n {
+		a.patience.came(time.Since(t.marks[0]))
+		if t.marks[0].After(t.sure) {
+			t.sure = t.marks[0]
+		}
+		t.marks = t.marks[1:]
+		t.mute.Store(false)
 	}
 }
 

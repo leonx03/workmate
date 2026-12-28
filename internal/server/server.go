@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -105,7 +106,8 @@ type link struct {
 	stop  chan struct{}
 	once  sync.Once
 	heard time.Time
-	since time.Time // it linked then
+	since time.Time   // it linked then
+	open  atomic.Bool // what the app has to hear first is in out, so a mark comes after it
 }
 
 func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
@@ -1068,7 +1070,7 @@ func (s *Server) halt(l *link, id, by string) error {
 		}
 	}
 	if l != nil { // else it hears of it once it is linked
-		l.send(wire.Command{Type: "stop", Session: id, Only: s.store.Halting(id)})
+		s.stop(l, id)
 	}
 	return nil
 }
@@ -1484,8 +1486,8 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
-		if only := s.store.Halting(sum.ID); live && len(only) > 0 {
-			l.send(wire.Command{Type: "stop", Session: sum.ID, Only: only})
+		if live && len(s.store.Halting(sum.ID)) > 0 {
+			s.stop(l, sum.ID)
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
@@ -1518,14 +1520,20 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 	}
 	s.farConnected(c.id, l)
+	s.pressAgain(l)
 	s.pushState()
+	l.open.Store(true)
 
 	tick := time.NewTicker(heartbeat)
 	defer tick.Stop()
 	for {
 		select {
 		case cmd := <-l.out:
-			if !send(sse("command", cmd)) {
+			b := []byte(wire.MarkLine + cmd.ID + "\n\n")
+			if cmd.Type != wire.Mark {
+				b = sse("command", cmd)
+			}
+			if !send(b) {
 				return
 			}
 		case <-tick.C:
@@ -1694,6 +1702,11 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		freed := false
 		for _, ev := range kept {
+			if press, is := strings.CutPrefix(ev.ID, wire.UseDesk+":"); is && ev.Kind == wire.Got {
+				s.pressIs(id, press, false)
+			} else if stop, is := strings.CutPrefix(ev.ID, "stop:"); is && ev.Kind == wire.Got {
+				s.stopIs(id, stop, false)
+			}
 			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				s.clearPartial(id)
 			}
