@@ -2,9 +2,13 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -17,7 +21,8 @@ import (
 const maxScreen = 2 << 20 // of one picture
 
 // desktops is what the sessions do on the desktop of their computer now, with
-// the last picture. It is only in memory: a picture can hold anything.
+// the last picture. It is only in memory, because a picture can hold anything. Only a Stop
+// that the app does not have yet is on disk too; see keep.
 type desktops struct {
 	mu  sync.Mutex
 	all map[string]*desktop
@@ -25,6 +30,61 @@ type desktops struct {
 
 	pressed map[string]press // by session, the last word that the app did not confirm yet
 	stops   map[string]press // the last Stop for its turns, without an ID once the app has it
+
+	path string              // of the file with the Stops in pressed
+	kept map[string]keptStop // what is in it
+}
+
+// keptStop is a Stop for the desktop that the app did not confirm yet, on disk.
+type keptStop struct {
+	ID       string `json:"id"`
+	About    int64  `json:"about"`
+	Computer string `json:"computer"`
+}
+
+// open reads the Stops that waited when the server ended. They are late by now. One of a
+// session or a computer that is gone goes too.
+func (d *desktops) open(path string, there func(session, computer string) bool) error {
+	d.path, d.pressed = path, map[string]press{}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err == nil {
+		err = json.Unmarshal(b, &d.kept)
+	}
+	if err != nil {
+		return err
+	}
+	for id, x := range d.kept {
+		if there(id, x.Computer) {
+			d.pressed[id] = press{wire.Command{Type: wire.UseDesk, Session: id, ID: x.ID, Text: wire.DeskStop, About: x.About}, x.Computer, true}
+		}
+	}
+	return nil
+}
+
+// keep writes the Stops that wait to disk, if they changed. A Go on or a Skip is not kept:
+// that lets an agent do something, and after a new start the page still asks for it. It is
+// for who holds the lock.
+func (d *desktops) keep() {
+	all := map[string]keptStop{}
+	for id, x := range d.pressed {
+		if x.Text == wire.DeskStop {
+			all[id] = keptStop{x.ID, x.About, x.computer}
+		}
+	}
+	if maps.Equal(all, d.kept) {
+		return
+	}
+	b, err := json.Marshal(all)
+	if err == nil {
+		err = store.WriteFile(d.path, b)
+	}
+	if err != nil {
+		log.Printf("storage: %v", err) // the next change tries again
+		return
+	}
+	d.kept = all
 }
 
 // stop tells an app which turns a person stopped, also again over a new connection, and
@@ -110,6 +170,9 @@ func (s *Server) press(l *link, c wire.Command) {
 		l.send(c)
 	}
 	if c.ID != "" {
+		d.mu.Lock()
+		d.keep() // only now, so that a Stop does not wait for the disk
+		d.mu.Unlock()
 		s.later(hearsIn, func() { s.pressIs(c.Session, c.ID, true) })
 	}
 }
@@ -124,6 +187,7 @@ func (s *Server) pressAgain(l *link) {
 	if !l.hello.Presses {
 		maps.DeleteFunc(d.pressed, mine)
 		maps.DeleteFunc(d.stops, mine)
+		d.keep()
 	}
 	for id, x := range d.pressed {
 		if mine(id, x) {
@@ -146,6 +210,7 @@ func (s *Server) pressIs(session, id string, late bool) {
 		d.pressed[session] = x
 	} else {
 		delete(d.pressed, session)
+		d.keep()
 	}
 	now, news := wire.Desktop{}, false
 	if y := d.all[session]; y != nil {
@@ -234,6 +299,17 @@ func (d *desktops) forget(session string) {
 	delete(d.was, session)
 	delete(d.pressed, session)
 	delete(d.stops, session)
+	d.keep()
+}
+
+// gone is for a computer that is removed: it never comes back to confirm anything.
+func (d *desktops) gone(computer string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	its := func(_ string, x press) bool { return x.computer == computer }
+	maps.DeleteFunc(d.pressed, its)
+	maps.DeleteFunc(d.stops, its)
+	d.keep()
 }
 
 // setDesk keeps what a session does now. What is over has no picture any more.
