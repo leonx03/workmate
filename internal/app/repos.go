@@ -131,6 +131,10 @@ func usable(ctx context.Context, dir, repo string) error {
 			return nil
 		}
 	}
+	return taken(dir)
+}
+
+func taken(dir string) error {
 	return errors.New("there is something else at " + dir + ", and Workmate does not write over it")
 }
 
@@ -167,7 +171,9 @@ func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) err
 	a.repoSays(dir, true, nil)
 	ctx, ended := a.untilQuit(ctx)
 	defer ended()
-	if err = git.Clone(ctx, url, filepath.Join(folder, git.Dir, "clone-"+filepath.Base(dir)), dir, token); err != nil {
+	if err = git.Clone(ctx, url, filepath.Join(folder, git.Dir, "clone-"+filepath.Base(dir)), dir, token); errors.Is(err, git.ErrTaken) {
+		err = taken(dir)
+	} else if err != nil {
 		err = errors.New(repo + " could not be fetched from GitHub. " + plainClone(err))
 	} else {
 		err = a.linkedStill(folder, repo)

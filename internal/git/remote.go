@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,8 +20,12 @@ func Inside(ctx context.Context, folder string) bool {
 	return err == nil
 }
 
-// ErrFull says that there is no room for a clone.
-var ErrFull = errors.New("the disk is full")
+var (
+	// ErrFull says that there is no room for a clone.
+	ErrFull = errors.New("the disk is full")
+	// ErrTaken says that something else came at the place of a clone.
+	ErrTaken = errors.New("there is something else at its place")
+)
 
 // BadName is the first file name in a repository that this system cannot have.
 type BadName struct{ Name string }
@@ -80,10 +85,17 @@ func Clone(ctx context.Context, url, temp, path, token string) error {
 		}
 		return whyNot(err)
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errors.New("there is something else at " + path)
+	// Getting it can take hours, so anything can be at that place by now.
+	if st, err := os.Lstat(path); err == nil && (!st.IsDir() || syscall.Rmdir(path) != nil) { // that takes only an empty one
+		return ErrTaken
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return os.Rename(temp, path)
+	err := move(temp, path)
+	if _, look := os.Lstat(path); err != nil && look == nil {
+		return ErrTaken
+	}
+	return err
 }
 
 // Fetch gets the newest branches of a repository. No file and no branch of

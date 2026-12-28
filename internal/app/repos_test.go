@@ -352,6 +352,38 @@ func TestACloneThatIsStopped(t *testing.T) {
 	}
 }
 
+// slowly makes the other side wait with each repository that has which in its name.
+// It gives how many began, and the function lets all go on.
+func slowly(t *testing.T, home, which string) (began func() int, goOn func()) {
+	t.Helper()
+	at := folder(t, home, "slowly")
+	write(t, "case \"$PWD\" in *"+which+"*) (cd '"+filepath.ToSlash(at)+"'; echo x > began-$$; while [ ! -e go ]; do sleep 0.1; done);; esac\nexec \"$@\"\n", at, "hook")
+	gitIn(t, home, "config", "--file", filepath.Join(at, "global"), "uploadpack.packObjectsHook", "sh '"+filepath.ToSlash(filepath.Join(at, "hook"))+"'")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(at, "global"))
+	goOn = func() { os.WriteFile(filepath.Join(at, "go"), nil, 0o600) }
+	t.Cleanup(goOn)
+	return func() int { list, _ := filepath.Glob(filepath.Join(at, "began-*")); return len(list) }, goOn
+}
+
+func TestAPlaceThatIsTakenWhileItIsFetched(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	began, goOn := slowly(t, home, "shop")
+	let(t, a, link(dir, "me/shop", wire.Yes))
+	eventually(t, "it is on its way", func() bool { return began() == 1 })
+	mine := write(t, "mine", dir, "shop")
+	goOn()
+	a.repos.pending.Wait()
+	if got, want := a.repoState()[dir]["me/shop"], (repoNow{Problem: taken(mine).Error()}); got != want {
+		t.Errorf("%+v", got)
+	}
+	if b, err := os.ReadFile(mine); string(b) != "mine" || there(filepath.Join(dir, ".workmate", "clone-shop")) {
+		t.Errorf("%q %v, or half a clone stays", b, err)
+	}
+}
+
 func TestWhyACloneDoesNotCome(t *testing.T) {
 	for want, err := range map[string]error{"stood still": git.ErrStill, "disk is full": git.ErrFull, "cannot have: aux.txt": &git.BadName{Name: "aux.txt"}, "It was stopped": context.Canceled, "git: early EOF": errors.New("git: early EOF")} {
 		if got := plainClone(err); !strings.Contains(got, want) {

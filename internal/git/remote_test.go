@@ -133,6 +133,84 @@ func TestCloneTakesAsLongAsSomethingMoves(t *testing.T) {
 	}
 }
 
+// TestCloneLeavesWhatCameMeanwhile puts something at the place while the other side
+// is slow. All but an empty folder stays, and the half clone goes.
+func TestCloneLeavesWhatCameMeanwhile(t *testing.T) {
+	g := gitFor(t)
+	from := t.TempDir()
+	g(from, "init", "-q", "-b", "main")
+	put(t, from, map[string]string{"is.txt": "x"})
+	g(from, "add", ".")
+	g(from, "commit", "-q", "-m", "one")
+	for name, x := range map[string]struct {
+		comes func(to, aside string) error
+		taken bool
+	}{
+		"a file": {func(to, _ string) error { return os.WriteFile(to, []byte("mine"), 0o600) }, true},
+		"a folder": {func(to, _ string) error {
+			return errors.Join(os.Mkdir(to, 0o700), os.WriteFile(filepath.Join(to, "f"), []byte("mine"), 0o600))
+		}, true},
+		"a link to a file":   {func(to, aside string) error { return os.Symlink(filepath.Join(aside, "f"), to) }, true},
+		"a link to a folder": {func(to, aside string) error { return os.Symlink(aside, to) }, true},
+		"an empty folder":    {func(to, _ string) error { return os.Mkdir(to, 0o700) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			top, aside := t.TempDir(), t.TempDir()
+			put(t, aside, map[string]string{"f": "mine"})
+			temp, to := filepath.Join(top, "tmp", "half"), filepath.Join(top, "to")
+			put(t, top, map[string]string{"hook": "(cd '" + filepath.ToSlash(top) + "'; echo x > began; while [ ! -e go ]; do sleep 0.1; done)\nexec \"$@\"\n"})
+			g(top, "config", "--file", "global", "uploadpack.packObjectsHook", "sh '"+filepath.ToSlash(filepath.Join(top, "hook"))+"'")
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(top, "global"))
+			got := make(chan error, 1)
+			go func() { got <- Clone(t.Context(), fileURL(from), temp, to, "") }()
+			for {
+				if _, err := os.Lstat(filepath.Join(top, "began")); err == nil {
+					break
+				}
+				select {
+				case err := <-got:
+					t.Fatal("the test proves nothing: it ended", err)
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			come := x.comes(to, aside)
+			put(t, top, map[string]string{"go": ""})
+			err := <-got
+			if come != nil {
+				t.Skip("this computer does not let the test make it: ", come)
+			}
+			was, _ := os.Lstat(to)
+			if x.taken != errors.Is(err, ErrTaken) || !x.taken && err != nil || was == nil {
+				t.Fatalf("%v, and at the place is %v", err, was)
+			}
+			if _, err := os.Lstat(filepath.Join(to, ".git")); (err == nil) == x.taken {
+				t.Error("the clone is there, or it is not")
+			}
+			if b, _ := os.ReadFile(filepath.Join(aside, "f")); string(b) != "mine" {
+				t.Error("where the link leads changed")
+			}
+			if _, err := os.Lstat(temp); err == nil {
+				t.Error("half a clone stays")
+			}
+		})
+	}
+}
+
+// Between the last look and the move something can come as well.
+func TestMovingWritesOverNothing(t *testing.T) {
+	top := t.TempDir()
+	put(t, top, map[string]string{"from/is.txt": "x", "to": "mine"})
+	if err := move(filepath.Join(top, "from"), filepath.Join(top, "to")); err == nil {
+		t.Error("it moved")
+	}
+	if b, err := os.ReadFile(filepath.Join(top, "to")); err != nil || string(b) != "mine" {
+		t.Errorf("%q %v", b, err)
+	}
+	if err := move(filepath.Join(top, "from"), filepath.Join(top, "other")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestCloneOfANameThatCannotBe(t *testing.T) {
 	bad := strings.Repeat("x", 300)
 	if runtime.GOOS == "windows" {
