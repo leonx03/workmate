@@ -418,6 +418,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if session != "" {
 		who = "" // a person approved it there; by is not a name then
 	}
+	now = rights.Clone(now) // it can be the list that others read now
 	rights.Mark(old.Folders, now, who, at)
 	if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
 		return err
