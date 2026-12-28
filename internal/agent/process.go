@@ -22,12 +22,22 @@ type process interface {
 	started()
 
 	// Read gives what the agent says, and io.EOF after the end, however often it is
-	// asked. Write says how much of it was taken, also if that is not all. Close tells
-	// the agent that nothing more comes.
+	// asked. It confirms nothing: who reads can be far ahead of what was handled. A process
+	// that another program holds is told that separately; see Handled in internal/holder.
+	//
+	// Write says how much of it was taken, also if that is not all. Taken is what went into
+	// the input of the agent, and not what only another program has. After an error it is a
+	// lower bound: the agent can have read more. So nothing may count on it that would do
+	// harm if the agent did get the rest.
+	//
+	// Close tells the agent that nothing more comes.
 	io.ReadWriteCloser
 
-	wait() exit // once, after all was read
-	kill()      // ends the agent and all that it started; more than once does no harm
+	// wait is called once, after all was read. No write still waits after it.
+	wait() exit
+	// kill ends the agent and all that it started, and with that a read and a write that
+	// are under way. More than once does no harm.
+	kill()
 
 	// programs lists by number all that runs in it, and memory tells how much that uses.
 	// Not everywhere can that be seen.
