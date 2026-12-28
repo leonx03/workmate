@@ -1293,16 +1293,27 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 | | Measured on 23 December 2026 | Limit |
 | --- | --- | --- |
-| Server program | 21 to 23 MB, for Windows, Linux and macOS | 30 MB |
+| Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 33 MB | 40 MB |
-| App on Linux | 32 MB | 40 MB |
+| App on Windows | 37.9 MB, measured on 28 December 2026. It was 39.8 MB with the parts below | 40 MB |
+| App on Linux | 38.9 MB with the parts below, measured on 28 December 2026 | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, not in the app yet | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
+
+The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: the checks, the README and all tests at GitHub use it, and a test fails if one of them does not. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them.
+
+| Left out (`ts_omit_…`) | Why the app cannot miss it |
+| --- | --- |
+| `webclient`, `serve`, `drive`, `appconnectors` | Tailscale's own web page, Serve and Funnel, shared folders, and being a connector for others. Each needs a setting on this computer that Workmate never makes, and the network cannot switch it on |
+| `netlog` | Logs of connections for Tailscale. Workmate always has all logs to Tailscale switched off |
+| `debugeventbus`, `hujsonconf` | A debug page, and comments in a settings file. Only Tailscale's own service uses them |
+| `routecheck` | Which of several routers answers. Without a part that Workmate never had, the answer is the same |
+
+Kept on purpose: all that makes or guards a connection, such as Tailnet Lock, certificates, ways through a router, proxies, DNS and health. Also signing in with a key from the environment (`oauthkey`), because the library reads that by itself. Using exit nodes and routes of others stays too: Workmate does not set them, and leaving them out was not needed. After an update of the library, look again if this still holds.
 
 ## Memory
 

@@ -26,6 +26,27 @@ func TestOnlyWindowsNeedsTheSetting(t *testing.T) {
 	}
 }
 
+func TestOtherTagsAreNoticed(t *testing.T) {
+	for _, x := range []struct {
+		built, app string
+		same       bool
+	}{
+		{"a,b", "a,b\n", true},
+		{"check,b,a", "a,b\n", true},
+		{"check", "a,b\n", false},
+		{"", "a,b\n", false},
+		{"a", "a,b\n", false},
+		{"a,b,c", "a,b\n", false},
+	} {
+		if err := compare(x.built, x.app); (err == nil) != x.same {
+			t.Errorf("%q beside %q: %v", x.built, x.app, err)
+		}
+	}
+	if _, err := appTags(); err != nil {
+		t.Error(err)
+	}
+}
+
 // listening is what listens beyond this computer, by package. What gets a
 // loopback address is fine.
 var listening = map[string]*regexp.Regexp{

@@ -47,12 +47,14 @@ Tailscale signs devices out after a while. For the server, choose **Disable key 
 
 ### Get the app
 
-The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go:
+The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get the same program as from there:
 
 | | Command |
 | --- | --- |
-| Windows | `go build -tags production -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
-| Linux | `go build -tags production -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
+| Windows, in PowerShell | `$env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
+| Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
+
+To work on Workmate, `go build ./...` without tags is fine too: that program is only larger.
 
 ### Install it on a phone
 
