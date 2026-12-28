@@ -783,7 +783,10 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	r.turns, r.again = max(r.turns-1, 0), nil
+	if r.begun { // else the agent began it by itself, and what is counted still waits
+		r.turns = max(r.turns-1, 0)
+	}
+	r.again = nil
 	r.dropAsks()
 	r.forget()
 	spent, took := r.gauge.end()

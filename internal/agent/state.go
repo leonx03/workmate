@@ -361,8 +361,7 @@ func (r *run) pack() (p parcel, back []string, err error) {
 			back = append(back, t.id)
 		}
 	}
-	// Counted here, because r.turns can be too low: a message that waits for an update
-	// is in it, and is taken off when a turn ends that the agent began by itself.
+	// Counted here, because r.turns also has the messages that are given back.
 	if s.Turns = len(s.Queue); r.begun {
 		s.Turns++
 	}
