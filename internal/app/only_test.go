@@ -396,3 +396,34 @@ func TestAFullNameFromAnOlderApp(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Who merges for a session that it started goes by its own rules, and not by those of that
+// session: a short name opens a kept folder for neither of the two.
+func TestACoordinatorMergesByItsOwnRules(t *testing.T) {
+	d := newDock(t)
+	mode(t, d.a, wire.ModeAuto)
+	d.a.keep(func(c *Config) {
+		c.Folders = rights.Clone(c.Folders)
+		f := rights.Find(c.Folders, d.dir)
+		r := f.Who["c"]
+		r.Use = wire.No
+		f.Who["c"], f.Models["c"] = r, map[string]string{"opus": wire.Yes, "big-1": wire.Yes}
+	})
+	as := func(session, real string) {
+		d.a.works.change(session, func(w *work) { w.Account, w.Model, w.Real = "c", real, real })
+	}
+	for _, x := range []struct {
+		session, coordinator string
+		may                  bool
+	}{
+		{"big-1", "big-1", true},
+		{"big-1", "opus", false},
+		{"opus", "big-1", false},
+	} {
+		as("s", x.session)
+		as("other", x.coordinator)
+		if free, _, _, err := d.a.mergesIn("s", d.dir, "other", "me/shop"); (err == nil) != x.may || free != x.may {
+			t.Errorf("a session on %s that one on %s started: free %v, %v", x.session, x.coordinator, free, err)
+		}
+	}
+}
