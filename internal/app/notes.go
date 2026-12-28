@@ -151,8 +151,9 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	// use those that are there, so these only come when the turn of this message begins.
 	bring := slices.DeleteFunc(slices.Clone(all), func(n wire.Note) bool { return len(n.Files) == 0 || !may(n) })
 	kind := job.Account.Kind
-	job.Files = func(ctx context.Context) error {
-		return a.layFiles(ctx, c.Session, c.Place, from, kind, c.Model, bring)
+	job.Files = func(ctx context.Context, in agent.Place) error {
+		b, _ := in.(*box.Box) // nothing directly on the computer
+		return a.layFiles(ctx, c.Session, b, from, kind, c.Model, bring)
 	}
 	all = a.withPlaces(all, c.Session, c.Place)
 	if text, err = notes.Expand(c.Text, all, job.Account.Kind, c.Model); err != nil {
@@ -202,7 +203,7 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 		if c.Place != wire.Direct {
 			return nil // the message waits for that itself; see Job.Files
 		}
-		return lay(context.Background())
+		return lay(context.Background(), nil)
 	}
 	a.held.checks(c.Session, job.Message, still)
 	if c.Type == wire.Compact {

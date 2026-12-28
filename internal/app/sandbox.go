@@ -329,7 +329,7 @@ func (a *App) openBox(ctx context.Context, c wire.Command, job agent.Job) (*box.
 	a.boxes.mu.Lock()
 	a.boxes.all[c.Session] = b
 	a.boxes.mu.Unlock()
-	if err := job.Files(ctx); err != nil { // no turn runs in a new sandbox, and so the first one begins at once
+	if err := job.Files(ctx, b); err != nil { // no turn runs in a new sandbox, and so the first one begins at once
 		b.Close()
 		return nil, "", err
 	}

@@ -14,41 +14,51 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// laid is what lies ready of the files of skills for one session, and for which model.
+// laid is what lies ready of the files of skills in one place, and for which model. That
+// is a sandbox, or the folder of a session directly on the computer: a session can have an
+// agent in one sandbox while it gets another.
 type laid struct {
+	session     string
+	box         *box.Box   // nothing directly on the computer
 	mu          sync.Mutex // held while the files change
-	place       string
-	from        *newest // tells when one of them is closed
+	from        *newest    // tells when one of them is closed
 	kind, model string
 	has         []wire.Note     // the skills, without their text and files
 	stays       map[string]bool // what has to go and is still there, and whether the person knows
 }
 
-func (a *App) laidOf(session string) *laid {
-	l, _ := a.laid.LoadOrStore(session, &laid{})
+func (a *App) laidOf(session string, b *box.Box) *laid {
+	key := any(session)
+	if b != nil {
+		key = b
+	}
+	l, _ := a.laid.LoadOrStore(key, &laid{session: session, box: b})
 	return l.(*laid)
 }
 
-// opens reports whether a model may still have a note of an earlier list.
-func (k *newest) opens(n wire.Note, kind, model string) bool {
-	now := k.now([]wire.Note{n})
-	return len(now) == 1 && notes.May(now[0], kind, model)
+// opens reports whether a model may still have a note of an earlier list. Of one that came
+// from another server than that of now, the app hears nothing more, so that is closed.
+func (a *App) opens(from *newest, n wire.Note, kind, model string) bool {
+	now := from.now([]wire.Note{n})
+	return from == a.heard() && len(now) == 1 && notes.May(now[0], kind, model)
 }
 
-// layFiles puts the files of these skills ready for the turn that begins, and takes away
-// all others. Only what differs is touched, as what runs in the background can use them.
-func (a *App) layFiles(ctx context.Context, session, place string, from *newest, kind, model string, skills []wire.Note) error {
-	l := a.laidOf(session)
+// layFiles puts the files of these skills ready for the turn that begins, in its sandbox if
+// it has one, and takes away all others. Only what differs is touched, as what runs in the
+// background can use them.
+func (a *App) layFiles(ctx context.Context, session string, b *box.Box, from *newest, kind, model string, skills []wire.Note) error {
+	l := a.laidOf(session, b)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	files, has := map[string]string{}, []wire.Note{}
 	for _, n := range skills {
-		if !from.opens(n, kind, model) {
+		if !a.opens(from, n, kind, model) {
 			continue
 		}
 		files[n.Name+"/"+notes.Main] = notes.Page(n)
@@ -59,19 +69,26 @@ func (a *App) layFiles(ctx context.Context, session, place string, from *newest,
 		has = append(has, n)
 	}
 	var left stuck
-	if place != wire.Direct {
-		if b := a.boxOf(session); b != nil {
-			ctx, cancel := context.WithTimeout(ctx, silence)
-			defer cancel()
-			if err := b.Give(ctx, files); err != nil && !b.Over() {
-				log.Printf("the files of skills could not be put in a sandbox: %v", err)
-				return errors.New("the files of your skills could not be put in the sandbox; send this again")
-			}
+	why := inUse
+	if b != nil {
+		ctx, cancel := context.WithTimeout(ctx, silence)
+		defer cancel()
+		if err := b.Give(ctx, files); err != nil && !b.Over() {
+			log.Printf("the files of skills could not be put in a sandbox: %v", err)
+			return errors.New("the files of your skills could not be put in the sandbox; send this again")
 		}
-	} else if err := a.giveFiles(session, files); err != nil && !errors.As(err, &left) {
+	} else if err := a.giveFiles(session, files); errors.Is(err, errAway) && len(files) == 0 {
+		left, why = slices.Collect(maps.Keys(l.stays)), err.Error()+"." // it needs none, so it goes on
+		for _, n := range l.has {
+			left = append(left, n.Name)
+		}
+	} else if err != nil && !errors.As(err, &left) {
 		return errors.New("the files of your skills could not be put ready. " + reason(err))
 	}
-	l.place, l.from, l.kind, l.model, l.has = place, from, kind, model, has
+	if len(skills) > 0 && from != a.heard() {
+		a.tellFiles(session, "put the files of the skills ready", "Workmate went to another server while this message waited. They come with your next message.")
+	}
+	l.from, l.kind, l.model, l.has = from, kind, model, has
 	is := func(name string) bool {
 		return slices.ContainsFunc(has, func(n wire.Note) bool { return n.Name == name })
 	}
@@ -80,7 +97,7 @@ func (a *App) layFiles(ctx context.Context, session, place string, from *newest,
 			a.tellFiles(session, "put the files of the skill "+name+" ready", "They are not all as they should be. "+inUse+" Workmate tries it again with your next message.")
 		}
 	}
-	a.leftOver(session, l, slices.DeleteFunc(left, is), inUse)
+	a.leftOver(session, l, slices.DeleteFunc(left, is), why)
 	return nil
 }
 
@@ -89,19 +106,23 @@ func (a *App) layFiles(ctx context.Context, session, place string, from *newest,
 // tried once more.
 func (a *App) closeFiles() {
 	var all sync.WaitGroup // side by side, as a sandbox can take long to answer
-	a.laid.Range(func(session, x any) bool {
-		all.Go(func() { a.closeFilesOf(session.(string), x.(*laid)) })
+	a.laid.Range(func(_, x any) bool {
+		all.Go(func() { a.closeFilesOf(x.(*laid)) })
 		return true
 	})
 	all.Wait()
 }
 
-func (a *App) closeFilesOf(session string, l *laid) {
+func (a *App) closeFilesOf(l *laid) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.box != nil && l.box.Over() { // its files went with it
+		a.laid.Delete(l.box)
+		return
+	}
 	names := slices.Collect(maps.Keys(l.stays))
 	l.has = slices.DeleteFunc(l.has, func(n wire.Note) bool {
-		open := l.from.opens(n, l.kind, l.model)
+		open := a.opens(l.from, n, l.kind, l.model)
 		if !open {
 			names = append(names, n.Name)
 		}
@@ -112,17 +133,19 @@ func (a *App) closeFilesOf(session string, l *laid) {
 	}
 	var left stuck
 	why := inUse
-	if l.place == wire.Direct {
-		if in, err := a.openFiles(session); err == nil {
+	if l.box == nil {
+		if in, err := a.openFiles(l.session, false); err == nil {
 			insist := patient()
 			for _, name := range names {
 				left.unless(name, insist(func() error { return in.RemoveAll(name) }))
 			}
 			in.Close()
+		} else if errors.Is(err, errAway) {
+			left, why = names, err.Error()+"."
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			left, why = names, "The computer says: "+reason(err)+"."
 		}
-	} else if b := a.boxOf(session); b != nil {
+	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), silence)
 		defer cancel()
 		go func() {
@@ -132,12 +155,12 @@ func (a *App) closeFilesOf(session string, l *laid) {
 			case <-ctx.Done():
 			}
 		}()
-		if err := b.Take(ctx, names); err != nil && !b.Over() && !a.quitting() {
+		if err := l.box.Take(ctx, names); err != nil && !l.box.Over() && !a.quitting() {
 			log.Printf("the files of closed skills are still in a sandbox: %v", err)
 			left, why = names, "The sandbox did not do it."
 		}
 	}
-	a.leftOver(session, l, left, why)
+	a.leftOver(l.session, l, left, why)
 }
 
 const inUse = "A program has one of them open, or works in their folder."
@@ -185,39 +208,81 @@ func patient() (insist func(func() error) error) {
 	}
 }
 
-// openFiles opens the folder with the files of a session directly on the computer.
-// Nothing that is done in there leads out of it, and a link in its place does not count.
-func (a *App) openFiles(session string) (*os.Root, error) {
-	dir := a.skillsAt(session, wire.Direct)
-	outer, err := os.OpenRoot(filepath.Dir(dir))
+var (
+	errAway = errors.New("The folder in which Workmate keeps the files of skills leads to another place, and Workmate touches nothing there")
+	errName = errors.New("This session has no plain name")
+)
+
+// openSkills opens the folder of the app with the files of all sessions, and first makes it
+// if it has to be there. All that is done with those files begins here. The folder of the
+// app itself can be reached through a link, but this one in it has to be a real folder.
+func (a *App) openSkills(made bool) (*os.Root, error) {
+	home, err := os.OpenRoot(a.opt.Dir)
 	if err != nil {
 		return nil, err
 	}
-	defer outer.Close()
-	name := filepath.Base(dir)
-	if st, err := outer.Lstat(name); err != nil {
-		return nil, err
-	} else if !st.IsDir() {
-		return nil, errors.Join(fs.ErrNotExist, outer.Remove(name))
+	defer home.Close()
+	return openReal(home, "skills", made)
+}
+
+// openFiles does that for the files of one session. A link in the place of its folder goes,
+// as what works in the session can put one there. Nothing that is done in there leads out.
+func (a *App) openFiles(session string, made bool) (*os.Root, error) {
+	if !isName(session) {
+		return nil, errName
 	}
-	return outer.OpenRoot(name)
+	all, err := a.openSkills(made)
+	if err != nil {
+		return nil, err
+	}
+	defer all.Close()
+	in, err := openReal(all, session, made)
+	if errors.Is(err, errAway) {
+		if err := all.Remove(session); err != nil {
+			return nil, err
+		}
+		in, err = openReal(all, session, made)
+	}
+	return in, err
+}
+
+// isName reports whether this is the name of one folder, on every kind of computer.
+func isName(s string) bool {
+	return filepath.IsLocal(s) && s != "." && !strings.ContainsAny(s, `/\:`)
+}
+
+// openReal opens a folder in another one, and not what a link in its place leads to.
+func openReal(outer *os.Root, name string, made bool) (*os.Root, error) {
+	if made {
+		if err := outer.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	is, err := outer.Lstat(name)
+	if err != nil {
+		return nil, err
+	} else if !is.IsDir() {
+		return nil, errAway
+	}
+	in, err := outer.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if now, err := in.Stat("."); err != nil || !os.SameFile(is, now) { // it changed just now
+		in.Close()
+		return nil, errAway
+	}
+	return in, nil
 }
 
 // giveFiles makes these the files of the skills of a session that works directly on the
 // computer. What was approved counts, and not what is there. A file that is right stays,
 // and another one takes the place of the old one at once.
 func (a *App) giveFiles(session string, all map[string]string) error {
-	in, err := a.openFiles(session)
-	if errors.Is(err, fs.ErrNotExist) {
-		if len(all) == 0 {
-			return nil
-		}
-		if err := os.MkdirAll(a.skillsAt(session, wire.Direct), 0o700); err != nil {
-			return err
-		}
-		in, err = a.openFiles(session)
-	}
-	if err != nil {
+	in, err := a.openFiles(session, len(all) > 0)
+	if len(all) == 0 && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	defer in.Close()
@@ -265,22 +330,35 @@ func (a *App) giveFiles(session string, all map[string]string) error {
 
 // dropFiles removes the files of the skills of a session that is gone.
 func (a *App) dropFiles(session string) {
-	l := a.laidOf(session)
+	l := a.laidOf(session, nil)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	os.RemoveAll(a.skillsAt(session, wire.Direct))
+	if all, err := a.openSkills(false); err == nil {
+		if isName(session) {
+			all.RemoveAll(session)
+		}
+		all.Close()
+	}
 	a.laid.Delete(session)
 }
 
 // sweepFiles removes what lies there from before this start: nobody uses that any more,
 // and each turn puts its own files ready.
 func (a *App) sweepFiles() {
-	list, _ := os.ReadDir(filepath.Dir(a.skillsAt("x", wire.Direct)))
+	all, err := a.openSkills(false)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("the files of skills from before this start stay: %v", err)
+		}
+		return
+	}
+	defer all.Close()
+	list, _ := fs.ReadDir(all.FS(), ".")
 	for _, x := range list {
-		l := a.laidOf(x.Name())
+		l := a.laidOf(x.Name(), nil)
 		l.mu.Lock()
 		if l.from == nil {
-			os.RemoveAll(a.skillsAt(x.Name(), wire.Direct))
+			all.RemoveAll(x.Name())
 		}
 		l.mu.Unlock()
 	}
