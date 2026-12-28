@@ -38,6 +38,7 @@ func (s *Server) UpdateHandler() http.Handler {
 	mux.HandleFunc("POST /update/stop", step(func(r *http.Request) error { return s.StopStep(r.FormValue("id")) }))
 	mux.HandleFunc("POST /update/quit", step(func(*http.Request) error { return s.QuitApp() }))
 	mux.HandleFunc("POST /update/back", step(func(r *http.Request) error { return s.WentBack(r.FormValue("why")) }))
+	mux.HandleFunc("POST /update/unfinished", step(func(r *http.Request) error { return s.NotBack(r.FormValue("why"), r.FormValue("left")) }))
 	mux.HandleFunc("DELETE /update", step(func(*http.Request) error { return s.CallOff() }))
 	return s.WhileOpen(mux)
 }
@@ -91,6 +92,8 @@ workmate-server update status          show the same once, as JSON
 workmate-server update stop ID         end one thing that it waits for
 workmate-server update quit            close the app, once all is ready
 workmate-server update back WHY        tell the pages that the old version is back
+workmate-server update unfinished WHY LEFT
+                                       tell the pages what of it is not back
 workmate-server update cancel          let all go on
 
 They end with 0 if it is ready or done, 1 if it was called off or never began, 2 if
@@ -127,6 +130,8 @@ func UpdateCommand(socket string, args []string, out io.Writer) int {
 		return ends(AskAdmin(socket, http.MethodPost, "/update/quit", nil))
 	case do == "back" && len(args) == 2:
 		return ends(AskAdmin(socket, http.MethodPost, "/update/back?why="+url.QueryEscape(arg), nil))
+	case do == "unfinished" && len(args) == 3:
+		return ends(AskAdmin(socket, http.MethodPost, "/update/unfinished?why="+url.QueryEscape(arg)+"&left="+url.QueryEscape(args[2]), nil))
 	case do == "cancel" && len(args) == 1:
 		return ends(AskAdmin(socket, http.MethodDelete, "/update", nil))
 	case do == "status" && len(args) == 1:

@@ -146,10 +146,11 @@ func (r *runner) load() error {
 // passed is for tests, which cut it off at each of these points.
 var passed = func(point string) {}
 
+// save tries again, because on Windows it fails while the app reads how far it is.
 func (r *runner) save() error {
 	b, err := json.MarshalIndent(r.st, "", "  ")
 	if err == nil {
-		err = store.WriteFile(r.file(), b)
+		err = patient(r.t.InUse, func() error { return store.WriteFile(r.file(), b) })
 	}
 	if err == nil {
 		passed("wrote " + r.st.Step)
@@ -208,6 +209,18 @@ func readState(text string) (x server.UpdateState, err error) {
 // ---- The app on disk ----
 
 func sumOf(path string) (string, error) { return ready.Sum(path) }
+
+// sumSoon waits for a file that something else has for itself, as swap does: going back
+// may not end at a virus scanner that reads the app just then.
+func (r *runner) sumSoon(path string) (sum string, err error) {
+	patient(r.t.InUse, func() error {
+		if sum, err = sumOf(path); errors.Is(err, os.ErrNotExist) {
+			return nil // waiting brings nothing
+		}
+		return err
+	})
+	return sum, err
+}
 
 // lay puts the new app and a copy of the old one beside the place of the app. From
 // there each comes in place in one step, which needs no room on the disk. The version
@@ -295,7 +308,7 @@ func copyFile(to, from string, mode os.FileMode) (string, error) {
 // swap puts a file at the place of the app in one step, so that there is never none.
 // On Windows something else can hold the old one for a moment, such as a virus scanner.
 func (r *runner) swap(from, sum string) error {
-	if got, err := sumOf(from); err != nil {
+	if got, err := r.sumSoon(from); err != nil {
 		return err
 	} else if got != sum {
 		return errors.New("its file changed meanwhile")
@@ -326,7 +339,7 @@ func syncDir(dir string) {
 }
 
 func (r *runner) isNew() bool {
-	sum, err := sumOf(r.st.Place)
+	sum, err := r.sumSoon(r.st.Place)
 	return err == nil && sum == r.st.NewSum
 }
 
@@ -406,7 +419,7 @@ func (r *runner) neverLinked() bool {
 
 // oldApp puts the old app back, and the settings if they may.
 func (r *runner) oldApp() error {
-	sum, err := sumOf(r.st.Place)
+	sum, err := r.sumSoon(r.st.Place)
 	if err != nil {
 		return err
 	}

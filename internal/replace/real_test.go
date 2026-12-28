@@ -43,7 +43,7 @@ const (
 )
 
 var slower = times{Look: 200 * time.Millisecond, Ask: 20 * time.Second, Lost: 30 * time.Second, Answer: 15 * time.Second, Link: 25 * time.Second, Relink: 15 * time.Second, Silent: 30 * time.Second,
-	Settle: time.Second, Close: 15 * time.Second, End: 15 * time.Second, InUse: 10 * time.Second, Command: time.Minute}
+	Settle: time.Second, Close: 15 * time.Second, End: 15 * time.Second, Gone: time.Minute, InUse: 10 * time.Second, Command: time.Minute}
 
 // realRole does what a process of these tests has to do, and reports false if this
 // is not one.
@@ -181,6 +181,8 @@ func realApp(role string) int {
 	far := os.Getenv("WORKMATE_TEST_SERVER")
 	logTo(far, "app")
 	log.Print("app ", role)
+	for began := time.Now(); is(far, "power off") && time.Since(began) < time.Minute; time.Sleep(10 * time.Millisecond) {
+	}
 	how, alone := strings.CutPrefix(role, "alone-")
 	if alone {
 		realServer(far, role)
@@ -691,11 +693,16 @@ func TestRealPowerCut(t *testing.T) {
 			t.Parallel()
 			o := newOffice(t, "old", "new")
 			o.works()
+			// The power goes before the new app does anything, however long it takes here
+			// until that is ended. What it began by then would be cut off halfway.
+			off := filepath.Join(o.far, "power off")
+			os.WriteFile(off, nil, 0o600)
 			o.update(99, cutAt+"="+at, append(o.args("newer"), o.apps()...))
 			for list, _ := runsFrom(o.app); len(list) > 0; list, _ = runsFrom(o.app) {
 				end(list[0])
 				time.Sleep(20 * time.Millisecond)
 			}
+			os.Remove(off)
 			o.server("newer")
 			o.start()
 			o.once("slow a", "quick b", "quick c")
@@ -743,8 +750,13 @@ func TestRealButton(t *testing.T) {
 				os.Remove(filepath.Join(o.far, "pressed"))
 				b, _ := json.Marshal(word)
 				whole(filepath.Join(o.far, "press"), b)
-				o.soon("the window answers", func() bool { return is(o.far, "pressed") })
-				if b, _ := os.ReadFile(filepath.Join(o.far, "pressed")); string(b) != "204" {
+				// Just after it got its name, Windows can still refuse to read it.
+				o.soon("the window answers", func() (ok bool) {
+					var err error
+					b, err = os.ReadFile(filepath.Join(o.far, "pressed"))
+					return err == nil
+				})
+				if string(b) != "204" {
 					t.Fatalf("%v: %s", word, b)
 				}
 			}

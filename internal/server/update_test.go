@@ -808,7 +808,19 @@ func TestThePagesHearThatItWentBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.srv.updates.change("u", func(x *update) { x.Phase, x.Over = wire.UpdateDone, time.Now().UnixMilli() })
-	if x := n.srv.updateShown(); x == nil || x.Back != "it did not start" {
+	if x := n.srv.updateShown(); x == nil || x.Back != "it did not start" || x.Left != "" {
+		t.Errorf("%+v", x)
+	}
+	if err := n.srv.NotBack("it did not start", "the old app"); err != nil {
+		t.Fatal(err)
+	}
+	if x := n.srv.updateShown(); x == nil || x.Back != "it did not start" || x.Left != "the old app" {
+		t.Errorf("%+v", x)
+	}
+	if err := n.srv.WentBack("it did not start"); err != nil { // the next try did it
+		t.Fatal(err)
+	}
+	if x := n.srv.updateShown(); x == nil || x.Left != "" {
 		t.Errorf("%+v", x)
 	}
 	if code, why := n.press("phone", "", "/api/update", "u", "close"); code != 204 || n.srv.updateShown() != nil {

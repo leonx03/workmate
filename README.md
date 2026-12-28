@@ -105,7 +105,7 @@ Do this in a window of your own on the computer with the app, never from a sessi
 5. **Wait.** It says what it waits for. If something takes very long, it asks you to choose. With `-apart` it goes on without the window, and you choose on the page of Workmate.
 6. **Look how it went**: in the window, or in `replace.json` in the settings, `%AppData%\workmate` on Windows and `~/.config/workmate` on Linux. `outcome` is `replaced`, `back` (the old version is there again, and `why` says the reason), `server` (only the server is new) or `nothing`.
 
-Was it cut off, for example because the power failed, or does it say that not all is back? Start it again with the same words, before you do step 2 again. It first repairs what was half done.
+Was it cut off, for example because the power failed, or does it say that not all is back? Start it again with the same words, before you do step 2 again. It first repairs what was half done. If you began with [the button](#with-the-button-in-workmate) and not all is back, press that again.
 The old app stays beside the new one as `workmate.exe.before` or `workmate.before`, until the next update that works. To go back to it by hand, close nothing and do the same with that file as the new app: `-new C:\Workmate\workmate.exe.before`. The version that you leave is then the one that is kept.
 
 ### With the button in Workmate

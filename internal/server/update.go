@@ -58,6 +58,7 @@ type update struct {
 	Went     []went              `json:"went,omitempty"`
 	Now      bool                `json:"now,omitempty"`    // a person updates at once, so what runs is cut off
 	Back     string              `json:"back,omitempty"`   // the new version did not work, and why; the old one is there again
+	Left     string              `json:"left,omitempty"`   // what of the old one is not there again
 	Closed   bool                `json:"closed,omitempty"` // somebody saw how it went, so the pages show it no more
 }
 
@@ -326,12 +327,21 @@ func (s *Server) QuitApp() error {
 
 // WentBack is told by the program that replaces: the new version did not work, so the
 // old one comes back.
-func (s *Server) WentBack(why string) error {
+func (s *Server) WentBack(why string) error { return s.wentBack(why, "") }
+
+// NotBack is told instead if not all of the old version came back, with what did not.
+func (s *Server) NotBack(why, left string) error {
+	return s.wentBack(why, cmp.Or(clip(left, 600), "nobody said what"))
+}
+
+func (s *Server) wentBack(why, left string) error {
 	x := s.updates.get()
 	if x.ID == "" {
 		return ErrNoUpdate
 	}
-	s.updates.change(x.ID, func(x *update) { x.Back, x.Closed = cmp.Or(clip(why, 600), "nobody said why"), false })
+	s.updates.change(x.ID, func(x *update) {
+		x.Back, x.Left, x.Closed = cmp.Or(clip(why, 600), "nobody said why"), left, false
+	})
 	s.pushUpdate()
 	return nil
 }
@@ -687,6 +697,7 @@ type shownUpdate struct {
 	Why      string       `json:"why,omitempty"`
 	Now      bool         `json:"now,omitempty"`
 	Back     string       `json:"back,omitempty"`
+	Left     string       `json:"left,omitempty"`
 	Steps    []shownStep  `json:"steps"`
 	Went     []UpdateWent `json:"went"`
 }
@@ -707,7 +718,7 @@ func (s *Server) updateShown() *shownUpdate {
 	look, list := x.choose(now, u.times), s.store.List()
 	title := titles(list)
 	out := &shownUpdate{ID: x.ID, Computer: x.Computer, Phase: x.Phase, Choose: len(look) > 0, Vain: look[""], Away: s.awayFor(x, now),
-		Since: x.Since, Over: x.Over, Why: x.Why, Now: x.Now, Back: x.Back, Steps: []shownStep{}, Went: []UpdateWent{}}
+		Since: x.Since, Over: x.Over, Why: x.Why, Now: x.Now, Back: x.Back, Left: x.Left, Steps: []shownStep{}, Went: []UpdateWent{}}
 	if x.active() && now.UnixMilli() < x.Quiet {
 		out.Quiet = x.Quiet
 	}
