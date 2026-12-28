@@ -58,14 +58,15 @@ jobs:
         with: {name: workmate-linux, path: bin/}
   linux-check:
     # Two parts beside each other. What the first one runs, the second one skips
-    # by the same name, so a new test is always in one of them.
+    # by the same name, so a new test is always in one of them. TestAlone is in neither:
+    # it only runs where there is no network, in a step of its own.
     name: linux-check (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - {part: page, tests: "-run '^TestQuickCheck$'"}
-          - {part: rest, tests: "-skip '^TestQuickCheck$'"}
+          - {part: rest, tests: "-skip '^(TestQuickCheck|TestAlone)$'"}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -84,6 +85,17 @@ jobs:
       - name: Sound
         if: matrix.part == 'page'
         run: NODE_PATH=$(npm root -g) node check/sound.js
+      - name: Alone, without a network
+        # First it is built, because that can need the network. Then it runs in a network
+        # of its own that has nothing but loopback, as an ordinary user. The test fails if
+        # it finds more.
+        if: matrix.part == 'page'
+        run: |
+          go build ./cmd/fake-model && go test -c -tags check -o "$RUNNER_TEMP/alone.test" ./check
+          cd check
+          sudo unshare -n sh -c 'ip link set lo up && exec sudo -u "$1" env HOME="$2" PATH="$3" NODE_PATH="$4" CHECK_SHOTS="$5" GOPROXY=off "$6" -test.count=1 -test.timeout 5m -test.run "^TestAlone$" -test.v' sh "$USER" "$HOME" "$PATH" "$(npm root -g)" "$(mkdir -p ../look && cd ../look && pwd)" "$RUNNER_TEMP/alone.test" 2>&1 | tee alone.txt | grep --line-buffered -vE '^20'
+          grep -q -- '--- PASS: TestAlone ' alone.txt
+        shell: bash
       - name: Quick check
         run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
