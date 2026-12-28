@@ -476,7 +476,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	})
 	mux.HandleFunc("DELETE /app/deleted/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveDeleted(r.PathValue("id"))) })
 	mux.HandleFunc("GET /app/repos", func(w http.ResponseWriter, r *http.Request) {
-		list, err := a.opt.GitHub.Repos(r.Context())
+		list, _, err := a.opt.GitHub.Repos(r.Context())
 		if err != nil {
 			fail(w, err)
 			return
@@ -484,7 +484,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewEncoder(w).Encode(list)
 	})
 	mux.HandleFunc("POST /app/repos", func(w http.ResponseWriter, r *http.Request) {
-		go a.getRepos(context.Background())
+		a.startRepos()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /app/setup", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.History(20)) })

@@ -69,9 +69,18 @@ func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out i
 }
 
 func start(ctx context.Context, env []string, dir string, in io.Reader, out, problem io.Writer, args ...string) error {
+	c, err := command(ctx, env, dir, args...)
+	if err != nil {
+		return err
+	}
+	c.Stdin, c.Stdout, c.Stderr = in, out, problem
+	return c.Run()
+}
+
+func command(ctx context.Context, env []string, dir string, args ...string) (*exec.Cmd, error) {
 	path, err := exec.LookPath("git")
 	if err != nil {
-		return errNoGit
+		return nil, errNoGit
 	}
 	c := exec.CommandContext(ctx, path, append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"}, args...)...)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -81,8 +90,7 @@ func start(ctx context.Context, env []string, dir string, in io.Reader, out, pro
 	c.Env = append(c.Env, env...)
 	c.WaitDelay = 5 * time.Second
 	quiet(c)
-	c.Stdin, c.Stdout, c.Stderr = in, out, problem
-	return c.Run()
+	return c, nil
 }
 
 // failed keeps the problem of a git that is not there as it is.
