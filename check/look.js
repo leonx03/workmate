@@ -695,6 +695,7 @@ const WORDS = 'Such a session can change and delete everything on this computer 
 const LEAVES = 'Switching it off also ends the yes to leave the sandbox of every session that runs on this computer.';
 const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
 const vpn = d => { d.state.computers[0].vpn = true };
+const longFilters = ['one', 'two', 'six'].map(n => `a-filter-with-the-longest-name-shown-${n}`).join(', '); // three names of 40 signs is the most
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
 const lots = {files: 48211, bytes: 2.4e9, more: true, rules: 2, sessions: ['s1', 's2', 's3'], unsafe: [{path: shop, changed: 3, commits: 12}, {path: deep, commits: 1, alone: true}, {path: deep + '\\other', problem: 'Workmate could not see whether everything in it is on GitHub'}]};
 const toGitHub = p => p.getByRole('heading', {name: 'GitHub'}).evaluate(e => e.scrollIntoView());
@@ -3092,6 +3093,13 @@ const states = {
   'folder-delete': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = {files: 12, bytes: 34000} }, act: bin('What goes away')},
   'folder-delete-looking': {at: at(root + '\\school'), on: 'window', data: d => { d.contents = 'busy' }, act: bin('Looking at')},
   'folder-delete-full': {at: at(shop), on: 'window', data: d => { d.contents = lots }, act: bin('What goes away')},
+  // A filter that only the folder names was not started, so the count can be too high.
+  'folder-delete-skipped': {at: at(shop), on: 'window', data: d => { d.contents = {files: 214, bytes: 5.1e6, unsafe: [{path: shop, changed: 3, commits: 2, skipped: 'nbstripout'}]} }, act: bin('This folder names a program to read them (nbstripout), and Workmate does not start that.')},
+  'folder-delete-skipped-long': {at: at(shop), on: 'window', width: 420, data: d => { d.contents = {...lots, unsafe: [{...lots.unsafe[0], skipped: longFilters}, ...lots.unsafe.slice(1)]} }, act: bin('This folder names a program')},
+  'folder-unlink-skipped': {at: at(notes), data: d => { about(itself)(d); d.only = {files: 3, branches: [{name: 'main', commits: 2}], skipped: 'nbstripout'} }, act: stepOf('Unlink', ['Files that are in no commit', 'This folder names a program to read them (nbstripout), and Workmate does not start that.', 'As far as'])},
+  'folder-unlink-skipped-long': {at: at(notes), data: d => { about(itself)(d); d.only = {files: 3, skipped: longFilters} }, act: stepOf('Unlink', ['This folder names a program'])},
+  'folder-create-git-skipped': {at: at(notes), on: 'window', both: true, height: 1000, data: wants({...branch, skipped: 'nbstripout'}), act: creates(['Files that are in no commit', 'This folder names a program to read them (nbstripout), and Workmate does not start that.'])},
+  'folder-create-git-skipped-long': {at: at(notes), on: 'window', width: 390, height: 1400, data: wants({...branch, skipped: longFilters}), act: creates(['This folder names a program'])},
   'folder-delete-narrow': {at: at(shop), on: 'window', width: 420, data: d => { d.contents = {...lots, busy: ['s3']} }, act: bin('What goes away')},
   'folder-delete-may-not': {at: at(shop), on: 'window', data: d => { d.contents = {why: 'this folder holds sign-ins or more than work, so Workmate does not delete it'} }, act: bin('holds sign-ins')},
   'folder-unlink': {at: at('E:\\loose\\an-old-test-folder'), on: 'window', data: d => { d.app.folders.push({...d.app.folders[2], path: 'E:\\loose\\an-old-test-folder'}); d.state.computers[0].rights = d.app.folders; d.contents = {loose: true, files: 3, bytes: 900} }, act: bin('Deleting takes away')},

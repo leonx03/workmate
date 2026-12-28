@@ -3090,7 +3090,7 @@ function unlinkStep(x) {
     el('div', {}, el('b', {}, u.only ? `Unlink only ${base(u.path)}?` : `Unlink ${u.repo || (u.names.length === 1 ? u.names[0] : base(u.path))}?`), el('div', {}, 'Nothing is deleted, not here and not on GitHub. After this nothing goes from here to GitHub, also not by an earlier yes.'),
       u.only ? el('div', {class: 'dim sm'}, 'The rest stays linked. This folder gets rules of its own.') : u.repo ? el('div', {class: 'dim sm'}, 'Its folder stays, and new sessions here do not get a copy of it any more.') : ''),
     block('Unlinked with it', inner.map(p => [p.slice(top.length + 1), '']), 'These folders in it have rules of their own. If you link this one again, they stay unlinked: each has its own Link again.', inner.length),
-    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block(`Not ${away} yet`, only, rest + `As far as ${knows} knows. It stays here. If it has to be ${got.at ? 'there' : 'on GitHub'}, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, got.none ? `There is no clone of it on ${knows}.` : `All of it is ${away}, as far as ${knows} knows.`) : '',
+    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block(`Not ${away} yet`, only, el('div', {}, got.files && got.skipped ? el('div', {}, notRead(got.skipped)) : '', rest + `As far as ${knows} knows. It stays here. If it has to be ${got.at ? 'there' : 'on GitHub'}, cancel and push it first.`)) : u.look ? el('div', {class: 'dim sm'}, got.none ? `There is no clone of it on ${knows}.` : `All of it is ${away}, as far as ${knows} knows.`) : '',
     block('Open pull requests', [...pulls.values()], 'They stay open on GitHub. Workmate does not show them any more.'),
     block('At work now', busy, 'What works directly on the computer stops, and goes on with your next message. The sandbox goes on, without GitHub.'),
     here ? '' : el('div', {class: 'dim sm'}, u.repo ? `This counts only on ${x.name}. You link it again in the Workmate window there.` : 'This counts on every computer with this folder. You link it again in the Workmate window of each.'),
@@ -3178,7 +3178,7 @@ function createStep() {
   const out = box(into ? '' : el('div', {class: 'pair'}, el('div', {}, el('label', {}, el('span', {class: 'lb'}, 'Owner'), owner), typed), el('label', {}, el('span', {class: 'lb'}, 'Name'), name)),
     into ? '' : el('div', {}, el('span', {class: 'lb'}, 'Who can see it'), who), says, total,
     things.length ? el('ul', {class: 'what ticks'}, ...things.map(row)) : '',
-    stays.length ? el('div', {}, el('b', {}, 'Stays here'), el('ul', {class: 'what'}, ...stays.map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, String(n)))))) : '',
+    stays.length ? el('div', {}, el('b', {}, 'Stays here'), el('ul', {class: 'what'}, ...stays.map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, String(n))))), got.loose && got.skipped ? dim(notRead(got.skipped)) : '') : '',
     got.big?.length ? dim(`GitHub takes these, and advises against files this large: ${got.big.join(', ')}.`) : '',
     got.secrets?.length ? el('div', {class: 'lost'}, `${got.secrets.join(', ')}${got.more ? ` and ${got.more} more` : ''}: in a commit, and it looks like a sign-in or a key. Whoever can see the repository can read it there, also if it was deleted later.`, el('label', {class: 'tick'}, anyway, el('span', {}, 'Send it anyway'))) : '',
     things.length ? dim('What has no tick stays here, and its name goes in .gitignore, which goes along. Workmate goes by names and sizes; it does not read the files.') : got.git ? dim('Workmate goes by names and sizes; it does not read the files.') : '', said, el('div', {class: 'ops'}, send, cancel));
@@ -3413,7 +3413,7 @@ function putBin(path, title) {
       says(`${x.loose ? 'Deleting takes away' : 'What goes away:'} ${x.more ? 'more than ' : ''}${x.files.toLocaleString('en')} ${x.files === 1 ? 'file' : 'files'}, ${sizeOf(x.bytes)}${x.rules ? `, and the own rules of ${many(x.rules, 'folder')} in it` : ''}.`),
       here.length ? says(`${many(here.length, 'session')} ${here.length > 1 ? 'work here. They are archived, with the whole conversation, and stand' : 'works here. It is archived, with the whole conversation, and stands'} in Settings, under Archived sessions.`) : '',
       busy.length ? el('p', {class: 'bad'}, busy.length > 1 ? 'These are still at work. Stop them first.' : 'One is still at work. Stop it first.') : '', busy.length ? el('div', {class: 'ops'}, ...busy.slice(0, 3).map(s => el('button', {class: 'b', onclick: () => { box.close(); go('s/' + s.id) }}, el('span', {class: 'cut'}, s.title)))) : '',
-      x.unsafe ? el('div', {class: 'lost'}, el('b', {class: 'bad'}, 'This work is nowhere else:'), ...x.unsafe.slice(0, 5).map(u => el('div', {}, el('b', {}, rel(u.path)), ': ', u.problem || [u.changed && many(u.changed, 'file') + ' not in a commit', u.commits && many(u.commits, 'commit') + (u.alone ? ', and it is not on GitHub at all' : ' not pushed')].filter(Boolean).join(', '))), more > 0 ? el('div', {}, `And ${more} more.`) : '') : '',
+      x.unsafe ? el('div', {class: 'lost'}, el('b', {class: 'bad'}, 'This work is nowhere else:'), ...x.unsafe.slice(0, 5).map(u => el('div', {}, el('b', {}, rel(u.path)), ': ', u.problem || [u.changed && many(u.changed, 'file') + ' not in a commit', u.commits && many(u.commits, 'commit') + (u.alone ? ', and it is not on GitHub at all' : ' not pushed')].filter(Boolean).join(', '), u.changed && u.skipped ? el('div', {class: 'dim sm'}, notRead(u.skipped)) : '')), more > 0 ? el('div', {}, `And ${more} more.`) : '') : '',
       el('p', {class: 'dim sm'}, 'You can put it back in Settings, under Deleted folders. Until you remove it there for good, it still takes its space on the disk.')]),
       el('div', {class: 'ops'}, ...(x.why ? [] : [x.loose ? unlink : '', remove]), shut));
   };
@@ -3863,6 +3863,8 @@ const WHY = {
 };
 const span = ms => ms < 9950 ? (ms / 1000).toFixed(1) + 's' : ms < 36e5 ? took(ms) : `${Math.floor(ms / 36e5)}h ${Math.round(ms % 36e5 / 6e4)}m`;
 const many = (n, one, more) => `${n} ${n === 1 ? one : more || one + 's'}`;
+// Under a count of files that can be too high. An older app does not tell the name.
+const notRead = name => name ? `Some of these may not be changed. This folder names a program to read them (${name}), and Workmate does not start that.` : '';
 const meter = (name, ms, all, more) => el('div', {class: 'tm'}, el('span', {title: name}, name), el('span', {'aria-hidden': 'true'}, '▰'.repeat(Math.min(10, Math.round(ms / all * 10))).padEnd(10, '▱')), el('span', {}, span(ms)), more ? el('span', {class: 'dim more'}, more) : '');
 const fact = (name, text) => text ? el('div', {class: 'tm two'}, el('span', {}, name), el('span', {}, text)) : '';
 const cached = t => t.in ? `${K(t.in)}, ${Math.round((t.cached || 0) / t.in * 100)}% from cache` : '';
