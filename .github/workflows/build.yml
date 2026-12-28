@@ -168,12 +168,14 @@ jobs:
           ls -l bin
           test $(stat -c %s bin/workmate.exe) -lt 40000000
       - name: The program that holds agents
-        # Not in bin: nobody uses it yet. Its memory is measured by TestCost.
+        # Not in bin: nobody uses it yet. TestCost runs in the parts above too, and here its
+        # numbers show.
         shell: bash
         run: |
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$RUNNER_TEMP/workmate-holder.exe" ./cmd/workmate-holder
           ls -l "$RUNNER_TEMP/workmate-holder.exe"
           test $(stat -c %s "$RUNNER_TEMP/workmate-holder.exe") -lt 5000000
+          go test -count=1 -run '^TestCost$' -v ./internal/holder
       - name: The program file has its icon
         shell: pwsh
         run: |
