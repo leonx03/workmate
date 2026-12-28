@@ -59,6 +59,35 @@ func TestWhatIsOnlyHere(t *testing.T) {
 	}
 }
 
+// Each count goes by the look, and tells which filter was left out if it can be
+// too high by that.
+func TestTheCountsTellWhatWasLeftOut(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	command, ran := leaves(t)
+	dir := filtered(t, "shop", "mine", func(dir string) { in(t, dir, "config", "filter.mine.clean", command+"; tr a-z A-Z") })
+	in(t, dir, "config", "filter.other.process", command)
+	ran()
+	say := func(n int, skipped string) {
+		t.Helper()
+		if x, err := Unsafe(t.Context(), dir); err != nil || x.Changed != n || x.Skipped != skipped {
+			t.Errorf("deleting: %+v %v, want %d %q", x, err, n, skipped)
+		}
+		if x, err := OnlyHere(t.Context(), dir); err != nil || x.Files != n || x.Skipped != skipped {
+			t.Errorf("the page of a folder: %+v %v, want %d %q", x, err, n, skipped)
+		}
+		if x, err := Look(t.Context(), dir, t.TempDir(), sorts); err != nil || x.Loose != n || x.Skipped != skipped {
+			t.Errorf("creating at GitHub: %+v %v, want %d %q", x, err, n, skipped)
+		}
+	}
+	say(0, "")
+	touched(t, dir, "one.bin", "two.bin")
+	say(2, "mine, other")
+	if ran() {
+		t.Error("a count started a program that the folder names")
+	}
+}
+
 func TestManyBranchesThatAreOnlyHere(t *testing.T) {
 	dir := repo(t)
 	var refs strings.Builder

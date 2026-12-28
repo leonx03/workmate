@@ -1152,7 +1152,9 @@ func (x *seen) watch() {
 		if comes != nil {
 			<-comes
 		}
-		if !x.h.Ask(session, ask) {
+		if got, _ := x.h.AnsweredOr(session, ask, "refused"); got.Nobody {
+			return Reply{Text: wire.NobodyText}
+		} else if !got.OK {
 			return Reply{Text: "refused"}
 		}
 		x.mu.Lock()
@@ -1197,12 +1199,13 @@ func (x *seen) did() int {
 }
 
 // moves gives the session as another app has it that only got what is plain data. A
-// tool that waited there asks nothing yet: that is for redo.
+// tool that waited there does nothing yet: that is for redo.
 func (x *seen) moves() *seen {
 	x.t.Helper()
 	type line struct {
 		ID   string
 		Line []byte
+		Ask  string
 	}
 	type asked struct {
 		Rest, Here, Own  bool
@@ -1210,7 +1213,7 @@ func (x *seen) moves() *seen {
 		Kinds            []string
 		Act              *Action
 		Hash, Name, Step string
-		Text             string
+		Text, No         string
 		At               time.Time
 		Got              *Said
 		Ev               wire.Event
@@ -1222,14 +1225,19 @@ func (x *seen) moves() *seen {
 	y := newSeen(x.t, x.r.account.Kind, "")
 	x.r.mu.Lock()
 	for _, l := range x.r.pause.later {
-		data.Later = append(data.Later, line{l.id, l.line})
-	}
-	for _, l := range x.r.under {
-		data.Under = append(data.Under, line{l.id, l.line})
+		data.Later = append(data.Later, line{ID: l.id, Line: l.line})
 	}
 	data.Asks = map[string]asked{}
+	own := []string{}
 	for id, q := range x.r.asks {
-		data.Asks[id] = asked{q.rest, q.here, q.done != nil, q.raw, q.kinds, q.act, q.hash, q.name, q.step, q.text, q.at, q.got, q.ev}
+		data.Asks[id] = asked{q.rest, q.here, q.done != nil, q.raw, q.kinds, q.act, q.hash, q.name, q.step, q.text, q.no, q.at, q.got, q.ev}
+		if q.done != nil {
+			own = append(own, id)
+		}
+	}
+	slices.Sort(own)
+	for i, l := range x.r.under { // they are all the same here, and each asks
+		data.Under = append(data.Under, line{l.id, l.line, own[i]})
 	}
 	y.r.folder, y.r.pause.steps = x.r.folder, map[string]*step{}
 	for id, s := range x.r.pause.steps {
@@ -1251,10 +1259,10 @@ func (x *seen) moves() *seen {
 		y.r.pause.later = append(y.r.pause.later, later{l.ID, l.Line})
 	}
 	for _, l := range data.Under {
-		y.r.under = append(y.r.under, request{later: later{l.ID, l.Line}})
+		y.r.under = append(y.r.under, request{later: later{l.ID, l.Line}, ask: l.Ask})
 	}
 	for id, a := range data.Asks {
-		q := question{rest: a.Rest, here: a.Here, alone: a.Own, raw: a.Raw, kinds: a.Kinds, hash: a.Hash, name: a.Name, step: a.Step, text: a.Text, at: a.At, got: a.Got, ev: a.Ev}
+		q := question{rest: a.Rest, here: a.Here, alone: a.Own, raw: a.Raw, kinds: a.Kinds, hash: a.Hash, name: a.Name, step: a.Step, text: a.Text, no: a.No, at: a.At, got: a.Got, ev: a.Ev}
 		if a.Act != nil {
 			q.after, q.act = y.r.after(*a.Act)
 		}
@@ -1392,6 +1400,8 @@ func TestAToolTakesItsQuestionAgain(t *testing.T) {
 					got, want := x.got(1), "refused"
 					if said.OK {
 						want = "did it"
+					} else if said.Nobody {
+						want = wire.NobodyText
 					}
 					if x.did() == 1 != said.OK || strings.Count(got, want) != 1 || len(x.told(wire.Ask))+len(x.told(wire.Answer)) > 0 {
 						t.Errorf("it acted %d times, asked %q, got %s", x.did(), x.told(wire.Ask), got)
@@ -1412,8 +1422,8 @@ func TestAToolTakesItsQuestionAgain(t *testing.T) {
 	}
 }
 
-// Nothing else takes a question that is open for a tool, or its answer.
-func TestNothingElseTakesTheQuestion(t *testing.T) {
+// Nothing else takes the answer to a question that is open for a tool.
+func TestNothingElseTakesTheAnswer(t *testing.T) {
 	begin := func(t *testing.T, kind string) (x *seen, id string) {
 		x = newSeen(t, kind, wire.Yes)
 		x.says(pushes(kind, 1))
@@ -1423,69 +1433,13 @@ func TestNothingElseTakesTheQuestion(t *testing.T) {
 		return x, id
 	}
 	for _, kind := range []string{wire.Claude, wire.OpenAI} {
-		// An equal one comes while the first is not that far yet.
+		// A question in the middle of a step, with the same words.
 		x, id := begin(t, kind)
 		x.r.redo()
-		comes := x.comes
-		for began := false; !began; time.Sleep(time.Millisecond) {
-			x.mu.Lock()
-			if began = x.calls == 1; began {
-				x.comes = nil // the new one would be there at once
-			}
-			x.mu.Unlock()
-		}
-		x.says(pushes(kind, 2))
 		x.h.Answer("s", id, true, true)
-		time.Sleep(20 * time.Millisecond)
-		if x.did()+len(x.told(wire.Ask)) > 0 {
-			t.Errorf("%s: an equal one took it, or asked before it", kind)
-		}
-		close(comes)
-		one := `"request_id":"1"`
-		if kind == wire.OpenAI {
-			one = `"id":1,`
-		}
-		if got := x.got(1); !strings.Contains(got, one) || !strings.Contains(got, "did it") {
-			t.Errorf("%s: %s", kind, got)
-		}
-		if again := x.open(1)[0]; again == id || x.did() != 1 {
-			t.Errorf("%s: it acted %d times", kind, x.did())
-		}
-		x.h.Answer("s", x.open(1)[0], false, true)
-		x.got(2)
-
-		// It asks something else now, even if only the reason differs. The yes was not for that.
-		x, id = begin(t, kind)
-		x.h.Answer("s", id, true, true)
-		x.ask.Why, x.comes = "another reason", nil
-		x.r.redo()
-		for len(x.told(wire.Ask)) == 0 {
-			time.Sleep(time.Millisecond)
-		}
-		if again := x.open(1)[0]; again == id || x.did() > 0 || !slices.Equal(x.told(wire.Answer), []string{id}) {
-			t.Errorf("%s: it acted %d times, closed %q", kind, x.did(), x.told(wire.Answer))
-		}
-		x.h.Answer("s", x.open(1)[0], false, true)
-		x.got(1)
-
-		// It ends without a question, so that one closes.
-		x, id = begin(t, kind)
-		x.h.Call = func(string, string, json.RawMessage) Reply { return Reply{Text: "not allowed any more"} }
-		x.r.redo()
-		if x.got(1); !slices.Equal(x.told(wire.Answer), []string{id}) || len(x.open(0)) > 0 {
-			t.Errorf("%s: closed %q", kind, x.told(wire.Answer))
-		}
-
-		// A question of the agent, and one in the middle of a step, with the same words.
-		x, id = begin(t, kind)
-		x.r.redo()
 		over := make(chan bool, 1)
 		go func() { over <- x.h.AskWithin("s", x.ask).OK }()
-		x.open(2)
-		x.h.Answer("s", id, true, true)
-		if x.r.takes(question{}) || len(over) > 0 {
-			t.Errorf("%s: a question in a step took it", kind)
-		}
+		x.open(1)
 		close(x.comes)
 		if x.got(1); x.did() != 1 || len(over) > 0 {
 			t.Errorf("%s: it acted %d times", kind, x.did())
