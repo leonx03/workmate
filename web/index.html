@@ -1859,7 +1859,9 @@ function deskBar(s) {
 // of the line with Stop, so it is there on the whole screen too.
 function unheard(s) {
   const what = {stop: 'Stop', resume: 'Go on', skip: 'Skip'}[s.unheard ? 'stop' : deskOf(s.id)?.unheard];
-  return what ? el('div', {class: 'uses bad', role: 'status', 'data-k': 'unheard'}, `${deskAt(s.id)} does not answer. ${what} did not arrive yet, and goes on trying.`) : '';
+  // One Stop can also be about a message that never left the server, and that says below that it was not sent.
+  const which = s.unheard && s.undone ? 'The Stop for what the agent is doing now' : what;
+  return what ? el('div', {class: 'uses bad', role: 'status', 'data-k': 'unheard'}, `${deskAt(s.id)} does not answer. ${which} did not arrive yet, and goes on trying.`) : '';
 }
 // deskSays is in one line what happens there, or what it waits for.
 function deskSays(id) {
