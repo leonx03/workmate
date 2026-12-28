@@ -908,6 +908,8 @@ const first = (title, ...keys) => async p => {
 };
 const pressedAre = async (p, ...want) => { const now = (await p.evaluate(() => window.pressed || [])).join(', '); if (now !== want.join(', ')) throw new Error('the app was asked: ' + now) };
 const accountStep = (...more) => p => p.evaluate(() => { keep('first', 'account'); draw() }).then(() => first('Who does the work?', ...more)(p));
+// wholeNote looks whether all words in the bar on top are in sight.
+const wholeNote = async p => { const [is, has] = await p.locator('#note').evaluate(e => [e.scrollWidth, e.clientWidth]); if (is > has) throw new Error(`the words in the bar on top are ${is} wide, and it has ${has}`) };
 // noServer reads all there is on the page, also what is folded.
 const noServer = async (p, but = '') => {
   await p.evaluate(() => { for (const d of document.querySelectorAll('main details')) d.open = true }); await calm(p);
@@ -924,7 +926,8 @@ const states = {
   'start-folder': {app: true, both: true, data: newHere({home: 'here', data: kept}), act: first('Where is your work?', 'Choose folder', 'Back')},
   'start-folder-wrong': {app: true, data: newHere({home: 'here', data: kept}, {'/app/folder/root': 'choose a folder in which Workmate itself is not'}), act: async p => { await press('Choose folder')(p); await p.getByRole('alert').getByText('Choose a folder in which').waitFor() }},
   'start-folder-stays': {app: true, data: newHere({home: 'here', data: kept, again: false}), act: first('Where is your work?', 'Choose folder')},
-  'start-folder-problem': {app: true, data: d => { newHere({home: 'here', data: kept, again: false, link: 'connecting', ...wrongFor('Workmate cannot read what it keeps on this computer (devices.json). Nothing was changed. Settings says where it is.')})(d); d.starts.shut = true }, note: true, act: p => p.locator('#note').getByText('Nothing was changed. It is in ' + kept).waitFor()},
+  'start-folder-problem': {app: true, data: d => { newHere({home: 'here', data: kept, again: false, link: 'connecting', ...wrongFor('Workmate cannot read what it keeps on this computer (devices.json). Nothing was changed. Settings says where it is.')})(d); d.starts.shut = true }, note: true, act: p => p.locator('#note').getByText('Nothing was changed. It is in ' + kept).waitFor().then(() => wholeNote(p))},
+  'start-folder-problem-long': {app: true, both: true, data: d => { newHere({home: 'here', data: keptDeep, again: false, link: 'connecting', ...wrongFor('Workmate cannot read what it keeps on this computer (devices.json). Nothing was changed. Settings says where it is.')})(d); d.starts.shut = true }, note: true, act: p => p.locator('#note').getByText('It is in ' + keptDeep).waitFor().then(() => wholeNote(p))},
   'start-account': {app: true, both: true, data: newHere(signedOut), act: accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')},
   'start-account-busy': {app: true, both: true, data: newHere(signedOut, {'/app/accounts/default/login': 'wait'}), act: async p => { await accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await press('Sign in')(p); await first('Who does the work?', 'Look in your browser…', 'Sign in', 'Fill in', 'Later, in Settings')(p) }},
   'start-account-wrong': {app: true, both: true, data: newHere(signedOut, {'/app/accounts': 'the sign-in did not finish: the page in the browser was closed before anybody signed in'}), act: async p => { await accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await p.getByRole('button', {name: 'Sign in'}).nth(1).click(); await p.getByRole('alert').getByText('The sign-in did not finish').waitFor(); await pressedAre(p, '/app/accounts openai ChatGPT') }},
@@ -956,6 +959,11 @@ const states = {
   'start-walk-server': {app: true, data: newHere(), act: async p => {
     await press('Use my server')(p); await press('Back')(p); await first('Where do you want to work?', 'Work here', 'Use my server')(p); await press('Use my server')(p); await p.getByRole('textbox').fill('box'); await press('Connect')(p); await first('Sign in to Tailscale', 'Sign in', 'Choose again')(p);
     await press('Choose again')(p); await first('Where do you want to work?', 'Work here', 'Use my server')(p); await pressedAre(p, '/app/home server box', '/app/home ask');
+  }},
+  // Each new page begins at its title, so that a screen reader reads it, also after the app answered.
+  'start-walk-heard': {app: true, data: newHere(), act: async p => {
+    const at = async (key, title) => { await press(key)(p); await p.getByRole('heading', {name: title, exact: true}).waitFor(); await calm(p); const on = await p.evaluate(() => document.activeElement.matches('h1') ? document.activeElement.textContent : document.activeElement.tagName); if (on !== title) throw new Error(`after ${key} the focus is on ${on}, not on the title`) };
+    await at('Use my server', 'Your Workmate server'); await p.getByRole('textbox').fill('box'); await at('Connect', 'Sign in to Tailscale'); await at('Choose again', 'Where do you want to work?'); await at('Work here', 'Where is your work?'); await at('Choose folder', 'Who does the work?');
   }},
   // A computer that uses a server is the same with an app that can ask and with one that knows nothing of it.
   'start-with-a-server': {on: 'window', act: async p => {
