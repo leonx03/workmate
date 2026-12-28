@@ -26,7 +26,8 @@ import (
 //
 // A page first brings a file and then sends the message that names it. Until
 // then the file waits, without a session, and only the device that brought it
-// can use it.
+// can use it. An arrival has its files under its own ID, which is also that of the
+// session that comes of it.
 
 const (
 	waitTime    = time.Hour          // a file without a message goes after this
@@ -167,6 +168,23 @@ func (f *files) give(session string, all []wire.File) error {
 			return errNoFile // another message was first
 		}
 		list[i].Session, list[i].Device = session, ""
+	}
+	return f.save(list)
+}
+
+// back lets files wait again for a message of a device, because the one that they were
+// for could not be stored.
+func (f *files) back(device string, all []wire.File) error {
+	if len(all) == 0 {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := slices.Clone(f.list)
+	for i, x := range list {
+		if slices.ContainsFunc(all, func(y wire.File) bool { return y.ID == x.ID }) {
+			list[i].Session, list[i].Device = "", device
+		}
 	}
 	return f.save(list)
 }
