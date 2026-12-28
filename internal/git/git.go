@@ -497,6 +497,11 @@ func Take(ctx context.Context, folder, bundle, branch string) error {
 // on this computer. The token, if any, only goes to GitHub. The address is the
 // one in the repository; its other settings do not count.
 func Push(ctx context.Context, folder, branch, token string) (string, error) {
+	return push(ctx, folder, branch, token, func([]string) error { return nil })
+}
+
+// push does that if may says nothing against the addresses.
+func push(ctx context.Context, folder, branch, token string, may func(addresses []string) error) (string, error) {
 	commit, err := Commit(ctx, folder, "refs/heads/"+branch)
 	if err != nil {
 		return "", err
@@ -507,9 +512,16 @@ func Push(ctx context.Context, folder, branch, token string) (string, error) {
 			return "", errors.New("this repository has no origin to push to")
 		}
 	}
+	addresses := strings.Split(list, "\n")
+	for i, x := range addresses {
+		addresses[i] = strings.TrimSpace(x)
+	}
+	if err := may(addresses); err != nil {
+		return "", err
+	}
 	said := []string{}
-	for _, url := range strings.Split(list, "\n") {
-		if url, err = fromTop(ctx, folder, strings.TrimSpace(url)); err != nil {
+	for _, url := range addresses {
+		if url, err = fromTop(ctx, folder, url); err != nil {
 			return "", err
 		}
 		a, done, err := besides(ctx, folder, "", url, token)
