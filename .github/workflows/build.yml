@@ -68,6 +68,15 @@ jobs:
           test "$(go version -m bin/workmate | sed -n 's/.*-tags=//p')" = "$(cat cmd/workmate/tags)"
           test $(stat -c %s bin/workmate-server) -lt 30000000
           test $(stat -c %s bin/workmate) -lt 40000000
+      - name: The keeper of keys
+        # For both systems, and not in bin: nothing starts it yet, so nobody gets it. The
+        # library of a vault still comes in, and may take 13 MB of this.
+        run: |
+          for system in linux windows; do
+            CGO_ENABLED=0 GOOS=$system go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/keeper-$system" ./cmd/workmate-keeper
+            ls -l "$RUNNER_TEMP/keeper-$system"
+            test $(stat -c %s "$RUNNER_TEMP/keeper-$system") -lt 25000000
+          done
       - name: The window starts
         # Ubuntu blocks the sandbox of WebKitGTK for programs without an
         # AppArmor profile. See "Not proven yet" in the plan.
