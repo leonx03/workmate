@@ -185,7 +185,8 @@ func (h *Host) inHolder(c *exec.Cmd) (process, bool) {
 		return nil, false
 	}
 	x.agents++
-	return &housed{process: newGroup(c, h.Mark), host: h, link: x.link, cmd: c}, true
+	own := newGroup(c, h.Mark)
+	return &housed{process: own, own: own, host: h, link: x.link, cmd: c}, true
 }
 
 func (h *Host) leftHolder() {
@@ -199,6 +200,7 @@ func (h *Host) leftHolder() {
 // started itself, as without a holder.
 type housed struct {
 	process
+	own  *group // for if it does not start there; both ways it has the same limit
 	host *Host
 	link *holder.Link
 	cmd  *exec.Cmd
@@ -229,7 +231,7 @@ func (p *housed) inside() (*holder.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := holder.Command{Path: path, Args: p.cmd.Args[1:], Env: p.cmd.Env, Dir: p.cmd.Dir, Memory: mostMemory()}
+	c := holder.Command{Path: path, Args: p.cmd.Args[1:], Env: p.cmd.Env, Dir: p.cmd.Dir, Memory: p.own.most}
 	var a *holder.Agent
 	over := make(chan struct{})
 	go func() {
