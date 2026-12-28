@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,6 +40,7 @@ func newNet(t testing.TB) *net {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(srv.Close)
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
 	t.Cleanup(hs.CloseClientConnections)
@@ -663,6 +666,7 @@ func TestWhenAComputerWasLastThere(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer s.Close()
 		return now(s)
 	}
 	if c := now(n.srv); c.Online || c.Seen != 0 {
@@ -716,6 +720,7 @@ func TestStepsOfSubagentsApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer srv.Close()
 	// Without a port: only what the server answers counts here.
 	get := func(path string) (code int, kinds []string, first, last int64) {
 		t.Helper()
@@ -765,4 +770,140 @@ func TestStepsOfSubagentsApart(t *testing.T) {
 	if code, _, _, _ := get("/api/sessions/nothere/events?of=toolu_1"); code != 404 {
 		t.Errorf("a session that is not there: %d", code)
 	}
+}
+
+// all gives what is in a folder, by name.
+func all(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() == "lock" { // nobody reads that one while it is held
+			return err
+		}
+		b, err := os.ReadFile(path)
+		out[path] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Two servers on one folder would write over each other. The second one is refused
+// before it reads or repairs anything.
+func TestOneServerForOneFolder(t *testing.T) {
+	opt := Options{Dir: t.TempDir()}
+	s, err := New(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, _, err := s.store.Create(wire.Session{Title: "t", Computer: "pc", Folder: "/x"}, "hi", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first one is halfway a step, and a file came that is not in the list yet.
+	path := filepath.Join(opt.Dir, "sessions", id+".jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"kind":"te`)
+	f.Close()
+	if err := os.WriteFile(filepath.Join(opt.Dir, "files", "coming"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	was := all(t, opt.Dir)
+	if _, err := New(opt); !errors.Is(err, store.ErrTaken) {
+		t.Errorf("a second server: %v", err)
+	}
+	if now := all(t, opt.Dir); !maps.Equal(was, now) {
+		t.Errorf("the second one changed something: %q, was %q", now, was)
+	}
+	s.Close()
+	again, err := New(opt)
+	if err != nil {
+		t.Fatalf("after the first one closed: %v", err)
+	}
+	again.Close()
+}
+
+// What cannot be read stays as it is, and says which file it is. The folder is free
+// after that, so that a next try can go well.
+func TestADamagedFileStaysAsItIs(t *testing.T) {
+	for _, name := range []string{"devices.json", "rooms.json", "starts.json", "files/list.json", "added/list.json"} {
+		dir := t.TempDir()
+		s, err := New(Options{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.store.Create(wire.Session{Title: "t", Computer: "pc", Folder: "/x"}, "hi", "me"); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.WriteFile(path, []byte("{ no"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		was := all(t, dir)
+		var bad *Unreadable
+		if _, err := New(Options{Dir: dir}); !errors.As(err, &bad) || bad.Name != name {
+			t.Errorf("%s: %v", name, err)
+		}
+		if now := all(t, dir); !maps.Equal(was, now) {
+			t.Errorf("%s: something changed", name)
+		}
+		os.Remove(path)
+		if s, err = New(Options{Dir: dir}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(s.store.List()) != 1 {
+			t.Errorf("%s: the session is gone", name)
+		}
+		s.Close()
+	}
+}
+
+// Close ends the streams and what runs beside the requests. After it nothing gets in,
+// so nothing writes in the folder of the next server.
+func TestAClosedServerIsDone(t *testing.T) {
+	d := newDoor(t)
+	d.on(d.pc, allows())
+	ended := make(chan struct{})
+	r := httptest.NewRequest("GET", "/api/live", nil)
+	r.Header.Set("X-Peer", "phone")
+	go func() { d.srv.ServeHTTP(httptest.NewRecorder(), r); close(ended) }()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		d.srv.mu.Lock()
+		n := len(d.srv.watchers)
+		d.srv.mu.Unlock()
+		if n == 1 {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("the page does not look")
+		}
+	}
+	d.srv.updates.now = update{ID: "u", Computer: d.pc, Phase: wire.UpdateGathering}
+	d.srv.beside(func() { d.srv.watchUpdate("u") })
+	d.srv.watchLimits(false)
+	d.srv.later(time.Millisecond, func() {})
+	closed := make(chan struct{})
+	go func() { d.srv.Close(); d.srv.Close(); close(closed) }()
+	for what, done := range map[string]chan struct{}{"the page": ended, "the server": closed} {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal(what + " does not end")
+		}
+	}
+	if code, _ := d.call("phone", "GET", "/api/me", nil); code != http.StatusServiceUnavailable {
+		t.Errorf("after it: %d", code)
+	}
+	w := httptest.NewRecorder()
+	d.srv.UpdateHandler().ServeHTTP(w, httptest.NewRequest("GET", "/update", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("an update after it: %d", w.Code)
+	}
+	d.srv.beside(func() { t.Error("something began after it") })
 }

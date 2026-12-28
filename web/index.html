@@ -1714,7 +1714,7 @@ function deskCard() {
   box.append(title, more, img, ops);
   box.fill = () => {
     const d = deskOf(id), s = rowOf(id); if (!d || !s) return;
-    const at = deskAt(id), here = APP && s.computer === me.id, may = me.mayApprove, using = DESK.includes(d.state);
+    const at = deskAt(id), here = APP && s.computer === me.id, may = me.mayApprove && !me.window, using = DESK.includes(d.state);
     const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: tellDesk(id, what)}, text), from = may ? '' : ' on your phone';
     title.textContent = {live: d.now ? d.now[0].toUpperCase() + d.now.slice(1) : 'Looks at the screen', paused: `Paused: somebody uses the mouse or keyboard of ${at}`, stuck: 'It does not get further', review: `DeskDive wants a click on ${at} itself`,
       taken: `Another session uses the desktop of ${at}`, over: 'The approved time is over', ended: 'The use of the desktop was stopped'}[d.state] || '';
@@ -1744,7 +1744,7 @@ function deskCard() {
 }
 function drawDesk() {
   const log = $('log'), d = ses && deskOf(ses.id); if (!log || !ses || ses.of) return;
-  if (location.hash.endsWith('?desk') && online && !(d && DESK.includes(d.state) && (me.mayApprove || !me.id))) return fullDesk(false);
+  if (location.hash.endsWith('?desk') && online && !(d && DESK.includes(d.state) && (me.mayApprove && !me.window || !me.id))) return fullDesk(false);
   const stick = atEnd(log);
   if (!d) { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
   if (stick) log.scrollTop = log.scrollHeight;

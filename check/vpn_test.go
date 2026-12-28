@@ -28,6 +28,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/madeup"
 )
 
 const (
@@ -39,6 +40,7 @@ const (
 // server and a web server that says where a request came from. It returns the
 // file for a client, and a switch to take it away.
 func madeUpVPN(t *testing.T) (conf string, names *atomic.Int64, off func()) {
+	madeup.Listens(t)
 	key := func() (private, public []byte) {
 		k, err := ecdh.X25519().GenerateKey(rand.Reader)
 		if err != nil {

@@ -83,6 +83,7 @@ func TestAStartFromBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer n.Close()
 	for _, seat := range []*wire.Seat{nil, {Kind: wire.Claude, Name: "two"}} {
 		body, _ := json.Marshal(map[string]any{"folder": "work", "start": wire.Start{Kind: wire.Claude, Account: "one", Model: "opus", Seat: seat}})
 		w := httptest.NewRecorder()

@@ -40,10 +40,14 @@ func newPast(t *testing.T, own bool) *past {
 // open starts the server, also once more on the same disk.
 func (p *past) open() {
 	p.t.Helper()
+	if p.srv != nil {
+		p.srv.Close()
+	}
 	srv, err := New(Options{Dir: p.dir})
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	p.t.Cleanup(srv.Close)
 	srv.computers["pc"] = &link{id: "pc", out: make(chan wire.Command, 256), stop: make(chan struct{})}
 	p.srv = srv
 }

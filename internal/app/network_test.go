@@ -112,6 +112,7 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 	t.Setenv("HOME", home)
 	n := &network{t: t, dir: t.TempDir()}
 	n.open()
+	t.Cleanup(func() { n.srv.Close() }) // the last one, after a test has told what it saw there
 	n.hs = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/app/events" {
 			n.deaf.RLock()
@@ -131,9 +132,15 @@ func newNetwork(t *testing.T) (*network, *http.Client) {
 	return n, phone
 }
 
-// open starts the server on its folder, also once more after a stop.
+// open starts the server on its folder, also once more after a stop. What comes in
+// between waits for the new one: a message that gets no answer then would not start.
 func (n *network) open() {
 	n.t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.srv != nil {
+		n.srv.Close()
+	}
 	srv, err := server.New(server.Options{Dir: n.dir, Update: n.times, HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
@@ -141,9 +148,7 @@ func (n *network) open() {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	n.mu.Lock()
 	n.srv = srv
-	n.mu.Unlock()
 }
 
 func (n *network) events(phone *http.Client, id string) []wire.Event {

@@ -222,9 +222,10 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request, c caller) {
 }
 
 // showScreen gives the last picture to a page, on a device that may approve. A
-// picture can hold anything, and a computer that runs agents has agents.
+// picture can hold anything, and a computer that runs agents has agents. In the window
+// of that computer nobody needs it: who sits there sees the screen.
 func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, c caller) {
-	if !c.mayApprove {
+	if !c.mayApprove || c.person {
 		http.Error(w, "only a device that may approve sees this screen; use a phone", http.StatusForbidden)
 		return
 	}
@@ -246,7 +247,8 @@ func (s *Server) showScreen(w http.ResponseWriter, r *http.Request, c caller) {
 }
 
 // deskWord passes on what a person wants with the desktop. Everybody can stop
-// it; the rest lets an agent go on, so that is for who may approve.
+// it; the rest lets an agent go on, so that is for who may approve. The window is on
+// that desktop itself, so an agent with the mouse could press it there.
 func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 	var q struct{ Do string }
 	if !read(w, r, 1<<10, &q) {
@@ -255,7 +257,7 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 	switch q.Do {
 	case wire.DeskStop:
 	case wire.DeskResume, wire.DeskSkip, wire.DeskTake:
-		if !c.mayApprove {
+		if !c.mayApprove || c.person {
 			http.Error(w, "a computer that runs agents cannot do this; use a phone", http.StatusForbidden)
 			return
 		}

@@ -55,11 +55,11 @@ func (a *App) Window(d Desktop) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			cfg := a.Config()
-			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", cfg.Server, cfg.Server
+			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", cfg.host(), cfg.host()
 			p.Out.Header.Del("Accept-Encoding")
 			a.sign(p.Out, cfg)
 		},
-		Transport: a.opt.Client.Transport,
+		Transport: trips(a.fromWindow),
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(w, "the server cannot be reached", http.StatusBadGateway)
 		},
@@ -532,7 +532,7 @@ func (a *App) follow(query string) (string, error) {
 		cancel()
 		return "", err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		cancel()
 		return "", err

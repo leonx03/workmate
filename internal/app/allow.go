@@ -66,6 +66,9 @@ func (a *App) kindsOf(session string, act agent.Action) []string {
 				return later
 			}
 		}
+		if w.Place != wire.Sandbox && a.namesData(w, act) {
+			return nil
+		}
 		at := kinds.Where{Power: act.Power, Dir: act.Dir}
 		if w.Place == wire.Sandbox {
 			if at.Dir == "" {
@@ -181,6 +184,7 @@ const (
 	whyNotes   = "What later sessions are told only changes after a person approves it"
 	whyPrivate = "This session is private, and an outside model would hear of it"
 	whyDesk    = "Each task on the desktop asks, also where agents go on by themselves"
+	whyData    = "This names the folder where Workmate keeps the conversations and notes of this computer"
 	whyServer  = "This gives a command to the Workmate server, which only a person does"
 )
 
@@ -282,7 +286,7 @@ func (a *App) why(session string, act agent.Action) string {
 		if level == wire.No {
 			return ""
 		}
-		if boxed || a.free(w) || kinds.Serves(act.Command, act.Power) {
+		if boxed || a.free(w) || kinds.Serves(act.Command, act.Power) || a.namesData(w, act) {
 			if why, _ := a.holds(session, w, act); why != "" || !boxed || level == wire.Yes {
 				return why
 			}
@@ -593,14 +597,17 @@ func (a *App) deletes(session string, w work, act agent.Action) string {
 // nothing if it does not. That ends when a person confirms how agents work here.
 // Some files of the session itself are in a closed place, but may be used; see
 // ownPlace. What a command only says is no use.
+//
+// The folder with the conversations is another matter: a command that names it always
+// asks, whatever a person chose, and each time.
 func (a *App) touchy(session string, w work, act agent.Action) string {
+	if a.namesData(w, act) {
+		return whyData
+	}
 	if a.Config().Chosen || a.everything(w) {
 		return ""
 	}
 	home, _ := os.UserHomeDir()
-	flat := func(s string) string {
-		return strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(s, `\`, "/"), "//", "/"))
-	}
 	at := kinds.Where{Power: act.Power, Dir: act.Dir, Home: home}
 	if at.Dir == "" {
 		at.Dir = w.Folder
