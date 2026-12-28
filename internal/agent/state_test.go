@@ -811,9 +811,13 @@ func (p *player) swap() bool {
 	if d := differs(of(n, true), was); d != "" && !p.moves {
 		p.t.Fatalf("another state: %s", d)
 	}
+	talk := p.h.talk("s", p.kind) // a new agent goes on with that, once this one is gone
 	p.h = h
 	if err := h.goOn(n); err != nil {
 		p.t.Fatal(err)
+	}
+	if now := h.talk("s", p.kind); now != talk {
+		p.t.Fatalf("the conversation is %q, and was %q", now, talk)
 	}
 	for _, id := range p.back { // as the server does
 		if err := h.Send(p.job(id), p.texts[id]); err != nil {
