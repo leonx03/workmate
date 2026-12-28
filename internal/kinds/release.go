@@ -1518,13 +1518,16 @@ func (x *outs) pieces(command string) {
 		seen, set          []string
 	}
 	in, blocks, unsure, mixed, head := block{}, []block{}, map[string]bool{}, false, ""
-	was := x.spot // before the last command
+	slashed := false // a program can read a \ before a quote as if the text goes on
+	was := x.spot    // before the last command
 	word := func() {
 		if open {
 			s := now.String()
 			words = append(words, s)
 			// A program can get more words than one of a text with such a sign in it.
 			mixed = mixed || x.power && strings.ContainsAny(s, "\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
+			// PowerShell gives a text with a space in it between quotes.
+			slashed = slashed || x.power && strings.HasSuffix(s, `\`) && strings.ContainsAny(s, " \t\n")
 		}
 		now, open = built{x: x}, false
 	}
@@ -1546,14 +1549,14 @@ func (x *outs) pieces(command string) {
 			words = words[2:]
 		}
 		if len(words) > 0 && (len(words) > 1 || !strings.HasPrefix(words[0], "$")) {
-			was, x.lost = x.spot, mixed
+			was, x.lost = x.spot, mixed || slashed && !slices.Contains(goes, strings.ToLower(words[0]))
 			x.add(words)
 			x.lost = false
 			if x.spot.id != was.id && len(in.seen) < many {
 				in.seen = append(in.seen, x.spot.dirs...)
 			}
 		}
-		words, mixed = nil, false
+		words, mixed, slashed = nil, false, false
 	}
 	// over is the end of commands with && or || between them.
 	over := func() {
@@ -1652,6 +1655,7 @@ func (x *outs) pieces(command string) {
 			i += to + 4
 		case c == '\'' || c == '"':
 			open = true
+			slashed = slashed || x.cmd && i > 0 && command[i-1] == '\\'
 			mixed = mixed || x.power && c == '"' && i > 0 && command[i-1] == c // two are one in the text
 			from := i + 1
 			text := func() {
@@ -1672,6 +1676,7 @@ func (x *outs) pieces(command string) {
 				}
 			}
 			text()
+			slashed = slashed || x.cmd && command[i-1] == '\\'
 			mixed = mixed || c == '\'' && x.cmd // no quote there
 		case c == escape && i+1 < len(command):
 			i++

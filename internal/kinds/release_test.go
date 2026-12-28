@@ -403,6 +403,33 @@ func TestAFolderThatIsNamedIsJudged(t *testing.T) {
 	}
 }
 
+// A program can read a \ before a closing quote as if the text goes on. Then
+// what comes after it does not name the project.
+func TestABackslashBeforeAQuote(t *testing.T) {
+	known := func(c string) bool {
+		list := Landings(c, inShop(true))
+		return len(list) == 1 && !list[0].Vague
+	}
+	for _, c := range []string{
+		`cmd /c 'gh pr merge 3 --body "see \" -R me/site"'`, `cmd /c 'gh pr merge 3 --body "see\" -R me/site"'`, `cmd /c 'gh pr merge 3 --body see\" -R me/site"'`, `cmd /c 'gh pr merge 3 --body "see \\\" -R me/site"'`,
+		`gh pr merge 3 --body "see \" -R me/site`, `gh pr merge 3 --body 'see \' -R me/site`, `gh pr merge 3 --body "see this\" -R me/site`, `gh pr merge 3 --body "see "'x\' -R me/site`, `$t = "see \"; gh pr merge 3 --body $t -R me/site`, `$t = 'see '; gh pr merge 3 --body "$t\" -R me/site`, "gh pr merge 3 --body @\"\nsee \\\n\"@ -R me/site", "gh pr merge 3 --body see` \\ -R me/site",
+	} {
+		if known(c) {
+			t.Errorf("the project is known: %q: %q", c, landed(Landings(c, inShop(true)), inShop(true).Dir))
+		}
+	}
+	for _, c := range []string{`gh pr merge 3 --body "see \n this" -R me/site`, `gh pr merge 3 --body "see\" -R me/site`, `cmd /c 'gh pr merge 3 --body "see a\b" -R me/site'`, `ls "my dir\"; gh pr merge 3 -R me/site`} {
+		if !known(c) {
+			t.Errorf("the project is not known: %q: %q", c, landed(Landings(c, inShop(true)), inShop(true).Dir))
+		}
+	}
+	for _, c := range []string{`cd "..\my site\"; git push`, `cmd /c 'cd "..\my site\" & git push'`} { // no program gets that
+		if list := Landings(c, inShop(true)); len(list) != 1 || list[0].Vague || strings.Contains(list[0].Dir, "$") {
+			t.Errorf("the folder is not known: %q: %q", c, landed(list, inShop(true).Dir))
+		}
+	}
+}
+
 func TestLongCommandsAreReadSoon(t *testing.T) {
 	r := strings.Repeat
 	double := "$a = '" + r("x", 1000) + "'; " + r(`$a = "$a$a"; `, 24) // 16 GB, if all of it were filled in
