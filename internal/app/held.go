@@ -170,7 +170,9 @@ func (a *App) refuse(session, id, why string) {
 }
 
 // dropped asks the server once more for messages that waited for an agent that
-// went away. They come with the conversation as it is by then.
+// went away. They come with the conversation as it is by then. While an update holds
+// all, the server sends nothing, so that waits until all goes on: without a link nobody
+// could write to a session here, or ask this app to close.
 func (a *App) dropped(session string, ids []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -179,5 +181,7 @@ func (a *App) dropped(session string, ids []string) {
 			delete(a.taken, session+id)
 		}
 	}
-	a.relink()
+	if !a.update.asksLater() {
+		a.relink()
+	}
 }

@@ -19,6 +19,8 @@ import (
 //
 //	echo    it says back each line, and at the end of those it complains and gives 3
 //	deaf    it never reads anything
+//	reads   it reads readsOnly bytes, says so, and stays without reading more
+//	leaves  it reads as much, and ends
 //	parent  it starts another one that says so and stays, and stays too
 func started(t *testing.T, how string) (process, *bufio.Reader) {
 	t.Helper()
@@ -33,8 +35,16 @@ func started(t *testing.T, how string) (process, *bufio.Reader) {
 	return p, bufio.NewReader(p)
 }
 
+const readsOnly = 100_000
+
 func playProcess(how string) {
 	switch how {
+	case "reads", "leaves":
+		io.CopyN(io.Discard, os.Stdin, readsOnly)
+		fmt.Println("read")
+		if how == "leaves" {
+			os.Exit(0)
+		}
 	case "echo":
 		for in := bufio.NewScanner(os.Stdin); in.Scan(); {
 			fmt.Println("heard", in.Text())
@@ -131,13 +141,33 @@ func TestAProcessEndsWithItsChildren(t *testing.T) {
 }
 
 func TestAWriteThatIsCutOff(t *testing.T) {
-	p, _ := started(t, "deaf")
-	time.AfterFunc(200*time.Millisecond, p.kill)
-	b := make([]byte, 4<<20) // more than fits in any pipe
-	if n, err := p.Write(b); n >= len(b) || err == nil {
-		t.Errorf("it took %d of %d, %v", n, len(b), err)
+	for _, how := range []string{"reads", "leaves"} {
+		p, out := started(t, how)
+		wrote := make(chan struct{})
+		go func() {
+			defer close(wrote)
+			const pipe = 64 << 10    // what the system itself can hold, which is in the input too
+			b := make([]byte, 4<<20) // more than fits in any pipe
+			if n, err := p.Write(b); n > readsOnly+pipe || err == nil {
+				t.Errorf("%s: of %d it took %d, and the agent read %d, %v", how, len(b), n, readsOnly, err)
+			}
+		}()
+		if got, err := out.ReadString('\n'); strings.TrimSpace(got) != "read" {
+			t.Fatalf("%s: it said %q, %v", how, got, err)
+		}
+		if how == "reads" { // the write waits, and so does the next read
+			time.AfterFunc(200*time.Millisecond, p.kill)
+		}
+		if got, err := out.ReadString('\n'); got != "" || err != io.EOF {
+			t.Errorf("%s: after that it said %q, %v", how, got, err)
+		}
+		p.wait()
+		select {
+		case <-wrote:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: the write still waits", how)
+		}
 	}
-	p.wait()
 }
 
 // elsewhere is a process of another kind. Only what the interface has can come from it.

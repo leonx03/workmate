@@ -14,7 +14,7 @@ import (
 	"github.com/leonx03/workmate/internal/rights"
 )
 
-const missingEvery = time.Minute
+var missingEvery = time.Minute // a test does not wait that long
 
 // missing is what the server knows of folders that are not on this disk, and of those
 // that stay after their session was deleted.
@@ -99,6 +99,7 @@ func (a *App) tellMissing(ctx context.Context, again bool) {
 func (a *App) watchMissing(ctx context.Context) {
 	for ctx.Err() == nil {
 		pause(ctx, missingEvery)
+		a.settleOpened(ctx)
 		a.tellMissing(ctx, false)
 	}
 }

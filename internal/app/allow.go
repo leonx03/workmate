@@ -430,12 +430,16 @@ func (a *App) looks(w work) func(string) bool {
 
 // pushThere gives the right to push in the linked folders where a command
 // pushes or merges, if those are others than the one of the session. It is no
-// where a command uses gh in one that stays away from GitHub.
+// where a command uses gh in one that stays away from GitHub, or leaves the one
+// repository that a folder is open for.
 func (a *App) pushThere(w work, act agent.Action) string {
 	level, at := wire.Yes, startOf(w, act)
 	dirs, lands := kinds.AtGitHub(act.Command, at), kinds.Landings(act.Command, at)
 	if len(dirs) == 0 && len(lands) == 0 {
 		return level
+	}
+	if a.strays(w, act, dirs, lands) {
+		return wire.No
 	}
 	rules := rulerOf(a.rules(w))
 	local := func(f *wire.Folder) bool { return f.Local }

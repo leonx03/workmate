@@ -62,6 +62,10 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, err.Error())
 		return
 	}
+	if err := a.settleOpened(r.Context(), x.places()...); err != nil {
+		refuse(http.StatusForbidden, err.Error())
+		return
+	}
 	level, found := a.atGitHub(r.Context(), x, q.Repo)
 	if !found {
 		refuse(http.StatusForbidden, q.Repo+" is not a repository of this folder")
@@ -69,6 +73,10 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 	}
 	if level() == wire.No {
 		refuse(http.StatusForbidden, "this session may not push to "+q.Repo+", and so not use it on GitHub")
+		return
+	}
+	if q.Vague && a.anyOnly(x.places()...) {
+		refuse(http.StatusForbidden, "this folder is only linked to one repository, and this does not say in which repository the other issue is")
 		return
 	}
 	if !q.Reads {

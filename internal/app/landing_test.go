@@ -936,7 +936,7 @@ func TestItGoesOnAfterAHold(t *testing.T) {
 		},
 		"no GitHub":           func(d *dock) func() { d.down = true; return func() { d.down = false } },
 		"half an answer":      func(d *dock) func() { d.part = "no reviews now"; return func() { d.part = "" } },
-		"an update":           func(d *dock) func() { d.a.update.close(); return d.a.update.reopen },
+		"an update":           func(d *dock) func() { d.a.update.close(); return d.a.reopen },
 		"an update just then": func(d *dock) func() { d.early = d.a.update.close; return func() { d.early = nil; d.a.update.reopen() } },
 		"GitHub does not know it": func(d *dock) func() {
 			d.pulls[7].Mergeable = "UNKNOWN"

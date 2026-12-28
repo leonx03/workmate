@@ -54,6 +54,38 @@ func TestAStopOfWhatIsNotHere(t *testing.T) {
 	is("once more", "user:one", wire.Done, "user:two", wire.Done, "user:three", wire.Done, wire.Done)
 }
 
+// While an update holds all, a message that is given back does not break the link. The
+// server is asked for it once all goes on: it can have sent it just before that.
+func TestWhatIsGivenBackDuringAnUpdate(t *testing.T) {
+	a, _ := newApp(t)
+	asked := 0
+	a.mu.Lock()
+	a.relink = func() { asked++ }
+	a.taken["s"+"user:one"], a.taken["s"+"user:two"] = true, true
+	a.mu.Unlock()
+	a.held.join("s", "user:one", false)
+	a.held.join("s", "user:two", false)
+
+	a.update.close()
+	a.do(t.Context(), wire.Command{Type: wire.User, Session: "s", ID: "one", Text: "the work"}) // it is here still
+	a.dropped("s", []string{"user:one"})
+	if asked != 0 {
+		t.Error("the link broke while all was held")
+	}
+	if a.taken["s"+"user:one"] {
+		t.Error("it does not count when it comes again")
+	}
+	if a.reopen(); asked != 1 {
+		t.Errorf("asked %d times when all went on", asked)
+	}
+	if a.reopen(); asked != 1 {
+		t.Error("asked again for nothing")
+	}
+	if a.dropped("s", []string{"user:two"}); asked != 2 {
+		t.Error("without an update it does not ask at once")
+	}
+}
+
 // Beside a turn that goes on, only that message ends.
 func TestAStopOfWhatIsNotHereLeavesTheTurn(t *testing.T) {
 	n := newNoted(t, wire.Claude)
