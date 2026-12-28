@@ -315,6 +315,18 @@ func find(name, set string) (string, error) {
 	return "", errors.New(map[string]string{"claude": "Claude Code", "codex": "Codex"}[strings.TrimSuffix(name, ".exe")] + " is not installed on this computer")
 }
 
+// Lacks gives the programs of agents that are not on this computer. It looks for them as
+// before each turn.
+func (h *Host) Lacks() []string {
+	out := []string{}
+	for _, x := range [][2]string{{"claude", h.Claude}, {"codex", h.Codex}} {
+		if _, err := find(x[0], x[1]); err != nil {
+			out = append(out, x[0])
+		}
+	}
+	return out
+}
+
 func (h *Host) program(kind string) (string, error) {
 	if kind == wire.OpenAI {
 		return find("codex", h.Codex)
