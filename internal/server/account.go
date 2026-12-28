@@ -56,6 +56,9 @@ func (s *Server) accountFor(l *link, folder, where, id, model, atWork string, ap
 		list = slices.DeleteFunc(list, func(a wire.Account) bool {
 			level := rights.Level(f, a.ID, rights.Real(&a, model))
 			asks[a.ID] = level == wire.Asks
+			if level == wire.No && model == "" && a.ID == id && rights.Ever(f, a.ID) {
+				level = wire.Asks // only the app knows which model that would be, and it decides
+			}
 			return level == wire.No || apart && !f.Direct
 		})
 	}

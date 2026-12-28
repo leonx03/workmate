@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -238,5 +239,384 @@ func TestUnlinkingAFolder(t *testing.T) {
 		if _, err := s.store.Session(c.Session); err != nil {
 			t.Error("the session is lost: ", err)
 		}
+	}
+}
+
+// forModels is what a computer tells of a folder with others in it: one that follows, one
+// with the same rules, and one where another model may. The third account is on Never.
+func forModels(cut *int64, how string) wire.Hello {
+	models := []wire.Model{{ID: "big", Real: "big-1"}, {ID: "small", Real: "small-1"}, {ID: "odd", Real: "odd-1"}}
+	who := func() map[string]wire.Rule {
+		return map[string]wire.Rule{"a": {}, "b": {Use: wire.Asks}, "x": {Use: wire.No}}
+	}
+	own := map[string][]string{"a": {wire.Who}, "b": {wire.Who}, "x": {wire.Who}}
+	h := wire.Hello{Cut: cut, Live: []string{}, Addrs: []string{"addr-of-browser-on-pc"}, Folders: []string{"/w", "/w/alike", "/w/other", "/w/follows"},
+		Accounts: []wire.Account{{ID: "a", Name: "Seat", Kind: wire.Claude, Models: models}, {ID: "b", Name: "Second", Kind: wire.Claude, Models: models}, {ID: "x", Name: "Shut", Kind: wire.OpenAI, Models: models}},
+		Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who(), Set: own, Models: map[string]map[string]string{"a": {"odd-1": wire.No}}},
+			{Path: "/w/alike", Direct: true, Who: who(), Set: own, Models: map[string]map[string]string{"a": {"odd-1": wire.No}}},
+			{Path: "/w/other", Direct: true, Who: who(), Set: own, Models: map[string]map[string]string{"a": {"big-1": wire.No}}},
+			{Path: "/w/follows", Direct: true, Who: who()}}}
+	h.Rights = rights.Fill(h.Rights, settingOf(h.Accounts, how))
+	return h
+}
+
+func settingOf(accounts []wire.Account, how string) rights.Setting {
+	s := rights.Setting{Mode: how, Chosen: true, Direct: true, Accounts: map[string]bool{}}
+	for _, a := range accounts {
+		s.Accounts[a.ID] = false
+	}
+	return s
+}
+
+// chooses gives what goes to the computers for a choice in /w and the folders in it.
+func chooses(t *testing.T, h wire.Hello, p picks) (cuts []wire.Cut) {
+	t.Helper()
+	list, err := fewerModels(h.Rights, h.Accounts, "/w", p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		x, err := cutFor("phone", h.Rights, h.Accounts, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cuts = append(cuts, x.Cut)
+	}
+	return cuts
+}
+
+// carry does with narrowings what an app does: it looks at each one again, by its own
+// rights and accounts, and refuses what gives more. It fails if somebody gets more.
+func carry(t *testing.T, folders []wire.Folder, accounts []wire.Account, how string, list ...wire.Cut) []wire.Folder {
+	t.Helper()
+	s := settingOf(accounts, how)
+	for _, c := range list {
+		for _, f := range folders {
+			if rights.Name(folders, f.Path) != c.Folder {
+				continue
+			}
+			x := wire.Change{Folder: f.Path, Model: c.Model, What: c.What, To: c.To}
+			for _, a := range accounts {
+				if a.Kind == c.Kind && a.Name == c.Account {
+					x.Account = a.ID
+				}
+			}
+			next, wider, err := rights.Apply(folders, x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next = rights.Fill(next, s); wider || rights.Wider(folders, next) {
+				continue
+			}
+			folders = next
+		}
+	}
+	return folders
+}
+
+func cutsOf(s *Server) (list []wire.Cut) {
+	s.cuts.mu.Lock()
+	defer s.cuts.mu.Unlock()
+	for _, x := range s.cuts.all {
+		list = append(list, x.Cut)
+	}
+	return list
+}
+
+type picks = map[string][]string
+
+// A phone takes ticks away. What gives more is refused as a whole, and nothing is sent.
+func TestAPhoneOnlyTakesModelsAway(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("laptop", "key2")
+	n.join("phone", "")
+	n.join("browser-on-pc", "")
+	zero := int64(0)
+	h := forModels(&zero, wire.ModeAsk)
+	cmds, _ := n.connect("pc", "key", h)
+	good := map[string]any{"computer": pc, "folder": "/w", "picks": picks{"a": {"big-1"}, "b": {"small-1"}}, "inside": true}
+	with := func(what string, to any) map[string]any {
+		q := map[string]any{}
+		for k, v := range good {
+			q[k] = v
+		}
+		q[what] = to
+		return q
+	}
+	for _, x := range []struct {
+		name, peer, key string
+		q               any
+		want            int
+	}{
+		{"a model on Never", "phone", "", with("picks", picks{"a": {"odd-1"}}), 403},
+		{"one beside a good one", "phone", "", with("picks", picks{"a": {"big-1", "odd-1"}}), 403},
+		{"a model of a closed account", "phone", "", with("picks", picks{"a": {"big-1"}, "x": {"big-1"}}), 403},
+		{"every model", "phone", "", with("every", true), 403},
+		{"every model alone", "phone", "", map[string]any{"computer": pc, "folder": "/w", "every": true}, 403},
+		{"beside an agent", "browser-on-pc", "", good, 403},
+		{"the app of the computer itself", "pc", "key", good, 403},
+		{"the app of another computer", "laptop", "key2", good, 403},
+		{"a device that nobody let in", "stranger", "", good, 403},
+		{"no model", "phone", "", with("picks", picks{}), 400},
+		{"a model without a name", "phone", "", with("picks", picks{"a": {""}}), 400},
+		{"a short name", "phone", "", with("picks", picks{"a": {"big"}}), 400},
+		{"a model that nobody has", "phone", "", with("picks", picks{"a": {"big-1", "big-2"}}), 400},
+		{"an unknown account", "phone", "", with("picks", picks{"a": {"big-1"}, "z": {"big-1"}}), 400},
+		{"a folder that is not linked", "phone", "", with("folder", "/w/in"), 400},
+		{"no words", "phone", "", []int{1}, 400},
+		{"a computer that is off", "phone", "", with("computer", "gone"), 409},
+	} {
+		if got := n.do(x.peer, x.key, "POST", "/api/folders/models", x.q); got != x.want {
+			t.Errorf("%s: %d, want %d", x.name, got, x.want)
+		}
+		if list := cutsOf(n.srv); len(list) > 0 {
+			t.Fatalf("%s: something was sent: %+v", x.name, list)
+		}
+	}
+	if got := n.do("phone", "", "POST", "/api/folders/models", good); got != 204 {
+		t.Fatalf("a good one: %d", got)
+	}
+	list := cutsOf(n.srv)
+	for i, want := range list { // the first that comes is the first of these
+		if c := command(t, cmds); c.Type != wire.Narrow || c.Cut == nil || *c.Cut != want {
+			t.Fatalf("%d: %+v %+v, want %+v", i, c, c.Cut, want)
+		}
+	}
+	if last := list[len(list)-1]; last.What != wire.Others || last.Folder != "w" {
+		t.Errorf("the folder itself is not the last: %+v", last)
+	}
+
+	// An app carries them out in every mode. Wherever it stops, nobody has more.
+	for _, how := range []string{wire.ModeAuto, wire.ModeSandbox, wire.ModeAsk} {
+		h := forModels(nil, how)
+		now := h.Rights
+		for i, c := range chooses(t, h, picks{"a": {"big-1"}, "b": {"small-1"}}) {
+			next := carry(t, now, h.Accounts, how, c)
+			if rights.Wider(now, next) {
+				t.Fatalf("%s, %d: %+v gives more", how, i, c)
+			}
+			now = next
+		}
+		s := settingOf(h.Accounts, how)
+		s.Accounts["later"] = false
+		now = rights.Fill(now, s)
+		for path, want := range map[string]string{"/w": "a big-1 yes, b small-1 ask", "/w/alike": "a big-1 yes, b small-1 ask", "/w/other": "b small-1 ask", "/w/follows": "a big-1 yes, b small-1 ask"} {
+			f, has := rights.Find(now, path), []string{}
+			for _, id := range []string{"a", "b", "x", "later"} {
+				for _, m := range []string{"big-1", "small-1", "odd-1", "new-1", ""} {
+					if l := rights.Level(f, id, m); l != wire.No {
+						has = append(has, strings.TrimSpace(id+" "+m)+" "+l)
+					}
+				}
+			}
+			if got := strings.Join(has, ", "); got != want {
+				t.Errorf("%s: in %s may %q, want %q", how, path, got, want)
+			}
+			if _, only := rights.Only(now, f); !only {
+				t.Errorf("%s: %s is not kept for some models: %+v", how, path, f)
+			}
+		}
+	}
+}
+
+// The picture that the server has can be old. The app looks at each one by its own rights,
+// so a model that was closed there meanwhile stays closed.
+func TestAChoiceByAnOldPictureGivesNothing(t *testing.T) {
+	h := forModels(nil, wire.ModeAuto)
+	cuts := chooses(t, h, picks{"a": {"big-1"}, "b": {"small-1"}})
+	for name, since := range map[string][]wire.Change{
+		"the model is on Never":   {{Folder: "/w", Account: "a", Model: "big-1", What: wire.Who, To: wire.No}},
+		"the account is on Never": {{Folder: "/w", Account: "a", What: wire.Who, To: wire.No}, {Folder: "/w/alike", Account: "a", What: wire.Who, To: wire.No}},
+		"it asks first now":       {{Folder: "/w", Account: "a", What: wire.Who, To: wire.Asks}},
+		"another one may now":     {{Folder: "/w", Account: "x", What: wire.Who, To: wire.Yes}, {Folder: "/w", Account: "a", Model: "odd-1", What: wire.Who, To: wire.Yes}},
+	} {
+		was := h.Rights
+		for _, c := range since {
+			next, _, err := rights.Apply(was, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was = rights.Fill(next, settingOf(h.Accounts, wire.ModeAuto))
+		}
+		for n := range len(cuts) + 1 { // it can also break off anywhere
+			if now := carry(t, was, h.Accounts, wire.ModeAuto, cuts[:n]...); rights.Wider(was, now) {
+				t.Errorf("%s, after %d: somebody got more", name, n)
+			}
+		}
+		f := rights.Find(carry(t, was, h.Accounts, wire.ModeAuto, cuts...), "/w")
+		for _, id := range []string{"a", "x"} {
+			for _, m := range []string{"small-1", "odd-1", "new-1", ""} {
+				if id == "x" && m == "odd-1" {
+					continue // the same as the others
+				}
+				if got := rights.Level(f, id, m); got != wire.No {
+					t.Errorf("%s: %s with %q has no tick and may: %s", name, id, m, got)
+				}
+			}
+		}
+	}
+	// An account that the list does not have yet cannot be named to the computer, so it
+	// would stay open. Then nothing goes.
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	h.Accounts = h.Accounts[:2]
+	zero := int64(0)
+	h.Cut = &zero
+	n.connect("pc", "key", h)
+	if got := n.do("phone", "", "POST", "/api/folders/models", map[string]any{"computer": pc, "folder": "/w", "picks": picks{"a": {"big-1"}}}); got != 409 || len(cutsOf(n.srv)) > 0 {
+		t.Errorf("%d, and sent: %+v", got, cutsOf(n.srv))
+	}
+}
+
+// Of two choices at once one goes. The other hears that, also while the computer is still
+// halfway, and then goes by what is there.
+func TestTwoChoicesOfModelsAtOnce(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.join("tablet", "")
+	zero := int64(0)
+	h := forModels(&zero, wire.ModeAsk)
+	n.connect("pc", "key", h)
+	pick := func(peer, model string) int {
+		return n.do(peer, "", "POST", "/api/folders/models", map[string]any{"computer": pc, "folder": "/w", "picks": picks{"a": {model}}, "inside": true})
+	}
+	got := make(chan [2]any, 2)
+	for peer, model := range map[string]string{"phone": "big-1", "tablet": "small-1"} {
+		go func() { got <- [2]any{pick(peer, model), model} }()
+	}
+	one, two := <-got, <-got
+	if one[0] != 204 {
+		one, two = two, one
+	}
+	if one[0] != 204 || two[0] != 409 {
+		t.Fatalf("%v %v", one, two)
+	}
+	won, lost, list := one[1].(string), two[1].(string), cutsOf(n.srv)
+	for _, c := range list {
+		if c.Model == lost && c.To != wire.No {
+			t.Errorf("something of the refused one was sent: %+v", c)
+		}
+	}
+	tell := func(list []wire.Folder) {
+		t.Helper()
+		if got := n.do("pc", "key", "POST", "/api/app/folders", list); got != 204 {
+			t.Fatal(got)
+		}
+	}
+	for i := range len(list) - 1 {
+		tell(carry(t, h.Rights, h.Accounts, wire.ModeAsk, list[:i]...))
+		if got := pick("tablet", won); got != 409 {
+			t.Fatalf("after %d of %d: %d", i, len(list), got)
+		}
+	}
+	tell(carry(t, h.Rights, h.Accounts, wire.ModeAsk, list...))
+	if got := pick("tablet", lost); got != 403 {
+		t.Errorf("a model that lost its tick: %d", got)
+	}
+	if len(cutsOf(n.srv)) != len(list) {
+		t.Error("something more was sent")
+	}
+	if got := pick("tablet", won); got != 204 {
+		t.Errorf("the next one: %d", got)
+	}
+	// A computer that does not tell what came of it holds nobody up for long.
+	tell(h.Rights)
+	if got := pick("phone", won); got != 409 {
+		t.Errorf("it did not arrive: %d", got)
+	}
+	n.srv.picking.Lock()
+	n.srv.picked.at = n.srv.picked.at.Add(-underway)
+	n.srv.picking.Unlock()
+	if got := pick("phone", won); got != 204 {
+		t.Errorf("much later: %d", got)
+	}
+}
+
+// If the server cannot keep it, nothing goes, and the phone hears that. If the connection
+// breaks halfway, the rest comes with the next one.
+func TestAChoiceOfModelsThatBreaksOff(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	zero := int64(0)
+	h := forModels(&zero, wire.ModeAsk)
+	cmds, cut := n.connect("pc", "key", h)
+	pick := func() int {
+		return n.do("phone", "", "POST", "/api/folders/models", map[string]any{"computer": pc, "folder": "/w", "picks": picks{"a": {"big-1"}}, "inside": true})
+	}
+	path := n.srv.cuts.path
+	n.srv.cuts.path = t.TempDir() // a folder cannot be written
+	if got := pick(); got != 500 || len(cutsOf(n.srv)) > 0 {
+		t.Fatalf("%d, and sent: %+v", got, cutsOf(n.srv))
+	}
+	n.srv.cuts.path = path
+	if got := pick(); got != 204 { // nothing is under way, so it can go again
+		t.Fatal(got)
+	}
+	list := cutsOf(n.srv)
+	for i := range 2 {
+		if c := command(t, cmds); c.Cut == nil || *c.Cut != list[i] {
+			t.Fatalf("%d: %+v", i, c.Cut)
+		}
+	}
+	cut()
+	h.Cut, h.Rights = &list[1].N, carry(t, h.Rights, h.Accounts, wire.ModeAsk, list[:2]...)
+	cmds, _ = n.connect("pc", "key", h)
+	for i, want := range list[2:] {
+		if c := command(t, cmds); c.Cut == nil || *c.Cut != want {
+			t.Fatalf("%d after the break: %+v, want %+v", i, c.Cut, want)
+		}
+	}
+	again, err := openCuts(path)
+	if err != nil || len(again.all) != len(list) {
+		t.Errorf("on disk: %d of %d, %v", len(again.all), len(list), err)
+	}
+}
+
+// A computer passes over a number below the last that it had. So they arrive in order, also
+// from many at once, and after one that did not fit nothing comes any more.
+func TestNarrowingsArriveInOrder(t *testing.T) {
+	n := newNet(t)
+	n.join("pc", "key")
+	l := &link{id: "one", hello: forModels(nil, wire.ModeAsk), out: make(chan wire.Command, 100), stop: make(chan struct{})}
+	n.srv.mu.Lock()
+	n.srv.computers["one"] = l
+	n.srv.mu.Unlock()
+	done := make(chan error)
+	n.srv.mu.Lock() // nobody can send yet, so the others have to wait for their numbers
+	for range 10 {
+		go func() { done <- n.srv.cut(make([]cut, 5)...) }()
+	}
+	for until := time.Now().Add(300 * time.Millisecond); len(cutsOf(n.srv)) < 50 && time.Now().Before(until); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	numbered := len(cutsOf(n.srv))
+	n.srv.mu.Unlock()
+	if numbered > 5 {
+		t.Errorf("%d have a number before the first were sent", numbered)
+	}
+	for range 10 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := int64(0)
+	for range 50 {
+		if c := <-l.out; c.Cut.N <= last {
+			t.Fatalf("%d comes after %d", c.Cut.N, last)
+		} else {
+			last = c.Cut.N
+		}
+	}
+	l.out = make(chan wire.Command, 2)
+	if err := n.srv.cut(make([]cut, 3)...); err != nil {
+		t.Fatal(err)
+	}
+	<-l.out
+	if n.srv.cut(cut{}); len(l.out) != 1 {
+		t.Error("one arrives in front of the one that was missed")
 	}
 }
