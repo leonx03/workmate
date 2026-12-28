@@ -24,7 +24,7 @@ jobs:
         # The mirror of GitHub is sometimes so slow that this took 15 minutes. It
         # takes seconds, so after 90 the rest comes from Ubuntu itself.
         run: |
-          list="libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11"
+          list="libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11 git-crypt git-lfs"
           fetch="apt-get update -qq && apt-get install -y -qq --download-only $list"
           sudo timeout -k 5 90 sh -c "$fetch" || {
             echo "::warning::The mirror is slow or fails, so another one is used"
@@ -37,6 +37,17 @@ jobs:
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
       - run: go test -count=1 ./...
+        env:
+          # Here the tests with the real git-crypt and Git LFS may not skip themselves.
+          WORKMATE_TEST_FILTERS: 1
+      - name: The filters of other programs
+        # A test that did not run would say nothing, so this shows that they did.
+        run: |
+          go test -count=1 -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
+          test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
+        env:
+          WORKMATE_TEST_FILTERS: 1
+        shell: bash
       - name: Build
         run: |
           mkdir -p bin
