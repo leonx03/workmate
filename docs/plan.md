@@ -58,7 +58,7 @@ During development the server runs in a container on a computer you work on. Tha
 - **Its own name and data.** Once there is a real server, the test server uses another name, such as `workmate-test`, and its own volume. A test can then never touch real sessions.
 - **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code and the real Codex.
 - **No window of the firewall.** Windows asks a person about each new program that listens on more than the computer itself, and each test program is new. So tests listen on 127.0.0.1. What cannot, such as the network library, first calls `internal/madeup`: on Windows that skips the test, unless `WORKMATE_TEST_LISTEN=1`. GitHub has that setting and runs them all. A test that goes around it fails the checks.
-
+- **Not twice.** After a merge, `main` often has exactly the files that the pull request was tested with. Then the checks there only build the programs, so people can still take them from `main`. The run of a pull request leaves the name of the commit that it tested behind, and `check/green` asks GitHub whether that is a merge of the same head, with the same tree. It counts only a green run of `build.yml`, for a pull request from this repository. In doubt all runs. Once each night all runs on `main`, whatever was left out, because the agents and browsers that the checks fetch change without a change here.
 - **The app alone, without a network.** `TestAlone` is there twice. The one in `internal/app` runs everywhere, with a made-up agent. The one in `check` has the real Claude Code and a real browser, and goes from the first question to an answer. It only runs in a network of its own with nothing but loopback, and fails anywhere else, so it cannot pass by mistake. `build.yml` makes that network, and also starts the real program in one, on an empty folder.
 
 What a container on a work computer does not show honestly:
@@ -1673,7 +1673,7 @@ GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft i
 
 | Step | What happens |
 | --- | --- |
-| Look | It stops if the checks of the newest commit of `main` are not green, if nothing changed for people since the last release, or if there is a draft of that commit already. It tries at five hours of the night, because `main` can still be busy. With the button at GitHub a person asks for one at once |
+| Look | It stops if the checks of the newest commit of `main` are not green, also those of the night, if nothing changed for people since the last release, or if there is a draft of that commit already. It tries at five hours of the night, because `main` can still be busy. With the button at GitHub a person asks for one at once |
 | Build | `check/build.sh` builds all programs and the image, as in the checks, now with the name of the release in them |
 | List | `internal/release/make` packs the programs, and writes the list with the size and the SHA-256 of each |
 | Draft | GitHub attests each file: which workflow made it, from which commit. Then the new draft is made, and after that the one of before is deleted |
