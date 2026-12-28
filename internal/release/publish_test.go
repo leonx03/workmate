@@ -1,0 +1,912 @@
+package release
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// asGH makes a copy of this test a gh that writes down how it was started.
+const asGH = "WORKMATE_TEST_GH"
+
+func TestMain(m *testing.M) {
+	if to := os.Getenv(asGH); to != "" {
+		b, _ := json.Marshal([][]string{os.Args[1:], os.Environ()})
+		if err := os.WriteFile(to, b, 0o600); err != nil {
+			panic(err)
+		}
+		if slices.Contains(os.Args, "fail") {
+			fmt.Fprintln(os.Stderr, "gh: Not Found (HTTP 404)")
+			os.Exit(1)
+		}
+		os.Stdout.Write([]byte{0, 1, '\n', 0xff})
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+type file struct {
+	asset
+	content []byte
+}
+
+type rel struct {
+	draft
+	files []*file
+}
+
+// hub is a made-up GitHub, and the gh that asks it.
+type hub struct {
+	t        *testing.T
+	releases []*rel
+	tags     map[string]string // the commit of each
+	attested map[string]string // of which commit a file is, by its hash
+	noPush   bool
+	next     int64
+	calls    []string
+
+	cut   int               // at this call it all ends, counted from 1
+	after bool              // but that call was still done
+	meet  func(call string) // before each call
+	fails map[string]bool   // calls that fail, by how they begin
+}
+
+var errCut = errors.New("the power failed")
+
+func sumOf(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func (h *hub) id() int64 { h.next++; return h.next }
+
+func (h *hub) add(r *rel, name string, content []byte) *file {
+	f := &file{asset{ID: h.id(), Name: name, State: "uploaded", Size: int64(len(content))}, content}
+	r.files = append(r.files, f)
+	return f
+}
+
+func (h *hub) find(id int64) *rel {
+	for _, r := range h.releases {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+func (h *hub) released() (list []*rel) {
+	for _, r := range h.releases {
+		if !r.Draft {
+			list = append(list, r)
+		}
+	}
+	return list
+}
+
+func (r *rel) view() draft {
+	d := r.draft
+	d.Assets = nil
+	for _, f := range r.files {
+		d.Assets = append(d.Assets, f.asset)
+	}
+	return d
+}
+
+var errNone = errors.New("gh: Not Found (HTTP 404)")
+
+func (h *hub) gh(_ context.Context, out io.Writer, args ...string) error {
+	call := strings.Join(args, " ")
+	h.calls = append(h.calls, call)
+	if h.cut > 0 && len(h.calls) > h.cut {
+		return errCut
+	}
+	last := h.cut == len(h.calls)
+	if last && !h.after {
+		return errCut
+	}
+	if h.meet != nil {
+		h.meet(call)
+	}
+	for begin := range h.fails {
+		if strings.HasPrefix(call, begin) {
+			return errors.New("gh: Bad Gateway (HTTP 502)")
+		}
+	}
+	err := h.answer(out, args)
+	if last {
+		return errCut
+	}
+	return err
+}
+
+func (h *hub) answer(out io.Writer, args []string) error {
+	if args[0] == "attestation" {
+		b, err := os.ReadFile(args[2])
+		if err != nil {
+			return err
+		}
+		commit, ok := h.attested[sumOf(b)]
+		want := []string{"attestation", "verify", args[2], "--hostname", "github.com", "--repo", "leonx03/workmate",
+			"--cert-identity", "https://github.com/leonx03/workmate/.github/workflows/release.yml@refs/heads/main",
+			"--source-ref", "refs/heads/main", "--source-digest", commit, "--deny-self-hosted-runners"}
+		if !ok || !slices.Equal(args, want) {
+			return errors.New("Error: no attestations found")
+		}
+		return nil
+	}
+	if !slices.Equal(args[:3], []string{"api", "--hostname", "github.com"}) {
+		h.t.Errorf("gh gets something else: %q", args)
+		return errNone
+	}
+	method, at, input, pages, raw, fields := "GET", "", "", false, false, map[string]string{}
+	for i := 3; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--method":
+			i++
+			method = args[i]
+		case "--input":
+			i++
+			input = args[i]
+		case "-H":
+			i++
+			raw = args[i] == "Accept: application/octet-stream"
+		case "-f", "-F":
+			i++
+			k, v, _ := strings.Cut(args[i], "=")
+			fields[k] = v
+		case "--paginate":
+			pages = true
+		default:
+			at = a
+		}
+	}
+	say := func(v any) error { return json.NewEncoder(out).Encode(v) }
+	var id int64
+	const repo = "repos/leonx03/workmate"
+	is := func(m, form string) bool {
+		if m != method {
+			return false
+		}
+		id = 0
+		n, _ := fmt.Sscanf(at, form, &id)
+		return n == 1 && at == fmt.Sprintf(form, id)
+	}
+	switch {
+	case method == "GET" && at == repo:
+		return say(map[string]any{"permissions": map[string]bool{"push": !h.noPush}})
+	case method == "GET" && at == repo+"/releases?per_page=100" && pages:
+		for _, r := range h.releases { // each on a page of its own
+			if h.noPush && r.Draft {
+				continue
+			}
+			if err := say([]draft{r.view()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	case method == "GET" && strings.HasPrefix(at, repo+"/git/ref/tags/"):
+		if h.tags[strings.TrimPrefix(at, repo+"/git/ref/tags/")] == "" {
+			return errNone
+		}
+		return say(map[string]string{"ref": "x"})
+	case is("GET", repo+"/releases/%d"):
+		if r := h.find(id); r != nil {
+			return say(r.view())
+		}
+	case is("GET", repo+"/releases/assets/%d"), is("DELETE", repo+"/releases/assets/%d"):
+		for _, r := range h.releases {
+			for i, f := range r.files {
+				if f.ID != id {
+					continue
+				}
+				if method == "GET" {
+					if !raw {
+						return say(f.asset)
+					}
+					_, err := out.Write(f.content)
+					return err
+				}
+				if !r.Draft {
+					h.t.Error("a file of a release is deleted")
+				}
+				r.files = slices.Delete(r.files, i, i+1)
+				return nil
+			}
+		}
+	case is("POST", "https://uploads.github.com/"+repo+"/releases/%d/assets?name=release.signed"):
+		r := h.find(id)
+		if r == nil {
+			return errNone
+		}
+		if !r.Draft {
+			h.t.Error("a file goes in a release")
+		}
+		if r.file("release.signed") != nil {
+			return errors.New("gh: Validation Failed (HTTP 422)")
+		}
+		b, err := os.ReadFile(input)
+		if err != nil {
+			return err
+		}
+		return say(h.add(r, "release.signed", b).asset)
+	case is("PATCH", repo+"/releases/%d"):
+		r := h.find(id)
+		if r == nil {
+			return errNone
+		}
+		if fields["draft"] != "false" || fields["prerelease"] != "false" || fields["make_latest"] != "true" || fields["tag_name"] != r.Tag || fields["target_commitish"] != r.Target {
+			h.t.Errorf("it asks for something else: %v", fields)
+		}
+		if r.Draft && h.tags[r.Tag] != "" {
+			return errors.New("gh: Validation Failed (HTTP 422)")
+		}
+		r.Draft, r.Published = false, noon
+		h.tags[r.Tag] = r.Target
+		return say(r.view())
+	}
+	h.t.Logf("not there: %s %s", method, at)
+	return errNone
+}
+
+// night adds a draft as the workflow makes it.
+func (h *hub) night(version, commit string, news ...News) *rel {
+	r := &rel{draft: draft{ID: h.id(), Draft: true, Tag: version, Target: commit, Page: "https://github.com/leonx03/workmate/releases/x"}}
+	r.Author.Login = "github-actions[bot]"
+	n, err := Number(version)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	l := List{Repo: Repo, Version: version, Number: n, Commit: commit, Time: noon, News: news}
+	if news == nil {
+		l.News = []News{{Version: version, New: []string{"A button"}, Fixed: []string{"A line"}}}
+	}
+	for _, name := range []string{"workmate.exe", "workmate-windows.zst", "workmate-server.tar.zst"} {
+		b := []byte(name + " of " + version + commit)
+		f := File{Name: name, For: "app", System: "windows/amd64", Content: Content{int64(len(b)), sumOf(b)}}
+		l.Files = append(l.Files, f)
+		h.attested[f.Sum] = commit
+		h.add(r, name, b)
+	}
+	h.list(r, l)
+	h.releases = append(h.releases, r)
+	return r
+}
+
+// list gives a draft this release.json, with its proof.
+func (h *hub) list(r *rel, l List) {
+	b, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.attested[sumOf(b)] = r.Target
+	r.files = slices.DeleteFunc(r.files, func(f *file) bool { return f.Name == "release.json" })
+	h.add(r, "release.json", b)
+}
+
+func (r *rel) file(name string) *file {
+	for _, f := range r.files {
+		if f.Name == name {
+			return f
+		}
+	}
+	return nil
+}
+
+var commitA, commitB = strings.Repeat("a", 40), strings.Repeat("b", 40)
+
+// desk is the owner behind the program.
+type desk struct {
+	*Owner
+	hub    *hub
+	said   *bytes.Buffer
+	words  [][]byte // what is typed as passwords, one by one
+	lines  []string
+	asked  int // for a password
+	signed Keys
+	typing func() // while the owner reads
+}
+
+// atDesk has keys that are in the program already, and a draft that is newer than a release.
+func atDesk(t *testing.T) *desk {
+	t.Helper()
+	h := &hub{t: t, tags: map[string]string{}, attested: map[string]string{}, next: 100}
+	old := h.night("2026.12.27", commitB)
+	old.Draft, old.Published = false, noon.Add(-24*time.Hour)
+	h.tags[old.Tag] = old.Target
+	h.night("2026.12.28", commitA)
+	d := newDesk(t, h)
+	mainFile, spareFile, line := made(t, quick)
+	d.Dir = filepath.Dir(mainFile)
+	d.lines = []string{spareFile} // only asked for if there is no main one
+	d.words = [][]byte{mainWord}
+	k, err := parse(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.signed = k
+	d.keys = func() (Keys, error) { return k, nil }
+	return d
+}
+
+func newDesk(t *testing.T, h *hub) *desk {
+	d := &desk{hub: h, said: &bytes.Buffer{}}
+	d.Owner = &Owner{Session: func() bool { return false }, Window: true, Out: d.said, GH: h.gh, Dir: filepath.Join(t.TempDir(), "keys"), cost: quick,
+		keys: func() (Keys, error) { return nil, ErrNoKey },
+		Line: func(ask string) (string, error) {
+			d.said.WriteString(ask + "\n")
+			if len(d.lines) == 0 {
+				return "", io.EOF
+			}
+			s := d.lines[0]
+			d.lines = d.lines[1:]
+			return s, nil
+		},
+		Secret: func(ask string) ([]byte, error) {
+			d.said.WriteString(ask + "\n")
+			d.asked++
+			if d.typing != nil {
+				d.typing()
+			}
+			if len(d.words) == 0 {
+				return nil, io.EOF
+			}
+			s := bytes.Clone(d.words[0]) // the program wipes what it gets
+			d.words = d.words[1:]
+			return s, nil
+		},
+	}
+	return d
+}
+
+// start runs the program once, from the beginning.
+func (d *desk) start(t *testing.T) int {
+	t.Helper()
+	d.said.Reset()
+	d.hub.calls, d.asked = nil, 0
+	d.Temp = filepath.Join(t.TempDir(), "temp")
+	code := d.Run(t.Context(), nil)
+	// A password shows nowhere, and gh never hears of one.
+	for _, b := range append([][]byte{mainWord, spareWord}, d.words...) {
+		if len(b) > 0 && (bytes.Contains(d.said.Bytes(), b) || strings.Contains(strings.Join(d.hub.calls, "\n"), string(b))) {
+			t.Error("a password shows")
+		}
+	}
+	return code
+}
+
+// whole looks whether a release is what it has to be.
+func (d *desk) whole(t *testing.T, r *rel) {
+	t.Helper()
+	if r.file("release.json") != nil || r.file("release.signed") == nil || len(r.files) != 4 {
+		t.Errorf("%s has %v", r.Tag, r.view().Assets)
+		return
+	}
+	l, err := Open(r.file("release.signed").content, d.signed)
+	if err != nil || l.Version != r.Tag || l.Commit != r.Target || d.hub.tags[r.Tag] != r.Target {
+		t.Errorf("%s: %+v, %v", r.Tag, l, err)
+		return
+	}
+	for _, f := range l.Files {
+		if got := r.file(f.Name); got == nil || sumOf(got.content) != f.Sum {
+			t.Errorf("%s: %s is another file", r.Tag, f.Name)
+		}
+	}
+}
+
+func TestReleased(t *testing.T) {
+	d := atDesk(t)
+	if code := d.start(t); code != exitDone {
+		t.Fatalf("%d: %s", code, d.said)
+	}
+	list := d.hub.released()
+	if len(list) != 2 || list[1].Tag != "2026.12.28" {
+		t.Fatalf("%d releases: %s", len(list), d.said)
+	}
+	d.whole(t, list[1])
+	said := d.said.String()
+	for _, want := range []string{"Workmate 2026.12.28, from commit " + commitA, "before it is 2026.12.27, of 27 December 2026", "1. New: A button", "2. Repaired: A line", "workmate.exe: app", "is released: https://github.com/"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("it does not say %q:\n%s", want, said)
+		}
+	}
+	if left, err := os.ReadDir(d.Temp); err != nil || len(left) > 6 {
+		t.Errorf("large files stay behind: %v, %v", left, err)
+	}
+	// And once more: there is nothing left to do.
+	d.words = [][]byte{mainWord}
+	if code := d.start(t); code != exitOff || d.asked != 0 || len(d.hub.released()) != 2 || !strings.Contains(d.said.String(), "no draft") {
+		t.Errorf("once more: %d: %s", code, d.said)
+	}
+}
+
+// The spare key does the same, if the file of the other one is gone.
+func TestTheSpareKey(t *testing.T) {
+	d := atDesk(t)
+	if err := os.Remove(filepath.Join(d.Dir, "main.key")); err != nil {
+		t.Fatal(err)
+	}
+	d.lines, d.words = []string{` "` + d.lines[0] + `" `}, [][]byte{spareWord}
+	if code := d.start(t); code != exitDone {
+		t.Fatalf("%d: %s", code, d.said)
+	}
+	d.whole(t, d.hub.released()[1])
+	// Without either it makes no new ones: the apps have the old ones.
+	d = atDesk(t)
+	if err := os.Remove(filepath.Join(d.Dir, "main.key")); err != nil {
+		t.Fatal(err)
+	}
+	d.lines = []string{""}
+	if code := d.start(t); code != exitCannot || d.asked != 0 || len(d.hub.calls) != 0 {
+		t.Errorf("%d: %s", code, d.said)
+	}
+}
+
+// Nothing is asked, read or made where no owner sits.
+func TestRefusesToStart(t *testing.T) {
+	for what, change := range map[string]func(*desk) []string{
+		"a session":   func(d *desk) []string { d.Session = func() bool { return true }; return nil },
+		"no window":   func(d *desk) []string { d.Window = false; return nil },
+		"with a word": func(d *desk) []string { return []string{"-password=x"} },
+	} {
+		d := newDesk(t, &hub{t: t})
+		d.lines, d.words = []string{""}, [][]byte{mainWord, mainWord}
+		args := change(d)
+		if code := d.Run(t.Context(), args); code != exitCannot || d.asked != 0 || len(d.lines) != 1 || len(d.hub.calls) != 0 {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+		}
+		if _, err := os.Stat(d.Dir); err == nil {
+			t.Errorf("%s: it made its folder", what)
+		}
+	}
+}
+
+// All that is wrong ends before the password, and leaves GitHub as it is.
+func TestNotSignedOrReleased(t *testing.T) {
+	news := func(lines ...string) func(*hub, *rel) {
+		return func(h *hub, r *rel) {
+			var l List
+			if err := json.Unmarshal(r.file("release.json").content, &l); err != nil {
+				h.t.Fatal(err)
+			}
+			l.News[0].New = lines
+			h.list(r, l)
+		}
+	}
+	list := func(change func(*List)) func(*hub, *rel) {
+		return func(h *hub, r *rel) {
+			var l List
+			if err := json.Unmarshal(r.file("release.json").content, &l); err != nil {
+				h.t.Fatal(err)
+			}
+			change(&l)
+			h.list(r, l)
+		}
+	}
+	for what, x := range map[string]struct {
+		change func(*hub, *rel)
+		code   int
+	}{
+		"no draft":                 {func(h *hub, r *rel) { h.releases = h.releases[:1] }, exitOff},
+		"a draft of a person":      {func(h *hub, r *rel) { r.Author.Login = "example" }, exitOff},
+		"a draft of another name":  {func(h *hub, r *rel) { r.Tag = "mine" }, exitOff},
+		"an account of another":    {func(h *hub, r *rel) { h.noPush = true }, exitCannot},
+		"no answer":                {func(h *hub, r *rel) { h.fails = map[string]bool{"api": true} }, exitCannot},
+		"no answer about the tag":  {func(h *hub, r *rel) { h.fails = map[string]bool{"api --hostname github.com " + inRepo + "git/": true} }, exitCannot},
+		"not newer":                {func(h *hub, r *rel) { h.releases[0].Tag = "2026.12.28.2" }, exitCannot},
+		"the same name":            {func(h *hub, r *rel) { h.releases[0].Tag = r.Tag }, exitCannot},
+		"a tag of that name":       {func(h *hub, r *rel) { h.tags[r.Tag] = commitB }, exitCannot},
+		"no proof of a file":       {func(h *hub, r *rel) { delete(h.attested, sumOf(r.file("workmate.exe").content)) }, exitCannot},
+		"no proof of the list":     {func(h *hub, r *rel) { delete(h.attested, sumOf(r.file("release.json").content)) }, exitCannot},
+		"proof of another commit":  {func(h *hub, r *rel) { h.attested[sumOf(r.file("workmate.exe").content)] = commitB }, exitCannot},
+		"another target":           {func(h *hub, r *rel) { r.Target = commitB }, exitCannot},
+		"a branch as target":       {func(h *hub, r *rel) { r.Target = "main" }, exitCannot},
+		"a changed file":           {func(h *hub, r *rel) { r.file("workmate.exe").content[0] ^= 1 }, exitCannot},
+		"a file of another build":  {func(h *hub, r *rel) { r.file("workmate.exe").content = h.releases[0].file("workmate.exe").content }, exitCannot},
+		"two files changed places": {func(h *hub, r *rel) { r.file("workmate.exe").content = r.file("workmate-windows.zst").content }, exitCannot},
+		"a file less":              {func(h *hub, r *rel) { r.files = r.files[1:] }, exitCannot},
+		"a half file":              {func(h *hub, r *rel) { r.file("workmate.exe").State = "starter" }, exitCannot},
+		"a file more":              {func(h *hub, r *rel) { h.add(r, "more.exe", []byte("x")) }, exitCannot},
+		"no list":                  {func(h *hub, r *rel) { r.files = r.files[:3] }, exitCannot},
+		"the list of another":      {list(func(l *List) { l.Version, l.Number = "2026.12.29", 2026122901 }), exitCannot},
+		"another repository":       {list(func(l *List) { l.Repo = "example/workmate" }), exitCannot},
+		"no news":                  {list(func(l *List) { l.News = nil }), exitCannot},
+		"news of another":          {list(func(l *List) { l.News[0].Version = "2026.12.27" }), exitCannot},
+		"a use that hides":         {list(func(l *List) { l.Files[0].For = "app\r" }), exitCannot},
+		"a line that clears":       {news("A button", "x\x1b[2Jy"), exitCannot},
+		"a line that goes back":    {news("bad\rgood"), exitCannot},
+		"a line that is two":       {news("one\n  2. New: two"), exitCannot},
+		"a line that turns around": {news("a \u202egnp.exe"), exitCannot},
+		"a line with a gap":        {news("a\u200bb"), exitCannot},
+		"a line of nothing":        {news("A button", ""), exitCannot},
+		"a line of spaces":         {news("a\u2003b"), exitCannot},
+		"signed by another": {func(h *hub, r *rel) {
+			_, priv := pair(h.t)
+			var l List
+			if err := json.Unmarshal(r.file("release.json").content, &l); err != nil {
+				h.t.Fatal(err)
+			}
+			r.files = r.files[:3]
+			h.add(r, "release.signed", byHand(raw(h.t, l), "main", priv))
+		}, exitCannot},
+	} {
+		t.Run(what, func(t *testing.T) {
+			d := atDesk(t)
+			d.hub.t = t
+			x.change(d.hub, d.hub.releases[1])
+			before := len(d.hub.released())
+			if code := d.start(t); code != x.code || d.asked != 0 {
+				t.Errorf("%d, and asked %d times: %s", code, d.asked, d.said)
+			}
+			if len(d.hub.released()) != before || strings.Contains(strings.Join(d.hub.calls, "\n"), "--method") {
+				t.Errorf("it changed something: %q", d.hub.calls)
+			}
+			if strings.ContainsAny(d.said.String(), "\x1b\r\u202e\u200b") {
+				t.Errorf("it shows %q", d.said)
+			}
+		})
+	}
+}
+
+// The key of the owner has to be in the program, or no app takes what it signs.
+func TestAKeyThatIsNotInTheProgram(t *testing.T) {
+	other, _ := pair(t)
+	for what, keys := range map[string]func() (Keys, error){
+		"none":    func() (Keys, error) { return nil, ErrNoKey },
+		"another": func() (Keys, error) { return Keys{"main": other}, nil },
+		"damaged": func() (Keys, error) { return nil, errors.New("not right") },
+	} {
+		d := atDesk(t)
+		d.keys = keys
+		if code := d.start(t); code == exitDone || d.asked != 0 || len(d.hub.calls) != 0 {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+		}
+		if line := "  main:" + base64.StdEncoding.EncodeToString(d.signed["main"]); what != "damaged" && !strings.Contains(d.said.String(), line) {
+			t.Errorf("%s: it does not show the line: %s", what, d.said)
+		}
+	}
+}
+
+func TestAWrongPassword(t *testing.T) {
+	wrong := []byte("a wrong password")
+	d := atDesk(t)
+	d.words = [][]byte{wrong, spareWord, wrong, mainWord}
+	if code := d.start(t); code != exitOff || d.asked != 3 || len(d.hub.released()) != 1 || strings.Contains(strings.Join(d.hub.calls, "\n"), "--method") {
+		t.Errorf("three times: %d, asked %d times: %s", code, d.asked, d.said)
+	}
+	d = atDesk(t)
+	d.words = [][]byte{{}}
+	if code := d.start(t); code != exitOff || d.asked != 1 || len(d.hub.released()) != 1 {
+		t.Errorf("only Enter: %d: %s", code, d.said)
+	}
+	d = atDesk(t)
+	d.words = [][]byte{wrong, mainWord}
+	if code := d.start(t); code != exitDone || len(d.hub.released()) != 2 {
+		t.Errorf("the second time right: %d: %s", code, d.said)
+	}
+}
+
+// Every line that is signed was shown, also those of releases before it.
+func TestEveryLineShows(t *testing.T) {
+	d := atDesk(t)
+	r := d.hub.releases[1]
+	news := []News{{Version: r.Tag}, {Version: "2026.12.27"}, {Version: "2026.12.26"}}
+	for i := range news {
+		for j := range 50 {
+			news[i].New = append(news[i].New, fmt.Sprintf("<b>%d</b> %d %s", i, j, strings.Repeat("x", 100)))
+			news[i].Fixed = append(news[i].Fixed, fmt.Sprintf("Password: %d %d é 漢", i, j))
+		}
+	}
+	d.hub.releases = d.hub.releases[:1]
+	r = d.hub.night(r.Tag, r.Target, news...)
+	var seen string
+	d.typing = func() { seen = d.said.String() }
+	if code := d.start(t); code != exitDone {
+		t.Fatalf("%d: %s", code, d.said)
+	}
+	l, err := Open(r.file("release.signed").content, d.signed)
+	if err != nil || len(l.News) != 3 {
+		t.Fatalf("%v, %v", l, err)
+	}
+	for _, n := range l.News {
+		for _, line := range append(n.New, n.Fixed...) {
+			if !strings.Contains(seen, ": "+line+"\n") {
+				t.Errorf("signed and not shown: %q", line)
+			}
+		}
+	}
+	if strings.Index(seen, "New in 2026.12.28:") < strings.Index(seen, "New in 2026.12.26:") {
+		t.Error("the newest does not stand above the question")
+	}
+}
+
+// Whatever call it is cut off at, before or after it was done: the next start goes on,
+// and there is one release, whole.
+func TestCutOff(t *testing.T) {
+	d := atDesk(t)
+	if code := d.start(t); code != exitDone {
+		t.Fatalf("%d: %s", code, d.said)
+	}
+	all := len(d.hub.calls)
+	if all < 15 {
+		t.Fatalf("only %d calls", all)
+	}
+	for at := 1; at <= all; at++ {
+		for _, after := range []bool{false, true} {
+			d := atDesk(t)
+			d.hub.cut, d.hub.after = at, after
+			code := d.start(t)
+			what := fmt.Sprintf("cut at %q, done %v", d.hub.calls[min(at, len(d.hub.calls))-1], after)
+			if code == exitDone {
+				t.Errorf("%s: it says that all is well", what)
+			}
+			out := len(d.hub.released()) == 2
+			if out {
+				d.whole(t, d.hub.released()[1])
+			}
+			d.hub.cut, d.words = 0, [][]byte{mainWord}
+			code = d.start(t)
+			if out && code != exitOff || !out && code != exitDone {
+				t.Errorf("%s: then %d: %s", what, code, d.said)
+			}
+			list := d.hub.released()
+			if len(list) != 2 {
+				t.Errorf("%s: %d releases", what, len(list))
+				continue
+			}
+			d.whole(t, list[1])
+		}
+	}
+}
+
+// Cut off halfway an upload, or by another key: the list of the night is still there.
+func TestAnotherSignatureInTheDraft(t *testing.T) {
+	for what, change := range map[string]func(*hub, *rel){
+		"half":        func(h *hub, r *rel) { h.add(r, "release.signed", []byte("workmate")).State = "starter" },
+		"another key": func(h *hub, r *rel) { h.add(r, "release.signed", []byte("workmate release 1 main x\n{}")) },
+	} {
+		d := atDesk(t)
+		change(d.hub, d.hub.releases[1])
+		if code := d.start(t); code != exitDone || len(d.hub.released()) != 2 {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+			continue
+		}
+		d.whole(t, d.hub.released()[1])
+	}
+}
+
+// What changes while the owner reads and types, or between the steps.
+func TestMeanwhile(t *testing.T) {
+	replaced := func(h *hub) {
+		h.releases = h.releases[:1]
+		h.night("2026.12.28", commitB)
+	}
+	for what, x := range map[string]struct {
+		at     string // the call before which it happens, or while the owner types
+		change func(*hub)
+	}{
+		"a new draft":                {"", replaced},
+		"a new draft at the signing": {"--method POST", replaced},
+		"another file":               {"", func(h *hub) { r := h.releases[1]; r.files = r.files[1:]; h.add(r, "workmate.exe", []byte("bad")) }},
+		"another file at the end":    {"--method DELETE", func(h *hub) { r := h.releases[1]; r.files = r.files[1:]; h.add(r, "workmate.exe", []byte("bad")) }},
+		"a file more":                {"--method DELETE", func(h *hub) { h.add(h.releases[1], "more.exe", []byte("bad")) }},
+		"another commit":             {"--method DELETE", func(h *hub) { h.releases[1].Target = commitB }},
+		"another signature": {"--method DELETE", func(h *hub) {
+			r := h.releases[1]
+			r.files = slices.DeleteFunc(r.files, func(f *file) bool { return f.Name == "release.signed" })
+			h.add(r, "release.signed", []byte("bad"))
+		}},
+		"a higher release": {"--method DELETE", func(h *hub) { r := h.night("2026.12.29", commitB); r.Draft = false }},
+		"a tag":            {"--method DELETE", func(h *hub) { h.tags["2026.12.28"] = commitB }},
+	} {
+		d := atDesk(t)
+		id, done := d.hub.releases[1].ID, false
+		now := func() {
+			if !done {
+				done = true
+				x.change(d.hub)
+			}
+		}
+		if x.at == "" {
+			d.typing = now
+		} else {
+			d.hub.meet = func(call string) {
+				if strings.Contains(call, x.at) {
+					now()
+				}
+			}
+		}
+		if code := d.start(t); code != exitCannot || !done {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+		}
+		if strings.Contains(strings.Join(d.hub.calls, "\n"), "PATCH") {
+			t.Errorf("%s: it was released", what)
+		}
+		for _, r := range d.hub.releases {
+			if r.ID != id && r.Draft && r.file("release.signed") != nil {
+				t.Errorf("%s: another draft was signed", what)
+			}
+		}
+	}
+	// A second window was faster.
+	d := atDesk(t)
+	d.typing = func() {
+		d.typing = nil
+		o := *d.Owner
+		o.Temp, o.Out = filepath.Join(t.TempDir(), "temp"), io.Discard
+		o.Secret = func(string) ([]byte, error) { return bytes.Clone(mainWord), nil }
+		if code := o.Run(t.Context(), nil); code != exitDone {
+			t.Errorf("the second window: %d", code)
+		}
+	}
+	if code := d.start(t); code != exitCannot || len(d.hub.released()) != 2 {
+		t.Errorf("two windows: %d, %d releases: %s", code, len(d.hub.released()), d.said)
+	}
+	d.whole(t, d.hub.released()[1])
+}
+
+// The highest name counts, and of one name the one that was signed: a nightly run leaves
+// that one, and makes another beside it.
+func TestWhichDraft(t *testing.T) {
+	d := atDesk(t)
+	d.hub.cut = 0
+	d.hub.fails = map[string]bool{"api --hostname github.com --method PATCH": true}
+	if code := d.start(t); code != exitCannot || d.hub.releases[1].file("release.signed") == nil {
+		t.Fatalf("%d: %s", code, d.said)
+	}
+	d.hub.fails = nil
+	first := d.hub.releases[1]
+	d.hub.night("2026.12.28", commitB)
+	d.words = [][]byte{mainWord}
+	if code := d.start(t); code != exitDone || first.Draft || !strings.Contains(d.said.String(), "signed before") {
+		t.Errorf("%d: %s", code, d.said)
+	}
+	d.whole(t, first)
+	d.hub.night("2026.12.30", commitB)
+	d.hub.night("2026.12.29", commitB)
+	d.words = [][]byte{mainWord}
+	if code := d.start(t); code != exitDone || !slices.ContainsFunc(d.hub.released(), func(r *rel) bool { return r.Tag == "2026.12.30" }) {
+		t.Errorf("%d: %s", code, d.said)
+	}
+	// The lower one that is left is never offered.
+	d.words = [][]byte{mainWord}
+	if code := d.start(t); code != exitCannot || d.asked != 0 || !strings.Contains(d.said.String(), "not newer") {
+		t.Errorf("%d: %s", code, d.said)
+	}
+}
+
+func TestTheFirstTime(t *testing.T) {
+	d := newDesk(t, &hub{t: t})
+	usb, repo := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	taken := t.TempDir()
+	const spareName = "workmate-release-spare.key"
+	if err := os.WriteFile(filepath.Join(taken, spareName), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.lines = []string{"", "usb", filepath.Join(usb, "not there"), repo, d.Dir, taken, `"` + usb + `"`}
+	d.words = [][]byte{[]byte("short"), mainWord, spareWord, mainWord, mainWord, mainWord, spareWord, spareWord}
+	if code := d.start(t); code != exitDone || len(d.lines) != 0 || len(d.words) != 0 || len(d.hub.calls) != 0 {
+		t.Fatalf("%d, left %q and %d: %s", code, d.lines, len(d.words), d.said)
+	}
+	f, err := readKey(filepath.Join(d.Dir, "main.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.open(mainWord); err != nil {
+		t.Error(err)
+	}
+	s, err := readKey(filepath.Join(usb, spareName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.open(spareWord); err != nil || s.Keys != f.Keys {
+		t.Errorf("%v: %s and %s", err, s.Keys, f.Keys)
+	}
+	if b, err := os.ReadFile(filepath.Join(taken, spareName)); err != nil || string(b) != "mine" {
+		t.Errorf("the key that was there: %q, %v", b, err)
+	}
+	for one := range strings.SplitSeq(f.Keys, ",") {
+		if !strings.Contains(d.said.String(), "\n  "+one+"\n") {
+			t.Errorf("it does not show %s:\n%s", one, d.said)
+		}
+	}
+	// The next start makes no new ones, and shows the lines again.
+	if code := d.start(t); code != exitOff || d.asked != 0 || !strings.Contains(d.said.String(), strings.Split(f.Keys, ",")[1]) {
+		t.Errorf("%d: %s", code, d.said)
+	}
+
+	// Stopped halfway, there is no key at all.
+	for what, x := range map[string]struct {
+		lines []string
+		words [][]byte
+	}{
+		"at the password":       {[]string{""}, [][]byte{{}}},
+		"at the folder":         {[]string{"", ""}, [][]byte{mainWord, mainWord}},
+		"at the spare password": {[]string{"", usb}, [][]byte{mainWord, mainWord, {}}},
+	} {
+		d := newDesk(t, &hub{t: t})
+		if x.lines[len(x.lines)-1] == usb {
+			x.lines[len(x.lines)-1] = t.TempDir()
+		}
+		d.lines, d.words = x.lines, x.words
+		if code := d.start(t); code != exitOff {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+		}
+		if all, _ := filepath.Glob(filepath.Join(d.Dir, "*")); len(all) != 0 {
+			t.Errorf("%s: %v", what, all)
+		}
+	}
+
+	// Where the settings are in a repository there is no key either.
+	d = newDesk(t, &hub{t: t})
+	d.Dir, d.lines = filepath.Join(repo, "settings", "keys"), []string{""}
+	if code := d.start(t); code != exitCannot || d.asked != 0 {
+		t.Errorf("in a repository: %d: %s", code, d.said)
+	}
+}
+
+// The real way to gh, with a copy of this test in its place.
+func TestGitHubProgram(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, name := t.TempDir(), "gh"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "started")
+	t.Setenv(asGH, to)
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"GH_HOST", "GH_REPO", "GH_DEBUG", "DEBUG"} {
+		t.Setenv(name, "x")
+	}
+	t.Setenv("GH_TOKEN", "made up")
+	var out bytes.Buffer
+	if err := GitHub(t.Context(), &out, "api", "a b"); err != nil || !bytes.Equal(out.Bytes(), []byte{0, 1, '\n', 0xff}) {
+		t.Errorf("%q, %v", &out, err)
+	}
+	var started [][]string
+	if b, err = os.ReadFile(to); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &started); err != nil || !slices.Equal(started[0], []string{"api", "a b"}) {
+		t.Fatalf("%q, %v", started, err)
+	}
+	has := func(s string) bool { return slices.Contains(started[1], s) }
+	for _, no := range []string{"GH_HOST=x", "GH_REPO=x", "GH_DEBUG=x", "DEBUG=x"} {
+		if has(no) {
+			t.Errorf("gh gets %s", no)
+		}
+	}
+	if !has("GH_PROMPT_DISABLED=1") || !has("GH_TOKEN=made up") {
+		t.Errorf("gh gets %q", started[1])
+	}
+	if err := GitHub(t.Context(), io.Discard, "fail"); !missing(err) {
+		t.Errorf("%v", err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := GitHub(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), "needs gh") {
+		t.Errorf("%v", err)
+	}
+}
