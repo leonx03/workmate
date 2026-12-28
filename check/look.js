@@ -48,7 +48,7 @@ const full = {
       session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
     ],
     computers: [
-      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, accounts, rights, seat: {}},
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, gets: true, accounts, rights, seat: {}},
       {id: 'c2', name: 'laptop', os: 'linux', online: false, seen: NOW - 100 * MIN, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: [], seat: {}},
     ],
     devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
@@ -651,7 +651,7 @@ const fills = async p => { await catches(p); await p.getByRole('textbox', {name:
 const loose = (...more) => d => { for (const f of more) f(d); d.state.computers[0].rights = clone(rights).map(f => ({...f, direct: true})); if (more.includes(twice)) d.state.computers[1].rights = clone(d.state.computers[0].rights.slice(0, 2)) };
 const AWAY = 'laptop is not reachable, last seen 10:20. A session can begin when it is back.', UNLINKED = 'The computer with this folder is not reachable, or the folder is not linked any more.', OTHER = 'work / clients / webshop · laptop';
 // Where a new session works: the one box, and nothing if the page waits for a choice.
-const box = p => p.getByRole('button', {name: 'Work in the sandbox'}), begin = p => p.getByRole('button', {name: /^(Start|Send)$/});
+const box = p => p.getByRole('button', {name: 'Work in the sandbox'}), begin = p => p.getByRole('button', {name: /^(Start|Get it and start|Create and start|Send)$/});
 const placeOf = async p => !await begin(p).isEnabled() ? 'none' : await box(p).getAttribute('aria-pressed') === 'true' ? 'sandbox' : 'direct';
 const begins = (...want) => async p => { // what the page of a new session shows
   const got = [await p.locator('.pg .mdl').innerText(), await placeOf(p), await p.getByLabel('Kind of session').inputValue()];
@@ -773,7 +773,17 @@ const homeLinked = d => { const f = {...clone(rights[2]), path: 'C:\\Users\\me',
 const homeAll = (use, ...more) => d => { homeLinked(d); const f = d.app.folders.at(-1); f.who = Object.fromEntries(d.app.accounts.map(a => [a.id, rule('yes', 'yes', use, use, use)])); f.always = use === 'yes' ? Object.fromEntries(d.app.accounts.map(a => [a.id, ['auto']])) : {}; for (const g of more) g(f, d.app.apartHow) };
 const homeAuto = homeAll('ask', (f, how) => { autoFor('a1')(f); how.a1 = 'yes' }), homeAsks = homeAll('yes', (f, how) => { f.who.a2.net = 'ask'; f.who.a3 = rule('no', 'no', 'no', 'no', 'no'); how.a2 = 'ask'; how.a3 = 'no' });
 const homeShut = d => { homeLinked(d); const c = d.state.computers[0]; for (const f of [c.rights.at(-1), d.app.folders.at(-1)]) for (const id of ['a1', 'a4']) f.who = {...f.who, [id]: rule('no', 'no', 'no', 'no', 'no')} };
-const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
+// The made-up GitHub: what the server says of it for one computer.
+const clients = root + '\\clients', repoOf = (name, more) => ({name, about: '', private: true, push: true, size: 3000, pushed: NOW - 90 * MIN, ...more});
+const repos = [repoOf('harbour-lane/webshop'), repoOf('harbour-lane/tide-table', {about: 'Times of high and low water for the shop window', pushed: NOW - 300 * MIN}), repoOf('robin-example/recipe-cards', {private: false, about: 'A card for each recipe', pushed: NOW - 1500 * MIN}),
+  repoOf('robin-example/price-list', {pushed: NOW - 4500 * MIN}), repoOf('robin-example/bakery', {pushed: NOW - 7000 * MIN}), repoOf('tide-museum/audio-tour', {size: 1.2e6, pushed: NOW - 9000 * MIN}), repoOf('tide-museum/floor-plan', {private: false, about: 'Map of the rooms', pushed: NOW - 12000 * MIN}), repoOf('harbour-lane/old-till', {old: true, pushed: NOW - 6e5 * MIN}), repoOf('robin-example/aux', {pushed: NOW - 7e5 * MIN}),
+  ...['knitting-patterns', 'boat-log', 'first-site', 'label-printer', 'bird-counter', 'ticket-desk'].map((n, i) => repoOf((i === 5 ? 'tide-museum/' : 'robin-example/') + n, {fork: i === 4, private: i !== 2, pushed: NOW - (8e5 + i * 1e5) * MIN}))];
+const github = more => d => { loose()(d); d.hub = typeof more === 'string' ? more : more?.signed === false ? {signed: false} : {signed: true, repos, owners: [{name: 'robin-example'}, {name: 'harbour-lane', org: true}, {name: 'tide-museum', org: true}], here: {'harbour-lane/webshop': shop}, coming: [], ...more} };
+const local = d => { for (const l of new Set([d.app.folders, d.state.computers[0].rights])) l[2].local = true };
+const fromGit = async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await p.locator('.found').waitFor() };
+const searches = (p, text) => p.getByRole('searchbox', {name: 'Repository'}).fill(text), gets = p => p.getByRole('button', {name: /^(Get it and start|Create and start)$/});
+const takes = async (p, name, find) => { await fromGit(p); if (find) await searches(p, find); await p.getByRole('button', {name: 'Choose ' + name}).click(); await p.locator('.hub').getByText('It comes in').waitFor() };
+const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder'}), p.getByRole('button', {name: 'From GitHub'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
 const nothingNew = async p => { if (await p.locator('#in').getByText('New session').count()) throw new Error('a session can begin on a computer that is not reachable') };
 // Archived sessions of every kind: with a long title, in a folder that is not linked any more, a thread, and on a computer that is not reachable.
 const putBy = d => {
@@ -2730,15 +2740,67 @@ const states = {
   'new': {at: 'new'},
   'new-in-folder': {at: addr('new', root + '\\school')},
   'new-folder': {at: addr('new', shop), act: async p => { await press('New folder')(p); await p.getByLabel('Name of the new folder').fill('a-new-one') }},
-  'new-folder-github': {at: addr('new', shop), on: 'window', act: async p => {
-    await press('New folder')(p); await p.getByLabel('GitHub', {exact: true}).selectOption('github'); await p.getByLabel('Name of the new folder').fill('school');
-    if (await p.getByLabel('GitHub', {exact: true}).locator('option').count() !== 3) throw new Error('a choice is missing');
+  // A session in a repository from GitHub. The list is there only while somebody asks for it.
+  'new-git-list': {at: newIn(clients), both: true, data: github(), act: async p => {
+    if (await begin(p).textContent() !== 'Start') throw new Error('it begins with something else than Start');
+    await fromGit(p); await says(p, '.hub', 'Or one that you can use already', 'private · organisation · Times of high', 'here already, in work / clients / webshop', 'And 9 more. Type a part of the name.', 'Not in the list? Type owner/name.');
+    if (await begin(p).isEnabled()) throw new Error('it can start without a choice');
+    if (await p.evaluate(() => /tide-table|recipe-cards/.test(JSON.stringify([{...localStorage}, {...sessionStorage}, history.state])))) throw new Error('names of the list are kept in the browser');
   }},
-  'new-folder-create': {at: addr('new', shop), on: 'window', data: d => { d.goes = empties; d.folder = {git: false, empty: true} }, act: async p => {
-    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/api/folders/new' ? Promise.resolve(new Response(JSON.stringify({path: 'D:\\work\\private\\notes'}))) : real(url, o) });
-    await press('New folder')(p); await p.getByLabel('GitHub', {exact: true}).selectOption('create'); await p.getByLabel('Name of the new folder').fill('school'); await press(/^Make$/)(p);
-    await p.getByText('The folder is empty, so the repository begins empty too').waitFor(); await toGitHub(p);
+  'new-git-search': {at: newIn(clients), data: github(), act: async p => { await fromGit(p); await searches(p, 'museum'); await says(p, '.found', 'tide-museum/floor-plan'); if (await p.locator('.found .repo').count() !== 3) throw new Error('it finds something else') }},
+  'new-git-long': {at: newIn(clients), data: github({repos: [repoOf('a-very-long-organisation-name/' + 'a-repository-with-a-name-that-is-really-too-long-for-a-phone-and-more', {about: 'Everything about what has to be done this year and the next, in one place, <b>with</b> a description that goes on for much longer than one line', fork: true, old: true}), ...repos.slice(0, 2)]}), act: async p => { await fromGit(p); await says(p, '.found', '<b>with</b>'); if (await p.locator('.found b b').count()) throw new Error('a description is more than text') }},
+  'new-git-nothing': {at: newIn(clients), data: github(), act: async p => { await fromGit(p); await searches(p, 'lighthouse'); await says(p, '.hub', 'Nothing found.', 'An organisation can keep its repositories from Workmate until one of its owners approves that.') }},
+  'new-git-typed': {at: newIn(clients), data: github({one: {'someone-else/Kite': {signed: true, repos: [repoOf('someone-else/Kite', {private: false, push: false, about: 'Flies'})]}}}), act: async p => { await fromGit(p); await searches(p, 'someone-else/Kite'); await says(p, '.found', 'not in your list'); await p.getByRole('button', {name: 'Choose someone-else/Kite'}).click(); await p.locator('.hub').getByText('It comes in').waitFor(); await says(p, '.hub', 'public · Flies', 'may only read it, so sessions cannot push') }},
+  'new-git-many': {at: newIn(clients), data: github({more: true, part: true}), act: async p => { await fromGit(p); await says(p, '.hub', 'You can use more than 1000.', 'Workmate did not look in all folders on') }},
+  'new-git-looking': {at: newIn(clients), data: github('wait'), act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'Looking on GitHub…') }},
+  'new-git-fault': {at: newIn(clients), data: github('GitHub cannot be reached now'), act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await p.locator('.hub [role=alert]').getByText('GitHub cannot be reached now.').waitFor(); await p.getByRole('button', {name: 'Look again'}).waitFor() }},
+  'new-git-nosign': {at: newIn(clients), both: true, data: github({signed: false}), act: async (p, on) => {
+    await p.getByRole('button', {name: 'From GitHub'}).click(); await p.locator('.hub b').getByText('Desktop is not signed in to GitHub').or(p.locator('.hub b').getByText('desktop is not signed in to GitHub')).waitFor();
+    await says(p, '.hub', on === 'phone' ? 'Do that once on desktop.' : 'Run “gh auth login” once in a terminal'); await press('Cancel')(p); if (!await begin(p).isEnabled()) throw new Error('without a sign-in nothing starts');
+    await p.getByRole('button', {name: 'From GitHub'}).click(); await p.getByRole('button', {name: 'Look again'}).waitFor();
   }},
+  'new-git-nosign-alone': {app: true, at: newIn(clients), data: onlyHere(github({signed: false})), act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'This computer is not signed in to GitHub'); await noServer(p) }},
+  'new-git-alone': {app: true, at: newIn(clients), data: onlyHere(github({part: true, more: true})), act: async p => { await fromGit(p); await noServer(p); await p.getByRole('button', {name: 'Choose harbour-lane/tide-table'}).click(); await noServer(p); await p.getByRole('button', {name: 'Another one'}).click(); await p.getByRole('button', {name: 'New repository'}).click(); await noServer(p) }},
+  // What is chosen says where it comes, and stays there after another folder, going back, and loading again.
+  'new-git-chosen': {at: newIn(clients), both: true, data: github(), act: async p => {
+    await p.getByRole('textbox', {name: 'Message'}).fill('Look at the tides'); await takes(p, 'harbour-lane/tide-table');
+    const is = async (...more) => { await says(p, '.hub', 'harbour-lane/tide-table', 'private · organisation · Times of high', 'linked at once', 'Nothing is made before you start.', ...more); if (await p.getByRole('textbox', {name: 'Message'}).inputValue() !== 'Look at the tides') throw new Error('the task is gone'); await p.getByRole('button', {name: 'Get it and start', exact: true}).waitFor() };
+    await is('It comes in work / clients / tide-table', 'follows the rules of work.');
+    await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await is('It comes in work / tide-table');
+    await p.evaluate(() => go('settings')); await p.evaluate(() => history.back()); await p.locator('.hub').waitFor(); await is('It comes in work / tide-table');
+    await p.reload(); await p.locator('.hub').waitFor(); await p.locator('.hub').getByText('It comes in').waitFor(); await is('It comes in work / tide-table');
+    await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work / clients'}); await is('It comes in work / clients / tide-table');
+  }},
+  'new-git-large': {at: newIn(clients), data: github(), act: async p => { await takes(p, 'tide-museum/audio-tour'); await says(p, '.hub', 'It is 1.2 GB, so this can take a while.') }},
+  'new-git-old': {at: newIn(clients), data: github(), act: async p => { await takes(p, 'harbour-lane/old-till', 'old-till'); await says(p, '.hub', 'It is archived on GitHub, so nobody can push to it.') }},
+  'new-git-here': {at: newIn(clients), data: github(), act: async p => {
+    await fromGit(p); await p.getByRole('button', {name: 'Go there: harbour-lane/webshop'}).click();
+    await says(p, '.pg', 'harbour-lane/webshop is in Workmate already. The session starts in its folder, work / clients / webshop.'); if (await inForm(p) !== 'work / clients / webshop') throw new Error('it did not go there'); if (!await begin(p).isEnabled()) throw new Error('it cannot start there');
+  }},
+  'new-git-coming': {at: newIn(clients), data: github({coming: ['harbour-lane/tide-table'], here: {'harbour-lane/tide-table': clients + '\\tide-table'}}), act: async p => { await fromGit(p); await says(p, '.found', 'on its way to work / clients / tide-table already'); if (await p.getByRole('button', {name: 'Choose harbour-lane/tide-table'}).count()) throw new Error('it can be taken twice') }},
+  'new-git-taken': {at: newIn(clients), both: true, data: github(), act: async p => {
+    await takes(p, 'robin-example/bakery', 'bakery'); await p.locator('.hub [role=alert]').getByText('work / clients has a folder bakery already. Give this one another name.').waitFor(); if (await gets(p).isEnabled()) throw new Error('it can start');
+    const name = p.getByRole('textbox', {name: 'Name of the folder', exact: true}); await name.fill('bakery-site'); await says(p, '.hub', 'It comes in work / clients / bakery-site'); await name.fill('bakery'); await p.locator('.hub [role=alert]').getByText('has a folder bakery already').waitFor();
+  }},
+  'new-git-bad-name': {at: newIn(clients), data: github(), act: async p => {
+    await takes(p, 'robin-example/aux', 'aux'); const name = p.getByRole('textbox', {name: 'Name of the folder', exact: true}), no = p.locator('.hub [role=alert]'); await no.getByText('This name has a meaning of its own.').waitFor();
+    for (const [x, why] of [['', 'Give the folder a name.'], ['a/b', 'A name cannot have'], ['.b', 'cannot begin or end'], ['b.', 'cannot begin or end'], ['node_modules', 'has a meaning of its own'], ['é'.repeat(51), '1 to 100 characters'], ['Com1.txt', 'has a meaning of its own']]) { await name.fill(x); await no.getByText(why).waitFor() }
+    await name.fill('good'); if (await no.isVisible()) throw new Error('a good name is refused'); await name.fill('con');
+  }},
+  'new-git-beside': {at: newIn(shop), data: github(), act: async p => { await takes(p, 'harbour-lane/tide-table'); await says(p, '.hub', 'It comes in work / clients / tide-table', 'webshop is a repository itself, so it goes beside that.'); await says(p, '.pg', 'The rules of work count here.') }},
+  'new-git-nowhere': {at: newIn(shop), data: d => { github()(d); d.state.computers[0].folders = [shop]; d.state.computers[0].rights = d.state.computers[0].rights.slice(1, 2).map(f => ({...f, root: false})) }, act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'webshop is a repository, and Workmate has no folder around it where another one can come.') }},
+  'new-git-new': {at: newIn(clients), both: true, data: github(), act: async (p, on) => {
+    await fromGit(p); await searches(p, 'price list'); await p.getByRole('button', {name: 'New repository'}).click();
+    if (await p.getByRole('textbox', {name: 'Name', exact: true}).inputValue() !== 'price list') throw new Error('what was looked for is not the name'); await says(p, '.hub', 'Will be github.com/robin-example/price-list. Only you and who you invite can see it.', 'It comes in work / clients / price-list, linked at once');
+    await p.getByRole('button', {name: 'Create and start', exact: true}).waitFor(); const open = p.getByRole('button', {name: 'Public', exact: true});
+    if (on === 'phone') { if (await open.isEnabled()) throw new Error('a phone can make it public'); await says(p, '.hub', 'You make a public one in the Workmate window on desktop.') }
+    await p.getByLabel('Owner', {exact: true}).selectOption('harbour-lane'); await says(p, '.hub', 'Only who the organisation lets in can see it.');
+  }},
+  'new-git-new-public': {at: newIn(clients), on: 'window', data: github(), act: async p => { await fromGit(p); await p.getByRole('button', {name: 'New repository'}).click(); await p.getByRole('textbox', {name: 'Name', exact: true}).fill('price-list'); await p.getByRole('button', {name: 'Public', exact: true}).click(); await says(p, '.hub', 'Everybody on the internet can see it') }},
+  'new-git-new-taken': {at: newIn(clients), data: github(), act: async p => { await fromGit(p); await p.getByRole('button', {name: 'New repository'}).click(); const name = p.getByRole('textbox', {name: 'Name', exact: true}); await name.fill('bakery'); await p.locator('.hub [role=alert]').getByText('has a folder bakery already. Choose another name.').waitFor(); await name.fill('shop.git'); await p.locator('.hub [role=alert]').getByText('does not end in .git').waitFor() }},
+  'new-git-older-app': {at: newIn(clients), data: d => { github()(d); d.state.computers[0].gets = false }, act: async (p, on) => { if (await p.getByRole('button', {name: 'From GitHub'}).count() && await p.getByRole('button', {name: 'From GitHub'}).isVisible()) throw new Error('an older app is offered it'); await says(p, '.pg', on === 'phone' ? 'From GitHub: update Workmate on desktop first.' : 'From GitHub: update your Workmate server first.'); if (!await begin(p).isEnabled()) throw new Error('nothing starts') }},
+  'new-git-unlinked': {at: newIn(notes), on: 'phone', data: d => { github()(d); local(d) }, act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'notes is not linked to GitHub, and what is in it stays on desktop.', 'only be made in the Workmate window on desktop. You can choose another folder.'); if (await p.locator('.hub input').count()) throw new Error('the phone gets the list') }},
+  'new-git-elsewhere': {at: addr('new', away, 'c2'), on: 'window', data: d => { github()(d); Object.assign(d.state.computers[1], {online: true, looks: true, gets: true, folders: [away], accounts, rights: [{...rights[0], path: away}]}); d.inIt = {...inIt, [away]: ['tools']} }, act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'For a folder on laptop you do this in the Workmate window there, or on a linked phone.') }},
   'new-automatic': {at: addr('new', shop), act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByText('Takes the account with the most of its week left.').waitFor() }},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'new-from-start': {at: addr('new', deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
@@ -3639,7 +3701,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -3670,6 +3732,10 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);
     if (/\/memory$/.test(at)) { window.asked = (window.asked || 0) + 1; return keeps === 'wait' ? new Promise(() => {}) : typeof keeps === 'string' ? new Response(keeps, {status: 502}) : answer(keeps || {decisions: [], open: []}) }
+    if (at === '/api/repos') {
+      const of = new URL(url, location).searchParams.get('repo'), one = of && (hub.one?.[of] || {...hub, repos: (hub.repos || []).filter(r => r.name === of)});
+      return hub === 'wait' ? new Promise(() => {}) : typeof hub === 'string' ? new Response(hub, {status: 502}) : answer({folders: [], github: one || hub});
+    }
     if (at === '/app/repos') return answer([...Array(12)].map((_, i) => ({name: 'example/' + ['webshop','notes','website','handbook','a-very-long-name-of-a-repository-that-does-not-fit'][i%5] + (i > 4 ? i : ''), private: i % 2 === 0, old: i === 3, about: i === 1 ? 'Notes about everything that has to be done this year and the next, in one place' : ''})));
     if (at === '/app/setup') return answer(setup);
     if (at === '/app/deleted') return answer(deleted || []);
@@ -3737,7 +3803,7 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
-      await s.act?.(p);
+      await s.act?.(p, on);
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       for (const w of await p.evaluate(rules, on === 'phone')) wrong.push([id, w]);
       await p.screenshot({path: path.join(out, id + '.png')});
