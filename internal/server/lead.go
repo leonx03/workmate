@@ -338,6 +338,8 @@ var errNoSuch = errors.New("there is no such session under this one")
 
 var errNotUnder = errors.New("you only reach the folder of this session and those in it, where your account may work")
 
+var errNoName = errors.New("that folder has rules for single models of your account, and this session does not say which one it has, so nothing started; the user can choose a model for it")
+
 var errAtWork = errors.New("this session is still at work; wait until it is finished, or stop it first")
 
 var errPrivate = errors.New("this session is with an own model, so what is in it does not go to an outside model; the user can look at it")
@@ -357,13 +359,25 @@ func under(me wire.Session) bool { return me.Role == wire.Manager && me.Parent !
 // mayLead reports whether a session may lead others in a folder. A manager that
 // a coordinator started may that only where the coordinator may it too, now.
 func (s *Server) mayLead(me wire.Session, l *link, folder string) bool {
-	if under(me) {
-		boss, err := s.store.Session(me.Parent)
-		if err != nil || boss.Role != wire.Coordinator || boss.Computer != me.Computer || !s.leadsIn(boss, l, folder) {
-			return false
-		}
+	return s.bossLeads(me, l, folder) && s.leadsIn(me, l, folder)
+}
+
+// bossLeads is about the coordinator above a session, if there is one.
+func (s *Server) bossLeads(me wire.Session, l *link, folder string) bool {
+	if !under(me) {
+		return true
 	}
-	return s.leadsIn(me, l, folder)
+	boss, err := s.store.Session(me.Parent)
+	return err == nil && boss.Role == wire.Coordinator && boss.Computer == me.Computer && s.leadsIn(boss, l, folder)
+}
+
+// onlySome reports whether the account of a session may work in a folder, by rules for
+// single models.
+func (s *Server) onlySome(me wire.Session, l *link, folder string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := rights.Around(l.hello.Rights, folder)
+	return f != nil && rights.Ever(f, me.Account) && len(f.Models[me.Account]) > 0
 }
 
 // leadsIn is about the session alone.
@@ -537,7 +551,7 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		if f.Sandbox {
 			places = append(places, wire.Sandbox)
 		}
-		fmt.Fprintf(&b, "- %s (%s): %s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "))
+		fmt.Fprintf(&b, "- %s (%s): %s%s\n", f.Path, strings.Join(places, ", "), strings.Join(names, ", "), modelRules(folders, &f, accounts))
 	}
 	b.WriteString("\nAccounts and their models, with the levels of effort. You only choose the model: Workmate chooses the account: the one that the user set, or else the one with the most of its week left.\n")
 	for _, a := range accounts {
@@ -577,6 +591,112 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		b.WriteString("\n" + taskList(me.Tasks))
 	}
 	return wire.Led{Text: b.String()}, nil
+}
+
+// modelRules ends the line of a folder that has a rule for single models.
+func modelRules(folders []wire.Folder, f *wire.Folder, accounts []wire.Account) string {
+	if _, only := rights.Only(folders, f); only {
+		return "; only these models: " + cmp.Or(modelsLeft(f, accounts), "none")
+	}
+	never, asks, some := []string{}, []string{}, ""
+	for _, a := range accounts {
+		if !rights.Ever(f, a.ID) {
+			continue
+		}
+		if rights.Of(f, a.ID).Use == wire.No {
+			some += "; " + a.Name + " only with: " + modelsLeft(f, []wire.Account{a})
+			continue
+		}
+		for _, m := range a.Models {
+			full := rights.Real(&a, m.ID)
+			if _, own := f.Models[a.ID][full]; !own {
+				continue
+			}
+			switch rights.Level(f, a.ID, full) {
+			case wire.No:
+				never = append(never, a.Name+" with "+m.ID)
+			case wire.Asks:
+				asks = append(asks, a.Name+" with "+m.ID)
+			}
+		}
+	}
+	if len(never) > 0 {
+		some += "; never: " + strings.Join(never, ", ")
+	}
+	if len(asks) > 0 {
+		some += "; asks first: " + strings.Join(asks, ", ")
+	}
+	return some
+}
+
+// modelsLeft names the models that the rules of a folder do not refuse, as the list of models
+// calls them. That is no promise: the app decides when one begins.
+func modelsLeft(f *wire.Folder, accounts []wire.Account) string {
+	names, says := []string{}, map[string]string{}
+	add := func(name, level, more string) {
+		if level == wire.No {
+			return
+		}
+		if level == wire.Asks {
+			more = " (asks first)" + more
+		}
+		if old, in := says[name]; !in {
+			names = append(names, name)
+		} else if len(old) <= len(more) { // with another account there is less to say
+			return
+		}
+		says[name] = more
+	}
+	for _, a := range accounts {
+		for _, m := range a.Models {
+			add(m.ID, rights.Level(f, a.ID, rights.Real(&a, m.ID)), "")
+		}
+	}
+	for _, a := range accounts {
+		for _, m := range slices.Sorted(maps.Keys(f.Models[a.ID])) {
+			if listed(&a, m) == "" {
+				add(m, rights.Level(f, a.ID, m), " (its account does not have it now)")
+			}
+		}
+	}
+	for i, name := range names {
+		names[i] += says[name]
+	}
+	return strings.Join(names, ", ")
+}
+
+// shutTo reports whether the rules of a folder refuse a model with each of these accounts.
+// What this server cannot tell, such as which model works if nobody names one, is no
+// refusal: the app decides about that.
+func shutTo(f *wire.Folder, accounts []wire.Account, model string) bool {
+	return len(accounts) > 0 && !slices.ContainsFunc(accounts, func(a wire.Account) bool {
+		full := rights.Real(&a, model)
+		return rights.Ever(f, a.ID) && (full == "" || rights.Level(f, a.ID, full) != wire.No)
+	})
+}
+
+// refuses says why a model may not work in a folder with any of the accounts that would
+// do it, and which ones the rules leave. Empty is that the rules of the folder, as far as
+// this server knows them, are not in the way.
+func (s *Server) refuses(l *link, folder, model, nothing string, does func(a wire.Account) bool) string {
+	s.mu.Lock()
+	folders, accounts := l.hello.Rights, slices.Clone(l.hello.Accounts)
+	s.mu.Unlock()
+	f, by := rights.Around(folders, folder), slices.DeleteFunc(slices.Clone(accounts), func(a wire.Account) bool { return !does(a) })
+	if f == nil || !shutTo(f, by, model) {
+		return ""
+	}
+	what := "the model " + model
+	if len(by) == 1 { // with another account it can be otherwise
+		if what = "the account " + by[0].Name; model != "" {
+			what += " with the model " + model
+		}
+	}
+	left := "The rules there leave no model."
+	if names := modelsLeft(f, accounts); names != "" {
+		left = "The rules there leave these models: " + names + "."
+	}
+	return what + " may not work in that folder, and " + nothing + ". " + left + " Only the user can change that."
 }
 
 // olderOf names the models that have a newer one in their family. Those with the
@@ -668,7 +788,20 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 	if q.Folder == "" {
 		q.Folder = me.Folder
 	}
-	if !s.mayLead(me, l, q.Folder) || s.ofApart(l, q.Folder) {
+	if s.ofApart(l, q.Folder) {
+		return none, errNotUnder
+	}
+	if !s.mayLead(me, l, q.Folder) {
+		// Where its account may work with another model, it hears which. Of other folders
+		// it hears nothing.
+		if rights.Within(me.Folder, q.Folder) && s.bossLeads(me, l, q.Folder) && s.onlySome(me, l, q.Folder) {
+			if me.Model == "" {
+				return none, errNoName
+			}
+			if why := s.refuses(l, q.Folder, me.Model, "nothing started", func(a wire.Account) bool { return a.ID == me.Account }); why != "" {
+				return none, errors.New(why)
+			}
+		}
 		return none, errNotUnder
 	}
 	// Without a place it works where the one that leads does, or not at all.
@@ -695,6 +828,11 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 		}
 	} else if q.Model = me.Model; !effort {
 		q.Effort = me.Effort
+	}
+	if why := s.refuses(l, q.Folder, q.Model, "nothing started", func(a wire.Account) bool {
+		return q.Model == "" && a.ID == me.Account || q.Model != "" && a.Kind == kind && has(&a, q.Model)
+	}); why != "" {
+		return none, errors.New(why)
 	}
 	if q.Skill != "" {
 		q.Skill = strings.TrimPrefix(q.Skill, "/")
@@ -869,6 +1007,12 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 			return nil, none, err
 		}
 		if acc == nil {
+			kind := s.kindOf(l, x.Account)
+			if why := s.refuses(l, x.Folder, x.Model, "nothing was sent", func(a wire.Account) bool {
+				return a.ID == x.Account || x.Auto && a.Kind == kind && has(&a, x.Model)
+			}); why != "" {
+				return nil, none, errors.New(why)
+			}
 			return nil, none, errors.New("the account of this session may not work in its folder any more")
 		}
 		ask := wire.Led{Leaves: me.Place == wire.Sandbox && x.Place != wire.Sandbox, Tells: me.Own && !x.Own}
