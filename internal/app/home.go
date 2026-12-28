@@ -33,6 +33,7 @@ type ownServer interface {
 	App() http.RoundTripper    // the way in for the app, and so for what an agent can reach
 	Person() http.RoundTripper // the one for who sits at the window
 	Empty() bool
+	ServeUpdates() error // so that this app can be replaced while sessions are at work
 	Close()
 }
 
@@ -169,12 +170,18 @@ func (a *App) fromWindow(r *http.Request) (*http.Response, error) {
 
 const whyGuarded = "a session uses this computer now and could press this itself; stop it first"
 
+// says gives the words for what goes wrong. An app that works alone has no server and no
+// phone to name.
+func (a *App) says(server, alone string) string {
+	if a.Config().Home == HomeHere {
+		return alone
+	}
+	return server
+}
+
 // guardedText says why the window changes nothing now, and where a person still can.
 func (a *App) guardedText(elsewhere string) string {
-	if a.Config().Home == HomeHere {
-		return whyGuarded
-	}
-	return "a session uses this computer now and could press this itself; " + elsewhere
+	return a.says("a session uses this computer now and could press this itself; "+elsewhere, whyGuarded)
 }
 
 // openHome opens the server inside this app, if it is not open yet.
@@ -187,10 +194,14 @@ func (a *App) openHome() error {
 		return nil
 	}
 	x, err := h.open(a.dataDir(), cfg.Key, cfg.Name)
-	if err == nil {
-		h.set(x)
+	if err != nil {
+		return err
 	}
-	return err
+	h.set(x)
+	if err := x.ServeUpdates(); err != nil {
+		a.journal.write("error: no update can begin while this runs: " + err.Error())
+	}
+	return nil
 }
 
 func (a *App) closeHome() {
@@ -247,8 +258,14 @@ func (a *App) SetHome(to, name string) error {
 			return err
 		}
 	}
+	return a.choose(to, name)
+}
+
+// choose writes the choice down, unless a server let this computer in just now. The caller
+// looked at all the rest, and holds the turn.
+func (a *App) choose(to, name string) error {
 	late := false
-	err = a.change(func(c *Config) {
+	err := a.change(func(c *Config) {
 		if late = c.Home == HomeServer && c.Cut != nil; late { // somebody let it in just now
 			return
 		}

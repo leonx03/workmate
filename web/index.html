@@ -25,7 +25,7 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;ba
 a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
 .cmd{gap:1.5ch;max-width:100%}.cmd .sm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
-#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
+#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none;overflow-wrap:anywhere}
 /* An update of Workmate: one line above everything, and what it waits for under that. The conversation keeps at least half of the screen. */
 #upd{flex:none;font-size:14px;border-bottom:1px solid var(--line)}#upd>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:44px;padding:0 var(--edge);white-space:nowrap;background:var(--up)}#upd>button::before{content:"▸"}#upd>[aria-expanded=true]::before{content:"▾"}
 #upd>button b,#upd>button time{flex:none}#upd>button span{overflow:hidden;text-overflow:ellipsis}#upd>button time{margin-left:auto}#upd.asks>button{background:var(--hot);color:var(--on)}#upd.wrong>button b{color:var(--hott)}
@@ -4018,11 +4018,12 @@ function drawFirst() {
   const {accounts, server, link, login, lacks, again, name} = app, key = JSON.stringify([page, intro.busy, intro.wrong, ...page === 'name' ? [] : [server, link, login, lacks, again, name, whyNot(), accounts.map(a => [a.id, a.kind, a.signedIn])]]);
   if (intro.key === key) return true;
   const on = document.activeElement, at = on && on !== document.body ? on.dataset.k : intro.at; // a key that is busy loses it
+  const heard = was !== page || !!on?.matches('.first > h1'); // the title of a new page keeps the focus when that page is drawn once more
   if (ses) { leaving(ses.key); ses = null }
   Object.assign(intro, {page, key, at: was === page ? at : ''});
   const [step, title, ...rest] = FIRST[page](), h = el('h1', {tabindex: '-1'}, title);
   $('main').replaceChildren(el('div', {class: 'pg first'}, ...[step, h, ...rest].filter(Boolean)));
-  if (was !== page) h.focus(); else if (at) $('main').querySelector(`[data-k="${at}"]`)?.focus();
+  if (heard) h.focus(); else if (at) $('main').querySelector(`[data-k="${at}"]`)?.focus();
   return true;
 }
 // stillToDo is what the first start left for later, in an app alone.

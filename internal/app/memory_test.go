@@ -51,6 +51,11 @@ func TestMain(m *testing.M) {
 		workingAgent(dir)
 		return
 	}
+	if dir := os.Getenv(worksAlone); dir != "" {
+		os.Unsetenv(worksAlone)
+		appAlone(dir)
+		return
+	}
 	if os.Getenv(actsAsAgent) == "" {
 		clean := noDocker()
 		code := m.Run()

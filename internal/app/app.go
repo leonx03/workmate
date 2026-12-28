@@ -565,7 +565,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 			if x.session != c.Session || x.ID != c.ID {
 				return "", ""
 			}
-			return wire.LandEnded, "the server ended it"
+			return wire.LandEnded, a.says("the server", "Workmate") + " ended it"
 		})
 		return
 	}

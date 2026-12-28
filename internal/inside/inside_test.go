@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"tailscale.com/portlist"
@@ -409,6 +410,55 @@ func TestNoPort(t *testing.T) {
 	if got := listens(t); len(got) > 0 {
 		t.Errorf("it listens on %v", got)
 	}
+}
+
+// Whoever replaces the app brings its sessions to rest over a socket in its folder. No
+// device comes in there, and it goes with the server.
+func TestTheSocketKnowsOnlyUpdates(t *testing.T) {
+	dir, err := os.MkdirTemp("", "wm") // the path of a socket may not be long
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	h := &home{t: t, dir: filepath.Join(dir, "server")}
+	for range 2 { // and again after a new start
+		h.again()
+		if err := h.ServeUpdates(); err != nil {
+			t.Fatal(err)
+		}
+		h.link()
+		socket := server.AdminSocket(h.dir)
+		var now server.UpdateState
+		if err := server.AskAdmin(socket, "GET", "/update", &now); err != nil || len(now.Apps) != 1 || now.Apps[0].Name != "pc" {
+			t.Errorf("%v %+v", err, now)
+		}
+		for _, x := range [][2]string{{"GET", "/devices"}, {"POST", "/devices/" + h.waiting("another")}, {"DELETE", "/devices/" + h.me(h.App()).ID}, {"GET", "/api/me"}, {"GET", "/api/sessions"}} {
+			if err := server.AskAdmin(socket, x[0], x[1], nil); err == nil || !strings.HasPrefix(err.Error(), "404") {
+				t.Errorf("%s %s: %v", x[0], x[1], err)
+			}
+		}
+		if _, err := Open(h.dir, key, "pc"); !errors.Is(err, store.ErrTaken) {
+			t.Errorf("a second one: %v", err)
+		}
+		if err := server.AskAdmin(socket, "GET", "/update", nil); err != nil {
+			t.Errorf("after a second one was refused: %v", err)
+		}
+		h.Close()
+		if _, err := os.Lstat(socket); err == nil {
+			t.Error("the socket stays behind")
+		}
+	}
+}
+
+// Without that socket all the rest works.
+func TestNoSocket(t *testing.T) {
+	h := &home{t: t, dir: filepath.Join(t.TempDir(), strings.Repeat("a", 120))} // too long for one
+	h.again()
+	if h.ServeUpdates() == nil {
+		t.Skip("this system has sockets with such a path")
+	}
+	h.link()
+	h.session()
 }
 
 // Else TestNoPort would pass because it sees nothing.

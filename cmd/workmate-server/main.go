@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -90,12 +89,8 @@ func serve(dir, name string) error {
 	defer node.Close()
 
 	// The first device is approved by whoever can run a command on the server.
-	os.Remove(socket(dir))
-	admin, err := net.Listen("unix", socket(dir))
+	admin, err := server.ListenAdmin(dir)
 	if err != nil {
-		return err
-	}
-	if err := os.Chmod(socket(dir), 0o600); err != nil {
 		return err
 	}
 	go http.Serve(admin, adminHandler(srv))
