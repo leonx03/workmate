@@ -568,9 +568,14 @@ func (a *App) narrow(c wire.Cut) {
 			}
 		}
 	}
+	a.followed(cfg.Home, c.N)
+}
+
+// followed writes down up to which narrowing this computer went along with its server.
+func (a *App) followed(home string, n int64) {
 	a.keep(func(now *Config) {
-		if now.Home == cfg.Home { // else it is of a server that this computer left meanwhile
-			now.Cut = &c.N
+		if now.Home == home { // else it is of a server that this computer left meanwhile
+			now.Cut = &n
 		}
 	})
 }

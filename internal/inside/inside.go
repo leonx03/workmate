@@ -1,6 +1,7 @@
 // Package inside is a Workmate server in the app itself, for a computer that works
 // alone. It has no address: the app and its window reach it over connections in the
-// memory of this program, so no other program can knock.
+// memory of this program, so no other program can knock. Only whoever replaces the app
+// gets in, over a socket in its folder that knows nothing but updates.
 package inside
 
 import (
@@ -24,9 +25,12 @@ const Host = "here"
 
 // Home is that server, open on its folder.
 type Home struct {
+	dir         string
 	srv         *server.Server
 	http        *http.Server
 	app, person *end
+	updates     *http.Server
+	socket      net.Listener // of updates
 }
 
 // end is one of the two ways in. Which one a request came through is all that says who
@@ -65,7 +69,7 @@ func Open(dir, key, name string) (*Home, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Home{srv: srv, app: newEnd("app"), person: newEnd("person")}
+	h := &Home{dir: dir, srv: srv, app: newEnd("app"), person: newEnd("person")}
 	h.http = &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		BaseContext: func(ln net.Listener) context.Context {
 			return context.WithValue(context.Background(), isPerson{}, ln == net.Listener(h.person.ln))
@@ -82,6 +86,19 @@ func Open(dir, key, name string) (*Home, error) {
 		return nil, err
 	}
 	return h, nil
+}
+
+// ServeUpdates lets the program that replaces this app bring the sessions to rest, over
+// a socket in the folder until Close. All else works without it.
+func (h *Home) ServeUpdates() error {
+	ln, err := server.ListenAdmin(h.dir)
+	if err != nil {
+		return err
+	}
+	h.socket = ln
+	h.updates = &http.Server{Handler: h.srv.UpdateHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+	go h.updates.Serve(ln)
+	return nil
 }
 
 // link lets the app in. It is the only one that can be there, and still shows its key.
@@ -121,6 +138,10 @@ func (h *Home) Empty() bool { return h.srv.Empty() }
 // Close ends all connections and lets go of the folder.
 func (h *Home) Close() {
 	h.http.Close()
+	if h.updates != nil {
+		h.updates.Close()
+		h.socket.Close() // also if it did not serve yet: its file goes before another server can have the folder
+	}
 	for _, e := range []*end{h.app, h.person} {
 		e.ln.Close()
 		e.CloseIdleConnections()

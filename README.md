@@ -25,8 +25,6 @@ Start a session with Claude, ChatGPT or a model you run yourself, in the folders
 
 You need the app, and [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
-**The app does not offer this choice yet.** The pages are built and tested, and a next version switches them on. Until then, use it [with a server](#with-a-server).
-
 1. **Where.** Start `workmate` and choose **Work here**. Your sessions, notes and shared files stay on this computer.
 2. **Folder.** Choose one folder for all your work.
 3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with own models.
