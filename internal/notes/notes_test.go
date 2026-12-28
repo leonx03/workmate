@@ -103,6 +103,14 @@ func TestNewsIsOnlyWhatChanged(t *testing.T) {
 			t.Errorf("%q came along: %q", not, got)
 		}
 	}
+	// A line that is only new comes with the one before it, once.
+	got = News(had, strings.Replace(had, "- plan: a plan", "- plan: a plan\n  not on Friday\n  not at night", 1))
+	if !strings.Contains(got, "\n\n  # Skills\n  - plan: a plan\n+   not on Friday\n+   not at night\n\n---") || !strings.Contains(got, "another model") {
+		t.Errorf("%q", got)
+	}
+	if got := News(had, strings.Replace(had, "# Rules\n", "# Rules\n\nbe quick\n", 1)); !strings.Contains(got, "\n\n  # Rules\n+ be quick\n\n---") {
+		t.Errorf("right under a heading: %q", got)
+	}
 	for what, got := range map[string]string{"unknown": News("", now), "all is new": News("something else", "short")} {
 		if !strings.Contains(got, "instead of what you got before") {
 			t.Errorf("%s: %q", what, got)

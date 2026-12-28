@@ -734,7 +734,7 @@ func (r *run) next() {
 		return
 	}
 	next := r.queue[0]
-	if err := r.begin(next); err != nil {
+	if err := r.begin(&next); err != nil {
 		go r.stop(err.Error())
 		return
 	}

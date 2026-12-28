@@ -15,6 +15,8 @@ type held struct {
 	mu  sync.Mutex
 	all map[string]func(*work) // by session and message: what its turn changes in the session, if that is known
 	on  map[string]bool        // of those, the ones with which a turn goes on that was stopped
+
+	news map[string]func(first *string) string // of those, what comes before the message when its turn begins; see App.news
 }
 
 func (h *held) join(session, id string, on bool) {
@@ -48,6 +50,24 @@ func (h *held) changes(session, id string, turn func(*work)) {
 	}
 }
 
+// tells keeps what gives the news that comes before a message.
+func (h *held) tells(session, id string, news func(*string) string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, is := h.all[session+id]; is && news != nil {
+		if h.news == nil {
+			h.news = map[string]func(*string) string{}
+		}
+		h.news[session+id] = news
+	}
+}
+
+func (h *held) newsOf(session, id string) func(*string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.news[session+id]
+}
+
 func (h *held) get(session, id string) func(*work) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -60,6 +80,7 @@ func (h *held) leave(session, id string) (was bool) {
 	_, was = h.all[session+id]
 	delete(h.all, session+id)
 	delete(h.on, session+id)
+	delete(h.news, session+id)
 	return was
 }
 
@@ -72,31 +93,37 @@ func (a *App) confirm(session, id string, begins bool) error {
 // while a message that is carried out twice could do damage twice.
 //
 // From here on the session goes by the account and model of this message. The
-// rules can have changed while it waited, so they are looked at once more.
-func (a *App) begins(session, id string) error {
-	turn := a.held.get(session, id)
+// rules can have changed while it waited, so they are looked at once more. What the
+// conversation still has to hear of its notes is worked out only now too: a message that
+// waits can be taken back or lost.
+func (a *App) begins(session, id string, first *string) (before string, err error) {
+	turn, news := a.held.get(session, id), a.held.newsOf(session, id)
 	if turn != nil {
 		w := a.works.get(session)
 		turn(&w)
 		if err := may(a.rules(w), w); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if a.held.anew(session, id) { // an answer was for the turn before
 		if err := a.forgetAsked(session); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if !a.held.leave(session, id) {
-		return nil // the agent before this one stopped just when it got it
+		return "", nil // the agent before this one stopped just when it got it
 	}
 	if err := a.confirm(session, id, true); err != nil {
-		return err
+		return "", err
 	}
 	if turn != nil {
 		a.works.change(session, turn)
 	}
-	return nil
+	a.hears.Delete(session)
+	if news != nil {
+		before = news(first)
+	}
+	return before, nil
 }
 
 // settle takes a message off the list of the server without a turn. The end

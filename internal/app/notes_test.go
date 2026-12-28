@@ -3,18 +3,21 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -46,16 +49,16 @@ func TestAFolderBeginsAsTheOneAroundIt(t *testing.T) {
 // server hands out notes and remembers what is written.
 func notesServer(t *testing.T, a *App, list []wire.Note) *[]wire.NoteChange {
 	wrote := &[]wire.NoteChange{}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPost {
 			var c wire.NoteChange
 			json.NewDecoder(r.Body).Decode(&c)
 			*wrote = append(*wrote, c)
 		}
-		json.NewEncoder(w).Encode(list)
-	}))
-	t.Cleanup(s.Close)
-	a.keep(func(c *Config) { c.Server = strings.TrimPrefix(s.URL, "http://") })
+		b, _ := json.Marshal(list)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
+	})
+	a.keep(func(c *Config) { c.Server = "server" })
 	return wrote
 }
 
@@ -99,46 +102,50 @@ func TestNotesOfASession(t *testing.T) {
 	// What the agent gets at its start, and halfway after a change.
 	c := wire.Command{Session: "s", Folder: inner, Account: "c", Model: "claude-opus-5-6", Text: "go"}
 	job := agent.Job{Account: a.Config().Accounts[0]}
-	text, told, err := a.withNotes(t.Context(), c, &job)
+	text, news, err := a.withNotes(t.Context(), c, &job)
 	if err != nil || text != "go" || !strings.Contains(job.Notes, "house rules") || !strings.Contains(job.Notes, "colour") || strings.Contains(job.Notes, "for qwen") {
 		t.Fatalf("%q %v\n%s", text, err, job.Notes)
 	}
-	told()
+	if text := news(&job.Notes); text != "" {
+		t.Errorf("at the start: %q", text)
+	}
 	c.Agent = "talk"
-	if text, _, _ := a.withNotes(t.Context(), c, &job); text != "go" {
+	next := func() string {
+		text, news, _ := a.withNotes(t.Context(), c, &job)
+		return news(nil) + text
+	}
+	kept := a.works.get("s").Told["c"]
+	if text := next(); text != "go" {
 		t.Errorf("nothing changed: %q", text)
 	}
 	notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "new rules", N: 4}})
-	if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "new rules") || !strings.HasSuffix(text, "go") {
-		t.Errorf("after a change: %q", text)
-	}
-	if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "- house rules\n") || !strings.Contains(text, "+ new rules\n") || strings.Contains(text, "propose_note") {
+	if text := next(); !strings.HasSuffix(text, "go") || !strings.Contains(text, "- house rules\n") || !strings.Contains(text, "+ new rules\n") || strings.Contains(text, "propose_note") {
 		t.Errorf("it gets more than what changed: %q", text)
 	}
 	// Somebody changed what the app kept, or it is gone: all of it again.
-	kept := filepath.Join(a.toldDir(), a.works.get("s").Told["c"])
 	for _, what := range []string{"changed", "gone"} {
-		err := os.WriteFile(kept, []byte("new rules"), 0o600)
+		a.works.change("s", func(w *work) { w.Told = map[string]string{"c": kept} })
+		err := os.WriteFile(filepath.Join(a.toldDir(), kept), []byte("new rules"), 0o600)
 		if what == "gone" {
 			err = os.RemoveAll(a.toldDir())
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if text, _, _ := a.withNotes(t.Context(), c, &job); !strings.Contains(text, "new rules") || !strings.Contains(text, "propose_note") {
+		if text := next(); !strings.Contains(text, "new rules") || !strings.Contains(text, "propose_note") {
 			t.Errorf("%s: %q", what, text)
 		}
 	}
 	// Notes that no session has any more do not stay on the disk.
 	for range 2 {
-		_, told, _ = a.withNotes(t.Context(), c, &job)
-		told()
+		next()
+		a.keepsNews("s", wire.Event{Kind: wire.Done})
 		notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "newer rules", N: 5}})
 	}
 	if list, _ := os.ReadDir(a.toldDir()); len(list) != 1 || list[0].Name() != a.works.get("s").Told["c"] {
 		t.Errorf("kept: %v", list)
 	}
-	a.keep(func(c *Config) { c.Server = "127.0.0.1:1" })
+	a.opt.Client.Transport = trip(func(*http.Request) (*http.Response, error) { return nil, errors.New("away") })
 	if _, _, err := a.withNotes(t.Context(), c, &job); err == nil {
 		t.Error("it starts without the instructions, and does not tell")
 	}
@@ -151,23 +158,26 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	in := folder(t, home, "work")
 	a.LinkFolder(in)
 	notesServer(t, a, []wire.Note{})
-	give := func(c wire.Command) (text, brief string, told func()) {
+	give := func(c wire.Command) (text, brief string) {
 		t.Helper()
 		c.Folder, c.Account, c.Model, c.Place = in, "c", "claude-opus-5-6", wire.Direct
 		job := agent.Job{Account: a.Config().Accounts[0]}
-		text, told, err := a.withNotes(t.Context(), c, &job)
+		text, news, err := a.withNotes(t.Context(), c, &job)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return text, job.Notes, told
+		if c.Agent != "" {
+			text = news(nil) + text
+		}
+		return text, job.Notes
 	}
 	const role = "You are the coordinator of this folder"
-	text, brief, _ := give(wire.Command{Session: "s", Role: wire.Coordinator, Text: "go"})
+	text, brief := give(wire.Command{Session: "s", Role: wire.Coordinator, Text: "go"})
 	if text != "go" || !strings.HasPrefix(brief, role) || strings.Count(brief, role) != 1 {
 		t.Errorf("without notes: %q\n%s", text, brief)
 	}
 	for x, says := range map[string]string{"": "", wire.Manager: "You are a manager in Workmate"} {
-		if text, brief, _ := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "manager") {
+		if text, brief := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "manager") {
 			t.Errorf("a session with the role %q: %q\n%s", x, text, brief)
 		}
 	}
@@ -175,18 +185,18 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	// One that exists already, from before the text was there.
 	a.works.change("old", func(w *work) { w.Told = map[string]string{"c": "something else"} })
 	old := wire.Command{Session: "old", Role: wire.Coordinator, Agent: "talk", Text: "go"}
-	text, _, told := give(old)
+	text, _ = give(old)
 	if strings.Count(text, role) != 1 || !strings.HasSuffix(text, "go") {
 		t.Errorf("one that exists already: %q", text)
 	}
-	told()
-	if text, _, _ := give(old); text != "go" {
+	a.keepsNews("old", wire.Event{Kind: wire.Done})
+	if text, _ := give(old); text != "go" {
 		t.Errorf("it gets it twice: %q", text)
 	}
 
 	// What the user wrote comes on top.
 	notesServer(t, a, []wire.Note{{Kind: wire.Instructions, Text: "house rules", N: 1}, {Kind: wire.Skill, Name: wire.Coordinator, About: "leads", Text: "my own way", N: 2}})
-	text, brief, _ = give(wire.Command{Session: "s", Role: wire.Coordinator, Text: "/coordinator go"})
+	text, brief = give(wire.Command{Session: "s", Role: wire.Coordinator, Text: "/coordinator go"})
 	if strings.Count(text, "my own way") != 1 || strings.Contains(text, role) || strings.Count(brief, role) != 1 || strings.Count(brief, "house rules") != 1 || strings.Index(brief, role) > strings.Index(brief, "house rules") {
 		t.Errorf("with a skill and instructions: %q\n%s", text, brief)
 	}
@@ -388,4 +398,346 @@ func TestACoordinatorLooksBack(t *testing.T) {
 	if !has(wire.Coordinator) || has(wire.Manager) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Manager), "look_back") {
 		t.Error("the tool, or the line about it, is not only with a coordinator")
 	}
+}
+
+// noted is an app with one session, whose agent writes down what it hears, and with
+// notes that change. It opens no port.
+type noted struct {
+	t    *testing.T
+	a    *App
+	dir  string
+	kind string
+	talk string // as the server knows the conversation
+	mu   sync.Mutex
+	list []wire.Note
+}
+
+func newNoted(t *testing.T, kind string) *noted {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &noted{t: t, dir: dir, kind: kind}
+	n.rules("one")
+	n.boot()
+	t.Cleanup(func() { n.stop() })
+	linkDirect(t, n.a, folder(t, dir, "work"))
+	return n
+}
+
+func (n *noted) boot() {
+	n.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.a, err = Open(Options{Dir: filepath.Join(n.dir, "app"), Client: &http.Client{Transport: trip(func(r *http.Request) (*http.Response, error) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		b, _ := json.Marshal(n.list)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
+	})}, Agent: &agent.Host{Claude: self, Codex: self, Env: []string{actsAsAgent + "=" + n.file()}},
+		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.a.boxes.ready = true // no Docker
+	n.a.relink = func() {}
+	n.a.keep(func(c *Config) {
+		c.Server, c.Accounts = "server", []agent.Account{{ID: "c", Name: "Seat", Kind: n.kind, Dir: folder(n.t, n.dir, "seat")}}
+	})
+}
+
+func (n *noted) stop() {
+	n.a.works.pending.Wait()
+	n.a.opt.Agent.Close()
+	eventually(n.t, "the agents are gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+	n.a.outbox.file.Close()
+}
+
+func (n *noted) file() string { return filepath.Join(n.dir, "heard") }
+
+// rules changes the instructions: one line, among one that stays.
+func (n *noted) rules(is string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.list = []wire.Note{{Kind: wire.Instructions, Text: "be kind\nrule " + is, N: 1}}
+}
+
+func (n *noted) heard() (list []string) {
+	b, _ := os.ReadFile(n.file())
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if s, err := strconv.Unquote(l); err == nil {
+			list = append(list, s)
+		}
+	}
+	return list
+}
+
+func (n *noted) command(kind, id, text string) wire.Command {
+	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: "c", Agent: n.talk, Text: text}
+}
+
+// gives hands a message to the app, until the agent has it or it waits in line.
+func (n *noted) gives(kind, text string) (id string) {
+	n.t.Helper()
+	id = strings.Fields(text + " x")[0]
+	n.a.do(n.t.Context(), n.command(kind, id, text))
+	eventually(n.t, text+" is on its way", func() bool { return len(n.a.preparing()) == 0 })
+	return kind + ":" + id
+}
+
+// rests waits until the agent has nothing to do.
+func (n *noted) rests() {
+	n.t.Helper()
+	eventually(n.t, "the turns are over", func() bool { return !n.a.opt.Agent.Working("s") })
+	n.talk = "talk"
+}
+
+func (n *noted) goes() {
+	n.t.Helper()
+	if err := os.WriteFile(n.file()+".goes", nil, 0o600); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// says gives a message and waits for its end.
+func (n *noted) says(text string) {
+	n.t.Helper()
+	n.gives(wire.User, text)
+	n.rests()
+}
+
+func (n *noted) summary() {
+	n.t.Helper()
+	n.gives(wire.Compact, "")
+	n.rests()
+	n.a.mu.Lock()
+	clear(n.a.taken) // so that the next one can have the same name
+	n.a.mu.Unlock()
+}
+
+const (
+	noNews  = "nothing"
+	allNews = "all of it"
+)
+
+// got checks what news came with the only message that begins with this: from one rule to
+// another as "one>two", all of the notes, or nothing.
+func (n *noted) got(text, want string) {
+	n.t.Helper()
+	var all []string
+	eventually(n.t, "the agent hears "+text, func() bool {
+		all = slices.DeleteFunc(n.heard(), func(s string) bool { return !strings.Contains(s, text+" (") })
+		return len(all) > 0
+	})
+	if len(all) > 1 {
+		n.t.Errorf("%s came %d times", text, len(all))
+	}
+	news, _, is := strings.Cut(all[0], text+" (")
+	ok := news == ""
+	if from, to, one := strings.Cut(want, ">"); one {
+		ok = strings.Contains(news, "- rule "+from+"\n+ rule "+to+"\n") && strings.Count(news, "rule ") == 2 && !strings.Contains(news, "propose_note")
+	} else if want == allNews {
+		ok = strings.Contains(news, "instead of what you got before") && strings.Contains(news, "propose_note") && strings.Count(news, "The user changed") == 1
+	}
+	if !is || !ok {
+		n.t.Errorf("%s: want %s, got %q", text, want, news)
+	}
+}
+
+// A session under way hears of each change in its notes, also when a message or a part
+// of the conversation gets lost, and not with every message.
+func TestNoNewsOfNotesGetsLost(t *testing.T) {
+	for what, does := range map[string]func(n *noted){
+		"a summary": func(n *noted) {
+			n.says("a (ends)")
+			n.summary()
+			n.says("b (ends)")
+			n.got("b", noNews)
+			n.rules("two")
+			n.says("c (ends)")
+			n.got("c", "one>two")
+			n.says("d (ends)")
+			n.got("d", noNews)
+			for _, next := range []string{"e", "f"} { // each summary takes it away
+				n.summary()
+				n.says(next + " (ends)")
+				n.got(next, "one>two")
+				n.says(next + next + " (ends)")
+				n.got(next+next, noNews)
+			}
+		},
+		"a summary in the turn with the news": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			n.says("b (packs)")
+			n.got("b", "one>two")
+			n.says("c (ends)")
+			n.got("c", "one>two")
+			n.says("d (ends)")
+			n.got("d", noNews)
+		},
+		"a summary that failed": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			n.says("b (ends)")
+			os.WriteFile(n.file()+".fails", nil, 0o600)
+			n.summary()
+			n.says("c (ends)")
+			n.got("c", noNews)
+		},
+		"a change after a summary": func(n *noted) { // the summary can still tell of the rule that went
+			n.says("a (ends)")
+			n.rules("two")
+			n.says("b (ends)")
+			n.summary()
+			n.rules("one")
+			n.says("c (ends)")
+			n.got("c", allNews)
+			n.says("d (ends)")
+			n.got("d", noNews)
+		},
+		"news waits while a summary is asked for": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			n.summary()
+			if list := n.heard(); list[len(list)-1] != "/compact" {
+				n.t.Errorf("the summary was asked for with %q", list[len(list)-1])
+			}
+			n.says("b (ends)")
+			n.got("b", "one>two")
+		},
+		"taken back behind a turn": func(n *noted) {
+			n.gives(wire.User, "a (waits)")
+			n.got("a", noNews)
+			n.talk = "talk"
+			n.rules("two")
+			n.a.halt("s", n.gives(wire.User, "b (ends)"))
+			n.goes()
+			n.rests()
+			n.says("c (ends)")
+			n.got("c", "one>two")
+		},
+		"taken back during an update": func(n *noted) {
+			n.says("a (ends)")
+			n.a.opt.Agent.Pause()
+			n.rules("two")
+			n.gives(wire.User, "b (ends)")
+			n.a.halt("s")
+			n.a.opt.Agent.Lift()
+			n.says("c (ends)")
+			n.got("c", "one>two")
+		},
+		"refused at its turn": func(n *noted) {
+			n.gives(wire.User, "a (waits)")
+			n.got("a", noNews)
+			n.talk = "talk"
+			n.rules("two")
+			n.gives(wire.User, "b (ends)")
+			may := n.a.Config().Folders
+			n.a.keep(func(c *Config) {
+				c.Folders = rights.Clone(c.Folders)
+				c.Folders[0].Who["c"] = wire.Rule{Use: wire.No}
+			})
+			n.goes()
+			eventually(n.t, "it does not begin", func() bool { return len(n.a.opt.Agent.Live()) == 0 })
+			n.a.keep(func(c *Config) { c.Folders = may })
+			n.says("c (ends)")
+			n.got("c", "one>two")
+		},
+		"a wake": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			if err := n.a.wake(n.t.Context(), n.command(wire.User, "", "about it")); err != nil {
+				n.t.Fatal(err)
+			}
+			n.says("b (ends)")
+			n.got("b", "one>two")
+		},
+		"the app closes": func(n *noted) {
+			n.gives(wire.User, "a (waits)")
+			n.got("a", noNews)
+			n.talk = "talk"
+			n.rules("two")
+			n.gives(wire.User, "b (ends)")
+			n.stop()
+			n.boot()
+			n.says("b (ends)") // the server sends it again
+			n.got("b", "one>two")
+		},
+		"the app closes in the turn with the news": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			n.gives(wire.User, "b (waits)")
+			n.got("b", "one>two")
+			n.stop()
+			n.boot()
+			n.says("c (ends)")
+			n.got("c", allNews)
+		},
+		"two behind a turn": func(n *noted) {
+			n.gives(wire.User, "a (waits)")
+			n.got("a", noNews)
+			n.talk = "talk"
+			n.rules("two")
+			n.gives(wire.User, "b (ends)")
+			n.rules("three")
+			n.gives(wire.User, "c (ends)")
+			n.gives(wire.User, "d (ends)")
+			n.rules("one")
+			n.gives(wire.User, "e (ends)")
+			n.goes()
+			n.rests()
+			n.got("b", "one>two")
+			n.got("c", "two>three")
+			n.got("d", noNews)
+			n.got("e", "three>one")
+		},
+		"a conversation without its name yet": func(n *noted) {
+			n.gives(wire.User, "a (waits)")
+			n.got("a", noNews)
+			n.rules("two")
+			n.gives(wire.User, "b (ends)")
+			n.goes()
+			n.rests()
+			n.got("b", "one>two")
+		},
+		"a turn that broke": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			n.says("b (breaks)")
+			n.says("c (dies)")
+			n.says("d (ends)")
+			for _, next := range []string{"c", "d"} {
+				n.got(next, allNews)
+			}
+			n.says("e (ends)")
+			n.got("e", noNews)
+		},
+	} {
+		for _, kind := range []string{wire.Claude, wire.OpenAI} {
+			t.Run(what+", "+kind, func(t *testing.T) { does(newNoted(t, kind)) })
+		}
+	}
+}
+
+// A session from before the app kept what a conversation began with goes on as it did, and
+// gets all of its notes after a summary, once.
+func TestNotesOfASessionFromBefore(t *testing.T) {
+	n := newNoted(t, wire.Claude)
+	n.says("a (ends)")
+	n.a.works.change("s", func(w *work) { w.First = "" })
+	n.says("b (ends)")
+	n.got("b", noNews)
+	n.summary()
+	n.says("c (ends)")
+	n.got("c", allNews)
+	n.says("d (ends)")
+	n.got("d", noNews)
+	n.rules("two")
+	n.says("e (packs)")
+	n.got("e", "one>two")
+	n.says("f (ends)")
+	n.got("f", allNews)
 }

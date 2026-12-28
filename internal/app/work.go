@@ -56,7 +56,9 @@ type work struct {
 	Role   string            `json:"role,omitempty"` // of a session that leads others
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
-	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash
+	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash; empty if that is not sure
+	First  string            `json:"first,omitempty"`  // the notes that the conversation began with, which a summary leaves there; empty if it is from before this was kept
+	Packed bool              `json:"packed,omitempty"` // a summary took the place of what changed since First
 	Copies []repoCopy        `json:"copies,omitempty"` // of the linked repositories, if the folder has those
 	Hosts  []string          `json:"hosts,omitempty"`  // that a person let its sandbox reach
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
@@ -279,12 +281,13 @@ func (w *works) get(session string) work {
 	return work{}
 }
 
-// told gives the hashes of all notes that a conversation has.
+// told gives the hashes of all notes that a conversation has, or began with.
 func (w *works) told() map[string]bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	all := map[string]bool{}
 	for _, x := range w.all {
+		all[x.First] = true
 		for _, hash := range x.Told {
 			all[hash] = true
 		}
@@ -424,10 +427,11 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		}
 		var b *box.Box
 		var err error
-		var told func()
+		var news func(*string) string
 		job.Boxed = c.Place != wire.Direct
 		signed := job.Account.Kind == wire.Own || job.Account.Sandbox // for the sandbox
-		c.Text, told, err = a.withNotes(ctx, c, &job)
+		c.Text, news, err = a.withNotes(ctx, c, &job)
+		a.held.tells(c.Session, job.Message, news)
 		letGo := func() {}
 		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			// An idle agent stays while its files come in, and so does its sandbox.
@@ -541,7 +545,6 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			woke(nil)
 			return
 		}
-		told()
 		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
 			a.interrupt(c.Session, job.Message)
 		}
