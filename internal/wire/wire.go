@@ -1477,6 +1477,7 @@ type Cut struct {
 	Allow   string `json:"allow,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
+	More    int    `json:"more,omitempty"` // so many of the same choice of models still follow, and an app does them as one change; an older one does each alone
 }
 
 // Self is the Tool of a step that Workmate does itself, not an agent.

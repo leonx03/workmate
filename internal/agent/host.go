@@ -232,6 +232,7 @@ type run struct {
 	again   *turn               // this turn, as long as a new agent could get it
 	asks    map[string]question // that are open
 	stale   bool                // its next message needs a new agent
+	leaves  string              // why it goes as soon as it is at rest, if it does; see Bind
 	turns   int                 // messages not answered yet
 	begun   bool                // the current turn is going on
 	ending  atomic.Bool         // Workmate ends it now
@@ -744,8 +745,12 @@ func (r *run) sendTurn(v any) error {
 	return err
 }
 
-// restLater begins the time after which an agent without work goes.
+// restLater begins the time after which an agent without work goes, or lets it go now if
+// it may not stay.
 func (r *run) restLater() {
+	if r.leaves != "" && r.restLocked(r.leaves) {
+		return
+	}
 	r.began = time.Now()
 	if r.idle != nil {
 		r.idle.Stop()
@@ -1204,6 +1209,29 @@ func (h *Host) Renew(session, why string) {
 		if stops {
 			r.kill()
 		}
+	}
+}
+
+// Bind lets no agent of a session stay that is not held to one model; see Job.Only. One at
+// rest ends now, because it can begin a turn by itself. One at work ends with its turn.
+// The next message starts one that goes on with the conversation. Why is told if long
+// work ends with it.
+func (h *Host) Bind(session, why string) {
+	r := h.locked(session)
+	if r == nil {
+		return
+	}
+	ends := false
+	if !r.only {
+		r.leaves = why
+		// One that is made ready for a message is at rest too, but does not go by itself.
+		if ends = r.turns == 0 && !r.restLocked(why); ends {
+			r.endLocked(why)
+		}
+	}
+	r.mu.Unlock()
+	if ends {
+		r.kill()
 	}
 }
 

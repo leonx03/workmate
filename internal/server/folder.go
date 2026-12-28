@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -218,11 +219,10 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// picked is a choice of models that another device made for a folder.
+// picked is a choice of models that another device made for a folder of a computer.
 type picked struct {
-	computer string
-	changes  []wire.Change
-	at       time.Time
+	changes []wire.Change
+	at      time.Time
 }
 
 // underway is how long a choice of models can be on its way to a computer. After that
@@ -263,16 +263,13 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 	}
 	s.picking.Lock()
 	defer s.picking.Unlock()
-	l, before := s.linkOf(q.Computer), s.linkOf(s.picked.computer)
+	l := s.linkOf(q.Computer)
 	if l == nil {
 		off(w)
 		return
 	}
 	s.mu.Lock()
-	folders, accounts, told := l.hello.Rights, l.hello.Accounts, []wire.Folder(nil)
-	if before != nil {
-		told = before.hello.Rights
-	}
+	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
 	changes, err := fewerModels(folders, accounts, q.Folder, q.Picks, q.Inside)
 	if err != nil {
@@ -281,24 +278,29 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 	}
 	// Two at once would each go by what was there before the other. Nobody gets more by
 	// that, but what is left is what neither of them chose.
-	if before != nil && s.now().Sub(s.picked.at) < underway && !s.picked.arrived(told) {
+	maps.DeleteFunc(s.picked, func(_ string, p picked) bool { return s.now().Sub(p.at) >= underway })
+	if p, is := s.picked[q.Computer]; is && !p.arrived(folders) {
 		http.Error(w, "another choice of models is still on its way; look at this folder again in a moment", http.StatusConflict)
 		return
 	}
 	list := []cut{}
-	for _, x := range changes {
+	for i, x := range changes {
 		one, err := cutFor(c.name, folders, accounts, x)
 		if err != nil { // it would stay as it is, and nobody would hear that
 			http.Error(w, "the accounts on that computer are just changing; try it again in a moment", http.StatusConflict)
 			return
 		}
+		one.More = len(changes) - 1 - i
 		list = append(list, one)
 	}
 	if err := s.cut(list...); err != nil {
 		fail(w, err)
 		return
 	}
-	s.picked = picked{q.Computer, changes, s.now()}
+	if s.picked == nil {
+		s.picked = map[string]picked{}
+	}
+	s.picked[q.Computer] = picked{changes, s.now()}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -364,6 +366,7 @@ func (s *Server) narrowed(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	for _, x := range list {
+		x.More = 0 // each is stored alone, so something else can come in between
 		if err := s.cut(cut{Cut: x, From: c.id}); err != nil {
 			fail(w, err)
 			return
