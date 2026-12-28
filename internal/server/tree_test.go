@@ -38,6 +38,9 @@ func TestTheRepositoriesOfAComputer(t *testing.T) {
 	}
 	h.Gets = true
 	cmds, _ := n.connect("pc", "key", h)
+	if x := command(t, cmds); x.Type != wire.Arrivals || len(x.Only) > 0 {
+		t.Errorf("%+v", x)
+	}
 	if st := n.srv.state(); !st.Computers[0].Gets && !st.Computers[1].Gets {
 		t.Error("the page does not hear that it can")
 	}

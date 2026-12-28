@@ -774,7 +774,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Serve, Pausing, Landing or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -800,6 +800,8 @@ type Command struct {
 	Pause   *Pause   `json:"pause,omitempty"`
 	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
 	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
+
+	Arrive *Arriving `json:"arrive,omitempty"`
 }
 
 // Pausing is the kind of Command about an update of Workmate, for which the app
@@ -1079,6 +1081,147 @@ type OnGitHub struct {
 type Owner struct {
 	Name string `json:"name"`
 	Org  bool   `json:"org,omitempty"`
+}
+
+// MostArrivals is how many starts can wait for their folder at the same time.
+const MostArrivals = 20
+
+// Get is the repository that a new folder is for.
+type Get struct {
+	Repo   string `json:"repo"`             // owner/name
+	New    bool   `json:"new,omitempty"`    // it is made now; else it is there
+	Public bool   `json:"public,omitempty"` // of a new one: everybody can see it. Only the window of that computer asks that
+}
+
+// Arrival is a start of a session in a folder that is still to come: the clone of a
+// repository, or a new one. The server keeps it until the session exists. This is what
+// all pages get; the rest is in Waiting.
+type Arrival struct {
+	ID       string   `json:"id"` // of the session too, once that is there
+	N        int64    `json:"n"`  // goes up with each word of a person, who names the one that they saw
+	Computer string   `json:"computer"`
+	Folder   string   `json:"folder"` // the new one
+	Get      Get      `json:"get"`
+	Bare     bool     `json:"bare,omitempty"` // a person chose to go on without GitHub
+	Title    string   `json:"title"`          // the first line of the task
+	Step     string   `json:"step,omitempty"` // what happens now; empty until the computer began
+	Problem  *Trouble `json:"problem,omitempty"`
+	Made     Made     `json:"made"`
+}
+
+// Waiting is all of it, for a page that shows it.
+type Waiting struct {
+	Arrival
+	By      string   `json:"by"`
+	At      int64    `json:"at"` // somebody pressed it then
+	Text    string   `json:"text"`
+	Files   []File   `json:"files,omitempty"`
+	Account string   `json:"account"`
+	Model   string   `json:"model"`
+	Effort  string   `json:"effort"`
+	Place   string   `json:"place"`
+	Role    string   `json:"role,omitempty"`
+	Ways    []string `json:"ways"`             // which words for it count now
+	Window  bool     `json:"window,omitempty"` // to try again needs the window of that computer
+}
+
+// The words of a person for an arrival.
+const (
+	WayAgain = "again" // do what is not there yet
+	WayOther = "other" // with another repository or folder
+	WayThere = "there" // in the folder that has the repository already
+	WayBare  = "bare"  // in the new folder, without GitHub
+	WayStop  = "stop"
+	WayLeave = "leave" // throw it away
+)
+
+// The steps of an arrival.
+const (
+	StepGet    = "get"    // a repository that is there
+	StepFolder = "folder" // that a new one begins with
+	StepCreate = "create" // on GitHub
+	StepSend   = "send"   // the first commit
+	StepLink   = "link"
+	StepStart  = "start" // the session; the folder is there
+	StepStop   = "stop"
+)
+
+// Made is what is there already.
+type Made struct {
+	Folder bool `json:"folder,omitempty"` // on that computer; until Linked it cannot push
+	Repo   bool `json:"repo,omitempty"`   // the new one, on GitHub; nobody takes that away again
+	Sent   bool `json:"sent,omitempty"`   // with the first commit
+	Linked bool `json:"linked,omitempty"`
+}
+
+// Trouble is why an arrival does not go on. Nothing is tried again before a person says so.
+type Trouble struct {
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Until int64  `json:"until,omitempty"` // of TroubleLimit: GitHub takes requests again then, in Unix milliseconds
+	At    string `json:"at,omitempty"`    // of TroubleHere: the folder that has it, if that is there
+}
+
+// The kinds of trouble.
+const (
+	TroubleSignIn  = "signin"   // no sign-in to GitHub, or it does not work
+	TroubleSignOn  = "signon"   // an organisation wants a single sign-on first
+	TroubleOffline = "offline"  // GitHub cannot be reached
+	TroubleLimit   = "limit"    // GitHub asks to wait
+	TroubleMissing = "missing"  // not found, or this sign-in may not see it
+	TroubleBroke   = "broke"    // getting it broke off
+	TroubleFull    = "full"     // the disk is
+	TroubleName    = "name"     // it holds a file name that this computer cannot have
+	TroubleTaken   = "taken"    // something else is at the place
+	TroublePlace   = "place"    // no project can come there
+	TroubleShut    = "unlinked" // the folder around it does not go to GitHub
+	TroubleHere    = "here"     // the repository is in Workmate already
+	TroubleExists  = "exists"   // the name is on GitHub, with work in it or seen by others
+	TroubleRefused = "refused"  // no new repository for this owner
+	TroubleSend    = "send"     // sending the first commit broke off
+	TroubleWindow  = "window"   // only the window of that computer can say yes to this, and did not
+	TroubleStopped = "stopped"
+	TroubleSession = "session" // the folder is there, but the session cannot start
+	TroubleOther   = "other"
+)
+
+// Arrive is the Command to work on an arrival, and Arrivals the one that names in Only
+// all that the server has for a computer. What it does not name is over.
+const (
+	Arrive   = "arrive"
+	Arrivals = "arrivals"
+)
+
+// Arriving is what the app has to do. It decides itself whether that may be: Phone only
+// makes it less.
+type Arriving struct {
+	ID     string `json:"id"`
+	N      int64  `json:"n"`
+	Do     string `json:"do"`
+	Folder string `json:"folder,omitempty"`
+	Get    Get    `json:"get"`
+	Phone  bool   `json:"phone,omitempty"` // a person with a linked phone asked; else the window of that computer has to say so itself
+}
+
+// What an Arriving can ask.
+const (
+	ArriveGet   = "get"
+	ArriveBare  = "bare"  // only the folder
+	ArriveStop  = "stop"  // and tell what is there
+	ArriveLeave = "leave" // throw away what no person needs
+	ArriveOver  = "over"  // the session is there; forget the rest
+)
+
+// Arrived is what the app tells of an arrival. With another number than the last one it
+// changes nothing.
+type Arrived struct {
+	ID      string   `json:"id"`
+	N       int64    `json:"n"`
+	Step    string   `json:"step,omitempty"`
+	Made    Made     `json:"made"`
+	Problem *Trouble `json:"problem,omitempty"`
+	There   bool     `json:"there,omitempty"` // the folder is ready for the session
+	Left    bool     `json:"left,omitempty"`  // after ArriveLeave
 }
 
 // The Text of a Look that also asks what the folder has to do with GitHub. An
@@ -1469,6 +1612,7 @@ type State struct {
 	Rooms     map[string]Room  `json:"rooms,omitempty"`  // by kind of account and model, as in "claude/opus"
 	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
 	Notes     []Note           `json:"notes"`            // without their texts
+	Arrivals  []Arrival        `json:"arrivals,omitempty"`
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 }
