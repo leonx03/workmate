@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,7 +333,7 @@ func TestACloneThatIsStopped(t *testing.T) {
 			}
 			if by == "the app" {
 				a.Quit()
-				a.repos.busy.Wait()
+				a.endClones()
 				if there(filepath.Join(dir, ".workmate", "clone-shop")) {
 					t.Error("the app ended before it was away")
 				}
@@ -381,6 +384,130 @@ func TestAPlaceThatIsTakenWhileItIsFetched(t *testing.T) {
 	}
 	if b, err := os.ReadFile(mine); string(b) != "mine" || there(filepath.Join(dir, ".workmate", "clone-shop")) {
 		t.Errorf("%q %v, or half a clone stays", b, err)
+	}
+}
+
+// TestASlowCloneHoldsUpNoOther links others while a slow one is on its way: in
+// another folder and in the same one.
+func TestASlowCloneHoldsUpNoOther(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/slow", "me/one", "me/two")
+	dir, other := folder(t, home, "work"), folder(t, home, "other")
+	a.LinkFolder(dir)
+	a.LinkFolder(other)
+	began, _ := slowly(t, home, "slow")
+	let(t, a, link(dir, "me/slow", wire.Yes))
+	eventually(t, "the slow one is on its way", func() bool { return began() == 1 })
+	for _, x := range []struct{ folder, repo string }{{other, "me/one"}, {dir, "me/two"}} {
+		at := clonePath(x.folder, x.repo)
+		let(t, a, link(x.folder, x.repo, wire.Yes))
+		if !a.repoState()[x.folder][x.repo].Busy && !there(at) {
+			t.Errorf("%s is not there, and it does not say that it is on its way", x.repo)
+		}
+		eventually(t, x.repo+" is there", func() bool { return there(at) && a.repoState()[x.folder][x.repo] == repoNow{} })
+	}
+	if !a.repoState()[dir]["me/slow"].Busy || there(filepath.Join(dir, "slow")) {
+		t.Error("the test proves nothing: the slow one ended")
+	}
+}
+
+// All of them are slow. Each is on its way, some wait for their turn, and none is
+// fetched twice, also if somebody asks for all of them again.
+func TestNotAllClonesAtOnce(t *testing.T) {
+	a, home := newApp(t)
+	names := []string{}
+	for i := range maxClones + 2 {
+		names = append(names, fmt.Sprint("me/slow", i))
+	}
+	withGitHub(t, a, home, names...)
+	dir := folder(t, home, "work")
+	a.LinkFolder(dir)
+	began, goOn := slowly(t, home, "slow")
+	changes := []wire.Change{}
+	for _, n := range names {
+		changes = append(changes, link(dir, n, wire.Yes))
+	}
+	let(t, a, changes...)
+	eventually(t, "as many as may are on their way", func() bool { return began() >= maxClones })
+	if code, text := inWindow(a, "POST", "/app/repos", nil, nil); code != http.StatusNoContent {
+		t.Error(code, text)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := began(); n != maxClones {
+		t.Errorf("%d at once", n)
+	}
+	for n, x := range a.repoState()[dir] {
+		if x != (repoNow{Busy: true}) {
+			t.Errorf("%s: %+v", n, x)
+		}
+	}
+	goOn()
+	a.repos.pending.Wait()
+	for _, n := range names {
+		if x := a.repoState()[dir][n]; x != (repoNow{}) || !there(filepath.Join(clonePath(dir, n), "is.txt")) {
+			t.Errorf("%s: %+v", n, x)
+		}
+	}
+	if n := began(); n != len(names) {
+		t.Errorf("%d were fetched, of %d", n, len(names))
+	}
+}
+
+// Closing waits until a clone has ended, and nothing begins after that.
+func TestClosingWaitsForAClone(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{})
+	ctx, ended, err := a.untilQuit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := goes(t, a)
+	var away atomic.Bool
+	go func() {
+		<-ctx.Done()                // closing ends it
+		time.Sleep(3 * time.Second) // it takes away what it has
+		away.Store(true)
+		ended()
+	}()
+	if stop(); !away.Load() {
+		t.Error("the app closed before the clone had ended")
+	}
+	if _, _, err := a.untilQuit(context.Background()); err == nil {
+		t.Error("one begins after that")
+	}
+}
+
+// One clone ends and the next one begins, at the moment that the app closes. Who just
+// saw that it does not close yet may not begin one while it waits for the last: that
+// is as if Quit was not called.
+func TestClosingBetweenClones(t *testing.T) {
+	for range 100 {
+		a := &App{}
+		a.desks.quit = make(chan struct{})
+		var all sync.WaitGroup
+		var began atomic.Int32
+		for range 4 {
+			all.Go(func() {
+				for end := time.Now().Add(5 * time.Second); ; {
+					_, ended, err := a.untilQuit(context.Background())
+					if err != nil {
+						return
+					}
+					began.Add(1)
+					ended()
+					if time.Now().After(end) {
+						t.Error("they still begin")
+						return
+					}
+				}
+			})
+		}
+		for began.Load() < 10 {
+			time.Sleep(time.Millisecond)
+		}
+		a.endClones()
+		if all.Wait(); t.Failed() {
+			return
+		}
 	}
 }
 

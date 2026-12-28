@@ -484,7 +484,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewEncoder(w).Encode(list)
 	})
 	mux.HandleFunc("POST /app/repos", func(w http.ResponseWriter, r *http.Request) {
-		go a.getRepos(context.Background())
+		a.startRepos()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /app/setup", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(a.History(20)) })
