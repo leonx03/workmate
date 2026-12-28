@@ -231,6 +231,9 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 			}
 			t.text = signed(t.text)
 		case wire.Ask:
+			if own && !me.Own && ev.Tool != mergeTool {
+				ev.Tool, ev.Text = staysPrivate(ev.Tool), ""
+			}
 			asks[ev.ID] = ev
 			return
 		case wire.Answer:
@@ -332,6 +335,12 @@ func (s *Server) threadName(me wire.Session, id string) string {
 
 // nobody reports whether a question ended without an answer of a person.
 func nobody(ev wire.Event) bool { return ev.Unanswered() }
+
+// staysPrivate names a question from the time of an own model for an outside one. What it
+// was about can name what is private; of a merge it is only the pull request.
+func staysPrivate(tool string) string {
+	return tool + " (for what stays private, because it was with an own model)"
+}
 
 // backAnswer tells what a person said to a question. One that ended without them is no
 // refusal, and of a subagent it is not told.

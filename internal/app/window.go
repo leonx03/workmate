@@ -45,6 +45,10 @@ var goodRepo = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 
 var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
 
+var messagePath = regexp.MustCompile(`^/api/sessions/[^/]+/messages$`)
+
+const maxMessage = 1 << 20 // more than the server takes
+
 // Window serves the page to the app's own window. It must never be put on a
 // port: whoever reaches it can approve what the agents here ask.
 func (a *App) Window(d Desktop) http.Handler {
@@ -114,6 +118,20 @@ func (a *App) Window(d Desktop) http.Handler {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			return
+		}
+		// That a private session may go to an outside model is a yes too.
+		if messagePath.MatchString(r.URL.Path) && r.Method == http.MethodPost && a.guarded() {
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
+			var q struct{ Share bool }
+			if err != nil || json.NewDecoder(bytes.NewReader(b)).Decode(&q) != nil {
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
+			if q.Share {
+				http.Error(w, a.guardedText("confirm it on another device"), http.StatusForbidden)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
 		}
 		proxy.ServeHTTP(w, r)
 	})

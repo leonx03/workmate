@@ -894,6 +894,58 @@ func TestFromThePressToTheSession(t *testing.T) {
 	}
 }
 
+// Another choice that is in Workmate already: the session starts in that folder, and the new
+// folder of the first choice goes.
+func TestFromAnotherChoiceToTheFolderThatHasIt(t *testing.T) {
+	a, home := newApp(t)
+	t.Setenv("DISABLE_UPDATES", "1") // of real agents
+	a.opt.Ask, a.opt.Client, a.opt.Agent.Claude = true, noNetwork(t), filepath.Join(home, "no-agent")
+	m := withMadeUp(t, a, home, "me/site")
+	a.keep(func(c *Config) { c.Accounts = c.Accounts[:1] })
+	if err := a.SetHome(HomeHere, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.closeHome)
+	root := folder(t, home, "work")
+	let(t, a, append([]wire.Change{{Folder: root, What: wire.Link, To: wire.Yes}}, all(root, "c")...)...)
+	has := filepath.Join(root, "has-it")
+	gitIn(t, root, "clone", "-q", filepath.Join(m.web, "me/site.git"), "has-it")
+	gitIn(t, has, "remote", "set-url", "origin", "git@github.com:Me/Site.git")
+	goes(t, a)
+	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
+	var me struct{ ID string }
+	inWindow(a, "GET", "/api/me", nil, &me)
+
+	id, at := store.NewID(), filepath.Join(root, "new")
+	get := wire.Get{Repo: "me/new", New: true}
+	press := map[string]any{"id": id, "computer": me.ID, "folder": at, "account": "c", "text": "build it", "get": get}
+	m.refuse = 403
+	if code, why := inWindow(a, "POST", "/app/get", map[string]any{"id": id, "n": 1, "computer": me.ID, "folder": at, "repo": get.Repo, "new": true, "push": wire.Yes}, nil); code != 204 {
+		t.Fatal(code, why)
+	}
+	if code, why := inWindow(a, "POST", "/api/arrivals", press, nil); code != 200 {
+		t.Fatal(code, why)
+	}
+	eventually(t, "it is refused", func() bool {
+		var now wire.Waiting
+		inWindow(a, "GET", "/api/arrivals/"+id, nil, &now)
+		return now.Problem != nil && now.Made.Folder && there(at)
+	})
+	press["get"] = wire.Get{Repo: "me/site"}
+	if code, why := inWindow(a, "POST", "/api/arrivals/"+id, map[string]any{"n": 1, "do": wire.WayThere, "start": press}, nil); code != 200 {
+		t.Fatal(code, why)
+	}
+	eventually(t, "the app left the first choice", func() bool { return a.comes.get(id).ID == "" && !there(at) })
+	eventually(t, "the session is there", func() bool {
+		a.works.mu.Lock()
+		defer a.works.mu.Unlock()
+		return a.works.all[id].Folder == has
+	})
+	if !there(filepath.Join(has, ".git")) || rights.Find(a.Config().Folders, at) != nil {
+		t.Errorf("%+v", a.Config().Folders)
+	}
+}
+
 // The server waits with a start as long as an account was not looked at. A look that finds
 // nothing is one too.
 func TestAnAccountThatWasNotLookedAt(t *testing.T) {

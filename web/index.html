@@ -217,6 +217,8 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 /* What a coordinator remembers: the words as they were written. */
 .kept{display:block;width:100%;min-height:44px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.kept small{display:block;font-size:13px;color:var(--dim)}.kept .half{color:var(--hott)}.kept:hover b{text-decoration:underline}.state{margin-top:8px}.said{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
+.hub{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.hub:focus{outline:none}.hub .ops{margin:0}.hub .says{display:grid;gap:6px}.hub.asks{border-left-color:var(--z)}.asks ul{margin:0;padding-left:2ch;display:grid;gap:6px}.ops.from{align-items:center}.ops.from>.dim{flex:1 1 180px}
+.found{display:grid}.found .repo{border-top:1px solid var(--line);padding:8px 0;flex-wrap:nowrap}.found .repo .b{flex:none}.found .repo>div:first-child{flex:1 1 0;min-width:0}.hub .go li{padding-left:2ch;text-indent:-2ch}.hub .go li::before{text-indent:0}.hub .go .bad::before{content:"✕"}.hub .go .wait1{color:var(--dim)}.pg textarea[readonly]{color:var(--dim)}.back1{padding:10px 14px;border-left:3px solid var(--z);background:var(--up);font-size:14px;overflow-wrap:anywhere}
 .pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A page that a session made. The bar is always there, so it never passes for Workmate. */
 #pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
@@ -305,28 +307,30 @@ let adding = 'claude'; // the kind of account in the form
 // keyOf tells one message from another. A file gets another name each time that it
 // is brought to the server, so what it is counts.
 const brought = new Map, fileKey = f => [f.name, f.size, f.lastModified].join('/');
-const keyOf = (path, body, files) => [path, body.computer, body.folder, body.again ? 'again ' + body.again : body.text, ...files].join('\n');
+const keyOf = (path, body, files) => [path, body.computer, body.folder, ...(body.get ? [body.get.repo, body.get.new ? body.get.public ? 'public' : 'new' : 'there'] : []), body.again ? 'again ' + body.again : body.text, ...files].join('\n');
 // namely gives a message a name. When the reply gets lost and the same message is
 // sent again, it has the same name, so the server knows it.
 function namely(path, body) {
   // After an hour it is more likely that somebody wants the same thing once more.
   const all = load('unsure', []).filter(x => Date.now() - x[2] < 3600e3);
-  const key = keyOf(path, body, (body.files || []).map(id => brought.get(id))), list = all.filter(x => x[0] !== key).slice(-4), id = (all.find(x => x[0] === key) || [])[1]
+  const key = keyOf(path, body, (body.files || []).map(id => brought.get(id))), list = all.filter(x => x[0] !== key).slice(-4), id = body.id || (all.find(x => x[0] === key) || [])[1]
     || [...crypto.getRandomValues(new Uint8Array(26))].map(n => (n % 32).toString(32)).join('');
   keep('unsure', [...list, [key, id, Date.now()]]);
   return {body: {...body, id}, known: () => keep('unsure', load('unsure', []).filter(x => x[0] !== key))};
 }
+// wentAs gives the name of the same message, if that went before and no answer came.
+const wentAs = (path, body, files) => load('unsure', []).find(x => Date.now() - x[2] < 3600e3 && x[0] === keyOf(path, body, files))?.[1];
 let calls = 0; // that are on their way
 async function call(method, path, body) {
   calls++;
   try { return await callOnce(method, path, body) } finally { calls-- }
 }
 async function callOnce(method, path, body) {
-  const once = method === 'POST' && /^\/api\/sessions(\/\w+\/messages)?$/.test(path) && namely(path, body);
+  const once = method === 'POST' && /^\/api\/(sessions(\/\w+\/messages)?|arrivals)$/.test(path) && namely(path, body);
   if (once) body = once.body;
   const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
   if (once && r.status < 500) once.known();
-  if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status});
+  if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status, arrival: r.headers.get('X-Workmate-Arrival')});
   return r.status === 204 ? null : r.json();
 }
 // lostWay says of a message that did not go what is known of it. Without a clear answer of the
@@ -416,8 +420,12 @@ const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agen
 const hushed = s => s.state === 'running' && s.need?.since;
 // asking says that it asks a person something, or that its desktop waits for one: the server tells that.
 const asking = s => s.state === 'asking' || s.state === 'running' && s.need?.kind === 'ask' && computer(s.computer).online;
+// coming are the starts that still wait for their folder. In the list each stands as a session, in the folder around the new one.
+const comings = () => (state.arrivals || []).filter(x => !state.sessions.some(s => s.id === x.id));
+const asRow = x => ({id: x.id, coming: x, title: 'Getting ' + x.get.repo, computer: x.computer, folder: aroundOf(x.folder), state: x.problem ? 'idle' : 'running', updated: 0});
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
 function group(s) {
+  if (s.coming) return s.coming.problem ? 'human' : computer(s.computer).online ? 'busy' : 'agent';
   // What works or asks something is never out of sight, but for what a person put
   // away on a computer that is not reachable: that one may never come back. A thread has its place
   // with the one that leads it, so also when its folder is not linked any more.
@@ -507,7 +515,7 @@ async function look(id, path, again) {
   asked.add(key);
   try { disk.set(key, {on: id, path, ...await call('GET', `/api/folders?computer=${encodeURIComponent(id)}&folder=${encodeURIComponent(path)}`)}) }
   catch (e) { disk.set(key, {on: id, path, folders: disk.get(key)?.folders || [], problem: e.message}) }
-  drawList();
+  drawList(); hubNews();
 }
 // ---- Places ----
 // A place has a name, folders and sessions, and can be reached or not. Now each
@@ -518,6 +526,7 @@ const collator = new Intl.Collator('en', {numeric: true, sensitivity: 'base'}), 
 const onTop = () => APP ? me.id : '';
 function sites() {
   const known = new Set(state.computers.map(c => c.id)), left = new Set(state.sessions.filter(s => !known.has(s.computer) && inSight(s) && !led(s)).map(s => s.computer));
+  for (const x of comings()) if (!known.has(x.computer)) left.add(x.computer);
   return [...[...state.computers].sort((a, b) => (b.id === onTop()) - (a.id === onTop()) || byName(a.name, b.name) || (a.id < b.id ? -1 : 1)),
     ...[...left].map(id => ({id, name: 'Computer that was removed', removed: true, online: false, folders: [], accounts: []}))];
 }
@@ -561,6 +570,7 @@ function folders() {
     if (!led(s)) meet(x, s.folder).sessions.push(s);
     if (s.role === 'coordinator') { const f = meet(x, s.folder); if (!f.lead || f.lead.updated < s.updated) f.lead = s }
   }
+  for (const s of comings().map(asRow)) { const x = by.get(s.computer); if (x) meet(x, s.folder).sessions.push(s) }
   // The work folder first, whatever its name.
   const order = list => list.sort((a, b) => !!b.root - !!a.root || byName(a.name, b.name) || (a.key < b.key ? -1 : 1));
   for (const x of out) { order(x.tops); for (const f of x.all.values()) order(f.kids) }
@@ -700,7 +710,7 @@ function arrive() {
   held = [];
   if (!SUBS.test(view) && view) pulled = false;
   if (SUBS.test(view)) { at = view; byHand = true; keep('at', at); if (at.startsWith('l/')) { const {id, path} = whereIn(at); look(id, path) } }
-  else if (view.startsWith('s/')) byHand = false;
+  else if (/^[sg]\//.test(view)) byHand = false;
   else if (view.startsWith('c/')) { at = 'l/' + view.slice(2); byHand = true }
 }
 // swap puts new rows in a list and leaves alone what did not change, so focus,
@@ -788,7 +798,7 @@ function drawList() {
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve'))) }
   const rank = s => asking(s) ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
-  const all = rowsOf(folders()), open = view?.startsWith('s/') && state.sessions.find(s => s.id === idIn(view)), had = document.activeElement?.closest('#side, #sub, #threads');
+  const all = rowsOf(folders()), open = view?.startsWith('g/') ? comings().filter(x => x.id === view.slice(2)).map(asRow)[0] : view?.startsWith('s/') && state.sessions.find(s => s.id === idIn(view)), had = document.activeElement?.closest('#side, #sub, #threads');
   // The computer tells what is in a folder, one level at a time: in the work folder, in
   // what has sessions, and in the folder that is open with those around it.
   for (const {all: list, root} of all.sites) for (const f of list.values()) if (f === root || f.sessions.length) look(f.c.id, f.path);
@@ -824,7 +834,7 @@ function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
   if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'undone', 'data-k': 'undone'}, ...todo)) } // else the page beside the list has them
-  if (!state.sessions.some(inSight)) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
+  if (!state.sessions.some(inSight) && !comings().length) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   if (all.sites.length === 1) out.push(awayNote(all.sites[0].c)); // else the line under its name says it
   const {now, mine} = marked(all, open);
   for (const e of all.rows) {
@@ -946,6 +956,7 @@ const led = s => { const lead = above(s); return lead && group(lead) !== 'archiv
 const topOf = s => { for (let up; up = led(s);) s = up; return s };
 // leadRow is the row of a session, and of one that leads others also how those are.
 function leadRow(s, says, ...after) {
+  if (s.coming) return el('button', {class: computer(s.computer).online ? 'row' : 'row gone', 'data-k': 'g/' + s.id, 'aria-current': String(view === 'g/' + s.id), onclick: () => go('g/' + s.id)}, el('b', {}, s.title), s.coming.problem ? el('span', {class: 'st mine'}, 'waiting for you') : status(s), el('small', {}, s.coming.title));
   const {all, you: n, busy} = ROLES[s.role] ? tally(s) : {};
   const d = sessionRow(s, ...says, ROLES[s.role] && s.role, all && many(all, 'thread') + (busy ? `, ${busy} at work` : ''), ...after);
   if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
@@ -1274,7 +1285,7 @@ function bag(key, text, chosen, near, go) {
     const gone = () => { list.wrong = null; list.box.draw() };
     list.wrong = text && el('div', {class: 'no bad sm', role: 'alert'}, el('span', {}, text), again ? el('button', {class: 'b', type: 'button', onclick: () => { gone(); list.box.go() }}, 'Try again') : '', el('button', {class: 'i', type: 'button', 'aria-label': 'Remove this line', title: 'Remove', onclick: gone}, '✕'));
   };
-  const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url) URL.revokeObjectURL(x.url) };
+  const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url && !x.id) URL.revokeObjectURL(x.url) }; // one with an ID is at the server already
   const box = list.box = {list, row, input, go, open: () => input.click(), empty() { [...list].forEach(drop); wrong(); box.draw() },
     add(files) {
       const no = [];
@@ -1291,7 +1302,7 @@ function bag(key, text, chosen, near, go) {
       const at = row.firstChild?.scrollLeft; row.hidden = !list.length && !list.wrong; row.inert = !!list.busy;
       row.replaceChildren(el('div', {class: 'chips'}, ...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), el('span', {class: 'dim'}, x.says || sizeOf(x.file.size)),
         list.stop ? el('button', {class: 'i', type: 'button', 'aria-label': 'Stop sending ' + x.file.name, title: 'Stop sending', onclick: () => list.stop?.abort(new Error('You stopped it.'))}, '✕')
-          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '',
+          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); if (x.id) list.mine = true; box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '',
         near() ? el('p', {class: 'dim sm'}, 'Other sessions that work directly in this folder can read these files.') : '');
       if (at) row.firstChild.scrollLeft = at;
     },
@@ -1302,6 +1313,7 @@ function bag(key, text, chosen, near, go) {
       const now = [...list], ids = [], stop = list.stop = now.length ? new AbortController : null, draw = () => list.box.draw(); wrong();
       try {
         for (const x of now) {
+          if (x.id) { ids.push(x.id); continue }
           x.says = 'sending…'; draw();
           const late = setTimeout(() => stop.abort(new Error(`${x.file.name} takes too long. Look at your connection.`)), patience(x.file));
           try { ids.push(await bring(x.file, stop.signal)) } finally { clearTimeout(late) }
@@ -1330,8 +1342,7 @@ const plus = files => el('button', {'aria-label': 'Add files', title: 'Add files
 function seeing(c, who) { const now = who.now(), m = modelsOf(c, now.account).find(m => m.id === now.model); return m && {...m, own: kindOf(c, now.account) === 'own'} }
 // added shows the files that came with a message: the images in a row, and the
 // rest under it.
-function added(files) {
-  const id = ses.id;
+function added(files, id = ses.id) {
   const show = f => {
     const at = `/api/sessions/${id}/files/${f.id}`, way = {href: at, download: f.name, title: 'Save ' + f.name,
       ...(APP && {onclick: e => { e.preventDefault(); attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {session: id, id: f.id, name: f.name})).path)) }})};
@@ -2706,12 +2717,16 @@ function places(...wants) {
   const list = folders().flatMap(({c, all}) => { const flat = f => [f, ...f.kids.flatMap(flat)]; return [...all.values()].filter(f => !f.up).sort((a, b) => !!b.root - !!a.root || byName(a.name, b.name)).flatMap(flat).filter(f => c.rights?.length ? rightsOf(c, f.path) : c.folders.includes(f.path)).map(f => ({c, f: f.path})) });
   for (const {id, path} of wants) if (path && !list.some(p => p.c.id === id && p.f === path)) list.push({c: {...computer(id), id}, f: path});
   const several = new Set(list.map(p => p.c.id)).size > 1;
-  for (const p of list) {
-    const top = linksOf(p.c).filter(x => holds(x, p.f)).sort((a, b) => a.length - b.length)[0] || p.f;
-    p.name = [base(top), ...p.f.slice(top.length).split(/[\\/]/).filter(Boolean)].join(' / ') + (several ? ' · ' + p.c.name : '');
-  }
+  for (const p of list) p.name = placeName(p.c, p.f) + (several ? ' · ' + p.c.name : '');
   return list;
 }
+// placeName is a folder by its name and those of the linked folders around it.
+function placeName(c, path) {
+  const top = linksOf(c).filter(x => holds(x, path)).sort((a, b) => a.length - b.length)[0] || path;
+  return [base(top), ...path.slice(top.length).split(/[\\/]/).filter(Boolean)].join(' / ');
+}
+// placeSelect is the list to choose one of them from. off says why one cannot be chosen.
+const placeSelect = (label, list, off = () => '') => el('select', {'aria-label': label}, ...list.map((p, i) => { const why = off(p); return el('option', {value: String(i), disabled: !!why}, p.name + (why ? ` (${why})` : '')) }));
 const NOBARE = 'No folder';
 const PLACES = [['direct', 'Directly on the computer'], ['sandbox', 'In the sandbox']];
 // startOf finds what new sessions in a folder begin with: what was chosen for
@@ -2736,13 +2751,13 @@ function modelOf(c, x, first) {
 // the place, the kind, and the model with its account. It counts for one session, and stands in the
 // step of that page in the history too: so it is there again on the way back, also after loading again.
 let fresh = {};
-const isForm = v => /^(new$|new\/|c\/)/.test(v || '');
-const hold = () => { const s = history.state; if (isForm(view) && JSON.stringify(s?.fresh || {}) !== JSON.stringify(fresh)) history.replaceState({...s, fresh}, '') };
+const isForm = v => /^(new$|new\/|c\/|g\/)/.test(v || '');
+const hold = () => { const s = history.state; if (isForm(view) && JSON.stringify(s?.fresh || {}) !== JSON.stringify(fresh)) try { history.replaceState({...s, fresh}, '') } catch {} }; // a browser can refuse many in a row; the next one has it all
 // What is typed and added stays for the next form, and so does the place that a person last had it in: an
 // older step in the history has that too. A form that is opened anew only takes it if that was without a
 // folder. So what was meant for that never goes to a folder by itself.
 const meant = () => (load('draft/new', '') || bags.get('new')?.length) && load('meant', null) || {};
-const freshIn = v => { const x = {...history.state?.fresh}, m = x.c && !v.startsWith('c/') ? meant() : {}; return m.c && (m.c !== x.c || m.f !== x.f) ? {...x, ...m, to: undefined} : x };
+const freshIn = v => { const x = {...history.state?.fresh}, m = x.c && v.startsWith('new') ? meant() : {}; return m.c && (m.c !== x.c || m.f !== x.f) ? {...x, ...m, to: undefined, toIn: undefined} : x };
 // cannot says why nothing can begin in a folder now, or nothing: its computer is not
 // reachable, or it is not linked any more, or not on the disk. The page then stays
 // with that folder. What a person wrote never goes to another one by itself.
@@ -2784,7 +2799,7 @@ function inPlace(open) {
 // begins, or else directly on the computer. A place that is not allowed is told,
 // and never becomes the other one. With it goes what else there is to say.
 function spotOf(c, path, account) {
-  const f = rightsOf(c, path), begin = startOf(folderName(c, path)), chosen = fresh.c === c.id && fresh.f === path && fresh.to, want = chosen || begin.place || 'direct';
+  const f = rightsOf(c, path), begin = startOf(folderName(c, path)), chosen = fresh.c === c.id && (fresh.toIn ?? fresh.f) === path && fresh.to, want = chosen || begin.place || 'direct';
   if (!f) return {place: 'direct', lines: []}; // an app from before the rules
   const here = APP && c.id === me.id, other = want === 'direct' ? 'sandbox' : 'direct', vpn = c.vpn && !f.noVpn, line = (text, how) => el('div', {class: how || 'dim sm'}, text);
   // The nearest folder with a rule about this, or else how agents work on that computer.
@@ -2822,7 +2837,7 @@ const startOnce = (f, b, at = view) => {
 // spotBox is that on the page: one box, normally off, and what there is to say.
 function spotBox(at, account, changed) {
   const mark = el('i', {'aria-hidden': 'true'}), small = el('small'), says = el('div', {class: 'spot'});
-  const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f, to}; hold(); box.show(); opt.focus() };
+  const take = to => { const [c, f] = at(); fresh = {...fresh, c: c.id, f: fresh.f ?? f, to, toIn: f}; hold(); box.show(); opt.focus() }; // a repository can come in another folder than the chosen one
   const opt = el('button', {class: 'opt', onclick: () => take(box.place === 'sandbox' ? 'direct' : 'sandbox')}, mark, el('b', {}, 'Work in the sandbox'), small);
   const box = spotNow = el('div', {class: 'spot'}, opt, says);
   box.show = () => {
@@ -2836,6 +2851,156 @@ function spotBox(at, account, changed) {
   if (APP) askApp().then(() => box.isConnected && box.show()); // the sandbox can be made since this window asked
   return box;
 }
+// ---- A new session in a repository from GitHub ----
+// The folder is still to come: the clone of a repository, or a new one. What was chosen is
+// in fresh.get: {mode: list, got or new, repo, as, owner, typed, name, open}. The list itself
+// only stands in hub, for as long as such a page is open.
+let hub = null; // {c, all, one, list, text}: of one computer, with answers of GET /api/repos
+let hubNews = () => {}; // the open page looks again at what it knows
+let wentTo = null; // {c, f, repo}: a repository that was there already, so its folder was chosen
+async function askHub(c, folder, repo = '') {
+  if (hub?.c !== c.id) hub = {c: c.id, one: {}, list: []};
+  const mine = hub, put = x => { if (repo) mine.one[repo.toLowerCase()] = x; else { mine.all = x; mine.list = x.repos || [] } };
+  put({busy: true});
+  try { put((await call('GET', `/api/repos?computer=${encodeURIComponent(c.id)}&folder=${encodeURIComponent(folder)}` + (repo && '&repo=' + encodeURIComponent(repo)))).github || {problem: 'There was no list in the answer'}) }
+  catch (e) { put({signed: true, problem: e.status ? e.message : 'There was no answer. Try it again'}) }
+  if (hub === mine) hubNews();
+}
+// A folder that stays away from GitHub, or that is only for one repository there.
+const heldBack = f => !!f && (!!f.local || !!f.onlyFor);
+// Who can have a repository fetched: the window of that computer, or a linked phone. The server and the app decide.
+const inWindow = c => APP && c.id === me.id, mayGet = c => APP ? inWindow(c) : !!me.mayApprove;
+// homeFor is where a new project comes: the folder, or else the nearest one around it that is no repository.
+function homeFor(c, path) {
+  const all = folders(); let f = nodeAt(all, c.id, path); if (!f) return path;
+  for (let k = f; k; k = k.up) look(c.id, k.path);
+  while (f && isWhole(f)) f = f.up;
+  return f?.path || '';
+}
+// badName says why a new folder cannot have a name, as the app does.
+function badName(name) {
+  const first = name.toUpperCase().split('.')[0].trimEnd();
+  return new TextEncoder().encode(name).length > 100 ? 'A name has 1 to 100 characters.' : /[/\\:*?"<>|\u0000-\u001f\u007f]/.test(name) ? 'A name cannot have / \\ : * ? " < > or | in it.'
+    : /^\.|\.$/.test(name) || name.trim() !== name ? 'The name of a folder cannot begin or end with a dot or a space.'
+    : name[0] === '$' || name.toLowerCase() === 'node_modules' || /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³])$/.test(first) ? 'This name has a meaning of its own. Choose another one.' : '';
+}
+// hubBox is the part of the form for that. at gives the computer and the folder that are
+// chosen, folder goes to another one, and changed is for what goes along with it.
+function hubBox(at, folder, changed, {way, cancel, there} = {}) {
+  const box = el('div', {}), dim = (...t) => el('div', {class: 'dim sm'}, ...t), ops = (...b) => el('div', {class: 'ops'}, ...b), button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text);
+  let into = '', soft = () => {};
+  const get = () => at()[1] && fresh.get || null, set = to => { fresh.get = to || undefined; hold(); box.show(); changed(); const e = matchMedia('(pointer:fine)').matches && box.querySelector('input') || box.querySelector('.step') || box.querySelector('.b'); e?.focus() };
+  const quit = () => button('Cancel', cancel || (() => set(null))), rules = () => rightsOf(at()[0], into);
+  const name = (g = get()) => !g ? '' : g.mode === 'new' ? fitName(g) : g.mode === 'got' ? g.as ?? g.repo.split('/')[1] : '';
+  const target = () => into && name() ? join(into, name()) : '';
+  // wrong says why the new folder cannot have its name.
+  const wrong = () => {
+    const [c] = at(), g = get(), n = name(), to = target(), same = p => plain(p) === plain(to), another = g.mode === 'new' ? 'Choose another name.' : 'Give this one another name.';
+    if (way && same(way.folder)) return ''; // it leaves that place first
+    const bad = !n ? g.mode === 'got' ? 'Give the folder a name.' : '' : g.mode === 'new' && badRepo(n) ? 'A name on GitHub has 1 to 100 letters, digits, dots, - or _, and does not end in .git.' : badName(n);
+    if (bad || !to) return bad;
+    if (disk.get(spot(c, into))?.folders.some(e => same(join(into, e.name))) || (c.rights || []).some(f => f.repos?.some(r => same(join(f.path, r.split('/')[1]))))) return `${placeName(c, into)} has a folder ${n} already. ${another}`;
+    return (c.rights || []).some(f => same(f.path)) ? `There are rules for a folder ${n} in ${placeName(c, into)} already. ${another}` : '';
+  };
+  // known is what GitHub and the computer told of the one that is chosen.
+  const known = () => {
+    const k = get().repo.toLowerCase(), one = hub?.c === at()[0].id && hub.one[k], from = one || hub?.c === at()[0].id && hub.all || {}, r = from.repos?.find(r => r.name.toLowerCase() === k);
+    return {r, ...hereIn(from, k), problem: one?.problem, none: !one && !r, out: from.signed === false};
+  };
+  const about = r => { const [who, ...rest] = aboutRepo(r), from = hub?.c === at()[0].id && (hub.all?.owners || Object.values(hub.one).find(x => x.owners)?.owners) || []; return [who, from.some(o => o.org && o.name.toLowerCase() === r.name.split('/')[0].toLowerCase()) && 'organisation', ...rest].filter(Boolean) };
+  // What the start that chooses again has on its way itself is not in the way of it.
+  const hereIn = (from, name) => way && name.toLowerCase() === way.get.repo.toLowerCase() && from.coming?.includes(name.toLowerCase()) ? {} : ({at: from.here?.[name.toLowerCase()], coming: from.coming?.includes(name.toLowerCase())});
+  const lookAt = repo => { const x = comings().find(x => x.computer === at()[0].id && x.get.repo.toLowerCase() === repo.toLowerCase()); return x ? button('Look at it', () => go('g/' + x.id), {'aria-label': 'Look at it: ' + repo}) : '' };
+  // A new start goes to that folder in the form. One that chooses again starts there at once.
+  const itself = path => way && plain(path) === plain(way.folder), OWN = ' This start made that folder. Cancel goes back to it.';
+  const goThere = (repo, path, more) => itself(path) ? '' : button('Go there', ev => { if (there) return there(repo, ev.currentTarget); wentTo = {c: at()[0].id, f: path, repo}; folder(path) }, more);
+  const comes = () => {
+    const [c, f] = at(), n = name() || '…', up = rules();
+    return el('div', {}, `It comes in ${placeName(c, join(into, n))}, `, heldBack(up) ? `linked as the only one there: ${base(up.path)} is not linked to GitHub, so Workmate asks you first.` : `linked at once, and follows the rules of ${base(up?.path || into)}.`,
+      plain(into) === plain(f) ? '' : ` ${base(f)} is a repository itself, so it goes beside that.`, ' Nothing is made before you start.');
+  };
+  // stop says why nothing from GitHub can begin here on this device, whatever is chosen.
+  const stop = () => {
+    const [c, f] = at(), n = nameOf(c), up = rules();
+    return !c.gets ? tooOld(c) : !mayGet(c) ? APP ? `For a folder on ${n} you do this in the Workmate window there, or on a linked phone.` : 'On a computer that runs agents, this only goes from the Workmate window.'
+      : !into ? `${base(f)} is a repository, and Workmate has no folder around it where another one can come. Choose another folder.`
+      : heldBack(up) && !inWindow(c) ? `${base(up.path)} is not linked to GitHub, and what is in it stays on ${n}. A linked folder in it can only be made in the Workmate window on ${n}. You can choose another folder.` : '';
+  };
+  const tooOld = c => `Update ${inWindow(c) ? 'your Workmate server' : 'Workmate on ' + nameOf(c)} first.`;
+  const step = (cls, ...k) => el('div', {class: 'step hub' + cls, role: 'group', 'aria-label': 'From GitHub', tabindex: '-1'}, ...k);
+  const look1 = () => { const [c] = at(), g = get(); askHub(c, into, g.mode === 'got' ? g.repo : ''); box.show(); changed() };
+  const failed = (text, ...b) => step('', el('div', {class: 'bad halt', role: 'alert'}, sentence(text)), ops(button('Look again', look1, {class: 'b main'}), ...b, quit()));
+  const noSign = c => step('', el('b', {}, `${nameUp(c)} is not signed in to GitHub`), el('div', {}, inWindow(c) ? 'Run “gh auth login” once in a terminal, or push once with git. Then your repositories show here. Without GitHub you can start in a folder as always.' : `Do that once on ${nameOf(c)}. Then your repositories show here too. Without GitHub you can start in a folder as always.`), ops(button('Look again', look1, {class: 'b main'}), quit()));
+  // The list, or why there is none. A new repository needs it too, for its owners.
+  const list = g => {
+    const [c] = at(), x = hub?.c === c.id && hub.all;
+    if (!x) askHub(c, into);
+    if (!x || x.busy) return step('', dim(el('span', {class: 'spin'}), ' Looking on GitHub…'), ops(quit()));
+    if (!x.signed) return noSign(c);
+    if (x.problem && !(g.mode === 'new' ? x.owners : x.repos)?.length) return failed(x.problem);
+    if (g.mode === 'new') return create(g, x);
+    const says = r => { const h = hereIn(x, r.name), where = h.at && placeName(c, h.at); return [dim(r.typed ? 'not in your list' : h.coming ? `on its way to ${where} already` : h.at ? `here already, in ${where}${itself(h.at) ? '.' + OWN : ''}` : [...about(r), r.pushed && ago(r.pushed)].filter(Boolean).join(' · '))] };
+    const act = r => { const h = hereIn(x, r.name); return h.coming ? lookAt(r.name) : h.at ? goThere(r.name, h.at, {'aria-label': 'Go there: ' + r.name}) : button('Choose', () => set({mode: 'got', repo: r.name}), {'aria-label': 'Choose ' + r.name}) };
+    return step(' repos', ops(button('New repository', () => set({mode: 'new', name: (hub.text || '').includes('/') ? '' : (hub.text || '').trim()})), quit()), el('div', {}, 'Or one that you can use already, the last changed first:'),
+      ...repoList(hub, () => hub.list, {says, act, most: 6, cls: 'found'}), x.problem ? el('div', {class: 'bad sm'}, sentence(x.problem)) : '',
+      x.more ? dim('You can use more than 1000. The ones that changed last are here; type owner/name for another one.') : '', x.part ? dim(`Workmate did not look in all folders on ${nameOf(c)}, so one of these can be there already.`) : '',
+      dim('Not in the list? Type owner/name. An organisation can keep its repositories from Workmate until one of its owners approves that.'));
+  };
+  const chosen = g => {
+    const [c] = at(), k = known(), another = button('Another one', () => set({mode: 'list'}));
+    if (k.out) return noSign(c);
+    if (k.none) { askHub(c, into, g.repo); return chosen(g) }
+    if (!k.r && !k.problem) return step('', el('b', {}, g.repo), dim(el('span', {class: 'spin'}), ' Looking on GitHub…'), ops(another, quit()));
+    if (!k.r) return failed(k.problem, another);
+    const r = k.r, head = el('div', {}, el('b', {}, r.name), dim(about(r).join(' · ')));
+    if (k.at) return step('', head, el('div', {}, k.coming ? `It is on its way to ${placeName(c, k.at)} already.` : `It is in Workmate already, in ${placeName(c, k.at)}.${itself(k.at) ? OWN : ''}`), ops(k.coming ? lookAt(r.name) : goThere(r.name, k.at), another, quit()));
+    const where = el('div', {'aria-live': 'polite'}), bad = el('div', {class: 'bad', role: 'alert'}), field = el('input', {'aria-label': 'Name of the folder', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { g.as = field.value.trim(); soft() }}), label = el('label', {}, el('span', {class: 'lb'}, 'Name of the folder'), field);
+    field.value = name();
+    soft = () => { const no = wrong(); bad.textContent = no; bad.hidden = !no; if (no) label.hidden = false; where.replaceChildren(comes()); changed() };
+    label.hidden = g.as == null;
+    const out = step('', head, r.size > 500e3 ? el('div', {}, `It is ${sizeOf(r.size * 1000)}, so this can take a while.`) : '', r.old ? el('div', {}, 'It is archived on GitHub, so nobody can push to it.') : r.push ? '' : el('div', {}, 'This sign-in may only read it, so sessions cannot push to it.'), where, bad, label, ops(another, quit()));
+    soft(); return out;
+  };
+  const create = (g, x) => {
+    const [c] = at(), says = el('div', {class: 'says', 'aria-live': 'polite'}), bad = el('div', {class: 'bad', role: 'alert'}), window = inWindow(c);
+    if (!window) g.open = false;
+    if (g.owner == null) g.owner = x.owners?.[0]?.name || '';
+    const fields = repoFields(g, x.owners, () => { hold(); soft() }, !window);
+    soft = () => {
+      const no = wrong(); fields.show(); bad.textContent = no; bad.hidden = !no;
+      says.replaceChildren(el('div', {}, `Will be github.com/${g.owner || '…'}/${name() || '…'}. `, seenBy(g, x.owners, g.open)), comes(), window ? '' : dim(`You make a public one in the Workmate window on ${nameOf(c)}.`)); changed();
+    };
+    const out = step('', el('b', {}, 'A new repository on GitHub'), ...fields.rows, says, bad, ops(button('Choose an existing one', () => set({mode: 'list'})), quit()));
+    soft(); return out;
+  };
+  box.wants = () => { const g = get(); return g.mode === 'new' ? {repo: `${g.owner}/${name()}`, new: true, public: !!g.open} : {repo: known().r?.name || g.repo} };
+  box.get = get; box.into = () => get() && into || at()[1]; box.target = target;
+  box.show = () => {
+    const [c, f] = at(), g = get(); into = f ? homeFor(c, f) : ''; soft = () => {};
+    const no = g && stop(), sent = wentTo && wentTo.c === c?.id && wentTo.f === f && !g && `${wentTo.repo} is in Workmate already. The session starts in its folder, ${placeName(c, f)}.`;
+    box.replaceChildren(!g ? sent ? el('div', {class: 'back1', role: 'status'}, sent) : '' : no ? step('', el('div', {}, no), ops(quit())) : g.mode === 'got' ? chosen(g) : list(g));
+  };
+  // news draws it again, but not a field that somebody types in.
+  box.news = () => {
+    const on = document.activeElement, mine = box.contains(on), key = mine && (on.getAttribute('aria-label') || on.textContent), [c, f] = at();
+    if (mine && on.matches('input, select')) { into = f ? homeFor(c, f) : ''; return soft() }
+    box.show(); changed();
+    if (mine && !box.contains(document.activeElement)) ([...box.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent) === key) || matchMedia('(pointer:fine)').matches && box.querySelector('input') || box.querySelector('.step'))?.focus({preventScroll: true});
+  };
+  // begins opens it, and offer says in one line that an older app cannot.
+  box.begins = button('From GitHub', () => { const [c] = at(); wentTo = null; if (c.gets && mayGet(c)) hub = null; set({mode: 'list'}) });
+  box.offer = () => { const [c, f] = at(), old = !!c && !c.gets; into = f ? homeFor(c, f) : ''; box.begins.hidden = old; return old ? 'From GitHub: ' + tooOld(c).replace('U', 'u') : '' };
+  // ready says that all is chosen that a start needs.
+  box.ready = () => {
+    const g = get(); if (!g) return true;
+    if (g.mode === 'list' || stop() || wrong() || !name()) return false;
+    if (g.mode === 'new') return !!g.owner && !!hub?.all?.signed;
+    const k = known(); return !!k.r && !k.at;
+  };
+  hubNews = () => { if (box.isConnected) box.news() };
+  if (at()[1]) into = homeFor(...at());
+  return box;
+}
 function openNew() {
   // The folder that the person chose, or that of the address, or none if what is typed was for that. Else it is the first.
   const at = whereIn(view), want = at.id ? at : {id: meant().f === '' ? meant().c : '', path: ''}, mine = fresh.c ? {id: fresh.c, path: fresh.f} : want, list = places(want, mine);
@@ -2845,43 +3010,40 @@ function openNew() {
   const begins = !mine.id && !list.length && free.filter(c => !bareStop(c)); for (const c of begins || free) list.push({c, f: '', name: NOBARE + (lone() ? '' : `, on ${c.name}`)});
   const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message'});
   text.value = load('draft/new', ''); text.oninput = () => { keep('draft/new', text.value); hints.look() };
-  const hints = suggest(text, () => skillsIn(place()?.c, place()?.f));
+  const hints = suggest(text, () => skillsIn(place()?.c, area()));
   const folder = el('select', {'aria-label': 'Folder'}, ...list.map((p, i) => el('option', {value: String(i)}, p.name)));
   folder.value = String(Math.max(0, list.findIndex(p => p.c.id === mine.id && p.f === mine.path)));
   const known = el('div', {}), last = load('pick', {});
   const hint = el('div', {class: 'dim sm'});
-  const place = () => list[folder.value], here = () => { const p = place(); return p ? mayWork(p.c, p.f) : {} }, bare = !!place() && !place().f;
-  const start = () => { const p = place(); return p ? startOf(folderName(p.c, p.f)) : {} }, begin = () => modelOf(here(), start(), first) || usual(here(), last, first);
-  const first = (kind, model) => { const p = place(); return p && seatFor(p.c, p.f, spot.place, kind, model) };
+  // Where a repository from GitHub comes, the folder around that counts for the rules and the place.
+  const place = () => list[folder.value], area = () => place() && git.into(), here = () => { const p = place(); return p ? mayWork(p.c, area()) : {} }, bare = !!place() && !place().f;
+  let ruled = null; // the folder that the rules were shown for; none until the page is ready
+  const git = hubBox(() => [place()?.c, place()?.f], to => { fresh = {...fresh, c: place().c.id, f: to, get: undefined, by: true}; hold(); inPlace(openNew) }, () => ruled == null ? 0 : (unasked(), ruled !== area()) ? moved() : (showRules(), showSend()));
+  const start = () => { const p = place(); return p ? startOf(folderName(p.c, area())) : {} }, begin = () => modelOf(here(), start(), first) || usual(here(), last, first);
+  const first = (kind, model) => { const p = place(); return p && seatFor(p.c, area(), spot.place, kind, model) };
   aim = null; const THEN = 'A session can begin', why = place() ? aimAt(place().c.id, place().f, THEN) : '';
   // Once it shows a folder it stays there. What a person did here is not loaded away either.
   const stay = by => { const p = place(); if (!p) return; if (!fresh.c) fresh = {...fresh, c: p.c.id, f: p.f}; if (by) { fresh.by = true; filled.add(folder); keep('meant', {c: p.c.id, f: p.f}) } hold() };
   const showSpots = () => { spot.show(); showHint(); showRules() };
   const showHint = () => {
     const now = who.now(), pool = accounts(here()).filter(a => now.account.startsWith('auto:') ? a.kind === now.account.slice(5) : a.id === now.account);
-    const f = place() && rightsOf(place().c, place().f), asks = f && now.model && pool.length && pool.every(a => { const m = a.models?.find(m => m.id === now.model); return useOf(f, a.id, m ? realOf(m) : '') === 'ask' });
+    const f = place() && rightsOf(place().c, area()), asks = f && now.model && pool.length && pool.every(a => { const m = a.models?.find(m => m.id === now.model); return useOf(f, a.id, m ? realOf(m) : '') === 'ask' });
     hint.textContent = asks ? 'This model asks you first in this folder, once in each session.' : '';
   };
   // Who may work there, and a new folder in the one that is chosen.
   const rules = el('div', {class: 'dim sm'}), name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', onkeydown: e => e.key === 'Enter' && make.click()});
   const make = el('button', {class: 'b main', onclick: () => name.value.trim() ? attempt(async () => {
-    const {c, f} = place(), kind = gitHub.hidden ? '' : withWhat.value, called = name.value.trim();
-    const {path} = await call('POST', '/api/folders/new', {computer: c.id, folder: f, name: called});
-    if (kind) await askApp();
-    if (kind === 'github') { creating = null; choosing = {path, text: '', list: await call('GET', '/app/repos').catch(() => [])} }
-    await look(c.id, f, true); go(spotAt(kind ? 'f' : 'new', c.id, path), true);
-    if (kind === 'create') startCreate(path);
-    if (kind) document.querySelector('.repos,.step.gh')?.scrollIntoView({block: 'center'});
+    const {c, f} = place(), {path} = await call('POST', '/api/folders/new', {computer: c.id, folder: f, name: name.value.trim()});
+    await look(c.id, f, true); go(spotAt('new', c.id, path), true);
   }, make) : name.focus()}, 'Make');
-  const withWhat = el('select', {'aria-label': 'GitHub'}, el('option', {value: ''}, 'Not linked'), el('option', {value: 'github'}, 'Link a repository'), el('option', {value: 'create'}, 'Create on GitHub')), gitHub = el('label', {}, el('span', {class: 'lb'}, 'GitHub'), withWhat);
-  const making = el('div', {class: 'step', hidden: true}, el('div', {}), gitHub, el('div', {class: 'ops'}, name, make, el('button', {class: 'b', onclick: () => { making.hidden = true; more.hidden = false }}, 'Cancel')));
-  const more = el('button', {class: 'b', onclick: () => { making.hidden = false; more.hidden = true; showRules(); name.focus() }}, 'New folder');
+  const making = el('div', {class: 'step', hidden: true}, el('div', {}), el('div', {class: 'ops'}, name, make, el('button', {class: 'b', onclick: () => { making.hidden = true; showRules() }}, 'Cancel')));
+  const more = el('button', {class: 'b', onclick: () => { making.hidden = false; showRules(); name.focus() }}, 'New folder'), offer = el('div', {class: 'dim sm'}), fromWhere = el('div', {class: 'ops from'}, more, git.begins, offer);
   const showRules = () => {
-    const p = place(), f = p && rightsOf(p.c, p.f);
-    rules.replaceChildren(!f ? '' : (plain(f.path) === plain(p.f) ? 'This folder has its own rules. ' : `The rules of ${base(f.path)} count here. `) + 'May work here: ' + (accounts(allowedIn(p.c, p.f)).map(a => a.name).join(', ') || 'nobody yet') + '.');
+    const p = place(), at = area(), f = p && rightsOf(p.c, at), can = p?.c.looks && p.c.online;
+    rules.replaceChildren(!f ? '' : (plain(f.path) === plain(p.f) && !git.get() ? 'This folder has its own rules. ' : `The rules of ${base(f.path)} count here. `) + 'May work here: ' + (accounts(allowedIn(p.c, at)).map(a => a.name).join(', ') || 'nobody yet') + '.');
     making.firstChild.textContent = p ? 'A new folder in ' + p.f : '';
-    gitHub.hidden = !(APP && app && p?.c.id === me.id); withWhat.options[1].disabled = withWhat.options[2].disabled = !app?.github;
-    if (!p?.c.looks || !p.c.online) more.hidden = making.hidden = true; else if (making.hidden) more.hidden = false;
+    if (!can) making.hidden = true;
+    fromWhere.hidden = !can || !making.hidden || !!git.get(); offer.textContent = git.offer(); offer.hidden = !offer.textContent;
   };
   const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager'));
   const roleHint = el('div', {class: 'dim sm'});
@@ -2891,36 +3053,249 @@ function openNew() {
   const showUsage = showRuns = () => {
     const p = place(), {account, model} = who.now(), a = p && accounts(p.c).find(a => a.id === account);
     // A model that is off since the computer started is not in the list yet.
-    const others = bare ? accounts(here()).filter(x => isOff(x) && !x.models?.length) : p ? accounts(p.c).filter(x => isOff(x) && !x.models?.length && useOf(rightsOf(p.c, p.f), x.id, '') !== 'no') : [];
-    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []), p ? seatLine(p.c, p.f, spot.place, who) : '',
+    const others = bare ? accounts(here()).filter(x => isOff(x) && !x.models?.length) : p ? accounts(p.c).filter(x => isOff(x) && !x.models?.length && useOf(rightsOf(p.c, area()), x.id, '') !== 'no') : [];
+    known.replaceChildren(...(a && model ? modelLine(a) : account.startsWith('auto:') ? [el('div', {class: 'dim sm'}, 'The account with the most of its week left does the work.')] : []), p ? seatLine(p.c, area(), spot.place, who) : '',
       ...others.filter(x => x !== a).map(x => el('div', {class: 'other'}, el('b', {class: 'sm'}, x.name), ...modelLine(x))));
   };
-  const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !!why || !spot.place || starting.has(view); files.draw() });
+  const showSend = () => { const g = git.get(); send.disabled = !!why || !spot.place || starting.has(view) || !git.ready(); send.textContent = g ? g.mode === 'new' ? 'Create and start' : 'Get it and start' : 'Start' };
+  const spot = spotBox(() => [place()?.c, area()], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); showSend(); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); hold(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
   const files = bag('new', text, () => seeing(here(), who), () => !why && !bare && spot.place === 'direct', () => send.click());
   folder.onchange = () => {
-    const p = place(); fresh = {c: p.c.id, f: p.f, picked: fresh.picked, role: fresh.role, by: true}; stay(true);
+    const p = place(); fresh = {c: p.c.id, f: p.f, picked: fresh.picked, role: fresh.role, get: fresh.get, by: true}; stay(true);
     if (why || bare || !p.f || cannot(p.c.id, p.f, THEN)) return inPlace(openNew);
-    aimAt(p.c.id, p.f, THEN); who.move(here(), begin()); showUsage(); showSpots(); showStart();
+    aimAt(p.c.id, p.f, THEN); git.show(); moved();
   };
-  const send = el('button', {class: 'b main', onclick: () => startOnce(async () => {
+  // What went wrong with a start from GitHub stays there, beside the button.
+  const said = el('div', {class: 'bad halt', role: 'alert', hidden: true}), tell = (text, id) => { said.hidden = !text; said.replaceChildren(text, id ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('g/' + id)}, 'Look at it')) : ''); if (text && !said.isConnected) note(text, false, true) };
+  // What somebody typed after the press stays for the next one.
+  const went = (to, page, wrote) => { unsure = null; keepPick(to); if (load('draft/new', '') === wrote) { localStorage.removeItem('draft/new'); localStorage.removeItem('meant') } go(page, true) }, pageOf = r => (r.session ? 's/' : 'g/') + r.id;
+  const press = yes => startOnce(async () => {
     if (!spot.place) return;
     // Read together, because somebody can choose something else while the files go.
-    const said = text.value, p = place(), sure = () => { const no = cannot(p.c.id, p.f, THEN); if (no) throw new Error(no) }; sure();
-    const to = pick(who), all = p.f ? {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to} : {computer: p.c.id, apart: true, ...to};
-    const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: said, files: ids}) });
-    keepPick(to);
-    if (load('draft/new', '') === said) { localStorage.removeItem('draft/new'); localStorage.removeItem('meant') } go('s/' + r.id, true);
-  }, send)}, 'Start');
-  showUsage(); showSpots(); showStart();
+    const wrote = text.value, n = files.list.length, p = place(), sure = () => { const no = cannot(p.c.id, p.f, THEN); if (no) throw Object.assign(new Error(no), {told: true}) }; sure();
+    const to = pick(who);
+    if (git.get()) {
+      if (!wrote.trim() && !n) { text.focus(); return note('Write first what should be done.') }
+      const all = {computer: p.c.id, folder: git.target(), get: git.wants(), place: spot.place, role: role.value, ...to, text: wrote}; let id = ''; tell('');
+      try {
+        // The same press again, of which the answer was lost: it goes to that start if it is there.
+        const old = id = wentAs('/api/arrivals', all, files.list.map(x => fileKey(x.file))) || '', was = old && await call('GET', '/api/arrivals/' + old).catch(e => { if (e.status !== 404) throw e });
+        if (was) { keep('unsure', load('unsure', []).filter(x => x[1] !== old)); files.empty(); return went(to, pageOf({id: old, session: was.session}), wrote) }
+        id = '';
+        const goes = inWindow(p.c) && await goesOut(all, yes); went(to, pageOf(await files.send(async ids => { sure(); const q = namely('/api/arrivals', {...all, files: ids}).body; id = q.id; if (goes) await sayYes(q, 1, goes); return call('POST', '/api/arrivals', q) })), wrote);
+      } catch (e) {
+        if (e.asks) return askLocal(e.asks, low, press);
+        if (e.told) throw e; // a file did not get there, so nothing began: the line with the files says it
+        if (id && noAnswer(e)) unsure = {id, text: wrote, n, went: r => { files.empty(); went(to, pageOf(r), wrote) }};
+        tell(!id && noAnswer(e) ? 'There was no answer. Nothing began. Try it again.' : noAnswer(e) ? 'There was no answer, so it is not known whether this began. Press once more: it only begins once.' : sentence(e.message), e.arrival); said.scrollIntoView({block: 'nearest'});
+      }
+      return;
+    }
+    const all = p.f ? {computer: p.c.id, folder: p.f, place: spot.place, role: role.value, ...to} : {computer: p.c.id, apart: true, ...to};
+    const r = await files.send(ids => { sure(); return call('POST', '/api/sessions', {...all, text: wrote, files: ids}) });
+    went(to, 's/' + r.id, wrote);
+  }, send);
+  const send = el('button', {class: 'b main', onclick: () => press()}, 'Start'), low = el('div', {}, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)), lowNow = [...low.childNodes];
+  // The question is for what was chosen then.
+  const unasked = () => { if (low.firstChild !== lowNow[0]) low.replaceChildren(...lowNow) };
+  const moved = () => { ruled = area(); who.move(here(), begin()); showUsage(); showSpots(); showStart(); showSend() };
+  showUsage(); showSpots(); showStart(); showSend(); ruled = area();
   const stop = bare && why && bareStop(computer(place().c.id), THEN), n = bare && nameOf(place().c), round = bare && roundBare(place().c);
   const about = bare && !why ? el('p', {class: 'dim sm'}, `It gets a new, empty folder on ${n} and can also use the rest of ${lone() ? 'it' : 'that computer'}. The choice in Settings for how agents work there counts here too${round ? `, and so do the rules of ${round.path}, the folder around it, also where those let commands go on without a question` : ''}. Folders that you closed to an account stay closed, but a command can get around that.`) : '';
   const none = alone() && !computer(me.id).online ? 'No session can start now. The bar on top says why. This page follows by itself.' : state.computers.some(c => c.online) ? 'There is no work folder yet. On your computer, open Workmate and choose one. This page follows by itself.' : state.computers.length ? state.computers.map(c => `${c.name} is ${notThere(c)}.`).join(' ') + ' Check that the computer is on, has a connection and runs Workmate.' : 'No computer is linked yet. Install the Workmate app on a computer.';
   $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'New session')),
     el('div', {class: 'pg'}, ...(list.length && (loaded || state.computers.length) ? [el('label', {}, el('span', {class: 'lb'}, 'Folder'), folder), ...(why ? [el('div', {class: 'step', role: 'status'}, ...stop ? [stop.title ? el('b', {}, stop.title) : '', el('p', {}, stop.text), stop.open ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: stop.open}, 'Open Settings')) : ''] : [why])] :
-      bare ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known] : [rules, more, making, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, spot]), text, hints, files.row, files.input, about, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: files.open}, 'Add files'), send)] : [el('p', {}, none), free.length && state.computers.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => anew(spotAt('new', free[0].id))}, 'Start without a folder')) : ''])));
+      bare ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known] : [rules, fromWhere, making, git, el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, hint, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), roleHint, spot]), text, hints, files.row, files.input, about, said, low] : [el('p', {}, none), free.length && state.computers.length ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => anew(spotAt('new', free[0].id))}, 'Start without a folder')) : ''])));
   if (loaded) stay(fresh.by);
+  if (!why && !bare) { git.show(); showRules() }
   for (const k of ['input', 'click']) $('main').querySelector('.pg').addEventListener(k, () => stay(true));
+}
+
+// ---- A start that waits for its folder ----
+// After the press the server keeps the start, and #g/ID is the page of it, on each device.
+// It says how far it is, or what went wrong with the ways on. Once the session is there, that opens.
+const noAnswer = e => !e.status || [408, 502, 503, 504].includes(e.status);
+// goesOut asks the app what such a folder lets go to GitHub. In one that is not linked a person first
+// says yes to exactly that: yes is what they saw. If that is not so any more it throws what to ask.
+async function goesOut({folder, get}, yes) {
+  const goes = await call('GET', `/app/get?folder=${encodeURIComponent(folder)}&repo=${encodeURIComponent(get.repo)}`), key = JSON.stringify([folder, get.repo, !!get.new, !!get.public, goes.local, goes.push, goes.merge]);
+  if (goes.local && yes !== key) throw Object.assign(new Error('Read the question first.'), {asks: {key, folder, get, goes}});
+  return goes;
+}
+// sayYes gives the app the word of its own window. It takes nothing from there without that.
+const sayYes = ({id, computer, folder, get}, n, goes) => call('POST', '/app/get', {...goes, id, n, computer, folder, repo: get.repo, new: !!get.new, public: !!get.public});
+// askLocal is that question, in the place of the buttons that led to it.
+function askLocal({key, folder, get, goes}, slot, yes) {
+  const up = base(goes.local), name = [up, ...folder.slice(goes.local.length).split(/[\\/]/).filter(Boolean)].join('/'), was = [...slot.childNodes], line = t => t && el('li', {}, t);
+  const no = () => { slot.replaceChildren(...was); slot.querySelector('.b.main')?.focus() };
+  const box = el('div', {class: 'step hub asks', role: 'group', 'aria-label': 'Link only this new folder?', tabindex: '-1'}, el('b', {}, 'Link only this new folder?'), el('ul', {}, ...[
+    `${up} is not linked to GitHub. ${name} will be, to github.com/${get.repo}.`, `All that is in the new folder can go there, also what sessions in ${up} put in it.`,
+    goes.push === 'yes' ? `Agents in it may push there: without asking, as ${up} says.` : goes.push === 'ask' ? 'Agents in it may push there: after asking you.' : '',
+    goes.merge ? `Merging into the main branch of ${get.repo} was approved for good before. That counts here too.` : '', `${up} and all else in it stay as they are. This yes is only for this one folder.`].map(line).filter(Boolean)),
+    el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => { no(); yes(key) }}, 'Link this one and start'), el('button', {class: 'b', onclick: no}, 'Cancel')));
+  slot.replaceChildren(box); box.focus({preventScroll: true}); box.scrollIntoView({block: 'nearest'});
+}
+// beganAnyway goes to a start of which the answer was lost, if it turns out to be there and nobody changed the task since.
+let unsure = null; // {id, text, n, went}
+function beganAnyway() {
+  const x = unsure, session = x && state.sessions.some(s => s.id === x.id); if (!x || !session && !comings().some(y => y.id === x.id)) return false;
+  if (load('draft/new', '') !== x.text || (bags.get('new')?.length || 0) !== x.n) { unsure = null; return false }
+  x.went({id: x.id, session}); return true;
+}
+let onWay = null; // {id, key, turn, w, gone, problem, said}: the one that is open, as the server gave it last
+const wayDraft = id => 'draft/g/' + id;
+// wayKey is all that makes it worth to ask the server again.
+const wayKey = id => { const x = comings().find(x => x.id === id), c = computer(x?.computer), f = x && rightsOf(c, aroundOf(x.folder)); return JSON.stringify([x, c.online, c.gets, f?.local, f?.onlyFor]) };
+async function askWay(id) {
+  const mine = onWay?.id === id ? onWay : onWay = {id}, turn = mine.turn = (mine.turn || 0) + 1, last = () => onWay === mine && mine.turn === turn && view === 'g/' + id;
+  mine.key = wayKey(id);
+  try { const w = await call('GET', '/api/arrivals/' + id); if (!last()) return; if (w.session) return toSession(id); Object.assign(mine, {w, gone: false, problem: ''}) }
+  catch (e) { if (!last()) return; mine.gone = e.status === 404; mine.problem = mine.gone ? '' : e.status ? sentence(e.message) : 'There was no answer.' }
+  inPlace(openWay);
+}
+function seeWay(changed) {
+  const id = view.slice(2);
+  if (state.sessions.some(s => s.id === id)) return toSession(id);
+  if (changed || onWay?.id !== id) { if (onWay?.id !== id) onWay = {id}; else onWay.said = null; openWay(); askWay(id) }
+  else if (onWay.problem || !onWay.gone && onWay.key !== wayKey(id)) askWay(id);
+  else if (!document.activeElement?.closest?.('main')) openWay();
+}
+// What a person changed here and did not send goes to the message of the session, and is never lost.
+function carryWay(id) {
+  const text = load(wayDraft(id), ''), files = (bags.get('g/' + id) || []).filter(x => !x.id);
+  localStorage.removeItem(wayDraft(id)); bags.delete('g/' + id);
+  if (text && !load('draft/' + id, '')) keep('draft/' + id, text);
+  if (files.length) { const all = bags.get(id) || []; all.push(...files); bags.set(id, all); all.box?.draw() }
+  return text || files.length;
+}
+function toSession(id) { const some = carryWay(id); onWay = null; go('s/' + id, true); if (some) note('The session began. What you changed here since is in its message box.') }
+// sweepWays does the same for those that are not open, and forgets what was thrown away on another device.
+function sweepWays() {
+  for (const k of Object.keys(localStorage)) {
+    const id = k.startsWith(wayDraft('')) && k.slice(wayDraft('').length); if (!id || view === 'g/' + id) continue;
+    if (state.sessions.some(s => s.id === id)) carryWay(id); else if (!comings().some(x => x.id === id)) { localStorage.removeItem(k); bags.delete('g/' + id) }
+  }
+}
+const TROUBLE = {signin: 'Not signed in to GitHub', signon: 'An organisation wants a sign-on first', offline: 'GitHub cannot be reached', limit: 'GitHub asks to wait', missing: 'Not found on GitHub', broke: 'The connection broke', full: 'The disk is full', name: 'A file name does not fit here',
+  taken: 'The place is taken', place: 'It cannot come there', unlinked: 'The folder around it is not linked', here: 'It is in Workmate already', exists: 'The name is on GitHub already', refused: 'GitHub refused it', send: 'Not linked yet', window: 'This needs a yes in the window', stopped: 'Stopped', session: 'The session cannot start'};
+// waySteps are the steps with how far each is, by what is made and what happens now.
+function waySteps(w, c) {
+  const at = placeName(c, w.folder), m = w.made, last = w.step === 'start' || w.problem?.kind === 'session', only = w.bare || last && !m.linked;
+  const all = only ? [`Folder ${at}`] : w.get.new ? [`Folder ${at}`, `Repository ${w.get.repo}, ${w.get.public ? 'public' : 'private'}`, 'First commit sent, and the folder linked'] : [`Get ${w.get.repo}`, `Folder ${at}, linked`];
+  const now = last ? all.length : only ? 0 : {folder: 0, get: 0, create: 1, send: 2, link: all.length - 1}[w.step] ?? (!m.folder ? 0 : w.get.new && m.repo ? 2 : 1);
+  return el('ul', {class: 'go'}, ...[...all, 'Session'].map((t, i) => el('li', {class: i < now ? 'done' : i > now ? '' : w.problem ? 'bad' : c.online && w.step ? 'spin' : 'wait1'}, t)));
+}
+// wayMade says what is there after something went wrong.
+function wayMade(w, c) {
+  const m = w.made, n = nameOf(c); if (w.problem.kind === 'session') return 'The folder is there.';
+  if (w.bare) return m.folder ? 'The folder is there already.' : '';
+  if (!m.folder && !m.repo) return `Nothing was made on ${n}.`;
+  const both = !m.repo ? 'The folder is there already' + (w.get.new ? ', and it is empty.' : '.') : `The folder and ${m.sent ? 'the repository' : 'the empty repository'} are there already, and nothing is made twice.`;
+  return m.linked ? both : both + ' No session can push from here until it is linked.';
+}
+function openWay() {
+  const id = view.slice(2), {w, gone, problem, said} = onWay, dim = (...t) => el('div', {class: 'dim sm'}, ...t), ops = (...b) => el('div', {class: 'ops'}, ...b), top = el('div', {class: 'head'}, back(), el('h2', {}, 'New session'));
+  const page = (...k) => $('main').replaceChildren(top, el('div', {class: 'pg'}, ...k));
+  const copy = t => el('button', {class: 'b', onclick: () => { if (copyText(t())) note('Copied.') }}, 'Copy the task');
+  const text = el('textarea', {placeholder: 'What should be done?', 'aria-label': 'Message'}); text.value = load(wayDraft(id), w?.text || '');
+  hubNews = () => {};
+  if (gone || !w) {
+    text.readOnly = true;
+    return page(el('p', {role: 'status'}, gone ? 'This start is not there any more. Somebody threw it away.' : problem || 'Loading…'), text.value ? text : '',
+      gone || problem ? ops(problem ? el('button', {class: 'b main', onclick: () => askWay(id)}, 'Look again') : el('button', {class: 'b main', onclick: () => go('new')}, 'New session'), text.value ? copy(() => text.value) : '') : '');
+  }
+  const c = sites().find(c => c.id === w.computer) || {...computer(w.computer), id: w.computer}, n = nameOf(c), away = !c.online, lost = !!c.removed, may = mayGet(c), kind = w.problem?.kind || '', last = kind === 'session', around = last ? w.folder : aroundOf(w.folder);
+  // Only what waits for a person can be changed, by who may do that, and with the computer there.
+  const form = !!w.problem && may && !away, other = form && !!fresh.other && w.ways.includes('other');
+  // What another device chose since counts, but for a choice of a repository that is still open here.
+  if (fresh.n !== w.n) fresh = {n: w.n, c: c.id, f: fresh.other && fresh.f || around, other: fresh.other, get: fresh.get, to: w.place, toIn: around, role: w.role || ''};
+  const list = other ? places({id: c.id, path: fresh.f}).filter(p => p.c.id === c.id && p.f) : [{c, f: around, name: placeName(c, around)}], folder = placeSelect('Folder', list);
+  folder.disabled = !other; folder.value = String(Math.max(0, list.findIndex(p => p.f === fresh.f)));
+  const place = () => list[folder.value], area = () => other ? git.into() || place().f : around, here = () => mayWork(c, area());
+  let ruled = null;
+  const git = hubBox(() => [c, place()?.f], to => { fresh = {...fresh, f: to, get: {mode: 'list'}}; hold(); inPlace(openWay) }, () => ruled == null ? 0 : (unasked(), ruled !== area()) ? moved() : show(),
+    {way: w, there: (repo, b) => press('there', b, '', repo), cancel: () => { fresh = {...fresh, other: false, get: undefined, f: around, toIn: around}; hold(); inPlace(openWay) }});
+  const first = (kind, model) => seatFor(c, area(), spot.place, kind, model), begin = {account: w.account, model: w.model, effort: w.effort};
+  const rules = dim(), known = el('div', {}), role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager')); role.value = fresh.role ?? w.role ?? '';
+  role.onchange = () => { fresh.role = role.value; hold() };
+  const showRules = () => { const f = rightsOf(c, area()); rules.replaceChildren(f ? `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(c, area())).map(a => a.name).join(', ') || 'nobody yet'}.` : '') };
+  const buttons = [], show = () => {
+    const off = starting.has(view), {account} = who.now(), a = accounts(c).find(a => a.id === account);
+    known.replaceChildren(...(a ? modelLine(a) : account.startsWith('auto:') ? [dim('The account with the most of its week left does the work.')] : []), seatLine(c, area(), spot.place, who)); showRules();
+    for (const [b, how] of buttons) b.disabled = off || how === 'other' && !git.ready() || !['stop', 'leave'].includes(how) && !spot.place;
+    if (other) send.textContent = git.get()?.mode === 'new' ? 'Create and start' : 'Get it and start';
+  };
+  const spot = form && spotBox(() => [c, area()], () => who.now().account, () => { if (who.again()) return spot.show(); show(); files.draw() });
+  const who = form && picker(here(), begin, () => { fresh.picked = who.picked(); hold(); filled.add(who); spot.show(); show() }, first, {picked: fresh.picked || {...begin, by: true, kind: kindOf(here(), w.account)}});
+  // The place that was chosen goes along to another folder.
+  const moved = () => { fresh.toIn = ruled = area(); hold(); who.move(here(), who.now()); spot.show(); show() };
+  folder.onchange = () => { fresh = {...fresh, f: place().f}; hold(); git.show(); moved() };
+  const hints = suggest(text, () => skillsIn(c, area()));
+  text.readOnly = !form; if (!form) text.value = w.text;
+  text.oninput = () => { if (text.value === w.text) localStorage.removeItem(wayDraft(id)); else keep(wayDraft(id), text.value); hints.look() };
+  // The files are at the server already. What a person adds or takes off here goes along with the next press.
+  const key = 'g/' + id, held = bags.get(key), theirs = () => w.files?.map(f => ({id: f.id, file: {name: f.name, size: f.size, type: f.type}, url: f.type ? `/api/sessions/${id}/files/${f.id}` : ''})) || [];
+  if (form && (!held || onWay.filed !== w.n && !held.mine)) { const all = held || []; all.splice(0, all.length, ...theirs(), ...all.filter(x => !x.id)); bags.set(key, all) } // the same list, because files of it can be on their way
+  onWay.filed = w.n;
+  const files = form && bag(key, text, () => seeing(here(), who), () => false, () => onWay.repo && send ? press('there', send, '', onWay.repo) : buttons.find(([, how]) => how === onWay.how)?.[0].click());
+  // repo is another one that is in Workmate already, to go there.
+  const press = (how, b, yes, repo) => startOnce(async () => {
+    const says = !['stop', 'leave'].includes(how), mine = onWay, wrote = text.value; mine.said = null; mine.how = how; mine.repo = repo;
+    if (says && !wrote.trim() && !files.list.length) { text.focus(); return note('Write first what should be done.') }
+    if (repo && !spot.place) return note('Choose first where the session works: below, under Kind of session.');
+    if (how === 'leave' && !confirm(leaves())) return;
+    const to = {id, computer: c.id, folder: how === 'other' ? git.target() : w.folder, get: how === 'other' ? git.wants() : repo ? {repo} : w.get}; let goes = null;
+    const start = says && {...to, place: spot.place, role: role.value, ...pick(who), text: wrote}; // read now, because files can take minutes
+    const say = async ids => {
+      if (goes) await sayYes(to, w.n + 1, goes);
+      return call('POST', '/api/arrivals/' + id, {n: w.n, do: how, ...(says && {start: {...start, files: ids}})});
+    };
+    try {
+      if (inWindow(c) && (how === 'other' || how === 'again' && !w.bare && !last)) goes = await goesOut(to, yes);
+      const r = says ? await files.send(say) : await say();
+      // What somebody typed or added after the press stays here, and goes along to the session.
+      if (how === 'leave' || says && load(wayDraft(id), wrote) === wrote) localStorage.removeItem(wayDraft(id));
+      if (how === 'leave' || says && !files.list.length) bags.delete(key); else if (says) files.list.mine = false;
+      if (how === 'leave' || says && view === 'g/' + id) { fresh = {}; hold() }
+      if (how === 'leave') { onWay = null; go('', true); return note('It is thrown away.') }
+      if (r.session) return toSession(id);
+    } catch (e) {
+      if (e.asks) return askLocal(e.asks, b.closest('.slot'), key => press(how, b, key));
+      if (e.status === 404) mine.gone = true;
+      else if (e.told) { if (!e.shown) note(e.message, false, e.holds) } // a file did not get there, so nothing was done
+      else mine.said = {text: noAnswer(e) ? 'There was no answer, so it is not known whether that was done. This is how it is now.' : sentence(e.message) + (e.status === 409 && !e.arrival ? ' This is how it is now.' : ''), id: e.arrival};
+    }
+    if (onWay === mine && view === 'g/' + id) await askWay(id);
+    if (repo && mine.said) $('main').querySelector('.pg > .halt')?.scrollIntoView({block: 'nearest'}); // the press was far above it
+  }, b).then(() => { if (form && b.isConnected) show() });
+  const way = (how, name, main) => { const b = el('button', {class: main ? 'b main' : 'b', onclick: () => how === 'choose' ? again() : press(how, b)}, name); if (how !== 'choose') buttons.push([b, how]); return b };
+  const again = () => { hub = null; const [owner, called] = w.get.repo.split('/'); fresh = {...fresh, other: true, f: around, get: w.get.new ? {mode: 'new', owner, name: called, open: !!w.get.public} : {mode: 'list'}}; hold(); inPlace(openWay); $('main').querySelector('.hub')?.focus() };
+  // leaves is what goes and what stays, before a person throws it away. The app only takes a new folder
+  // that is not linked yet and in which nobody did anything. A clone, and one that was there, always stay.
+  const at = `The folder ${placeName(c, w.folder)}`, stays = w.made.linked ? `${at} stays, linked to github.com/${w.get.repo}.` : !w.made.folder ? last && `${at} stays as it is.` : !w.get.new ? `${at} stays, with ${w.get.repo} in it.` : lost ? `${at} stays on that computer.` : `${at} was made for this. It goes if nothing else is in it. Else it stays.`;
+  const leaves = () => ['Throw this start away?', `The task${w.files?.length ? ' and its files go' : ' goes'}.`, stays, w.made.repo ? `github.com/${w.get.repo} stays on GitHub. You can delete it there yourself.` : ''].filter(Boolean).join('\n\n');
+  const ways = w.ways.filter(x => may && !(lost && x !== 'leave') && !(away && !['stop', 'leave'].includes(x)) && !(x === 'again' && w.window && !inWindow(c)));
+  const NAMES = {there: 'Go there', again: 'Try again', other: 'Choose another', bare: 'Start without GitHub', stop: 'Stop', leave: 'Throw away'}, order = Object.keys(NAMES).filter(x => ways.includes(x) && !(last && x === 'again'));
+  const send = other ? way('other', 'Get it and start', true) : last && form ? way('again', 'Start', true) : null;
+  const step = () => {
+    const p = w.problem, stops = w.step === 'stop', making = w.get.new && !w.bare, until = p?.until && p.until > Date.now() && new Date(p.until).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    const title = p ? TROUBLE[kind] || 'It did not go on' : lost ? 'The computer is not linked any more' : away ? `Waits for ${n}` : stops ? 'Stopping…' : w.step === 'start' ? 'Starting the session' : `${making ? 'Making' : 'Getting'} ${w.get.repo}`;
+    const main = order.find(x => x !== 'leave' && x !== 'stop');
+    return el('div', {class: 'step hub', role: p ? 'alert' : 'status', tabindex: '-1'}, el('b', {class: p ? 'bad' : ''}, title), p ? el('div', {}, sentence(p.text), until ? ` GitHub takes requests again from ${until}.` : '') : '', p ? el('div', {}, wayMade(w, c)) : '',
+      waySteps(w, c),
+      lost ? el('div', {}, 'So this cannot go on. Copy the task, and throw this away when you do not need it.') : away ? el('div', {}, p ? `${nameUp(c)} is ${notThere(c)}. When it is back you can go on here.` : `${nameUp(c)} is ${notThere(c)}. This goes on by itself when it is back.`) : p ? form ? el('div', {}, last ? 'You can choose another account or model below, and start.' : 'Your task is still in the box below.') : '' : stops ? '' : dim('You can leave this page. It goes on, and the session starts when this is ready.'),
+      p && w.window && w.ways.includes('again') && may && !away && !inWindow(c) ? el('div', {}, `To try it again, go to the Workmate window on ${n}.`) : '', may ? '' : dim(`This can be changed in the Workmate window on ${n}, or on a linked phone.`),
+      order.length || lost ? el('div', {class: 'slot'}, ops(...order.map(x => way(x === 'other' ? 'choose' : x, NAMES[x], x === main)), lost ? copy(() => text.value) : '')) : '');
+  };
+  const low = el('div', {class: 'slot'}, ops(form ? el('button', {class: 'b', onclick: files.open}, 'Add files') : '', send || '')), lowNow = [...low.childNodes];
+  const unasked = () => { if (low.firstChild !== lowNow[0]) low.replaceChildren(...lowNow) };
+  const m = modelsOf(c, w.account).find(m => m.id === w.model), told = said || problem && {text: problem};
+  const alert = told ? el('div', {class: 'bad halt', role: 'alert'}, told.text, told.id ? ops(el('button', {class: 'b', onclick: () => go('g/' + told.id)}, 'Look at it')) : '') : '';
+  page(el('label', {}, el('span', {class: 'lb'}, 'Folder'), folder), form ? rules : '', other ? git : step(), other ? '' : alert,
+    ...form ? [el('div', {}, el('span', {class: 'lb'}, 'Model'), who), known, el('label', {}, el('span', {class: 'lb'}, 'Kind of session'), role), spot, text, hints, files.row, files.input, other ? alert : '', low]
+      : [el('div', {}, el('span', {class: 'lb'}, 'Model'), el('div', {}, [m?.name || w.model, w.effort].filter(Boolean).join(' · '))), text, ...added(w.files || [], id)]);
+  if (form) { if (other) git.show(); ruled = area(); spot.show(); show() }
 }
 
 // ---- A new coordinator ----
@@ -3144,7 +3519,11 @@ function vpnCard(act) {
 // possible there. Not linked is the ordinary state, so that is a line and never a
 // button. What is in the folder comes in is, the folder around it whose rules
 // count in from, and the one whose repositories it gets in up.
-function withGitHub(x, f, change, is, from, up) {
+function withGitHub(x, f, ...more) {
+  const why = f.local && f.onlyFor && el('div', {class: 'dim sm', role: 'status'}, `This folder was linked to ${f.onlyFor} only, because the one around it is not linked to GitHub. It is closed again: somebody unlinked it, or what is here is not the same folder any more. Look at what is in it before you link it again.`), all = linksAt(x, f, ...more);
+  return why ? [...all.slice(0, 1), why, ...all.slice(1)] : all;
+}
+function linksAt(x, f, change, is, from, up) {
   const here = APP && app && x.id === me.id, now = here && app.repos?.[f.path] || {}, repos = f.repos || [], list = rulesOn(x), names = l => l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0];
   const dim = t => el('div', {class: 'dim sm'}, t), line = (title, ...t) => el('div', {}, el('b', {}, title), ...t.filter(Boolean).map(dim)), ops = (...b) => b.some(Boolean) ? el('div', {class: 'ops'}, ...b.filter(Boolean)) : '';
   const button = (text, onclick, more) => el('button', {class: 'b', onclick, ...more}, text), open = path => button('Open ' + base(path), () => go(spotAt('f', x.id, path)));
@@ -3281,6 +3660,19 @@ function sendingStep(s, path) {
   const steps = [['commit', 'Commit on this computer'], ['create', 'Repository on GitHub'], ['send', 'Sending']], at = steps.findIndex(([k]) => k === s.step);
   return el('div', {class: 'step gh', role: 'status'}, el('b', {class: 'halt'}, s.repo), el('ul', {class: 'go'}, ...steps.map(([, t], i) => el('li', {class: i < at ? 'done' : i === at ? 'spin' : ''}, t))), el('div', {class: 'dim sm'}, 'You can leave this page. It goes on. Until it is done, no session can push from here.'));
 }
+// repoFields are the owner and the name of a new repository, and who can see it. m has what
+// was chosen, and sum hears of each change.
+const fitName = m => (m.name || '').trim().replace(/[^A-Za-z0-9_.-]+/g, '-'), badRepo = name => !/[^.]/.test(name) || /\.git$/i.test(name) || name.length > 100;
+const seenBy = (m, owners, open) => open ? el('span', {class: 'bad'}, 'Everybody on the internet can see it, with the name and email address in the commits.') : (owners?.find(o => o.name === m.owner)?.org ?? m.typed) ? 'Only who the organisation lets in can see it.' : 'Only you and who you invite can see it.';
+function repoFields(m, owners, sum, noPublic) {
+  const typed = el('input', {'aria-label': 'Name of the owner', placeholder: 'Name of the owner', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', hidden: !m.typed, oninput: () => { m.owner = typed.value.trim(); sum() }}); typed.value = m.typed ? m.owner : '';
+  const owner = el('select', {'aria-label': 'Owner', onchange: () => { m.typed = !owner.value; m.owner = owner.value; typed.hidden = !m.typed; typed.value = ''; if (m.typed) typed.focus(); sum() }}, ...(owners || []).map(o => el('option', {value: o.name}, `${o.name} (${o.org ? 'organisation' : 'your own account'})`)), el('option', {value: ''}, 'Another owner…'));
+  owner.value = m.typed ? '' : m.owner;
+  const name = el('input', {'aria-label': 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { m.name = name.value; sum() }}); name.value = m.name || '';
+  const who = el('div', {class: 'ops', role: 'group', 'aria-label': 'Who can see it'}, ...[[false, 'Private'], [true, 'Public']].map(([o, t]) => el('button', {class: 'b', disabled: o && !!noPublic, onclick: () => { m.open = o; sum() }}, t)));
+  return {show: () => [...who.children].forEach((b, i) => b.setAttribute('aria-pressed', String(!!i === !!m.open))),
+    rows: [el('div', {class: 'pair'}, el('div', {}, el('label', {}, el('span', {class: 'lb'}, 'Owner'), owner), typed), el('label', {}, el('span', {class: 'lb'}, 'Name'), name)), el('div', {}, el('span', {class: 'lb'}, 'Who can see it'), who)]};
+}
 function createStep() {
   const m = creating, got = m.got, into = m.into, dim = (...t) => el('div', {class: 'dim sm'}, ...t), cancel = el('button', {class: 'b', onclick: () => { creating = null; redraw() }}, 'Cancel');
   const box = (...k) => el('div', {class: 'step gh', role: 'group', 'aria-label': into ? 'Send to GitHub' : 'Create on GitHub'}, el('div', {class: 'halt'}, el('b', {}, into ? `Send this folder to ${into}` : 'Create a repository on GitHub'), into && got ? el('div', {}, 'Nothing is in it yet, so what is here can go there.') : ''), ...k);
@@ -3289,13 +3681,8 @@ function createStep() {
   const things = got.things || [], ticked = t => !t.never && (m.chose.get(t.name) ?? !t.off), rows = [];
   // What is in a folder without a tick stays with it, so it is not a choice then.
   const shown = t => things.every(u => u === t || !u.dir || !t.name.startsWith(u.name + '/') || ticked(u)), take = () => things.filter(t => shown(t) && ticked(t));
-  const fit = () => m.name.trim().replace(/[^A-Za-z0-9_.-]+/g, '-'), org = () => got.owners?.find(o => o.name === m.owner)?.org ?? m.typed;
+  const fit = () => fitName(m), fields = repoFields(m, got.owners, () => sum());
   const says = el('div', {'aria-live': 'polite'}), total = el('div', {'aria-live': 'polite'}), said = el('div', {class: 'bad halt', role: 'alert', hidden: !m.said}, sentence(m.said));
-  const typed = el('input', {'aria-label': 'Name of the owner', placeholder: 'Name of the owner', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', hidden: !m.typed, oninput: () => { m.owner = typed.value.trim(); sum() }}); typed.value = m.typed ? m.owner : '';
-  const owner = el('select', {'aria-label': 'Owner', onchange: () => { m.typed = !owner.value; m.owner = owner.value; typed.hidden = !m.typed; typed.value = ''; if (m.typed) typed.focus(); sum() }}, ...(got.owners || []).map(o => el('option', {value: o.name}, `${o.name} (${o.org ? 'organisation' : 'your own account'})`)), el('option', {value: ''}, 'Another owner…'));
-  owner.value = m.typed ? '' : m.owner;
-  const name = el('input', {'aria-label': 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { m.name = name.value; sum() }}); name.value = m.name;
-  const who = el('div', {class: 'ops', role: 'group', 'aria-label': 'Who can see it'}, ...[[false, 'Private'], [true, 'Public']].map(([o, t]) => el('button', {class: 'b', onclick: () => { m.open = o; sum() }}, t)));
   const send = el('button', {class: 'b main', onclick: () => attempt(async () => {
     m.said = '';
     try { await call('POST', '/app/folder/publish', {path: m.path, mark: got.mark, take: take().map(t => t.name), anyway: !!m.anyway, ...(into ? {into, public: !!got.public} : {owner: m.owner, name: fit(), public: m.open})}) }
@@ -3308,22 +3695,37 @@ function createStep() {
     rows.push([li, t]); return li;
   };
   const sum = () => {
-    [...who.children].forEach((b, i) => b.setAttribute('aria-pressed', String(!!i === m.open)));
+    fields.show();
     for (const [li, t] of rows) li.hidden = !shown(t);
     const all = take(), files = all.reduce((n, t) => n + (t.files || 0), 0), open = into ? got.public : m.open;
-    says.replaceChildren(dim(into ? '' : `Will be github.com/${m.owner || '…'}/${fit() || '…'}. `, open ? el('span', {class: 'bad'}, 'Everybody on the internet can see it, with the name and email address in the commits.') : org() ? 'Only who the organisation lets in can see it.' : 'Only you and who you invite can see it.'));
+    says.replaceChildren(dim(into ? '' : `Will be github.com/${m.owner || '…'}/${fit() || '…'}. `, seenBy(m, got.owners, open)));
     total.textContent = got.git ? `Goes there: branch ${got.branch}, ${many(got.commits, 'commit')}, ${sizeOf(got.bytes || 0)}.` : files ? `Goes there: ${amount(files)}, ${sizeOf(all.reduce((n, t) => n + (t.bytes || 0), 0))}, as one commit.` : things.length ? 'Nothing has a tick, so no file goes there: only one empty commit.' : 'The folder is empty, so the repository begins empty too, with one commit.';
-    send.textContent = into ? 'Send' : files || got.git ? 'Create and send' : 'Create'; send.disabled = !into && (!m.owner || !/[^.]/.test(fit()) || /\.git$/i.test(fit())) || !!got.secrets?.length && !m.anyway;
+    send.textContent = into ? 'Send' : files || got.git ? 'Create and send' : 'Create'; send.disabled = !into && (!m.owner || badRepo(fit())) || !!got.secrets?.length && !m.anyway;
   };
   const stays = [got.others && ['Other branches', got.others], got.loose && ['Files that are in no commit', got.loose]].filter(Boolean), anyway = el('input', {type: 'checkbox', onchange: () => { m.anyway = anyway.checked; sum() }}); anyway.checked = !!m.anyway;
-  const out = box(into ? '' : el('div', {class: 'pair'}, el('div', {}, el('label', {}, el('span', {class: 'lb'}, 'Owner'), owner), typed), el('label', {}, el('span', {class: 'lb'}, 'Name'), name)),
-    into ? '' : el('div', {}, el('span', {class: 'lb'}, 'Who can see it'), who), says, total,
+  const out = box(...(into ? [] : fields.rows), says, total,
     things.length ? el('ul', {class: 'what ticks'}, ...things.map(row)) : '',
     stays.length ? el('div', {}, el('b', {}, 'Stays here'), el('ul', {class: 'what'}, ...stays.map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, String(n))))), got.loose && got.skipped ? dim(notRead(got.skipped)) : '') : '',
     got.big?.length ? dim(`GitHub takes these, and advises against files this large: ${got.big.join(', ')}.`) : '',
     got.secrets?.length ? el('div', {class: 'lost'}, `${got.secrets.join(', ')}${got.more ? ` and ${got.more} more` : ''}: in a commit, and it looks like a sign-in or a key. Whoever can see the repository can read it there, also if it was deleted later.`, el('label', {class: 'tick'}, anyway, el('span', {}, 'Send it anyway'))) : '',
     things.length ? dim('What has no tick stays here, and its name goes in .gitignore, which goes along. Workmate goes by names and sizes; it does not read the files.') : got.git ? dim('Workmate goes by names and sizes; it does not read the files.') : '', said, el('div', {class: 'ops'}, send, cancel));
   sum(); return out;
+}
+// repoList is a list of repositories with a field to search in, or to type a name that is not
+// in it. mine keeps what is typed, says gives the lines under a name and act its button.
+const TYPED = /^[\w.-]{1,100}\/[\w.-]{1,100}$/, aboutRepo = r => [r.private ? 'private' : 'public', r.old && 'archived', r.fork && 'fork', r.about].filter(Boolean);
+function repoList(mine, list, {says, act, most = 8, cls = 'in', none = 'Nothing found.'}) {
+  const found = el('div', {class: cls}), text = el('input', {type: 'search', 'aria-label': 'Repository', placeholder: 'Search, or type owner/name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { mine.text = text.value; show() }});
+  text.value = mine.text || '';
+  const row = r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), ...says(r)), act(r));
+  const show = () => {
+    const typed = text.value.trim(), q = typed.toLowerCase(), hits = list().filter(r => !q || r.name.toLowerCase().includes(q) || (r.about || '').toLowerCase().includes(q));
+    const other = TYPED.test(typed) && !mine.list.some(r => r.name.toLowerCase() === q);
+    found.replaceChildren(...hits.slice(0, most).map(row), other ? row({name: typed, typed: true}) : '',
+      hits.length > most ? el('p', {class: 'dim sm'}, `And ${hits.length - most} more. Type a part of the name.`) : hits.length || other || !none ? '' : el('p', {class: 'dim sm'}, none));
+  };
+  show();
+  return [text, found];
 }
 // chooser lists the repositories of the person on GitHub, to link one. A folder
 // that has git gets one that it goes with; another one gets a clone in it.
@@ -3334,9 +3736,7 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
     const list = await call('GET', '/app/repos');
     creating = unlinking = nowLinked = null; choosing = {path: f.path, text: '', list}; redraw(); document.querySelector('.repos input')?.focus();
   }, e.currentTarget)}, called), create ? el('button', {class: 'b', disabled: !app.github, onclick: () => startCreate(f.path)}, 'Create on GitHub') : '', ...more.filter(Boolean)), app.github ? null : el('div', {class: 'step gh nosign'}, el('div', {}, 'Sign in to GitHub on this computer first: run "gh auth login" once, or push once with git.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: lookAgain}, 'Look again'))));
-  const mine = choosing, found = el('div', {class: 'in'});
-  const text = el('input', {type: 'search', 'aria-label': 'Repository', placeholder: 'Search, or type owner/name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', oninput: () => { mine.text = text.value; show() }});
-  text.value = mine.text;
+  const mine = choosing;
   const goes = name => e => attempt(async () => {
     const {fit} = await call('POST', '/app/folder/link', {path: f.path, repo: name});
     if (fit === 'empty') return startCreate(f.path, name);
@@ -3346,18 +3746,11 @@ function chooser(f, change, {git, create, text: called = 'Link a repository', fi
   const add = name => git ? goes(name) : e => { choosing = null; change(f.path, '', 'repo', 'yes', {repo: name})(e) }, link = name => el('button', {class: 'b', onclick: add(name), 'aria-label': 'Link ' + name}, 'Link');
   // Its clone can be there from before, unlinked by itself. Linking takes that off.
   const shutHere = name => !git && app.folders.some(y => y.local && plain(y.path) === plain(join(f.path, name.slice(name.indexOf('/') + 1)))) ? el('div', {class: 'dim sm'}, 'Its folder here was unlinked by itself. This links that again too.') : '';
-  const show = () => {
-    const q = text.value.trim().toLowerCase(), left = mine.list.filter(r => !f.repos?.some(x => x.toLowerCase() === r.name.toLowerCase()));
-    const hits = left.filter(r => !q || r.name.toLowerCase().includes(q) || (r.about || '').toLowerCase().includes(q)), typed = text.value.trim();
-    const other = /^[\w.-]+\/[\w.-]+$/.test(typed) && !mine.list.some(r => r.name.toLowerCase() === q);
-    found.replaceChildren(...hits.slice(0, 8).map(r => el('div', {class: 'repo'}, el('div', {}, el('b', {}, r.name), el('div', {class: 'dim sm'}, [r.private ? 'private' : 'public', r.old && 'archived', r.about].filter(Boolean).join(' · ')), shutHere(r.name)), link(r.name))),
-      other ? el('div', {class: 'repo'}, el('div', {}, el('b', {}, typed), el('div', {class: 'dim sm'}, 'not in your list'), shutHere(typed)), link(typed)) : '',
-      hits.length > 8 ? el('p', {class: 'dim sm'}, `And ${hits.length - 8} more. Type a part of the name.`) : hits.length || other ? '' : el('p', {class: 'dim sm'}, 'Nothing found.'));
-  };
-  show();
+  const found = repoList(mine, () => mine.list.filter(r => !f.repos?.some(x => x.toLowerCase() === r.name.toLowerCase())),
+    {says: r => [el('div', {class: 'dim sm'}, r.typed ? 'not in your list' : aboutRepo({...r, fork: false}).join(' · ')), shutHere(r.name)], act: r => link(r.name)});
   return el('div', {class: 'repos'}, el('div', {class: 'dim sm'}, git ? 'For the repository that this folder came from, or an empty one. No file and no branch here changes.' : 'It comes in a folder of its own in this one. The files that are here stay as they are, and do not go to GitHub.' + (f.local ? ' The folder itself is linked again too, so other work in it can go to GitHub as its rules allow.' : '')),
     mine.other ? el('div', {class: 'lost', role: 'alert'}, el('b', {}, `${mine.other} holds other work`), el('div', {}, 'It has no commit in common with this folder, and Workmate does not mix them. Nothing changed. Link it in the folder around this one, where it gets a folder of its own, or create a new repository.')) : '',
-    text, found, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { choosing = null; redraw() }}, 'Cancel')));
+    ...found, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { choosing = null; redraw() }}, 'Cancel')));
 }
 // sandboxCard is about the sandbox of this computer, with the sign-in of each
 // account there and the VPN. It is folded, because the sandbox is an option, and
@@ -4250,7 +4643,7 @@ function draw() {
   if (changed && PHONE.matches && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() }
   if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
-  view = v; if (changed) { known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
+  view = v; if (changed) { hub = wentTo = null; known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
   if (changed) arrive();
   if ((returns || !begun) && !SUBS.test(v)) unstamp();
   begun = true;
@@ -4264,7 +4657,9 @@ function draw() {
   if (changed && was) { if (!was.of) refreshKept(was.id); ses = null }
   if (from && v.startsWith('t/')) focusOn(from);
   if (v.startsWith('s/')) { if (!changed) drawHead(); else if (subIn(v)) openSub(idIn(v), subIn(v), back); else openSession(idIn(v), back, from) }
+  else if ((v === 'new' || v.startsWith('new/')) && beganAnyway()) return;
   else if (v === 'new' || v.startsWith('new/')) { if (changed || !document.activeElement?.closest?.('main')) openNew(); else if (turned()) inPlace(openNew); else showRuns() }
+  else if (v.startsWith('g/')) seeWay(changed);
   else if (v.startsWith('c/')) { if (changed || !document.activeElement?.closest?.('main')) openLead(); else if (turned()) inPlace(openLead) }
   else if (v === 'archived') openPast(changed);
   else if (v === 'notes') openNotes();
@@ -4327,12 +4722,14 @@ const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // starts from the message itself: timers of a hidden page can wait a minute.
 const knew = new Map; // the last need of each session: its step, and which wait of its desktop
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
-function needs(rows) {
-  const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= rows === state.sessions;
-  for (const s of rows) {
+function needs(rows, all) {
+  const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= !!all;
+  // A start that cannot go on needs somebody too, but not where a person stopped it.
+  const stuck = all ? comings().map(x => ({id: 'g/' + x.id, last: 0, need: x.problem && x.problem.kind !== 'stopped' ? {kind: 'stuck', seq: x.n} : undefined})) : [];
+  for (const s of [...rows, ...stuck]) {
     // A desktop can wait more than once in one step. An older server does not number that.
     const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
-    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!(ses?.id === s.id && atHand())) fresh.push(s.need.kind) }
+    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!((ses?.id === s.id || view === s.id) && atHand())) fresh.push(s.need.kind) }
     // Of a session at work the last step can still turn out to need somebody.
     else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0});
   }
@@ -4482,13 +4879,13 @@ const on = {
     // What went from a disk or came back changes what is in the folders around it.
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
     if (disks(state) !== disks(s)) asked.clear();
-    state = s; keep('state', s); needs(s.sessions);
+    state = s; keep('state', s); needs(s.sessions, true);
     // The rules can change on another device too.
     const rules = JSON.stringify(computer(me.id).rights); if (APP && (rules !== rulesSeen || alone() && !view)) { rulesSeen = rules; askApp() }
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
-    keep('kept', ids.filter(known));
+    keep('kept', ids.filter(known)); sweepWays();
     drawUpdate();
     if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks() }
   },
@@ -4571,7 +4968,7 @@ document.addEventListener('visibilitychange', wake); addEventListener('online', 
 setInterval(() => { if (looks() && online && Date.now() - heard > 25000) { setOnline(false); connect() } }, 5000);
 
 // mayHere says that the page tells who may do something, which goes by this device and this computer too.
-const mayHere = () => /^(new|s\/)/.test(view || '');
+const mayHere = () => /^(new|[gs]\/)/.test(view || '');
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
   try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
@@ -4626,7 +5023,7 @@ const kept = t => !t.value || load('draft/' + (ses ? ses.id : view), '') === t.v
 function using() {
   for (const f of filled) if (!f.isConnected) filled.delete(f);
   const at = document.activeElement, field = at?.matches?.('input,textarea,select,[contenteditable]');
-  return filled.size > 0 || !!field && !!(at.value || matchMedia('(pointer:coarse)').matches && !document.hidden) || [...bags.values()].some(l => l.length)
+  return filled.size > 0 || !!field && !!(at.value || matchMedia('(pointer:coarse)').matches && !document.hidden) || [...bags.values()].some(l => l.mine || l.some(x => !x.id)) // one with an ID is at the server
     || ![...document.querySelectorAll('.cmp textarea')].every(kept) || !!ses?.who?.touched;
 }
 function calm() {
@@ -4634,7 +5031,7 @@ function calm() {
 }
 // showNewer says that a newer page waits for what somebody has here, and what is lost by not waiting.
 function showNewer() {
-  const box = $('newer'), all = [...bags.values()], files = all.reduce((n, l) => n + l.length, 0);
+  const box = $('newer'), all = [...bags.values()], files = all.reduce((n, l) => n + l.filter(x => !x.id).length, 0);
   box.hidden = !newest || JSON.parse(sessionStorage.getItem('renewed') || '[]')[0] === newest || !using() || all.some(l => l.stop || l.busy); if (box.hidden) return;
   // A form keeps what is chosen in it, but not a name for a new folder.
   const left = [...document.querySelectorAll('.cmp textarea')].every(kept), field = isForm(view) ? 'input' : 'input, textarea, select';

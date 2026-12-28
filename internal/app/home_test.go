@@ -967,3 +967,26 @@ func TestOnlyWholeNamesCount(t *testing.T) {
 		}
 	}
 }
+
+// That a private session may go to an outside model is a yes too, so it is not for who
+// has the mouse. Any other message goes on.
+func TestTheWindowLetsNothingPrivateOutWhileAnAgentHasTheMouse(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{Ask: true})
+	a.SetHome(HomeHere, "")
+	goes(t, a)
+	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
+	say := func(share bool) (int, string) {
+		return inWindow(a, "POST", "/api/sessions/nosuch/messages", map[string]any{"text": "x", "account": "default", "share": share}, nil)
+	}
+	a.guard(1)
+	if code, why := say(true); code != 403 || strings.TrimSpace(why) != whyGuarded {
+		t.Errorf("with the mouse: %d %s", code, why)
+	}
+	if code, why := say(false); code != 404 { // the server got it, and has no such session
+		t.Errorf("with the mouse, another message: %d %s", code, why)
+	}
+	a.guard(-1)
+	if code, why := say(true); code != 404 {
+		t.Errorf("the person: %d %s", code, why)
+	}
+}
