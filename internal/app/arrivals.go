@@ -370,6 +370,9 @@ func (a *App) letsOut(folder, repo string) (q outgoing, err error) {
 	if up == nil {
 		return q, errors.New("this folder is not in one that Workmate may work in")
 	}
+	if err := ruled(list, folder, true); err != nil { // one of this name can be its own, from the last try
+		return q, err
+	}
 	if rights.Held(up) {
 		q.Local = up.Path
 	}
@@ -436,6 +439,18 @@ func (a *App) yesFor(w word) error {
 	return err
 }
 
+// ruled refuses a place that has rules already. Those can be of a folder that is gone, and
+// would count for the new one: it could be open without a word of anybody. With own the
+// rules of exactly this name can be those of the arrival itself.
+func ruled(list []wire.Folder, folder string, own bool) error {
+	for _, path := range rights.Named(list, folder) {
+		if !own || path != folder {
+			return wrong(wire.TroublePlace, "There are rules for "+path+" already, of another folder or of one that is gone. Choose another name.")
+		}
+	}
+	return nil
+}
+
 // mayArrive says why an arrival may not be, by the rules as they are now. A person with a
 // phone can only ask what gives nothing away: that is said here, whatever the server
 // does. All else needs the word of the window, for exactly this.
@@ -444,6 +459,9 @@ func (a *App) mayArrive(x arrival) error {
 	up := rights.Outer(cfg.Folders, x.Folder)
 	if up == nil {
 		return wrong(wire.TroublePlace, "This folder is not in one that Workmate may work in.")
+	}
+	if err := ruled(cfg.Folders, x.Folder, x.madeFolder()); err != nil {
+		return err
 	}
 	held, name := rights.Held(up), filepath.Base(up.Path)
 	switch {
@@ -537,7 +555,7 @@ func (a *App) isThere(ctx context.Context, x arrival) bool {
 	list := a.Config().Folders
 	up, f := rights.Outer(list, x.Folder), rights.Find(list, x.Folder)
 	switch {
-	case !x.madeFolder(), up == nil:
+	case !x.madeFolder(), up == nil, ruled(list, x.Folder, true) != nil:
 		return false
 	case rights.Held(up) && (f == nil || !rights.IsOnly(f) || !strings.EqualFold(f.OnlyFor, x.Get.Repo)), rights.Local(list, x.Folder):
 		return false
@@ -581,7 +599,7 @@ func (a *App) fetches(ctx context.Context, x arrival) error {
 		return err
 	}
 	own := func() error { // it got none here, so they are of a person
-		if rights.Find(a.Config().Folders, x.Folder) != nil {
+		if len(rights.Named(a.Config().Folders, x.Folder)) > 0 {
 			return wrong(wire.TroubleShut, x.Folder+" has rules of its own by now, so it stays as it is. You can link it on its page, in the Workmate window on "+a.Config().Name+".")
 		}
 		return nil
@@ -621,10 +639,8 @@ func (a *App) placeFree(x arrival) error {
 		return errTaken
 	case err != nil:
 		return wrong(wire.TroublePlace, err.Error())
-	case rights.Find(a.Config().Folders, x.Folder) != nil && !x.madeFolder(): // else they can be its own
-		return wrong(wire.TroublePlace, "There are rules for "+x.Folder+" already, of a folder that is not there now. Choose another name.")
 	}
-	return nil
+	return ruled(a.Config().Folders, x.Folder, x.madeFolder())
 }
 
 // nowhereElse says where a repository is already, so that no second folder comes.

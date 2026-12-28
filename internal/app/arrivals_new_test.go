@@ -667,6 +667,79 @@ func TestGitCannotSayWhoseFolderItIs(t *testing.T) {
 	x.isNew("again", q, x.does(q))
 }
 
+// Rules that a folder left behind are not for the one that comes, whatever the capitals: on
+// Windows they would count for it, and it could push without a word of anybody.
+func TestRulesOfAFolderThatIsGone(t *testing.T) {
+	x := newComer(t)
+	leaves := func(path string, local bool) {
+		x.t.Helper()
+		x.a.keep(func(c *Config) {
+			f := rights.Clone(c.Folders)[1] // that of the unlinked folder
+			f.Path, f.Local = path, local
+			c.Folders = append(rights.Clone(c.Folders)[:2], f)
+		})
+		x.was = asText(x.a.Config().Folders, "")
+	}
+	x.m.before = func(what string) { t.Errorf("it asks GitHub: %s", what) }
+	for _, dir := range []string{x.shut, x.root} {
+		for _, old := range []string{"SHOP", "shop"} {
+			for _, local := range []bool{false, true} {
+				leaves(filepath.Join(dir, old), local)
+				for _, phone := range []bool{true, false} {
+					for what, change := range map[string]func(q *wire.Arriving){
+						"one that is there": func(*wire.Arriving) {},
+						"a new one":         func(q *wire.Arriving) { q.Get.New = true },
+						"without GitHub":    func(q *wire.Arriving) { q.Get.New, q.Do = true, wire.ArriveBare },
+					} {
+						q := x.wants(dir, "shop")
+						q.Phone = phone
+						change(&q)
+						if code, why := x.yes(q, nil); old != "shop" && (code != 400 || !strings.Contains(why, "There are rules for ")) {
+							t.Errorf("%s: the window asks for a yes: %d %s", what, code, why)
+						}
+						x.fails(what+", "+old, x.does(q), wire.TroublePlace)
+						if x.folders(what); asText(x.a.Config().Folders, "") != x.was || len(x.aside()) > 0 {
+							t.Errorf("%s: something was made", what)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// They come at the last moment. Then the folder that was got does not open.
+	x = newComer(t)
+	q := x.byWindow(x.shut, "shop")
+	x.at(wire.StepLink, func() { leaves(filepath.Join(x.shut, "SHOP"), false) })
+	x.fails("at the last moment", x.does(q), wire.TroubleShut)
+	if rights.Find(x.a.Config().Folders, q.Folder) != nil {
+		t.Error("it opened")
+	}
+	x = newComer(t)
+	q = x.newOne(x.shut)
+	x.at(wire.StepLink, func() {
+		x.a.keep(func(c *Config) {
+			f := rights.Clone(c.Folders)[1]
+			f.Path, f.Local = filepath.Join(x.shut, "NEW"), false
+			c.Folders = append(rights.Clone(c.Folders), f)
+		})
+	})
+	x.fails("a new one, at the last moment", x.does(q), wire.TroublePlace)
+	if f := rights.Find(x.a.Config().Folders, q.Folder); f == nil || !f.Local {
+		t.Errorf("it opened: %+v", f)
+	}
+
+	// They come after it opened: then nobody can say that it is as it was made.
+	x = newComer(t)
+	q = x.wants(x.root, "shop")
+	x.isOpen("first", q, x.does(q))
+	q.N, q.Do = 2, wire.ArriveStop
+	x.does(q)
+	leaves(filepath.Join(x.root, "SHOP"), false)
+	q.N, q.Do = 3, wire.ArriveGet
+	x.fails("after it opened", x.does(q), wire.TroublePlace)
+}
+
 // A name that GitHub would change, or that no folder can have, is not asked.
 func TestNamesForANewRepository(t *testing.T) {
 	x := newComer(t)

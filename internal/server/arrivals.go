@@ -206,6 +206,20 @@ func mayArrive(c caller, computer string) error {
 	return nil
 }
 
+// ruled refuses a place that has rules already, also under a name in other capitals: they
+// would count for the new folder. With own those of exactly this name can be of the
+// arrival itself. The app decides it once more.
+func (s *Server) ruled(l *link, folder string, own bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, path := range rights.Named(l.hello.Rights, folder) {
+		if !own || path != folder {
+			return refusal{http.StatusBadRequest, "There are rules for " + path + " already, of another folder or of one that is gone. Choose another name."}
+		}
+	}
+	return nil
+}
+
 // inWindow says why only a person in the window of a computer can ask for this, if that
 // is so. The app decides it once more, by its own rules.
 func (s *Server) inWindow(l *link, folder string, get wire.Get) error {
@@ -312,6 +326,9 @@ func (s *Server) chooses(c caller, x *arrival, q pressed) error {
 	s.mu.Unlock()
 	if up == nil {
 		return bad("this folder is not in one that Workmate may work in")
+	}
+	if err := s.ruled(l, q.Folder, q.Folder == x.Folder); err != nil {
+		return err
 	}
 	if !c.isComputer {
 		if err := s.inWindow(l, q.Folder, q.Get); err != nil {
@@ -541,7 +558,10 @@ func (s *Server) nextWay(c caller, x arrival, do string, form *pressed) error {
 		x.Do = wire.ArriveGet
 		if x.Bare {
 			x.Do = wire.ArriveBare
-		} else if l := s.linkOf(x.Computer); l != nil && !c.isComputer && s.inWindow(l, x.Folder, x.Get) != nil {
+		} else if l := s.linkOf(x.Computer); l == nil { // fits says so
+		} else if err := s.ruled(l, x.Folder, true); err != nil {
+			return err
+		} else if !c.isComputer && s.inWindow(l, x.Folder, x.Get) != nil {
 			return refusal{http.StatusForbidden, "Do this in the Workmate window on " + s.called(x.Computer) + "."}
 		}
 	}

@@ -31,12 +31,25 @@ func Loosens(old, now []wire.Folder) bool {
 }
 
 // Outer gives the folder with the rules that count around a folder, without those of
-// that folder itself.
+// that folder itself, also if they have its name in other capitals.
 func Outer(list []wire.Folder, path string) *wire.Folder {
-	if up := outward(list, &wire.Folder{Path: path}); len(up) > 0 {
-		return up[0]
+	for _, up := range outward(list, &wire.Folder{Path: path}) {
+		if small(up.Path) != small(path) {
+			return up
+		}
 	}
 	return nil
+}
+
+// Named gives the paths of the rules for a place. On some systems a name in other capitals
+// is the same folder, so those rules count there too, and Find does not see them.
+func Named(list []wire.Folder, path string) (out []string) {
+	for _, f := range list {
+		if small(f.Path) == small(path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 // Held reports whether what is in a folder does not reach all of GitHub: the folder

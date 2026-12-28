@@ -459,6 +459,55 @@ func TestWhoMayBeginInARepository(t *testing.T) {
 }
 
 // Of two devices the first one counts, and the other hears that something changed.
+// Rules that a folder left behind would count for the new one, on Windows in any capitals.
+func TestAPlaceThatHasRulesAlready(t *testing.T) {
+	y := newYard(t)
+	y.off()
+	who := y.hello.Rights[0].Who
+	was := slices.Clone(y.hello.Rights)
+	y.hello.Rights = append(slices.Clone(was), wire.Folder{Path: `C:\w`, Root: true, Direct: true, Who: who}, wire.Folder{Path: `C:\w\shut`, Direct: true, Local: true, Who: who},
+		wire.Folder{Path: `C:\w\shut\Old`, Direct: true, Who: who}, wire.Folder{Path: "/w/Old", Direct: true, Who: who})
+	y.on()
+	for _, folder := range []string{`C:\w\shut\old`, `C:\w\shut\Old`, `C:\W\SHUT\OLD`, "/w/Old", "/w/old"} {
+		for who, key := range map[string]string{"phone": "", "pc": "key"} {
+			for _, get := range []wire.Get{{Repo: "me/shop"}, {Repo: "me/shop", New: true}} {
+				if code, _, why := y.press(who, key, y.form(fields{"folder": folder, "get": get})); code != 400 || !strings.Contains(why, "There are rules for ") {
+					t.Errorf("%s, %s: %d %s", who, folder, code, why)
+				}
+			}
+		}
+	}
+	y.quiet("a place with rules")
+	// The one around it still counts.
+	if code, _, why := y.press("phone", "", y.form(fields{"folder": `C:\w\shut\new`})); code != 403 {
+		t.Errorf("a phone, in an unlinked folder: %d %s", code, why)
+	}
+
+	// Rules of exactly this name can be its own, once it began. Others are not.
+	id := y.begins(nil)
+	y.job()
+	y.fails(id, 1, wire.TroubleBroke)
+	news := func(path string) {
+		t.Helper()
+		if code := y.do("pc", "key", "POST", "/api/app/folders", append(slices.Clone(was), wire.Folder{Path: path, Direct: true, Who: who})); code != 204 {
+			t.Fatal(code)
+		}
+	}
+	news("/w/SHOP")
+	if code, why := y.word("phone", "", id, 1, wire.WayAgain, nil); code != 400 || !strings.Contains(why, "/w/SHOP") {
+		t.Errorf("again: %d %s", code, why)
+	}
+	news("/w/shop")
+	if code, why := y.word("phone", "", id, 1, wire.WayOther, y.form(nil)); code != 200 {
+		t.Errorf("the same place: %d %s", code, why)
+	}
+	y.job()
+	y.fails(id, 2, wire.TroubleBroke)
+	if code, why := y.word("phone", "", id, 2, wire.WayAgain, nil); code != 200 {
+		t.Errorf("again: %d %s", code, why)
+	}
+}
+
 func TestTwoDevicesAndOneStart(t *testing.T) {
 	y := newYard(t)
 	id := y.begins(nil)
