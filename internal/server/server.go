@@ -235,6 +235,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/go-on", s.viewer(s.goOn))
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.viewer(s.compact))
 	s.mux.HandleFunc("POST /api/computers/{id}/accounts/{account}/run", s.viewer(s.runServer))
+	s.mux.HandleFunc("POST /api/computers/{id}/admin", s.viewer(s.adminWord))
+	s.mux.HandleFunc("POST /api/app/admin", s.computer(s.adminNow))
 	s.mux.HandleFunc("POST /api/rooms", s.viewer(s.setRoom))
 	s.mux.HandleFunc("POST /api/starts", s.viewer(s.setStart))
 	s.mux.HandleFunc("POST /api/sessions/{id}/stop", s.viewer(s.stopTurn))
@@ -448,7 +450,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer, c.Gets = l.hello.Offer, l.hello.Gets
+			c.Offer, c.Gets, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Admin
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -1175,6 +1177,9 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 		s.pushEvents(sum.ID, evs)
 		s.moved(sum, q.OK)
 		s.unland(sum)
+		if q.OK {
+			s.adminDrop(s.linkOf(sum.Computer), sum.ID)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1550,6 +1555,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.farConnected(c.id, l)
 	s.pressAgain(l)
+	s.adminLinked(l)
 	s.pushState()
 	l.open.Store(true)
 
