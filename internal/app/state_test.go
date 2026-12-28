@@ -18,12 +18,14 @@ var statePlaces = map[string]string{
 	"taken": isStored, // of that session, or a command that the server sends again would be carried out twice
 
 	"held": isEmpty, "asks": isEmpty, // of messages whose turn did not begin
+	"packs": isEmpty,                                    // during a summary
 	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
 
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "telling": isAgain, "look": isAgain, "relink": isAgain,
 	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain,
 	"lives": isAgain, "boxes": isAgain, "lands": isAgain,
+	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
 	"missed": isAgain, // the page knows it from the steps
 	"update": isAgain, // but not while its inside has a message for the session
 }
