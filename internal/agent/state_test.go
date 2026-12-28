@@ -781,8 +781,8 @@ func TestRecorded(t *testing.T) {
 	for _, file := range files {
 		t.Run(strings.TrimSuffix(filepath.Base(file), ".jsonl"), func(t *testing.T) {
 			t.Parallel()
-			p, was := newPlayer(t), &player{names: map[string]string{}}
-			for _, x := range readRecording(t, file) {
+			p, was, list := newPlayer(t), &player{names: map[string]string{}}, readRecording(t, file)
+			for _, x := range list {
 				switch {
 				case x.Event != nil:
 					was.events = append(was.events, was.event(*x.Event))
@@ -797,7 +797,14 @@ func TestRecorded(t *testing.T) {
 				t.Errorf("events: %s", d)
 			}
 			if d := differs(in, was.in); d != "" {
-				t.Errorf("input: %s", d)
+				t.Errorf("input, %d lines and not %d: %s", len(in), len(was.in), d)
+			}
+			if t.Failed() { // what the agent really got, and when
+				for _, x := range list {
+					if x.In != "" || x.Do != "" {
+						t.Logf("line %d at %d ms: %s %s", x.recorded, x.MS, x.Do, cut(x.In, 150))
+					}
+				}
 			}
 		})
 	}
