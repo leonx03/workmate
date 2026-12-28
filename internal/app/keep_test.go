@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,6 +134,26 @@ func (k *keeper) waits(n int) func() bool {
 	}
 }
 
+// takesBack waits until a message is on its way to the agent, and tells from then on
+// whether a Stop took it back.
+func (k *keeper) takesBack(message string) (back *atomic.Bool) {
+	k.t.Helper()
+	back = &atomic.Bool{}
+	eventually(k.t, "the message is on its way", func() bool {
+		k.app.works.mu.Lock()
+		defer k.app.works.mu.Unlock()
+		for _, h := range k.app.works.halts {
+			if h.session == k.id && h.message == wire.User+":"+message {
+				cancel := h.cancel
+				h.cancel = func() { cancel(); back.Store(true) }
+				return true
+			}
+		}
+		return false
+	})
+	return back
+}
+
 // What waits behind a turn goes on when only the agent of that turn dies.
 func TestAWaitingMessageSurvivesItsAgent(t *testing.T) {
 	k := newKeeper(t)
@@ -157,9 +178,9 @@ func TestAMessageWithoutATurnEnds(t *testing.T) {
 	free := make(chan struct{})
 	k.app.works.inOrder(k.id, func() { <-free })
 	k.say("answer two")
-	eventually(t, "the second is there", k.waits(2))
+	back := k.takesBack(k.last(wire.User).ID)
 	k.do(k.phone, "POST", "/api/sessions/"+k.id+"/stop", nil, nil)
-	time.Sleep(100 * time.Millisecond) // it gets to the app
+	eventually(t, "the app takes the second back", back.Load)
 	close(free)
 	eventually(t, "that is told", func() bool { return k.count(wire.Done) == 2 })
 	k.app.keep(func(c *Config) { c.Folders = nil })
