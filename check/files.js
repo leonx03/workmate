@@ -21,6 +21,7 @@ module.exports = async (p, must, shot) => {
   await p.waitForFunction(() => document.querySelector('.att img')?.naturalWidth === 1);
   must(await paste({text: 'words', image: DOT}) && await paste({text: 'words'}) && await bag.locator('.chip').count() === 3, 'pasted text stays text');
   must(await fits(), 'the added files fit');
+  must(await p.getByRole('button', {name: 'Send'}).evaluate(b => { const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }), 'Send stays on the screen with files');
   await shot(p, 'files-added');
   await bag.getByRole('button', {name: 'Remove image.png'}).click();
   must(await bag.locator('.chip').count() === 2, 'an added file can be removed');

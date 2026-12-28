@@ -692,6 +692,7 @@ An agent made that page, so it is not trusted:
 You can add files to a message with **+** beside it, or **Add files** at a new session, and paste an image from the clipboard. A message can also be only files. This works on every device and in the app window, for every model.
 
 - At most 10 files in a message and 10 MB for one file. The files in all messages together take at most 10 GB on the server, apart from the [shared files](#shared-files). When that is full, a new file is refused; deleting sessions makes room.
+- Until all files are on the server **✕** stops the sending. A file that takes longer than a really slow phone needs, stops by itself: a minute, and up to 7 minutes more for the largest one. The files and the words stay, and **Try again** sends them. What went wrong with a file stays beside the message until you remove it or send.
 - If the clipboard holds text too, only the text is pasted: a table also comes with a picture of itself.
 - PNG, JPEG, GIF and WebP show as an image, in the message box and in the conversation. The server and the app tell that from the first bytes, not from the name. All else is a file to save, also HTML and SVG.
 - The agent gets the path of each file. Claude Code opens it with its own tool; Codex gets the images themselves too. If a model cannot see images, an image is refused, and the page says so before you send. If nobody knows whether an own model can, the page warns.
@@ -900,7 +901,7 @@ The sound starts from the message of the server and not from a timer, because ti
 - **One server for one folder.** Two would write over each other. So a server first takes a lock in its data folder, before it reads or repairs anything, and a second one is refused: in the same program, in another one, or in a container and beside it on Linux. The system holds that lock, so a crash or a power cut leaves nothing to clean up. `workmate-server` waits ten seconds for the one before it, and then stops with the reason. When a server stops in order, it lets go only after its last request. A disk that has no locks gets a line in the log, and the server starts as before. No lock can see a copy of the folder that runs elsewhere.
 - **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
 
-**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes.
+**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes. While it waits for a message, a file or a field, one line on top says so, with a button that loads it at once and what that loses.
 
 This is about what stops halfway. It is no copy: who loses the disk of the server loses the sessions.
 
@@ -1396,6 +1397,7 @@ Measured, and a mistake stops the build:
 - Controls next to each other are equally high and level, with at least 6 pixels between them, and with room under the text above.
 - Buttons at the side of a row start at its top and do not float halfway.
 - On a phone everything you tap is at least 44 pixels high.
+- On a phone the message, Send and the way back are always wholly on the screen, also with the keyboard up, files, long text and an update. What is above the conversation gives way first and scrolls, then the conversation.
 - At most one main button in a row, a question or a dialog.
 
 Looked at, by whoever makes the change:

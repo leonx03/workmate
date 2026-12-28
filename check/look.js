@@ -285,6 +285,25 @@ const longWay = ['everything-for-the-house-and-the-garden', 'the-room-under-the-
 // Which of the three columns are open: a the folders, b what is in one, c the threads.
 const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
 // The second sidebar was folded by hand: a click in the first one opens it, and so does one in the strip.
+// crowded is a session with all that can stand above and below its conversation.
+const crowded = more => d => {
+  led()(d);
+  Object.assign(d.state.sessions[0], {state: 'running', now: doing(4, 'Bash', 'npm test -- --run order-button', 5), context: {used: 131000, size: 200000, stop: 167000, fixed: 14000, tools: 30000}, prs: [pr(12, 'changes', long, 'failed'), pr(9, 'approved', 'Cart keeps its contents'), pr(14, 'review', 'Faster start page', 'running')]});
+  more?.(d);
+};
+// sendable looks that the message and Send lie wholly on the screen, with nothing over them.
+const sendable = async p => {
+  await calm(p);
+  const is = await p.evaluate(() => {
+    const on = e => { const r = e.getBoundingClientRect(); return r.height > 40 && r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && [[r.left + 3, r.top + 3], [r.right - 3, r.bottom - 3]].every(([x, y]) => e.contains(document.elementFromPoint(x, y))) };
+    const send = [...document.querySelectorAll('.cmp button')].at(-1), text = document.querySelector('.cmp textarea'), back = document.querySelector('main .back');
+    return [on(send) || 'the bottom of Send is at ' + Math.round(send.getBoundingClientRect().bottom) + ' of ' + innerHeight, on(text) || 'the message is not in sight', on(back) || 'the way back is not in sight'].filter(x => x !== true).join('; ');
+  });
+  if (is) throw new Error(is);
+};
+const typedMuch = Array(5).fill(long).join('\n');
+const writes = n => async p => { await p.getByLabel('Message', {exact: true}).fill(typedMuch); if (n) await choose(p, n); await sendable(p) };
+const PHONES = [[320, 568], [375, 667], [390, 664], [390, 400]];
 const unfolds = async (p, name, title) => {
   const opens = async (what, click, want) => { await p.keyboard.press('Alt+2'); await columns(p, want.replace('B', 'b'), 'folded'); await click(); await p.locator('#sub h2', {hasText: title}).waitFor(); await columns(p, want, what + ' ' + name) };
   await opens('the row', () => folder(name)(p), 'AB'); await p.keyboard.press('Alt+1');
@@ -1578,7 +1597,35 @@ const states = {
   'files-chosen': {at: 's/s2', act: p => choose(p, 4)},
   'files-many': {at: 's/s2', act: p => choose(p, 10)},
   'files-sending': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => { await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor() }},
-  'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('#note', {hasText: 'larger than'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
+  'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('.att [role=alert]', {hasText: 'Not sent. Image.png: this file is larger than 10 MB'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
+  // One that hangs can be stopped, and goes again without choosing it again.
+  'files-stuck': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('What is wrong here?'); await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor();
+    await p.getByRole('button', {name: 'Stop sending image.png'}).click(); await p.locator('.att [role=alert]', {hasText: 'Not sent. You stopped it.'}).waitFor(); await p.evaluate(() => showLink());
+    if (await p.locator('.chip').count() !== 2 || !await p.getByRole('button', {name: 'Send', exact: true}).isEnabled()) throw new Error('it cannot be sent again'); await inBox(p, 'What is wrong here?');
+    await p.evaluate(() => { window.went = []; const real = fetch; let n = 0; window.fetch = async (u, o) => /added/.test(u) ? new Response(JSON.stringify({id: 'f' + ++n})) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : real(u, o) });
+    const again = p.getByRole('button', {name: 'Try again'}); await p.screenshot({path: path.join(out, `files-stuck-${await p.evaluate(() => innerWidth)}.png`)}); await again.click();
+    await p.waitForFunction(() => window.went.length); await p.locator('.chip').first().waitFor({state: 'detached'}); await inBox(p, ''); if (await p.evaluate(() => went.join(' ')) !== 'f1,f2') throw new Error('sent: ' + await p.evaluate(() => went.join(' ')));
+    if (await p.locator('.att').isVisible()) throw new Error('the line stays after it was sent');
+  }},
+  // Without a hand it ends by itself, after more time than a slow phone needs for the largest file.
+  'files-late': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
+    const [small, most] = await p.evaluate(() => [patience({size: 0}), patience({size: LARGEST})]); if (small < 3e4 || most < 3e5 || most > 6e5) throw new Error(`it waits ${small} to ${most} ms`);
+    await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 6e4 && ms < 6e5 ? 50 : ms, ...x) });
+    await choose(p, 1); await press('Send')(p); await p.locator('.att [role=alert]', {hasText: 'Image.png takes too long. Look at your connection.'}).waitFor(); await p.getByRole('button', {name: 'Try again'}).waitFor();
+  }},
+  // Why a file did not come along stays until somebody takes it away.
+  'files-large': {at: 's/s2', act: async p => {
+    await p.locator('main input[type=file]').setInputFiles([{name: 'photo.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1048576 + 1)}, {name: 'image.png', mimeType: 'image/png', buffer: pixels}]);
+    const why = p.locator('.att [role=alert]', {hasText: 'photo.png is too large; at most 10 MB.'}); await why.waitFor(); await p.evaluate(() => { note(''); showLink(); draw() }); if (!await why.isVisible() || await p.locator('.chip').count() !== 1) throw new Error('it is gone');
+    await p.getByRole('button', {name: 'Remove this line'}).click(); await why.waitFor({state: 'detached'}); await p.locator('main input[type=file]').setInputFiles({name: 'photo.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1048576 + 1)}); await why.waitFor();
+  }},
+  // News comes in while somebody chooses a file: it comes in sight all the same.
+  ...Object.fromEntries([['files-news-new', newIn(shop)], ['files-news-lead', leadOf(shop)]].map(([name, at]) => [name, {at, act: async p => {
+    const field = await p.locator('main input[type=file]').elementHandle(), news = () => p.evaluate(() => { document.activeElement.blur(); on.state(structuredClone(state)) });
+    await news(); await field.setInputFiles({name: 'image.png', mimeType: 'image/png', buffer: pixels}); await p.locator('main .chip', {hasText: 'image.png'}).waitFor();
+    await news(); if (await p.locator('main .chip').count() !== 1) throw new Error('it went out of sight'); await p.locator('main .chip').evaluate(e => e.scrollIntoView({block: 'center'}));
+  }}])),
   'files-blind': {at: 's/s2', data: d => { for (const m of d.state.computers[0].accounts[0].models) m.images = 'no' }, act: p => choose(p, 1)},
   'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
   // A file that was added first does not stand beside the image.
@@ -1601,6 +1648,35 @@ const states = {
   }},
   'files-near-lead': {at: leadOf(shop), act: async p => { await choose(p, 3); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: addr('c', root), act: p => choose(p, 3)},
+  // On every phone, also with the keyboard up, a message can be sent, whatever else there is to show.
+  ...Object.fromEntries(PHONES.flatMap(([width, height]) => [0, 1, 4].map(n => [`composer-${width}x${height}-${n}`, {at: 's/s1', on: 'phone', width, height, data: crowded(), act: writes(n)}]))),
+  ...Object.fromEntries(PHONES.map(([width, height]) => [`composer-all-${width}x${height}`, {at: 's/s1', on: 'phone', width, height, data: crowded(d => {
+    updating('gathering', {steps: longWork})(d); Object.assign(d.state.sessions[0], {place: 'direct', state: 'idle', now: ended('It is done'), need: {kind: 'stuck', seq: 40, held: atLimit({...nextDay, held: true})}});
+    for (const m of d.state.computers[0].accounts[0].models) m.images = 'no';
+  }), act: writes(4)}])),
+  // What unfolds gives way too: the commands, how full the conversation is, and what an update waits for.
+  ...Object.fromEntries(Object.entries({
+    commands: async p => { await p.getByLabel('Message', {exact: true}).fill('/'); await p.locator('main .cmd').first().waitFor() },
+    context: async p => { await p.getByRole('button', {name: /^Context/}).click(); await p.locator('#fill').waitFor() },
+    update: async p => { await p.locator('#upd > button').click(); await p.locator('#updin').waitFor(); await p.getByLabel('Message', {exact: true}).focus(); await p.locator('#updin').waitFor({state: 'hidden'}) },
+  }).map(([name, act]) => ['composer-open-' + name, {at: 's/s1', on: 'phone', width: 390, height: 400, data: crowded(name === 'update' ? updating('gathering', {steps: longWork}) : undefined), act: async p => { await act(p); await sendable(p) }}])),
+  // A newer page waits for what is not sent, and says so in one line.
+  'composer-newer': {at: 's/s1', on: 'phone', width: 390, height: 400, both: true, data: crowded(), act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('half a sentence'); const line = p.locator('#newer'); if (await line.isVisible()) throw new Error('it says so without a newer page');
+    await p.evaluate(() => { window.old = true; renew('new') }); await line.getByText('New version ready. Your message stays.').waitFor(); await choose(p, 1); await p.evaluate(() => reload());
+    await line.getByText('Reloading drops 1 added file; your message stays.').waitFor(); await sendable(p); if (await line.evaluate(e => e.offsetHeight) > 50) throw new Error('it is too high');
+  }},
+  'composer-newer-loads': {at: 's/s2', act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('half a sentence'); await p.evaluate(() => { window.old = true; renew('new') }); await p.locator('#newer').getByRole('button', {name: 'Reload'}).click();
+    await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last); await inBox(p, 'half a sentence');
+  }},
+  // What was typed before is there again in a box that fits it.
+  'composer-draft': {at: 's/s2', act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('one\ntwo\nthree\nfour\nfive\nsix'); const high = () => p.locator('.cmp textarea').evaluate(e => e.clientHeight), was = await high();
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await inBox(p, 'one\ntwo\nthree\nfour\nfive\nsix');
+    if (was < 120 || await high() !== was) throw new Error(`the box was ${was} high and is ${await high()}`);
+    const [key, sends] = await p.evaluate(() => [document.querySelector('.cmp textarea').getAttribute('enterkeyhint'), matchMedia('(pointer:fine)').matches]); if ((key === 'send') !== sends) throw new Error('the key says ' + key);
+  }},
   // Who stopped a turn reads that at its end. A stop of a pull request that waits, or of the turn before, says nothing of this one.
   'session-stopped': {at: 's/s2', both: true, past: [['user', {text: 'Build it again'}], ['text', {text: 'I begin.'}], ['halt', {by: 'phone'}]], talk: [['done', {ms: 3000}],
     ['user', {text: 'Run all the tests'}], ['text', {text: 'I run them.'}], ['halt', {by: 'phone'}], ['user', {text: 'Only those of the order button'}], ['done', {ms: 12000}], ['text', {text: 'They pass.'}], ['done', {ms: 5000}],
@@ -3600,7 +3676,7 @@ function rules(touch) {
   const bad = [], box = e => e.getBoundingClientRect(), name = e => `${e.tagName.toLowerCase()}${e.className ? '.' + String(e.className).trim().replace(/\s+/g, '.') : ''} "${(e.getAttribute('aria-label') || e.placeholder || e.textContent).trim().slice(0, 30)}"`;
   const top = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
   const seen = [...top.querySelectorAll('*')].filter(e => e.checkVisibility({visibilityProperty: true}) && box(e).width > 0);
-  const inScroll = e => e.closest('pre, .seg, .tb');
+  const inScroll = e => e.closest('pre, .seg, .tb, .chips');
   for (const e of seen) {
     const r = box(e), s = getComputedStyle(e);
     if (!inScroll(e) && (r.right > innerWidth + 1 || r.left < -1)) bad.push('sticks out of the screen: ' + name(e));

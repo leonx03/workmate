@@ -194,11 +194,13 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 .cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
 /* Files with a message: before it is sent, and in the conversation. */
 .att,.fl{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
+.chips{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;flex:1 0 100%}.chips:empty{display:none}.att .no{display:flex;align-items:center;gap:8px;flex:1 0 100%}.no span{flex:1;overflow-wrap:anywhere}.no button{flex:none}.no button:not(:hover){color:var(--ink)}
+#newer{display:flex;align-items:center;gap:10px;flex:none;min-height:48px;padding:2px var(--edge);font-size:13px;line-height:1.35;background:var(--up);border-bottom:1px solid var(--line)}#newer span{flex:0 1 auto}#newer .b{flex:none}
 .chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
 .chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
 .u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
 /* The first start asks one thing at a time, in the middle. What stands beside it is not there yet. */
-body.first :is(#side,#sub,#threads,#pre,#upd){display:none!important}body.first main{display:flex!important}
+body.first :is(#side,#sub,#threads,#pre,#upd,#newer){display:none!important}body.first main{display:flex!important}
 .pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px;overflow-wrap:anywhere}.pg.first>.dim:first-child{margin-bottom:0}.pg.first>.dim+h1{margin-top:4px}.pg.first h1{outline:0}
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
@@ -225,13 +227,25 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 .uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
 .desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
 /* In full it is the same picture, with only what belongs to it: the line above it, and an open question under it. */
-body.desk #upd,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
+body.desk #upd,body.desk #newer,body.desk #side,body.desk #sub,body.desk #threads,body.desk main>:not(#head,#log),body.desk #head>:not(.uses),body.desk #log>:not(.desk,.ask){display:none!important}
 body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:0;background:var(--bg)}body.desk #log>.desk{flex:1 0 50%;min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0;max-width:none}body.desk #log>.desk>:not(img){margin:0;padding:8px var(--edge)}body.desk .desk .big{display:none}body.desk #log>.desk>img{flex:1 1 0;min-height:0;height:0;margin:0;border:0;object-fit:contain}body.desk #log>.ask{order:1;margin:0;flex:none}body.desk .desk p{margin:0}
 .ask [aria-pressed=true],.step .b[aria-pressed=true]{background:var(--z);color:var(--on)}
 .file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
 .undone:not(.pg){padding:14px var(--edge)}.undone:not(.pg) .it+.it{margin-top:14px}.undone>.it:first-child{border:0;padding:0}#badname:not(:empty){margin-top:8px}
+/* On a phone the message and Send are always on the screen. What is above the conversation gives way first, then the
+   conversation; the sizes go by the height that is left, so also with the keyboard up. */
+@media(max-width:700px){main{container:page/size;overflow-y:auto}
+#head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
+main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:0;overflow-y:auto}main>.awaynote,main>.who:has(.cmd){min-height:44px}main>div>#fill{max-height:none}
+#head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
+.who:has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
+.cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
+@container page (max-width:350px){.who>.fill .mt{display:none}}
+@container page (max-height:700px){.who>.fill~span{display:none}}
+@container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur{display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
+@container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
 </style>
 <script>
 // Light or dark is a choice of this device. It is here, and not with the rest, so
@@ -251,6 +265,7 @@ function scheme(pick) {
 </head>
 <body>
 <div id="note" role="status" hidden></div><div id="told" role="status"></div>
+<div id="newer" role="status" hidden><span></span><button class="b">Reload</button></div>
 <section id="upd" aria-label="Update of Workmate" hidden><button aria-expanded="false" aria-controls="updin"></button><div id="updin" hidden><p></p><div id="updwho"></div><div class="ops"></div></div></section>
 <div id="body">
 <nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b" id="up" hidden><i aria-hidden="true">↑</i><span></span></button><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
@@ -330,7 +345,7 @@ function note(text, stay) {
   $('note').textContent = text; $('note').hidden = !text;
   if (text && !stay) noteTimer = setTimeout(() => showLink(), 6000);
 }
-const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { note(e.message) } finally { if (b) b.disabled = false } };
+const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { if (!e.shown) note(e.message) } finally { if (b) b.disabled = false } };
 
 // alone says that this Workmate keeps its work on this computer, without a server. Then
 // there is no phone and no other computer either, so no text may send somebody there.
@@ -1229,51 +1244,76 @@ function threadCard(id) {
 // The server has the same limits; here they only save a wait.
 const MOST = 10, LARGEST = 10 * 1048576, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const bags = new Map; // what is not sent yet, by session, until the page loads again
-async function bring(file) {
+// patience is how long one file may take: a minute, and as long as a really slow phone needs for its size.
+const patience = file => 6e4 + file.size / 25;
+async function bring(file, signal) {
   calls++;
-  try { const id = await bringOnce(file); brought.set(id, fileKey(file)); return id } finally { calls-- }
+  try { const id = await bringOnce(file, signal); brought.set(id, fileKey(file)); return id } finally { calls-- }
 }
-async function bringOnce(file) {
+async function bringOnce(file, signal) {
+  const over = new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))); over.catch(() => {}); // reading a file can hang too
   let body; // not the file itself: the window of the app cannot pass that on
-  try { body = await file.arrayBuffer() } catch { throw new Error(`${file.name} cannot be read any more. Remove it and add it again.`) }
-  const r = await fetch('/api/added?name=' + encodeURIComponent(file.name), {method: 'POST', headers: {'X-Workmate': '1', 'Content-Type': 'application/octet-stream'}, body});
+  try { body = await Promise.race([file.arrayBuffer(), over]) } catch (e) { if (signal.aborted) throw e; throw new Error(`${file.name} cannot be read any more. Remove it and add it again.`) }
+  const r = await Promise.race([fetch('/api/added?name=' + encodeURIComponent(file.name), {method: 'POST', headers: {'X-Workmate': '1', 'Content-Type': 'application/octet-stream'}, body, signal}), over]);
   if (r.status === 404 || r.status === 405) throw new Error('Your Workmate server is too old to take files. Update it first.');
   if (!r.ok) throw new Error(`${file.name}: ${(await r.text()).trim() || r.statusText}`);
   return (await r.json()).id;
 }
 // bag holds the files for the next message. chosen gives the model that gets it.
-// near says that they come to stand where other sessions can read them.
-function bag(key, text, chosen, near) {
+// near says that they come to stand where other sessions can read them, and go sends the message.
+// The page can be drawn again while somebody chooses a file or while one is on its way. So the
+// list keeps what goes on: its field, what went wrong, and what stops the sending.
+function bag(key, text, chosen, near, go) {
   const list = bags.get(key) || []; bags.set(key, list);
   const row = el('div', {class: 'att', role: 'group', 'aria-label': 'Added files'});
-  const input = el('input', {type: 'file', multiple: true, hidden: true, 'aria-label': 'Files to add', onchange: () => { box.add([...input.files]); input.value = '' }});
+  const input = list.input ||= el('input', {type: 'file', multiple: true, hidden: true, 'aria-label': 'Files to add', onchange: () => { list.box.add([...input.files]); input.value = '' }});
+  // wrong stays with the message until somebody takes it away or sends.
+  const wrong = (text, again) => {
+    const gone = () => { list.wrong = null; list.box.draw() };
+    list.wrong = text && el('div', {class: 'no bad sm', role: 'alert'}, el('span', {}, text), again ? el('button', {class: 'b', type: 'button', onclick: () => { gone(); list.box.go() }}, 'Try again') : '', el('button', {class: 'i', type: 'button', 'aria-label': 'Remove this line', title: 'Remove', onclick: gone}, '✕'));
+  };
   const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url) URL.revokeObjectURL(x.url) };
-  const box = {list, row, input, open: () => input.click(), empty() { [...list].forEach(drop); box.draw() },
+  const box = list.box = {list, row, input, go, open: () => input.click(), empty() { [...list].forEach(drop); wrong(); box.draw() },
     add(files) {
+      const no = [];
       for (const file of files) {
-        if (file.size > LARGEST) { note(`${file.name} is too large; at most 10 MB.`); continue }
-        if (list.length >= MOST) { note('At most 10 files in one message.'); break }
+        if (file.size > LARGEST) { no.push(`${file.name} is too large; at most 10 MB.`); continue }
+        if (list.length >= MOST) { no.push('At most 10 files in one message.'); break }
         list.push({file, url: IMAGES.includes(file.type) ? URL.createObjectURL(file) : ''});
       }
-      box.draw();
+      wrong(no.join(' ')); list.box.draw();
+      const all = list.box.row.firstChild; all.scrollLeft = all.scrollWidth; // the newest is in sight
     },
     draw() {
       const m = chosen(), blind = list.some(x => x.url) && m && (m.images === 'no' ? `${m.name} cannot see images. Choose another model or remove them.` : m.own && m.images !== 'yes' ? `Workmate does not know whether ${m.name} can see images. If it cannot, the answer may be wrong or an error.` : '');
-      row.hidden = !list.length;
-      row.replaceChildren(...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), x.side = el('span', {class: 'dim'}, sizeOf(x.file.size)),
-        el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); box.draw(); text.focus() }}, '✕'))), blind ? el('p', {class: 'bad sm'}, blind) : '',
+      const at = row.firstChild?.scrollLeft; row.hidden = !list.length && !list.wrong; row.inert = !!list.busy;
+      row.replaceChildren(el('div', {class: 'chips'}, ...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), el('span', {class: 'dim'}, x.says || sizeOf(x.file.size)),
+        list.stop ? el('button', {class: 'i', type: 'button', 'aria-label': 'Stop sending ' + x.file.name, title: 'Stop sending', onclick: () => list.stop?.abort(new Error('You stopped it.'))}, '✕')
+          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '',
         near() ? el('p', {class: 'dim sm'}, 'Other sessions that work directly in this folder can read these files.') : '');
+      if (at) row.firstChild.scrollLeft = at;
     },
-    // send brings the files to the server, and then the message that names them.
+    // send brings the files to the server, and then the message that names them. Until all of them are
+    // there it can be stopped; the files stay, so it can be tried again.
     async send(message) {
-      const now = [...list]; row.inert = true;
+      if (list.stop || list.busy) throw Object.assign(new Error('Not sent. The files of this message are still on their way.'), {told: true});
+      const now = [...list], ids = [], stop = list.stop = new AbortController, draw = () => list.box.draw(); wrong();
       try {
-        const ids = [];
-        for (const x of now) { x.side.textContent = 'sending…'; ids.push(await bring(x.file)); x.side.textContent = 'sent' }
-        const r = await message(ids);
-        now.forEach(drop);
-        return r;
-      } finally { row.inert = false; box.draw() }
+        for (const x of now) {
+          x.says = 'sending…'; draw();
+          const late = setTimeout(() => stop.abort(new Error(`${x.file.name} takes too long. Look at your connection.`)), patience(x.file));
+          try { ids.push(await bring(x.file, stop.signal)) } finally { clearTimeout(late) }
+          if (stop.signal.aborted) throw stop.signal.reason;
+          x.says = 'sent';
+        }
+      } catch (e) {
+        const why = 'Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message));
+        for (const x of now) x.says = '';
+        list.stop = null; wrong(why, true); draw();
+        throw Object.assign(new Error(why), {told: true, shown: true});
+      }
+      list.stop = null; list.busy = true; draw();
+      try { const r = await message(ids); now.forEach(drop); return r } finally { for (const x of now) x.says = ''; list.busy = false; draw() }
     }};
   // Text wins: a table or a page also comes with a picture of itself.
   text.addEventListener('paste', e => {
@@ -2099,9 +2139,10 @@ async function firstSteps(mine) {
 }
 async function openSession(id, back, from) {
   const log = openLog(id), mine = ses; mine.workers = workers(id);
-  const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: 'send',
-    oninput: () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; keep('draft/' + id, input.value); hints.look(); showFit() },
+  const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: matchMedia('(pointer:fine)').matches ? 'send' : 'enter',
+    oninput: () => { grow(); keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
+  const grow = () => { input.style.height = '44px'; input.style.height = Math.min(input.scrollHeight, 180) + 'px' };
   input.value = load('draft/' + id, '');
   const button = el('button', {onclick: () => send()}, 'Send');
   const clear = () => { input.value = ''; input.style.height = '44px'; localStorage.removeItem('draft/' + id); hints.look(); showFit() };
@@ -2156,9 +2197,9 @@ async function openSession(id, back, from) {
   ses.held = el('div', {class: 'awaynote', role: 'note', hidden: true});
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
-  const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl')); // only at its first files
+  const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
   $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
-  drawHead();
+  grow(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
   if (old) { ses.first = old.first; add(old.events); ses.last = old.last; log.scrollTop = log.scrollHeight }
@@ -2844,7 +2885,7 @@ function openNew() {
   };
   const spot = spotBox(() => [place()?.c, place()?.f], () => who.now().account, () => { if (who.again()) return spot.show(); showUsage(); send.disabled = !!why || !spot.place || starting.has(view); files.draw() });
   const who = picker(here(), begin(), () => { fresh.picked = who.picked(); hold(); filled.add(who); showUsage(); showHint(); spot.show() }, first, {picked: fresh.picked});
-  const files = bag('new', text, () => seeing(here(), who), () => !why && !bare && spot.place === 'direct');
+  const files = bag('new', text, () => seeing(here(), who), () => !why && !bare && spot.place === 'direct', () => send.click());
   folder.onchange = () => {
     const p = place(); fresh = {c: p.c.id, f: p.f, picked: fresh.picked, role: fresh.role, by: true}; stay(true);
     if (why || bare || !p.f || cannot(p.c.id, p.f, THEN)) return inPlace(openNew);
@@ -2898,7 +2939,7 @@ function openLead() {
   const text = el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), hints = suggest(text, () => skillsIn(computer(on.value), path));
   const grow = () => { text.style.height = '44px'; text.style.height = Math.min(text.scrollHeight, 200) + 'px' };
   text.value = load(draft, '') || load(older, ''); text.oninput = () => { keep(draft, text.value); localStorage.removeItem(older); grow(); hints.look() };
-  const files = bag(view, text, () => seeing(here(), who), () => !why && spot.place === 'direct');
+  const files = bag(view, text, () => seeing(here(), who), () => !why && spot.place === 'direct', () => send.click());
   const send = el('button', {onclick: () => startOnce(async () => {
     if (!spot.place) return;
     const to = on.value, sure = () => { const no = stop(to); if (no) throw new Error(no) }; sure();
@@ -4539,6 +4580,9 @@ function showLink() {
   note('', true);
 }
 
+// On a phone what is unfolded of an update gives way to somebody who types.
+$('main').addEventListener('focusin', e => { if (PHONE.matches && e.target.matches('.cmp textarea') && !$('updin').hidden) { $('updin').hidden = true; drawUpdate() } });
+
 // ---- A newer page ----
 // After an update the server or the app has another page than the one that is
 // open. This one then loads itself again, at a moment that takes nothing away:
@@ -4554,19 +4598,36 @@ for (const k of ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove']) addEv
 function renew(page) { if (PAGE && page && page !== PAGE) { newest = page; setTimeout(reload, 0) } }
 // kept says whether a message that is not sent yet is there after loading again.
 const kept = t => !t.value || load('draft/' + (ses ? ses.id : view), '') === t.value;
-function calm() {
+// using says that somebody has something here that is not sent or kept yet.
+function using() {
   for (const f of filled) if (!f.isConnected) filled.delete(f);
   const at = document.activeElement, field = at?.matches?.('input,textarea,select,[contenteditable]');
-  return (document.hidden || Date.now() - did > QUIET) && !filled.size && !(field && (at.value || matchMedia('(pointer:coarse)').matches && !document.hidden))
-    && calls === 0 && [...bags.values()].every(l => !l.length) && [...document.querySelectorAll('.cmp textarea')].every(kept) && !ses?.who?.touched && !document.querySelector('dialog[open], #log .ask') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());
+  return filled.size > 0 || !!field && !!(at.value || matchMedia('(pointer:coarse)').matches && !document.hidden) || [...bags.values()].some(l => l.length)
+    || ![...document.querySelectorAll('.cmp textarea')].every(kept) || !!ses?.who?.touched;
 }
+function calm() {
+  return (document.hidden || Date.now() - did > QUIET) && !using() && calls === 0 && !document.querySelector('dialog[open], #log .ask') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());
+}
+// showNewer says that a newer page waits for what somebody has here, and what is lost by not waiting.
+function showNewer() {
+  const box = $('newer'), all = [...bags.values()], files = all.reduce((n, l) => n + l.length, 0);
+  box.hidden = !newest || JSON.parse(sessionStorage.getItem('renewed') || '[]')[0] === newest || !using() || all.some(l => l.stop || l.busy); if (box.hidden) return;
+  const goes = [files && many(files, 'added file'), !isForm(view) && [...filled].some(f => f.matches('input, textarea, select')) && 'what you filled in here'].filter(Boolean).join(' and ');
+  const text = 'New version ready. ' + (goes ? `Reloading drops ${goes}; your message stays.` : 'Your message stays.');
+  if (box.firstChild.textContent !== text) box.firstChild.textContent = text;
+}
+$('newer').lastChild.onclick = () => loadAgain();
 function reload() {
+  showNewer();
   // Once for each new page: what stands in between can keep an old one. Two that
   // take turns do not load it again and again either.
   // A sound comes to its end first: the new page takes what it was for as known.
   if (!newest || !calm() || Date.now() - sounded < 5000) return;
   const [last, at] = JSON.parse(sessionStorage.getItem('renewed') || '[]');
   if (last === newest || Date.now() - at < 300e3) return;
+  loadAgain();
+}
+function loadAgain() {
   const log = $('log'), back = {view: location.hash, list: $('list').scrollTop, typing: document.activeElement?.getAttribute('aria-label') === 'Message'};
   if (log && !atEnd(log)) {
     const top = log.getBoundingClientRect().top, e = [...log.children].find(e => e.at && !e.hidden && e.getBoundingClientRect().bottom > top);
