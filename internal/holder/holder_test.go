@@ -1110,7 +1110,7 @@ func anotherUser(t *testing.T, s at) {
 		}
 		t.Skip("it makes a user on this computer, so it only runs with WORKMATE_TEST_USER")
 	}
-	name, password := "wm"+strconv.FormatUint(rand.Uint64()>>24, 36), "Aa1!"+strconv.FormatUint(rand.Uint64(), 36)
+	name, password := "wm"+strconv.FormatUint(rand.Uint64()>>24, 36), "Aa1!"+strconv.FormatUint(rand.Uint64()>>16, 36) // of more than 14 characters, net asks something
 	if out, err := exec.Command("net", "user", name, password, "/add").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
