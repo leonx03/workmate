@@ -485,6 +485,15 @@ func TestThrowAwayANewOne(t *testing.T) {
 		"an address": {func(x *comer, dir string) {
 			gitIn(x.t, dir, "remote", "add", "origin", "https://github.com/me/else.git")
 		}, true},
+		"a look":    {func(x *comer, dir string) { gitIn(x.t, dir, "status") }, false},
+		"a hook":    {func(x *comer, dir string) { write(x.t, "mine", dir, ".git", "hooks", "pre-commit") }, true},
+		"a setting": {func(x *comer, dir string) { gitIn(x.t, dir, "config", "user.name", "x") }, true},
+		"a hook while it looks": {func(x *comer, dir string) {
+			x.at("aside", func() {
+				list, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), git.Dir, "gone-*"))
+				write(x.t, "mine", list[0], ".git", "hooks", "pre-commit")
+			})
+		}, true},
 		"a session": {func(x *comer, dir string) {
 			x.a.works.change("s", func(w *work) { w.Folder, w.Place = dir, wire.Direct })
 		}, true},
@@ -515,6 +524,9 @@ func TestThrowAwayANewOne(t *testing.T) {
 				if left := x.does(q); left.ID != "" {
 					t.Errorf("it is kept: %+v", left)
 				}
+				if last := x.a.History(1); (len(last) == 1 && slices.Equal(last[0].Text, []string{q.Folder + staysHere})) != c.stays {
+					t.Errorf("the history says %+v", last)
+				}
 				if c.stays {
 					x.isShut("what stays", q, got)
 					return
@@ -528,8 +540,18 @@ func TestThrowAwayANewOne(t *testing.T) {
 	}
 
 	x := newComer(t)
-	failings["sending breaks off"].breaks(x)
+	x.m.refuse = 403
 	q := x.newOne(x.root)
+	x.does(q)
+	q.N = 2
+	x.fails("a second press", x.does(q), wire.TroubleRefused)
+	q.N, q.Do = 3, wire.ArriveLeave
+	x.does(q)
+	x.folders("thrown away after a second press")
+
+	x = newComer(t)
+	failings["sending breaks off"].breaks(x)
+	q = x.newOne(x.root)
 	got := x.does(q)
 	q.N, q.Do = 2, wire.ArriveLeave
 	x.does(q)

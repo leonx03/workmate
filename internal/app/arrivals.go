@@ -50,7 +50,8 @@ type arrival struct {
 
 	Commit string `json:"commit,omitempty"` // the empty first one of a new repository
 	Branch string `json:"branch,omitempty"`
-	Asks   bool   `json:"asks,omitempty"` // GitHub was asked to make it, and nobody knows the answer
+	Print  string `json:"print,omitempty"` // of that repository as it was made
+	Asks   bool   `json:"asks,omitempty"`  // GitHub was asked to make it, and nobody knows the answer
 
 	Makes   string        `json:"makes,omitempty"` // what it is about to make
 	Made    wire.Made     `json:"made"`
@@ -283,7 +284,7 @@ func (a *App) arriveNow(ctx context.Context, r *arriving, q wire.Arriving) {
 		x = arrival{Word: x.Word}
 	}
 	x, err := s.change(q.ID, func(y *arrival) {
-		*y = arrival{ID: q.ID, N: q.N, Do: q.Do, Folder: q.Folder, Get: q.Get, Phone: q.Phone, Commit: x.Commit, Branch: x.Branch, Asks: x.Asks, Makes: x.Makes, Made: x.Made, Word: y.Word, Said: y.Said}
+		*y = arrival{ID: q.ID, N: q.N, Do: q.Do, Folder: q.Folder, Get: q.Get, Phone: q.Phone, Commit: x.Commit, Branch: x.Branch, Print: x.Print, Asks: x.Asks, Makes: x.Makes, Made: x.Made, Word: y.Word, Said: y.Said}
 	})
 	if err == nil {
 		switch q.Do {
@@ -821,13 +822,19 @@ func (a *App) makeFolder(ctx context.Context, x arrival, may func() error) error
 	if err != nil {
 		return err
 	}
+	print, err := git.Print(made)
+	if err != nil {
+		return err
+	}
 	a.comes.reached(x.ID, "ready")
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	if err := errors.Join(may(), a.placeFree(x)); err != nil {
 		return err
 	}
-	x, err = a.comes.change(x.ID, func(x *arrival) { x.Makes, x.Made.Folder, x.Commit, x.Branch = makesFolder, false, commit, branch })
+	x, err = a.comes.change(x.ID, func(x *arrival) {
+		x.Makes, x.Made.Folder, x.Commit, x.Branch, x.Print = makesFolder, false, commit, branch, print
+	})
 	if err != nil {
 		return err
 	}
@@ -881,10 +888,13 @@ func (a *App) withoutHub(ctx context.Context, x arrival) error {
 
 // ---- Leaving one ----
 
+const staysHere = ": stays, and is not linked to GitHub, because there can be something in it that Workmate did not make"
+
 // leaves is for one that a person threw away, or chose another one for. A folder that was
 // made for it goes only if nobody did anything in it: it holds the empty first commit and
-// nothing else, and has no address. All else stays: a clone, and what is on GitHub. A
-// folder that was not opened stays closed. It gives false if nobody can look now.
+// nothing else, and its hooks, settings and all else in .git are as they were made. All
+// else stays: a clone, and what is on GitHub. A folder that was not opened stays closed,
+// and the history says that it stays. It gives false if nobody can look now.
 func (a *App) leaves(ctx context.Context, x arrival) bool {
 	if !a.sweep(x) {
 		return false
@@ -899,17 +909,24 @@ func (a *App) leaves(ctx context.Context, x arrival) bool {
 	defer a.holdClone(x.Folder)()
 	a.setup.Lock()
 	defer a.setup.Unlock()
+	stays := func() bool {
+		if ctx.Err() != nil || x.Made.Linked {
+			return ctx.Err() == nil
+		}
+		cfg := a.Config()
+		return a.writeHistory(time.Now().UnixMilli(), cfg, cfg.Name, "", []string{x.Folder + staysHere}) == nil
+	}
 	gone := x.aside("gone")
 	if _, err := os.Lstat(gone); errors.Is(err, fs.ErrNotExist) { // else it broke off here
-		if _, err := os.Lstat(x.Folder); err == nil && (a.worksIn(x.Folder) || !git.Untouched(ctx, x.Folder, x.Branch, x.Commit) || git.Move(x.Folder, gone) != nil) {
-			return ctx.Err() == nil
+		if _, err := os.Lstat(x.Folder); err == nil && (a.worksIn(x.Folder) || !git.Untouched(ctx, x.Folder, x.Print) || git.Move(x.Folder, gone) != nil) {
+			return stays()
 		}
 		a.comes.reached(x.ID, "aside")
 	}
 	if _, err := os.Lstat(gone); err == nil {
 		// Nobody comes at it any more, so what is so now stays so.
-		if x.Makes != makesGone && !git.Untouched(ctx, gone, x.Branch, x.Commit) {
-			return git.Move(gone, x.Folder) != nil || ctx.Err() == nil
+		if x.Makes != makesGone && !git.Untouched(ctx, gone, x.Print) {
+			return git.Move(gone, x.Folder) != nil || stays()
 		}
 		if _, err := a.comes.change(x.ID, func(x *arrival) { x.Makes = makesGone }); err != nil || git.Away(gone) != nil {
 			return false

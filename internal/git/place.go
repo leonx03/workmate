@@ -2,11 +2,14 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 )
 
 // Aside is where something for a new folder is made, before it gets its place: in the
@@ -31,54 +34,60 @@ func Move(from, to string) error {
 	return whyNot(err)
 }
 
-// Untouched reports whether a folder holds what Begin made of an empty one, and nothing
-// that somebody did since: no file, no other commit, branch or stash, also none that only
-// git remembers, nothing that waits for a commit, no copy of a session and no address.
-// What it cannot tell counts as touched.
-func Untouched(ctx context.Context, dir, branch, commit string) bool {
-	in, err := os.ReadDir(dir)
-	if err != nil || len(in) != 1 || in[0].Name() != ".git" || !in[0].IsDir() || branch == "" || commit == "" {
-		return false
-	}
-	for args, want := range map[string]string{
-		"for-each-ref --format=%(refname)=%(objectname)": "refs/heads/" + branch + "=" + commit,
-		"symbolic-ref HEAD":         "refs/heads/" + branch,
-		"rev-list --all --reflog":   commit,
-		"ls-tree " + commit:         "",
-		"ls-files --stage":          "",
-		"worktree list --porcelain": "",
-		"config --local --name-only --get-regexp ^(remote|branch|include|includeif|submodule)\\.": "",
-	} {
-		got, err := run(ctx, dir, strings.Fields(args)...)
-		if strings.HasPrefix(args, "worktree") {
-			if strings.Count(got, "worktree ") != 1 {
-				return false
-			}
-			continue
+// Print tells one state of what git keeps in a folder from another: its commits, branches,
+// addresses, settings, hooks and all else in .git. Only the index is not in it, because a
+// look at the folder writes that too.
+func Print(dir string) (string, error) {
+	top, sum := filepath.Join(dir, ".git"), sha256.New()
+	err := filepath.WalkDir(top, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if f := (*failure)(nil); strings.HasPrefix(args, "config") && errors.As(err, &f) && f.text == "" { // nothing was found
-			err = nil
+		name, err := filepath.Rel(top, path)
+		if err != nil || name == "index" {
+			return err
 		}
-		if err != nil || strings.TrimSpace(got) != want {
-			return false
+		st, err := e.Info()
+		if err != nil {
+			return err
 		}
-	}
-	// What was added and taken back is in no name any more, but it is still there.
-	held, err := run(ctx, dir, "count-objects", "-v")
+		if fmt.Fprintf(sum, "%q %s", filepath.ToSlash(name), st.Mode()); st.IsDir() {
+			return nil
+		}
+		if !st.Mode().IsRegular() { // a link, where a person made one
+			to, err := os.Readlink(path)
+			fmt.Fprintf(sum, " %q", to)
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in := sha256.New()
+		_, err = io.Copy(in, f)
+		fmt.Fprintf(sum, " %x", in.Sum(nil))
+		return err
+	})
 	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// Untouched reports whether a folder holds what Begin made of an empty one, and nothing
+// that somebody did since: no file, nothing that waits for a commit, and in .git all as it
+// was when Print gave this print. What it cannot tell counts as touched.
+func Untouched(ctx context.Context, dir, print string) bool {
+	in, err := os.ReadDir(dir)
+	if err != nil || len(in) != 1 || in[0].Name() != ".git" || !in[0].IsDir() {
 		return false
 	}
-	objects := 0
-	for l := range strings.Lines(held) {
-		if name, n, _ := strings.Cut(strings.TrimSpace(l), ": "); name == "count" || name == "in-pack" {
-			i, err := strconv.Atoi(n)
-			if err != nil {
-				return false
-			}
-			objects += i
-		}
+	if now, err := Print(dir); err != nil || now != print {
+		return false
 	}
-	return objects <= 2 // the commit, and that nothing is in it
+	waits, err := run(ctx, dir, "ls-files", "--stage")
+	return err == nil && waits == ""
 }
 
 // Away removes a folder that was made aside, with all that is in it.
