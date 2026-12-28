@@ -720,6 +720,43 @@ func TestAnAppThatIsGoneOnlyLater(t *testing.T) {
 	}
 }
 
+// The time for a refusal counts from the first one in a row: one look that goes wrong
+// after a long wait is none, nor is a second start that is gone before it can be ended.
+func TestOneRefusalAfterALongWait(t *testing.T) {
+	t.Parallel()
+	r := &runner{t: quick, out: io.Discard}
+	r.t.Look, r.t.End = 5*time.Millisecond, 50*time.Millisecond
+	began, failed, again := time.Now(), false, false
+	r.looks = func() ([]int, error) {
+		switch long := time.Since(began); {
+		case long < 2*r.t.End:
+			return []int{1}, nil
+		case !failed:
+			failed = true
+			return nil, errors.New("no list")
+		case !again:
+			again = true
+			return []int{1, 2}, nil
+		case long < 4*r.t.End:
+			return []int{1}, nil
+		}
+		return nil, nil
+	}
+	r.ends = func(pid int) error {
+		if pid == 2 {
+			return errors.New("it is gone")
+		}
+		return nil
+	}
+	if err := r.endApp(); err != nil {
+		t.Error(err)
+	}
+	r.looks, r.ends = func() ([]int, error) { return []int{2}, nil }, func(int) error { return errors.New("no") }
+	if err := r.endApp(); err == nil { // that one is refused each time
+		t.Error("it waits for what never ends")
+	}
+}
+
 // resting is the program in this process, at the moment that the sessions rest and all
 // is laid ready. What it starts gets the environment of this process, so a test that
 // uses it is not beside others.

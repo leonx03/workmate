@@ -961,6 +961,7 @@ func (r *runner) closed() bool {
 // longer: giving up would leave the new version in place while going back.
 func (r *runner) endApp() error {
 	ended := map[int]bool{}
+	var refused time.Time // since then each look went wrong
 	for began := time.Now(); ; time.Sleep(min(r.t.Look, 200*time.Millisecond)) {
 		list, why := r.runs()
 		if why == nil && len(list) == 0 {
@@ -973,9 +974,14 @@ func (r *runner) endApp() error {
 				why = err
 			}
 		}
-		if took := time.Since(began); why != nil && took > r.t.End {
+		if why == nil {
+			refused = time.Time{}
+		} else if refused.IsZero() {
+			refused = time.Now()
+		} else if time.Since(refused) > r.t.End {
 			return fmt.Errorf("the app does not end: %w", why)
-		} else if took > r.t.Gone {
+		}
+		if time.Since(began) > r.t.Gone {
 			return errors.New("the app does not end")
 		}
 	}
