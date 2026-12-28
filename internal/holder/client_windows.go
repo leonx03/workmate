@@ -30,7 +30,7 @@ var (
 const (
 	startTime  = 30 * time.Second // for a holder to say its name
 	linkTime   = 10 * time.Second // for one that is busy with somebody else
-	answerTime = time.Minute      // a virus scanner can look at the program of an agent first
+	answerTime = time.Minute      // for an answer, and for a start that a virus scanner holds up
 )
 
 // Start starts a holder from this file, and gives the name of its pipe. Only programs that
@@ -84,6 +84,8 @@ type Link struct {
 	l    *line
 	gone chan struct{} // closed when the line is
 
+	late time.Duration // answerTime, except in tests
+
 	call    sync.Mutex // one question at a time
 	answers chan error
 
@@ -102,7 +104,7 @@ func dial(name, file, sessions string, own int, wait time.Duration) (*Link, erro
 	if err != nil {
 		return nil, err
 	}
-	k := &Link{f: f, l: newLine(f), gone: make(chan struct{}), answers: make(chan error, 1), agents: map[uint32]*Agent{}}
+	k := &Link{f: f, l: newLine(f), gone: make(chan struct{}), late: answerTime, answers: make(chan error, 1), agents: map[uint32]*Agent{}}
 	f.waits(time.Now().Add(answerTime))
 	if err := k.greet(own); err != nil {
 		f.Close()
@@ -225,7 +227,7 @@ func (k *Link) ask(kind byte, on func(body []byte) error, parts ...[]byte) error
 		k.f.Close()
 		return ErrGone
 	}
-	late := time.NewTimer(answerTime)
+	late := time.NewTimer(k.late)
 	defer late.Stop()
 	select {
 	case err := <-k.answers:
@@ -244,15 +246,42 @@ func (k *Link) ask(kind byte, on func(body []byte) error, parts ...[]byte) error
 
 func nothing([]byte) error { return nil }
 
-// Start starts an agent. This app has it then, without a claim.
+// Start starts an agent. This app has it then, without a claim. If that takes too long, only
+// this start fails: all else goes on meanwhile, and what still comes of it is ended.
 func (k *Link) Start(c Command) (*Agent, error) {
 	b, err := json.Marshal(c)
 	if err != nil {
 		return nil, err
 	}
 	var a *Agent
-	err = k.ask(start, func(b []byte) (err error) { a, err = k.hasLocked(b); return err }, b)
-	return a, err
+	if err := k.ask(start, func(b []byte) (err error) { a, err = k.hasLocked(b); return err }, b); err != nil {
+		return nil, err
+	}
+	late := time.AfterFunc(k.late, func() {
+		a.Kill()
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if !a.begun && a.wrong == nil {
+			a.wrong = errors.New("the agent did not start: it took too long")
+			a.on.Broadcast()
+		}
+	})
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for !a.begun && a.wrong == nil && a.exit == nil {
+		a.on.Wait()
+	}
+	if !late.Stop() && a.wrong == nil {
+		a.wrong = errors.New("the agent did not start: it took too long")
+	}
+	switch {
+	case a.wrong != nil:
+		delete(k.agents, a.id)
+		return nil, a.wrong
+	case !a.begun:
+		return nil, ErrGone
+	}
+	return a, nil
 }
 
 // Claim takes over an agent that was let go. Reading goes on from the first byte that was
@@ -313,6 +342,8 @@ type Agent struct {
 	came       uint64   // all that came, also what was read already
 	last, sent uint64   // the number of the last message that was taken, and all bytes
 	took       *took    // of the message that is on its way
+	begun      bool     // it runs, or ran
+	wrong      error    // or why it did not start
 	exit       *Exit
 	loose      bool
 	killed     bool
@@ -326,6 +357,10 @@ type took struct {
 func (a *Agent) hearLocked(kind byte, at uint64, rest []byte) error {
 	defer a.on.Broadcast()
 	switch kind {
+	case began:
+		if a.begun = len(rest) == 0; !a.begun && a.wrong == nil {
+			a.wrong = errors.New(string(rest))
+		}
 	case output:
 		if at != a.came || a.exit != nil {
 			return errBroken

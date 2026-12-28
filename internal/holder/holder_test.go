@@ -1438,6 +1438,156 @@ func TestAnAgent(t *testing.T) {
 	}
 }
 
+// holds makes a program that Windows does not start before it is let go: a lock on its
+// file makes everybody wait who opens it, as a virus scanner does.
+func holds(t *testing.T) (file string, letGo func()) {
+	t.Helper()
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file = filepath.Join(t.TempDir(), "held.exe")
+	if err := os.WriteFile(file, b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := windows.UTF16PtrFromString(file)
+	const batchOplock = 0x00090008 // FSCTL_REQUEST_BATCH_OPLOCK
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		h, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
+		if err == nil {
+			o := new(windows.Overlapped)
+			var n uint32
+			if err = windows.DeviceIoControl(h, batchOplock, nil, 0, nil, 0, &n, o); errors.Is(err, windows.ERROR_IO_PENDING) {
+				letGo = sync.OnceFunc(func() { windows.CloseHandle(h); runtime.KeepAlive(o) })
+				t.Cleanup(letGo)
+				return file, letGo
+			}
+			windows.CloseHandle(h) // somebody else has the file open now
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// While Windows holds up one start, all others go on, and it fails or ends alone.
+func TestAStartThatIsHeldUp(t *testing.T) {
+	t.Parallel()
+	for name, then := range map[string]func(t *testing.T, k *Link, a *Agent, letGo func(), started chan error){
+		"it comes": func(t *testing.T, k *Link, a *Agent, letGo func(), started chan error) {
+			for how, err := range map[string]error{"a write": second(a.Write([]byte("early\n"))), "letting go": second(a.LetGo(0, 0, nil))} {
+				if err == nil || !strings.Contains(err.Error(), errEarly.Error()) {
+					t.Errorf("%s before it runs: %v", how, err)
+				}
+			}
+			a.Close()
+			letGo()
+			if err := <-started; err != nil {
+				t.Fatal(err)
+			}
+			if line, err := bufio.NewReader(a).ReadString('\n'); line != "ready\n" {
+				t.Errorf("it says %q, %v", line, err)
+			}
+			if n, err := a.Write([]byte("now\n")); n != 4 || err != nil {
+				t.Errorf("it took %d, %v", n, err)
+			}
+			a.Kill()
+			a.Wait()
+		},
+		"it is ended": func(t *testing.T, k *Link, a *Agent, letGo func(), started chan error) {
+			a.Kill()
+			letGo()
+			if err := <-started; err == nil {
+				t.Error("it started")
+			}
+		},
+		"it is late": func(t *testing.T, k *Link, a *Agent, letGo func(), started chan error) {
+			if err := <-started; err == nil || !strings.Contains(err.Error(), "too long") {
+				t.Errorf("the app hears %v", err)
+			}
+			letGo()
+		},
+		"the app leaves": func(t *testing.T, k *Link, a *Agent, letGo func(), started chan error) {
+			k.Close()
+			if err := <-started; !errors.Is(err, ErrGone) {
+				t.Errorf("the app hears %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			k := begins(t).links(t)
+			var holder, other gone
+			holder.sees(t, int(k.holder(t)))
+			b := k.starts(t, "echo")
+			for pid := range must(b.Programs()) {
+				other.sees(t, pid)
+			}
+			file, letGo := holds(t)
+			defer time.AfterFunc(30*time.Second, letGo).Stop() // so that a fault here is no test that hangs
+			if name == "it is late" {
+				k.late = 2 * time.Second
+			}
+			got := filepath.Join(t.TempDir(), "got")
+			c := agentOf("keeps", got)
+			c.Path = file
+			started := make(chan error, 1)
+			go func() { _, err := k.Start(c); started <- err }()
+			var a *Agent
+			for a == nil {
+				time.Sleep(10 * time.Millisecond)
+				k.mu.Lock()
+				a = k.agents[b.id+1]
+				k.mu.Unlock()
+			}
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case err := <-started:
+				t.Fatalf("it was not held up: %v", err)
+			default:
+			}
+			works := func(when string) {
+				t.Helper()
+				from := time.Now()
+				if _, err := b.Write([]byte("hello\n")); err != nil {
+					t.Errorf("%s: %v", when, err)
+				}
+				if line, err := bufio.NewReader(b).ReadString('\n'); strings.TrimSpace(line) != "heard hello" || time.Since(from) > soon {
+					t.Errorf("%s: the other one says %q after %v, %v", when, line, time.Since(from), err)
+				}
+			}
+			works("while it is held up")
+			k.starts(t, "echo").Kill() // and so does another start
+			then(t, k, a, letGo, started)
+			if name == "the app leaves" {
+				other.check(t) // it does not wait for that start
+				if got, _ := windows.WaitForSingleObject(holder[0], 300); got == windows.WAIT_OBJECT_0 {
+					t.Error("the holder is gone before it could end that start")
+				}
+				letGo()
+				holder.check(t)
+			} else {
+				works("after that")
+			}
+			if _, err := os.Stat(got); (err == nil) != (name == "it comes") {
+				t.Errorf("did it run? %v", err)
+			}
+			// Windows does not remove the file of a program that is still there.
+			for end := time.Now().Add(soon); ; time.Sleep(20 * time.Millisecond) {
+				err := os.Remove(file)
+				if err == nil {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatalf("something of it stays: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
 func TestAMessageOf64MB(t *testing.T) {
 	t.Parallel()
 	a := begins(t).links(t).starts(t, "reads", strconv.Itoa(MostInput))

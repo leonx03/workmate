@@ -50,7 +50,8 @@ func run(args []string, out io.WriteCloser, lim limits) int {
 	out.Close()
 	go s.serve()
 	s.watch()
-	return 0 // and with that Windows ends all that is still in a job object
+	s.starts.Wait() // what Windows still makes would else stay
+	return 0        // and with that Windows ends all that is still in a job object
 }
 
 type server struct {
@@ -67,6 +68,7 @@ type server struct {
 	over   bool
 	agents map[uint32]*agent
 	last   uint32 // number of an agent
+	starts sync.WaitGroup
 }
 
 // agent is all under the lock of the server, except what never changes.
@@ -91,6 +93,7 @@ type agent struct {
 
 	// What it got: only what went in as a whole.
 	last, sent uint64
+	starting   bool // nothing can go in yet
 	busy       bool // a message is going in
 	full       bool // nothing more can go in
 
@@ -262,14 +265,12 @@ func (s *server) next(l *line) error {
 		if err := json.Unmarshal(body, &c); err != nil {
 			return errBroken
 		}
-		a, err := s.start(l, c)
-		if err != nil {
-			return l.send(failed, []byte(err.Error()))
+		a := s.expects(l)
+		if a == nil {
+			return errShut
 		}
-		if err := l.send(answer, place{a.id, 1, 0}.bytes(), letting{}.bytes()); err != nil {
-			return err
-		}
-		go s.give(a, l, 1, 0)
+		// Windows can take long over a start, and nobody else may wait for that.
+		go s.start(a, l, c, l.send(answer, place{a.id, 1, 0}.bytes(), letting{}.bytes()))
 		return nil
 	case endAll:
 		s.close()
@@ -310,7 +311,7 @@ func (s *server) next(l *line) error {
 		if a.busy {
 			return errBroken
 		}
-		if !a.full {
+		if !a.full && !a.starting {
 			a.full = true
 			a.in.Close()
 		}
@@ -321,6 +322,7 @@ func (s *server) next(l *line) error {
 
 var (
 	errEnded   = errors.New("this agent ended")
+	errEarly   = errors.New("this agent did not start yet")
 	errClaimed = errors.New("another app claimed this session")
 )
 
@@ -374,6 +376,8 @@ func (s *server) ask(l *line, kind byte, p place, rest []byte) (b [][]byte, then
 		switch {
 		case a.killed:
 			return nil, nil, errEnded
+		case a.starting:
+			return nil, nil, errEarly
 		case a.busy || to.last != a.last || to.sent != a.sent:
 			return nil, nil, errors.New("a message to this agent is still on its way")
 		}
@@ -404,6 +408,8 @@ func (s *server) input(l *line, p place, b []byte) error {
 	switch {
 	case a == nil || a.full:
 		why = errEnded.Error()
+	case a.starting:
+		why = errEarly.Error()
 	case a.busy:
 		return errBroken // an app waits for the one before
 	case p.at != a.last+1:
@@ -466,16 +472,48 @@ func (s *server) give(a *agent, l *line, claim uint32, at uint64) {
 
 // ---- An agent ----
 
-func (s *server) start(l *line, c Command) (a *agent, err error) {
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("the agent did not start: %w", err)
-		}
-	}()
+// expects gives a place to an agent that does not run yet, so that it can be ended.
+func (s *server) expects(l *line) *agent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.over {
+		return nil
+	}
+	s.last++
+	a := &agent{id: s.last, on: sync.NewCond(&s.mu), owner: l, claims: 1, starting: true}
+	s.agents[a.id] = a
+	s.starts.Add(1)
+	return a
+}
+
+// start starts an agent, and tells how that went.
+func (s *server) start(a *agent, l *line, c Command, err error) {
+	defer s.starts.Done()
+	var out io.Reader
+	if err == nil {
+		out, err = s.begin(a, c)
+	}
+	why := ""
+	s.mu.Lock()
+	a.starting = false
+	if err != nil {
+		s.endLocked(a)
+		why = "the agent did not start: " + err.Error()
+	}
+	s.mu.Unlock()
+	l.send(began, place{a.id, 1, 0}.bytes(), []byte(why))
+	if err == nil {
+		go s.hear(a, out)
+		go s.give(a, l, 1, 0)
+	}
+}
+
+// begin runs without the lock. An agent that was ended meanwhile never runs.
+func (s *server) begin(a *agent, c Command) (out io.Reader, err error) {
 	if !filepath.IsAbs(c.Path) {
 		return nil, errors.New("its program has no full name")
 	}
-	a = &agent{cmd: exec.Command(c.Path, c.Args...), on: sync.NewCond(&s.mu), owner: l, claims: 1}
+	a.cmd = exec.Command(c.Path, c.Args...)
 	a.cmd.Dir = c.Dir
 	a.cmd.Env = append([]string{}, c.Env...) // nothing of its own, also if there is none
 	a.cmd.Stderr = &a.err
@@ -485,64 +523,67 @@ func (s *server) start(l *line, c Command) (a *agent, err error) {
 	if a.in, err = a.cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
-	out, err := a.cmd.StdoutPipe()
-	if err != nil {
+	if out, err = a.cmd.StdoutPipe(); err != nil {
 		return nil, err
 	}
 	if err := a.cmd.Start(); err != nil {
 		return nil, err
 	}
-	if err := a.confine(s.sessions, c.Memory); err != nil {
-		a.cmd.Process.Kill()
-		if a.job != 0 {
-			windows.CloseHandle(a.job)
+	pid := uint32(a.cmd.Process.Pid)
+	job, err := confine(pid, s.sessions, c.Memory)
+	if err == nil {
+		s.mu.Lock()
+		if a.job = job; a.killed {
+			err = errEnded
 		}
+		s.mu.Unlock()
+	}
+	if err == nil {
+		err = resume(pid)
+	}
+	if err != nil {
+		a.cmd.Process.Kill()
 		a.cmd.Wait()
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.last++
-	a.id = s.last
-	s.agents[a.id] = a
-	go s.hear(a, out)
-	return a, nil
+	return out, nil
 }
 
 // confine puts an agent that does not run yet in the job object of all sessions and in one
-// of its own, inside that. Then it lets it run.
-func (a *agent) confine(sessions windows.Handle, memory uint64) (err error) {
-	pid := uint32(a.cmd.Process.Pid)
-	if a.job, err = windows.CreateJobObject(nil, nil); err != nil {
-		return err
+// of its own, inside that.
+func confine(pid uint32, sessions windows.Handle, memory uint64) (job windows.Handle, err error) {
+	if job, err = windows.CreateJobObject(nil, nil); err != nil {
+		return 0, err
 	}
+	defer func() {
+		if err != nil {
+			windows.CloseHandle(job)
+		}
+	}()
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if memory > 0 {
 		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		limit.JobMemoryLimit = uintptr(memory)
 	}
-	if _, err := windows.SetInformationJobObject(a.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
-		return err
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
+		return 0, err
 	}
 	p, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer windows.CloseHandle(p)
 	in, err := isIn(p, sessions)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !in {
 		if err := windows.AssignProcessToJobObject(sessions, p); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	if err := windows.AssignProcessToJobObject(a.job, p); err != nil {
-		return err
-	}
-	return resume(pid)
+	return job, windows.AssignProcessToJobObject(job, p)
 }
 
 // resume lets a program run that was started without that. It has one thread.
@@ -658,13 +699,12 @@ func (a *agent) doneLocked(to uint64) error {
 
 // killLocked ends an agent and all that it started. What it said before can still be read.
 func (a *agent) killLocked() {
-	if a.killed {
-		return
-	}
 	a.killed = true
-	windows.TerminateJobObject(a.job, 1)
-	windows.CloseHandle(a.job)
-	a.job = 0
+	if a.job != 0 { // else it does not run yet, and never will
+		windows.TerminateJobObject(a.job, 1)
+		windows.CloseHandle(a.job)
+		a.job = 0
+	}
 	a.on.Broadcast()
 }
 

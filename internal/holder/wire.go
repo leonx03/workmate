@@ -33,12 +33,13 @@ const (
 	welcome = 'w' // the app is linked: a list of Held
 	answer  = 'a' // to what the app asked, which asks one thing at a time
 	failed  = 'f' // the same: why not
+	began   = 'b' // place, and why the agent did not start, or nothing. Nothing of it comes before this
 	output  = 'o' // place with the byte at which it begins, and the output
 	taken   = 't' // place with the number of a message, how many bytes went in, and what went wrong
 	ended   = 'x' // place, and Exit; after all output
 
 	// The app says these. The first six get an answer.
-	start  = 's' // Command
+	start  = 's' // Command. The answer is only its place: see began
 	parcel = 'p' // place: give the package
 	claim  = 'c' // place with nothing: this app goes on with it
 	letGo  = 'g' // place with the byte up to which all was handled, letting, and the package
