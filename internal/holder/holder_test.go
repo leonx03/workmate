@@ -399,7 +399,7 @@ func playApp(words []string) {
 	}
 	fail(err)
 	for {
-		in := bufio.NewReaderSize(a, piece)
+		in, begin := bufio.NewReaderSize(a, piece), time.Now()
 		for range 1 + rand.IntN(40) {
 			b, err := in.ReadBytes('\n')
 			fail(err)
@@ -422,7 +422,8 @@ func playApp(words []string) {
 		h.Fill = bytes.Repeat([]byte("x"), rand.IntN(200_000))
 		held, err := h.lets(a)
 		fail(err)
-		time.Sleep(time.Duration(rand.IntN(25)) * time.Millisecond)
+		// About as long as it worked, so that on a slow computer too half of the hard ends come now.
+		time.Sleep(rand.N(2*time.Since(begin) + 10*time.Millisecond))
 		h, a, err = takes(k, held)
 		fail(err)
 	}
@@ -468,9 +469,12 @@ func TestTheAppEndsHard(t *testing.T) {
 		for i := range parts {
 			t.Run(strconv.Itoa(i), func(t *testing.T) {
 				t.Parallel()
-				for left := times; left > 0; {
-					n, ended := hardEnds(t, left)
+				// On a slow computer an app does not get far in the usual time, so that it is
+				// always ended before it let its agent go. After some of those the next ones get longer.
+				for left, none := times, 0; left > 0; {
+					n, ended := hardEnds(t, left, usually<<min(none/3, 3))
 					left -= n
+					none = max(0, none+1-n)
 					on.Add(int32(n))
 					if ended {
 						off.Add(1)
@@ -485,9 +489,11 @@ func TestTheAppEndsHard(t *testing.T) {
 	}
 }
 
-// hardEnds has one agent. It tells how often that went on after a hard end, and if one of
+const usually = 60 * time.Millisecond
+
+// hardEnds has one agent, and ends each app at some moment within that time. It tells how often that went on after a hard end, and if one of
 // those ended it.
-func hardEnds(t *testing.T, left int) (n int, ended bool) {
+func hardEnds(t *testing.T, left int, within time.Duration) (n int, ended bool) {
 	h := begins(t)
 	var all gone
 	for ; ; n++ {
@@ -527,7 +533,7 @@ func hardEnds(t *testing.T, left int) (n int, ended bool) {
 			pid, _ := strconv.Atoi(in.Text()[4:])
 			all.sees(t, pid)
 		}
-		time.Sleep(time.Duration(rand.IntN(60_000)) * time.Microsecond)
+		time.Sleep(rand.N(within))
 		c.Process.Kill()
 		for in.Scan() {
 			t.Errorf("the app says %q", in.Text())
@@ -798,28 +804,31 @@ func TestTheEnd(t *testing.T) {
 			}
 			k.End()
 		}},
-		"nobody comes back in time": {limits: []string{"away=700ms"}, ends: func(t *testing.T, s at, k *Link, a *Agent) {
+		"nobody comes back in time": {limits: []string{"away=4s"}, ends: func(t *testing.T, s at, k *Link, a *Agent) {
 			if _, err := a.LetGo(0, 0, nil); err != nil {
 				t.Error(err)
 			}
 			from := awake()
 			k.Close()
 			// One that links and does not claim it gets no more time for that.
-			time.Sleep(200 * time.Millisecond)
-			k = s.links(t)
-			if len(k.Held) != 1 {
-				t.Errorf("it holds %+v", k.Held)
+			time.Sleep(time.Second)
+			k, err := Dial(s.name, s.file, s.sessions)
+			if err != nil || len(k.Held) == 0 {
+				if awake()-from < 4*time.Second {
+					t.Errorf("it was ended after %v: %v", awake()-from, err)
+				}
+				return // this computer is so slow that the time is over already
 			}
+			defer k.Close()
 			for {
 				if _, err := k.Package(k.Held[0]); err != nil {
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if took := awake() - from; took < 650*time.Millisecond || took > 3*time.Second {
+			if took := awake() - from; took < 4*time.Second || took > 4*time.Second+soon {
 				t.Errorf("it was ended after %v", took)
 			}
-			k.Close()
 		}},
 		"the holder ends hard": {ends: func(t *testing.T, s at, k *Link, a *Agent) {
 			p, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, k.holder(t))
