@@ -302,6 +302,7 @@ type Session struct {
 	Landings   []Land   `json:"landings,omitempty"` // that it asked for and that still wait; never changed, only replaced
 	Now        *Now     `json:"now,omitempty"`      // made by the server; never changed, only replaced
 	Need       *Need    `json:"need,omitempty"`     // made by the server for a page; nil from an older one
+	Unheard    bool     `json:"unheard,omitempty"`  // made by the server for a page: its computer does not have yet that a person stopped it
 	LeftOut    int      `json:"leftOut,omitempty"`  // steps that did not run because nobody answered, since a person wrote in it or put it away
 
 	// Limit is there while the last turn waits for a usage limit. Its state is Failed
@@ -800,9 +801,17 @@ type Command struct {
 	Pause   *Pause   `json:"pause,omitempty"`
 	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
 	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
+	About   int64    `json:"about,omitempty"` // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
 	Arrive *Arriving `json:"arrive,omitempty"`
 }
+
+// Mark is the kind of Command that only shows that the line works. It goes over the line
+// as a comment: MarkLine, with the number that the app gave.
+const (
+	Mark     = "mark"
+	MarkLine = ": mark "
+)
 
 // Pausing is the kind of Command about an update of Workmate, for which the app
 // brings all sessions to a safe point.
@@ -908,7 +917,7 @@ const (
 func Long(kind string) bool { return kind == StepHelper || kind == StepBackground }
 
 // UseDesk is the Command about the desktop that a session uses. Text is one of
-// the words below.
+// the words below. With an ID the app confirms it, as a Got, as soon as it has it.
 const (
 	UseDesk    = "desk"
 	DeskStop   = "stop"
@@ -943,6 +952,9 @@ type Desktop struct {
 	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
 	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
 	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
+	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
+
+	Unheard string `json:"unheard,omitempty"` // a word that a person pressed, and that the app does not have after some seconds; the server gives it
 }
 
 // States of a Desktop.
@@ -1310,6 +1322,8 @@ type Hello struct {
 	Nobody bool `json:"nobody,omitempty"` // it knows an answer that nobody gave; an older app would tell its agent that the user refused
 
 	Offer *Offer `json:"offer,omitempty"`
+
+	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 }
 
 // Apart says who may work directly on a computer without a linked folder. Only a
@@ -1321,7 +1335,9 @@ type Apart struct {
 }
 
 // Ping says every few seconds that the app is there. Another one than that has no
-// body, and says nothing of the sessions.
+// body, and says nothing of the sessions. It can ask for a Mark, with a number as mark in
+// the address. The answer is then 202 if that comes on the line, and 200 if the server is
+// still busy to begin that line. An older server gives 204, as without a mark.
 type Ping struct {
 	// Silent are the sessions whose agent gives no sign of life for too long, all
 	// of them each time, with since when in Unix milliseconds.

@@ -1675,6 +1675,18 @@ const states = {
     await listens(p, 'photo.png is not on the server any more. Choose Edit to send it without that file'); await p.getByRole('button', {name: 'Send again'}).click();
     await p.locator('.fell [role=alert]', {hasText: 'Not sent. photo.png is not on the server any more.'}).waitFor(); if (await p.getByRole('button', {name: 'Send again'}).isDisabled()) throw new Error('it cannot be tried again');
   }},
+  // A Stop that did not arrive, and then how its message ended: never both of one message.
+  'undone-unheard': {at: 's/s3', both: true, talk: [...talk, WISH, byPhone], data: d => { Object.assign(d.state.sessions[2], {prs: [], state: 'running', unheard: true}) }, act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'Stop did not arrive yet'}); await late.waitFor(); if (await p.locator('.fell').count()) throw new Error('it says already how the message ended');
+    await p.evaluate(([seq, end]) => { on.steps({session: 's3', events: [{seq: end, at: Date.now(), kind: 'done'}]}); on.session({...rowOf('s3'), state: 'idle', unheard: undefined, undone: [{seq, end, by: 'phone'}]}) }, [talk.length + 1, talk.length + 3]);
+    await undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit'); if (await late.count()) throw new Error('it still says that Stop did not arrive');
+  }},
+  // One Stop can be about two: this one never left the server, and the one before it is with the app.
+  'undone-beside-unheard': {...undone([...talk, ['user', {id: 'm0', text: 'Look at the order button first.'}], WISH, byPhone, ['done', {}]], {by: 'phone'}, d => { Object.assign(d.state.sessions[2], {state: 'running', unheard: true}) }), act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'Stop did not arrive yet'}), now = more => p.evaluate(more => on.session({...rowOf('s3'), ...more}), more), says = () => undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit');
+    await late.waitFor(); await says(); await now({unheard: false}); await late.waitFor({state: 'detached'}); await says(); await now({undone: null}); await p.locator('.fell').waitFor({state: 'detached'});
+    await now({unheard: true, undone: await p.evaluate(() => [{seq: ses.last - 2, end: ses.last, by: 'phone'}])}); await late.waitFor(); await says();
+  }},
   // Edit keeps what is typed there already, and a second press adds nothing.
   'undone-edit': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [{id: 'f1', name: 'list.txt', size: 7}, {id: 'gone', name: 'photo.png', size: 9}]}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
     await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f1$/.test(u) ? new Response('made up') : /files\/gone$/.test(u) ? new Response('this file is gone', {status: 404}) : real(u, o) });
@@ -1828,6 +1840,13 @@ const states = {
     }).catch(() => false);
     if (!stays) throw new Error('it loads itself while a model is chosen');
   }},
+  // The Stop of a turn did not arrive yet. The line goes away with the next row that does not say so.
+  'session-unheard': {at: 's/s2', both: true, data: d => { Object.assign(d.state.sessions.find(s => s.id === 's2'), {state: 'running', unheard: true}) }, talk: busy, act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'desktop does not answer. Stop did not arrive yet, and goes on trying.'}), now = unheard => p.evaluate(unheard => on.session({...rowOf('s2'), unheard}), unheard);
+    await late.waitFor(); await now(undefined); await late.waitFor({state: 'detached'}); await now(true); await late.waitFor();
+    if (!await p.getByRole('button', {name: 'Stop', exact: true}).isEnabled()) throw new Error('Stop cannot be pressed again');
+  }},
+  'session-unheard-off': {at: 's/s2', data: d => { Object.assign(d.state.sessions.find(s => s.id === 's2'), {state: 'running', unheard: true}); Object.assign(d.state.computers[0], {online: false, name: 'a-computer-with-a-name-that-is-really-too-long-for-a-phone'}) }, talk: busy, act: p => p.getByText('Stop did not arrive yet').waitFor()},
   'session-stopped-midway': {at: 's/s4', talk: [...talk, ['stopped', {text: 'the app was closed'}]]},
   'session-cut': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...busy, ['stopped', {text: 'Workmate restarted on this computer', cut: 'open'}]]},
   'session-cut-long': {at: 's/s4', data: d => { d.state.sessions[3].cut = true }, talk: [...talk, ['stopped', {text: 'This computer was almost out of memory, and this session used the most: 11.8 GB. Its files are still there. /a/path/that/is/really/too/long/for/a/phone/and/has/no/space/in/it', cut: 'cut'}]]},
@@ -3767,6 +3786,14 @@ const states = {
   }},
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
   'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
+  // What somebody pressed did not arrive yet. The line goes away as soon as it does.
+  'desk-unheard': {at: 's/s3', both: true, data: using('live', {unheard: 'stop'}), talk: deskTalk, act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'desktop does not answer. Stop did not arrive yet, and goes on trying.'}), now = unheard => p.evaluate(unheard => on.desk({session: 's3', desk: {...state.desktops.s3, unheard}}), unheard);
+    await late.waitFor(); await now(undefined); await late.waitFor({state: 'detached'}); await now('stop'); await late.waitFor();
+    if (!await p.getByRole('button', {name: 'Stop using the desktop'}).isEnabled()) throw new Error('Stop cannot be pressed again');
+  }},
+  'desk-unheard-long': {at: 's/s3', data: d => { using('paused', {unheard: 'resume'})(d); d.state.computers[0].name = 'a-computer-with-a-name-that-is-really-too-long-for-a-phone' }, talk: deskTalk, act: p => p.getByText('Go on did not arrive yet').waitFor()},
+  'desk-full-unheard': {at: 's/s3', on: 'phone', data: using('live', {unheard: 'stop'}), talk: deskTalk, act: async p => { await inFull(p); await p.getByText('Stop did not arrive yet').waitFor() }},
   'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 2)},
   'desk-over': {at: 's/s3', data: using('over', {shot: 0}), talk: deskTalk},
   'desk-given': {at: 's/s3', talk: deskDone, act: given},

@@ -3,12 +3,14 @@ package server
 import (
 	"bytes"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -20,6 +22,165 @@ type desktops struct {
 	mu  sync.Mutex
 	all map[string]*desktop
 	was map[string]waited // of a connection that broke; the app says it again with the next one
+
+	pressed map[string]press // by session, the last word that the app did not confirm yet
+	stops   map[string]press // the last Stop for its turns, without an ID once the app has it
+}
+
+// stop tells an app which turns a person stopped, also again over a new connection, and
+// keeps whether it has that. If a new line began since the caller looked, it goes there:
+// that one can have gone past this session before the Stop was on disk. Without a name it
+// could stop something newer there.
+func (s *Server) stop(l *link, session string) {
+	c, d := wire.Command{Type: "stop", Session: session, Only: s.store.Halting(session)}, &s.desks
+	d.mu.Lock()
+	if now := s.linkOf(l.id); now != nil && len(c.Only) > 0 {
+		l = now
+	}
+	old := d.stops[session]
+	again := slices.Equal(old.Only, c.Only)
+	if l.hello.Presses && len(c.Only) > 0 && !(again && old.ID == "") {
+		c.ID = store.NewID()
+		if d.stops == nil {
+			d.stops = map[string]press{}
+		}
+		d.stops[session] = press{c, l.id, old.lateFor(c.Only)}
+		s.later(hearsIn, func() { s.stopIs(session, c.ID, true) })
+	}
+	d.mu.Unlock()
+	l.send(c)
+}
+
+// stopIs takes that the app has a Stop, or that it is late, and tells the pages.
+func (s *Server) stopIs(session, id string, late bool) {
+	d := &s.desks
+	d.mu.Lock()
+	x := d.stops[session]
+	news := x.ID == id && x.late != late
+	if x.ID == id {
+		if x.late = late; !late {
+			x.ID = ""
+		}
+		d.stops[session] = x
+	}
+	d.mu.Unlock()
+	if news {
+		s.pushRow(session)
+	}
+}
+
+// unstopped reports whether a Stop is late for a turn that did not end meanwhile, or one
+// for the desktop, whatever happens there by now.
+func (s *Server) unstopped(session string) bool {
+	s.desks.mu.Lock()
+	turn, x := s.desks.stops[session], s.desks.pressed[session]
+	s.desks.mu.Unlock()
+	return x.late && x.Text == wire.DeskStop || turn.lateFor(s.store.Halting(session))
+}
+
+// press is what a person pressed. late is that the app should have had it by now.
+type press struct {
+	wire.Command
+	computer string
+	late     bool
+}
+
+// lateFor reports whether this is late for one of these turns.
+func (x press) lateFor(only []string) bool {
+	return x.late && slices.ContainsFunc(only, func(id string) bool { return slices.Contains(x.Only, id) })
+}
+
+var hearsIn = 3 * time.Second // that an app may take to confirm what a person pressed
+
+// press sends what a person pressed, and keeps it until the app has it. That can only be
+// done for a use or a wait with a number, else it could stop something newer later. A Stop
+// that is kept stays, whatever comes after it.
+func (s *Server) press(l *link, c wire.Command) {
+	d := &s.desks
+	d.mu.Lock()
+	if old := d.pressed[c.Session]; l.hello.Presses && c.About > 0 && (c.Text == wire.DeskStop || old.Text != wire.DeskStop) {
+		c.ID = store.NewID()
+		if d.pressed == nil {
+			d.pressed = map[string]press{}
+		}
+		d.pressed[c.Session] = press{c, l.id, old.late && old.Text == c.Text && (c.Text == wire.DeskStop || old.About == c.About)}
+	}
+	d.mu.Unlock()
+	if l = s.linkOf(l.id); l != nil { // else pressAgain does it
+		l.send(c)
+	}
+	if c.ID != "" {
+		s.later(hearsIn, func() { s.pressIs(c.Session, c.ID, true) })
+	}
+}
+
+// pressAgain sends over a new connection what the app did not confirm on the one before. An
+// older app confirms nothing, so with that one nothing of it can be late any more.
+func (s *Server) pressAgain(l *link) {
+	d := &s.desks
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	mine := func(_ string, x press) bool { return x.computer == l.id }
+	if !l.hello.Presses {
+		maps.DeleteFunc(d.pressed, mine)
+		maps.DeleteFunc(d.stops, mine)
+	}
+	for id, x := range d.pressed {
+		if mine(id, x) {
+			l.send(x.Command)
+		}
+	}
+}
+
+// pressIs takes that the app has a word, or that it is late, and tells the pages.
+func (s *Server) pressIs(session, id string, late bool) {
+	d := &s.desks
+	d.mu.Lock()
+	x := d.pressed[session]
+	if x.ID != id {
+		d.mu.Unlock()
+		return
+	}
+	row := x.Text == wire.DeskStop && x.late != late // see unstopped
+	if x.late = late; late {
+		d.pressed[session] = x
+	} else {
+		delete(d.pressed, session)
+	}
+	now, news := wire.Desktop{}, false
+	if y := d.all[session]; y != nil {
+		was := y.Unheard
+		y.Unheard = d.unheard(session, y.Desktop)
+		now, news = y.Desktop, y.Unheard != was
+	}
+	d.mu.Unlock()
+	if news {
+		s.pushDesk(session, now)
+	}
+	if row {
+		s.pushRow(session)
+	}
+}
+
+// unheard is the word about this that the app should have by now. It is for who holds
+// the lock.
+func (d *desktops) unheard(session string, now wire.Desktop) string {
+	if x := d.pressed[session]; x.late && x.About == about(now, x.Text) {
+		return x.Text
+	}
+	return ""
+}
+
+// about is the number of what a word is for: a Stop for this use, and another one for the
+// wait. There is none once the use is over, because the next one can have begun already.
+func about(now wire.Desktop, word string) int64 {
+	switch {
+	case word != wire.DeskStop:
+		return now.Wait
+	case now.State == wire.DeskOver || now.State == wire.DeskEnded:
+		return 0
+	}
+	return now.Run
 }
 
 // waited is a desktop that waited for a person, and the step at which that began.
@@ -71,6 +232,8 @@ func (d *desktops) forget(session string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.was, session)
+	delete(d.pressed, session)
+	delete(d.stops, session)
 }
 
 // setDesk keeps what a session does now. What is over has no picture any more.
@@ -113,6 +276,7 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 			x.seq = old.seq
 		}
 	}
+	x.Unheard = d.unheard(session, now)
 	d.all[session] = x
 	now = x.Desktop
 	d.mu.Unlock()
@@ -277,7 +441,7 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	l.send(wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do})
+	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about(s.desks.list()[sum.ID], q.Do)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
