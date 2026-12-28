@@ -819,6 +819,56 @@ func TestALookStartsNothingOfTheFolder(t *testing.T) {
 	}
 }
 
+// Of the settings of a folder only this list goes along, whatever else is there.
+func TestWhatALookTakesFromTheFolder(t *testing.T) {
+	own(t, "")
+	r, want := repo(t), []string{}
+	for _, key := range strings.Fields(`core.autocrlf core.eol core.safecrlf core.filemode core.symlinks core.ignorecase core.precomposeunicode core.trustctime
+		core.checkstat core.bigfilethreshold core.sparsecheckout core.sparsecheckoutcone index.sparse status.renames status.renamelimit diff.renames
+		diff.renamelimit core.excludesfile core.attributesfile`) {
+		in(t, r, "config", key, "1")
+		want = append(want, key)
+	}
+	for _, key := range strings.Fields(`core.fsmonitor core.hookspath core.sshcommand core.pager core.editor core.askpass core.gitproxy core.alternaterefscommand
+		diff.external diff.x.textconv diff.x.command filter.x.clean filter.x.process filter.x.smudge filter.lfs.clean filter.git-crypt.clean gpg.program log.showsignature
+		hook.x.command hook.x.event credential.helper alias.status include.path uploadpack.packobjectshook remote.origin.url remote.origin.uploadpack url.a.insteadof
+		extensions.partialclone submodule.x.update submodule.x.ignore diff.ignoresubmodules status.showuntrackedfiles made.up`) {
+		in(t, r, "config", key, "1")
+	}
+	list, err := settings(t.Context(), nil, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, s := range taken(list) {
+		if s.scope != "command" && !slices.Contains(got, s.key) {
+			got = append(got, s.key)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%q goes along, want %q", got, want)
+	}
+	known, skipped := filters(list, "/keys")
+	for _, s := range known {
+		if s.value == "1" {
+			t.Errorf("%s has the text of the folder", s.key)
+		}
+	}
+	if len(known) != 5 || !slices.Equal(skipped, []string{"x"}) {
+		t.Errorf("%+v %q", known, skipped)
+	}
+	// A list at another computer is not asked for, and hides nothing.
+	for value, kept := range map[string]bool{"lists/a": true, "~/a": true, `\\elsewhere\share\a`: runtime.GOOS != "windows", "//elsewhere/share/a": runtime.GOOS != "windows", ":(optional)//elsewhere/share/a": runtime.GOOS != "windows"} {
+		for _, key := range []string{"core.excludesfile", "core.attributesfile"} {
+			if got := taken([]setting{{"local", key, value}}); len(got) != 1 || (got[0].value == value) != kept || !kept && got[0].value != "" {
+				t.Errorf("%s %s: %+v", key, value, got)
+			}
+		}
+	}
+}
+
 // What cannot be seen is an error, and never nothing.
 func TestALookThatFails(t *testing.T) {
 	own(t, "")
