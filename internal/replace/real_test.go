@@ -750,8 +750,13 @@ func TestRealButton(t *testing.T) {
 				os.Remove(filepath.Join(o.far, "pressed"))
 				b, _ := json.Marshal(word)
 				whole(filepath.Join(o.far, "press"), b)
-				o.soon("the window answers", func() bool { return is(o.far, "pressed") })
-				if b, _ := os.ReadFile(filepath.Join(o.far, "pressed")); string(b) != "204" {
+				// Just after it got its name, Windows can still refuse to read it.
+				o.soon("the window answers", func() (ok bool) {
+					var err error
+					b, err = os.ReadFile(filepath.Join(o.far, "pressed"))
+					return err == nil
+				})
+				if string(b) != "204" {
 					t.Fatalf("%v: %s", word, b)
 				}
 			}
