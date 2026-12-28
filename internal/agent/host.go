@@ -1068,6 +1068,8 @@ func (r *run) dropAsks() {
 			close(q.done)
 		}
 	}
+	// What was never carried is gone: its line was held, and ends with the turn.
+	r.under = slices.DeleteFunc(r.under, func(x request) bool { return x.what == "" })
 	for i := range r.under { // the same for a tool that did not begin yet, and a yes is gone too
 		x := &r.under[i]
 		if x.yes = nil; x.begin == nil {

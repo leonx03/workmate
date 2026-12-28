@@ -59,7 +59,7 @@ var places = map[reflect.Type]map[string]string{
 		"rest": stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
 		"no": stored, "alone": stored, "done": again, "after": again, "looks": empty, "within": empty,
 	},
-	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "tool": again, "what": again, "begin": again, "over": again, "yes": empty}, // or of a question that is not asked any more
+	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "tool": again, "what": again, "begin": again, "used": again, "over": again, "yes": empty}, // or of a question that is not asked any more
 
 	reflect.TypeFor[later](): {"id": stored, "line": stored},
 	reflect.TypeFor[claude](): {
@@ -1400,6 +1400,7 @@ type gated struct {
 	mu    sync.Mutex
 	gates []chan struct{} // in the order in which they began; what it waits for before it looks at the rule
 	desk  bool            // it waits for the desktop there
+	twice bool            // after a yes it asks the same once more
 	works chan struct{}   // what it does takes until this, if there is one
 }
 
@@ -1416,11 +1417,14 @@ func (g *gated) call(h *Host) func(string, string, json.RawMessage) Reply {
 		<-gate
 		over()
 		g.mu.Lock()
-		rule, works := g.rule, g.works
+		rule, works, twice := g.rule, g.works, g.twice
 		g.mu.Unlock()
 		if rule == wire.Asks { // the same words, whatever its input is
 			if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}, "refused"); !got.OK {
 				return Reply{Text: "refused"}
+			}
+			if twice && !h.Ask(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}) {
+				return Reply{Text: "refused again"}
 			}
 		}
 		g.acts.Add(1)
@@ -1554,9 +1558,49 @@ func aYesIsOfTheToolThatAsked(t *testing.T, kind string) {
 			g.h.Answer("s", g.asked()[1], false, true)
 			g.ends(1, "pushed", "refused")
 		})
+		// Both ask, and nobody knows which one that is. So each has a question of its own.
+		for _, first := range []string{"1", "2"} {
+			t.Run("both ask, "+first+" first, "+name, func(t *testing.T) {
+				t.Parallel()
+				g := taken(t, kind, 1)
+				g.comes(second, 2)
+				g.began(1) // the second
+				g.h.Answer("s", g.asked()[0], true, true)
+				g.began(2)
+				one, two, of1, of2 := g.gates[1], g.gates[0], 1, 2
+				if first == "2" {
+					one, two, of1, of2 = two, one, 2, 1
+				}
+				close(one)
+				g.until("one asks", func(*run) bool { return len(g.asked()) == 2 })
+				close(two)
+				g.until("the other one asks too", func(*run) bool { return len(g.asked()) == 3 || g.acts.Load() > 0 })
+				g.stays("before an answer", 2, 3, 0)
+				g.h.Answer("s", g.asked()[of2], false, true)
+				g.says("2 refused")
+				g.h.Answer("s", g.asked()[of1], true, true)
+				g.says("2 refused", "1 pushed")
+				g.ends(1, "refused", "pushed")
+			})
+		}
+		t.Run("the other one ended, "+name, func(t *testing.T) {
+			t.Parallel()
+			g := taken(t, kind, 1)
+			g.comes(second, 2)
+			g.began(1)
+			g.h.Answer("s", g.asked()[0], true, true)
+			g.began(2)
+			close(g.gates[0])
+			g.until("the second asks", func(*run) bool { return len(g.asked()) == 2 })
+			g.h.Answer("s", g.asked()[1], false, true)
+			g.says("2 refused")
+			close(g.gates[1])
+			g.says("2 refused", "1 pushed")
+			g.stays("with its own yes", 2, 2, 1)
+		})
 	}
 
-	// Two that both have a yes use one each, and nobody is asked again.
+	// Two that both have a yes use one each, one after the other, and nobody is asked again.
 	g, works := taken(t, kind, 2), make(chan struct{})
 	g.now(wire.Asks, works)
 	for _, id := range g.asked() {
@@ -1565,13 +1609,32 @@ func aYesIsOfTheToolThatAsked(t *testing.T, kind string) {
 	g.began(1)
 	g.stays("one after the other", 1, 2, 0)
 	close(g.gates[0])
-	g.began(2) // while the first still acts
-	close(g.gates[1])
-	g.until("both act", func(*run) bool { return g.acts.Load() == 2 || len(g.asked()) > 2 })
-	g.stays("while both act", 2, 2, 2)
+	g.until("the first acts", func(*run) bool { return g.acts.Load() == 1 })
+	g.stays("while the first acts", 1, 2, 1)
 	close(works)
+	g.began(2)
+	close(g.gates[1])
 	g.ends(2, "pushed", "pushed")
 	g.stays("at the end", 2, 2, 2)
+
+	// The first asks the same once more. It does not get the yes of the second.
+	g = taken(t, kind, 2)
+	g.twice = true
+	for _, id := range g.asked() {
+		g.h.Answer("s", id, true, true)
+	}
+	g.began(1)
+	close(g.gates[0])
+	g.until("it asks once more", func(*run) bool { return len(g.asked()) == 3 || g.acts.Load() > 0 })
+	g.stays("before that answer", 1, 3, 0)
+	g.h.Answer("s", g.asked()[2], false, true)
+	g.began(2)
+	g.mu.Lock()
+	g.twice = false
+	g.mu.Unlock()
+	close(g.gates[1])
+	g.ends(1, "refused again", "pushed")
+	g.stays("at the end", 2, 3, 1)
 
 	// One that still waited when the turn ended is not carried out.
 	g = taken(t, kind, 1)
@@ -1588,27 +1651,26 @@ func aYesIsOfTheToolThatAsked(t *testing.T, kind string) {
 // A yes is only given if surely its own tool asks.
 func TestWhoCanHaveAYes(t *testing.T) {
 	own, other := request{tool: "push"}, request{tool: "read"}
-	used, waits := request{tool: "push", over: true}, request{tool: "push", ask: "1"}
-	asks := question{done: make(chan Said)}
+	used, never, waits := request{tool: "push", used: true}, request{tool: "push", over: true}, request{tool: "push", ask: "1"}
 	for name, c := range map[string]struct {
 		beside []request
-		asks   []question
+		asks   int // so many questions of tools are open
 		gets   bool
 	}{
-		"alone":                                 {nil, nil, true},
-		"one of another name":                   {[]request{other}, nil, true},
-		"an equal one":                          {[]request{own}, nil, false},
-		"an equal one that asks":                {[]request{own}, []question{asks}, true},
-		"an equal one that did not begin":       {[]request{waits}, nil, true},
-		"an equal one, and another one asks":    {[]request{own, other}, []question{asks}, false},
-		"an equal one, and a step asks":         {[]request{own}, []question{{done: asks.done, within: true}}, false},
-		"one that used its yes":                 {[]request{used}, nil, true},
-		"an equal one, and that asks once more": {[]request{own, used}, []question{asks}, false},
+		"alone":                            {nil, 0, true},
+		"one of another name":              {[]request{other}, 0, true},
+		"an equal one":                     {[]request{own}, 0, false},
+		"an equal one, and one asks":       {[]request{own}, 1, false},
+		"two equal ones, and both ask":     {[]request{own, own}, 2, false},
+		"an equal one that did not begin":  {[]request{waits}, 1, true},
+		"an equal one that is not carried": {[]request{never}, 0, true},
+		"one that used its yes":            {[]request{used}, 0, false},
+		"one that used its yes, and asks":  {[]request{used}, 1, false},
 	} {
 		x := newHeld(t, wire.Claude, wire.Asks)
 		x.r.under = append(c.beside, request{tool: "push", yes: &yes{"h", Said{OK: true}}})
-		for i, q := range c.asks {
-			x.r.asks[fmt.Sprint("q", i)] = q
+		for i := range c.asks {
+			x.r.asks[fmt.Sprint("q", i)] = question{done: make(chan Said)}
 		}
 		if _, other := x.r.said("another"); other {
 			t.Errorf("%s: it counts for something else", name)
@@ -1717,7 +1779,8 @@ func aToolThatWaitsForTheDesktop(t *testing.T, kind string) {
 	g.ends(1, "pushed")
 	g.stays("at the end", 1, 1, 1)
 
-	// One of two equal ones asked, and the other one still waits. Each asks once.
+	// One of two equal ones asked, and the other one still waits. After that both go on at the
+	// same time, so nobody knows whose the yes is, and each has a question of its own.
 	g = begin()
 	g.comes(pushes(kind, 2), 2)
 	g.began(2)
@@ -1730,11 +1793,51 @@ func aToolThatWaitsForTheDesktop(t *testing.T, kind string) {
 	g.began(2)
 	close(g.gates[0])
 	close(g.gates[1])
-	g.until("one acted, and the other one asks", func(r *run) bool { return len(g.asked()) == 2 && len(r.under) == 1 })
-	g.stays("before the second answer", 2, 2, 1)
+	g.until("both ask", func(*run) bool { return len(g.asked()) == 3 || g.acts.Load() > 0 })
+	g.stays("before their answers", 2, 3, 0)
 	g.h.Answer("s", g.asked()[1], true, true)
+	g.h.Answer("s", g.asked()[2], true, true)
 	g.ends(2, "pushed", "pushed")
-	g.stays("at the end", 2, 2, 2)
+	g.stays("at the end", 2, 3, 2)
+}
+
+// Steps are held just when a new app takes a session over, and then the turn ends. A tool of
+// Codex that was held there never comes again, so nothing of it stays. That of Claude Code
+// is not held.
+func TestAHeldToolEndsWithItsTurn(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		g := &gated{handed: hands(t, wire.OpenAI, wire.Asks, 0), desk: true}
+		g.h.Call = g.call(g.h)
+		g.comes(pushes(wire.OpenAI, 1), 1)
+		g.began(1)
+		if asks {
+			close(g.gates[0])
+			g.until("it asks", func(r *run) bool { return len(r.asks) == 1 })
+		}
+		n, over := g.moved(), make(chan error, 1)
+		g.gates, g.h.Call = nil, g.call(g.h)
+		n.work.Lock()
+		go func() { over <- g.h.goOn(n) }()
+		for g.h.get("s") != n {
+			time.Sleep(time.Millisecond)
+		}
+		g.h.Pause()
+		n.work.Unlock()
+		if err := <-over; err != nil {
+			t.Fatal(err)
+		}
+		if len(n.under) != 1 || len(n.pause.later) != 1 {
+			t.Fatalf("asks %v: this shows nothing: %d under way, %d held", asks, len(n.under), len(n.pause.later))
+		}
+		n.finish("", func(wire.Event) {})
+		g.h.Lift()
+		if len(n.under) > 0 {
+			t.Errorf("asks %v: it stays under way", asks)
+		}
+		if _, why := n.letGo(0); why != "" || len(g.gates) > 0 {
+			t.Errorf("asks %v: %d began, and the session is not quiet: %q", asks, len(g.gates), why)
+		}
+	}
 }
 
 // A message waits for an update while the agent takes a turn by itself. That is no reason

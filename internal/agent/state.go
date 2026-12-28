@@ -82,7 +82,7 @@ type turnState struct {
 
 type askState struct {
 	Rest, Here bool
-	Tool       bool   // one of Workmate waits for it, and has to ask it again
+	Tool       bool   // one of Workmate waits for it, and only begins after the answer
 	Raw        []byte // as it came, so not as JSON in JSON
 	Kinds      []string
 	Act        *Action
@@ -365,7 +365,7 @@ func (r *run) pack() (p parcel, back []string, err error) {
 		s.Turns++
 	}
 	for id, q := range r.asks {
-		// A tool that did not ask it again yet still has to, also if this is the second time.
+		// Tool also if that one did not begin here, because it still waits for this answer.
 		s.Asks[id] = askState{Rest: q.rest, Here: q.here, Tool: q.done != nil || q.alone, Raw: q.raw, Kinds: q.kinds, Act: q.act, Hash: q.hash, Name: q.name, No: q.no, Got: q.got, Ev: q.ev, Step: q.step, Text: q.text, At: q.at}
 	}
 	// Which tool asks what is only known if they are all the same, and then it does not

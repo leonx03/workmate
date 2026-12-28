@@ -97,7 +97,8 @@ type request struct {
 	ask   string          // its question, that was open when another app had this: until that has its answer, it does nothing
 	begin func(no *Reply) // carries it out, or only gives this answer; with the lock held. Gone once that was done
 	yes   *yes            // what a person said to that question, until it asks exactly that again
-	over  bool            // it asks that no more: it used its yes, or is not carried out
+	used  bool            // it used that
+	over  bool            // it is not carried out, so it asks nothing
 }
 
 // yes is an answer that counts for what was shown, once.
@@ -465,11 +466,15 @@ func (x *request) begins(no *Reply) {
 
 // starts lets the tools begin that did not yet, but not those that wait for an answer. A
 // question does not say which tool it is of. So while one has a yes that it did not use, no
-// other one of that name begins: it could take that yes. The caller holds the lock.
+// other one of that name begins: it could take that yes. One that has a yes itself also
+// waits for the end of one that used its own, which could ask the same again. The caller
+// holds the lock.
 func (r *run) starts() {
 	for i := range r.under {
 		x := &r.under[i]
-		if x.begin != nil && x.ask == "" && !slices.ContainsFunc(r.under, func(y request) bool { return y.begin == nil && y.yes != nil && y.tool == x.tool }) {
+		if x.begin != nil && x.ask == "" && !slices.ContainsFunc(r.under, func(y request) bool {
+			return y.begin == nil && y.tool == x.tool && (y.yes != nil || y.used && x.yes != nil)
+		}) {
 			x.begins(nil)
 		}
 	}
@@ -500,32 +505,22 @@ func (r *run) goesOn(x *request, q question, got Said) {
 	x.begins(&Reply{Text: no})
 }
 
-// said takes the yes to exactly this, from the tool that goes on after it. One of the same
-// name that began before that yes could ask this too. Unless each of the others surely
-// waits for an answer, nobody knows who asks, and then a person is asked. The caller holds
-// the lock.
+// said takes the yes to exactly this, from the tool that goes on after it. While another one
+// of the same name is under way, that could be the one that asks. Then nobody gets the yes,
+// and a person is asked. The caller holds the lock.
 func (r *run) said(hash string) (Said, bool) {
 	i := slices.IndexFunc(r.under, func(x request) bool { return hash != "" && x.begin == nil && x.yes != nil && x.yes.hash == hash })
 	if i < 0 {
 		return Said{}, false
 	}
-	x, others, alike := &r.under[i], 0, false
+	x := &r.under[i]
 	for j, y := range r.under {
-		if j != i && y.begin == nil && y.ask == "" {
-			others++
-			alike = alike || y.tool == x.tool && !y.over
+		if alike := j != i && y.tool == x.tool && y.begin == nil && y.ask == "" && !y.over; alike {
+			return Said{}, false
 		}
-	}
-	for _, q := range r.asks {
-		if q.done != nil && !q.within {
-			others--
-		}
-	}
-	if alike && others > 0 {
-		return Said{}, false
 	}
 	got := x.yes.Said
-	x.yes, x.over = nil, true
+	x.yes, x.used = nil, true
 	r.starts()
 	return got, true
 }
