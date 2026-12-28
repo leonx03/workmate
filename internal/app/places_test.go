@@ -191,7 +191,7 @@ func TestARepositoryThatIsStillFetched(t *testing.T) {
 	if _, err := a.canHold(root, "Shop"); err != nil {
 		t.Errorf("the same name elsewhere: %v", err)
 	}
-	if err := os.Rename(away, filepath.Join(web, "me", "shop.git")); err != nil {
+	if err := os.Rename(away, filepath.Join(web, "me", "Shop.git")); err != nil { // GitHub itself does not look at capitals
 		t.Fatal(err)
 	}
 	a.getRepos(t.Context())
