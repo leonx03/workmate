@@ -3,11 +3,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # All of it once a night on main, also what was left out there by day. It comes before
+    # release.yml looks whether main is green.
+    - cron: "11 0 * * *"
   workflow_dispatch:
     inputs:
       swaps: {description: "How often another app takes over a session at work in windows-through, for each agent", default: "200"}
 permissions:
   contents: read
+# A newer commit on a pull request stops the run of the one before. All other runs have a
+# group of their own, so nothing ever stops one on main, or lets it wait.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 env:
   # Some tests listen on all addresses. On Windows they skip themselves without
   # this, because there the firewall asks a person about it. Here all must run.
@@ -20,55 +29,46 @@ env:
   # network look at it.
   WORKMATE_TEST_TAGS: 1
 jobs:
+  green:
+    # Whether a pull request was green already with exactly the files that are on main now.
+    # Then only the programs are built, for who takes them from main. In doubt all runs, so
+    # also if this job fails.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: read, actions: read}
+    outputs:
+      run: ${{ steps.green.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache: false}
+      - id: green
+        run: go run ./check/green "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        env: {GH_TOKEN: "${{ github.token }}"}
   linux-build:
+    needs: green
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: {go-version-file: go.mod}
+        # Kept apart from the files of the tests: it builds in another way, and the first job
+        # that ends keeps its files for all with the same key.
+        with: {go-version-file: go.mod, cache-dependency-path: "go.sum\ncheck/build.sh"}
       - name: Packages
-        # The mirror of GitHub is sometimes so slow that this took 15 minutes. It
-        # takes seconds, so after 90 the rest comes from Ubuntu itself.
-        run: |
-          list="libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11 git-crypt git-lfs"
-          fetch="apt-get update -qq && apt-get install -y -qq --download-only $list"
-          sudo timeout -k 5 90 sh -c "$fetch" || {
-            echo "::warning::The mirror is slow or fails, so another one is used"
-            grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g'
-            sudo sh -c "$fetch"
-          }
-          sudo apt-get install -y -qq $list
+        run: sh check/build.sh packages xvfb dbus-x11
       - run: test -z "$(gofmt -l .)" && go vet ./... && go vet -tags check ./check
-      # Without -count=1, Go looks up every file that a test touched, to see if
-      # it may keep the result. Those are millions, and on Windows that takes
-      # longer than the tests.
-      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" ./...
-        env:
-          # Here the tests with the real git-crypt and Git LFS may not skip themselves.
-          WORKMATE_TEST_FILTERS: 1
-      - name: The filters of other programs
-        # A test that did not run would say nothing, so this shows that they did.
-        run: |
-          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
-          test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
-        env:
-          WORKMATE_TEST_FILTERS: 1
-        shell: bash
-      - name: Build
-        run: |
-          mkdir -p bin
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-server ./cmd/workmate-server
-          CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/workmate-server-arm64 ./cmd/workmate-server
-          go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" -o bin/workmate ./cmd/workmate
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update ./cmd/workmate-update
-      - name: Size limits of the plan
-        run: |
-          ls -l bin
-          test "$(go version -m bin/workmate | sed -n 's/.*-tags=//p')" = "$(cat cmd/workmate/tags)"
-          test $(stat -c %s bin/workmate-server) -lt 30000000
-          test $(stat -c %s bin/workmate) -lt 40000000
+        if: needs.green.outputs.run == ''
+      - name: Build, within the size limits of the plan
+        run: sh check/build.sh linux
+      - name: Build it once more, as a release
+        if: needs.green.outputs.run == ''
+        run: sh check/build.sh linux
+        env: {RELEASE: 2000.01.01.2, OUT: "${{ runner.temp }}/release"}
       - name: The window starts
+        if: needs.green.outputs.run == ''
         # Ubuntu blocks the sandbox of WebKitGTK for programs without an
         # AppArmor profile. See "Not proven yet" in the plan.
         run: |
@@ -86,7 +86,89 @@ jobs:
           test -f "$RUNNER_TEMP/alone/config.json" && test ! -e "$RUNNER_TEMP/alone/network"
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.green.outputs.run == ''
+        with: {name: release-linux, path: "${{ runner.temp }}/release/", if-no-files-found: error, retention-days: 1}
+  linux-test:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Packages
+        run: sh check/build.sh packages xvfb dbus-x11 git-crypt git-lfs
+      # Without -count=1, Go looks up every file that a test touched, to see if
+      # it may keep the result. Those are millions, and on Windows that takes
+      # longer than the tests.
+      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" ./...
+        env:
+          # Here the tests with the real git-crypt and Git LFS may not skip themselves.
+          WORKMATE_TEST_FILTERS: 1
+      - name: The filters of other programs
+        # A test that did not run would say nothing, so this shows that they did.
+        run: |
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
+          test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
+        env:
+          WORKMATE_TEST_FILTERS: 1
+        shell: bash
+  linux-image:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # The image of the server, as a release has it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache: false}
+      - run: sh check/build.sh image
+      - run: sh check/build.sh image
+        env: {RELEASE: 2000.01.01.2, OUT: "${{ runner.temp }}/release"}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: release-image, path: "${{ runner.temp }}/release/", if-no-files-found: error, retention-days: 1}
+  linux-release:
+    # The files of a release, made as release.yml does it, from programs that were built
+    # with a name of a release that never was. The key is made by the test itself.
+    needs: [linux-build, linux-image, windows-build]
+    if: ${{ !cancelled() && needs.linux-build.result == 'success' && needs.linux-image.result == 'success' && needs.windows-build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: release-*, path: release, merge-multiple: true}
+      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestAReleaseOfThisBuild$' -v ./internal/release/make
+        env: {WORKMATE_TEST_BUILT: "${{ github.workspace }}/release"}
+  linux-look:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # The page on made-up data. It needs a browser, and no server, agent or Go.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Browser
+        # The sysctl is for the sandbox of the browser.
+        run: |
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          npm install -g playwright
+          npx playwright install --with-deps chromium
+      - name: Look
+        run: NODE_PATH=$(npm root -g) node check/look.js
+      - name: Sound
+        run: NODE_PATH=$(npm root -g) node check/sound.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: look, path: look/, if-no-files-found: ignore}
   linux-check:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
     # Two parts beside each other. What the first one runs, the second one skips
     # by the same name, so a new test is always in one of them. TestAlone is in neither:
     # it only runs where there is no network, in a step of its own.
@@ -109,12 +191,6 @@ jobs:
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           npm install -g @anthropic-ai/claude-code @openai/codex playwright
           npx playwright install --with-deps chromium
-      - name: Look
-        if: matrix.part == 'page'
-        run: NODE_PATH=$(npm root -g) node check/look.js
-      - name: Sound
-        if: matrix.part == 'page'
-        run: NODE_PATH=$(npm root -g) node check/sound.js
       - name: Alone, without a network
         # First it is built, because that can need the network. Then it runs in a network
         # of its own that has nothing but loopback, as an ordinary user. The test fails if
@@ -131,8 +207,10 @@ jobs:
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
-        with: {name: look, path: look/, if-no-files-found: ignore}
+        with: {name: look-alone, path: look/, if-no-files-found: ignore}
   linux-server:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
     # The server goes to people with all parts of the network library, and all other tests
     # here run without some. So its connection, port 443 and certificates are tested as it is.
     runs-on: ubuntu-24.04
@@ -143,15 +221,25 @@ jobs:
         # The first job that ends keeps its files for the next time, and this one has only few.
         with: {go-version-file: go.mod, cache: false}
       - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
-  # Green only when all parts are.
+  # Green only when all parts are. On main, parts may be left out if the job green says so,
+  # and then all of them but the build.
   linux:
-    needs: [linux-build, linux-check, linux-server]
+    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-server, linux-image, linux-release]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }}" = "success success success"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success success' || 'success skipped skipped skipped skipped skipped skipped' }}"
+      # For the job green, once this is on main. The files in a commit have one name, which
+      # GitHub knows of each commit, so the name of the commit is enough.
+      - run: echo "$GITHUB_SHA" > tested.txt
+        if: github.event_name == 'pull_request'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with: {name: "tested-${{ github.sha }}", path: tested.txt, if-no-files-found: error, retention-days: 14, overwrite: true}
   windows-test:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test
     # follows by itself. For one part more, add a number here.
@@ -159,7 +247,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -170,24 +258,28 @@ jobs:
       - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}
         shell: bash
   windows-build:
+    needs: green
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: {go-version-file: go.mod}
-      - name: Build
+        # Kept apart from the files of the tests: it builds in another way, and the first job
+        # that ends keeps its files for all with the same key.
+        with: {go-version-file: go.mod, cache-dependency-path: "go.sum\ncheck/build.sh"}
+      - name: Build, within the size limits of the plan
         shell: bash
         run: |
-          go generate ./cmd/workmate
-          CGO_ENABLED=0 go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
-          go run ./internal/packed/make bin/workmate.exe
+          sh check/build.sh windows
           WORKMATE_TEST_PACKED=1 go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestTheHolderInThisBuild$' -v ./cmd/workmate
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update.exe ./cmd/workmate-update
-          ls -l bin
-          test "$(go version -m bin/workmate.exe | sed -n 's/.*-tags=//p' | tr -d '\r')" = "$(tr -d '\r' < cmd/workmate/tags)"
-          test $(stat -c %s bin/workmate.exe) -lt 40000000
+      - name: Build it once more, as a release
+        if: needs.green.outputs.run == ''
+        shell: bash
+        run: sh check/build.sh windows
+        env: {RELEASE: 2000.01.01.2, OUT: "${{ runner.temp }}/release"}
       - name: The program that holds agents
+        if: needs.green.outputs.run == ''
         # The app carries it, packed: the step above looks at that. TestCost runs in the parts
         # above too, and here its numbers show.
         shell: bash
@@ -204,11 +296,13 @@ jobs:
           "$c"
           if ($c.R -ne 0x14 -or $c.G -ne 0x41 -or $c.B -ne 0x4a) { throw "Windows shows another icon" }
       - name: The agents
+        if: needs.green.outputs.run == ''
         shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
           go test -count=1 -tags "check,$(cat cmd/workmate/tags)" -run 'TestAgents|TestClosed|TestApart' -v ./check
       - name: The window starts
+        if: needs.green.outputs.run == ''
         shell: pwsh
         run: |
           $env:WORKMATE_DIR = "$env:RUNNER_TEMP\app"; $env:WORKMATE_MEASURE = "1"; $env:WORKMATE_CONTROL_URL = "http://127.0.0.1:9"
@@ -245,15 +339,20 @@ jobs:
       # builds that succeeded.
       - uses: actions/upload-artifact@v4
         with: {name: workmate-windows, path: bin/}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.green.outputs.run == ''
+        with: {name: release-windows, path: "${{ runner.temp }}/release/", if-no-files-found: error, retention-days: 1}
       - name: The desktop
         # After the upload: this runs the program of somebody else, and nothing
         # that it could change may end up in what people download.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.green.outputs.run == '' }}
         shell: bash
         run: |
           go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
           go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check
   windows-through:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
     # One app after another takes over a session with the real agent. It waits for two
     # minutes, so each agent has a job of its own beside the others.
     name: windows-through (${{ matrix.agent }})
@@ -276,11 +375,12 @@ jobs:
         run: |
           npm install -g ${{ matrix.package }}
           go test -count=1 -timeout 25m -tags "check,$(cat cmd/workmate/tags)" -run '^TestThrough$/^${{ matrix.agent }}$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
-  # Green only when all parts are.
+  # Green only when all parts are. On main, parts may be left out if the job green says so,
+  # and then all of them but the build.
   windows:
-    needs: [windows-test, windows-build, windows-through]
+    needs: [green, windows-test, windows-build, windows-through]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-through.result }}" = "success success success"
+      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-through.result }}" = "${{ needs.green.outputs.run == '' && 'success success success' || 'skipped success skipped' }}"

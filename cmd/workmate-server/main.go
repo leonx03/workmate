@@ -71,6 +71,9 @@ func socket(dir string) string { return server.AdminSocket(dir) }
 func serve(dir, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if server.Release != "" {
+		log.Print("release ", server.Release)
+	}
 	// First the folder: the name on the network is in it too, and may not be there twice.
 	var node *mesh.Node
 	srv, err := open(ctx, server.Options{Dir: dir,

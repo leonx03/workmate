@@ -6,6 +6,8 @@ Status on 23 December 2026: version 0.1 is built and works from a real phone on 
 
 ## Parts
 
+What the words mean is in the [glossary](glossary.md).
+
 ```mermaid
 flowchart LR
   phone["Phone or tablet: browser only"] --> server
@@ -58,7 +60,7 @@ During development the server runs in a container on a computer you work on. Tha
 - **Its own name and data.** Once there is a real server, the test server uses another name, such as `workmate-test`, and its own volume. A test can then never touch real sessions.
 - **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code and the real Codex.
 - **No window of the firewall.** Windows asks a person about each new program that listens on more than the computer itself, and each test program is new. So tests listen on 127.0.0.1. What cannot, such as the network library, first calls `internal/madeup`: on Windows that skips the test, unless `WORKMATE_TEST_LISTEN=1`. GitHub has that setting and runs them all. A test that goes around it fails the checks.
-
+- **Not twice.** After a merge, `main` often has exactly the files that the pull request was tested with. Then the checks there only build the programs, so people can still take them from `main`. The run of a pull request leaves the name of the commit that it tested behind, and `check/green` asks GitHub whether that is a merge of the same head, with the same tree. It counts only a green run of `build.yml`, for a pull request from this repository. In doubt all runs. Once each night all runs on `main`, whatever was left out, because the agents and browsers that the checks fetch change without a change here.
 - **The app alone, without a network.** `TestAlone` is there twice. The one in `internal/app` runs everywhere, with a made-up agent. The one in `check` has the real Claude Code and a real browser, and goes from the first question to an answer. It only runs in a network of its own with nothing but loopback, and fails anywhere else, so it cannot pass by mistake. `build.yml` makes that network, and also starts the real program in one, on an empty folder.
 
 What a container on a work computer does not show honestly:
@@ -1125,7 +1127,7 @@ Focus keeps the screen calm, and it is on from the start: between what you say a
 
 ### What a session does now
 
-A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is not reachable. A coordinator or manager that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If one of them, or a session below it however deep, asks you something or waits for you at its desktop, it says that. On a phone the bar has two lines.
+A bar above the message box always says who has to act: **Working**, with the step of this moment and for how long, and at the right how long the whole turn lasts; **Waits for you**, with the question, and a tap goes there; **Ready**; **Stopped**, when something went wrong; or that the computer is not reachable. A coordinator or manager that is at rest while its sessions work is not ready: it says **Waits for 1 session**, with what that one does and for how long, or with the names if there are more. If a session of a manager, however deep below it, asks you something or waits for you at its desktop, it says that. In a coordinator that has a bar of its own, above this one, also while it works: **3 wait for you**, with the names and **Answer**. See [what asks you something](#coordinator-and-manager). On a phone the bar has two lines.
 
 The times come from the server, so they are right when the begin of the turn is not loaded, and a message in the middle of a turn does not begin them anew. A step counts seconds; a turn says minutes, and then hours. The conversation and the message box use the whole width of the window. What you said stands out, so you can find the start of each turn.
 
@@ -1166,7 +1168,7 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 | --- | --- | --- |
 | For | All work in a folder and the folders in it | One goal of several steps, mainly for own models, whose conversation is soon full |
 | Keeps | The conversation with you | A list of tasks, outside the conversation |
-| At work at the same time | At most five sessions, and a manager that waits for its own counts too | One |
+| At work at the same time | At most five sessions. A manager counts while it has a turn itself, and [not while it waits](#a-manager-under-a-coordinator) | One |
 | Pull requests | Sees how they are, and merges one when you ask and approve | Sees how they are, and merges one of a session that it started, when its task allows it and you approve |
 
 **Starting one.** A folder has one coordinator. The balloon next to **+ New session** of a folder opens it, and is filled if there is one. If there is none, you get an empty conversation, and your first message starts it. It works on the newest Opus of Claude unless you choose another model, and always on medium effort, if the model has that. It is called after its folder. When you archive it, the balloon begins a new one. A manager is a kind of session that you choose on the page of a new session.
@@ -1174,6 +1176,14 @@ An ordinary session works for you alone. Two kinds lead other sessions. Only you
 **What it can do.** It shows the sessions and the folders, starts a session, reads what one said, gives one a next message, stops one, closes one by archiving it, says where a piece of work stands, and looks back in its own conversation. The list of sessions has no archived ones, unless they work or ask something. It gets those when it asks for them, also by a part of the title, and reads one as any other: at most 40 at a time, and how many there are. It finds none that it does not reach, and the title of a [private session](#models) stays hidden and is never searched. For a new session it chooses the folder, the model, the effort and a [skill](#instructions-skills-and-memory). It hears of the older models too, on one line for each account, as only for when you ask for one. Workmate chooses the account, [as for all new work](#models). The model decides of which kind: that of the one that leads if it has the model, else Claude, ChatGPT or an own model, in that order. An own model is not divided: it stays on the account of the one that leads, or else goes to the first that has it. Without a choice, the new one gets the model of the one that leads, and works in the same place: directly on the computer or in the sandbox. The one that leads names a place only if you asked for it. A folder that does not have the place refuses the session, with the reason: another place never comes instead of it. So a session in the sandbox does not get out of it by starting another one; for that there is only [the one question](#another-computer-from-a-session).
 
 **What you see.** The sessions that it started are its threads. They stand in a [column on the right](#folders-and-groups-in-the-list) of the conversation, together with the subagents in its own turn: see [Who works](#who-works). You open a thread there and can write in it yourself, while the threads stay. On a phone, buttons at the top go between the conversation, who works and, for a coordinator, the rest of its folder. In the conversation each thread has a card where it was started, which shows how it is now. In the first sidebar the threads are not repeated: the folder of the coordinator says how many [pieces of work](#pieces-of-work) it has, and how many wait for you. If it is archived or deleted, they stand under their own folder again. The other sessions in its folder stand in the second sidebar.
+
+**What asks you something.** A question of a thread, however deep, shows in the conversation of the coordinator, and you answer it there. It comes as a card at the end, with the name of the thread above it, and stays at that place. The bar above the message box opens all open ones in a list, the oldest first. A card has only **Approve** and **Refuse**, for this one time. For longer you open the thread. A thread whose desktop waits for you has a card with only a button that opens it. After an answer the card is one line, until the page loads again. If the question ended in another way, that line says that it is not open any more.
+
+- **Who may answer** is the same as in the thread, and the server and the app keep checking it. On a computer that runs agents a browser has no buttons. What gives a session more rights is approved only in the window on that computer. While an agent has the mouse, that window can only refuse. The window of another computer than the one of the thread answers nothing.
+- **Nothing jumps.** A new question only adds a card at the end. The page goes along only if it was at the end, you are not typing and no button of a question is in sight. For half a second after something moved, a press on such a button does nothing.
+- **Of a private session** you see only that one waits, and a button that opens it. The same goes for its name and its last step in the column, the cards and the bar. The session itself and the first sidebar show it as before.
+- **The model of the coordinator** gets nothing of this, and can approve nothing.
+- The page asks for these with `GET /api/sessions/{id}/waiting`. A server from before this does not have that address, and then the page shows what it did before.
 
 **The way back.** Above a session that another one started stands "← Back to" that one, with how it is now. That button, Escape and going back in the browser bring you to the place where you were in it: the same step, or its end if you were there, with the focus on the row or card that you came from. The page keeps those places until it loads again. Escape first leaves a dialog, a preview, the desktop in full or the panel about [how full the conversation is](#how-full-a-conversation-is). What you typed stays, in that panel as long as the conversation is open.
 
@@ -1238,7 +1248,7 @@ A message that still waits for the agent is not in it, because that comes by its
 | | |
 | --- | --- |
 | Which sessions | Those that another session started and gave the last work, also those of a manager, and a manager that a coordinator started. A session that you started waits without end, and so does one in which you wrote last, from that message on. It is led again when the one that leads it gives it new work. What Workmate tells it by itself is no new work: a report of a session of its own, failed checks, the end of a merge, or that it goes on after an update or a usage limit |
-| What moves the time | Something that you do on the page with that session open: then it is at least 10 minutes from there. The page tells the server at most once a minute (`POST /api/sessions/{id}/here`). A page that is only open does not count |
+| What moves the time | Something that you do on the page with that session open, or with its question in sight in the conversation of its coordinator: then it is at least 10 minutes from there. That counts only for the sessions whose question you see. The page tells the server at most once a minute for each (`POST /api/sessions/{id}/here`). A page that is only open does not count |
 | What begins it anew | An update, a restart of the server, and a computer that was away. While that lasts nothing is left out |
 | Asking again | The same tool with the same text is refused at once, and after three different questions without an answer every next one is. That begins anew when you answer a question or write there, or when new work is given |
 | An answer that comes later | Never counts, also not for the next equal step, and it says so. If two come at the same moment, the first one counts. In the window of the computer the app decides that: a yes there, just before the refusal arrives, stands, and the step is not named as left out |
@@ -1297,7 +1307,7 @@ Each session that gives work away shows who works under it: the sessions that it
 
 #### Pieces of work
 
-The column of a coordinator has one line for each piece of work: a thread, with the threads that [the coordinator named](#coordinator-and-manager) to help with it, but for those that are deleted or archived. Without any word of the coordinator each thread is a piece of its own. Each has one word and stands in one group. The first row that fits counts:
+The column of a coordinator has one line for each piece of work: a thread, with the threads that [the coordinator named](#coordinator-and-manager) to help with it, but for those that are deleted or archived. Without any word of the coordinator each thread is a piece of its own. A [private session](#models) under a coordinator that is not private is called "A private session" here, without its folder, model, step, times or pull requests. The rows of the table do not look at those pull requests, and a usage limit shows without until when. Each has one word and stands in one group. The first row that fits counts:
 
 | # | When | Word | Group |
 | --- | --- | --- | --- |
@@ -1307,6 +1317,7 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | 3b | An agent gives [no sign of life](#no-sign-of-life) | no sign | Waiting for you |
 | 4 | It said building or fixing, and one that is no reviewer is at work; or in review, and a reviewer is | building, fixing, in review | On its way |
 | 5 | A session is at work, or a manager has work out | working | On its way |
+| 5b | A [private session](#models) waits for a person, whatever for | waits for you | Waiting for you |
 | 6 | An open pull request has conflicts | conflicts | On its way if the coordinator is at work, else Waiting for you |
 | 7 | Changes are requested | changes requested | Waiting for you |
 | 8 | Checks failed | checks failed | As 6 |
@@ -1343,6 +1354,8 @@ A coordinator can start a manager, for one goal of several steps that have to be
 **Its rights are never more than those of the coordinator.** The server looks at each request anew whether both may work in the folder, the manager with its account and the coordinator with its own. Of the sessions it reaches only those that it started itself, so never its coordinator or what works beside it. It merges only the pull requests of those, and starts no manager. For a merge the app looks at the right to push of both: it refuses where one of the two may not push, and asks where one of the two would be asked. If the coordinator is deleted, it can do nothing with other sessions any more.
 
 **The coordinator hears of the end of the work, once.** While a session of the manager is at work, asks something, or ended without the manager having heard it, the manager has work out, and the end of its turn is not told. If the last one can no longer be told to it, the coordinator hears that at once, with the reason and the last words of the manager. That is so when somebody deletes that session, puts it away or goes on in it, when the manager is put away, may not lead there any more or had 40 reports in a row, and when the coordinator stops the work. If you delete the manager itself while it has work out, the coordinator hears that too. All of it is looked at again when the computer connects, so also after a new start of the server. One thing is lost then: that you deleted a session while its computer was off or its coordinator had no account left. If you write in the manager, what it answers is not passed on. The coordinator still hears the end of the work, without that answer.
+
+**How many.** A manager that only waits, for its own sessions or for a merge, uses almost nothing, so it takes no place among the five that a coordinator may have at work. Its sessions count for the manager, which has one at work at a time. So that this has an end, a coordinator has at most ten managers that are not finished: at work, waiting, or stopped at a usage limit. One more, new or woken with a message, is refused with the reason; an ordinary session is not. A report goes to a manager however many are at work. So managers that all wake at once lose nothing, and the coordinator starts nothing more until fewer than five are at work.
 
 **With its coordinator.** It can send the manager a next message, also while that waits. To stop it stops the sessions that it started too, but only those that the coordinator reaches itself; it hears which ones go on. The manager does not go on when they end, until it gets a new message. So it is for a manager that you started. It cannot be put away by the coordinator while it has work out. In the column of the coordinator the manager has a row like the others, with its number of threads and how many wait for you. When you open it, the column shows its own threads.
 
@@ -1394,7 +1407,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 39.7 MB, measured on 28 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 39.8 MB, measured on 28 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
@@ -1403,7 +1416,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
 
-The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: the checks, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
+The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |
@@ -1475,7 +1488,7 @@ The time a model takes to think is not in these numbers. It is far larger than a
 
 ## Look
 
-The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second.
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second. All of it runs only in the checks of the pull request. Whoever makes a change runs `node check/look.js NAME`, for only the states with `NAME` in their name, and looks at those pictures.
 
 Measured, and a mistake stops the build:
 
@@ -1666,6 +1679,26 @@ A release has one small file, `release.signed`: a line with its form, the name o
 - **An own build** has no number. It is offered a release only if the commit of that is newer than its own, which Go writes in the program (`vcs.time`). One that does not know its time is offered nothing.
 - **The keys and the address are fixed in the program.** Only a build can give others, with `-X`, for a test. There is no setting and no variable in the environment for them, and only `127.0.0.1` may be without https.
 - **The form stays readable** for apps that people have. A list may get more fields. Another form gets a file of its own beside this one.
+
+### The draft of a release
+
+GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft is no release: only who may write in the repository sees it, and no app takes anything of it, because nobody signed it yet. It is not published by itself.
+
+| Step | What happens |
+| --- | --- |
+| Look | It stops if the checks of the newest commit of `main` are not green, also those of the night, if nothing changed for people since the last release, or if there is a draft of that commit already. It tries at five hours of the night, because `main` can still be busy. With the button at GitHub a person asks for one at once |
+| Build | `check/build.sh` builds all programs and the image, as in the checks, now with the name of the release in them |
+| List | `internal/release/make` packs the programs, and writes the list with the size and the SHA-256 of each |
+| Draft | GitHub attests each file: which workflow made it, from which commit. Then the new draft is made, and after that the one of before is deleted |
+
+- **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`.
+- **What is new** comes from the titles of the merged pull requests since the last release: `feat` is new, `fix` is repaired, the rest is left out. A line `News: ...` in the text of a pull request takes the place of its title, also for another kind, and `News: none` leaves it out. At most 50 lines of each, and 160 letters a line. The news of up to 19 releases before it come from the list of the last one, if that is signed with a key that this version trusts. The oldest are left out if the list would be too large.
+- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page of the draft it shows as it was typed, and calls nobody.
+- **The files**: `workmate.exe` and `workmate` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
+- **Few hands.** The workflow uses only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files on and to attest them. Each action stands there by its full commit, nothing comes from npm, and it takes no kept files of the checks, because those run programs from npm. Only the last job may write, and that one runs no code of this repository. It never runs for a pull request. A test looks at all of this.
+- **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. If the name was released meanwhile, no draft is made.
+- **The name has to arrive.** A wrong name would count as an own build without a word, and so would a name that the linker left out. So `check/build.sh` refuses a wrong one, and looks in the app and in the server, also in the image, whether the name is there. An ordinary build has none.
+- **The checks make a release too**, of the programs that they built, and prove it with a key that is made in that run. What only `main` can show is the attesting and the draft itself.
 
 ### The update button
 

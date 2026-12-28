@@ -22,6 +22,7 @@ import (
 const (
 	maxAlone  = 40      // messages between sessions in a row, without one from a person
 	maxLed    = 5       // sessions that one coordinator has at work
+	maxUnder  = 10      // managers of one coordinator that are not finished
 	maxReport = 4 << 10 // of an answer, for a manager that asked
 	maxRead   = 12 << 10
 	maxListed = 40
@@ -750,8 +751,9 @@ func (s *Server) leadArchived(me wire.Session, l *link, q wire.Lead) wire.Led {
 }
 
 // room says why a leading session has to wait before it gives out more work, to
-// the session with this name or to a new one.
-func (s *Server) room(me wire.Session, to string) error {
+// the session with this name or to a new one. A manager that only waits for its own
+// sessions is not at work, so managers have a bound of their own.
+func (s *Server) room(me wire.Session, to, role string) error {
 	if len(s.store.Halting(me.ID)) > 0 {
 		return errors.New("this session was stopped, so it gives out no more work; end your turn")
 	}
@@ -762,15 +764,24 @@ func (s *Server) room(me wire.Session, to string) error {
 	if me.Role == wire.Manager {
 		limit = 1
 	}
-	n := 0
+	n, managers := 0, 0
 	for _, x := range s.store.List() {
-		answers := x.Aside && s.store.Unheard(x.ID) == 0 // only the user
-		if x.ID != to && (x.Asker == me.ID && busy(x) && !answers || x.Parent == me.ID && s.waitsForWork(x)) {
+		if x.ID == to {
+			continue
+		}
+		works := busy(x) && !(x.Aside && s.store.Unheard(x.ID) == 0) // else it only answers the user
+		if works && x.Asker == me.ID {
 			n++
+		}
+		if role == wire.Manager && x.Role == role && x.Parent == me.ID && (works || x.Limit != nil || s.waitsForWork(x)) {
+			managers++
 		}
 	}
 	if n >= limit {
-		return fmt.Errorf("you have %d at work, and that is the most; end your turn, and you get a message when one is finished", n)
+		return fmt.Errorf("you have %d at work, and at most %d may be; end your turn, and you get a message when one is finished", n, limit)
+	}
+	if managers >= maxUnder {
+		return fmt.Errorf("you have %d managers that are not finished, and at most %d may be, also if they only wait; end your turn, and you get a message when one is finished", managers, maxUnder)
 	}
 	return nil
 }
@@ -840,7 +851,7 @@ func (s *Server) leadStart(me wire.Session, l *link, q wire.Lead) (wire.Led, err
 			return none, errors.New("there is no such skill for this model in that folder")
 		}
 	}
-	if err := s.room(me, ""); err != nil { // it takes reports, so not while choosing
+	if err := s.room(me, "", role); err != nil { // it takes reports, so not while choosing
 		return none, err
 	}
 	title := clip(q.Title, 60)
@@ -985,7 +996,7 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 	} else if x.Limit != nil {
 		return none, s.waitsForLimit(x)
 	}
-	if err := s.room(me, x.ID); err != nil { // it takes reports, so not while choosing
+	if err := s.room(me, x.ID, x.Role); err != nil { // it takes reports, so not while choosing
 		return none, err
 	}
 	evs, ask, err := func() ([]wire.Event, wire.Led, error) {

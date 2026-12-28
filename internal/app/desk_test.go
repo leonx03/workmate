@@ -496,6 +496,80 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 	}
 }
 
+// The same for a question of a thread, which a person answers in the conversation of
+// its coordinator.
+func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
+	c := newDesk(t)
+	boss := c.leader(c.phone, c.a, c.dir, "c")
+	know := func() { // the agent of the test does not say which models there are
+		c.a.mu.Lock()
+		c.a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "m"}}}
+		c.a.mu.Unlock()
+		c.a.tellAccounts(t.Context())
+	}
+	eventually(t, "the server knows the model", func() bool {
+		know()
+		return strings.Contains(get(t, use(c.a, boss, "show_sessions", map[string]any{})).text, "  - m")
+	})
+	got, _ := c.told(c.phone, boss, true, use(c.a, boss, "start_session", map[string]any{"task": "the hall", "title": "The hall", "place": wire.Direct}))
+	thread, _, _ := strings.Cut(strings.TrimPrefix(got.text, "Started as "), ".")
+	if !got.ok || !strings.HasPrefix(got.text, "Started as ") {
+		t.Fatalf("no thread: %+v", got)
+	}
+	eventually(t, "the thread is at work", func() bool { return c.a.works.get(thread).Folder != "" && c.a.opt.Agent.Ready(thread, "c", "") })
+	type waits struct {
+		Asks []struct {
+			Session string
+			Event   wire.Event
+		}
+	}
+	question := func() (id string, out chan bool) {
+		out = make(chan bool, 1)
+		go func() { out <- c.a.opt.Agent.Ask(thread, wire.Event{Tool: "Bash", Text: "x", Detail: "x"}) }()
+		eventually(t, "the question is with the coordinator", func() bool {
+			var list waits
+			c.do(c.phone, "GET", "/api/sessions/"+boss+"/waiting", nil, &list)
+			if len(list.Asks) == 1 && list.Asks[0].Session == thread {
+				id = list.Asks[0].Event.ID
+			}
+			return id != ""
+		})
+		return id, out
+	}
+	press := func(id string, ok bool) int {
+		return atHandler(c.win, "POST", "/api/sessions/"+thread+"/answer", map[string]any{"id": id, "ok": ok})
+	}
+	over := func() {
+		eventually(t, "nothing waits", func() bool {
+			var list waits
+			code, _ := c.do(c.phone, "GET", "/api/sessions/"+boss+"/waiting", nil, &list)
+			return code == 200 && len(list.Asks) == 0
+		})
+	}
+	c.begin(1, 10)
+	id, out := question()
+	if code := press(id, true); code != 403 {
+		t.Errorf("approved in the window: %d", code)
+	}
+	select {
+	case ok := <-out:
+		t.Fatalf("it is answered: %v", ok)
+	default:
+	}
+	if code := press(id, false); code != 204 || <-out {
+		t.Errorf("a refusal in the window: %d", code)
+	}
+	over()
+
+	c.a.notice(c.id, wire.Event{Kind: wire.Done})
+	eventually(t, "the desktop is free", func() bool { return !c.a.guarded() })
+	id, out = question()
+	if code := press(id, true); code != 204 || !<-out {
+		t.Errorf("after the task: %d", code)
+	}
+	over()
+}
+
 func TestStopEndsAStepAtOnce(t *testing.T) {
 	c := newDesk(t)
 	c.begin(1, 10)
