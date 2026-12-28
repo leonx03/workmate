@@ -461,6 +461,22 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
 		fail(w, a.LeaveUnsent(r.Context(), q.Path))
 	})
+	mux.HandleFunc("GET /app/get", func(w http.ResponseWriter, r *http.Request) {
+		q, err := a.letsOut(r.FormValue("folder"), r.FormValue("repo"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		json.NewEncoder(w).Encode(q)
+	})
+	mux.HandleFunc("POST /app/get", func(w http.ResponseWriter, r *http.Request) {
+		var q word
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.yesFor(q))
+	})
 	mux.HandleFunc("POST /app/github/again", func(w http.ResponseWriter, r *http.Request) {
 		a.opt.GitHub.Again()
 		w.WriteHeader(http.StatusNoContent)

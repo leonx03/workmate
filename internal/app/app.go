@@ -108,6 +108,7 @@ type App struct {
 	vpn     vpns
 	repos   repos
 	sends   sends
+	comes   arrivals
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
 	hears   sync.Map   // by session, a hearing of the turn under way
@@ -239,6 +240,10 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	if a.outbox, err = openOutbox(filepath.Join(opt.Dir, "outbox.jsonl")); err != nil {
+		return nil, err
+	}
+	if err := a.comes.open(filepath.Join(opt.Dir, "arrivals.json")); err != nil {
+		a.outbox.file.Close()
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
@@ -462,7 +467,10 @@ func (a *App) connect(life, ctx context.Context) error {
 		resp.Body.Close()
 		return badStatus(resp.StatusCode)
 	}
-	var me struct{ Waiting bool }
+	var me struct {
+		ID      string
+		Waiting bool
+	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
 	if err != nil {
@@ -472,6 +480,9 @@ func (a *App) connect(life, ctx context.Context) error {
 		a.setLink(Waiting)
 		return errNotApproved
 	}
+	a.comes.mu.Lock()
+	a.comes.own = me.ID
+	a.comes.mu.Unlock()
 
 	// What happened before must be told before saying what runs now. A turn can
 	// end after that, while the server did not hear of it yet. It is still named
@@ -486,6 +497,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
+	hello.Gets = true
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
@@ -578,6 +590,14 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == wire.Repos {
 		go a.tellRepos(ctx, c)
+		return
+	}
+	if c.Type == wire.Arrive && c.Arrive != nil {
+		a.arrive(*c.Arrive)
+		return
+	}
+	if c.Type == wire.Arrivals {
+		a.arrivalsNamed(c.Only)
 		return
 	}
 	if c.Type == wire.UseDesk {

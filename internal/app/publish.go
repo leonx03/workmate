@@ -313,9 +313,15 @@ func (a *App) closeFor(path string) error {
 //
 // In a folder that is unlinked itself, it is open for this one repository and no
 // other one, and only if it leads there and nowhere else. All around it stays as it is.
-func (a *App) openFor(path, repo, text string) error {
+// What may says is looked at in the same go.
+func (a *App) openFor(path, repo, text string, may ...func() error) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
+	for _, f := range may {
+		if err := f(); err != nil {
+			return err
+		}
+	}
 	if err := a.stillOpen(path); err != nil {
 		return errors.New(text + ". But " + err.Error() + ". If it may be linked, link it again.")
 	}
