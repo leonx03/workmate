@@ -453,6 +453,32 @@ func TestWhatWaitsForAnAgentComesInOrder(t *testing.T) {
 	}
 }
 
+// What has to happen first holds up what is written after it, and not who writes. If it
+// fails, nothing of that goes out.
+func TestWhatComesBeforeAWrite(t *testing.T) {
+	for _, bad := range []error{nil, errors.New("no")} {
+		out, in := io.Pipe()
+		f, goes := &feed{to: in}, make(chan struct{})
+		f.first(func() error { <-goes; return bad })
+		began := time.Now()
+		if _, err := f.Write([]byte("hello")); err != nil || time.Since(began) > feedTime {
+			t.Errorf("the write waited %v: %v", time.Since(began), err)
+		}
+		f.Close()
+		got := make(chan string)
+		go func() { b, _ := io.ReadAll(out); got <- string(b) }()
+		select {
+		case s := <-got:
+			t.Errorf("%q came before it", s)
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(goes)
+		if s := <-got; (s == "hello") != (bad == nil) || f.lacks(5) != (bad != nil) {
+			t.Errorf("after %v the agent got %q", bad, s)
+		}
+	}
+}
+
 // A message to an agent that is gone has to go to a new one, so the write says it.
 func TestAWriteToAnAgentThatIsGone(t *testing.T) {
 	out, in := io.Pipe()

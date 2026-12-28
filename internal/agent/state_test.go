@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1701,7 +1703,7 @@ func noKeyAndNoRightIsInIt(t *testing.T, kind string) {
 	p.h.Tools[0].Description = "SECRETtool"
 	job := p.job("m1")
 	job.Account, job.Hidden, job.History = secret, []string{"/SECREThidden"}, "SECREThistory"
-	job.Files, job.Linked, job.Earlier = map[string]string{"SECRETskill": "SECRETfile"}, "/SECRETlinked", "/SECRETearlier"
+	job.Files, job.Linked, job.Earlier = func(context.Context, Place) error { return errors.New("SECRETfile") }, "/SECRETlinked", "/SECRETearlier"
 	job.Conversation = "c"
 	for _, m := range []string{"m1", "m2"} { // the second one keeps its job
 		job.Message = m

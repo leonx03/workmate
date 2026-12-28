@@ -1,6 +1,7 @@
 package app
 
 import (
+	"archive/tar"
 	"context"
 	"fmt"
 	"io"
@@ -66,8 +67,33 @@ func actsAsDocker(name, here string, args []string) int {
 		b, _ := os.ReadFile(filepath.Join(here, "commits"))
 		os.Stdout.Write(b)
 	case strings.Contains(all, "/opt/box/enter login claude ") && there("agent"):
-		os.Setenv(actsAsAgent, "1")
+		if b, _ := os.ReadFile(filepath.Join(here, "agent")); len(b) > 1 { // where it writes what it hears
+			os.Setenv(actsAsAgent, string(b))
+		} else {
+			os.Setenv(actsAsAgent, "1")
+		}
 		answersAsAgent()
+	case strings.Contains(all, " /opt/box/skills"):
+		for there("holds") {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if there("fails") {
+			fmt.Fprintln(os.Stderr, "no answer from "+here)
+			return 1
+		}
+		for _, name := range args[slices.Index(args, "/opt/box/skills")+1:] {
+			os.RemoveAll(filepath.Join(here, "skills", name))
+		}
+		for t := tar.NewReader(os.Stdin); ; {
+			h, err := t.Next()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(t)
+			at := filepath.Join(here, "skills", filepath.FromSlash(h.Name))
+			os.MkdirAll(filepath.Dir(at), 0o700)
+			os.WriteFile(at, b, 0o600)
+		}
 	case strings.HasSuffix(all, "claude auth login"):
 		fmt.Println("Open https://claude.ai/made-up to sign in")
 	}
