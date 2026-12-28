@@ -1651,6 +1651,109 @@ func TestAMessageOf64MB(t *testing.T) {
 	}
 }
 
+// suspends stops all that a program does. It is ended with the test, also if that fails.
+func suspends(t *testing.T, pid uint32) {
+	t.Helper()
+	p, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME|windows.PROCESS_TERMINATE, false, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { windows.TerminateProcess(p, 1); windows.CloseHandle(p) })
+	if got, _, _ := windows.NewLazySystemDLL("ntdll.dll").NewProc("NtSuspendProcess").Call(uintptr(p)); got != 0 {
+		t.Fatalf("it goes on: %x", got)
+	}
+}
+
+// A message goes on for as long as something of it goes through now and then, however long
+// that takes. Once nothing does, the line is broken, and all that waits for it goes on.
+func TestAMessageThatIsHeldUp(t *testing.T) {
+	t.Parallel()
+	const still, pause = 500 * time.Millisecond, 50 * time.Millisecond
+	name, err := newName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := listen(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.f.Close()
+	joined := make(chan error, 1)
+	go func() { joined <- p.accept() }()
+	f, err := open(name, self, sessions(), time.Second)
+	if err := errors.Join(err, <-joined); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.still = still
+	const size = 40 * piece
+	go func() { // it is slow, and then takes nothing more
+		for range size/piece + 1 {
+			time.Sleep(pause)
+			io.CopyN(io.Discard, p.f, piece)
+		}
+	}()
+	l, began := newLine(f), time.Now()
+	if err := l.send(input, make([]byte, size)); err != nil {
+		t.Errorf("a slow holder is cut off after %v: %v", time.Since(began), err)
+	}
+	if took := time.Since(began); took < 2*still {
+		t.Errorf("it took only %v, so this says nothing", took)
+	}
+	began = time.Now()
+	if err := l.send(input, make([]byte, size)); err == nil {
+		t.Error("it went through")
+	}
+	if took := time.Since(began); took < still || took > soon {
+		t.Errorf("it gave up after %v", took)
+	}
+	if err := l.send(input, nil); !errors.Is(err, errShut) {
+		t.Errorf("something follows a message that was cut off: %v", err)
+	}
+}
+
+// The holder hangs with a large message on its way. Nobody knows then whether that arrived,
+// and all else that is said to the holder comes back too.
+func TestAHolderThatHangsDuringAMessage(t *testing.T) {
+	t.Parallel()
+	k := begins(t).links(t)
+	k.f.still = time.Second
+	a, b := k.starts(t, "keeps", filepath.Join(t.TempDir(), "a")), k.starts(t, "echo")
+	in := bufio.NewReader(a)
+	in.ReadString('\n')
+	suspends(t, k.holder(t))
+	all := make(chan string, 4)
+	go func() {
+		if n, err := a.Write(make([]byte, 4<<20)); n != 0 || !errors.Is(err, ErrGone) || !errors.Is(err, ErrUnsure) {
+			all <- fmt.Sprintf("the message: %d, %v", n, err)
+		}
+		all <- ""
+	}()
+	time.Sleep(100 * time.Millisecond)
+	go func() { b.Close(); all <- "" }()
+	go func() { b.Kill(); all <- "" }()
+	go func() {
+		b.Wait() // the line is broken by now
+		if n, err := b.Write([]byte("x\n")); n != 0 || err == nil || errors.Is(err, ErrUnsure) {
+			all <- fmt.Sprintf("a message after that: %d, %v", n, err)
+		}
+		all <- ""
+	}()
+	late := time.After(soon)
+	for n := 0; n < 4; {
+		select {
+		case s := <-all:
+			if s == "" {
+				n++
+				continue
+			}
+			t.Error(s)
+		case <-late:
+			t.Fatal("something still waits")
+		}
+	}
+}
+
 // An agent that is ended ends a read and a write that wait, and no write hangs after its end.
 func TestAnEndEndsAll(t *testing.T) {
 	t.Parallel()

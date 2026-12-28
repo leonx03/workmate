@@ -11,6 +11,7 @@ type holding struct{}
 
 func (h *Host) getHolder()                         {}
 func (h *Host) closeHolder()                       {}
+func (h *Host) closesHolder() (stop func() bool)   { return func() bool { return true } }
 func (h *Host) inHolder(*exec.Cmd) (process, bool) { return nil, false }
 
 // TryHolder and LeaveHolder do nothing where there is no holder.

@@ -18,6 +18,7 @@ const (
 	holdTime  = 10 * time.Second // that an agent waits for the holder, before it starts without it
 	againTime = 5 * time.Minute  // after it went wrong, until an agent tries the holder again
 	askTime   = 2 * time.Second  // for what an agent uses, before nobody knows it
+	closeTime = time.Second      // for the sessions, when Workmate closes, before the holder ends without them
 )
 
 // holding is the holder of this app: one for all agents that start in there.
@@ -29,6 +30,7 @@ type holding struct {
 	began  time.Time     // that start
 	failed time.Time     // when it went wrong last
 	closed bool
+	over   sync.Once // its end when Workmate closes
 }
 
 // ---- The holder itself ----
@@ -148,16 +150,24 @@ func (h *Host) LeaveHolder() {
 	}
 }
 
-// closeHolder ends the holder with all that is in it, and none starts after that.
+// closeHolder ends the holder with all that is in it, and none starts after that. It needs no
+// lock of a session, and returns when that is done, whoever asked for it first.
 func (h *Host) closeHolder() {
 	x := &h.holding
-	x.mu.Lock()
-	k := x.link
-	x.link, x.closed = nil, true
-	x.mu.Unlock()
-	if k != nil {
-		k.End()
-	}
+	x.over.Do(func() {
+		x.mu.Lock()
+		k := x.link
+		x.link, x.closed = nil, true
+		x.mu.Unlock()
+		if k != nil {
+			k.End()
+		}
+	})
+}
+
+// closesHolder ends the holder soon, also if a session is still held up by it then.
+func (h *Host) closesHolder() (stop func() bool) {
+	return time.AfterFunc(closeTime, h.closeHolder).Stop
 }
 
 // ---- An agent in it ----
@@ -263,6 +273,12 @@ func (a *remote) Write(b []byte) (int, error) {
 		n = len(b)
 	}
 	return n, err
+}
+
+// Close waits for nothing: a session lets its agent go with locks held that others need.
+func (a *remote) Close() error {
+	go a.Agent.Close()
+	return nil
 }
 
 func (a *remote) wait() exit {

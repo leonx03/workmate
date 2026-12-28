@@ -1292,6 +1292,7 @@ func (h *Host) Stop(session string) {
 // that ends.
 func (h *Host) Close() {
 	h.closing.Store(true)
+	defer h.closesHolder()()
 	h.mu.Lock()
 	halted := []*run{}
 	for _, r := range h.all {

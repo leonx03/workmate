@@ -34,6 +34,7 @@ const (
 	startTime  = 30 * time.Second // for a holder to say its name
 	linkTime   = 10 * time.Second // for one that is busy with somebody else
 	answerTime = time.Minute      // for an answer, and for a start that a virus scanner holds up
+	stillTime  = 10 * time.Second // that nothing of a message goes through, before the line is broken
 	endTime    = 2 * time.Second  // for a holder to end its agents, before Windows does that
 )
 
@@ -111,6 +112,7 @@ func dial(name, file, sessions string, own int, wait time.Duration) (*Link, erro
 		return nil, err
 	}
 	k := &Link{f: f, l: newLine(f), gone: make(chan struct{}), late: answerTime, answers: make(chan error, 1), agents: map[uint32]*Agent{}}
+	f.still = stillTime
 	f.waits(time.Now().Add(answerTime))
 	if err := k.greet(own); err != nil {
 		f.Close()
@@ -206,6 +208,16 @@ func (k *Link) breaks() {
 	}
 }
 
+// send says something to the holder. If that does not go through the line is broken, and with
+// that all that waits for this holder goes on.
+func (k *Link) send(kind byte, parts ...[]byte) error {
+	err := k.l.send(kind, parts...)
+	if err != nil {
+		k.f.Close()
+	}
+	return err
+}
+
 // Close breaks the line, and returns when nothing more comes over it.
 func (k *Link) Close() {
 	k.f.Close()
@@ -221,7 +233,7 @@ func (k *Link) End() {
 	k.mu.Lock()
 	k.ending = true
 	k.mu.Unlock()
-	go k.l.send(endAll) // it waits for ever if nobody reads there
+	go k.send(endAll) // it waits if nobody reads there
 	select {
 	case <-k.gone:
 	case <-time.After(endTime):
@@ -252,8 +264,7 @@ func (k *Link) ask(kind byte, on func(body []byte) error, parts ...[]byte) error
 	k.mu.Lock()
 	k.on = on
 	k.mu.Unlock()
-	if k.l.send(kind, parts...) != nil {
-		k.f.Close()
+	if k.send(kind, parts...) != nil {
 		return ErrGone
 	}
 	late := time.NewTimer(k.late)
@@ -452,7 +463,7 @@ func (a *Agent) Handled(upto int64) {
 	ok := !a.loose && upto >= 0 && uint64(upto) <= a.came
 	a.link.mu.Unlock()
 	if ok {
-		a.link.l.send(handled, a.at(uint64(upto)))
+		a.link.send(handled, a.at(uint64(upto)))
 	}
 }
 
@@ -479,8 +490,10 @@ func (a *Agent) Write(b []byte) (int, error) {
 	a.took = nil
 	p := a.at(a.last + 1)
 	k.mu.Unlock()
-	if k.l.send(input, p, b) != nil {
-		return 0, ErrGone
+	if err := k.send(input, p, b); errors.Is(err, errShut) {
+		return 0, ErrGone // nothing of it went out
+	} else if err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrGone, ErrUnsure)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -514,7 +527,7 @@ func (a *Agent) Close() error {
 	if err != nil {
 		return err
 	}
-	return a.link.l.send(noMore, a.at(0))
+	return a.link.send(noMore, a.at(0))
 }
 
 // Wait gives how the agent ended. No write hangs after that.

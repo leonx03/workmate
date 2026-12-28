@@ -458,14 +458,94 @@ func TestAHolderThatHangs(t *testing.T) {
 	w.ends(t)
 }
 
-// hangs stops all that a program does, without ending it.
+// The holder hangs with a large message on its way. Letting an agent go, looking what works
+// and closing come back all the same, and sessions elsewhere go on.
+func TestAHolderThatHangsDuringAMessage(t *testing.T) {
+	t.Parallel()
+	x := working(t)
+	x.on.Store(false)
+	x.sends("elsewhere")
+	x.on.Store(true)
+	pids := map[int]bool{}
+	for _, s := range []string{"writes", "goes"} {
+		x.sends(s)
+		all, ok := x.get(s).programs()
+		if !ok || !x.inside(s) {
+			t.Fatalf("%s is not in the holder: %q", s, x.problem())
+		}
+		for id := range all {
+			pids[id] = true
+		}
+	}
+	w := watches(t, pids)
+	hangs(t, x.pid())
+	x.get("writes").feed.Write(make([]byte, 4<<20))
+	quick := func(what string, most time.Duration, do func()) {
+		t.Helper()
+		over, began := make(chan struct{}), time.Now()
+		go func() { do(); close(over) }()
+		select {
+		case <-over:
+			if took := time.Since(began); took > most {
+				t.Errorf("%s took %v", what, took)
+			}
+		case <-time.After(4 * most):
+			t.Fatalf("%s still waits after %v", what, time.Since(began))
+		}
+	}
+	r := x.get("goes")
+	quick("letting an agent go", time.Second, func() {
+		x.Host.mu.Lock() // as in Trim, so all sessions wait for this
+		defer x.Host.mu.Unlock()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.turns, r.begun = 0, false
+		if !r.restLocked("") {
+			t.Error("it does not go")
+		}
+	})
+	quick("looking what works", time.Second, func() {
+		if all := x.Live(); len(all) != 2 {
+			t.Errorf("at work are %q", all)
+		}
+	})
+	quick("a message elsewhere", 2*time.Second, func() { x.sends("elsewhere") })
+	quick("ending the one that writes", askTime+time.Second, func() { x.End("writes", "x") })
+	quick("closing", closeTime+3*time.Second, x.Close)
+	w.ends(t)
+}
+
+// Workmate closes while something holds up the sessions. The holder ends without them.
+func TestClosingWaitsForNoSession(t *testing.T) {
+	t.Parallel()
+	x := working(t)
+	x.sends("one")
+	all, ok := x.get("one").programs()
+	if !ok || !x.inside("one") {
+		t.Fatalf("it is not in the holder: %q", x.problem())
+	}
+	w := watches(t, all)
+	hangs(t, x.pid())
+	x.Host.mu.Lock()
+	over := make(chan struct{})
+	go func() { x.Close(); close(over) }()
+	w.ends(t)
+	x.Host.mu.Unlock()
+	select {
+	case <-over:
+	case <-time.After(5 * time.Second):
+		t.Error("it still closes")
+	}
+}
+
+// hangs stops all that a program does. It is ended with the test, also if that fails.
 func hangs(t *testing.T, pid uint32) {
 	t.Helper()
-	p, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME, false, pid)
+	p, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME|windows.PROCESS_TERMINATE, false, pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(p)
+	t.Cleanup(func() { windows.TerminateProcess(p, 1); windows.CloseHandle(p) })
 	if got, _, _ := windows.NewLazySystemDLL("ntdll.dll").NewProc("NtSuspendProcess").Call(uintptr(p)); got != 0 {
 		t.Fatalf("it does not hang: %x", got)
 	}
@@ -488,7 +568,7 @@ func TestAMessageThatNobodyIsSureOf(t *testing.T) {
 	f := &feed{to: p}
 	f.fresh.Store(true)
 	const size = 4 << 20
-	f.Write(make([]byte, size)) // more than fits in any pipe
+	f.Write(make([]byte, size))                                                            // more than fits in any pipe
 	time.Sleep(300 * time.Millisecond)
 	terminate(t, x.pid())
 	p.wait()

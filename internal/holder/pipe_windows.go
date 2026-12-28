@@ -47,6 +47,7 @@ type pipe struct {
 type ends struct {
 	r, w  *os.File
 	other windows.Handle // of an app: the program of the holder, to end that
+	still time.Duration  // of an app: how long a write waits while nothing of it goes through. The holder waits for ever
 }
 
 // newEnds has the handle from then on, also if it fails.
@@ -60,8 +61,24 @@ func newEnds(h windows.Handle, name string) (*ends, error) {
 	return &ends{r: os.NewFile(uintptr(h), name), w: os.NewFile(uintptr(w), name)}, nil
 }
 
-func (e *ends) Read(b []byte) (int, error)  { return e.r.Read(b) }
-func (e *ends) Write(b []byte) (int, error) { return e.w.Write(b) }
+func (e *ends) Read(b []byte) (int, error) { return e.r.Read(b) }
+
+// Write goes on for as long as the other end takes something now and then, however long all of
+// it takes. Else it closes the pipe, because Go knows no deadline for this end of it.
+func (e *ends) Write(b []byte) (n int, err error) {
+	if e.still == 0 {
+		return e.w.Write(b)
+	}
+	late := time.AfterFunc(e.still, func() { e.Close() })
+	defer late.Stop()
+	for n < len(b) && err == nil {
+		var some int
+		some, err = e.w.Write(b[n:min(n+piece, len(b))])
+		n += some
+		late.Reset(e.still)
+	}
+	return n, err
+}
 
 // waits is until when a read may wait. What is written before anybody is linked always
 // fits in the pipe, so it does not wait.
