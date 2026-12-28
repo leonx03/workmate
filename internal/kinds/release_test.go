@@ -430,6 +430,21 @@ func TestABackslashBeforeAQuote(t *testing.T) {
 	}
 }
 
+// PowerShell asks git for the branch of now between brackets.
+func TestTheBranchOfNowInPowerShell(t *testing.T) {
+	for c, want := range map[string]string{
+		"git push -u origin (git branch --show-current)": "push origin HEAD", "git push origin (git rev-parse --abbrev-ref HEAD)": "push origin HEAD", "git push origin ( git symbolic-ref --short HEAD 2>$null )": "push origin HEAD", "git push -u origin (git branch --show-current) --force; ls": "push origin HEAD", "git switch -c y; git push -u origin (git branch --show-current)": "push on y true origin HEAD",
+		"if ($x) { git push -u origin (git branch --show-current)}": "push origin HEAD", "git -C ../x push origin (git -C ../x branch --show-current)": "push in ../x origin HEAD",
+		// Only that, and of the same folder.
+		"git -C ../x push origin (git branch --show-current)": "push in ../x origin vague", "git push origin (git -C ../x branch --show-current)": "push origin vague", "git push origin (git branch --show-current; echo x)": "push $ HEAD vague", "git push origin (git branch)": "push $ HEAD vague", "git push origin (git branch --show-current),main": "push $ HEAD vague",
+		"git push origin (git\nbranch --show-current)": "push $ HEAD vague", "git push origin HEAD:(git branch --show-current)": "push $ all vague", "git push origin (git branch --show-current)x": "push $ HEAD vague", "git push origin (git branch --show-current).Trim()": "push $ HEAD vague", "cmd /c 'git push origin (git branch --show-current)'": "push $ HEAD vague",
+	} {
+		if got := landed(Landings(c, inShop(true)), inShop(true).Dir); got != want {
+			t.Errorf("%q: %q, want %q", c, got, want)
+		}
+	}
+}
+
 func TestLongCommandsAreReadSoon(t *testing.T) {
 	r := strings.Repeat
 	double := "$a = '" + r("x", 1000) + "'; " + r(`$a = "$a$a"; `, 24) // 16 GB, if all of it were filled in

@@ -1022,6 +1022,8 @@ var (
 	inText    = regexp.MustCompile(`\$\(\s*` + askNow + `\)`)
 	inPlace   = regexp.MustCompile(`^\$\(\s*` + askNow + `\)`)
 	setNow    = regexp.MustCompile(`^` + askNow + `$`)
+	// As PowerShell has it, on one line and as a word of its own.
+	inGroup = regexp.MustCompile(strings.NewReplacer(`\s+`, `[ \t]+`, `\s*`, `[ \t]*`).Replace(`^\(\s*`+askNow+`\)`) + `([\s;|&)}]|$)`)
 )
 
 // here gives what such a question stands for as a part of a command: the branch
@@ -1684,6 +1686,11 @@ func (x *outs) pieces(command string) {
 			open = true
 		case c == ' ' || c == '\t':
 			word()
+		case c == '(' && !open && x.power && !x.cmd && len(words) > 0 && words[0] == "git" && inGroup.MatchString(command[i:]):
+			m := inGroup.FindStringSubmatch(command[i:])
+			now.WriteString(here(m, words))
+			open = true
+			i += len(m[0]) - len(m[2]) - 1
 		case strings.IndexByte(";|&\n(){}", c) >= 0:
 			first := head
 			if word(); len(words) > 0 {

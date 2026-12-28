@@ -446,6 +446,10 @@ func TestEachProjectOfACommand(t *testing.T) {
 			t.Errorf("it may not have run: %s: %s", got, c)
 		}
 	}
+	goes("the branch of now", "copy", "git push -u origin HEAD")
+	if got := a.decide("copy", agent.Action{What: wire.Run, Command: "git push -u origin (git branch --show-current)", Power: true, Now: begins(a, "copy")}); got != wire.Yes {
+		t.Errorf("the branch of now in PowerShell: %s", got)
+	}
 
 	// Where pushing is never allowed, nobody can approve it either.
 	let(t, a, wire.Change{Folder: site, Account: "o", What: wire.Push, To: wire.No})
