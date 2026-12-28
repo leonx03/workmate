@@ -23,7 +23,7 @@ flowchart LR
 
 **Does every computer need a server? No.** With more computers or a phone there is one server. Every computer that runs agents has the app, and the app connects out to the server. No open port, no port forwarding and no address to type on each computer.
 
-The app can also be the server, for someone with one computer. It is the same server code [inside the app](#the-server-inside-the-app), and it needs no Tailscale. The pages that [ask where you want to work](#the-first-start) are there. The program that you download does not ask this yet: it goes on as a computer that looks for a server. Moving work from there to a separate server comes later.
+The app can also be the server, for someone with one computer. It is the same server code [inside the app](#the-server-inside-the-app), and it needs no Tailscale. [The first start](#the-first-start) asks where you want to work. Moving work from there to a separate server comes later.
 
 ## Installing
 
@@ -59,6 +59,8 @@ During development the server runs in a container on a computer you work on. Tha
 - **A quick check after starting.** A script opens the page, links a test app, sends a message through a fake model, restarts the container and checks that the session is still there. It needs no account and no tokens. It is `go test -tags check -v ./check`, and it runs the real Claude Code and the real Codex.
 - **No window of the firewall.** Windows asks a person about each new program that listens on more than the computer itself, and each test program is new. So tests listen on 127.0.0.1. What cannot, such as the network library, first calls `internal/madeup`: on Windows that skips the test, unless `WORKMATE_TEST_LISTEN=1`. GitHub has that setting and runs them all. A test that goes around it fails the checks.
 
+- **The app alone, without a network.** `TestAlone` is there twice. The one in `internal/app` runs everywhere, with a made-up agent. The one in `check` has the real Claude Code and a real browser, and goes from the first question to an answer. It only runs in a network of its own with nothing but loopback, and fails anywhere else, so it cannot pass by mistake. `build.yml` makes that network, and also starts the real program in one, on an empty folder.
+
 What a container on a work computer does not show honestly:
 
 | Difference | Why it matters | Where it is tested |
@@ -77,7 +79,7 @@ The page and the connection use the same path in both places, because the server
 
 ### The first start
 
-An app that nobody used yet asks three things, one on each page. The program that you download does not ask this yet: `Options.Ask` switches it on, and only the tests set that. Without it a new computer goes on with step 2 of [a computer with a server](#a-computer-with-a-server).
+An app that nobody used yet asks three things, one on each page.
 
 1. **Where do you want to work?** On this computer, or with a Workmate server that you already have.
 2. **Where is your work?** The work folder. **Back** goes to the first question, as long as [the choice can change](#the-server-inside-the-app).
@@ -106,7 +108,7 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 ### The server inside the app
 
-The app can carry the server itself, so that it works alone. A person chooses that at [the first start](#the-first-start). **The program that you download does not ask this yet**, so nobody has it by accident.
+The app can carry the server itself, so that it works alone. A person chooses that at [the first start](#the-first-start).
 
 - **No address.** App and server talk over a connection in the memory of the program. There is no port, also not on the computer itself, where every other program could knock. Only [an update](#with-sessions-at-work) comes in from outside, over a socket in the folder that knows nothing else.
 - **Who is the person.** There are two ends, and only this program holds them: one for the app, with all that an agent can bring about, and one for its window. The window has the number of the app and may also do what a phone may, such as deleting sessions and shared files, each after a question. Only the connection says which end it is, never a header, a key or a name in a request.
@@ -120,7 +122,7 @@ The app can carry the server itself, so that it works alone. A person chooses th
 | --- | --- |
 | `server` | With a server on the network. Every computer from before this word has this |
 | `here` | On this computer, in the folder `server` beside `config.json`. It has the same files as the data folder of `workmate-server` |
-| `ask` | Nobody chose yet. Nothing starts and nothing is asked of a network. Only for a program that asks (`Options.Ask`), which `cmd/workmate` does not do yet |
+| `ask` | Nobody chose yet. Nothing starts and nothing is asked of a network. Only for a program that asks (`Options.Ask`), as `cmd/workmate` does |
 
 - An older version drops that word when it saves. So without it the folder tells: with sessions in `server` it is `here`. Going back a version and forward again then does not end with an empty Workmate.
 - **The choice can change as long as nothing can get lost by it**: away from a server only if this computer was never linked, and away from `here` only if there is no session, note, shared file or step that waits. The app checks that itself. It moves no work and removes none. As long as it can change, **Settings** has **Use my server instead**.
