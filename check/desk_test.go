@@ -60,6 +60,7 @@ func (d *oneDriver) Closer(ctx context.Context, x, y int) (desk.Picture, error) 
 	return d.Look(ctx, editor.Bounds)
 }
 func (d *oneDriver) State(context.Context) (string, error) { return "running", nil }
+func (d *oneDriver) Owns(desk.Window) bool                 { return false }
 func (d *oneDriver) Kill()                                 { d.kill.Do(func() { close(d.gone) }) }
 func (d *oneDriver) Close() {
 	d.Kill()
@@ -218,6 +219,7 @@ func TestDesk(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("✓ it starts, and is %s", state)
+	ownCard(t, d)
 	p, err := d.Look(t.Context(), desk.Rect{})
 	if err != nil {
 		cannot(t, "no picture on this computer: %v", err)

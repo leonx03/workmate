@@ -54,6 +54,9 @@ func TestWindows(t *testing.T) {
 	if err != nil || !at.Program.Same(found[0]) {
 		t.Errorf("under its centre: %+v, %v", at, err)
 	}
+	if in := front(t).Process; in == 0 || in != at.Process {
+		t.Errorf("one window, of the processes %d and %d", in, at.Process)
+	}
 	if !front(t).Of(found[0]) || !at.Of(found[0]) || found[0].Terminal {
 		t.Errorf("Notepad is a terminal: %v, %v", front(t).Classes, at.Classes)
 	}
@@ -105,6 +108,17 @@ func TestConsole(t *testing.T) {
 		}
 	}
 	cannot(t, "no window of a console on this computer: %+v", seen)
+}
+
+// TestAWindowThatNobodyKnows: Windows tells nothing of one that is not there.
+func TestAWindowThatNobodyKnows(t *testing.T) {
+	w := look(0)
+	if w.Process != 0 || w.Program.Path != "" {
+		t.Errorf("%+v", w)
+	}
+	if d, _ := begin(t, "good"); d.Owns(w) {
+		t.Error("it counts as the card")
+	}
 }
 
 // TestTied: what is in the job ends with it, and Windows closes that when

@@ -160,7 +160,8 @@ func (d *madeUpDriver) State(context.Context) (string, error) {
 	defer d.m.mu.Unlock()
 	return d.m.state, nil
 }
-func (d *madeUpDriver) Kill() { d.kill.Do(func() { close(d.gone) }) }
+func (d *madeUpDriver) Owns(desk.Window) bool { return false } // it shows no card
+func (d *madeUpDriver) Kill()                 { d.kill.Do(func() { close(d.gone) }) }
 func (d *madeUpDriver) Close() {
 	d.Kill()
 	d.once.Do(func() { d.m.set(func() { d.m.runs-- }) })
@@ -1195,6 +1196,37 @@ func TestNoStepWhileNobodyCanWatch(t *testing.T) {
 				t.Errorf("after it is back: %+v", got)
 			}
 		})
+	}
+}
+
+// TestThePageShowsThePauseAgain: a person who comes back to the page finds the task
+// where it was, and it goes on only after Go on.
+func TestThePageShowsThePauseAgain(t *testing.T) {
+	for name, cut := range map[string]bool{"the connection broke": true, "the server is silent": false} {
+		for _, x := range []struct{ state, shows, after string }{{desk.Paused, wire.DeskPaused, wire.DeskPaused}, {desk.Stuck, wire.DeskStuck, wire.DeskStuck}, {desk.Reviewing, wire.DeskReview, wire.DeskPaused}} {
+			t.Run(name+", "+x.state, func(t *testing.T) {
+				c := newDesk(t)
+				c.begin(1, 10)
+				task := c.a.desks.of(c.id)
+				c.m.set(func() { c.m.state = x.state })
+				out := c.use(c.id, map[string]any{"do": "act", "steps": []any{click(5, 5)}})
+				eventually(t, "it waits for a person", func() bool { return c.state(c.id).State == x.shows })
+				for range 2 {
+					back := c.silent(cut)
+					eventually(t, "the app knows", func() bool { return c.a.alone(task) })
+					back()
+					eventually(t, "the connection is back", func() bool { return !c.a.alone(task) })
+					eventually(t, "the page shows the pause again", func() bool { return c.state(c.id).State == x.after })
+				}
+				if len(out) != 0 || len(c.m.done()) != 0 || c.a.desks.of(c.id) != task {
+					t.Errorf("before Go on: %d replies, %d steps", len(out), len(c.m.done()))
+				}
+				c.press(c.id, wire.DeskResume)
+				if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 1") || len(c.m.done()) != 0 {
+					t.Errorf("after Go on: %+v", got)
+				}
+			})
+		}
 	}
 }
 

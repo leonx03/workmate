@@ -137,6 +137,7 @@ type Driver struct {
 	pipe  sync.Mutex // held while one is written; a program that hangs does not read
 
 	mu     sync.Mutex
+	pid    uint32 // of its process, or 0 once that is gone
 	next   int
 	waits  map[int]chan answer
 	bounds Rect // of the last picture
@@ -207,7 +208,7 @@ func start(ctx context.Context, cmd *exec.Cmd) (*Driver, error) {
 		cmd.Wait()
 		return nil, fmt.Errorf("DeskDive does not start: %w", err)
 	}
-	d := &Driver{cmd: cmd, in: in, gone: make(chan struct{}), free: free, waits: map[int]chan answer{}}
+	d := &Driver{cmd: cmd, pid: uint32(cmd.Process.Pid), in: in, gone: make(chan struct{}), free: free, waits: map[int]chan answer{}}
 	go d.read(out)
 	if _, err := d.call(ctx, callTime, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "workmate", "version": "1"}}); err != nil {
 		d.Close()
@@ -237,6 +238,9 @@ func (d *Driver) read(out io.Reader) {
 	}
 	d.cmd.Process.Kill() // it said something unreadable, or is gone already
 	d.cmd.Wait()
+	d.mu.Lock()
+	d.pid = 0 // from free on it can be the number of another process
+	d.mu.Unlock()
 	d.free()
 	d.why = errors.New("DeskDive stopped")
 	close(d.gone)
@@ -348,6 +352,15 @@ func (d *Driver) toolState(ctx context.Context) (string, error) {
 		return Stuck, nil
 	}
 	return s.State, nil
+}
+
+// Owns reports whether a window that is there now is one of this DeskDive, such as
+// the card on which it wants a click. DeskDive draws that in the process that Start
+// began, and in no other. What Windows does not tell is not its own.
+func (d *Driver) Owns(w Window) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return w.Process != 0 && w.Process == d.pid
 }
 
 // State tells what DeskDive is at: one of the states above, or else it goes on.
