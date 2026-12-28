@@ -2969,10 +2969,22 @@ const states = {
     await fromGit(p); await p.getByRole('button', {name: 'New repository'}).click(); await p.getByRole('textbox', {name: 'Name', exact: true}).fill('price list'); if (on === 'window') await p.getByRole('button', {name: 'Public', exact: true}).click(); await task(p).fill('Begin'); await gets(p).click();
     same(await sentNow(p), {folder: clients + '\\price-list', get: {repo: 'robin-example/price-list', new: true, public: on === 'window'}}); await p.locator('.hub').getByText('Making robin-example/price-list').waitFor();
   }},
-  // Without an answer it says so, and the next press is the same one.
+  // Without an answer it says so, and the next press finds the start that is there. After that the same task is a new one.
   'new-git-lost': {at: newIn(clients), data: d => { github()(d); d.arrives = 'lost' }, act: async p => {
     await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').getByText('Press once more: it only begins once.').waitFor(); const one = await sentNow(p); if (await task(p).inputValue() !== 'Look at the tides') throw new Error('the task is gone');
-    await gets(p).click(); const two = await sentNow(p, 2); if (one.id !== two.id) throw new Error('the second press is another start');
+    await gets(p).click(); await p.waitForFunction(id => location.hash === '#g/' + id, one.id); await sentNow(p); if (await p.evaluate(() => load('unsure', []).length)) throw new Error('the same task would go to this start again');
+  }},
+  // The answer was lost and the page loaded again. The app takes no second word for a start that it has, so the same press looks for it first.
+  'new-git-lost-loaded': {at: newIn(notes), on: 'window', data: d => { letsOut({push: 'ask'})(d); d.arrives = 'lost' }, act: async p => {
+    await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.getByRole('button', {name: 'Link this one and start'}).click(); await p.locator('.pg > [role=alert]').getByText('Press once more').waitFor(); const {id} = await sentNow(p);
+    await p.reload(); await p.locator('.hub').getByText('It comes in').waitFor(); if (await task(p).inputValue() !== 'Look at the tides') throw new Error('the task is gone');
+    await p.evaluate(({id, w}) => { const real = fetch; window.fetch = async (u, o) => u === '/api/arrivals/' + id ? new Response(JSON.stringify({...w, id})) : u === '/app/get' ? new Response('this start changed in the meantime', {status: 409}) : real(u, o) }, {id, w: waitFor({folder: notes + '\\tide-table'})});
+    await gets(p).click(); await p.waitForFunction(id => location.hash === '#g/' + id, id); if (await p.evaluate(() => window.sent || load('draft/new', ''))) throw new Error('it is sent again, or the task stays in the form');
+  }},
+  // It never got there: then the same press goes on as the first one.
+  'new-git-lost-before': {at: newIn(notes), on: 'window', data: d => { letsOut({push: 'ask'})(d); d.arrives = 'lost' }, act: async p => {
+    await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.getByRole('button', {name: 'Link this one and start'}).click(); await p.locator('.pg > [role=alert]').getByText('Press once more').waitFor(); const {id} = await sentNow(p);
+    await p.reload(); await p.locator('.hub').getByText('It comes in').waitFor(); await p.evaluate(() => { window.arrives = {} }); await gets(p).click(); await p.getByRole('button', {name: 'Link this one and start'}).click(); same(await sentNow(p), {id}); await p.waitForFunction(id => location.hash === '#g/' + id, id);
   }},
   'new-git-lost-there': {at: newIn(clients), data: d => { github()(d); d.arrives = 'lost' }, act: async p => { await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').waitFor(); const {id} = await sentNow(p); await p.evaluate(x => on.state({...state, arrivals: [x]}), {...partOf(waitFor({step: ''})), id}); await p.waitForFunction(id => location.hash === '#g/' + id, id); await p.evaluate(() => go('new')); if (await task(p).inputValue()) throw new Error('the form still has the task') }},
   // A file that does not get there begins nothing. The line with the files says so, and tries it again.

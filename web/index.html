@@ -318,6 +318,8 @@ function namely(path, body) {
   keep('unsure', [...list, [key, id, Date.now()]]);
   return {body: {...body, id}, known: () => keep('unsure', load('unsure', []).filter(x => x[0] !== key))};
 }
+// wentAs gives the name of the same message, if that went before and no answer came.
+const wentAs = (path, body, files) => load('unsure', []).find(x => Date.now() - x[2] < 3600e3 && x[0] === keyOf(path, body, files))?.[1];
 let calls = 0; // that are on their way
 async function call(method, path, body) {
   calls++;
@@ -3076,8 +3078,13 @@ function openNew() {
     if (git.get()) {
       if (!wrote.trim() && !n) { text.focus(); return note('Write first what should be done.') }
       const all = {computer: p.c.id, folder: git.target(), get: git.wants(), place: spot.place, role: role.value, ...to, text: wrote}; let id = ''; tell('');
-      try { const goes = inWindow(p.c) && await goesOut(all, yes); went(to, pageOf(await files.send(async ids => { sure(); const q = namely('/api/arrivals', {...all, files: ids}).body; id = q.id; if (goes) await sayYes(q, 1, goes); return call('POST', '/api/arrivals', q) })), wrote) }
-      catch (e) {
+      try {
+        // The same press again, of which the answer was lost: it goes to that start if it is there.
+        const old = id = wentAs('/api/arrivals', all, files.list.map(x => fileKey(x.file))) || '', was = old && await call('GET', '/api/arrivals/' + old).catch(e => { if (e.status !== 404) throw e });
+        if (was) { keep('unsure', load('unsure', []).filter(x => x[1] !== old)); files.empty(); return went(to, pageOf({id: old, session: was.session}), wrote) }
+        id = '';
+        const goes = inWindow(p.c) && await goesOut(all, yes); went(to, pageOf(await files.send(async ids => { sure(); const q = namely('/api/arrivals', {...all, files: ids}).body; id = q.id; if (goes) await sayYes(q, 1, goes); return call('POST', '/api/arrivals', q) })), wrote);
+      } catch (e) {
         if (e.asks) return askLocal(e.asks, low, press);
         if (e.told) throw e; // a file did not get there, so nothing began: the line with the files says it
         if (id && noAnswer(e)) unsure = {id, text: wrote, n, went: r => { files.empty(); went(to, pageOf(r), wrote) }};
