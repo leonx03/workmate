@@ -6,6 +6,8 @@ Status on 23 December 2026: version 0.1 is built and works from a real phone on 
 
 ## Parts
 
+What the words mean is in the [glossary](glossary.md).
+
 ```mermaid
 flowchart LR
   phone["Phone or tablet: browser only"] --> server
@@ -1478,7 +1480,7 @@ The time a model takes to think is not in these numbers. It is far larger than a
 
 ## Look
 
-The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second.
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second. All of it runs only in the checks of the pull request. Whoever makes a change runs `node check/look.js NAME`, for only the states with `NAME` in their name, and looks at those pictures.
 
 Measured, and a mistake stops the build:
 
