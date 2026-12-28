@@ -207,8 +207,11 @@ func (a *App) settleFirst() {
 
 // bound looks at each folder that a person links again: in an unlinked one it is only for
 // the repository that it leads to now, also if nothing says any more which one that was.
-// Only one that surely has no git, and was for none, is linked as any other folder.
+// Only one that surely has no git, and was for none, is linked as any other folder. The
+// outer ones go first, because what is in one goes by what that one is then.
 func (a *App) bound(old, now []wire.Folder, changes []wire.Change, s rights.Setting) ([]wire.Folder, error) {
+	changes = slices.Clone(changes)
+	slices.SortStableFunc(changes, func(a, b wire.Change) int { return cmp.Compare(len(a.Folder), len(b.Folder)) })
 	for _, c := range changes {
 		f := rights.Find(now, c.Folder)
 		if c.What != wire.Local || c.To != wire.No || !rights.Local(old, c.Folder) || f == nil || f.Local {

@@ -590,9 +590,26 @@ func TestTheOuterFolderGetsARepository(t *testing.T) {
 			t.Errorf("another address %v: %s", moved, got)
 		}
 	}
-	// In an unlinked folder nothing in it opens for all of GitHub along with it.
+	// One in it that is open for a repository, with a rule of its own, stays bound to that
+	// if the unlinked one around it gets a repository.
 	a, home := newApp(t)
 	x := loneIn(t, a, home, "o")
+	gitIn(t, x.shop, "clone", "-q", x.url("me/site"), "part")
+	part := filepath.Join(x.shop, "part")
+	let(t, a, wire.Change{Folder: part, What: wire.Link, To: wire.Yes}, wire.Change{Folder: part, Account: "o", What: wire.Net, To: wire.No})
+	let(t, a, wire.Change{Folder: part, What: wire.Local, To: wire.No})
+	x.opens("me/shop")
+	if f := rights.Find(a.Config().Folders, part); f == nil || !rights.IsOnly(f) || f.OnlyFor != "me/site" {
+		t.Errorf("the one in it: %+v", f)
+	}
+	gitIn(t, part, "remote", "set-url", "origin", x.url("me/shop"))
+	ok(t, a.settleOpened(t.Context()))
+	if !shutFor(a, part) {
+		t.Errorf("the one in it has another address: %+v", rights.Find(a.Config().Folders, part))
+	}
+	// In an unlinked folder nothing in it opens for all of GitHub along with it.
+	a, home = newApp(t)
+	x = loneIn(t, a, home, "o")
 	deep := folder(t, x.shop, "deep")
 	let(t, a, wire.Change{Folder: deep, What: wire.Link, To: wire.Yes}, wire.Change{Folder: deep, What: wire.Local, To: wire.Yes})
 	ok(t, a.claim(x.shop, sending{Repo: "me/shop", Step: stepLink}))
@@ -601,6 +618,81 @@ func TestTheOuterFolderGetsARepository(t *testing.T) {
 	ok(t, a.openFor(x.shop, "me/shop", "x"))
 	if f := rights.Find(a.Config().Folders, deep); f == nil || !f.Local || !rights.IsOnly(x.rules()) {
 		t.Errorf("%+v", f)
+	}
+}
+
+// An open folder in an open folder, in an open folder: each stays for its own repository,
+// whatever way they are linked again, and in which order.
+func TestOpenFoldersInEachOther(t *testing.T) {
+	for _, m := range []struct {
+		what string
+		do   func(x *lone, again func(dirs ...string), one, two string)
+	}{
+		{"the outer one gets a repository", func(x *lone, again func(dirs ...string), one, two string) {
+			if fit, err := x.a.LinkGit(t.Context(), x.shop, "me/shop"); fit != fitLinked || err != nil {
+				t.Fatal(fit, err)
+			}
+		}},
+		{"unlinked, and all linked again at once", func(x *lone, again func(dirs ...string), one, two string) {
+			let(t, x.a, wire.Change{Folder: x.shop, What: wire.Local, To: wire.Yes})
+			again(two, one, x.shop)
+		}},
+		{"all around it was linked for a while", func(x *lone, again func(dirs ...string), one, two string) {
+			let(t, x.a, wire.Change{Folder: x.root, What: wire.Local, To: wire.No})
+			let(t, x.a, wire.Change{Folder: x.root, What: wire.Local, To: wire.Yes})
+			again(two, one, x.shop)
+		}},
+		{"deleted and put back", func(x *lone, again func(dirs ...string), one, two string) {
+			ok(t, x.a.DeleteFolder(t.Context(), x.shop, nil))
+			_, err := x.a.PutBack(x.a.DeletedFolders()[0].ID)
+			ok(t, err)
+			again(two, one, x.shop)
+		}},
+		{"the work folder moved", func(x *lone, again func(dirs ...string), one, two string) {
+			ok(t, x.a.SetRoot(x.shop))
+			ok(t, x.a.SetRoot(x.other))
+			if !shutFor(x.a, x.shop, x.other) {
+				t.Errorf("a yes moved along: %+v", x.a.Config().Folders)
+			}
+			let(t, x.a, wire.Change{Folder: x.shop, What: wire.Link, To: wire.Yes})
+			again(two, one, x.shop)
+		}},
+	} {
+		t.Run(m.what, func(t *testing.T) {
+			a, home := newApp(t)
+			x := loneIn(t, a, home, "o")
+			gitIn(t, x.shop, "clone", "-q", x.url("me/site"), "one")
+			one := filepath.Join(x.shop, "one")
+			gitIn(t, one, "clone", "-q", x.url("me/shop"), "two")
+			two := filepath.Join(one, "two")
+			again := func(dirs ...string) {
+				t.Helper()
+				changes := []wire.Change{}
+				for _, d := range dirs {
+					changes = append(changes, wire.Change{Folder: d, What: wire.Local, To: wire.No})
+				}
+				let(t, x.a, changes...)
+			}
+			for _, d := range []string{two, one} { // the inner one first, so it is first in the list too
+				let(t, a, wire.Change{Folder: d, What: wire.Link, To: wire.Yes}, wire.Change{Folder: d, Account: "o", What: wire.Net, To: wire.No})
+				again(d)
+			}
+			if m.what != "the outer one gets a repository" {
+				let(t, a, wire.Change{Folder: x.shop, What: wire.Link, To: wire.Yes}, wire.Change{Folder: x.shop, Account: "o", What: wire.Desk, To: wire.No})
+				again(x.shop)
+			}
+			m.do(x, again, one, two)
+			for d, repo := range map[string]string{x.shop: "me/shop", one: "me/site", two: "me/shop"} {
+				if f := rights.Find(x.a.Config().Folders, d); f == nil || !rights.IsOnly(f) || f.OnlyFor != repo || pushes(x.a, d) != wire.Yes || d != x.shop && f.Who["o"].Net != wire.No {
+					t.Errorf("%s is for %s: %+v", d, repo, f)
+				}
+			}
+			gitIn(t, one, "remote", "set-url", "origin", x.url("me/shop"))
+			ok(t, x.a.settleOpened(t.Context()))
+			if !shutFor(x.a, one, two) || !x.open("me/shop") {
+				t.Errorf("another address in the one between: %+v", x.a.Config().Folders)
+			}
+		})
 	}
 }
 
