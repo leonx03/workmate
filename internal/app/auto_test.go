@@ -236,6 +236,65 @@ func TestTheMainBranchAtGitHubIsNotKnown(t *testing.T) {
 	}
 }
 
+// Whatever the folder of a session is, and whatever its clones are: what asked when
+// an error of git still counted as main and master, asks now too.
+func TestTheEndOfAMainBranchStillAsks(t *testing.T) {
+	a, home := newApp(t)
+	states := []string{"in no repository", "nothing known of origin", "develop is the main one", "only trunk is known", "git gives an error"}
+	at := func(state, name string) string {
+		if state == states[0] {
+			return folder(t, home, name)
+		}
+		dir := project(t, "me/"+name, home, name)
+		switch state {
+		case states[2]:
+			gitIn(t, dir, "update-ref", "refs/remotes/origin/develop", "HEAD")
+			gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+		case states[3]:
+			gitIn(t, dir, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+		case states[4]:
+			put1(t, slash(dir, ".git", "config"), "[broken")
+		}
+		return dir
+	}
+	folders, clones := map[string]string{}, map[string]string{"": ""}
+	for i, state := range states {
+		folders[state] = at(state, "folder"+string(rune('0'+i)))
+		if i > 0 {
+			clones[state] = at(state, "clone"+string(rune('0'+i)))
+		}
+	}
+	for folder, dir := range folders {
+		for clone, copy := range clones {
+			w, all := work{Folder: dir}, []string{folder}
+			if clone != "" { // one with another main branch goes along, so that it is never about the first alone
+				w.Copies, all = []repoCopy{{Clone: clones[states[2]]}, {Clone: copy}}, append(all, states[2], clone)
+			}
+			for _, branch := range []string{"main", "master", "develop", "old"} {
+				before, known, want := false, false, ""
+				for i, state := range all {
+					usual := branch == "main" || branch == "master"
+					before = before || state == states[2] && branch == "develop" || state != states[2] && usual
+					known = known || state == states[2] && branch == "develop" || usual && (state == states[1] || i == 0 && len(all) > 1 && state == states[0])
+					if state == states[3] || state == states[4] || state == states[0] && len(all) == 1 {
+						want = whyMaybe
+					}
+				}
+				if known {
+					want = whyMain
+				}
+				got := a.endsMain(httptest.NewRequest("DELETE", "http://api.github.com/repos/me/shop/git/refs/heads/"+branch, nil), w)
+				if got != want {
+					t.Errorf("the folder: %s, a clone: %s: deleting %s says %q, want %q", folder, clone, branch, got, want)
+				}
+				if before && got == "" {
+					t.Errorf("the folder: %s, a clone: %s: deleting %s asked before", folder, clone, branch)
+				}
+			}
+		}
+	}
+}
+
 // A no from a phone arrives for each right, also for the last one that asked in
 // auto mode. Commands do not go on by that.
 func TestANoFromAPhoneInAutoMode(t *testing.T) {

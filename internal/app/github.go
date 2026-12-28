@@ -32,11 +32,15 @@ func (a *App) endsMain(r *http.Request, w work) (why string) {
 	}
 	for i, dir := range dirs {
 		names, err := git.MainOf(r.Context(), dir, "origin")
+		// The folder of a session with clones does not have to be a repository. Then
+		// it says nothing about other branches, but the usual names still count.
+		if err != nil && i == 0 && len(w.Copies) > 0 && git.Outside(r.Context(), dir) {
+			names, err = []string{"main", "master"}, nil
+		}
 		if slices.ContainsFunc(names, func(m string) bool { return strings.EqualFold(m, branch) }) {
 			return whyMain
 		}
-		// The folder of a session with clones does not have to be a repository.
-		if err != nil && !(i == 0 && len(w.Copies) > 0 && git.Outside(r.Context(), dir)) {
+		if err != nil {
 			why = whyMaybe
 		}
 	}
