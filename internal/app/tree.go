@@ -65,14 +65,15 @@ func (a *App) workable(path string) error {
 // a person asked for that.
 func (a *App) lookIn(ctx context.Context, c wire.Command) {
 	out := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}
-	err := a.workable(c.Folder)
-	if err == nil && c.Type == wire.Make {
-		if err = goodName(c.Text); err == nil {
-			out.Path = filepath.Join(c.Folder, c.Text)
+	var err error
+	if c.Type == wire.Make {
+		if out.Path, err = a.freeIn(c.Folder, c.Text); err == nil {
 			if err = os.Mkdir(out.Path, 0o755); errors.Is(err, fs.ErrExist) {
-				err = errors.New("there is something with this name already")
+				err = errTaken
 			}
 		}
+	} else {
+		err = a.workable(c.Folder)
 	}
 	if err == nil {
 		out.Folders, err = foldersIn(c.Folder)
@@ -154,6 +155,8 @@ func foldersIn(path string) ([]wire.Entry, error) {
 // that the same folder can also be on another computer.
 func goodName(name string) error {
 	first, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	first = strings.TrimRight(first, " ") // Windows does not count those
+	port := strings.HasPrefix(first, "COM") || strings.HasPrefix(first, "LPT")
 	switch {
 	case name == "" || len(name) > 100:
 		return errors.New("a name has 1 to 100 characters")
@@ -161,8 +164,8 @@ func goodName(name string) error {
 		return errors.New(`a name cannot have / \ : * ? " < > or | in it`)
 	case strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.TrimSpace(name) != name:
 		return errors.New("a name cannot begin or end with a dot or a space")
-	case strings.HasPrefix(name, "$") || strings.EqualFold(name, "node_modules") || slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, first) ||
-		len(first) == 4 && (strings.HasPrefix(first, "COM") || strings.HasPrefix(first, "LPT")) && first[3] >= '0' && first[3] <= '9':
+	case strings.HasPrefix(name, "$") || strings.EqualFold(name, "node_modules") || slices.Contains([]string{"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}, first) ||
+		port && slices.Contains([]string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"}, first[3:]):
 		return errors.New("this name has a meaning of its own; choose another one")
 	}
 	return nil

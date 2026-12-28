@@ -12,6 +12,10 @@ type Repo struct {
 	About   string `json:"about,omitempty"`
 	Private bool   `json:"private,omitempty"`
 	Old     bool   `json:"old,omitempty"` // archived on GitHub
+	Fork    bool   `json:"fork,omitempty"`
+	Pushed  int64  `json:"pushed,omitempty"` // the last push, in Unix milliseconds
+	Size    int64  `json:"size,omitempty"`   // in kilobytes, as GitHub counts
+	Push    bool   `json:"push,omitempty"`   // this sign-in may push to it
 }
 
 const (
@@ -19,27 +23,31 @@ const (
 	maxPages = 10
 )
 
-// Repos lists the repositories to choose from, the last used ones first.
-func (c *Client) Repos(ctx context.Context) ([]Repo, error) {
-	out := []Repo{}
+// Repos lists the repositories to choose from, the last used ones first. It
+// stops at a thousand, and more says that there are others.
+func (c *Client) Repos(ctx context.Context) (list []Repo, more bool, err error) {
+	ask := func(per, page int) (got []repository, err error) {
+		err = c.rest(ctx, http.MethodGet, fmt.Sprintf("/user/repos?sort=pushed&per_page=%d&page=%d", per, page), nil, &got)
+		return got, plainly(err)
+	}
+	list = []Repo{}
 	for page := 1; page <= maxPages; page++ {
-		var got []struct {
-			FullName    string `json:"full_name"`
-			Description string
-			Private     bool
-			Archived    bool
-		}
-		if err := c.rest(ctx, http.MethodGet, fmt.Sprintf("/user/repos?sort=pushed&per_page=%d&page=%d", perPage, page), nil, &got); err != nil {
-			return nil, plainly(err)
+		got, err := ask(perPage, page)
+		if err != nil {
+			return nil, false, err
 		}
 		for _, r := range got {
-			out = append(out, Repo{r.FullName, r.Description, r.Private, r.Archived})
+			list = append(list, r.repo())
 		}
 		if len(got) < perPage {
-			break
+			return list, false, nil
 		}
 	}
-	return out, nil
+	next, err := ask(1, perPage*maxPages+1)
+	if err != nil {
+		return nil, false, err
+	}
+	return list, len(next) > 0, nil
 }
 
 // SignIn returns the sign-in, or nothing.
