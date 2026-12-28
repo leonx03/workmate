@@ -61,7 +61,7 @@ type state struct {
 	Now             turnState
 	Context         wire.Context
 	Told, Low       int
-	Over            bool
+	Over, Anew      bool
 	Began           time.Time
 	Halts           int
 	Under           []lineState
@@ -114,6 +114,7 @@ type stepState struct {
 	Since                 time.Time
 	State                 int
 	Parent, Helper, Outer string
+	Left                  *leftState
 	Output                outputState
 }
 
@@ -310,7 +311,7 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 func (r *run) pack() (p parcel, back []string, err error) {
 	c := r.p.(*claude)
 	sent, _ := r.feed.rests()
-	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes,
+	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
 		Model: r.model, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Turns: r.turns, Begun: r.begun, Now: packTurn(r.now),
 		Context: r.context, Told: r.told, Low: r.low, Over: r.over, Began: r.began, Halts: r.halts, Beside: r.host.beside.Load()}
 	for _, t := range r.tools {
@@ -360,13 +361,27 @@ func (o outputState) output() output {
 	return output{o.Sign, o.Tail, o.Known, o.Size, o.Asked, o.At, o.Mute}
 }
 
+func (x *remains) pack() *leftState {
+	if x == nil {
+		return nil
+	}
+	return &leftState{x.id, x.text, x.since, x.before, x.looked, x.let}
+}
+
+func (x *leftState) remains() *remains {
+	if x == nil {
+		return nil
+	}
+	return &remains{x.ID, x.Text, x.Since, x.Before, x.Looked, x.Let}
+}
+
 func (p *pausing) pack() pauseState {
 	s := pauseState{Finished: p.finished, Notes: p.notes, Missed: p.missed}
 	if p.steps != nil {
 		s.Steps = map[string]stepState{}
 	}
 	for id, x := range p.steps {
-		s.Steps[id] = stepState{x.tool, x.text, x.since, x.state, x.parent, x.helper, x.outer, packOutput(x.output)}
+		s.Steps[id] = stepState{x.tool, x.text, x.since, x.state, x.parent, x.helper, x.outer, x.left.pack(), packOutput(x.output)}
 	}
 	if p.tasks != nil {
 		s.Tasks = map[string]taskState{}
@@ -377,9 +392,7 @@ func (p *pausing) pack() pauseState {
 	for _, x := range p.later {
 		s.Later = append(s.Later, lineState{ID: x.id, Line: x.line})
 	}
-	if x := p.left; x != nil {
-		s.Left = &leftState{x.id, x.text, x.since, x.before, x.looked, x.let}
-	}
+	s.Left = p.left.pack()
 	return s
 }
 
@@ -389,7 +402,7 @@ func (s pauseState) pausing() pausing {
 		p.steps = map[string]*step{}
 	}
 	for id, x := range s.Steps {
-		p.steps[id] = &step{id, x.Tool, x.Text, x.Since, x.State, x.Parent, x.Helper, x.Outer, x.Output.output()}
+		p.steps[id] = &step{id, x.Tool, x.Text, x.Since, x.State, x.Parent, x.Helper, x.Outer, x.Left.remains(), x.Output.output()}
 	}
 	if s.Tasks != nil {
 		p.tasks = map[string]*task{}
@@ -400,9 +413,7 @@ func (s pauseState) pausing() pausing {
 	for _, x := range s.Later {
 		p.later = append(p.later, later{x.ID, x.Line})
 	}
-	if x := s.Left; x != nil {
-		p.left = &remains{x.ID, x.Text, x.Since, x.Before, x.Looked, x.Let}
-	}
+	p.left = s.Left.remains()
 	return p
 }
 
@@ -508,7 +519,7 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 	if at < 0 {
 		return nil, errors.New("the account of this session is gone")
 	}
-	r := &run{host: h, session: s.Session, folder: s.Folder, account: accounts[at], notes: s.Notes, model: s.Model, size: s.Size, group: agent,
+	r := &run{host: h, session: s.Session, folder: s.Folder, account: accounts[at], notes: s.Notes, anew: s.Anew, model: s.Model, size: s.Size, group: agent,
 		asks: map[string]question{}, stale: s.Stale, turns: s.Turns, begun: s.Begun, now: s.Now.turn(), context: s.Context, told: s.Told, low: s.Low, over: s.Over,
 		began: s.Began, halts: s.Halts, heard: s.Read, pause: s.Pause.pausing(), gone: make(chan struct{})}
 	r.feed = &feed{to: agent, in: s.Sent, out: s.Sent}

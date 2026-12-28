@@ -38,7 +38,7 @@ const (
 // session. docs/plan.md says why.
 var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[run](): {
-		"session": stored, "folder": stored, "account": stored, "notes": stored, "tools": stored, "model": stored, "size": stored, "asks": stored, "stale": stored,
+		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "size": stored, "asks": stored, "stale": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
 		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
@@ -74,7 +74,7 @@ var places = map[reflect.Type]map[string]string{
 		"idles": again, "parking": empty, "atOnce": empty, "lose": empty, "ended": empty, "lost": empty, "looks": empty,
 	},
 	reflect.TypeFor[step](): {
-		"id": stored, "tool": stored, "text": stored, "since": stored, "state": stored, "parent": stored, "helper": stored, "outer": stored, "output": stored,
+		"id": stored, "tool": stored, "text": stored, "since": stored, "state": stored, "parent": stored, "helper": stored, "outer": stored, "left": stored, "output": stored,
 	},
 	reflect.TypeFor[task](): {
 		"id": stored, "use": stored, "kind": stored, "text": stored, "parent": stored, "behind": stored, "since": stored, "output": stored, "recent": stored,
