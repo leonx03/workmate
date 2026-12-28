@@ -152,7 +152,7 @@ func TestTheRemoteThatGitUses(t *testing.T) {
 		"it follows the main branch": {
 			do:   []string{"config push.default upstream", "config branch.workmate/abc.remote origin", "config branch.workmate/abc.merge refs/heads/main"},
 			goes: []string{"git switch -c new && git push", "git push origin HEAD", "git push origin @", "git push origin fix", "git push origin workmate/abc:workmate/abc"},
-			asks: []string{"git push", "git switch -c new origin/main && git push", "git push origin workmate/abc", "git push -u origin $(git branch --show-current)", "git push origin heads/workmate/abc"}, offers: "land me/shop",
+			asks: []string{"git push", "git switch -c new origin/main && git push", "git switch -c -x; git push", "git push origin workmate/abc", "git push -u origin $(git branch --show-current)", "git push origin heads/workmate/abc"}, offers: "land me/shop",
 		},
 		"simple, current and nothing": {
 			do:   []string{"config push.default nothing"},

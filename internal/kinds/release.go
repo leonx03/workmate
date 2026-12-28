@@ -2257,7 +2257,7 @@ func stepTo(does string, args []string) (s Switch, ok bool) {
 	default:
 		s.Name = names[0]
 	}
-	if s.Name == "-" || s.Name == "@" || strings.Contains(s.Name, "@{") { // a brace can end the word
+	if strings.HasPrefix(s.Name, "-") || s.Name == "@" || strings.Contains(s.Name, "@{") { // a brace can end the word
 
 		s.Name = "$"
 	}
