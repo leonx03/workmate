@@ -11,6 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,6 +58,7 @@ func fake(mode string) {
 		args, _ := json.Marshal(q.Params.Arguments)
 		fmt.Fprintln(log, q.Method, q.Params.Name, string(args))
 		content := []any{}
+		pic := []byte("a picture")
 		say := func(v any) {
 			b, _ := json.Marshal(v)
 			content = append(content, map[string]any{"type": "text", "text": string(b)})
@@ -77,9 +82,19 @@ func fake(mode string) {
 			case "right":
 				b = Rect{0, 0, 1920, 1080}
 			}
-			say(map[string]any{"bounds": b, "width": 1280, "height": 720, "observation_id": 1,
+			w, h := 1280, 720
+			if part, ok := q.Params.Arguments["roi"].(map[string]any); ok { // as the real one: the bounds stay those of the screen
+				n := func(k string) int { v, _ := part[k].(float64); return int(v) }
+				r := Rect{n("x"), n("y"), n("width"), n("height")}
+				if r.X < b.X || r.Y < b.Y || r.X+r.Width > b.X+b.Width || r.Y+r.Height > b.Y+b.Height {
+					fault = map[string]any{"code": -32602, "message": "roi must fit inside the display bounds in virtual desktop pixels"}
+					break
+				}
+				w, h, pic = r.Width, r.Height, []byte("a cut-out")
+			}
+			say(map[string]any{"bounds": b, "width": w, "height": h, "observation_id": 1,
 				"monitors": []any{map[string]any{"id": "left", "bounds": Rect{-1920, 0, 1920, 1080}}, map[string]any{"id": "right", "bounds": Rect{0, 0, 1920, 1080}}}})
-			content = append(content, map[string]any{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString([]byte("a picture"))})
+			content = append(content, map[string]any{"type": "image", "mimeType": "image/jpeg", "data": base64.StdEncoding.EncodeToString(pic)})
 		case "desktop_act":
 			switch mode {
 			case "paused", "stuck":
@@ -96,7 +111,15 @@ func fake(mode string) {
 					}
 				}
 				continue
-			case "reviewing", "nack":
+			case "invalid":
+				fault = map[string]any{"code": -32602, "message": "Text must not be empty"}
+			case "fault":
+				fault = map[string]any{"code": -32000, "message": "No display connected"}
+			case "late": // the end of its time for a step, also halfway a text
+				say(map[string]any{"status": "failed", "reason": "Model deadline exceeded"})
+			case "letter": // Windows does not take a character, also halfway a text
+				say(map[string]any{"status": "failed", "reason": "Desktop operation failed: SendInput (0/2)"})
+			case "reviewing", "nack", "unknown":
 				say(map[string]any{"status": mode, "reason": "too old"})
 			default:
 				act, _ := q.Params.Arguments["action"].(map[string]any)
@@ -107,7 +130,7 @@ func fake(mode string) {
 				say(map[string]any{"status": "executed"})
 			}
 		}
-		out := map[string]any{"jsonrpc": "2.0", "id": q.ID, "result": map[string]any{"content": content, "isError": mode == "nack" && q.Params.Name == "desktop_act"}}
+		out := map[string]any{"jsonrpc": "2.0", "id": q.ID, "result": map[string]any{"content": content, "isError": slices.Contains([]string{"nack", "late", "letter"}, mode) && q.Params.Name == "desktop_act"}}
 		if fault != nil {
 			out = map[string]any{"jsonrpc": "2.0", "id": q.ID, "error": fault}
 		}
@@ -183,6 +206,68 @@ func TestLookAndDo(t *testing.T) {
 	}
 }
 
+// TestCloser: a place in a cut-out is the same place of the screen.
+func TestCloser(t *testing.T) {
+	d, calls := begin(t, "good")
+	if _, err := d.Closer(t.Context(), 10, 10); err == nil {
+		t.Error("a cut-out of a screen that nobody saw")
+	}
+	if _, err := d.Look(t.Context(), Rect{-1800, 100, 400, 300}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ x, y, left, top int }{{-1000, 500, -1320, 320}, {-1920, 0, -1920, 0}, {-1, 1079, -640, 720}, {-1920, 1079, -1920, 720}, {-1, 0, -640, 0}} {
+		p, err := d.Closer(t.Context(), c.x, c.y)
+		if err != nil || string(p.JPEG) != "a cut-out" || p.Bounds != (Rect{c.left, c.top, 640, 360}) {
+			t.Fatalf("%+v: %+v %v", c, p, err)
+		}
+		if x, y, ok := p.Pixel(float64(c.x-c.left), float64(c.y-c.top)); !ok || x != c.x || y != c.y {
+			t.Errorf("%+v: %d %d %v", c, x, y, ok)
+		}
+		if err := d.Do(t.Context(), Step{Do: Move, X: c.x, Y: c.y}); err != nil { // it still counts from the whole screen
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	if _, err := d.Closer(t.Context(), 5, 5); err == nil {
+		t.Error("a cut-out of another screen")
+	}
+	d.Close()
+	if log := calls(); !strings.Contains(log, `"move":{"target":{"point":{"x":0,"y":1}}}`) {
+		t.Errorf("the corner is not where it should be:\n%s", log)
+	}
+}
+
+func TestChanged(t *testing.T) {
+	paint := func(w, h int, marks ...image.Rectangle) Picture {
+		m := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(m, m.Bounds(), image.NewUniform(color.Gray{40}), image.Point{}, draw.Src)
+		for _, r := range marks {
+			draw.Draw(m, r, image.NewUniform(color.Gray{110}), image.Point{}, draw.Src)
+		}
+		var b bytes.Buffer
+		jpeg.Encode(&b, m, &jpeg.Options{Quality: 85})
+		return Picture{JPEG: b.Bytes(), Width: w, Height: h, Bounds: Rect{-200, 0, w * 2, h * 2}}
+	}
+	all, plain := Rect{-200, 0, 600, 400}, paint(300, 200)
+	button := paint(300, 200, image.Rect(100, 50, 140, 62))
+	for name, c := range map[string]struct {
+		after Picture
+		part  Rect
+		want  bool
+	}{
+		"nothing":                 {paint(300, 200), all, false},
+		"a caret":                 {paint(300, 200, image.Rect(100, 50, 101, 60)), all, false},
+		"a button that lights up": {button, all, true},
+		"that is in the window":   {button, Rect{0, 100, 100, 50}, true},
+		"and beside the window":   {button, Rect{200, 100, 100, 50}, false},
+		"another size":            {paint(310, 200), all, true},
+		"no picture":              {Picture{JPEG: []byte("x")}, all, true},
+	} {
+		if got := Changed(plain, c.after, c.part); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 func TestHalts(t *testing.T) {
 	for mode, want := range map[string]string{"paused": Paused, "stuck": Stuck, "stopped": Stopped, "busy": Busy, "reviewing": Reviewing, "nack": ""} {
 		d, _ := begin(t, mode)
@@ -191,6 +276,20 @@ func TestHalts(t *testing.T) {
 		if err == nil || errors.As(err, &h) != (want != "") || h != nil && h.State != want {
 			t.Errorf("%s: %v", mode, err)
 		}
+	}
+}
+
+// TestWhatIsCertainlyNotDone: after any other error a part of a text can be
+// there, and who types it again types it twice.
+func TestWhatIsCertainlyNotDone(t *testing.T) {
+	for mode, want := range map[string]bool{"nack": true, "invalid": true, "busy": true, "late": false, "letter": false, "fault": false, "paused": false, "stuck": false, "stopped": false, "reviewing": false, "unknown": false} {
+		d, _ := begin(t, mode)
+		if err := d.Do(t.Context(), Step{Do: Type, Text: "x"}); err == nil || Untouched(err) != want {
+			t.Errorf("%s: %v, certain: %v", mode, err, !want)
+		}
+	}
+	if Untouched(errSilent) || Untouched(nil) {
+		t.Error("no answer is no refusal")
 	}
 }
 

@@ -204,6 +204,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 .pg input,.pg select,.pg textarea{border:1.5px solid var(--line);min-height:48px}.pg textarea{min-height:120px;resize:vertical}.pg .long{min-height:45vh;font-size:14px}.notes .row{padding-inline:0}.changed{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.changed pre{max-height:30vh}pre.in{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto}.pg .who{margin-inline:0}
 .pg label{display:block}.wds{line-height:1.9}.wds button{line-height:1.3;margin:3px 0;text-decoration:underline;text-underline-offset:3px}.pg .lb{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.aims{list-style:none;padding:0;margin:10px 0 14px}.aims li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0}.aims li>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.num{text-align:right;font-variant-numeric:tabular-nums}.step details>.aims{margin-top:0}.step details>p+div{margin-top:12px!important}@media(max-width:700px){.aims li:has(.num){display:block}.num{text-align:left;margin-top:4px}}
 /* A step that is still to do: it gets the whole width, under what it belongs to. */
 .step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops,.it .ops.low{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
 /* Measurements: a name, how large a share, and the number. */
@@ -3245,6 +3246,32 @@ function sandboxStep(a) {
   code.value = now.text;
   return step(el('div', {}, 'Sign in on the page that opened in your browser. It shows a code: put that here.'), ops(code, send, begin('Start again')));
 }
+// aimPart shows how well own models point at the desktop, and what came of the
+// clicks there. All of it is only on this computer, so only its window has it.
+let clicked = null, clearSure = false; // the sums, once they are unfolded
+const askClicks = async () => { try { clicked = await call('GET', '/app/desk/clicks') } catch { clicked = 'bad' } redraw() };
+function aimPart() {
+  const aims = app.desk?.aims, key = 'clicks', n = x => x.toLocaleString('en-US');
+  if (!app.desk?.on || !aims) return '';
+  const line = x => {
+    const says = x.busy ? el('div', {class: 'spin sm'}, 'Points at 24 drawn buttons. This can take some minutes.')
+      : x.silent ? el('div', {class: 'bad sm'}, 'Its server did not answer, so the test did not run.' + (x.known ? ' What an earlier test found still counts.' : ' Until it does, this model gets no clicks.'))
+      : !x.known ? el('div', {class: 'dim sm'}, 'Not tested yet. That happens by itself when it first uses the desktop.')
+      : !x.way ? el('div', {class: 'bad sm'}, `Points badly: hits ${x.hits} of ${x.of} drawn buttons. It can look and type, but it gets no clicks.`)
+      : el('div', {class: 'dim sm'}, `Points well: hits ${x.hits} of ${x.of} drawn buttons, at most ${x.off} ${x.off === 1 ? 'pixel' : 'pixels'} off.`);
+    const word = x.silent || x.known && !x.way ? 'Try again' : x.known ? 'Test again' : 'Test now';
+    return el('li', {}, el('div', {}, el('b', {}, x.model), says), x.busy ? '' : el('button', {class: 'b', 'aria-label': `${word}: ${x.model}`, onclick: act(`/app/accounts/${x.account}/aim`, () => ({model: x.model}))}, word));
+  };
+  const sum = x => el('li', {}, el('div', {}, el('b', {}, x.program), el('div', {class: 'dim sm'}, x.model)),
+    el('div', {class: 'sm num'}, el('div', {class: x.clicks > 9 && x.same * 10 > x.clicks ? 'bad' : ''}, `${n(x.clicks)} ${x.clicks === 1 ? 'click' : 'clicks'}, ${x.clicks ? Math.round(100 * x.same / x.clicks) : 0}% changed nothing`), el('div', {class: 'dim'}, `looked closer ${n(x.closer)} ${x.closer === 1 ? 'time' : 'times'}`)));
+  const d = el('details', {ontoggle: () => { if (d.open === unfolded.has(key)) return; if (d.open) { unfolded.add(key); clicked = null; askClicks() } else { unfolded.delete(key); clearSure = false } }}, el('summary', {}, el('b', {}, 'Clicks in the last 30 days')),
+    !clicked ? el('p', {class: 'dim sm'}, 'Loading…') : clicked === 'bad' ? el('p', {class: 'bad sm'}, 'This could not be read.') : !clicked.length ? el('p', {class: 'dim sm'}, 'No clicks in the last 30 days.') : el('ul', {class: 'aims'}, ...clicked.map(sum)),
+    el('p', {class: 'dim sm'}, 'Only numbers, and the names of the model and the program. No pictures and no typed text. They stay on this computer and go after 30 days.'),
+    !clicked?.length || clicked === 'bad' ? '' : clearSure ? el('div', {class: 'sure'}, el('b', {}, 'Clear all of it?'), el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: e => attempt(async () => { await call('DELETE', '/app/desk/clicks'); clearSure = false; await askClicks() }, e.currentTarget)}, 'Clear'), el('button', {class: 'b', onclick: () => { clearSure = false; redraw() }}, 'Cancel')))
+      : el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { clearSure = true; redraw() }}, 'Clear')));
+  d.open = unfolded.has(key);
+  return el('div', {class: 'step'}, aims.length ? el('b', {}, 'How well your own models point') : '', aims.length ? el('ul', {class: 'aims'}, ...aims.map(line)) : '', d);
+}
 // deskSwitch is the switch of this computer. It is on after a second press.
 let deskSure = false;
 function deskSwitch() {
@@ -3257,7 +3284,7 @@ function deskSwitch() {
     d.on ? el('div', {class: 'dim sm'}, 'A conversation with ChatGPT from before this was on cannot use it. Start a new one.') : ''),
     el('div', {class: 'ops'}, d.on && d.problem ? el('button', {class: 'b', onclick: set(true)}, 'Try again') : '', el('button', {class: 'b', 'aria-pressed': String(!!d.on), onclick: d.on ? set(false) : () => { deskSure = !deskSure; redraw() }}, d.on ? 'On' : 'Off')),
     deskSure && !d.on ? el('div', {class: 'step'}, el('b', {}, 'Are you sure?'), el('p', {}, 'A picture shows all that is on your screen: mail, passwords and what belongs to your customers too. It goes to the provider of the model, and you cannot take that back. A program that is approved can also do more than you see, such as open files.'),
-      el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: set(true)}, 'Switch on'), el('button', {class: 'b', onclick: () => { deskSure = false; redraw() }}, 'Cancel'))) : '');
+      el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: set(true)}, 'Switch on'), el('button', {class: 'b', onclick: () => { deskSure = false; redraw() }}, 'Cancel'))) : aimPart());
 }
 // ---- Sessions without a folder, on this computer ----
 // Only this window switches them on, for the accounts that a person ticks. What is
@@ -4165,6 +4192,7 @@ const goesOn = u => u.phase !== 'done' && u.phase !== 'off';
 const wentOf = u => u.went.filter(x => state.sessions.some(s => s.id === x.session)); // a deleted one did not go anywhere
 function updateSays(u) {
   const c = computer(u.computer), n = new Set(u.steps.map(y => y.session)).size, [bad, on] = ['not', 'on'].map(is => wentOf(u).filter(x => x.state === is).length);
+  if (u.left) return ['wrong', 'The old version is not all back', `The new version did not work: ${full(u.back)} What is not back: ${full(u.left)} Start the update once more to try that again.` + (bad ? ` ${many(bad, 'session')} did not go on.` : '')];
   if (!goesOn(u) && u.back) return ['wrong', 'The old version is back', `The new version did not work: ${full(u.back)} ` + (bad ? `${many(bad, 'session')} did not go on.` : 'All sessions go on in the old one.')];
   if (!goesOn(u)) return [bad ? 'wrong' : '', (u.phase === 'done' ? 'Done' : 'Called off') + (bad ? `, but ${many(bad, 'session')} did not go on` : on ? `, ${many(on, 'session')} went on` : ''),
     u.phase === 'done' ? 'Workmate was replaced.' : `It was called off: ${u.why || 'nobody said why'}.`];
@@ -4440,7 +4468,7 @@ async function comeBack() {
   }
 }
 
-if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || firstPage() || alone() && !computer(me.id).online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
+if (APP) { askApp(); setInterval(() => { if (view === 'settings' && !document.hidden) askApp() }, 30000); setInterval(() => { if (!online || firstPage() || alone() && !computer(me.id).online || view === 'settings' && (app?.sandbox?.busy || app?.desk?.busy || app?.desk?.aims?.some(x => x.busy) || app?.accounts?.some(a => a.runs === 'starting') || Object.keys(app?.sandbox?.signing || {}).length)) askApp() }, 2000) } else whoami();
 draw(); comeBack(); soundOn();
 if (!ses) connect();
 </script>

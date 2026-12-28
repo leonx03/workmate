@@ -5,11 +5,14 @@ package desk
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"os"
 	"os/exec"
@@ -23,6 +26,10 @@ import (
 const (
 	maxSide   = 1280 // of a picture, in pixels
 	maxAnswer = 16 << 20
+	partWide  = 640 // of a cut-out, in pixels of the screen
+	partHigh  = 360
+	leastDiff = 16                    // pixels of a picture that differ, for a change; a caret that blinks has less
+	mostSame  = 24                    // of 255 between two pixels that count as the same
 	typeTime  = 25 * time.Millisecond // for a character; DeskDive takes 15
 	leaveTime = time.Second           // to let go of the mouse and keyboard
 )
@@ -103,6 +110,19 @@ func (h *Halt) Error() string {
 		return "waiting for a click at the computer itself"
 	}
 	return "busy with something else"
+}
+
+// Refused says that DeskDive turned a step down before it did any of it.
+type Refused struct{ Why string }
+
+func (r *Refused) Error() string { return r.Why }
+
+// Untouched reports whether it is certain that nothing of a step happened. Any
+// other error can also come halfway: a pause and the end of the time of a step
+// read the same before the first letter of a text and after it.
+func Untouched(err error) bool {
+	r, h := (*Refused)(nil), (*Halt)(nil)
+	return errors.As(err, &r) || errors.As(err, &h) && h.State == Busy
 }
 
 // Driver is a DeskDive that runs.
@@ -279,6 +299,8 @@ func (a answer) err() error {
 		return &Halt{Busy}
 	case a.Error.Code == -32001:
 		return &Halt{a.Error.Data.State}
+	case a.Error.Code == -32602: // it looks at what is asked before it begins
+		return &Refused{"DeskDive says: " + a.Error.Message}
 	}
 	return errors.New("DeskDive says: " + a.Error.Message)
 }
@@ -353,6 +375,55 @@ func (d *Driver) Look(ctx context.Context, part Rect) (Picture, error) {
 	return p, nil
 }
 
+// Closer takes a picture of the part around a place, with each pixel of the
+// screen. The place has to be on the screen of the last picture. Steps still
+// count from that whole screen.
+func (d *Driver) Closer(ctx context.Context, x, y int) (Picture, error) {
+	d.mu.Lock()
+	b, screen := d.bounds, d.on(Rect{x, y, 1, 1})
+	d.mu.Unlock()
+	if !b.Holds(x, y) {
+		return Picture{}, errors.New("this place is not in the last picture")
+	}
+	part := Rect{Width: min(partWide, b.Width), Height: min(partHigh, b.Height)}
+	part.X = min(max(x-part.Width/2, b.X), b.X+b.Width-part.Width)
+	part.Y = min(max(y-part.Height/2, b.Y), b.Y+b.Height-part.Height)
+	p, err := d.observe(ctx, screen, &part)
+	if err == nil && p.Bounds != b { // DeskDive tells the whole screen here
+		err = errors.New("the screens changed. Look again")
+	}
+	p.Bounds = part
+	return p, err
+}
+
+// Changed reports whether a part of the desktop looks different in the second
+// picture. What cannot be compared counts as different.
+func Changed(before, after Picture, part Rect) bool {
+	a, errA := jpeg.Decode(bytes.NewReader(before.JPEG))
+	b, errB := jpeg.Decode(bytes.NewReader(after.JPEG))
+	if errA != nil || errB != nil || a.Bounds() != b.Bounds() || before.Bounds != after.Bounds || before.Bounds.Width < 1 || before.Bounds.Height < 1 {
+		return true
+	}
+	s, r := before.Bounds, a.Bounds()
+	r = r.Intersect(image.Rect((part.X-s.X)*r.Dx()/s.Width, (part.Y-s.Y)*r.Dy()/s.Height,
+		(part.X+part.Width-s.X)*r.Dx()/s.Width, (part.Y+part.Height-s.Y)*r.Dy()/s.Height))
+	n := 0
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			r1, g1, b1, _ := a.At(x, y).RGBA()
+			r2, g2, b2, _ := b.At(x, y).RGBA()
+			if apart(r1, r2) || apart(g1, g2) || apart(b1, b2) {
+				if n++; n >= leastDiff {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func apart(a, b uint32) bool { return max(a, b)>>8-min(a, b)>>8 > mostSame }
+
 // on returns the screen that has the middle of a part.
 func (d *Driver) on(part Rect) string {
 	for _, m := range d.list {
@@ -363,10 +434,24 @@ func (d *Driver) on(part Rect) string {
 	return ""
 }
 
-func (d *Driver) look(ctx context.Context, screen string) (p Picture, err error) {
+func (d *Driver) look(ctx context.Context, screen string) (Picture, error) {
+	p, err := d.observe(ctx, screen, nil)
+	if err == nil {
+		d.mu.Lock()
+		d.bounds = p.Bounds
+		d.mu.Unlock()
+	}
+	return p, err
+}
+
+// observe asks for a picture of a screen, or of a part of it.
+func (d *Driver) observe(ctx context.Context, screen string, part *Rect) (p Picture, err error) {
 	args := map[string]any{"max_size": []int{maxSide, maxSide}}
 	if screen != "" {
 		args["monitor_id"] = screen
+	}
+	if part != nil {
+		args["roi"] = part
 	}
 	a, err := d.tool(ctx, callTime, "desktop_observe", args)
 	if err != nil {
@@ -390,7 +475,7 @@ func (d *Driver) look(ctx context.Context, screen string) (p Picture, err error)
 	}
 	p.Width, p.Height, p.Bounds = m.Width, m.Height, m.Bounds
 	d.mu.Lock()
-	d.bounds, d.list = m.Bounds, m.Monitors
+	d.list = m.Monitors
 	d.mu.Unlock()
 	return p, nil
 }
@@ -458,7 +543,13 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	if !a.Result.IsError && slices.Contains([]string{"executed", "verified", "applied_unverified"}, got.Status) {
 		return nil
 	}
-	return errors.New("DeskDive did not do this: " + strings.TrimSpace(got.Status+" "+got.Reason))
+	why := strings.TrimSpace(got.Status + " " + got.Reason)
+	if got.Status == "nack" { // only before it begins
+		return &Refused{"DeskDive did not do this: " + why}
+	}
+	// "failed" is a refusal too, but also the end of its time for a step and a
+	// character that Windows does not take, and those come halfway a text.
+	return errors.New("DeskDive did not finish this: " + why)
 }
 
 // Close lets go of the mouse and keyboard and ends DeskDive. It may be called

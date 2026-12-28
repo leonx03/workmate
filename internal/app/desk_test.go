@@ -37,10 +37,13 @@ type madeUp struct {
 	most   int
 	state  string // that a driver is in
 	slow   bool   // a step takes until the driver closes
+	fails  error  // what comes of a step that began
 	shield bool
 	shots  int
-	fixed  bool     // no program comes to the front
-	class  []string // of all windows
+	fixed  bool                   // no program comes to the front
+	class  []string               // of all windows
+	screen func(m *madeUp) []byte // what a picture shows, if it can be looked at
+	during func()                 // happens while the next picture is taken
 }
 
 const screenText = "\xff\xd8\xff what was on the screen"
@@ -116,14 +119,30 @@ func (d *madeUpDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	d.m.shots++
-	return desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}, nil
+	if d.m.during != nil {
+		d.m.during()
+		d.m.during = nil
+	}
+	p := desk.Picture{JPEG: fmt.Append([]byte(screenText), d.m.shots), Width: 300, Height: 100, Bounds: desk.Rect{Width: 300, Height: 100}}
+	if d.m.screen != nil {
+		p.JPEG = d.m.screen(d.m)
+	}
+	return p, nil
+}
+
+// Closer gives the part of 40 x 20 around a place, twice as large.
+func (d *madeUpDriver) Closer(_ context.Context, x, y int) (desk.Picture, error) {
+	if err := d.halt(); err != nil {
+		return desk.Picture{}, err
+	}
+	return desk.Picture{JPEG: []byte("closer"), Width: 80, Height: 40, Bounds: desk.Rect{X: max(x-20, 0), Y: max(y-10, 0), Width: 40, Height: 20}}, nil
 }
 func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 	if err := d.halt(); err != nil {
 		return err
 	}
 	d.m.mu.Lock()
-	slow := d.m.slow
+	slow, fails := d.m.slow, d.m.fails
 	d.m.steps = append(d.m.steps, s)
 	d.m.mu.Unlock()
 	if slow {
@@ -133,7 +152,7 @@ func (d *madeUpDriver) Do(ctx context.Context, s desk.Step) error {
 		}
 		return errors.New("DeskDive stopped")
 	}
-	return nil
+	return fails
 }
 func (d *madeUpDriver) State(context.Context) (string, error) {
 	d.m.mu.Lock()
@@ -146,6 +165,7 @@ func (d *madeUpDriver) Close() {
 
 func init() {
 	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
+	deskWait, deskPeek = 300*time.Millisecond, 20*time.Millisecond
 }
 
 type deskCase struct {
@@ -1217,6 +1237,38 @@ func TestTypingWatchesTheWindow(t *testing.T) {
 	c.m.set(func() { c.m.fixed = false })
 	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); !got.ok || c.m.most != 1 {
 		t.Errorf("%d drivers: %+v", c.m.most, got)
+	}
+}
+
+// TestATextThatFailsHalfway: a model that hears that nothing was done types it
+// all again.
+func TestATextThatFailsHalfway(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	text := map[string]any{"do": "type", "text": "a long text"}
+	const part = "something of the text can be there"
+	c.m.set(func() { c.m.fails = errors.New("DeskDive did not finish this: failed Model deadline exceeded") })
+	if got := c.act(text, click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, part) || strings.Contains(got.text, "not done") {
+		t.Errorf("the time was over: %+v", got)
+	}
+	if got := c.act(click(5, 5)); !strings.Contains(got.text, "Step 1 was not done") || strings.Contains(got.text, part) {
+		t.Errorf("a click is no text: %+v", got)
+	}
+	c.m.set(func() { c.m.fails = &desk.Halt{State: desk.Paused} })
+	if got := c.act(text); !got.ok || !strings.Contains(got.text, part) || !strings.Contains(got.text, "was at the computer") {
+		t.Errorf("a person came in between: %+v", got)
+	}
+	c.m.set(func() { c.m.fails = &desk.Refused{Why: "DeskDive did not do this: nack"} })
+	if got := c.act(text); !got.ok || !strings.Contains(got.text, "Step 1 was not done") || strings.Contains(got.text, part) {
+		t.Errorf("a refusal: %+v", got)
+	}
+	c.m.set(func() { c.m.fails = nil })
+	before := len(c.m.done())
+	if got := c.act(click(5, 5), map[string]any{"do": "type", "text": strings.Repeat("x", mostText+1)}); got.ok || !strings.Contains(got.text, "Nothing was done") || len(c.m.done()) != before {
+		t.Errorf("too long: %+v", got)
+	}
+	if c.m.most != 1 {
+		t.Errorf("%d drivers at once", c.m.most)
 	}
 }
 
