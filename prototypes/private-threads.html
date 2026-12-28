@@ -67,8 +67,14 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 .field{border:1.5px solid var(--line);padding:12px 14px;display:grid;gap:10px}.field+.field{margin-top:8px}.field .top{display:flex;gap:8px;align-items:center}.field .top input{flex:1}
 .chips{display:flex;flex-wrap:wrap;gap:8px}.chip{display:flex;align-items:center;min-height:44px;background:var(--side);padding-left:12px;font-size:14px;max-width:100%}.chip.fix{padding-right:12px;color:var(--dim)}.chip .i{font-size:14px}.addone{display:flex;gap:8px}.addone .b{flex:none}
 .step{background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.step.wrong{border-color:var(--hott)}.step b{display:block}
-dialog{margin:auto;width:min(500px,calc(100vw - 24px));max-height:86vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:16px}dialog::backdrop{background:#0009}dialog h2{font-size:18px;line-height:1.3;margin-bottom:10px}dialog p+p{margin-top:8px}dialog label{display:block;margin-top:14px}dialog .seg2{margin-top:12px}dialog .ops{justify-content:flex-end}dialog .step{margin-top:12px}dialog .ask{margin-top:12px}
+dialog{margin:auto;width:min(500px,calc(100vw - 24px));max-height:86vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:16px}dialog::backdrop{background:#0009}dialog h2{font-size:18px;line-height:1.3;margin-bottom:10px}dialog p+p{margin-top:8px}dialog label{display:block;margin-top:14px}dialog .seg2{margin-top:12px}dialog .ops{justify-content:flex-end}dialog .step{margin:12px 0}dialog .ask{margin-top:12px}
 .pick{display:grid;gap:8px;margin-top:12px}.pick .b{width:100%;justify-content:space-between;gap:12px}.pick .b span{font-weight:400;font-size:13px}
+/* A key change: its steps, the clearing up, the settings and the notices */
+.stp{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:0 11px;min-height:36px;align-items:center;font-size:14px}.stp::before{content:"·";text-align:center;color:var(--dim)}.stp small{font-size:13px;color:var(--dim)}.stp.ok::before{content:"✓"}.stp.wait{color:var(--dim)}
+.stp.no{color:var(--hott)}.stp.no::before{content:"✕";color:inherit}.stp.on{font-weight:650}.stp.on::before{content:"⠋";color:inherit;animation:sp .9s steps(1) infinite}@media(prefers-reduced-motion:reduce){.stp.on::before{animation:none}}.stp.you::before{content:"!";background:var(--hot);color:var(--on)}
+.hd{background:var(--up);padding:1px 7px;font-weight:650}.out ul{margin:6px 0 0;padding-left:2.4ch;font-size:14px}.out li+li{margin-top:3px}.out h3+.stp{margin-top:6px}
+.set{border:1.5px solid var(--line);padding:12px 14px;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}.set+.set{margin-top:8px}.set>div{flex:1 1 24ch;overflow-wrap:anywhere}.set.warn{border-color:var(--hott)}.set .b{flex:none}
+.note{background:var(--up);padding:12px 14px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px}.note+.note{margin-top:8px}.note p{grid-column:1/-1}
 /* The controls of the prototype itself */
 [data-prototype-button]{position:fixed;right:12px;bottom:12px;min-width:44px;height:44px;padding:0 12px;background:var(--bg);border:1.5px dashed var(--ink);font-size:13px;z-index:5}
 #proto{position:fixed;right:12px;bottom:64px;width:min(360px,calc(100vw - 24px));max-height:calc(100vh - 80px);overflow-y:auto;background:var(--bg);border:1.5px dashed var(--ink);padding:14px;z-index:6;font-size:13px}#proto h3{margin:12px 0 6px;font-size:13px}#proto h3:first-child{margin-top:0}#proto .seg2 .b{font-size:13px;padding:4px 8px}#proto ul{padding-left:18px}#proto li+li{margin-top:4px}
@@ -110,12 +116,24 @@ const fresh = () => ({
   view: 'ask', computer: 'private', run: 'none', // none, working, answered, refused, ended
   asker: 'lead', fields: [{name: 'kind', list: ['invoice', 'letter', 'other']}, {name: 'urgent', yes: true}],
   site: '', left: '', gone: false, files: [LETTER], error: '',
+  key: '', at: 0, on: {a: true}, mine: false, // a key change: ask, run, back, ready, done, fail, hold, crash, hand
 });
 let S = fresh();
 const choices = f => [...(f.yes ? ['yes', 'no'] : f.list), CANNOT];
 const many = () => S.fields.reduce((n, f) => n * choices(f).length, 1);
 const word = () => NAME[S.computer] || 'Private';
 const go = view => { S.view = view; S.error = ''; document.body.classList.toggle('list', view === 'list'); draw() };
+
+// ---- A key change, all made up ----
+const KEYS = [['website-2025', 'made 3 March · last used today'], ['website-test', 'made 9 June · never used']];
+const STEPS = ['The vault can be written and read', 'Found the key to replace', 'Made a second key at the service', 'Stored it in the vault', 'Read it back: the same', 'The new key works'];
+const KEYSTATE = {ask: null, run: ['running', 'at work'], back: ['asking', 'asks'], ready: ['asking', 'asks'], hold: ['asking', 'asks'], hand: ['asking', 'asks'], done: ['', 'worked'], fail: ['failed', 'did not work'], crash: ['failed', 'did not work']};
+const cleared = () => el('details', {class: 'out', style: 'padding:0'}, el('summary', {}, 'What was cleared up'), el('div', {style: 'padding:0 14px 12px'},
+  el('h3', {}, 'Removed'), ...['The conversation, and what each tool said', 'The sandbox with its files', 'What the agent kept of it itself', 'The program that held the keys', 'The connections to the service and the vault', 'Messages and questions that waited', 'The copies on the server and on open pages'].map(t => el('div', {class: 'stp ok'}, el('span', {}, t))),
+  el('h3', {style: 'margin-top:12px'}, 'Stays'), el('ul', {}, ...['This one line, without any key', 'The new key, in your vault', 'The sign-in to that vault, locked on this computer', 'What the service and the password manager log themselves'].map(t => el('li', {}, t))),
+  el('h3', {style: 'margin-top:12px'}, 'Workmate cannot remove'), el('ul', {}, ...['What the program of the local model keeps. Workmate started this one, so it was stopped, and its memory is gone. It never got a key, only names.', 'What Windows wrote to its page file or sleep file.', 'A backup or a picture of the screen that was made meanwhile.'].map(t => el('li', {}, t)))));
+let ticking;
+function walk() { clearTimeout(ticking); ticking = setTimeout(() => { if (S.key !== 'run') return; S.at++; if (S.at >= STEPS.length) S.key = 'ready'; else walk(); draw() }, 900) }
 
 // ---- The list ----
 function side() {
@@ -129,6 +147,11 @@ function side() {
       state && !S.gone ? el('button', {class: 'row', ...on('thread'), onclick: () => go('thread')}, el('b', {}, 'What kind of letter is this'), el('span', {class: 'st ' + state[0]}, state[1]), el('small', {}, word() + ' · local model' + (S.files.length > 1 ? ' · 1 of ' + S.files.length : ''))) :
         el('p', {class: 'sm dim', style: 'padding:4px var(--edge)'}, 'None yet. A private thread works on a local model, and only you can read it.')),
     el('div', {class: 'foot'}, btn('+ New private thread', () => go('start'), true)));
+  if (S.key) $('rows').replaceChildren(
+    el('button', {class: 'row', ...on('ask'), onclick: () => go('ask')}, el('b', {}, 'Coordinator of Office'), el('span', {class: 'st' + (S.key === 'ask' ? ' asking' : '')}, S.key === 'ask' ? 'asks' : 'done'), el('small', {}, 'Claude · started 09:12')),
+    el('div', {class: 'cap'}, 'Private threads'),
+    KEYSTATE[S.key] ? el('button', {class: 'row', ...on('thread'), onclick: () => go('thread')}, el('b', {}, S.key === 'hand' ? 'Key for Example Pay' : 'Key for Example DNS'), el('span', {class: 'st ' + KEYSTATE[S.key][0]}, KEYSTATE[S.key][1]), el('small', {}, {done: 'today 14:20 · old key revoked', fail: 'today 14:08 · old key still works', crash: 'today 14:05 · old key still works', ready: 'new key ready · old key still works'}[S.key] || word() + ' · local model')) : el('p', {class: 'sm dim', style: 'padding:4px var(--edge)'}, 'None yet.'));
+  $('rows').append(el('div', {class: 'cap'}, 'Settings'), el('button', {class: 'row', ...on('models'), onclick: () => go('models')}, el('b', {}, 'Models and vault'), el('small', {}, 'who may work privately')), el('button', {class: 'row', ...on('notices'), onclick: () => go('notices')}, el('b', {}, 'Notices'), el('small', {}, 'what a phone shows')));
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back', onclick: () => go('list')}, '‹');
 const box = () => el('div', {class: 'cmp'}, el('textarea', {rows: 1, placeholder: 'Message', 'aria-label': 'Message'}), el('button', {}, 'Send'));
@@ -224,7 +247,7 @@ function start() {
       el('p', {class: 'dim sm', style: 'margin:8px 0'}, `${many().toLocaleString('en')} different answers are possible, of at most ${MOST.toLocaleString('en')}. It answers once. Every question also has “${CANNOT}”.`),
       btn('+ Question', () => { S.error = S.fields.length >= 6 ? 'At most 6 questions.' : many() * 3 > MOST ? 'Together these questions could then say too much.' : ''; if (!S.error) S.fields.push({name: 'question ' + (S.fields.length + 1), yes: true}); draw() })) : null,
     el('div', {class: 'step'}, 'Internet, shared files and commits are closed. You can open one later, inside the thread. A private thread stays private: it never goes to a cloud model.'),
-    el('div', {class: 'ops'}, btn('Start', () => { S.gone = false; S.run = 'working'; go('thread'); play() }, true, {disabled: wrong})))));
+    el('div', {class: 'ops'}, btn('Start', () => { S.gone = false; S.key = ''; S.run = 'working'; go('thread'); play() }, true, {disabled: wrong})))));
 }
 
 // ---- Opening one thing, and what the net says ----
@@ -264,11 +287,113 @@ const dialogs = {
     show(el('h2', {}, 'What kind of letter is this'), el('div', {class: 'pick'},
       btn(['Another local model', el('span', {class: 'dim'}, 'on this computer')], shut), btn(['Cloud model', el('span', {}, 'never for this thread')], () => {}, false, {disabled: true}), btn('Delete…', () => dialogs.gone())), el('div', {class: 'ops'}, btn('Close', shut)));
   },
+  change() {
+    show(el('h2', {}, 'What this task may use'), el('p', {}, 'Only you choose this. The coordinator hears nothing of it.'),
+      ...[['Service', ['Example DNS', 'Example Mail', 'Example Pay, where you make the key yourself']], ['Signs in with', ['DNS manager, from the vault', 'I type it, for this once']], ['New key goes to', ['1Password, “Example keys”']], ['Model', ['example-30b-q4, on this computer']]].map(([l, o]) => el('label', {}, l, el('select', {style: 'border:1.5px solid var(--line)'}, ...o.map(t => el('option', {}, t))))),
+      el('div', {class: 'ops'}, btn('Cancel', shut), btn('Use this', shut, true)));
+  },
+  model(k, n, u) {
+    const set = v => () => { S.on[k] = v; shut(); draw() };
+    if (S.on[k]) return show(el('h2', {}, 'Switch it off for private work?'), el('p', {}, n), el('p', {}, 'Nothing private starts on it any more. A private thread that is at work on it stops and clears up, and you get a notice. If it has the only copy of a new key, it holds that and asks you first.'), el('div', {class: 'ops'}, btn('Cancel', shut), btn('Switch off', set(false), true)));
+    show(el('h2', {}, 'May this model work privately?'), el('p', {}, el('b', {}, n), el('br'), u),
+      k === 'd' ? el('div', {class: 'step wrong'}, el('b', {}, 'This is another computer'), 'All that a private thread says goes there. Go on only if that computer is your own. Workmate keeps to this address and checks its certificate.') : el('div', {class: 'step'}, el('b', {}, 'This address is on this computer'), 'Workmate checks that again at each connection.'),
+      el('p', {}, 'Workmate cannot see what the program behind this address does. Some can pass a question on to a cloud. It cannot see either that a model was replaced under the same name.'),
+      el('div', {class: 'ops'}, btn('Cancel', shut), btn(k === 'd' ? 'It is my own, switch on' : 'Switch on', set(true), true)));
+  },
+  vault() { show(el('h2', {}, 'The vault works'), el('p', {}, 'Workmate put a made-up value in “Example keys”, read it back and removed it again.'), el('div', {class: 'ops'}, btn('Close', shut, true))) },
   gone() {
     show(el('h2', {}, 'Delete this private thread?'), el('p', {}, 'The conversation, its files and its sandbox go, and the key they were locked with. This cannot be undone.'),
       el('p', {}, 'What stays: the two choices that Coordinator of Office got, and what you took out yourself.'), el('div', {class: 'ops'}, btn('Cancel', shut), btn('Delete', () => { S.gone = true; shut(); go('list') }, true)));
   },
 };
+
+// ---- A key change: the thread that asks ----
+function keyAsker() {
+  const kv = (...x) => el('dl', {}, ...x.flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)]));
+  const out = (t, x, p, bad) => el('div', {class: 'out' + (bad ? ' no' : '')}, el('h3', {}, t), x, p && el('p', {class: 'dim'}, p));
+  const question = S.computer === 'none' ? el('div', {class: 'out no', role: 'alert'}, el('h3', {}, 'The private thread did not start'), el('p', {}, 'It needs the sandbox, and Docker does not run on this computer. Nothing was asked of the service or the vault.')) :
+    el('div', {class: 'ask', role: 'group', 'aria-label': 'Question'}, el('b', {}, 'Change a key in a private thread?'),
+      el('p', {}, 'The coordinator asks for it. It never gets the key, its name, or anything that the private thread says.'),
+      kv(['Service', 'Example DNS'], ['It says', '“the key of the website”'], ['Reaches', 'api.dns.example.com, and no other site'], ['Signs in', 'with “DNS manager” from your vault'], ['New key', 'goes to “Example keys” in 1Password'], ['Model', 'example-30b-q4, on this computer']),
+      el('pre', {}, 'Workmate itself does the steps, always in this order:\nmake a second key, store it, read it back, try it.\nThe old key keeps working. Revoking it is a question of its own, for you.'),
+      S.computer === 'shielded' ? el('p', {}, el('b', {}, 'Shielded, not private: '), 'agents may work directly on this computer with your rights. So Workmate asks for the password of the vault sign-in, in the window, and lets none of them work meanwhile.') : null,
+      el('p', {}, el('b', {}, 'The coordinator can hear: '), 'new key ready or not, old key works or revoked, and at which step it stopped. And at most 2 questions, from a list of 8.'),
+      el('div', {class: 'ops'}, btn('Start', () => { S.key = 'run'; S.at = 0; go('thread'); walk() }, true), btn('Change…', () => dialogs.change()), btn('Refuse', () => { S.key = 'ask'; S.gone = true; draw() })));
+  const all = 'This is all that this thread gets.';
+  const yes = (ready, old, more) => kv(['new key ready', ready], ['old key', old], ...(more ? [['stopped at', more]] : []));
+  const heard = {
+    ask: S.gone ? out('Refused', null, 'You did not start the private thread.', true) : question,
+    run: out('Private thread: at work', null, 'This thread hears only when it is over, or when it asks something.'),
+    hand: out('Private thread: at work', null, 'It waits for a person.'), hold: out('Private thread: at work', null, 'It waits for a person.'),
+    back: [out('Private thread asks, 1 of 2', kv(['question', 'More than one key fits. Which one is meant?']), 'The words are fixed ones of Workmate. This thread does not see which keys there are.'), el('p', {}, 'I mean the one that the live website uses, made this spring.'), el('div', {class: 'step'}, 'Passed on as a hint. It cannot open a site, choose a vault or revoke a key.')],
+    ready: out('Private thread: finished', yes('yes', 'still works'), all), done: out('Private thread: finished', yes('yes', 'revoked'), all),
+    fail: out('Private thread: did not work', yes('no', 'still works', 'trying the new key'), all, true), crash: out('Private thread: did not work', yes('no', 'still works', 'storing the new key'), all, true),
+  }[S.key];
+  const after = {ready: 'The new key is in your vault. I now change the reference in the settings of the website. When it runs on the new key, you can revoke the old one.', done: 'The key was changed and the old one is revoked.', fail: 'The change did not work, and the website still runs on the old key. Do you want me to ask for it again?', crash: 'The change was cut off. The old key still works, so nothing is broken. Shall I ask for it again?'}[S.key];
+  const waits = S.key === 'ask' && !S.gone && S.computer !== 'none';
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Coordinator of Office')), el('div', {id: 'log'}, el('div', {class: 'in'},
+    el('div', {class: 'u'}, el('div', {}, 'The key of the website for Example DNS has to be changed.')), el('p', {}, 'A key is not for me to see. I ask a private thread on your local model to change it.'), ...[heard].flat(), after ? el('p', {}, after) : '')),
+    el('div', {class: 'now' + (waits ? ' asks' : '')}, el('b', {}, waits ? 'Waits for you' : 'Done')), box());
+}
+
+// ---- A key change: the private thread, as the person sees it ----
+function keyThread() {
+  const half = S.computer === 'shielded', over = ['ready', 'done', 'fail', 'crash'].includes(S.key);
+  const at = {run: S.at, back: 1, hold: 4, fail: 5, crash: 3, hand: 2}[S.key] ?? STEPS.length;
+  const steps = STEPS.map((t, i) => { const now = i === at && {run: 'on', back: 'you', hold: 'you', hand: 'you', fail: 'no', crash: 'no'}[S.key]; return el('div', {class: 'stp ' + (i < at ? 'ok' : now || 'wait')}, el('span', {}, now === 'no' ? {fail: 'The new key does not work: the service refused it 3 times', crash: 'Storing it in the vault: the computer restarted'}[S.key] : now === 'you' && S.key === 'hold' ? 'Read it back: the vault does not answer' : t), i < at ? el('small', {}, '14:0' + (i + 1)) : '') });
+  const card = {
+    back: () => el('div', {class: 'ask', role: 'group', 'aria-label': 'Question'}, el('b', {}, 'More than one key fits. Which one is meant?'), el('p', {}, 'The coordinator was asked too, without these names. After 58 minutes without an answer it stops and clears up.'),
+      el('p', {}, el('b', {}, 'Its hint: '), '“the one that the live website uses, made this spring”'), el('div', {class: 'ops'}, ...KEYS.map(([n, d]) => btn(n + ' · ' + d, () => { S.key = 'run'; S.at = 2; draw(); walk() })), btn('Stop', () => { S.key = 'fail'; draw() }))),
+    ready: () => el('div', {class: 'ask', role: 'group', 'aria-label': 'Question'}, el('b', {}, 'Revoke the old key now?'), el('p', {}, 'The new key is in your vault and works. The old one still works too, so nothing is broken.'),
+      el('dl', {}, el('dt', {}, 'Old key'), el('dd', {}, 'website-2025, made 3 March'), el('dt', {}, 'Last used'), el('dd', {}, el('b', {}, '4 minutes ago. Something still uses it.'))),
+      el('p', {}, 'First change every place that uses it. Workmate does not know them all. Revoking cannot be undone.'), el('div', {class: 'ops'}, btn('Not yet', () => go('list'), true, {'data-safe': ''}), btn('Revoke website-2025', () => { S.key = 'done'; draw() }))),
+    hold: () => el('div', {class: 'ask', role: 'alert'}, el('b', {}, 'The new key is not surely in the vault'), el('p', {}, 'Workmate has the only copy, so it does not clear up yet. It is only in memory: if this computer restarts, it is gone. The old key still works.'),
+      el('div', {class: 'ops'}, btn('Try the vault again', () => { S.key = 'run'; S.at = 4; draw(); walk() }, true), btn('Another vault…', () => dialogs.change()), btn('Revoke the new key and stop', () => { S.key = 'fail'; draw() }))),
+    hand: () => el('div', {class: 'ask', role: 'group', 'aria-label': 'Question'}, el('b', {}, 'Make the new key yourself, and paste it here'), el('p', {}, 'Example Pay lets only a person make a key. Open its page, make a second key, and do not touch the old one.'),
+      innerWidth < 701 ? el('p', {}, el('b', {}, 'Go to the Workmate window on the computer to paste it.'), ' A phone cannot take a key, because it would pass through the server.') : el('label', {style: 'display:block;margin-top:10px'}, 'New key', el('input', {type: 'password', 'aria-label': 'New key', autocomplete: 'off', style: 'margin-top:4px;color:var(--ink)'})), innerWidth < 701 ? '' : el('p', {class: 'sm'}, 'Only in the window on this computer. It goes straight to the program that puts it in the vault. No model, server or conversation gets it.'),
+      el('div', {class: 'ops'}, innerWidth < 701 ? '' : btn('Store it', () => { S.key = 'run'; S.at = 3; draw(); walk() }, true), btn('Stop', () => { S.key = 'fail'; draw() }))),
+  }[S.key];
+  const end = {
+    done: ['', 'Worked', 'today 14:20', [['New key', 'in the vault, and it works'], ['Old key', 'revoked, and the service refuses it']]],
+    fail: ['no', 'Did not work. The old key still works', 'today 14:08', [['Stopped at', 'trying the new key'], ['New key', 'revoked again, and its item in the vault is archived'], ['Old key', 'still works']]],
+    crash: ['no', 'Did not work. The old key still works', 'today 14:05', [['Stopped at', 'storing the new key, when the computer restarted'], ['New key', 'lost, so Workmate revoked it at the service'], ['Old key', 'still works']]],
+  }[S.key];
+  const sum = end && el('div', {class: 'out ' + end[0], role: 'status'}, el('h3', {}, end[1]), el('dl', {}, ...end[3].flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])), el('p', {class: 'dim'}, end[2] + '. Checked by Workmate itself, not told by the model.'));
+  const now = {run: ['busy', 'At work', S.at < 2 ? 'looks which key it is' : 'Workmate does the steps'], back: ['asks', 'Waits for you', 'or for the coordinator'], ready: ['asks', 'Waits for you', 'the old key still works'], hold: ['asks', 'Waits for you', 'it has the only copy'], hand: ['asks', 'Waits for you', 'to make the key'], done: ['', 'Worked', ''], fail: ['wrong', 'Did not work', ''], crash: ['wrong', 'Did not work', '']}[S.key];
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Key for ' + (S.key === 'hand' ? 'Example Pay' : 'Example DNS'))),
+    el('div', {class: 'lock' + (half ? ' half' : '')}, el('p', {}, el('b', {class: 'tag'}, word()), over ? 'The thread is over and cleared up. This is what stays of it.' : 'The model sees only names such as “new key”, never a key itself. ' + (half ? 'But agents may work directly on this computer with your rights.' : 'No other thread can read this.')),
+      over ? null : el('details', {}, el('summary', {}, 'Open for this task: ' + (S.key === 'hand' ? 'the vault' : '1 site and the vault')), el('div', {class: 'shut'}, ...(S.key === 'hand' ? [] : [['api.dns.example.com', 'Only Workmate reaches it, with 5 requests that are laid down: list, make, try, revoke, look if it is gone. The model cannot write one.']]).concat([['1Password, “Example keys”', 'It puts in one new item and reads that one back.'], ['All else', 'Closed. Both close by themselves at the end, also when it fails.']]).map(([a, b]) => el('div', {}, el('div', {}, el('b', {}, a), el('div', {class: 'sm dim'}, b))))))),
+    el('div', {id: 'log'}, el('div', {class: 'in'}, over ? null : el('div', {class: 'u'}, el('div', {}, 'Change the key of the website.', el('small', {}, 'From Coordinator of Office'))),
+      ...(over ? [] : [(S.at > 1 || S.key !== 'run') && S.key !== 'back' ? el('p', {}, 'I take ', el('span', {class: 'hd'}, 'old key'), ' for the one that is replaced. ', el('span', {class: 'hd'}, 'new key'), ' goes to the vault.') : '']),
+      S.key === 'ready' || S.key === 'done' ? null : el('div', {}, ...steps), card?.(), sum, over ? cleared() : null)),
+    el('div', {class: 'now ' + now[0], style: 'margin-bottom:68px'}, el('b', {}, now[1]), el('span', {}, now[2])));
+  if (['back', 'hold', 'hand'].includes(S.key)) $('main').querySelector('.ask').scrollIntoView({block: 'end'});
+}
+
+// ---- Settings: which local models may work privately, and where a key goes ----
+const MODELS = [['a', 'example-30b-q4', 'http://localhost:8080', 'On this computer. Workmate starts it.'], ['b', 'example-12b-q8', 'http://localhost:8081', 'On this computer. New, so it is off until you switch it on.'],
+  ['c', 'example-8b-q4', 'http://localhost:9090', 'Its address changed since you switched it on, so it is off again. Look at it first.', true], ['d', 'example-70b', 'https://models.example.net', 'On another computer. You have to say first that it is yours.']];
+function models() {
+  const phone = innerWidth < 701, can = (...x) => phone ? null : btn(...x);
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Models and vault')), el('div', {class: 'pg'}, el('div', {},
+    phone ? el('div', {class: 'step'}, 'You can change this only in the Workmate window on the computer itself.') : null,
+    el('div', {}, el('span', {class: 'lb'}, 'Which local models may work privately'), el('p', {class: 'dim sm', style: 'margin-bottom:8px'}, 'A private thread works only on a model that is on here. A new model is off.'),
+      ...MODELS.map(([k, n, u, d, w]) => el('div', {class: 'set' + (w && !S.on[k] ? ' warn' : '')}, el('div', {}, el('b', {}, n), el('div', {class: 'sm dim'}, u), el('div', {class: 'sm'}, S.on[k] ? k === 'd' ? 'On another computer that you called your own.' : 'On this computer.' : d)),
+        phone ? el('b', {}, S.on[k] ? 'On' : 'Off') : btn(S.on[k] ? 'On' : 'Off', () => dialogs.model(k, n, u), false, {'aria-pressed': String(!!S.on[k]), 'aria-label': n + ' may work privately'})))),
+    el('div', {}, el('span', {class: 'lb'}, 'Where a new key goes'),
+      el('div', {class: 'set'}, el('div', {}, el('b', {}, '1Password, vault “Example keys”'), el('div', {class: 'sm'}, 'Workmate may write and read in this vault, and in no other. Your own sign-in is not used.'), el('div', {class: 'sm dim'}, 'Its sign-in is locked on this computer.')), can('Try it', () => dialogs.vault()), can('Remove…', shut)),
+      el('div', {class: 'set'}, el('div', {}, el('b', {}, '1Password, vault “Managers”'), el('div', {class: 'sm'}, 'Only to read: the keys with which Workmate makes other keys.'))), phone ? null : el('div', {style: 'margin-top:8px'}, btn('+ Vault', shut))))));
+}
+
+// ---- Notices ----
+function notices() {
+  const note = (t, x) => el('div', {class: 'note'}, el('b', {}, 'Workmate'), el('small', {class: 'dim'}, x), el('p', {}, t));
+  $('main').replaceChildren(el('div', {class: 'head'}, back(), el('h2', {}, 'Notices')), el('div', {class: 'pg'}, el('div', {},
+    el('div', {}, el('span', {class: 'lb'}, 'On the locked screen of your phone'), note('A key change worked.', '14:20'), note('A key change needs you. The old key still works.', '14:07'), note('A key change did not work. The old key still works.', '14:05')),
+    el('div', {class: 'step'}, 'There are only these three texts. No name of a service, a key or a thread, and nothing that a model wrote. You see the rest after you open Workmate.'),
+    el('div', {}, el('span', {class: 'lb'}, 'In Workmate'), el('div', {class: 'out'}, el('h3', {}, 'Key for Example DNS: worked'), el('p', {class: 'dim'}, 'The new key is in the vault. The old one is revoked.')), el('div', {class: 'out no', style: 'margin-top:8px'}, el('h3', {}, 'Key for Example DNS: did not work'), el('p', {class: 'dim'}, 'It stopped at trying the new key. The old one still works.'))),
+    el('p', {class: 'dim sm'}, 'A notice goes through the company that made your phone or browser. It cannot read the text, but it sees that and when Workmate sent one.'))));
+}
 
 // ---- The prototype itself ----
 const SCENES = {
@@ -291,33 +416,44 @@ const SCENES = {
   delete: ['Delete it', () => { S.view = 'thread'; S.run = 'answered'; return dialogs.gone }],
   list: ['The list', () => { S.view = 'list'; S.run = 'answered' }],
 };
+const key = (k, view, then) => () => { S.key = k; S.view = view; return then };
+const KEYSCENES = {
+  keyask: ['The coordinator asks for a key change', key('ask', 'ask')], keyrun: ['You: it goes from start to end', () => { S.key = 'run'; S.view = 'thread'; S.at = 2; return walk }],
+  hand: ['You: you make the key yourself', key('hand', 'thread')], back: ['You: which key is meant?', key('back', 'thread')], askerback: ['The asking thread: a question back', key('back', 'ask')],
+  revoke: ['You: revoke the old key?', key('ready', 'thread')], keyready: ['The asking thread: new key ready', key('ready', 'ask')], keydone: ['You: worked, and cleared up', key('done', 'thread')], askerdone: ['The asking thread: worked', key('done', 'ask')],
+  keyfail: ['You: failed halfway', key('fail', 'thread')], askerfail: ['The asking thread: did not work', key('fail', 'ask')], hold: ['You: it has the only copy', key('hold', 'thread')], crash: ['You: the computer restarted', key('crash', 'thread')],
+  models: ['Setting: models and vault', key('run', 'models')], modelon: ['Setting: switch a model on', key('run', 'models', () => dialogs.model('b', MODELS[1][1], MODELS[1][2]))], modelmine: ['Setting: a model elsewhere', key('run', 'models', () => dialogs.model('d', MODELS[3][1], MODELS[3][2]))],
+  notices: ['Notices', key('done', 'notices')], keylist: ['The list', key('done', 'list')],
+};
+const ALL = {...KEYSCENES, ...SCENES};
 const COMPUTERS = [['private', 'Only sandbox: private'], ['shielded', 'Also direct work: shielded'], ['none', 'No Docker: refused']];
 function scene(hash) {
-  const [name, ...more] = hash.replace('#', '').split('.'), at = SCENES[name] ? name : 'ask', was = S.computer;
-  clearTimeout(timer); if ($('dlg').open) shut();
+  const [name, ...more] = hash.replace('#', '').split('.'), at = ALL[name] ? name : 'keyask', was = S.computer;
+  clearTimeout(timer); clearTimeout(ticking); if ($('dlg').open) shut();
   S = fresh(); S.computer = COMPUTERS.find(([k]) => more.includes(k))?.[0] || (hash ? was : 'private');
   if (more.includes('dark') || more.includes('light')) document.documentElement.style.colorScheme = more.includes('dark') ? 'dark' : 'light';
-  const then = SCENES[at][1](); document.body.classList.toggle('list', S.view === 'list'); draw(); then?.();
-  if (more.includes('unfold')) document.querySelector('.lock details').open = true;
+  const then = ALL[at][1](); document.body.classList.toggle('list', S.view === 'list'); draw(); then?.();
+  if (more.includes('unfold')) for (const d of document.querySelectorAll('main details')) d.open = true;
   if (more.includes('proto')) $('proto').hidden = false;
 }
 function proto() {
-  $('proto').replaceChildren(el('h3', {}, 'Go to'), el('div', {class: 'seg2'}, ...Object.entries(SCENES).map(([k, [t]]) => btn(t, () => { $('proto').hidden = true; if (location.hash === '#' + k) scene('#' + k); else location.hash = k }))),
+  $('proto').replaceChildren(...[['Change a key', KEYSCENES], ['Read a file', SCENES]].flatMap(([h, list]) => [el('h3', {}, h), el('div', {class: 'seg2'}, ...Object.entries(list).map(([k, [t]]) => btn(t, () => { $('proto').hidden = true; if (location.hash === '#' + k) scene('#' + k); else location.hash = k })))]),
     el('h3', {}, 'This computer'), el('div', {class: 'seg2'}, ...COMPUTERS.map(([k, t]) => btn(t, () => { S.computer = k; draw() }, false, {'aria-pressed': String(S.computer === k)}))),
     el('h3', {}, 'Light or dark'), el('div', {class: 'seg2'}, ...[['light', 'Light'], ['dark', 'Dark'], ['', 'Device']].map(([k, t]) => btn(t, () => { document.documentElement.style.colorScheme = k }))),
-    el('h3', {}, 'Assumed'), el('ul', {}, ...['All data is made up.', 'One look, because the brandbook fixes it.', 'The three states of the computer show question 1 for the owner.', '“For three files” shows question 2.'].map(t => el('li', {}, t))));
+    el('h3', {}, 'Assumed'), el('ul', {}, ...['All data is made up.', 'One look, because the brandbook fixes it.', 'The states of the computer show question 3 for the owner, the notices question 4.', 'No service, vault or key in it exists.'].map(t => el('li', {}, t))));
 }
-function draw() { side(); ({ask: asker, start, thread, list: S.run === 'none' ? asker : thread})[S.view](); proto(); document.querySelector('[data-prototype-button]').setAttribute('aria-expanded', String(!$('proto').hidden)) }
+function draw() { side(); (S.key ? {ask: keyAsker, start, thread: S.key === 'ask' ? keyAsker : keyThread, models, notices, list: S.key === 'ask' ? keyAsker : keyThread} : {ask: asker, start, thread, list: S.run === 'none' ? asker : thread})[S.view](); proto(); document.querySelector('[data-prototype-button]').setAttribute('aria-expanded', String(!$('proto').hidden)) }
 document.querySelector('[data-prototype-button]').onclick = () => { $('proto').hidden = !$('proto').hidden; draw() };
 addEventListener('hashchange', () => scene(location.hash));
+addEventListener('resize', () => { if (S.view === 'models' || S.key === 'hand') draw() });
 scene(location.hash);
 
 // #check measures every scene at this width and writes what is wrong in the title of the page.
 if (location.hash === '#check') {
   const wrong = [], phone = innerWidth < 701;
   addEventListener('error', e => wrong.push(e.message));
-  for (const k of Object.keys(SCENES)) for (const [c] of COMPUTERS) {
-    scene('#' + k + '.' + c + (SCENES[k][0].startsWith('You') ? '.unfold' : ''));
+  for (const k of Object.keys(ALL)) for (const [c] of COMPUTERS) {
+    scene('#' + k + '.' + c + (ALL[k][0].startsWith('You') ? '.unfold' : ''));
     const at = k + '.' + c, seen = e => e.checkVisibility() && e.getBoundingClientRect().width;
     if (document.documentElement.scrollWidth > innerWidth) wrong.push(at + ' scrolls sideways');
     for (const e of document.querySelectorAll('#body *, dialog[open] *')) if (seen(e)) {
