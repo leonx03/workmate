@@ -707,31 +707,37 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 		{"a break, a key", key, func(c *carded) { c.links("") }, broke},
 		{"a break, a text", command, func(c *carded) { c.links("") }, broke},
 	} {
-		waits := func(t *testing.T, c *carded, asks bool) {
+		waits := func(t *testing.T, c *carded, do func(*carded), asks bool) {
 			t.Helper()
+			step := c.now().Wait
+			do(c)
 			soon(t, "it waits for Go on", func() bool {
 				now := c.now()
 				return now.State == wire.DeskPaused && now.Now == x.why && now.Asks == asks
 			})
+			wait := c.now().Wait
+			if step == 0 || wait <= step {
+				t.Errorf("it is wait %d, after %d for the click", wait, step)
+			}
 			for _, to := range []string{"", Linked, "", Linked} { // it stays as it is
 				c.links(to)
 				for end := time.Now().Add(deskHand / 2); time.Now().Before(end); time.Sleep(time.Millisecond) {
-					if now := c.now(); now.State != wire.DeskPaused || now.Now != x.why || now.Asks != asks {
+					if now := c.now(); now.State != wire.DeskPaused || now.Now != x.why || now.Asks != asks || now.Wait != wait {
 						t.Fatalf("it changed: %+v", now)
 					}
 				}
 			}
 		}
-		for name, used := range map[string]func(*carded){
-			"nobody is there":                         func(*carded) {},
-			"DeskDive itself, before the step waited": func(c *carded) { c.set(func() { c.uses(time.Now().Add(-deskTick)) }) },
-		} {
+		for name, itself := range map[string]bool{"nobody is there": false, "DeskDive itself, before the step waited": true} {
 			t.Run(x.name+", "+name, func(t *testing.T) {
 				t.Parallel()
+				before := time.Now()
 				c, out, _ := waitsAt(t, x.step, 20*time.Millisecond)
-				used(c)
-				x.do(c)
-				waits(t, c, true)
+				if itself {
+					c.set(func() { c.uses(before) })
+				}
+				soon(t, "the page hears it", func() bool { return c.shows() == wire.DeskReview })
+				waits(t, c, x.do, true)
 				c.app.desks.of("s").poke <- wire.DeskResume
 				modelHears(t, out)
 				if c.now().Asks {
@@ -743,8 +749,8 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 			t.Parallel()
 			c, out, _ := waitsAt(t, x.step, 20*time.Millisecond)
 			c.set(func() { c.uses(time.Now().Add(time.Hour)) }) // and goes on with it
-			x.do(c)
-			waits(t, c, false)
+			soon(t, "the page hears it", func() bool { return c.shows() == wire.DeskReview })
+			waits(t, c, x.do, false)
 			c.app.desks.of("s").poke <- wire.DeskResume
 			modelHears(t, out)
 		})
@@ -786,4 +792,28 @@ func TestAWaitThatNobodySeesAsks(t *testing.T) {
 			t.Error("a pause by a person asks")
 		}
 	})
+	for name, tells := range map[string]error{"nobody is there": nil, "a person came": &desk.Halt{State: desk.Paused}} {
+		t.Run("a text without a click, "+name, func(t *testing.T) {
+			t.Parallel()
+			c, out, _ := calls(t, 20*time.Millisecond, func(ctx context.Context, c *carded, task *task) (error, string) {
+				c.set(func() { c.tells = tells })
+				err := c.app.deskStep(ctx, task, plainDriver{c.drive}, 1, command)
+				if !errors.Is(err, errFront) {
+					t.Errorf("it ended because of %v", err)
+				}
+				c.app.yielded(task, otherFront, true) // as deskSteps does
+				return errors.New("it went on"), ""
+			})
+			soon(t, "it types", func() bool { return c.typed() > 0 })
+			pops(c)
+			soon(t, "it waits for Go on", func() bool { return c.now().Now == otherFront })
+			if tells == nil {
+				soon(t, "it asks", func() bool { return c.now().Asks })
+			} else if time.Sleep(2 * deskHand); c.now().Asks {
+				t.Error("a pause by a person asks")
+			}
+			c.app.desks.of("s").poke <- wire.DeskResume
+			modelHears(t, out)
+		})
+	}
 }

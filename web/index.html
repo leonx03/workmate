@@ -4171,14 +4171,16 @@ const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question an
 const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
-const knew = new Map; // the step of the last need of each session
+const knew = new Map; // the last need of each session: its step, and which wait of its desktop
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= rows === state.sessions;
   for (const s of rows) {
-    if (s.need && !(s.need.seq <= knew.get(s.id))) { knew.set(s.id, s.need.seq); if (!(ses?.id === s.id && atHand())) fresh.push(s.need.kind) }
+    // A desktop can wait more than once in one step. An older server does not number that.
+    const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
+    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!(ses?.id === s.id && atHand())) fresh.push(s.need.kind) }
     // Of a session at work the last step can still turn out to need somebody.
-    else if (old && !knew.has(s.id)) knew.set(s.id, s.last - (s.state === 'running'));
+    else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0});
   }
   const {on, ready} = sound(), kind = ['ask', 'stuck', ready && 'ready'].find(k => fresh.includes(k));
   if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000 && !(soft && kind !== 'ready')) return;

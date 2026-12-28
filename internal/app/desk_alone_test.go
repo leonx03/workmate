@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +46,9 @@ type plainDriver struct{ *cardDriver }
 func (d plainDriver) Do(context.Context, desk.Step) error {
 	d.c.set(func() { d.c.got = append(d.c.got, d.c.front.Program.Name) })
 	<-d.gone
-	return errors.New("DeskDive stopped")
+	var tells error
+	d.c.set(func() { tells = d.c.tells })
+	return cmp.Or(tells, errors.New("DeskDive stopped"))
 }
 
 // TestAloneATaskEndsForAPerson: in an app that works alone nobody can let a task go on
@@ -190,8 +194,53 @@ func TestAloneATaskEndsForAPerson(t *testing.T) {
 			t.Errorf("%s: it goes on: %+v", x.name, r)
 		}
 	}
-	d.set(func() { d.front, d.state = notesOpen, "running" })
+	d.set(func() { d.front, d.state, d.got, d.plain = notesOpen, "running", nil, false })
 	starts(nil)
+
+	// A desktop that waits again in the same call is news for a page, also when no step
+	// of the session came in between.
+	needs := func(state string) *wire.Need {
+		var got struct {
+			Sessions []wire.Session
+			Desktops map[string]wire.Desktop
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // it goes on without an end
+		defer cancel()
+		r := httptest.NewRequestWithContext(ctx, "GET", "/api/live", nil)
+		r.Header.Set("X-Workmate", "1")
+		page := httptest.NewRecorder()
+		a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(page, r)
+		_, list, _ := strings.Cut(page.Body.String(), "event: state\ndata: ")
+		list, _, _ = strings.Cut(list, "\n")
+		json.Unmarshal([]byte(list), &got)
+		for _, s := range got.Sessions {
+			if s.ID == id && got.Desktops[id].State == state {
+				return s.Need
+			}
+		}
+		return nil
+	}
+	shows := func(state string) (n wire.Need) {
+		t.Helper()
+		eventually(t, "the page hears that it is at "+state, func() bool {
+			x := needs(state)
+			if x != nil {
+				n = *x
+			}
+			return x != nil
+		})
+		return n
+	}
+	out := use(map[string]any{"do": "act", "steps": []any{text}})
+	first := shows(wire.DeskReview)
+	d.yes <- true
+	typing()
+	d.set(func() { d.state = desk.Stuck })
+	if next := shows(wire.DeskStuck); next == first || next != shows(wire.DeskStuck) {
+		t.Errorf("a page cannot tell a second wait %+v from the first %+v", next, first)
+	}
+	d.set(func() { d.state = "running" })
+	hears(out)
 }
 
 // TestAServerThatIsAwayForAMoment: a person can still let the task go on from there, so

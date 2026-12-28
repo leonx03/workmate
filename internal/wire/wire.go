@@ -328,6 +328,10 @@ type Need struct {
 	Kind string `json:"kind"`
 	Seq  int64  `json:"seq"` // of the step that began it, so the same thing is never new twice
 
+	// Wait is for a desktop, which can wait more than once in one step: the number that
+	// the app gave this wait. The same number is the same wait, and a higher one is new.
+	Wait int64 `json:"wait,omitempty"`
+
 	// Since is for one that is stuck but did not stop: its agent gave no sign of
 	// life since then. In Unix milliseconds.
 	Since int64 `json:"since,omitempty"`
@@ -890,6 +894,7 @@ type Desktop struct {
 	State   string `json:"state"`          // one of the states below; empty means that it is over
 	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
 	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
+	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
 	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
 }
 

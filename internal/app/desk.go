@@ -105,6 +105,16 @@ type desks struct {
 	ended  map[string]int     // turns of each session, because a yes is for one
 	yes    map[string][]grant // what a person approved for some hours, or for the rest of a session; never on disk
 	shuts  map[string]*task   // the last task of a session, while its driver closes
+	wait   int64              // number of the last wait for a person
+}
+
+// waitsAnew gives the next number of a wait for a person. It goes by the time, so that
+// it is also higher after a restart.
+func (d *desks) waitsAnew() int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.wait = max(d.wait+1, time.Now().UnixMilli())
+	return d.wait
 }
 
 // shut waits until the driver of the last task of a session is closed. Only then
@@ -189,6 +199,7 @@ type task struct {
 	eye    *eye        // of a text that waits for a click at the computer
 	still  time.Time   // since when DeskDive leaves the mouse and keyboard alone; zero if it may use them
 	taken  bool        // DeskDive said that a person uses them
+	wait   int64       // number of the last wait for a person
 	landed []clicked
 }
 
@@ -1073,7 +1084,11 @@ func (a *App) showTask(t *task, state, now string, jpeg []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.task == t && t.driver != nil {
-		a.showLocked(t.session, wire.Desktop{State: state, Now: now, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, jpeg)
+		show := wire.Desktop{State: state, Now: now, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}
+		if state != wire.DeskLive { // only a call of the agent waits
+			show.Wait = t.wait
+		}
+		a.showLocked(t.session, show, jpeg)
 	}
 }
 
@@ -1392,6 +1407,7 @@ func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
 		}
 		return "", a.whyEnded(t)
 	}
+	t.wait = a.desks.waitsAnew()
 	known := t.taken || !t.still.IsZero()
 	asks := known && !t.taken && !a.touched(t.still, time.Now().Add(-deskHand))
 	a.showPause(t, why, asks)
@@ -1431,7 +1447,7 @@ func (a *App) showPause(t *task, why string, asks bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.task == t {
-		a.showLocked(t.session, wire.Desktop{State: wire.DeskPaused, Now: why, Asks: asks, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
+		a.showLocked(t.session, wire.Desktop{State: wire.DeskPaused, Now: why, Asks: asks, Wait: t.wait, Program: t.program.Name, Task: t.goal, Until: t.until.UnixMilli()}, nil)
 	}
 }
 
@@ -1693,7 +1709,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		}
 		if shown != h.State {
 			shown = h.State
-			t.still, t.taken = time.Now(), paused(h)
+			t.still, t.taken, t.wait = time.Now(), paused(h), a.desks.waitsAnew()
 			t.unsay()
 		}
 		a.showTask(t, state, "", nil)

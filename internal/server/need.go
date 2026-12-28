@@ -59,7 +59,10 @@ func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
 			if h := s.hushed[x.ID]; h != nil && !h.over && h.by == s.computers[x.Computer] {
 				quiet = *h
 			}
-			x.Need = need(*x, screens[x.ID], quiet, x.Ended != 0 && s.untold[x.ID] == x.Ended, leads[x.ID])
+			x.Need = need(*x, screens[x.ID].seq, quiet, x.Ended != 0 && s.untold[x.ID] == x.Ended, leads[x.ID])
+			if n := x.Need; n != nil && n.Kind == wire.NeedAsk && n.Seq == screens[x.ID].seq { // else a question came later
+				n.Wait = screens[x.ID].wait
+			}
 			if y := s.stalled[x.ID]; y != nil && y.at.Long() && !x.Archived && !x.Parked && x.Limit == nil {
 				x.Need = y.need(x.Need)
 			}

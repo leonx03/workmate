@@ -248,8 +248,7 @@ func Used() time.Time {
 	if ok, _, _ := lastInput.Call(uintptr(unsafe.Pointer(&in))); ok == 0 {
 		return time.Time{}
 	}
-	ago := int32(uint32(windows.DurationSinceBoot()/time.Millisecond) - in.at) // both start again after 49 days
-	return time.Now().Add(-time.Duration(max(ago, 0)) * time.Millisecond)
+	return time.Now().Add(-since(uint32(windows.DurationSinceBoot()/time.Millisecond), in.at))
 }
 
 // Raise brings a program to the front.
