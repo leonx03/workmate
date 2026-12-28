@@ -13,6 +13,7 @@
 // one by one and without a pause.
 // "the summary takes <n>s", anywhere in the conversation, lets the next ones take that long.
 // "agent with: <model> <message>" gives the message to a subagent with that model.
+// "page: <address>" reads a web page.
 // "agent: <name> <message>" gives the message to a subagent.
 // "together: <one> also: <other>" gives each of them to a subagent of its own, at
 // the same time. "part 1" is what the first one is for.
@@ -203,6 +204,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if c, ok := strings.CutPrefix(last, "agent: "); ok {
 		name, prompt, _ := strings.Cut(c, " ")
 		return "I will ask a subagent.", "Agent", map[string]any{"subagent_type": name, "description": "do a part", "prompt": prompt}
+	}
+	if u, ok := strings.CutPrefix(last, "page: "); ok {
+		return "I will read that page.", "WebFetch", map[string]any{"url": u, "prompt": "What is this page about?"}
 	}
 	if last == "push" {
 		return "I will push that.", "mcp__workmate__push", map[string]any{}

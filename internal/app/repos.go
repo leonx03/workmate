@@ -439,15 +439,15 @@ func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 	if len(w.Copies) > 0 {
 		return true
 	}
-	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.Config().Folders, w) != nil && !git.Inside(ctx, c.Folder)
+	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.rules(w), w) != nil && !git.Inside(ctx, c.Folder)
 }
 
 // copyRepos gives a session its own copy of each linked repository, in dir.
 // What it has already stays as it is, and one that was linked later is added.
 // The function copy makes one, and returns the commit it begins at.
 func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name string) string, there func(dir string) bool, copy func(clone, dir string) (string, error)) error {
-	list := a.Config().Folders
 	w := a.works.get(c.Session)
+	list := a.rules(w)
 	known := w.Copies
 	want := slices.Clone(known)
 	if f := reposFor(list, w); f != nil {
