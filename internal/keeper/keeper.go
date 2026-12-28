@@ -84,6 +84,7 @@ var (
 	writing  = time.Minute      // the app, to write something down
 	pause    = 2 * time.Second  // between two tries
 	retry    = time.Minute      // the same, while it holds a key and the app is gone
+	behind   = time.Hour        // a list of a service, at most, after a key was made
 )
 
 // Main is the whole program. It takes no arguments, because others can see those. The app
@@ -142,6 +143,7 @@ type keeper struct {
 	value   talk.Secret
 	item    string // where value surely is
 	made    string // the number of the key that this very keeper made
+	seen    bool   // a list had the new key
 	rolled  bool   // the service gave the old key another value, instead of making one
 	note    talk.Note
 	left    bool
@@ -174,6 +176,7 @@ func (k *keeper) take(t talk.Task) bool {
 		ok = ok && known && manager && t.Made.IsZero() != card.Hand
 	case talk.Mend:
 		ok = ok && rightNote(t.Note) && t.Note.Step <= 6 && (known || t.Card == "" && t.Note.Step == 1) && (manager || t.Manager.IsZero())
+		ok = ok && (t.Note.Step < 3 || card.Hand || !t.Note.Asked.IsZero())
 	case talk.Revoke:
 		ok = ok && known && rightNote(t.Note) && manager
 		if card.Hand {

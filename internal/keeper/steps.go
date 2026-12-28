@@ -279,6 +279,7 @@ func (k *keeper) list() error {
 // time.
 func (k *keeper) makeNew() talk.Reason {
 	for {
+		k.note.Asked = time.Now().UTC().Truncate(time.Second)
 		if why := k.about(3); why != "" {
 			return why
 		}
@@ -291,7 +292,9 @@ func (k *keeper) makeNew() talk.Reason {
 		k.hide(value)
 		k.value = value
 		k.rolled = number != "" && number == k.note.Old.Number
-		if number != "" && number != k.note.Old.Number && number == k.clean(number) {
+		// A number that was there before is not of a key that this task made.
+		before := slices.ContainsFunc(k.keys, func(key talk.Key) bool { return key.Number == number })
+		if number != "" && !before && number != k.note.Old.Number && number == k.clean(number) {
 			k.made, k.note.New = number, number
 		}
 		if k.has() {
@@ -353,24 +356,36 @@ func (k *keeper) isMine(key talk.Key) bool {
 	return key.Number != k.note.Old.Number && (key.Name == k.note.Name || key.Number == k.made)
 }
 
-// revokeNew takes back what this task made at the service, and sees that it is gone.
+// revokeNew takes back what this task made at the service. A list can be behind, so one
+// without the new key only counts if an earlier one had it, or long after step 3. A number
+// that this very keeper got is revoked, also if no list has it yet.
 func (k *keeper) revokeNew() error {
-	var err error
+	_, err := k.lookForNew() // before it goes: only then can it be seen to go
 	for i := range tries + 1 {
 		if i > 1 {
 			time.Sleep(pause)
 		}
+		numbers := map[string]bool{}
+		if k.made != "" {
+			numbers[k.made] = true
+		}
+		for _, key := range k.keys {
+			if k.isMine(key) {
+				k.seen, numbers[key.Number] = true, true
+			}
+		}
+		for number := range numbers {
+			safely(func(ctx context.Context) error { return k.service.Revoke(ctx, k.manager, number) })
+		}
 		if err = k.list(); err != nil {
 			continue
 		}
-		if !slices.ContainsFunc(k.keys, k.isNew) {
+		if slices.ContainsFunc(k.keys, k.isNew) {
+			err = errStays
+		} else if k.seen || time.Since(k.note.Asked) > behind {
 			return nil
-		}
-		err = errStays
-		for _, key := range k.keys {
-			if k.isMine(key) {
-				safely(func(ctx context.Context) error { return k.service.Revoke(ctx, k.manager, key.Number) })
-			}
+		} else {
+			err = errBehind
 		}
 	}
 	return err
@@ -614,7 +629,7 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 }
 
 // goneByHand is step 8 where a person revokes the old key. Only with that key can the
-// keeper see that it is gone.
+// keeper see that it is gone: it sees it work, waits for the person, and tries again.
 func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 	k.step(8)
 	if err := k.findSaved(); err != nil {
@@ -633,20 +648,32 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 	if err != nil {
 		return laid.NotChecked, vaultReason(err)
 	}
-	switch err := safely(func(ctx context.Context) error { return k.service.Try(ctx, old) }); {
-	case err == nil:
-		return stoppedAt(8, talk.OldKeyStays)
-	case errors.Is(err, ErrRefuses):
-		return laid.Revoked, ""
-	default:
-		return laid.NotChecked, serviceReason(err)
+	// Only a value that was seen to work can be seen to go. One that is refused at once can
+	// be a wrong one, while the old key still works.
+	try := func(ctx context.Context) error { return k.service.Try(ctx, old) }
+	err = safely(try)
+	if errors.Is(err, ErrRefuses) {
+		return laid.NotChecked, talk.OldKeyUnknown
 	}
+	for err == nil {
+		n := k.say(talk.Say{Say: talk.Ask, Step: 8, Why: talk.OldKeyStays})
+		_, why := k.wait(n, patience, isAgain)
+		// Also without an answer: the person may have revoked it meanwhile.
+		if err = safely(try); err == nil && why != "" {
+			return stoppedAt(8, talk.OldKeyStays)
+		}
+	}
+	if errors.Is(err, ErrRefuses) {
+		return laid.Revoked, ""
+	}
+	return laid.NotChecked, serviceReason(err)
 }
 
 var (
 	errDiffers = errors.New("another value came back")
 	errShape   = errors.New("this cannot be right")
 	errStays   = errors.New("it is still there")
+	errBehind  = errors.New("nobody saw it yet, so nobody knows that it is gone")
 	errPanic   = errors.New("a card or a vault failed")
 )
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/leonx03/workmate/internal/laid"
 )
@@ -49,7 +50,7 @@ const (
 	Start = "start" // first of all, with a Task
 	Go    = "go"    // the answer to About: it is written down
 	Pick  = "pick"  // the answer to Keys, or to an Ask that shows keys: the Number of one
-	Again = "again" // the answer to Ask: try that step once more
+	Again = "again" // the answer to Ask: try that step once more, or look again whether the old key is gone
 	Drop  = "drop"  // the answer to an Ask that Holds, and only from a person: throw the new key away
 	Stop  = "stop"  // at any time. While the keeper has the only copy of a new key, it does not end
 )
@@ -113,6 +114,8 @@ type Note struct {
 	Name string `json:"name"`          // of the new key at the service and of its item. Only this task has it
 	Old  Key    `json:"old,omitzero"`  // the key to replace
 	New  string `json:"new,omitempty"` // the number of the new key, once it is known
+
+	Asked time.Time `json:"asked,omitzero"` // when step 3 began. A list of the service can be behind
 }
 
 // What the keeper can say.
@@ -151,6 +154,7 @@ const (
 	KeyLost        Reason = "the new key was made, but it did not arrive"
 	NewKeyFails    Reason = "the new key does not work"
 	OldKeyStays    Reason = "the old key is still there"
+	OldKeyUnknown  Reason = "what was given as the old key does not work, so nobody saw that key go"
 	OldKeyDiffers  Reason = "the old key is not the one that the person saw"
 	NoManager      Reason = "the key that may make keys is needed"
 	VaultAway      Reason = "the vault cannot be reached"

@@ -53,6 +53,9 @@ func TestMain(m *testing.M) {
 	}
 	trust(cert)
 	pause, retry, patience, writing = 5*time.Millisecond, 30*time.Millisecond, 20*time.Second, 20*time.Second
+	if os.Getenv("KEEPER_LATER") != "" {
+		behind = 0
+	}
 	if os.Getenv("KEEPER_HURRY") != "" {
 		patience, writing = 150*time.Millisecond, 150*time.Millisecond
 	}
@@ -193,6 +196,7 @@ const (
 	killAfter fault = "crash after"  // and after
 	empty     fault = "empty answer" // it was done, and the answer has nothing in it
 	other     fault = "other value"  // another value comes back
+	theirs    fault = "their number" // a key is made, and the answer has the number of another one
 )
 
 type held struct {
@@ -293,6 +297,8 @@ func (w *world) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		answer = message{}
 	case other:
 		answer.Value = "another"
+	case theirs:
+		answer.Number = "k2"
 	}
 	if status != 200 {
 		fail(status)
@@ -566,6 +572,11 @@ func (w *world) settle(what string, r *run) {
 	m := w.keep(mend(r.note), obey)
 	w.sound(what+", and then mended", m)
 	if m.end != nil && m.end.Left {
+		// It did not see the new key. Long after step 3 that is enough.
+		m = w.keep(mend(m.note), obey, "KEEPER_LATER=1")
+		w.sound(what+", and then mended later", m)
+	}
+	if m.end != nil && m.end.Left {
 		w.t.Errorf("%s: after mending something is left: %s", what, m.raw.String())
 	}
 }
@@ -691,12 +702,103 @@ func TestALateKeyIsNotMadeTwice(t *testing.T) {
 				t.Errorf("it asked for a key %d times, and ended with %+v", n, r.end)
 			}
 			w.sound("late", r)
+			w.heal()
+			w.stillLate("late", r)
 			w.late = false
 			w.settle("late", r)
 			if w.works(newKey) {
 				t.Error("the late key still works")
 			}
 		})
+	}
+}
+
+// stillLate mends while the list does not have the new key yet: that says nothing.
+func (w *world) stillLate(what string, r *run) {
+	w.t.Helper()
+	m := w.keep(mend(r.note), obey)
+	w.sound(what+", mended too early", m)
+	if m.end == nil || !m.end.Left {
+		w.t.Errorf("%s: a list that is behind counts as proof: %+v", what, m.end)
+	}
+}
+
+func TestAListThatIsBehind(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{false, true} {
+		beside(t, fmt.Sprintf("the new key fails, app gone %v", gone), func(t *testing.T) {
+			w := newWorld(t)
+			w.late = true
+			w.fault = func(_ int, op string) fault {
+				if op == "try" {
+					return refuses
+				}
+				return fine
+			}
+			r := w.keep(change(), func(r *run, s talk.Say) {
+				if r.gone = r.gone || gone && s.Say == talk.Ask; r.gone {
+					r.in.Close()
+					return
+				}
+				obey(r, s)
+			})
+			w.sound("behind", r)
+			if w.works(newKey) || slices.ContainsFunc(w.revoked, func(n string) bool { return n != "n1" }) {
+				t.Errorf("the new key works %v, and revoked were %v", w.works(newKey), w.revoked)
+			}
+			if !gone && (r.end == nil || !r.end.Left) {
+				t.Errorf("nobody saw that it is gone: %+v", r.end)
+			}
+			w.heal()
+			w.stillLate("behind", r)
+			w.settle("behind", r)
+			if w.saved() {
+				t.Error("the item is still there")
+			}
+		})
+	}
+	for _, f := range []fault{killAfter, lost} {
+		beside(t, "step 3, "+string(f), func(t *testing.T) {
+			w := newWorld(t)
+			w.late = true
+			w.fault = func(_ int, op string) fault {
+				if op == "make" {
+					return f
+				}
+				return fine
+			}
+			r := w.keep(change(), obey)
+			w.sound("behind", r)
+			w.heal()
+			w.stillLate("behind", r)
+			w.late = false
+			m := w.keep(mend(r.note), obey)
+			w.sound("behind", m)
+			if m.end == nil || m.end.Left || m.end.Why != talk.KeyLost || w.works(newKey) {
+				t.Errorf("once it is in the list it goes: %+v", m.end)
+			}
+		})
+	}
+}
+
+// A service that answers with the number of a key that was there before does not get that
+// one revoked.
+func TestANumberOfAnotherKey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.fault = func(_ int, op string) fault {
+		switch op {
+		case "make":
+			return theirs
+		case "try":
+			return refuses
+		}
+		return fine
+	}
+	r := w.keep(change(), obey)
+	w.sound("their number", r)
+	if slices.Contains(w.revoked, "k2") || w.works(newKey) {
+		t.Errorf("revoked were %v: %+v", w.revoked, r.end)
 	}
 }
 
@@ -1107,16 +1209,49 @@ func TestAKeyMadeByHand(t *testing.T) {
 	if r = w.keep(gone(note, talk.Source{}), obey); r.end.End != laid.NotChecked {
 		t.Errorf("without the old key: %+v", r.end)
 	}
-	if r = w.keep(gone(note, typed), obey); r.end.End != stopped || r.end.Why != talk.OldKeyStays {
-		t.Errorf("before the person revoked it: %+v", r.end)
-	}
-	w.mu.Lock()
-	w.keys[0].dead = true
-	w.mu.Unlock()
-	for _, old := range []talk.Source{typed, {Item: "old"}} {
-		if r = w.keep(gone(note, old), obey); r.end.End != laid.Revoked {
-			t.Errorf("after that: %+v", r.end)
+	// The person hears that the old key still works, does something, and says again.
+	waits := 0
+	after := func(do func(n int) bool) func(*run, talk.Say) {
+		waits = 0
+		return func(r *run, s talk.Say) {
+			if s.Say != talk.Ask {
+				obey(r, s)
+				return
+			}
+			if s.Why != talk.OldKeyStays || s.Ask != 0 || s.Holds {
+				t.Errorf("it asks %+v", s)
+			}
+			o := talk.Order{Do: talk.Stop}
+			if waits++; do(waits) {
+				o = talk.Order{Do: talk.Again, To: s.N}
+			}
+			r.send(o)
 		}
+	}
+	dies := func(dead bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.keys[0].dead = dead
+	}
+	if r = w.keep(gone(note, typed), after(func(n int) bool { return n < 4 })); r.end.End != stopped || waits != 4 {
+		t.Errorf("the person never revoked it: %+v after %d", r.end, waits)
+	}
+	for _, old := range []talk.Source{typed, {Item: "old"}} {
+		for _, says := range []bool{true, false} { // or stops, after it was revoked
+			if r = w.keep(gone(note, old), after(func(int) bool { dies(true); return says })); r.end.End != laid.Revoked || waits != 1 {
+				t.Errorf("seen to work, and then gone: %+v after %d", r.end, waits)
+			}
+			dies(false)
+		}
+	}
+	// A value that never worked says nothing about the old key.
+	wrong := talk.Source{Typed: talk.NewSecret(oldKey[1:])}
+	if r = w.keep(gone(note, wrong), obey); r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown || !w.works(oldKey) {
+		t.Errorf("a wrong old key: %+v", r.end)
+	}
+	dies(true)
+	if r = w.keep(gone(note, typed), obey); r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown {
+		t.Errorf("gone before the keeper saw it: %+v", r.end)
 	}
 	if len(w.revoked) > 0 {
 		t.Errorf("it revoked %v", w.revoked)
@@ -1203,7 +1338,7 @@ func TestMendingWithoutTheManagerKey(t *testing.T) {
 func TestMendingLeavesOtherKeysAlone(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	note := &talk.Note{Step: 3, Name: newName(), Old: talk.Key{Number: "k1"}, New: "k2"}
+	note := &talk.Note{Step: 3, Name: newName(), Old: talk.Key{Number: "k1"}, New: "k2", Asked: time.Now()}
 	r := w.keep(mend(note), obey)
 	if len(w.revoked) > 0 || r.end == nil || !r.end.Left {
 		t.Errorf("revoked %v: %+v", w.revoked, r.end)
@@ -1215,7 +1350,7 @@ func TestOrdersThatDoNotFit(t *testing.T) {
 	w := newWorld(t)
 	name := newName()
 	note := func() *talk.Note {
-		return &talk.Note{Step: 4, Name: name, Old: talk.Key{Number: "k1", Name: "shop", Made: "2026-01-02"}, New: "n1"}
+		return &talk.Note{Step: 4, Name: name, Old: talk.Key{Number: "k1", Name: "shop", Made: "2026-01-02"}, New: "n1", Asked: time.Now()}
 	}
 	with := func(t talk.Task, f func(*talk.Task)) *talk.Task { f(&t); return &t }
 	typed := talk.NewSecret(oldKey)
@@ -1237,6 +1372,7 @@ func TestOrdersThatDoNotFit(t *testing.T) {
 		"mending another name":      with(mend(note()), func(t *talk.Task) { t.Note.Name = "shop" }),
 		"mending a longer name":     with(mend(note()), func(t *talk.Task) { t.Note.Name += "\nshop" }),
 		"mending step 8":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 8 }),
+		"mending without a time":    with(mend(note()), func(t *talk.Task) { t.Note.Asked = time.Time{} }),
 		"mending the old key":       with(mend(note()), func(t *talk.Task) { t.Note.New = "k1" }),
 		"revoking without a yes":    with(revoke(note()), func(t *talk.Task) { t.Yes = nil }),
 		"revoking with an empty":    with(revoke(note()), func(t *talk.Task) { t.Yes, t.Note.Old = &talk.Key{}, talk.Key{} }),
