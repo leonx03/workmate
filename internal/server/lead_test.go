@@ -635,7 +635,7 @@ func TestALeadStartsAnOlderModel(t *testing.T) {
 		{name: "never on one account", levels: map[string]string{"d": wire.No}, account: "c"},
 		{name: "one account asks first", levels: map[string]string{"d": wire.Asks}, account: "c"},
 		{name: "every account asks first", levels: map[string]string{"c": wire.Asks, "d": wire.Asks}, account: "d"}, // the app asks before it begins
-		{name: "never", levels: map[string]string{"c": wire.No, "d": wire.No}, account: "no account that may work in that folder"},
+		{name: "never", levels: map[string]string{"c": wire.No, "d": wire.No}, account: "the model " + old + " may not work in that folder, and nothing started."},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			n, pc := manySeats(t)
@@ -2589,5 +2589,171 @@ func TestLeftOutIsReported(t *testing.T) {
 		if got := reportOf(me, r).Text; !strings.Contains(got, "- Bash: make secret\n- Bash: make hidden") {
 			t.Errorf("on an own model it hears %s", got)
 		}
+	}
+}
+
+// keep keeps a folder for some models, as the window does. By account, their full names.
+func (n *net) keep(pc, folder string, may map[string][]string, level string) {
+	n.t.Helper()
+	l := n.srv.linkOf(pc)
+	n.srv.mu.Lock()
+	defer n.srv.mu.Unlock()
+	ids := []string{}
+	for _, a := range l.hello.Accounts {
+		ids = append(ids, a.ID)
+	}
+	list, err := rights.Choose(l.hello.Rights, folder, ids, may, false)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	now := l.hello.Rights
+	for _, c := range list {
+		if c.Model != "" && c.To == wire.Yes {
+			c.To = level
+		}
+		if now, _, err = rights.Apply(now, c); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+	l.hello.Rights = now
+}
+
+func (n *net) lineOf(boss, folder string) string {
+	n.t.Helper()
+	look, why := n.ask(wire.Lead{Session: boss, Do: "look"})
+	for _, line := range strings.Split(look.Text, "\n") {
+		if strings.HasPrefix(line, "- "+folder+" (") {
+			return line
+		}
+	}
+	n.t.Fatalf("no line for %s: %s %s", folder, look.Text, why)
+	return ""
+}
+
+// The line of a folder names the models by the names of the list, and only if there is a
+// rule for single ones.
+func TestALeadSeesWhichModelsMayWork(t *testing.T) {
+	const old = "claude-opus-4-6"
+	n, pc := leadNet(t)
+	n.withOlder(pc)
+	n.look(pc, "c", func(a *wire.Account) {
+		a.Models = slices.Clone(a.Models)
+		a.Models[0].Real = "big-1"
+	})
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	if got := n.lineOf(boss, "/w/a"); got != "- /w/a (direct, sandbox): Seat, Second, Home" {
+		t.Errorf("without a rule: %s", got)
+	}
+	set := func(changes ...wire.Change) {
+		l := n.srv.linkOf(pc)
+		n.srv.mu.Lock()
+		defer n.srv.mu.Unlock()
+		for _, c := range changes {
+			c.Folder, c.What = "/w/a", wire.Who
+			next, _, err := rights.Apply(l.hello.Rights, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.hello.Rights = next
+		}
+	}
+	set(wire.Change{Account: "c", Model: "small", To: wire.No}, wire.Change{Account: "d", Model: old, To: wire.Asks}, wire.Change{Account: "d", Model: "gone", To: wire.No})
+	if got := n.lineOf(boss, "/w/a"); got != "- /w/a (direct, sandbox): Seat, Second, Home; never: Seat with small; asks first: Second with "+old {
+		t.Errorf("rules for single models: %s", got)
+	}
+	set(wire.Change{Account: "d", To: wire.No}, wire.Change{Account: "d", Model: "big", To: wire.Yes})
+	if got := n.lineOf(boss, "/w/a"); !strings.HasSuffix(got, "; Second only with: big, "+old+" (asks first); never: Seat with small") {
+		t.Errorf("an account with only some: %s", got)
+	}
+	n.keep(pc, "/w/a", map[string][]string{"c": {"big-1", old}, "d": {"gone"}}, wire.Yes)
+	if got := n.lineOf(boss, "/w/a"); !strings.HasSuffix(got, ": Seat, Second; only these models: big, "+old+", gone (its account does not have it now)") {
+		t.Errorf("only these: %s", got)
+	}
+	if got := n.lineOf(boss, "/w"); strings.Contains(got, "models") {
+		t.Errorf("another folder: %s", got)
+	}
+}
+
+// Who names a model that may not work in a folder hears that before anything starts, and
+// which ones the rules leave. One with a tick starts, also an older one.
+func TestALeadHearsWhichModelsMayWork(t *testing.T) {
+	const old = "claude-opus-4-6"
+	n, pc := leadNet(t)
+	n.withOlder(pc)
+	both := map[string][]string{"c": {"big", old}, "d": {old}}
+	n.keep(pc, "/w", both, wire.Yes)
+	n.keep(pc, "/w/a", map[string][]string{"c": {old}}, wire.Asks)
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	was := len(n.srv.store.List())
+	const user = " Only the user can change that."
+	for name, x := range map[string]struct {
+		q    wire.Lead
+		want string
+	}{
+		"a model without a tick":       {wire.Lead{Model: "small"}, "the model small may not work in that folder, and nothing started. The rules there leave these models: big, " + old + "." + user},
+		"an own model":                 {wire.Lead{Model: "qwen"}, "the account Home with the model qwen may not work in that folder, and nothing started. The rules there leave these models: big, " + old + "." + user},
+		"a manager":                    {wire.Lead{Do: "manage", Model: "small", OK: true}, "the model small may not work"},
+		"its own model, deeper":        {wire.Lead{Folder: "/w/a"}, "the account Seat with the model big may not work in that folder, and nothing started. The rules there leave these models: " + old + " (asks first)." + user},
+		"one that may, but not itself": {wire.Lead{Folder: "/w/a", Model: old}, "the account Seat with the model big may not work"},
+		"where its account never may":  {wire.Lead{Folder: "/w/secret", Model: "small"}, errNotUnder.Error()},
+		"above it":                     {wire.Lead{Folder: "/", Model: "small"}, errNotUnder.Error()},
+	} {
+		x.q.Session, x.q.Do, x.q.Text = boss, cmp.Or(x.q.Do, "start"), "x"
+		if got, why := n.ask(x.q); !strings.HasPrefix(why, x.want) || got.Text != "" {
+			t.Errorf("%s: %+v %q", name, got, why)
+		}
+	}
+	if got := len(n.srv.store.List()); got != was {
+		t.Errorf("%d sessions, and there were %d", got, was)
+	}
+	for _, model := range []string{old, ""} {
+		got, why := n.ask(wire.Lead{Session: boss, Do: "start", Model: model, Text: "x"})
+		if why != "" {
+			t.Fatalf("%q: %s", model, why)
+		}
+		if y := n.started(got); y.Model != cmp.Or(model, "big") {
+			t.Errorf("%q: %+v", model, y)
+		}
+	}
+
+	// A session whose model loses its tick gets no message any more.
+	kid := n.begin(pc, "/w", "c", old, "")
+	n.finish(kid, "done")
+	n.keep(pc, "/w", map[string][]string{"c": {"big"}}, wire.Yes)
+	at := n.last(kid).Seq
+	_, why := n.ask(wire.Lead{Session: boss, Do: "send", To: kid, Text: "more"})
+	if want := "the account Seat with the model " + old + " may not work in that folder, and nothing was sent. The rules there leave these models: big." + user; why != want || n.last(kid).Seq != at {
+		t.Errorf("a message: %q", why)
+	}
+}
+
+// Without a name for a model only the app knows which one it would be, so it decides. This
+// server only refuses if the account may not work there with any.
+func TestAStartWithoutAModelIsForTheApp(t *testing.T) {
+	n, pc := leadNet(t)
+	start := func(account string) int {
+		return n.do("phone", "", "POST", "/api/sessions", map[string]string{"computer": pc, "folder": "/w", "account": account, "place": wire.Direct, "text": "go"})
+	}
+	boss := n.begin(pc, "/w", "c", "", wire.Coordinator)
+	n.keep(pc, "/w", map[string][]string{"c": {"big"}}, wire.Yes)
+	if got := start("c"); got != 200 {
+		t.Errorf("one that perhaps may: %d", got)
+	}
+	was := len(n.srv.store.List())
+	for account, want := range map[string]int{"d": 400, "o": 400} {
+		if got := start(account); got != want {
+			t.Errorf("%s has no model there: %d", account, got)
+		}
+	}
+	// Automatic never takes one of which that is not known.
+	if got := start(auto + wire.Claude); got != 400 {
+		t.Errorf("Automatic: %d", got)
+	}
+	// Whether this one may lead there is not known either, so it does not.
+	if _, why := n.ask(wire.Lead{Session: boss, Do: "start", Text: "x"}); why != errNoName.Error() {
+		t.Errorf("a lead without a name for its model: %q", why)
+	}
+	if got := len(n.srv.store.List()); got != was {
+		t.Errorf("%d sessions, and there were %d", got, was)
 	}
 }

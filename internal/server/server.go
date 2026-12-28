@@ -77,6 +77,8 @@ type Server struct {
 	leads    sync.Mutex        // held while a session gives work to another
 	unsaid   map[string]bool   // private sessions whose last question did not say that an outside model hears it; needs leads
 	reports  sync.Mutex        // held while one hears that work has ended
+	picking  sync.Mutex        // held while a device keeps a folder for some models
+	picked   picked            // the last of those choices; needs picking
 	choosing sync.Mutex        // held from the choice of an account until the store has the message; taken after leads and reports, never before
 	held     []ending          // that wait until an account has room; needs reports
 	stalled  map[string]*stall // the sessions that lead for which something waits like that; needs mu
@@ -256,6 +258,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/looked", s.computer(s.looked))
 	s.mux.HandleFunc("POST /api/app/memory", s.computer(s.memory))
 	s.mux.HandleFunc("POST /api/folders", s.viewer(s.narrow))
+	s.mux.HandleFunc("POST /api/folders/models", s.viewer(s.chooseModels))
 	s.mux.HandleFunc("POST /api/app/folders", s.computer(s.folders))
 	s.mux.HandleFunc("POST /api/app/missing", s.computer(s.missing))
 	s.mux.HandleFunc("POST /api/app/left", s.computer(s.leftOver))
@@ -1225,6 +1228,11 @@ func (s *Server) Devices() []wire.Device { return s.devices.list() }
 // ---- What the app asks ----
 
 func (l *link) send(c wire.Command) {
+	select {
+	case <-l.stop: // it missed one, and nothing may arrive in front of that
+		return
+	default:
+	}
 	select {
 	case l.out <- c:
 	default: // it does not take anything any more; let it connect again
