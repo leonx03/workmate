@@ -1249,7 +1249,7 @@ function leaving(id) {
   const log = $('log'); if (!log) return;
   const at = e => e.getBoundingClientRect(), top = at(log).top, seen = [...log.children].find(e => e.checkVisibility() && at(e).bottom > top);
   let e = seen?.matches('.run') ? seen.nextSibling : seen; while (e && !e.at) e = e.previousSibling;
-  leftAt.set(id, {end: atEnd(log) || !e, seq: e?.at, top: seen && at(seen).top - top, card: !!document.activeElement?.closest('#log')});
+  leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(seen).top - top, card: !!document.activeElement?.closest('#log')});
 }
 // land goes there, and puts the focus on what led to the other session.
 async function land(mine, from) {
@@ -1886,9 +1886,13 @@ const tellDesk = (id, what) => e => attempt(() => call('POST', APP && what === '
 // deskAsks says that its desktop waits for a person. That is as good as a question.
 const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state);
 const deskFull = () => document.body.classList.contains('desk');
+// The browser says only later that it left the whole screen. By then a person can have opened
+// it again, and what the page left itself may not close that.
+let leavesFull = false;
+function leaveFull() { if (document.fullscreenElement) { leavesFull = true; document.exitFullscreen().catch(() => { leavesFull = false }) } }
 function fullDesk(on) {
   if (on && !APP) $('main').requestFullscreen?.().catch(() => {}); // a phone gives the whole screen, if its browser can
-  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (!on) leaveFull();
   if (on) go(view + '?desk'); else go(view, true);
 }
 // deskBar stays in sight, wherever a person is in the conversation.
@@ -2174,14 +2178,15 @@ async function toWait() {
 }
 // openLog makes the place for the steps of a session, or of one subagent in it.
 function openLog(id, of = '') {
-  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { if (high) end = log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80; if (log.scrollTop < 400) older() }});
+  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atLast(); if (log.scrollTop < 400) older() }});
   // Who reads the end keeps seeing it when the head or the keyboard takes room.
   // The event of a scroll can come after that room was taken: so it counts with the
-  // height from before, and not at all until there is one.
+  // height from before, and not at all until there is one. So does who leaves just then.
   let end = true, high = 0;
+  const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
   new ResizeObserver(() => { high = log.clientHeight; if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -4179,14 +4184,14 @@ const showPage = f => go(pageAt(f, false)), closePage = () => go(view, true);
 function fullPage(full) {
   // A phone gives the whole screen, if its browser can. The app fills its window.
   if (!APP && full) $('pre').requestFullscreen?.().catch(() => {});
-  if (!full && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (!full) leaveFull();
   go(pageAt(shown, full), true);
 }
 const leavePage = () => shown.full ? fullPage(false) : closePage();
 function drawPage(at) {
   const box = $('pre'), [, mode, folder, name] = /^(page|full)\/([^/]*)\/([^/]*)$/.exec(at || '') || [];
   document.body.classList.toggle('pre', !!mode); document.body.classList.toggle('full', mode === 'full'); box.hidden = !mode;
-  if (!mode) { if (document.fullscreenElement && at !== 'desk') document.exitFullscreen().catch(() => {}); shown = null; box.replaceChildren(); return }
+  if (!mode) { if (at !== 'desk') leaveFull(); shown = null; box.replaceChildren(); return }
   const was = shown; shown = {folder: decodeURIComponent(folder), name: decodeURIComponent(name), full: mode === 'full'};
   const f = fileAt(shown.folder, shown.name), same = was && was.folder === shown.folder && was.name === shown.name; shown.id = f?.id;
   const s = f && state.sessions.find(s => s.id === f.session), asks = view.startsWith('s/') && state.sessions.some(s => s.id === idIn(view) && s.state === 'asking');
@@ -4211,8 +4216,10 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && shown && !document.
 addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && (ses?.gauge?.shut() || goUp())) e.preventDefault() });
 // A page can say this too without a key. All it does is close that page.
 addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
-document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && deskFull()) go(view, true) });
-document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && shown?.full) go(pageAt(shown, false), true) });
+document.addEventListener('fullscreenchange', () => {
+  const own = leavesFull; leavesFull = false; if (own || document.fullscreenElement) return;
+  if (deskFull()) go(view, true); else if (shown?.full) go(pageAt(shown, false), true);
+});
 // The shared files of the folders with sessions: for people here, for sessions through
 // a tool of Workmate.
 function sharedFiles() {
