@@ -246,7 +246,11 @@ var takes = regexp.MustCompile(`the summary takes (\d+)s`)
 func slowly(body []byte) {
 	if all := takes.FindAllSubmatch(body, -1); len(all) > 0 {
 		n, _ := strconv.Atoi(string(all[len(all)-1][1]))
-		time.Sleep(time.Duration(n) * time.Second)
+		if n > 0 {
+			log.Printf("a summary of %d seconds begins, of %d bytes", n, len(body))
+			time.Sleep(time.Duration(n) * time.Second)
+			log.Printf("a summary of %d seconds ends", n)
+		}
 	}
 }
 

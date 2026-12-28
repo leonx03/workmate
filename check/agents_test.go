@@ -36,10 +36,17 @@ func fakeModel(t *testing.T, folder string) string {
 	addr := free.Addr().String()
 	free.Close()
 	model := exec.Command(bin, "-addr", addr, "-dir", folder)
+	var said bytes.Buffer
+	model.Stderr = &said
 	if err := model.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { model.Process.Kill(); model.Wait() })
+	t.Cleanup(func() {
+		model.Process.Kill()
+		if model.Wait(); t.Failed() && said.Len() > 0 {
+			t.Logf("the made-up model: %s", said.Bytes())
+		}
+	})
 	for range 100 {
 		if c, err := net.Dial("tcp", addr); err == nil {
 			c.Close()
