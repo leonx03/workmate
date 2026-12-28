@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"encoding/json"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -233,8 +234,10 @@ func TestUnlinkingGivesNobodyMore(t *testing.T) {
 		}
 		if old == nil {
 			fresh++
-			// What is in it stays unlinked.
-			if back := Open(now, path, s); !Same(back, others(was)) {
+			// What is in it stays unlinked, from then on by itself.
+			want := others(was)
+			alone(want, path)
+			if back := Open(now, path, s); !Same(back, want) {
 				t.Fatalf("%d: linked again it is not as it was\n%s\n%s", i, shown(was), shown(back))
 			}
 		} else if back := Find(Open(now, path, s), path); !old.Local {
@@ -246,6 +249,101 @@ func TestUnlinkingGivesNobodyMore(t *testing.T) {
 	}
 	if fresh < 500 || had < 200 {
 		t.Errorf("it tests too little: %d and %d", fresh, had)
+	}
+}
+
+// Who unlinked a folder: a person did it to that one, or only to the one around it.
+func TestWhoUnlinkedAFolder(t *testing.T) {
+	s := Setting{}
+	at := func(paths ...string) (list []wire.Folder) {
+		for _, p := range paths {
+			list = append(list, work(func(f *wire.Folder) { f.Path, f.Root = p, false }))
+		}
+		return list
+	}
+	local := func(list []wire.Folder, path, to string) []wire.Folder {
+		t.Helper()
+		out, _, err := Apply(list, wire.Change{Folder: path, What: wire.Local, To: to})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Fill(out, s)
+	}
+	unlink := func(list []wire.Folder, paths ...string) []wire.Folder {
+		t.Helper()
+		for _, p := range paths {
+			list = local(list, p, wire.Yes)
+		}
+		return list
+	}
+	const outer, inner, deep = "/w", "/w/a", "/w/a/b"
+	all := at(outer, inner, deep, "/wide")
+	older := unlink(all, outer) // as a version that did not know it kept it
+	for i := range older {
+		older[i].LocalAround = false
+	}
+	only := at(outer, inner)
+	only[0].Local, only[1].OnlyFor = true, "me/shop"
+	none := func(list []wire.Folder, path string) []wire.Folder {
+		t.Helper()
+		out, _, err := Apply(list, wire.Change{Folder: path, What: wire.Link, To: wire.No})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Fill(out, s)
+	}
+	for _, c := range []struct {
+		what   string
+		list   []wire.Folder
+		around []string // unlinked only with the one around it
+		alone  []string // by itself
+	}{
+		{"nothing", all, nil, nil},
+		{"the outer one", unlink(all, outer), []string{inner, deep}, []string{outer}},
+		{"the outer one twice", unlink(all, outer, outer), []string{inner, deep}, []string{outer}},
+		{"the outer one, then the inner one", unlink(all, outer, inner), []string{deep}, []string{outer, inner}},
+		{"the inner one, then the outer one", unlink(all, inner, outer), []string{deep}, []string{outer, inner}},
+		{"linked again around it", local(unlink(all, outer), outer, wire.No), nil, []string{inner, deep}},
+		{"and unlinked once more", unlink(local(unlink(all, outer), outer, wire.No), outer), nil, []string{outer, inner, deep}},
+		{"the middle one linked again", local(unlink(all, outer), inner, wire.No), nil, []string{outer, deep}},
+		{"opened, by another way", Open(unlink(all, outer), outer, s), nil, []string{inner, deep}},
+		{"from before it was known", older, nil, []string{outer, inner, deep}},
+		{"from before, and unlinked again", unlink(older, outer), nil, []string{outer, inner, deep}},
+		{"the rules around it are gone, and those around that are linked", none(unlink(all, inner), inner), nil, []string{deep}},
+		{"the rules around it are gone, and those around that are unlinked", none(unlink(all, outer), inner), []string{deep}, []string{outer}},
+		{"nothing is around it any more", none(unlink(all, outer), outer), nil, []string{inner, deep}},
+		{"open for one repository", unlink(only, outer), nil, []string{outer, inner}},
+		{"unlinked with rules of its own", Shut(unlink(at(outer), outer), inner, s), nil, []string{outer, inner}},
+		{"the same, and it had some", Shut(unlink(all, outer), inner, s), []string{deep}, []string{outer, inner}},
+	} {
+		for _, f := range c.list {
+			around, alone := slices.Contains(c.around, f.Path), slices.Contains(c.alone, f.Path)
+			if f.LocalAround != around || f.Local != (around || alone) {
+				t.Errorf("%s: %s is unlinked %v, only around it %v", c.what, f.Path, f.Local, f.LocalAround)
+			}
+		}
+	}
+
+	// It is something to keep, and no right.
+	a, b := unlink(all, outer), unlink(all, outer, inner)
+	if Same(a, b) || !Same(a, Clone(a)) || !Alike(a, b) || Wider(a, b) || Wider(b, a) || len(Describe(a, b, func(id string) string { return id })) > 0 {
+		t.Error("who did it counts as a right, or is not kept")
+	}
+	if !OnlyWho(a, b) || OnlyWho(a, all) {
+		t.Error("it does not know when nothing else changed")
+	}
+	// Nobody says it in a change, from a phone or in a proposal.
+	var c wire.Change
+	if err := json.Unmarshal([]byte(`{"folder":"/w/a","what":"localAround","to":"yes","localAround":true}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Account = "x"
+	if _, _, err := Apply(b, c); err == nil {
+		t.Error("it can be set")
+	}
+	c.What = wire.Local
+	if now, _, err := Apply(a, c); err != nil || Find(now, inner).LocalAround {
+		t.Errorf("it came along with a change: %v", err)
 	}
 }
 

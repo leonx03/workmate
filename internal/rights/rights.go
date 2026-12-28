@@ -185,6 +185,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			was := *f
 			out = slices.DeleteFunc(out, func(f wire.Folder) bool { return f.Path == c.Folder })
 			up := Around(out, c.Folder)
+			if was.Local && (up == nil || !up.Local) {
+				alone(out, c.Folder)
+			}
 			// Its sessions can then get other repositories, from any folder around it.
 			others := len(was.Repos) > 0 && slices.ContainsFunc(out, func(f wire.Folder) bool { return len(f.Repos) > 0 && Around([]wire.Folder{f}, c.Folder) != nil })
 			return out, up != nil && (others || !covers(was, *up)), nil
@@ -270,6 +273,8 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 		wider = !yes && f.Local
 		if f.Local = yes; yes {
 			shutIn(out, f.Path)
+		} else {
+			alone(out, f.Path)
 		}
 	case wire.Who:
 		old := Clone([]wire.Folder{*f})
@@ -370,9 +375,22 @@ func Lands(list []wire.Folder, repo string) bool {
 	})
 }
 
-// Same reports whether two lists say the same, also about what a person set.
+// Same reports whether two lists say the same, also about what a person set, and which
+// folders are unlinked by themselves.
 func Same(a, b []wire.Folder) bool {
-	return Alike(a, b) && slices.EqualFunc(a, b, func(f, g wire.Folder) bool { return same(f.Set, g.Set) })
+	return Alike(a, b) && slices.EqualFunc(a, b, func(f, g wire.Folder) bool { return f.LocalAround == g.LocalAround && same(f.Set, g.Set) })
+}
+
+// OnlyWho reports whether two lists differ in nothing but in who unlinked a folder: a
+// person, or the one around it. Nobody sees that, and it changes no right.
+func OnlyWho(a, b []wire.Folder) bool {
+	a, b = Clone(a), Clone(b)
+	for _, list := range [][]wire.Folder{a, b} {
+		for i := range list {
+			list[i].LocalAround = false
+		}
+	}
+	return Same(a, b)
 }
 
 // Alike reports whether two lists give the same rights.
@@ -609,11 +627,40 @@ func Local(list []wire.Folder, path string) bool {
 }
 
 // shutIn keeps the folders in a folder away from GitHub as well. Their own rules
-// would let them go on, and whoever unlinks a folder means all that is in it.
+// would let them go on, and whoever unlinks a folder means all that is in it. Those keep
+// that it was done to the one around them. One that is or was for one repository does not:
+// it never opens to more by what happens around it.
 func shutIn(list []wire.Folder, path string) {
-	for i, f := range list {
-		if Around([]wire.Folder{{Path: path}}, f.Path) != nil {
-			list[i].Local = true
+	for i := range list {
+		f := &list[i]
+		if !Within(path, f.Path) {
+			continue
+		}
+		if Within(f.Path, path) { // that folder itself
+			f.LocalAround = false
+		} else if !f.Local {
+			f.LocalAround = f.OnlyFor == ""
+		}
+		f.Local = true
+	}
+}
+
+// alone says of a folder and those in it that whoever is unlinked there is so by itself:
+// the one around them was linked again, and they did not go along.
+func alone(list []wire.Folder, path string) {
+	for i := range list {
+		if Within(path, list[i].Path) {
+			list[i].LocalAround = false
+		}
+	}
+}
+
+// settleWho does that for each folder that has no unlinked one around it any more.
+func settleWho(list []wire.Folder) {
+	for i := range list {
+		if f := &list[i]; f.LocalAround {
+			up := Outer(list, f.Path)
+			f.LocalAround = f.Local && up != nil && up.Local
 		}
 	}
 }
@@ -632,7 +679,7 @@ func Shut(list []wire.Folder, path string, s Setting) []wire.Folder {
 		return list
 	}
 	f := Clone([]wire.Folder{*up})[0]
-	f.Path, f.Root, f.Local, f.Repos, f.Set = path, false, true, nil, nil
+	f.Path, f.Root, f.Local, f.LocalAround, f.Repos, f.Set = path, false, true, false, nil, nil
 	delete(f.Always, "") // that counts in every folder already
 	around := up.Path
 	list = append(list, f)
@@ -658,6 +705,7 @@ func Open(list []wire.Folder, path string, s Setting) []wire.Folder {
 		return list
 	}
 	f.Local = false
+	alone(list, path)
 	return Follow(list, path, s)
 }
 
@@ -670,7 +718,7 @@ func Follow(list []wire.Folder, path string, s Setting) []wire.Folder {
 	}
 	without := slices.DeleteFunc(Clone(list), func(x wire.Folder) bool { return x.Path == path })
 	if fresh := Find(Shut(without, path, s), path); fresh != nil {
-		if fresh.Local = f.Local; Same([]wire.Folder{*fresh}, []wire.Folder{*f}) {
+		if fresh.Local, fresh.LocalAround = f.Local, f.LocalAround; Same([]wire.Folder{*fresh}, []wire.Folder{*f}) {
 			return Fill(without, s)
 		}
 	}
