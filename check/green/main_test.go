@@ -76,7 +76,10 @@ func TestGreenOnlyIfAllPartsAre(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, text, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", ""), "\njobs:\n")
+	head, text, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", ""), "\njobs:\n")
+	if want := "\nconcurrency:\n  group: build-${{ github.event.pull_request.number || github.run_id }}\n  cancel-in-progress: ${{ github.event.action == 'synchronize' }}\n"; !strings.Contains(head, want) {
+		t.Errorf("a run on main could be stopped by another one, without\n%s", want)
+	}
 	jobs, last := map[string]string{}, ""
 	for line := range strings.Lines(text) {
 		if m := regexp.MustCompile(`^  ([a-z-]+):\n$`).FindStringSubmatch(line); m != nil {

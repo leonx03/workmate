@@ -12,6 +12,11 @@ on:
       swaps: {description: "How often another app takes over a session at work in windows-through, for each agent", default: "200"}
 permissions:
   contents: read
+# A newer commit on a pull request stops the run of the one before. All other runs have a
+# group of their own, so nothing ever stops one on main, or lets it wait.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 env:
   # Some tests listen on all addresses. On Windows they skip themselves without
   # this, because there the firewall asks a person about it. Here all must run.
