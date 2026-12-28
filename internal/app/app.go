@@ -210,8 +210,8 @@ func Open(opt Options) (*App, error) {
 	}
 	if a.cfg.Home != home {
 		a.cfg.Home = home
-		if err := a.save(); err != nil {
-			return nil, err
+		if err := a.save(); err != nil { // the next start chooses the same, so this holds nobody up
+			a.journal.write("error: the settings could not be saved: " + err.Error())
 		}
 	}
 	if a.cfg.Key == "" {

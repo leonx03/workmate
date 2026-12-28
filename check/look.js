@@ -884,7 +884,114 @@ const limitRows = d => {
 const heldReports = (held, more) => d => Object.assign(d.state.sessions[2], {role: 'manager', prs: [], state: 'idle', now: ended('Two of the three are at work'), need: {kind: 'stuck', seq: 40, held}, ...more});
 const groupOf = async (p, id, want) => { const g = await p.evaluate(id => group(state.sessions.find(s => s.id === id)), id); if (g !== want) throw new Error(`${id} stands under ${g}, not under ${want}`) };
 
+// An app alone keeps its work on this computer: one computer, no other device, and who
+// sits at its window may do what a phone may.
+const kept = 'C:\\Users\\sam\\AppData\\Roaming\\workmate\\server', keptDeep = 'C:\\Users\\somebody.with.a.long.name\\AppData\\Roaming\\' + 'a-folder-with-a-name-that-is-really-too-long\\'.repeat(3) + 'workmate\\server';
+const onlyHere = (...more) => d => {
+  oneComputer(d); d.state.devices = [{id: 'c1', name: 'desktop', computer: true}];
+  Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: true, window: true}); Object.assign(d.app, {home: 'here', data: kept, again: false, lacks: []});
+  for (const f of more) f(d);
+};
+const empty = d => { d.state.sessions = []; d.state.notes = []; d.app.again = true };
+// A new computer: nobody chose anything. starts says what the app answers to what is pressed there, if that is not simply yes.
+const newHere = (more, starts) => onlyHere(empty, d => {
+  Object.assign(d.state.computers[0], {folders: [], linked: [], rights: []}); d.starts = {data: kept, root: rights[0], ...starts};
+  Object.assign(d.app, {home: 'ask', data: undefined, folders: [], repos: {}, chosen: false, github: false, accounts: [{id: 'default', name: 'Claude', kind: 'claude', signedIn: false, models: [], checked: NOW}]}, more);
+});
+const signedOut = {home: 'here', data: kept, folders: [rights[0]]}, atServer = {home: 'server', server: 'workmate', link: 'connecting'}, longServer = 'a-server-with-a-name-that-is-really-too-long-for-a-small-window.example.ts.net';
+const signedIn = d => { d.app.accounts[0].signedIn = true }, wrongFor = (text, seconds = 40) => ({problem: {text, at: NOW, since: NOW - seconds * 1000}});
+// first holds a page of the first start to its title and its buttons. Nothing stands beside it, and the bar on top does not say the same.
+const first = (title, ...keys) => async p => {
+  await p.getByRole('heading', {name: title, exact: true}).waitFor(); await calm(p);
+  const now = (await p.locator('button:visible').allInnerTexts()).join(', '); if (now !== keys.join(', ')) throw new Error(`the buttons are ${now}`);
+  if (await p.locator('#side:visible, #sub:visible, #threads:visible, #note:visible').count()) throw new Error('something stands beside it');
+};
+const pressedAre = async (p, ...want) => { const now = (await p.evaluate(() => window.pressed || [])).join(', '); if (now !== want.join(', ')) throw new Error('the app was asked: ' + now) };
+const accountStep = (...more) => p => p.evaluate(() => { keep('first', 'account'); draw() }).then(() => first('Who does the work?', ...more)(p));
+// noServer reads all there is on the page, also what is folded.
+const noServer = async (p, but = '') => {
+  await p.evaluate(() => { for (const d of document.querySelectorAll('main details')) d.open = true }); await calm(p);
+  const bad = (await p.evaluate(() => document.body.innerText)).replace(but, '').replace(/· phone$|for-a-phone/gm, '').match(/.{0,40}(\bphones?\b|the server\b|Workmate server|[Mm]y server|Tailscale|another device|other computers|Connecting|undefined|· *·|· *$).{0,40}/m); if (bad) throw new Error('an app alone says: ' + bad[0]);
+};
+// problem is a page with sessions while the data on this computer cannot be used.
+const problem = (text, more) => onlyHere(d => { d.lost = true; d.app.link = 'connecting'; Object.assign(d.app, wrongFor(text)) }, ...more ? [more] : []);
+const mouse = (state, more) => onlyHere(using(state, more), d => Object.assign(d.me, {mayApprove: false, window: undefined}));
+
 const states = {
+  // The first start of an app that can ask: where, the work folder, who does the work, and what is ready then.
+  'start-where': {app: true, both: true, data: newHere(), act: first('Where do you want to work?', 'Work here', 'Use my server')},
+  'start-where-wrong': {app: true, data: newHere({}, {'/app/home': 'a session uses this computer now and could press this itself; stop it first'}), act: async p => { await press('Work here')(p); await p.getByRole('alert').getByText('A session uses this computer now').waitFor() }},
+  'start-folder': {app: true, both: true, data: newHere({home: 'here', data: kept}), act: first('Where is your work?', 'Choose folder', 'Back')},
+  'start-folder-wrong': {app: true, data: newHere({home: 'here', data: kept}, {'/app/folder/root': 'choose a folder in which Workmate itself is not'}), act: async p => { await press('Choose folder')(p); await p.getByRole('alert').getByText('Choose a folder in which').waitFor() }},
+  'start-folder-stays': {app: true, data: newHere({home: 'here', data: kept, again: false}), act: first('Where is your work?', 'Choose folder')},
+  'start-folder-problem': {app: true, data: d => { newHere({home: 'here', data: kept, again: false, link: 'connecting', ...wrongFor('Workmate cannot read what it keeps on this computer (devices.json). Nothing was changed. Settings says where it is.')})(d); d.starts.shut = true }, note: true, act: p => p.locator('#note').getByText('Nothing was changed. It is in ' + kept).waitFor()},
+  'start-account': {app: true, both: true, data: newHere(signedOut), act: accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')},
+  'start-account-busy': {app: true, both: true, data: newHere(signedOut, {'/app/accounts/default/login': 'wait'}), act: async p => { await accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await press('Sign in')(p); await first('Who does the work?', 'Look in your browser…', 'Sign in', 'Fill in', 'Later, in Settings')(p) }},
+  'start-account-wrong': {app: true, both: true, data: newHere(signedOut, {'/app/accounts': 'the sign-in did not finish: the page in the browser was closed before anybody signed in'}), act: async p => { await accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await p.getByRole('button', {name: 'Sign in'}).nth(1).click(); await p.getByRole('alert').getByText('The sign-in did not finish').waitFor(); await pressedAre(p, '/app/accounts openai ChatGPT') }},
+  'start-account-signed': {app: true, both: true, data: d => { newHere(signedOut)(d); signedIn(d) }, act: accountStep('Sign in', 'Fill in', 'Done')},
+  'start-account-missing': {app: true, both: true, data: newHere({...signedOut, lacks: ['claude', 'codex']}), act: async p => { await accountStep('How to install', 'How to install', 'Fill in', 'Later, in Settings', 'Look again')(p); await press('How to install')(p); await calm(p); await pressedAre(p, '/app/install claude') }},
+  'start-account-missing-one': {app: true, data: d => { newHere({...signedOut, lacks: ['codex']})(d); signedIn(d) }, act: accountStep('How to install', 'Fill in', 'Done', 'Look again')},
+  'start-account-missing-still': {app: true, data: newHere({...signedOut, lacks: ['claude', 'codex']}), act: async p => { await accountStep('How to install', 'How to install', 'Fill in', 'Later, in Settings', 'Look again')(p); await press('Look again')(p); await p.getByText('Claude Code and Codex are not found yet.').waitFor() }},
+  'start-account-own': {app: true, data: newHere(signedOut), act: async p => { await accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await press('Fill in')(p); await p.getByRole('textbox', {name: 'Address'}).waitFor(); await goes(p, 'settings', 'Fill in') }},
+  'start-ready': {app: true, both: true, data: d => { newHere(signedOut)(d); signedIn(d); Object.assign(d.state.computers[0], {folders: [root], linked: [root], rights: [rights[0]]}) }, act: async p => { await p.getByText('Until you choose, sessions ask first.').filter({visible: true}).waitFor(); if (await p.getByText('No account yet').count()) throw new Error('there is an account'); await noServer(p) }},
+  'start-ready-no-account': {app: true, both: true, data: d => { newHere(signedOut)(d); Object.assign(d.state.computers[0], {folders: [root], linked: [root], rights: [rights[0]]}) }, act: async p => { await p.getByText('A session needs one.').filter({visible: true}).waitFor(); await noServer(p); await p.locator('.it:visible', {hasText: 'No account yet'}).getByRole('button').click(); await first('Who does the work?', 'Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await press('Later, in Settings')(p); await p.getByText('A session needs one.').filter({visible: true}).waitFor() }},
+  'start-name': {app: true, both: true, data: newHere(), act: async p => { await press('Use my server')(p); await first('Your Workmate server', 'Connect', 'Back')(p); await pressedAre(p) }},
+  'start-name-wrong': {app: true, both: true, data: newHere({}, {'/app/home': 'this is not a server name'}), act: async p => { await press('Use my server')(p); const name = p.getByRole('textbox'); await name.fill('box/x'); await name.press('Enter'); await p.getByRole('alert').getByText('This is not the name of a server.').waitFor(); if (await name.inputValue() !== 'box/x' || !await name.evaluate(e => e === document.activeElement)) throw new Error('what was typed is gone, or its field is left') }},
+  'start-name-long': {app: true, data: newHere({server: longServer}), act: async p => { await press('Use my server')(p); await first('Your Workmate server', 'Connect', 'Back')(p) }},
+  'start-connecting': {app: true, both: true, data: newHere(atServer), act: first('Looking for your server', 'Choose again')},
+  'start-sign-in': {app: true, both: true, data: newHere({...atServer, login: true}), act: first('Sign in to Tailscale', 'Sign in', 'Choose again')},
+  'start-not-found': {app: true, both: true, data: newHere({...atServer, ...wrongFor('The name "workmate" is not found. Check the name of the server in Settings, and the internet connection of this computer.')}), act: async p => { await first('Not found', 'Other name', 'Choose again')(p); if (await p.getByText('in Settings').count()) throw new Error('it sends somebody to Settings, and they are not there yet') }},
+  'start-not-found-long': {app: true, both: true, data: newHere({...atServer, server: longServer, ...wrongFor(`The name "${longServer}" is not found. Check the name of the server in Settings, and the internet connection of this computer.`)}), act: first('Not found', 'Other name', 'Choose again')},
+  'start-no-tailscale': {app: true, data: newHere({...atServer, ...wrongFor('The part of Workmate for Tailscale does not start on this computer.')}), act: first('No connection yet', 'Other name', 'Choose again')},
+  'start-approve': {app: true, both: true, data: newHere({...atServer, link: 'waiting', name: 'the-computer-in-the-study-under-the-stairs-with-the-large-screen'}), act: first('Almost there', 'Choose again')},
+  // From the first question to a session, and to a server and back.
+  'start-walk': {app: true, data: newHere(), act: async p => {
+    await press('Work here')(p); await first('Where is your work?', 'Choose folder', 'Back')(p); await press('Back')(p); await first('Where do you want to work?', 'Work here', 'Use my server')(p);
+    await press('Work here')(p); await press('Choose folder')(p); await first('Who does the work?', 'Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p);
+  }},
+  'start-walk-account': {app: true, data: newHere(signedOut), act: async p => {
+    await accountStep('Sign in', 'Sign in', 'Fill in', 'Later, in Settings')(p); await p.getByRole('button', {name: 'Sign in'}).nth(1).click(); await first('Who does the work?', 'Sign in', 'Fill in', 'Done')(p); await pressedAre(p, '/app/accounts openai ChatGPT');
+    await press('Done')(p); await p.getByText('Until you choose, sessions ask first.').filter({visible: true}).waitFor(); await p.reload(); await p.getByText('Until you choose, sessions ask first.').filter({visible: true}).waitFor(); if (await p.getByText('Who does the work?').count()) throw new Error('it asks for an account each time');
+  }},
+  'start-walk-server': {app: true, data: newHere(), act: async p => {
+    await press('Use my server')(p); await press('Back')(p); await first('Where do you want to work?', 'Work here', 'Use my server')(p); await press('Use my server')(p); await p.getByRole('textbox').fill('box'); await press('Connect')(p); await first('Sign in to Tailscale', 'Sign in', 'Choose again')(p);
+    await press('Choose again')(p); await first('Where do you want to work?', 'Work here', 'Use my server')(p); await pressedAre(p, '/app/home server box', '/app/home ask');
+  }},
+  // A computer that uses a server is the same with an app that can ask and with one that knows nothing of it.
+  'start-with-a-server': {on: 'window', act: async p => {
+    const other = await p.evaluate(() => {
+      const known = app, look = () => ['', 'settings', 'new'].map(v => { view = null; location.hash = '#' + v; draw(); showLink(); return document.body.className + $('body').innerHTML + $('note').innerHTML }), old = look();
+      app = {...known, home: 'server', again: false}; const now = look(); app = known; return old.findIndex((x, i) => x !== now[i]);
+    });
+    if (other >= 0) throw new Error('page ' + other + ' is another one');
+  }},
+  // Settings of an app alone, and beside it those with a server.
+  'alone-settings-empty': {app: true, both: true, at: 'settings', data: onlyHere(empty), act: async p => { await noServer(p, 'Use my server instead'); await account('Where your work is kept')(p); await p.getByRole('button', {name: 'Use my server instead'}).waitFor() }},
+  'alone-settings-sessions': {app: true, both: true, at: 'settings', data: onlyHere(), act: async p => { await noServer(p); await account('Where your work is kept')(p); if (await p.getByRole('button', {name: 'Use my server instead'}).count()) throw new Error('it can leave its work behind') }},
+  'alone-settings-long': {app: true, at: 'settings', data: onlyHere(empty, d => { d.app.data = keptDeep }), act: account('Where your work is kept')},
+  'alone-settings-server': {on: 'window', at: 'settings', data: d => { Object.assign(d.app, {home: 'server', again: false}) }, act: async p => { await p.locator('.it', {has: p.getByRole('textbox', {name: 'Server name'})}).evaluate(e => e.scrollIntoView({block: 'center'})); if (await p.getByText('Where your work is kept').count()) throw new Error('its work is at the server') }},
+  'alone-settings-devices': {app: true, at: 'settings', data: onlyHere(), act: async p => { await p.getByText('computer with agents · this device', {exact: true}).waitFor(); await to('Linked devices')(p) }},
+  'alone-settings-to-server': {app: true, at: 'settings', data: d => { onlyHere(empty)(d); d.starts = {data: kept} }, act: async p => {
+    await press('Use my server instead')(p); await first('Your Workmate server', 'Connect', 'Back')(p); await press('Back')(p); await p.getByRole('button', {name: 'Use my server instead'}).waitFor(); await goes(p, 'settings', 'Back');
+    await press('Use my server instead')(p); await press('Connect')(p); await first('Sign in to Tailscale', 'Sign in', 'Choose again')(p); await pressedAre(p, '/app/home server workmate');
+  }},
+  'alone-pages': {app: true, data: onlyHere(d => { d.state.files = [{id: 'f1', name: 'prices.pdf', folder: 'webshop', size: 81234, at: NOW, by: 'desktop'}] }), act: async p => { for (const v of ['notes', 'note/1', 'new', 'archived', 'diagnostics', 's/s1', 's/s2', '']) { await p.evaluate(v => go(v), v); await calm(p); await noServer(p) } }},
+  // Deleting in the window: with a question, and not while a session could press it.
+  'alone-delete': {app: true, both: true, at: 's/s2', data: onlyHere(), act: async p => {
+    await press('Archive or delete')(p); const asked = new Promise(r => p.once('dialog', d => { r(d.message()); d.dismiss() })); await p.getByRole('dialog').getByRole('button', {name: 'Delete'}).click();
+    if (!/^Delete "Write a file hello.txt"\?[^]*for good/.test(await asked)) throw new Error('it asks: ' + await asked); await noServer(p);
+  }},
+  'alone-delete-mouse': {app: true, at: 's/s2', data: mouse('live'), act: async p => { await press('Archive or delete')(p); const box = p.getByRole('dialog'); if (!await box.getByRole('button', {name: 'Delete'}).isDisabled()) throw new Error('it can be deleted'); await box.getByText('It does not work while a session uses the mouse of this computer').waitFor(); await noServer(p) }},
+  'alone-delete-file': {app: true, at: 'settings', data: onlyHere(d => { d.state.files = [{id: 'f1', name: 'prices.pdf', folder: 'webshop', size: 81234, at: NOW, by: 'desktop'}] }), act: async p => { await to('Shared files')(p); await p.locator('.it', {hasText: 'prices.pdf'}).getByRole('button', {name: 'Delete'}).waitFor() }},
+  'alone-held-ask': {app: true, at: 's/s1', data: mouse('live'), talk: asks(), act: async p => { await p.getByText('Stop that first, or wait until it is done.').waitFor(); if (await p.getByRole('button', {name: 'Approve', exact: true}).count()) throw new Error('the window approves while an agent has the mouse'); await noServer(p) }},
+  ...Object.fromEntries(['live', 'paused', 'stuck', 'review', 'taken'].map(x => ['alone-desk-' + x, {app: true, at: 's/s3', data: mouse(x, x === 'taken' ? {by: 's1', shot: 0} : {}), talk: x === 'taken' ? deskTalk.slice(0, 2) : deskTalk, act: async p => { await p.locator('.desk').waitFor(); await noServer(p); if (await p.getByRole('button', {name: /^(Go on|Skip this step|Take over|Let it try again)$/}).count()) throw new Error('an agent could press it') }}])),
+  // What is wrong with the data, and that it only starts.
+  'alone-starting': {app: true, data: onlyHere(d => { d.lost = true; d.app.link = 'connecting' }), act: p => p.locator('#note').getByText('Starting…', {exact: true}).waitFor()},
+  'alone-taken': {app: true, both: true, data: problem('Another Workmate uses the same data on this computer. Close that one. This one goes on by itself.'), act: p => p.locator('#note').getByText('Another Workmate uses').waitFor()},
+  'alone-unreadable': {app: true, both: true, data: problem('Workmate cannot read what it keeps on this computer (devices.json). Nothing was changed. Settings says where it is.'), act: p => p.locator('#note').getByText('(devices.json)').waitFor()},
+  'alone-full': {app: true, both: true, note: true, data: onlyHere(d => { d.app.link = 'connecting'; Object.assign(d.app, wrongFor('The disk with the data of Workmate is full. Make room. Work that waits goes on by itself.')); Object.assign(d.state.computers[0], {online: false, folders: [], linked: [root, shop, notes], seen: NOW - MIN}) }), act: async p => { await p.locator('#note').getByText('is full').waitFor(); await noServer(p); const says = await p.getByText('not reachable').allTextContents(); if (says.length) throw new Error('it says that this computer is not reachable: ' + says.join(' | ').slice(0, 300)) }},
+  'alone-full-new': {app: true, at: 'new', note: true, data: onlyHere(d => { d.app.link = 'connecting'; Object.assign(d.app, wrongFor('The disk with the data of Workmate is full. Make room. Work that waits goes on by itself.')); Object.assign(d.state.computers[0], {online: false, folders: [], linked: [root, shop, notes], seen: NOW - MIN}) }), act: async p => { await p.getByText('A session can begin when this computer is ready again.').first().waitFor(); await noServer(p) }},
+
   'list': {both: true, width: 1200, act: p => listIs(p, p.viewportSize().width > 700 ? '0 desktop (this computer)' : '0 desktop (linked)', '1 work', '2 archive', '2 clients !2 4', '2 private 1', '2 school', '0 laptop (not reachable, last seen 10:20)', '1 photos 1')},
   // One computer: its name is nowhere, and all stands a step to the left. Not reachable, a line on top says so.
   'list-one': {both: true, width: 1200, data: oneComputer, act: async p => { await listIs(p, '0 work', '1 archive', '1 clients !2 4', '1 private 1', '1 school'); if (/desktop/.test(await p.locator('#side').innerText())) throw new Error('the name of the only computer shows') }},
@@ -2148,6 +2255,7 @@ const states = {
     await p.evaluate(() => { const s = state.sessions.find(s => s.id === 's2'); on.session({...s, state: 'running', now: {since: Date.now()}}); if (document.querySelector('#log .subs')) throw new Error('they stay in the next turn'); on.session(s) });
   }},
   'works-tasks': {at: 's/m0', both: true, width: 1440, data: d => { chain('running', 's3')(d); const [s3, m0] = ['s3', 'm0'].map(id => d.state.sessions.find(s => s.id === id)); s3.now = doing(12, 'Bash', 'Run the tests', 14); m0.now = doing(3, 'Read', 'cart.css', 4); m0.tasks = [{text: 'Find out why the button is too small', state: 'done', note: 'a fixed width in cart.css', since: NOW - 40 * MIN, ms: 95 * MIN}, {text: 'Ask which phones count', state: 'done', since: NOW - 30 * MIN}, {text: long, state: 'busy', since: NOW - 26 * MIN}, {text: 'Look at the pictures', state: 'todo', since: NOW - 60 * MIN}, {text: 'Open a pull request', state: 'todo', since: NOW - 60 * MIN}] }, talk: leading, act: async p => {
+    const parts = await p.locator('.parts i:visible').evaluateAll(l => l.map(e => e.offsetHeight)); if (!parts.length || Math.max(...parts) > 12) throw new Error('the parts of the bar are as high as ' + parts);
     const phone = await p.evaluate(() => PHONE.matches), list = p.locator('.tasks ol');
     await says(p, '.tasks summary', 'Tasks 2/5', 'Make the order button', '26m', '2 done, 1 busy, 2 to do');
     if (await list.isVisible() === phone) throw new Error('the list is ' + (phone ? 'open' : 'folded'));
@@ -3387,7 +3495,7 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
+function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = `event: state\ndata: ${JSON.stringify(state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
@@ -3399,6 +3507,17 @@ function stand({update, here, keeps, fails, fault, older, page, adding, lost, sp
   const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && only !== 'none' && {only: only || {}})}));
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
+    if (starts) { // the first start: no server before somebody chose one, and what is pressed counts
+      if ((app.home !== 'here' || starts.shut) && /^\/(api\/|app\/live)/.test(at)) return new Response('not yet', {status: 502});
+      if (opts?.method === 'POST' && !/^\/(app\/live|api\/)/.test(at)) {
+        const q = opts.body ? JSON.parse(opts.body) : {}, says = starts[at]; (window.pressed ||= []).push([at, ...Object.values(q)].join(' '));
+        if (says) return says === 'wait' ? new Promise(() => {}) : new Response(says, {status: 400});
+        if (at === '/app/home') Object.assign(app, {home: q.home, server: q.name || app.server, login: q.home === 'server', link: 'connecting', data: q.home === 'here' ? starts.data : undefined});
+        if (at === '/app/folder/root') app.folders = [starts.root];
+        if (at === '/app/accounts') app.accounts.push({id: 'new', name: q.name, kind: q.kind, signedIn: true, models: []});
+        return new Response(null, {status: 204});
+      }
+    }
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
     if (at === '/api/me') return answer(me);
     if (at === '/app/update' && !opts?.body) { const x = self.here || here; return x === 'old' ? new Response('not found', {status: 404}) : answer(x || {offer: null, starting: false, work: 0}) }
@@ -3459,17 +3578,17 @@ function stand({update, here, keeps, fails, fault, older, page, adding, lost, sp
     p.setDefaultTimeout(8000);
     p.on('pageerror', e => wrong.push([id, e.message]));
     try {
-      const d = clone(full); if (on === 'window') Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
+      const d = clone(full), window = on === 'window' || s.app; if (window) Object.assign(d.me, {id: 'c1', name: 'desktop', mayApprove: false});
       s.data?.(d);
       d.inIt ||= inIt;
       d.split = s.past?.length || 0; d.page = s.page;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${on === 'window' ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
-      await p.locator('#note').waitFor({state: d.me.waiting || d.lost ? 'visible' : 'hidden'});
+      await p.locator('#note').waitFor({state: d.me.waiting || d.lost || s.note ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u, #log .ln').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});

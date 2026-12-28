@@ -568,7 +568,11 @@ func (a *App) narrow(c wire.Cut) {
 			}
 		}
 	}
-	a.keep(func(cfg *Config) { cfg.Cut = &c.N })
+	a.keep(func(now *Config) {
+		if now.Home == cfg.Home { // else it is of a server that this computer left meanwhile
+			now.Cut = &c.N
+		}
+	})
 }
 
 // ---- What an agent may do ----
