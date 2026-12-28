@@ -560,11 +560,28 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 // halt ends what a session does: these messages, or without names whatever it
 // is. A later message goes on, also if the stop only comes now. If nothing here knows of
 // work, the server hears that too, so a session cannot stay at work for ever.
+//
+// A message that is not here ends too: it was given back, or did not come. An older server
+// can still send it, so it counts as carried out from here on. That also keeps a stop that
+// comes twice from telling a second end, which could be taken for that of a later turn.
 func (a *App) halt(session string, only ...string) {
+	gone := []string{}
+	a.mu.Lock()
+	for _, id := range only {
+		if !a.taken[session+id] {
+			a.taken[session+id] = true
+			gone = append(gone, id)
+		}
+	}
+	a.mu.Unlock()
 	a.takeBack(session, only...)
 	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
 	a.interrupt(session, only...)
-	if !busy {
+	for _, id := range gone {
+		a.confirm(session, id, false)
+		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+	}
+	if !busy && (len(only) == 0 || len(gone) < len(only)) {
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 	}
 }
