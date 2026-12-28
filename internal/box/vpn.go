@@ -56,6 +56,10 @@ type VPN struct {
 
 // NewVPN reads a WireGuard file, as VPN providers give it. It starts nothing.
 func (e *Engine) NewVPN(conf []byte) (*VPN, error) {
+	conf, err := onlyIPv4(conf)
+	if err != nil {
+		return nil, err
+	}
 	v := &VPN{engine: e, conf: conf}
 	keys := map[string]string{}
 	in := bufio.NewScanner(bytes.NewReader(conf))
@@ -68,8 +72,12 @@ func (e *Engine) NewVPN(conf []byte) (*VPN, error) {
 			return nil, errors.New("this is not a WireGuard file with one server: " + k + " is missing")
 		}
 	}
-	if _, err := netip.ParseAddrPort(keys["endpoint"]); err != nil {
+	server, err := netip.ParseAddrPort(keys["endpoint"])
+	if err != nil {
 		return nil, errors.New("the server in this WireGuard file has a name; choose a file that has its address in numbers")
+	}
+	if !server.Addr().Is4() {
+		return nil, errNoIPv4
 	}
 	for _, d := range strings.Split(keys["dns"], ",") {
 		if a, err := netip.ParseAddr(strings.TrimSpace(d)); err == nil && a.Is4() {
@@ -79,6 +87,41 @@ func (e *Engine) NewVPN(conf []byte) (*VPN, error) {
 	v.dns = append(v.dns, "1.1.1.1:53")
 	v.route = route(v.dial)
 	return v, nil
+}
+
+var errNoIPv4 = errors.New("the VPN needs IPv4, and this WireGuard file has only IPv6 for its address, its allowed IPs or its server")
+
+// onlyIPv4 leaves the IPv6 addresses out of a WireGuard file. Providers put
+// both in, and gluetun stops at the first one, because a sandbox has no IPv6.
+func onlyIPv4(conf []byte) ([]byte, error) {
+	var b bytes.Buffer
+	had, kept := map[string]bool{}, map[string]bool{}
+	for line := range bytes.Lines(conf) {
+		k, list, _ := strings.Cut(string(line), "=")
+		name := strings.ToLower(strings.TrimSpace(k))
+		if name != "address" && name != "allowedips" || !strings.Contains(list, ":") {
+			b.Write(line)
+			kept[name] = true
+			continue
+		}
+		had[name] = true
+		var four []string
+		for _, a := range strings.Split(list, ",") {
+			if a = strings.TrimSpace(a); a != "" && !strings.Contains(a, ":") {
+				four = append(four, a)
+			}
+		}
+		if len(four) > 0 {
+			b.WriteString(strings.TrimSpace(k) + " = " + strings.Join(four, ", ") + "\n")
+			kept[name] = true
+		}
+	}
+	for name := range had {
+		if !kept[name] {
+			return nil, errNoIPv4
+		}
+	}
+	return b.Bytes(), nil
 }
 
 // Route is the way out through the VPN. It has no other way: without the VPN
