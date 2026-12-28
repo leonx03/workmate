@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +40,7 @@ const (
 
 // Config is what the app remembers.
 type Config struct {
+	Home   string `json:"home,omitempty"`   // where the work is: HomeAsk, HomeHere or HomeServer; an older version drops this
 	Server string `json:"server"`           // name on the network
 	Name   string `json:"name"`             // of this computer
 	Folder string `json:"folder,omitempty"` // the one test folder of 0.2
@@ -76,6 +76,7 @@ type Options struct {
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
 	Desk    Desk                        // the same
+	Ask     bool                        // this program can ask a person where the work has to be; without it a new computer uses a server
 	Close   func()                      // ends the program as a person does, so that it can be replaced
 }
 
@@ -118,6 +119,7 @@ type App struct {
 	runs    runs
 	update  updating
 	lands   landings
+	homes   homes
 }
 
 // States of the connection.
@@ -146,6 +148,7 @@ func Open(opt Options) (*App, error) {
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	a.update.open()
+	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
@@ -157,6 +160,7 @@ func Open(opt Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	home := a.home() // before there is a key
 	if len(a.cfg.Accounts) == 0 {
 		a.cfg.Accounts = []agent.Account{{ID: "default", Name: "Claude", Kind: wire.Claude}}
 	}
@@ -200,6 +204,12 @@ func Open(opt Options) (*App, error) {
 			if err := a.save(); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if a.cfg.Home != home {
+		a.cfg.Home = home
+		if err := a.save(); err != nil {
+			return nil, err
 		}
 	}
 	if a.cfg.Key == "" {
@@ -280,22 +290,9 @@ func (a *App) keep(f func(*Config)) error {
 	return nil
 }
 
-// SetServer points the app at a server by its name.
-func (a *App) SetServer(name string) error {
-	name = strings.TrimSpace(name)
-	if u, err := url.Parse("http://" + name + "/"); err != nil || name == "" || u.Host != name || strings.ContainsAny(name, "/@?# ") {
-		return errors.New("this is not a server name")
-	}
-	err := a.change(func(c *Config) { c.Server = name })
-	if err == nil {
-		a.afresh()
-	}
-	return err
-}
-
 func (a *App) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	cfg := a.Config()
-	r, err := http.NewRequestWithContext(ctx, method, "http://"+cfg.Server+path, body)
+	r, err := http.NewRequestWithContext(ctx, method, "http://"+cfg.host()+path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +313,7 @@ func (a *App) post(ctx context.Context, path string, body []byte) error {
 	if err != nil {
 		return err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return err
 	}
@@ -348,6 +345,7 @@ func (a *App) Run(ctx context.Context) {
 			err := a.post(ctx, "/api/app/events", b)
 			if err != nil && ctx.Err() == nil {
 				a.failed(err) // connecting waits for this, so it would not find out itself
+				a.outOfRoom(err)
 			}
 			return err
 		},
@@ -396,6 +394,7 @@ func (a *App) Run(ctx context.Context) {
 	a.closeDesk() // one that a person approved just then
 	wg.Wait()
 	a.dropVPN()
+	a.closeHome() // last, because all of that can still tell it something
 }
 
 var errNotApproved = errors.New("not approved yet")
@@ -406,6 +405,16 @@ func (a *App) connect(life, ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	switch a.Config().Home {
+	case HomeAsk: // nothing begins before somebody chose, and that ends this
+		<-ctx.Done()
+		return ctx.Err()
+	case HomeHere:
+		if err := a.openHome(); err != nil {
+			return err
+		}
+	}
+
 	// First ask where we stand: this also puts a new computer on the list.
 	ask, stop := context.WithTimeout(ctx, knock)
 	defer stop()
@@ -413,7 +422,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return err
 	}
@@ -461,7 +470,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	}
 	quiet := time.AfterFunc(silence, cancel)
 	defer quiet.Stop()
-	if resp, err = a.opt.Client.Do(r); err != nil {
+	if resp, err = a.client().Do(r); err != nil {
 		return err
 	}
 	defer resp.Body.Close()
@@ -638,4 +647,4 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 }
 
 // Client reaches the server as this app does.
-func (a *App) Client() *http.Client { return a.opt.Client }
+func (a *App) Client() *http.Client { return a.client() }

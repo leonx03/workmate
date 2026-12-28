@@ -242,10 +242,12 @@ func TestFilesWithoutAMessageGo(t *testing.T) {
 		}
 		ids = append(ids, x.ID)
 	}
+	n.srv.Close()
 	again, err := New(Options{Dir: filepath.Dir(n.srv.added.dir)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer again.Close()
 	if _, ok := again.added.get(ids[0]); !ok || n.stored() != 1 {
 		t.Errorf("%d left, that of the session: %v", n.stored(), ok)
 	}
@@ -280,10 +282,12 @@ func TestAddedFilesSurviveARestart(t *testing.T) {
 		t.Fatal(code, why)
 	}
 	cut()
+	n.srv.Close()
 	again, err := New(Options{Dir: filepath.Dir(n.srv.added.dir)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer again.Close()
 	id := again.store.List()[0].ID
 	left := again.store.Pending(id)
 	if len(left) != 1 || len(left[0].Files) != 1 || left[0].Files[0] != x {

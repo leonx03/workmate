@@ -500,7 +500,7 @@ func (a *App) askLanding(ctx context.Context, q wire.MayLand) (got wire.Landable
 	if err != nil {
 		return got, err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return got, errNoServer
 	}

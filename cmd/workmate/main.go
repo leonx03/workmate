@@ -45,7 +45,7 @@ func run() error {
 	var ui *application.App
 	var window *application.WebviewWindow
 	var core *app.App
-	var node *mesh.Node
+	var node *mesh.Later
 	var quitting atomic.Bool
 	show := func() { window.Show(); window.Focus() }
 
@@ -77,15 +77,13 @@ func run() error {
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},
 	})
 
-	node, err := mesh.Start(ctx, filepath.Join(dir, "network"), "workmate-"+strings.Trim(notName.ReplaceAllString(strings.ToLower(host), "-"), "-"),
+	// It starts at the first request to a server, so at once if this computer uses one.
+	node = mesh.StartLater(ctx, filepath.Join(dir, "network"), "workmate-"+strings.Trim(notName.ReplaceAllString(strings.ToLower(host), "-"), "-"),
 		func(url string) { ui.Browser.OpenURL(url) })
-	if err != nil {
-		return err
-	}
 	defer node.Close()
 	runner := &agent.Host{}
 	leave := func() { quitting.Store(true); core.Quit(); ui.Quit() }
-	core, err = app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner, Close: leave})
+	core, err := app.Open(app.Options{Dir: dir, Version: server.Version(), Client: node.Client(), Addrs: node.Addrs, Network: node.State, Agent: runner, Close: leave})
 	if err != nil {
 		return err
 	}

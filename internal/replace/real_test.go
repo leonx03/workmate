@@ -85,12 +85,13 @@ func realServer(dir, version string) {
 	}
 	hour := time.Hour
 	server.Commit = version
-	srv, err := server.New(server.Options{Dir: dir, Update: server.UpdateTimes{Long: hour, Again: hour, Gone: hour, Stale: hour, Look: 100 * time.Millisecond},
+	opt := server.Options{Dir: dir, Update: server.UpdateTimes{Long: hour, Again: hour, Gone: hour, Stale: hour, Look: 100 * time.Millisecond},
 		HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 			id := r.Header.Get("X-Peer")
 			return wire.Peer{ID: id, Name: id, Owner: "me", Addr: "addr-of-" + id}, nil
-		}})
-	if err != nil {
+		}}
+	var srv *server.Server
+	if err := patient(10*time.Second, func() (err error) { srv, err = server.New(opt); return err }); err != nil {
 		log.Fatal(err)
 	}
 	port, _ := os.ReadFile(filepath.Join(dir, "port"))

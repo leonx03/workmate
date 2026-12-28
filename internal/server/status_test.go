@@ -15,6 +15,7 @@ func TestTheStatusKeepsPrivateSessionsPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer srv.Close()
 	begin := func(x wire.Session) string {
 		x.Computer, x.Folder, x.Account = "pc", "/w", "a"
 		id, _, err := srv.store.Create(x, "SECRET", "phone")

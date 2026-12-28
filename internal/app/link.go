@@ -65,11 +65,18 @@ func (a *App) afresh() {
 
 // failed keeps why the server could not be reached.
 func (a *App) failed(err error) {
-	state := ""
-	if a.opt.Network != nil {
-		state = a.opt.Network()
+	state, cfg, text := "", a.Config(), ""
+	switch {
+	case cfg.Home == HomeAsk:
+		return // there is nothing to reach yet
+	case cfg.Home == HomeHere:
+		text = causeHere(err)
+	default:
+		if a.opt.Network != nil {
+			state = a.opt.Network()
+		}
+		text = cause(err, state, cfg.Server)
 	}
-	text := cause(err, state, a.Config().Server)
 	a.mu.Lock()
 	if a.link != Connecting {
 		a.mu.Unlock()
@@ -83,12 +90,24 @@ func (a *App) failed(err error) {
 	}
 }
 
+// outOfRoom breaks the link if the server inside this app cannot store what happens. It
+// comes back once there is room, and until then the window says why.
+func (a *App) outOfRoom(err error) {
+	if full(err) && a.Config().Home == HomeHere && a.LinkState() == Linked {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.relink()
+	}
+}
+
 // cause puts an error in plain words, and says no more than what is known. The
 // error itself stays out of it: it can hold the whole address that was asked
 // for, with what this computer tells the server.
 func cause(err error, network, server string) string {
 	switch network {
 	case "", "Running":
+	case "NoStart":
+		return "The part of Workmate for Tailscale does not start on this computer."
 	case "NeedsLogin":
 		return "This computer is not signed in to Tailscale. Sign in to reach your server."
 	case "NeedsMachineAuth":
@@ -105,6 +124,8 @@ func cause(err error, network, server string) string {
 		return fmt.Sprintf("What answers at %q does not know what Workmate asks for (404). Check the name of the server in Settings.", server)
 	case errors.As(err, &status) && status == http.StatusForbidden:
 		return fmt.Sprintf("What answers at %q refuses this computer (403). Check the name of the server in Settings, and whether this computer is still in your Tailscale network.", server)
+	case full(err):
+		return whyFull
 	case errors.As(err, &status):
 		return fmt.Sprintf("The server answers with an error (%d). Its log may say why.", int(status))
 	case errors.As(err, &words):

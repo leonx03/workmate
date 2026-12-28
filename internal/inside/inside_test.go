@@ -1,0 +1,424 @@
+package inside
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+	"tailscale.com/portlist"
+)
+
+const key = "a-made-up-key"
+
+type home struct {
+	*Home
+	t   *testing.T
+	dir string
+	n   int64
+}
+
+func open(t *testing.T) *home {
+	t.Helper()
+	h := &home{t: t, dir: filepath.Join(t.TempDir(), "server")}
+	h.again()
+	return h
+}
+
+func (h *home) again() {
+	h.t.Helper()
+	x, err := Open(h.dir, key, "pc")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(x.Close)
+	h.Home = x
+}
+
+// ask sends a request through one of the two ends, signed as the app does.
+func (h *home) ask(ctx context.Context, by http.RoundTripper, method, path, body string, more ...string) (*http.Response, error) {
+	h.t.Helper()
+	r, err := http.NewRequestWithContext(ctx, method, "http://"+Host+path, strings.NewReader(body))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer "+key)
+	r.Header.Set("X-Workmate", "1")
+	r.Header.Set("X-Workmate-Name", "pc")
+	for i := 0; i < len(more); i += 2 {
+		if r.Header.Set(more[i], more[i+1]); more[i] == "Host" {
+			r.Host = more[i+1]
+		}
+	}
+	return by.RoundTrip(r)
+}
+
+func (h *home) do(by http.RoundTripper, method, path, body string, more ...string) (int, string) {
+	h.t.Helper()
+	resp, err := h.ask(h.t.Context(), by, method, path, body, more...)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+type me struct {
+	ID                          string
+	Waiting, MayApprove, Window bool
+}
+
+func (h *home) me(by http.RoundTripper, more ...string) (x me) {
+	h.t.Helper()
+	code, text := h.do(by, "GET", "/api/me", "", more...)
+	if err := json.Unmarshal([]byte(text), &x); code != 200 || err != nil {
+		h.t.Fatal(code, text)
+	}
+	return x
+}
+
+// link connects the app, as it does itself.
+func (h *home) link() {
+	h.t.Helper()
+	b, _ := json.Marshal(wire.Hello{Name: "pc", Folders: []string{"/x"}, Files: true, Nobody: true, Keeps: true,
+		Accounts: []wire.Account{{ID: "a", Name: "A", Kind: wire.Claude, SignedIn: true, Runs: "outside", Models: []wire.Model{{ID: "m"}}}},
+		Rights:   []wire.Folder{{Path: "/x", Direct: true, Who: map[string]wire.Rule{"a": {Use: wire.Yes, Write: wire.Yes, Run: wire.Yes, Net: wire.Yes, Push: wire.Yes}}}}})
+	resp, err := h.ask(h.t.Context(), h.App(), "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), "")
+	if err != nil || resp.StatusCode != 200 {
+		h.t.Fatal(resp, err)
+	}
+	h.t.Cleanup(func() { resp.Body.Close() })
+	go io.Copy(io.Discard, resp.Body)
+}
+
+func (h *home) session() string {
+	h.t.Helper()
+	code, text := h.do(h.App(), "POST", "/api/sessions", `{"computer":"`+h.me(h.App()).ID+`","folder":"/x","account":"a","model":"m","text":"go"}`)
+	var x struct{ ID string }
+	if json.Unmarshal([]byte(text), &x); code != 200 || x.ID == "" {
+		h.t.Fatal(code, text)
+	}
+	return x.ID
+}
+
+// ended is a session of which the agent is done.
+func (h *home) ended() string {
+	h.t.Helper()
+	id := h.session()
+	_, text := h.do(h.App(), "GET", "/api/sessions/"+id+"/events", "")
+	var x struct{ Events []wire.Event }
+	json.Unmarshal([]byte(text), &x)
+	i := slices.IndexFunc(x.Events, func(ev wire.Event) bool { return ev.Kind == wire.User })
+	if i < 0 {
+		h.t.Fatal(text)
+	}
+	h.tells(id, wire.Event{Kind: wire.Got, ID: wire.User + ":" + x.Events[i].ID, OK: true}, wire.Event{Kind: wire.Done})
+	return id
+}
+
+// tells sends what the app says that happened in a session.
+func (h *home) tells(session string, evs ...wire.Event) {
+	h.t.Helper()
+	list := []wire.Posted{}
+	for _, ev := range evs {
+		h.n++
+		ev.Src, ev.N = "run", h.n
+		list = append(list, wire.Posted{Session: session, Event: ev})
+	}
+	b, _ := json.Marshal(list)
+	if code, text := h.do(h.App(), "POST", "/api/app/events", string(b)); code != 204 {
+		h.t.Fatal(code, text)
+	}
+}
+
+// waiting makes a device that nobody let in yet, and gives its number.
+func (h *home) waiting(name string) string {
+	h.t.Helper()
+	x := h.me(h.App(), "Authorization", "Bearer "+name)
+	if !x.Waiting {
+		h.t.Fatalf("%+v", x)
+	}
+	return x.ID
+}
+
+// What only a person may do. The app is refused, and so is all that an agent can reach,
+// because that goes through the app. The window may do it, except on the desktop.
+func TestOnlyTheWindowIsThePerson(t *testing.T) {
+	h := open(t)
+	h.link()
+	pc := h.me(h.App()).ID
+	routes := []struct {
+		handler, method string
+		path            func() (path, body string)
+		person          int // what the window gets
+	}{
+		{handler: "answer", method: "POST", person: 204, path: func() (string, string) {
+			id := h.session()
+			h.tells(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"})
+			return "/api/sessions/" + id + "/answer", `{"id":"q","ok":true}`
+		}},
+		{handler: "deleteSession", method: "DELETE", person: 204, path: func() (string, string) { return "/api/sessions/" + h.ended(), "" }},
+		{handler: "approve", method: "POST", person: 204, path: func() (string, string) { return "/api/devices/" + h.waiting("one") + "/approve", "" }},
+		{handler: "remove", method: "DELETE", person: 204, path: func() (string, string) { return "/api/devices/" + h.waiting("two"), "" }},
+		{handler: "runServer", method: "POST", person: 204, path: func() (string, string) { return "/api/computers/" + pc + "/accounts/a/run", `{"on":true}` }},
+		{handler: "narrow", method: "POST", person: 204, path: func() (string, string) {
+			return "/api/folders", `{"computer":"` + pc + `","folder":"/x","account":"a","what":"push","to":"ask"}`
+		}},
+		{handler: "deleteFile", method: "DELETE", person: 204, path: func() (string, string) {
+			code, text := h.do(h.App(), "POST", "/api/files?folder=/x&name=x.txt&computer="+pc, "x")
+			var x wire.File
+			if json.Unmarshal([]byte(text), &x); code != 200 {
+				t.Fatal(code, text)
+			}
+			return "/api/files/" + x.ID, ""
+		}},
+		{handler: "updateWord", method: "POST", person: 409, path: func() (string, string) { return "/api/update", `{"id":"none","do":"close"}` }},
+		{handler: "showScreen", method: "GET", person: 403, path: func() (string, string) { return "/api/sessions/" + h.session() + "/screen", "" }},
+		{handler: "deskWord", method: "POST", person: 403, path: func() (string, string) { return "/api/sessions/" + h.session() + "/desk", `{"do":"resume"}` }},
+	}
+	tested := []string{}
+	for _, x := range routes {
+		tested = append(tested, x.handler)
+		path, body := x.path()
+		if code, text := h.do(h.App(), x.method, path, body); code != 403 {
+			t.Errorf("the app, %s: %d %s", x.handler, code, text)
+		}
+		if code, text := h.do(h.Person(), x.method, path, body); code != x.person {
+			t.Errorf("the window, %s: %d %s, want %d", x.handler, code, text, x.person)
+		}
+	}
+	// A route that is new has to be in the list above.
+	if all := forPeople(t); !slices.Equal(all, slices.Sorted(slices.Values(tested))) {
+		t.Errorf("these need a person: %q\nthese were tried: %q", all, tested)
+	}
+	// Everybody can stop what happens on the desktop.
+	id := h.session()
+	for what, by := range map[string]http.RoundTripper{"the app": h.App(), "the window": h.Person()} {
+		if code, text := h.do(by, "POST", "/api/sessions/"+id+"/desk", `{"do":"stop"}`); code != 204 {
+			t.Errorf("%s stops the desktop: %d %s", what, code, text)
+		}
+		if code, _ := h.do(by, "DELETE", "/api/devices/"+pc, ""); code != 403 {
+			t.Errorf("%s removes the only computer: %d", what, code)
+		}
+	}
+	if x := h.me(h.App()); x.Waiting || x.ID != pc {
+		t.Errorf("the app is gone: %+v", x)
+	}
+}
+
+// forPeople finds in the code of the server which routes refuse who may not approve.
+func forPeople(t *testing.T) (out []string) {
+	t.Helper()
+	list, _ := filepath.Glob("../server/*.go")
+	begin := regexp.MustCompile(`^func \(s \*Server\) (\w+)\(w http\.ResponseWriter, r \*http\.Request, c caller\)`)
+	for _, path := range list {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := ""
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "func ") {
+				in = ""
+				if m := begin.FindStringSubmatch(line); m != nil {
+					in = m[1]
+				}
+			}
+			if in != "" && strings.Contains(line, "!c.mayApprove") && !strings.Contains(line, "!c.isComputer") && !slices.Contains(out, in) {
+				out = append(out, in)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Only the connection says who asks. Whatever stands in a request of the app, it stays
+// the app.
+func TestNothingInARequestMakesAPerson(t *testing.T) {
+	h := open(t)
+	h.link()
+	id := h.ended()
+	if x := h.me(h.Person()); !x.MayApprove || !x.Window || x.Waiting || x.ID != h.me(h.App()).ID {
+		t.Errorf("the window: %+v", x)
+	}
+	for _, more := range [][]string{
+		nil,
+		{"Authorization", ""},
+		{"Authorization", "Bearer person"},
+		{"X-Workmate-Name", "person"},
+		{"X-Workmate-Person", "true"},
+		{"Person", "true"},
+		{"X-Peer", "person"},
+		{"X-Forwarded-For", "person"},
+		{"Forwarded", "for=person"},
+		{"Connection", "person"},
+	} {
+		if x := h.me(h.App(), more...); x.MayApprove || x.Window {
+			t.Errorf("%q: %+v", more, x)
+		}
+		if code, _ := h.do(h.App(), "DELETE", "/api/sessions/"+id, "", more...); code != 403 {
+			t.Errorf("%q deletes a session: %d", more, code)
+		}
+	}
+	// The window without the key is nobody that was let in.
+	if code, _ := h.do(h.Person(), "DELETE", "/api/sessions/"+id, "", "Authorization", ""); code != 403 {
+		t.Errorf("the window without the key: %d", code)
+	}
+	for _, host := range []string{"workmate", "localhost", "here.example", "here:80"} {
+		if code, _ := h.do(h.App(), "GET", "/api/me", "", "Host", host); code != http.StatusMisdirectedRequest {
+			t.Errorf("by the name %q: %d", host, code)
+		}
+	}
+	// The server is not for a request that came another way.
+	if h.srv.Linked((&http.Request{Header: http.Header{"Authorization": {"Bearer " + key}}}).WithContext(t.Context())) {
+		t.Error("a request without one of the two ends is let in")
+	}
+}
+
+func TestAHomeKeepsWhatItHas(t *testing.T) {
+	h := open(t)
+	if !h.Empty() {
+		t.Error("a new one is not empty")
+	}
+	if _, err := Open(h.dir, key, "pc"); !errors.Is(err, store.ErrTaken) {
+		t.Errorf("a second one: %v", err)
+	}
+	h.link()
+	pc, id := h.me(h.App()).ID, h.session()
+	if h.Empty() {
+		t.Error("with a session it is empty")
+	}
+	h.Close()
+	h.Close()
+	if _, err := h.ask(t.Context(), h.App(), "GET", "/api/me", ""); err == nil {
+		t.Error("it answers after Close")
+	}
+	h.again()
+	if x := h.me(h.App()); x.ID != pc || x.Waiting {
+		t.Errorf("the app has another number: %+v, want %s", x, pc)
+	}
+	if code, text := h.do(h.App(), "GET", "/api/sessions/"+id+"/events", ""); code != 200 || !strings.Contains(text, "go") {
+		t.Errorf("the session: %d %s", code, text)
+	}
+	if code, _ := h.do(h.Person(), "DELETE", "/api/sessions/"+id, ""); code != 204 || !h.Empty() {
+		t.Errorf("after it was deleted: %d, empty %v", code, h.Empty())
+	}
+}
+
+// A stream runs as over a network: at once, on after a silence, and to an end.
+func TestAStreamRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := open(t)
+		for _, name := range []string{"the app", "the window"} {
+			by := h.App()
+			if name == "the window" {
+				by = h.Person()
+			}
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			resp, err := h.ask(ctx, by, "GET", "/api/live", "")
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatal(resp, err)
+			}
+			lines := make(chan string, 1000)
+			go func() {
+				for r := bufio.NewReader(resp.Body); ; {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						close(lines)
+						return
+					}
+					lines <- line
+				}
+			}()
+			has := func(what string) bool {
+				synctest.Wait()
+				for {
+					select {
+					case line, ok := <-lines:
+						if !ok {
+							return what == ""
+						} else if what != "" && strings.HasPrefix(line, what) {
+							return true
+						}
+					default:
+						return false
+					}
+				}
+			}
+			if !has("event: state") {
+				t.Errorf("%s: nothing comes", name)
+			}
+			for has("event: ") { // all of the beginning
+			}
+			for i := range 4 { // longer than a write may take
+				time.Sleep(10*time.Second + time.Millisecond)
+				if !has("event: tick") {
+					t.Errorf("%s: silent after %d times ten seconds", name, i+1)
+				}
+			}
+			if name == "the window" {
+				h.Close()
+			} else {
+				leave()
+			}
+			if !has("") {
+				t.Errorf("%s: it does not end", name)
+			}
+		}
+	})
+}
+
+// listens gives the ports on which this program waits for others.
+func listens(t *testing.T) (out []portlist.Port) {
+	t.Helper()
+	p := portlist.Poller{IncludeLocalhost: true}
+	defer p.Close()
+	all, _, err := p.Poll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range all {
+		if x.Pid == os.Getpid() {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func TestNoPort(t *testing.T) {
+	h := open(t)
+	h.link()
+	h.session()
+	if got := listens(t); len(got) > 0 {
+		t.Errorf("it listens on %v", got)
+	}
+}
+
+// Else TestNoPort would pass because it sees nothing.
+func TestSeesAPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if got := listens(t); len(got) != 1 || int(got[0].Port) != ln.Addr().(*net.TCPAddr).Port {
+		t.Errorf("%v, want %v", got, ln.Addr())
+	}
+}

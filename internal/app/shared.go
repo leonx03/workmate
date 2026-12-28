@@ -46,7 +46,7 @@ func (a *App) fetch(ctx context.Context, method, path string, body io.Reader) (*
 	if err != nil {
 		return nil, 0, err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return nil, 0, errors.New("the server cannot be reached; try again later")
 	}

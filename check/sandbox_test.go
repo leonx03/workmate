@@ -119,6 +119,7 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(srv.Close)
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
 	t.Cleanup(hs.CloseClientConnections)

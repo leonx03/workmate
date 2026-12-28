@@ -118,7 +118,7 @@ func (a *App) fetchNotes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := a.opt.Client.Do(r)
+	resp, err := a.client().Do(r)
 	if err != nil {
 		return err
 	}

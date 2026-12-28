@@ -225,10 +225,12 @@ func TestUnlinkingAFolder(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	n.srv.Close()
 	again, err := New(n.srv.opt)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(again.Close)
 	for _, s := range []*Server{n.srv, again} {
 		if c := at(s); c.Online || c.Linked == nil || len(c.Linked) != 0 || len(c.Missing) != 0 {
 			t.Errorf("while it is off: %+v", c)

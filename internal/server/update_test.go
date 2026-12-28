@@ -578,6 +578,7 @@ func newClocked(t *testing.T) *clocked {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(srv.Close)
 	c := &clocked{open: (&net{t, srv, ""}).open(), app: &link{id: "pc", out: make(chan wire.Command, 64), stop: make(chan struct{})}}
 	srv.computers["pc"] = c.app
 	c.press("wait") // so that the server knows the phone
@@ -586,7 +587,7 @@ func newClocked(t *testing.T) *clocked {
 	}
 	c.sets(update{ID: "u", Computer: "pc", Phase: wire.UpdateGathering, Since: time.Now().UnixMilli(), Looks: true,
 		Steps: []wire.Step{{ID: "a", Kind: wire.StepHelper, Text: "tests", Since: 5, Person: true}}})
-	go srv.watchUpdate("u")
+	srv.beside(func() { srv.watchUpdate("u") })
 	return c
 }
 

@@ -16,10 +16,11 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	who := func(c, d string) map[string]wire.Rule {
 		return map[string]wire.Rule{"c": {Use: c, Push: wire.Yes}, "d": {Use: d, Push: wire.Yes}}
 	}
-	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}, {ID: "d"}},
+	l := &link{id: "pc", stop: make(chan struct{}), hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}, {ID: "d"}},
 		Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who(wire.Yes, wire.Yes)}, {Path: "/w/closed", Direct: true, Who: who(wire.No, wire.Yes)}, {Path: "/other", Direct: true, Who: who(wire.Yes, wire.Yes)}}}}
 	begin := func(parent, role, folder, account string, prs ...int) string {
 		t.Helper()
@@ -142,7 +143,8 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}}}}}
+	defer s.Close()
+	l := &link{id: "pc", stop: make(chan struct{}), hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}}}}}
 	s.computers["pc"] = l
 	begin := func(parent, role, computer string) string {
 		t.Helper()
@@ -256,7 +258,7 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	merges("its computer was there a moment ago", "new", false)
 	s.left["off"] = time.Now().Add(-awayFor)
 	merges("its computer is off since a while", "new", true)
-	s.computers["off"] = &link{id: "off"}
+	s.computers["off"] = &link{id: "off", stop: make(chan struct{})}
 	merges("its computer is back", "new", false)
 }
 
@@ -267,8 +269,9 @@ func TestARefusedMergeSaysWhichSessionIsInTheWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	who := map[string]wire.Rule{"c": {Use: wire.Yes, Push: wire.Yes}}
-	l := &link{id: "pc", hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who}, {Path: "/other", Direct: true, Who: who}}}}
+	l := &link{id: "pc", stop: make(chan struct{}), hello: wire.Hello{Accounts: []wire.Account{{ID: "c"}}, Rights: []wire.Folder{{Path: "/w", Direct: true, Who: who}, {Path: "/other", Direct: true, Who: who}}}}
 	s.computers["pc"] = l
 	begin := func(x wire.Session, evs ...wire.Event) wire.Session {
 		t.Helper()
