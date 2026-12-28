@@ -54,6 +54,9 @@ func playProcess(how string) {
 		if how == "leaves" {
 			os.Exit(0)
 		}
+	case "sips":
+		os.Stdin.Read(make([]byte, 1))
+		fmt.Println("read")
 	case "echo":
 		for in := bufio.NewScanner(os.Stdin); in.Scan(); {
 			fmt.Println("heard", in.Text())

@@ -557,7 +557,7 @@ func TestAMessageThatNobodyIsSureOf(t *testing.T) {
 	x := withHolder(t, &Host{Mark: "test"})
 	x.getHolder()
 	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
-	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=deaf")
+	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=sips")
 	p, ok := x.inHolder(c)
 	if !ok {
 		t.Fatal(x.problem())
@@ -569,7 +569,9 @@ func TestAMessageThatNobodyIsSureOf(t *testing.T) {
 	f.fresh.Store(true)
 	const size = 4 << 20
 	f.Write(make([]byte, size))                                                            // more than fits in any pipe
-	time.Sleep(300 * time.Millisecond)
+	if got, err := bufio.NewReader(p).ReadString('\n'); strings.TrimSpace(got) != "read" { // so the rest is on its way
+		t.Fatalf("it says %q, %v", got, err)
+	}
 	terminate(t, x.pid())
 	p.wait()
 	if f.lacks(size) {
