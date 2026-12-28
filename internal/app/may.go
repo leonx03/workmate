@@ -125,7 +125,7 @@ func (a *App) wasLate(id string) bool {
 // asksOr puts a question of a tool in a session, and gives the answer. Without a yes,
 // why is what the agent hears: no if a person refused it, else that nobody answered.
 func (a *App) asksOr(session string, ev wire.Event, no string) (got agent.Said, why string) {
-	if got, _ = a.opt.Agent.Answered(session, ev); got.OK {
+	if got, _ = a.opt.Agent.AnsweredOr(session, ev, no); got.OK {
 		return got, ""
 	} else if got.Nobody {
 		return got, wire.NobodyText

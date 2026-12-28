@@ -1,0 +1,45 @@
+package app
+
+import (
+	"reflect"
+	"testing"
+)
+
+// Another app can go on with a session while its agent runs on; see internal/agent/state.go.
+// This says of each field of the app what happens with it then. A field without a place
+// would be forgotten, so it is a mistake.
+const (
+	isStored = "stored"           // with the session
+	isAgain  = "made again"       // or read from the disk, or fetched
+	isEmpty  = "empty when quiet" // so a session cannot be handed on while it holds something of it
+)
+
+var statePlaces = map[string]string{
+	"taken": isStored, // of that session, or a command that the server sends again would be carried out twice
+
+	"held": isEmpty, "asks": isEmpty, // of messages whose turn did not begin
+	"packs": isEmpty,                                    // during a summary
+	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
+
+	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, // on disk
+	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "telling": isAgain, "look": isAgain, "relink": isAgain,
+	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain,
+	"lives": isAgain, "boxes": isAgain, "lands": isAgain,
+	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
+	"missed": isAgain, // the page knows it from the steps
+	"update": isAgain, // but not while its inside has a message for the session
+}
+
+func TestEveryFieldOfTheAppHasAPlace(t *testing.T) {
+	typ := reflect.TypeFor[App]()
+	for i := range typ.NumField() {
+		if name := typ.Field(i).Name; statePlaces[name] == "" {
+			t.Errorf("App.%s: what happens with it when another app goes on with a session? Say so in statePlaces and in the plan", name)
+		}
+	}
+	for name := range statePlaces {
+		if _, there := typ.FieldByName(name); !there {
+			t.Errorf("App has no field %s any more", name)
+		}
+	}
+}

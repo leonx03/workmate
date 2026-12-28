@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonx03/workmate/internal/box"
@@ -165,7 +166,20 @@ func (c *claude) begin(t turn) error {
 }
 
 func (c *claude) control(request map[string]any) error {
-	return c.r.sendLocked(map[string]any{"type": "control_request", "request_id": fmt.Sprint(request["subtype"], time.Now().UnixNano()), "request": request})
+	return c.r.sendLocked(map[string]any{"type": "control_request", "request_id": fmt.Sprint(request["subtype"], stamp()), "request": request})
+}
+
+var stamped atomic.Int64
+
+// stamp is the time, but never the same one twice: some clocks stand still for
+// longer than it takes to send two requests, and each needs a name of its own.
+func stamp() int64 {
+	for {
+		last := stamped.Load()
+		if now := max(time.Now().UnixNano(), last+1); stamped.CompareAndSwap(last, now) {
+			return now
+		}
+	}
 }
 
 func (c *claude) interrupt() error { return c.control(map[string]any{"subtype": "interrupt"}) }

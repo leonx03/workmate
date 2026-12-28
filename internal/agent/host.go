@@ -88,6 +88,7 @@ type Host struct {
 	Mark string
 
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
+	trial         *trial        // for tests
 
 	mu      sync.Mutex
 	all     map[string]*run
@@ -97,6 +98,12 @@ type Host struct {
 	beside  atomic.Int64 // how many questions there were beside the work; see look.go
 
 	talks sync.Map // the last conversation of each session, as a talk
+}
+
+// trial lets a test stand between the sessions and their agents.
+type trial struct {
+	made  func(process) process // gives what a session gets instead of the agent that would start
+	heard func(line []byte)     // is told of each line, just before it is handled
 }
 
 // Action is what an agent wants to do.
@@ -240,6 +247,8 @@ type run struct {
 	gauge gauge
 	pause pausing
 	work  sync.Mutex // held while something that the agent asks is handled; taken before mu
+	heard int64      // bytes of what the agent said that were handled; work guards this and the next one
+	deaf  bool       // nothing more is heard here: the agent said all, or another app goes on with it
 
 	gone chan struct{} // closed when the program has ended
 }
@@ -262,6 +271,7 @@ type question struct {
 	got   *Said           // the answer, if that waits until the update is over
 	ev    wire.Event      // the question itself, to ask it anew
 	name  string          // what the agent calls it, if it was asked anew
+	no    string          // what the agent hears of a tool of Workmate after a no, if that is all that the tool does then
 
 	step   string // of the agent that waits for it, if it is not one of Workmate itself
 	within bool   // it is in the middle of a step that runs
@@ -575,6 +585,9 @@ func (h *Host) start(j Job) (*run, error) {
 	if err != nil {
 		return nil, err
 	}
+	if h.trial != nil {
+		p = h.trial.made(p)
+	}
 	if err := p.start(); err != nil {
 		return nil, err
 	}
@@ -862,6 +875,9 @@ func (h *Host) answer(session, id string, got Said, here, lost bool) bool {
 func (r *run) askAnew(id string, q question) {
 	delete(r.asks, id)
 	q.name, q.got, q.ev.ID = cmp.Or(q.name, id), nil, newAsk()
+	if x := r.asker(id); x != nil {
+		x.ask = q.ev.ID
+	}
 	r.asks[q.ev.ID] = q
 	r.host.Emit(r.session, q.ev)
 }
@@ -881,6 +897,12 @@ func (r *run) release(id string, q question) {
 
 // give passes an answer on to who asked. The caller holds the lock.
 func (r *run) give(id string, asked question, got Said, lost bool) bool {
+	if x := r.asker(id); x != nil && x.begin != nil {
+		delete(r.asks, id)
+		r.asksChanged()
+		r.goesOn(x, asked, got)
+		return true
+	}
 	if asked.alone && !lost { // it stays here until its tool is there
 		asked.got = &got
 		r.asks[id] = asked
@@ -984,18 +1006,24 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 // with it, or that nobody was there in time. A turn that ends takes its questions
 // back, and one can be lost; then there is no answer at all.
 func (h *Host) Answered(session string, ev wire.Event) (got Said, answered bool) {
-	got, answered = h.askedIn(session, ev, false)
+	return h.AnsweredOr(session, ev, "")
+}
+
+// AnsweredOr is Answered for a tool that does nothing after a no but give the agent
+// these words. Then another app can do that for it.
+func (h *Host) AnsweredOr(session string, ev wire.Event, no string) (got Said, answered bool) {
+	got, answered = h.askedIn(session, ev, false, no)
 	got.OK, got.Rest = got.OK && !got.Nobody, got.Rest && ev.Keep == wire.ThisSession
 	return got, answered
 }
 
-func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, answered bool) {
+func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (got Said, answered bool) {
 	r := h.get(session)
 	if r == nil {
 		return Said{}, false
 	}
 	ev.Kind, ev.ID = wire.Ask, newAsk()
-	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, text: ev.Tool + ": " + ev.Text, at: time.Now()}
+	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, no: no, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	if !within {
 		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
 	}
@@ -1003,6 +1031,10 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool) (got Said, an
 	if r.turns == 0 || r.stdin == nil {
 		r.mu.Unlock()
 		return Said{}, false
+	}
+	if got, ok := r.said(q.hash); ok {
+		r.mu.Unlock()
+		return got, true
 	}
 	if !r.takes(q) {
 		if got, ok := r.answered(q.hash); ok {
@@ -1024,6 +1056,12 @@ func (r *run) dropAsks() {
 	for _, q := range r.asks {
 		if q.done != nil {
 			close(q.done)
+		}
+	}
+	for i := range r.under { // the same for a tool that did not begin yet, and a yes is gone too
+		x := &r.under[i]
+		if x.yes = nil; x.ask != "" && x.begin != nil {
+			r.goesOn(x, r.asks[x.ask], Said{})
 		}
 	}
 	clear(r.asks)
@@ -1469,12 +1507,21 @@ func (r *run) read(out io.Reader) {
 	in := bufio.NewReaderSize(out, 64<<10)
 	for {
 		raw, err := in.ReadBytes('\n')
-		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
-			r.feed.fresh.Store(false)
-			r.work.Lock()
-			r.p.handle(raw, emit)
+		r.work.Lock()
+		if r.deaf {
 			r.work.Unlock()
+			return // another app goes on with it, from the first byte that was not handled here
 		}
+		if line := bytes.TrimSpace(raw); len(line) > 0 {
+			r.feed.fresh.Store(false)
+			if r.host.trial != nil {
+				r.host.trial.heard(line)
+			}
+			r.p.handle(line, emit)
+		}
+		r.heard += int64(len(raw))
+		r.deaf = err != nil
+		r.work.Unlock()
 		if err != nil {
 			break
 		}
