@@ -55,14 +55,10 @@ func (s *Server) watchLimits(held bool) {
 		return
 	}
 	w.on = true
-	go func() {
-		for {
-			time.Sleep(limitLook)
-			if !s.minute() {
-				return
-			}
+	s.beside(func() {
+		for s.rests(limitLook) && s.minute() {
 		}
-	}()
+	})
 }
 
 // minute is one look at all that waits. It reports whether there has to be another.

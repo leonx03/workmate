@@ -209,7 +209,7 @@ func (s *Server) addFile(w http.ResponseWriter, r *http.Request, c caller) {
 	case err != nil:
 		fail(w, err)
 	default:
-		time.AfterFunc(waitTime+time.Second, s.added.old) // nobody may add another one
+		s.later(waitTime+time.Second, s.added.old) // nobody may add another one
 		reply(w, inMessage([]wire.File{x})[0])
 	}
 }

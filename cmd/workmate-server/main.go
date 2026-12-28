@@ -20,6 +20,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/mesh"
 	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -71,18 +72,22 @@ func socket(dir string) string { return server.AdminSocket(dir) }
 func serve(dir, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	node, err := mesh.Start(ctx, filepath.Join(dir, "network"), name, func(url string) {
+	// First the folder: the name on the network is in it too, and may not be there twice.
+	var node *mesh.Node
+	srv, err := open(ctx, server.Options{Dir: dir,
+		Identify: func(r *http.Request) (wire.Peer, error) { return node.Identify(r) },
+		HostOK:   func(host string) bool { return node.HostOK(host) }})
+	if err != nil {
+		return err
+	}
+	defer srv.Close() // last, so that the next one finds nothing at work here
+	node, err = mesh.Start(ctx, filepath.Join(dir, "network"), name, func(url string) {
 		log.Printf("sign in once to put this server on your network:\n\n    %s\n", url)
 	})
 	if err != nil {
 		return err
 	}
 	defer node.Close()
-	srv, err := server.New(server.Options{Dir: dir, Identify: node.Identify, HostOK: node.HostOK})
-	if err != nil {
-		return err
-	}
-	defer srv.Close()
 
 	// The first device is approved by whoever can run a command on the server.
 	os.Remove(socket(dir))
@@ -119,6 +124,24 @@ func serve(dir, name string) error {
 	return nil
 }
 
+// patience is how long the server from before this one gets to end.
+var patience = 10 * time.Second
+
+// open makes the server, once the one before it let go of the folder.
+func open(ctx context.Context, opt server.Options) (*server.Server, error) {
+	for end := time.Now().Add(patience); ; {
+		srv, err := server.New(opt)
+		if !errors.Is(err, store.ErrTaken) || time.Now().After(end) {
+			return srv, err
+		}
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, err
+		}
+	}
+}
+
 // quiet leaves out of the log that a visitor broke off https. A browser does so
 // each time that it tries the short name, which is not in the certificate.
 type quiet struct{}
@@ -144,7 +167,7 @@ func adminHandler(srv *server.Server) http.Handler {
 	mux.HandleFunc("DELETE /devices/{id}", do(srv.Remove))
 	mux.Handle("/update", srv.UpdateHandler())
 	mux.Handle("/update/", srv.UpdateHandler())
-	return mux
+	return srv.WhileOpen(mux)
 }
 
 func call(dir, method, path string, out any) error {

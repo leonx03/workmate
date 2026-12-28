@@ -546,11 +546,12 @@ func TestNobodyIsWaitedForWithoutEnd(t *testing.T) {
 		}
 		id := q.begin(q.boss, "", "/w", "c")
 		ask := q.asks(id, "make it")
+		q.s.Close()
 		s, err := New(q.s.opt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		q.s.store.Append(id, wire.Event{Kind: wire.Halt}, wire.Event{Kind: wire.Done}) // the old one rests
+		defer s.Close()
 		s.computers[q.pc] = q.l
 		answers(q.l)
 		time.Sleep(tenMinutes + 2*usualWaits.Look)

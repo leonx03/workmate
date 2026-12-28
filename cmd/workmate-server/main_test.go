@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -31,6 +35,7 @@ func TestExitCodesOfAnUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(srv.Close)
 	ln, err := net.Listen("unix", socket(dir))
 	if err != nil {
 		t.Fatal(err)
@@ -59,5 +64,34 @@ func TestWhatAnUpdateShows(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q is not in %q", want, got)
 		}
+	}
+}
+
+// The server from before this one can still be ending. One that goes on is no reason to
+// wait for ever.
+func TestWaitsForTheServerBeforeIt(t *testing.T) {
+	was := patience
+	defer func() { patience = was }()
+	opt := server.Options{Dir: t.TempDir()}
+	first, err := server.New(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	patience = 300 * time.Millisecond
+	if _, err := open(context.Background(), opt); !errors.Is(err, store.ErrTaken) || !strings.Contains(err.Error(), "another Workmate server uses this folder") {
+		t.Errorf("while the first goes on: %v", err)
+	}
+	patience = time.Minute
+	time.AfterFunc(300*time.Millisecond, first.Close)
+	second, err := open(context.Background(), opt)
+	if err != nil {
+		t.Fatalf("after the first ended: %v", err)
+	}
+	defer second.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := open(ctx, opt); !errors.Is(err, store.ErrTaken) {
+		t.Errorf("when it has to stop itself: %v", err)
 	}
 }
