@@ -151,7 +151,16 @@ func TestAlone(t *testing.T) {
 		"text": `call: start_session {"task":"sweep the hall","title":"The hall"}`}, &boss); code != 200 {
 		t.Fatalf("a coordinator: %d %s", code, why)
 	}
+	said := map[string]bool{}
 	w.until("the coordinator hears of its session", func() bool {
+		for _, x := range w.state().Sessions { // a yes to each question, also of the session that it starts
+			for _, ev := range w.events(x.ID) {
+				if ev.Kind == wire.Ask && x.State == wire.Asking && !said[x.ID+ev.ID] {
+					said[x.ID+ev.ID] = true
+					do(w.phone, "POST", "/api/sessions/"+x.ID+"/answer", map[string]any{"id": ev.ID, "ok": true}, nil)
+				}
+			}
+		}
 		return slices.ContainsFunc(w.events(boss.ID), func(ev wire.Event) bool {
 			return ev.Kind == wire.Text && strings.Contains(ev.Text, "You said: sweep the hall")
 		})
