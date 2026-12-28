@@ -34,7 +34,7 @@ const (
 )
 
 // places says of each field what happens with it when another app goes on with a
-// session. The plan has the reasons, under "With sessions at work".
+// session. docs/plan.md says why.
 var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[run](): {
 		"session": stored, "folder": stored, "account": stored, "notes": stored, "tools": stored, "model": stored, "size": stored, "asks": stored, "stale": stored,
@@ -184,31 +184,32 @@ var unlike = map[string]bool{"run.upto": true, "run.again": true, "question.alon
 // leaves out when things were.
 func dump(v reflect.Value, name string, exact bool, out *[]string) {
 	say := func(x any) { *out = append(*out, fmt.Sprintf("%s = %v", name, x)) }
-	switch x := v.Interface().(type) {
-	case time.Time:
+	switch x := v.Addr().Interface().(type) { // without a copy, because of the locks
+	case *time.Time:
 		if exact {
 			say(x.UnixNano())
 		} else {
 			say(!x.IsZero())
 		}
 		return
-	case Account:
+	case *Account:
 		say(x.ID + x.Kind)
 		return
-	case Tool:
+	case *Tool:
 		say(x.Name)
 		return
-	case []byte:
-		say(string(x))
+	case *[]byte:
+		say(string(*x))
 		return
-	case json.RawMessage:
-		say(string(x))
+	case *json.RawMessage:
+		say(string(*x))
 		return
-	case wire.Turn:
-		if !exact {
-			x = timeless(x)
+	case *wire.Turn:
+		if turn := *x; exact {
+			say(fmt.Sprintf("%+v", turn))
+		} else {
+			say(fmt.Sprintf("%+v", timeless(turn)))
 		}
-		say(fmt.Sprintf("%+v", x))
 		return
 	}
 	switch v.Kind() {
@@ -255,6 +256,8 @@ func dump(v reflect.Value, name string, exact bool, out *[]string) {
 
 // of gives the fields of a run, one on each line.
 func of(r *run, exact bool) []string {
+	r.work.Lock()
+	defer r.work.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := []string{}
@@ -1056,6 +1059,44 @@ func TestAYesIsNotEnoughWithoutTheLook(t *testing.T) {
 	p.settle()
 	if _, in := p.took(); len(in) != 1 || !strings.Contains(in[0], `"behavior":"deny"`) {
 		t.Errorf("it got %q", in)
+	}
+}
+
+// Letting go waits for what is under way. While a tool of Workmate runs, the agent is not
+// heard, but what only the agent can end goes on.
+func TestLettingGoWaits(t *testing.T) {
+	delta := `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"more"}}}`
+	begin := func(lines ...string) (p *player, more chan struct{}) {
+		p, more = parted(t, delta), make(chan struct{})
+		h := p.h
+		h.Call = func(string, string, json.RawMessage) Reply { <-more; return Reply{Text: "done"} }
+		for _, l := range lines {
+			p.tape.says(l + "\n")
+		}
+		upto := int64(len(p.tape.said))
+		p.until("all is handled", func(r *run) bool { return r.heard == upto })
+		return p, more
+	}
+
+	p, more := begin(pushes(wire.Claude, 1))
+	r := p.run()
+	if _, why := r.letGo(20 * time.Millisecond); why != notTool || p.run() != r {
+		t.Fatalf("a tool that runs: %q", why)
+	}
+	p.in, p.events = nil, nil
+	time.AfterFunc(50*time.Millisecond, func() { p.tape.says(delta + "\n"); close(more) })
+	parcel, why := r.letGo(5 * time.Second)
+	events, in := p.took()
+	if why != "" || len(in) != 1 || len(events) != 0 || parcel.read != r.heard || parcel.read == int64(len(p.tape.said)) {
+		t.Errorf("a tool that ends: %q, %q, %q", why, events, in)
+	}
+
+	p, _ = begin(`{"type":"system","subtype":"compact_boundary"}`)
+	time.AfterFunc(50*time.Millisecond, func() {
+		p.tape.says(`{"type":"control_response","response":{"request_id":"get_context_usage1","response":{"totalTokens":5}}}` + "\n")
+	})
+	if _, why := p.run().letGo(5 * time.Second); why != "" {
+		t.Errorf("a summary that ends: %q", why)
 	}
 }
 

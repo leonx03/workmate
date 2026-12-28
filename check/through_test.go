@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -386,6 +387,9 @@ func (c *count) add(s agent.Swapped, works bool) {
 // at random moments, and compares all of it with the same session in one app. How often
 // is in WORKMATE_SWAPS.
 func TestThrough(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only on Windows sessions will go on in another app")
+	}
 	most, _ := strconv.Atoi(cmp.Or(os.Getenv("WORKMATE_SWAPS"), "20"))
 	dir := t.TempDir()
 	c := &count{why: map[string]int{}}

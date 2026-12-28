@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      swaps: {description: "How often another app takes over a session at work, in windows-through", default: "200"}
 permissions:
   contents: read
 env:
@@ -207,11 +210,27 @@ jobs:
         run: |
           go test -count=1 -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
           go test -tags check -run 'TestDesk$' -v ./check
+  windows-through:
+    # One app after another takes over a session with the real agent. It waits for two
+    # minutes, so it has a job of its own beside the others.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Swaps
+        shell: bash
+        env:
+          WORKMATE_SWAPS: ${{ inputs.swaps || 20 }}
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          go test -count=1 -timeout 25m -tags check -run '^TestThrough$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
   # Green only when all parts are.
   windows:
-    needs: [windows-test, windows-build]
+    needs: [windows-test, windows-build, windows-through]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }}" = "success success"
+      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-through.result }}" = "success success success"
