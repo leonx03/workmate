@@ -27,6 +27,8 @@ type repos struct {
 
 	pending sync.WaitGroup
 	busy    sync.WaitGroup // getting a clone, which ends with the app
+
+	seen seenRepos
 }
 
 type repoNow struct {
