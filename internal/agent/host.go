@@ -788,7 +788,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	}
 	own := r.now.own
 	r.over = !r.now.compact && !r.halted && (problem == "" || strings.Contains(strings.ToLower(problem), "too long"))
-	if r.begun { // else the agent began it by itself, and what is counted still waits
+	if r.begun { // else Codex began it by itself, which calls no itself, and what is counted still waits
 		r.turns = max(r.turns-1, 0)
 	}
 	r.again = nil
@@ -1281,7 +1281,8 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 // does not listen and has to end itself.
 //
 // With names, only the turns of those messages end. The ones that still wait for
-// their turn are given back.
+// their turn are given back. If there are any, a turn that the agent began by itself ends
+// too: who pressed Stop then saw only that it was at work.
 func (h *Host) Interrupt(session string, only ...string) (back []string) {
 	if r := h.locked(session); r != nil {
 		defer r.mu.Unlock()
@@ -1294,7 +1295,8 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 				return true
 			})
 			r.turns -= len(back)
-			if r.turns == 0 || !slices.Contains(only, r.now.id) {
+			its := r.begun && r.now.id == "" && !r.now.own && len(back) > 0
+			if r.turns == 0 || !its && !slices.Contains(only, r.now.id) {
 				return back
 			}
 		}
