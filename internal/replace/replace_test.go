@@ -68,7 +68,7 @@ func roleOf(path string) string {
 }
 
 var quick = times{Look: 20 * time.Millisecond, Ask: 20 * time.Second, Lost: 3 * time.Second, Answer: 2 * time.Second, Link: 6 * time.Second, Relink: time.Second, Silent: 9 * time.Second,
-	Settle: 300 * time.Millisecond, Close: time.Second, End: 10 * time.Second, InUse: 2 * time.Second, Command: 20 * time.Second}
+	Settle: 300 * time.Millisecond, Close: time.Second, End: 10 * time.Second, Gone: time.Minute, InUse: 2 * time.Second, Command: 20 * time.Second}
 
 // cutAt makes the program end hard at that point: its name, or counted from 1.
 const cutAt = "WORKMATE_TEST_CUT"
@@ -693,6 +693,24 @@ func TestAnAppThatDoesNotClose(t *testing.T) {
 	p.open()
 	p.update(exitDone, p.appArgs()...)
 	p.check("new", outcomeNew)
+}
+
+// On a busy computer a look at what runs can take longer than the app may take to end.
+// It was ended then, and going back may not stop there with the new one in place.
+func TestAnAppThatIsGoneOnlyLater(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "mute")
+	c := exec.Command(p.fresh)
+	c.Env = p.env()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go c.Wait()
+	r := &runner{t: quick, dir: p.set, out: io.Discard, st: state{Place: p.fresh}}
+	r.t.End = time.Nanosecond
+	if err := r.endApp(); err != nil || !r.closed() {
+		t.Errorf("%v, closed: %v", err, r.closed())
+	}
 }
 
 func TestAFullDiskTouchesNothing(t *testing.T) {

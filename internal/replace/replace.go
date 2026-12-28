@@ -89,13 +89,14 @@ type times struct {
 	Relink  time.Duration // for an app that is away for a moment only, when a version is put ready
 	Settle  time.Duration // a new app has to stay that long
 	Close   time.Duration // for an app to close by itself
-	End     time.Duration // for a program to be gone after it was ended
+	End     time.Duration // for a program that the system does not let us end
+	Gone    time.Duration // for one that was ended to be gone, which takes long on a busy computer
 	InUse   time.Duration // for a file that something else still uses
 	Command time.Duration // for a command that replaces the server
 }
 
 var usual = times{Look: 2 * time.Second, Ask: 30 * time.Second, Lost: time.Minute, Answer: time.Minute, Link: 2 * time.Minute, Relink: 15 * time.Second, Silent: 5 * time.Minute,
-	Settle: 5 * time.Second, Close: 20 * time.Second, End: 10 * time.Second, InUse: 30 * time.Second, Command: 15 * time.Minute}
+	Settle: 5 * time.Second, Close: 20 * time.Second, End: 10 * time.Second, Gone: 5 * time.Minute, InUse: 30 * time.Second, Command: 15 * time.Minute}
 
 type options struct {
 	reach, renew, back []string // commands, as words
@@ -935,17 +936,28 @@ func (r *runner) closed() bool {
 	return err == nil && len(list) == 0
 }
 
+// endApp ends it hard. What the system took the order for does go, so then it waits
+// longer: giving up would leave the new version in place while going back.
 func (r *runner) endApp() error {
-	if r.until(r.t.End, func() bool {
-		list, err := runsFrom(r.st.Place)
-		for _, pid := range list {
-			end(pid)
+	ended := map[int]bool{}
+	for began := time.Now(); ; time.Sleep(min(r.t.Look, 200*time.Millisecond)) {
+		list, why := runsFrom(r.st.Place)
+		if why == nil && len(list) == 0 {
+			return nil
 		}
-		return err == nil && len(list) == 0
-	}) {
-		return nil
+		for _, pid := range list {
+			if err := end(pid); err == nil {
+				ended[pid] = true
+			} else if !ended[pid] { // one that is on its way out refuses it too
+				why = err
+			}
+		}
+		if took := time.Since(began); why != nil && took > r.t.End {
+			return fmt.Errorf("the app does not end: %w", why)
+		} else if took > r.t.Gone {
+			return errors.New("the app does not end")
+		}
 	}
-	return errors.New("the app does not end")
 }
 
 func (r *runner) until(d time.Duration, ok func() bool) bool {
