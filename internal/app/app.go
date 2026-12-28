@@ -265,7 +265,8 @@ func (a *App) save() error {
 	return store.WriteFile(filepath.Join(a.opt.Dir, "config.json"), b)
 }
 
-// Config returns the settings.
+// Config returns the settings. The folders in it are those of the app itself, for
+// others read them at the same time: who changes them does that in a copy.
 func (a *App) Config() Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -283,11 +284,13 @@ func (a *App) change(f func(*Config)) error {
 	return err
 }
 
-// keep alters the settings and nothing else.
+// keep alters the settings and nothing else. It gives f a copy of the folders, as
+// who called Config still reads the ones of before, without the lock.
 func (a *App) keep(f func(*Config)) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old := a.cfg
+	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
 	if err := a.save(); err != nil {
 		a.cfg = old
