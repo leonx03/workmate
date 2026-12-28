@@ -64,7 +64,34 @@ type Publish struct {
 	Mark   string // of what the screen showed
 	Take   []string
 	Anyway bool // also with names in the history that look like a key
+
+	// Of an arrival: saw hears of each step before it is done and after it, and with an
+	// error nothing goes on. may is looked at before something goes and before it opens.
+	saw func(what string) error
+	may func() error
 }
+
+// What saw hears besides stepCreate and stepSend.
+const (
+	sawCreated = "created"
+	sawSent    = "sent"
+)
+
+func (q Publish) sees(what string) error {
+	if q.saw == nil {
+		return nil
+	}
+	return q.saw(what)
+}
+
+// worded is an error in the words of a person, and keeps what it is about.
+type worded struct {
+	text string
+	err  error
+}
+
+func (w *worded) Error() string { return w.text }
+func (w *worded) Unwrap() error { return w.err }
 
 // Shown is what that screen shows.
 type Shown struct {
@@ -260,10 +287,15 @@ func (a *App) stillOpen(path string) error {
 }
 
 // maySend is stillOpen for before something goes.
-func (a *App) maySend(path string) error {
+func (a *App) maySend(q Publish) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	if err := a.stillOpen(path); err != nil {
+	if q.may != nil {
+		if err := q.may(); err != nil {
+			return err
+		}
+	}
+	if err := a.stillOpen(q.Path); err != nil {
 		return errors.New(err.Error() + ". Nothing was sent.")
 	}
 	return nil
@@ -428,19 +460,31 @@ func (a *App) WouldGo(ctx context.Context, path, into string) (out Shown, err er
 func (a *App) target(ctx context.Context, repo string, g git.Goes) (r github.Repo, there bool, err error) {
 	if r, there, err = a.opt.GitHub.Find(ctx, repo); err != nil || !there {
 		if errors.Is(err, github.ErrUnreachable) {
-			err = errors.New(err.Error() + ". Nothing was sent.")
+			err = &worded{err.Error() + ". Nothing was sent.", err}
 		}
 		return r, there, err
 	}
 	url, token := a.opt.GitHub.Access(ctx, repo)
 	refs, err := git.Refs(ctx, a.opt.Dir, url, token)
 	if err != nil {
-		return r, true, errors.New(plainGit(ctx, repo, err) + " Nothing was sent.")
+		return r, true, &worded{plainGit(ctx, repo, err) + " Nothing was sent.", &gitBroke{repo, wire.TroubleSend, "", err}}
 	}
 	if len(refs) > 0 && !(g.Git && g.Commit != "" && len(refs) == 1 && refs["refs/heads/"+g.Branch] == g.Commit) {
-		return r, true, errors.New(repo + " exists already, and there is work in it. Choose another name, or link it.")
+		return r, true, &worded{repo + " exists already, and there is work in it. Choose another name, or link it.", github.ErrExists}
 	}
 	return r, true, nil
+}
+
+// seenBy says why a repository that is there is not the one that was asked, by who can
+// see it.
+func seenBy(repo string, r github.Repo, public bool) error {
+	switch {
+	case !r.Private && !public:
+		return &worded{repo + " exists already, and everybody can see it. Nothing was sent.", github.ErrExists}
+	case r.Private && public:
+		return &worded{repo + " exists already, and is private. Nothing was sent.", github.ErrExists}
+	}
+	return nil
 }
 
 // Publish sends to GitHub what a person just saw, and nothing else. It answers
@@ -496,10 +540,8 @@ func (a *App) checked(ctx context.Context, q Publish, repo string) (there bool, 
 		return there, g, err
 	case !there && q.Into != "":
 		return there, g, errors.New(repo + " was not found on GitHub, or this sign-in may not see it. Nothing was sent.")
-	case there && !r.Private && !q.Public:
-		return there, g, errors.New(repo + " exists already, and everybody can see it. Nothing was sent.")
-	case there && r.Private && q.Public:
-		return there, g, errors.New(repo + " exists already, and is private. Nothing was sent.")
+	case there:
+		return there, g, seenBy(repo, r, q.Public)
 	}
 	return there, g, nil
 }
@@ -521,21 +563,27 @@ func (a *App) sendIt(all context.Context, q Publish, repo string, there bool, g 
 		}
 	}
 	a.sendSays(q.Path, func(s *sending) { s.Step, s.Mark = stepCreate, git.MarkOf(branch, commit) })
-	if err := a.maySend(q.Path); err != nil {
+	if err := a.maySend(q); err != nil {
 		return err
 	}
 	if !there {
+		if err := q.sees(stepCreate); err != nil {
+			return err
+		}
 		_, err := a.opt.GitHub.Create(ctx, q.Owner, q.Name, !q.Public)
 		switch {
 		case errors.Is(err, github.ErrExists):
-			return errors.New(repo + " exists already, and this sign-in may not see it. Choose another name. Nothing was sent.")
+			return &worded{repo + " exists already, and this sign-in may not see it. Choose another name. Nothing was sent.", err}
 		case errors.Is(err, github.ErrNotAllowed):
-			return errors.New("GitHub refuses: you may not make a repository for " + q.Owner + ". Choose another owner, or ask who manages it. Nothing was sent.")
+			return &worded{"GitHub refuses: you may not make a repository for " + q.Owner + ". Choose another owner, or ask who manages it. Nothing was sent.", err}
 		case errors.Is(err, github.ErrUnreachable):
-			return errors.New(err.Error() + ". Nothing was sent.")
+			return &worded{err.Error() + ". Nothing was sent.", err}
 		case err != nil:
 			return err
 		}
+	}
+	if err := q.sees(sawCreated); err != nil {
+		return err
 	}
 	url, token := a.opt.GitHub.Access(ctx, repo)
 	point := func(ctx context.Context, heads map[string]string, head string) error {
@@ -546,23 +594,33 @@ func (a *App) sendIt(all context.Context, q Publish, repo string, there bool, g 
 	if err := point(ctx, nil, ""); err != nil {
 		return err
 	}
-	if err := a.maySend(q.Path); err != nil {
+	if err := a.maySend(q); err != nil {
+		return err
+	}
+	if err := q.sees(stepSend); err != nil {
 		return err
 	}
 	a.sendSays(q.Path, func(s *sending) { s.Step = stepSend })
 	if err := git.Send(all, q.Path, a.opt.Dir, url, commit, branch, token); err != nil {
-		return errors.New(repo + " is made, but the work did not get there. " + plainGit(all, repo, err))
+		why := repo + " is made, but the work did not get there. "
+		return &worded{why + plainGit(all, repo, err), &gitBroke{repo, wire.TroubleSend, why, err}}
 	}
 	last, end := context.WithTimeout(all, copyTime)
 	defer end()
 	if err := point(last, map[string]string{branch: commit}, branch); err != nil {
 		return err
 	}
-	who := "private"
+	if err := q.sees(sawSent); err != nil {
+		return err
+	}
+	who, may := "private", []func() error{}
 	if q.Public {
 		who = "public"
 	}
-	return a.openFor(q.Path, repo, q.Path+": sent to "+repo+" on GitHub, which is "+who)
+	if q.may != nil {
+		may = append(may, q.may)
+	}
+	return a.openFor(q.Path, repo, q.Path+": sent to "+repo+" on GitHub, which is "+who, may...)
 }
 
 // LeaveUnsent forgets the address of a repository that nothing was sent to. The

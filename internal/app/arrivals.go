@@ -48,6 +48,10 @@ type arrival struct {
 	Get    wire.Get `json:"get"`
 	Phone  bool     `json:"phone,omitempty"`
 
+	Commit string `json:"commit,omitempty"` // the empty first one of a new repository
+	Branch string `json:"branch,omitempty"`
+	Asks   bool   `json:"asks,omitempty"` // GitHub was asked to make it, and nobody knows the answer
+
 	Makes   string        `json:"makes,omitempty"` // what it is about to make
 	Made    wire.Made     `json:"made"`
 	Step    string        `json:"step,omitempty"`
@@ -88,7 +92,10 @@ type outgoing struct {
 	Merge bool   `json:"merge"` // that was approved for good before, for this repository
 }
 
-const makesFolder = "folder"
+const (
+	makesFolder = "folder"
+	makesGone   = "gone" // it is taken away again
+)
 
 func (s *arrivals) open(path string) error {
 	s.path, s.all, s.runs = path, map[string]arrival{}, map[string]*arriving{}
@@ -276,7 +283,7 @@ func (a *App) arriveNow(ctx context.Context, r *arriving, q wire.Arriving) {
 		x = arrival{Word: x.Word}
 	}
 	x, err := s.change(q.ID, func(y *arrival) {
-		*y = arrival{ID: q.ID, N: q.N, Do: q.Do, Folder: q.Folder, Get: q.Get, Phone: q.Phone, Makes: x.Makes, Made: x.Made, Word: y.Word, Said: y.Said}
+		*y = arrival{ID: q.ID, N: q.N, Do: q.Do, Folder: q.Folder, Get: q.Get, Phone: q.Phone, Commit: x.Commit, Branch: x.Branch, Asks: x.Asks, Makes: x.Makes, Made: x.Made, Word: y.Word, Said: y.Said}
 	})
 	if err == nil {
 		switch q.Do {
@@ -476,8 +483,20 @@ func (a *App) gets(ctx context.Context, r *arriving, x arrival) error {
 	if err := a.settleOpened(ctx, path); err != nil { // there can be rules of one that is gone
 		return err
 	}
+	if x.Do == wire.ArriveBare {
+		if !x.Get.New {
+			return errors.New("only a new repository can go on without GitHub")
+		}
+		if err := a.claim(path, sending{Step: stepCommit}); err != nil {
+			return err
+		}
+		defer a.letGoOf(path, nil)
+		return a.withoutHub(ctx, x)
+	}
 	if a.isThere(ctx, x) { // it broke off after the last step, or was stopped then
-		_, err := a.comes.change(x.ID, func(x *arrival) { x.Makes, x.Made.Folder, x.Made.Linked = "", true, true })
+		_, err := a.comes.change(x.ID, func(x *arrival) {
+			x.Makes, x.Made = "", wire.Made{Folder: true, Repo: x.Get.New, Sent: x.Get.New, Linked: true}
+		})
 		return err
 	}
 	if err := a.mayArrive(x); err != nil {
@@ -492,7 +511,7 @@ func (a *App) gets(ctx context.Context, r *arriving, x arrival) error {
 	}
 	defer a.letGoOf(path, nil)
 	if x.Get.New {
-		return errors.New("a new repository cannot be made here yet")
+		return a.makesNew(ctx, x)
 	}
 	return a.fetches(ctx, x)
 }
@@ -518,13 +537,16 @@ func (a *App) isThere(ctx context.Context, x arrival) bool {
 	list := a.Config().Folders
 	up, f := rights.Outer(list, x.Folder), rights.Find(list, x.Folder)
 	switch {
-	case !x.Made.Folder && x.Makes != makesFolder, up == nil:
+	case !x.madeFolder(), up == nil:
 		return false
 	case rights.Held(up) && (f == nil || !rights.IsOnly(f) || !strings.EqualFold(f.OnlyFor, x.Get.Repo)), rights.Local(list, x.Folder):
 		return false
 	}
 	return a.leadsThere(ctx, x)
 }
+
+// madeFolder reports whether what is at its place can be of this arrival.
+func (x arrival) madeFolder() bool { return x.Made.Folder || x.Makes != "" }
 
 func (a *App) leadsThere(ctx context.Context, x arrival) bool {
 	repo, err := a.leadsTo(ctx, a.Config().Folders, x.Folder)
@@ -538,7 +560,7 @@ func (a *App) fetches(ctx context.Context, x arrival) error {
 	if err != nil {
 		return err
 	}
-	if ours := (x.Made.Folder || x.Makes == makesFolder) && a.leadsThere(ctx, x); !ours {
+	if ours := x.madeFolder() && a.leadsThere(ctx, x); !ours {
 		if err := errors.Join(a.nowhereElse(ctx, x), a.placeFree(x)); err != nil {
 			return err
 		}
@@ -568,7 +590,7 @@ func (a *App) fetches(ctx context.Context, x arrival) error {
 		return err
 	}
 	if rights.Held(rights.Outer(a.Config().Folders, x.Folder)) {
-		if err := a.openFor(x.Folder, x.Get.Repo, x.Folder+": got from "+x.Get.Repo+" on GitHub", func() error { return cmp.Or(a.lastLook(x), own()) }); err != nil {
+		if err := a.openFor(x.Folder, x.Get.Repo, x.Folder+": got from "+x.Get.Repo+" on GitHub", func() error { return cmp.Or(a.lastLook(ctx, x), own()) }); err != nil {
 			return err
 		}
 	}
@@ -578,7 +600,10 @@ func (a *App) fetches(ctx context.Context, x arrival) error {
 }
 
 // lastLook is for who holds a.setup, so that nobody changes a rule in between.
-func (a *App) lastLook(x arrival) error {
+func (a *App) lastLook(ctx context.Context, x arrival) error {
+	if ctx.Err() != nil { // it was stopped
+		return ctx.Err()
+	}
 	if err := a.mayArrive(a.comes.get(x.ID)); err != nil {
 		return err
 	}
@@ -596,7 +621,7 @@ func (a *App) placeFree(x arrival) error {
 		return errTaken
 	case err != nil:
 		return wrong(wire.TroublePlace, err.Error())
-	case rights.Find(a.Config().Folders, x.Folder) != nil:
+	case rights.Find(a.Config().Folders, x.Folder) != nil && !x.madeFolder(): // else they can be its own
 		return wrong(wire.TroublePlace, "There are rules for "+x.Folder+" already, of a folder that is not there now. Choose another name.")
 	}
 	return nil
@@ -643,7 +668,7 @@ func (a *App) fetchOne(ctx context.Context, x arrival) error {
 	}
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	if err := errors.Join(a.lastLook(x), a.placeFree(x)); err != nil {
+	if err := errors.Join(a.lastLook(ctx, x), a.placeFree(x)); err != nil {
 		return err
 	}
 	return a.takesPlace(x, ready)
@@ -663,7 +688,242 @@ func (a *App) takesPlace(x arrival, from string) error {
 	return nil
 }
 
+// ---- Making a new one ----
+
+// makesNew makes the folder with an empty first commit, the repository on GitHub, and
+// sends that commit there. The folder is closed from before it is there until the last
+// step, and trying again goes on from what is there.
+func (a *App) makesNew(ctx context.Context, x arrival) error {
+	owner, name, _ := strings.Cut(x.Get.Repo, "/")
+	if !github.GoodName(owner, name) {
+		return wrong(wire.TroublePlace, "A name on GitHub has 1 to 100 letters, digits, dots, - or _, and does not end in .git.")
+	}
+	x, err := a.newFolder(ctx, x, func() error { return a.nowhereElse(ctx, x) }, func() error { return a.lastLook(ctx, x) })
+	if err != nil {
+		return err
+	}
+	g := git.Goes{Git: true, Commit: x.Commit, Branch: x.Branch}
+	r, there, err := a.target(ctx, x.Get.Repo, g)
+	if err == nil && there {
+		err = seenBy(x.Get.Repo, r, x.Get.Public)
+	}
+	if err != nil {
+		return err
+	}
+	asked := false // now, and not in a time before of which the answer was lost
+	q := Publish{Path: x.Folder, Owner: owner, Name: name, Public: x.Get.Public, may: func() error { return a.lastLook(ctx, x) }, saw: func(what string) (err error) {
+		a.comes.reached(x.ID, "before "+what)
+		switch what {
+		case stepCreate:
+			if _, err = a.nowDoes(ctx, x.ID, wire.StepCreate); err == nil {
+				_, err = a.comes.change(x.ID, func(x *arrival) { asked, x.Asks = !x.Asks, true })
+			}
+		case sawCreated:
+			_, err = a.comes.change(x.ID, func(x *arrival) { x.Asks, x.Made.Repo = false, true })
+		case stepSend:
+			_, err = a.nowDoes(ctx, x.ID, wire.StepSend)
+		case sawSent:
+			if _, err = a.comes.change(x.ID, func(x *arrival) { x.Made.Sent = true }); err == nil {
+				_, err = a.nowDoes(ctx, x.ID, wire.StepLink)
+			}
+		}
+		return err
+	}}
+	if err := a.sendIt(ctx, q, x.Get.Repo, there, g); err != nil {
+		if asked && saysNo(err) {
+			a.comes.change(x.ID, func(x *arrival) { x.Asks = false })
+		}
+		return err
+	}
+	a.comes.reached(x.ID, "opened")
+	_, err = a.comes.change(x.ID, func(x *arrival) { x.Made.Linked = true })
+	return err
+}
+
+// saysNo reports whether GitHub surely made no repository.
+func saysNo(err error) bool {
+	return errors.Is(err, github.ErrExists) || errors.Is(err, github.ErrNotAllowed) || errors.Is(err, github.ErrNoSignIn) || errors.As(err, new(*github.Limited)) || errors.As(err, new(*github.SignOn))
+}
+
+// newFolder makes the folder of a new repository, or takes the one that is there from the
+// time before. It is made aside, and gets rules of its own that keep it closed before it
+// gets its name. first is looked at before that, and may at the last moment.
+func (a *App) newFolder(ctx context.Context, x arrival, first, may func() error) (arrival, error) {
+	x, err := a.nowDoes(ctx, x.ID, wire.StepFolder)
+	if err != nil {
+		return x, err
+	}
+	if !a.isOurs(ctx, x) {
+		if err := errors.Join(first(), a.placeFree(x)); err != nil {
+			a.setup.Lock()
+			defer a.setup.Unlock()
+			return x, errors.Join(err, a.neverCame(x))
+		}
+		if err := a.makeFolder(ctx, x, may); err != nil {
+			return x, err
+		}
+	}
+	return a.comes.change(x.ID, func(x *arrival) { x.Makes, x.Made.Folder = "", true })
+}
+
+// isOurs reports whether the folder at the place is the one that was made for this.
+func (a *App) isOurs(ctx context.Context, x arrival) bool {
+	if real, err := a.linkable(x.Folder); !x.madeFolder() || x.Commit == "" || err != nil || real != x.Folder || !isRepo(x.Folder) {
+		return false
+	}
+	id, err := git.Commit(ctx, x.Folder, x.Commit)
+	return err == nil && id == x.Commit
+}
+
+// neverCame takes back the rules for a folder that never got its place. A repository that
+// is there can be the one that was made, also if git cannot say so now: that stays closed.
+// The caller holds a.setup.
+func (a *App) neverCame(x arrival) error {
+	if x.Makes != makesFolder || isRepo(x.Folder) {
+		return nil
+	}
+	if err := a.goesAlong(x.Folder, x.Folder+": was not made, so it has no rules for that any more"); err != nil {
+		return err
+	}
+	_, err := a.comes.change(x.ID, func(x *arrival) { x.Makes = "" })
+	return err
+}
+
+func (a *App) makeFolder(ctx context.Context, x arrival, may func() error) error {
+	made, temp := x.aside("new"), x.aside("begin")
+	if err := errors.Join(git.Away(made), os.MkdirAll(made, 0o755)); err != nil {
+		return err
+	}
+	defer git.Away(made)
+	defer git.Away(temp)
+	sorts := git.Sorts{Built: isBuilt, Closed: func(string) string { return "" }}
+	g, err := git.Look(ctx, made, a.opt.Dir, sorts)
+	if err != nil {
+		return err
+	}
+	commit, branch, err := git.Begin(ctx, made, temp, g.Mark, nil, sorts)
+	if err != nil {
+		return err
+	}
+	a.comes.reached(x.ID, "ready")
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	if err := errors.Join(may(), a.placeFree(x)); err != nil {
+		return err
+	}
+	x, err = a.comes.change(x.ID, func(x *arrival) { x.Makes, x.Made.Folder, x.Commit, x.Branch = makesFolder, false, commit, branch })
+	if err != nil {
+		return err
+	}
+	cfg := a.Config()
+	if err := a.replace(cfg.Name, "", rights.Shut(cfg.Folders, x.Folder, a.setting()), []string{x.Folder + ": is made for a new repository, and stays on this computer until that is there"}); err != nil {
+		return err
+	}
+	a.comes.reached(x.ID, "before the place")
+	if err := git.Move(made, x.Folder); err != nil {
+		return errors.Join(err, a.neverCame(x))
+	}
+	a.comes.reached(x.ID, "at the place")
+	return nil
+}
+
+// goesAlong lets a folder follow the one around it again, if nobody changed another rule
+// of it. The caller holds a.setup.
+func (a *App) goesAlong(path, text string) error {
+	cfg := a.Config()
+	now := rights.Clone(cfg.Folders)
+	f, up := rights.Find(now, path), rights.Outer(now, path)
+	if f == nil || up == nil {
+		return nil
+	}
+	f.Local = up.Local
+	return a.replace(cfg.Name, "", rights.Follow(now, path, a.setting()), []string{text})
+}
+
+// withoutHub gives only the new folder. If its repository is on GitHub, or nobody knows
+// whether it is, the folder stays closed: the work that comes in it was never shown to
+// anybody. Else it is as any other new folder. That gives nothing away, so it needs no yes.
+func (a *App) withoutHub(ctx context.Context, x arrival) error {
+	may := func() error { return ctx.Err() }
+	x, err := a.newFolder(ctx, x, may, may)
+	if err != nil {
+		return err
+	}
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	if x.Made.Repo || x.Asks {
+		cfg := a.Config()
+		err = a.replace(cfg.Name, "", rights.Shut(cfg.Folders, x.Folder, a.setting()), []string{x.Folder + ": stays on this computer, without " + x.Get.Repo})
+	} else {
+		err = a.goesAlong(x.Folder, x.Folder+": goes on without GitHub")
+	}
+	if err == nil {
+		_, err = a.comes.change(x.ID, func(x *arrival) { x.Made.Linked = false })
+	}
+	return err
+}
+
 // ---- Leaving one ----
+
+// leaves is for one that a person threw away, or chose another one for. A folder that was
+// made for it goes only if nobody did anything in it: it holds the empty first commit and
+// nothing else, and has no address. All else stays: a clone, and what is on GitHub. A
+// folder that was not opened stays closed. It gives false if nobody can look now.
+func (a *App) leaves(ctx context.Context, x arrival) bool {
+	if !a.sweep(x) {
+		return false
+	}
+	if !x.Get.New || !x.madeFolder() {
+		return true
+	}
+	if a.claim(x.Folder, sending{Repo: x.Get.Repo, Step: stepLink}) != nil {
+		return false
+	}
+	defer a.letGoOf(x.Folder, nil)
+	defer a.holdClone(x.Folder)()
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	gone := x.aside("gone")
+	if _, err := os.Lstat(gone); errors.Is(err, fs.ErrNotExist) { // else it broke off here
+		if _, err := os.Lstat(x.Folder); err == nil && (a.worksIn(x.Folder) || !git.Untouched(ctx, x.Folder, x.Branch, x.Commit) || git.Move(x.Folder, gone) != nil) {
+			return ctx.Err() == nil
+		}
+		a.comes.reached(x.ID, "aside")
+	}
+	if _, err := os.Lstat(gone); err == nil {
+		// Nobody comes at it any more, so what is so now stays so.
+		if x.Makes != makesGone && !git.Untouched(ctx, gone, x.Branch, x.Commit) {
+			return git.Move(gone, x.Folder) != nil || ctx.Err() == nil
+		}
+		if _, err := a.comes.change(x.ID, func(x *arrival) { x.Makes = makesGone }); err != nil || git.Away(gone) != nil {
+			return false
+		}
+	}
+	if _, err := os.Lstat(x.Folder); !errors.Is(err, fs.ErrNotExist) { // something else came there
+		return true
+	}
+	cfg := a.Config()
+	if rights.Find(cfg.Folders, x.Folder) != nil {
+		now, _, err := rights.Apply(cfg.Folders, wire.Change{Folder: x.Folder, What: wire.Link, To: wire.No})
+		if err == nil {
+			err = a.replace(cfg.Name, "", rights.Fill(now, a.setting()), []string{x.Folder + ": was made for a start that is thrown away, and is gone"})
+		}
+		return err == nil
+	}
+	return true
+}
+
+// worksIn reports whether a session has its work in a folder.
+func (a *App) worksIn(path string) bool {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, w := range a.works.all {
+		if within(path, w.Folder) {
+			return true
+		}
+	}
+	return false
+}
 
 // sweep takes away what was made aside. It gives false if nobody can look now.
 func (a *App) sweep(x arrival) bool {
@@ -676,15 +936,11 @@ func (a *App) sweep(x arrival) bool {
 		return up == nil || !away
 	}
 	ok := true
-	for _, what := range []string{"clone", "ready"} {
+	for _, what := range []string{"clone", "ready", "new", "begin"} {
 		ok = git.Away(x.aside(what)) == nil && ok
 	}
 	return ok
 }
-
-// leaves is for one that a person threw away, or chose another one for. A clone that has
-// its place stays: it is a folder like any other, and closed if it was not opened.
-func (a *App) leaves(_ context.Context, x arrival) bool { return a.sweep(x) }
 
 // ---- What went wrong ----
 
@@ -712,6 +968,10 @@ func (a *App) troubleOf(err error) wire.Trouble {
 	switch {
 	case errors.As(err, &known):
 		return known.Trouble
+	case errors.Is(err, github.ErrExists):
+		return is(wire.TroubleExists, err.Error())
+	case errors.Is(err, github.ErrNotAllowed):
+		return is(wire.TroubleRefused, err.Error())
 	case errors.Is(err, github.ErrNoSignIn):
 		return is(wire.TroubleSignIn, "There is no sign-in to GitHub that works on "+name+". Run gh auth login there, and try again.")
 	case errors.As(err, &limited):
@@ -734,10 +994,10 @@ func (a *App) troubleOf(err error) wire.Trouble {
 		return is(wire.TroubleOther, err.Error())
 	case errors.Is(err, git.ErrStill):
 		return is(broke.kind, broke.text+"The connection stood still, so it was ended.")
-	case noNet.MatchString(err.Error()):
+	case noNet.MatchString(broke.Error()):
 		return is(wire.TroubleOffline, broke.text+"GitHub cannot be reached now.")
-	case notSeen.MatchString(err.Error()):
+	case notSeen.MatchString(broke.Error()):
 		return is(wire.TroubleMissing, notFoundText(broke.repo))
 	}
-	return is(broke.kind, broke.text+plainGit(context.Background(), broke.repo, err))
+	return is(broke.kind, broke.text+plainGit(context.Background(), broke.repo, broke.err))
 }
