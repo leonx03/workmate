@@ -51,8 +51,12 @@ type oneDriver struct {
 	gone chan struct{}
 }
 
+// Look shows a window that is another one after each step.
 func (d *oneDriver) Look(context.Context, desk.Rect) (desk.Picture, error) {
-	return desk.Picture{JPEG: drawn(640, 400), Width: 640, Height: 400, Bounds: editor.Bounds}, nil
+	return desk.Picture{JPEG: drawn(640, 400+d.o.did()), Width: 640, Height: 400, Bounds: editor.Bounds}, nil
+}
+func (d *oneDriver) Closer(ctx context.Context, x, y int) (desk.Picture, error) {
+	return d.Look(ctx, editor.Bounds)
 }
 func (d *oneDriver) State(context.Context) (string, error) { return "running", nil }
 func (d *oneDriver) Close() {
@@ -82,6 +86,7 @@ func TestDeskTurn(t *testing.T) {
 	r.model = fakeModel(t, r.folder)
 	own := ownModels(t, r.model)
 	own.Sees = []string{"own-model"}
+	own.Aims = []agent.Outcome{{Model: "own-model", Way: agent.Scale, Hits: 24, Of: 24}} // it points from 0 to 1000
 	pc := &oneProgram{}
 	url := r.link(home, []agent.Account{own, openAI(t, r.model)}, app.Options{Agent: &agent.Host{}, Desk: pc})
 	if err := r.core.LinkFolder(r.folder); err != nil {
@@ -120,6 +125,15 @@ func TestDeskTurn(t *testing.T) {
 		if n := pc.did() - before; n != 10 || !strings.Contains(out, "I see a picture of ") {
 			t.Errorf("%s did %d steps: %.500s", c.account, n, out)
 		}
+		pc.mu.Lock()
+		x, y := 19, 20 // the last of the ten, as it was given
+		if c.account == "own" {
+			x, y = 19*640/1000, 20*400/1000
+		}
+		if s := pc.steps[len(pc.steps)-1]; s.X != x || s.Y != y {
+			t.Errorf("%s clicked at %d, %d and not at %d, %d", c.account, s.X, s.Y, x, y)
+		}
+		pc.mu.Unlock()
 		out = s.all(c.call + "use_desktop " + string(act))
 		if n := pc.did() - before; n != 10 || strings.Contains(out, "I see a picture of ") || !strings.Contains(out, "no approved task") {
 			t.Errorf("%s has the yes of the turn before, %d steps: %.500s", c.account, n-10, out)
@@ -220,6 +234,20 @@ func TestDesk(t *testing.T) {
 			cannot(t, "no key can be pressed on this computer: %v", err)
 		} else {
 			t.Log("✓ a key is pressed")
+		}
+		// In a sharp part a place is the same place of the screen.
+		if q, err := d.Look(t.Context(), desk.Rect{X: p.Bounds.X, Y: p.Bounds.Y, Width: 2, Height: 2}); err != nil {
+			cannot(t, "no third picture on this computer: %v", err)
+		} else if x, y := q.Bounds.X+q.Bounds.Width/2, q.Bounds.Y+q.Bounds.Height/2; !q.Bounds.Holds(x, y) {
+			t.Errorf("a screen without a middle: %+v", q.Bounds)
+		} else if part, err := d.Closer(t.Context(), x, y); err != nil {
+			t.Errorf("no sharp part: %v", err)
+		} else if part.Width != part.Bounds.Width || part.Height != part.Bounds.Height || !part.Bounds.Holds(x, y) {
+			t.Errorf("the part is %d x %d of %+v", part.Width, part.Height, part.Bounds)
+		} else if err := d.Do(t.Context(), desk.Step{Do: desk.Move, X: x, Y: y}); err != nil {
+			t.Errorf("no step after a sharp part: %v", err)
+		} else {
+			t.Logf("✓ a sharp part of %d x %d, and a step after it", part.Width, part.Height)
 		}
 	}
 	at := time.Now()
