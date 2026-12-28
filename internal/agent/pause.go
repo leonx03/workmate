@@ -437,6 +437,12 @@ func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply)
 				got := r.host.Call(r.session, tool, input)
 				no = &got
 			}
+			r.mu.Lock()
+			there := slices.ContainsFunc(r.under, func(y request) bool { return y.id == x.id })
+			r.mu.Unlock()
+			if !there { // another app has this tool now, and tells how it went
+				return
+			}
 			says := say(*no)
 			r.mu.Lock()
 			defer r.mu.Unlock()

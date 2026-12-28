@@ -5,9 +5,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
+
+// given is one part of the conversation as Codex sends it.
+type given struct {
+	Type    string          `json:"type"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	Output  json.RawMessage `json:"output"`
+}
 
 // responses answers Codex. Its newer models get their tools as functions of a
 // piece of JavaScript, so that is how a command is asked for here.
@@ -17,18 +27,19 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		Reasoning struct {
 			Effort string `json:"effort"`
 		} `json:"reasoning"`
-		Input []struct {
-			Type    string          `json:"type"`
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-			Output  json.RawMessage `json:"output"`
-		} `json:"input"`
+		Input []given `json:"input"`
 	}
 	body, _ := io.ReadAll(r.Body)
 	if busy(w, body) {
 		return
 	}
-	if err := json.Unmarshal(body, &req); err != nil || len(req.Input) == 0 {
+	err := json.Unmarshal(body, &req)
+	// A note of Codex itself about commands of earlier turns that ended. It can come after
+	// the output of a script, and is nothing to answer.
+	req.Input = slices.DeleteFunc(req.Input, func(x given) bool {
+		return x.Type == "message" && strings.HasPrefix(strings.TrimSpace(plain(x.Content)), "<command_sessions>")
+	})
+	if err != nil || len(req.Input) == 0 {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
@@ -42,9 +53,15 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	}
 	var item map[string]any
 	text := strings.TrimSpace(plain(last.Content))
-	for i, results := len(req.Input)-1, 0; i >= 0 && results < 2; i-- {
+	if strings.Contains(text, "CONTEXT CHECKPOINT COMPACTION") { // so Codex asks an own provider for a summary
+		slowly(body)
+	}
+	runs := goesOn.FindSubmatch(last.Output)
+	for i, results := len(req.Input)-1, 0; i >= 0 && results < 2 && runs == nil; i-- {
 		if strings.HasSuffix(req.Input[i].Type, "_output") {
-			results++
+			if !goesOn.Match(req.Input[i].Output) {
+				results++
+			}
 		} else if req.Input[i].Role == "user" {
 			if now, more := stage(strings.TrimSpace(plain(req.Input[i].Content)), results); more && (results > 0 || i == len(req.Input)-1) {
 				text = now
@@ -52,7 +69,13 @@ func responses(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if c, ok := strings.CutPrefix(text, "run with: "); ok { // the program that a model may choose as its shell
+	if runs != nil { // a script that takes long: a model waits for it
+		arg, _ := json.Marshal(map[string]any{"cell_id": string(runs[1]), "yield_time_ms": 10000})
+		item = map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": "call_" + id, "name": "wait", "arguments": string(arg)}
+	} else if c, ok := strings.CutPrefix(text, "behind: "); ok { // it does not wait for the end
+		arg, _ := json.Marshal(map[string]any{"cmd": c, "yield_time_ms": 250})
+		item = use("exec", "text(JSON.stringify(await tools.exec_command("+string(arg)+")))")
+	} else if c, ok := strings.CutPrefix(text, "run with: "); ok { // the program that a model may choose as its shell
 		shell, c, _ := strings.Cut(c, " ")
 		arg, _ := json.Marshal(map[string]any{"cmd": c, "shell": shell, "login": false})
 		item = use("exec", "text(JSON.stringify(await tools.exec_command("+string(arg)+")))")
@@ -93,9 +116,12 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	} else if text == "push" {
 		item = use("exec", "text(JSON.stringify(await tools.push({})))")
 	} else if last.Type == "compaction_trigger" {
+		slowly(body)
 		item = map[string]any{"type": "compaction", "id": "cmp_" + id, "encrypted_content": "made up"}
 	} else if n, ok := strings.CutPrefix(text, "fill: "); ok {
 		item = say(fill(n))
+	} else if n, ok := strings.CutPrefix(text, "words: "); ok {
+		item = say(words(n))
 	} else if m := beside.FindStringSubmatch(text); m != nil {
 		item = say(m[1])
 	} else if word, ok := strings.CutPrefix(text, "count: "); ok {
@@ -128,6 +154,9 @@ func responses(w http.ResponseWriter, r *http.Request) {
 	send("response.completed", map[string]any{"response": map[string]any{"id": "resp_" + id,
 		"usage": map[string]any{"input_tokens": len(body) / 4, "output_tokens": said, "total_tokens": len(body)/4 + said}}})
 }
+
+// goesOn is what Codex says of a script that did not end yet.
+var goesOn = regexp.MustCompile(`Script running with cell ID ([\w-]+)`)
 
 // told is what a tool gave back, with a picture as a few words.
 func told(output json.RawMessage) string {

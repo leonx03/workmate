@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      swaps: {description: "How often another app takes over a session at work, in windows-through", default: "200"}
+      swaps: {description: "How often another app takes over a session at work in windows-through, for each agent", default: "200"}
 permissions:
   contents: read
 env:
@@ -212,7 +212,14 @@ jobs:
           go test -tags check -run 'TestDesk$' -v ./check
   windows-through:
     # One app after another takes over a session with the real agent. It waits for two
-    # minutes, so it has a job of its own beside the others.
+    # minutes, so each agent has a job of its own beside the others.
+    name: windows-through (${{ matrix.agent }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {agent: claude, package: "@anthropic-ai/claude-code"}
+          - {agent: codex, package: "@openai/codex"}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -224,8 +231,8 @@ jobs:
         env:
           WORKMATE_SWAPS: ${{ inputs.swaps || 20 }}
         run: |
-          npm install -g @anthropic-ai/claude-code
-          go test -count=1 -timeout 25m -tags check -run '^TestThrough$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
+          npm install -g ${{ matrix.package }}
+          go test -count=1 -timeout 25m -tags check -run '^TestThrough$/^${{ matrix.agent }}$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
   # Green only when all parts are.
   windows:
     needs: [windows-test, windows-build, windows-through]

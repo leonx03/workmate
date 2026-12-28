@@ -9,7 +9,9 @@
 // "outside: <path>", "propose: <changes>", "push" and "call: <tool> <input>"
 // for those of Workmate. "which notes?" gives back what stands between double
 // brackets in what the model gets to know beforehand. "fill: <tokens>" gets a
-// long answer, and a request for a summary a short one.
+// long answer, and a request for a summary a short one. "words: <n>" gets so many words,
+// one by one and without a pause.
+// "the summary takes <n>s", anywhere in the conversation, lets the next ones take that long.
 // "agent with: <model> <message>" gives the message to a subagent with that model.
 // "agent: <name> <message>" gives the message to a subagent.
 // "together: <one> also: <other>" gives each of them to a subagent of its own, at
@@ -142,6 +144,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if results > 0 && !more {
 		return told, "", nil
 	}
+	if n, ok := strings.CutPrefix(last, "words: "); ok {
+		return words(n), "", nil
+	}
 	if strings.Contains(last, "detailed summary") {
 		return "<summary>A made-up summary: the secret word was plum.</summary>", "", nil
 	}
@@ -229,6 +234,26 @@ func fill(tokens string) string {
 	return strings.Repeat("lorem-", min(max(n, 1), 1<<20)*4/6)
 }
 
+// words is a text of so many words.
+func words(n string) string {
+	many, _ := strconv.Atoi(strings.TrimSpace(n))
+	return strings.Repeat("word ", min(max(many, 1), 1<<20))
+}
+
+var takes = regexp.MustCompile(`the summary takes (\d+)s`)
+
+// slowly waits as long as the conversation says that a summary takes, by its last word.
+func slowly(body []byte) {
+	if all := takes.FindAllSubmatch(body, -1); len(all) > 0 {
+		n, _ := strconv.Atoi(string(all[len(all)-1][1]))
+		if n > 0 {
+			log.Printf("a summary of %d seconds begins, of %d bytes", n, len(body))
+			time.Sleep(time.Duration(n) * time.Second)
+			log.Printf("a summary of %d seconds ends", n)
+		}
+	}
+}
+
 var refused atomic.Int32
 
 // busy refuses a request as a provider does that has too much to do.
@@ -313,6 +338,9 @@ func main() {
 		if strings.HasSuffix(text, "which notes?") {
 			text = known(req.System)
 		}
+		if strings.HasPrefix(text, "<summary>") {
+			slowly(body)
+		}
 		stop := "end_turn"
 		content := []any{map[string]any{"type": "text", "text": text}}
 		if tool != "" {
@@ -347,7 +375,9 @@ func main() {
 		send("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 		for _, piece := range strings.SplitAfter(text, " ") {
 			send("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": piece}})
-			time.Sleep(*pause)
+			if !strings.HasPrefix(text, "word word ") {
+				time.Sleep(*pause)
+			}
 		}
 		send("content_block_stop", map[string]any{"index": 0})
 		for i, c := range content[1:] {
