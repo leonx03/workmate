@@ -131,13 +131,16 @@ const (
 	Linked     = "linked"
 )
 
+// signIn finds the sign-in to GitHub of this computer. A test puts another one in its place.
+var signIn = git.GitHubToken
+
 // Open reads the settings in opt.Dir, and makes them at the first start.
 func Open(opt Options) (*App, error) {
 	if err := os.MkdirAll(opt.Dir, 0o700); err != nil {
 		return nil, err
 	}
 	if opt.GitHub == nil {
-		opt.GitHub = &github.Client{Token: git.GitHubToken}
+		opt.GitHub = &github.Client{Token: signIn}
 	}
 	if opt.Sandbox == nil {
 		opt.Sandbox = &box.Engine{}
