@@ -62,6 +62,7 @@ type updating struct {
 	mu     sync.Mutex
 	now    *wire.Paused // nothing if there is no update
 	shut   chan struct{}
+	missed bool           // messages were given back since it is shut; see App.dropped
 	inside map[string]int // by session, the messages that are being made ready for its agent
 	end    context.CancelFunc
 	again  chan struct{} // the server asks to try holding once more
@@ -162,12 +163,34 @@ func (u *updating) close() {
 	}
 }
 
-func (u *updating) reopen() {
+// reopen lets it begin again, and reports whether messages were given back meanwhile.
+func (u *updating) reopen() (missed bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.shut != nil {
 		close(u.shut)
 		u.shut = nil
+	}
+	missed, u.missed = u.missed, false
+	return missed
+}
+
+// asksLater reports whether nothing new may begin, and then keeps that the server has to
+// be asked for messages once more.
+func (u *updating) asksLater() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.missed = u.missed || u.shut != nil
+	return u.shut != nil
+}
+
+// reopen also asks the server for what was given back meanwhile. It can have sent that
+// already, but perhaps just before it was given back, and then it did not count.
+func (a *App) reopen() {
+	if a.update.reopen() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.relink()
 	}
 }
 
@@ -239,7 +262,7 @@ func (a *App) lift(id string) {
 		defer u.order.Unlock()
 		if u.id() == "" { // else a new one began already
 			a.opt.Agent.Lift()
-			u.reopen()
+			a.reopen()
 		}
 	}()
 }
@@ -249,7 +272,7 @@ func (a *App) getReady(ctx context.Context) {
 	u, h := &a.update, a.opt.Agent
 	u.order.Lock()
 	if ctx.Err() == nil {
-		u.reopen()
+		a.reopen()
 		h.Gather()
 	}
 	u.order.Unlock()
@@ -390,7 +413,7 @@ func (a *App) holdAll(ctx context.Context, set func(string, []wire.Step), tell f
 	}
 	if ctx.Err() == nil {
 		h.Gather()
-		u.reopen()
+		a.reopen()
 	}
 	return false
 }
