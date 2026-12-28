@@ -1,0 +1,226 @@
+package server
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// piped is an answer that goes on, in the memory of this program.
+type piped struct {
+	h http.Header
+	*io.PipeWriter
+}
+
+func (p piped) Header() http.Header { return p.h }
+func (p piped) WriteHeader(int)     {}
+func (p piped) Flush()              {}
+
+// pressing is a server without a network, with a computer and a session on its desktop.
+type pressing struct {
+	t   *testing.T
+	srv *Server
+	pc  string
+	id  string
+}
+
+func newPressing(t *testing.T) *pressing {
+	was := hearsIn
+	hearsIn = 20 * time.Millisecond
+	t.Cleanup(func() { hearsIn = was })
+	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		id := r.Header.Get("X-Peer")
+		return wire.Peer{ID: id, Name: id, Addr: "addr-of-" + id}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	p := &pressing{t: t, srv: srv}
+	p.do("pc", "GET", "/api/me", nil)
+	p.do("phone", "GET", "/api/me", nil)
+	for _, d := range srv.Devices() {
+		srv.Approve(d.ID)
+		if d.Computer {
+			p.pc = d.ID
+		}
+	}
+	p.id, _, err = srv.store.Create(wire.Session{Title: "t", Computer: p.pc, Folder: "/shop"}, "hi", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func (p *pressing) ask(peer, method, path string, body any) *http.Request {
+	b, _ := json.Marshal(body)
+	r := httptest.NewRequest(method, path, strings.NewReader(string(b)))
+	r.Header.Set("X-Peer", peer)
+	r.Header.Set("X-Workmate", "1")
+	if peer == "pc" {
+		r.Header.Set("Authorization", "Bearer key")
+	}
+	return r
+}
+
+func (p *pressing) do(peer, method, path string, body any) int {
+	w := httptest.NewRecorder()
+	p.srv.ServeHTTP(w, p.ask(peer, method, path, body))
+	return w.Code
+}
+
+// line links the computer, and gives what comes on that line for its desktop: the words,
+// and the marks as they are.
+func (p *pressing) line(h wire.Hello) (next func() wire.Command) {
+	b, _ := json.Marshal(h)
+	r, w := io.Pipe()
+	before := p.srv.linkOf(p.pc)
+	p.t.Cleanup(func() { r.Close() })
+	go func() {
+		p.srv.ServeHTTP(piped{http.Header{}, w}, p.ask("pc", "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), nil))
+		w.Close()
+	}()
+	got := make(chan wire.Command, 100)
+	go func() {
+		for in := bufio.NewReader(r); ; {
+			l, err := in.ReadString('\n')
+			if err != nil {
+				return
+			}
+			c := wire.Command{}
+			if n, is := strings.CutPrefix(l, wire.MarkLine); is {
+				got <- wire.Command{Type: wire.Mark, ID: strings.TrimSpace(n)}
+			} else if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.UseDesk {
+				got <- c
+			}
+		}
+	}()
+	p.soon("the line is there", func() bool { l := p.srv.linkOf(p.pc); return l != before && l.open.Load() })
+	if got := p.do("pc", "POST", "/api/app/ping?mark=1", nil); got != 202 {
+		p.t.Fatal(got)
+	}
+	return func() wire.Command {
+		p.t.Helper()
+		select {
+		case c := <-got:
+			return c
+		case <-time.After(10 * time.Second):
+			p.t.Fatal("nothing comes")
+			return wire.Command{}
+		}
+	}
+}
+
+func (p *pressing) soon(what string, is func() bool) {
+	p.t.Helper()
+	for end := time.Now().Add(10 * time.Second); !is(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			p.t.Fatal("not in time: " + what)
+		}
+	}
+}
+
+func (p *pressing) press(do string) {
+	p.t.Helper()
+	if got := p.do("phone", "POST", "/api/sessions/"+p.id+"/desk", map[string]string{"do": do}); got != 204 {
+		p.t.Fatal(do, got)
+	}
+}
+
+func (p *pressing) shows(d wire.Desktop) {
+	p.t.Helper()
+	if got := p.do("pc", "POST", "/api/app/sessions/"+p.id+"/desk", d); got != 200 {
+		p.t.Fatal(got)
+	}
+}
+
+func (p *pressing) unheard() string { return p.srv.Desktops()[p.id].Unheard }
+
+func (p *pressing) confirms(c wire.Command, n int64) {
+	p.t.Helper()
+	if got := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: p.id, Event: wire.Event{Kind: wire.Got, ID: wire.UseDesk + ":" + c.ID, Src: "r", N: n}}}); got != 204 {
+		p.t.Fatal(got)
+	}
+}
+
+// TestWhatIsPressedIsKeptUntilTheAppHasIt: over a new line it comes again, before the
+// first mark, and about the same use. Once the app has it, it does not.
+func TestWhatIsPressedIsKeptUntilTheAppHasIt(t *testing.T) {
+	p := newPressing(t)
+	next := p.line(wire.Hello{Presses: true})
+	next()
+	p.shows(wire.Desktop{State: wire.DeskPaused, Run: 5, Wait: 6, Unheard: "stop"})
+	if p.unheard() != "" {
+		t.Error("the app says itself that it did not hear something")
+	}
+	p.press(wire.DeskResume)
+	if c := next(); c.Text != wire.DeskResume || c.About != 6 || c.ID == "" {
+		t.Errorf("%+v", c)
+	}
+	p.soon("the page says that Go on is late", func() bool { return p.unheard() == wire.DeskResume })
+	p.press(wire.DeskStop)
+	c := next()
+	if c.Text != wire.DeskStop || c.About != 5 || c.ID == "" {
+		t.Errorf("%+v", c)
+	}
+	p.press(wire.DeskResume) // does not take the place of the Stop
+	next()
+	p.soon("the page says that Stop is late", func() bool { return p.unheard() == wire.DeskStop })
+
+	next = p.line(wire.Hello{Presses: true})
+	if again := next(); again.ID != c.ID || again.Text != c.Text || again.About != c.About {
+		t.Errorf("%+v, and before %+v", again, c)
+	}
+	if m := next(); m.Type != wire.Mark || m.ID != "1" {
+		t.Errorf("%+v", m)
+	}
+	p.shows(wire.Desktop{State: wire.DeskLive, Run: 5})
+	if p.unheard() != wire.DeskStop {
+		t.Error("the page forgot that Stop is late")
+	}
+	p.shows(wire.Desktop{State: wire.DeskLive, Run: 7})
+	if p.unheard() != "" {
+		t.Error("the page says it of a later use")
+	}
+	p.shows(wire.Desktop{State: wire.DeskLive, Run: 5})
+	p.confirms(c, 1)
+	if p.unheard() != "" {
+		t.Error("the page still says it")
+	}
+	next = p.line(wire.Hello{Presses: true})
+	if m := next(); m.Type != wire.Mark {
+		t.Errorf("after the app had it: %+v", m)
+	}
+}
+
+// TestAnOlderAppGetsAPressOnce: it does not know what that is about, so a second time
+// could stop something newer.
+func TestAnOlderAppGetsAPressOnce(t *testing.T) {
+	p := newPressing(t)
+	next := p.line(wire.Hello{})
+	next()
+	p.shows(wire.Desktop{State: wire.DeskLive})
+	p.press(wire.DeskStop)
+	if c := next(); c.Text != wire.DeskStop || c.ID != "" || c.About != 0 {
+		t.Errorf("%+v", c)
+	}
+	time.Sleep(3 * hearsIn)
+	if p.unheard() != "" {
+		t.Error("the page says something that it cannot know")
+	}
+	next = p.line(wire.Hello{})
+	if c := next(); c.Type != wire.Mark {
+		t.Errorf("it came again: %+v", c)
+	}
+	if got := p.do("pc", "POST", "/api/app/ping", nil); got != 204 {
+		t.Errorf("an app that asks for no mark: %d", got)
+	}
+}

@@ -266,9 +266,14 @@ func (a *App) askedFirst() (list []string) {
 
 // interrupt stops what a session does, also if that is waiting for an answer.
 // With names, only the turns of those messages stop; a question before the turn
-// of another one stays.
+// of another one stays. A Stop can come late: if those are over, a task on the desktop
+// began after it, and goes on. A yes for longer ends in any case.
 func (a *App) interrupt(session string, only ...string) {
-	a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
+	if len(only) == 0 || slices.Contains(a.preparing(), session) || a.opt.Agent.Knows(session, only...) {
+		a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
+	} else {
+		a.desks.forget(session)
+	}
 	a.forgetAsked(session)
 	if len(only) > 0 {
 		for _, id := range a.opt.Agent.Interrupt(session, only...) {

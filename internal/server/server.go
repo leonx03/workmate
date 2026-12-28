@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -101,7 +102,8 @@ type link struct {
 	stop  chan struct{}
 	once  sync.Once
 	heard time.Time
-	since time.Time // it linked then
+	since time.Time   // it linked then
+	open  atomic.Bool // what the app has to hear first is in out, so a mark comes after it
 }
 
 func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
@@ -1438,14 +1440,20 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 	}
 	s.farConnected(c.id, l)
+	s.pressAgain(l)
 	s.pushState()
+	l.open.Store(true)
 
 	tick := time.NewTicker(heartbeat)
 	defer tick.Stop()
 	for {
 		select {
 		case cmd := <-l.out:
-			if !send(sse("command", cmd)) {
+			b := []byte(wire.MarkLine + cmd.ID + "\n\n")
+			if cmd.Type != wire.Mark {
+				b = sse("command", cmd)
+			}
+			if !send(b) {
 				return
 			}
 		case <-tick.C:
@@ -1613,6 +1621,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		freed := false
 		for _, ev := range kept {
+			if press, is := strings.CutPrefix(ev.ID, wire.UseDesk+":"); is && ev.Kind == wire.Got {
+				s.pressIs(id, press, false)
+			}
 			if ev.Kind == wire.Text || ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				s.clearPartial(id)
 			}

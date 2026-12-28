@@ -1266,6 +1266,17 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 	return back
 }
 
+// Knows reports whether one of these messages waits for the agent of a session, or is
+// what its turn is about.
+func (h *Host) Knows(session string, ids ...string) bool {
+	r := h.locked(session)
+	if r == nil {
+		return false
+	}
+	defer r.mu.Unlock()
+	return r.turns > 0 && slices.Contains(ids, r.now.id) || slices.ContainsFunc(r.queue, func(t turn) bool { return slices.Contains(ids, t.id) })
+}
+
 // Stop ends the agent of a session, and waits until it is gone.
 func (h *Host) Stop(session string) {
 	if r := h.end(session, closed); r != nil {

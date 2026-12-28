@@ -3502,6 +3502,14 @@ const states = {
   }},
   'desk-stuck': {at: 's/s3', data: using('stuck'), talk: deskTalk},
   'desk-review': {at: 's/s3', data: using('review'), talk: deskTalk},
+  // What somebody pressed did not arrive yet. The line goes away as soon as it does.
+  'desk-unheard': {at: 's/s3', both: true, data: using('live', {unheard: 'stop'}), talk: deskTalk, act: async p => {
+    const late = p.getByRole('status').filter({hasText: 'desktop does not answer. Stop did not arrive yet, and goes on trying.'}), now = unheard => p.evaluate(unheard => on.desk({session: 's3', desk: {...state.desktops.s3, unheard}}), unheard);
+    await late.waitFor(); await now(undefined); await late.waitFor({state: 'detached'}); await now('stop'); await late.waitFor();
+    if (!await p.getByRole('button', {name: 'Stop using the desktop'}).isEnabled()) throw new Error('Stop cannot be pressed again');
+  }},
+  'desk-unheard-long': {at: 's/s3', data: d => { using('paused', {unheard: 'resume'})(d); d.state.computers[0].name = 'a-computer-with-a-name-that-is-really-too-long-for-a-phone' }, talk: deskTalk, act: p => p.getByText('Go on did not arrive yet').waitFor()},
+  'desk-full-unheard': {at: 's/s3', on: 'phone', data: using('live', {unheard: 'stop'}), talk: deskTalk, act: async p => { await inFull(p); await p.getByText('Stop did not arrive yet').waitFor() }},
   'desk-taken': {at: 's/s3', data: using('taken', {by: 's1', shot: 0}), talk: deskTalk.slice(0, 2)},
   'desk-over': {at: 's/s3', data: using('over', {shot: 0}), talk: deskTalk},
   'desk-given': {at: 's/s3', talk: deskDone, act: given},

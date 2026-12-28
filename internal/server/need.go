@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -265,6 +266,18 @@ type hush struct {
 
 // ping takes that an app is there, and which of its agents give no sign of life.
 func (s *Server) ping(w http.ResponseWriter, r *http.Request, c caller) {
+	if n, _ := strconv.ParseInt(r.URL.Query().Get("mark"), 10, 64); n > 0 {
+		// Without a line here the app has one that brings nothing. It finds that out
+		// because the mark does not come.
+		status := http.StatusAccepted
+		if l := s.linkOf(c.id); l != nil && !l.open.Load() {
+			status = http.StatusOK
+		} else if l != nil {
+			l.send(wire.Command{Type: wire.Mark, ID: strconv.FormatInt(n, 10)})
+		}
+		w.WriteHeader(status)
+		return
+	}
 	var now wire.Ping
 	if r.ContentLength != 0 && !read(w, r, 64<<10, &now) {
 		return

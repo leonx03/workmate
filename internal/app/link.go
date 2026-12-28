@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -42,6 +45,52 @@ func (a *App) setLink(s string) {
 	}
 	if was != s {
 		a.journal.write(map[string]string{Connecting: "link down", Waiting: "waits for approval", Linked: "link up"}[s])
+	}
+}
+
+// lineLate is how long nothing may come on the line while marks are under way.
+var lineLate = 4 * time.Second
+
+// downlink is the line on which the server sends its commands, as the app hears it. It
+// can fall silent without an error, while the server still answers all else.
+type downlink struct {
+	from  io.Reader
+	came  func()                    // something did
+	anew  context.CancelFunc        // lets the app make another line
+	since atomic.Pointer[time.Time] // the app hears nothing since then; nil while it carries out what came
+}
+
+// Read keeps how long the app waits. Any part of a message is a sign of life.
+func (l *downlink) Read(p []byte) (int, error) {
+	now := time.Now()
+	l.since.Store(&now)
+	n, err := l.from.Read(p)
+	if l.since.Store(nil); n > 0 {
+		l.came()
+	}
+	return n, err
+}
+
+func (l *downlink) silent() bool {
+	at := l.since.Load()
+	return at != nil && time.Since(*at) >= lineLate
+}
+
+// marked is called when a mark came on the line. What the server sent before it was
+// carried out by then, so also what a person pressed.
+func (a *App) marked(b []byte) {
+	n, _ := strconv.ParseInt(string(b), 10, 64)
+	a.desks.mu.Lock()
+	t := a.desks.task
+	a.desks.mu.Unlock()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for len(t.marks) > 0 && t.marks[0].UnixMilli() <= n {
+		t.sure, t.marks = t.marks[0], t.marks[1:]
+		t.mute.Store(false)
 	}
 }
 

@@ -1,0 +1,526 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/desk"
+	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/wire"
+	"tailscale.com/net/memnet"
+)
+
+// lined is an app with a task on the desktop and its server, over connections in the
+// memory of this program. The test decides what the line for commands brings.
+type lined struct {
+	*breaking
+	srv   *server.Server
+	ends  http.RoundTripper
+	id    string
+	asked int // questions so far
+
+	mu    sync.Mutex
+	lines []*gate
+	shut  chan struct{} // no new line begins until this closes
+	older bool          // the server does not know of marks
+	slow  time.Duration // that the server takes for an answer
+	beats atomic.Int64  // that were answered
+}
+
+// gate is a line, with what the test does to it.
+type gate struct {
+	io.ReadCloser
+	mu    sync.Mutex
+	hung  bool // nothing comes any more, without an error
+	skips int  // marks that get lost
+	drips bool // a big message is under way: something comes all the time, and no mark
+	over  chan struct{}
+	once  sync.Once
+	rest  []byte
+}
+
+func (g *gate) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
+
+func (g *gate) Close() error {
+	g.once.Do(func() { close(g.over) })
+	return g.ReadCloser.Close()
+}
+
+func (g *gate) Read(p []byte) (int, error) {
+	for len(g.rest) == 0 {
+		b := make([]byte, 64<<10)
+		n, err := g.ReadCloser.Read(b)
+		if err != nil {
+			return 0, err
+		}
+		hung, drips := false, false
+		g.set(func() {
+			if hung, drips = g.hung, g.drips; g.skips > 0 && bytes.HasPrefix(b, []byte(wire.MarkLine)) {
+				g.skips--
+				n = 0
+			}
+		})
+		if hung {
+			<-g.over
+			return 0, net.ErrClosed
+		}
+		if g.rest = b[:n]; drips {
+			g.rest = []byte{'.'} // of a line that is not whole yet
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	n := copy(p, g.rest)
+	g.rest = g.rest[n:]
+	return n, nil
+}
+
+func (l *lined) Programs() ([]desk.Program, error) { return []desk.Program{notesOpen.Program}, nil }
+func (l *lined) Fetch(context.Context) error       { return nil }
+
+func (l *lined) RoundTrip(r *http.Request) (*http.Response, error) {
+	l.mu.Lock()
+	shut, older, slow := l.shut, l.older, l.slow
+	l.mu.Unlock()
+	link, beat := r.URL.Path == "/api/app/link", r.URL.Path == "/api/app/ping" && r.ContentLength == 0
+	if link && shut != nil {
+		select {
+		case <-shut:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
+	if beat && older {
+		r = r.Clone(r.Context())
+		r.URL.RawQuery = ""
+	}
+	if beat {
+		time.Sleep(slow)
+	}
+	resp, err := l.ends.RoundTrip(r)
+	if err == nil && link {
+		g := &gate{ReadCloser: resp.Body, over: make(chan struct{})}
+		context.AfterFunc(r.Context(), func() { g.once.Do(func() { close(g.over) }) })
+		l.mu.Lock()
+		l.lines = append(l.lines, g)
+		l.mu.Unlock()
+		resp.Body = g
+	}
+	if err == nil && beat {
+		l.beats.Add(1)
+	}
+	return resp, err
+}
+
+func newLined(t *testing.T) *lined {
+	t.Helper()
+	looksFast(t, 20*time.Millisecond)
+	was := deskBeat
+	deskBeat = 20 * time.Millisecond
+	t.Cleanup(func() { deskBeat = was })
+	l := &lined{breaking: &breaking{t: t, carded: carded{front: notesOpen, state: "running", yes: make(chan bool, 1)}}}
+	srv, err := server.New(server.Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		if r.Header.Get("Authorization") != "" {
+			return wire.Peer{ID: "pc", Name: "pc", Addr: "1"}, nil
+		}
+		return wire.Peer{ID: "phone", Name: "phone", Addr: "2"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := memnet.Listen("server")
+	hs := &http.Server{Handler: srv}
+	go hs.Serve(ln)
+	l.srv, l.ends = srv, &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return ln.Dial(ctx, "tcp", "server") }}
+	t.Cleanup(func() { hs.Close(); ln.Close(); srv.Close() })
+
+	a := aloneIn(t, t.TempDir(), Options{Desk: l, Client: &http.Client{Transport: l}})
+	l.app = a
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.opt.Agent.Claude, a.opt.Agent.Env = self, []string{actsAsAgent + "=1"}
+	a.boxes.ready = true // no Docker
+	a.opt.Memory = func() (memory.Room, error) { return memory.Room{Free: 64 << 30, Total: 64 << 30}, nil }
+	a.keep(func(c *Config) {
+		c.Accounts = []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: t.TempDir()}}
+	})
+	var me struct{ ID string }
+	l.phone("GET", "/api/me", nil, nil)
+	r, _ := a.request(t.Context(), "GET", "/api/me", nil)
+	resp, err := a.client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.NewDecoder(resp.Body).Decode(&me)
+	resp.Body.Close()
+	for _, d := range srv.Devices() {
+		if err := srv.Approve(d.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := goes(t, a)
+	t.Cleanup(func() { stop(); a.opt.Agent.Close() })
+	soon(t, "it is linked", func() bool { return a.LinkState() == Linked })
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkDirect(t, a, folder(t, home, "work"))
+	if err := a.SetDesk(true); err != nil {
+		t.Fatal(err)
+	}
+	var made struct{ ID string }
+	soon(t, "a session begins", func() bool {
+		return l.phone("POST", "/api/sessions", map[string]any{"computer": me.ID, "folder": a.Config().Folders[0].Path, "account": "c", "place": wire.Direct, "text": "think"}, &made) == 200
+	})
+	l.id = made.ID
+	soon(t, "it is at work", func() bool { return a.atWork(l.id) && a.opt.Agent.Ready(l.id, "c", "") })
+	return l
+}
+
+func (l *lined) phone(method, path string, body, out any) int {
+	b, _ := json.Marshal(body)
+	r, _ := http.NewRequest(method, "http://workmate"+path, bytes.NewReader(b))
+	r.Header.Set("X-Workmate", "1")
+	resp, err := l.ends.RoundTrip(r)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.StatusCode
+}
+
+func (l *lined) press(do string) {
+	l.t.Helper()
+	if code := l.phone("POST", "/api/sessions/"+l.id+"/desk", map[string]string{"do": do}, nil); code != 204 {
+		l.t.Fatal(do, code)
+	}
+}
+
+func (l *lined) uses(in map[string]any) chan agent.Reply {
+	out := make(chan agent.Reply, 1)
+	b, _ := json.Marshal(in)
+	go func() { out <- l.app.call(l.id, deskTool.Name, b) }()
+	return out
+}
+
+func (l *lined) key(n int) chan agent.Reply {
+	return l.uses(map[string]any{"do": "act", "steps": slices.Repeat([]map[string]any{{"do": "key", "keys": []string{"a"}}}, n)})
+}
+
+// starts begins a task, with a yes from the phone, and waits until a mark came.
+func (l *lined) starts() *task {
+	l.t.Helper()
+	out := l.uses(map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
+	l.asked++
+	q := wire.Event{}
+	soon(l.t, "it asks", func() bool {
+		var got struct{ Events []wire.Event }
+		l.phone("GET", "/api/sessions/"+l.id+"/events", nil, &got)
+		n := 0
+		for _, ev := range got.Events {
+			if ev.Kind == wire.Ask {
+				n, q = n+1, ev
+			}
+		}
+		return n == l.asked
+	})
+	if code := l.phone("POST", "/api/sessions/"+l.id+"/answer", map[string]any{"id": q.ID, "ok": true}, nil); code != 204 {
+		l.t.Fatal(code)
+	}
+	if r := l.hears(out); !r.OK {
+		l.t.Fatal(r.Text)
+	}
+	l.task = l.app.desks.of(l.id)
+	l.proven()
+	return l.task
+}
+
+// proven waits until the server was there after now, and after the last step.
+func (l *lined) proven() {
+	l.t.Helper()
+	at := time.Now()
+	soon(l.t, "the server is there", func() bool {
+		l.task.mu.Lock()
+		defer l.task.mu.Unlock()
+		return l.task.sure.After(at)
+	})
+}
+
+func (l *lined) page() wire.Desktop { return l.srv.Desktops()[l.id] }
+
+func (l *lined) last() (n int, g *gate) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.lines), l.lines[len(l.lines)-1]
+}
+
+// hangs has the line fall silent. No other one begins until the test calls again.
+func (l *lined) hangs() (again func()) {
+	_, g := l.last()
+	g.set(func() { g.hung = true })
+	shut := make(chan struct{})
+	l.mu.Lock()
+	l.shut = shut
+	l.mu.Unlock()
+	return sync.OnceFunc(func() { close(shut) })
+}
+
+func lateAfter(t *testing.T, line time.Duration) {
+	was := lineLate
+	lineLate = line
+	t.Cleanup(func() { lineLate = was })
+}
+
+// TestASilentLineIsMadeAnew: the server answers all else, and only the line for commands
+// brings nothing. That is a break for a step, and not for a task that did nothing.
+func TestASilentLineIsMadeAnew(t *testing.T) {
+	lateAfter(t, 100*time.Millisecond)
+	t.Run("during a step", func(t *testing.T) {
+		l := newLined(t)
+		l.starts()
+		l.set(func() {
+			l.at = func(do string) {
+				if do != desk.Key {
+					return
+				}
+				l.set(func() { l.at = nil })
+				n, _ := l.last()
+				l.hangs()()
+				soon(t, "another line", func() bool { m, _ := l.last(); return m > n })
+			}
+		})
+		out := l.key(2)
+		soon(t, "it waits for Go on", func() bool { x := l.page(); return x.State == wire.DeskPaused && x.Now == serverBroke })
+		l.press(wire.DeskResume)
+		if r := l.hears(out); !r.OK || !strings.Contains(r.Text, "The user let it go on") {
+			t.Errorf("%+v", r)
+		}
+		l.only(desk.Key)
+	})
+	t.Run("between steps", func(t *testing.T) {
+		l := newLined(t)
+		l.starts()
+		l.hears(l.key(1))
+		l.proven()
+		n, _ := l.last()
+		l.hangs()()
+		soon(t, "another line", func() bool { m, _ := l.last(); return m > n })
+		if r := l.hears(l.key(1)); !r.OK || !strings.Contains(r.Text, "Did 1 of 1") {
+			t.Errorf("%+v", r)
+		}
+		l.only(desk.Key, desk.Key)
+	})
+	// The line does not work since before the step, and the server answered after it.
+	t.Run("just after a step", func(t *testing.T) {
+		l := newLined(t)
+		task := l.starts()
+		again := l.hangs()
+		l.hears(l.key(1))
+		soon(t, "it is alone", func() bool { return l.app.alone(task) })
+		again()
+		out := l.key(1)
+		soon(t, "it waits for Go on", func() bool { x := l.page(); return x.State == wire.DeskPaused && x.Now == serverBroke })
+		l.press(wire.DeskResume)
+		l.hears(out)
+		l.only(desk.Key)
+	})
+}
+
+// TestAPressInASilentLine: it arrives with the next line, before anything else happens.
+// Until then the page says that it did not.
+func TestAPressInASilentLine(t *testing.T) {
+	lateAfter(t, 100*time.Millisecond)
+	t.Run("Stop between steps", func(t *testing.T) {
+		l := newLined(t)
+		task := l.starts()
+		again := l.hangs()
+		l.press(wire.DeskStop)
+		soon(t, "it is alone", func() bool { return l.app.alone(task) })
+		out := l.key(1)
+		again()
+		if r := l.hears(out); r.OK || !strings.Contains(r.Text, stoppedBy) {
+			t.Errorf("%+v", r)
+		}
+		l.only()
+	})
+	t.Run("Stop during a step", func(t *testing.T) {
+		l := newLined(t)
+		l.starts()
+		l.set(func() {
+			l.at = func(do string) {
+				if do == desk.Key {
+					again := l.hangs()
+					l.press(wire.DeskStop)
+					again()
+					soon(t, "it stopped", func() bool { return l.app.desks.of(l.id) == nil })
+				}
+			}
+		})
+		if r := l.hears(l.key(2)); r.OK || !strings.Contains(r.Text, stoppedBy) {
+			t.Errorf("%+v", r)
+		}
+		l.only(desk.Key)
+	})
+	t.Run("Go on", func(t *testing.T) {
+		l := newLined(t)
+		l.starts()
+		l.set(func() { l.state = desk.Paused })
+		out := l.uses(map[string]any{"do": "look"})
+		soon(t, "it is paused", func() bool { return l.page().State == wire.DeskPaused })
+		again := l.hangs()
+		l.press(wire.DeskResume)
+		soon(t, "it is alone", func() bool { return l.app.alone(l.task) })
+		again()
+		if r := l.hears(out); !r.OK || !strings.Contains(r.Text, "look well at what is there now") {
+			t.Errorf("%+v", r)
+		}
+	})
+}
+
+// TestThePageSaysThatAStopDidNotArrive: until it does, and only of the word that is late.
+func TestThePageSaysThatAStopDidNotArrive(t *testing.T) {
+	lateAfter(t, time.Hour) // the app notices nothing by itself
+	l := newLined(t)
+	l.starts()
+	l.hangs()()
+	l.press(wire.DeskStop)
+	if x := l.page(); x.State != wire.DeskLive || x.Unheard != "" {
+		t.Errorf("at once: %+v", x)
+	}
+	soon(t, "the page says it", func() bool { return l.page().Unheard == wire.DeskStop })
+	l.press(wire.DeskStop)
+	if x := l.page(); x.Unheard != wire.DeskStop {
+		t.Errorf("after a second time: %+v", x)
+	}
+	l.app.mu.Lock()
+	l.app.relink()
+	l.app.mu.Unlock()
+	soon(t, "the page is right again", func() bool { x := l.page(); return x.State == wire.DeskEnded && x.Unheard == "" })
+}
+
+// TestALinePastItsMarks: what is no silent line. Nothing breaks, and the task goes on.
+func TestALinePastItsMarks(t *testing.T) {
+	for name, x := range map[string]struct {
+		late time.Duration
+		do   func(*lined, *gate)
+	}{
+		"two marks get lost":  {time.Second, func(_ *lined, g *gate) { g.set(func() { g.skips = goneMarks - 1 }) }},
+		"a slow server":       {time.Second, func(l *lined, _ *gate) { l.mu.Lock(); l.slow = 3 * deskBeat; l.mu.Unlock() }},
+		"an older server":     {50 * time.Millisecond, func(l *lined, _ *gate) { l.mu.Lock(); l.older = true; l.mu.Unlock() }},
+		"a big message comes": {time.Second, func(_ *lined, g *gate) { g.set(func() { g.drips = true }) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lateAfter(t, x.late)
+			l := newLined(t)
+			task := l.starts()
+			n, g := l.last()
+			x.do(l, g)
+			from, end := l.beats.Load(), time.Now().Add(3*x.late/2)
+			soon(t, "some time passes", func() bool { return l.beats.Load() >= from+10 && time.Now().After(end) })
+			if m, _ := l.last(); m != n || l.app.alone(task) || !task.broke().IsZero() {
+				t.Errorf("%d lines, and before %d; alone %v", m, n, l.app.alone(task))
+			}
+			if r := l.hears(l.key(1)); !r.OK || !strings.Contains(r.Text, "Did 1 of 1") {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+}
+
+// TestOneMissingMarkIsNoSilentLine: however long nothing came, the app asks for some marks
+// before it makes another line.
+func TestOneMissingMarkIsNoSilentLine(t *testing.T) {
+	lateAfter(t, 1)
+	was := deskBeat
+	deskBeat = time.Millisecond
+	t.Cleanup(func() { deskBeat = was })
+	b := newBreaks(t)
+	var asked atomic.Int64
+	b.app.opt.Client = &http.Client{Transport: trips(func(r *http.Request) (*http.Response, error) {
+		asked.Add(1)
+		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody, Request: r}, nil
+	})}
+	from, to := io.Pipe()
+	defer to.Close()
+	after := make(chan int64, 100)
+	on := &downlink{from: from, came: func() {}, anew: func() { after <- asked.Load() }}
+	go on.Read(make([]byte, 1))
+	soon(t, "the app listens", on.silent)
+	b.app.mu.Lock()
+	b.app.line = on
+	b.app.mu.Unlock()
+	over := make(chan struct{})
+	go func() { b.app.tend(b.task, time.Hour); close(over) }()
+	if n := <-after; n != goneMarks {
+		t.Errorf("another line after %d marks", n)
+	}
+	b.app.endDesk("s", "", "the test is over")
+	<-over
+}
+
+// TestAStopFromBefore: what comes late does nothing to a use, a wait or a turn that began
+// after it, and twice is the same as once.
+func TestAStopFromBefore(t *testing.T) {
+	l := newLined(t)
+	word := func(do string, about int64) {
+		l.app.do(t.Context(), wire.Command{Type: wire.UseDesk, Session: l.id, Text: do, About: about, ID: "x"})
+	}
+	first := l.starts()
+	l.hears(l.uses(map[string]any{"do": "stop"}))
+	soon(t, "it ended", func() bool { return l.page().State == "" })
+	second := l.starts()
+	if second.run <= first.run {
+		t.Fatalf("the number of the first is %d, and of the second %d", first.run, second.run)
+	}
+	word(wire.DeskStop, first.run)
+	word(wire.DeskStop, first.run)
+	l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id, Only: []string{wire.User + ":of a turn before"}})
+	if r := l.hears(l.key(1)); !r.OK || l.app.desks.of(l.id) != second {
+		t.Errorf("a Stop from before: %+v", r)
+	}
+
+	l.set(func() { l.state = desk.Paused })
+	out := l.uses(map[string]any{"do": "look"})
+	soon(t, "it is paused", func() bool { return l.page().Wait != 0 })
+	word(wire.DeskResume, l.page().Wait-1)
+	select {
+	case r := <-out:
+		t.Errorf("a Go on from before: %+v", r)
+	case <-time.After(5 * deskPace):
+	}
+	word(wire.DeskResume, l.page().Wait)
+	if r := l.hears(out); !r.OK {
+		t.Errorf("%+v", r)
+	}
+
+	word(wire.DeskStop, second.run)
+	word(wire.DeskStop, second.run)
+	if l.app.desks.of(l.id) != nil {
+		t.Error("its own Stop does not end it")
+	}
+	soon(t, "the page knows", func() bool { return l.page().State == wire.DeskEnded })
+	l.starts()
+	l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id})
+	if l.app.desks.of(l.id) != nil {
+		t.Error("the Stop of an older server does not end it")
+	}
+}

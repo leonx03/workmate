@@ -95,6 +95,7 @@ type App struct {
 	problem *Problem  // why, if that is known
 	journal journal
 	relink  context.CancelFunc
+	line    *downlink       // the last one from the server
 	taken   map[string]bool // commands that were carried out
 	held    held
 	lives   map[string]*liveFeed
@@ -326,22 +327,28 @@ func (a *App) sign(r *http.Request, cfg Config) {
 }
 
 func (a *App) post(ctx context.Context, path string, body []byte) error {
+	_, err := a.posts(ctx, path, body)
+	return err
+}
+
+// posts is post for who wants to know which good answer it was.
+func (a *App) posts(ctx context.Context, path string, body []byte) (status int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
 	r, err := a.request(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	resp, err := a.client().Do(r)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 300 {
-		return badStatus(resp.StatusCode)
+		return 0, badStatus(resp.StatusCode)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 func pause(ctx context.Context, d time.Duration) {
@@ -474,6 +481,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
+	hello.Presses = true
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
@@ -497,6 +505,10 @@ func (a *App) connect(life, ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return badStatus(resp.StatusCode)
 	}
+	on := &downlink{from: resp.Body, came: func() { quiet.Reset(silence) }}
+	a.mu.Lock()
+	on.anew, a.line = a.relink, on
+	a.mu.Unlock()
 	a.setLink(Linked)
 	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
 		go a.tellFolders(life)
@@ -514,13 +526,13 @@ func (a *App) connect(life, ctx context.Context) error {
 			a.ping(ctx)
 		}
 	}()
-	lines := bufio.NewReaderSize(resp.Body, 64<<10)
+	lines := bufio.NewReaderSize(on, 64<<10)
 	for {
 		line, err := lines.ReadBytes('\n')
 		if err != nil {
 			return err
 		}
-		quiet.Reset(silence)
+		eachLine(line, wire.MarkLine, a.marked)
 		eachLine(line, "data: ", func(b []byte) {
 			var c wire.Command
 			if json.Unmarshal(b, &c) == nil {
@@ -565,7 +577,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		return
 	}
 	if c.Type == wire.UseDesk {
-		go a.deskWord(c.Session, c.Text) // closing takes a moment
+		a.deskWord(c.Session, c.Text, c.About) // before the next mark, see marked
+		if c.ID != "" {
+			a.confirm(c.Session, wire.UseDesk+":"+c.ID, false)
+		}
 		return
 	}
 	if c.Type == wire.Serve {
