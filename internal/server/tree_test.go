@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,10 +74,18 @@ func TestTheRepositoriesOfAComputer(t *testing.T) {
 			t.Errorf("%s: %s %+v", c.who, resp.Status, got.GitHub)
 		}
 	}
-	old := reposTime
+	go func() { // as many as GitHub gives, with what they are about
+		x := command(t, cmds)
+		big := wire.GitHub{Signed: true, Repos: slices.Repeat([]wire.OnGitHub{{Name: "me/x", About: strings.Repeat("x", 1500)}}, 1000)}
+		n.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: x.ID, Folders: []wire.Entry{}, GitHub: &big})
+	}()
+	if got := n.do("phone", "", "GET", at, nil); got != 200 {
+		t.Errorf("a long list: %d", got)
+	}
+	old, begin := reposTime, time.Now()
 	reposTime = 20 * time.Millisecond
-	if got := n.do("phone", "", "GET", at, nil); got != 504 {
-		t.Errorf("no answer: %d", got)
+	if got := n.do("phone", "", "GET", at, nil); got != 504 || time.Since(begin) > 10*time.Second {
+		t.Errorf("no answer: %d after %s", got, time.Since(begin))
 	}
 	reposTime = old
 

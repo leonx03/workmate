@@ -286,11 +286,14 @@ func TestTheRepositoriesToChooseFrom(t *testing.T) {
 	if x = asks(root, "me/shop"); len(x.Repos) != 1 || x.Here["me/shop"] == "" || x.Owners != nil || x.Problem != "" {
 		t.Errorf("%+v", x)
 	}
-	for _, repo := range []string{"me/none", "shop", "--upload-pack=x/y"} {
-		if x = asks(root, repo); len(x.Repos) != 0 || x.Problem == "" {
-			t.Errorf("%s: %+v", repo, x)
+	for repo, asked := range map[string]bool{"me/none": true, "shop": false, "--upload-pack=x/y": false} {
+		did := false
+		m.before = func(string) { did = true }
+		if x = asks(root, repo); len(x.Repos) != 0 || x.Problem == "" || did != asked {
+			t.Errorf("%s: %+v, and GitHub is asked: %v", repo, x, did)
 		}
 	}
+	m.before = nil
 	places, most := placesDeep, m.list
 	placesDeep = 0
 	if x = asks(root, ""); !x.Part {
@@ -331,6 +334,12 @@ func TestTheRepositoriesToChooseFrom(t *testing.T) {
 		t.Errorf("no connection: %+v", x)
 	}
 	m.off = false
+	late := reposTime
+	reposTime = 0
+	if x = asks(root, ""); x.Problem != "GitHub cannot be reached now." || plainHub(context.DeadlineExceeded) != x.Problem { // that is in the middle of an answer
+		t.Errorf("it takes too long: %+v", x)
+	}
+	reposTime = late
 	a.opt.GitHub = &github.Client{Token: func(context.Context) (string, error) { return "", github.ErrNoSignIn }}
 	if x = asks(root, ""); x.Signed || !strings.Contains(x.Problem, "gh auth login") {
 		t.Errorf("no sign-in: %+v", x)

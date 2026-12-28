@@ -41,6 +41,9 @@ func (m *madeUpGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	if m.before != nil {
 		m.before(what)
 	}
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	if m.off {
 		return nil, errors.New("no connection")
 	}
