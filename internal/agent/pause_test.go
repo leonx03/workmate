@@ -298,6 +298,69 @@ func TestAMessageThatWaitedCountsAfterATurnOfTheAgent(t *testing.T) {
 	}
 }
 
+// A turn that Claude Code begins by itself counts too while messages wait for an update, so
+// none of them begins inside it, and Stop reaches it.
+func TestATurnOfItsOwnWhileMessagesWait(t *testing.T) {
+	begins, ends := `{"type":"system","subtype":"init"}`, `{"type":"result"}`
+	inOwn := func(t *testing.T) *held {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.says(ends)
+		x.h.Pause()
+		for _, m := range []string{"one", "two"} {
+			if err := x.r.say(&turn{id: m, text: "message " + m}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		x.says(begins)
+		x.answered()
+		return x
+	}
+	is := func(x *held, when, id string, turns int) {
+		x.t.Helper()
+		if x.r.now.id != id || x.r.turns != turns || x.r.begun != (turns > 0) {
+			x.t.Errorf("%s: the turn of %q, %d turns, begun %v", when, x.r.now.id, x.r.turns, x.r.begun)
+		}
+	}
+
+	x := inOwn(t)
+	is(x, "in its own turn", "", 3)
+	x.want("the update waits for that turn", "writing writing-s")
+	x.h.Lift()
+	if got := x.answered(); strings.Contains(got, "message") {
+		t.Errorf("a message went into its own turn: %s", got)
+	}
+	for i, m := range []string{"one", "two"} {
+		x.says(ends)
+		if got := x.answered(); strings.Count(got, `"message `) != 1 || !strings.Contains(got, "message "+m) {
+			t.Errorf("not only %s: %s", m, got)
+		}
+		x.says(begins)
+		is(x, "the turn of a message", m, 2-i)
+	}
+	x.h.Interrupt("s", "two")
+	if got := x.answered(); !strings.Contains(got, `"interrupt"`) {
+		t.Errorf("Stop did not reach the turn of a message: %s", got)
+	}
+	x.says(ends)
+	is(x, "all is over", "two", 0)
+
+	// Stop during its own turn, while they still wait.
+	x = inOwn(t)
+	if back := x.h.Interrupt("s", "two"); !slices.Equal(back, []string{"two"}) || x.answered() != "" {
+		t.Errorf("given back: %q", back)
+	}
+	is(x, "one was taken back", "", 2)
+	if back := x.h.Interrupt("s"); len(back) > 0 || !strings.Contains(x.answered(), `"interrupt"`) {
+		t.Errorf("Stop did not reach its own turn, and gave back %q", back)
+	}
+	x.says(ends)
+	x.h.Lift()
+	if got := x.answered(); !strings.Contains(got, "message one") {
+		t.Errorf("what waited did not follow: %s", got)
+	}
+	is(x, "after Stop", "one", 1)
+}
+
 // What comes before a message is asked for when its turn begins: not for one that waits,
 // and not for what Workmate itself says in a turn or wants after it.
 func TestWhatComesBeforeAMessage(t *testing.T) {
