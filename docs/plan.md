@@ -586,6 +586,18 @@ A model that reads pictures can see the screen of a Windows computer and use its
 
 For own models you say which ones read images. If the server of a model says that it does not, that counts. A conversation of ChatGPT that began before the switch was on does not get the tool.
 
+**Own models point in their own way.** Some give places in pixels of the picture, others from 0 to 1000 over it, and some mix the two when they are asked for pixels. So Workmate tests each own model that reads images: it asks for the middle of 24 buttons in a drawn picture, first on the scale of 0 to 1000 and then in pixels. A way passes with 22 places inside their button. The text with every picture then asks that model in the way that passed, in the same words as the test, and Workmate converts.
+
+- The test runs by itself when you say that a model reads images, when the switch goes on, and when an untested model wants to begin a task. It can take some minutes, because the model may think first; each of the two questions has at most three. Settings has **Test again**.
+- A model that passes neither way, or that was never tested, may look, type and press keys, but give no place: no click, move, drag, scroll or closer look.
+- Claude and ChatGPT get pixels and no test.
+
+**Looking closer.** A picture is at most 1280 pixels wide, so small things are not sharp. With a place, `look` gives the 640 by 360 pixels of the screen around it, each of them. Places after it are in that part, until the next picture. They go through the same checks as any other.
+
+**What a click did.** After each click Workmate compares the window with how it was, for at most one second, and tells the model where it clicked and whether something changed. A blinking cursor does not count. That nothing changed can be right, such as with Copy; Workmate cannot tell, and says so. A click within 12 pixels of one that changed nothing is not carried out, until the model looked closer or the window looks different.
+
+**What is kept of it.** One line for each step with a place, for 30 days and at most 20,000: when, the account, the model, the name of the program, the kind of step, the place, and one of a few words for what came of it. No picture, typed text, title of a window or text of an error. It is in the folder of the app on that computer (`clicks.jsonl`) and goes nowhere, also not to your own server. Settings, in the window of that computer, shows for each model and program how many clicks changed nothing, and clears it.
+
 **After a yes for a task there are no more questions in that turn.** The next turn asks again, also when a kept message or a coordinator begins it, unless you approved that program for some hours or for the rest of the session. The model does up to ten steps in one call and gets a picture of what came of it. Workmate looks before each step, and stops the call if one of these is not so:
 
 - The task is still approved, its time is not over, and the switch and the right are still there.
@@ -951,6 +963,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 
 - **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
 - **They stay on your own server**, with the session, and go when the session is deleted. Nothing is sent anywhere.
+- **Clicks on the desktop are not in here.** They name the program, so they stay on the computer itself: see [The desktop](#the-desktop).
 - **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
 - Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
 

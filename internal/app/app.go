@@ -116,6 +116,8 @@ type App struct {
 	fars    fars
 	files   noteFiles
 	desks   desks
+	aims    aims
+	clicks  clicks
 	runs    runs
 	update  updating
 	lands   landings
@@ -229,6 +231,7 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
+	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
@@ -357,6 +360,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchFiles(ctx) })
 	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
+	wg.Go(func() { a.watchClicks(ctx) })
 	a.readyAhead()
 	if a.Config().Desk && a.opt.Desk.Here() {
 		go a.fetchDesk()

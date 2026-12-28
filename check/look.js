@@ -3433,6 +3433,19 @@ const states = {
   'settings-desk-problem': {at: 'settings', on: 'window', data: onDesk({problem: 'DeskDive could not be fetched: the file is not the one that Workmate knows, so it was thrown away. Try again later.'}), act: account('Use the desktop')},
   'settings-desk-elsewhere': {at: 'settings', on: 'window', act: account('Use the desktop')},
   'settings-desk-models': {at: 'settings', on: 'window', data: onDesk({}, d => { d.app.accounts[3].models = [{id: 'own-model', name: 'own-model', sees: true}, {id: 'x', name: 'a-model-of-my-own-with-a-really-long-name-that-goes-on-and-on-and-on-Q4_K_M.gguf'}, {id: 'y', name: 'only-text', images: 'no'}] }), act: async p => { await to('read images')(p); if (!await p.getByRole('button', {name: /^a-model-of-my-own/}).locator('span').evaluate(e => getComputedStyle(e).textOverflow === 'ellipsis' && e.scrollWidth > e.clientWidth)) throw new Error('the long name is not cut off with an ellipsis') }},
+  // How own models point, and what came of the clicks.
+  ...Object.fromEntries(Object.entries({
+    good: [{}, 1], busy: [{busy: true}], badly: [{way: '', hits: 9, off: 11}, 1], silent: [{silent: true}], 'silent-new': [{silent: true, known: false}], untested: [{known: false}],
+    long: [{model: 'a-model-of-my-own-with-a-really-long-name-that-goes-on-and-on-and-on-Q4_K_M.gguf'}, 1], none: [{}, 'none'], wait: [{}, 'wait'], unread: [{}, 'bad'],
+  }).map(([name, [x, open]]) => ['settings-aim-' + name, {at: 'settings', on: 'window', both: name === 'badly', width: name === 'long' ? 520 : undefined, data: onDesk({aims: [{account: 'a4', model: 'own-model', known: true, way: 'scale', hits: 24, of: 24, off: 5, busy: false, silent: false, ...x}]}, d => {
+    d.app.clicks = open === 1 ? [{model: x.model || 'own-model', program: 'Text Editor', clicks: 1212, same: x.way === '' ? 404 : 12, closer: 9}, {model: 'claude-opus-5-6', program: 'A Drawing Board with a long name', clicks: 118, same: 1, closer: 1}, {model: 'own-model', program: 'Notes', clicks: 1, same: 1, closer: 0}] : open === 'none' ? [] : open;
+  }), act: async p => { if (open) { await p.getByText('Clicks in the last 30 days', {exact: true}).click(); await p.getByText({1: 'Text Editor', none: 'No clicks in', wait: 'Loading', bad: 'could not be read'}[open]).first().waitFor() } await to('How well your own models')(p) }}])),
+  'settings-aim-clear': {at: 'settings', on: 'window', data: onDesk({aims: []}, d => { d.app.clicks = [{model: 'claude-opus-5-6', program: 'Notes', clicks: 20, same: 3, closer: 2}] }), act: async p => {
+    await p.getByText('Clicks in the last 30 days', {exact: true}).click(); await p.getByRole('button', {name: 'Clear', exact: true}).click(); await to('Clear all of it?')(p);
+    await p.getByRole('button', {name: 'Cancel'}).click(); if (await p.getByText('Clear all of it?').count()) throw new Error('Cancel does nothing');
+    await p.getByRole('button', {name: 'Clear', exact: true}).click(); await p.getByRole('button', {name: 'Clear', exact: true}).click(); await p.getByText('No clicks in the last 30 days.').waitFor();
+    await p.evaluate(() => { app.clicks = null }); await to('Clicks in the last 30 days')(p);
+  }},
   'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
@@ -3526,6 +3539,7 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
     if (at === '/app/folder/link') return fit ? answer({fit}) : new Response('GitHub cannot be reached now. Nothing changed.', {status: 400});
     if (at === '/app/folder/contents') return contents === 'busy' ? new Promise(() => {}) : answer({path: new URL(url, location).searchParams.get('path'), ...contents});
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
+    if (at === '/app/desk/clicks') { if (opts?.method === 'DELETE') { app.clicks = []; return new Response(null, {status: 204}) } return app.clicks === 'wait' ? new Promise(() => {}) : app.clicks === 'bad' ? new Response('no', {status: 500}) : answer(app.clicks || []) }
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
     if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
