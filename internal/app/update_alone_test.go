@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,11 +200,12 @@ func TestAnAppAloneIsReplaced(t *testing.T) {
 			boss := u.startsAs(wire.Coordinator, "give do: run slow k")
 			kid := ""
 			eventually(t, "the coordinator has a session", func() bool {
-				i := slices.IndexFunc(u.list(), func(s wire.Session) bool { return s.Parent == boss })
-				if i >= 0 {
-					kid = u.list()[i].ID
+				for _, s := range u.list() {
+					if s.Parent == boss {
+						kid = s.ID
+					}
 				}
-				return i >= 0
+				return kid != ""
 			})
 			yes(kid, 1)
 			u.until("ran", "slow k")
