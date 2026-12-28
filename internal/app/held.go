@@ -16,7 +16,8 @@ type held struct {
 	all map[string]func(*work) // by session and message: what its turn changes in the session, if that is known
 	on  map[string]bool        // of those, the ones with which a turn goes on that was stopped
 
-	news map[string]func(first *string) string // of those, what comes before the message when its turn begins; see App.news
+	news  map[string]func(first *string) string // of those, what comes before the message when its turn begins; see App.news
+	still map[string]func(first *string) error  // of those, whether the skills in the message may still go to its model
 }
 
 func (h *held) join(session, id string, on bool) {
@@ -62,10 +63,22 @@ func (h *held) tells(session, id string, news func(*string) string) {
 	}
 }
 
-func (h *held) newsOf(session, id string) func(*string) string {
+// checks keeps what looks at the skills in a message once more.
+func (h *held) checks(session, id string, still func(*string) error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.news[session+id]
+	if _, is := h.all[session+id]; is {
+		if h.still == nil {
+			h.still = map[string]func(*string) error{}
+		}
+		h.still[session+id] = still
+	}
+}
+
+func (h *held) newsOf(session, id string) (news func(*string) string, still func(*string) error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.news[session+id], h.still[session+id]
 }
 
 func (h *held) get(session, id string) func(*work) {
@@ -81,6 +94,7 @@ func (h *held) leave(session, id string) (was bool) {
 	delete(h.all, session+id)
 	delete(h.on, session+id)
 	delete(h.news, session+id)
+	delete(h.still, session+id)
 	return was
 }
 
@@ -93,15 +107,21 @@ func (a *App) confirm(session, id string, begins bool) error {
 // while a message that is carried out twice could do damage twice.
 //
 // From here on the session goes by the account and model of this message. The
-// rules can have changed while it waited, so they are looked at once more. What the
-// conversation still has to hear of its notes is worked out only now too: a message that
-// waits can be taken back or lost.
+// rules can have changed while it waited, so they are looked at once more, and so is
+// whether its model may have the skills in it. What the conversation still has to hear of
+// its notes is worked out only now too: a message that waits can be taken back or lost.
 func (a *App) begins(session, id string, first *string) (before string, err error) {
-	turn, news := a.held.get(session, id), a.held.newsOf(session, id)
+	turn := a.held.get(session, id)
+	news, still := a.held.newsOf(session, id)
 	if turn != nil {
 		w := a.works.get(session)
 		turn(&w)
 		if err := may(a.rules(w), w); err != nil {
+			return "", err
+		}
+	}
+	if still != nil {
+		if err := still(first); err != nil {
 			return "", err
 		}
 	}
@@ -111,7 +131,11 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 		}
 	}
 	if !a.held.leave(session, id) {
-		return "", nil // the agent before this one stopped just when it got it
+		// The agent before this one stopped just when it got it.
+		if x, is := a.hears.Load(session); is && x.(hearing).id == id {
+			return x.(hearing).again(first)
+		}
+		return "", nil
 	}
 	if err := a.confirm(session, id, true); err != nil {
 		return "", err

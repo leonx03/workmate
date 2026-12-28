@@ -109,7 +109,8 @@ type App struct {
 	sends   sends
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
-	hears   sync.Map   // by session, what is done when the turn with news about its notes ended well
+	hears   sync.Map   // by session, a hearing of the turn under way
+	newest  *newest    // of the server that the app has now; see App.heard
 	packs   sync.Map   // the sessions that count as summarised, while nobody knows whether that works
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
@@ -288,7 +289,8 @@ func (a *App) change(f func(*Config)) error {
 }
 
 // keep alters the settings and nothing else. It gives f a copy of the folders, as
-// who called Config still reads the ones of before, without the lock.
+// who called Config still reads the ones of before, without the lock. What a server said
+// of the notes does not count for another one, so that begins anew with it.
 func (a *App) keep(f func(*Config)) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -298,6 +300,9 @@ func (a *App) keep(f func(*Config)) error {
 	if err := a.save(); err != nil {
 		a.cfg = old
 		return err
+	}
+	if a.cfg.Home != old.Home || a.cfg.Server != old.Server {
+		a.newest = &newest{}
 	}
 	return nil
 }

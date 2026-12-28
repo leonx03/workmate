@@ -44,12 +44,14 @@ var places = map[reflect.Type]map[string]string{
 		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
 		"host":  again, "group": again, "feed": again, "stdin": again, "idle": again, "finds": again, "mu": again, "work": again, "gone": again,
 		"upto": empty, "again": empty, // of no use any more, once the agent took all of the message
+		"latest": empty, // once the agent has its notes
 		"ending": empty, "ended": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
 	},
 	reflect.TypeFor[turn](): {
 		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored,
 		"images": empty, "wakes": empty, // not of a turn that began
-		"job": again, // with the message, if that comes again
+		"before": empty, // of no use any more, once the agent took all of the message
+		"job":    again, // with the message, if that comes again
 	},
 	reflect.TypeFor[question](): {
 		"rest": stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
