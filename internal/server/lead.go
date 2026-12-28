@@ -1024,7 +1024,11 @@ func (s *Server) leadSend(me wire.Session, l *link, x wire.Session, q wire.Lead)
 			why += "\nThis session is private, and the message goes to an outside model."
 		}
 		if why != "" {
-			ask.Ask = "Send a message to the session \"" + x.Title + "\"" + why + "\n\nThe message:\n" + q.Text
+			name := "\"" + x.Title + "\""
+			if private(me, x) { // the question stays in the conversation of the one that asks
+				name = x.ID + " (private), in " + x.Folder
+			}
+			ask.Ask = "Send a message to the session " + name + why + "\n\nThe message:\n" + q.Text
 		}
 		if wait, err := s.waitsForYes(me, ask, q.OK); wait || err != nil {
 			return nil, ask, err
