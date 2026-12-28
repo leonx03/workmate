@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -17,13 +18,16 @@ import (
 // change is one line of git status.
 type change struct {
 	what string // two signs: in the index, and in the folder
-	path string // from the top of the repository; after a rename the old and the new one
+	path string // from the top of the repository
+	from string // the old one, after a rename
+	new  bool   // git does not know the file; of a submodule, all that changed in it is so
 }
 
 // found is what a look saw.
 type found struct {
 	changes []change
 	skipped []string // filters that only the folder names, and that were not started
+	filled  bool     // there are submodules with files in it
 }
 
 // counts are the values in the settings of a folder that count for a look. None
@@ -43,7 +47,16 @@ var isCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})?$`)
 // and of its settings only those in counts. So nothing in the folder decides which
 // programs run, and nothing there is written. What was read is what is used: git
 // does not see the settings of the folder again.
-func look(ctx context.Context, folder string, full bool) (out found, err error) {
+//
+// A submodule with a change counts as one, as git status has it. In full that is so
+// whatever is set for it.
+func look(ctx context.Context, folder string, full bool) (found, error) {
+	return lookIn(ctx, folder, full, false)
+}
+
+// lookIn is look, for a submodule too: that has to be the top of a repository
+// itself, or this would look at the one around it, and find the submodule again.
+func lookIn(ctx context.Context, folder string, full, sub bool) (out found, err error) {
 	// Here git also checks who owns the folder.
 	var b bytes.Buffer
 	if err := into(ctx, folder, &b, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects",
@@ -62,6 +75,9 @@ func look(ctx context.Context, folder string, full bool) (out found, err error) 
 	// The settings can name another folder for the files.
 	if !same(folder, filepath.Join(top, prefix)) {
 		return out, errors.New("git has the files of this folder at another place")
+	}
+	if sub && prefix != "" {
+		return out, errors.New(folder + " is not recognized as a repository")
 	}
 	list, err := settings(ctx, nil, folder)
 	if err != nil {
@@ -106,7 +122,119 @@ func look(ctx context.Context, folder string, full bool) (out found, err error) 
 		return out, err
 	}
 	out.changes = readStatus(b.String())
+	b.Reset()
+	args := []string{"ls-files", "--stage", "-z", "--full-name"}
+	if slices.ContainsFunc(list, func(s setting) bool { return s.key == "index.sparse" && s.value == "true" }) {
+		args = append(args, "--sparse") // a folder with a submodule is never one line there
+	}
+	if err := intoWith(ctx, env, folder, &b, append(args, "--", ".")...); err != nil {
+		return out, err
+	}
+	var subs []string
+	for l := range strings.SplitSeq(b.String(), "\x00") {
+		if _, path, ok := strings.Cut(l, "\t"); ok && strings.HasPrefix(l, "160000 ") && !slices.Contains(subs, path) {
+			subs = append(subs, path)
+		}
+	}
+	if len(subs) == 0 {
+		return out, nil
+	}
+	ignored := func(string) string { return "none" }
+	if !full {
+		ignored = ignores(ctx, env, dir, filepath.Join(top, ".gitmodules"), list)
+	}
+	for _, path := range subs {
+		if err := out.submodule(ctx, top, path, ignored(path), full); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
+}
+
+// submodule adds what changed in one. Git status only told whether it is on
+// another commit, because it would go by the settings in there.
+func (f *found) submodule(ctx context.Context, top, path, ignored string, full bool) error {
+	sub := filepath.Join(top, filepath.FromSlash(path))
+	_, err := os.Lstat(filepath.Join(sub, ".git"))
+	filled := err == nil || !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
+	f.filled = f.filled || filled
+	if i := slices.IndexFunc(f.changes, func(c change) bool { return c.path == path }); i >= 0 {
+		if ignored == "all" && f.changes[i].what[0] == ' ' {
+			f.changes = slices.Delete(f.changes, i, i+1)
+		}
+		return nil // it counts already
+	}
+	if !filled || ignored == "all" || ignored == "dirty" {
+		return nil
+	}
+	in, err := lookIn(ctx, sub, full, true)
+	if err != nil {
+		return err
+	}
+	fresh := !slices.ContainsFunc(in.changes, func(c change) bool { return !c.new })
+	if len(in.changes) == 0 || fresh && ignored == "untracked" {
+		return nil
+	}
+	f.changes = append(f.changes, change{what: " M", path: path, new: fresh})
+	for _, name := range in.skipped {
+		if len(f.skipped) < 3 && !slices.Contains(f.skipped, name) {
+			f.skipped = append(f.skipped, name)
+		}
+	}
+	return nil
+}
+
+// ignores tells which changes in a submodule do not count: none, untracked, dirty
+// or all. That is set for its name, in the settings or else in .gitmodules, or for
+// each submodule. Where it is not certain what git makes of it, it is none, so that
+// more counts and never less.
+func ignores(ctx context.Context, env []string, dir, file string, list []setting) func(path string) string {
+	const before, after = "submodule.", ".ignore"
+	unsure := func(string) string { return "none" }
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+		return unsure
+	}
+	var b bytes.Buffer
+	if err := intoWith(ctx, env, dir, &b, "config", "--null", "--list", "--no-includes", "--file", file); err != nil {
+		return unsure
+	}
+	names, paths, values := map[string][]string{}, map[string]int{}, map[string][]string{}
+	for l := range strings.SplitSeq(b.String(), "\x00") {
+		key, value, _ := strings.Cut(l, "\n")
+		if name, ok := strings.CutSuffix(key, ".path"); ok {
+			names[value], paths[name] = append(names[value], name), paths[name]+1
+		} else if name, ok := strings.CutSuffix(key, after); ok {
+			values[name] = append(values[name], value)
+		}
+	}
+	set := map[string]string{} // the last one counts
+	for _, s := range list {
+		set[s.key] = s.value
+	}
+	return func(path string) string {
+		value, ok := "none", false
+		if of := names[path]; len(of) > 1 {
+			return value
+		} else if len(of) == 1 {
+			name := strings.TrimPrefix(of[0], before)
+			if paths[of[0]] != 1 || name == "" || slices.Contains(strings.FieldsFunc(name, func(r rune) bool { return r == '/' || r == '\\' }), "..") {
+				return value
+			}
+			if value, ok = set[of[0]+after]; !ok && len(values[of[0]]) > 0 {
+				value, ok = values[of[0]][0], true
+				if len(values[of[0]]) > 1 {
+					return "none"
+				}
+			}
+		}
+		if !ok {
+			value = set["diff.ignoresubmodules"]
+		}
+		if !slices.Contains([]string{"untracked", "dirty", "all"}, value) {
+			return "none"
+		}
+		return value
+	}
 }
 
 // readStatus reads what git status says with -z.
@@ -116,10 +244,10 @@ func readStatus(s string) (out []change) {
 		if len(parts[i]) < 4 {
 			continue // the end
 		}
-		c := change{what: parts[i][:2], path: parts[i][3:]}
+		c := change{what: parts[i][:2], path: parts[i][3:], new: parts[i][:2] == "??"}
 		if strings.ContainsAny(c.what, "RC") && i+1 < len(parts) {
 			i++
-			c.path = parts[i] + " -> " + c.path
+			c.from = parts[i]
 		}
 		out = append(out, c)
 	}

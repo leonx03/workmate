@@ -44,6 +44,9 @@ func plainly(t *testing.T, dir string) []string {
 func linesOf(list []change) []string {
 	out := []string{}
 	for _, c := range list {
+		if c.from != "" {
+			c.path = c.from + " -> " + c.path
+		}
 		out = append(out, c.what+" "+c.path)
 	}
 	slices.Sort(out)
@@ -599,6 +602,189 @@ func TestALookWithAnUnknownFilter(t *testing.T) {
 	got, err = look(t.Context(), dir, false)
 	if want := []string{"mine", "ab\u00e9 " + strings.Repeat("x", 36), "git-crypt-a b"}; err != nil || !slices.Equal(got.skipped, want) {
 		t.Errorf("%q %v, want %q", got.skipped, err, want)
+	}
+}
+
+// nested makes a repository with a submodule that has one itself.
+func nested(t *testing.T) (dir string) {
+	t.Helper()
+	at := t.TempDir()
+	for _, name := range []string{"deep", "sub", "shop"} {
+		dir = filepath.Join(at, name)
+		in(t, at, "init", "-q", "-b", "main", dir)
+		put(t, dir, map[string]string{name + ".txt": name})
+		in(t, dir, "add", ".")
+		if name == "sub" {
+			in(t, dir, "submodule", "add", "-q", fileURL(filepath.Join(at, "deep")), "deep")
+		} else if name == "shop" {
+			in(t, dir, "submodule", "add", "-q", fileURL(filepath.Join(at, "sub")), "lib/sub")
+			in(t, dir, "submodule", "update", "-q", "--init", "--recursive")
+		}
+		in(t, dir, "commit", "-q", "-m", name)
+	}
+	return dir
+}
+
+// A submodule counts as one changed file, as git counts it, and what is set for it
+// keeps its meaning.
+func TestALookInSubmodules(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	first := nested(t)
+	for name, x := range map[string]struct {
+		do     func(t *testing.T, dir, sub string)
+		counts map[string]int // for each value of ignore; "" is not set
+	}{
+		"clean": {func(t *testing.T, dir, sub string) {}, map[string]int{}},
+		"a new file": {func(t *testing.T, dir, sub string) { put(t, sub, map[string]string{"new": "n"}) },
+			map[string]int{"": 1, "none": 1}},
+		"a changed file": {func(t *testing.T, dir, sub string) { put(t, sub, map[string]string{"sub.txt": "changed"}) },
+			map[string]int{"": 1, "none": 1, "untracked": 1}},
+		"a staged file": {func(t *testing.T, dir, sub string) {
+			put(t, sub, map[string]string{"sub.txt": "changed"})
+			in(t, sub, "add", ".")
+		}, map[string]int{"": 1, "none": 1, "untracked": 1}},
+		"another commit": {func(t *testing.T, dir, sub string) { commits(t, sub, 1) },
+			map[string]int{"": 1, "none": 1, "untracked": 1, "dirty": 1}},
+		"another commit that is staged": {func(t *testing.T, dir, sub string) {
+			commits(t, sub, 1)
+			in(t, dir, "add", "lib/sub")
+			put(t, sub, map[string]string{"new": "n", "sub.txt": "changed"})
+		}, map[string]int{"": 1, "none": 1, "untracked": 1, "dirty": 1, "all": 1}},
+		"a new file deeper": {func(t *testing.T, dir, sub string) { put(t, sub, map[string]string{"deep/new": "n"}) },
+			map[string]int{"": 1, "none": 1}},
+		"a changed file deeper": {func(t *testing.T, dir, sub string) { put(t, sub, map[string]string{"deep/deep.txt": "changed"}) },
+			map[string]int{"": 1, "none": 1, "untracked": 1}},
+		"not filled": {func(t *testing.T, dir, sub string) { in(t, dir, "submodule", "deinit", "-q", "-f", "--all") }, map[string]int{}},
+		"deleted": {func(t *testing.T, dir, sub string) { os.RemoveAll(sub) },
+			map[string]int{"": 1, "none": 1, "untracked": 1, "dirty": 1}},
+		"moved": {func(t *testing.T, dir, sub string) {
+			in(t, dir, "mv", "lib/sub", "lib/other")
+			put(t, dir, map[string]string{"lib/other/new": "n"})
+		}, map[string]int{"": 2, "none": 2, "untracked": 2, "dirty": 2, "all": 2}},
+		"beside other work": {func(t *testing.T, dir, sub string) {
+			put(t, dir, map[string]string{"lib/new": "n", "shop.txt": "changed"})
+		},
+			map[string]int{"": 2, "none": 2, "untracked": 2, "dirty": 2, "all": 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "shop")
+			if err := os.CopyFS(dir, os.DirFS(first)); err != nil {
+				t.Fatal(err)
+			}
+			x.do(t, dir, filepath.Join(dir, "lib", "sub"))
+			at := func(what string, args ...string) {
+				t.Helper()
+				ignore := args[len(args)-1]
+				if ignore != "" {
+					in(t, dir, append([]string{"config"}, args...)...)
+				}
+				got, err := look(t.Context(), dir, false)
+				want := plainly(t, dir)
+				if n := x.counts[ignore]; err != nil || len(got.changes) != len(want) || !slices.Contains(args, "-f") && len(want) != n {
+					t.Errorf("%s %s: %q %v, git says %q, want %d", what, ignore, linesOf(got.changes), err, want, n)
+				}
+				if what != "not set" && ignore != "all" {
+					return
+				}
+				if whole, err := look(t.Context(), dir, true); err != nil || len(whole.changes) < x.counts["none"] {
+					t.Errorf("%s %s, in full: %q %v", what, ignore, linesOf(whole.changes), err)
+				}
+			}
+			values := []string{"none", "untracked", "dirty", "all"}
+			at("not set", "")
+			for _, v := range values {
+				at("in the settings", "submodule.lib/sub.ignore", v)
+			}
+			in(t, dir, "config", "--unset", "submodule.lib/sub.ignore")
+			for _, v := range values {
+				at("for each", "diff.ignoreSubmodules", v)
+			}
+			in(t, dir, "config", "diff.ignoreSubmodules", "all")
+			at("one of them, against all", "submodule.lib/sub.ignore", "none")
+			in(t, dir, "config", "--unset", "submodule.lib/sub.ignore")
+			in(t, dir, "config", "--unset", "diff.ignoreSubmodules")
+			for _, v := range values {
+				at("in the file", "-f", ".gitmodules", "submodule.lib/sub.ignore", v)
+			}
+		})
+	}
+}
+
+// What a submodule names in its settings is not started either.
+func TestALookStartsNothingOfASubmodule(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	dir := nested(t)
+	command, ran := leaves(t)
+	for _, name := range []string{"lib/sub", "lib/sub/deep"} {
+		sub := filepath.Join(dir, name)
+		file := filepath.Base(name) + ".txt"
+		write(t, in(t, sub, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"), "*.txt filter=mine\n")
+		in(t, sub, "config", "filter.mine.clean", command+"; tr a-z A-Z")
+		touched(t, sub, file)
+	}
+	plainly(t, dir)
+	if !ran() {
+		t.Fatal("git does not start the filter, so the test proves nothing")
+	}
+	before := everything(t, dir)
+	got, err := look(t.Context(), dir, false)
+	if err != nil || ran() {
+		t.Errorf("it started a program that a submodule names: %+v %v", got, err)
+	}
+	if !maps.Equal(before, everything(t, dir)) {
+		t.Error("the look wrote in the folder")
+	}
+	touched(t, filepath.Join(dir, "lib", "sub", "deep"), "deep.txt")
+	put(t, dir, map[string]string{"lib/sub/deep/deep.txt": "changed"})
+	if got, err := look(t.Context(), dir, false); err != nil || ran() || !slices.Equal(linesOf(got.changes), []string{" M lib/sub"}) || !slices.Equal(got.skipped, []string{"mine"}) {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// A submodule that cannot be read is not clean, and what is around it is not it.
+func TestALookInABrokenSubmodule(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	first := nested(t)
+	for name, do := range map[string]func(dir, sub string) error{
+		"an empty .git": func(dir, sub string) error {
+			return errors.Join(os.Remove(filepath.Join(sub, ".git")), os.Mkdir(filepath.Join(sub, ".git"), 0o755))
+		},
+		"no .git where it says": func(dir, sub string) error { return os.RemoveAll(filepath.Join(dir, ".git", "modules")) },
+		"a broken index": func(dir, sub string) error {
+			return os.WriteFile(filepath.Join(dir, ".git", "modules", "lib", "sub", "index"), []byte("broken"), 0o600)
+		},
+		"files at another place": func(dir, sub string) error {
+			return exec.Command("git", "-C", sub, "config", "core.worktree", filepath.ToSlash(dir)).Run()
+		},
+	} {
+		dir := filepath.Join(t.TempDir(), "shop")
+		if err := errors.Join(os.CopyFS(dir, os.DirFS(first)), do(dir, filepath.Join(dir, "lib", "sub"))); err != nil {
+			t.Fatal(name, err)
+		}
+		if got, err := look(t.Context(), dir, false); err == nil {
+			t.Errorf("%s: %+v without an error", name, got)
+		}
+	}
+	// A name that git does not take says nothing, and neither do two values.
+	dir := filepath.Join(t.TempDir(), "shop")
+	os.CopyFS(dir, os.DirFS(first))
+	put(t, dir, map[string]string{"lib/sub/new": "n"})
+	for _, text := range []string{
+		"[submodule \"a/../b\"]\n\tpath = lib/sub\n\tignore = all\n",
+		"[submodule \"lib/sub\"]\n\tpath = lib/sub\n\tignore = all\n\tignore = none\n",
+		"[submodule \"lib/sub\"]\n\tpath = lib/sub\n[submodule \"x\"]\n\tpath = lib/sub\n\tignore = all\n",
+		"[submodule \"x\"]\n\tpath = lib/other\n\tignore = all\n",
+		"[submodule \"lib/sub\"]\n\tpath = lib/sub\n\tignore = most\n",
+		"[broken",
+	} {
+		put(t, dir, map[string]string{".gitmodules": text})
+		if got, err := look(t.Context(), dir, false); err != nil || !slices.Contains(linesOf(got.changes), " M lib/sub") {
+			t.Errorf("%q: %+v %v", text, got, err)
+		}
 	}
 }
 

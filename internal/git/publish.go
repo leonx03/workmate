@@ -58,6 +58,7 @@ type Goes struct {
 	More    int      `json:"more,omitempty"`    // secrets that are not in the list
 	Others  int      `json:"others,omitempty"`  // branches that stay
 	Loose   int      `json:"loose,omitempty"`   // files in no commit, which stay
+	Skipped string   `json:"skipped,omitempty"` // filters that were not started, so Loose can be too high
 
 	all []entry
 }
@@ -542,7 +543,7 @@ func Whole(ctx context.Context, dir string) (bool, error) {
 
 func lookAtBranch(ctx context.Context, folder string, s Sorts) (out Goes, err error) {
 	out.Git = true
-	if out.Loose, err = changed(ctx, folder); err != nil {
+	if out.Loose, out.Skipped, err = changed(ctx, folder); err != nil {
 		return out, err
 	}
 	if out.Branch = Branch(ctx, folder); out.Branch == "" {
