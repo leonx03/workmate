@@ -63,6 +63,7 @@ type Config struct {
 	Closing  []string        `json:"closing,omitempty"` // clones that were unlinked while they were not there, and so have rules already
 	Made     string          `json:"made,omitempty"`    // the image of the sandbox that was there last, so that the window knows without asking Docker
 	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
+	Through  bool            `json:"through,omitempty"` // agents directly on this computer start in the holder; an older version drops this
 }
 
 // Options of the app.
@@ -79,6 +80,7 @@ type Options struct {
 	Desk    Desk                        // the same
 	Ask     bool                        // this program can ask a person where the work has to be; without it a new computer uses a server
 	Close   func()                      // ends the program as a person does, so that it can be replaced
+	Holder  func() []byte               // the program that holds agents, packed; nothing if this build has none
 }
 
 // App is one running app.
@@ -128,6 +130,7 @@ type App struct {
 	lands   landings
 	homes   homes
 	tries   tries
+	through through
 }
 
 // States of the connection.
@@ -264,6 +267,7 @@ func Open(opt Options) (*App, error) {
 			a.lookAtUsage()
 		}
 	}
+	a.openThrough()
 	a.settleFirst()
 	return a, nil
 }
@@ -366,6 +370,7 @@ func (a *App) Run(ctx context.Context) {
 	a.journal.write("start " + a.opt.Version)
 	defer a.journal.write("stop")
 	a.opt.Agent.Sweep()
+	wg.Go(a.tidyHolder)
 	wg.Go(func() { a.watchMemory(ctx) })
 	wg.Go(func() {
 		a.outbox.run(ctx, func(ctx context.Context, b []byte) error {
