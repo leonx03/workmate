@@ -1530,12 +1530,14 @@ The app from before this version cannot do this, so that one is replaced once wi
 | The app closes, crashes, is updated or starts again | All that ran in the holder ends with it, within five seconds, and sessions go on as after any other stop |
 | The holder cannot start, ends while an agent starts, or does not answer in time | That agent starts the usual way, and the next ones too. The settings say why, and `workmate.log` too. After five minutes, or with **Try again**, the app tries once more |
 | The holder ends while agents work | Each is an agent that ended by itself: nothing goes on by itself if something was open, and no question gets an answer |
-| It hangs while agents work | An action on an agent waits at most 2 seconds for it. Closing the app ends a holder that hangs |
+| It hangs while agents work | An action on an agent waits at most 2 seconds for it, and letting one go waits for nothing. Once a question of the app has no answer after a minute, or nothing of a message goes through for 10 seconds, the app ends the holder, with all its agents. A large message to a slow holder goes on for as long as something of it goes through. Closing the app ends a holder that hangs within about 3 seconds |
 | Nobody knows whether a message arrived | It counts as arrived, so it is never given twice. The turn then ends with its agent, and a person sees that |
 
 **The app carries it, packed.** `go generate ./cmd/workmate` builds it and packs it, and after that the app is built; the checks and the README do the same. The same source always gives the same file, so `go run ./internal/packed/make` with the file of an app can say whether that carries what the source gives now. The checks do so before anybody can take the app from there. A build without it works and says so at the switch.
 
 **On disk** it is in `holder` in the settings, under a name with its hash. It is written whole or not at all. Before each start the app looks at the hash while nobody can write or replace the file, and that lasts until it runs. A file that differs is replaced and never started. At its start the app removes those that nobody uses.
+
+**An older Workmate** does not know the switch. It drops that setting when it saves its settings, so after going back and forward it can be off again. It also leaves the folder `holder` where it is, until a newer one tidies up.
 
 - **What it does:** it starts an agent when the app says so, keeps its input, its output, the end of its errors and its job object, counts bytes and messages, and tells memory, programs and exit code.
 - **What it never does:** answer a question, start something by itself, choose a program, a folder or a limit, or open data of Workmate, the network or a log. It has no code for any of that. Of what an agent says it only looks where a line ends. A test looks at what it takes in: `golang.org/x/sys` and the standard library, without `crypto`, which costs 32 MB of memory. Its own code uses no `net` and no log, and of `os` only a short list that opens no file to read or write.
