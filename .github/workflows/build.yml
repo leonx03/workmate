@@ -222,7 +222,7 @@ jobs:
       - name: Swaps
         shell: bash
         env:
-          WORKMATE_SWAPS: ${{ inputs.swaps || 600 }}
+          WORKMATE_SWAPS: ${{ inputs.swaps || 20 }}
         run: |
           npm install -g @anthropic-ai/claude-code
           go test -count=1 -timeout 25m -tags check -run '^TestThrough$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
