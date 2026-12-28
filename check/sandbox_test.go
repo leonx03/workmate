@@ -694,6 +694,8 @@ func TestSandbox(t *testing.T) {
 				t.Errorf("a skill that is closed during a turn: %q", ev.Text)
 			}
 			s.wait(wire.Done)
+			s.say("hello") // it hears that the skill is gone first
+			s.wait(wire.Done)
 			says("ls "+box.Skills+"/"+note.Name+"/lib; stat -c %U "+box.Skills, "say.sh\nroot")
 			t.Log("✓ a skill brings its files, only for its models and as long as those may have it, and a command cannot change them")
 

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bufio"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,8 +43,17 @@ func TestFilesOfASkillInUse(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+			out, err := c.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := c.Start(); err != nil {
 				t.Fatal(err)
+			}
+			// It only holds the folder once it runs, so it has to say something first.
+			io.WriteString(in, `{"type":"user","message":{"content":"a (ends)"}}`+"\n")
+			if line, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+				t.Fatalf("the program does not run: %q, %v", line, err)
 			}
 			return func() { in.Close(); c.Wait() }
 		},
