@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -48,6 +49,37 @@ func TestReadCodex(t *testing.T) {
 	readCodex([]byte(`{"id":"limits","error":{"message":"sign in"}}`), &out)
 	if out.SignedIn || len(out.Limits) != 0 {
 		t.Fatalf("%+v", out)
+	}
+}
+
+// Which model works if nobody names one, by the name that the rights know it by.
+func TestTheUsualModel(t *testing.T) {
+	claude := func(real, more string) string {
+		return `{"type":"control_response","response":{"request_id":"initialize","response":{"models":[{"value":"default","displayName":"Default"` + real + `},` +
+			`{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-9-1"}` + more + `]}}}`
+	}
+	for line, want := range map[string]string{
+		claude(`,"resolvedModel":"claude-opus-9-1"`, ""):                       "claude-opus-9-1",
+		claude(`,"resolvedModel":"claude-opus-9-1[1m]"`, ""):                   "", // that is another one, and none in the list
+		claude(`,"resolvedModel":"claude-odd-1"`, `,{"value":"claude-odd-1"}`): "claude-odd-1",
+		claude(`,"resolvedModel":"claude-opus-4-6"`, ""):                       "claude-opus-4-6", // an older one
+		claude("", ""): "",
+		claude("", `,{"value":"","displayName":"Without a name"}`): "",
+	} {
+		var a wire.Account
+		if !readClaude([]byte(line), &a) || a.Usual != want || slices.ContainsFunc(a.Models, func(m wire.Model) bool { return m.ID == "default" }) {
+			t.Errorf("%q, and not %q: %s", a.Usual, want, line)
+		}
+	}
+	for line, want := range map[string]string{
+		`{"id":"models","result":{"data":[{"model":"m-2"},{"model":"m-1","isDefault":true}]}}`:               "m-1",
+		`{"id":"models","result":{"data":[{"model":"m-2"},{"model":"m-1","isDefault":true,"hidden":true}]}}`: "",
+		`{"id":"models","result":{"data":[{"model":"m-2"}]}}`:                                                "",
+	} {
+		var a wire.Account
+		if !readCodex([]byte(line), &a) || a.Usual != want {
+			t.Errorf("%q, and not %q: %s", a.Usual, want, line)
+		}
 	}
 }
 

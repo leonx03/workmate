@@ -27,7 +27,7 @@ func (a *App) unopened(w work, path string) (to string, yes bool) {
 	}
 	list := a.rules(w)
 	rules := rulerOf(list).around(to)
-	if shuts(a.closed(), to) || slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Level(f, w.Account, w.Real) == wire.No }) {
+	if shuts(a.closed(), to) || slices.ContainsFunc(rules, func(f *wire.Folder) bool { return rights.Reach(f, w.Account, w.Real) == wire.No }) {
 		return to, true
 	}
 	if slices.ContainsFunc(append(slices.Clone(w.Reads), w.Places...), func(p string) bool { return within(p, to) }) {
