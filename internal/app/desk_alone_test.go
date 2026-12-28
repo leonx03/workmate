@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,11 @@ func TestAloneATaskEndsForAPerson(t *testing.T) {
 	stop := goes(t, a)
 	t.Cleanup(func() { stop(); a.opt.Agent.Close() })
 	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
-	linkDirect(t, a, folder(t, t.TempDir(), "work"))
+	home, err := filepath.EvalSymlinks(t.TempDir()) // Windows can give a short name of it
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkDirect(t, a, folder(t, home, "work"))
 	if err := a.SetDesk(true); err != nil {
 		t.Fatal(err)
 	}
