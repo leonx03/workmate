@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -412,6 +413,45 @@ type noted struct {
 	mu   sync.Mutex
 	list []wire.Note
 	away bool // the notes cannot be read
+
+	others map[string][]wire.Note // by the name of another server, what that has
+	late   chan struct{}          // the next answer is made at once, and arrives when this closes
+	wrote  []string               // the servers that got a change
+}
+
+// answers is every server.
+func (n *noted) answers(r *http.Request) (*http.Response, error) {
+	n.mu.Lock()
+	if n.away {
+		n.mu.Unlock()
+		return nil, errors.New("away")
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/notes" {
+		n.wrote = append(n.wrote, r.URL.Host)
+	}
+	list, is := n.others[r.URL.Host]
+	if !is {
+		list = n.list
+	}
+	var says any = slices.DeleteFunc(slices.Clone(list), func(x wire.Note) bool { return x.Gone })
+	if q := r.URL.Query(); q.Has("since") {
+		all := wire.AllNotes{}
+		for _, x := range list {
+			all.N = max(all.N, x.N)
+		}
+		if all.New = q.Get("since") != fmt.Sprint(all.N); all.New {
+			all.Notes = list
+		}
+		says = all
+	}
+	b, _ := json.Marshal(says)
+	late := n.late
+	n.late = nil
+	n.mu.Unlock()
+	if late != nil {
+		<-late
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
 }
 
 func newNoted(t *testing.T, kind string) *noted {
@@ -437,23 +477,7 @@ func (n *noted) boot() {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	n.a, err = Open(Options{Dir: filepath.Join(n.dir, "app"), Client: &http.Client{Transport: trip(func(r *http.Request) (*http.Response, error) {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		if n.away {
-			return nil, errors.New("away")
-		}
-		var says any = slices.DeleteFunc(slices.Clone(n.list), func(x wire.Note) bool { return x.Gone })
-		if r.URL.Query().Has("since") {
-			all := wire.AllNotes{New: true, Notes: n.list}
-			for _, x := range n.list {
-				all.N = max(all.N, x.N)
-			}
-			says = all
-		}
-		b, _ := json.Marshal(says)
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
-	})}, Agent: &agent.Host{Claude: self, Codex: self, Env: []string{actsAsAgent + "=" + n.file()}},
+	n.a, err = Open(Options{Dir: filepath.Join(n.dir, "app"), Client: &http.Client{Transport: trip(n.answers)}, Agent: &agent.Host{Claude: self, Codex: self, Env: []string{actsAsAgent + "=" + n.file()}},
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
 	if err != nil {
 		n.t.Fatal(err)

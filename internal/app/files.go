@@ -32,7 +32,8 @@ const filesEvery = 30 * time.Second
 type noteFiles struct {
 	waiting atomic.Int64 // how many drafts there are
 	mu      sync.Mutex   // held while the files are compared
-	n       string       // the version of the server's list
+	from    *newest      // the server that the next two are of
+	n       string       // the version of its list
 	list    []wire.Note
 	drafts  []Draft
 	written map[string]map[string]string // by folder and file: what Workmate last saw there and agreed with
@@ -111,7 +112,10 @@ func (a *App) compare(ctx context.Context, put string) ([]Draft, error) {
 }
 
 func (a *App) fetchNotes(ctx context.Context) error {
-	f := &a.files
+	f, from := &a.files, a.heard()
+	if f.from != from {
+		f.from, f.n, f.list = from, "", nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
 	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?since="+f.n, nil)
@@ -130,9 +134,12 @@ func (a *App) fetchNotes(ctx context.Context) error {
 	if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
 		return err
 	}
+	if a.heard() != from {
+		return errOtherServer
+	}
 	if all.New {
 		f.n, f.list = fmt.Sprint(all.N), all.Notes
-		a.newest.hearAll(all)
+		from.hearAll(all)
 	}
 	return nil
 }
@@ -221,7 +228,7 @@ func (a *App) compareIn(ctx context.Context, folder, name string, approved []wir
 			old = wire.Note{}
 		}
 		d := Draft{Folder: folder, Path: filepath.Join(dir, filepath.FromSlash(p)), note: now, was: old}
-		id := sha256.Sum256([]byte(folder + "\x00" + p + "\x00" + sum + "\x00" + fmt.Sprint(old.N)))
+		id := sha256.Sum256([]byte(folder + "\x00" + p + "\x00" + sum + "\x00" + fmt.Sprint(old.N, sumOf(old))))
 		d.ID = hex.EncodeToString(id[:12])
 		if d.ID == put {
 			if err := a.putFile(root, p, was, good, seen); err != nil {

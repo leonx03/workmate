@@ -30,7 +30,13 @@ import (
 // session without a linked folder that is what counts in every folder: its own one
 // goes by its last name alone, which no linked folder and no note has.
 func (a *App) notes(ctx context.Context, folder string, apart bool) ([]wire.Note, error) {
-	linked := a.Config().Folders
+	list, _, err := a.notesFrom(ctx, folder, apart)
+	return list, err
+}
+
+// notesFrom is notes, with what the app heard from the server that gave them.
+func (a *App) notesFrom(ctx context.Context, folder string, apart bool) ([]wire.Note, *newest, error) {
+	from, linked := a.heard(), a.Config().Folders
 	if apart {
 		linked = nil
 	}
@@ -38,28 +44,43 @@ func (a *App) notes(ctx context.Context, folder string, apart bool) ([]wire.Note
 	defer cancel()
 	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?folder="+url.QueryEscape(rights.Name(linked, folder)), nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := a.client().Do(r)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound { // an older server, without notes
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("server: " + resp.Status)
-	}
 	var list []wire.Note
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return list, err
+	if resp.StatusCode == http.StatusOK {
+		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+			return nil, nil, err
+		}
+	} else if resp.StatusCode != http.StatusNotFound { // that is an older server, without notes
+		return nil, nil, errors.New("server: " + resp.Status)
 	}
-	a.newest.hear(list)
-	return list, nil
+	if a.heard() != from {
+		return nil, nil, errOtherServer
+	}
+	from.hear(list)
+	return list, from, nil
 }
 
-// newest keeps the last version of each note that the app heard of, also of one that was
+var errOtherServer = errors.New("Workmate went to another server meanwhile")
+
+// heard is what the app heard of the notes from the server that it has now. If it is the
+// same before a question and after the answer, that server gave the answer.
+func (a *App) heard() *newest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.newest == nil {
+		a.newest = &newest{}
+	}
+	return a.newest
+}
+
+// newest belongs to one server, as the versions of two have nothing to do with each other.
+// It keeps the last version of each note that the app heard of, also of one that was
 // removed, but without files. So what waited can be looked at once more without the server.
 type newest struct {
 	mu   sync.Mutex
@@ -120,7 +141,7 @@ func (k *newest) now(list []wire.Note) []wire.Note {
 // All of this can wait long, and a note can be closed to the model meanwhile. So what goes
 // to the agent is worked out once more by then, from what the app has heard.
 func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (text string, news func(first *string) string, err error) {
-	all, err := a.notes(ctx, c.Folder, c.Apart)
+	all, from, err := a.notesFrom(ctx, c.Folder, c.Apart)
 	if err != nil {
 		return "", nil, errors.New(a.says("the server", "Workmate") + " did not give your instructions, so nothing started; send this again. " + err.Error())
 	}
@@ -173,14 +194,14 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 			all[i].Text = ""
 		}
 	}
-	job.Latest = func() string { return brief(a.newest.now(all)) }
+	job.Latest = func() string { return brief(from.now(all)) }
 	kind := job.Account.Kind
 	still := func(began *string) error {
 		for _, x := range []string{skill, opens} {
 			if x == "" || x == opens && began == nil {
 				continue
 			}
-			if is, err := notes.Expand(x, a.newest.now(all), kind, c.Model); err != nil {
+			if is, err := notes.Expand(x, from.now(all), kind, c.Model); err != nil {
 				return err
 			} else if is == x {
 				return errors.New("the skill " + x[1:] + " was removed while this message waited; send it again")
@@ -434,7 +455,7 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	if !slices.Contains(notes.Around(here), n.Folder) {
 		return "a session only proposes notes for its own folder, the folders around it, or every folder", false
 	}
-	list, err := a.notes(context.Background(), w.Folder, w.Apart)
+	list, from, err := a.notesFrom(context.Background(), w.Folder, w.Apart)
 	if err != nil {
 		return err.Error(), false
 	}
@@ -470,6 +491,9 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 			"The user did not approve this. Do not propose it again unless they ask."); no != "" {
 			return no, false
 		}
+	}
+	if a.heard() != from { // a person can answer late, and saw what the other one has
+		return "This was not saved: " + errOtherServer.Error() + ". Propose it again if it still counts.", false
 	}
 	n.Session = session
 	if err := a.sendNote(wire.NoteChange{Note: n, Was: was.N}); err != nil {
