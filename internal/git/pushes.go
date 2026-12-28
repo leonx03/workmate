@@ -1,11 +1,15 @@
 package git
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/leonx03/workmate/internal/kinds"
 )
@@ -33,12 +37,14 @@ type Way struct {
 
 // PushesOf reads that. With an error it is not known.
 func PushesOf(ctx context.Context, dir string) (Pushes, error) {
-	now, err := BranchOf(ctx, dir)
-	if err != nil {
-		return Pushes{}, err
-	}
-	list, err := run(ctx, dir, "config", "--null", "--get-regexp", `^(push\.default|remote\..*|checkout\.defaultremote|branch\.autosetupmerge|branch\..*\.(remote|pushremote|merge))$`)
-	if err != nil && !no(ctx, err) {
+	var now string
+	var failed error
+	var both sync.WaitGroup
+	both.Go(func() { now, failed = BranchOf(ctx, dir) })
+	list, err := run(ctx, dir, "config", "--null", "--get-regexp", `^(push\.(default|followtags)|tag\.gpgsign|remote\..*|checkout\.defaultremote|branch\.autosetupmerge|branch\..*\.(remote|pushremote|merge))$`)
+	if both.Wait(); failed != nil {
+		return Pushes{}, failed
+	} else if err != nil && !no(ctx, err) {
 		return Pushes{}, err
 	}
 	p := Pushes{Now: now, dir: dir, set: map[string][]string{}}
@@ -63,6 +69,8 @@ func (p Pushes) last(key string) string {
 	return ""
 }
 
+func (p Pushes) on(key string) bool { return p.last(key) != "" && !off(p.last(key)) }
+
 func off(value string) bool {
 	return slices.Contains([]string{"false", "no", "off", "0"}, strings.ToLower(value))
 }
@@ -71,7 +79,7 @@ func off(value string) bool {
 // that the settings say.
 func (p Pushes) To(remote string) (w Way) {
 	how, mine := p.last("push.default"), "branch."+p.Now+"."
-	upstream := how == "upstream" || how == "tracking"
+	upstream := p.upstream()
 	if w.Remotes = []string{remote}; remote == "" {
 		w.Remotes = p.uses()
 		if r := p.last(mine + "remote"); upstream && r != "" && !slices.Contains(w.Remotes, r) {
@@ -79,7 +87,7 @@ func (p Pushes) To(remote string) (w Way) {
 		}
 	}
 	at := "remote." + w.Remotes[0] + "."
-	if p.Now == "" || p.set[at+"mirror"] != nil && !off(p.last(at+"mirror")) {
+	if p.Now == "" || p.on(at+"mirror") {
 		return w
 	}
 	if refs := p.set[at+"push"]; len(refs) > 0 {
@@ -99,8 +107,205 @@ func (p Pushes) To(remote string) (w Way) {
 	return w
 }
 
+func (p Pushes) upstream() bool {
+	how := p.last("push.default")
+	return how == "upstream" || how == "tracking"
+}
+
+// Named gives where a branch goes that a push names without a colon, in full. It is
+// nothing if that is not surely one place. With fresh it is not told what the branch
+// follows.
+func (p Pushes) Named(remote, name string, fresh bool) string {
+	refs, full := p.set["remote."+remote+".push"], "refs/heads/"+name
+	unknown := strings.Contains(name, "$")
+	if len(refs) > 0 && (unknown || slices.ContainsFunc(refs, func(r string) bool { return strings.HasPrefix(r, "^") })) {
+		return ""
+	}
+	for _, ref := range refs { // the first one that fits counts
+		from, to, two := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
+		if !two {
+			to = from
+		}
+		begin, end, more := strings.Cut(from, "*")
+		if from != full && !(more && len(full) >= len(begin)+len(end) && strings.HasPrefix(full, begin) && strings.HasSuffix(full, end)) {
+			continue
+		}
+		if more {
+			to = strings.Replace(to, "*", full[len(begin):len(full)-len(end)], 1)
+		}
+		if strings.HasPrefix(to, "refs/heads/") || strings.HasPrefix(to, "refs/tags/") {
+			return to
+		}
+		return ""
+	}
+	if !p.upstream() {
+		return full
+	} else if unknown || fresh {
+		return ""
+	}
+	// Without a remote it follows nothing.
+	merge, from := p.set["branch."+name+".merge"], p.last("branch."+name+".remote")
+	if len(merge) != 1 || from == "" && merge[0] != "HEAD" {
+		return full
+	} else if strings.HasPrefix(merge[0], "refs/heads/") {
+		return merge[0]
+	}
+	return ""
+}
+
+// Place gives under which name the branches of a remote are kept here. With an error
+// that is not known.
+func (p Pushes) Place(remote string) (string, error) {
+	place := ""
+	for _, ref := range p.set["remote."+remote+".fetch"] {
+		from, to, _ := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
+		name, ok := strings.CutPrefix(from, "refs/heads/")
+		at, here := strings.CutPrefix(to, "refs/remotes/")
+		if !ok || !here {
+			continue
+		}
+		is, ok := strings.CutSuffix(at, "/"+name)
+		if !ok || place != "" && place != is {
+			return "", fmt.Errorf("it is not known where the branches of %s are kept", remote)
+		}
+		place = is
+	}
+	return cmp.Or(place, remote), nil
+}
+
+// MainOf is MainOf for remotes that are kept here under their own name or another.
+func (p Pushes) MainOf(ctx context.Context, remotes ...string) ([]string, error) {
+	from := []string{}
+	for _, r := range append([]string{"origin"}, remotes...) {
+		place, err := p.Place(r)
+		if err != nil {
+			return nil, err
+		}
+		from = append(from, r, place)
+	}
+	return MainOf(ctx, p.dir, from...)
+}
+
+// Has reports whether a branch of a remote is known here. With an error that is not
+// known.
+func (p Pushes) Has(ctx context.Context, remote, name string) (bool, error) {
+	place, err := p.Place(remote)
+	if err != nil || !aRemote(place) {
+		return false, err
+	}
+	return there(ctx, p.dir, "refs/remotes/"+place+"/"+name)
+}
+
+// Tags reports whether the settings let tags go along that have a text, and whether
+// each new one has that.
+func (p Pushes) Tags() (along, all bool) { return p.on("push.followtags"), p.on("tag.gpgsign") }
+
+var atTime = regexp.MustCompile(`@\{(\d+)\}$`)
+
+// Along gives a tag that would go along with what is sent to a remote, or nothing.
+// Git sends each one with a text that leads to what the remote then has. One counts if
+// it is of something that the remote does not have yet, or if it is newer than what was
+// last heard of that remote.
+func (p Pushes) Along(ctx context.Context, remote string, sent ...string) (string, error) {
+	list, err := run(ctx, p.dir, "for-each-ref", "--format=%(objecttype)|%(*objecttype)|%(*objectname)|%(taggerdate:unix)|%(refname:strip=2)", "refs/tags")
+	if err != nil {
+		return "", err
+	}
+	type tag struct {
+		name, of string
+		made     int64
+	}
+	tags := []tag{}
+	for l := range strings.Lines(list) {
+		if f := strings.SplitN(strings.TrimSpace(l), "|", 5); len(f) == 5 && f[0] == "tag" && (f[1] == "commit" || f[1] == "tag") {
+			at, err := strconv.ParseInt(f[3], 10, 64)
+			if err != nil || f[1] == "tag" { // of an older git, that says only the next one
+				return f[4], nil
+			}
+			tags = append(tags, tag{f[4], f[2], at})
+		}
+	}
+	if len(tags) == 0 {
+		return "", nil
+	}
+	if !aRemote(remote) { // it can be one that has a name here
+		for _, r := range p.remotes {
+			if slices.Contains(slices.Concat(p.set["remote."+r+".url"], p.set["remote."+r+".pushurl"]), remote) {
+				remote = r
+				break
+			}
+		}
+	}
+	there := []string{}
+	if aRemote(remote) {
+		place, err := p.Place(remote)
+		if err != nil {
+			return "", err
+		}
+		there = append(there, "--remotes="+place)
+	}
+	sent = slices.DeleteFunc(slices.Clone(sent), func(s string) bool { return strings.HasPrefix(s, "^") })
+	begin := []string{"rev-list", "--ignore-missing"}
+	fresh, err := run(ctx, p.dir, slices.Concat(begin, sent, []string{"--not"}, there, []string{"--"})...)
+	if err != nil {
+		return "", err
+	}
+	send := map[string]bool{}
+	for l := range strings.Lines(fresh) {
+		send[strings.TrimSpace(l)] = true
+	}
+	for _, t := range tags {
+		if send[t.of] {
+			return t.name, nil
+		}
+	}
+	if len(there) == 0 {
+		return "", nil
+	}
+	heard, err := run(ctx, p.dir, "log", "-g", "-1", "--date=unix", "--format=%gd", there[0])
+	if err != nil {
+		return "", err
+	}
+	m := atTime.FindStringSubmatch(heard)
+	if m == nil { // nothing is kept of that
+		return "", nil
+	}
+	last, _ := strconv.ParseInt(m[1], 10, 64)
+	tags = slices.DeleteFunc(tags, func(t tag) bool { return t.made < last })
+	if len(tags) == 0 {
+		return "", nil
+	}
+	ask := slices.Clone(begin)
+	for _, t := range tags {
+		ask = append(ask, t.of)
+	}
+	apart, err := run(ctx, p.dir, slices.Concat(ask, []string{"--not"}, sent, there, []string{"--"})...)
+	if err != nil {
+		return "", err
+	}
+	for _, t := range tags {
+		if !strings.Contains(apart, t.of) {
+			return t.name, nil
+		}
+	}
+	return "", nil
+}
+
 // uses gives the remote that git takes for a push that names none.
 func (p Pushes) uses() []string {
+	if strings.Contains(p.Now, "$") { // it can be that of each branch
+		out := slices.Clone(p.remotes)
+		for key, values := range p.set {
+			if strings.HasPrefix(key, "branch.") && (strings.HasSuffix(key, ".remote") || strings.HasSuffix(key, ".pushremote")) || key == "remote.pushdefault" {
+				out = append(out, values[len(values)-1])
+			}
+		}
+		if len(out) == 0 {
+			return []string{"origin"}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
 	for _, key := range []string{"branch." + p.Now + ".pushremote", "remote.pushdefault", "branch." + p.Now + ".remote"} {
 		if r := p.last(key); r != "" {
 			return []string{r}
@@ -263,12 +468,3 @@ var named = regexp.MustCompile(`^(?:ssh://(?:[^@/]+@)?[\w-]+(?::\d+)?/|(?:[^@/\\
 
 // unclear reports whether an address does not say on which host it is.
 func unclear(address string) bool { return plain(address) == "" || named.MatchString(address) }
-
-// AtRemote reports whether a branch of a remote is known here. With an error that is
-// not known.
-func AtRemote(ctx context.Context, dir, remote, name string) (bool, error) {
-	if !aRemote(remote) {
-		return false, nil
-	}
-	return there(ctx, dir, "refs/remotes/"+remote+"/"+name)
-}

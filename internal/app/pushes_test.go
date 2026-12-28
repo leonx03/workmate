@@ -33,7 +33,7 @@ func judged(t *testing.T, a *App, session string, want string, commands ...strin
 // name.
 func TestEveryWayToWriteAName(t *testing.T) {
 	a, dir := hasAll(t)
-	at(t, dir, "refs/heads/fix", "refs/heads/a/b", "refs/heads/tags/own", "refs/heads/heads/own", "refs/tags/autumn", "refs/remotes/origin/main", "refs/remotes/origin/tags/far")
+	at(t, dir, "refs/heads/fix", "refs/heads/a/b", "refs/heads/tags/own", "refs/heads/heads/own", "refs/tags/autumn", "refs/remotes/origin/far", "refs/remotes/origin/main", "refs/remotes/origin/tags/far")
 	gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	judged(t, a, "copy", wire.Asks,
 		"git push origin main", "git push origin heads/main", "git push origin refs/heads/main", "git push origin +main", "git push origin +heads/main", "git push -u origin heads/main", "git push --force origin heads/main",
@@ -43,6 +43,9 @@ func TestEveryWayToWriteAName(t *testing.T) {
 		"git push origin autumn", "git push origin tags/autumn", "git push origin refs/tags/autumn", "git push origin +tags/autumn", "git push origin HEAD:tags/autumn", "git push origin autumn:tags/autumn", "git push origin tag autumn", "git push origin --delete tags/autumn",
 		"git push origin tags/v1.2", "git push origin HEAD:tags/v1.2", "git push origin HEAD:tags/new", "git tag new && git push origin new", "git tag new && git push origin tags/new", "git tag -a new -m x && git push origin tags/new",
 		"git tag main && git push origin --delete main",
+		"git push origin autumn:new", "git push origin tags/autumn:new", "git push origin refs/tags/autumn:new", "git push origin +autumn:new", "git push origin autumn:heads/new", "git push origin v1.2:new", "git tag new && git push origin new:other", "git push origin $X:new",
+		"git switch main -- && git push origin HEAD", "git checkout main -- && git push origin HEAD", "git switch @{-1} && git push origin HEAD", "git checkout @{-1} && git push origin HEAD", "git switch --force-create main fix && git push origin HEAD", "git switch --force-create=main fix && git push origin HEAD", "git switch -Cmain fix && git push origin HEAD", "git checkout -fBmain fix && git push", "git switch --new-option main && git push origin HEAD",
+		"git -c push.default=upstream push", "git -c push.default=upstream push origin fix", "git -c remote.pushDefault=fork push", "git --config-env=push.default=X push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream git push", "export GIT_CONFIG_GLOBAL=x; git push",
 	)
 	judged(t, a, "copy", wire.Yes,
 		"git push", "git push origin fix", "git push -u origin fix", "git push origin new", "git push -u origin new", "git push origin a/b", "git push origin heads/a/b", "git push origin HEAD", "git push -u origin HEAD", "git push origin HEAD:new", "git push origin HEAD:refs/heads/a/c",
@@ -51,6 +54,9 @@ func TestEveryWayToWriteAName(t *testing.T) {
 		"git push origin --delete fix", "git push origin -d heads/fix", "git push origin :fix", "git push origin --delete tags/far", "git push origin --delete a/b",
 		"git switch -c tags/mine && git push -u origin tags/mine", "git switch -c new && git push -u origin HEAD", "git switch -c new && git push", "git checkout -b new origin/main && git push -u origin new", "git switch fix && git push", "git checkout heads/fix && git push",
 		"git tag -d old && git push origin --delete old", "git tag new && git push origin fix",
+		"git push origin fix:new", "git push origin heads/fix:new", "git push origin tags/own:new", "git push origin autumn:far", "git push origin $X:far", "git push origin fix:heads/new",
+		"git checkout -- a.txt && git push origin HEAD", "git checkout main -- a.txt && git push origin HEAD", "git checkout HEAD && git push origin HEAD", "git switch -Cnew fix && git push -u origin HEAD", "git switch --create=new && git push", "git checkout -qb new && git push -u origin new", "git switch fix -- && git push", "git checkout --conflict=merge fix && git push",
+		"git -c user.name=x push", "git -c core.autocrlf=false push origin fix", "git -c user.name=x push -u origin HEAD", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git push", "GIT_TERMINAL_PROMPT=0 git push", "git -c push.default=upstream status && git push",
 	)
 	t.Run("no time left", func(t *testing.T) {
 		long := longSeen
@@ -107,6 +113,26 @@ func TestTheRemoteThatGitUses(t *testing.T) {
 			goes: []string{"git push origin HEAD", "git push origin fix"},
 			asks: []string{"git push", "git push origin", "git switch -c new && git push"}, offers: "land me/shop",
 		},
+		"the remote gets each branch by its name": {
+			do:   []string{"config remote.origin.push refs/heads/*:refs/heads/me/*"},
+			goes: []string{"git push origin fix", "git push -u origin $(git branch --show-current)"},
+			asks: []string{"git push origin main"}, offers: "land me/shop",
+		},
+		"the remote gets one branch as the main one": {
+			do:   []string{"config remote.origin.push refs/heads/fix:refs/heads/main"},
+			goes: []string{"git push origin new", "git push origin HEAD", "git push origin fix:fix", "git push origin +fix"},
+			asks: []string{"git push origin fix", "git push -u origin heads/fix", "git push origin refs/heads/fix"}, offers: "land me/shop",
+		},
+		"each new one follows where it starts": {
+			do:   []string{"config push.default upstream"},
+			goes: []string{"git push -u origin fix", "git push -u origin new", "git switch -c new && git push -u origin new", "git switch -c new --no-track origin/main && git push -u origin new", "git switch -c new origin/fix && git push origin new", "git switch -c new origin/main && git push -u origin HEAD", "git switch -c new origin/main && git push origin fix"},
+			asks: []string{"git switch -c new origin/main && git push -u origin new", "git checkout -b new origin/main && git push origin $(git branch --show-current)", "git switch -c new origin/main || true; git push origin new"}, offers: "land me/shop",
+		},
+		"a fork that is kept under another name": {
+			do:   []string{"remote add fork " + fork, "config remote.fork.fetch +refs/heads/*:refs/remotes/hub/*", "update-ref refs/remotes/hub/stable HEAD", "symbolic-ref refs/remotes/hub/HEAD refs/remotes/hub/stable", "branch stable", "config branch.stable.pushRemote fork", "config branch.workmate/abc.pushRemote fork"},
+			goes: []string{"git push", "git push fork fix", "git push -u fork HEAD"},
+			asks: []string{"git switch stable && git push", "git push fork stable", "git push fork HEAD:stable", "git push fork main"}, offers: "land me/fork",
+		},
 		"the remote gets all": {
 			do:   []string{"config remote.origin.push refs/heads/*:refs/heads/*"},
 			goes: []string{"git push origin HEAD"},
@@ -123,8 +149,8 @@ func TestTheRemoteThatGitUses(t *testing.T) {
 		},
 		"it follows the main branch": {
 			do:   []string{"config push.default upstream", "config branch.workmate/abc.remote origin", "config branch.workmate/abc.merge refs/heads/main"},
-			goes: []string{"git switch -c new && git push", "git push origin HEAD"},
-			asks: []string{"git push", "git switch -c new origin/main && git push"}, offers: "land me/shop",
+			goes: []string{"git switch -c new && git push", "git push origin HEAD", "git push origin @", "git push origin fix", "git push origin workmate/abc:workmate/abc"},
+			asks: []string{"git push", "git switch -c new origin/main && git push", "git push origin workmate/abc", "git push -u origin $(git branch --show-current)", "git push origin heads/workmate/abc"}, offers: "land me/shop",
 		},
 		"simple, current and nothing": {
 			do:   []string{"config push.default nothing"},
@@ -160,6 +186,40 @@ func TestTheRemoteThatGitUses(t *testing.T) {
 	}
 }
 
+// A tag that goes along by the settings is a push of a tag.
+func TestATagThatGoesAlong(t *testing.T) {
+	a, dir := hasAll(t)
+	t.Setenv("GIT_COMMITTER_DATE", "1500000000 +0000")
+	at(t, dir, "refs/heads/fix", "refs/remotes/origin/main", "refs/remotes/origin/fix")
+	gitIn(t, dir, "tag", "light")
+	pushes := []string{"git push", "git push origin fix", "git push -u origin HEAD", "git push -u origin new", "git switch -c new && git push", "git push origin fix:new"}
+	judged(t, a, "copy", wire.Yes, append(pushes, "git tag -a new -m x && git push")...)
+	gitIn(t, dir, "config", "push.followTags", "true")
+	judged(t, a, "copy", wire.Yes, append(pushes, "git tag new && git push", "git tag -l && git push", "git tag -a new -m x && git push --no-follow-tags")...)
+	judged(t, a, "copy", wire.Asks, "git tag -a new -m x && git push", "git tag -am x new; git push origin fix")
+	t.Run("a tag that was there before", func(t *testing.T) {
+		t.Setenv("GIT_COMMITTER_DATE", "1400000000 +0000")
+		gitIn(t, dir, "tag", "-a", "old", "-m", "x")
+		judged(t, a, "copy", wire.Yes, pushes...)
+	})
+	gitIn(t, dir, "config", "tag.gpgSign", "true")
+	judged(t, a, "copy", wire.Asks, "git tag new && git push")
+	gitIn(t, dir, "config", "tag.gpgSign", "false")
+
+	t.Setenv("GIT_COMMITTER_DATE", "1600000000 +0000")
+	gitIn(t, dir, "tag", "-a", "autumn", "-m", "x")
+	judged(t, a, "copy", wire.Asks, pushes...)
+	judged(t, a, "copy", wire.Yes, "git push --no-follow-tags", "git push --no-follow-tags origin fix")
+	act := agent.Action{What: wire.Run, Command: "git push", Now: begins(a, "copy")}
+	if got := a.why("copy", act); got != whyRelease+": the tag autumn" {
+		t.Errorf("it says %q", got)
+	}
+	let(t, a, wire.Change{Folder: dir, What: wire.Always, Allow: "land me/shop", To: wire.Yes})
+	judged(t, a, "copy", wire.Asks, "git push", "git push origin main")
+	gitIn(t, dir, "config", "push.followTags", "false")
+	judged(t, a, "copy", wire.Yes, append(pushes, "git push origin main")...)
+}
+
 // A folder that is open for one repository goes by the remote that git uses.
 func TestAnOpenFolderAndTheRemoteThatGitUses(t *testing.T) {
 	x := newLone(t)
@@ -174,7 +234,8 @@ func TestAnOpenFolderAndTheRemoteThatGitUses(t *testing.T) {
 		judged(t, x.a, "in", wire.Yes, "git push origin fix")
 		gitIn(t, x.shop, "config", "--unset", key)
 	}
-	judged(t, x.a, "in", wire.Yes, "git push")
+	judged(t, x.a, "in", wire.Yes, "git push", "git -c user.name=x push", "git -c user.name=x push origin fix", "git checkout -- a.txt && git push")
+	judged(t, x.a, "in", wire.No, "git -c remote.pushDefault=upstream push", "git -c url.a.insteadOf=b push origin fix", "git --config-env=remote.pushDefault=X push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.pushDefault GIT_CONFIG_VALUE_0=upstream git push", "git switch @{-1} && git push", "git switch --new-option far && git push")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 	judged(t, x.a, "in", wire.No, "git push", "git push origin fix")
