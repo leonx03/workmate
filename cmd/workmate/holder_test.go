@@ -34,15 +34,22 @@ func TestTheHolderIsBuiltFirst(t *testing.T) {
 	order("the README", readme, "| Windows, in PowerShell | `"+makes+"; $env:"+builds+"; go build ")
 	_, windows, _ := strings.Cut(checks, "\n  windows-build:\n")
 	order("the build for Windows", windows, "\n          "+makes+"\n          "+builds+" go build ", "-o bin/workmate.exe ./cmd/workmate",
-		"\n          go run ./internal/packed/make bin/workmate.exe\n", "actions/upload-artifact")
+		"\n          go run ./internal/packed/make bin/workmate.exe",
+		"\n          "+carries+"=1 go test ", "-run '^TestTheHolderInThisBuild$' -v ./cmd/workmate\n", "actions/upload-artifact")
 	if n := strings.Count(checks, makes); n != 1 {
 		t.Errorf("the checks make the holder in %d places", n)
 	}
 }
 
+// carries is set where the holder was made just before, so this build has to have it.
+const carries = "WORKMATE_TEST_PACKED"
+
 // What this build carries is a whole holder, or nothing.
 func TestTheHolderInThisBuild(t *testing.T) {
 	b := holder()
+	if len(b) == 0 && os.Getenv(carries) != "" {
+		t.Fatal("this build carries no holder, and it was made")
+	}
 	if len(b) == 0 {
 		t.Log("this build carries no holder")
 		return
