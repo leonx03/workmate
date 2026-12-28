@@ -48,6 +48,7 @@ func appAlone(dir string) {
 		Agent:  &agent.Host{Claude: self, Env: []string{worksAsAgent + "=" + filepath.Join(dir, "notes")}, Thinks: 100 * time.Millisecond, Looks: 10 * time.Millisecond},
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
 	fatal(err)
+	opened(a)
 	a.update.times = quick
 	work := filepath.Join(dir, "work")
 	_, err = os.Stat(filepath.Join(dir, fromNothing))
