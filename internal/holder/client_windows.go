@@ -35,10 +35,11 @@ const (
 
 // Start starts a holder from this file, and gives the name of its pipe. Only programs that
 // run from the same file as this one can link to it. In sessions is the name of the job
-// object with all that sessions start: the holder puts its agents in there, and lets
-// nothing in that comes from there.
+// object with all that sessions start: the holder puts its agents in there, and refuses who
+// is in it. That is a check on what Windows shows of a program, and no wall between programs
+// of one user.
 //
-// The holder makes the name itself and tells it only here, so nobody can have it before.
+// The holder makes the name itself, so nobody can have it before.
 func Start(file, sessions string) (name string, err error) {
 	own, _, err := who(windows.GetCurrentProcessId(), 0)
 	if err != nil {

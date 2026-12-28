@@ -1286,7 +1286,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - The provider of the model sees the whole screen, not only the approved program. What stands on it can try to steer the model.
   - Another agent directly on that computer, with a command that you approved or with [all commands](#all-commands) switched on, can use the mouse without Workmate. A phone that is mirrored on that desktop by a program that Workmate does not know can be used to approve.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
-  - Once agents are [held by a program of their own](#a-program-that-holds-agents) during an update: another program of the same user that passes for Workmate in those seconds, for example because something outside the session does the work for it. An approved command directly on the computer has the rights for that, as it has for the sign-in of the app. The number of claims shows that somebody was there.
+  - Once agents are [held by a program of their own](#a-program-that-holds-agents) during an update: another program of the same user. The holder checks what Windows shows of a program that links, and that is no wall between programs of one user. The number of claims only shows that somebody claimed an agent.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 
 ## Size
@@ -1492,15 +1492,16 @@ The app from before this version cannot do this, so that one is replaced once wi
 `workmate-holder` is a small program that keeps agents going while the app is replaced. **Nobody uses it yet, and it is not in the app**: that is the next step of #254. Only Windows has it. The code is in `internal/holder`, with the side of the app in `client_windows.go`.
 
 - **What it does:** it starts an agent when the app says so, keeps its input, its output, the end of its errors and its job object, counts bytes and messages, and tells memory, programs and exit code.
-- **What it never does:** answer a question, start something by itself, choose a program, a folder or a limit, or open data of Workmate, the network or a log. It has no code for any of that. Of what an agent says it only looks where a line ends. A test looks at what it takes in: `golang.org/x/sys` and the standard library, without `crypto`, which costs 32 MB of memory.
-- **Output** stays there until the app says up to which byte it handled it. With 8 MB of whole lines that are not handled, the agent waits. A longer line comes through whole; at 128 MB the agent is ended, with that as the reason.
+- **What it never does:** answer a question, start something by itself, choose a program, a folder or a limit, or open data of Workmate, the network or a log. It has no code for any of that. Of what an agent says it only looks where a line ends. A test looks at what it takes in: `golang.org/x/sys` and the standard library, without `crypto`, which costs 32 MB of memory. Its own code uses no `net` and no log, and of `os` only a short list that opens no file to read or write.
+- **A start** goes on beside all else, because Windows can hold one up, for example while a virus scanner looks. One that is late or fails, fails alone. If the app ended it or left meanwhile, the agent never runs.
+- **Output** stays there until the app says up to which byte it handled it. With 8 MB of whole lines that are not handled, the agent waits. A longer line comes through whole; at 128 MB the agent is ended, with that as the reason. After an agent was ended, only what it wrote just before that is kept, and its output is closed after a second.
 - **A message** to an agent has a number, is at most 64 MB, and is taken whole or not at all.
-- **Letting go:** the app leaves a package of at most 16 MB with the agent, for one byte of the output and one number of the input. The holder takes it only if both fit with what it counted, and gives it back exactly as it was. The next app **claims** the agent and reads on from that byte. Claims are counted, and after one the package is gone.
+- **Letting go:** the app leaves a package of at most 16 MB with the agent, for one byte of the output and one number of the input. The holder takes it only if both fit with what it counted, and gives it back exactly as it was. The next app **claims** the agent and reads on from that byte. Claims are counted, and after one the package is gone. The count shows that somebody claimed, and not that somebody linked or read a package.
 - **Numbers:** the holder says first which number it speaks. An app reads its own and the one before. If it does not fit, nothing in the holder changes.
 
 | The end | What happens |
 | --- | --- |
-| The line to the app breaks without a word | All agents that this app had end at once, with all that they started. One that was let go, and that this app did not claim, goes on waiting: so an app that does not work can be replaced by the one before |
+| The line to the app breaks without a word | All agents that this app had end at once, with all that they started. One that was let go, and that this app did not claim, goes on waiting. #254 said that all agents end then; this was changed, because else an app that does not work could not be replaced by the one before |
 | Nobody claims an agent that was let go | It ends after 30 minutes. Time that the computer sleeps does not count, and an app that only links gets no more time |
 | The holder itself ends | Windows ends all its agents, through their job objects |
 | No agents and no app | The holder ends by itself |
@@ -1510,13 +1511,13 @@ The app from before this version cannot do this, so that one is replaced once wi
 | | |
 | --- | --- |
 | Another user, another computer, a program with fewer rights | Refused by Windows |
-| An agent, and what it started | Refused: it is in the job object of the sessions |
-| A program that does not run from the file of Workmate | Refused |
+| A program in the job object of the sessions, as an agent and what it starts are | Refused by the holder. That is a check on what Windows shows of a program, and no wall between programs of one user |
+| A program that does not run from the file of Workmate | Refused by the holder, by the same kind of check |
 | A second app, or a second pipe with that name | Not possible: Windows allows one |
 
-The holder makes the name of its pipe itself, from random numbers, and tells it only to the app that started it. The app looks from which file the program at the other end runs, and does not let it act as the user.
+The holder makes the name of its pipe itself, from random numbers, so nobody can have it before. The app looks from which file the program at the other end runs, and does not let it act as the user.
 
-**This is no wall between programs of the same user.** Windows does not separate those, and in the seconds of an update there is no app that is linked. What it does not stop is under [Safety](#safety).
+What this does not stop is under [Safety](#safety).
 
 The tests end the app hard at random moments, until 100 times another app went on: no line, message or question was lost or there twice, and where the agent had not been let go, nothing was left of it.
 

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1781,6 +1782,22 @@ func TestImports(t *testing.T) {
 	for _, name := range list("-f", `{{join .Imports "\n"}}`, "../../cmd/workmate-holder", ".") {
 		if name == "net" || strings.HasPrefix(name, "net/") || strings.HasPrefix(name, "log") {
 			t.Errorf("it uses %s itself", name)
+		}
+	}
+	// os could open files. So these are all the parts of it that are used.
+	uses := regexp.MustCompile(`\bos\.[A-Z]\w*`)
+	for _, pattern := range []string{"*.go", "../../cmd/workmate-holder/*.go"} {
+		files, _ := filepath.Glob(pattern)
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range uses.FindAllString(string(b), -1) {
+				if !strings.HasSuffix(file, "_test.go") && !slices.Contains([]string{"os.Args", "os.Environ", "os.Exit", "os.File", "os.NewFile", "os.SameFile", "os.Stat", "os.Stdout"}, name) {
+					t.Errorf("%s uses %s", file, name)
+				}
+			}
 		}
 	}
 }

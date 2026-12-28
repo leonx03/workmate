@@ -4,7 +4,8 @@
 // It starts an agent when the app says so, keeps its input, its output, the end of its
 // errors and its job object, counts bytes and messages, and tells memory, programs and
 // exit code. Nothing else. It reads nothing of what an agent says except where a line ends,
-// so it cannot answer a question, and it opens no data of Workmate, no network and no log.
+// so it cannot answer a question, and it has no code that opens data of Workmate, the network
+// or a log. TestImports looks at that.
 // Only Windows has it.
 package holder
 
