@@ -106,7 +106,7 @@ func TestSendAgainWithFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, why := p.do("phone", "POST", "/api/sessions/"+id+"/messages", map[string]any{"again": at})
-	if code != http.StatusConflict || !strings.Contains(why, "list.txt is not on the server any more, so nothing was sent") || strings.Contains(why, "photo.png") {
+	if code != http.StatusConflict || !strings.Contains(why, "list.txt is not on the server any more. Choose Edit") || strings.Contains(why, "photo.png") {
 		t.Errorf("%d %s", code, why)
 	}
 	if x := p.session(id); len(p.messages(id)) != 1 || len(x.Undone) != 1 || len(p.l.out) != 0 {

@@ -300,9 +300,9 @@ func (s *Server) stillThere(session string, list []wire.File) error {
 	case 0:
 		return nil
 	case 1:
-		return refusal{http.StatusConflict, gone[0] + " is not on the server any more, so nothing was sent. Choose Edit to send it without that file"}
+		return refusal{http.StatusConflict, gone[0] + " is not on the server any more. Choose Edit to send it without that file"}
 	}
-	return refusal{http.StatusConflict, strings.Join(gone, ", ") + " are not on the server any more, so nothing was sent. Choose Edit to send it without those files"}
+	return refusal{http.StatusConflict, strings.Join(gone, ", ") + " are not on the server any more. Choose Edit to send it without those files"}
 }
 
 // giveFiles puts them with the session, and writes the answer if that fails.

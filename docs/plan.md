@@ -824,10 +824,31 @@ The sound starts from the message of the server and not from a timer, because ti
 - An agent gets 10 seconds to end its turn. If it does not, Workmate ends the agent; the conversation stays.
 - A message that is still on its way to the agent is taken back.
 - The end of a turn that was stopped reads **Stopped after …** with the time it took, and not **Done in …**.
+- What an agent notes for itself never shows, also not in conversations from before: it is left out when they are read, and stays on disk as it was.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more was cut off. What happens then is under [Never lose anything](#never-lose-anything).
 - The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
+
+### A message that was not carried out
+
+**Under it stands in plain words what happened, with Send again and Edit.** Only the last messages of a person have this, not a task of another session.
+
+| What happened | What it says |
+| --- | --- |
+| No agent got it: it was stopped before its turn, or refused | **Not sent**, and who stopped it or why it was refused |
+| An agent had it, and gave nothing yet | **Stopped before there was an answer**, by whom if that is known |
+| An agent did something with it | **Stopped**, by whom and after how long, and that part of the work can be done |
+
+- **Not sent is only said if that is certain.** The app tells of each message that it has it, and then that its turn begins or that none does. With an app from before that, it counts as stopped.
+- **All of it follows from the steps** (`Undone` in the row of a session), so it is there on each device, after an update and after a restart, and for conversations from before. A step from before or after this version reads the same in both.
+- **Send again** is an ordinary message with the text and the files of that one, to the model that is chosen now. The server takes it once: whoever presses second hears that it went already. If a file is gone, it names that file and sends nothing.
+- **Edit** puts the text in the box, before what is typed there already, and adds the files that are still there. It sends nothing.
+- **It goes away** once the message is sent again or the conversation goes on. One that no agent got stays when only a report or another session writes, and when another one that was not sent goes first. Then the ordinary line of an end is left.
+- **A turn that can go on has its own button**: after a [cut](#never-lose-anything), an update or a [usage limit](#a-usage-limit) there is no Send again beside it.
+- **What the server refuses at once** stays in the box, and the page says **Not sent** with the reason. Without an answer of the server nobody knows whether it is there; then the page says that, and the same message sent once more goes only once.
+- **Only a person sends again**: it goes the way of a message from the page. No tool of an agent has it, and a step of an app cannot say it.
+- **A stop during an update** also ends a message that still waits at the server. It never left, so it is not sent when the update is over.
 
 ### Never lose anything
 

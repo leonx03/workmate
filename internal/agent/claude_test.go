@@ -116,3 +116,32 @@ func TestHowABrokenTurnIsTold(t *testing.T) {
 		}
 	}
 }
+
+// Whatever ends an agent, its notes for itself never come in a conversation: when Workmate
+// is updated at once or closes, and when they are the last that it wrote.
+func TestInnerWordsStayInside(t *testing.T) {
+	const line = `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] result_type=user"]}`
+	for _, now := range []bool{false, true} {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.r.pause.atOnce = now
+		x.r.ending.Store(true)
+		x.says(line)
+		for _, ev := range x.events {
+			if ev.Kind == wire.Done || strings.Contains(ev.Text, "ede_") {
+				t.Errorf("at once %v: %+v", now, ev)
+			}
+		}
+	}
+	for text, want := range map[string]string{
+		"[ede_diagnostic] a\nended: error_during_execution":    wire.BrokeOff,
+		"ended: error_max_turns":                               wire.BrokeOff,
+		"No conversation found\nended: error_during_execution": "No conversation found",
+		"The build ended: error_code 5 is in the log":          "The build ended: error_code 5 is in the log",
+		"You have hit your usage limit":                        "You have hit your usage limit",
+		"":                                                     "",
+	} {
+		if got := wire.Problem(text); got != want {
+			t.Errorf("%q gives %q, not %q", text, got, want)
+		}
+	}
+}
