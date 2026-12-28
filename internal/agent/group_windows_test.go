@@ -12,13 +12,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows itself refuses an agent more memory than its limit.
+// Windows itself refuses an agent more memory than its limit. The limit is small here: what
+// is only reserved counts as in use for the whole computer too.
 func TestWindowsHoldsTheLimit(t *testing.T) {
-	const chunk = 256 << 20
+	const chunk, limit = 16 << 20, 512 << 20
 	if os.Getenv("WORKMATE_TEST_GREEDY") != "" {
 		bufio.NewReader(os.Stdin).ReadString('\n')
 		n := 0
-		for n < 1024 { // only reserved and never used, so this costs the computer little
+		for n < 2*limit/chunk { // so it takes little, also if nothing holds it back
 			if _, err := windows.VirtualAlloc(0, chunk, windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE); err != nil {
 				break
 			}
@@ -32,12 +33,15 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := max(m.Total/2, 4<<30)
 	c := exec.Command(os.Args[0], "-test.run", "^TestWindowsHoldsTheLimit$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_GREEDY=1")
 	in, _ := c.StdinPipe()
 	out, _ := c.StdoutPipe()
 	g := newGroup(c, "")
+	if want := max(m.Total/2, 4<<30); g.most != want {
+		t.Errorf("an agent may use %d MB, and not %d", g.most>>20, want>>20)
+	}
+	g.most = limit
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}

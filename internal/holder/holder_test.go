@@ -51,6 +51,9 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 		limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		var pin runtime.Pinner // as in looksLocked
+		pin.Pin(&limit)
+		defer pin.Unpin()
 		if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err == nil {
 			err = windows.AssignProcessToJobObject(job, windows.CurrentProcess())
 		}
@@ -2011,4 +2014,45 @@ func TestCost(t *testing.T) { // alone, so that nothing else is measured
 	if f.Size() > 5e6 {
 		t.Error("the file is larger than 5 MB")
 	}
+}
+
+// The first look of a process looks up the function of Windows, and that can move the stack.
+// Each depth needs a process of its own, which looks at itself.
+func TestTheFirstLookHoldsWhenTheStackMoves(t *testing.T) {
+	if depth, err := strconv.Atoi(os.Getenv("WORKMATE_TEST_DEPTH")); err == nil {
+		job, err := windows.CreateJobObject(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
+			t.Fatal(err)
+		}
+		a := &agent{job: job}
+		seen := make(chan looks)
+		go func() { // a new one begins with a small stack
+			atDepth(depth, func() { seen <- a.looksLocked() })
+		}()
+		if l := <-seen; l.Memory == 0 || !slices.Contains(l.Programs, os.Getpid()) {
+			t.Errorf("it does not see itself: %+v", l)
+		}
+		return
+	}
+	for depth := 0; depth < 600; depth += 3 { // it went wrong at a few depths in a row
+		c := exec.Command(os.Args[0], "-test.run", "^TestTheFirstLookHoldsWhenTheStackMoves$")
+		c.Env = append(os.Environ(), "WORKMATE_TEST_DEPTH="+strconv.Itoa(depth))
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Errorf("at depth %d: %v\n%s", depth, err, out)
+		}
+	}
+}
+
+//go:noinline
+func atDepth(n int, f func()) byte {
+	var pad [64]byte
+	if n == 0 {
+		f()
+		return pad[0]
+	}
+	pad[n%64] = byte(n)
+	return atDepth(n-1, f) + pad[(n+1)%64]
 }
