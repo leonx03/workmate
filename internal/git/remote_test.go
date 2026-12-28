@@ -167,6 +167,7 @@ func TestWhyThereIsNoClone(t *testing.T) {
 		"error: unable to create file a: b/c d.txt: Invalid argument":                                                                                    "a: b/c d.txt",
 		"error: unable to create file long: File name too long":                                                                                          "long",
 		"fatal: cannot create directory at 'a/b': Filename too long":                                                                                     "a/b",
+		"error: cannot stat 'longer': File name too long\nfatal: unable to checkout working tree":                                                        "longer",
 		"error: unable to create file x: Permission denied":                                                                                              "",
 		"remote: No space left on device\nremote: error: invalid path 'x'\nfatal: early EOF":                                                             "",
 	} {

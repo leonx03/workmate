@@ -31,7 +31,7 @@ func (b *BadName) Error() string {
 
 var (
 	full    = regexp.MustCompile(`(?i)no space left on device|not enough space on the disk|disk quota exceeded`)
-	badName = regexp.MustCompile(`^error: invalid path '(.+)'$|^(?:error|fatal): (?:unable to create file|cannot create directory at) '?(.+?)'?: (?i:invalid argument|file ?name too long|illegal byte sequence)$`)
+	badName = regexp.MustCompile(`^error: invalid path '(.+)'$|^(?:error|fatal): (?:unable to create file|cannot create directory at|cannot stat) '?(.+?)'?: (?i:invalid argument|file ?name too long|illegal byte sequence)$`)
 )
 
 // whyNot finds in what git says whether it is this disk or this system that cannot
