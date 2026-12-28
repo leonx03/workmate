@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/leonx03/workmate/internal/store"
@@ -276,6 +277,8 @@ func (s *Server) fleet(w http.ResponseWriter, r *http.Request, _ caller) {
 	slices.SortFunc(out, func(a, b wire.Fleet) int {
 		return cmp.Or(cmp.Compare(b.Turns, a.Turns), cmp.Compare(a.Computer+a.Account+a.Model, b.Computer+b.Account+b.Model))
 	})
+	// Only how many: a start that waits for its folder is no session yet.
+	w.Header().Set("X-Workmate-Arrivals", strconv.Itoa(len(s.arrivals.list())))
 	reply(w, out)
 }
 

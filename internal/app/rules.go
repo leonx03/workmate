@@ -69,7 +69,7 @@ func (r ruler) others(w work, path string) []*wire.Folder {
 // never reports whether a path is in a linked folder that this model may never
 // reach. There it cannot ask either.
 func (r ruler) never(path, account, model string) bool {
-	return slices.ContainsFunc(r.around(path), func(f *wire.Folder) bool { return rights.Level(f, account, model) == wire.No })
+	return slices.ContainsFunc(r.around(path), func(f *wire.Folder) bool { return rights.Reach(f, account, model) == wire.No })
 }
 
 func never(list []wire.Folder, path, account, model string) bool {

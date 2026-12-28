@@ -14,6 +14,9 @@ import (
 // has to wake up.
 const lookTime = 15 * time.Second
 
+// reposTime is that for the list of repositories: GitHub gives a hundred at a time.
+var reposTime = 30 * time.Second
+
 // look tells which folders are in a folder on a computer, and what else the page
 // of it asks.
 func (s *Server) look(w http.ResponseWriter, r *http.Request, _ caller) {
@@ -31,6 +34,41 @@ func (s *Server) makeFolder(w http.ResponseWriter, r *http.Request, _ caller) {
 	if read(w, r, 8<<10, &q) {
 		s.askDisk(w, r, q.Computer, wire.Command{Type: wire.Make, Folder: q.Folder, Text: q.Name})
 	}
+}
+
+// repos passes on which repositories a computer can reach on GitHub, private ones too.
+// They are for a person who asks now: nothing of the answer is kept or logged here.
+func (s *Server) repos(w http.ResponseWriter, r *http.Request, c caller) {
+	q := r.URL.Query()
+	switch {
+	case !c.mayApprove && !c.isComputer:
+		http.Error(w, "on a computer that runs agents, use the Workmate window", http.StatusForbidden)
+		return
+	case c.isComputer && q.Get("computer") != c.id:
+		http.Error(w, "a computer only sees its own list", http.StatusForbidden)
+		return
+	}
+	l := s.linkOf(q.Get("computer"))
+	if l == nil {
+		off(w)
+		return
+	}
+	if !s.gets(l) {
+		http.Error(w, s.tooOld(l), http.StatusConflict)
+		return
+	}
+	s.askDisk(w, r, l.id, wire.Command{Type: wire.Repos, Folder: q.Get("folder"), Text: q.Get("repo")})
+}
+
+// gets reports whether an app can begin a session in a repository from GitHub.
+func (s *Server) gets(l *link) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return l.hello.Gets
+}
+
+func (s *Server) tooOld(l *link) string {
+	return "Update Workmate on " + s.called(l.id) + " first."
 }
 
 // askDisk sends a command to a computer and waits for the answer. The computer
@@ -60,7 +98,11 @@ func (s *Server) askDisk(w http.ResponseWriter, r *http.Request, computer string
 		s.mu.Unlock()
 	}()
 	l.send(c)
-	ctx, cancel := context.WithTimeout(r.Context(), lookTime)
+	wait := lookTime
+	if c.Type == wire.Repos {
+		wait = reposTime
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	select {
 	case x := <-answer:
@@ -79,7 +121,7 @@ func (s *Server) askDisk(w http.ResponseWriter, r *http.Request, computer string
 // looked takes the answer of a computer to askDisk.
 func (s *Server) looked(w http.ResponseWriter, r *http.Request, c caller) {
 	var x wire.Looked
-	if !read(w, r, 1<<20, &x) {
+	if !read(w, r, 4<<20, &x) { // a thousand repositories, with what they are about
 		return
 	}
 	s.mu.Lock()

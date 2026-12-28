@@ -718,6 +718,9 @@ func TestTheWindowIsNoPersonWhileAnAgentHasTheMouse(t *testing.T) {
 	if a.Config().Home != HomeHere {
 		t.Errorf("the choice is %s", a.Config().Home)
 	}
+	if code, why := inWindow(a, "POST", "/app/get", map[string]any{"id": store.NewID(), "n": 1}, nil); code != 403 || strings.TrimSpace(why) != whyGuarded {
+		t.Errorf("with the mouse it says yes to a repository: %d %s", code, why)
+	}
 	if files, _ := filepath.Glob(filepath.Join(a.dataDir(), "sessions", id+".jsonl")); len(files) != 1 {
 		t.Error("the session is gone")
 	}
