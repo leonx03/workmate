@@ -6,6 +6,8 @@ Status on 23 December 2026: version 0.1 is built and works from a real phone on 
 
 ## Parts
 
+What the words mean is in the [glossary](glossary.md).
+
 ```mermaid
 flowchart LR
   phone["Phone or tablet: browser only"] --> server
