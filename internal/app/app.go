@@ -59,6 +59,7 @@ type Config struct {
 	Desk     bool            `json:"desk,omitempty"`    // sessions may ask to use the desktop of this computer
 	Deleted  []Deleted       `json:"deleted,omitempty"` // folders that can be put back
 	Pending  []wire.Cut      `json:"pending,omitempty"` // narrowings that the server does not know yet
+	Opened   []string        `json:"opened,omitempty"`  // only on disk: see kept
 	Closing  []string        `json:"closing,omitempty"` // clones that were unlinked while they were not there, and so have rules already
 	Made     string          `json:"made,omitempty"`    // the image of the sandbox that was there last, so that the window knows without asking Docker
 	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
@@ -174,6 +175,7 @@ func Open(opt Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.cfg.Folders, a.cfg.Opened = unkept(a.cfg.Folders, a.cfg.Opened), nil
 	home := a.home() // before there is a key
 	if len(a.cfg.Accounts) == 0 {
 		a.cfg.Accounts = []agent.Account{{ID: "default", Name: "Claude", Kind: wire.Claude}}
@@ -265,11 +267,14 @@ func Open(opt Options) (*App, error) {
 			a.lookAtUsage()
 		}
 	}
+	a.settleFirst()
 	return a, nil
 }
 
 func (a *App) save() error {
-	b, err := json.MarshalIndent(a.cfg, "", "  ")
+	cfg := a.cfg
+	cfg.Folders, cfg.Opened = kept(cfg.Folders)
+	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}

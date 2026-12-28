@@ -95,6 +95,8 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 .left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
 /* A turn that waits for a usage limit: why, until when, and what a person can do. Its raw error is not shown. */
 .wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait>[role=alert]{scroll-margin-bottom:22px}.wait .ops .b{max-width:100%;padding-block:6px;overflow-wrap:anywhere}#log>.raw{display:none}
+/* A message that was not carried out: what happened, and what a person can do. */
+.fell p{margin:0;font-size:13px;color:var(--dim)}.fell [role=alert]{margin-top:8px;color:var(--hott)}
 .ln.went>button{grid-template-columns:22px minmax(0,1fr) auto;padding-block:6px}.ln.went>button>:nth-child(2){max-width:none;white-space:normal}
 .bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
 .end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
@@ -287,7 +289,7 @@ let adding = 'claude'; // the kind of account in the form
 // keyOf tells one message from another. A file gets another name each time that it
 // is brought to the server, so what it is counts.
 const brought = new Map, fileKey = f => [f.name, f.size, f.lastModified].join('/');
-const keyOf = (path, body, files) => [path, body.computer, body.folder, body.text, ...files].join('\n');
+const keyOf = (path, body, files) => [path, body.computer, body.folder, body.again ? 'again ' + body.again : body.text, ...files].join('\n');
 // namely gives a message a name. When the reply gets lost and the same message is
 // sent again, it has the same name, so the server knows it.
 function namely(path, body) {
@@ -310,6 +312,17 @@ async function callOnce(method, path, body) {
   if (once && r.status < 500) once.known();
   if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status});
   return r.status === 204 ? null : r.json();
+}
+// lostWay says of a message that did not go what is known of it. Without a clear answer of the
+// server it can be there all the same; then the same one is only taken once.
+const lostWay = e => e.status && ![408, 502, 503, 504].includes(e.status) ? 'Not sent. ' + sentence(e.message)
+  : 'The server gave no answer, so it is not known whether this was sent. Send it once more: it only goes once.';
+// problem gives what went wrong in words for a person, as the server does. What a device
+// kept from before can still have the inner words of an agent.
+const BROKE = 'The agent stopped halfway. Send a message to go on.';
+function problem(text = '') {
+  const all = text.split('\n'), said = all.filter(l => !/\[ede_diagnostic\]|^\s*ended: (success|error_\S*)\s*$/.test(l));
+  return said.length === all.length ? text : said.join('\n').trim() || BROKE;
 }
 let noteTimer;
 function note(text, stay) {
@@ -970,7 +983,7 @@ function does(s) {
   if (s.state === 'asking') return line(stepOf({now: asksOf(s)}) || 'A question');
   if (s.limit) return line(limitSays(s));
   if (reportsWait(s) && s.state === 'idle') return line('Reports wait for room on its account');
-  if (s.state === 'failed') return line(s.now?.text || 'Something went wrong');
+  if (s.state === 'failed') return line(problem(s.now?.text) || 'Something went wrong');
   if (s.state !== 'running') return line(busy ? `Waits for ${many(busy, 'thread')}` : s.landings?.length ? `Waits to merge ${s.landings.map(x => '#' + x.number).join(', ')}` : s.now?.text);
   const [text, from] = nowOf(s);
   if (!s.parked && !computer(s.computer).online) return whole(text);
@@ -1575,8 +1588,17 @@ function step(e) {
   case 'compacted': return cutLine(e);
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); return null;
-  case 'done': ses.over.push(e.seq); closeAsks(e.seq); if (endsWait(e)) return null; return after && !e.text ? null : e.text ? ses.wrong = el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : endLine(e);
-  case 'stopped': ses.over.push(e.seq); closeAsks(e.seq, e.cut === 'update' ? e.asks : []); return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
+  case 'done': {
+    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq);
+    if (endsWait(e)) return null;
+    if (!text) return after ? null : endLine(e);
+    if (text === BROKE) return endLine(e, 'The agent stopped halfway');
+    return ses.wrong = el('div', {class: 'bad'}, text, /not logged in|\/login|authenticat/i.test(text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null);
+  }
+  case 'stopped': {
+    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text}); closeAsks(e.seq, e.cut === 'update' ? e.asks : []);
+    return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : endLine(e, 'Stopped: ' + text);
+  }
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
   return null;
@@ -1608,13 +1630,7 @@ function waitCard(e) {
   const d = el('div'), w = {x, d, seq: e.seq, last: e.seq}, says = el('div'), ops = el('div', {class: 'ops'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true});
   mine.waits.set(x.at, w);
   if (!x.held) hideRaw(e);
-  // One press at a time. After one that worked they stay off until the news of it comes.
-  const feel = () => { for (const b of ops.children) b.disabled = !!w.busy; wrong.textContent = w.wrong || ''; wrong.hidden = !w.wrong };
-  const key = (k, name, path, body) => el('button', {class: k === 'go' ? 'b main' : 'b', 'data-k': k, onclick: async () => {
-    if (w.busy) return;
-    w.busy = true; w.wrong = ''; feel();
-    try { await call('POST', `/api/sessions/${mine.id}/${path}`, body) } catch (err) { const text = err.message || 'That did not work. Try it again.'; w.busy = false; w.wrong = text[0].toUpperCase() + text.slice(1); feel(); wrong.scrollIntoView({block: 'nearest'}) }
-  }}, name);
+  const [feel, press] = presses(w, ops, wrong), key = (k, name, path, body) => press(k, name, () => call('POST', `/api/sessions/${mine.id}/${path}`, body));
   d.append(says, ops, wrong);
   return named(d, () => {
     const s = state.sessions.find(s => s.id === mine.id), c = computer(s?.computer), at = s?.limit?.at === x.at ? s.limit : null, cut = !at && !!s?.cut && w.last === mine.cutAt;
@@ -1634,6 +1650,54 @@ function waitCard(e) {
     feel();
   });
 }
+// presses makes the buttons of a card. One press at a time, and after one that worked they
+// stay off until the news of it comes, unless it says that nothing was sent.
+function presses(w, ops, wrong) {
+  const feel = () => { for (const b of ops.children) b.disabled = !!w.busy; wrong.textContent = w.wrong || ''; wrong.hidden = !w.wrong };
+  return [feel, (k, name, act) => el('button', {class: k === 'go' ? 'b main' : 'b', 'data-k': k, onclick: async () => {
+    if (w.busy) return;
+    w.busy = true; w.wrong = ''; feel();
+    try { if (await act() === false) { w.busy = false; feel() } }
+    catch (err) { const text = err.message || 'That did not work. Try it again.'; w.busy = false; w.wrong = text[0].toUpperCase() + text.slice(1); feel(); wrong.scrollIntoView({block: 'nearest'}) }
+  }}, name)];
+}
+// ---- A message that was not carried out ----
+// The row of the session says which those are, so they are the same on each device and after
+// a restart. One that no agent got has its line right under it, any other at the end of its turn.
+function drawUndone() {
+  const s = ses && !ses.of && rowOf(ses.id), log = $('log'); if (!s || !log) return;
+  const list = s.undone || [], ends = new Set;
+  for (const [seq, d] of ses.undone) if (!list.some(u => u.seq === seq && u.end === d.of.end)) { d.remove(); ses.undone.delete(seq) }
+  for (const u of list) {
+    const at = u.sent ? u.end : u.seq, last = [...log.children].filter(d => d.at && d.at <= at).at(-1);
+    if (!last || ses.first > at) continue; // it comes in with older steps
+    let d = ses.undone.get(u.seq); if (!d) ses.undone.set(u.seq, d = undoneCard(u));
+    if (last.nextSibling !== d) last.after(d);
+    ends.add(u.end); d.name();
+  }
+  // The line says more than the end of the turn. An error with a reason stays in sight.
+  for (const d of log.children) if (d.tell || d.matches('.bad') && list.some(u => u.end === d.at && u.by)) d.classList.toggle('raw', ends.has(d.at));
+}
+function undoneCard(u) {
+  const mine = ses, says = el('p'), ops = el('div', {class: 'ops'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), w = {}, [feel, press] = presses(w, ops, wrong);
+  const d = el('div', {class: 'halt fell'}, says, ops, wrong), go = press(u.did ? 'again' : 'go', 'Send again', () => mine.again(u)), edit = press('edit', 'Edit', async () => { await mine.edit(u); return false });
+  d.of = u; ops.append(go, edit);
+  d.name = () => {
+    const c = computer(rowOf(mine.id)?.computer), text = undoneSays(u, mine.whys.get(u.end) || {}) + (c.online ? '' : ` You can send it again when ${c.name} is back.`);
+    if (says.textContent !== text) says.textContent = text;
+    go.hidden = !c.online; feel();
+  };
+  return d;
+}
+// undoneSays never says that a message was not sent if an agent can have seen it.
+function undoneSays(u, {text, ms}) {
+  const who = !u.by ? '' : /^(coordinator|manager)$/.test(u.by) && rowOf(ses.id)?.parent ? 'the ' + u.by : 'you';
+  if (!u.sent) return 'Not sent. ' + (who ? `${who[0].toUpperCase() + who.slice(1)} stopped it before the agent got it.` : sentence(text));
+  const why = who || !text || text === BROKE || inRed(u.end) ? '' : ': ' + text.replace(/[.]$/, '');
+  return `Stopped${who ? ' by ' + who : ''}` + (u.did ? `${who && ms ? ' after ' + took(ms) : who ? '' : ' halfway'}${why}. Part of the work can be done.` : ` before there was an answer${why}.`);
+}
+// inRed says whether the reason has a line of its own.
+const inRed = end => [...$('log').children].some(d => d.at === end && d.matches('.bad'));
 // limitOf says which account reached which limit.
 function limitOf(x, c) {
   const a = accounts(c).find(a => a.id === x.account), family = /^seven_day_(.+)/.exec(x.name || '')?.[1]?.replaceAll('_', ' '), model = a?.models?.find(m => m.id === x.model)?.name || x.model;
@@ -1687,16 +1751,17 @@ function wasStopped(e) {
   return all.some((h, i) => h.kind === 'halt' && (all.slice(0, i).some(sent) || !all.slice(i).some(sent)));
 }
 // endLine is the line at the end of a turn. Its stop can come in later, with older steps.
-function endLine(e) {
+// how says how it ended if nobody stopped it.
+function endLine(e, how) {
   const b = el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)});
-  b.tell = () => { b.textContent = !wasStopped(e) ? 'Done in ' + took(e.ms || 0) : e.ms ? 'Stopped after ' + took(e.ms) : 'Stopped' }; b.tell();
+  b.tell = () => { b.textContent = !wasStopped(e) ? how || 'Done in ' + took(e.ms || 0) : e.ms ? 'Stopped after ' + took(e.ms) : 'Stopped' }; b.tell();
   return b;
 }
 // endsWait says of the end of a turn that something else shows it: the wait that it began,
 // also if that came in before it, or that a person stopped a wait.
 function endsWait(e) {
   const waits = [...ses.waits.values()];
-  if (e.text) { if (!waits.some(w => !w.x.held && w.seq === e.seq + 1)) return false; if (ses.words && sameError(ses.words.text, e.text)) ses.words.d.classList.add('raw'); return true }
+  if (problem(e.text)) { if (!waits.some(w => !w.x.held && w.seq === e.seq + 1)) return false; if (ses.words && sameError(ses.words.text, e.text)) ses.words.d.classList.add('raw'); return true }
   return ses.next.some(h => h.kind === 'halt' && h.seq === e.seq - 1 && waits.some(w => endOf(ses, w) === h));
 }
 // hideRaw takes away the error that a wait began with. An agent can have said it as a text too.
@@ -1904,7 +1969,8 @@ function showNow() {
     let does; for (const e of kids.reverse()) { if (e.matches('.u, .end, .halt')) break; if (e.says && e.ok === undefined) { does = e.says.filter(Boolean).join(': '); break } }
     kind = 'busy'; head = 'Working'; text = does || (ses.text ? 'Writes an answer' : 'Thinks');
     time = ses.began?.at ? took(Math.max(0, Date.now() - ses.began.at)) : '';
-  } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = 'Something went wrong. Write again to go on'; if (s.cut) { head = 'Cut off'; text = c.online ? 'Press Go on, or write what to do' : `Can go on when ${c.name} is back` } }
+  } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = s.undone ? 'Send it again, or write what to do' : 'Something went wrong. Write again to go on'; if (s.undone?.some(u => !u.sent)) { head = 'Not sent'; text = 'Send it again, or change it first' } if (s.undone?.every(u => u.by)) kind = 'waits'; if (s.cut) { head = 'Cut off'; text = c.online ? 'Press Go on, or write what to do' : `Can go on when ${c.name} is back` } }
+  else if (s.state === 'idle' && s.undone) [kind, head, text] = ['waits', ...s.undone.some(u => !u.sent) ? ['Not sent', 'Send it again, or change it first'] : ['Stopped', 'Send it again, or write what to do']];
   const now = [kind, head, text].join('\n');
   if (b.said !== now) { b.said = now; b.className = 'now ' + kind; b.replaceChildren(el('b', {}, head), el('span', {}, text), el('time', {class: 'dur', title: 'This step'}), el('time', {title: kind === 'busy' ? 'The whole turn' : ''})) }
   b.children[2].textContent = from ? took(Math.max(0, Date.now() - from)) : ''; b.lastChild.textContent = time;
@@ -1947,7 +2013,7 @@ function add(events) {
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
   }
-  tidy();
+  drawUndone(); tidy();
   if (stick) log.scrollTop = log.scrollHeight;
 }
 function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text; if (began) showNow() }
@@ -1982,7 +2048,7 @@ async function readBack(mine) {
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
       for (const d of log.querySelectorAll('.end')) d.tell();
-      tidy();
+      drawUndone(); tidy();
       log.scrollTop = log.scrollHeight - from;
       shows ||= past.some(d => !d.hidden);
     }
@@ -2017,7 +2083,7 @@ function openLog(id, of = '') {
   let end = true, high = 0;
   new ResizeObserver(() => { high = log.clientHeight; if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, next: [], over: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -2060,14 +2126,35 @@ async function openSession(id, back, from) {
   mine.hint = () => { input.placeholder = focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
-    const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own';
-    const big = fit(now, to, input.value);
-    if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return;
-    if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return;
-    await files.send(ids => call('POST', `/api/sessions/${id}/messages`, {text: input.value, ...to, share: out, files: ids}));
-    keepPick(to); ses.who.touched = false;
+    if (!await gives(input.value, give => files.send(ids => give({text: input.value, files: ids})))) return;
     clear(); log.scrollTop = log.scrollHeight;
   }, button).then(() => mine.arrived());
+  // gives sends something to the model that is chosen, once a person agrees with that.
+  const gives = async (text, how) => {
+    const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own', big = fit(now, to, text);
+    if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return false;
+    if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return false;
+    await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to, share: out}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true}) }))
+      .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
+    keepPick(to); who.touched = false;
+    return true;
+  };
+  // The message can be far above what is on the page.
+  const sentAs = async u => [...mine.said.values()].find(e => e.seq === u.seq) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
+  mine.again = async u => { if (!await gives((await sentAs(u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
+  // Edit puts it before what is typed there already, and brings its files back.
+  mine.edit = async u => {
+    const e = await sentAs(u), gone = [], back = [];
+    for (const f of e.files || []) {
+      if (files.list.some(x => x.file.name === f.name && x.file.size === f.size)) continue;
+      const r = await fetch(`/api/sessions/${id}/files/${f.id}`);
+      if (r.ok) back.push(new File([await r.blob()], f.name, {type: f.type || '', lastModified: e.at})); else if (r.status === 404) gone.push(f.name); else throw new Error(`${f.name} cannot be read now. Try it again.`);
+    }
+    if (ses !== mine) return;
+    if (e.text && !input.value.includes(e.text)) { input.value = [e.text, input.value].filter(x => x.trim()).join('\n\n'); input.dispatchEvent(new Event('input')) }
+    files.add(back); input.focus();
+    if (gone.length) throw new Error(`${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} not on the server any more. The rest is in the box.`);
+  };
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
@@ -2168,6 +2255,7 @@ function drawHead() {
   if (ses.of) { drawHelper(); return fill() }
   const log = $('log'), stick = atEnd(log);
   for (const d of log.querySelectorAll('.by')) d.name();
+  drawUndone();
   showHeld(s);
   ses.workers(s);
   // Which steps stay in sight follows from how the session is.
@@ -3096,7 +3184,7 @@ function unlinkStep(x) {
     el('div', {}, el('b', {}, u.only ? `Unlink only ${base(u.path)}?` : `Unlink ${u.repo || (u.names.length === 1 ? u.names[0] : base(u.path))}?`), el('div', {}, 'Nothing is deleted, not here and not on GitHub. After this nothing goes from here to GitHub, also not by an earlier yes.'),
       u.only ? el('div', {class: 'dim sm'}, 'The rest stays linked. This folder gets rules of its own.') : u.repo ? el('div', {class: 'dim sm'}, 'Its folder stays, and new sessions here do not get a copy of it any more.') : ''),
     block('Unlinked with it', inner.map(p => [p.slice(top.length + 1), '']), 'These folders in it have rules of their own. If you link this one again, they stay unlinked: each has its own Link again.', inner.length),
-    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block(`Not ${away} yet`, only, rest + `As far as ${knows} knows. It stays here. If it has to be ${got.at ? 'there' : 'on GitHub'}, cancel and push it first.`) : u.look ? el('div', {class: 'dim sm'}, got.none ? `There is no clone of it on ${knows}.` : `All of it is ${away}, as far as ${knows} knows.`) : '',
+    !got ? el('div', {class: 'dim sm'}, 'Looking what is not on GitHub yet…') : got.problem ? el('div', {class: 'bad sm'}, got.problem[0].toUpperCase() + got.problem.slice(1) + '.') : only.length ? block(`Not ${away} yet`, only, el('div', {}, got.files && got.skipped ? el('div', {}, notRead(got.skipped)) : '', rest + `As far as ${knows} knows. It stays here. If it has to be ${got.at ? 'there' : 'on GitHub'}, cancel and push it first.`)) : u.look ? el('div', {class: 'dim sm'}, got.none ? `There is no clone of it on ${knows}.` : `All of it is ${away}, as far as ${knows} knows.`) : '',
     block('Open pull requests', [...pulls.values()], 'They stay open on GitHub. Workmate does not show them any more.'),
     block('At work now', busy, 'What works directly on the computer stops, and goes on with your next message. The sandbox goes on, without GitHub.'),
     here ? '' : el('div', {class: 'dim sm'}, u.repo ? `This counts only on ${x.name}. You link it again in the Workmate window there.` : 'This counts on every computer with this folder. You link it again in the Workmate window of each.'),
@@ -3184,7 +3272,7 @@ function createStep() {
   const out = box(into ? '' : el('div', {class: 'pair'}, el('div', {}, el('label', {}, el('span', {class: 'lb'}, 'Owner'), owner), typed), el('label', {}, el('span', {class: 'lb'}, 'Name'), name)),
     into ? '' : el('div', {}, el('span', {class: 'lb'}, 'Who can see it'), who), says, total,
     things.length ? el('ul', {class: 'what ticks'}, ...things.map(row)) : '',
-    stays.length ? el('div', {}, el('b', {}, 'Stays here'), el('ul', {class: 'what'}, ...stays.map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, String(n)))))) : '',
+    stays.length ? el('div', {}, el('b', {}, 'Stays here'), el('ul', {class: 'what'}, ...stays.map(([t, n]) => el('li', {}, el('span', {}, t), el('span', {}, String(n))))), got.loose && got.skipped ? dim(notRead(got.skipped)) : '') : '',
     got.big?.length ? dim(`GitHub takes these, and advises against files this large: ${got.big.join(', ')}.`) : '',
     got.secrets?.length ? el('div', {class: 'lost'}, `${got.secrets.join(', ')}${got.more ? ` and ${got.more} more` : ''}: in a commit, and it looks like a sign-in or a key. Whoever can see the repository can read it there, also if it was deleted later.`, el('label', {class: 'tick'}, anyway, el('span', {}, 'Send it anyway'))) : '',
     things.length ? dim('What has no tick stays here, and its name goes in .gitignore, which goes along. Workmate goes by names and sizes; it does not read the files.') : got.git ? dim('Workmate goes by names and sizes; it does not read the files.') : '', said, el('div', {class: 'ops'}, send, cancel));
@@ -3419,7 +3507,7 @@ function putBin(path, title) {
       says(`${x.loose ? 'Deleting takes away' : 'What goes away:'} ${x.more ? 'more than ' : ''}${x.files.toLocaleString('en')} ${x.files === 1 ? 'file' : 'files'}, ${sizeOf(x.bytes)}${x.rules ? `, and the own rules of ${many(x.rules, 'folder')} in it` : ''}.`),
       here.length ? says(`${many(here.length, 'session')} ${here.length > 1 ? 'work here. They are archived, with the whole conversation, and stand' : 'works here. It is archived, with the whole conversation, and stands'} in Settings, under Archived sessions.`) : '',
       busy.length ? el('p', {class: 'bad'}, busy.length > 1 ? 'These are still at work. Stop them first.' : 'One is still at work. Stop it first.') : '', busy.length ? el('div', {class: 'ops'}, ...busy.slice(0, 3).map(s => el('button', {class: 'b', onclick: () => { box.close(); go('s/' + s.id) }}, el('span', {class: 'cut'}, s.title)))) : '',
-      x.unsafe ? el('div', {class: 'lost'}, el('b', {class: 'bad'}, 'This work is nowhere else:'), ...x.unsafe.slice(0, 5).map(u => el('div', {}, el('b', {}, rel(u.path)), ': ', u.problem || [u.changed && many(u.changed, 'file') + ' not in a commit', u.commits && many(u.commits, 'commit') + (u.alone ? ', and it is not on GitHub at all' : ' not pushed')].filter(Boolean).join(', '))), more > 0 ? el('div', {}, `And ${more} more.`) : '') : '',
+      x.unsafe ? el('div', {class: 'lost'}, el('b', {class: 'bad'}, 'This work is nowhere else:'), ...x.unsafe.slice(0, 5).map(u => el('div', {}, el('b', {}, rel(u.path)), ': ', u.problem || [u.changed && many(u.changed, 'file') + ' not in a commit', u.commits && many(u.commits, 'commit') + (u.alone ? ', and it is not on GitHub at all' : ' not pushed')].filter(Boolean).join(', '), u.changed && u.skipped ? el('div', {class: 'dim sm'}, notRead(u.skipped)) : '')), more > 0 ? el('div', {}, `And ${more} more.`) : '') : '',
       el('p', {class: 'dim sm'}, 'You can put it back in Settings, under Deleted folders. Until you remove it there for good, it still takes its space on the disk.')]),
       el('div', {class: 'ops'}, ...(x.why ? [] : [x.loose ? unlink : '', remove]), shut));
   };
@@ -3869,6 +3957,8 @@ const WHY = {
 };
 const span = ms => ms < 9950 ? (ms / 1000).toFixed(1) + 's' : ms < 36e5 ? took(ms) : `${Math.floor(ms / 36e5)}h ${Math.round(ms % 36e5 / 6e4)}m`;
 const many = (n, one, more) => `${n} ${n === 1 ? one : more || one + 's'}`;
+// Under a count of files that can be too high. An older app does not tell the name.
+const notRead = name => name ? `Some of these may not be changed. This folder names a program to read them (${name}), and Workmate does not start that.` : '';
 const meter = (name, ms, all, more) => el('div', {class: 'tm'}, el('span', {title: name}, name), el('span', {'aria-hidden': 'true'}, '▰'.repeat(Math.min(10, Math.round(ms / all * 10))).padEnd(10, '▱')), el('span', {}, span(ms)), more ? el('span', {class: 'dim more'}, more) : '');
 const fact = (name, text) => text ? el('div', {class: 'tm two'}, el('span', {}, name), el('span', {}, text)) : '';
 const cached = t => t.in ? `${K(t.in)}, ${Math.round((t.cached || 0) / t.in * 100)}% from cache` : '';

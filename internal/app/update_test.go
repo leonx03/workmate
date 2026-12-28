@@ -1725,6 +1725,7 @@ func TestAPersonUpdatesAtOnce(t *testing.T) {
 			} else {
 				u.prepare() // as a script does
 				u.phase(wire.UpdateGathering)
+				eventually(t, "the app heard of it", func() bool { return u.app.update.id() != "" })
 				u.presses(409, wire.UpdateNow, "another", "")
 				u.presses(204, wire.UpdateNow, u.app.update.id(), "")
 			}
@@ -1811,6 +1812,7 @@ func TestMessagesArriveWhenAPersonUpdatesAtOnce(t *testing.T) {
 			if when == wire.UpdateHolding {
 				writes(rests, "rest-1", "rest-2") // else it would begin with them
 			}
+			eventually(t, "the app heard of it", func() bool { return u.app.update.id() != "" })
 			u.presses(204, wire.UpdateNow, u.app.update.id(), "")
 			u.phase(wire.UpdateReady)
 			writes(works, "work-3")
@@ -1848,6 +1850,57 @@ func TestMessagesArriveWhenAPersonUpdatesAtOnce(t *testing.T) {
 			}
 			u.once("quick b")
 		})
+	}
+}
+
+// A message that waits behind a turn is given back when its agent stops. The app stays
+// linked then, or for a moment nobody could write to a session, nor ask the app to close.
+// The message comes once, also if the update is called off and the same app goes on.
+func TestTheAppStaysLinkedWhileAMessageWaits(t *testing.T) {
+	for _, atOnce := range []bool{false, true} {
+		for _, off := range []bool{false, true} {
+			t.Run(fmt.Sprintf("at once %v, called off %v", atOnce, off), func(t *testing.T) {
+				u := newUpdater(t, quick, server.UpdateTimes{})
+				id := u.starts("run slow a; run quick b")
+				u.until("ran", "slow a")
+				u.say("run quick c")
+				eventually(t, "the app has it", func() bool {
+					u.app.held.mu.Lock()
+					defer u.app.held.mu.Unlock()
+					return len(u.app.held.all) == 1
+				})
+				var broke atomic.Int32
+				u.app.mu.Lock()
+				relink := u.app.relink
+				u.app.relink = func() { broke.Add(1); relink() }
+				u.app.mu.Unlock()
+				u.prepare()
+				u.phase(wire.UpdateHolding)
+				if atOnce {
+					u.presses(204, wire.UpdateNow, u.app.update.id(), "")
+				} else {
+					u.lets("a")
+				}
+				u.phase(wire.UpdateReady)
+				if n := broke.Load(); n != 0 {
+					t.Errorf("the app broke its link %d times", n)
+				}
+				u.say("run quick d")
+				if off {
+					if err := u.srv.CallOff(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					u.replace()
+				}
+				u.once("quick b", "quick c", "quick d")
+				u.idle(id)
+				want := []string{"slow a", "quick b", "quick c", "quick d"}
+				if ran := u.lines("ran"); !slices.Equal(ran, want) {
+					t.Errorf("ran %q, want %q", ran, want)
+				}
+			})
+		}
 	}
 }
 

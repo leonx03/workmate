@@ -92,10 +92,13 @@ type later struct {
 type request struct {
 	later
 	again bool            // it is carried out once more, from the start
-	what  string          // the tool and its input: two with the same are as good as each other
+	tool  string          // its name
+	what  string          // that and its input: two with the same are as good as each other
 	ask   string          // its question, that was open when another app had this: until that has its answer, it does nothing
-	begin func(no *Reply) // carries that one out, or only gives this answer; with the lock held
+	begin func(no *Reply) // carries it out, or only gives this answer; with the lock held. Gone once that was done
 	yes   *yes            // what a person said to that question, until it asks exactly that again
+	used  bool            // it used that
+	over  bool            // it is not carried out, so it asks nothing
 }
 
 // yes is an answer that counts for what was shown, once.
@@ -325,7 +328,6 @@ func (h *Host) Waits(session string) (over func()) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.pause.idles += n
-		r.found()
 	}
 	add(1)
 	return func() { add(-1) }
@@ -418,21 +420,18 @@ func (r *run) keepAsks() (list []string) {
 
 // carry carries out a tool of Workmate, beside all else because it may have to wait for
 // a person. What say makes of the outcome goes to the agent. One whose question is open
-// already only begins once a person said yes to that; see give.
+// already only begins once a person said yes to that; see give and starts.
 func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply) any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	finds, i := r.finds, slices.IndexFunc(r.under, func(y request) bool { return y.again && y.id == x.id })
+	i := slices.IndexFunc(r.under, func(y request) bool { return y.again && y.id == x.id })
 	if i < 0 {
 		i, r.under = len(r.under), append(r.under, request{later: x})
-	} else {
-		finds = nil
 	}
-	begin := func(no *Reply) {
+	y := &r.under[i]
+	y.tool, y.what = tool, tool+" "+string(input)
+	y.begin = func(no *Reply) {
 		go func() {
-			if finds != nil { // else it could take the question of one that only looks like it
-				<-finds
-			}
 			if no == nil {
 				got := r.host.Call(r.session, tool, input)
 				no = &got
@@ -447,14 +446,37 @@ func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply)
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.under = slices.DeleteFunc(r.under, func(y request) bool { return y.id == x.id })
-			r.found()
+			r.starts()
 			r.sendLocked(says)
 		}()
 	}
-	if r.under[i].what = tool + " " + string(input); r.under[i].ask != "" {
-		r.under[i].begin = begin
-	} else {
-		begin(nil)
+	// Its answer can have come before it was here.
+	if q := r.asks[y.ask]; y.ask != "" && q.got != nil && r.host.stage.Load() != holds {
+		r.release(y.ask, q)
+	}
+	r.starts()
+}
+
+// begins carries it out, or only gives the agent this answer.
+func (x *request) begins(no *Reply) {
+	begin := x.begin
+	x.begin, x.over = nil, no != nil
+	begin(no)
+}
+
+// starts lets the tools begin that did not yet, but not those that wait for an answer. A
+// question does not say which tool it is of. So while one has a yes that it did not use, no
+// other one of that name begins: it could take that yes. One that has a yes itself also
+// waits for the end of one that used its own, which could ask the same again. The caller
+// holds the lock.
+func (r *run) starts() {
+	for i := range r.under {
+		x := &r.under[i]
+		if x.begin != nil && x.ask == "" && !slices.ContainsFunc(r.under, func(y request) bool {
+			return y.begin == nil && y.tool == x.tool && (y.yes != nil || y.used && x.yes != nil)
+		}) {
+			x.begins(nil)
+		}
 	}
 }
 
@@ -473,33 +495,40 @@ func (r *run) asker(id string) *request {
 func (r *run) goesOn(x *request, q question, got Said) {
 	if x.ask = ""; got.OK && !got.Nobody {
 		x.yes = &yes{q.hash, got}
-		x.begin(nil)
+		r.starts()
 		return
 	}
 	no := q.no
 	if got.Nobody {
 		no = wire.NobodyText
 	}
-	x.begin(&Reply{Text: no})
+	x.begins(&Reply{Text: no})
 }
 
-// said takes the yes to exactly this, from a tool that goes on after it. The caller
-// holds the lock.
+// said takes the yes to exactly this, from the tool that goes on after it. While another one
+// of the same name is under way, that could be the one that asks. Then nobody gets the yes,
+// and a person is asked. The caller holds the lock.
 func (r *run) said(hash string) (Said, bool) {
-	for i, x := range r.under {
-		if x.yes != nil && hash != "" && x.yes.hash == hash {
-			r.under[i].yes = nil
-			return x.yes.Said, true
+	i := slices.IndexFunc(r.under, func(x request) bool { return hash != "" && x.begin == nil && x.yes != nil && x.yes.hash == hash })
+	if i < 0 {
+		return Said{}, false
+	}
+	x := &r.under[i]
+	for j, y := range r.under {
+		if alike := j != i && y.tool == x.tool && y.begin == nil && y.ask == "" && !y.over; alike {
+			return Said{}, false
 		}
 	}
-	return Said{}, false
+	got := x.yes.Said
+	x.yes, x.used = nil, true
+	r.starts()
+	return got, true
 }
 
 // redo carries out from the start what was under way when another app kept this
-// session. Only a tool that did nothing yet may be among that. One of which it is known
-// what it asked waits for that answer first. Else its question is open already, so it
-// takes that one, with an answer that came meanwhile. It is called once, before the
-// agent is heard again, and not while steps are held.
+// session. Only a tool that did nothing yet may be among that. One that had a question open
+// waits for that answer first. It is called once, before the agent is heard again, and not
+// while steps are held.
 func (r *run) redo() {
 	r.work.Lock()
 	defer r.work.Unlock()
@@ -508,67 +537,10 @@ func (r *run) redo() {
 	for i := range r.under {
 		r.under[i].again = true
 	}
-	r.finds = make(chan struct{})
-	r.found()
 	r.mu.Unlock()
 	for _, x := range list {
 		r.p.handle(x.line, r.emit)
 	}
-}
-
-// takes gives an open question that is alone to the tool that asks exactly that again.
-// The caller holds the lock.
-func (r *run) takes(q question) bool {
-	for _, id := range slices.Sorted(maps.Keys(r.asks)) {
-		open := r.asks[id]
-		if !open.alone || q.hash == "" || open.hash != q.hash || r.asker(id) != nil {
-			continue
-		}
-		open.alone, open.done = false, q.done
-		r.asks[id] = open
-		if open.got != nil && r.host.stage.Load() != holds {
-			r.release(id, open)
-		}
-		return true
-	}
-	return false
-}
-
-// found looks whether all that is carried out again has its question, or needs none
-// now. A question that is still alone then closes, with its answer: nobody asks exactly
-// that any more. Only after that new tools begin. The caller holds the lock.
-func (r *run) found() {
-	if r.finds == nil {
-		return
-	}
-	alone, coming := []string{}, -r.pause.idles
-	for _, x := range r.under {
-		if x.again && x.ask == "" {
-			coming++
-		}
-	}
-	for id, q := range r.asks {
-		if q.alone {
-			if r.asker(id) == nil {
-				alone = append(alone, id)
-			}
-		} else if q.done != nil && !q.within {
-			coming--
-		}
-	}
-	if len(alone) > 0 && coming > 0 {
-		return
-	}
-	for _, id := range alone {
-		if r.asks[id].got != nil && r.host.Keeper != nil {
-			r.host.Keeper.Drop(r.session, id)
-		}
-		delete(r.asks, id)
-		r.asksChanged()
-		r.host.Emit(r.session, wire.Event{Kind: wire.Answer, ID: id, By: "cancelled"})
-	}
-	close(r.finds)
-	r.finds = nil
 }
 
 // ---- What a run keeps ----

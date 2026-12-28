@@ -768,6 +768,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		ID, Text, Account, Model, Effort string
 		Share                            bool     // what an own model saw may go to an outside one
 		Files                            []string // that the device brought
+		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -782,7 +783,15 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if strings.TrimSpace(q.Text) == "" && len(q.Files) == 0 {
+	var again wire.Event
+	if q.Again > 0 {
+		if again, err = s.store.Undone(id, q.Again); err != nil {
+			refuse(w, wentOn(err))
+			return
+		}
+		q.Text, q.Files = again.Text, nil
+	}
+	if strings.TrimSpace(q.Text) == "" && len(q.Files)+len(again.Files) == 0 {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
@@ -811,6 +820,16 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if !ok || !s.giveFiles(w, id, files) {
 		return
 	}
+	with := inMessage(files)
+	if len(again.Files) > 0 { // they are with the session already
+		if with, err = again.Files, s.stillThere(id, again.Files); err == nil {
+			err = s.takes(l, acc, q.Model, with)
+		}
+		if err != nil {
+			refuse(w, err)
+			return
+		}
+	}
 	evs, err := func() ([]wire.Event, error) {
 		s.choosing.Lock()
 		defer s.choosing.Unlock()
@@ -825,11 +844,11 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		if err != nil {
 			return nil, err
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: inMessage(files), By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own})
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again})
 	}()
 	if err != nil {
 		s.dropFiles(files)
-		refuse(w, err)
+		refuse(w, wentOn(err))
 		return
 	}
 	if evs == nil { // it came twice at the same time
@@ -839,6 +858,14 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	s.deliver(id, evs)
 	s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// wentOn is for who wants to send a message again that is not there for that any more.
+func wentOn(err error) error {
+	if errors.Is(err, store.ErrWentOn) {
+		return refusal{http.StatusConflict, err.Error()}
+	}
+	return err
 }
 
 // goOn lets a turn that was cut off go on. If it waits for a usage limit, a person can
@@ -1000,6 +1027,17 @@ func (s *Server) halt(l *link, id, by string) error {
 	if was.Limit != nil && len(evs) > 1 {
 		s.report(id)
 		return nil
+	}
+	// What never left the server, because of an update for example, ends here. Its
+	// computer has nothing to say of it, and could stop something else.
+	if evs, err = s.store.SettleHere(id); err != nil {
+		return err
+	} else if len(evs) > 0 {
+		s.pushEvents(id, evs)
+		s.report(id)
+		if len(s.store.Halting(id)) == 0 {
+			return nil
+		}
 	}
 	if l != nil { // else it hears of it once it is linked
 		s.stop(l, id)
@@ -1209,6 +1247,9 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
+			if store.ForAgent(ev.Kind) && !s.store.Leaves(id, store.CommandID(ev)) {
+				continue
+			}
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
@@ -1637,6 +1678,11 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
+		if evs, err := s.store.SettleBare(id); err != nil {
+			log.Printf("storage: %v", err)
+		} else {
+			s.pushEvents(id, evs)
+		}
 		ends := slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped })
 		// Also a turn that ended well can leave one that it waited behind, and that waits again.
 		if x, err := s.store.Session(id); err == nil && ends && x.Limit != nil {

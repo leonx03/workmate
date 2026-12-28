@@ -72,7 +72,7 @@ func Around(list []wire.Folder, path string) (found *wire.Folder) {
 
 // covers reports whether b gives nobody more than a.
 func covers(a, b wire.Folder) bool {
-	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox || b.NoVPN && !a.NoVPN || a.Local && !b.Local {
+	if b.Direct && !a.Direct || a.Sandbox && !b.Sandbox || b.NoVPN && !a.NoVPN || a.Local && !b.Local || loosens(a, b) {
 		return false
 	}
 	ids := maps.Clone(a.Who)
@@ -378,7 +378,7 @@ func Same(a, b []wire.Folder) bool {
 // Alike reports whether two lists give the same rights.
 func Alike(a, b []wire.Folder) bool {
 	return slices.EqualFunc(a, b, func(f, g wire.Folder) bool {
-		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && f.Local == g.Local && maps.Equal(f.Who, g.Who) &&
+		return f.Path == g.Path && f.Root == g.Root && f.Sandbox == g.Sandbox && f.Direct == g.Direct && f.NoVPN == g.NoVPN && f.Local == g.Local && f.OnlyFor == g.OnlyFor && maps.Equal(f.Who, g.Who) &&
 			sameModels(f.Models, g.Models) && maps.EqualFunc(f.Known, g.Known, slices.Equal) && slices.Equal(f.Repos, g.Repos) && same(f.Always, g.Always)
 	})
 }
@@ -445,6 +445,10 @@ var names = map[string]string{wire.Write: "change files", wire.Run: "run command
 // again is what Describe says of a folder that is not kept away any more.
 const again = "linked to GitHub again: work from here can go there"
 
+func notOnly(repo string) string {
+	return "work from here can go anywhere on GitHub, and not only to " + repo
+}
+
 // Describe tells what differs between two lists, one line for each thing.
 // Workmate shows this to a person instead of the words of an agent.
 func Describe(old, now []wire.Folder, name func(id string) string) []string {
@@ -462,6 +466,8 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 				add(f.Path, "no own rules any more; those of %s count", up.Path)
 				if f.Local && !up.Local {
 					add(f.Path, "%s", again)
+				} else if f.OnlyFor != "" && !up.Local && !strings.EqualFold(f.OnlyFor, up.OnlyFor) {
+					add(f.Path, "%s", notOnly(f.OnlyFor))
 				}
 			} else {
 				add(f.Path, "not linked any more")
@@ -492,6 +498,11 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 			} else {
 				add(f.Path, "%s", again)
 			}
+		}
+		if !f.Local && f.OnlyFor != "" && (was.Local || f.OnlyFor != was.OnlyFor) {
+			add(f.Path, "only to %s on GitHub, and to nothing else there", f.OnlyFor)
+		} else if !f.Local && f.OnlyFor == "" && was.OnlyFor != "" {
+			add(f.Path, "%s", notOnly(was.OnlyFor))
 		}
 		for _, r := range was.Repos {
 			if !slices.Contains(f.Repos, r) {

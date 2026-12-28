@@ -12,6 +12,9 @@ env:
   # Some tests listen on all addresses. On Windows they skip themselves without
   # this, because there the firewall asks a person about it. Here all must run.
   WORKMATE_TEST_LISTEN: 1
+  # One test makes a user of its own and removes it, to see that it cannot reach the
+  # agents of another one. That may only happen on a computer that is thrown away.
+  WORKMATE_TEST_USER: 1
 jobs:
   linux-build:
     runs-on: ubuntu-24.04
@@ -24,7 +27,7 @@ jobs:
         # The mirror of GitHub is sometimes so slow that this took 15 minutes. It
         # takes seconds, so after 90 the rest comes from Ubuntu itself.
         run: |
-          list="libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11"
+          list="libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11 git-crypt git-lfs"
           fetch="apt-get update -qq && apt-get install -y -qq --download-only $list"
           sudo timeout -k 5 90 sh -c "$fetch" || {
             echo "::warning::The mirror is slow or fails, so another one is used"
@@ -37,6 +40,17 @@ jobs:
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
       - run: go test -count=1 ./...
+        env:
+          # Here the tests with the real git-crypt and Git LFS may not skip themselves.
+          WORKMATE_TEST_FILTERS: 1
+      - name: The filters of other programs
+        # A test that did not run would say nothing, so this shows that they did.
+        run: |
+          go test -count=1 -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
+          test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
+        env:
+          WORKMATE_TEST_FILTERS: 1
+        shell: bash
       - name: Build
         run: |
           mkdir -p bin
@@ -153,6 +167,15 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update.exe ./cmd/workmate-update
           ls -l bin
           test $(stat -c %s bin/workmate.exe) -lt 40000000
+      - name: The program that holds agents
+        # Not in bin: nobody uses it yet. TestCost runs in the parts above too, and here its
+        # numbers show.
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$RUNNER_TEMP/workmate-holder.exe" ./cmd/workmate-holder
+          ls -l "$RUNNER_TEMP/workmate-holder.exe"
+          test $(stat -c %s "$RUNNER_TEMP/workmate-holder.exe") -lt 5000000
+          go test -count=1 -run '^TestCost$' -v ./internal/holder
       - name: The program file has its icon
         shell: pwsh
         run: |

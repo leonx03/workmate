@@ -21,7 +21,7 @@ var sorts = Sorts{Built: func(n string) bool { return n == "node_modules" }, Clo
 func gitFor(t *testing.T) func(dir string, args ...string) string {
 	return func(dir string, args ...string) string {
 		t.Helper()
-		out, err := run(t.Context(), dir, append([]string{"-c", "user.name=me", "-c", "user.email=me@example.com", "-c", "core.autocrlf=false"}, args...)...)
+		out, err := runWith(t.Context(), lazily, dir, append([]string{"-c", "user.name=me", "-c", "user.email=me@example.com", "-c", "core.autocrlf=false"}, args...)...)
 		if err != nil {
 			t.Fatal(args, err)
 		}
@@ -397,6 +397,59 @@ func TestTheSettingsOfThePersonCount(t *testing.T) {
 		done()
 		if err := Send(t.Context(), dir, t.TempDir(), "mine:", g(dir, "rev-parse", "HEAD"), strings.ReplaceAll(name, " ", "-"), "secret"); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Fetching and sending see each value of the person as often as git does in the
+// folder and in that order, also in a list that begins again. Of the folder there
+// is nothing, and no hook is on.
+func TestTheSettingsOfThePersonKeepTheirOrder(t *testing.T) {
+	home := filepath.ToSlash(t.TempDir())
+	own(t, "[http]\n\tproxy = http://one.example\n\textraHeader = X-A: 1\n[credential]\n\thelper = first\n"+
+		"[includeIf \"gitdir/i:**/theirs/**\"]\n\tpath = "+home+"/more\n[http]\n\tproxy = http://three.example\n\textraHeader = X-A: 1\n[credential]\n\thelper = third\n")
+	dir := filepath.Join(t.TempDir(), "theirs")
+	os.Mkdir(dir, 0o755)
+	in(t, dir, "init", "-q")
+	write(t, filepath.Join(home, "more"), "[http]\n\tproxy = http://two.example\n\textraHeader = X-B: 2\n\textraHeader =\n\textraHeader = X-C: 3\n[credential]\n\thelper = second\n"+
+		"[hook \"mine\"]\n\tevent = reference-transaction\n\tcommand = exit 1\n[hook \"reference-transaction\"]\n\tenabled = true\n[core]\n\thooksPath = "+home+"\n")
+	keys := []string{"http.proxy", "http.extraHeader", "credential.helper"}
+	for _, env := range []bool{false, true} {
+		if env {
+			write(t, filepath.Join(home, "along"), "[credential]\n\thelper = fourth\n\thelper = fifth\n")
+			t.Setenv("GIT_CONFIG_COUNT", "3")
+			t.Setenv("GIT_CONFIG_KEY_0", "include.path")
+			t.Setenv("GIT_CONFIG_VALUE_0", home+"/along")
+			t.Setenv("GIT_CONFIG_KEY_1", "http.proxy")
+			t.Setenv("GIT_CONFIG_VALUE_1", "http://four.example")
+			t.Setenv("GIT_CONFIG_KEY_2", "http.extraHeader")
+			t.Setenv("GIT_CONFIG_VALUE_2", "X-D: 4")
+		}
+		want := map[string]string{}
+		for _, key := range keys {
+			want[key] = in(t, dir, "config", "--get-all", key)
+		}
+		for _, key := range append(keys, "http.sslVerify") {
+			in(t, dir, "config", key, "of the folder")
+		}
+		a, done, err := besides(t.Context(), dir, t.TempDir(), "https://github.com/a/b", "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		for _, key := range keys {
+			if got, err := a.run(t.Context(), "config", "--get-all", key); err != nil || strings.ReplaceAll(got, "\r", "") != strings.TrimSpace(strings.ReplaceAll(want[key], "\r", "")) {
+				t.Errorf("%s: %q %v, want %q", key, got, err, want[key])
+			}
+			in(t, dir, "config", "--unset-all", key)
+		}
+		if list, err := a.run(t.Context(), "config", "--list"); err != nil || strings.Contains(list, "of the folder") || strings.Count(list, "Authorization: Basic") != 1 {
+			t.Errorf("%s %v", list, err)
+		}
+		for key, value := range map[string]string{"core.hooksPath": "/dev/null", "hook.reference-transaction.enabled": "false"} {
+			if got, err := a.run(t.Context(), "config", "--get", key); err != nil || got != value {
+				t.Errorf("%s: %q %v", key, got, err)
+			}
 		}
 	}
 }

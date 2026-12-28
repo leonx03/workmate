@@ -17,6 +17,10 @@ type Unsaved struct {
 	Changed int  `json:"changed,omitempty"` // files that are not in a commit
 	Commits int  `json:"commits,omitempty"` // that no remote has
 	Alone   bool `json:"alone,omitempty"`   // there is no remote at all
+
+	// Skipped names the filters that only the folder names. They were not started, so
+	// Changed can be too high.
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // Unsafe counts what would be lost with a repository, a worktree, or a folder
@@ -24,7 +28,7 @@ type Unsaved struct {
 func Unsafe(ctx context.Context, folder string) (Unsaved, error) {
 	var out Unsaved
 	var err error
-	if out.Changed, err = changed(ctx, folder); err != nil {
+	if out.Changed, out.Skipped, err = changed(ctx, folder); err != nil {
 		return out, err
 	}
 	if _, err := os.Lstat(filepath.Join(folder, ".git")); err != nil {
@@ -52,13 +56,14 @@ func Unsafe(ctx context.Context, folder string) (Unsaved, error) {
 	return out, nil
 }
 
-// changed counts the files in a folder that are in no commit.
-func changed(ctx context.Context, folder string) (int, error) {
-	list, err := run(ctx, folder, "status", "--porcelain", "--untracked-files=all", "--", ".")
-	if err != nil || list == "" {
-		return 0, err
+// changed counts the files in a folder that are in no commit. The count can be too
+// high by the filters that were skipped, and it is never too low.
+func changed(ctx context.Context, folder string) (n int, skipped string, err error) {
+	found, err := look(ctx, folder, false)
+	if err != nil || len(found.changes) == 0 {
+		return 0, "", err
 	}
-	return strings.Count(list, "\n") + 1, nil
+	return len(found.changes), strings.Join(found.skipped, ", "), nil
 }
 
 // maxAhead is how many branches Only names.
@@ -67,7 +72,7 @@ const maxAhead = 50
 // OnlyHere tells what no remote has of a repository. It counts by what is known
 // here and asks no server. A commit on two branches counts for both.
 func OnlyHere(ctx context.Context, folder string) (out wire.Only, err error) {
-	if out.Files, err = changed(ctx, folder); err != nil {
+	if out.Files, out.Skipped, err = changed(ctx, folder); err != nil {
 		return out, err
 	}
 	refs, err := run(ctx, folder, "for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads")

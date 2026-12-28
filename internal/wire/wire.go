@@ -2,9 +2,11 @@
 package wire
 
 import (
+	"cmp"
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -209,6 +211,7 @@ type Event struct {
 	Under    []Ending `json:"under,omitempty"` // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"` // of a message about a Land that ended: the ID of each that it tells of
 	Waits    int64    `json:"waits,omitempty"` // of a message that From waits for a usage limit: the Seq of that wait
+	Again    int64    `json:"again,omitempty"` // of a message that a person sent again: the Seq of the one that was not carried out
 
 	Limited  *AtLimit  `json:"limited,omitempty"`
 	Landing  *Land     `json:"landing,omitempty"`
@@ -306,6 +309,10 @@ type Session struct {
 	// then, so an older page shows it as stopped. Never changed, only replaced.
 	Limit *AtLimit `json:"limit,omitempty"`
 
+	// Undone are the last messages of a person that no agent carried out, the oldest
+	// first. Never changed, only replaced.
+	Undone []Undone `json:"undone,omitempty"`
+
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
@@ -317,6 +324,44 @@ type Session struct {
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
+}
+
+// Undone is a message that ended before it was carried out, and that a person can send
+// again. It goes once that happened, or once the conversation went on.
+type Undone struct {
+	Seq  int64  `json:"seq"`            // of the message
+	End  int64  `json:"end"`            // of the step that ended it, which says why
+	Sent bool   `json:"sent,omitempty"` // an agent can have seen it, so part of the work can be done
+	Did  bool   `json:"did,omitempty"`  // an agent did something with it
+	By   string `json:"by,omitempty"`   // who stopped it: a device, or the role of the session that leads; empty if nobody did
+}
+
+// MostUndone is how many of them a session keeps.
+const MostUndone = 20
+
+// BrokeOff is what a person reads of a turn that ended by itself, without a reason.
+const BrokeOff = "The agent stopped halfway. Send a message to go on."
+
+// Problem gives what went wrong in words for a person. What Claude Code notes there for
+// itself is left out; before that was so, it was kept in conversations too.
+func Problem(text string) string {
+	if !strings.Contains(text, "[ede_diagnostic]") && !strings.Contains(text, "ended: ") {
+		return text
+	}
+	said, inner := []string{}, false
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		how, is := strings.CutPrefix(t, "ended: ")
+		if is = is && (how == "success" || strings.HasPrefix(how, "error_")) && !strings.Contains(how, " "); is || strings.Contains(t, "[ede_diagnostic]") {
+			inner = true
+		} else {
+			said = append(said, l)
+		}
+	}
+	if !inner {
+		return text
+	}
+	return cmp.Or(strings.TrimSpace(strings.Join(said, "\n")), BrokeOff)
 }
 
 // Led reports whether a session does work that another session gave it, and no person
@@ -1031,6 +1076,7 @@ type About struct {
 // computer. No server is asked.
 type Only struct {
 	Files    int     `json:"files,omitempty"`    // that are in no commit
+	Skipped  string  `json:"skipped,omitempty"`  // filters that were not started, so Files can be too high
 	Branches []Ahead `json:"branches,omitempty"` // the one with the most first
 	More     int     `json:"more,omitempty"`     // branches that are not in the list
 	Problem  string  `json:"problem,omitempty"`  // it could not be seen
@@ -1135,6 +1181,10 @@ type Folder struct {
 	Local   bool            `json:"local,omitempty"` // nothing goes to GitHub from here
 	NoVPN   bool            `json:"noVpn,omitempty"` // its sandboxes go around the VPN of this computer, if it has one
 	Who     map[string]Rule `json:"who"`             // by account; about who is not in it, a person is asked
+
+	// Without Local, the one repository on GitHub that work from here can go to, as
+	// owner/name; empty is any. With Local it is the one that this folder was open for.
+	OnlyFor string `json:"onlyFor,omitempty"`
 
 	// Per account, by the full name of a model: where one differs from its
 	// account, and which ones there were when the account got its yes.

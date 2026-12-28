@@ -242,8 +242,7 @@ type run struct {
 	halts   int       // how often that happened
 	ended   string    // why Workmate stopped it, if it did
 
-	under []request     // the tools of Workmate that are under way, in the order that they came
-	finds chan struct{} // while those that are carried out again look for their questions; closed after that
+	under []request // the tools of Workmate that are under way, in the order that they came
 
 	gauge gauge
 	pause pausing
@@ -264,7 +263,7 @@ type question struct {
 	kinds []string        // that a person can approve with it
 	here  bool            // only at this computer it can be approved
 	done  chan Said       // for a question of Workmate itself, instead of p
-	alone bool            // the same, but the tool that waits for it still has to ask it again; see redo
+	alone bool            // the same, but its tool only begins after the answer; see asker
 	act   *Action         // what after is about, if there is one: after can be made from it again
 	after Afterwards      // it gives the last word on a yes
 	looks bool            // that is going on now, after a yes
@@ -917,7 +916,7 @@ func (r *run) give(id string, asked question, got Said, lost bool) bool {
 		r.goesOn(x, asked, got)
 		return true
 	}
-	if asked.alone && !lost { // it stays here until its tool is there
+	if asked.alone { // it stays here until its tool is there, and one that is lost is a no
 		asked.got = &got
 		r.asks[id] = asked
 		return true
@@ -1050,16 +1049,13 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (g
 		r.mu.Unlock()
 		return got, true
 	}
-	if !r.takes(q) {
-		if got, ok := r.answered(q.hash); ok {
-			r.mu.Unlock()
-			return got, true
-		}
-		r.asks[ev.ID] = q
-		r.asksChanged()
-		h.Emit(session, ev)
+	if got, ok := r.answered(q.hash); ok {
+		r.mu.Unlock()
+		return got, true
 	}
-	r.found()
+	r.asks[ev.ID] = q
+	r.asksChanged()
+	h.Emit(session, ev)
 	r.mu.Unlock()
 	got, answered = <-q.done
 	return got, answered
@@ -1072,16 +1068,26 @@ func (r *run) dropAsks() {
 			close(q.done)
 		}
 	}
+	// What was never carried is gone: its line was held, and ends with the turn.
+	r.under = slices.DeleteFunc(r.under, func(x request) bool { return x.what == "" })
 	for i := range r.under { // the same for a tool that did not begin yet, and a yes is gone too
 		x := &r.under[i]
-		if x.yes = nil; x.ask != "" && x.begin != nil {
-			r.goesOn(x, r.asks[x.ask], Said{})
+		if x.yes = nil; x.begin == nil {
+			continue
 		}
+		no := tooLate
+		if x.ask != "" {
+			no = r.asks[x.ask].no
+		}
+		x.ask = ""
+		x.begins(&Reply{Text: no})
 	}
 	clear(r.asks)
 	r.asksChanged()
-	r.found()
 }
+
+// tooLate is what a tool of Workmate says that only waited for another one.
+const tooLate = "This did not run, because the turn ended."
 
 // decide says whether an agent may do something without asking a person.
 func (r *run) decide(a Action) string {
@@ -1607,7 +1613,7 @@ func (r *run) read(out io.Reader) {
 			why = "Something ended the agent at once. Most likely its sandbox ran out of memory."
 		}
 		if why == "" {
-			why = ended.last
+			why = wire.Problem(ended.last)
 		}
 		if why == "" {
 			why = "the agent stopped"

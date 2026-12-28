@@ -354,7 +354,7 @@ func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
 // that the repository is linked to. With least it has to be that much.
 func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 	may := func(f *wire.Folder) bool {
-		return f != nil && !f.Local && lets(list, f, w) && rights.Least(rights.Least(rights.Of(f, w.Account).Push, wire.Yes), least) == least
+		return f != nil && !f.Local && rights.Reaches(list, repo, f.Path) && lets(list, f, w) && rights.Least(rights.Least(rights.Of(f, w.Account).Push, wire.Yes), least) == least
 	}
 	for i, f := range list {
 		if !within(f.Path, folder) {
@@ -368,6 +368,12 @@ func mayMerge(list []wire.Folder, w work, folder, repo, least string) bool {
 			return false
 		}
 	}
+	// One that is open for a repository in an unlinked folder is that only for who
+	// works in it: not for a session around it or beside it, which stays away from
+	// GitHub. And who works in such a folder merges in no other repository.
+	if f := rights.Around(list, folder); f != nil && rights.IsOnly(f) && rights.Local(list, w.Folder) || !rights.Reaches(list, repo, w.Folder) {
+		return false
+	}
 	return may(rights.Around(list, folder))
 }
 
@@ -379,6 +385,9 @@ func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []st
 	w := a.works.get(session)
 	if w.Apart || over != "" && a.works.get(over).Apart {
 		return false, nil, "", errors.New("a session without a linked folder does not merge a pull request, and nobody does it for one")
+	}
+	if err := a.settleOpened(context.Background(), folder, w.Folder, a.works.get(over).Folder); err != nil {
+		return false, nil, "", err
 	}
 	list := a.rules(w)
 	if !mayMerge(list, w, folder, repo, wire.Asks) {
