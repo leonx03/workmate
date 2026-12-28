@@ -437,11 +437,6 @@ func (a *App) Restore(at int64) error {
 		}
 		now := rights.Clone(c.Before)
 		cfg := a.Config()
-		for i := range now { // a folder that a person unlinked by itself since then stays that
-			if was := rights.Find(cfg.Folders, now[i].Path); was != nil && was.Local && !was.LocalAround {
-				now[i].LocalAround = false
-			}
-		}
 		if !c.Asking {
 			keepOut(now, cfg.Accounts)
 		}
@@ -508,7 +503,8 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
-	old, now := a.Config(), next.Folders
+	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
+	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
@@ -518,7 +514,6 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if session != "" {
 		who = "" // a person approved it there; by is not a name then
 	}
-	now = rights.Clone(now) // it can be the list that others read now
 	rights.Mark(old.Folders, now, who, at)
 	if !same || !rights.OnlyWho(old.Folders, now) { // else there is nothing to tell, or to put back
 		if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes

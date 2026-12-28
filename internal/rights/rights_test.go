@@ -362,3 +362,25 @@ func TestDescribeUnlinking(t *testing.T) {
 }
 
 func within(up, path string) bool { return path == up || strings.HasPrefix(path, up+"/") }
+
+func TestAFolderUnlinkedByItselfStaysThat(t *testing.T) {
+	one := func(path string, local, around bool) []wire.Folder {
+		return []wire.Folder{{Path: path, Local: local, LocalAround: around}}
+	}
+	for _, c := range []struct {
+		what     string
+		old, now []wire.Folder
+		around   bool
+	}{
+		{"by itself", one("/w/a", true, false), one("/w/a", true, true), false},
+		{"in other capitals on Windows", one(`C:\w\a`, true, false), one(`C:\W\A`, true, true), false},
+		{"another folder in capitals", one("/w/a", true, false), one("/w/A", true, true), true},
+		{"only around it", one("/w/a", true, true), one("/w/a", true, true), true},
+		{"linked", one("/w/a", false, false), one("/w/a", true, true), true},
+		{"new in the list", one("/w", true, false), one("/w/a", true, true), true},
+	} {
+		if KeepWho(c.old, c.now); !c.now[0].Local || c.now[0].LocalAround != c.around {
+			t.Errorf("%s: %+v", c.what, c.now[0])
+		}
+	}
+}

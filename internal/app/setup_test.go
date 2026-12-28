@@ -848,3 +848,60 @@ func TestWhoUnlinkedIt(t *testing.T) {
 	ok(t, a.SetRoot(other))
 	is("another work folder", other, false)
 }
+
+// A person approves what the question says. That a folder is not unlinked by itself any
+// more is not in it, so no proposal does that.
+func TestAProposalKeepsWhoUnlinkedIt(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	ok(t, err)
+	root, other := folder(t, home, "work"), folder(t, home, "other")
+	plain, paper := folder(t, root, "plain"), folder(t, root, "paper")
+	change := func(path, what, to string) wire.Change { return wire.Change{Folder: path, What: what, To: to} }
+	for _, p := range []string{other, root, plain, paper} {
+		ok(t, m.LinkFolder(p))
+	}
+	let(t, m.App, change(other, wire.Direct, wire.Yes), wire.Change{Folder: other, Account: "default", What: wire.Who, To: wire.Yes})
+	ok(t, m.ChangeHere(change(plain, wire.Local, wire.Yes)))
+	ok(t, m.ChangeHere(change(root, wire.Local, wire.Yes)))
+	m.prepare(t.Context(), wire.Command{Session: "asker", Folder: other, Account: "default", Place: wire.Direct, Text: "think"}, agent.Job{Session: "asker", Folder: other, Account: m.Config().Accounts[0]})
+	m.until("the asker is at work", func() bool { return slices.Contains(m.opt.Agent.Live(), "asker") })
+
+	answered := map[string]bool{}
+	approve := func(what string, changes ...wire.Change) {
+		t.Helper()
+		// Something that the question does show, and that is new each time.
+		vpn := wire.No
+		if rights.Find(m.Config().Folders, other).NoVPN {
+			vpn = wire.Yes
+		}
+		input, _ := json.Marshal(map[string]any{"reason": "x", "changes": append(changes, change(other, wire.VPN, vpn))})
+		out := make(chan string, 1)
+		go func() { text, _ := m.propose("asker", m.works.get("asker"), input); out <- text }()
+		var ask wire.Event
+		m.until("the question", func() bool {
+			for _, ev := range m.events("asker") {
+				if ev.Kind == wire.Ask && !answered[ev.ID] {
+					ask = ev
+				}
+			}
+			return ask.ID != ""
+		})
+		answered[ask.ID] = true
+		m.opt.Agent.Answer("asker", ask.ID, true, true)
+		if text := <-out; !strings.HasPrefix(text, "Approved") {
+			t.Fatalf("%s: %s", what, text)
+		}
+		for path, around := range map[string]bool{root: false, plain: false, paper: true} {
+			if f := rights.Find(m.Config().Folders, path); f == nil || !f.Local || f.LocalAround != around {
+				t.Errorf("%s, %s: %+v, want only around it %v; the question was\n%s", what, filepath.Base(path), f, around, ask.Detail)
+			}
+		}
+	}
+	approve("nothing else")
+	approve("out of the list and in it again", change(plain, wire.Link, wire.No), change(plain, wire.Link, wire.Yes))
+	ok(t, m.ChangeHere(change(plain, wire.Local, wire.Yes))) // each case begins the same
+	approve("linked, and unlinked with the one around it", change(plain, wire.Local, wire.No), change(root, wire.Local, wire.Yes))
+	ok(t, m.ChangeHere(change(plain, wire.Local, wire.Yes)))
+	approve("the one around it, unlinked anew", change(plain, wire.Link, wire.No), change(root, wire.Local, wire.No), change(root, wire.Local, wire.Yes), change(plain, wire.Link, wire.Yes), change(paper, wire.Link, wire.No), change(paper, wire.Link, wire.Yes))
+}

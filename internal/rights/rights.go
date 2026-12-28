@@ -665,6 +665,18 @@ func settleWho(list []wire.Folder) {
 	}
 }
 
+// KeepWho lets a folder that was unlinked by itself, and still is unlinked, stay that. On
+// the way from old to now it can have been linked, or out of the list, and nobody who
+// approves that sees it.
+func KeepWho(old, now []wire.Folder) {
+	for i := range now {
+		f := &now[i]
+		if was := Around(old, f.Path); f.LocalAround && was != nil && Within(f.Path, was.Path) && was.Local && !was.LocalAround {
+			f.LocalAround = false
+		}
+	}
+}
+
 // Shut keeps a folder away from GitHub, with rules of its own. If those are new,
 // all else is as in the folder around it: nobody gets more, also not where the
 // setting gives more in this folder than in that one.
