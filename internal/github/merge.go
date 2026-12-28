@@ -82,7 +82,7 @@ func (c *Client) rest(ctx context.Context, method, path string, in, out any) err
 		for _, e := range why.Errors {
 			why.Message = strings.TrimSpace(why.Message + " " + e.Message)
 		}
-		return &Refused{resp.StatusCode, resp.Status, why.Message}
+		return &Refused{resp.StatusCode, resp.Status, why.Message, whyRefused(resp.StatusCode, why.Message, resp.Header, time.Now())}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }

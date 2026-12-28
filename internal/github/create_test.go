@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -17,6 +19,7 @@ import (
 type answers struct {
 	t    *testing.T
 	list map[string]string // "GET /user" to "200 {...}"
+	head map[string]string // of each answer that is a no
 	sent []string
 }
 
@@ -34,8 +37,14 @@ func (a *answers) RoundTrip(r *http.Request) (*http.Response, error) {
 	if text == "" {
 		return nil, errors.New("no connection")
 	}
-	code := map[string]int{"200": 200, "201": 201, "403": 403, "404": 404, "422": 422, "500": 500}[text[:3]]
-	return &http.Response{StatusCode: code, Status: text[:3], Body: io.NopCloser(strings.NewReader(text[4:])), Header: http.Header{}, Request: r}, nil
+	code, _ := strconv.Atoi(text[:3])
+	h := http.Header{}
+	for k, v := range a.head {
+		if code >= 400 {
+			h.Set(k, v)
+		}
+	}
+	return &http.Response{StatusCode: code, Status: text[:3], Body: io.NopCloser(strings.NewReader(text[4:])), Header: h, Request: r}, nil
 }
 
 func pretend(t *testing.T, list map[string]string) (*Client, *answers) {
@@ -101,6 +110,56 @@ func TestCreate(t *testing.T) {
 		_, body, _ := strings.Cut(strings.TrimPrefix(a.sent[0], x.where), " ")
 		if json.Unmarshal([]byte(body), &q); q["private"] != x.private || q["name"] != x.repo {
 			t.Errorf("%s: it sent %s", name, a.sent)
+		}
+	}
+}
+
+// A no can also mean that GitHub wants to wait, or that an organisation wants a
+// single sign-on. Then a person may well make one there.
+func TestWhyGitHubRefuses(t *testing.T) {
+	const no = `403 {"message":"no"}`
+	at := time.Now().Add(20 * time.Minute).Truncate(time.Second)
+	soon := func(u time.Time) bool { d := time.Until(u); return d > 50*time.Second && d <= time.Minute }
+	never := func(u time.Time) bool { return u.IsZero() }
+	for name, x := range map[string]struct {
+		answer string
+		head   map[string]string
+		limit  func(until time.Time) bool
+		org    string // of the single sign-on
+	}{
+		"wait a minute":            {no, map[string]string{"Retry-After": "60"}, soon, ""},
+		"wait, by another code":    {`429 {}`, map[string]string{"Retry-After": "60"}, soon, ""},
+		"all requests are used":    {no, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": strconv.FormatInt(at.Unix(), 10)}, at.Equal, ""},
+		"without a time":           {no, map[string]string{"X-RateLimit-Remaining": "0"}, never, ""},
+		"a time that is none":      {no, map[string]string{"Retry-After": "later"}, never, ""},
+		"only the code":            {`429 {}`, nil, never, ""},
+		"only the words":           {`403 {"message":"You have exceeded a secondary rate limit"}`, map[string]string{"X-RateLimit-Remaining": "4000", "X-RateLimit-Reset": "1"}, never, ""},
+		"a single sign-on":         {no, map[string]string{"X-GitHub-SSO": "required; url=https://github.com/orgs/the-shop/sso?authorization_request=made-up", "X-RateLimit-Remaining": "4000"}, nil, "the-shop"},
+		"a sign-on without a name": {no, map[string]string{"X-GitHub-SSO": "required"}, nil, "an organisation"},
+		"a real no":                {no, map[string]string{"X-RateLimit-Remaining": "4000", "X-RateLimit-Reset": "1"}, nil, ""},
+	} {
+		c, a := pretend(t, map[string]string{"GET /user": `200 {"login":"me"}`, "POST /orgs/shop/repos": x.answer, "GET /repos/shop/x": x.answer, "GET /user/repos?sort=pushed&per_page=100&page=1": x.answer})
+		a.head = x.head
+		_, made := c.Create(t.Context(), "shop", "x", true)
+		_, found, looked := c.Find(t.Context(), "shop/x")
+		_, _, listed := c.Repos(t.Context())
+		if found {
+			t.Errorf("%s: it is there", name)
+		}
+		for what, err := range map[string]error{"making": made, "looking": looked, "the list": listed} {
+			l, s := (*Limited)(nil), (*SignOn)(nil)
+			switch {
+			case x.limit != nil:
+				if !errors.As(err, &l) || !x.limit(l.Until) {
+					t.Errorf("%s, %s: %v %+v", name, what, err, l)
+				}
+			case x.org != "":
+				if !errors.As(err, &s) || !strings.Contains(err.Error(), x.org) || strings.Contains(err.Error(), "made-up") {
+					t.Errorf("%s, %s: %v", name, what, err)
+				}
+			case errors.As(err, &l) || errors.As(err, &s) || (what == "making") != errors.Is(err, ErrNotAllowed) || err == nil:
+				t.Errorf("%s, %s: %v", name, what, err)
+			}
 		}
 	}
 }
