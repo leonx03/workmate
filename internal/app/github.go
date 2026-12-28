@@ -51,6 +51,10 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, err.Error())
 		return
 	}
+	if err := a.settleOpened(r.Context(), x.places()...); err != nil {
+		refuse(http.StatusForbidden, err.Error())
+		return
+	}
 	level, found := a.atGitHub(r.Context(), x, q.Repo)
 	if !found {
 		refuse(http.StatusForbidden, q.Repo+" is not a repository of this folder")

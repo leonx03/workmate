@@ -34,6 +34,8 @@ type Changed struct {
 	Far    bool   `json:"far,omitempty"`
 
 	Apart []string `json:"apart,omitempty"`
+
+	Opened []string `json:"opened,omitempty"` // only on disk: see kept
 }
 
 // setup is all that the history keeps.
@@ -55,6 +57,7 @@ func (a *App) History(n int) []Changed {
 	for _, l := range slices.Backward(bytes.Split(b, []byte{'\n'})) {
 		var c Changed
 		if json.Unmarshal(l, &c) == nil && len(out) < n {
+			c.Before, c.Opened = unkept(c.Before, c.Opened), nil
 			out = append(out, c)
 		}
 	}
@@ -139,15 +142,19 @@ func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string)
 			now = rights.Open(now, clone, s)
 		}
 	}
+	if now, err = a.bound(cfg.Folders, now, changes, s); err != nil {
+		return nil, nil, false, err
+	}
 	// One that is linked again keeps no rules that only unlinking gave it, unless
 	// the folder around it is unlinked too.
 	for _, c := range changes {
-		if was := rights.Find(cfg.Folders, c.Folder); c.What == wire.Local && was != nil && was.Local && !rights.Local(now, c.Folder) {
+		if was := rights.Find(cfg.Folders, c.Folder); c.What == wire.Local && was != nil && was.Local && !rights.Local(now, c.Folder) && !rights.Held(rights.Outer(now, c.Folder)) {
 			if x := rights.Follow(now, c.Folder, s); !rights.Local(x, c.Folder) {
 				now = x
 			}
 		}
 	}
+	now = a.unbound(cfg.Folders, now, s)
 	if !here {
 		now = rights.Hold(cfg.Folders, now)
 	}
@@ -219,7 +226,7 @@ func (a *App) begin(list []wire.Folder, path string) {
 // like gives a folder all rights of another one.
 func like(f, from *wire.Folder) {
 	path, root := f.Path, f.Root
-	*f = *from
+	*f = *from // with the one repository that it is open for, if it is; see SetRoot
 	f.Path, f.Root = path, root
 }
 
@@ -246,6 +253,9 @@ func (a *App) SetRoot(path string) error {
 		now = append(now, wire.Folder{Path: path, Sandbox: true, Who: map[string]wire.Rule{}})
 		if f := rights.Find(now, path); old != nil {
 			like(f, old)
+			if f.OnlyFor != "" { // such a yes does not move along
+				f.Local, f.OnlyFor = true, ""
+			}
 			if a.wide(path) {
 				for id := range f.Who {
 					careful(now, path, id)
@@ -368,7 +378,7 @@ func (a *App) Restore(at int64) error {
 		if !slices.Equal(next.Apart, cfg.Apart) {
 			text = append(text, a.saysApart(cfg.Apart, next.Apart))
 		}
-		next.Folders = a.shutClones(cfg.Folders, rights.Fill(next.Folders, s), s)
+		next.Folders = a.shutClones(cfg.Folders, stillOnly(cfg.Folders, rights.Fill(next.Folders, s), s), s)
 		return a.put(cfg.Name, "", next, append(text, rights.Describe(cfg.Folders, next.Folders, a.accountName)...))
 	}
 	return errors.New("this change is not in the history")
@@ -449,7 +459,8 @@ func (a *App) put(by, session string, next setup, text []string) error {
 
 // writeHistory adds a line to the history of the setup. The caller holds a.setup.
 func (a *App) writeHistory(at int64, old Config, by, session string, text []string) error {
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: old.Folders, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart})
+	before, opened := kept(old.Folders)
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: before, Opened: opened, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart})
 	if err != nil {
 		return err
 	}
@@ -839,6 +850,7 @@ func (a *App) showSetup(w work) string {
 		Sandbox  bool                         `json:"sandbox"`
 		Direct   bool                         `json:"direct"`
 		Local    bool                         `json:"onlyOnThisComputer,omitempty"`
+		OnlyFor  string                       `json:"onlyForRepository,omitempty"`
 		Accounts map[string]wire.Rule         `json:"accounts"`
 		Models   map[string]map[string]string `json:"modelsThatDiffer,omitempty"` // by account
 		Repos    []string                     `json:"repos,omitempty"`
@@ -856,7 +868,7 @@ func (a *App) showSetup(w work) string {
 		if !rights.Ever(&f, w.Account) {
 			continue
 		}
-		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, f.Local, map[string]wire.Rule{}, map[string]map[string]string{}, f.Repos}
+		x := folder{f.Path, rights.Name(cfg.Folders, f.Path), &cfg.Folders[i] == here, f.Sandbox, f.Direct, f.Local, f.OnlyFor, map[string]wire.Rule{}, map[string]map[string]string{}, f.Repos}
 		for id, r := range f.Who {
 			x.Accounts[a.accountName(id)] = r
 			if len(f.Models[id]) > 0 {
@@ -923,6 +935,9 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		}
 	}
 	now, text, wider, err := a.plannedBy(q.Changes, true, func(path string) (string, bool) { to, yes := held[path]; return to, yes })
+	if err == nil && rights.Loosens(a.Config().Folders, now) {
+		err = errOnly
+	}
 	if err == nil {
 		err = a.mayLeave(now) // no question about what cannot be done
 	}

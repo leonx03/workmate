@@ -469,6 +469,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 				return
 			}
 		}
+		if err == nil { // that can have taken long
+			err = a.settleOpened(ctx, c.Folder)
+		}
 		if err != nil {
 			// What went wrong is told below.
 		} else if !job.Boxed {
@@ -888,6 +891,11 @@ func (a *App) lookAtPRs(ctx context.Context) {
 func (a *App) refsOf(id string) []github.Ref {
 	x := a.works.get(id)
 	list := a.rules(x)
+	if only := rights.Around(list, x.Folder); only != nil && rights.IsOnly(only) {
+		other := func(r string) bool { return !strings.EqualFold(r, only.OnlyFor) }
+		x.Repos = slices.DeleteFunc(slices.Clone(x.Repos), other)
+		x.Made = slices.DeleteFunc(slices.Clone(x.Made), func(p wire.PR) bool { return other(p.Repo) })
+	}
 	if !stays(list, x) {
 		return x.refs()
 	}
