@@ -173,6 +173,9 @@ type keeps struct{ w *works }
 
 func (k keeps) Keep(session string, q agent.Kept) error {
 	return k.w.surely(session, func(w *work) {
+		if q.Tool == toLeave && k.w.asked[session] != k.w.offs { // it is from before the switch went off; see unread
+			q.Hash = ""
+		}
 		w.Kept = append(slices.DeleteFunc(slices.Clone(w.Kept), func(x agent.Kept) bool { return x.ID == q.ID }), q)
 	})
 }

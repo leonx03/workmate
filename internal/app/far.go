@@ -150,6 +150,8 @@ func (a *App) pushesFar(w work, computer, command string) (surely, looks bool) {
 
 // ---- Leaving the sandbox ----
 
+const toLeave = "Leave" // the tool of that question
+
 var (
 	errBoxed  = errors.New("On this computer agents only work in the sandbox, and nothing leaves it. Do it in the sandbox, or tell the user what you need.")
 	errStays  = errors.New("The user did not let this session leave the sandbox. That counts for the whole session, with each tool and for each computer: do not try again, and do it in the sandbox or tell the user what you need. They can take this back by switching Use from sessions off and on again, in Workmate on this computer.")
@@ -169,13 +171,15 @@ func (a *App) goesOut(w work) bool {
 
 // leave asks once whether a session may leave its sandbox. The yes counts for all
 // that it does outside: on this computer and on others, with each tool. It ends with
-// the session, or when its account or model changes. A no counts as widely. A session
-// that works directly on the computer has nothing to leave. The caller looked at
-// goesOut before. A yes from before all this counts only for what it said then, which
-// is the use of this computer: own.
+// the session, when its account or model changes, or when a person switches the use from
+// sessions off here; see farChanged. A no counts as widely. A session that works
+// directly on the computer has nothing to leave. The caller looked at goesOut before. A
+// yes from before all this counts only for what it said then, which is the use of this
+// computer: own.
 func (a *App) leave(session, what, reason string, own bool) error {
 	f := &a.fars
 	defer f.one(session)() // so that two steps at once ask one question
+	offs := a.works.asks(session)
 	w := a.works.get(session)
 	if w.Place == wire.Direct {
 		return nil
@@ -192,11 +196,11 @@ func (a *App) leave(session, what, reason string, own bool) error {
 		asks = "It still asks for a release to production and for a folder with a rule of its own. Pushing and merging stay refused. "
 	}
 	cfg := a.Config()
-	got, answered := a.opt.Agent.Answered(session, wire.Event{Tool: "Leave", Text: "leave the sandbox", Why: whyLeave, At: time.Now().UnixMilli(),
+	got, answered := a.opt.Agent.Answered(session, wire.Event{Tool: toLeave, Text: "leave the sandbox", Why: whyLeave, At: time.Now().UnixMilli(),
 		Detail: "on: " + cfg.Name + "\nThere is no wall outside the sandbox: this session leaves it and works with all your rights.\n\nIt begins with\n" + what +
 			"\n\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nA yes counts for the whole session: after it, this session runs and starts commands, reads and sends files, and gives work to sessions outside the sandbox, without asking again. That is so on this computer, and on your other computers where agents go on by themselves too. It reaches everything there, and nobody looks first. " +
-			asks + "The yes ends with the session, or when its account or model changes. After a no it does not ask this again." + because(reason)})
+			asks + "The yes ends with the session, when its account or model changes, or when you switch Use from sessions off on this computer. After a no it does not ask this again." + because(reason)})
 	if !answered {
 		return errNoTurn
 	} else if got.Nobody { // no answer for the whole session, as a no is
@@ -212,7 +216,7 @@ func (a *App) leave(session, what, reason string, own bool) error {
 		return errStays
 	}
 	now := a.works.change(session, func(w2 *work) {
-		if w2.Account == w.Account && w2.Real == w.Real {
+		if a.works.offs == offs && w2.Account == w.Account && w2.Real == w.Real {
 			w2.Out, w2.Wide = who, who
 		}
 	})
@@ -304,7 +308,8 @@ func (a *App) SetFar(on bool) error {
 	return err
 }
 
-// farChanged stops what is busy when sessions may not use this computer any more.
+// farChanged stops what is busy when sessions may not use this computer any more, and
+// takes back what a person said about that, for all sessions that are known here.
 func (a *App) farChanged(on bool) {
 	f := &a.fars
 	f.mu.Lock()
@@ -315,19 +320,47 @@ func (a *App) farChanged(on bool) {
 		}
 		f.stays = nil
 	}
-	a.works.unread() // also when it goes on: Workmate can have stopped just before this
+	a.works.unread(!on) // also when it goes on: Workmate can have stopped just before this
 }
 
-// unread takes back where sessions may read.
-func (w *works) unread() {
+// asks notes that a session asks to leave its sandbox, and gives how often the use
+// from sessions was switched off until now.
+func (w *works) asks(session string) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.asked == nil {
+		w.asked = map[string]int{}
+	}
+	w.asked[session] = w.offs
+	return w.offs
+}
+
+// unread takes back where sessions may read. With off they may not leave the sandbox
+// any more either, and an answer to a question about that from before does not count,
+// also not to one that outlives an update: a next step asks again.
+func (w *works) unread(off bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if off {
+		w.offs++
+	}
 	for _, x := range w.all {
 		x.Places = nil
+		if !off {
+			continue
+		}
+		x.Out, x.Wide, x.Kept = "", "", slices.Clone(x.Kept)
+		for i, q := range x.Kept {
+			if q.Tool == toLeave || q.Tool == "" && !q.First { // an older version did not say which tool
+				x.Kept[i].Hash = ""
+			}
+		}
 	}
-	if b, err := json.Marshal(w.all); err == nil {
-		store.WriteFile(w.path, b)
+	b, err := json.Marshal(w.all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
 	}
+	w.behind = err != nil
 }
 
 // far takes the commands of the server about this, and reports whether it was

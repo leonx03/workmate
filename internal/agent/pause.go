@@ -321,7 +321,8 @@ func (h *Host) Waits(session string) (over func()) {
 // the same step again. The answer counts for that, once, and for nothing else.
 type Kept struct {
 	ID    string   `json:"id"`
-	Hash  string   `json:"hash"` // of all that was shown; see Same
+	Hash  string   `json:"hash"` // of all that was shown; see Same. Without one no answer counts
+	Tool  string   `json:"tool,omitempty"`
 	Kinds []string `json:"kinds,omitempty"`
 	Here  bool     `json:"here,omitempty"`  // only at this computer it can be approved
 	Rest  bool     `json:"rest,omitempty"`  // a person can answer it for the rest of the session
@@ -383,7 +384,7 @@ func (r *run) answered(hash string) (Said, bool) {
 func (q question) keeps(h *Host) bool { return q.hash != "" && !q.within && h.Keeper != nil }
 
 func (q question) kept(id string) Kept {
-	return Kept{ID: id, Hash: q.hash, Kinds: q.kinds, Here: q.here, Rest: q.rest, Got: q.got}
+	return Kept{ID: id, Hash: q.hash, Tool: q.ev.Tool, Kinds: q.kinds, Here: q.here, Rest: q.rest, Got: q.got}
 }
 
 // keepAsks writes the questions down and names those that stay open. The caller

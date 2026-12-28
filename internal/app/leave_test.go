@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
@@ -250,6 +251,199 @@ func TestATurnThatEndsIsNoAnswer(t *testing.T) {
 	})
 	if err := s.a.leave("s", "x", "", false); err != errNoTurn || len(s.a.fars.stays) > 0 || s.a.works.get("s").Out != "" {
 		t.Errorf("%v, %v", err, s.a.fars.stays)
+	}
+}
+
+// Switching the use from sessions off ends the yes to leave the sandbox for each session
+// that is known here, and nothing else that is kept with it. Switching it on brings no
+// yes back.
+func TestSwitchingOffEndsTheYes(t *testing.T) {
+	for name, off := range map[string]func(a *App) error{
+		"the switch":          func(a *App) error { return a.SetFar(false) },
+		"only in the sandbox": func(a *App) error { return a.SetMode(wire.ModeSandbox, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, home := visited(t)
+			a, dir := s.a, filepath.Join(home, "work")
+			for id, w := range map[string]work{
+				"rests":   {Place: wire.Sandbox, Out: "c big", Wide: "c big"},
+				"older":   {Place: wire.Sandbox, Out: "c big"}, // from before one question counted for all
+				"loose":   {Place: wire.Sandbox, Out: "c big", Wide: "c big", Apart: true},
+				"was out": {Place: wire.Direct, Out: "c big", Wide: "c big"},
+			} {
+				w.Folder, w.Account, w.Real, w.Active = dir, "c", "big", 1
+				w.Allow, w.Reads, w.Hosts, w.Uses, w.Places = []string{"c x"}, []string{home}, []string{"example.com"}, []string{"c big"}, []string{home}
+				a.works.change(id, func(x *work) { *x = w })
+			}
+			check := func(when string, a *App) {
+				t.Helper()
+				for id, w := range a.works.all {
+					if w.Out != "" || w.Wide != "" || w.Places != nil {
+						t.Errorf("%s, %s: it may still go out: %q, %q, %q", when, id, w.Out, w.Wide, w.Places)
+					}
+					if len(w.Allow) != 1 || len(w.Reads) != 1 || len(w.Hosts) != 1 || len(w.Uses) != 1 || w.Account != "c" || w.Real != "big" || w.Folder != dir || w.Active != 1 {
+						t.Errorf("%s, %s: more is gone: %+v", when, id, w)
+					}
+				}
+			}
+			if err := a.leave("rests", "x", "", false); err != nil {
+				t.Fatalf("the yes does not count before: %v", err)
+			}
+			if err := off(a); err != nil || a.Config().Far {
+				t.Fatalf("it is not off: %v", err)
+			}
+			check("off", a)
+			check("off and a new start", again(t, home))
+			if err := a.SetMode(wire.ModeAuto, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.SetFar(true); err != nil {
+				t.Fatal(err)
+			}
+			check("on again", a)
+			check("on again and a new start", again(t, home))
+			for _, id := range []string{"rests", "older", "loose"} {
+				if err := a.leave(id, "x", "", true); err != errNoTurn { // it asks, and here no agent is at work
+					t.Errorf("%s does not ask: %v", id, err)
+				}
+			}
+			if err := a.leave("was out", "x", "", false); err != nil {
+				t.Errorf("directly on the computer there is nothing to leave: %v", err)
+			}
+		})
+	}
+	// Only off takes it back.
+	s, home := visited(t)
+	s.a.SetFar(false)
+	s.a.works.change("s", func(w *work) {
+		*w = work{Folder: filepath.Join(home, "work"), Account: "c", Place: wire.Sandbox, Out: "c ", Wide: "c "}
+	})
+	s.a.SetFar(true)
+	if err := s.a.leave("s", "x", "", false); err != nil {
+		t.Errorf("a yes from while it was off: %v", err)
+	}
+}
+
+// A yes to a question that was open when the use from sessions was switched off does
+// not count, however long it takes to come. A yes to the next question does.
+func TestAYesFromBeforeTheSwitch(t *testing.T) {
+	m := memoryTestAt(t, 16<<30, &http.Client{Transport: trip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}}, nil
+	})}, "workmate.example")
+	if err := m.SetMode(wire.ModeAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.say(t.Context(), "s", "think")
+	m.until("it is at work", func() bool { return m.opt.Agent.Working("s") })
+	m.works.change("s", func(w *work) { w.Place = wire.Sandbox })
+	seen := 0
+	leave := func() (id string, end chan error) {
+		t.Helper()
+		end = make(chan error, 1)
+		go func() { end <- m.leave("s", "x", "", false) }()
+		m.until("it asks", func() bool {
+			asks := slices.DeleteFunc(m.events("s"), func(ev wire.Event) bool { return ev.Kind != wire.Ask })
+			if len(asks) > seen {
+				id = asks[seen].ID
+				if !strings.Contains(asks[seen].Detail, "or when you switch Use from sessions off on this computer") {
+					t.Errorf("it does not say how the yes ends: %s", asks[seen].Detail)
+				}
+			}
+			return id != ""
+		})
+		if seen++; id == "" {
+			t.FailNow()
+		}
+		return id, end
+	}
+	out := func() bool { w := m.works.get("s"); return w.Out != "" || w.Wide != "" }
+	for _, x := range []struct {
+		name string
+		do   func(yes func())
+	}{
+		{"off", func(yes func()) { m.SetFar(false); yes() }},
+		{"off and on", func(yes func()) { m.SetFar(false); m.SetFar(true); yes() }},
+		{"the yes is held for an update that does not come", func(yes func()) {
+			m.opt.Agent.Pause()
+			yes()
+			m.SetFar(false)
+			m.opt.Agent.Lift()
+		}},
+	} {
+		m.SetFar(true)
+		id, end := leave()
+		x.do(func() {
+			if !m.answered("s", id, true, false) {
+				t.Errorf("%s: the question is not open", x.name)
+			}
+		})
+		if err := <-end; err != errOther || out() {
+			t.Errorf("%s: %v, it may go out: %v", x.name, err, out())
+		}
+	}
+	id, end := leave()
+	m.answered("s", id, true, false)
+	if err := <-end; err != nil || !out() {
+		t.Errorf("a new yes: %v", err)
+	}
+	if err := m.leave("s", "x", "", false); err != nil {
+		t.Errorf("it asks once more: %v", err)
+	}
+
+	// What outlives an update says which tool asked, which is how the switch finds it.
+	m.SetFar(false)
+	id, end = leave()
+	m.opt.Agent.Pause()
+	m.answered("s", id, true, false)
+	kept := m.works.get("s").Kept
+	if len(kept) != 1 || kept[0].Tool != toLeave || kept[0].Hash == "" {
+		t.Errorf("%+v", kept)
+	}
+	m.opt.Agent.Lift()
+	<-end
+}
+
+// Neither does one to a question that outlives an update: who asked it asks again.
+// Other questions keep their answer.
+func TestAYesFromBeforeTheSwitchAndAnUpdate(t *testing.T) {
+	yes := agent.Said{OK: true}
+	for name, x := range map[string]struct {
+		q      agent.Kept
+		do     func(a *App, keep, answer func())
+		counts bool
+	}{
+		"no switch":                      {agent.Kept{Tool: toLeave}, func(a *App, keep, answer func()) { a.works.asks("s"); keep(); answer() }, true},
+		"switched on":                    {agent.Kept{Tool: toLeave}, func(a *App, keep, answer func()) { a.works.asks("s"); keep(); answer(); a.SetFar(true) }, true},
+		"answered, then off":             {agent.Kept{Tool: toLeave}, func(a *App, keep, answer func()) { a.works.asks("s"); keep(); answer(); a.SetFar(false) }, false},
+		"off, then answered":             {agent.Kept{Tool: toLeave}, func(a *App, keep, answer func()) { a.works.asks("s"); keep(); a.SetFar(false); answer() }, false},
+		"off, then stopped and answered": {agent.Kept{Tool: toLeave}, func(a *App, keep, answer func()) { a.works.asks("s"); a.SetFar(false); keep(); answer() }, false},
+		"asked after it":                 {agent.Kept{Tool: toLeave}, func(a *App, keep, answer func()) { a.SetFar(false); a.works.asks("s"); keep(); answer() }, true},
+		"kept by an older version":       {agent.Kept{}, func(a *App, keep, answer func()) { keep(); answer(); a.SetFar(false) }, false},
+		"a command":                      {agent.Kept{Tool: "Bash"}, func(a *App, keep, answer func()) { keep(); answer(); a.SetFar(false) }, true},
+		"before a turn":                  {agent.Kept{First: true}, func(a *App, keep, answer func()) { keep(); answer(); a.SetFar(false) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, home := visited(t)
+			s.a.SetFar(name != "switched on")
+			x.q.ID, x.q.Hash = "q", "h"
+			k := keeps{&s.a.works}
+			x.do(s.a, func() {
+				if err := k.Keep("s", x.q); err != nil {
+					t.Fatal(err)
+				}
+			}, func() {
+				if !s.a.answerKept("s", "q", yes, true, x.q.First) { // else the session waits for it for ever
+					t.Error("it cannot be answered")
+				}
+			})
+			b := again(t, home)
+			if got, there := (keeps{&b.works}).Answer("s", "h", nil); there != x.counts || got.OK != x.counts {
+				t.Errorf("after a new start the answer counts: %v %+v", there, got)
+			}
+			if got, there := k.Answer("s", "h", nil); there != x.counts || got.OK != x.counts {
+				t.Errorf("the answer counts: %v %+v", there, got)
+			}
+		})
 	}
 }
 
