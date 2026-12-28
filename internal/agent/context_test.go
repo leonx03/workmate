@@ -173,3 +173,18 @@ func TestASummaryOfCodex(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// Two requests in one tick of the clock had the same name.
+func TestEveryRequestHasItsOwnName(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.answered()
+	c, seen := x.r.p.(*claude), map[string]bool{}
+	for range 200 {
+		c.control(map[string]any{"subtype": usageRequest})
+		sent := x.answered()
+		if sent == "" || seen[sent] {
+			t.Fatalf("after %d: %q", len(seen), sent)
+		}
+		seen[sent] = true
+	}
+}
