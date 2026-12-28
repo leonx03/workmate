@@ -806,10 +806,10 @@ func TestTheEnd(t *testing.T) {
 			k.End()
 		}},
 		"nobody comes back in time": {limits: []string{"away=4s"}, ends: func(t *testing.T, s at, k *Link, a *Agent) {
+			from := awake()
 			if _, err := a.LetGo(0, 0, nil); err != nil {
 				t.Error(err)
 			}
-			from := awake()
 			k.Close()
 			// One that links and does not claim it gets no more time for that.
 			time.Sleep(time.Second)
