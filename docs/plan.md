@@ -844,10 +844,31 @@ The sound starts from the message of the server and not from a timer, because ti
 - An agent gets 10 seconds to end its turn. If it does not, Workmate ends the agent; the conversation stays.
 - A message that is still on its way to the agent is taken back.
 - The end of a turn that was stopped reads **Stopped after …** with the time it took, and not **Done in …**.
+- What an agent notes for itself never shows, also not in conversations from before: it is left out when they are read, and stays on disk as it was.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more was cut off. What happens then is under [Never lose anything](#never-lose-anything).
 - The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
+
+### A message that was not carried out
+
+**Under it stands in plain words what happened, with Send again and Edit.** Only the last messages of a person have this, not a task of another session.
+
+| What happened | What it says |
+| --- | --- |
+| No agent got it: it was stopped before its turn, or refused | **Not sent**, and who stopped it or why it was refused |
+| An agent had it, and gave nothing yet | **Stopped before there was an answer**, by whom if that is known |
+| An agent did something with it | **Stopped**, by whom and after how long, and that part of the work can be done |
+
+- **Not sent is only said if that is certain.** The app tells of each message that it has it, and then that its turn begins or that none does. With an app from before that, it counts as stopped.
+- **All of it follows from the steps** (`Undone` in the row of a session), so it is there on each device, after an update and after a restart, and for conversations from before. A step from before or after this version reads the same in both.
+- **Send again** is an ordinary message with the text and the files of that one, to the model that is chosen now. The server takes it once: whoever presses second hears that it went already. If a file is gone, it names that file and sends nothing.
+- **Edit** puts the text in the box, before what is typed there already, and adds the files that are still there. It sends nothing.
+- **It goes away** once the message is sent again or the conversation goes on. One that no agent got stays when only a report or another session writes, and when another one that was not sent goes first. Then the ordinary line of an end is left.
+- **A turn that can go on has its own button**: after a [cut](#never-lose-anything), an update or a [usage limit](#a-usage-limit) there is no Send again beside it.
+- **What the server refuses at once** stays in the box, and the page says **Not sent** with the reason. Without an answer of the server nobody knows whether it is there; then the page says that, and the same message sent once more goes only once.
+- **Only a person sends again**: it goes the way of a message from the page. No tool of an agent has it, and a step of an app cannot say it.
+- **A stop during an update** also ends a message that waits at the server: one that never left, and one that the app gave back. It is not sent when the update is over or called off, also if the server started again meanwhile.
 
 ### Never lose anything
 
@@ -860,7 +881,7 @@ The sound starts from the message of the server and not from a timer, because ti
 - **A turn that Workmate would let go on** while its account is used up waits as one that ended on that limit: after an update, a restart of the app, or the last answer to a question.
 - **A turn that ended on a usage limit** goes on by itself too, with the same care: see [A usage limit](#a-usage-limit). The wait is a step in the conversation, written together with the end of the turn. So it is still there after a restart of the server, the app or the computer, and the turn goes on once. A time that passed meanwhile counts at once.
 - **A command counts as finished only if that is certain.** Claude Code can put a command in the background by itself, and says so in words that change. Workmate looks at what it tells besides the text, and at a `&` or a program such as `nohup` in the command. In doubt the turn waits for the button.
-- What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke, before any newer message. A stop names the messages that it is about, so one that comes late cannot stop a later turn. An app from before this version stops all that it has at that moment. A message that was stopped before its turn is not carried out either. A new message takes the place of the button, also one that waited already.
+- What a person stopped does not go on. The server keeps the stop before the computer hears of it, and tells it again if the connection broke, before any newer message. A stop names the messages that it is about, so one that comes late cannot stop a later turn. An app from before this version stops all that it has at that moment. A message that was stopped before its turn is not carried out either: the server never sends it any more, and an app that does not have it says that it ends. An older app only says that nothing goes on, and then the server ends it. A new message takes the place of the button, also one that waited already.
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
 - **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
 - **One server for one folder.** Two would write over each other. So a server first takes a lock in its data folder, before it reads or repairs anything, and a second one is refused: in the same program, in another one, or in a container and beside it on Linux. The system holds that lock, so a crash or a power cut leaves nothing to clean up. `workmate-server` waits ten seconds for the one before it, and then stops with the reason. When a server stops in order, it lets go only after its last request. A disk that has no locks gets a line in the log, and the server starts as before. No lock can see a copy of the folder that runs elsewhere.

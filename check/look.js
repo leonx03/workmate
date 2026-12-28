@@ -856,6 +856,20 @@ const listens = (p, text = '') => p.evaluate(text => {
     return refuse ? new Response(refuse, {status: 409}) : new Response(null, {status: 204});
   };
 }, text);
+// A message that was not carried out. The row says which one that is and how it ended; the
+// steps are the conversation up to there.
+const undone = (steps, how, more) => ({at: 's/s3', both: true, talk: steps, data: d => {
+  const place = kind => steps.findLastIndex(([k]) => kind.test(k)) + 1;
+  Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: place(/^user$/), end: place(/^(done|stopped)$/), ...how}]}); more?.(d);
+}});
+const INNER = '[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use\nended: error_during_execution', WISH = ['user', {id: 'm1', text: 'Make the order button larger on a phone, and run its tests.'}], byPhone = ['halt', {by: 'phone'}];
+const undoneSaid = async (p, want, ...buttons) => {
+  const d = p.locator('.fell'); await d.waitFor(); const is = await d.locator('p').first().textContent(); if (is !== want) throw new Error(`it says “${is}”, not “${want}”`);
+  const now = await d.locator('button:visible').allTextContents(); if (now.join() !== buttons.join()) throw new Error('the buttons are ' + now);
+  if (/ede_|error_during/.test(await p.locator('#log').innerText())) throw new Error('the inner words show');
+  if (await p.locator('#log .end:visible').count() && !/^Done/.test(await p.locator('#log .end:visible').last().textContent())) throw new Error('the end is told twice');
+};
+const inBox = async (p, want) => { const is = await p.getByLabel('Message', {exact: true}).inputValue(); if (is !== want) throw new Error('in the box: ' + JSON.stringify(is)) };
 // sendsOnce presses a button twice in a row, and compares what went out.
 const sendsOnce = (name, want, text) => async p => {
   await listens(p, text);
@@ -1597,6 +1611,47 @@ const states = {
     await p.evaluate(() => { const at = ses.last; add([['user', {id: 'u9', text: 'Try once more'}], ['text', {text: 'I try.'}], ['halt', {by: 'phone'}], ['done', {ms: 7000}]].map(([kind, more], i) => ({seq: at + 1 + i, at: Date.now(), kind, ...more}))) });
     await ends('Stopped after 3s,Stopped after 12s,Done in 5s,Done in 4s,Stopped,Stopped after 7s');
   }},
+  // A message that no agent carried out says so under it, in quiet words, and never in those of the agent.
+  'undone-not-sent': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => { await undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit'); await bar(p, 'Not sent | Send it again, or change it first |  | 12m ago') }},
+  'undone-refused': {...undone([...talk, WISH, ['stopped', {text: 'this account is not on this computer any more'}]], {}, d => { d.state.sessions[2].state = 'failed' }), act: p => undoneSaid(p, 'Not sent. This account is not on this computer any more.', 'Send again', 'Edit')},
+  'undone-no-answer': {...undone([...talk, WISH, byPhone, ['done', {ms: 3000}]], {sent: true, by: 'phone'}), act: p => undoneSaid(p, 'Stopped by you before there was an answer.', 'Send again', 'Edit')},
+  'undone-halfway': {...undone([...talk, WISH, ['text', {text: 'I look at the button first.'}], ...tool('h1', 'Read', 'button.css', true), byPhone, ['done', {ms: 12000}]], {sent: true, did: true, by: 'phone'}), act: p => undoneSaid(p, 'Stopped by you after 12s. Part of the work can be done.', 'Send again', 'Edit')},
+  // As the version before kept it: the row of the server now says who stopped it.
+  'undone-old': {...undone([...talk, WISH, byPhone, ['done', {text: INNER, ms: 3000}]], {sent: true, by: 'phone'}, d => { Object.assign(d.state.sessions[2], {state: 'failed', now: ended(INNER.replace('\n', ' '))}) }), act: p => undoneSaid(p, 'Stopped by you before there was an answer.', 'Send again', 'Edit')},
+  'undone-old-past': {at: 's/s2', talk: [WISH, byPhone, ['done', {text: INNER, ms: 3000}], ['user', {text: 'And now?'}], ['done', {text: INNER}], ['user', {text: 'Go on.'}], ['text', {text: 'It is done.'}], ['done', {ms: 5000}]], act: async p => {
+    const is = (await p.locator('#log .end').allTextContents()).join('|'); if (is !== 'Stopped after 3s|The agent stopped halfway|Done in 5s') throw new Error('the ends are ' + is);
+    if (/ede_|error_during/.test(await p.locator('body').innerText())) throw new Error('the inner words show');
+  }},
+  'undone-sign-in': {...undone([...talk, WISH, ['done', {text: 'Not logged in · Please run /login'}]], {sent: true}, d => { d.state.sessions[2].state = 'failed' }), act: async p => { await undoneSaid(p, 'Stopped before there was an answer.', 'Send again', 'Edit'); await p.locator('.bad', {hasText: 'choose Settings and then Sign in'}).waitFor() }},
+  'undone-lead': {...undone([...talk, WISH, ['halt', {by: 'coordinator'}], ['done', {}]], {by: 'coordinator'}, d => { d.state.sessions[2].parent = 's0' }), act: p => undoneSaid(p, 'Not sent. The coordinator stopped it before the agent got it.', 'Send again', 'Edit')},
+  'undone-away': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}, d => { d.state.computers[0].online = false }), act: p => undoneSaid(p, 'Not sent. You stopped it before the agent got it. You can send it again when desktop is back.', 'Edit')},
+  'undone-long': {...undone([...talk, ['user', {id: 'm1', text: long + ' ' + words, files: [{id: 'f1', name: 'photo.png', size: 90000, type: 'image/png'}, {id: 'f2', name: long.replaceAll(' ', '-') + '.txt', size: 1200}]}], ['stopped', {text: 'the file "' + long + '" did not reach the agent, so it did not start; send this again'}]], {}, d => { d.state.sessions[2].state = 'failed' }), act: p => p.locator('.fell').scrollIntoViewIfNeeded()},
+  // Two waited, and each keeps its own line until it is sent.
+  'undone-two': {at: 's/s3', both: true, talk: [...talk, WISH, ['user', {id: 'm2', text: 'And then the start page.'}], byPhone, ['done', {}], ['done', {}]], data: d => { const n = talk.length; Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: n + 1, end: n + 4, by: 'phone'}, {seq: n + 2, end: n + 5, by: 'phone'}]}) }, act: async p => {
+    const order = await p.locator('#log').evaluate(l => [...l.children].filter(e => e.matches('.u, .fell, .end') && e.offsetParent).slice(-4).map(e => e.className.split(' ')[0]).join()); if (order !== 'u,halt,u,halt') throw new Error('they stand as ' + order);
+  }},
+  'undone-again': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+    await listens(p); await p.getByRole('button', {name: 'Send again'}).evaluate(b => { b.click(); b.click(); b.nextSibling.click() }); await calm(p);
+    const went = await p.evaluate(() => window.went.map(x => { const [u, b] = [x.slice(0, x.indexOf(' ')), JSON.parse(x.slice(x.indexOf(' ')))]; return [u, b.again, b.text, b.files, !!b.id, !!b.model].join() }).join(' + ')), want = `/api/sessions/s3/messages,${talk.length + 1},,,true,true`;
+    if (went !== want) throw new Error(`sent: ${went}, not ${want}`);
+    await tells(p, {state: 'running', undone: undefined}, ['user', {id: 'm9', text: WISH[1].text}]); await p.locator('.fell').waitFor({state: 'detached'});
+    if ((await p.locator('#log .end').last().textContent()) !== 'Stopped') throw new Error('nothing says how the first one ended');
+  }},
+  'undone-again-refused': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+    await listens(p, 'photo.png is not on the server any more. Choose Edit to send it without that file'); await p.getByRole('button', {name: 'Send again'}).click();
+    await p.locator('.fell [role=alert]', {hasText: 'Not sent. photo.png is not on the server any more.'}).waitFor(); if (await p.getByRole('button', {name: 'Send again'}).isDisabled()) throw new Error('it cannot be tried again');
+  }},
+  // Edit keeps what is typed there already, and a second press adds nothing.
+  'undone-edit': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [{id: 'f1', name: 'list.txt', size: 7}, {id: 'gone', name: 'photo.png', size: 9}]}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f1$/.test(u) ? new Response('made up') : /files\/gone$/.test(u) ? new Response('this file is gone', {status: 404}) : real(u, o) });
+    await p.getByLabel('Message', {exact: true}).fill('Only on a small one.'); const edit = p.getByRole('button', {name: 'Edit', exact: true});
+    for (let i = 0; i < 2; i++) { await edit.click(); await p.locator('.fell [role=alert]', {hasText: 'photo.png is not on the server any more. The rest is in the box.'}).waitFor(); await inBox(p, WISH[1].text + '\n\nOnly on a small one.') }
+    if (await p.locator('.att .chip').count() !== 1) throw new Error('the files are not in the box');
+    if (await p.evaluate(() => JSON.parse(localStorage.getItem('draft/s3'))) !== WISH[1].text + '\n\nOnly on a small one.') throw new Error('the device does not keep it');
+  }},
+  // What is typed and does not get there says the same kind of words, and stays in the box.
+  'unsent-refused': {at: 's/s3', both: true, act: async p => { await listens(p, 'this computer is not reachable'); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await inBox(p, 'Is it done?') }},
+  'unsent-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, 'Is it done?') }},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   // Older steps come in while a question is open. The ends of their turns close
