@@ -61,7 +61,9 @@ func TestMain(m *testing.M) {
 	os.Setenv(signName, "test") // as if a session started this, so that a holder has to come without it
 	code := m.Run()
 	if dir := builtIn.Load(); dir != nil {
-		os.RemoveAll(*dir)
+		for end := time.Now().Add(soon); os.RemoveAll(*dir) != nil && time.Now().Before(end); { // the last holder is just ending
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 	os.Exit(code)
 }
