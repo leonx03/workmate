@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func in(t *testing.T, dir string, args ...string) string {
@@ -258,6 +260,54 @@ func TestTokenOfGit(t *testing.T) {
 	if tok, err := GitHubToken(t.Context()); tok != "made-up" {
 		t.Errorf("%q %v", tok, err)
 	}
+}
+
+// What git asks for a sign-in can hang. Then that has to stop too, and not only git:
+// it is in the home folder, and Windows lets nobody take that away as long as it runs.
+func TestNothingGoesOnAfterAskingForAToken(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	for name, text := range map[string]string{"gh": "#!/bin/sh\nexit 1\n", "gh.bat": "@exit /b 1\r\n"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1") // not the real sign-in of this computer
+	beats := filepath.Join(home, "beats")
+	size := func() int64 {
+		i, err := os.Stat(beats)
+		if err != nil {
+			return 0
+		}
+		return i.Size()
+	}
+	// It ends by itself after a while, so a test that fails leaves nothing for long.
+	write(t, filepath.Join(home, ".gitconfig"), "[credential]\n\thelper = \"!f() { for i in $(seq 150); do echo x >> beats; sleep 0.2; done; }; f\"\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for size() == 0 && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if tok, err := GitHubToken(ctx); err == nil {
+		t.Errorf("a sign-in out of nothing: %d characters", len(tok))
+	}
+	if size() == 0 {
+		t.Fatal("the test proves nothing")
+	}
+	for range 5 { // stopping takes a moment on a slow computer
+		was := size()
+		time.Sleep(2 * time.Second)
+		if size() == was {
+			return
+		}
+	}
+	t.Error("what git started goes on")
 }
 
 func TestRemoveLosesNoWork(t *testing.T) {
