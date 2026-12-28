@@ -198,6 +198,9 @@ func New(opt Options) (_ *Server, err error) {
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
+	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
+		return nil, unreadable("stops.json", err)
+	}
 	s.nobody.times, s.nobody.now, s.nobody.all = opt.Nobody, time.Now, map[string]map[string]wait{}
 	if opt.Nobody == (NobodyTimes{}) {
 		s.nobody.times = usualWaits
@@ -1245,6 +1248,7 @@ func (s *Server) Remove(id string) error {
 		}
 	}
 	s.mu.Unlock()
+	s.desks.gone(id)
 	s.pushState()
 	return nil
 }
