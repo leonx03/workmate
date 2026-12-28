@@ -211,6 +211,16 @@ func TestDesk(t *testing.T) {
 		} else {
 			t.Log("✓ the mouse moves")
 		}
+		// A key needs a picture after the step before it, as Workmate takes one.
+		if _, err := d.Look(t.Context(), p.Bounds); err != nil {
+			cannot(t, "no second picture on this computer: %v", err)
+		} else if err := d.Do(t.Context(), desk.Step{Do: desk.Key, Keys: []string{"shift"}}); err != nil && strings.Contains(err.Error(), "Submission options") {
+			t.Errorf("DeskDive refuses how a key is sent: %v", err)
+		} else if err != nil {
+			cannot(t, "no key can be pressed on this computer: %v", err)
+		} else {
+			t.Log("✓ a key is pressed")
+		}
 	}
 	at := time.Now()
 	d.Close()
