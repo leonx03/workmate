@@ -138,7 +138,7 @@ Your conversations are never put back to an older state. The settings of the app
 
 `go test ./...` takes some minutes. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
 
-GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On Windows, `go run ./check/part 1 3` runs the first of three parts of `go test ./...`. A new test is in one of them by itself. There, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
+GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On `main` it only builds the programs if a pull request was green already with exactly the same files; else, and once each night, it runs all of it there too. A newer commit on a pull request stops the run of the one before. On Windows, `go run ./check/part 1 4` runs the first of four parts of `go test ./...`. A new test is in one of them by itself. There, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
 
 No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
 
