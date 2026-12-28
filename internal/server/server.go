@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
@@ -303,6 +304,16 @@ func Version() string {
 		}
 	}
 	return "dev"
+}
+
+// Release is the name of the release that this is, such as 2026.12.28, and empty in an
+// own build: -ldflags "-X github.com/leonx03/workmate/internal/server.Release=..."
+var Release string
+
+// Build is what a newer release is compared with.
+func Build() release.Build {
+	info, _ := debug.ReadBuildInfo()
+	return release.Of(Release, info)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
