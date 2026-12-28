@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -291,6 +293,70 @@ func TestARepositoryThatCannotBeFetched(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "gone")); err == nil {
 		t.Error("half a clone")
+	}
+}
+
+// TestACloneThatIsStopped ends one while the other side is slow: with the session
+// that waits for it, and with the app.
+func TestACloneThatIsStopped(t *testing.T) {
+	for _, by := range []string{"the session", "the app"} {
+		t.Run(by, func(t *testing.T) {
+			a, home := newApp(t)
+			withGitHub(t, a, home, "me/shop")
+			dir := folder(t, home, "work")
+			a.LinkFolder(dir)
+			a.repos.pending.Wait() // linking looks for clones too
+			a.keep(func(c *Config) { c.Folders[0].Repos = []string{"me/shop"} })
+			at := func(name string) string { return filepath.Join(home, name) }
+			write(t, "(cd '"+filepath.ToSlash(home)+"'; echo x > began; while [ ! -e go ]; do sleep 0.2; done; echo x > ended)\nexec \"$@\"\n", at("hook"))
+			gitIn(t, home, "config", "--file", at("global"), "uploadpack.packObjectsHook", "sh '"+filepath.ToSlash(at("hook"))+"'")
+			t.Setenv("GIT_CONFIG_GLOBAL", at("global"))
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			got := make(chan error, 1)
+			go func() { got <- a.getRepo(ctx, dir, "me/shop", true) }()
+			for !there(at("began")) {
+				select {
+				case err := <-got:
+					t.Fatal("the test proves nothing: it ended", err)
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			// Another one that waits for it can be stopped too.
+			short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			if err := a.getRepo(short, dir, "me/shop", true); err == nil || !a.repoState()[dir]["me/shop"].Busy {
+				t.Error("it did not wait, or changed what is told of the first one", err)
+			}
+			if by == "the app" {
+				a.Quit()
+				a.repos.busy.Wait()
+				if there(filepath.Join(dir, ".workmate", "clone-shop")) {
+					t.Error("the app ended before it was away")
+				}
+			} else {
+				stop()
+			}
+			if err := <-got; err == nil || !strings.Contains(err.Error(), "It was stopped.") || a.repoState()[dir]["me/shop"] != (repoNow{Problem: err.Error()}) {
+				t.Errorf("%v %+v", err, a.repoState())
+			}
+			write(t, "", at("go")) // whoever still waits goes on now
+			if time.Sleep(time.Second); there(at("ended")) || there(filepath.Join(dir, "shop")) || there(filepath.Join(dir, ".workmate", "clone-shop")) {
+				t.Error("something of it is left")
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", at("none"))
+			if err := a.getRepo(t.Context(), dir, "me/shop", true); (err == nil) != (by == "the session") || there(filepath.Join(dir, "shop", "is.txt")) != (by == "the session") {
+				t.Errorf("once more: %v", err)
+			}
+		})
+	}
+}
+
+func TestWhyACloneDoesNotCome(t *testing.T) {
+	for want, err := range map[string]error{"stood still": git.ErrStill, "disk is full": git.ErrFull, "cannot have: aux.txt": &git.BadName{Name: "aux.txt"}, "It was stopped": context.Canceled, "git: early EOF": errors.New("git: early EOF")} {
+		if got := plainClone(err); !strings.Contains(got, want) {
+			t.Errorf("%v: %s", err, got)
+		}
 	}
 }
 

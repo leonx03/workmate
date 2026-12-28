@@ -23,9 +23,10 @@ import (
 type repos struct {
 	mu   sync.Mutex
 	all  map[string]repoNow
-	lock map[string]*sync.Mutex // one at a time works on a clone
+	lock map[string]chan struct{} // one at a time works on a clone
 
 	pending sync.WaitGroup
+	busy    sync.WaitGroup // getting a clone, which ends with the app
 }
 
 type repoNow struct {
@@ -135,7 +136,11 @@ func usable(ctx context.Context, dir, repo string) error {
 // the newest commits. Without a connection an older clone does as well.
 func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) error {
 	dir := clonePath(folder, repo)
-	defer a.holdClone(dir)()
+	done, err := a.awaitClone(ctx, dir) // that can take as long as another clone
+	if err != nil {
+		return errors.New(repo + " could not be fetched from GitHub. " + plainClone(err))
+	}
+	defer done()
 	if err := usable(ctx, dir, repo); err != nil {
 		return a.repoSays(dir, false, err)
 	}
@@ -158,15 +163,48 @@ func (a *App) getRepo(ctx context.Context, folder, repo string, newest bool) err
 		return a.repoSays(dir, false, nil)
 	}
 	a.repoSays(dir, true, nil)
-	ctx, cancel := context.WithTimeout(ctx, copyTime)
-	defer cancel()
-	err := git.Clone(ctx, url, filepath.Join(folder, git.Dir, "clone-"+filepath.Base(dir)), dir, token)
-	if err != nil {
-		err = errors.New(repo + " could not be fetched from GitHub. " + err.Error())
+	ctx, ended := a.untilQuit(ctx)
+	defer ended()
+	if err = git.Clone(ctx, url, filepath.Join(folder, git.Dir, "clone-"+filepath.Base(dir)), dir, token); err != nil {
+		err = errors.New(repo + " could not be fetched from GitHub. " + plainClone(err))
 	} else {
 		err = a.linkedStill(folder, repo)
 	}
 	return a.repoSays(dir, false, err)
+}
+
+// untilQuit gives work that ends with the app, so that nothing goes on without it.
+// Run waits until the function is called.
+func (a *App) untilQuit(ctx context.Context) (context.Context, func()) {
+	a.repos.busy.Add(1)
+	ctx, stop := context.WithCancel(ctx)
+	if a.quitting() {
+		stop()
+	}
+	go func() {
+		select {
+		case <-a.desks.quit:
+			stop()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { stop(); a.repos.busy.Done() }
+}
+
+// plainClone says in plain words what kept a clone from coming.
+func plainClone(err error) string {
+	bad := (*git.BadName)(nil)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "It was stopped."
+	case errors.Is(err, git.ErrStill):
+		return "The connection stood still, so it was ended."
+	case errors.Is(err, git.ErrFull):
+		return "The disk is full."
+	case errors.As(err, &bad):
+		return "It holds a file name that this computer cannot have: " + bad.Name
+	}
+	return err.Error()
 }
 
 // linkedStill says so if a repository was unlinked while something waited for it.
@@ -179,18 +217,28 @@ func (a *App) linkedStill(folder, repo string) error {
 
 // holdClone waits until nobody else works on a clone. The function lets go of it.
 func (a *App) holdClone(dir string) func() {
+	done, _ := a.awaitClone(context.Background(), dir)
+	return done
+}
+
+// awaitClone is holdClone for somebody who can be stopped meanwhile.
+func (a *App) awaitClone(ctx context.Context, dir string) (done func(), err error) {
 	s := &a.repos
 	s.mu.Lock()
 	if s.all == nil {
-		s.all, s.lock = map[string]repoNow{}, map[string]*sync.Mutex{}
+		s.all, s.lock = map[string]repoNow{}, map[string]chan struct{}{}
 	}
 	if s.lock[dir] == nil {
-		s.lock[dir] = &sync.Mutex{}
+		s.lock[dir] = make(chan struct{}, 1)
 	}
 	one := s.lock[dir]
 	s.mu.Unlock()
-	one.Lock()
-	return one.Unlock
+	select {
+	case one <- struct{}{}:
+		return func() { <-one }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // settleClones looks at the clones that were unlinked while they were not there.
@@ -315,8 +363,6 @@ func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 // What it has already stays as it is, and one that was linked later is added.
 // The function copy makes one, and returns the commit it begins at.
 func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name string) string, there func(dir string) bool, copy func(clone, dir string) (string, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, copyTime)
-	defer cancel()
 	list := a.Config().Folders
 	w := a.works.get(c.Session)
 	known := w.Copies
@@ -352,6 +398,9 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 		})
 	}
 	all.Wait()
+	// Getting them took as long as something moved. Copying them has a limit.
+	ctx, cancel := context.WithTimeout(ctx, copyTime)
+	defer cancel()
 	for i, x := range want {
 		if problems[i] != nil {
 			if len(known) > 0 && !has(x) {

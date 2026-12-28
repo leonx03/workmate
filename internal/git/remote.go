@@ -7,8 +7,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Inside reports whether a folder is a repository or somewhere in one.
@@ -17,18 +19,66 @@ func Inside(ctx context.Context, folder string) bool {
 	return err == nil
 }
 
+// ErrFull says that there is no room for a clone.
+var ErrFull = errors.New("the disk is full")
+
+// BadName is the first file name in a repository that this system cannot have.
+type BadName struct{ Name string }
+
+func (b *BadName) Error() string {
+	return "it holds a file name that this system cannot have: " + b.Name
+}
+
+var (
+	full    = regexp.MustCompile(`(?i)no space left on device|not enough space on the disk|disk quota exceeded`)
+	badName = regexp.MustCompile(`^error: invalid path '(.+)'$|^(?:error|fatal): (?:unable to create file|cannot create directory at) '?(.+?)'?: (?i:invalid argument|file ?name too long|illegal byte sequence)$`)
+)
+
+// whyNot finds in what git says whether it is this disk or this system that cannot
+// have a clone. What the other side tells of itself does not count.
+func whyNot(err error) error {
+	for l := range strings.Lines(err.Error()) {
+		l = strings.TrimPrefix(strings.TrimSpace(l), "git: ")
+		if strings.HasPrefix(l, "remote:") {
+			continue
+		}
+		if full.MatchString(l) {
+			return ErrFull
+		}
+		if m := badName.FindStringSubmatch(l); m != nil {
+			return &BadName{m[1] + m[2]}
+		}
+	}
+	return err
+}
+
+// away removes a folder. On Windows a program that was just ended can hold a file
+// in it for a moment more.
+func away(path string) (err error) {
+	for wait := 10 * time.Millisecond; ; wait *= 2 {
+		if err = os.RemoveAll(path); err == nil || wait > 2*time.Second {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}
+
 // Clone gets a repository and puts it at path, which must not be there yet or
-// be empty. It is made at temp first, so half a clone never shows.
+// be empty. It is made at temp first, so half a clone never shows. It takes as long
+// as something moves. However it ends, nothing of it goes on or stays at temp.
 func Clone(ctx context.Context, url, temp, path, token string) error {
-	if err := os.RemoveAll(temp); err != nil {
+	if err := away(temp); err != nil {
 		return err
 	}
-	defer os.RemoveAll(temp)
+	defer away(temp)
 	if err := os.MkdirAll(filepath.Dir(temp), 0o755); err != nil {
-		return err
+		return whyNot(err)
 	}
-	if _, err := runWith(ctx, signedIn(token), filepath.Dir(temp), "clone", "--quiet", "--no-recurse-submodules", "--", url, temp); err != nil {
-		return err
+	if err := asLongAs(ctx, signedIn(token), filepath.Dir(temp), nil, true, "clone", "--progress", "--no-recurse-submodules", "--", url, temp); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return whyNot(err)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("there is something else at " + path)

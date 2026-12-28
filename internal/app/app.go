@@ -413,6 +413,7 @@ func (a *App) Run(ctx context.Context) {
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	wg.Wait()
+	a.repos.busy.Wait()
 	a.dropVPN()
 	a.closeHome() // last, because all of that can still tell it something
 }

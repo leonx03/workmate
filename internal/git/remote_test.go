@@ -1,11 +1,16 @@
 package git
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCloneAndFetch(t *testing.T) {
@@ -56,6 +61,119 @@ func TestCloneAndFetch(t *testing.T) {
 	}
 	if !Inside(ctx, filepath.Join(to, ".git")) || Inside(ctx, top) {
 		t.Error("where is git?")
+	}
+}
+
+// TestCloneTakesAsLongAsSomethingMoves holds the other side up. A clone that ends
+// leaves nothing of itself, and no program that goes on.
+func TestCloneTakesAsLongAsSomethingMoves(t *testing.T) {
+	old := still
+	still = 2 * time.Second
+	t.Cleanup(func() { still = old })
+	g := gitFor(t)
+	from := t.TempDir()
+	g(from, "init", "-q", "-b", "main")
+	put(t, from, map[string]string{"is.txt": "x"})
+	g(from, "add", ".")
+	g(from, "commit", "-q", "-m", "one")
+	const waits = "echo x > began; while [ ! -e go ]; do sleep 0.2; done; echo x > ended"
+	for name, x := range map[string]struct {
+		hook string
+		stop bool
+		want error
+	}{
+		"it goes on":      {"for i in 1 2 3 4 5 6 7 8; do echo busy >&2; sleep 0.5; done", false, nil},
+		"it stands still": {waits, false, ErrStill},
+		"it is stopped":   {waits, true, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			top := t.TempDir()
+			temp, to := filepath.Join(top, "tmp", "half"), filepath.Join(top, "to")
+			hook := func(text string) {
+				put(t, top, map[string]string{"hook": "(cd '" + filepath.ToSlash(top) + "'; " + text + ")\nexec \"$@\"\n"})
+			}
+			hook(x.hook)
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(top, "global"))
+			g(top, "config", "--file", "global", "uploadpack.packObjectsHook", "sh '"+filepath.ToSlash(filepath.Join(top, "hook"))+"'")
+			is := func(name string) bool { _, err := os.Lstat(filepath.Join(top, name)); return err == nil }
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			if x.stop {
+				go func() {
+					for !is("began") && ctx.Err() == nil {
+						time.Sleep(20 * time.Millisecond)
+					}
+					stop()
+				}()
+			}
+			begin := time.Now()
+			err := Clone(ctx, fileURL(from), temp, to, "")
+			took := time.Since(begin)
+			if err != x.want || x.want == nil && took < still {
+				t.Fatalf("%v after %v", err, took)
+			}
+			if is("tmp/half") {
+				t.Error("half a clone stays")
+			}
+			if x.want == nil {
+				return
+			}
+			if !is("began") || is("to") {
+				t.Error("it did not begin, or it shows")
+			}
+			put(t, top, map[string]string{"go": ""}) // whoever still waits goes on now
+			if time.Sleep(time.Second); is("ended") {
+				t.Error("something of it goes on")
+			}
+			hook(":")
+			if err := Clone(t.Context(), fileURL(from), temp, to, ""); err != nil || !is("to/is.txt") {
+				t.Errorf("once more: %v", err)
+			}
+		})
+	}
+}
+
+func TestCloneOfANameThatCannotBe(t *testing.T) {
+	bad := strings.Repeat("x", 300)
+	if runtime.GOOS == "windows" {
+		bad = "aux.txt"
+	}
+	g := gitFor(t)
+	from, top := t.TempDir(), t.TempDir()
+	g(from, "init", "-q", "-b", "main")
+	put(t, from, map[string]string{"is.txt": "x"})
+	id := g(from, "hash-object", "-w", "is.txt")
+	var tree bytes.Buffer
+	if err := feedWith(t.Context(), nil, from, strings.NewReader("100644 blob "+id+"\t"+bad+"\n100644 blob "+id+"\tis.txt\n"), &tree, "mktree"); err != nil {
+		t.Fatal(err)
+	}
+	g(from, "update-ref", "refs/heads/main", g(from, "commit-tree", "-m", "one", strings.TrimSpace(tree.String())))
+	err := Clone(t.Context(), fileURL(from), filepath.Join(top, "half"), filepath.Join(top, "to"), "")
+	if b := (*BadName)(nil); !errors.As(err, &b) || b.Name != bad {
+		t.Errorf("%v", err)
+	}
+	if left, _ := os.ReadDir(top); len(left) > 0 {
+		t.Errorf("it left %v", left)
+	}
+}
+
+func TestWhyThereIsNoClone(t *testing.T) {
+	for text, want := range map[string]string{
+		"fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output":                                                      ErrFull.Error(),
+		"error: unable to create file a/b.txt: No space left on device\nerror: invalid path 'c'":                                                         ErrFull.Error(),
+		"mkdir x: There is not enough space on the disk.":                                                                                                ErrFull.Error(),
+		"fatal: unable to write file x: Disk quota exceeded":                                                                                             ErrFull.Error(),
+		"error: invalid path 'docs/what?.md'\nerror: invalid path 'nul'\nfatal: unable to checkout working tree\nwarning: Clone succeeded, but checkout": "docs/what?.md",
+		"error: unable to create file a: b/c d.txt: Invalid argument":                                                                                    "a: b/c d.txt",
+		"error: unable to create file long: File name too long":                                                                                          "long",
+		"fatal: cannot create directory at 'a/b': Filename too long":                                                                                     "a/b",
+		"error: unable to create file x: Permission denied":                                                                                              "",
+		"remote: No space left on device\nremote: error: invalid path 'x'\nfatal: early EOF":                                                             "",
+	} {
+		err := &failure{text: text}
+		if got := whyNot(err); want == "" && got != error(err) || want != "" && !strings.HasSuffix(got.Error(), want) {
+			t.Errorf("%s: %v", text, got)
+		}
 	}
 }
 
