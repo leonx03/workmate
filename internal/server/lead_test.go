@@ -630,6 +630,79 @@ func TestTheModelDecidesTheKind(t *testing.T) {
 	}
 }
 
+// withOlder gives the accounts of Claude older models too, as the agent lists them.
+func (n *net) withOlder(pc string) {
+	most, few := []string{"low", "medium", "high", "xhigh", "max"}, []string{"low", "medium", "high", "max"}
+	for _, id := range []string{"c", "d"} {
+		n.look(pc, id, func(a *wire.Account) {
+			a.Models = append(slices.Clone(a.Models), wire.Model{ID: "claude-opus-4-7", Efforts: most, Older: true}, wire.Model{ID: "claude-opus-4-6", Efforts: few, Older: true},
+				wire.Model{ID: "claude-sonnet-4-7", Efforts: most, Older: true}, wire.Model{ID: "claude-haiku-4-5", Older: true})
+		})
+	}
+}
+
+// A person finds the older models under More models, so the one that leads hears of
+// them too: on one line, after the newest.
+func TestALeadSeesTheOlderModels(t *testing.T) {
+	n, pc := leadNet(t)
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	if look, why := n.ask(wire.Lead{Session: boss, Do: "look"}); why != "" || strings.Contains(look.Text, "  - older") {
+		t.Errorf("without older ones: %s %s", look.Text, why)
+	}
+	n.withOlder(pc)
+	look, why := n.ask(wire.Lead{Session: boss, Do: "look"})
+	want := "  - big low/high\n  - small \n  - older, only if the user asks for one: claude-opus-4-7, claude-sonnet-4-7 (low/medium/high/xhigh/max); claude-opus-4-6 (low/medium/high/max); claude-haiku-4-5\n"
+	if why != "" || strings.Count(look.Text, want) != 2 {
+		t.Errorf("%s %s", look.Text, why)
+	}
+}
+
+// An older model starts by the name that the list gives, and a rule of the user
+// for that model counts as for any other.
+func TestALeadStartsAnOlderModel(t *testing.T) {
+	const old = "claude-opus-4-6"
+	for _, x := range []struct {
+		name    string
+		levels  map[string]string // by account, for this model in the folder
+		effort  string
+		account string // or why not
+	}{
+		{name: "with the usual effort", account: "d"},
+		{name: "with an effort that it knows", effort: "max", account: "d"},
+		{name: "with one that only newer ones know", effort: "xhigh", account: "this model does not know that effort"},
+		{name: "never on one account", levels: map[string]string{"d": wire.No}, account: "c"},
+		{name: "one account asks first", levels: map[string]string{"d": wire.Asks}, account: "c"},
+		{name: "every account asks first", levels: map[string]string{"c": wire.Asks, "d": wire.Asks}, account: "d"}, // the app asks before it begins
+		{name: "never", levels: map[string]string{"c": wire.No, "d": wire.No}, account: "no account that may work in that folder"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			n, pc := manySeats(t)
+			n.withOlder(pc)
+			l := n.srv.linkOf(pc)
+			n.srv.mu.Lock()
+			list, own := slices.Clone(l.hello.Rights), map[string]map[string]string{}
+			for id, level := range x.levels {
+				own[id] = map[string]string{old: level}
+			}
+			rights.Find(list, "/w/a").Models = own
+			l.hello.Rights = list
+			n.srv.mu.Unlock()
+			boss := n.begin(pc, "/w/a", "c", "big", wire.Coordinator)
+			was := len(n.srv.store.List())
+			got, why := n.ask(wire.Lead{Session: boss, Do: "start", Model: old, Effort: x.effort, Text: "x"})
+			if why != "" {
+				if !strings.HasPrefix(why, x.account) || len(n.srv.store.List()) != was {
+					t.Errorf("%s, and %d more", why, len(n.srv.store.List())-was)
+				}
+				return
+			}
+			if y := n.started(got); y.Account != x.account || y.Model != old || y.Effort != x.effort {
+				t.Errorf("%+v", y)
+			}
+		})
+	}
+}
+
 // A session that another one starts goes to the account that a person set for
 // the folder, or else for the computer. Where that one cannot do the work
 // without a question it is Automatic, so the one with the most left: d.
