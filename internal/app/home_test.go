@@ -625,7 +625,7 @@ func TestTheWordsOfAnAppAlone(t *testing.T) {
 		_, answered := inWindow(a, "POST", "/api/sessions/s1/answer", map[string]any{"id": "x", "ok": false}, nil)
 		_, proxied := inWindow(a, "GET", "/api/me", nil, nil)
 		for what, text := range map[string]string{"a file": fmt.Sprint(fetched), "leading": fmt.Sprint(led), "a pull request": fmt.Sprint(landed), "the notes": fmt.Sprint(noted),
-			"a session to start": started, "a question that is over": answered, "the page": proxied, "the desktop": a.lonely()} {
+			"a session to start": started, "a question that is over": answered, "the page": proxied, "the desktop": a.lonely(), "a step there": a.unwatched().Error()} {
 			if len(text) < 20 || elsewhere.MatchString(text) != (home == HomeServer) {
 				t.Errorf("%s, %s: %q", home, what, text)
 			}

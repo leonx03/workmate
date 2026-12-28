@@ -332,6 +332,23 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		fail(w, a.SetSees(r.PathValue("id"), q.Model, q.On))
 	})
+	mux.HandleFunc("POST /app/accounts/{id}/aim", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Model string }
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if x, err := a.accountOf(r.PathValue("id")); err != nil || !slices.Contains(x.Sees, q.Model) {
+			fail(w, errNoAim)
+			return
+		}
+		go a.aim(r.PathValue("id"), q.Model) // the window sees at the desktop how it goes
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /app/desk/clicks", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(a.clicks.sums(time.Now()))
+	})
+	mux.HandleFunc("DELETE /app/desk/clicks", func(w http.ResponseWriter, r *http.Request) { fail(w, a.clicks.clear()) })
 	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Session, ID, Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)
