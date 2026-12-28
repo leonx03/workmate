@@ -63,9 +63,10 @@ type step struct {
 	id, tool, text string
 	since          time.Time
 	state          int
-	parent         string // the use of the tool that started the helper it is of
-	helper         string // that helper itself, as a task
-	outer          string // the use of the tool that started the outermost helper around it
+	parent         string   // the use of the tool that started the helper it is of
+	helper         string   // that helper itself, as a task
+	outer          string   // the use of the tool that started the outermost helper around it
+	left           *remains // what it may leave running; that counts once it has ended
 	output
 }
 
@@ -508,18 +509,20 @@ func (r *run) track(ev *wire.Event) {
 	case wire.Tool:
 		var left *remains
 		r.mu.Lock()
-		look := ev.Behind && p.left == nil && r.group != nil
+		look := ev.Behind && r.group != nil
 		r.mu.Unlock()
 		if look { // before the command can begin
 			left = &remains{id: leftName + strings.ToLower(rand.Text()), text: ev.Text, since: time.Now()}
-			left.before, _ = r.programs()
+			if now, ok := r.programs(); ok {
+				left.before = now
+			}
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if p.steps == nil {
 			p.steps = map[string]*step{}
 		}
-		x := &step{id: ev.ID, tool: ev.Tool, text: ev.Text, outer: ev.Parent, since: time.Now()}
+		x := &step{id: ev.ID, tool: ev.Tool, text: ev.Text, outer: ev.Parent, since: time.Now(), left: left}
 		if r.account.Kind == wire.OpenAI {
 			x.state = stepGoes // it asks for some and not for others, and only says so after this
 		}
@@ -529,9 +532,6 @@ func (r *run) track(ev *wire.Event) {
 				t.did(named(ev.Tool, ev.Text))
 			}
 		}
-		if left != nil {
-			p.left = left
-		}
 	case wire.Result:
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -539,12 +539,31 @@ func (r *run) track(ev *wire.Event) {
 			if ev.Parent = x.outer; !wire.Reads(x.tool) {
 				p.finished = append(p.finished, named(x.tool, x.text))
 			}
+			p.leaves(x)
 		}
 		delete(p.steps, ev.ID)
+		if p.left != nil && p.left.before != nil { // now, because the next step has programs of its own
+			go r.lookLeft()
+		}
 	case wire.Text:
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		p.finished = nil
+	}
+}
+
+// leaves keeps what a step that ended may have left running. What an earlier one left
+// goes first: all that is new since then is new since this one too. The caller holds
+// the lock.
+func (p *pausing) leaves(x *step) {
+	switch {
+	case x.left == nil:
+	case p.left == nil || p.left.let:
+		p.left = x.left
+	default: // another one, so that a look that began before this does not count
+		left := *p.left
+		left.looked = time.Time{}
+		p.left = &left
 	}
 }
 
@@ -563,7 +582,11 @@ func (r *run) forget() {
 	p.later, p.finished = nil, nil
 	maps.DeleteFunc(p.tasks, func(_ string, t *task) bool { return !t.behind })
 	maps.DeleteFunc(p.steps, func(_ string, x *step) bool {
-		return r.account.Kind != wire.OpenAI || x.tool != "Command" || x.state != stepGoes
+		over := r.account.Kind != wire.OpenAI || x.tool != "Command" || x.state != stepGoes
+		if over {
+			p.leaves(x)
+		}
+		return over
 	})
 }
 
@@ -612,9 +635,21 @@ func (r *run) long() (out []wire.Step) {
 		}
 	}
 	if p.left != nil && !p.left.let && len(out) == 0 {
-		add(p.left.id, wire.StepBackground, "", "something that this may have left running: "+p.left.text, p.left.since, time.Time{})
+		add(p.left.id, wire.StepBackground, "", "something that this may have left running: "+firstLine(p.left.text), p.left.since, time.Time{})
 	}
 	return out
+}
+
+// firstLine is the first line of a command, for a list.
+func firstLine(text string) string {
+	line, more, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	if short := []rune(line); len(short) > 100 {
+		line, more = string(short[:100]), "x"
+	}
+	if more != "" {
+		line += " …"
+	}
+	return line
 }
 
 // behind reports whether a command of Codex goes on beside the conversation.
@@ -889,11 +924,12 @@ func lookAll(list []*run) {
 	wg.Wait()
 }
 
-// lookLeft looks whether what a command may have left running is still there.
+// lookLeft looks whether what a command may have left running is still there. That
+// command has ended, so without a new program nothing of it runs, whatever else goes on.
 func (r *run) lookLeft() {
 	r.mu.Lock()
 	x := r.pause.left
-	look := x != nil && x.before != nil && r.stdin != nil && len(r.going()) == 0 && time.Since(x.looked) > cmp.Or(r.host.Looks, lookEvery)
+	look := x != nil && x.before != nil && r.stdin != nil && time.Since(x.looked) > cmp.Or(r.host.Looks, lookEvery)
 	if look {
 		x.looked = time.Now()
 	}
@@ -912,7 +948,7 @@ func (r *run) lookLeft() {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.pause.left == x && len(r.going()) == 0 {
+	if r.pause.left == x {
 		r.pause.left = nil
 	}
 }
@@ -1150,7 +1186,11 @@ func (c *codex) onlyThose(list []codexCommand) {
 		return
 	}
 	maps.DeleteFunc(c.r.pause.steps, func(id string, x *step) bool {
-		return x.tool == "Command" && !slices.ContainsFunc(list, func(y codexCommand) bool { return y.Item == id })
+		over := x.tool == "Command" && !slices.ContainsFunc(list, func(y codexCommand) bool { return y.Item == id })
+		if over {
+			c.r.pause.leaves(x)
+		}
+		return over
 	})
 }
 

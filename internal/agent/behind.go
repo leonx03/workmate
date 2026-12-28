@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/leonx03/workmate/internal/kinds"
 )
 
 // What an agent leaves running in the background keeps a turn from going on by
@@ -50,7 +52,8 @@ var (
 	detaches = regexp.MustCompile(`(?i)&|\b(nohup|setsid|disown|daemonize|systemd-run|tmux|start-process|start-job)\b|\bstart\s+/b\b|\bscreen\s+-|\bdocker\b.*\s(-d|--detach)\b`)
 )
 
-// lingers reports whether a command may leave something running after its end.
-func lingers(command string) bool {
-	return detaches.MatchString(joins.ReplaceAllString(command, " "))
+// lingers reports whether a command may leave something running after its end. A
+// text that it surely only writes to a file is no part of that.
+func lingers(command string, power bool) bool {
+	return detaches.MatchString(joins.ReplaceAllString(command, " ")) && !kinds.OnlyWrites(command, power)
 }

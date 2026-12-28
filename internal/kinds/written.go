@@ -45,17 +45,30 @@ var (
 //
 // Where the command begins has to be sure too. If that is not known, Dir is empty.
 func Written(command string, w Where) (rest string, files []string, ok bool) {
+	return withoutTexts(&writing{r: reader{Where: w}, src: command, dirs: []string{w.Dir}})
+}
+
+// OnlyWrites reports whether it is sure that a command does nothing but write
+// texts to files, so that nothing of it can still run after its end. For that it
+// does not matter where the files are, so it does not look at what is there.
+func OnlyWrites(command string, power bool) bool {
+	dir := os.TempDir() // any full path will do
+	_, _, ok := withoutTexts(&writing{r: reader{Where: Where{Power: power, Dir: dir}}, src: command, dirs: []string{dir}, blind: true})
+	return ok
+}
+
+func withoutTexts(x *writing) (rest string, files []string, ok bool) {
 	defer func() { // as in Of
 		if recover() != nil {
 			rest, files, ok = "", nil, false
 		}
 	}()
+	command, w := x.src, x.r.Where
 	if len(command) > 16<<10 || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool {
 		return c < ' ' && c != '\n' && c != '\t' && !(c == '\r' && w.Power) || c == 0x7f
 	}) {
 		return "", nil, false
 	}
-	x := &writing{r: reader{Where: w}, src: command, dirs: []string{w.Dir}}
 	if w.Power {
 		ok = x.power()
 	} else {
@@ -85,6 +98,7 @@ type writing struct {
 	files []string
 	names []string // of the programs in it
 	cut   []said   // what goes from the command, and what comes there
+	blind bool     // it does not look at what is at a place
 
 	line, end int // where the text of the last mark begins, if it is the first of its line, and where it ends
 }
@@ -113,11 +127,13 @@ func (x *writing) writes(p string) bool {
 		if !ok {
 			return false
 		}
-		if !x.r.looks(to) { // so it is not known what is there
-			return false
-		}
-		if st, err := os.Stat(to); err == nil && !st.Mode().IsRegular() {
-			return false
+		if !x.blind {
+			if !x.r.looks(to) { // so it is not known what is there
+				return false
+			}
+			if st, err := os.Stat(to); err == nil && !st.Mode().IsRegular() {
+				return false
+			}
 		}
 		if !slices.Contains(x.files, to) {
 			x.files = append(x.files, to)

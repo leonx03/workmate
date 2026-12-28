@@ -44,13 +44,41 @@ func TestWhatStillRuns(t *testing.T) {
 	}
 }
 
-func TestLingers(t *testing.T) {
-	for _, c := range []string{"sleep 9 &", "a & b", "nohup x", "(x &)", "Start-Process x", "docker run -d redis"} {
-		if !lingers(c) {
+// A text that is only written to a file is no command, so nothing of it still runs.
+func TestATextInAFileDoesNotLinger(t *testing.T) {
+	script := "#!/bin/sh\nserve & x=$!\nnohup watch <a >b &\ndocker run -d redis\n"
+	for _, c := range []string{
+		"cat > run.sh <<'EOF'\n" + script + "EOF",
+		"mkdir -p sub && cat > sub/page.html <<'EOF'\n<b>a & b</b>\nEOF\nls sub",
+		"echo 'serve &' > run.sh",
+	} {
+		if lingers(c, false) {
 			t.Error(c)
 		}
 	}
-	if c := "a && b >&2 2>&1 &> c; npm start"; lingers(c) || lingers(strings.Repeat("x", 9)) {
+	if c := "@'\nStart-Process serve\n'@ | Set-Content notes.txt"; lingers(c, true) || !lingers(c, false) {
+		t.Error(c)
+	}
+	for _, c := range []string{ // it is not sure that this is all
+		"cat > run.sh <<'EOF'\n" + script + "EOF\nsh run.sh",
+		"cat > run.sh <<'EOF' &\n" + script + "EOF",
+		"cat > run.sh <<EOF\n$(serve &)\nEOF",
+		"cat > ls <<'EOF'\n" + script + "EOF\nls",
+		"serve & echo x > a",
+	} {
+		if !lingers(c, false) {
+			t.Error(c)
+		}
+	}
+}
+
+func TestLingers(t *testing.T) {
+	for _, c := range []string{"sleep 9 &", "a & b", "nohup x", "(x &)", "Start-Process x", "docker run -d redis"} {
+		if !lingers(c, false) {
+			t.Error(c)
+		}
+	}
+	if c := "a && b >&2 2>&1 &> c; npm start"; lingers(c, false) || lingers(strings.Repeat("x", 9), false) {
 		t.Error(c)
 	}
 }
