@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -708,8 +709,8 @@ func everIn(ctx context.Context, folder string, commits []byte) ([]held, error) 
 	return out, nil
 }
 
-// still is how long a sending may stand still. How long it takes as a whole
-// depends on the connection. A test makes it shorter.
+// still is how long a sending or a clone may stand still. How long it takes as a
+// whole depends on the connection. A test makes it shorter.
 var still = 5 * time.Minute
 
 // ErrStill says that nothing moved any more.
@@ -722,7 +723,7 @@ type moving struct {
 	text  strings.Builder
 }
 
-var progress = regexp.MustCompile(`^(?:remote: )?(?:[A-Z][a-z]+(?: [a-z]+)*: +\d+(?:%|,|$)|Total \d+ \(delta|Delta compression using )`)
+var progress = regexp.MustCompile(`^(?:remote: )?(?:[A-Z][a-z]+(?: [a-z]+)*: +\d+(?:%|,|$)|Total \d+ \(delta|Delta compression using |Cloning into '.*'\.\.\.$)`)
 
 func (m *moving) Write(b []byte) (int, error) {
 	m.timer.Reset(still)
@@ -743,6 +744,30 @@ func (m *moving) end() {
 	m.line = m.line[:0]
 }
 
+// asLongAs runs a git that tells how far it is, for as long as something moves. With
+// all, what git started ends together with it.
+func asLongAs(ctx context.Context, env []string, dir string, out io.Writer, all bool, args ...string) error {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	told := &moving{timer: time.AfterFunc(still, func() { stop(ErrStill) })}
+	defer told.timer.Stop()
+	c, err := command(ctx, env, dir, args...)
+	if err != nil {
+		return err
+	}
+	if all {
+		whole(c)
+	}
+	c.Stdout, c.Stderr = out, told
+	if err = c.Run(); err == nil {
+		return nil
+	} else if context.Cause(ctx) == ErrStill {
+		return ErrStill
+	}
+	told.end()
+	return failed(told.text.String(), err)
+}
+
 // Send pushes one commit to one branch at an address, and nothing else. It goes
 // from a repository aside, which only reads the commits of the folder. So no
 // setting that somebody wrote in the folder sends it elsewhere, adds a tag or
@@ -753,19 +778,10 @@ func Send(ctx context.Context, folder, temp, url, commit, branch, token string) 
 		return err
 	}
 	defer done()
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	told, out := &moving{timer: time.AfterFunc(still, func() { stop(ErrStill) })}, &strings.Builder{}
-	defer told.timer.Stop()
-	err = start(ctx, append(a.env, "GIT_NO_LAZY_FETCH=1"), a.dir, nil, out, told, "push", "--progress", "--porcelain", "--no-follow-tags", "--no-signed", "--no-verify", "--recurse-submodules=no",
+	out := &strings.Builder{}
+	err = asLongAs(ctx, append(a.env, "GIT_NO_LAZY_FETCH=1"), a.dir, out, false, "push", "--progress", "--porcelain", "--no-follow-tags", "--no-signed", "--no-verify", "--recurse-submodules=no",
 		"--", url, commit+":refs/heads/"+branch)
-	if err == nil {
-		return nil
-	} else if context.Cause(ctx) == ErrStill {
-		return ErrStill
-	}
-	told.end()
-	if err = failed(told.text.String(), err); out.Len() > 0 {
+	if err != nil && err != ErrStill && out.Len() > 0 {
 		err = errors.New(err.Error() + "\n" + strings.TrimSpace(out.String())) // why GitHub refused it is there
 	}
 	return err
