@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/desk"
@@ -24,8 +25,10 @@ import (
 
 const (
 	mostSteps = 10 // in one call
-	mostText  = 4000
-	mostWait  = 5 * time.Second
+	// Characters in one step. DeskDive ends a step after 60 seconds. It waits 15 ms
+	// between characters, and up to 32 where the clock of Windows is coarse.
+	mostText = 1500
+	mostWait = 5 * time.Second
 )
 
 var (
@@ -186,7 +189,7 @@ var deskTool = agent.Tool{Name: "use_desktop", Pictures: true, Say: sayDesk,
 			"button":  map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "description": "For click; left if you leave it out."},
 			"count":   map[string]any{"type": "integer", "minimum": 1, "maximum": 3, "description": "For click: 2 is a double click."},
 			"down":    map[string]any{"type": "integer", "minimum": -20, "maximum": 20, "description": "For scroll: how many notches down; below zero is up."},
-			"text":    map[string]any{"type": "string", "description": "For type."},
+			"text":    map[string]any{"type": "string", "description": fmt.Sprintf("For type: at most %d characters. Give a longer text in several steps.", mostText)},
 			"keys":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For key: those that go down together, such as [\"ctrl\", \"s\"]."},
 			"seconds": map[string]any{"type": "number", "description": "For wait, at most 5."},
 			"about":   map[string]any{"type": "string", "description": "What this step does, in a few words for the user."},
@@ -256,8 +259,11 @@ func (s deskStep) check() error {
 			return errors.New("a scroll goes 1 to 20 notches down, or up below zero")
 		}
 	case desk.Type:
-		if s.Text == "" || len(s.Text) > mostText {
-			return fmt.Errorf("give between 1 and %d bytes of text", mostText)
+		if s.Text == "" {
+			return errors.New("give a text to type")
+		}
+		if n := utf8.RuneCountInString(s.Text); n > mostText {
+			return fmt.Errorf("a text has at most %d characters, and this one has %d. Give it in several steps", mostText, n)
 		}
 	case desk.Key:
 		return desk.Chord(s.Keys)
@@ -1037,12 +1043,14 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 	for i, s := range steps {
 		err := a.deskStep(ctx, t, x, s)
 		if h := (*desk.Halt)(nil); errors.As(err, &h) || ctx.Err() != nil {
-			return a.halted(ctx, t, x, err, said(""))
+			if errors.Is(err, errHalfway) {
+				why = fell(i+1, err)
+			}
+			return a.halted(ctx, t, x, err, said(why))
 		}
 		if err != nil {
-			why = fmt.Sprintf("Step %d was not done: %v.", i+1, err)
-			if errors.Is(err, errHalfway) {
-				why = fmt.Sprintf("Step %d was done in part: %v.", i+1, err)
+			why = fell(i+1, err)
+			if errors.Is(err, errCut) {
 				a.dropTask(t) // it was killed; that is how typing stops at once
 				if x, ctx, err = a.again(t); err != nil {
 					return no("%s", said(why+" "+err.Error()))
@@ -1062,6 +1070,17 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 		return a.halted(ctx, t, x, err, said(why))
 	}
 	return a.pictured(t, p, said(why))
+}
+
+// fell tells the model what became of a step that went wrong.
+func fell(step int, err error) string {
+	switch {
+	case errors.Is(err, errCut):
+		return fmt.Sprintf("Step %d was done in part: %v.", step, err)
+	case errors.Is(err, errHalfway):
+		return fmt.Sprintf("Step %d stopped before its end: %v.", step, err)
+	}
+	return fmt.Sprintf("Step %d was not done: %v.", step, err)
 }
 
 // stillMay looks at all of it again, because a right can go while an agent
@@ -1092,11 +1111,13 @@ func (a *App) again(t *task) (DeskDriver, context.Context, error) {
 var (
 	errAlone   = errors.New("there was no connection with the server, so nobody could watch or stop it")
 	errHalfway = errors.New("something of the text can be there; look before you type the rest")
+	errCut     = fmt.Errorf("so the typing stopped; %w", errHalfway) // by Workmate, which ended DeskDive for it
 )
 
 // typed lets DeskDive type a text in one go, so that it can judge all of it, and
 // keeps an eye on the window that gets it. What else comes to the front, or the
-// end of the connection, ends it at once.
+// end of the connection, ends it at once. If it goes wrong, the model hears that
+// a part can be there, unless it is certain that nothing was typed.
 func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) error {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -1110,11 +1131,11 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 			case <-time.After(deskEye):
 			}
 			if w, err := a.opt.Desk.Front(); err != nil || !w.Of(t.program) && !w.Program.Itself() {
-				stop(fmt.Errorf("another window came to the front, so the typing stopped; %w", errHalfway))
+				stop(fmt.Errorf("another window came to the front, %w", errCut))
 				return
 			}
 			if a.alone(t) {
-				stop(fmt.Errorf("the connection with the server broke, so the typing stopped; %w", errHalfway))
+				stop(fmt.Errorf("the connection with the server broke, %w", errCut))
 				return
 			}
 		}
@@ -1122,8 +1143,11 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 	err := x.Do(ctx, do)
 	close(over)
 	<-seen
-	if cut := context.Cause(ctx); errors.Is(cut, errHalfway) {
+	if cut := context.Cause(ctx); errors.Is(cut, errCut) {
 		return cut // also if all of it was typed: DeskDive is gone
+	}
+	if err != nil && !desk.Untouched(err) {
+		return fmt.Errorf("%w; %w", err, errHalfway)
 	}
 	return err
 }
