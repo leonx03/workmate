@@ -3,6 +3,7 @@
 package git
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -17,3 +18,7 @@ func whole(c *exec.Cmd) {
 
 // onDisk reports whether a file is on a disk of this computer, by its name.
 func onDisk(string) bool { return true }
+
+// move gives a folder another name, and writes over nothing. Here a folder never
+// takes the place of a file or a link.
+func move(from, to string) error { return os.Rename(from, to) }

@@ -71,22 +71,29 @@ func feedWith(ctx context.Context, env []string, dir string, in io.Reader, out i
 }
 
 func start(ctx context.Context, env []string, dir string, in io.Reader, out, problem io.Writer, args ...string) error {
-	path, err := exec.LookPath("git")
+	c, err := command(ctx, env, dir, args...)
 	if err != nil {
-		return errNoGit
+		return err
 	}
-	if onlyByName(ctx, path) {
-		if env, err = offByName(ctx, path, dir, env); err != nil {
-			return err
-		}
-	}
-	c := command(ctx, path, dir, env, append(slices.Clone(safe), args...)...)
 	c.Stdin, c.Stdout, c.Stderr = in, out, problem
 	return c.Run()
 }
 
-// command is git as start runs it, without what keeps programs from running.
-func command(ctx context.Context, path, dir string, env []string, args ...string) *exec.Cmd {
+func command(ctx context.Context, env []string, dir string, args ...string) (*exec.Cmd, error) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return nil, errNoGit
+	}
+	if onlyByName(ctx, path) {
+		if env, err = offByName(ctx, path, dir, env); err != nil {
+			return nil, err
+		}
+	}
+	return bare(ctx, path, dir, env, append(slices.Clone(safe), args...)...), nil
+}
+
+// bare is git as command makes it, without what keeps programs from running.
+func bare(ctx context.Context, path, dir string, env []string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, path, append([]string{"-C", dir}, args...)...)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
@@ -128,7 +135,7 @@ func onlyByName(ctx context.Context, path string) bool {
 	if known, ok := versions.Load(key); ok {
 		return known.(bool)
 	}
-	said, err := command(ctx, path, ".", nil, "version").Output()
+	said, err := bare(ctx, path, ".", nil, "version").Output()
 	if err != nil {
 		return true
 	}
@@ -139,7 +146,7 @@ func onlyByName(ctx context.Context, path string) bool {
 
 // offByName switches off each hook that the settings name.
 func offByName(ctx context.Context, path, dir string, env []string) ([]string, error) {
-	list, err := command(ctx, path, dir, env, "config", "--null", "--name-only", "--get-regexp", `^hook\.`).Output()
+	list, err := bare(ctx, path, dir, env, "config", "--null", "--name-only", "--get-regexp", `^hook\.`).Output()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 && ctx.Err() == nil {
 		return env, nil // there are none
 	} else if err != nil {
