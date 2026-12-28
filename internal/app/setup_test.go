@@ -644,3 +644,102 @@ func TestOnlyTheseModelsSeesWhoJustCame(t *testing.T) {
 		})
 	}
 }
+
+// manyFolders links a home folder, which is a wide one, with some folders in it that each
+// have rules of their own. All accounts may work everywhere.
+func manyFolders(t *testing.T, how string, accounts int) (a *App, home string, ids []string) {
+	t.Helper()
+	a, home = newApp(t)
+	folder(t, home, ".ssh")
+	list := []agent.Account{}
+	for i := range accounts {
+		id := string(rune('a' + i))
+		list, ids = append(list, agent.Account{ID: id, Name: "Seat " + id, Kind: wire.Claude}), append(ids, id)
+	}
+	a.keep(func(c *Config) { c.Accounts = list })
+	twoModels(a, ids...)
+	all := []wire.Change{}
+	for _, path := range []string{home, folder(t, home, "one"), folder(t, home, "two"), folder(t, home, "two", "deep")} {
+		if err := a.LinkFolder(path); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			all = append(all, wire.Change{Folder: path, Account: id, What: wire.Who, To: wire.Yes})
+		}
+	}
+	mode(t, a, how)
+	let(t, a, all...)
+	if !a.wide(home) || a.wide(filepath.Join(home, "one")) {
+		t.Fatal("the folders are not as this test needs them")
+	}
+	return a, home, ids
+}
+
+// Many changes in one go look at the disk once for each folder. That gives the same as one
+// by one, where each looks for itself.
+func TestManyChangesAtOnceGiveTheSame(t *testing.T) {
+	for _, how := range []string{wire.ModeAuto, wire.ModeSandbox, wire.ModeAsk} {
+		t.Run(how, func(t *testing.T) {
+			a, home, ids := manyFolders(t, how, 3)
+			one, two := filepath.Join(home, "one"), filepath.Join(home, "two")
+			picks := map[string][]string{"a": {"big-1"}, "b": {"big-1", "small-1"}}
+			start := a.Config().Folders
+			in, err := rights.ChooseInside(start, home, ids, picks, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := rights.Choose(start, home, ids, picks, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sets := []struct {
+				name    string
+				changes []wire.Change
+			}{
+				{"only these models", append(in, out...)},
+				{"rules that go and come", []wire.Change{
+					{Folder: one, What: wire.Rules}, {Folder: home, Account: "a", What: wire.Run, To: wire.No}, {Folder: home, Account: "a", What: wire.Run},
+					{Folder: home, Account: "c", What: wire.Who, To: wire.No}, {Folder: two, Account: "c", What: wire.Who, To: wire.Yes}, {Folder: home, Account: "c", What: wire.Who, To: wire.Asks},
+					{Folder: two, What: wire.Link, To: wire.No}, {Folder: folder(t, home, "new"), What: wire.Link, To: wire.Yes}, {Folder: two, What: wire.Link, To: wire.Yes},
+				}},
+			}
+			for _, set := range sets {
+				a.keep(func(c *Config) { c.Folders = start })
+				now, text, wider, err := a.planned(set.changes, true)
+				if err != nil {
+					t.Fatalf("%s: %v", set.name, err)
+				}
+				more := false
+				for _, c := range set.changes {
+					next, _, w, err := a.planned([]wire.Change{c}, true)
+					if err != nil {
+						t.Fatalf("%s: %+v: %v", set.name, c, err)
+					}
+					more = more || w
+					a.keep(func(c *Config) { c.Folders = next })
+				}
+				if last := a.Config().Folders; !rights.Same(now, last) || wider != more {
+					t.Errorf("%s: more is %v and %v:\n%+v\n%+v", set.name, wider, more, now, last)
+				}
+				if want := rights.Describe(start, now, a.accountName); len(want) == 0 || !slices.Equal(text[:len(want)], want) {
+					t.Errorf("%s: it says %q, and not %q", set.name, text, want)
+				}
+			}
+		})
+	}
+}
+
+// How often a choice looks at the disk goes by the number of folders, and not by that of
+// the changes: each account and each folder inside gives some more of those.
+func TestAChoiceOfModelsLooksOncePerFolder(t *testing.T) {
+	for _, how := range []string{wire.ModeAuto, wire.ModeSandbox, wire.ModeAsk} {
+		for _, accounts := range []int{1, 6} {
+			a, home, _ := manyFolders(t, how, accounts)
+			was := a.widths.Load()
+			onlyModels(t, a, map[string]any{"folder": home, "picks": map[string][]string{"a": {"big-1"}}, "inside": true})
+			if n := a.widths.Load() - was; n > int64(len(a.Config().Folders)) {
+				t.Errorf("%s, %d accounts: %d looks for %d folders", how, accounts, n, len(a.Config().Folders))
+			}
+		}
+	}
+}

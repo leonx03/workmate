@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
@@ -128,6 +129,7 @@ type App struct {
 	lands   landings
 	homes   homes
 	tries   tries
+	widths  atomic.Int64 // how often wide looked at the disk, for tests
 }
 
 // States of the connection.
