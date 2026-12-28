@@ -19,13 +19,15 @@ const (
 )
 
 // endsMain says why a request that deletes a branch asks: it is the main branch of
-// a repository of the session, or git did not say which one that is. It is nothing
-// for any other request.
+// a repository of the session, as origin says it or a remote that leads to the
+// repository of the request, or git did not say which one that is. It is nothing for
+// any other request.
 func (a *App) endsMain(r *http.Request, w work) (why string) {
-	_, branch, ok := strings.Cut(r.URL.Path, "/git/refs/heads/")
+	repo, branch, ok := strings.Cut(r.URL.Path, "/git/refs/heads/")
 	if !ok || r.Method != http.MethodDelete {
 		return ""
 	}
+	repo = strings.TrimPrefix(repo, "/repos/")
 	dirs := []string{w.Folder}
 	for _, x := range w.Copies {
 		dirs = append(dirs, x.Clone)
@@ -36,6 +38,18 @@ func (a *App) endsMain(r *http.Request, w work) (why string) {
 		// it says nothing about other branches, but the usual names still count.
 		if err != nil && i == 0 && len(w.Copies) > 0 && git.Outside(r.Context(), dir) {
 			names, err = []string{"main", "master"}, nil
+		} else if remotes, err2 := git.RemotesTo(r.Context(), dir, repo); err2 != nil {
+			why = whyMaybe
+		} else {
+			for _, x := range remotes { // each can have a main branch of its own
+				if x == "origin" {
+					continue
+				}
+				more, err := git.MainAt(r.Context(), dir, x)
+				if names = append(names, more...); err != nil {
+					why = whyMaybe
+				}
+			}
 		}
 		if slices.ContainsFunc(names, func(m string) bool { return strings.EqualFold(m, branch) }) {
 			return whyMain
