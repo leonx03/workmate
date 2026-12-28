@@ -201,6 +201,21 @@ func TestWhatIsPressedIsKeptUntilTheAppHasIt(t *testing.T) {
 	}
 }
 
+// TestAStopAfterTheEndIsForWhatThereIsNow: the page can still show the use before, while
+// the next one has begun.
+func TestAStopAfterTheEndIsForWhatThereIsNow(t *testing.T) {
+	p := newPressing(t)
+	next := p.line(wire.Hello{Presses: true})
+	next()
+	for _, state := range []string{wire.DeskOver, wire.DeskEnded} {
+		p.shows(wire.Desktop{State: state, Run: 5})
+		p.press(wire.DeskStop)
+		if c := next(); c.Text != wire.DeskStop || c.About != 0 || c.ID != "" {
+			t.Errorf("%s: %+v", state, c)
+		}
+	}
+}
+
 // TestAnOlderAppGetsAPressOnce: it does not know what that is about, so a second time
 // could stop something newer.
 func TestAnOlderAppGetsAPressOnce(t *testing.T) {

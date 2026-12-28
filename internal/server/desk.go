@@ -96,14 +96,22 @@ func (s *Server) pressIs(session, id string, late bool) {
 // unheard is the word about this that the app should have by now. It is for who holds
 // the lock.
 func (d *desktops) unheard(session string, now wire.Desktop) string {
-	x, about := d.pressed[session], now.Wait
-	if x.Text == wire.DeskStop && now.State != wire.DeskOver && now.State != wire.DeskEnded {
-		about = now.Run
-	}
-	if x.late && x.About == about {
+	if x := d.pressed[session]; x.late && x.About == about(now, x.Text) {
 		return x.Text
 	}
 	return ""
+}
+
+// about is the number of what a word is for: a Stop for this use, and another one for the
+// wait. There is none once the use is over, because the next one can have begun already.
+func about(now wire.Desktop, word string) int64 {
+	switch {
+	case word != wire.DeskStop:
+		return now.Wait
+	case now.State == wire.DeskOver || now.State == wire.DeskEnded:
+		return 0
+	}
+	return now.Run
 }
 
 // waited is a desktop that waited for a person, and the step at which that began.
@@ -363,12 +371,7 @@ func (s *Server) deskWord(w http.ResponseWriter, r *http.Request, c caller) {
 		off(w)
 		return
 	}
-	now := s.desks.list()[sum.ID]
-	about := now.Wait
-	if q.Do == wire.DeskStop {
-		about = now.Run
-	}
-	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about})
+	s.press(l, wire.Command{Type: wire.UseDesk, Session: sum.ID, Text: q.Do, About: about(s.desks.list()[sum.ID], q.Do)})
 	w.WriteHeader(http.StatusNoContent)
 }
 

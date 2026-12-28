@@ -226,7 +226,8 @@ func (l *lined) key(n int) chan agent.Reply {
 	return l.uses(map[string]any{"do": "act", "steps": slices.Repeat([]map[string]any{{"do": "key", "keys": []string{"a"}}}, n)})
 }
 
-// starts begins a task, with a yes from the phone, and waits until a mark came.
+// starts begins a task, with a yes from the phone, and waits until the page knows and a
+// mark came.
 func (l *lined) starts() *task {
 	l.t.Helper()
 	out := l.uses(map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
@@ -250,6 +251,7 @@ func (l *lined) starts() *task {
 		l.t.Fatal(r.Text)
 	}
 	l.task = l.app.desks.of(l.id)
+	soon(l.t, "the page knows", func() bool { return l.page().Run == l.task.run })
 	l.proven()
 	return l.task
 }
