@@ -255,9 +255,13 @@ func TestAComputerWithAServerNoticesNothing(t *testing.T) {
 	}
 	stop := goes(t, a)
 	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
-	var status struct{ Server string }
-	if inWindow(a, "GET", "/app/status", nil, &status); status.Server != "box" {
-		t.Errorf("the page has the server %q", status.Server)
+	if got := pageHas(a); got["server"] != "box" || got["home"] != HomeServer || got["again"] != false || got["data"] != nil || got["lacks"] != nil {
+		t.Errorf("the page has %v", got)
+	}
+	for _, to := range []string{HomeAsk, HomeHere} {
+		if code, _ := inWindow(a, "POST", "/app/home", map[string]string{"home": to}, nil); code != 400 || a.Config().Home != HomeServer {
+			t.Errorf("to %s gives %d, and it is %s", to, code, a.Config().Home)
+		}
 	}
 	if code, _ := inWindow(a, "GET", "/api/me", nil, nil); code != 200 {
 		t.Errorf("the page gets %d", code)
@@ -277,6 +281,143 @@ func TestAComputerWithAServerNoticesNothing(t *testing.T) {
 	}
 	if _, err := os.Lstat(a.dataDir()); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("there is a folder for a server here: %v", err)
+	}
+}
+
+// pageHas is what the page gets to know of the app.
+func pageHas(a *App) (x map[string]any) { inWindow(a, "GET", "/app/status", nil, &x); return x }
+
+// Nobody can choose something with a program that does not ask: a new computer is then as
+// it was before there was a choice.
+func TestAProgramThatDoesNotAsk(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{})
+	if got := pageHas(a); got["home"] != HomeServer || got["again"] != false || got["server"] != "workmate" || got["data"] != nil || got["lacks"] != nil {
+		t.Errorf("the page has %v", got)
+	}
+	unknown, _ := inWindow(a, "POST", "/app/no-such-thing", map[string]string{}, nil)
+	for path, body := range map[string]map[string]string{"/app/home": {"home": HomeHere}, "/app/install": {"program": "claude"}} {
+		if code, _ := inWindow(a, "POST", path, body, nil); code != unknown || code < 400 {
+			t.Errorf("%s gives %d, and what does not exist %d", path, code, unknown)
+		}
+	}
+	if a.Config().Home != HomeServer {
+		t.Errorf("it is %s", a.Config().Home)
+	}
+}
+
+// The first start through the window, from the question to a server and back.
+func TestTheFirstStart(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{Ask: true})
+	is := func(when, home string, again bool) map[string]any {
+		t.Helper()
+		got := pageHas(a)
+		if got["home"] != home || got["again"] != again || got["login"] != false {
+			t.Errorf("%s: the page has home %v, again %v, login %v", when, got["home"], got["again"], got["login"])
+		}
+		if here := home == HomeHere; (got["data"] != nil) != here || (got["lacks"] != nil) != here {
+			t.Errorf("%s: the page has %v and %v", when, got["data"], got["lacks"])
+		}
+		return got
+	}
+	press := func(home, name string, want int) string {
+		t.Helper()
+		code, why := inWindow(a, "POST", "/app/home", map[string]string{"home": home, "name": name}, nil)
+		if code != want {
+			t.Fatalf("%s %q gives %d: %s", home, name, code, why)
+		}
+		return why
+	}
+	is("at first", HomeAsk, true)
+	press("elsewhere", "", 400)
+	if why := press(HomeServer, "box/x", 400); !strings.Contains(why, "not a server name") {
+		t.Error(why)
+	}
+	press(HomeServer, "box", 204)
+	if got := is("with a server that never let it in", HomeServer, true); got["server"] != "box" {
+		t.Errorf("the server is %v", got["server"])
+	}
+	a.setLink(Linked) // and it did not say its last narrowing yet
+	is("just let in", HomeServer, false)
+	press(HomeAsk, "", 400)
+	a.setLink(Connecting)
+	press(HomeAsk, "", 204)
+	press(HomeHere, "", 204)
+	is("before the data is open", HomeHere, false)
+	goes(t, a)
+	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
+	got := is("with nothing in it", HomeHere, true)
+	if got["data"] != filepath.Join(a.opt.Dir, "server") || !reflect.DeepEqual(got["lacks"], []any{"claude", "codex"}) {
+		t.Errorf("the page has %v and %v", got["data"], got["lacks"])
+	}
+	talksHere(t, a)
+	is("with a session", HomeHere, false)
+	for _, to := range []string{HomeAsk, HomeServer} {
+		if why := press(to, "box", 400); !strings.Contains(why, "there is work on this computer") {
+			t.Errorf("to %s: %s", to, why)
+		}
+	}
+}
+
+// The page of the maker opens, and never an address that the page gives.
+func TestHowToInstall(t *testing.T) {
+	a := aloneIn(t, t.TempDir(), Options{Ask: true})
+	var opened []string
+	window := a.Window(Desktop{LoginURL: func() string { return "" }, Open: func(url string) { opened = append(opened, url) }})
+	for _, x := range []struct {
+		program string
+		code    int
+	}{{"claude", 204}, {"codex", 204}, {"https://example.com", 400}, {"", 400}} {
+		w := httptest.NewRecorder()
+		window.ServeHTTP(w, httptest.NewRequest("POST", "/app/install", strings.NewReader(`{"program":`+quoted(x.program)+`}`)))
+		if w.Code != x.code {
+			t.Errorf("%q gives %d", x.program, w.Code)
+		}
+	}
+	if !slices.Equal(opened, []string{installs["claude"], installs["codex"]}) {
+		t.Errorf("it opened %q", opened)
+	}
+}
+
+// No choice puts older or empty data over what is there.
+func TestAChoiceChangesNoData(t *testing.T) {
+	dir := t.TempDir()
+	a := aloneIn(t, dir, Options{Ask: true})
+	a.SetHome(HomeHere, "")
+	stop := goes(t, a)
+	eventually(t, "it is linked", func() bool { return a.LinkState() == Linked })
+	id := talksHere(t, a)
+	stop()
+	files := func() map[string]string {
+		out := map[string]string{}
+		filepath.WalkDir(a.dataDir(), func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && d.Name() != "lock" {
+				b, _ := os.ReadFile(path)
+				out[path] = string(b)
+			}
+			return err
+		})
+		return out
+	}
+	was := files()
+	if len(was) == 0 {
+		t.Fatal("there is no data")
+	}
+	// Somebody goes on with a server that never let it in, as after the settings were lost.
+	a = aloneIn(t, dir, Options{Ask: true})
+	a.keep(func(c *Config) { c.Home, c.Cut, c.Pending = HomeServer, nil, nil })
+	for _, to := range []string{HomeAsk, HomeServer, HomeAsk, HomeHere} {
+		if code, why := inWindow(a, "POST", "/app/home", map[string]string{"home": to, "name": "box"}, nil); code != 204 {
+			t.Fatalf("to %s: %d %s", to, code, why)
+		}
+		if now := files(); !reflect.DeepEqual(was, now) {
+			t.Fatalf("to %s: the data is not what it was", to)
+		}
+	}
+	goes(t, a)
+	eventually(t, "it is linked again", func() bool { return a.LinkState() == Linked })
+	var got struct{ Events []wire.Event }
+	if inWindow(a, "GET", "/api/sessions/"+id+"/events", nil, &got); len(got.Events) == 0 || got.Events[0].Text != "hello" {
+		t.Errorf("the session has %+v", got.Events)
 	}
 }
 
@@ -416,6 +557,11 @@ func TestWhenTheChoiceCanChange(t *testing.T) {
 	if err := a.SetServer("box"); err != nil || a.Config().Server != "box" || a.Config().Cut == nil {
 		t.Errorf("the same in Settings: %v", err)
 	}
+	a.guard(1) // also with a server the choice is not for who has the mouse
+	if code, _ := inWindow(a, "POST", "/app/home", map[string]string{"home": HomeServer, "name": "third"}, nil); code != 403 || a.Config().Server != "box" {
+		t.Errorf("with the mouse: %d, %s", code, a.Config().Server)
+	}
+	a.guard(-1)
 	older := aloneIn(t, t.TempDir(), Options{})
 	if older.SetHome(HomeAsk, "") == nil {
 		t.Error("a program that cannot ask waits for an answer")
@@ -493,8 +639,19 @@ func TestTheWindowIsNoPersonWhileAnAgentHasTheMouse(t *testing.T) {
 	if inWindow(a, "GET", "/api/me", nil, &me); me.MayApprove || me.Window {
 		t.Errorf("with the mouse: %+v", me)
 	}
-	if code, _ := inWindow(a, "DELETE", "/api/sessions/"+id, nil, nil); code != 403 {
-		t.Errorf("with the mouse it deletes: %d", code)
+	if code, why := inWindow(a, "DELETE", "/api/sessions/"+id, nil, nil); code != 403 || why != whyGuarded {
+		t.Errorf("with the mouse it deletes: %d %s", code, why)
+	}
+	if code, _ := inWindow(a, "DELETE", "/api/files/x", nil, nil); code != 403 {
+		t.Errorf("with the mouse it deletes a file: %d", code)
+	}
+	for _, to := range []string{HomeAsk, HomeServer, HomeHere} {
+		if code, why := inWindow(a, "POST", "/app/home", map[string]string{"home": to, "name": "box"}, nil); code != 403 || strings.TrimSpace(why) != whyGuarded {
+			t.Errorf("with the mouse it chooses %s: %d %s", to, code, why)
+		}
+	}
+	if a.Config().Home != HomeHere {
+		t.Errorf("the choice is %s", a.Config().Home)
 	}
 	if files, _ := filepath.Glob(filepath.Join(a.dataDir(), "sessions", id+".jsonl")); len(files) != 1 {
 		t.Error("the session is gone")

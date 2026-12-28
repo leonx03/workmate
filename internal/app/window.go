@@ -35,6 +35,12 @@ type Desktop struct {
 	Open       func(url string) // in the browser
 }
 
+// installs are the pages that tell how to install the program of an agent.
+var installs = map[string]string{
+	"claude": "https://code.claude.com/docs/en/setup",
+	"codex":  "https://developers.openai.com/codex/cli",
+}
+
 var goodRepo = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 
 var answerPath = regexp.MustCompile(`^/api/sessions/([a-z0-9]+)/answer$`)
@@ -61,7 +67,11 @@ func (a *App) Window(d Desktop) http.Handler {
 		},
 		Transport: trips(a.fromWindow),
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "the server cannot be reached", http.StatusBadGateway)
+			why := "the server cannot be reached"
+			if a.Config().Home == HomeHere {
+				why = "Workmate cannot reach its data on this computer now"
+			}
+			http.Error(w, why, http.StatusBadGateway)
 		},
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +90,7 @@ func (a *App) Window(d Desktop) http.Handler {
 				return
 			}
 			if q.OK && a.guarded() {
-				http.Error(w, "a session uses this computer now and could press this itself; approve it on another device", http.StatusForbidden)
+				http.Error(w, a.guardedText("approve it on another device"), http.StatusForbidden)
 				return
 			}
 			if q.Keep == "" && a.farWindow(r.Context(), m[1], q.ID, q.OK) {
@@ -121,9 +131,32 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
-			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())})
+		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
+			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
+		a.homeState(out)
+		json.NewEncoder(w).Encode(out)
 	})
+	if a.opt.Ask { // else nobody can choose, and all is as before there was a choice
+		mux.HandleFunc("POST /app/home", func(w http.ResponseWriter, r *http.Request) {
+			var q struct{ Home, Name string }
+			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+				http.Error(w, "unreadable request", http.StatusBadRequest)
+				return
+			}
+			fail(w, a.SetHome(q.Home, q.Name))
+		})
+		mux.HandleFunc("POST /app/install", func(w http.ResponseWriter, r *http.Request) {
+			var q struct{ Program string }
+			json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q)
+			page := installs[q.Program]
+			if page == "" {
+				http.Error(w, "unknown program", http.StatusBadRequest)
+				return
+			}
+			d.Open(page)
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			agent.Account
@@ -508,7 +541,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		// Whoever has the mouse of this computer could be an agent. Only these
 		// go on then; each of them takes something away or changes nothing.
 		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/desk/stop", "/app/live"}, r.URL.Path) {
-			http.Error(w, "a session uses this computer now and could press this itself; stop it first, or do this on another device", http.StatusForbidden)
+			http.Error(w, a.guardedText("stop it first, or do this on another device"), http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
