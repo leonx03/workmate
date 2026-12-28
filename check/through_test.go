@@ -301,8 +301,8 @@ var codexParts = map[string]part{
 	"behind": func(x *through, _ func() time.Duration) {
 		x.say("behind: sleep 14; echo late") // Codex itself waits up to ten seconds for it
 		x.wait(wire.Done)
-		if ev := x.wait(wire.Result); !strings.Contains(ev.Text, "late") { // no turn begins for it
-			x.t.Errorf("what goes on after the turn ended with %q", ev.Text)
+		// No turn begins for it. A command that was stopped earlier can end just before it.
+		for !strings.Contains(x.wait(wire.Result).Text, "late") {
 		}
 	},
 }
