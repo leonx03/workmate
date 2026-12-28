@@ -675,13 +675,22 @@ func TestNobodyReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.Close()
-	time.Sleep(time.Second)
-	first, _ := memoryOf(t, pid)
-	time.Sleep(time.Second)
-	second, _ := memoryOf(t, pid)
-	t.Logf("while nobody reads, the holder has %d MB, and a second later %d MB", first>>20, second>>20)
-	if second > 60<<20 || second > first+(4<<20) {
-		t.Error("it keeps too much")
+	// It fills up to its limit first, and on a slow computer that takes a while.
+	last, _ := memoryOf(t, pid)
+	for end := time.Now().Add(20 * time.Second); ; {
+		time.Sleep(time.Second)
+		now, _ := memoryOf(t, pid)
+		t.Logf("while nobody reads, the holder has %d MB, and a second later %d MB", last>>20, now>>20)
+		if now > 60<<20 {
+			t.Fatal("it keeps too much")
+		}
+		if max(now, last)-min(now, last) < 4<<20 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("what it keeps does not come to rest")
+		}
+		last = now
 	}
 	k = s.links(t)
 	h, a, err := takes(k, k.Held[0])
