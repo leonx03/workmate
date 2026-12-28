@@ -72,6 +72,7 @@ type Swapped struct {
 	Same  bool   // the new one has exactly the state of the old one
 	Ahead int64  // bytes that the old one had read and not handled
 	Took  time.Duration
+	First string // what was in the way when it began to wait, if anything was
 }
 
 // Swap gives a session from one app to another, and lets nobody read for a while in
@@ -81,6 +82,11 @@ func (x *Relay) Swap(from, to *Host, session string, accounts []Account, wait, u
 	if r == nil {
 		return Swapped{Why: notThere}, nil
 	}
+	r.work.Lock()
+	r.mu.Lock()
+	s.First = r.quiet()
+	r.mu.Unlock()
+	r.work.Unlock()
 	began := time.Now()
 	p, why := r.letGo(wait)
 	if s.Took = time.Since(began); why != "" {

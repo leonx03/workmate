@@ -358,6 +358,7 @@ type count struct {
 	tries, no            int // with a session at work
 	ahead                int64
 	longest              time.Duration
+	first                string // what that one waited for
 	why                  map[string]int
 }
 
@@ -377,7 +378,10 @@ func (c *count) add(s agent.Swapped, works bool) {
 	if c.swaps++; works {
 		c.works++
 	}
-	c.ahead, c.longest = c.ahead+min(s.Ahead, 1), max(c.longest, s.Took)
+	c.ahead += min(s.Ahead, 1)
+	if s.Took > c.longest {
+		c.longest, c.first = s.Took, s.First
+	}
 	if !s.Same {
 		c.unlike++
 	}
@@ -443,7 +447,7 @@ func TestThrough(t *testing.T) {
 		t.Errorf("%d times the new app had another state than the old one", c.unlike)
 	}
 	list, _ := os.ReadDir(dir)
-	t.Logf("swaps done: %d, of which %d with a session at work and %d with lines that were read and not handled; the longest wait for one was %v", c.swaps, c.works, c.ahead, c.longest.Round(time.Millisecond))
+	t.Logf("swaps done: %d, of which %d with a session at work and %d with lines that were read and not handled; the longest wait for one was %v (%s)", c.swaps, c.works, c.ahead, c.longest.Round(time.Millisecond), c.first)
 	t.Logf("differences: %d in the state right after a swap, %d of %d conversations", c.unlike, unlike, len(list))
 	t.Logf("not quiet within 15 seconds: %d of %d tries with a session at work %v", c.no, c.tries, c.why)
 	if c.works < most {
