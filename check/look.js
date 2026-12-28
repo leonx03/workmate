@@ -783,6 +783,22 @@ const local = d => { for (const l of new Set([d.app.folders, d.state.computers[0
 const fromGit = async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await p.locator('.found').waitFor() };
 const searches = (p, text) => p.getByRole('searchbox', {name: 'Repository'}).fill(text), gets = p => p.getByRole('button', {name: /^(Get it and start|Create and start)$/});
 const takes = async (p, name, find) => { await fromGit(p); if (find) await searches(p, find); await p.getByRole('button', {name: 'Choose ' + name}).click(); await p.locator('.hub').getByText('It comes in').waitFor() };
+// A start that waits for its folder, as the server gives it to who opens it. All pages have only a part of that.
+const made = (...all) => Object.fromEntries(all.map(k => [k, true])), kite = 'harbour-lane/tide-table', fresh1 = {repo: 'robin-example/price-list', new: true};
+const waitFor = more => ({id: 'g1', n: 1, computer: 'c1', folder: clients + '\\' + (more?.get || {repo: kite}).repo.split('/')[1], get: {repo: kite}, title: 'Look at the tides', step: 'get', made: {}, by: 'phone', at: NOW - 2 * MIN, text: 'Look at the tides\nand say when the water is high', account: 'a1', model: 'm1', effort: 'high', place: 'direct', ways: more?.problem ? ['again', 'other', 'leave'] : ['stop'], ...more});
+const partOf = ({id, n, computer, folder, get, bare, title, step, problem, made}) => ({id, n, computer, folder, get, bare, title, step, problem, made});
+const waitsIn = (more, ...also) => d => { github({repos})(d); for (const f of also) f(d); const w = waitFor(more); d.state.arrivals = [partOf(w)]; d.ways = {g1: w} };
+const stuck = (kind, text, more) => ({step: '', problem: {kind, text}, ...more});
+// newsOf is that something changed at the server.
+const newsOf = (p, more) => p.evaluate(({more, w}) => { window.arrivalNow(more, w); on.state({...state, arrivals: more ? [w] : []}) }, {more, w: more && partOf(waitFor(more))});
+const sentNow = async (p, n = 1) => { await p.waitForFunction(n => window.sent?.length >= n, n).catch(() => { throw new Error('nothing is sent') }); await calm(p); const all = await p.evaluate(() => sent); if (all.length !== n) throw new Error(`it sends ${all.length} times`); return all.at(-1) };
+const same = (now, want) => { for (const [k, v] of Object.entries(want)) if (JSON.stringify(now[k]) !== JSON.stringify(v)) throw new Error(`${k} is ${JSON.stringify(now[k])}, not ${JSON.stringify(v)}`) };
+const wayDo = (p, name) => p.locator('.hub').getByRole('button', {name, exact: true}).click(), task = p => p.getByRole('textbox', {name: 'Message'});
+// offers looks which ways on a page has, in that order, and that only the first one is the main one.
+const offers = async (p, ...want) => { await p.locator('.hub .go').waitFor(); const now = await p.locator('.hub .ops button').evaluateAll(l => l.map(b => b.textContent)); if (now.join() !== want.join()) throw new Error(`it offers ${now.join() || 'nothing'}`); const main = await p.locator('.pg .b.main:visible').count(); if (main > 1) throw new Error(main + ' main buttons') };
+const goesTill = (step, more, ...want) => ({at: 'g/g1', data: waitsIn({step, ...more}), act: async p => { await offers(p, 'Stop'); await says(p, '.hub', ...want, 'You can leave this page. It goes on, and the session starts when this is ready.'); if (!await task(p).evaluate(e => e.readOnly)) throw new Error('the task can be changed while it goes on') }});
+const fails = (kind, text, more, want, ...ways) => ({at: 'g/g1', data: waitsIn(stuck(kind, text, {ways: ways.map(x => x[0]), ...more})), act: async p => { await offers(p, ...ways.map(x => x[1])); await says(p, '.hub', ...want); await task(p).fill('Something else'); await p.getByRole('button', {name: 'Add files'}).waitFor() }});
+const AGAIN = ['again', 'Try again'], ANOTHER = ['other', 'Choose another'], BARE = ['bare', 'Start without GitHub'], LEAVE = ['leave', 'Throw away'], THERE = ['there', 'Go there'];
 const noBoxes = async p => { for (const q of [box(p), p.getByLabel('Kind of session'), p.getByRole('button', {name: 'New folder'}), p.getByRole('button', {name: 'From GitHub'})]) if (await q.isVisible()) throw new Error('the form offers what is only for a folder') };
 const nothingNew = async p => { if (await p.locator('#in').getByText('New session').count()) throw new Error('a session can begin on a computer that is not reachable') };
 // Archived sessions of every kind: with a long title, in a folder that is not linked any more, a thread, and on a computer that is not reachable.
@@ -2798,9 +2814,107 @@ const states = {
   }},
   'new-git-new-public': {at: newIn(clients), on: 'window', data: github(), act: async p => { await fromGit(p); await p.getByRole('button', {name: 'New repository'}).click(); await p.getByRole('textbox', {name: 'Name', exact: true}).fill('price-list'); await p.getByRole('button', {name: 'Public', exact: true}).click(); await says(p, '.hub', 'Everybody on the internet can see it') }},
   'new-git-new-taken': {at: newIn(clients), data: github(), act: async p => { await fromGit(p); await p.getByRole('button', {name: 'New repository'}).click(); const name = p.getByRole('textbox', {name: 'Name', exact: true}); await name.fill('bakery'); await p.locator('.hub [role=alert]').getByText('has a folder bakery already. Choose another name.').waitFor(); await name.fill('shop.git'); await p.locator('.hub [role=alert]').getByText('does not end in .git').waitFor() }},
+  // The press. The page makes the ID, and the window gives its app the word first.
+  'new-git-press': {at: newIn(clients), data: github(), act: async (p, on) => {
+    await takes(p, kite); await gets(p).click(); await p.locator('#note').getByText('Write first what should be done.').waitFor(); if (await p.evaluate(() => window.sent)) throw new Error('it sends without a task');
+    await task(p).fill('Look at the tides'); await choose(p, 1); await gets(p).dblclick(); const q = await sentNow(p);
+    same(q, {computer: 'c1', folder: clients + '\\tide-table', get: {repo: kite}, place: 'direct', role: '', text: 'Look at the tides', files: ['i1']}); if (!/^\w{26}$/.test(q.id)) throw new Error('it has no ID');
+    const yes = await p.evaluate(() => window.yeses); if (on === 'phone' ? yes : yes?.length !== 1 || yes[0].id !== q.id || yes[0].n !== 1 || yes[0].folder !== q.folder || yes[0].repo !== kite || yes[0].public || yes[0].new) throw new Error('the word of the window is ' + JSON.stringify(yes));
+    await p.waitForFunction(id => location.hash === '#g/' + id, q.id); await says(p, '.hub', 'Getting ' + kite); await p.evaluate(() => go('new')); if (await task(p).inputValue() || await p.locator('.chip').count()) throw new Error('the form still has the task');
+  }},
+  'new-git-press-new': {at: newIn(clients), data: github(), act: async (p, on) => {
+    await fromGit(p); await p.getByRole('button', {name: 'New repository'}).click(); await p.getByRole('textbox', {name: 'Name', exact: true}).fill('price list'); if (on === 'window') await p.getByRole('button', {name: 'Public', exact: true}).click(); await task(p).fill('Begin'); await gets(p).click();
+    same(await sentNow(p), {folder: clients + '\\price-list', get: {repo: 'robin-example/price-list', new: true, public: on === 'window'}}); await p.locator('.hub').getByText('Making robin-example/price-list').waitFor();
+  }},
+  // Without an answer it says so, and the next press is the same one.
+  'new-git-lost': {at: newIn(clients), data: d => { github()(d); d.arrives = 'lost' }, act: async p => {
+    await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').getByText('Press once more: it only begins once.').waitFor(); const one = await sentNow(p); if (await task(p).inputValue() !== 'Look at the tides') throw new Error('the task is gone');
+    await gets(p).click(); const two = await sentNow(p, 2); if (one.id !== two.id) throw new Error('the second press is another start');
+  }},
+  'new-git-lost-there': {at: newIn(clients), data: d => { github()(d); d.arrives = 'lost' }, act: async p => { await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').waitFor(); const {id} = await sentNow(p); await p.evaluate(x => on.state({...state, arrivals: [x]}), {...partOf(waitFor({step: ''})), id}); await p.waitForFunction(id => location.hash === '#g/' + id, id); await p.evaluate(() => go('new')); if (await task(p).inputValue()) throw new Error('the form still has the task') }},
+  'new-git-in-the-way': {at: newIn(clients), data: d => { waitsIn()(d); d.arrives = {status: 409, text: kite + ' is on its way already', id: 'g1'} }, act: async p => { await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').getByText(kite + ' is on its way already.').waitFor(); if (await task(p).inputValue() !== 'Look at the tides') throw new Error('the task is gone'); await p.getByRole('button', {name: 'Look at it', exact: true}).waitFor() }},
   'new-git-older-app': {at: newIn(clients), data: d => { github()(d); d.state.computers[0].gets = false }, act: async (p, on) => { if (await p.getByRole('button', {name: 'From GitHub'}).count() && await p.getByRole('button', {name: 'From GitHub'}).isVisible()) throw new Error('an older app is offered it'); await says(p, '.pg', on === 'phone' ? 'From GitHub: update Workmate on desktop first.' : 'From GitHub: update your Workmate server first.'); if (!await begin(p).isEnabled()) throw new Error('nothing starts') }},
   'new-git-unlinked': {at: newIn(notes), on: 'phone', data: d => { github()(d); local(d) }, act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'notes is not linked to GitHub, and what is in it stays on desktop.', 'only be made in the Workmate window on desktop. You can choose another folder.'); if (await p.locator('.hub input').count()) throw new Error('the phone gets the list') }},
   'new-git-elsewhere': {at: addr('new', away, 'c2'), on: 'window', data: d => { github()(d); Object.assign(d.state.computers[1], {online: true, looks: true, gets: true, folders: [away], accounts, rights: [{...rights[0], path: away}]}); d.inIt = {...inIt, [away]: ['tools']} }, act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'For a folder on laptop you do this in the Workmate window there, or on a linked phone.') }},
+  // On its way: each step, on an address of its own.
+  'way-get': {...goesTill('get', {}, 'Getting ' + kite, 'Get ' + kite, 'Folder work / clients / tide-table, linked', 'Session'), both: true},
+  'way-link': goesTill('link', {made: made('folder')}, 'Getting ' + kite),
+  'way-folder': goesTill('folder', {get: fresh1}, 'Making robin-example/price-list', 'Repository robin-example/price-list, private', 'First commit sent, and the folder linked'),
+  'way-create': goesTill('create', {get: {...fresh1, public: true}, made: made('folder')}, 'Repository robin-example/price-list, public'),
+  'way-send': goesTill('send', {get: fresh1, made: made('folder', 'repo')}, 'Making robin-example/price-list'),
+  'way-start': {at: 'g/g1', data: waitsIn({step: 'start', made: made('folder', 'linked'), ways: []}), act: async p => { await offers(p); await says(p, '.hub', 'Starting the session') }},
+  'way-bare': goesTill('folder', {get: fresh1, bare: true}, 'Getting robin-example/price-list', 'Folder work / clients / price-list Session'),
+  'way-begin': goesTill('', {}, 'Getting ' + kite),
+  'way-stop': {at: 'g/g1', data: waitsIn(), act: async p => { await offers(p, 'Stop'); await wayDo(p, 'Stop'); same(await sentNow(p), {id: 'g1', n: 1, do: 'stop'}); await p.locator('.hub').getByText('Stopping…').waitFor() }},
+  'way-files': {at: 'g/g1', data: waitsIn({files: [{id: 'f1', name: 'prices.pdf', size: 81234}, {id: 'i1', name: 'map.png', size: 4000, type: 'image/png'}], text: long + '\n' + 'and one more line\n'.repeat(12), role: 'manager'}), act: async p => { await says(p, '.pg', 'prices.pdf') }},
+  // After a problem: what is there, and the ways on.
+  'way-signin': fails('signin', 'There is no sign-in to GitHub that works on desktop. Run gh auth login there, and try again.', {}, ['Not signed in to GitHub', 'Run gh auth login there', 'Nothing was made on desktop.'], AGAIN, ANOTHER, LEAVE),
+  'way-signon': fails('signon', 'harbour-lane first wants a single sign-on. Do that on github.com.', {}, ['wants a sign-on first'], AGAIN, ANOTHER, LEAVE),
+  'way-offline': fails('offline', 'GitHub cannot be reached now.', {get: fresh1, made: made('folder')}, ['GitHub cannot be reached', 'The folder is there already, and it is empty. No session can push from here until it is linked.'], AGAIN, ANOTHER, BARE, LEAVE),
+  'way-limit': fails('limit', 'GitHub asks to wait.', {problem: {kind: 'limit', text: 'GitHub asks to wait.', until: NOW + 20 * MIN}}, ['GitHub takes requests again from 12:20.'], AGAIN, ANOTHER, LEAVE),
+  'way-missing': fails('missing', kite + ' was not found on GitHub, or this sign-in may not see it.', {}, ['Not found on GitHub'], AGAIN, ANOTHER, LEAVE),
+  'way-broke': {...fails('broke', `Getting ${kite} broke off. The connection stood still, so it was ended.`, {}, ['The connection broke', 'Nothing was made on desktop.', 'Your task is still in the box below.'], AGAIN, ANOTHER, LEAVE), both: true},
+  'way-full': fails('full', 'The disk of desktop is full. Make room, and try again.', {}, ['The disk is full'], AGAIN, ANOTHER, LEAVE),
+  'way-name': fails('name', kite + ' holds a file name that desktop cannot have: a/very/deep/folder/aux.txt', {}, ['A file name does not fit here', 'aux.txt'], ANOTHER, LEAVE),
+  'way-taken': fails('taken', 'There is something else at the place of the new folder, and Workmate does not write over it.', {}, ['The place is taken'], AGAIN, ANOTHER, LEAVE),
+  'way-unlinked': fails('unlinked', 'work was unlinked from GitHub in the meantime, so this folder stays unlinked too.', {made: made('folder')}, ['The folder around it is not linked', 'The folder is there already.'], AGAIN, ANOTHER, LEAVE),
+  'way-here': fails('here', `${kite} is in Workmate already, in ${notes}.`, {problem: {kind: 'here', text: `${kite} is in Workmate already, in ${notes}.`, at: notes}}, ['It is in Workmate already'], THERE, AGAIN, ANOTHER, LEAVE),
+  'way-exists': fails('exists', 'robin-example/price-list is on GitHub already, with work in it.', {get: fresh1, made: made('folder')}, ['The name is on GitHub already'], ANOTHER, BARE, LEAVE),
+  'way-refused': {...fails('refused', 'harbour-lane does not let you make repositories.', {get: {repo: 'harbour-lane/price-list', new: true}, made: made('folder')}, ['GitHub refused it', 'The folder is there already, and it is empty.'], ANOTHER, BARE, LEAVE), both: true},
+  'way-broke-send': {...fails('send', 'Sending the first commit broke off. Nothing was sent.', {get: fresh1, made: made('folder', 'repo')}, ['Not linked yet', 'The folder and the empty repository are there already, and nothing is made twice.'], AGAIN, ANOTHER, BARE, LEAVE), both: true},
+  'way-stopped': fails('stopped', 'It was stopped.', {}, ['Stopped'], AGAIN, ANOTHER, LEAVE),
+  'way-other-problem': fails('other', 'The file could not be written.', {}, ['It did not go on'], AGAIN, ANOTHER, LEAVE),
+  // The folder is there, but not the session: another model, and start.
+  'way-session': {at: 'g/g1', both: true, data: waitsIn(stuck('session', 'personal may not work here now', {made: made('folder', 'linked'), ways: ['again', 'leave']})), act: async p => {
+    await offers(p, 'Throw away'); await says(p, '.hub', 'The session cannot start', 'Personal may not work here now.', 'choose another account or model below'); await task(p).fill('Look at the tides again'); await p.getByRole('button', {name: 'Start', exact: true}).click();
+    same(await sentNow(p), {id: 'g1', n: 1, do: 'again'}); same((await p.evaluate(() => sent[0])).start, {text: 'Look at the tides again', account: 'a1', model: 'm1', effort: 'high'}); if (await p.evaluate(() => window.yeses)) throw new Error('the window says yes for a folder that is there');
+  }},
+  'way-window-only': {at: 'g/g1', on: 'phone', data: waitsIn(stuck('window', 'Nobody said yes to this in the Workmate window on desktop. Try again there.', {window: true, get: {...fresh1, public: true}, ways: ['again', 'other', 'bare', 'leave']})), act: async p => { await offers(p, 'Choose another', 'Start without GitHub', 'Throw away'); await says(p, '.hub', 'To try it again, go to the Workmate window on desktop.') }},
+  'way-only-looks': {at: 'g/g1', on: 'phone', data: waitsIn(stuck('broke', 'Getting it broke off.'), d => { d.me.mayApprove = false }), act: async p => { await offers(p); await says(p, '.hub', 'Nothing was made on desktop.', 'This can be changed in the Workmate window on desktop, or on a linked phone.'); if (!await task(p).evaluate(e => e.readOnly) || await p.getByRole('button', {name: 'Add files'}).count()) throw new Error('it can be changed here') }},
+  'way-only-looks-busy': {at: 'g/g1', on: 'phone', data: waitsIn({}, d => { d.me.mayApprove = false }), act: async p => { await offers(p); await says(p, '.hub', 'Getting ' + kite) }},
+  'way-off': {at: 'g/g1', data: waitsIn({computer: 'c2', folder: away + '/tide-table', step: '', ways: ['stop', 'leave']}, d => { if (d.me.id === 'c1') d.me.id = 'c2'; Object.assign(d.state.computers[1], {folders: [away], gets: true}) }), act: async p => { await offers(p, 'Stop', 'Throw away'); await says(p, '.hub', 'Waits for laptop', 'not reachable, last seen', 'This goes on by itself when it is back.') }},
+  'way-removed': {at: 'g/g1', on: 'phone', data: waitsIn({computer: 'c9', folder: away + '/tide-table', step: '', ways: ['stop', 'leave']}), act: async p => { await offers(p, 'Throw away', 'Copy the task'); await says(p, '.hub', 'The computer is not linked any more', 'Copy the task') }},
+  'way-gone': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.')), act: async p => { await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('What I typed meanwhile'); await newsOf(p, null); await p.getByText('This start is not there any more.').waitFor(); if (await task(p).inputValue() !== 'What I typed meanwhile') throw new Error('the task is gone'); await p.getByRole('button', {name: 'Copy the task'}).waitFor() }},
+  // Another device was first: this one shows what is so now, and keeps what was typed.
+  'way-changed': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.')), act: async p => {
+    await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('What I typed'); await p.evaluate(() => { window.arrives = {status: 409, text: 'this start changed in the meantime'}; arrivalNow({n: 3, problem: {kind: 'full', text: 'The disk of desktop is full.'}}, {n: 3}) });
+    await wayDo(p, 'Try again'); await p.locator('.pg > [role=alert]').getByText('This start changed in the meantime. This is how it is now.').waitFor(); await says(p, '.hub', 'The disk is full'); if (await task(p).inputValue() !== 'What I typed') throw new Error('what was typed is gone');
+    await p.reload(); await p.locator('.hub .go').waitFor(); if (await task(p).inputValue() !== 'What I typed') throw new Error('what was typed is gone after loading again'); await sentNow(p, 0).catch(() => {});
+  }},
+  'way-again': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.', {files: [{id: 'f1', name: 'prices.pdf', size: 81234}, {id: 'f2', name: 'old.txt', size: 12}]})), act: async (p, on) => {
+    await offers(p, 'Try again', 'Choose another', 'Throw away'); await p.getByRole('button', {name: 'Remove old.txt'}).click(); await choose(p, 1).catch(() => {}); await task(p).fill('Look again'); await p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager'); await wayDo(p, 'Try again');
+    const q = await sentNow(p); same(q, {id: 'g1', n: 1, do: 'again'}); same(q.start, {text: 'Look again', files: ['f1', 'i1'], role: 'manager', place: 'direct'}); const yes = await p.evaluate(() => window.yeses); if (on === 'phone' ? yes : yes?.length !== 1 || yes[0].n !== 2 || yes[0].id !== 'g1') throw new Error('the word of the window is ' + JSON.stringify(yes));
+    await p.locator('.hub').getByText('Getting ' + kite, {exact: true}).waitFor(); if (await p.evaluate(() => localStorage.getItem('draft/g/g1'))) throw new Error('the draft stays');
+  }},
+  'way-choose': {at: 'g/g1', both: true, data: waitsIn(stuck('missing', 'It was not found.')), act: async p => {
+    await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('Look elsewhere'); await wayDo(p, 'Choose another'); await p.locator('.found').waitFor(); await p.getByRole('button', {name: 'Cancel', exact: true}).click(); await offers(p, 'Try again', 'Choose another', 'Throw away'); await wayDo(p, 'Choose another');
+    await p.getByRole('button', {name: 'Choose robin-example/recipe-cards'}).click(); await p.locator('.hub').getByText('It comes in').waitFor(); await p.getByRole('combobox', {name: 'Folder', exact: true}).selectOption({label: 'work'}); await says(p, '.hub', 'It comes in work / recipe-cards'); if (await task(p).inputValue() !== 'Look elsewhere') throw new Error('the task is gone');
+    await p.reload(); await p.locator('.hub').getByText('It comes in').waitFor(); await says(p, '.hub', 'It comes in work / recipe-cards'); if (await gets(p).count() !== 1 || !await gets(p).isEnabled()) throw new Error('it cannot begin');
+  }},
+  'way-choose-send': {at: 'g/g1', data: waitsIn(stuck('refused', 'It was refused.', {get: {repo: 'harbour-lane/price-list', new: true}, made: made('folder'), ways: ['other', 'bare', 'leave']})), act: async p => {
+    await offers(p, 'Choose another', 'Start without GitHub', 'Throw away'); await wayDo(p, 'Choose another'); await p.getByLabel('Owner', {exact: true}).waitFor(); if (await p.getByLabel('Owner', {exact: true}).inputValue() !== 'harbour-lane') throw new Error('it forgot the owner'); await p.getByLabel('Owner', {exact: true}).selectOption('robin-example'); await gets(p).click();
+    const q = await sentNow(p); same(q, {id: 'g1', n: 1, do: 'other'}); same(q.start, {folder: clients + '\\price-list', get: {repo: 'robin-example/price-list', new: true, public: false}}); await p.locator('.hub').getByText('Making robin-example/price-list').waitFor();
+  }},
+  'way-go-there': {at: 'g/g1', data: waitsIn(stuck('here', 'It is in Workmate already.', {problem: {kind: 'here', text: 'It is in Workmate already.', at: shop}, ways: ['there', 'again', 'other', 'leave']})), act: async p => { await wayDo(p, 'Go there'); same(await sentNow(p), {do: 'there'}); if (await p.evaluate(() => window.yeses)) throw new Error('that needs no word') }},
+  'way-without': {at: 'g/g1', data: waitsIn(stuck('send', 'It broke off.', {get: fresh1, made: made('folder', 'repo'), ways: ['again', 'other', 'bare', 'leave']})), act: async p => { await wayDo(p, 'Start without GitHub'); same(await sentNow(p), {do: 'bare'}); if (await p.evaluate(() => window.yeses)) throw new Error('that needs no word') }},
+  'way-leave': {at: 'g/g1', data: waitsIn(stuck('send', 'It broke off.', {get: fresh1, made: made('folder', 'repo'), ways: ['again', 'other', 'bare', 'leave']})), act: async p => {
+    let asked = ''; p.once('dialog', d => { asked = d.message(); d.dismiss() }); await wayDo(p, 'Throw away'); await calm(p); if (await p.evaluate(() => window.sent)) throw new Error('it goes without a yes');
+    for (const x of ['The task goes.', 'The folder work / clients / price-list was made for this. It goes if nothing else is in it. Else it stays.', 'github.com/robin-example/price-list stays on GitHub. You can delete it there yourself.']) if (!asked.includes(x)) throw new Error('it asks: ' + asked);
+    p.once('dialog', d => d.accept()); await wayDo(p, 'Throw away'); same(await sentNow(p), {id: 'g1', n: 1, do: 'leave'}); await p.waitForFunction(() => !location.hash.slice(1));
+  }},
+  // The session is there: the page goes to it, and what was typed meanwhile goes along.
+  'way-over': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.')), act: async p => {
+    await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('One more thing'); await p.evaluate(() => on.state(window.stateNow = {...state, arrivals: [], sessions: [...state.sessions, {...state.sessions.find(s => s.id === 's2'), id: 'g1', title: 'Look at the tides'}]}));
+    await p.waitForFunction(() => location.hash === '#s/g1'); await p.locator('.cmp textarea').waitFor(); if (await p.locator('.cmp textarea').inputValue() !== 'One more thing') throw new Error('what was typed is gone');
+  }},
+  'way-long': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off. ' + long, {get: {repo: 'a-very-long-organisation-name/a-repository-with-a-name-that-is-really-too-long-for-a-phone-and-more'}, text: long + '\n' + 'and one more line\n'.repeat(12)})), act: p => offers(p, 'Try again', 'Choose another', 'Throw away')},
+  'way-no-answer': {at: 'g/g1', data: d => { waitsIn()(d); d.ways.g1 = 'wait' }, act: async p => { await says(p, '.pg', 'Loading…') }},
+  'way-alone': {app: true, at: 'g/g1', data: onlyHere(waitsIn(stuck('broke', 'Getting it broke off.'))), act: async p => { await offers(p, 'Try again', 'Choose another', 'Throw away'); await noServer(p); await newsOf(p, {step: 'get', problem: undefined, n: 2, ways: ['stop']}); await offers(p, 'Stop'); await noServer(p) }},
+  // In the list it stands as a session: at work, or among what waits for a human.
+  'way-in-list': {at: 'l/c1/' + encodeURIComponent(clients), both: true, data: d => { waitsIn()(d); d.state.arrivals.push(partOf(waitFor({id: 'g2', get: fresh1, title: 'Begin with the prices', ...stuck('broke', 'It broke off.')}))) }, act: async p => {
+    const row = p.locator('#sub').getByRole('button', {name: /Getting harbour-lane/}); await says(p, '#sub', 'Getting harbour-lane/tide-table', 'Getting robin-example/price-list', 'waiting for you', 'Begin with the prices', 'Look at the tides'); await row.click(); await p.waitForFunction(() => location.hash === '#g/g1'); await p.locator('.hub .go').waitFor(); await p.evaluate(() => history.back()); await row.waitFor();
+  }},
+  'way-in-list-off': {at: 'l/c9', on: 'phone', data: waitsIn({computer: 'c9', folder: away + '/tide-table', step: ''}), act: async p => { await p.evaluate(() => go('')); await says(p, '#list', 'Computer that was removed') }},
   'new-automatic': {at: addr('new', shop), act: async p => { await press(/ ▾$/)(p); await p.getByRole('dialog').getByText('Takes the account with the most of its week left.').waitFor() }},
   'new-no-folder': {at: 'new', data: d => { for (const c of d.state.computers) c.folders = [] }},
   'new-from-start': {at: addr('new', deep), data: starts(own), act: begins('Sonnet 5.6 · high · agents', 'direct', 'manager')},
@@ -3701,10 +3815,10 @@ function rules(touch) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub}) {
+function stand({starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing}) {
   if (self !== top) return;
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
-  const live = `event: state\ndata: ${JSON.stringify(state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
+  const live = () => `event: state\ndata: ${JSON.stringify(window.stateNow || state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
   let line = 0, last = '';
   const rest = url => { const id = /session=(\w+)/.exec(url)?.[1]; return id ? `event: partial\ndata: ${JSON.stringify({session: id, text: ''})}\n\n` : '' };
@@ -3732,6 +3846,19 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);
     if (/\/memory$/.test(at)) { window.asked = (window.asked || 0) + 1; return keeps === 'wait' ? new Promise(() => {}) : typeof keeps === 'string' ? new Response(keeps, {status: 502}) : answer(keeps || {decisions: [], open: []}) }
+    // A start that waits for its folder. What a page sends stands in sent, and the words of the window in yeses.
+    window.arrivalNow = (more, w) => { ways ||= {}; if (more) ways.g1 = {...ways.g1, ...w, problem: w.problem, ...more}; else delete ways.g1 };
+    if (at === '/app/get') { if (opts?.method !== 'POST') return answer(outgoing || {local: '', push: 'no', merge: false}); (window.yeses ||= []).push(JSON.parse(opts.body)); return new Response(null, {status: 204}) }
+    if (at.startsWith('/api/arrivals')) {
+      const id = at.split('/')[3], q = opts?.body && JSON.parse(opts.body); ways ||= {};
+      if (!q) return ways[id] === 'wait' ? new Promise(() => {}) : ways[id] ? answer(ways[id]) : new Response('this start is not there any more', {status: 404});
+      (window.sent ||= []).push(id ? {id, ...q} : q); const says = window.arrives ?? arrives; if (says === 'wait') return new Promise(() => {});
+      const x = id ? {...ways[id], ...q.start} : q, stops = q.do === 'stop', now = {...x, id: x.id || id, n: id ? q.n + 1 : 1, title: x.text.split('\n')[0], by: 'phone', at: 0, files: [], step: stops ? 'stop' : q.do && x.problem?.kind === 'session' ? 'start' : '', problem: undefined, made: x.made || {}, bare: x.bare || q.do === 'bare', ways: stops ? [] : ['stop']};
+      if (says?.status) return new Response(says.text, {status: says.status, headers: says.id ? {'X-Workmate-Arrival': says.id} : {}});
+      if (q.do === 'leave') delete ways[id]; else ways[now.id] = now;
+      if (says === 'lost') throw new TypeError('no connection');
+      return answer({id: now.id, n: now.n});
+    }
     if (at === '/api/repos') {
       const of = new URL(url, location).searchParams.get('repo'), one = of && (hub.one?.[of] || {...hub, repos: (hub.repos || []).filter(r => r.name === of)});
       return hub === 'wait' ? new Promise(() => {}) : typeof hub === 'string' ? new Response(hub, {status: 502}) : answer({folders: [], github: one || hub});
@@ -3754,13 +3881,13 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
     if (at === '/api/notes') return answer({notes: state.notes, versions});
     if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
     if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
-    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live + last));
+    if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live() + last));
     if (at === '/api/folders' && /about=/.test(url)) return tells(/=unsent/.test(url), folder => ({folders: [], about: folder})) || new Promise(() => {});
     if (at === '/api/folders') {
       const folder = new URL(url, location).searchParams.get('folder'), names = inIt[folder];
       return names ? answer({folders: names.map(name => ({name})), repo: /webshop|bakery/.test(folder)}) : new Response('This folder cannot be read: access is denied', {status: 502});
     }
-    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live + rest(url)))}));
+    if (at === '/api/live') return new Response(new ReadableStream({start: c => c.enqueue(new TextEncoder().encode(live() + rest(url)))}));
     if (fails && /^\/api\/sessions\/\w+\/events$/.test(at)) { fails--; (window.failed ||= []).push(performance.now()); return new Response(fault ? 'no such session' : 'The server starts', {status: fault || 502}) }
     const q = new URL(url, location).searchParams, of = q.get('of');
     if (!older && (of || page && q.has('own')) && /^\/api\/sessions\/\w+\/events$/.test(at)) { // the steps of one subagent, or of the session itself

@@ -1,7 +1,7 @@
 // Opens the page as a person would: on a phone, and in the app's window.
 const {chromium, devices} = require('playwright');
 const fs = require('fs');
-const [, , phoneURL, windowURL, waitingURL, id, linked] = process.argv;
+const [, , phoneURL, windowURL, waitingURL, id, linked, web] = process.argv;
 const shots = process.env.SHOTS;
 // choose opens the list of models and unfolds it: provider, model, effort.
 const choose = async (page, provider, model, effort, account) => {
@@ -718,5 +718,27 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'new-without-folder');
   await lets(false); await notOn.waitFor();
   must(await typed.inputValue() === 'look why it is slow' && await start.isDisabled(), 'and while it goes off');
+  // A session in a repository of the made-up GitHub. The phone presses, and closes the page
+  // while it is on its way. The window opens the same start, and goes to its session.
+  const begin = async (page, how) => { await page.getByRole('combobox', {name: 'Folder', exact: true}).waitFor(); await page.getByRole('button', {name: 'From GitHub'}).click(); await page.getByRole('button', {name: how}).click() };
+  const root = await p.evaluate(at => spotAt('new', state.computers.find(c => c.online).id, at), linked), hold = `${web}/someone/tides.wait`;
+  await p.evaluate(at => { localStorage.removeItem('draft/new'); localStorage.removeItem('meant'); go(''); go(at) }, root);
+  await begin(p, 'Choose someone/tides'); await p.locator('.hub').getByText('linked at once').waitFor(); await shot(p, 'new-from-github');
+  await typed.fill('hello from the tides'); fs.writeFileSync(hold, '');
+  await p.getByRole('button', {name: 'Get it and start', exact: true}).click();
+  await p.waitForFunction(() => location.hash.startsWith('#g/')); const start1 = await p.evaluate(() => location.hash);
+  await p.getByText('You can leave this page.').waitFor(); await shot(p, 'on-its-way'); await p.close();
+  await w.goto(windowURL + '/' + start1); await w.locator('.hub').getByText('Getting someone/tides').waitFor();
+  must(await w.getByRole('textbox', {name: 'Message'}).inputValue() === 'hello from the tides' && !fs.existsSync(linked + '/tides'), 'a start that waits for its repository shows on another device too, with its task');
+  await w.reload(); await w.locator('.hub').getByText('Getting someone/tides').waitFor(); await shot(w, 'window-on-its-way'); fs.rmSync(hold);
+  await w.waitForFunction(id => location.hash === '#s/' + id, start1.slice(3), {timeout: 60000});
+  await w.getByText('You said: hello from the tides', {exact: true}).waitFor();
+  must(fs.readFileSync(linked + '/tides/is.txt', 'utf8') === 'someone/tides', 'and the session starts in it by itself, also when the page that began it is closed');
+  // A new one, from the window.
+  await w.evaluate(at => go(at), root); await begin(w, 'New repository'); await w.getByRole('textbox', {name: 'Name', exact: true}).fill('price list');
+  await w.getByRole('textbox', {name: 'Message'}).fill('hello from the prices'); await w.getByRole('button', {name: 'Create and start', exact: true}).click();
+  await w.waitForFunction(() => location.hash.startsWith('#g/') || location.hash.startsWith('#s/')); await w.waitForFunction(() => location.hash.startsWith('#s/'), null, {timeout: 60000});
+  await w.getByText('You said: hello from the prices', {exact: true}).waitFor();
+  must(fs.existsSync(`${web}/someone/price-list.git`) && fs.existsSync(linked + '/price-list/.git'), 'a new repository is on the made-up GitHub and in its folder, with a session');
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });
