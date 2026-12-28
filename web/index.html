@@ -1732,7 +1732,7 @@ function deskCard() {
     title.textContent = {live: d.now ? d.now[0].toUpperCase() + d.now.slice(1) : 'Looks at the screen', paused: `Paused: somebody uses the mouse or keyboard of ${at}`, stuck: 'It does not get further', review: `DeskDive wants a click on ${at} itself`,
       taken: `Another session uses the desktop of ${at}`, over: 'The approved time is over', ended: 'The use of the desktop was stopped'}[d.state] || '';
     box.classList.toggle('waits', d.state !== 'live');
-    const now = JSON.stringify([d.state, d.by, here, may, d.by && rowOf(d.by)?.title]);
+    const now = JSON.stringify([d.state, d.by, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
     if (now !== said) {
       said = now;
       const [text, ...keys] = {
@@ -1742,7 +1742,7 @@ function deskCard() {
         review: ['It asks that for keys such as Enter and Delete, and for text that looks like a command. ' + (only ? 'Give it that click on this screen, or stop it.' : 'This cannot be done from a phone, but you can skip the step' + from + '.'), may && button('skip', 'Skip this step')],
         taken: [`“${rowOf(d.by)?.title || 'A session'}” has it. This one waits until it is free, and then asks you.${may || only ? '' : ' You can take over on your phone.'}`, button('stop', 'Go on without it'), may && button('take', 'Take over')],
         over: ['The model does nothing on the screen any more. It asks again if it still needs it.'],
-        ended: ['The conversation goes on without it. Say so in a message if it may ask again.'],
+        ended: [(d.now ? d.now + ' ' : '') + 'The conversation goes on without it. Say so in a message if it may ask again.'],
       }[d.state] || [''];
       more.replaceChildren(text.trim() ? el('p', {class: 'dim'}, text) : '');
       ops.className = 'ops' + (keys.some(Boolean) ? '' : ' big');

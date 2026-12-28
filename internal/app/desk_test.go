@@ -97,6 +97,7 @@ func (m *madeUp) running() int { m.mu.Lock(); defer m.mu.Unlock(); return m.runs
 type madeUpDriver struct {
 	m    *madeUp
 	once sync.Once
+	kill sync.Once
 	gone chan struct{}
 }
 
@@ -159,8 +160,10 @@ func (d *madeUpDriver) State(context.Context) (string, error) {
 	defer d.m.mu.Unlock()
 	return d.m.state, nil
 }
+func (d *madeUpDriver) Kill() { d.kill.Do(func() { close(d.gone) }) }
 func (d *madeUpDriver) Close() {
-	d.once.Do(func() { close(d.gone); d.m.set(func() { d.m.runs-- }) })
+	d.Kill()
+	d.once.Do(func() { d.m.set(func() { d.m.runs-- }) })
 }
 
 func init() {
@@ -1220,6 +1223,18 @@ func TestATaskEndsWhenNobodyCanWatch(t *testing.T) {
 	}
 }
 
+// letsGoOn is a person who may have taken over, and lets the task go on.
+func (c *deskCase) letsGoOn(out chan result) {
+	c.t.Helper()
+	eventually(c.t, "it waits for Go on", func() bool { return c.state(c.id).State == wire.DeskPaused && c.m.running() == 0 })
+	front := 0
+	c.m.set(func() { front = c.m.front })
+	if len(out) != 0 || front != 1 || c.a.desks.of(c.id) == nil {
+		c.t.Errorf("before Go on: %d replies, window %d in front", len(out), front)
+	}
+	c.press(c.id, wire.DeskResume)
+}
+
 func TestTypingWatchesTheWindow(t *testing.T) {
 	c := newDesk(t)
 	c.begin(1, 10)
@@ -1227,6 +1242,7 @@ func TestTypingWatchesTheWindow(t *testing.T) {
 	out := c.use(c.id, map[string]any{"do": "act", "steps": []any{map[string]any{"do": "type", "text": "a long text"}, click(5, 5)}})
 	eventually(t, "it types", func() bool { return len(c.m.done()) == 1 })
 	c.m.set(func() { c.m.front = 1 }) // Mail comes to the front
+	c.letsGoOn(out)
 	if got := get(t, out); !got.ok || !strings.Contains(got.text, "Step 1 was done in part") || len(c.m.done()) != 1 {
 		t.Errorf("%+v, %d steps", got, len(c.m.done()))
 	}
@@ -1237,6 +1253,27 @@ func TestTypingWatchesTheWindow(t *testing.T) {
 	c.m.set(func() { c.m.fixed = false })
 	if got := get(t, c.use(c.id, map[string]any{"do": "look"})); !got.ok || c.m.most != 1 {
 		t.Errorf("%d drivers: %+v", c.m.most, got)
+	}
+}
+
+// TestATaskGoesOnAfterAStepThatWaited: only that step ends when another window
+// comes to the front, and the model looks again first.
+func TestATaskGoesOnAfterAStepThatWaited(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	for _, s := range []map[string]any{{"do": "type", "text": "a long text"}, {"do": "key", "keys": []string{"enter"}}} {
+		c.m.set(func() { c.m.state = desk.Reviewing })
+		out := c.use(c.id, map[string]any{"do": "act", "steps": []any{s, click(5, 5)}})
+		eventually(t, "it waits for a click", func() bool { return c.state(c.id).State == wire.DeskReview })
+		c.m.set(func() { c.m.front = 1 }) // Mail comes to the front
+		c.letsGoOn(out)
+		if got := get(t, out); !got.ok || !strings.Contains(got.text, "Did 0 of 2") || !strings.Contains(got.text, "another window came to the front") {
+			t.Errorf("%v: %+v", s["do"], got)
+		}
+		if got := c.act(click(5, 5)); !got.ok || !strings.Contains(got.text, "Did 1 of 1") || c.m.most != 1 {
+			t.Errorf("after %v, %d drivers: %+v", s["do"], c.m.most, got)
+		}
+		eventually(t, "the page shows the picture again", func() bool { return c.state(c.id).State == wire.DeskLive })
 	}
 }
 
