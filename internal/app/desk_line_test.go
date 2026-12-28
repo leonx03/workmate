@@ -712,17 +712,11 @@ func TestAStopFromBefore(t *testing.T) {
 		t.Error("its own Stop does not end it")
 	}
 	soon(t, "the page knows", func() bool { return l.page().State == wire.DeskEnded })
-	l.starts()
-	l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id})
-	if l.app.desks.of(l.id) != nil {
-		t.Error("the Stop of an older server does not end it")
-	}
 
 	// The same while it waits for another session that has the desktop.
 	others := &task{session: "another", done: make(chan struct{})}
 	has := func(x *task) { l.app.desks.mu.Lock(); defer l.app.desks.mu.Unlock(); l.app.desks.task = x }
 	has(others)
-	defer has(nil)
 	out = l.uses(map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
 	soon(t, "it waits for the desktop", func() bool { return l.page().State == wire.DeskTaken })
 	run := l.page().Run
@@ -735,6 +729,13 @@ func TestAStopFromBefore(t *testing.T) {
 	word(wire.DeskStop, run)
 	if r := l.hears(out); r.OK || !strings.Contains(r.Text, "go on without it") {
 		t.Errorf("its own Stop does not end the wait: %+v", r)
+	}
+	has(nil)
+
+	l.starts()
+	l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id})
+	if l.app.desks.of(l.id) != nil {
+		t.Error("the Stop of an older server does not end it")
 	}
 }
 
@@ -761,6 +762,7 @@ func TestALateStopWhileAMessageComes(t *testing.T) {
 	if l.app.desks.of(l.id) != nil {
 		t.Error("a Stop for the message that comes does not end the task")
 	}
+	soon(t, "the page knows", func() bool { return l.page().State == wire.DeskEnded })
 }
 
 // TestALineBetweenTwoQuestions: it ends and another one begins before the app asks the

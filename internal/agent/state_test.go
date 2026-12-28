@@ -595,6 +595,7 @@ type player struct {
 	names  map[string]string
 	events []string
 	in     []string
+	ids    []string // the names of the messages that the agent got
 	asks   []string
 	talk   string
 
@@ -610,7 +611,7 @@ func newPlayer(t *testing.T) *player {
 	p.tape = newTape(func(line string) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		p.in = append(p.in, p.normal(line))
+		p.in, p.ids = append(p.in, p.normal(line)), append(p.ids, messageName.FindAllString(line, -1)...)
 	})
 	p.h = p.app()
 	p.h.trial = &trial{heard: func([]byte) {}, made: func(process) process {
@@ -692,6 +693,8 @@ var random = regexp.MustCompile(`(workmate-|left-)[a-z0-9]{26}|(initialize|get_c
 // messageName is of a message for Claude Code. It is another one each time, and older
 // recordings have none.
 var messageName = regexp.MustCompile(`(,"uuid":"|run\.p\.sent = )[0-9a-f-]{36}"?`)
+
+func justName(s string) string { return strings.TrimSuffix(strings.TrimPrefix(s, `,"uuid":"`), `"`) }
 
 // normal gives a random name a number, in the order in which those of its kind come.
 // Not of all kinds together: events and input are written at the same time, so which
@@ -907,8 +910,16 @@ func TestRecorded(t *testing.T) {
 				case x.Event != nil:
 					was.events = append(was.events, was.event(*x.Event))
 				case x.In != "":
-					was.in = append(was.in, was.normal(x.In))
+					was.in, was.ids = append(was.in, was.normal(x.In)), append(was.ids, messageName.FindAllString(x.In, -1)...)
 				default:
+					// Claude Code says when it begins with a message, by the name that it had then.
+					p.mu.Lock()
+					for i, name := range p.ids {
+						if i < len(was.ids) {
+							x.Out = strings.ReplaceAll(x.Out, justName(was.ids[i]), justName(name))
+						}
+					}
+					p.mu.Unlock()
 					p.step(x)
 				}
 			}

@@ -21,7 +21,8 @@ import (
 const maxScreen = 2 << 20 // of one picture
 
 // desktops is what the sessions do on the desktop of their computer now, with
-// the last picture. It is only in memory: a picture can hold anything.
+// the last picture. It is only in memory, because a picture can hold anything. Only a Stop
+// that the app does not have yet is on disk too; see keep.
 type desktops struct {
 	mu  sync.Mutex
 	all map[string]*desktop

@@ -105,6 +105,13 @@ func newName() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
+// inOwn reports whether it is in a turn of its own, and the message still waits.
+func (c *claude) inOwn() bool {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	return c.first && !c.began
+}
+
 // ownEnd reports whether what ended is a turn of its own, and the message still waits. An
 // answer to a message has no origin.
 func (c *claude) ownEnd(l line) bool {
@@ -359,7 +366,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		for _, b := range blocks(l.Message.Content) {
 			switch {
 			case b.Type == "text" && !sub && strings.TrimSpace(b.Text) != "":
-				if r.summarises() { // these are words of Claude Code, about the summary
+				if r.summarises() && !c.inOwn() { // these are words of Claude Code, about the summary
 					if inner(c.failed) && !inner(b.Text) {
 						c.failed = b.Text
 					}

@@ -432,6 +432,15 @@ func TestAMessageJustWhenTheAgentBeginsByItself(t *testing.T) {
 		x.says(state("cancelled"), own)
 		is(x, "all is stopped", 1, 0)
 	})
+	t.Run("a summary waits", func(t *testing.T) {
+		x, state := goes(t)
+		x.r.now.compact = true
+		x.says(state("queued"), begins, `{"type":"assistant","message":{"content":[{"type":"text","text":"the build is done"}]}}`, own)
+		if !slices.ContainsFunc(x.events, func(ev wire.Event) bool { return ev.Kind == wire.Text && ev.Text == "the build is done" }) {
+			t.Error("what it said in its own turn is lost")
+		}
+		is(x, "its own turn ended", 0, 1)
+	})
 	t.Run("an older one tells nothing", func(t *testing.T) {
 		x := newHeld(t, wire.Claude, wire.Yes)
 		x.says(ends)
