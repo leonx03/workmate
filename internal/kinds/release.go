@@ -735,6 +735,7 @@ type outs struct {
 	lost  bool // the next command is not read as a whole
 	much  bool // there are more ways to go than are looked at, so no folder is sure
 	later int  // in what is only done when something calls it
+	aside int  // beside something else that runs at the same time
 	moves int  // steps to another folder
 	deep  int
 	spent int // on filling in what variables and aliases stand for
@@ -1233,6 +1234,7 @@ func (x *outs) shell(f *syntax.File, command string) {
 			}
 			if n.Background || n.Coprocess {
 				x.spot = from
+				x.aside++ // from here to the end
 			}
 			if good = x.spot; list && !n.Background && !n.Coprocess {
 				good = went
@@ -1270,7 +1272,9 @@ func (x *outs) shell(f *syntax.File, command string) {
 				good = x.spot
 			default: // both sides of a pipe can be in a shell of their own
 				x.spot = from
+				x.aside++
 				syntax.Walk(n.Y, visit)
+				x.aside--
 				x.after(from)
 			}
 			return false
@@ -1293,6 +1297,7 @@ func (x *outs) shell(f *syntax.File, command string) {
 			x.part()
 			syntax.Walk(n.Stmt, visit)
 			x.spot = from
+			x.aside++
 			return false
 		case *syntax.IfClause:
 			x.part()
@@ -1873,6 +1878,7 @@ func (x *outs) follow(p program) {
 			}
 		}
 	case (does == "checkout" || does == "switch") && len(names) > 0 && (create || len(names) == 1):
+		x.much = x.much || x.aside > 0
 		x.now.on = append(x.now.on, went{Switch{Name: names[0], Made: create || does == "switch"}, at, p.dir, p.sure, p.way})
 	}
 }
