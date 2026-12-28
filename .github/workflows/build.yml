@@ -26,25 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: {go-version-file: go.mod}
+        # Kept apart from the files of the tests: it builds in another way, and the first job
+        # that ends keeps its files for all with the same key.
+        with: {go-version-file: go.mod, cache-dependency-path: "go.sum\ncheck/build.sh"}
       - name: Packages
-        run: sh check/build.sh packages xvfb dbus-x11 git-crypt git-lfs
+        run: sh check/build.sh packages xvfb dbus-x11
       - run: test -z "$(gofmt -l .)" && go vet ./... && go vet -tags check ./check
-      # Without -count=1, Go looks up every file that a test touched, to see if
-      # it may keep the result. Those are millions, and on Windows that takes
-      # longer than the tests.
-      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" ./...
-        env:
-          # Here the tests with the real git-crypt and Git LFS may not skip themselves.
-          WORKMATE_TEST_FILTERS: 1
-      - name: The filters of other programs
-        # A test that did not run would say nothing, so this shows that they did.
-        run: |
-          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
-          test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
-        env:
-          WORKMATE_TEST_FILTERS: 1
-        shell: bash
       - name: Build, within the size limits of the plan
         run: sh check/build.sh linux
       - name: Build it once more, as a release
@@ -70,6 +57,30 @@ jobs:
         with: {name: workmate-linux, path: bin/}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: release-linux, path: "${{ runner.temp }}/release/", if-no-files-found: error, retention-days: 1}
+  linux-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: Packages
+        run: sh check/build.sh packages xvfb dbus-x11 git-crypt git-lfs
+      # Without -count=1, Go looks up every file that a test touched, to see if
+      # it may keep the result. Those are millions, and on Windows that takes
+      # longer than the tests.
+      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" ./...
+        env:
+          # Here the tests with the real git-crypt and Git LFS may not skip themselves.
+          WORKMATE_TEST_FILTERS: 1
+      - name: The filters of other programs
+        # A test that did not run would say nothing, so this shows that they did.
+        run: |
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
+          test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
+        env:
+          WORKMATE_TEST_FILTERS: 1
+        shell: bash
   linux-image:
     # The image of the server, as a release has it.
     runs-on: ubuntu-24.04
@@ -97,6 +108,25 @@ jobs:
         with: {pattern: release-*, path: release, merge-multiple: true}
       - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestAReleaseOfThisBuild$' -v ./internal/release/make
         env: {WORKMATE_TEST_BUILT: "${{ github.workspace }}/release"}
+  linux-look:
+    # The page on made-up data. It needs a browser, and no server, agent or Go.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Browser
+        # The sysctl is for the sandbox of the browser.
+        run: |
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          npm install -g playwright
+          npx playwright install --with-deps chromium
+      - name: Look
+        run: NODE_PATH=$(npm root -g) node check/look.js
+      - name: Sound
+        run: NODE_PATH=$(npm root -g) node check/sound.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: look, path: look/, if-no-files-found: ignore}
   linux-check:
     # Two parts beside each other. What the first one runs, the second one skips
     # by the same name, so a new test is always in one of them. TestAlone is in neither:
@@ -120,12 +150,6 @@ jobs:
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           npm install -g @anthropic-ai/claude-code @openai/codex playwright
           npx playwright install --with-deps chromium
-      - name: Look
-        if: matrix.part == 'page'
-        run: NODE_PATH=$(npm root -g) node check/look.js
-      - name: Sound
-        if: matrix.part == 'page'
-        run: NODE_PATH=$(npm root -g) node check/sound.js
       - name: Alone, without a network
         # First it is built, because that can need the network. Then it runs in a network
         # of its own that has nothing but loopback, as an ordinary user. The test fails if
@@ -142,7 +166,7 @@ jobs:
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
-        with: {name: look, path: look/, if-no-files-found: ignore}
+        with: {name: look-alone, path: look/, if-no-files-found: ignore}
   linux-server:
     # The server goes to people with all parts of the network library, and all other tests
     # here run without some. So its connection, port 443 and certificates are tested as it is.
@@ -156,12 +180,12 @@ jobs:
       - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
   # Green only when all parts are.
   linux:
-    needs: [linux-build, linux-check, linux-server, linux-image, linux-release]
+    needs: [linux-build, linux-test, linux-look, linux-check, linux-server, linux-image, linux-release]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }}" = "success success success success success"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }}" = "success success success success success success success"
   windows-test:
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test
@@ -170,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -186,7 +210,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
-        with: {go-version-file: go.mod}
+        # Kept apart from the files of the tests: it builds in another way, and the first job
+        # that ends keeps its files for all with the same key.
+        with: {go-version-file: go.mod, cache-dependency-path: "go.sum\ncheck/build.sh"}
       - name: Build, within the size limits of the plan
         shell: bash
         run: |
