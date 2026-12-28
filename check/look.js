@@ -692,7 +692,7 @@ const apartIs = async (p, {on = false, ticked, says: all = [], not = []}) => {
   await apartRow(p).evaluate(e => e.scrollIntoView({block: 'center'}));
 };
 const WORDS = 'Such a session can change and delete everything on this computer that you can. It can also read all of it, sign-ins and keys included, and the provider of its model sees what it reads.', FIRST = 'Agents here go on by themselves, so nobody looks first.', ASKED = 'but a command that you allow can reach everything.', AROUND = 'Folders that you closed to an account stay closed, but a command can get around that.';
-const LEAVES = 'Switching it off also ends every yes to leave the sandbox.';
+const LEAVES = 'Switching it off also ends the yes to leave the sandbox of every session that runs on this computer.';
 const unboxed = i => d => { const f = all(d)[i]; f.sandbox = false; f.direct = true; f.set = {'': ['place', 'direct']} };
 const vpn = d => { d.state.computers[0].vpn = true };
 const bin = text => async p => { await p.getByRole('button', {name: / this folder$/}).click(); await p.getByRole('dialog').getByText(text).first().waitFor() };
