@@ -285,6 +285,25 @@ const longWay = ['everything-for-the-house-and-the-garden', 'the-room-under-the-
 // Which of the three columns are open: a the folders, b what is in one, c the threads.
 const columns = async (p, want, when) => { const now = await p.evaluate(() => [['a', 'side'], ['b', 'sub'], ['c', 'threads']].map(([k, id]) => !$(id).checkVisibility() ? '' : $(id).matches('.thin') ? k : k.toUpperCase()).join('')); if (now !== want) throw new Error(`${when}: the columns are ${now}, not ${want}`); const w = (await p.locator('main').boundingBox()).width; if (w < 560) throw new Error(`${when}: the conversation has ${w} px`) };
 // The second sidebar was folded by hand: a click in the first one opens it, and so does one in the strip.
+// crowded is a session with all that can stand above and below its conversation.
+const crowded = more => d => {
+  led()(d);
+  Object.assign(d.state.sessions[0], {state: 'running', now: doing(4, 'Bash', 'npm test -- --run order-button', 5), context: {used: 131000, size: 200000, stop: 167000, fixed: 14000, tools: 30000}, prs: [pr(12, 'changes', long, 'failed'), pr(9, 'approved', 'Cart keeps its contents'), pr(14, 'review', 'Faster start page', 'running')]});
+  more?.(d);
+};
+// sendable looks that the message and Send lie wholly on the screen, with nothing over them.
+const sendable = async p => {
+  await calm(p);
+  const is = await p.evaluate(() => {
+    const on = e => { const r = e.getBoundingClientRect(); return r.height > 40 && r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && [[r.left + 3, r.top + 3], [r.right - 3, r.bottom - 3]].every(([x, y]) => e.contains(document.elementFromPoint(x, y))) };
+    const send = [...document.querySelectorAll('.cmp button')].at(-1), text = document.querySelector('.cmp textarea'), back = document.querySelector('main .back');
+    return [on(send) || 'the bottom of Send is at ' + Math.round(send.getBoundingClientRect().bottom) + ' of ' + innerHeight, on(text) || 'the message is not in sight', on(back) || 'the way back is not in sight'].filter(x => x !== true).join('; ');
+  });
+  if (is) throw new Error(is);
+};
+const typedMuch = Array(5).fill(long).join('\n');
+const writes = n => async p => { await p.getByLabel('Message', {exact: true}).fill(typedMuch); if (n) await choose(p, n); await sendable(p) };
+const PHONES = [[320, 568], [375, 667], [390, 664], [390, 400]];
 const unfolds = async (p, name, title) => {
   const opens = async (what, click, want) => { await p.keyboard.press('Alt+2'); await columns(p, want.replace('B', 'b'), 'folded'); await click(); await p.locator('#sub h2', {hasText: title}).waitFor(); await columns(p, want, what + ' ' + name) };
   await opens('the row', () => folder(name)(p), 'AB'); await p.keyboard.press('Alt+1');
@@ -792,6 +811,10 @@ const stuck = (kind, text, more) => ({step: '', problem: {kind, text}, ...more})
 // newsOf is that something changed at the server.
 const newsOf = (p, more) => p.evaluate(({more, w}) => { window.arrivalNow(more, w); on.state({...state, arrivals: more ? [w] : []}) }, {more, w: more && partOf(waitFor(more))});
 const sentNow = async (p, n = 1) => { await p.waitForFunction(n => window.sent?.length >= n, n).catch(() => { throw new Error('nothing is sent') }); await calm(p); const all = await p.evaluate(() => sent); if (all.length !== n) throw new Error(`it sends ${all.length} times`); return all.at(-1) };
+// breaksFiles lets no file arrive while window.broken, and holdsFiles keeps one until arrives().
+const breaksFiles = p => p.evaluate(() => { window.broken = true; const real = fetch; window.fetch = (u, o) => window.broken && /added/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) });
+const holdsFiles = p => p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => { if (/added/.test(u)) await new Promise(r => { window.arrives = r }); return real(u, o) } });
+const notSent = p => p.locator('.att [role=alert]', {hasText: 'Not sent. The server gave no answer.'});
 const same = (now, want) => { for (const [k, v] of Object.entries(want)) if (JSON.stringify(now[k]) !== JSON.stringify(v)) throw new Error(`${k} is ${JSON.stringify(now[k])}, not ${JSON.stringify(v)}`) };
 const wayDo = (p, name) => p.locator('.hub').getByRole('button', {name, exact: true}).click(), task = p => p.getByRole('textbox', {name: 'Message'});
 // offers looks which ways on a page has, in that order, and that only the first one is the main one.
@@ -1612,7 +1635,54 @@ const states = {
   'files-chosen': {at: 's/s2', act: p => choose(p, 4)},
   'files-many': {at: 's/s2', act: p => choose(p, 10)},
   'files-sending': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => { await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor() }},
-  'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('#note', {hasText: 'larger than'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
+  'files-refused': {at: 's/s2', data: d => { d.adding = 'this file is larger than 10 MB' }, act: async p => { await choose(p, 1); await press('Send')(p); await p.locator('.att [role=alert]', {hasText: 'Not sent. Image.png: this file is larger than 10 MB'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost') }},
+  // One that hangs can be stopped, and goes again without choosing it again.
+  'files-stuck': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('What is wrong here?'); await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor();
+    await p.getByRole('button', {name: 'Stop sending image.png'}).click(); await p.locator('.att [role=alert]', {hasText: 'Not sent. You stopped it.'}).waitFor(); await p.evaluate(() => showLink());
+    if (await p.locator('.chip').count() !== 2 || !await p.getByRole('button', {name: 'Send', exact: true}).isEnabled()) throw new Error('it cannot be sent again'); await inBox(p, 'What is wrong here?');
+    await p.evaluate(() => { window.went = []; const real = fetch; let n = 0; window.fetch = async (u, o) => /added/.test(u) ? new Response(JSON.stringify({id: 'f' + ++n})) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : real(u, o) });
+    const again = p.getByRole('button', {name: 'Try again'}); await p.screenshot({path: path.join(out, `files-stuck-${await p.evaluate(() => innerWidth)}.png`)}); await again.click();
+    await p.waitForFunction(() => window.went.length); await p.locator('.chip').first().waitFor({state: 'detached'}); await inBox(p, ''); if (await p.evaluate(() => went.join(' ')) !== 'f1,f2') throw new Error('sent: ' + await p.evaluate(() => went.join(' ')));
+    if (await p.locator('.att').isVisible()) throw new Error('the line stays after it was sent');
+  }},
+  // Files can take minutes. What somebody types meanwhile, in the box that they come back to, does not go and is not lost.
+  'files-meanwhile': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { window.went = []; const real = fetch; window.fetch = async (u, o) => /added/.test(u) ? (await new Promise(r => { window.arrives = r }), new Response(JSON.stringify({id: 'f1'}))) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).text), new Response(null, {status: 204})) : real(u, o) });
+    const leave = async () => { await p.evaluate(() => { location.hash = 's/s3' }); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor() }, box = p.getByLabel('Message', {exact: true});
+    await box.fill('one'); await choose(p, 1); await press('Send')(p); await p.getByText('sending…').waitFor(); await leave(); await p.getByText('sending…').waitFor(); await box.fill('one and two');
+    await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.locator('#note', {hasText: 'still on their way'}).waitFor(); await p.evaluate(() => arrives()); await p.locator('.chip').waitFor({state: 'detached'}); await calm(p); await inBox(p, 'one and two');
+    if (await p.evaluate(() => went.join() + '|' + load('draft/s2', '')) !== 'one|one and two') throw new Error(await p.evaluate(() => went.join() + '|' + load('draft/s2', '')));
+    // What did not change is gone from the new box too.
+    await choose(p, 1); await press('Send')(p); await p.getByText('sending…').waitFor(); await leave(); await inBox(p, 'one and two'); await p.evaluate(() => arrives()); await p.locator('.chip').waitFor({state: 'detached'}); await calm(p); await inBox(p, ''); await p.evaluate(() => note(''));
+  }},
+  // Who went to another page meanwhile hears there that it was not sent, and finds the line with the files. Who stayed only gets the line.
+  ...Object.fromEntries([['session', 's/s2', 's/s3'], ['list', 's/s2', ''], ['lead', leadOf(shop), 's/s3'], ['new', newIn(shop), 's/s3'], ['stays', 's/s2']].map(([name, at, to]) => ['files-left-' + name, {at, act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /added/.test(u) ? new Promise((_, no) => { window.breaks = () => no(new TypeError('Failed to fetch')) }) : real(u, o) });
+    const line = p.locator('.att [role=alert]', {hasText: 'Not sent. The server gave no answer.'}), note = p.locator('#note', {hasText: 'Not sent. The server gave no answer.'}), goes = async to => { await p.evaluate(to => { location.hash = to }, to); await p.waitForFunction(to => view === to, to) };
+    await p.getByRole('textbox', {name: 'Message'}).fill('What is wrong here?'); await choose(p, 1); await begin(p).click(); await p.getByText('sending…').waitFor();
+    await p.waitForFunction(() => window.breaks); if (to !== undefined) await goes(to);
+    await p.evaluate(() => breaks()); if (to === undefined) { await line.waitFor(); if (await note.isVisible()) throw new Error('it says it twice'); return }
+    await note.waitFor(); await p.evaluate(() => { const was = online; online = false; showLink(); online = true; showLink(); online = was }); if (!await note.isVisible()) throw new Error('the connection takes the note away'); await p.screenshot({path: path.join(out, `files-left-${name}-${await p.evaluate(() => innerWidth)}.png`)}); await goes(at); await line.waitFor(); if (await p.locator('main .chip').count() !== 1) throw new Error('the file is gone');
+  }}])),
+  // Without a hand it ends by itself, after more time than a slow phone needs for the largest file.
+  'files-late': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
+    const [small, most] = await p.evaluate(() => [patience({size: 0}), patience({size: LARGEST})]); if (small < 3e4 || most < 3e5 || most > 6e5) throw new Error(`it waits ${small} to ${most} ms`);
+    await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 6e4 && ms < 6e5 ? 50 : ms, ...x) });
+    await choose(p, 1); await press('Send')(p); await p.locator('.att [role=alert]', {hasText: 'Image.png takes too long. Look at your connection.'}).waitFor(); await p.getByRole('button', {name: 'Try again'}).waitFor();
+  }},
+  // Why a file did not come along stays until somebody takes it away.
+  'files-large': {at: 's/s2', act: async p => {
+    await p.locator('main input[type=file]').setInputFiles([{name: 'photo.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1048576 + 1)}, {name: 'image.png', mimeType: 'image/png', buffer: pixels}]);
+    const why = p.locator('.att [role=alert]', {hasText: 'photo.png is too large; at most 10 MB.'}); await why.waitFor(); await p.evaluate(() => { note(''); showLink(); draw() }); if (!await why.isVisible() || await p.locator('.chip').count() !== 1) throw new Error('it is gone');
+    await p.getByRole('button', {name: 'Remove this line'}).click(); await why.waitFor({state: 'detached'}); await p.locator('main input[type=file]').setInputFiles({name: 'photo.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1048576 + 1)}); await why.waitFor();
+  }},
+  // News comes in while somebody chooses a file: it comes in sight all the same.
+  ...Object.fromEntries([['files-news-new', newIn(shop)], ['files-news-lead', leadOf(shop)]].map(([name, at]) => [name, {at, act: async p => {
+    const field = await p.locator('main input[type=file]').elementHandle(), news = () => p.evaluate(() => { document.activeElement.blur(); on.state(structuredClone(state)) });
+    await news(); await field.setInputFiles({name: 'image.png', mimeType: 'image/png', buffer: pixels}); await p.locator('main .chip', {hasText: 'image.png'}).waitFor();
+    await news(); if (await p.locator('main .chip').count() !== 1) throw new Error('it went out of sight'); await p.locator('main .chip').evaluate(e => e.scrollIntoView({block: 'center'}));
+  }}])),
   'files-blind': {at: 's/s2', data: d => { for (const m of d.state.computers[0].accounts[0].models) m.images = 'no' }, act: p => choose(p, 1)},
   'files-sent': {at: 's/s2', talk: [['user', {text: 'What is wrong here?', files: [picture, papers[1], papers[2]]}], ['text', {text: 'I look at them.'}], ['user', {files: [papers[1]]}]], act: p => p.locator('.fl img').waitFor()},
   // A file that was added first does not stand beside the image.
@@ -1635,6 +1705,46 @@ const states = {
   }},
   'files-near-lead': {at: leadOf(shop), act: async p => { await choose(p, 3); await p.getByText(NEAR).waitFor() }},
   'files-lead': {at: addr('c', root), act: p => choose(p, 3)},
+  // On every phone, also with the keyboard up, a message can be sent, whatever else there is to show.
+  ...Object.fromEntries(PHONES.flatMap(([width, height]) => [0, 1, 4].map(n => [`composer-${width}x${height}-${n}`, {at: 's/s1', on: 'phone', width, height, data: crowded(), act: writes(n)}]))),
+  ...Object.fromEntries(PHONES.map(([width, height]) => [`composer-all-${width}x${height}`, {at: 's/s1', on: 'phone', width, height, data: crowded(d => {
+    updating('gathering', {steps: longWork})(d); Object.assign(d.state.sessions[0], {place: 'direct', state: 'idle', now: ended('It is done'), need: {kind: 'stuck', seq: 40, held: atLimit({...nextDay, held: true})}});
+    for (const m of d.state.computers[0].accounts[0].models) m.images = 'no';
+  }), act: writes(4)}])),
+  // What unfolds gives way too: the commands, how full the conversation is, and what an update waits for.
+  ...Object.fromEntries(Object.entries({
+    commands: async p => { await p.getByLabel('Message', {exact: true}).fill('/'); await p.locator('main .cmd').first().waitFor() },
+    context: async p => { await p.getByRole('button', {name: /^Context/}).click(); await p.locator('#fill').waitFor() },
+    update: async p => { await p.locator('#upd > button').click(); await p.locator('#updin').waitFor(); await p.getByLabel('Message', {exact: true}).focus(); await p.locator('#updin').waitFor({state: 'hidden'}) },
+  }).map(([name, act]) => ['composer-open-' + name, {at: 's/s1', on: 'phone', width: 390, height: 400, data: crowded(name === 'update' ? updating('gathering', {steps: longWork}) : undefined), act: async p => { await act(p); await sendable(p) }}])),
+  // A newer page waits for what is not sent, and says so in one line.
+  'composer-newer': {at: 's/s1', on: 'phone', width: 390, height: 400, both: true, data: crowded(), act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('half a sentence'); const line = p.locator('#newer'); if (await line.isVisible()) throw new Error('it says so without a newer page');
+    await p.evaluate(() => { window.old = true; renew('new') }); await line.getByText('New version ready. Your message stays.').waitFor(); await choose(p, 1); await p.evaluate(() => reload());
+    await line.getByText('Reloading drops 1 added file; your message stays.').waitFor(); await sendable(p); if (await line.evaluate(e => e.offsetHeight) > 50) throw new Error('it is too high');
+  }},
+  'composer-newer-model': {at: 's/s1', on: 'phone', width: 390, height: 664, data: crowded(), act: async p => {
+    await press(/ ▾$/)(p); const list = p.getByRole('dialog'); await list.locator('summary', {hasText: 'Sonnet 5.6'}).click(); await list.getByRole('button', {name: 'high', exact: true}).filter({visible: true}).last().click();
+    await p.evaluate(() => renew('new')); await p.locator('#newer').getByText('Reloading drops the model you chose; your message stays.').waitFor(); await sendable(p);
+  }},
+  // Who uses the desktop, and its Stop, stay in sight. So does the word that little room is left.
+  'composer-desk': {at: 's/s3', on: 'phone', width: 390, height: 400, data: using('live'), talk: deskTalk, act: async p => {
+    await writes(1)(p); if (!await p.locator('#head .uses button').last().evaluate(b => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) })) throw new Error('the Stop of the desktop is out of sight');
+  }},
+  'composer-room': {at: 's/s1', on: 'phone', width: 390, height: 400, data: crowded(d => { d.state.sessions[0].state = 'idle'; d.state.sessions[0].context.used = 160000; d.state.rooms = {'claude/m1': {manual: true}} }), act: async p => {
+    await p.locator('.warn').waitFor(); await writes(0)(p); if (await p.locator('.warn').evaluate(e => e.parentElement.clientHeight) < 50) throw new Error('the word about the room is gone');
+  }},
+  'composer-newer-loads': {at: 's/s2', act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('half a sentence'); await p.evaluate(() => { window.old = true; renew('new') }); await p.locator('#newer').getByRole('button', {name: 'Reload'}).click();
+    await p.waitForFunction(() => !window.old && typeof ses !== 'undefined' && ses?.last); await inBox(p, 'half a sentence');
+  }},
+  // What was typed before is there again in a box that fits it.
+  'composer-draft': {at: 's/s2', act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('one\ntwo\nthree\nfour\nfive\nsix'); const high = () => p.locator('.cmp textarea').evaluate(e => e.clientHeight), was = await high();
+    await p.reload(); await p.locator('#log .u').first().waitFor(); await inBox(p, 'one\ntwo\nthree\nfour\nfive\nsix');
+    if (was < 120 || await high() !== was) throw new Error(`the box was ${was} high and is ${await high()}`);
+    const [key, sends] = await p.evaluate(() => [document.querySelector('.cmp textarea').getAttribute('enterkeyhint'), matchMedia('(pointer:fine)').matches]); if ((key === 'send') !== sends) throw new Error('the key says ' + key);
+  }},
   // Who stopped a turn reads that at its end. A stop of a pull request that waits, or of the turn before, says nothing of this one.
   'session-stopped': {at: 's/s2', both: true, past: [['user', {text: 'Build it again'}], ['text', {text: 'I begin.'}], ['halt', {by: 'phone'}]], talk: [['done', {ms: 3000}],
     ['user', {text: 'Run all the tests'}], ['text', {text: 'I run them.'}], ['halt', {by: 'phone'}], ['user', {text: 'Only those of the order button'}], ['done', {ms: 12000}], ['text', {text: 'They pass.'}], ['done', {ms: 5000}],
@@ -2859,6 +2969,16 @@ const states = {
     await gets(p).click(); const two = await sentNow(p, 2); if (one.id !== two.id) throw new Error('the second press is another start');
   }},
   'new-git-lost-there': {at: newIn(clients), data: d => { github()(d); d.arrives = 'lost' }, act: async p => { await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').waitFor(); const {id} = await sentNow(p); await p.evaluate(x => on.state({...state, arrivals: [x]}), {...partOf(waitFor({step: ''})), id}); await p.waitForFunction(id => location.hash === '#g/' + id, id); await p.evaluate(() => go('new')); if (await task(p).inputValue()) throw new Error('the form still has the task') }},
+  // A file that does not get there begins nothing. The line with the files says so, and tries it again.
+  'new-git-file': {at: newIn(clients), data: github(), act: async p => {
+    await takes(p, kite); await task(p).fill('Look at the tides'); await choose(p, 1); await breaksFiles(p); await gets(p).click(); await notSent(p).waitFor(); if (await p.locator('.pg > [role=alert]').isVisible() || await p.evaluate(() => window.sent?.length)) throw new Error('it says or sends more');
+    await p.evaluate(() => { window.broken = false }); await notSent(p).getByRole('button', {name: 'Try again'}).click(); same(await sentNow(p), {text: 'Look at the tides', files: ['i1']}); await p.waitForFunction(() => location.hash.startsWith('#g/'));
+  }},
+  // What somebody types while a file is on its way does not go, and is there for the next one.
+  'new-git-meanwhile': {at: newIn(clients), data: github(), act: async p => {
+    await takes(p, kite); await task(p).fill('one'); await choose(p, 1); await holdsFiles(p); await gets(p).click(); await p.waitForFunction(() => window.arrives); await task(p).fill('one and two'); await p.evaluate(() => arrives());
+    same(await sentNow(p), {text: 'one', files: ['i1']}); await p.waitForFunction(() => location.hash.startsWith('#g/')); await p.evaluate(() => go('new')); if (await task(p).inputValue() !== 'one and two') throw new Error('what was typed meanwhile is gone');
+  }},
   'new-git-in-the-way': {at: newIn(clients), data: d => { waitsIn()(d); d.arrives = {status: 409, text: kite + ' is on its way already', id: 'g1'} }, act: async p => { await takes(p, kite); await task(p).fill('Look at the tides'); await gets(p).click(); await p.locator('.pg > [role=alert]').getByText(kite + ' is on its way already.').waitFor(); if (await task(p).inputValue() !== 'Look at the tides') throw new Error('the task is gone'); await p.getByRole('button', {name: 'Look at it', exact: true}).waitFor() }},
   'new-git-older-app': {at: newIn(clients), data: d => { github()(d); d.state.computers[0].gets = false }, act: async (p, on) => { if (await p.getByRole('button', {name: 'From GitHub'}).count() && await p.getByRole('button', {name: 'From GitHub'}).isVisible()) throw new Error('an older app is offered it'); await says(p, '.pg', on === 'phone' ? 'From GitHub: update Workmate on desktop first.' : 'From GitHub: update your Workmate server first.'); if (!await begin(p).isEnabled()) throw new Error('nothing starts') }},
   'new-git-unlinked': {at: newIn(notes), on: 'phone', data: d => { github()(d); local(d) }, act: async p => { await p.getByRole('button', {name: 'From GitHub'}).click(); await says(p, '.hub', 'notes is not linked to GitHub, and what is in it stays on desktop.', 'only be made in the Workmate window on desktop. You can choose another folder.'); if (await p.locator('.hub input').count()) throw new Error('the phone gets the list') }},
@@ -2928,6 +3048,15 @@ const states = {
     await offers(p, 'Try again', 'Choose another', 'Throw away'); await p.getByRole('button', {name: 'Remove old.txt'}).click(); await choose(p, 1).catch(() => {}); await task(p).fill('Look again'); await p.getByRole('combobox', {name: 'Kind of session'}).selectOption('manager'); await wayDo(p, 'Try again');
     const q = await sentNow(p); same(q, {id: 'g1', n: 1, do: 'again'}); same(q.start, {text: 'Look again', files: ['f1', 'i1'], role: 'manager', place: 'direct'}); const yes = await p.evaluate(() => window.yeses); if (on === 'phone' ? yes : yes?.length !== 1 || yes[0].n !== 2 || yes[0].id !== 'g1') throw new Error('the word of the window is ' + JSON.stringify(yes));
     await p.locator('.hub').getByText('Getting ' + kite, {exact: true}).waitFor(); if (await p.evaluate(() => localStorage.getItem('draft/g/g1'))) throw new Error('the draft stays');
+  }},
+  'way-file': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.', {files: [{id: 'f1', name: 'prices.pdf', size: 81234}]})), act: async p => {
+    await offers(p, 'Try again', 'Choose another', 'Throw away'); await p.locator('main input[type=file]').setInputFiles({name: 'image.png', mimeType: 'image/png', buffer: pixels}); await p.locator('.chip').nth(1).waitFor(); await breaksFiles(p); await wayDo(p, 'Try again'); await notSent(p).waitFor(); await calm(p);
+    if (await p.locator('.chip').count() !== 2 || await p.locator('.pg > .halt').count() || await p.evaluate(() => window.sent?.length)) throw new Error('a file is lost, or it says or sends more');
+    await p.evaluate(() => { window.broken = false }); await notSent(p).getByRole('button', {name: 'Try again'}).click(); const q = await sentNow(p); same(q, {id: 'g1', n: 1, do: 'again'}); same(q.start, {files: ['f1', 'i1']});
+  }},
+  'way-meanwhile': {at: 'g/g1', data: waitsIn(stuck('broke', 'Getting it broke off.')), act: async p => {
+    await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('one'); await choose(p, 1); await holdsFiles(p); await wayDo(p, 'Try again'); await p.waitForFunction(() => window.arrives); await task(p).fill('one and two'); await p.evaluate(() => arrives());
+    same((await sentNow(p)).start, {text: 'one', files: ['i1']}); if (await p.evaluate(() => load('draft/g/g1', '')) !== 'one and two') throw new Error('what was typed meanwhile is gone');
   }},
   'way-choose': {at: 'g/g1', both: true, data: waitsIn(stuck('missing', 'It was not found.')), act: async p => {
     await offers(p, 'Try again', 'Choose another', 'Throw away'); await task(p).fill('Look elsewhere'); await wayDo(p, 'Choose another'); await p.locator('.found').waitFor(); await p.getByRole('button', {name: 'Cancel', exact: true}).click(); await offers(p, 'Try again', 'Choose another', 'Throw away'); await wayDo(p, 'Choose another');
@@ -3829,7 +3958,7 @@ function rules(touch) {
   const bad = [], box = e => e.getBoundingClientRect(), name = e => `${e.tagName.toLowerCase()}${e.className ? '.' + String(e.className).trim().replace(/\s+/g, '.') : ''} "${(e.getAttribute('aria-label') || e.placeholder || e.textContent).trim().slice(0, 30)}"`;
   const top = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
   const seen = [...top.querySelectorAll('*')].filter(e => e.checkVisibility({visibilityProperty: true}) && box(e).width > 0);
-  const inScroll = e => e.closest('pre, .seg, .tb');
+  const inScroll = e => e.closest('pre, .seg, .tb, .chips');
   for (const e of seen) {
     const r = box(e), s = getComputedStyle(e);
     if (!inScroll(e) && (r.right > innerWidth + 1 || r.left < -1)) bad.push('sticks out of the screen: ' + name(e));
