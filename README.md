@@ -47,12 +47,14 @@ Tailscale signs devices out after a while. For the server, choose **Disable key 
 
 ### Get the app
 
-The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go:
+The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get the same program as from there:
 
 | | Command |
 | --- | --- |
-| Windows | `go build -tags production -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
-| Linux | `go build -tags production -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
+| Windows, in PowerShell | `$env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
+| Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
+
+To work on Workmate, `go build ./...` without tags is fine too: that program is only larger.
 
 ### Install it on a phone
 
@@ -134,7 +136,7 @@ Your conversations are never put back to an older state. The settings of the app
 
 `go test ./...` takes some minutes. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
 
-GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On Windows, `go run ./check/part 1 3` runs the first of three parts of `go test ./...`. A new test is in one of them by itself.
+GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On Windows, `go run ./check/part 1 3` runs the first of three parts of `go test ./...`. A new test is in one of them by itself. There, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
 
 No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
 

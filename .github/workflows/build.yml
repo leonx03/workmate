@@ -15,6 +15,10 @@ env:
   # One test makes a user of its own and removes it, to see that it cannot reach the
   # agents of another one. That may only happen on a computer that is thrown away.
   WORKMATE_TEST_USER: 1
+  # The app lacks parts of the network library, see "Size" in the plan. All tests here but
+  # linux-server are built with the same list, from cmd/workmate/tags, and those with a
+  # network look at it.
+  WORKMATE_TEST_TAGS: 1
 jobs:
   linux-build:
     runs-on: ubuntu-24.04
@@ -39,14 +43,14 @@ jobs:
       # Without -count=1, Go looks up every file that a test touched, to see if
       # it may keep the result. Those are millions, and on Windows that takes
       # longer than the tests.
-      - run: go test -count=1 ./...
+      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" ./...
         env:
           # Here the tests with the real git-crypt and Git LFS may not skip themselves.
           WORKMATE_TEST_FILTERS: 1
       - name: The filters of other programs
         # A test that did not run would say nothing, so this shows that they did.
         run: |
-          go test -count=1 -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
           test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
         env:
           WORKMATE_TEST_FILTERS: 1
@@ -56,11 +60,12 @@ jobs:
           mkdir -p bin
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-server ./cmd/workmate-server
           CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/workmate-server-arm64 ./cmd/workmate-server
-          go build -trimpath -tags production -ldflags="-s -w" -o bin/workmate ./cmd/workmate
+          go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" -o bin/workmate ./cmd/workmate
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update ./cmd/workmate-update
       - name: Size limits of the plan
         run: |
           ls -l bin
+          test "$(go version -m bin/workmate | sed -n 's/.*-tags=//p')" = "$(cat cmd/workmate/tags)"
           test $(stat -c %s bin/workmate-server) -lt 30000000
           test $(stat -c %s bin/workmate) -lt 40000000
       - name: The window starts
@@ -116,25 +121,36 @@ jobs:
         # it finds more.
         if: matrix.part == 'page'
         run: |
-          go build ./cmd/fake-model && go test -c -tags check -o "$RUNNER_TEMP/alone.test" ./check
+          go build ./cmd/fake-model && go test -c -tags "check,$(cat cmd/workmate/tags)" -o "$RUNNER_TEMP/alone.test" ./check
           cd check
           sudo unshare -n sh -c 'ip link set lo up && exec sudo -u "$1" env HOME="$2" PATH="$3" NODE_PATH="$4" CHECK_SHOTS="$5" GOPROXY=off "$6" -test.count=1 -test.timeout 5m -test.run "^TestAlone$" -test.v' sh "$USER" "$HOME" "$PATH" "$(npm root -g)" "$(mkdir -p ../look && cd ../look && pwd)" "$RUNNER_TEMP/alone.test" 2>&1 | tee alone.txt | grep --line-buffered -vE '^20'
           grep -q -- '--- PASS: TestAlone ' alone.txt
         shell: bash
       - name: Quick check
-        run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags check ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
+        run: NODE_PATH=$(npm root -g) go test -count=1 -timeout 20m -tags "check,$(cat cmd/workmate/tags)" ${{ matrix.tests }} -v ./check 2>&1 | grep --line-buffered -vE '^20'
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
         with: {name: look, path: look/, if-no-files-found: ignore}
+  linux-server:
+    # The server goes to people with all parts of the network library, and all other tests
+    # here run without some. So its connection, port 443 and certificates are tested as it is.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        # The first job that ends keeps its files for the next time, and this one has only few.
+        with: {go-version-file: go.mod, cache: false}
+      - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
   # Green only when all parts are.
   linux:
-    needs: [linux-build, linux-check]
+    needs: [linux-build, linux-check, linux-server]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }}" = "success success"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }}" = "success success success"
   windows-test:
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test
@@ -163,9 +179,10 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          CGO_ENABLED=0 go build -trimpath -tags production -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
+          CGO_ENABLED=0 go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update.exe ./cmd/workmate-update
           ls -l bin
+          test "$(go version -m bin/workmate.exe | sed -n 's/.*-tags=//p' | tr -d '\r')" = "$(tr -d '\r' < cmd/workmate/tags)"
           test $(stat -c %s bin/workmate.exe) -lt 40000000
       - name: The program that holds agents
         # Not in bin: nobody uses it yet. TestCost runs in the parts above too, and here its
@@ -175,7 +192,7 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$RUNNER_TEMP/workmate-holder.exe" ./cmd/workmate-holder
           ls -l "$RUNNER_TEMP/workmate-holder.exe"
           test $(stat -c %s "$RUNNER_TEMP/workmate-holder.exe") -lt 5000000
-          go test -count=1 -run '^TestCost$' -v ./internal/holder
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestCost$' -v ./internal/holder
       - name: The program file has its icon
         shell: pwsh
         run: |
@@ -187,7 +204,7 @@ jobs:
         shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
-          go test -count=1 -tags check -run 'TestAgents|TestClosed|TestApart' -v ./check
+          go test -count=1 -tags "check,$(cat cmd/workmate/tags)" -run 'TestAgents|TestClosed|TestApart' -v ./check
       - name: The window starts
         shell: pwsh
         run: |
@@ -231,8 +248,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          go test -count=1 -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
-          go test -tags check -run 'TestDesk$' -v ./check
+          go test -count=1 -tags "$(cat cmd/workmate/tags)" -run 'TestWindows|TestConsole|TestTied|TestResident' -v ./internal/desk
+          go test -tags "check,$(cat cmd/workmate/tags)" -run 'TestDesk$' -v ./check
   windows-through:
     # One app after another takes over a session with the real agent. It waits for two
     # minutes, so each agent has a job of its own beside the others.
@@ -255,7 +272,7 @@ jobs:
           WORKMATE_SWAPS: ${{ inputs.swaps || 20 }}
         run: |
           npm install -g ${{ matrix.package }}
-          go test -count=1 -timeout 25m -tags check -run '^TestThrough$/^${{ matrix.agent }}$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
+          go test -count=1 -timeout 25m -tags "check,$(cat cmd/workmate/tags)" -run '^TestThrough$/^${{ matrix.agent }}$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
   # Green only when all parts are.
   windows:
     needs: [windows-test, windows-build, windows-through]
