@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +47,13 @@ func stand(t *testing.T, to, role string) {
 	if i := bytes.LastIndex(b[max(0, len(b)-200):], []byte(tail)); i >= 0 {
 		t.Fatal("this is a copy already")
 	}
-	if err := os.WriteFile(to, append(b, tail+role...), 0o700); err != nil {
+	// A program that another test starts just now would get this file with it, open to
+	// write, until it runs. Linux starts no file that somebody can write: "text file
+	// busy". With this lock no program begins until the file is closed.
+	syscall.ForkLock.RLock()
+	err = os.WriteFile(to, append(b, tail+role...), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 }
