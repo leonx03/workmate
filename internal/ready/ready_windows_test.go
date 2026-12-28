@@ -1,6 +1,7 @@
 package ready
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,6 +10,26 @@ import (
 
 	"github.com/leonx03/workmate/internal/store"
 )
+
+// holds locks a file, so that nobody else can read what is in it.
+func holds(t *testing.T, path string) (free func()) {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free = func() { windows.CloseHandle(h) }
+	err = windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1<<20, 0, new(windows.Overlapped))
+	if _, read := os.ReadFile(path); err != nil || read == nil {
+		free()
+		t.Fatalf("%s can still be read, so this tests nothing: %v", path, err)
+	}
+	return free
+}
 
 // Without this the button would go away for a moment, and a press would hear that the
 // version is not ready any more.
@@ -28,15 +49,7 @@ func TestItIsReadPastAFileInUse(t *testing.T) {
 		Path(dir): func() bool { x, err := Read(dir); return err == nil && x != nil },
 		went:      func() bool { return Last(dir).Left != "" },
 	} {
-		name, err := windows.UTF16PtrFromString(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		time.AfterFunc(100*time.Millisecond, func() { windows.CloseHandle(h) })
+		time.AfterFunc(100*time.Millisecond, holds(t, path))
 		if !reads() {
 			t.Errorf("%s was in use for a moment, and counts as not there", filepath.Base(path))
 		}
