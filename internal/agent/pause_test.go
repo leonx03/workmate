@@ -229,7 +229,7 @@ func TestAMessageWaitsWhileItIsHeld(t *testing.T) {
 	x.says(`{"type":"result"}`)
 	x.answered()
 	x.h.Pause()
-	if err := x.r.say(turn{id: "m", text: "hello"}); err != nil || x.answered() != "" {
+	if err := x.r.say(&turn{id: "m", text: "hello"}); err != nil || x.answered() != "" {
 		t.Fatalf("it began: %v", err)
 	}
 	x.h.Lift()
@@ -238,9 +238,45 @@ func TestAMessageWaitsWhileItIsHeld(t *testing.T) {
 	}
 	x.says(`{"type":"result"}`)
 	x.h.Pause()
-	x.r.say(turn{id: "n", text: "more"})
+	x.r.say(&turn{id: "n", text: "more"})
 	if back := x.h.Interrupt("s"); !slices.Equal(back, []string{"n"}) || x.r.turns != 0 {
 		t.Errorf("given back: %q", back)
+	}
+}
+
+// What comes before a message is asked for when its turn begins: not for one that waits,
+// and not for what Workmate itself says in a turn or wants after it.
+func TestWhatComesBeforeAMessage(t *testing.T) {
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		x := newHeld(t, kind, wire.Yes)
+		var asked []string
+		x.h.Begin = func(_, id string, first *string) (string, error) {
+			if first != nil {
+				t.Errorf("%s: the conversation of %s goes on", kind, id)
+			}
+			asked = append(asked, id)
+			return "NEWS ", nil
+		}
+		end := `{"type":"result"}`
+		if kind == wire.OpenAI {
+			end = `{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}}`
+			x.r.p.(*codex).turn = "u"
+		}
+		x.r.say(&turn{id: "m", text: "hello"})
+		x.r.p.missed("Bash: make it")
+		if got := x.answered(); len(asked) > 0 || strings.Contains(got, "NEWS") || strings.Contains(got, "make it") != (kind == wire.OpenAI) {
+			t.Errorf("%s: in the turn before it: asked for %q, and the agent got %s", kind, asked, got)
+		}
+		x.r.queue = slices.Insert(x.r.queue, 0, turn{compact: true, own: true})
+		x.r.turns++
+		x.says(end)
+		if got := x.answered(); len(asked) > 0 || !strings.Contains(got, "compact") || strings.Contains(got, "NEWS") {
+			t.Errorf("%s: at its own summary: asked for %q, and the agent got %s", kind, asked, got)
+		}
+		x.says(end)
+		if got := x.answered(); !slices.Equal(asked, []string{"m"}) || !strings.Contains(got, `"NEWS hello"`) {
+			t.Errorf("%s: at its turn: asked for %q, and the agent got %s", kind, asked, got)
+		}
 	}
 }
 

@@ -386,11 +386,11 @@ func TestAnAppThatStopsIsNoPerson(t *testing.T) {
 	k := newKeeper(t)
 	stopped := make(chan struct{})
 	begin := k.app.opt.Agent.Begin
-	k.app.opt.Agent.Begin = func(session, id string) error {
-		err := begin(session, id)
+	k.app.opt.Agent.Begin = func(session, id string, first *string) (string, error) {
+		before, err := begin(session, id, first)
 		go func() { k.stopApp(); close(stopped) }()
 		time.Sleep(200 * time.Millisecond) // the app stops now
-		return err
+		return before, err
 	}
 	k.begin("do half of it")
 	<-stopped

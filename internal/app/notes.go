@@ -55,8 +55,9 @@ func (a *App) notes(ctx context.Context, folder string, apart bool) ([]wire.Note
 }
 
 // withNotes gives a job the notes that count for it, and returns the message
-// with what belongs in there. Afterwards told remembers what the agent knows.
-func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (text string, told func(), err error) {
+// with what belongs in there. What changed in the notes comes when its turn begins: that
+// is what news is for. A request for a summary has none, because it would get lost there.
+func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (text string, news func(first *string) string, err error) {
 	all, err := a.notes(ctx, c.Folder, c.Apart)
 	if err != nil {
 		return "", nil, errors.New(a.says("the server", "Workmate") + " did not give your instructions, so nothing started; send this again. " + err.Error())
@@ -96,20 +97,83 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	if role := roleNote(c.Role); role != "" {
 		job.Notes = role + "\n\n" + job.Notes
 	}
-	now := hashOf(job.Notes)
-	if had := a.works.get(c.Session).Told[c.Account]; c.Agent != "" && had != now {
-		text = notes.News(a.toldText(had), job.Notes) + text
+	if c.Type == wire.Compact {
+		return text, nil, nil
 	}
-	return text, func() {
-		a.works.change(c.Session, func(w *work) {
-			w.Told = maps.Clone(w.Told)
-			if w.Told == nil {
-				w.Told = map[string]string{}
-			}
-			w.Told[c.Account] = now
+	now := job.Notes
+	return text, func(first *string) string { return a.news(c.Session, c.Account, now, first) }, nil
+}
+
+// news gives what a conversation has to hear of its notes before a message whose turn
+// begins, or nothing. It only counts as told once that turn ended well. Until then, and
+// so also after a crash, nobody knows what the agent has, and then it gets all of its notes.
+// Each account has a conversation of its own, so this only goes by what that one got.
+func (a *App) news(session, account, text string, first *string) string {
+	now, w := hashOf(text), a.works.get(session)
+	if first != nil { // a new conversation got these as its instructions
+		hash := hashOf(*first)
+		w = a.works.change(session, func(w *work) {
+			w.Told, w.First, w.Packed = having(w.Told, account, hash), having(w.First, account, hash), having(w.Packed, account, false)
 		})
-		a.keepTold(now, job.Notes)
-	}, nil
+		a.keepTold(hash, *first)
+	}
+	had, packed := w.Told[account], w.Packed[account]
+	switch {
+	case !packed && had == now:
+		return ""
+	case packed && had == now:
+		had = w.First[account]
+	case packed: // the summary can still tell of what changed before it
+		had = ""
+	}
+	news := notes.News(a.toldText(had), text)
+	a.works.change(session, func(w *work) {
+		w.Told, w.Packed = having(w.Told, account, ""), having(w.Packed, account, false)
+	})
+	a.hears.Store(session, func() {
+		a.works.change(session, func(w *work) { w.Told = having(w.Told, account, now) })
+		a.keepTold(now, text)
+	})
+	return news
+}
+
+// having gives a copy of a list that has this too.
+func having[V any](list map[string]V, key string, value V) map[string]V {
+	if list = maps.Clone(list); list == nil {
+		list = map[string]V{}
+	}
+	list[key] = value
+	return list
+}
+
+// keepsNews follows what becomes of the news in a conversation. A summary takes its
+// place, and leaves only what the agent got at its start. That counts from when it
+// begins, as the app can stop before it hears the end.
+func (a *App) keepsNews(session string, ev wire.Event) {
+	switch ev.Kind {
+	case wire.Compacting, wire.Compacted:
+		w := a.works.get(session)
+		first := w.First[w.Account]
+		packed := func(is bool) {
+			a.works.change(session, func(x *work) { x.Packed = having(x.Packed, w.Account, is) })
+		}
+		if ev.Kind == wire.Compacting || ev.OK {
+			if !w.Packed[w.Account] && (first == "" || w.Told[w.Account] != first) {
+				packed(true)
+				a.packs.Store(session, true)
+			}
+			if ev.OK {
+				a.packs.Delete(session)
+			}
+		} else if _, undo := a.packs.LoadAndDelete(session); undo {
+			packed(false)
+		}
+	case wire.Done, wire.Stopped:
+		a.packs.Delete(session)
+		if heard, is := a.hears.LoadAndDelete(session); is && ev.Kind == wire.Done && ev.Text == "" {
+			heard.(func())()
+		}
+	}
 }
 
 func hashOf(text string) string {

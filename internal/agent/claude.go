@@ -111,7 +111,7 @@ func (c *claude) show(id, name string, input json.RawMessage, outer string, emit
 	}
 	json.Unmarshal(input, &in)
 	// Workmate lets nobody run a subagent in the background; see waited.
-	emit(wire.Event{Kind: wire.Tool, ID: id, Parent: outer, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command)})
+	emit(wire.Event{Kind: wire.Tool, ID: id, Parent: outer, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command, name == "PowerShell")})
 }
 
 // where is the hook that comes before each tool. It tells in which folder a command

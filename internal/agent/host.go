@@ -73,8 +73,10 @@ type Host struct {
 	Call  func(session, tool string, input json.RawMessage) Reply
 
 	// Begin is called when the turn of a message begins, before the agent can
-	// have it. With an error the agent does not get the message.
-	Begin func(session, id string) error
+	// have it. What it gives comes before the message. With an error the agent does
+	// not get the message. If a conversation begins with it, first is what that has as
+	// Notes; else there is none.
+	Begin func(session, id string, first *string) (before string, err error)
 
 	// Dropped gives back the messages that waited for a turn of an agent that
 	// went away.
@@ -205,6 +207,7 @@ type run struct {
 	folder  string
 	account Account
 	notes   string
+	anew    bool // it began without a conversation
 	tools   []Tool
 	group   process // the agent and all that it started
 	p       protocol
@@ -475,7 +478,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 			j.Box.Close()
 		}
 	}()
-	if t.wakes && r != nil && r.say(t) == nil {
+	if t.wakes && r != nil && r.say(&t) == nil {
 		return nil
 	}
 	if r != nil && r.isStale() {
@@ -509,15 +512,15 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		same := j
 		same.Box = nil // that is only for now
 		t.job = &same
-		if err := r.say(t); err == nil || errors.As(err, &notBegun{}) {
+		if err := r.say(&t); err == nil || errors.As(err, &notBegun{}) {
 			return err
 		}
 		t.job = nil // the end of a new agent tells what is wrong with it
 	}
 	// The message can be older than the conversation: it left the server before
 	// that heard its name, and the agent before this one is gone.
-	if last, ok := h.talks.Load(j.Session); ok && j.Conversation == "" && last.(talk).account == j.Account.ID {
-		j.Conversation = last.(talk).id
+	if j.Conversation == "" {
+		j.Conversation = h.talk(j.Session, j.Account.ID)
 	}
 	r, err := h.start(j)
 	if err != nil {
@@ -538,7 +541,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		}
 		t.text = "This conversation began with another model. This is what was said so far:\n\n" + said + "\n\n---\n\nThe new message:\n\n" + t.text
 	}
-	return r.say(t)
+	return r.say(&t)
 }
 
 func (h *Host) start(j Job) (*run, error) {
@@ -547,7 +550,7 @@ func (h *Host) start(j Job) (*run, error) {
 	if j.Boxed != (j.Box != nil) {
 		return nil, ErrNoBox
 	}
-	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
+	r := &run{host: h, session: j.Session, folder: j.Folder, account: j.Account, model: j.Model, notes: j.Notes, anew: j.Conversation == "", tools: slices.Concat(h.Tools, j.Tools), box: j.Box, asks: map[string]question{}, gone: make(chan struct{})}
 	args := codexArgs(j)
 	var env []string
 	if j.Box != nil {
@@ -593,8 +596,9 @@ func (h *Host) start(j Job) (*run, error) {
 }
 
 // say gives the agent a message, or keeps it until the current turn is over.
-// One message at a time means one end per message.
-func (r *run) say(t turn) error {
+// One message at a time means one end per message. What comes before the message is
+// in t afterwards, for a new agent if this one is gone.
+func (r *run) say(t *turn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stdin == nil {
@@ -608,7 +612,7 @@ func (r *run) say(t turn) error {
 		t.since = t.said
 	}
 	if r.turns > 0 {
-		r.queue = append(r.queue, t)
+		r.queue = append(r.queue, *t)
 		r.turns++
 		return nil
 	}
@@ -627,31 +631,37 @@ func (r *run) measure(t turn) {
 type notBegun struct{ error }
 
 // begin tells that a turn begins, unless Workmate itself wanted it.
-func (r *run) begin(t turn) error {
+func (r *run) begin(t *turn) error {
 	if t.id != "" && r.host.Begin != nil {
-		if err := r.host.Begin(r.session, t.id); err != nil {
+		var first *string
+		if r.anew && r.host.talk(r.session, r.account.ID) == "" {
+			first = &r.notes
+		}
+		before, err := r.host.Begin(r.session, t.id, first)
+		if err != nil {
 			return notBegun{err}
 		}
+		t.text = before + t.text
 	}
 	return nil
 }
 
-func (r *run) startLocked(t turn) error {
+func (r *run) startLocked(t *turn) error {
 	if r.host.stage.Load() == holds {
-		r.queue = append(r.queue, t)
+		r.queue = append(r.queue, *t)
 		r.turns++
 		return nil
 	}
 	if err := r.begin(t); err != nil {
 		return err
 	}
-	r.measure(t)
-	r.gives(t)
-	if err := r.p.begin(t); err != nil {
+	r.measure(*t)
+	r.gives(*t)
+	if err := r.p.begin(*t); err != nil {
 		r.again = nil // who gave it gives it to a new agent
 		return err
 	}
-	r.now, r.over = t, false
+	r.now, r.over = *t, false
 	r.now.images = nil // they are large, and an agent can rest for long
 	r.turns, r.begun, r.began = 1, true, time.Now()
 	if r.idle != nil {
@@ -1442,6 +1452,15 @@ func (r *run) restLocked(why string) bool {
 
 // talk is a conversation, as the agent itself names it.
 type talk struct{ account, id string }
+
+// talk gives the conversation that an account has in a session, if its agent named it
+// since the app started.
+func (h *Host) talk(session, account string) string {
+	if last, ok := h.talks.Load(session); ok && last.(talk).account == account {
+		return last.(talk).id
+	}
+	return ""
+}
 
 // emit tells what the agent does.
 func (r *run) emit(ev wire.Event) {

@@ -379,7 +379,7 @@ func TestAnAgentThatOnlyWakes(t *testing.T) {
 	if s := x.answered(); !strings.Contains(s, `"initialize"`) || strings.Contains(s, `"type":"user"`) || x.r.turns != 0 {
 		t.Errorf("it sent %s", s)
 	}
-	if err := x.r.say(turn{text: "hello"}); err != nil {
+	if err := x.r.say(&turn{text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := x.answered(); strings.Contains(s, `"initialize"`) || !strings.Contains(s, "hello") {
@@ -404,7 +404,7 @@ func TestAnAgentThatOnlyWakes(t *testing.T) {
 	if s := x.sent(forkThread); strings.Contains(s, "turn/start") {
 		t.Errorf("a turn began: %s", s)
 	}
-	if err := x.r.say(turn{text: "hello"}); err != nil {
+	if err := x.r.say(&turn{text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := x.answered(); !strings.Contains(s, "turn/start") || strings.Contains(s, "initialize") {

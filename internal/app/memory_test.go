@@ -65,30 +65,72 @@ func TestMain(m *testing.M) {
 		clean()
 		os.Exit(code)
 	}
+	if slices.Contains(os.Args, "app-server") {
+		answersAsCodex(os.Getenv(actsAsAgent))
+		return
+	}
 	answersAsAgent()
 }
 
 func answersAsAgent() {
 	var hog []byte
+	packed := false // it made a summary, and Workmate did not hear the new size yet
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
 	for in.Scan() {
 		var m struct {
 			Type    string
+			ID      string `json:"request_id"`
 			Message struct{ Content string }
 		}
-		if json.Unmarshal(in.Bytes(), &m) != nil || m.Type != "user" {
+		if json.Unmarshal(in.Bytes(), &m) != nil {
+			continue
+		}
+		if packed && strings.HasPrefix(m.ID, "get_context_usage") {
+			packed = false
+			fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"totalTokens":2000,"rawMaxTokens":200000}}}`+"\n", m.ID)
+		}
+		if m.Type != "user" {
 			continue
 		}
 		text := m.Message.Content
-		if file := os.Getenv(actsAsAgent); file != "1" {
+		file := os.Getenv(actsAsAgent)
+		if _, err := os.Stat(file + ".unnamed"); err == nil {
+			os.Exit(3)
+		}
+		if file != "1" {
 			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
 			hears(file, text)
 			if _, err := os.Stat(file + ".hangs"); err == nil {
 				continue
 			}
 		}
+		packs := func() {
+			fmt.Println(`{"type":"system","subtype":"status","status":"compacting"}`)
+			if gone(file + ".fails") {
+				fmt.Println(`{"type":"system","subtype":"status","compact_result":"failed","compact_error":"too long"}`)
+				return
+			}
+			packed = true
+			fmt.Println(`{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":9000}}`)
+			fmt.Println(`{"type":"user","isSynthetic":true,"message":{"role":"user","content":"This session is being continued from a previous conversation.\n\nSummary:\nA file."}}`)
+		}
 		switch {
+		case strings.HasPrefix(text, "/compact"):
+			packs()
+			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(packs)"): // in the middle of its turn
+			packs()
+			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(ends)"):
+			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(waits)"):
+			waitsFor(file + ".goes")
+			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(breaks)"):
+			fmt.Println(`{"type":"result","is_error":true,"result":"it broke"}`)
+		case strings.HasSuffix(text, "(dies)"):
+			os.Exit(3)
 		case strings.Contains(text, cutText):
 			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "hog"):
@@ -114,6 +156,74 @@ func answersAsAgent() {
 		}
 	}
 	runtime.KeepAlive(hog)
+}
+
+// gone takes a file away, and reports whether it was there.
+func gone(file string) bool { return os.Remove(file) == nil }
+
+func waitsFor(file string) {
+	for late := time.Now().Add(time.Minute); !gone(file) && time.Now().Before(late); {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// answersAsCodex is answersAsAgent for the other kind of agent, as far as the tests of
+// notes need it.
+func answersAsCodex(file string) {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(nil, 1<<20)
+	for in.Scan() {
+		var m struct {
+			ID     json.RawMessage
+			Method string
+			Params struct{ Input []struct{ Text string } }
+		}
+		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
+			continue
+		}
+		ends := func(more string) {
+			fmt.Println(`{"method":"turn/completed","params":{"threadId":"talk","turn":{"id":"u","status":"completed"` + more + `}}}`)
+		}
+		packs := func() {
+			fmt.Println(`{"method":"item/started","params":{"threadId":"talk","item":{"type":"contextCompaction","id":"p"}}}`)
+			if !gone(file + ".fails") {
+				fmt.Println(`{"method":"item/completed","params":{"threadId":"talk","item":{"type":"contextCompaction","id":"p"}}}`)
+				ends("")
+				return
+			}
+			ends(`,"error":{"message":"too long"}`)
+		}
+		if _, err := os.Stat(file + ".unnamed"); err == nil && m.Method == "thread/start" {
+			fmt.Printf(`{"id":%s,"error":{"message":"not now"}}`+"\n", m.ID)
+			continue
+		}
+		result := `{}`
+		if strings.HasPrefix(m.Method, "thread/") {
+			result = `{"thread":{"id":"talk"}}`
+		}
+		fmt.Printf(`{"id":%s,"result":%s}`+"\n", m.ID, result)
+		switch m.Method {
+		case "thread/compact/start":
+			hears(file, "/compact")
+			packs()
+		case "turn/start":
+			text := m.Params.Input[0].Text
+			hears(file, text)
+			switch {
+			case strings.HasSuffix(text, "(packs)"):
+				packs()
+			case strings.HasSuffix(text, "(waits)"):
+				waitsFor(file + ".goes")
+				ends("")
+			case strings.HasSuffix(text, "(breaks)"):
+				ends(`,"error":{"message":"it broke"}`)
+			case strings.HasSuffix(text, "(dies)"):
+				os.Exit(3)
+			default:
+				ends("")
+			}
+		}
+	}
 }
 
 // hears keeps a message to the agent of the tests, as a line of its own.
