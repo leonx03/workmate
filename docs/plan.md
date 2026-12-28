@@ -1038,7 +1038,7 @@ For an own model, Claude Code gives all its tools from the start. Otherwise it l
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
-**Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. Still to do: a separate store for private sessions, which other models cannot read.
+**Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. Still to do: a separate store for private sessions, which other models cannot read.
 
 **Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
 
@@ -1189,7 +1189,7 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 
 - It says of each step who it is from. Only what you wrote stands there as yours. What comes from a session or from Workmate has a sign before each line, so it cannot pass for a message of yours. A question that nobody answered is not told as a no.
 - A message that its agent may not have yet says so, because it still comes by itself. Else it would be done twice.
-- An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself.
+- An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge.
 
 No other session has this: not a manager, and nobody reads the conversation of another one this way.
 
@@ -1225,7 +1225,7 @@ A message that still waits for the agent is not in it, because that comes by its
 - A new session has the rights that you gave its account in that folder, and nothing on top.
 - It cannot choose an account. One that it names is passed over, without an error or a question, and the answer says that Workmate chose. An account that may not work in the folder is never chosen. You can still put such a session on another account yourself.
 - A session in the sandbox that wants to start or continue one directly on the computer, asks you first. Where agents go on by themselves that is the one question to [leave the sandbox](#another-computer-from-a-session). A private session that gives work to an outside model asks each time. If it names no model, the work stays with its own model.
-- What a session with an own model says does not go to a coordinator with an outside model. It hears only that the session has finished.
+- What a session with an own model says does not go to a coordinator with an outside model. It hears only that the session has finished. A question about a message to such a session names it by its number and its folder, because the question stays in the conversation of the coordinator.
 - It cannot delete a session, approve anything, change the model of a session, or lead another coordinator or manager, but for a manager that it started itself. An ordinary session that it starts cannot lead.
 - After 40 reports and other messages in a row without one from you, it gets no more and can give out no more work.
 
