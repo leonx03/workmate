@@ -1696,8 +1696,8 @@ func TestAPersonWritesBeforeTheEnd(t *testing.T) {
 	m.heard(0)
 }
 
-// A manager that waits is at work for its coordinator.
-func TestAManagerThatWaitsCounts(t *testing.T) {
+// A manager that waits has work out, but is not at work for its coordinator.
+func TestAManagerThatWaits(t *testing.T) {
 	m := newManaged(t)
 	kid := m.kid()
 	m.finish(m.man, "I wait")
@@ -1708,14 +1708,17 @@ func TestAManagerThatWaitsCounts(t *testing.T) {
 	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "archive", To: m.man}); !strings.Contains(why, "still has work out") {
 		t.Errorf("it is put away: %q", why)
 	}
-	for i := range maxLed {
-		if _, why := m.ask(wire.Lead{Session: m.boss, Do: "start", Text: "x"}); (why == "") != (i < maxLed-1) {
-			t.Errorf("number %d beside it: %q", i+1, why)
-		}
+	var other string
+	for range maxLed {
+		other = m.start(wire.Lead{Session: m.boss, Do: "start", Text: "x"})
 	}
-	// It counts already, so a message to it is no more work.
+	// With a turn of its own it would be one more.
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "hurry"}); !strings.Contains(why, "at most 5") {
+		t.Errorf("a message to it beside five: %q", why)
+	}
+	m.finish(other, "done")
 	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "hurry"}); why != "" {
-		t.Error(why)
+		t.Errorf("a message to it beside four: %q", why)
 	}
 	if got, why := m.ask(wire.Lead{Session: m.boss, Do: "stop", To: m.man}); why != "" || !strings.Contains(got.Text, "with the sessions that it started") {
 		t.Errorf("%+v %s", got, why)
@@ -1728,6 +1731,95 @@ func TestAManagerThatWaitsCounts(t *testing.T) {
 	m.finish(m.boss, "I told it")
 	m.finish(m.man, "I stop")
 	m.heard(1, "I stop")
+}
+
+// waits starts a manager that waits for a session of its own, and gives both.
+func (m managed) waits() (man, kid string) {
+	m.t.Helper()
+	man = m.start(wire.Lead{Session: m.boss, Do: "manage", Folder: "/w/a", Text: "a goal", OK: true})
+	kid = m.start(wire.Lead{Session: man, Do: "start", Text: "a task"})
+	m.finish(man, "I wait")
+	return man, kid
+}
+
+// Only what has a turn takes one of the five places of a coordinator, and reports come
+// however many that are.
+func TestWhatCountsForACoordinator(t *testing.T) {
+	m := newManaged(t)
+	m.write(m.boss, "go on")
+	m.finish(m.man, "nothing to do")
+	men, kids := []string{}, []string{}
+	for range maxLed {
+		man, kid := m.waits()
+		men, kids = append(men, man), append(kids, kid)
+	}
+	begin := func(do string) string {
+		_, why := m.ask(wire.Lead{Session: m.boss, Do: do, Folder: "/w/a", Text: "x", OK: true})
+		return why
+	}
+	if why := begin("start"); why != "" {
+		t.Errorf("beside five managers that wait: %q", why)
+	}
+
+	// All of them wake up at once, beside the one that just started.
+	for i, kid := range kids {
+		m.finish(kid, fmt.Sprintf("task %d is done", i))
+	}
+	for i, man := range men {
+		if x := m.session(man); !busy(x) || !strings.Contains(m.last(man).Text, fmt.Sprintf("task %d is done", i)) {
+			t.Errorf("manager %d did not get its report: %s, %q", i, x.State, m.last(man).Text)
+		}
+	}
+	for _, do := range []string{"start", "manage"} {
+		if why := begin(do); !strings.Contains(why, "you have 6 at work, and at most 5") {
+			t.Errorf("%s beside six at work: %q", do, why)
+		}
+	}
+	for i, man := range men { // that holds none of them up, and each still has one place
+		for n, want := range []string{"", "you have 1 at work, and at most 1"} {
+			if _, why := m.ask(wire.Lead{Session: man, Do: "start", Text: "next"}); (why == "") != (want == "") || !strings.Contains(why, want) {
+				t.Errorf("manager %d starts number %d: %q", i, n+1, why)
+			}
+		}
+	}
+	m.finish(men[0], "I wait")
+	if why := begin("start"); !strings.Contains(why, "you have 5 at work") {
+		t.Errorf("beside five at work: %q", why)
+	}
+	m.finish(men[1], "I wait")
+	if why := begin("start"); why != "" {
+		t.Errorf("beside four at work: %q", why)
+	}
+}
+
+// Managers that wait take no place, so there is a bound on how many there are.
+func TestACoordinatorHasNoEndlessManagers(t *testing.T) {
+	m := newManaged(t)
+	m.write(m.boss, "go on")
+	m.finish(m.man, "nothing to do")
+	var man, kid string
+	for range maxUnder {
+		man, kid = m.waits()
+	}
+	const most = "you have 10 managers that are not finished, and at most 10"
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "manage", Folder: "/w/a", Text: "x", OK: true}); !strings.Contains(why, most) {
+		t.Errorf("one more: %q", why)
+	}
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: m.man, Text: "a new goal"}); !strings.Contains(why, most) {
+		t.Errorf("one that was finished: %q", why)
+	}
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "send", To: man, Text: "hurry"}); why != "" {
+		t.Errorf("one of the ten: %q", why)
+	}
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "start", Text: "x"}); why != "" {
+		t.Errorf("an ordinary session: %q", why)
+	}
+	m.finish(man, "I wait")
+	m.finish(kid, "done")
+	m.finish(man, "all is done")
+	if _, why := m.ask(wire.Lead{Session: m.boss, Do: "manage", Folder: "/w/a", Text: "x", OK: true}); why != "" {
+		t.Errorf("after one is finished: %q", why)
+	}
 }
 
 // A coordinator that stops a manager stops only what it reaches itself.
