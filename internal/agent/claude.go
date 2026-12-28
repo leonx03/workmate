@@ -383,7 +383,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		c.count(raw)
 		problem := ""
 		if l.IsError {
-			problem = l.Result
+			problem = wire.Problem(l.Result)
 			if problem == "" {
 				problem = broken(l.Subtype, l.Errors)
 			}
@@ -392,7 +392,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	}
 }
 
-const brokeOff = "The agent stopped halfway. Send a message to go on."
+const brokeOff = wire.BrokeOff
 
 // broken says why a turn broke off, in words for a person. What Claude Code notes
 // there for itself only goes to the log.

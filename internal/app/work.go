@@ -66,6 +66,8 @@ type work struct {
 	Apart  bool              `json:"apart,omitempty"`  // it has no linked folder; Folder is one of its own
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
+	Outside bool `json:"outside,omitempty"` // its conversation surely never had an own model; not known of one from before this was kept
+
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
 	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
@@ -378,7 +380,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			}
 		}
 		real := a.realModel(ctx, job.Account, c.Model)
+		first := woke == nil && c.Type == wire.User && c.Agent == "" && c.History == "" // nothing was said before
 		turn := func(w *work) {
+			w.Outside = job.Account.Kind != wire.Own && (w.Outside || first && w.Account == "")
 			if w.Account != c.Account || w.Real != real {
 				w.Out, w.Wide = "", ""
 			}
@@ -553,11 +557,28 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 // halt ends what a session does: these messages, or without names whatever it
 // is. A later message goes on, also if the stop only comes now. If nothing here knows of
 // work, the server hears that too, so a session cannot stay at work for ever.
+//
+// A message that is not here ends too: it was given back, or did not come. An older server
+// can still send it, so it counts as carried out from here on. That also keeps a stop that
+// comes twice from telling a second end, which could be taken for that of a later turn.
 func (a *App) halt(session string, only ...string) {
+	gone := []string{}
+	a.mu.Lock()
+	for _, id := range only {
+		if !a.taken[session+id] {
+			a.taken[session+id] = true
+			gone = append(gone, id)
+		}
+	}
+	a.mu.Unlock()
 	a.takeBack(session, only...)
 	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
 	a.interrupt(session, only...)
-	if !busy {
+	for _, id := range gone {
+		a.confirm(session, id, false)
+		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+	}
+	if !busy && (len(only) == 0 || len(gone) < len(only)) {
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 	}
 }

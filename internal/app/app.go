@@ -126,6 +126,7 @@ type App struct {
 	update  updating
 	lands   landings
 	homes   homes
+	tries   tries
 }
 
 // States of the connection.
@@ -160,6 +161,7 @@ func Open(opt Options) (*App, error) {
 	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
+	a.repos.all, a.repos.lock, a.repos.room = map[string]repoNow{}, map[string]chan struct{}{}, make(chan struct{}, maxClones)
 	b, err := os.ReadFile(filepath.Join(opt.Dir, "config.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.cfg)
@@ -239,6 +241,7 @@ func Open(opt Options) (*App, error) {
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
+	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
@@ -377,6 +380,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
 	wg.Go(func() { a.watchClicks(ctx) })
+	wg.Go(func() { a.opt.Agent.TryNowAndThen(ctx, a.mayTry, a.tries.add) })
 	a.readyAhead()
 	if a.Config().Desk && a.opt.Desk.Here() {
 		go a.fetchDesk()
@@ -386,6 +390,7 @@ func (a *App) Run(ctx context.Context) {
 	} else if a.Config().Tunnel {
 		wg.Go(func() { a.sweepVPN(ctx) })
 	}
+	a.expectRepos()
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
@@ -407,12 +412,14 @@ func (a *App) Run(ctx context.Context) {
 			pause(ctx, time.Second)
 		}
 	}
+	a.tries.close()
 	a.Quit()
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	wg.Wait()
+	a.endClones()
 	a.dropVPN()
 	a.closeHome() // last, because all of that can still tell it something
 }

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -16,15 +18,31 @@ type setting struct{ scope, key, value string }
 
 // with gives settings to one command. They go along in the environment, so they
 // are not in the list of programs and in no file.
-func with(list []setting) (env []string) {
+func with(list []setting) (env []string) { return also(nil, list) }
+
+// also adds settings to those that go along already. A person can have some in
+// the environment too, and those stay.
+func also(env []string, list []setting) []string {
 	if len(list) == 0 {
-		return nil
+		return env
 	}
-	env = []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(list))}
-	for i, s := range list {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, s.value))
+	n := along(env)
+	env = slices.Clone(env)
+	for _, s := range list {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, s.value))
+		n++
 	}
-	return env
+	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
+}
+
+// along is how many settings go along already.
+func along(env []string) (n int) {
+	for _, e := range append(os.Environ(), env...) {
+		if count, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT="); ok {
+			n, _ = strconv.Atoi(count)
+		}
+	}
+	return n
 }
 
 // signIn lets git sign in to GitHub.
@@ -73,15 +91,15 @@ func besides(ctx context.Context, folder, temp, url, token string) (a aside, don
 			return a, nil, err
 		}
 	}
-	a.env = append(with(append(personal(ctx, folder, a.dir, url), signIn(token)...)), "GIT_OBJECT_DIRECTORY="+at[0])
+	a.env = append(also(personal(ctx, folder, a.dir, url), signIn(token)), "GIT_OBJECT_DIRECTORY="+at[0], lazily[0])
 	return a, done, nil
 }
 
 // settings lists what counts in a repository, and where that comes from.
-func settings(ctx context.Context, dir string) (out []setting) {
+func settings(ctx context.Context, env []string, dir string) (out []setting, err error) {
 	var b bytes.Buffer
-	if into(ctx, dir, &b, "config", "--null", "--show-scope", "--list") != nil {
-		return nil // an older git
+	if err := intoWith(ctx, env, dir, &b, "config", "--null", "--show-scope", "--list"); err != nil {
+		return nil, err // also with a git from before 2.26
 	}
 	parts := strings.Split(b.String(), "\x00")
 	for i := 0; i+1 < len(parts); i += 2 {
@@ -91,34 +109,56 @@ func settings(ctx context.Context, dir string) (out []setting) {
 		}
 		out = append(out, setting{parts[i], key, value})
 	}
-	return out
+	return out, nil
 }
 
-// personal gives what a person wrote for folders in this place, in settings of
-// their own: git reads those by itself only for a repository that is there. Of
-// the folder it takes only that some of its files are still at the address.
-func personal(ctx context.Context, folder, dir, url string) (out []setting) {
-	theirs := func(s setting) bool { return s.scope == "global" || s.scope == "system" }
-	list, places, part := settings(ctx, folder), false, false
-	for _, s := range list {
-		places = places || theirs(s) && strings.HasPrefix(s.key, "includeif.")
-		part = part || s.scope == "local" && strings.HasPrefix(s.key, "remote.") && strings.HasSuffix(s.key, ".promisor") && s.value == "true"
-	}
-	if places {
-		known := map[setting]int{}
-		for _, s := range settings(ctx, dir) {
-			known[s]++
-		}
+// placed adds to env what makes the settings of the person count in the repository
+// aside in dir as they do in the folder, of which this is the list. A person can
+// write some for one place only, and then git does not find the same ones there. The
+// last value of a key counts, and an empty one can begin a list again. So then all
+// of them go along in the order of git, and git does not read the files of the
+// person itself.
+func placed(ctx context.Context, env []string, dir string, list []setting) ([]string, error) {
+	theirs := func(list []setting) (out []setting) {
 		for _, s := range list {
-			if known[s]--; known[s] < 0 && theirs(s) && !strings.HasPrefix(s.key, "include") {
+			if (s.scope == "system" || s.scope == "global") && !strings.HasPrefix(s.key, "include") {
 				out = append(out, s)
 			}
 		}
+		return out
 	}
-	if part {
-		out = append(out, setting{key: "remote.origin.url", value: url}, setting{key: "remote.origin.promisor", value: "true"})
+	if !slices.ContainsFunc(list, func(s setting) bool {
+		return (s.scope == "system" || s.scope == "global") && strings.HasPrefix(s.key, "includeif.")
+	}) {
+		return env, nil
 	}
-	return out
+	there, err := settings(ctx, env, dir)
+	if err != nil {
+		return nil, err
+	}
+	all := theirs(list)
+	if slices.Equal(all, theirs(there)) {
+		return env, nil
+	}
+	// What the person has in the environment comes after the files.
+	for i := range along(nil) {
+		n := strconv.Itoa(i)
+		all = append(all, setting{key: os.Getenv("GIT_CONFIG_KEY_" + n), value: os.Getenv("GIT_CONFIG_VALUE_" + n)})
+	}
+	return also(append(slices.Clone(env), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_COUNT=0"), all), nil
+}
+
+// personal is placed for an address. Of the folder it takes only that some of its
+// files are still at that address.
+func personal(ctx context.Context, folder, dir, url string) []string {
+	list, _ := settings(ctx, nil, folder)
+	env, _ := placed(ctx, nil, dir, list)
+	if slices.ContainsFunc(list, func(s setting) bool {
+		return s.scope == "local" && strings.HasPrefix(s.key, "remote.") && strings.HasSuffix(s.key, ".promisor") && s.value == "true"
+	}) {
+		env = also(env, []setting{{key: "remote.origin.url", value: url}, {key: "remote.origin.promisor", value: "true"}})
+	}
+	return env
 }
 
 func (a aside) run(ctx context.Context, args ...string) (string, error) {
@@ -136,15 +176,7 @@ func (a aside) fetch(ctx context.Context, folder, url string) (heads map[string]
 	if err != nil {
 		return nil, "", err
 	}
-	var list strings.Builder
-	seen := map[string]bool{}
-	for _, id := range strings.Fields(have) {
-		if !seen[id] {
-			seen[id] = true
-			fmt.Fprintf(&list, "%s refs/have/%08d\n", id, len(seen))
-		}
-	}
-	if err := os.WriteFile(filepath.Join(a.dir, "packed-refs"), []byte(list.String()), 0o600); err != nil {
+	if err := a.knows(strings.Fields(have)); err != nil {
 		return nil, "", err
 	}
 	if _, err := a.run(ctx, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false", "fetch", "--quiet", "--no-tags",
@@ -164,4 +196,40 @@ func (a aside) fetch(ctx context.Context, folder, url string) (heads map[string]
 		}
 	}
 	return heads, strings.TrimSpace(head), nil
+}
+
+// knows gives a name to what the folder has already, in a repository that has no
+// names yet.
+func (a aside) knows(ids []string) error {
+	var list strings.Builder
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			fmt.Fprintf(&list, "%s refs/have/%08d\n", id, len(seen))
+		}
+	}
+	return os.WriteFile(filepath.Join(a.dir, "packed-refs"), []byte(list.String()), 0o600)
+}
+
+// take gets the commits out of a bundle, and returns the last one. No name in the
+// folder leads to them yet.
+func (a aside) take(ctx context.Context, folder, bundle string) (string, error) {
+	// A bundle can go on from any commit that is here, also from one on no branch.
+	have, err := run(ctx, folder, "for-each-ref", "--format=%(objectname)")
+	if err != nil {
+		return "", err
+	}
+	ids := strings.Fields(have)
+	if at, err := run(ctx, folder, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"); err == nil {
+		ids = append(ids, at)
+	}
+	if err := a.knows(ids); err != nil {
+		return "", err
+	}
+	if _, err := a.run(ctx, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false", "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-recurse-submodules", "--", bundle, "+HEAD:"+newRefs+"taken"); err != nil {
+		return "", err
+	}
+	return a.run(ctx, "rev-parse", "--verify", newRefs+"taken^{commit}")
 }

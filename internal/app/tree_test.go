@@ -232,12 +232,12 @@ func TestWhatAFolderHasToDoWithGitHub(t *testing.T) {
 }
 
 func TestNamesOfNewFolders(t *testing.T) {
-	for _, n := range []string{"shop", "My shop 2", "été", "v1.2"} {
+	for _, n := range []string{"shop", "My shop 2", "été", "v1.2", "Console", "com", "COM10", "COM⁴", "LPTx", "CONIN", "a CON"} {
 		if err := goodName(n); err != nil {
 			t.Errorf("%q: %v", n, err)
 		}
 	}
-	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "../x", ".git", ".workmate", "C:", "x ", " x", "x.", "nul", "Com1.txt", "a\nb", strings.Repeat("x", 101)} {
+	for _, n := range []string{"", ".", "..", "a/b", `a\b`, "../x", ".git", ".workmate", "C:", "x ", " x", "x.", "nul", "Com1.txt", "CON .txt", "aux  .tar.gz", "COM¹", "com².txt", "COM³", "LPT¹", "lpt²", "LPT³ .x", "CONIN$", "conout$", "ConOut$.log", "a\nb", strings.Repeat("x", 101)} {
 		if goodName(n) == nil {
 			t.Errorf("%q is taken", n)
 		}
