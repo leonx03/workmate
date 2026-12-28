@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -37,7 +36,7 @@ const codexPictures = " Inside a script the answer is one text, and a picture is
 // codex talks to Codex, through the server it has for other programs.
 type codex struct {
 	r       *run
-	job     Job
+	job     Job // until there is a thread; after that only the folder and the model of the run count
 	n       int
 	calls   map[string]string // what an answer of Codex belongs to
 	thread  string
@@ -64,7 +63,7 @@ func (c *codex) show(id, tool, text, detail string, emit func(wire.Event)) {
 }
 
 func newCodex(r *run, j Job) *codex {
-	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, totals: map[string]int{}, shown: map[string]bool{}, prefix: fmt.Sprintf("codex-%d-", time.Now().UnixNano())}
+	return &codex{r: r, job: j, calls: map[string]string{}, edits: map[string]string{}, paths: map[string][]string{}, totals: map[string]int{}, shown: map[string]bool{}, prefix: fmt.Sprintf("codex-%d-", stamp())}
 }
 
 type rpc struct {
@@ -393,7 +392,7 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 		if l.Result.Thread.ID == "" || c.waiting == nil && !c.woken {
 			return errors.New("Codex did not start a conversation")
 		}
-		c.thread = l.Result.Thread.ID
+		c.thread, c.job = l.Result.Thread.ID, Job{} // with its key and its files
 		c.r.gauge.who(l.Result.Model, "")
 		emit(wire.Event{Kind: wire.Agent, ID: c.thread, Account: c.r.account.ID})
 		for _, x := range c.asides {
@@ -403,7 +402,7 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 			return nil
 		}
 		first := *c.waiting
-		c.waiting.images = nil
+		c.waiting = nil
 		return c.begin(first)
 	}
 	return nil

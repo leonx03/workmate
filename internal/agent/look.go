@@ -395,9 +395,9 @@ func (c *codex) fork(x *aside) error {
 	if x.over {
 		return nil
 	}
-	m := map[string]any{"threadId": c.thread, "ephemeral": true, "excludeTurns": true, "cwd": c.job.Folder,
+	m := map[string]any{"threadId": c.thread, "ephemeral": true, "excludeTurns": true, "cwd": c.r.folder,
 		"sandbox": "read-only", "approvalPolicy": "untrusted", "approvalsReviewer": "user", "config": map[string]any{"web_search": "disabled"}}
-	if model := cmp.Or(c.r.now.model, c.job.Model); model != "" {
+	if model := cmp.Or(c.r.now.model, c.r.model); model != "" {
 		m["model"] = model
 	}
 	err := c.call(forkThread, m)

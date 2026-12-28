@@ -69,7 +69,8 @@ type state struct {
 
 	Pause  pauseState
 	Gauge  gaugeState
-	Claude *claudeState
+	Claude *claudeState // only the one of its kind is there
+	Codex  *codexState
 }
 
 type turnState struct {
@@ -169,6 +170,27 @@ type claudeState struct {
 	Behind                             bool
 }
 
+// codexState has nothing of the job. Its key and its files were only for the start, and
+// what counts after that is in the state itself.
+type codexState struct {
+	N            int
+	Calls        map[string]string
+	Thread, Turn string
+	Edits        map[string]string
+	Paths        map[string][]string
+	Totals       map[string]int
+	Last         wire.Context
+	Prefix       string
+	Shown, Ends  map[string]bool
+	Woken        bool
+	Asides       []asideState // that have their answer
+}
+
+type asideState struct {
+	ID, Question, Call, Thread, Turn, Text string
+	Over                                   bool
+}
+
 // ---- When ----
 
 // Why a session is not quiet.
@@ -194,24 +216,32 @@ const (
 // app can go on with it from here. What the agent does, and a question that is open, does
 // not matter. The caller holds the lock and work, so this is at the end of a line.
 func (r *run) quiet() string {
-	c, ok := r.p.(*claude)
-	switch {
-	case !ok:
+	var starts, sums, asks bool // what only this kind of agent knows
+	switch c := r.p.(type) {
+	case *claude:
+		sums = c.summary != nil || c.end != nil || c.guess || c.failed != ""
+	case *codex:
+		// Until it named its conversation, the first message waits here.
+		starts, sums = c.thread == "" || c.waiting != nil, c.summary != nil
+		asks = slices.ContainsFunc(c.asides, func(x *aside) bool { return !x.over || x.thread == "" && x.call != "" })
+	default:
 		return notKind
+	}
+	switch {
 	case r.box != nil:
 		return notBox
 	case r.deaf || r.stdin == nil || r.ending.Load() || r.ended != "" || r.host.closing.Load(),
 		r.pause.parking || r.pause.atOnce || r.pause.lost || len(r.pause.lose)+len(r.pause.ended) > 0:
 		return notThere
-	case r.feed.fresh.Load():
+	case r.feed.fresh.Load() || starts:
 		return notReady
 	case r.held > 0:
 		return notHeld
 	case r.halted:
 		return notHalted
-	case r.begun && r.now.compact || c.summary != nil || c.end != nil || c.guess || c.failed != "" || r.gauge.packs():
+	case r.begun && r.now.compact || sums || r.gauge.packs():
 		return notSummary
-	case len(r.pause.looks) > 0:
+	case len(r.pause.looks) > 0 || asks:
 		return notBeside
 	case slices.ContainsFunc(r.queue, func(t turn) bool { return t.id == "" && !t.own }):
 		return notNamed
@@ -291,6 +321,7 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 			r.idle.Stop()
 		}
 		delete(h.all, r.session)
+		r.under = nil // the next app has those, so nothing of them is told here
 		r.dropAsks()
 	}
 	r.mu.Unlock()
@@ -309,7 +340,6 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 // pack gives the state of a session that is quiet, and the messages that are not in it
 // because they wait for their turn. The caller holds the locks.
 func (r *run) pack() (p parcel, back []string, err error) {
-	c := r.p.(*claude)
 	sent, _ := r.feed.rests()
 	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
 		Model: r.model, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Turns: r.turns, Begun: r.begun, Now: packTurn(r.now),
@@ -339,8 +369,17 @@ func (r *run) pack() (p parcel, back []string, err error) {
 		s.Under = append(s.Under, lineState{x.id, x.line, x.ask})
 	}
 	s.Pause, s.Gauge = r.pause.pack(), r.gauge.pack()
-	s.Claude = &claudeState{Model: c.model, Effort: c.effort, Conversation: c.conversation, Brief: c.brief, Used: c.used, Greeted: c.greeted, Manual: c.manual, Unsized: c.unsized,
-		Asked: c.asked, At: c.at, Shown: c.shown, Shells: c.shells, Behind: c.behind}
+	switch c := r.p.(type) {
+	case *claude:
+		s.Claude = &claudeState{Model: c.model, Effort: c.effort, Conversation: c.conversation, Brief: c.brief, Used: c.used, Greeted: c.greeted, Manual: c.manual, Unsized: c.unsized,
+			Asked: c.asked, At: c.at, Shown: c.shown, Shells: c.shells, Behind: c.behind}
+	case *codex:
+		s.Codex = &codexState{N: c.n, Calls: c.calls, Thread: c.thread, Turn: c.turn, Edits: c.edits, Paths: c.paths, Totals: c.totals, Last: c.last, Prefix: c.prefix,
+			Shown: c.shown, Ends: c.ends, Woken: c.woken}
+		for _, x := range c.asides {
+			s.Codex.Asides = append(s.Codex.Asides, asideState{x.id, x.question, x.call, x.thread, x.turn, x.text, x.over})
+		}
+	}
 	data, err := states.seal(s)
 	return parcel{s.Read, s.Sent, data}, back, err
 }
@@ -497,13 +536,21 @@ func (n format) open(p parcel) (s state, err error) {
 	if s.Begun {
 		turns++
 	}
-	if s.Session == "" || s.Folder == "" || s.Claude == nil || s.Turns != turns || s.Asks == nil || s.Gauge.On && s.Gauge.Tools == nil {
+	if s.Session == "" || s.Folder == "" || !s.whole() || s.Turns != turns || s.Asks == nil || s.Gauge.On && s.Gauge.Tools == nil {
 		return state{}, errParcel
 	}
 	if s.Read != p.read || s.Sent != p.sent {
 		return state{}, errors.New("the state of this session is of another moment")
 	}
 	return s, nil
+}
+
+// whole says that what only the kind of its agent has is there, and nothing of another kind.
+func (s state) whole() bool {
+	if c := s.Codex; s.Kind == wire.OpenAI {
+		return s.Claude == nil && c != nil && c.Thread != "" && c.Calls != nil && c.Edits != nil && c.Paths != nil && c.Totals != nil && c.Shown != nil
+	}
+	return s.Claude != nil && s.Codex == nil
 }
 
 // unpack makes the session of a parcel again, or changes nothing at all. What the agent
@@ -525,9 +572,18 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 	r.feed = &feed{to: agent, in: s.Sent, out: s.Sent}
 	r.stdin = r.feed
 	r.gauge.unpack(s.Gauge)
-	c := s.Claude
-	r.p = &claude{r: r, model: c.Model, effort: c.Effort, conversation: c.Conversation, brief: c.Brief, used: c.Used, greeted: c.Greeted, manual: c.Manual, unsized: c.Unsized,
-		asked: c.Asked, at: c.At, shown: c.Shown, shells: c.Shells, behind: c.Behind}
+	if c := s.Claude; c != nil {
+		r.p = &claude{r: r, model: c.Model, effort: c.Effort, conversation: c.Conversation, brief: c.Brief, used: c.Used, greeted: c.Greeted, manual: c.Manual, unsized: c.Unsized,
+			asked: c.Asked, at: c.At, shown: c.Shown, shells: c.Shells, behind: c.Behind}
+	} else {
+		c := s.Codex
+		x := &codex{r: r, n: c.N, calls: c.Calls, thread: c.Thread, turn: c.Turn, edits: c.Edits, paths: c.Paths, totals: c.Totals, last: c.Last, prefix: c.Prefix,
+			shown: c.Shown, ends: c.Ends, woken: c.Woken}
+		for _, a := range c.Asides {
+			x.asides = append(x.asides, &aside{a.ID, a.Question, a.Call, a.Thread, a.Turn, a.Text, a.Over})
+		}
+		r.p = x
+	}
 	all := slices.Concat(h.Tools, more)
 	for _, name := range s.Tools {
 		t := Tool{Name: name} // the agent knows it, also if this version does not
@@ -573,13 +629,20 @@ func (h *Host) goOn(r *run) error {
 	}
 	h.all[r.session] = r
 	h.mu.Unlock()
-	if c := r.p.(*claude); c.conversation != "" {
-		h.talks.Store(r.session, talk{r.account.ID, c.conversation})
+	var name string
+	switch c := r.p.(type) {
+	case *claude:
+		name = c.conversation
+	case *codex:
+		name = c.thread
+	}
+	if name != "" {
+		h.talks.Store(r.session, talk{r.account.ID, name})
 	}
 	r.redo()
 	r.lifted(gathers) // not goes, because what the agent still has to hear stays
 	r.mu.Lock()
-	if r.turns == 0 {
+	if r.turns == 0 { // without restLater: the time goes on, and Codex was asked already what still runs
 		r.idle = time.AfterFunc(keepIdle-time.Since(r.began), r.rested)
 	}
 	r.mu.Unlock()

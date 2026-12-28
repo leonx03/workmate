@@ -63,12 +63,13 @@ var places = map[reflect.Type]map[string]string{
 		"at": stored, "shown": stored, "shells": stored, "behind": stored,
 		"r": again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
 	},
-	// Packing this one is not made yet, so it is refused.
 	reflect.TypeFor[codex](): {
-		"job": stored, "n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
+		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
 		"shown": stored, "ends": stored, "woken": stored,
-		"r": again, "waiting": empty, "summary": empty, "asides": empty,
+		"asides": stored, // that have their answer: their copy of the conversation still gets a no to all it asks
+		"r":      again, "job": empty, "waiting": empty, "summary": empty,
 	},
+	reflect.TypeFor[aside](): {"id": stored, "question": stored, "call": stored, "thread": stored, "turn": stored, "text": stored, "over": stored},
 	reflect.TypeFor[pausing](): {
 		"steps": stored, "tasks": stored, "later": stored, "left": stored, "finished": stored, "notes": stored, "missed": stored,
 		"idles": again, "parking": empty, "atOnce": empty, "lose": empty, "ended": empty, "lost": empty, "looks": empty,
@@ -285,18 +286,21 @@ func differs(got, want []string) string {
 }
 
 // full is a session in which each stored field has a value of its own.
-func full(h *Host) *run {
-	r, n := &run{host: h, feed: &feed{}, p: &claude{}}, 0
-	c := r.p.(*claude)
+func full(h *Host, kind string) *run {
+	r, n := &run{host: h, feed: &feed{}}, 0
+	c, x := &claude{r: r}, &codex{r: r}
 	fill(reflect.ValueOf(c).Elem(), &n)
-	r.p = nil
+	fill(reflect.ValueOf(x).Elem(), &n)
 	v := reflect.ValueOf(r).Elem()
 	for i := range v.NumField() {
 		if name := v.Type().Field(i).Name; places[v.Type()][name] == stored && name != "p" {
 			fill(field(v, i), &n)
 		}
 	}
-	r.p, c.r = c, r
+	r.account.Kind = kind
+	if r.p = c; kind == wire.OpenAI {
+		r.p = x
+	}
 	r.queue = []turn{{text: "keep this", model: "m", compact: true, own: true, since: time.Unix(5, 0).UTC(), said: time.Unix(6, 0).UTC()}}
 	r.turns = 2
 	for id, x := range r.pause.steps {
@@ -309,10 +313,21 @@ func full(h *Host) *run {
 	return r
 }
 
-var ownAccount = []Account{{ID: "a", Kind: wire.Own}}
+// bothKinds are accounts for Claude Code and for Codex.
+var bothKinds = []string{wire.Own, wire.OpenAI}
 
-func TestWhatIsStoredComesBack(t *testing.T) {
-	r := full(&Host{})
+var ownAccount = []Account{{ID: "a", Kind: wire.Own}, {ID: "a", Kind: wire.OpenAI}}
+
+func both(t *testing.T, test func(t *testing.T, kind string)) {
+	for _, kind := range bothKinds {
+		t.Run(kind, func(t *testing.T) { test(t, kind) })
+	}
+}
+
+func TestWhatIsStoredComesBack(t *testing.T) { both(t, comesBack) }
+
+func comesBack(t *testing.T, kind string) {
+	r := full(&Host{}, kind)
 	r.host.beside.Store(9)
 	want := of(r, true)
 	p, _, err := r.pack()
@@ -341,6 +356,13 @@ func TestWhatIsStoredComesBack(t *testing.T) {
 
 // Each field that is empty when a session is quiet keeps it from being packed.
 func TestWhenASessionIsNotQuiet(t *testing.T) {
+	withCodex := func(set func(c *codex)) func(r *run) {
+		return func(r *run) {
+			c := &codex{r: r, thread: "t"}
+			set(c)
+			r.p = c
+		}
+	}
 	closed, other, asks := &feed{closed: true}, &feed{}, question{done: make(chan Said), no: "no"}
 	other.fresh.Store(true)
 	for name, c := range map[string]struct {
@@ -352,9 +374,18 @@ func TestWhenASessionIsNotQuiet(t *testing.T) {
 			r.pause.steps = map[string]*step{"1": {id: "1", tool: "Bash", state: stepGoes}}
 			r.pause.tasks = map[string]*task{"2": {id: "2"}}
 		}},
-		"a question":         {"", func(r *run) { r.asks["1"] = question{} }},
-		"a held step":        {"", func(r *run) { r.pause.later = []later{{"1", nil}} }},
-		"codex":              {notKind, func(r *run) { r.p = &codex{r: r} }},
+		"a question":        {"", func(r *run) { r.asks["1"] = question{} }},
+		"a held step":       {"", func(r *run) { r.pause.later = []later{{"1", nil}} }},
+		"another kind":      {notKind, func(r *run) { r.p = nil }},
+		"codex":             {"", withCodex(func(c *codex) { c.turn, c.calls = "u", map[string]string{"1": "turn/start"} })},
+		"codex that starts": {notReady, withCodex(func(c *codex) { c.thread = "" })},
+		"codex.waiting":     {notReady, withCodex(func(c *codex) { c.waiting = &turn{} })},
+		"codex.summary":     {notSummary, withCodex(func(c *codex) { c.summary = &wire.Event{} })},
+		"codex.asides":      {notBeside, withCodex(func(c *codex) { c.asides = []*aside{{thread: "copy"}} })},
+		"a copy that comes": {notBeside, withCodex(func(c *codex) { c.asides = []*aside{{over: true, call: "4"}} })},
+		"a copy that is over": {"", withCodex(func(c *codex) {
+			c.asides = []*aside{{over: true, call: "4", thread: "copy"}, {over: true}}
+		})},
 		"box":                {notBox, func(r *run) { r.box = &noPlace{} }},
 		"ending":             {notThere, func(r *run) { r.ending.Store(true) }},
 		"ended":              {notThere, func(r *run) { r.ended = "x" }},
@@ -434,7 +465,7 @@ func TestWhenASessionIsNotQuiet(t *testing.T) {
 // ---- Recorded conversations ----
 
 // seenLine is one thing that happened in a recorded conversation. TestRecord of the
-// package check makes these, with the real Claude Code and the made-up model.
+// package check makes these, with the real agents and the made-up model.
 type seenLine struct {
 	MS       int64
 	Out, In  string
@@ -546,6 +577,7 @@ type player struct {
 	h      *Host
 	tape   *tape
 	view   *view
+	kind   string // of the account
 	folder string
 	texts  map[string]string
 	back   []string
@@ -566,7 +598,7 @@ type player struct {
 }
 
 func newPlayer(t *testing.T) *player {
-	p := &player{t: t, texts: map[string]string{}, why: map[string]int{}, names: map[string]string{}}
+	p := &player{t: t, kind: wire.Own, texts: map[string]string{}, why: map[string]int{}, names: map[string]string{}}
 	p.tape = newTape(func(line string) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -583,7 +615,7 @@ func newPlayer(t *testing.T) *player {
 
 // app is the same as in check/through_test.go.
 func (p *player) app() *Host {
-	h := &Host{Claude: "made-up",
+	h := &Host{Claude: "made-up", Codex: "made-up",
 		Emit: func(_ string, ev wire.Event) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -620,7 +652,7 @@ func (p *player) app() *Host {
 	return h
 }
 
-var random = regexp.MustCompile(`(workmate-|left-)[a-z0-9]{26}|(initialize|get_context_usage|interrupt|set_model|apply_flag_settings|stop_task)\d{10,}`)
+var random = regexp.MustCompile(`(workmate-|left-)[a-z0-9]{26}|(initialize|get_context_usage|interrupt|set_model|apply_flag_settings|stop_task|codex-)\d{10,}`)
 
 // normal gives a random name a number, in the order in which those of its kind come.
 // Not of all kinds together: events and input are written at the same time, so which
@@ -656,12 +688,16 @@ func (p *player) event(ev wire.Event) string {
 	return p.normal(string(b))
 }
 
+// mine are the accounts of a player.
+var mine = []Account{{ID: wire.Own, Kind: wire.Own}, {ID: wire.OpenAI, Kind: wire.OpenAI}}
+
 func (p *player) run() *run { return p.h.get("s") }
 
 func (p *player) job(id string) Job {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Job{Session: "s", Message: id, Folder: p.folder, Account: Account{ID: "own", Kind: wire.Own}, Model: "own-model", Notes: "[[noted]]", Conversation: p.talk, Room: wire.Room{Size: 65536}}
+	model := map[string]string{wire.Own: "own-model", wire.OpenAI: "gpt-6-sol"}[p.kind]
+	return Job{Session: "s", Message: id, Folder: p.folder, Account: Account{ID: p.kind, Kind: p.kind}, Model: model, Notes: "[[noted]]", Conversation: p.talk, Room: wire.Room{Size: 65536}}
 }
 
 func (p *player) step(x seenLine) {
@@ -673,7 +709,7 @@ func (p *player) step(x seenLine) {
 		upto := p.tape.says(x.Out + "\n")
 		p.until(fmt.Sprintf("line %d is handled", x.recorded), func(r *run) bool { return r.heard == upto })
 	case "begin":
-		p.folder = x.Text
+		p.folder, p.kind = x.Text, cmp.Or(x.ID, wire.Own)
 		return
 	case "say", "compact":
 		p.texts[x.ID] = x.Text
@@ -707,7 +743,7 @@ func (p *player) step(x seenLine) {
 func (p *player) shift(ms int64) {
 	if r := p.run(); r != nil {
 		r.mu.Lock()
-		if c := r.p.(*claude); !c.asked.IsZero() {
+		if c, ok := r.p.(*claude); ok && !c.asked.IsZero() {
 			if !c.asked.Equal(p.asked) { // it was asked in the step before this
 				p.askedMS = p.ms
 			}
@@ -765,7 +801,7 @@ func (p *player) swap() bool {
 	}
 	p.view = &view{tape: p.tape, at: parcel.read}
 	h := p.app()
-	n, err := h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
+	n, err := h.unpack(parcel, mine, nil, p.view)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -844,9 +880,9 @@ func TestRecorded(t *testing.T) {
 func TestReplacedAfterEachLine(t *testing.T) {
 	// How many lines are not quiet, and why. All others are, so no line is skipped
 	// without a word.
-	never := map[string]map[string]int{"stop": {notHalted: 4}, "summary": {notSummary: 9}}
+	never := map[string]map[string]int{"stop": {notHalted: 4}, "summary": {notSummary: 9}, "codex-stop": {notHalted: 5}, "codex-summary": {notSummary: 13}}
 	files, _ := filepath.Glob(filepath.Join("testdata", "*.jsonl"))
-	if len(files) != 11 {
+	if len(files) != 21 {
 		t.Fatalf("%d recordings", len(files))
 	}
 	for _, file := range files {
@@ -876,6 +912,9 @@ func TestReplacedAfterEachLine(t *testing.T) {
 				}
 				t.Logf("%d swaps, not quiet: %v", more.swaps, more.why)
 				want := map[string]int{notReady: 1} // only the message itself, before the first line
+				if one.kind == wire.OpenAI {
+					want[notReady] = 3 // and until it names the conversation
+				}
 				maps.Copy(want, never[name])
 				if times == 1 && !maps.Equal(more.why, want) {
 					t.Errorf("not quiet: %v, want %v", more.why, want)
@@ -965,14 +1004,42 @@ func TestWhatWasReadAheadIsNotLost(t *testing.T) {
 // ---- What waits ----
 
 // parted is a session that begins with these lines, and app after app has it.
-func parted(t *testing.T, lines ...string) *player {
+func parted(t *testing.T, lines ...string) *player { return partedOf(t, wire.Own, lines...) }
+
+func partedOf(t *testing.T, kind string, lines ...string) *player {
 	p := newPlayer(t)
-	p.folder = t.TempDir()
+	p.folder, p.kind = t.TempDir(), kind
 	p.step(seenLine{Do: "say", ID: "m1", Text: "go"})
+	lines = append(begins(kind), lines...)
 	for i, l := range lines {
 		p.step(seenLine{Out: l, recorded: i})
 	}
 	return p
+}
+
+// begins is what an agent says before its first step, as far as it matters.
+func begins(kind string) []string {
+	if kind != wire.OpenAI {
+		return nil
+	}
+	return []string{`{"id":1,"result":{"userAgent":"x/1"}}`, `{"id":2,"result":{"thread":{"id":"t"}}}`, `{"id":3,"result":{}}`,
+		`{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}`}
+}
+
+// wants is an agent that wants to run a command, and named how a question about that is
+// called here.
+func wants(kind string, id int, command string) string {
+	if kind == wire.OpenAI {
+		return fmt.Sprintf(`{"id":%d,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"i%d","command":%q}}`, id, id, command)
+	}
+	return mayI(fmt.Sprint(id), "Bash", fmt.Sprintf(`{"command":%q}`, command))
+}
+
+func (p *player) named(id int) string {
+	if c, ok := p.run().p.(*codex); ok {
+		return c.prefix + fmt.Sprint(id)
+	}
+	return fmt.Sprint("q-", id)
 }
 
 // handed is a tool of Workmate whose question is open while app after app has the session.
@@ -1024,7 +1091,7 @@ func (p *handed) next() {
 	keeper := p.h.Keeper
 	p.h = p.app()
 	p.h.Call, p.h.Keeper = p.call(p.h), keeper
-	n, err := p.h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
+	n, err := p.h.unpack(parcel, mine, nil, p.view)
 	if err == nil {
 		err = p.h.goOn(n)
 	}
@@ -1071,12 +1138,12 @@ func (p *handed) ends(acts int32, want ...string) {
 	}
 }
 
-func hands(t *testing.T, rule string, tools int) *handed {
+func hands(t *testing.T, kind, rule string, tools int) *handed {
 	lines := []string{}
 	for i := range tools {
-		lines = append(lines, pushes(wire.Claude, i+1))
+		lines = append(lines, pushes(kind, i+1))
 	}
-	p := &handed{player: parted(t, lines...), rule: rule}
+	p := &handed{player: partedOf(t, kind, lines...), rule: rule}
 	p.mu.Lock()
 	p.in = nil
 	p.mu.Unlock()
@@ -1086,13 +1153,15 @@ func hands(t *testing.T, rule string, tools int) *handed {
 // A question of a tool of Workmate that is open stays one, whatever the new app would do
 // with that tool. Only a yes lets it begin, once and by the rights of then. A no or no
 // answer goes to the agent as the tool would have said it, and nothing is carried out.
-func TestAToolWaitsForItsAnswer(t *testing.T) {
+func TestAToolWaitsForItsAnswer(t *testing.T) { both(t, aToolWaitsForItsAnswer) }
+
+func aToolWaitsForItsAnswer(t *testing.T, kind string) {
 	for _, rule := range []string{wire.Yes, wire.Asks, wire.No, "something else"} {
 		for name, said := range map[string]Said{"yes": {OK: true}, "no": {}, "nobody": {Nobody: true}} {
 			for _, when := range []string{"in the first", "in the second", "while it is handed over"} {
 				t.Run(rule+" "+name+" "+when, func(t *testing.T) {
 					t.Parallel()
-					p := hands(t, rule, 1)
+					p := hands(t, kind, rule, 1)
 					if when != "while it is handed over" {
 						p.next()
 						p.still(1)
@@ -1148,9 +1217,11 @@ func TestAToolWaitsForItsAnswer(t *testing.T) {
 
 // A tool that is really carried out cannot be handed over, also if it asked nothing after
 // the yes. So it is not carried out twice.
-func TestAToolThatActsIsNotHandedOver(t *testing.T) {
+func TestAToolThatActsIsNotHandedOver(t *testing.T) { both(t, aToolThatActsIsNotHandedOver) }
+
+func aToolThatActsIsNotHandedOver(t *testing.T, kind string) {
 	for _, rule := range []string{wire.Yes, wire.Asks} {
-		p := hands(t, rule, 1)
+		p := hands(t, kind, rule, 1)
 		p.works = make(chan struct{})
 		p.next()
 		p.h.Answer("s", p.asks[0], true, true)
@@ -1172,11 +1243,13 @@ func TestAToolThatActsIsNotHandedOver(t *testing.T) {
 }
 
 // Of two equal tools each gets its own answer, and one that comes later is another one.
-func TestTwoEqualToolsWaitForTheirAnswers(t *testing.T) {
+func TestTwoEqualToolsWaitForTheirAnswers(t *testing.T) { both(t, twoEqualToolsWaitForTheirAnswers) }
+
+func twoEqualToolsWaitForTheirAnswers(t *testing.T, kind string) {
 	for _, rule := range []string{wire.Yes, wire.Asks, wire.No} {
 		for _, first := range []bool{true, false} {
 			for times := range 2 {
-				p := hands(t, rule, 2)
+				p := hands(t, kind, rule, 2)
 				for range times + 1 {
 					p.next()
 					p.still(2)
@@ -1200,15 +1273,15 @@ func TestTwoEqualToolsWaitForTheirAnswers(t *testing.T) {
 		}
 	}
 
-	p := hands(t, wire.Asks, 1)
+	p := hands(t, kind, wire.Asks, 1)
 	p.next()
-	p.tape.says(pushes(wire.Claude, 2) + "\n")
+	p.tape.says(pushes(kind, 2) + "\n")
 	p.until("the new one asks itself", func(r *run) bool { return len(r.asks) == 2 })
 	if p.h.Answer("s", p.asked()[1], false, true); len(p.asked()) != 2 {
 		t.Errorf("asked %q", p.asks)
 	}
 	p.until("only that one has its answer", func(r *run) bool { return len(r.under) == 1 })
-	if _, in := p.took(); len(in) != 1 || !strings.Contains(in[0], `"request_id":"2"`) {
+	if _, in := p.took(); len(in) != 1 || !strings.Contains(in[0], map[string]string{wire.Own: `"request_id":"2"`, wire.OpenAI: `"id":2`}[kind]) {
 		t.Errorf("the agent got %q", in)
 	}
 	p.h.Answer("s", p.asks[0], true, true)
@@ -1217,13 +1290,15 @@ func TestTwoEqualToolsWaitForTheirAnswers(t *testing.T) {
 
 // Nobody has to answer a question whose turn ended, or whose answer is lost. The agent
 // hears the same as without another app, and the tool never begins.
-func TestAToolThatWaitsEndsWithItsTurn(t *testing.T) {
+func TestAToolThatWaitsEndsWithItsTurn(t *testing.T) { both(t, aToolThatWaitsEndsWithItsTurn) }
+
+func aToolThatWaitsEndsWithItsTurn(t *testing.T, kind string) {
 	for name, end := range map[string]func(p *handed){
 		"the turn": func(p *handed) { p.run().finish("", func(wire.Event) {}) },
 		"the lost": func(p *handed) { p.h.Lose("s", p.asks[0]) },
 	} {
 		for _, rule := range []string{wire.Yes, wire.Asks} {
-			p := hands(t, rule, 1)
+			p := hands(t, kind, rule, 1)
 			p.next()
 			end(p)
 			if p.ends(0, "refused"); p.calls.Load() > 0 {
@@ -1234,7 +1309,7 @@ func TestAToolThatWaitsEndsWithItsTurn(t *testing.T) {
 	// A yes that cannot be taken off the disk does not count, and the new question is that
 	// of the tool too.
 	kept := &notes{full: true, behind: true}
-	k := hands(t, wire.Yes, 1)
+	k := hands(t, kind, wire.Yes, 1)
 	k.next()
 	k.h.Keeper = kept
 	k.h.Answer("s", k.asks[0], true, true)
@@ -1247,7 +1322,7 @@ func TestAToolThatWaitsEndsWithItsTurn(t *testing.T) {
 	k.ends(1, "pushed")
 
 	// A yes of a turn that is over does not count in the next one.
-	p := hands(t, wire.Asks, 1)
+	p := hands(t, kind, wire.Asks, 1)
 	p.next()
 	r := p.run()
 	r.mu.Lock()
@@ -1262,15 +1337,13 @@ func TestAToolThatWaitsEndsWithItsTurn(t *testing.T) {
 
 // The rights are those of the new app. A step that was held goes by them, and a question
 // that was open stays one, also if it would not be asked any more.
-func TestTheRightsAreThoseOfNow(t *testing.T) {
+func TestTheRightsAreThoseOfNow(t *testing.T) { both(t, theRightsAreThoseOfNow) }
+
+func theRightsAreThoseOfNow(t *testing.T, kind string) {
 	for _, may := range []string{wire.Yes, wire.No, wire.Asks} {
-		p := newPlayer(t)
-		p.folder = t.TempDir()
-		p.step(seenLine{Do: "say", ID: "m1", Text: "go"})
-		p.step(seenLine{Out: mayI("1", "Bash", `{"command":"ask me"}`)})
-		p.step(seenLine{Out: pushes(wire.Claude, 3)})
+		p := partedOf(t, kind, wants(kind, 1, "ask me"), pushes(kind, 3))
 		p.h.Pause()
-		p.step(seenLine{Out: mayI("2", "Bash", `{"command":"make it"}`)})
+		p.step(seenLine{Out: wants(kind, 2, "make it")})
 		p.in, p.events = nil, nil
 		parcel, why := p.run().letGo(0)
 		if why != "" {
@@ -1282,7 +1355,7 @@ func TestTheRightsAreThoseOfNow(t *testing.T) {
 		tool := &handed{player: p, rule: may}
 		p.h.Call = tool.call(p.h)
 		p.view = &view{tape: p.tape, at: parcel.read}
-		n, err := p.h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
+		n, err := p.h.unpack(parcel, mine, nil, p.view)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1297,14 +1370,17 @@ func TestTheRightsAreThoseOfNow(t *testing.T) {
 		}
 		p.settle()
 		_, in := p.took()
-		want := map[string]string{wire.Yes: `"behavior":"allow"`, wire.No: `"behavior":"deny"`}[may]
-		if want == "" && len(in) != 0 || want != "" && (len(in) != 1 || !strings.Contains(in[0], want) || !strings.Contains(in[0], `"request_id":"q-2"`)) {
+		want, second := map[string]string{wire.Yes: `"behavior":"allow"`, wire.No: `"behavior":"deny"`}[may], `"request_id":"q-2"`
+		if kind == wire.OpenAI {
+			want, second = map[string]string{wire.Yes: `"accept"`, wire.No: `"decline"`}[may], `"id":2`
+		}
+		if want == "" && len(in) != 0 || want != "" && (len(in) != 1 || !strings.Contains(in[0], want) || !strings.Contains(in[0], second)) {
 			t.Errorf("%s: the held step got %q", may, in)
 		}
-		if _, open := n.asks["q-1"]; !open {
+		if _, open := n.asks[p.named(1)]; !open {
 			t.Errorf("%s: the question is not open any more", may)
 		}
-		if p.h.Answer("s", "q-1", false, true); n.asks["q-1"].ev.ID != "" {
+		if p.h.Answer("s", p.named(1), false, true); n.asks[p.named(1)].ev.ID != "" {
 			t.Errorf("%s: it takes no answer", may)
 		}
 		// The same for a question of a tool of Workmate: the rule of now only counts after a yes.
@@ -1334,7 +1410,7 @@ func TestAYesIsNotEnoughWithoutTheLook(t *testing.T) {
 	p.h, p.in = p.app(), nil
 	p.h.After = nil
 	p.view = &view{tape: p.tape, at: parcel.read}
-	n, err := p.h.unpack(parcel, []Account{{ID: "own", Kind: wire.Own}}, nil, p.view)
+	n, err := p.h.unpack(parcel, mine, nil, p.view)
 	if err != nil || p.h.goOn(n) != nil {
 		t.Fatal(err)
 	}
@@ -1383,6 +1459,47 @@ func TestLettingGoWaits(t *testing.T) {
 	}
 }
 
+// A copy of the conversation that Codex answered a question from can still ask something,
+// also another app than the one that made it. It gets a no, and the session shows nothing.
+func TestACopyOfCodexStaysClosed(t *testing.T) {
+	p := partedOf(t, wire.OpenAI)
+	got := make(chan string, 1)
+	go func() { text, _ := p.h.AskBeside(t.Context(), "s", "how is it?"); got <- text }()
+	p.until("it is asked", func(r *run) bool { return len(r.p.(*codex).asides) == 1 })
+	p.step(seenLine{Out: `{"id":4,"result":{"thread":{"id":"copy"}}}`})
+	if _, why := p.run().letGo(0); why != notBeside {
+		t.Fatalf("while it is asked: %q", why)
+	}
+	p.step(seenLine{Out: `{"method":"item/completed","params":{"threadId":"copy","item":{"type":"agentMessage","text":"1: works"}}}`})
+	p.step(seenLine{Out: `{"method":"turn/completed","params":{"threadId":"copy","turn":{"id":"c","status":"completed"}}}`})
+	if text := <-got; text != "1: works" {
+		t.Fatalf("the answer is %q", text)
+	}
+	events, before := p.took()
+	p.run().pause.looks = nil // an empty list is the same
+	for range 2 {
+		if !p.swap() {
+			t.Fatal(p.why)
+		}
+	}
+	p.step(seenLine{Out: `{"id":70,"method":"item/commandExecution/requestApproval","params":{"threadId":"copy","itemId":"c1","command":"make it"}}`})
+	now, in := p.took()
+	if len(in) != len(before)+1 || !strings.Contains(in[len(before)], `"decline"`) || len(now) != len(events) || len(p.run().asks) > 0 {
+		t.Errorf("it got %q, and the session shows %q", in[len(before):], now[len(events):])
+	}
+}
+
+// Two agents that start in one tick of the clock call their questions differently.
+func TestQuestionsOfCodexHaveNamesOfTheirOwn(t *testing.T) {
+	seen := map[string]bool{}
+	for range 1000 {
+		seen[newCodex(nil, Job{}).prefix] = true
+	}
+	if len(seen) != 1000 {
+		t.Errorf("%d names for 1000 agents", len(seen))
+	}
+}
+
 // An agent without a turn goes after the same time as in one app.
 func TestTheTimeWithoutWorkGoesOn(t *testing.T) {
 	p := parted(t, `{"type":"result"}`)
@@ -1408,10 +1525,23 @@ func TestTheTimeWithoutWorkGoesOn(t *testing.T) {
 
 // ---- What is refused ----
 
-func TestABrokenParcelChangesNothing(t *testing.T) {
-	good, _, err := full(&Host{}).pack()
+func TestABrokenParcelChangesNothing(t *testing.T) { both(t, aBrokenParcelChangesNothing) }
+
+func aBrokenParcelChangesNothing(t *testing.T, kind string) {
+	good, _, err := full(&Host{}, kind).pack()
 	if err != nil {
 		t.Fatal(err)
+	}
+	own, other, otherKind := "Claude", "Codex", wire.OpenAI
+	if kind == wire.OpenAI {
+		own, other, otherKind = other, own, wire.Own
+	}
+	of := func(kind, what string) (x any) { // what a parcel of that kind has of its agent
+		p, _, _ := full(&Host{}, kind).pack()
+		_, body, _ := bytes.Cut(p.data, []byte("\n"))
+		var m map[string]any
+		json.Unmarshal(body, &m)
+		return m[what]
 	}
 	with := func(data []byte) parcel { return parcel{good.read, good.sent, data} }
 	// sealed gives what is not of this version, so only that is wrong with it.
@@ -1436,8 +1566,18 @@ func TestABrokenParcelChangesNothing(t *testing.T) {
 		"a turn too many":     sealed(states.own, func(m map[string]any) { m["Turns"] = 9 }),
 		"of another kind":     sealed(states.own, func(m map[string]any) { m["Kind"] = wire.Claude }),
 		"of another account":  sealed(states.own, func(m map[string]any) { m["Account"] = "b" }),
-		"without Claude Code": sealed(states.own, func(m map[string]any) { delete(m, "Claude") }),
-		"no numbers":          sealed(states.own, func(m map[string]any) { m["Halts"] = "x" }),
+		"without its agent":   sealed(states.own, func(m map[string]any) { delete(m, own) }),
+		// The account of the other kind has the same ID, so only the rest can show it.
+		"called the other kind":   sealed(states.own, func(m map[string]any) { m["Kind"] = otherKind }),
+		"with the other agent":    sealed(states.own, func(m map[string]any) { m[own], m[other] = nil, of(otherKind, other) }),
+		"with both agents":        sealed(states.own, func(m map[string]any) { m[other] = of(otherKind, other) }),
+		"with a field of another": sealed(states.own, func(m map[string]any) { m[own].(map[string]any)["Other"] = 1 }),
+		"no numbers":              sealed(states.own, func(m map[string]any) { m["Halts"] = "x" }),
+	}
+	if kind == wire.OpenAI {
+		for _, x := range []string{"Thread", "Calls", "Edits", "Paths", "Totals", "Shown"} { // Codex cannot go on without these
+			bad["without "+x] = sealed(states.own, func(m map[string]any) { delete(m[own].(map[string]any), x) })
+		}
 	}
 	for i := 0; i < len(good.data); i += 97 {
 		bad[fmt.Sprint("cut off at ", i)] = with(good.data[:i])
@@ -1466,7 +1606,7 @@ func TestABrokenParcelChangesNothing(t *testing.T) {
 
 // An app reads the number before its own, once it knows how those differ, and no other.
 func TestTheNumberBeforeItsOwn(t *testing.T) {
-	good, _, _ := full(&Host{}).pack()
+	good, _, _ := full(&Host{}, wire.Own).pack()
 	next := format{own: states.own + 1, before: func(m map[string]json.RawMessage) error {
 		m["Notes"] = json.RawMessage(`"from before"`)
 		return nil
@@ -1500,15 +1640,18 @@ func TestATooLargeStateStays(t *testing.T) {
 
 // ---- What is not in it ----
 
-func TestNoKeyAndNoRightIsInIt(t *testing.T) {
-	secret := Account{ID: "own", Kind: wire.Own, Name: "SECRETname", Dir: "SECRETdir", URL: "http://127.0.0.1:1/SECRETurl", Key: "SECRETkey", Start: "SECRETstart", Args: "SECRETargs", Sum: "SECRETsum"}
+func TestNoKeyAndNoRightIsInIt(t *testing.T) { both(t, noKeyAndNoRightIsInIt) }
+
+func noKeyAndNoRightIsInIt(t *testing.T, kind string) {
+	secret := Account{ID: kind, Kind: kind, Name: "SECRETname", Dir: "SECRETdir", URL: "http://127.0.0.1:1/SECRETurl", Key: "SECRETkey", Start: "SECRETstart", Args: "SECRETargs", Sum: "SECRETsum"}
 	p := newPlayer(t)
-	p.folder = t.TempDir()
+	p.folder, p.kind = t.TempDir(), kind
 	p.h.Env = []string{"SECRETenv=SECRETvalue"}
 	p.h.Keeper = &notes{list: []Kept{{ID: "SECRETkept", Hash: "SECREThash", Got: &Said{OK: true}}}}
 	p.h.Tools[0].Description = "SECRETtool"
 	job := p.job("m1")
 	job.Account, job.Hidden, job.History = secret, []string{"/SECREThidden"}, "SECREThistory"
+	job.Files, job.Linked, job.Earlier = map[string]string{"SECRETskill": "SECRETfile"}, "/SECRETlinked", "/SECRETearlier"
 	job.Conversation = "c"
 	for _, m := range []string{"m1", "m2"} { // the second one keeps its job
 		job.Message = m
@@ -1516,12 +1659,15 @@ func TestNoKeyAndNoRightIsInIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		if m == "m1" {
-			p.step(seenLine{Out: `{"type":"result"}`})
+			for _, l := range append(begins(kind), map[string]string{wire.Own: `{"type":"result"}`,
+				wire.OpenAI: `{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}`}[kind]) {
+				p.step(seenLine{Out: l})
+			}
 		}
 	}
-	p.step(seenLine{Out: mayI("1", "Bash", `{"command":"ask me"}`)})
+	p.step(seenLine{Out: wants(kind, 1, "ask me")})
 	p.h.Pause()
-	p.step(seenLine{Out: mayI("2", "Bash", `{"command":"make it"}`)})
+	p.step(seenLine{Out: wants(kind, 2, "make it")})
 	if p.run().now.job == nil {
 		t.Fatal("this shows nothing about the job")
 	}
