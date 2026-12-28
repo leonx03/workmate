@@ -148,8 +148,8 @@ const answersBelow = async (page, must, shot, where) => {
   await tray.getByRole('button', {name: 'Refuse', exact: true}).click();
   await page.locator('#log .askq.over', {hasText: 'You refused'}).last().waitFor({state: 'attached'});
   await goesOn(no, 'The tool did not run');
-  await page.getByRole('button', {name: /^Nothing waits any more/}).click();
-  await page.locator('.now.below').waitFor({state: 'hidden'});
+  await page.locator('.now.below').waitFor({state: 'hidden'}); // the list folds after the last answer
+  await tray.waitFor({state: 'hidden'});
   page.off('request', listen);
   must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
   must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
