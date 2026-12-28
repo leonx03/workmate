@@ -145,6 +145,17 @@ func (p *pressing) shows(d wire.Desktop) {
 
 func (p *pressing) unheard() string { return p.srv.Desktops()[p.id].Unheard }
 
+func (p *pressing) row() wire.Session {
+	p.t.Helper()
+	for _, x := range p.srv.allWithNeeds() {
+		if x.ID == p.id {
+			return x
+		}
+	}
+	p.t.Fatal("no row")
+	return wire.Session{}
+}
+
 func (p *pressing) confirms(c wire.Command, n int64) {
 	p.t.Helper()
 	if got := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: p.id, Event: wire.Event{Kind: wire.Got, ID: wire.UseDesk + ":" + c.ID, Src: "r", N: n}}}); got != 204 {
@@ -244,16 +255,7 @@ func TestAnOlderAppGetsAPressOnce(t *testing.T) {
 // TestAnOrdinaryStopIsLateUntilTheAppHasIt: that the agent takes a while to end is no
 // reason to say it, and once its turn is over there is none either.
 func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
-	row := func(p *pressing) wire.Session {
-		p.t.Helper()
-		for _, x := range p.srv.allWithNeeds() {
-			if x.ID == p.id {
-				return x
-			}
-		}
-		p.t.Fatal("no row")
-		return wire.Session{}
-	}
+	row := (*pressing).row
 	n := int64(0)
 	posts := func(p *pressing, ev wire.Event) {
 		p.t.Helper()
@@ -332,4 +334,37 @@ func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
 			t.Error("the page says something that it cannot know")
 		}
 	})
+}
+
+// TestAStopForTheDesktopIsLateUntilTheAppHasIt: whatever happens on the desktop meanwhile,
+// also the next use, and a Stop for that one.
+func TestAStopForTheDesktopIsLateUntilTheAppHasIt(t *testing.T) {
+	p := newPressing(t)
+	next := p.line(wire.Hello{Presses: true})
+	next()
+	p.shows(wire.Desktop{State: wire.DeskLive, Run: 5})
+	p.press(wire.DeskStop)
+	first := next()
+	if p.row().Unheard {
+		t.Error("at once")
+	}
+	p.soon("the page says it", func() bool { return p.row().Unheard })
+	for _, d := range []wire.Desktop{{State: wire.DeskOver, Run: 5}, {}, {State: wire.DeskLive, Run: 7}} {
+		if p.shows(d); !p.row().Unheard {
+			t.Errorf("the page forgot it with %+v", d)
+		}
+	}
+	p.press(wire.DeskStop)
+	second := next()
+	if !p.row().Unheard {
+		t.Error("the page forgot it with a second Stop")
+	}
+	p.confirms(first, 1)
+	if !p.row().Unheard {
+		t.Error("the second Stop did not arrive yet")
+	}
+	p.confirms(second, 2)
+	if p.row().Unheard || p.unheard() != "" {
+		t.Error("the page still says it")
+	}
 }

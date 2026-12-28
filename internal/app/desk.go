@@ -174,6 +174,7 @@ type waiter struct {
 // the turn.
 type task struct {
 	run     int64 // its number, higher than of the one before
+	yes     int64 // the use for which the yes was given that it began on without a question; 0 if a person said yes to this one
 	session string
 	program desk.Program
 	goal    string
@@ -648,6 +649,9 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 			long = min(long, g.until.Sub(now))
 		}
 		t := &task{run: run, session: session, program: p, goal: goal, until: now.Add(long), sure: time.Now(), done: make(chan struct{}), shut: make(chan struct{}), poke: make(chan string, 1)}
+		if g.run != run {
+			t.yes = g.run
+		}
 		d.mu.Lock()
 		if d.ended[session] != turn {
 			d.mu.Unlock()
@@ -1105,7 +1109,8 @@ const stoppedBy = "The user stopped your use of the desktop. Do not ask for it a
 
 // deskWord carries out what a person pressed on the page. It can come late, or twice. So
 // about says for which use or wait it was, and it does nothing to a later one; 0 is
-// whatever there is now.
+// whatever there is now. A Stop takes the yes for longer away that there was, and also
+// ends a later use that began on that.
 func (a *App) deskWord(session, word string, about int64) {
 	d := &a.desks
 	switch word {
@@ -1120,7 +1125,7 @@ func (a *App) deskWord(session, word string, about int64) {
 		if x != nil && (about == 0 || x.run <= about) {
 			offer(x.take, false)
 		}
-		if t := d.of(session); t != nil && (about == 0 || t.run <= about) && d.detach(t, stoppedBy) {
+		if t := d.of(session); t != nil && (about == 0 || t.run <= about || t.yes > 0 && t.yes <= about) && d.detach(t, stoppedBy) {
 			go a.finishTask(t, wire.DeskEnded, "") // closing takes a moment
 		}
 	case wire.DeskTake:

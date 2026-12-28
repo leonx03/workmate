@@ -59,6 +59,8 @@ type gate struct {
 
 func (g *gate) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
 
+func (g *gate) hangs() (is bool) { g.set(func() { is = g.hung }); return }
+
 func (g *gate) Close() error {
 	g.once.Do(func() { close(g.over) })
 	return g.ReadCloser.Close()
@@ -247,7 +249,10 @@ func (l *lined) key(n int) chan agent.Reply {
 
 // starts begins a task, with a yes from the phone, and waits until the page knows and a
 // mark came.
-func (l *lined) starts() *task {
+func (l *lined) starts() *task { l.t.Helper(); return l.startsFor("") }
+
+// startsFor is the same with a yes for longer, see wire.Event.Keep.
+func (l *lined) startsFor(keep string) *task {
 	l.t.Helper()
 	out := l.uses(map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
 	l.asked++
@@ -263,16 +268,36 @@ func (l *lined) starts() *task {
 		}
 		return n == l.asked
 	})
-	if code := l.phone("POST", "/api/sessions/"+l.id+"/answer", map[string]any{"id": q.ID, "ok": true}, nil); code != 204 {
+	if code := l.phone("POST", "/api/sessions/"+l.id+"/answer", map[string]any{"id": q.ID, "ok": true, "keep": keep}, nil); code != 204 {
 		l.t.Fatal(code)
 	}
+	return l.began(out)
+}
+
+// startsAgain begins a task on a yes from before.
+func (l *lined) startsAgain() *task {
+	l.t.Helper()
+	return l.began(l.uses(map[string]any{"do": "start", "program": "notes", "task": "fill in another field"}))
+}
+
+func (l *lined) began(out chan agent.Reply) *task {
+	l.t.Helper()
 	if r := l.hears(out); !r.OK {
 		l.t.Fatal(r.Text)
 	}
 	l.task = l.app.desks.of(l.id)
 	soon(l.t, "the page knows", func() bool { return l.page().Run == l.task.run })
-	l.proven()
+	if _, g := l.last(); !g.hangs() {
+		l.proven()
+	}
 	return l.task
+}
+
+// lets has the agent let the desktop go.
+func (l *lined) lets() {
+	l.t.Helper()
+	l.hears(l.uses(map[string]any{"do": "stop"}))
+	soon(l.t, "it ended", func() bool { return l.page().State == "" })
 }
 
 // proven waits until the server was there after now, and after the last step.
@@ -284,6 +309,44 @@ func (l *lined) proven() {
 		defer l.task.mu.Unlock()
 		return l.task.sure.After(at)
 	})
+}
+
+// rows gives the row of the session, as a page has it that stays open.
+func (l *lined) rows() func() wire.Session {
+	l.t.Helper()
+	r, _ := http.NewRequestWithContext(l.t.Context(), "GET", "http://workmate/api/live", nil)
+	resp, err := l.ends.RoundTrip(r)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(func() { resp.Body.Close() })
+	var now atomic.Pointer[wire.Session]
+	go func() {
+		kind := ""
+		for in := bufio.NewReader(resp.Body); ; {
+			line, err := in.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if k, is := strings.CutPrefix(line, "event: "); is {
+				kind = strings.TrimSpace(k)
+			}
+			b, is := strings.CutPrefix(line, "data: ")
+			var all wire.State
+			var one wire.Session
+			if is && kind == "state" && json.Unmarshal([]byte(b), &all) == nil {
+				for _, x := range all.Sessions {
+					if x.ID == l.id {
+						now.Store(&x)
+					}
+				}
+			} else if is && kind == "session" && json.Unmarshal([]byte(b), &one) == nil && one.ID == l.id {
+				now.Store(&one)
+			}
+		}
+	}()
+	soon(l.t, "the page is there", func() bool { return now.Load() != nil })
+	return func() wire.Session { return *now.Load() }
 }
 
 func (l *lined) page() wire.Desktop { return l.srv.Desktops()[l.id] }
@@ -552,39 +615,7 @@ func TestHowPatienceGrows(t *testing.T) {
 // a task on the desktop.
 func TestThePageSaysThatAnOrdinaryStopDidNotArrive(t *testing.T) {
 	l := newLined(t)
-	r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://workmate/api/live", nil)
-	resp, err := l.ends.RoundTrip(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var now atomic.Pointer[wire.Session] // as a page has it that stays open
-	go func() {
-		kind := ""
-		for in := bufio.NewReader(resp.Body); ; {
-			line, err := in.ReadString('\n')
-			if err != nil {
-				return
-			}
-			if k, is := strings.CutPrefix(line, "event: "); is {
-				kind = strings.TrimSpace(k)
-			}
-			b, is := strings.CutPrefix(line, "data: ")
-			var all wire.State
-			var one wire.Session
-			if is && kind == "state" && json.Unmarshal([]byte(b), &all) == nil {
-				for _, x := range all.Sessions {
-					if x.ID == l.id {
-						now.Store(&x)
-					}
-				}
-			} else if is && kind == "session" && json.Unmarshal([]byte(b), &one) == nil && one.ID == l.id {
-				now.Store(&one)
-			}
-		}
-	}()
-	soon(t, "the page is there", func() bool { return now.Load() != nil })
-	row := func() wire.Session { return *now.Load() }
+	row := l.rows()
 	l.hangs()()
 	if code := l.phone("POST", "/api/sessions/"+l.id+"/stop", nil, nil); code != 204 {
 		t.Fatal(code)
@@ -678,5 +709,75 @@ func TestAStopFromBefore(t *testing.T) {
 	l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id})
 	if l.app.desks.of(l.id) != nil {
 		t.Error("the Stop of an older server does not end it")
+	}
+}
+
+// TestAStopAlsoEndsAUseThatBeganOnItsYes: a Stop takes the yes for longer away that there
+// was, and what began on that alone ends with it. The page says that the Stop did not
+// arrive until it did, whatever the agent does meanwhile.
+func TestAStopAlsoEndsAUseThatBeganOnItsYes(t *testing.T) {
+	lateAfter(t, time.Hour) // the app notices nothing by itself
+	l := newLined(t)
+	row := l.rows()
+	first := l.startsFor(wire.ThisSession)
+	l.hangs()()
+	l.press(wire.DeskStop)
+	soon(t, "the page says it", func() bool { return row().Unheard })
+	l.lets()
+	if !row().Unheard {
+		t.Error("the page forgot it once the agent let go")
+	}
+	second := l.startsAgain()
+	if second.run <= first.run || second.yes != first.run {
+		t.Fatalf("the first is %d, and the second %d on the yes for %d", first.run, second.run, second.yes)
+	}
+	time.Sleep(10 * deskBeat)
+	if !row().Unheard || l.app.desks.of(l.id) != second {
+		t.Error("the page forgot it, or the use ended by itself")
+	}
+	l.app.mu.Lock()
+	l.app.relink()
+	l.app.mu.Unlock()
+	soon(t, "it ended", func() bool { return l.app.desks.of(l.id) == nil })
+	if r := l.hears(l.key(1)); r.OK {
+		t.Errorf("%+v", r)
+	}
+	soon(t, "the page is right again", func() bool { return l.page().State == wire.DeskEnded && !row().Unheard })
+	l.only()
+	l.starts() // it asks again
+}
+
+// TestALateStopAndAYes: both kinds of Stop end a use that began on the yes from before
+// them, and not one that a person allowed apart.
+func TestALateStopAndAYes(t *testing.T) {
+	l := newLined(t)
+	first := int64(0)
+	stops := map[string]func(){
+		"for the desktop": func() {
+			l.app.do(t.Context(), wire.Command{Type: wire.UseDesk, Session: l.id, Text: wire.DeskStop, About: first, ID: "x"})
+		},
+		"of a turn before": func() {
+			l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id, Only: []string{wire.User + ":of a turn before"}})
+		},
+	}
+	for name, stop := range stops {
+		first = l.startsFor(wire.ThisSession).run
+		l.lets()
+		last := l.startsAgain()
+		stop()
+		if l.app.desks.of(l.id) != nil || l.app.whyEnded(last).Error() != stoppedBy {
+			t.Errorf("a Stop %s does not end a use on the yes from before it", name)
+		}
+		soon(t, "the page knows", func() bool { return l.page().State == wire.DeskEnded })
+
+		for _, keep := range []string{"", wire.ThisSession} {
+			apart := l.startsFor(keep) // the yes is gone, so it asks
+			stop()
+			if r := l.hears(l.key(1)); !r.OK || l.app.desks.of(l.id) != apart {
+				t.Errorf("a Stop %s ends a use that a person allowed after it: %+v", name, r)
+			}
+			l.lets()
+			l.app.desks.forget(l.id)
+		}
 	}
 }

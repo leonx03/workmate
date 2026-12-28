@@ -63,12 +63,13 @@ func (s *Server) stopIs(session, id string, late bool) {
 	}
 }
 
-// unstopped reports whether a Stop is late for a turn that did not end meanwhile.
+// unstopped reports whether a Stop is late for a turn that did not end meanwhile, or one
+// for the desktop, whatever happens there by now.
 func (s *Server) unstopped(session string) bool {
 	s.desks.mu.Lock()
-	late := s.desks.stops[session].late
+	late, x := s.desks.stops[session].late, s.desks.pressed[session]
 	s.desks.mu.Unlock()
-	return late && len(s.store.Halting(session)) > 0
+	return x.late && x.Text == wire.DeskStop || late && len(s.store.Halting(session)) > 0
 }
 
 // press is what a person pressed. late is that the app should have had it by now.
@@ -91,7 +92,7 @@ func (s *Server) press(l *link, c wire.Command) {
 		if d.pressed == nil {
 			d.pressed = map[string]press{}
 		}
-		d.pressed[c.Session] = press{c, l.id, old.late && old.Text == c.Text && old.About == c.About}
+		d.pressed[c.Session] = press{c, l.id, old.late && old.Text == c.Text && (c.Text == wire.DeskStop || old.About == c.About)}
 	}
 	d.mu.Unlock()
 	if l = s.linkOf(l.id); l != nil { // else pressAgain does it
@@ -122,6 +123,7 @@ func (s *Server) pressIs(session, id string, late bool) {
 		d.mu.Unlock()
 		return
 	}
+	row := x.Text == wire.DeskStop && x.late != late // see unstopped
 	if x.late = late; late {
 		d.pressed[session] = x
 	} else {
@@ -136,6 +138,9 @@ func (s *Server) pressIs(session, id string, late bool) {
 	d.mu.Unlock()
 	if news {
 		s.pushDesk(session, now)
+	}
+	if row {
+		s.pushRow(session)
 	}
 }
 
