@@ -189,6 +189,8 @@ func (c *claude) reply(id string, input json.RawMessage, ok bool, why string) er
 }
 
 type line struct {
+	raw []byte // all of it, as it came
+
 	Type      string  `json:"type"`
 	Subtype   string  `json:"subtype"`
 	SessionID string  `json:"session_id"`
@@ -271,6 +273,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	if json.Unmarshal(raw, &l) != nil {
 		return
 	}
+	l.raw = raw
 	if l.SessionID != "" && l.SessionID != c.conversation && l.Type != "result" {
 		c.conversation = l.SessionID
 		emit(wire.Event{Kind: wire.Agent, ID: l.SessionID, Account: r.account.ID})
@@ -436,9 +439,8 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	outer := r.outer(l.Request.Helper, "")
 	c.show(l.Request.ToolID, l.Request.Tool, l.Request.Input, outer, emit)
 	r.of(l.Request.ToolID, l.Request.Helper)
-	again := func() { c.ask(l, emit) }
 	if l.Request.Tool == subagentTool {
-		if r.hold(l.RequestID, l.Request.ToolID, again) {
+		if r.hold(l.RequestID, l.Request.ToolID, l.raw) {
 			return
 		}
 		r.mu.Lock()
@@ -451,6 +453,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	may, why := wire.Yes, ""
 	var kinds []string
 	var after Afterwards
+	var about *Action
 	if !strings.HasPrefix(l.Request.Tool, ownTools) { // those ask by themselves
 		act := action(l.Request.Tool, l.Request.Input, r.folder)
 		act.Conversation = c.conversation
@@ -460,7 +463,8 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		}
 		shown = append(shown, act.Now)
 		if may = r.decide(act); may == wire.Asks {
-			kinds, why, after = r.kinds(act), r.why(act), r.after(act)
+			kinds, why = r.kinds(act), r.why(act)
+			after, about = r.after(act)
 		} else if may == wire.No && act.What == wire.Run {
 			why = r.why(act)
 		}
@@ -473,7 +477,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 			}
 		}
 	}
-	if may != wire.No && r.hold(l.RequestID, l.Request.ToolID, again) {
+	if may != wire.No && r.hold(l.RequestID, l.Request.ToolID, l.raw) {
 		return // also a question: whether it may is looked at once more
 	}
 	delete(c.at, l.Request.ToolID)
@@ -481,7 +485,7 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
-	q := question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, after: after, ev: ev}
+	q := question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, act: about, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := r.answered(hash); ok {
 			if !got.OK {
@@ -606,10 +610,11 @@ func (c *claude) tool(l line) {
 	if len(m.ID) == 0 {
 		m.ID = json.RawMessage("0")
 	}
-	reply := func(result any) {
-		c.r.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": l.RequestID,
-			"response": map[string]any{"mcp_response": map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result}}}})
+	answer := func(result any) any {
+		return map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": l.RequestID,
+			"response": map[string]any{"mcp_response": map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result}}}}
 	}
+	reply := func(result any) { c.r.send(answer(result)) }
 	switch m.Method {
 	case "initialize":
 		reply(map[string]any{"protocolVersion": m.Params.Version, "capabilities": map[string]any{"tools": map[string]any{}},
@@ -625,14 +630,13 @@ func (c *claude) tool(l line) {
 		}
 		reply(map[string]any{"tools": list})
 	case "tools/call":
-		go func() { // it may have to wait for a person
-			got := c.r.host.Call(c.r.session, m.Params.Name, m.Params.Input)
+		c.r.carry(later{l.RequestID, l.raw}, m.Params.Name, m.Params.Input, func(got Reply) any {
 			content := []any{map[string]any{"type": "text", "text": got.Text}}
 			if len(got.Image) > 0 {
 				content = append(content, map[string]any{"type": "image", "mimeType": "image/jpeg", "data": got.Image})
 			}
-			reply(map[string]any{"isError": !got.OK, "content": content})
-		}()
+			return answer(map[string]any{"isError": !got.OK, "content": content})
+		})
 	default:
 		reply(map[string]any{})
 	}

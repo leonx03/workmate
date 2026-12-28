@@ -75,7 +75,7 @@ func TestNeverOutsideTheSandbox(t *testing.T) {
 		if err := h.Send(j, "hello"); !errors.Is(err, ErrNoBox) {
 			t.Errorf("%s: %v", kind, err)
 		}
-		if r := h.all["s"]; r.cmd != nil {
+		if r := h.all["s"]; r.group != nil {
 			t.Errorf("%s: something started", kind)
 		}
 		p := &noPlace{}
@@ -85,7 +85,7 @@ func TestNeverOutsideTheSandbox(t *testing.T) {
 		}
 		h.all["s"] = &run{account: x} // on the computer itself
 		j.Box = nil
-		if err := h.Send(j, "hello"); err == nil || h.all["s"].cmd != nil {
+		if err := h.Send(j, "hello"); err == nil || h.all["s"].group != nil {
 			t.Errorf("%s: it moved into a place it is not in", kind)
 		}
 	}

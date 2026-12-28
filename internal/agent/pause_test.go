@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -284,8 +286,7 @@ func TestLongWorkOfCodex(t *testing.T) {
 // thing has another one.
 func TestWhatIsLeftRunningHasItsOwnName(t *testing.T) {
 	x := newHeld(t, wire.OpenAI, wire.Yes)
-	x.r.cmd = &exec.Cmd{} // as if it has a program
-	x.r.group = newGroup(x.r.cmd, "")
+	x.r.group = newGroup(&exec.Cmd{}, "") // as if it has a program
 	left := func(id, command string) string {
 		t.Helper()
 		x.says(fmt.Sprintf(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":%q,"command":%q}}}`, id, command),
@@ -1079,5 +1080,448 @@ func TestNobodyAnsweredIsTold(t *testing.T) {
 		if got := <-over; got.OK || !got.Nobody || x.answered() != "" {
 			t.Errorf("%s, a tool of Workmate: %+v", kind, got)
 		}
+	}
+}
+
+// ---- What waits is kept as data ----
+
+// seen is a session whose events and tool can be looked at while things go on.
+type seen struct {
+	*held
+	mu    sync.Mutex
+	calls int           // how often the tool of Workmate was called
+	acts  int           // and how often it did something
+	ask   wire.Event    // what it asks before that
+	comes chan struct{} // if there is one, it asks only after this
+}
+
+func newSeen(t *testing.T, kind, may string) *seen {
+	x := &seen{held: newHeld(t, kind, may), ask: wire.Event{Tool: "Push", Text: "main", Detail: "one commit"}}
+	x.r.account.ID, x.r.account.Key = "a", "a key"
+	x.watch()
+	return x
+}
+
+func (x *seen) watch() {
+	x.h.Emit = func(_ string, ev wire.Event) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.events = append(x.events, ev)
+	}
+	x.h.Call = func(session, _ string, _ json.RawMessage) Reply {
+		x.mu.Lock()
+		x.calls++
+		ask, comes := x.ask, x.comes
+		x.mu.Unlock()
+		if comes != nil {
+			<-comes
+		}
+		if !x.h.Ask(session, ask) {
+			return Reply{Text: "refused"}
+		}
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.acts++
+		return Reply{Text: "did it", OK: true}
+	}
+}
+
+// told gives the names of the events of one kind.
+func (x *seen) told(kind string) (ids []string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, ev := range x.events {
+		if ev.Kind == kind {
+			ids = append(ids, ev.ID)
+		}
+	}
+	return ids
+}
+
+// got waits until the agent got so many answers, and gives those.
+func (x *seen) got(n int) string {
+	x.t.Helper()
+	for range 2000 {
+		x.r.mu.Lock()
+		got := x.out.String()
+		x.r.mu.Unlock()
+		if strings.Count(got, "\n") >= n {
+			return got
+		}
+		time.Sleep(time.Millisecond)
+	}
+	x.t.Fatalf("the agent never got %d answers", n)
+	return ""
+}
+
+func (x *seen) did() int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.acts
+}
+
+// moves gives the session as another app has it that only got what is plain data. A
+// tool that waited there asks nothing yet: that is for redo.
+func (x *seen) moves() *seen {
+	x.t.Helper()
+	type line struct {
+		ID   string
+		Line []byte
+	}
+	type asked struct {
+		Rest, Here, Own  bool
+		Raw              json.RawMessage
+		Kinds            []string
+		Act              *Action
+		Hash, Name, Step string
+		Text             string
+		At               time.Time
+		Got              *Said
+		Ev               wire.Event
+	}
+	var data struct {
+		Later, Under []line
+		Asks         map[string]asked
+	}
+	y := newSeen(x.t, x.r.account.Kind, "")
+	x.r.mu.Lock()
+	for _, l := range x.r.pause.later {
+		data.Later = append(data.Later, line{l.id, l.line})
+	}
+	for _, l := range x.r.under {
+		data.Under = append(data.Under, line{l.id, l.line})
+	}
+	data.Asks = map[string]asked{}
+	for id, q := range x.r.asks {
+		data.Asks[id] = asked{q.rest, q.here, q.done != nil, q.raw, q.kinds, q.act, q.hash, q.name, q.step, q.text, q.at, q.got, q.ev}
+	}
+	y.r.folder, y.r.pause.steps = x.r.folder, map[string]*step{}
+	for id, s := range x.r.pause.steps {
+		one := *s
+		y.r.pause.steps[id] = &one
+	}
+	b, err := json.Marshal(data)
+	x.r.dropAsks() // that app is gone
+	x.r.mu.Unlock()
+	if err != nil || strings.Contains(string(b), x.r.account.Key) {
+		x.t.Fatalf("%v, or the key is in %s", err, b)
+	}
+	data.Later, data.Under, data.Asks = nil, nil, nil
+	if err := json.Unmarshal(b, &data); err != nil {
+		x.t.Fatal(err)
+	}
+	y.h.Decide, y.h.After, y.h.Keeper, y.ask = x.h.Decide, x.h.After, x.h.Keeper, x.ask
+	for _, l := range data.Later {
+		y.r.pause.later = append(y.r.pause.later, later{l.ID, l.Line})
+	}
+	for _, l := range data.Under {
+		y.r.under = append(y.r.under, request{later: later{l.ID, l.Line}})
+	}
+	for id, a := range data.Asks {
+		q := question{rest: a.Rest, here: a.Here, alone: a.Own, raw: a.Raw, kinds: a.Kinds, hash: a.Hash, name: a.Name, step: a.Step, text: a.Text, at: a.At, got: a.Got, ev: a.Ev}
+		if a.Act != nil {
+			q.after, q.act = y.r.after(*a.Act)
+		}
+		y.r.asks[id] = q
+	}
+	return y
+}
+
+func pushes(kind string, id int) string {
+	if kind == wire.OpenAI {
+		return fmt.Sprintf(`{"id":%d,"method":"item/tool/call","params":{"threadId":"t","callId":"%d","tool":"push","arguments":{"branch":"main"}}}`, id, id)
+	}
+	return fmt.Sprintf(`{"type":"control_request","request_id":"%d","request":{"subtype":"mcp_message","message":{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"push","arguments":{"branch":"main"}}}}}`, id, id)
+}
+
+// A step that is held is its line. It gets one answer, and by the rights of the moment
+// that it goes on.
+func TestAHeldRequestIsItsLine(t *testing.T) {
+	codexRun := `{"id":1,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"1","command":"make it","cwd":"/w"}}`
+	for _, c := range []struct{ kind, line, yes, no string }{
+		{wire.Claude, mayI("1", "Bash", makeIt), `"behavior":"allow"`, `"behavior":"deny"`},
+		{wire.OpenAI, codexRun, `"decision":"accept"`, `"decision":"decline"`},
+	} {
+		for _, moves := range []bool{false, true} {
+			for _, may := range []string{wire.Yes, wire.Asks, wire.No} {
+				t.Run(fmt.Sprint(c.kind, " ", may, " moves ", moves), func(t *testing.T) {
+					x := newSeen(t, c.kind, wire.Yes)
+					x.h.Pause()
+					x.says(c.line)
+					if moves {
+						x = x.moves()
+						x.h.Pause()
+					}
+					x.h.Decide = func(string, Action) string { return may } // it changed meanwhile
+					if got := x.answered(); got != "" || len(x.told(wire.Ask)) > 0 {
+						t.Fatalf("it does not wait: %s", got)
+					}
+					x.h.Lift()
+					if asks := x.told(wire.Ask); (len(asks) == 1) != (may == wire.Asks) {
+						t.Fatalf("asked %q", asks)
+					} else if may == wire.Asks && (x.answered() != "" || !x.h.Answer("s", asks[0], true, true)) {
+						t.Fatal("the question is not open")
+					}
+					want := c.yes
+					if may == wire.No {
+						want = c.no
+					}
+					x.h.Lift()
+					if got := x.answered(); strings.Count(got, "\n") != 1 || strings.Count(got, want) != 1 {
+						t.Errorf("it got %s", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// What is looked at after a yes comes from the action, with what the person saw. So in
+// another app it is the same look: it happens once, and another place is asked anew.
+func TestALookAfterAYesComesFromTheAction(t *testing.T) {
+	codexEdit := []string{`{"method":"item/started","params":{"threadId":"t","item":{"type":"fileChange","id":"1","changes":[{"path":"/w/a","kind":{"type":"update"},"diff":"+a"}]}}}`,
+		`{"id":1,"method":"item/fileChange/requestApproval","params":{"threadId":"t","itemId":"1"}}`}
+	for _, c := range []struct {
+		kind  string
+		lines []string
+		yes   string
+	}{
+		{wire.Claude, []string{mayI("1", "Write", `{"file_path":"/w/a"}`)}, `"behavior":"allow"`},
+		{wire.OpenAI, codexEdit, `"decision":"accept"`},
+	} {
+		for _, now := range []string{"here", "there", ""} { // where it leads by then; nowhere is a no
+			t.Run(c.kind+" "+now, func(t *testing.T) {
+				x, looks, leads := newSeen(t, c.kind, wire.Asks), 0, "here"
+				x.h.After = func(_ string, a Action) Afterwards {
+					if len(a.Led) == 0 {
+						a.Led[a.Paths[0]] = leads
+					}
+					return func() (really []string, ok bool) {
+						if looks++; leads != a.Led[a.Paths[0]] {
+							a.Led[a.Paths[0]], really = leads, []string{leads}
+						}
+						return really, leads != ""
+					}
+				}
+				x.says(c.lines...)
+				id := x.open(1)[0]
+				leads = now
+				x = x.moves()
+				if !x.h.Answer("s", id, true, true) || x.h.Answer("s", id, true, true) {
+					t.Fatal("it does not take one yes")
+				}
+				if now == "there" {
+					var asks []string
+					for len(asks) == 0 {
+						time.Sleep(time.Millisecond)
+						asks = x.told(wire.Ask)
+					}
+					if asks[0] == id || !x.h.Answer("s", asks[0], true, true) {
+						t.Fatal("another place is not asked")
+					}
+				}
+				got, times := x.got(1), 1
+				if now == "there" {
+					times = 2
+				}
+				if looks != times || strings.Contains(got, c.yes) != (now != "") || len(x.told(wire.Ask)) != times-1 || len(x.r.asks) > 0 {
+					t.Errorf("%d looks, asked %d times, it got %s", looks, len(x.told(wire.Ask)), got)
+				}
+			})
+		}
+	}
+}
+
+// A tool that is carried out again finds its own question. It is asked once and acts
+// once, whenever the answer comes.
+func TestAToolTakesItsQuestionAgain(t *testing.T) {
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		for _, when := range []string{"before", "after"} {
+			for name, said := range map[string]Said{"yes": {OK: true}, "no": {}, "nobody": {Nobody: true}} {
+				t.Run(kind+" "+name+" "+when, func(t *testing.T) {
+					x := newSeen(t, kind, wire.Yes)
+					x.h.Keeper = &notes{}
+					x.says(pushes(kind, 1))
+					id := x.open(1)[0]
+					x = x.moves()
+					if when == "after" {
+						x.r.redo()
+					}
+					if !x.h.answer("s", id, said, true, false) || x.h.Answer("s", id, true, true) {
+						t.Fatal("it does not take one answer")
+					}
+					if when == "before" {
+						x.r.redo()
+					}
+					got, want := x.got(1), "refused"
+					if said.OK {
+						want = "did it"
+					}
+					if x.did() == 1 != said.OK || strings.Count(got, want) != 1 || len(x.told(wire.Ask))+len(x.told(wire.Answer)) > 0 {
+						t.Errorf("it acted %d times, asked %q, got %s", x.did(), x.told(wire.Ask), got)
+					}
+					// The same once more is another one.
+					x.says(pushes(kind, 2))
+					if again := x.open(1)[0]; again == id || x.did() > 1 {
+						t.Error("the answer counts twice")
+					}
+					x.h.Answer("s", x.open(1)[0], false, true)
+					x.got(2)
+					if len(x.r.under) > 0 {
+						t.Errorf("still under way: %+v", x.r.under)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Nothing else takes a question that is open for a tool, or its answer.
+func TestNothingElseTakesTheQuestion(t *testing.T) {
+	begin := func(t *testing.T, kind string) (x *seen, id string) {
+		x = newSeen(t, kind, wire.Yes)
+		x.says(pushes(kind, 1))
+		id = x.open(1)[0]
+		x = x.moves()
+		x.comes = make(chan struct{})
+		return x, id
+	}
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		// An equal one comes while the first is not that far yet.
+		x, id := begin(t, kind)
+		x.r.redo()
+		comes := x.comes
+		for began := false; !began; time.Sleep(time.Millisecond) {
+			x.mu.Lock()
+			if began = x.calls == 1; began {
+				x.comes = nil // the new one would be there at once
+			}
+			x.mu.Unlock()
+		}
+		x.says(pushes(kind, 2))
+		x.h.Answer("s", id, true, true)
+		time.Sleep(20 * time.Millisecond)
+		if x.did()+len(x.told(wire.Ask)) > 0 {
+			t.Errorf("%s: an equal one took it, or asked before it", kind)
+		}
+		close(comes)
+		one := `"request_id":"1"`
+		if kind == wire.OpenAI {
+			one = `"id":1,`
+		}
+		if got := x.got(1); !strings.Contains(got, one) || !strings.Contains(got, "did it") {
+			t.Errorf("%s: %s", kind, got)
+		}
+		if again := x.open(1)[0]; again == id || x.did() != 1 {
+			t.Errorf("%s: it acted %d times", kind, x.did())
+		}
+		x.h.Answer("s", x.open(1)[0], false, true)
+		x.got(2)
+
+		// It asks something else now, even if only the reason differs. The yes was not for that.
+		x, id = begin(t, kind)
+		x.h.Answer("s", id, true, true)
+		x.ask.Why, x.comes = "another reason", nil
+		x.r.redo()
+		for len(x.told(wire.Ask)) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if again := x.open(1)[0]; again == id || x.did() > 0 || !slices.Equal(x.told(wire.Answer), []string{id}) {
+			t.Errorf("%s: it acted %d times, closed %q", kind, x.did(), x.told(wire.Answer))
+		}
+		x.h.Answer("s", x.open(1)[0], false, true)
+		x.got(1)
+
+		// It ends without a question, so that one closes.
+		x, id = begin(t, kind)
+		x.h.Call = func(string, string, json.RawMessage) Reply { return Reply{Text: "not allowed any more"} }
+		x.r.redo()
+		if x.got(1); !slices.Equal(x.told(wire.Answer), []string{id}) || len(x.open(0)) > 0 {
+			t.Errorf("%s: closed %q", kind, x.told(wire.Answer))
+		}
+
+		// A question of the agent, and one in the middle of a step, with the same words.
+		x, id = begin(t, kind)
+		x.r.redo()
+		over := make(chan bool, 1)
+		go func() { over <- x.h.AskWithin("s", x.ask).OK }()
+		x.open(2)
+		x.h.Answer("s", id, true, true)
+		if x.r.takes(question{}) || len(over) > 0 {
+			t.Errorf("%s: a question in a step took it", kind)
+		}
+		close(x.comes)
+		if x.got(1); x.did() != 1 || len(over) > 0 {
+			t.Errorf("%s: it acted %d times", kind, x.did())
+		}
+		x.h.Answer("s", x.open(1)[0], false, true)
+		if <-over {
+			t.Errorf("%s: the step got the yes", kind)
+		}
+
+		// The turn ends first: the answer is gone with it.
+		x, id = begin(t, kind)
+		x.h.Answer("s", id, true, true)
+		x.r.redo()
+		x.says(pushes(kind, 2))
+		x.r.finish("", x.r.emit)
+		close(x.comes)
+		if x.got(2); x.did()+len(x.told(wire.Ask)) > 0 {
+			t.Errorf("%s: after the turn it acted %d times", kind, x.did())
+		}
+	}
+}
+
+// Of two equal tools that were under way each gets one answer, and each is asked once.
+func TestTwoEqualToolsAreCarriedOutAgain(t *testing.T) {
+	for _, kind := range []string{wire.Claude, wire.OpenAI} {
+		x := newSeen(t, kind, wire.Yes)
+		x.says(pushes(kind, 1), pushes(kind, 2))
+		ids := x.open(2)
+		x = x.moves()
+		x.h.Answer("s", ids[0], true, true)
+		x.r.redo()
+		if got := x.got(1); strings.Count(got, "did it") != 1 {
+			t.Errorf("%s: %s", kind, got)
+		}
+		if left := x.open(1); left[0] != ids[1] || !x.h.Answer("s", ids[1], false, true) {
+			t.Errorf("%s: open is %q of %q", kind, left, ids)
+		}
+		if got := x.got(2); x.did() != 1 || strings.Count(got, "refused") != 1 || len(x.told(wire.Ask))+len(x.told(wire.Answer)) > 0 {
+			t.Errorf("%s: it acted %d times and got %s", kind, x.did(), got)
+		}
+	}
+}
+
+// The next update can come before the tool is there again, and a yes that cannot be
+// taken off the disk does not count here either.
+func TestAnAnswerThatWaitsForItsTool(t *testing.T) {
+	x := newSeen(t, wire.Claude, wire.Yes)
+	x.says(pushes(wire.Claude, 1))
+	id, kept := x.open(1)[0], &notes{}
+	x = x.moves()
+	x.h.Keeper = kept
+	x.h.Pause()
+	if !x.h.Answer("s", id, true, true) || len(kept.list) != 1 || kept.list[0].ID != id {
+		t.Fatalf("not written down: %+v", kept.list)
+	}
+	x.r.redo()
+	x.want("it did nothing yet")
+	time.Sleep(20 * time.Millisecond)
+	if x.did() > 0 {
+		t.Error("it acts while nothing may begin")
+	}
+	kept.full = true
+	x.h.Lift()
+	for len(x.told(wire.Ask)) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if again := x.open(1)[0]; again == id || x.did() > 0 {
+		t.Error("a yes counts that could count again")
+	}
+	kept.full = false
+	x.h.Answer("s", x.open(1)[0], true, true)
+	if x.got(1); x.did() != 1 || len(kept.list) > 0 {
+		t.Errorf("it acted %d times, left %+v", x.did(), kept.list)
 	}
 }
