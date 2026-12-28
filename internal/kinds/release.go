@@ -203,7 +203,7 @@ const many = 1000
 
 // Landings gives the merges and pushes in a command.
 func Landings(command string, w Where) (list []Landing) {
-	x, seen := out(command, w), map[string]bool{}
+	x, seen, judged, more, begins := out(command, w), map[string]bool{}, map[string]bool{}, []Landing{}, []string{}
 	for _, p := range x.all {
 		g, ok := p.push()
 		if !ok {
@@ -211,6 +211,17 @@ func Landings(command string, w Where) (list []Landing) {
 		}
 		if !ok {
 			continue
+		}
+		judged[g.Dir] = true
+		// With -C it is about another folder than where it runs.
+		_, args, _ := p.git()
+		if begin := strings.Join(p.words[:len(p.words)-len(args)], " "); x.anywhere(p) && len(begins) < folders && !slices.Contains(begins, begin) {
+			begins = append(begins, begin)
+			for _, p.dir = range x.been {
+				at := g
+				_, _, at.Dir = p.git()
+				more = append(more, at)
+			}
 		}
 		if len(g.On)+len(g.To) < 20 { // what is read more than once counts once
 			is := fmt.Sprintf("%#v", g)
@@ -221,15 +232,28 @@ func Landings(command string, w Where) (list []Landing) {
 		}
 		list = append(list, g)
 	}
+	for _, g := range more {
+		if !judged[g.Dir] {
+			judged[g.Dir] = true
+			list = append(list, g)
+		}
+	}
 	return list
 }
 
 // AtGitHub gives the folders in which a command uses gh.
 func AtGitHub(command string, w Where) (dirs []string) {
-	for _, p := range out(command, w).all {
-		if len(p.words) > 1 && p.name() == "gh" && !slices.Contains(dirs, p.dir) {
-			dirs = append(dirs, p.dir)
+	x, free := out(command, w), false
+	for _, p := range x.all {
+		if len(p.words) > 1 && p.name() == "gh" {
+			free = free || x.anywhere(p)
+			if !slices.Contains(dirs, p.dir) {
+				dirs = append(dirs, p.dir)
+			}
 		}
+	}
+	if free {
+		dirs = append(dirs, slices.DeleteFunc(x.been, func(d string) bool { return slices.Contains(dirs, d) })...)
 	}
 	return dirs
 }
@@ -664,6 +688,7 @@ type program struct {
 	id    int  // of the spot where it runs
 	sure  bool // it can only be in that folder
 	lost  bool // it can be about something else than its words and its folder say
+	wide  bool // it can run in each folder where the command goes
 	way   *way
 	on    []went
 	tags  []made  // that the command made before
@@ -728,6 +753,8 @@ type outs struct {
 	now   program // what counts for the next one
 	spot  spot    // where that one runs
 	spots int
+	been  []string // each folder where the command goes, for as far as they are known
+	names []string // of those, as the command has them
 	also  map[string][]string
 	power bool
 	cmd   bool // the shell of Windows, which is read as PowerShell
@@ -751,6 +778,7 @@ type spot struct {
 	dirs []string
 	id   int
 	dead bool // the shell has ended
+	wide bool // it can be in each folder of before too
 	way  *way
 }
 
@@ -771,8 +799,10 @@ func (x *outs) after(from spot) {
 // steps counts what goes to another folder or branch.
 func (x *outs) steps() int { return x.moves + len(x.now.on) }
 
-// folders is how many of them are kept apart.
-const folders = 8
+const (
+	folders = 8  // so many of them are kept apart
+	leads   = 30 // from so many folders it is looked at where so many names lead
+)
 
 // in goes to one of these folders.
 func (x *outs) in(s spot, dirs ...string) spot {
@@ -782,12 +812,22 @@ func (x *outs) in(s spot, dirs ...string) spot {
 			list = append(list, d)
 		}
 	}
-	if len(list) > folders {
-		list = append(list[:folders], "$")
+	x.keep(list...)
+	if s.wide = s.wide && slices.Contains(list, "$"); len(list) > folders {
+		list, s.wide = append(list[:folders], "$"), true
 	}
 	x.spots++
 	s.dirs, s.id = list, x.spots
 	return s
+}
+
+// keep notes the folders where the command goes.
+func (x *outs) keep(dirs ...string) {
+	for _, d := range dirs {
+		if len(x.been) < many && !strings.Contains(d, "$") && !slices.Contains(x.been, d) {
+			x.been = append(x.been, d)
+		}
+	}
 }
 
 // either is where a command is that came by one of two ways.
@@ -801,8 +841,13 @@ func (x *outs) either(a, b spot) spot {
 	if a.id == b.id || !beyond(b.dirs, a.dirs) && len(a.dirs) == len(b.dirs) && !unclear(a.dirs) {
 		return a
 	}
+	a.wide = a.wide || b.wide
 	return x.in(a, slices.Concat(a.dirs, b.dirs)...)
 }
+
+// anywhere reports whether a program can run in each folder where the command
+// goes. Then the rules of all of those count.
+func (x *outs) anywhere(p program) bool { return x.much || p.wide }
 
 func unclear(dirs []string) bool {
 	return len(dirs) > 1 || slices.ContainsFunc(dirs, func(d string) bool { return strings.Contains(d, "$") })
@@ -819,8 +864,12 @@ func (x *outs) child(command string, power bool) {
 
 var goes = strings.Fields("cd chdir pushd set-location sl push-location popd pop-location")
 
+// up is a path that only goes up, so it names no folder.
+var up = regexp.MustCompile(`^[./\\]*$`)
+
 // cd goes to another folder. Where popd goes depends on what ran before, so that
-// is not known.
+// is not known: it can be each folder where the command was, or another one. So
+// it is for the others that go back.
 func (x *outs) cd(p program, cmd string, args []string) {
 	words, lost, all := []string{}, p.lost, len(args)
 	for ; len(args) > 0; args = args[1:] {
@@ -842,15 +891,20 @@ func (x *outs) cd(p program, cmd string, args []string) {
 	x.moves++
 	switch {
 	case strings.HasPrefix(cmd, "pop"):
-		dirs, lost = from.dirs, true
+		dirs, lost, from.wide = from.dirs, true, true
 	case len(words) > 0:
+		if to := words[len(words)-1]; to == "-" || x.power && to == "+" {
+			lost, from.wide = true, true
+		} else if len(x.names) < leads && !up.MatchString(to) && !slices.Contains(x.names, to) {
+			x.names = append(x.names, to)
+		}
 		for _, d := range from.dirs {
 			dirs = append(dirs, p.to(d, words[len(words)-1]))
 			lost = lost || dim(d, words[len(words)-1])
 		}
 		lost = lost || len(words) > 1
 	case all > 0 || p.lost || strings.HasPrefix(cmd, "push"):
-		dirs, lost = from.dirs, true
+		dirs, lost, from.wide = from.dirs, true, true
 	case x.power: // that depends on which shell it is
 		dirs = append(dirs, from.dirs...)
 		fallthrough
@@ -998,11 +1052,17 @@ var setsGit = regexp.MustCompile(`\bGIT_(?:DIR|WORK_TREE)["'}]?\s*=`)
 func out(command string, w Where) (x *outs) {
 	w.Inside = nil
 	x = &outs{spot: spot{dirs: []string{w.Dir}, way: &way{}}, also: map[string][]string{}, copies: map[string]copied{}}
-	x.now = program{at: &reader{Where: w}, x: x}
+	x.now, x.been = program{at: &reader{Where: w}, x: x}, []string{w.Dir}
 	defer func() { recover() }() // as in Of; what was found counts
 	x.vague = strings.Contains(command, "GH_REPO") || strings.Contains(command, "GH_HOST")
 	x.now.lost = setsGit.MatchString(command)
 	x.read(command, w.Power)
+	// A step can also be made from another folder than where it stands.
+	for _, dir := range x.been[:min(len(x.been), leads)] {
+		for _, name := range x.names {
+			x.keep(x.now.to(dir, name))
+		}
+	}
 	return x
 }
 
@@ -1187,13 +1247,15 @@ func (x *outs) shell(f *syntax.File, command string) {
 		}
 	}
 	// again does what can run more than once. The next time it begins on the branch
-	// where it ended. If it ends in another folder, none is sure.
+	// where it ended. If it ends in another folder, none is sure, and the rules of
+	// each folder on the way count.
 	var around []string // the folders where the loop around it began
 	again := func(what func()) {
 		from, on, outer := x.spot, len(x.now.on), around
 		around = from.dirs
 		x.part()
 		if what(); len(x.now.on) > on {
+			x.much = x.much || beyond(x.spot.dirs, from.dirs)
 			if x.spot.way = from.way; x.spend(len(command)) {
 				x.part()
 				what()
@@ -1839,7 +1901,7 @@ func (x *outs) file(p program, args []string) {
 
 // run keeps a program, in each folder that it can be in.
 func (x *outs) run(p program) {
-	p.way, p.lost = x.spot.way, p.lost || x.later > 0
+	p.way, p.lost, p.wide = x.spot.way, p.lost || x.later > 0, x.spot.wide || x.later > 0
 	for _, dir := range x.spot.dirs {
 		p.dir, p.id, p.sure = dir, x.spot.id, len(x.spot.dirs) == 1
 		x.all = append(x.all, p)

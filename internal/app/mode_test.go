@@ -446,6 +446,23 @@ func TestEachProjectOfACommand(t *testing.T) {
 			t.Errorf("it may not have run: %s: %s", got, c)
 		}
 	}
+
+	// Where pushing is never allowed, nobody can approve it either.
+	let(t, a, wire.Change{Folder: site, Account: "o", What: wire.Push, To: wire.No})
+	for _, x := range []struct {
+		power bool
+		list  []string
+	}{
+		{false, []string{"cd ../../../site; git push", "for i in 1 2; do git switch -c b; cd ../../../site; done; git push", "while ls x; do git switch -c b; cd ../../../site; done; git push", "go() { cd ../../../site; }; cd web; go; git push", "put() { git push; }; cd ../../../site; put", "cd ../../../site; pushd web; popd; git push"}},
+		{true, []string{"foreach ($i in 1, 2) { git switch -c b; cd ../../../site }; git push", "cmd /c 'for /L %i in (1,1,2) do (git switch -c b & cd ../../../site) & git push'", "function Go { cd ../../../site }; cd web; Go; git push", "function Put { git push }; cd ../../../site; Put", "cd ../../../site; Push-Location web; Pop-Location; git push"}},
+	} {
+		for _, c := range x.list {
+			if got := a.decide("copy", agent.Action{What: wire.Run, Command: c, Power: x.power, Now: begins(a, "copy")}); got != wire.No {
+				t.Errorf("pushing is never allowed there: %s: %s", got, c)
+			}
+		}
+	}
+	goes("nothing is pushed there", "copy", "git push; pushd ../../../site; ls; popd")
 }
 
 func TestTheMainBranch(t *testing.T) {

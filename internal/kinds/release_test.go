@@ -198,14 +198,14 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 		"cd ../site; git switch -c x; cd ../shop; git push": "push HEAD", "cd ../site; git switch -c x; git push; cd ../shop; git push": "push in ../site on x true HEAD; push HEAD",
 		// A chain that comes back.
 		"git switch main; cd ../site; git push; cd ../shop; git push": "push in ../site HEAD; push on main true HEAD", "git switch main; cd ../site; git switch -c y; git push; cd ../shop; git push": "push in ../site on y true HEAD; push on main true HEAD",
-		"pushd ../site; git switch -c x; popd; git push": "push in ../site on x true HEAD; push somewhere HEAD vague", "git switch main; pushd ../site; popd; git push": "push in ../site HEAD; push somewhere HEAD vague", "popd; git push": "push HEAD; push somewhere HEAD",
+		"pushd ../site; git switch -c x; popd; git push": "push in ../site on x true HEAD; push somewhere HEAD vague; push on x true HEAD", "git switch main; pushd ../site; popd; git push": "push in ../site HEAD; push somewhere HEAD vague; push HEAD", "popd; git push": "push HEAD; push somewhere HEAD",
 		// The same repository in another folder.
 		"git switch main; cd web; git push": "push in web on main true HEAD", "cd web; git switch main; cd ..; git push": "push on main true HEAD", "git switch main; cd empty; git push": "push in empty HEAD vague", "git switch main; git -C web push": "push in web on main true HEAD",
 		"git switch -c x; cd ../copy; git push": "push in ../copy HEAD",
 		// It cannot be told.
 		"git switch -c x; cd ../loose; git push": "push in ../loose HEAD vague", "git switch -c x; cd ../loose; git push origin y": "push in ../loose origin y", "cd ../loose; git switch -c x; git push": "push in ../loose on x true HEAD", "git switch -c x; cd ../gone; git push": "push in ../gone HEAD vague",
 		"git switch -c x; git --git-dir ../site/.git push": "push on x true $ HEAD vague", "git --git-dir=../site/.git push origin x": "push $ x vague", "git --work-tree ../site switch -c x; git push": "push HEAD vague",
-		"git switch -c x; cd -; git push": "push somewhere HEAD vague", "cd -; git switch -c x; git push": "push somewhere on x true HEAD", "cd -; git switch -c x; cd -; git push": "push somewhere HEAD vague",
+		"git switch -c x; cd -; git push": "push somewhere HEAD vague; push HEAD vague", "cd -; git switch -c x; git push": "push somewhere on x true HEAD; push on x true HEAD", "cd -; git switch -c x; cd -; git push": "push somewhere HEAD vague; push HEAD vague",
 		"git -C ~/site push": "push in ../site HEAD",
 	}
 	unix := map[string]string{
@@ -218,9 +218,9 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 		"ls x && cd ../site; git switch -c x; git push": "push on x true HEAD; push in ../site on x true HEAD",
 		// More of them in a loop.
 		"for r in ../shop ../site; do git -C $r push; done": "push HEAD; push in ../site HEAD", `for r in shop site; do git -C "../$r" push origin HEAD; done`: "push origin HEAD; push in ../site origin HEAD", "for r in ../shop ../site; do cd $r; git push; done": "push $ HEAD vague; push in ../site $ HEAD vague", "for r in ../shop ../site; do (cd $r && git switch -c x && git push); done": "push on x true HEAD; push in ../site on x true HEAD",
-		"for i in 1 2; do git push; cd ../site; done": "push $ HEAD vague",
+		"for i in 1 2; do git push; cd ../site; done": "push $ HEAD vague; push in ../site $ HEAD vague",
 		// Where a function runs is not known.
-		"p() { git push; }; cd ../site; p":               "push $ HEAD vague",
+		"p() { git push; }; cd ../site; p":               "push $ HEAD vague; push in ../site $ HEAD vague",
 		"p() { git push; }; git switch main; p":          "push $ HEAD vague",
 		"git switch -c x; GIT_DIR=../site/.git git push": "push $ HEAD vague", "env -C ../site git push": "push $ HEAD vague", "cat x | xargs git push origin": "push $ HEAD vague",
 		// Tags.
@@ -228,9 +228,9 @@ func TestEachRepositoryByItsOwn(t *testing.T) {
 		"alias n=; n; git push": "push HEAD",
 	}
 	power := map[string]string{
-		"if (Test-Path x) { Set-Location ../site }; git push": "push HEAD; push in ../site HEAD", "Set-Location -Path ../site -ErrorAction Stop; git push": "push in ../site HEAD", "Push-Location ../site; git switch -c x; Pop-Location; git push": "push in ../site on x true HEAD; push somewhere HEAD vague", "cd ../site && git status; git push": "push in ../site HEAD", "ls x && cd ../site; git push": "push HEAD; push in ../site HEAD",
+		"if (Test-Path x) { Set-Location ../site }; git push": "push HEAD; push in ../site HEAD", "Set-Location -Path ../site -ErrorAction Stop; git push": "push in ../site HEAD", "Push-Location ../site; git switch -c x; Pop-Location; git push": "push in ../site on x true HEAD; push somewhere HEAD vague; push on x true HEAD", "cd ../site && git status; git push": "push in ../site HEAD", "ls x && cd ../site; git push": "push HEAD; push in ../site HEAD",
 		"cd ../site || exit 1; git push": "push in ../site HEAD", "cmd /c 'cd /d ../site & git push'; git push": "push in ../site HEAD; push HEAD", "powershell -Command 'cd ../site'; git push": "push HEAD", "git push origin (Get-Content x)": "push $ HEAD vague", "Set-Location (Get-Content x); git push": "push HEAD; push somewhere HEAD",
-		"git switch -c x; $env:GIT_DIR = '../site/.git'; git push": "push $ HEAD vague", "foreach ($i in 1, 2) { git push; cd ../site }": "push $ HEAD vague",
+		"git switch -c x; $env:GIT_DIR = '../site/.git'; git push": "push $ HEAD vague", "foreach ($i in 1, 2) { git push; cd ../site }": "push $ HEAD vague; push in ../site $ HEAD vague",
 	}
 	for _, x := range []struct {
 		power bool
@@ -358,6 +358,51 @@ func TestWhatMayNotHaveRunIsNotKnown(t *testing.T) {
 }
 
 // A command cannot keep Workmate busy, nor take its memory.
+// A folder that the command goes to can have a rule that says no. So it is
+// judged too, also where a loop, a function or a step back makes it unsure.
+func TestAFolderThatIsNamedIsJudged(t *testing.T) {
+	start, site := inShop(false).Dir, filepath.Join(filepath.Dir(inShop(false).Dir), "site")
+	const deep = "../../../site" // from the copy of a session; twice is somewhere else
+	copy := filepath.Join(start, ".workmate", "one")
+	both := []string{
+		"pushd " + deep + "; cd web; popd; git push", "cd " + deep + "; pushd web; popd; git push", "cd " + deep + "; cd web; cd -; git push", "cd " + deep + "; pushd web; pushd; git push", "cd " + deep + "; pushd web; popd; git switch -c b; git push", "cd " + deep + "; pushd web; popd; cd web; cd ..; git push",
+		"pushd web; popd; cd " + deep + "; git push", "pushd web; popd; git -C " + deep + " push", "pushd web; git push origin x; popd; git -C " + deep + " push",
+	}
+	unix := []string{
+		"for i in 1 2; do git switch -c b; cd " + deep + "; done; git push", "while ls x; do git switch -c b; cd " + deep + "; done; git push", "until ls x; do git switch -c b; cd " + deep + "; done; git push", "for ((i=0; i<2; i++)); do git checkout -b b; cd " + deep + "; done; git push", "for i in 1 2; do for j in 1 2; do git switch -c b; cd " + deep + "; done; done; git push",
+		"for i in 1 2; do git switch -c b; cd " + deep + "; git push; done", "for i in 1 2; do git push; git switch -c b; cd " + deep + "; done", "for i in 1 2; do cd " + deep + "; break; cd web; done; git push", "for i in 1 2; do cd " + deep + "; ls x && continue; cd web; done; git push",
+		"go() { cd " + deep + "; }; cd web; go; git push", "go() { cd ../site; }; cd ../..; go; git push", "put() { git -C ../site push; }; cd ../..; put", "go() { git switch -c b; cd " + deep + "; cd web; }; go; git push", "put() { git push; }; cd " + deep + "; put", "put() { git push; }; cd " + deep + "; cd /tmp; cd -; put",
+		"for d in a b c d e f g h " + deep + "; do (cd $d; git push origin x); done", "for d in a b c d e f g h " + deep + " i; do cd $d; git push origin x; done",
+	}
+	power := []string{
+		"foreach ($i in 1, 2) { git switch -c b; cd " + deep + " }; git push", "1..2 | % { git switch -c b; cd " + deep + " }; git push", "do { git switch -c b; cd " + deep + "; cd web } while ($x); git push", "foreach ($i in 1, 2) { cd " + deep + "; if ($x) { break }; cd web }; git push", "foreach ($i in 1, 2) { git push; cd " + deep + " }",
+		"cmd /c 'for /L %i in (1,1,2) do (git switch -c b & cd " + deep + ") & git push'", "function Go { cd " + deep + " }; cd web; Go; git push", "function Put { git push }; cd " + deep + "; Put", "$put = { git push }; cd " + deep + "; & $put", "Set-Location " + deep + "; Push-Location web; Pop-Location; git push",
+	}
+	for i, list := range [][]string{both, unix, both, power} {
+		w := Where{Power: i > 1, Dir: copy}
+		for _, c := range list {
+			if !slices.ContainsFunc(Landings(c, w), func(g Landing) bool { return g.Dir == site }) {
+				t.Errorf("PowerShell %v: a push there is not judged: %q: %q", w.Power, c, landed(Landings(c, w), copy))
+			}
+			if c = strings.NewReplacer("git push origin x", "gh pr view 3", "git push", "gh pr view 3").Replace(c); !strings.Contains(c, "-C") && !slices.Contains(AtGitHub(c, w), site) {
+				t.Errorf("PowerShell %v: gh there is not judged: %q: %q", w.Power, c, AtGitHub(c, w))
+			}
+		}
+	}
+
+	// It is not judged where nothing runs there.
+	for _, c := range []string{"(cd " + deep + "; ls); git push", "git push; pushd " + deep + "; ls; popd", "for i in 1 2; do (cd " + deep + "; ls); done; git push", "git push origin x; cd " + deep} {
+		if list := Landings(c, Where{Dir: copy}); slices.ContainsFunc(list, func(g Landing) bool { return g.Dir == site }) {
+			t.Errorf("%q: %q", c, landed(list, copy))
+		}
+	}
+	for _, back := range []string{"..", "../", `..\`} { // the folder around it is not named
+		if list := Landings("foreach ($d in 'web', 'app') { cd web; git pull; cd "+back+" }; git push", Where{Power: true, Dir: copy}); slices.ContainsFunc(list, func(g Landing) bool { return g.Dir == filepath.Dir(copy) }) {
+			t.Errorf("%q", landed(list, copy))
+		}
+	}
+}
+
 func TestLongCommandsAreReadSoon(t *testing.T) {
 	r := strings.Repeat
 	double := "$a = '" + r("x", 1000) + "'; " + r(`$a = "$a$a"; `, 24) // 16 GB, if all of it were filled in
@@ -366,7 +411,7 @@ func TestLongCommandsAreReadSoon(t *testing.T) {
 		"names": "git push origin " + r("x ", 8000), "a text": "gh pr create --body-file - <<'E'\n" + r("npm publish a line of text\n", 9000) + "E", "programs": r("echo x | sh; git tag x; git switch x; cd x; ", 700),
 		"variables from each other": double + "git push origin $a", "the same, not to be read": double + "git push origin $a; if (", "many in one word": "a=" + r("x", 4000) + "; git push origin " + r("$a", 20_000), "many in one word of PowerShell": "$a = '" + r("x", 4000) + "'; git push origin " + r("$a", 20_000),
 		"many in quotes": "a=" + r("x", 4000) + "; git push origin \"" + r("$a", 20_000) + "\"", "many words": "$a = '" + r("x", 4000) + "'; git push origin" + r(" $a", 20_000), "a long word": "git push origin " + r("x", 200_000), "set again": r("a=xx; ", 20_000) + "git push origin $a",
-		"an alias": "alias a='" + r("x ", 8000) + "'; " + r("a; ", 8000), "tags": r("git tag x; ", 8000), "folders": r("cd xxxxxxxx; a; ", 8000), "names of gh": "x '" + r("gh a ", 50_000) + "'", "names and tags": "git tag " + r("x ", 20_000) + "; git push o " + r("y ", 20_000), "closed": r("$(", 9000) + r(")", 9000),
+		"an alias": "alias a='" + r("x ", 8000) + "'; " + r("a; ", 8000), "tags": r("git tag x; ", 8000), "folders": r("cd xxxxxxxx; a; ", 8000), "steps back": r("pushd xx; popd; git push; ", 3000), "steps back from many": r("cd xx; ", 1000) + r("popd; gh pr view; ", 4000), "names of gh": "x '" + r("gh a ", 50_000) + "'", "names and tags": "git tag " + r("x ", 20_000) + "; git push o " + r("y ", 20_000), "closed": r("$(", 9000) + r(")", 9000),
 		"deep": r("(", 400_000), "deep in words": r("if ", 200_000), "loops in each other": r("for i in a b; do cd $i; ", 100) + "git push; " + r("done; ", 100), "functions": r("f() { cd x; f; }; f; ", 500), "many ways": "for a in 1 2 3 4 5 6 7 8 9; do b=$a; " + r("cd $a$b; git push; ", 300) + "done", "blocks": r("if (x) { cd y; git push; ", 500) + r("}", 500), "loops": r("foreach (x) { cd y; git push; ", 500) + r("}", 500),
 	} {
 		for _, power := range []bool{false, true} {
