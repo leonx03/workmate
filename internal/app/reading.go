@@ -116,6 +116,7 @@ func (a *App) closedFrom(folder string) []string {
 // wide reports whether a folder holds places that stay closed. That is so for
 // a whole disk and for a home folder.
 func (a *App) wide(folder string) bool {
+	a.widths.Add(1)
 	gone := []string{} // no sign-ins, only old work
 	for _, x := range a.Config().Deleted {
 		gone = append(gone, names(x.Dir)...)
