@@ -396,6 +396,14 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		fail(w, a.ChangeHere(q))
 	})
+	mux.HandleFunc("POST /app/folder/models", func(w http.ResponseWriter, r *http.Request) {
+		var q ModelChoice
+		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.ChooseModels(q))
+	})
 	mux.HandleFunc("GET /app/folder", func(w http.ResponseWriter, r *http.Request) {
 		short, cancel := context.WithTimeout(r.Context(), aboutTime) // as for a phone: a person waits for this
 		defer cancel()

@@ -278,6 +278,11 @@ func (a *App) SetRoot(path string) error {
 func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
+	return a.changeLocked(by, here, spread, changes...)
+}
+
+// changeLocked is Change for who holds a.setup already.
+func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change) error {
 	now, text, wider, err := a.planned(changes, here)
 	if err != nil {
 		return err
@@ -300,6 +305,68 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 		a.spread(old, changes)
 	}
 	return nil
+}
+
+// ModelChoice says which models may work in a folder.
+type ModelChoice struct {
+	Folder string
+	Picks  map[string][]string // per account, by their full names
+	Inside bool                // the folders in it with rules of their own go along
+	Every  bool                // instead of Picks: all models again of the accounts that have one now
+}
+
+// ChooseModels keeps a folder for some models, or not any more, as one change of a
+// person at this computer. What it does goes by the rules of this moment, so nothing can
+// change them between the look and the change: an account that came just then would
+// still be open, in a folder that looks closed.
+func (a *App) ChooseModels(q ModelChoice) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	cfg := a.Config()
+	if q.Every {
+		if len(q.Picks) > 0 {
+			return errors.New("choose some models or every model, not both")
+		}
+		changes, err := rights.Every(cfg.Folders, q.Folder)
+		if err == nil && q.Inside {
+			var in []wire.Change
+			in, err = rights.EveryInside(cfg.Folders, q.Folder)
+			changes = append(changes, in...)
+		}
+		if err != nil {
+			return err
+		}
+		// It takes nothing away. That a tick is no rule of its own any more would do that
+		// on the other computers, where the account stays on Never.
+		return a.changeLocked(cfg.Name, true, false, changes...)
+	}
+	ids := []string{}
+	for _, x := range cfg.Accounts {
+		ids = append(ids, x.ID)
+	}
+	changes, err := rights.Choose(cfg.Folders, q.Folder, ids, q.Picks, false)
+	if err != nil {
+		return err
+	}
+	// A short name can mean another model tomorrow. One that no account offers now can
+	// keep the tick that it had.
+	f := rights.Find(cfg.Folders, q.Folder)
+	for id, names := range q.Picks {
+		has := a.models(id)
+		for _, m := range names {
+			if _, had := f.Models[id][m]; !had && !slices.Contains(has, m) {
+				return errors.New(a.accountName(id) + " has no model with the full name " + m)
+			}
+		}
+	}
+	if q.Inside {
+		in, err := rights.ChooseInside(cfg.Folders, q.Folder, ids, q.Picks, false)
+		if err != nil {
+			return err
+		}
+		changes = append(in, changes...)
+	}
+	return a.changeLocked(cfg.Name, true, true, changes...)
 }
 
 // spread sends what became narrower to the server, for the other computers
@@ -513,13 +580,19 @@ func (a *App) enforce(old, now []wire.Folder) {
 	}
 }
 
-// allowed says why an account may not work somewhere, if it may not.
+// allowed says why an account may not work somewhere, if it may not. In a folder that is
+// kept for some models it names those.
 func allowed(list []wire.Folder, folder, account, model, place string) error {
 	f := rights.Around(list, folder)
 	if f == nil {
 		return errors.New("this folder is not linked on this computer any more")
 	}
 	if rights.Level(f, account, model) == wire.No {
+		if may, _ := rights.Only(list, f); len(may) > 0 {
+			names := slices.Concat(slices.Collect(maps.Values(may))...)
+			slices.Sort(names)
+			return errors.New("this account may not work in this folder with this model; only these models may work here: " + strings.Join(slices.Compact(names), ", "))
+		}
 		return errors.New("this account may not work in this folder")
 	}
 	if place == wire.Sandbox && !f.Sandbox {
