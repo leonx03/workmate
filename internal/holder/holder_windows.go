@@ -95,6 +95,7 @@ type agent struct {
 	last, sent uint64
 	starting   bool // nothing can go in yet
 	busy       bool // a message is going in
+	tells      bool // and the app did not hear yet how that went
 	full       bool // nothing more can go in
 
 	out    io.Closer // where it writes
@@ -421,7 +422,7 @@ func (s *server) input(l *line, p place, b []byte) error {
 		go l.send(taken, p.bytes(), letting{}.bytes(), []byte(why))
 		return nil
 	}
-	a.busy = true
+	a.busy, a.tells = true, true
 	go func() {
 		n, err := a.in.Write(b)
 		s.mu.Lock()
@@ -433,16 +434,20 @@ func (s *server) input(l *line, p place, b []byte) error {
 		}
 		s.mu.Unlock()
 		l.send(taken, p.bytes(), letting{sent: uint64(n)}.bytes(), []byte(why))
+		s.mu.Lock()
+		a.tells = false
+		a.on.Broadcast()
+		s.mu.Unlock()
 	}()
 	return nil
 }
 
 // give sends what an agent says to the app that claimed it, from that byte on, and how it
-// ended after that.
+// ended after that. Before that end the app hears what the agent got of its last message.
 func (s *server) give(a *agent, l *line, claim uint32, at uint64) {
 	for {
 		s.mu.Lock()
-		for a.owner == l && a.claims == claim && at == a.end && a.exit == nil {
+		for a.owner == l && a.claims == claim && at == a.end && (a.exit == nil || a.tells) {
 			a.on.Wait()
 		}
 		if a.owner != l || a.claims != claim {

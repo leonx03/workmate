@@ -43,6 +43,10 @@ func newKeeper(t *testing.T, change ...func(*keeper)) *keeper {
 	return k
 }
 
+// opened can change each app of a test before it runs. Tests of the holder use it to run
+// those of memory and updates once more.
+var opened = func(*App) {}
+
 // boot starts the app on its folder, and returns when the server knows it.
 func (k *keeper) boot() {
 	k.t.Helper()
@@ -57,6 +61,7 @@ func (k *keeper) boot() {
 		k.t.Fatal(err)
 	}
 	a.boxes.ready = true // no Docker
+	opened(a)
 	a.keep(func(c *Config) {
 		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(k.t, k.dir, "seat")}}
 	})
