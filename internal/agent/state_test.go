@@ -666,8 +666,8 @@ func (p *player) app() *Host {
 
 // pushed ends the tool that runs, if this is where it did: Claude Code gets the answer
 // before Workmate tells of it, and Codex after that.
-func (p *player) pushed(x seenLine) {
-	ends := strings.Contains(x.In, `"pushed"`)
+func (p *player) pushed(x seenLine) (ends bool) {
+	ends = strings.Contains(x.In, `"pushed"`)
 	if p.kind == wire.OpenAI {
 		ends = x.Event != nil && x.Event.Kind == wire.Result && x.Event.Text == "pushed"
 	}
@@ -681,6 +681,7 @@ func (p *player) pushed(x seenLine) {
 		close(tool)
 		p.settle()
 	}
+	return ends
 }
 
 var random = regexp.MustCompile(`(workmate-|left-)[a-z0-9]{26}|(initialize|get_context_usage|interrupt|set_model|apply_flag_settings|stop_task|codex-)\d{10,}`)
@@ -885,9 +886,17 @@ func TestRecorded(t *testing.T) {
 			t.Parallel()
 			p, was, list := newPlayer(t), &player{names: map[string]string{}}, readRecording(t, file)
 			p.timed = true // the agent can say something before the answer, also if that comes at once
+			// Workmate tells of a line of Codex while its tool may end, so in the recording that
+			// can stand between the line and what was told of it. Here the line is first.
+			var ended []string
 			for _, x := range list {
-				p.pushed(x)
+				ends := p.pushed(x)
+				if x.Event == nil && x.In == "" {
+					was.events, ended = append(was.events, ended...), nil
+				}
 				switch {
+				case x.Event != nil && ends:
+					ended = append(ended, was.event(*x.Event))
 				case x.Event != nil:
 					was.events = append(was.events, was.event(*x.Event))
 				case x.In != "":
@@ -896,6 +905,7 @@ func TestRecorded(t *testing.T) {
 					p.step(x)
 				}
 			}
+			was.events = append(was.events, ended...)
 			events, in := p.took()
 			if d := differs(events, was.events); d != "" {
 				t.Errorf("events: %s", d)
