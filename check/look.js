@@ -1243,7 +1243,7 @@ const states = {
   // Who goes to another folder meanwhile hears how it went, and stays there.
   'make-folder-elsewhere': {width: 1200, data: d => { d.makes = 'wait' }, act: async p => {
     await naming('orchard')(p); await newName(p).press('Enter'); await p.getByRole('button', {name: 'Making…'}).waitFor(); await show(root + '\\private')(p); await pageIs(p, {name: 'private', folders: 'holiday, notes'}); if (await newName(p).count()) throw new Error('the box went along to another folder');
-    await p.evaluate(() => goOn()); await p.locator('#note').getByText('Made orchard.').waitFor(); await pageIs(p, {name: 'private'}); await show(root + '\\clients')(p); await pageIs(p, {folders: 'bakery, orchard, webshop !2'});
+    await p.evaluate(() => letGo()); await p.locator('#note').getByText('Made orchard.').waitFor(); await pageIs(p, {name: 'private'}); await show(root + '\\clients')(p); await pageIs(p, {folders: 'bakery, orchard, webshop !2'});
   }},
   'make-folder-escape': {width: 1200, at: 's/s2', act: async p => {
     if (await p.evaluate(() => PHONE.matches)) await show(root + '\\clients')(p);
@@ -1317,7 +1317,7 @@ const states = {
   }},
   // The page of a folder: the way to it, its coordinator, its sessions and what is in it.
   'page-five': {both: true, width: 1200, data: layers(...longWay), act: async p => {
-    await show(bottom)(p); await inIt_('Order the paint')(p); await pageIs(p, {way: ['desktop', 'work', ...longWay.slice(0, 3)].join(' / '), name: longWay[3], up: 'Up to paint', parts: 'Sessions 2'});
+    await show(bottom)(p); await inIt_('Order the paint')(p); await pageIs(p, {way: ['desktop', 'work', ...longWay.slice(0, 3)].join(' / '), name: longWay[3], up: 'Up to paint', parts: 'Sessions 2, Folders 0'});
     await p.locator('#sub .path button').nth(2).click(); await pageIs(p, {name: longWay[0], way: 'desktop / work', parts: 'Sessions 0, Folders 2', folders: `drafts, ${longWay[1]} !1`}); await show(bottom)(p); await inIt_('Order the paint')(p);
   }},
   'page-eight': {both: true, width: 1200, data: layers(...eight), act: async p => {
@@ -1358,7 +1358,7 @@ const states = {
   'page-lead': {both: true, width: 1200, data: crew(), act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss', {hasText: 'waiting for you'}).waitFor(); await pageIs(p, {name: 'clients', parts: 'Sessions 0, Folders 2'}); await inIt_('No other sessions here.')(p); if (await p.locator('#sub .head .chat').count()) throw new Error('another coordinator can begin') }},
   'page-lead-none': {both: true, width: 1200, data: d => { d.state.sessions.push(session('n0', 'Coordinator of notes', 'idle', 3, {folder: notes, role: 'coordinator'})) }, act: async p => { await show(notes)(p); await p.locator('#in .boss', {hasText: 'No open threads'}).waitFor(); await pageIs(p, {name: 'notes', parts: 'Sessions 1'}); await p.locator('#in .boss').click(); await goes(p, 's/n0', 'the box'); await p.goBack(); await show(notes)(p); await calm(p) }},
   'page-lead-off': {width: 1200, data: d => { crew()(d); gone(NOW - 100 * MIN)(d) }, act: async p => { await show(root + '\\clients')(p); await p.locator('#in .boss').waitFor(); await inIt_('No sessions here.')(p); await nothingNew(p) }},
-  'page-empty': {both: true, width: 1200, act: async p => { await show(root + '\\school')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0', name: 'school'}) }},
+  'page-empty': {both: true, width: 1200, act: async p => { await show(root + '\\school')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0, Folders 0', name: 'school'}) }},
   'page-only-folders': {width: 1200, act: async p => { await show(root + '\\private')(p); await inIt_('No sessions here yet.')(p); await pageIs(p, {parts: 'Sessions 0, Folders 2', folders: 'holiday, notes'}) }},
   'page-only-sessions': {width: 1200, act: async p => { await show(notes)(p); await inIt_('Clean up the notes')(p); await pageIs(p, {parts: 'Sessions 1', name: 'notes'}) }},
   // A repository is one folder, with the sessions deeper in it, which say where they are. A coordinator there has a folder of its own.
@@ -4193,7 +4193,7 @@ function stand({starts, update, here, keeps, fails, fault, older, page, adding, 
     if (at === '/api/folders' && /about=/.test(url)) return tells(/=unsent/.test(url), folder => ({folders: [], about: folder})) || new Promise(() => {});
     if (at === '/api/folders/new') { // a folder in another one; makes says what goes wrong, and a page can change that
       const q = JSON.parse(opts.body), says = window.makesNow ?? makes, there = () => { inIt[q.folder] = [...inIt[q.folder], q.name]; inIt[q.folder + '\\' + q.name] = [] }; (window.sent ||= []).push(q);
-      if (says === 'wait') await new Promise(r => { window.goOn = r });
+      if (says === 'wait') await new Promise(r => { window.letGo = r });
       if (says === 'lost') return new Response('this computer does not answer', {status: 504});
       if (says === 'made-lost') { there(); throw new TypeError('no connection') }
       if (says?.length && says !== 'wait') return new Response(says, {status: 400});
