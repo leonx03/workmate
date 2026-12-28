@@ -189,6 +189,32 @@ func TestTheRemoteThatGitUses(t *testing.T) {
 }
 
 // A tag that goes along by the settings is a push of a tag.
+// It holds for each sign in a name too.
+func TestEverySignInAName(t *testing.T) {
+	a, dir := hasAll(t)
+	at(t, dir, "refs/heads/fix", "refs/heads/één", "refs/remotes/origin/main")
+	for _, x := range []struct {
+		power  bool
+		want   string
+		names  []string
+		places []string
+	}{
+		{false, wire.Asks, []string{"\ue338", "\ue339", "fix\ue338", "fix\ue339x", `$'fix\ue338'`, `$'\xee\x8c\xb9'`}, []string{"git push origin %", "git push origin %:new", "git push origin fix:%", "git push % fix", "git switch % && git push", "git switch -c % && git push"}},
+		{true, wire.Asks, []string{"\ue338", "\ue339", "fix\ue338", "fix\ue339x", "\"fix`u{e338}\"", "\"`u{e339}\""}, []string{"git push origin %", "git push origin %:new", "git push origin fix:%", "git push % fix", "git switch %; git push", "git switch -c %; git push"}},
+		{false, wire.Yes, []string{"één", "naïve", "修正", "fix-🎉"}, []string{"git push origin %", "git push -u origin fix:%", "git switch -c x-% && git push -u origin HEAD"}},
+		{true, wire.Yes, []string{"één", "naïve", "修正", "fix-🎉"}, []string{"git push origin %", "git push -u origin fix:%", "git switch -c x-%; git push -u origin HEAD"}},
+	} {
+		for _, place := range x.places {
+			for _, name := range x.names {
+				act := agent.Action{What: wire.Run, Command: strings.ReplaceAll(place, "%", name), Now: begins(a, "copy"), Power: x.power}
+				if got := a.decide("copy", act); got != x.want {
+					t.Errorf("PowerShell %v: %s, want %s: %q (%s)", x.power, got, x.want, act.Command, a.why("copy", act))
+				}
+			}
+		}
+	}
+}
+
 func TestATagThatGoesAlong(t *testing.T) {
 	a, dir := hasAll(t)
 	t.Setenv("GIT_COMMITTER_DATE", "1500000000 +0000")

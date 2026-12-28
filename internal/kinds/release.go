@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -211,6 +212,17 @@ const elsewhere = "\ue339"
 var unmarked = strings.NewReplacer(byName, "", elsewhere, "")
 
 func plainly(s string) string { return unmarked.Replace(s) }
+
+// signed reports whether a text has one of those in it by itself, or a part of a sign
+// that can become one. Then nothing in it can be told.
+func signed(s string) bool { return strings.ContainsAny(s, byName+elsewhere) || !utf8.ValidString(s) }
+
+// Signs that are written by their number. They are not worked out, so a $ stands for
+// each of them.
+var (
+	coded      = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3})`)
+	codedPower = regexp.MustCompile("`(?:u\\{[^}]*\\}?|0)")
+)
 
 // A Switch is a step to another branch. If it is not made there, the name can
 // also be a file.
@@ -1260,6 +1272,7 @@ func out(command string, w Where) (x *outs) {
 	x = &outs{spot: spot{dirs: []string{w.Dir}, way: &way{}}, also: map[string][]string{}, copies: map[string]copied{}}
 	x.now, x.been = program{at: &reader{Where: w}, x: x}, []string{w.Dir}
 	defer func() { recover() }() // as in Of; what was found counts
+	x.much = signed(command) || signed(w.Home)
 	x.vague = strings.Contains(command, "GH_REPO") || strings.Contains(command, "GH_HOST")
 	x.now.lost = setsGit.MatchString(command) || setsWay(command)
 	x.read(command, w.Power)
@@ -1337,10 +1350,18 @@ func (x *outs) shell(f *syntax.File, command string) {
 	part = func(to *built, p syntax.WordPart, quoted bool, before []string) bool {
 		switch p := p.(type) {
 		case *syntax.Lit:
-			to.WriteString(escaped.ReplaceAllString(strings.ReplaceAll(p.Value, "\\\n", ""), "$1"))
+			s := p.Value
+			if quoted { // there the sign stays escaped, for what reads this text
+				s = coded.ReplaceAllString(s, "$$")
+			}
+			to.WriteString(escaped.ReplaceAllString(strings.ReplaceAll(s, "\\\n", ""), "$1"))
 			return false
 		case *syntax.SglQuoted:
-			to.WriteString(p.Value)
+			if p.Dollar {
+				to.WriteString(coded.ReplaceAllString(p.Value, "$$"))
+			} else {
+				to.WriteString(p.Value)
+			}
 			return false
 		case *syntax.DblQuoted:
 			for _, q := range p.Parts {
@@ -1510,7 +1531,7 @@ func (x *outs) shell(f *syntax.File, command string) {
 			return false
 		case *syntax.BinaryCmd:
 			if said := call(n.X); n.Op == syntax.Pipe && isShell(call(n.Y)) && len(said) > 1 && (said[0] == "echo" || said[0] == "printf") {
-				x.child(strings.Join(said[1:], " "), false)
+				x.child(coded.ReplaceAllString(strings.Join(said[1:], " "), "$$"), false)
 			}
 			if n.Op == syntax.OrStmt { // it says that this can go wrong
 				x.part()
@@ -1743,7 +1764,7 @@ func (x *outs) pieces(command string) {
 			name, value := strings.ToLower(words[0][1:]), strings.ReplaceAll(strings.Join(words[2:], " "), elsewhere, "")
 			delete(asked, name)
 			delete(unsure, name)
-			if in.set = append(in.set, name); mixed {
+			if in.set = append(in.set, name); mixed || strings.Contains(value, "[") { // that can be worked out, as [char] is
 				unsure[name] = true
 			}
 			if value == Now || value == Now+byName {
@@ -1851,6 +1872,15 @@ func (x *outs) pieces(command string) {
 	if x.power {
 		escape = '`'
 	}
+	// sign puts what stands behind an escape in the word, and gives where that ends.
+	sign := func(i int) int {
+		if x.power && !x.cmd && (command[i] == '0' || strings.HasPrefix(command[i:], "u{")) {
+			now.WriteByte('$')
+			return i - 2 + len(codedPower.FindString(command[i-1:]))
+		}
+		now.WriteByte(command[i])
+		return i
+	}
 	for i := 0; i < len(command); i++ {
 		switch c := command[i]; {
 		case c == '@' && i+2 < len(command) && (command[i+1] == '\'' || command[i+1] == '"') && command[i+2] == '\n':
@@ -1858,7 +1888,11 @@ func (x *outs) pieces(command string) {
 			if to < 0 {
 				to = len(command) - i - 2
 			}
-			now.WriteString(command[i+2 : i+2+to])
+			if s := command[i+2 : i+2+to]; x.power && command[i+1] == '"' {
+				now.WriteString(codedPower.ReplaceAllString(s, "$$"))
+			} else {
+				now.WriteString(s)
+			}
 			open = true
 			i += to + 4
 		case c == '\'' || c == '"':
@@ -1878,8 +1912,7 @@ func (x *outs) pieces(command string) {
 			for i++; i < len(command) && command[i] != c; i++ {
 				if c == '"' && command[i] == escape && i+1 < len(command) {
 					text()
-					i++
-					now.WriteByte(command[i])
+					i = sign(i + 1)
 					from = i + 1
 				}
 			}
@@ -1887,8 +1920,7 @@ func (x *outs) pieces(command string) {
 			slashed = slashed || x.cmd && command[i-1] == '\\'
 			mixed = mixed || c == '\'' && x.cmd // no quote there
 		case c == escape && i+1 < len(command):
-			i++
-			now.WriteByte(command[i])
+			i = sign(i + 1)
 			open = true
 		case c == ' ' || c == '\t':
 			word()

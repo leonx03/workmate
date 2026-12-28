@@ -208,11 +208,75 @@ func TestWhereItIsSent(t *testing.T) {
 	}
 }
 
+// A name can have any sign in it. One that this reader does not know as itself makes
+// that a push cannot be told.
+func TestEachSignInAName(t *testing.T) {
+	places := []string{"git push origin %", "git push origin x%", "git push origin x%y", "git push origin x%:y", "git push origin y:x%", "git push hub% x", "git push --repo=hub% x", "git -C web% push origin x", "git push origin x; git tag %", `bash -c "git push origin x%"`, "eval git push origin x%"}
+	for _, sign := range []string{byName, elsewhere, byName + "x" + elsewhere} {
+		for _, power := range []bool{false, true} {
+			for _, place := range append(places, "git switch x%; git push", "git switch -c x%; git push", "cmd /c 'git push origin x%'", "powershell -Command 'git push origin x%'") {
+				c := strings.ReplaceAll(place, "%", sign)
+				if list := Landings(c, inShop(power)); len(list) == 0 || !list[0].Vague || list[0].Remote != "$" {
+					t.Errorf("PowerShell %v: %q: %+v", power, c, list)
+				}
+			}
+		}
+	}
+	unclear := func(g Landing) bool {
+		return g.Vague || strings.Contains(strings.Join(g.Sent, " "), "$") || len(g.On) > 0 && strings.Contains(g.On[0].Name, "$")
+	}
+	places = []string{"git push origin %", "git push origin %:y", "git push origin y:%", "git push % x", "git switch %; git push", "git switch -c %; git push"}
+	for _, x := range []struct {
+		power  bool
+		places []string
+		names  []string
+	}{
+		{false, places, []string{`$'x\ue338'`, `$'x\uE339y'`, `$'\U0000e338'`, `$'x\xee\x8c\xb8'`, `$'x\xee'$'\x8c\xb8'`, `x$'\356\214\270'`, `$'m\x61in'`, `$'x\x4'`}},
+		{false, []string{"%"}, []string{`bash -c $'git push origin x\ue338'`, `bash -c "git push origin \$'x\ue338'"`, `eval $'git push origin x\ue338'`, `printf 'git push origin x\ue338' | sh`, `printf 'git push origin m\x61in' | sh`, `A=$'x\ue338'; git push origin $A`}},
+		{true, places, []string{"\"x`u{e338}\"", "\"`u{E339}\"", "\"m`u{61}in\"", "x`u{e338}", "\"main`0x\"", "main`0x"}},
+		{true, []string{"$c = [char]0xe338; %", "$c = 'x' + [char]57144; %", "$c = [char[]]57144 -join ''; %"}, []string{`git push origin "x$c"`, "git push origin $c", `git push origin "y:$c"`, `git push "hub$c" x`}},
+		{true, []string{"%"}, []string{"pwsh -c \"git push origin 'x`u{e338}'\"", "bash -c \"git push origin 'x`u{e338}'\"", "$c = \"x`u{e338}\"; git push origin $c", "$c = @\"\nx`u{e338}\n\"@\ngit push origin $c", "git push origin @\"\nm`u{61}in\n\"@"}},
+	} {
+		for _, place := range x.places {
+			for _, name := range x.names {
+				c := strings.ReplaceAll(place, "%", name)
+				if list := Landings(c, inShop(x.power)); len(list) != 1 || !unclear(list[0]) {
+					t.Errorf("PowerShell %v: %q: %+v", x.power, c, list)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"één", "naïve/ß", "修正", "fix-🎉", "\ue337", "\ue33a", "e\u0301"} {
+		for _, power := range []bool{false, true} {
+			for c, want := range map[string]string{
+				"git push origin " + name: "push origin " + name, "git push origin '" + name + "'": "push origin " + name, "git push origin x:" + name: "push origin " + name,
+				"git switch -c " + name + "; git push": "push on " + name + " true HEAD", `bash -c "git push origin ` + name + `"`: "push origin " + name,
+			} {
+				if got := landed(Landings(c, inShop(power)), inShop(power).Dir); got != want {
+					t.Errorf("PowerShell %v: %q: %q, want %q", power, c, got, want)
+				}
+			}
+		}
+	}
+	for _, c := range []string{`git commit -m $'a\u2022\nb'; git push origin x`, `printf 'x\n'; git push origin x`, `git push origin $'x'`} {
+		if got := landed(Landings(c, inShop(false)), inShop(false).Dir); got != "push origin x" {
+			t.Errorf("%q: %q", c, got)
+		}
+	}
+	for _, c := range []string{"git commit -m \"a`nb`u{2022}\"; git push origin x", "$m = '[x] y'; git commit -m $m; git push origin x", "$b = 'x'; git push origin $b", `bash -c "git push origin x">main`, `cmd /c "git push origin x" > main`} {
+		if got := landed(Landings(c, inShop(true)), inShop(true).Dir); got != "push origin x" {
+			t.Errorf("PowerShell: %q: %q", c, got)
+		}
+	}
+}
+
 // Whatever a command is, it is read to its end.
 func TestNoCommandStopsTheProgram(t *testing.T) {
 	words := strings.Fields(`git git git git git push push push p st switch checkout tag commit merge branch status log gh pr merge 3 -R me/shop origin fork main x HEAD @ @{-1} - -- + : +x :x x: x:y +HEAD:main heads/x refs/tags/t tags/t refs/ ^x $X $ --output=f +--output=f:x
 		-C -C -c -c ../x web alias.p=push alias.p='push_origin_a_b_c_d' alias.push=status alias.p alias. = push.default=x user.name=x --config-env --config-env=alias.p=X --config-env= --git-dir --git-dir=x --work-tree --namespace -u -d -n -o -b -B -c -Cx -tdirect -t -fBmain --orphan --create= --force-create --conflict --track=inherit --new
-		--delete --tags --all --mirror --repo --repo= --no-follow-tags --follow-tags -a -m -am -l > >> 2> 2>&1 *> >x '>x' '' "" ; ; && || | & ( ) { } $( ) \x60 cd popd env sudo xargs wsl timeout alias g=git g bash sh cmd /c pwsh eval if then fi for in do done GIT_DIR=x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.x A=x`)
+		--delete --tags --all --mirror --repo --repo= --no-follow-tags --follow-tags -a -m -am -l > >> 2> 2>&1 *> >x '>x' '' "" ; ; && || | & ( ) { } $( ) \x60 cd popd env sudo xargs wsl timeout alias g=git g bash sh cmd /c pwsh eval if then fi for in do done GIT_DIR=x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.x A=x
+		$'x\ue338' $'\xee\x8c\xb9' $'\x4 $'\ "\x60u{e339}" x\x60u{e338} "\x600 [char]0xe338 printf`)
+	words = append(words, byName, elsewhere, "x"+byName, elsewhere+">", "x:"+elsewhere+"y", "'"+byName+"'")
 	begins := []string{"-c alias.p=push", "-c alias.p='push origin a b c d'", "-c 'alias.p=!git push'", "-c alias.push=status", "-c alias.push='status a b c d'", "-c user.name=x", "-c push.default=x", "--config-env alias.p=X", "--config-env=alias.p=X", "-c alias.p", "-c", "-C ../x", "-C", "--git-dir=x", "--git-dir", "--no-pager"}
 	does := []string{"p", "p", "push", "push", "send-pack", "switch", "checkout", "tag", "status", "st"}
 	r := rand.New(rand.NewPCG(3, 38))
