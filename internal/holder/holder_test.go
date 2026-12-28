@@ -1151,11 +1151,14 @@ func brokenGreetings(t *testing.T, s at) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		l := newLine(f)
+		if kind, _, err := l.read(most); kind != hello || err != nil {
+			t.Errorf("%s: it begins with %q, %v", name, kind, err)
+		}
 		f.Write(b)
 		f.waits(time.Now().Add(100 * time.Millisecond))
-		got, _ := io.ReadAll(f)
-		if i := bytes.IndexByte(got, welcome); len(got) == 0 || got[0] != hello || i >= 0 && bytes.Contains(got[i:], []byte("Claims")) {
-			t.Errorf("%s: it says %q", name, got)
+		if kind, body, err := l.read(most); err == nil && kind != refused {
+			t.Errorf("%s: it says %q, %q", name, kind, body)
 		}
 		f.Close()
 	}
