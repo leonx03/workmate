@@ -1458,7 +1458,7 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 		t.Errorf("a message: %q", why)
 	}
 	p.waits("the message was refused", kid, twoHours, "")
-	if err := p.s.room(p.session(boss), ""); err != nil {
+	if err := p.s.room(p.session(boss), "", ""); err != nil {
 		t.Error(err)
 	}
 	if why := ask(p, boss, "stop", kid); why != "" {
@@ -1736,5 +1736,23 @@ func TestALimitOfACoordinator(t *testing.T) {
 	c := p.to("it goes on", "d")[0]
 	if !strings.Contains(c.History, "build the hall") || !strings.Contains(c.History, "the walls stand") || strings.Contains(c.History, hitLimit) || strings.Contains(c.History, "(your turn on this ended with an error") {
 		t.Errorf("it gets: %s", c.History)
+	}
+}
+
+// A manager that waits for a usage limit is not at work, but goes on later, so it counts
+// for how many managers there are.
+func TestManagersAtALimitHaveABound(t *testing.T) {
+	p, boss, _ := newLed(t, wire.Coordinator)
+	for i := range maxUnder {
+		if err := p.s.room(p.session(boss), "", wire.Manager); err != nil {
+			t.Fatalf("beside %d: %v", i, err)
+		}
+		p.limit(p.gives(boss, wire.Manager, "c"))
+	}
+	if err := p.s.room(p.session(boss), "", wire.Manager); err == nil || !strings.Contains(err.Error(), "10 managers that are not finished") {
+		t.Errorf("one more: %v", err)
+	}
+	if err := p.s.room(p.session(boss), "", ""); err != nil {
+		t.Errorf("an ordinary session: %v", err)
 	}
 }

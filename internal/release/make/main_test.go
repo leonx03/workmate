@@ -486,6 +486,7 @@ if [ $method != GET ]; then
   exit
 fi
 file="$FAKE/$(echo "$what" | sed 's/[?].*//; s/.*example.workmate.//; s/[^A-Za-z0-9.]/-/g')"
+case $what in *event=schedule*) [ ! -e "$file-schedule" ] || file="$file-schedule" ;; esac
 if [ ! -e "$file" ]; then
   echo "gh: Not Found (HTTP ${NO:-404})" >&2
   exit 1
@@ -546,6 +547,7 @@ func script(t *testing.T, job, step string, answers map[string]string, env ...st
 func TestOnlyIfMainIsGreen(t *testing.T) {
 	const builds, runs = "actions-workflows-build.yml-runs", "actions-workflows-release.yml-runs"
 	green := `{"workflow_runs": [{"conclusion": "success", "status": "completed"}]}`
+	red := `{"workflow_runs": [{"conclusion": "failure", "status": "completed"}]}`
 	none := `{"workflow_runs": []}`
 	two := `{"workflow_runs": [{"id": 7}, {"id": 8}]}`
 	skipped, made := `{"jobs": [{"id": 1, "name": "look", "conclusion": "success"}, {"id": 2, "name": "draft", "conclusion": "skipped"}]}`,
@@ -559,6 +561,10 @@ func TestOnlyIfMainIsGreen(t *testing.T) {
 		{"not started", "workflow_dispatch", map[string]string{builds: none}, false},
 		{"at work", "schedule", map[string]string{builds: `{"workflow_runs": [{"conclusion": null, "status": "in_progress"}]}`}, false},
 		{"red", "workflow_dispatch", map[string]string{builds: `{"workflow_runs": [{"conclusion": "failure", "status": "completed"}]}`}, false},
+		{"green, and not looked at in the night", "schedule", map[string]string{builds: green, builds + "-schedule": none, runs: none}, true},
+		{"red in the night", "schedule", map[string]string{builds: green, builds + "-schedule": red, runs: none}, false},
+		{"at work in the night", "schedule", map[string]string{builds: green, builds + "-schedule": `{"workflow_runs": [{"conclusion": null, "status": "in_progress"}]}`, runs: none}, false},
+		{"red, and green in the night", "schedule", map[string]string{builds: red, builds + "-schedule": green, runs: none}, false},
 		{"looked before", "schedule", map[string]string{builds: green, runs: two, "actions-runs-7-jobs": skipped, "actions-runs-8-jobs": skipped}, true},
 		{"made before", "schedule", map[string]string{builds: green, runs: two, "actions-runs-7-jobs": skipped, "actions-runs-8-jobs": made}, false},
 		{"made before, and the button", "workflow_dispatch", map[string]string{builds: green, runs: two, "actions-runs-8-jobs": made}, true},
