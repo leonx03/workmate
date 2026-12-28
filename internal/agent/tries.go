@@ -80,7 +80,7 @@ func (r *run) try(ctx context.Context, may func(string) bool, count func(Tried))
 }
 
 // tried looks until the session is quiet or the time is over. It says no if the session
-// did not work at the first look.
+// did not work at the first look, or if no look got the locks: then nobody knows.
 func (r *run) tried(ctx context.Context) (t Tried, works bool) {
 	t = Tried{At: time.Now(), Agent: r.account.Kind}
 	held := ""
@@ -97,8 +97,8 @@ func (r *run) tried(ctx context.Context) (t Tried, works bool) {
 			t.Waited, held = true, cmp.Or(tryKinds[x.why], TryOther)
 		}
 		if !time.Now().Before(end) {
-			t.Waited, t.Held = true, cmp.Or(held, TryOther) // without a look, one line was handled all that time
-			return t, true
+			t.Held = held
+			return t, held != ""
 		}
 	}
 	return t, false

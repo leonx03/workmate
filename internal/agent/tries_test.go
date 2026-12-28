@@ -340,16 +340,21 @@ func TestALookWaitsForNobody(t *testing.T) {
 		if got, works := r.tried(t.Context()); !works || got.Waited || got.Held != "" {
 			t.Errorf("%+v, %v", got, works)
 		}
-		r.work.Lock()
-		if got, works := r.tried(t.Context()); !works || got.Held != TryOther {
-			t.Errorf("%+v, %v", got, works)
+		r.now.compact = true // also not if it would not be quiet
+		for name, l := range map[string]sync.Locker{"work": &r.work, "the host": &r.host.mu, "the session": &r.mu} {
+			l.Lock()
+			began := time.Now()
+			r.try(t.Context(), anyone, func(got Tried) { t.Errorf("%s: nobody saw whether it worked, and it counts: %+v", name, got) })
+			if took := time.Since(began); took < trySoon {
+				t.Errorf("%s: it gave up after %v", name, took)
+			}
+			l.Unlock()
 		}
-		r.work.Unlock()
 	})
 }
 
 // TestLookingChangesNothing plays each recording twice, and one of them is looked at all
-// the time. After each line both said the same, in the same order, gave the agent the same
+// the time, and surely once after each line. After that both said the same, in the same order, gave the agent the same
 // and have the same state.
 func TestLookingChangesNothing(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Join("testdata", "*.jsonl"))
@@ -360,36 +365,35 @@ func TestLookingChangesNothing(t *testing.T) {
 		t.Run(strings.TrimSuffix(filepath.Base(file), ".jsonl"), func(t *testing.T) {
 			t.Parallel()
 			one, more := newPlayer(t), newPlayer(t)
-			stop, looks := make(chan struct{}), make(chan int)
-			go func() {
-				n := 0
+			stop, over := make(chan struct{}), make(chan struct{})
+			go func() { // while a line is handled
+				defer close(over)
 				for {
 					select {
 					case <-stop:
-						looks <- n
 						return
 					case <-time.After(20 * time.Microsecond):
 					}
 					if r := more.run(); r != nil {
-						if _, ok := r.glance(); ok {
-							n++
-						}
+						r.glance()
 					}
 				}
 			}()
-			lines := 0
+			defer func() { close(stop); <-over }()
 			for _, x := range readRecording(t, file) {
 				if x.Event != nil || x.In != "" {
 					continue
 				}
 				one.step(x)
 				more.step(x)
+				for r, end := more.run(), time.Now().Add(time.Minute); r != nil; time.Sleep(20 * time.Microsecond) {
+					if _, ok := r.glance(); ok { // the other looks can have the locks just now
+						break
+					} else if time.Now().After(end) {
+						t.Fatalf("no look after line %d", x.recorded)
+					}
+				}
 				same(t, x, 0, one, more)
-				lines++
-			}
-			close(stop)
-			if n := <-looks; n < lines {
-				t.Error(fmt.Sprintf("only %d looks in %d lines", n, lines))
 			}
 		})
 	}
