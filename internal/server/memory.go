@@ -512,11 +512,10 @@ func (r *remembered) hold(x unkept) {
 }
 
 func (r *remembered) answer(ask, ev wire.Event) {
-	// Which question it is about. It can name what is private, but of a merge it is only
-	// the pull request.
+	// Which question it is about.
 	title := strings.TrimSpace(ask.Tool + " " + clip(ask.Text, maxUsed))
-	if r.own && !r.me.Own && ask.Tool != "Merge" {
-		title = ask.Tool + " (for what stays private, because it was with an own model)"
+	if r.own && !r.me.Own && ask.Tool != mergeTool {
+		title = staysPrivate(ask.Tool)
 	}
 	if _, _, is := backAnswer(ask, ev); !is {
 		return
