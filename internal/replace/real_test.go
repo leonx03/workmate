@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/inside"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/ready"
@@ -32,7 +34,9 @@ import (
 
 // These tests have the code of the real app and the real server, each in a process
 // of its own, and an agent at work. Only the window, the network and the agent are
-// made up. They open a port on this computer, for the server.
+// made up. They open a port on this computer, for the server. An app that is its own
+// server has it inside, as the real one, and the port is only for the test: behind it
+// is the window of the app.
 
 // What the processes get from the test: the folder where the agent writes, and this
 // program without a role.
@@ -176,14 +180,80 @@ func openReal(role, client string, leave func()) (*app.App, error) {
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }, Close: leave})
 }
 
+// opens is the server of an app that never comes further than that: it links to nothing.
+func opens(far string) (*inside.Home, error) {
+	h, err := inside.Open(far, "a-made-up-key", "pc")
+	if err == nil {
+		err = h.ServeUpdates()
+	}
+	return h, err
+}
+
+// archives is a person who changes something in the window of such an app.
+func archives(h *inside.Home, session string) error {
+	r, err := http.NewRequest("POST", "http://"+inside.Host+"/api/sessions/"+session+"/archive", strings.NewReader(`{"ok":true}`))
+	if err != nil {
+		return err
+	}
+	r.Header.Set("Authorization", "Bearer a-made-up-key")
+	r.Header.Set("X-Workmate", "1")
+	r.Header.Set("X-Workmate-Name", "pc")
+	resp, err := h.Person().RoundTrip(r)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return errors.New(resp.Status)
+	}
+	return nil
+}
+
+// windowOf lets the test reach the window of an app that is its own server.
+func windowOf(ctx context.Context, a *app.App, far string) error {
+	port, _ := os.ReadFile(filepath.Join(far, "port"))
+	var ln net.Listener
+	if err := patient(10*time.Second, func() (err error) { ln, err = net.Listen("tcp", "127.0.0.1:"+string(port)); return err }); err != nil {
+		return err
+	}
+	window := a.Window(app.Desktop{LoginURL: func() string { return "" }})
+	go http.Serve(ln, window)
+	context.AfterFunc(ctx, func() { ln.Close() })
+	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		var me struct{ ID string }
+		w := httptest.NewRecorder()
+		window.ServeHTTP(w, httptest.NewRequest("GET", "/api/me", nil))
+		if json.Unmarshal(w.Body.Bytes(), &me) == nil && me.ID != "" && a.LinkState() == app.Linked {
+			whole(filepath.Join(far, "computer"), []byte(me.ID))
+			return nil
+		}
+	}
+	return nil
+}
+
 // realApp is a version of the app. One that is "alone" is its own server.
 func realApp(role string) int {
 	far := os.Getenv("WORKMATE_TEST_SERVER")
 	logTo(far, "app")
 	log.Print("app ", role)
+	server.Commit = role
 	how, alone := strings.CutPrefix(role, "alone-")
-	if alone {
-		realServer(far, role)
+	if alone && (how == "ends" || how == "mute") {
+		var h *inside.Home
+		if err := patient(10*time.Second, func() (err error) { h, err = opens(far); return err }); err != nil {
+			log.Print(err)
+			return 2
+		}
+		if id, _ := os.ReadFile(filepath.Join(far, "late")); how == "ends" && len(id) > 0 {
+			if err := archives(h, string(id)); err != nil {
+				log.Print(err)
+			}
+		}
+		if how == "mute" {
+			time.Sleep(5 * time.Minute)
+		}
+		h.Close()
+		return 1
 	}
 	if id, _ := os.ReadFile(filepath.Join(far, "late")); how == "ends" && len(id) > 0 {
 		// A person changes a conversation before it fails, and that is kept.
@@ -197,7 +267,7 @@ func realApp(role string) int {
 		return 1
 	}
 	client := "pc"
-	if how == "mute" {
+	if how == "mute" || alone { // which asks nobody
 		client = "nobody"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -208,6 +278,13 @@ func realApp(role string) int {
 		return 2
 	}
 	go presses(ctx, a, far)
+	if alone {
+		go func() {
+			if err := windowOf(ctx, a, far); err != nil {
+				log.Print(err)
+			}
+		}()
+	}
 	a.Run(ctx)
 	log.Print("app closes")
 	return 0
@@ -413,7 +490,11 @@ func newOffice(t *testing.T, old, fresh string) *office {
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	ln.Close()
 	os.WriteFile(filepath.Join(o.far, "port"), []byte(port), 0o600)
-	cfg, _ := json.Marshal(map[string]any{"server": "workmate", "name": "pc", "key": "a-made-up-key", "home": "server",
+	home := app.HomeServer
+	if o.alone {
+		home = app.HomeHere
+	}
+	cfg, _ := json.Marshal(map[string]any{"server": "workmate", "name": "pc", "key": "a-made-up-key", "home": home,
 		"accounts": []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: filepath.Join(dir, "seat")}}})
 	os.WriteFile(filepath.Join(o.set, "config.json"), cfg, 0o600)
 	if out, err := o.process("realsetup", o.work).CombinedOutput(); err != nil {
@@ -686,24 +767,31 @@ func TestRealServerOnly(t *testing.T) {
 // All of it is ended hard halfway: the program, the server and what runs of the app.
 // A person starts the server and the app by hand, and the work goes on.
 func TestRealPowerCut(t *testing.T) {
-	for _, at := range []string{"closed", "swapped", "started"} {
+	for _, at := range []string{"closed", "swapped", "started", "alone closed", "alone swapped", "alone started"} {
 		t.Run(at, func(t *testing.T) {
 			t.Parallel()
-			o := newOffice(t, "old", "new")
+			at, alone := strings.CutPrefix(at, "alone ")
+			old, fresh, newer := "old", "new", "newer"
+			if alone {
+				old, fresh, newer = "alone-old", "alone-new", ""
+			}
+			o := newOffice(t, old, fresh)
 			o.works()
-			o.update(99, cutAt+"="+at, append(o.args("newer"), o.apps()...))
+			o.update(99, cutAt+"="+at, append(o.args(newer), o.apps()...))
 			for list, _ := runsFrom(o.app); len(list) > 0; list, _ = runsFrom(o.app) {
 				end(list[0])
 				time.Sleep(20 * time.Millisecond)
 			}
-			o.server("newer")
+			if !alone {
+				o.server(newer)
+			}
 			o.start()
 			o.once("slow a", "quick b", "quick c")
-			now, code, outcome := "new", exitDone, outcomeNew
+			now, code, outcome := fresh, exitDone, outcomeNew
 			if at == "closed" {
-				now, code, outcome = "old", exitBack, outcomeBack
+				now, code, outcome = old, exitBack, outcomeBack
 			}
-			o.update(code, "", append(o.args("newer"), o.apps()...))
+			o.update(code, "", append(o.args(newer), o.apps()...))
 			o.is(now, outcome)
 			o.once("slow a", "quick b", "quick c")
 		})

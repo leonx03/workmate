@@ -10,6 +10,7 @@ import (
 	network "net" // the tests have a net of their own
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,7 +22,23 @@ import (
 // AdminSocket is the place of that socket.
 func AdminSocket(dir string) string { return filepath.Join(dir, "admin.sock") }
 
-// UpdateHandler takes what UpdateCommand asks. It belongs on that socket only.
+// ListenAdmin opens it, only for who has the rights of this program. The server on this
+// folder has to hold its lock, so what a crash left there belongs to nobody.
+func ListenAdmin(dir string) (network.Listener, error) {
+	os.Remove(AdminSocket(dir))
+	ln, err := network.Listen("unix", AdminSocket(dir))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(AdminSocket(dir), 0o600); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// UpdateHandler takes what UpdateCommand asks. It belongs on that socket only. An app
+// with the server inside has only this there, and nothing about devices.
 func (s *Server) UpdateHandler() http.Handler {
 	mux := http.NewServeMux()
 	step := func(f func(*http.Request) error) http.HandlerFunc {

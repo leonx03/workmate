@@ -33,6 +33,7 @@ type ownServer interface {
 	App() http.RoundTripper    // the way in for the app, and so for what an agent can reach
 	Person() http.RoundTripper // the one for who sits at the window
 	Empty() bool
+	ServeUpdates() error // so that this app can be replaced while sessions are at work
 	Close()
 }
 
@@ -193,10 +194,14 @@ func (a *App) openHome() error {
 		return nil
 	}
 	x, err := h.open(a.dataDir(), cfg.Key, cfg.Name)
-	if err == nil {
-		h.set(x)
+	if err != nil {
+		return err
 	}
-	return err
+	h.set(x)
+	if err := x.ServeUpdates(); err != nil {
+		a.journal.write("error: no update can begin while this runs: " + err.Error())
+	}
+	return nil
 }
 
 func (a *App) closeHome() {

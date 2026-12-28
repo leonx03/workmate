@@ -40,6 +40,7 @@ import (
 //	helper a        a helper that goes on until "go-a"
 //	behind a        the same, as a command in the background
 //	write a         thinks until "go-a" and then says it
+//	give do: run a  gives that to a new session, with the tool of a coordinator
 //
 // A question beside its work gets what is in the file "look-own", or in "look-lead"
 // if it is about work of another session. Without that file there is no answer. A line
@@ -223,6 +224,9 @@ func (w *worker) answer(text string) {
 			steps = append(steps, strings.Split(first, "; ")...)
 		}
 	default:
+		if _, list, ok := strings.Cut(text, "\n\ndo: "); ok { // behind what a role brings along
+			text = list
+		}
 		steps = strings.Split(strings.TrimPrefix(text, "do: "), "; ")
 	}
 	for i, s := range steps {
@@ -249,6 +253,12 @@ func (w *worker) step(s string) {
 		w.tool("Agent", what, "")
 	case "behind":
 		w.tool("Bash", what, `,"run_in_background":true`)
+	case "give":
+		id, input := w.id("use"), fmt.Sprintf(`{"title":%q,"task":%q}`, what, what)
+		w.says(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":%q,"name":"mcp__workmate__start_session","input":%s}]}}`, id, input)
+		got := w.asks(fmt.Sprintf(`{"subtype":"mcp_message","server_name":"workmate","message":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_session","arguments":%s}}}`, input))
+		w.note("gave", got)
+		w.says(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":%q,"content":%q}]}}`, id, got)
 	case "write":
 		w.until(what, nil)
 		w.says(`{"type":"assistant","message":{"content":[{"type":"text","text":%q}]}}`, what)
@@ -340,6 +350,9 @@ func (w *worker) goes(tool, what, more, id string) {
 type updater struct {
 	*keeper
 	work string // where the agents write
+	// Of an app that is its own server. It has no srv then.
+	socket string
+	closes func() // it ends by itself, because the program that replaces it asks that
 }
 
 var quick = updateTimes{Look: 10 * time.Millisecond, Tell: 50 * time.Millisecond, Hold: 20 * time.Second, Alone: time.Minute,
@@ -430,7 +443,13 @@ func (u *updater) lets(name string) {
 	}
 }
 
-func (u *updater) state() server.UpdateState { return u.srv.UpdateState(false) }
+func (u *updater) state() (x server.UpdateState) {
+	if u.socket == "" {
+		return u.srv.UpdateState(false)
+	}
+	server.AskAdmin(u.socket, http.MethodGet, "/update", &x)
+	return x
+}
 
 func (u *updater) phase(want string) {
 	u.t.Helper()

@@ -108,7 +108,7 @@ The app also keeps `workmate.log` in its data folder: start, stop, link up and d
 
 The app can carry the server itself, so that it works alone. A person chooses that at [the first start](#the-first-start). **The program that you download does not ask this yet**, so nobody has it by accident.
 
-- **No address.** App and server talk over a connection in the memory of the program. There is no port, also not on the computer itself, where every other program could knock.
+- **No address.** App and server talk over a connection in the memory of the program. There is no port, also not on the computer itself, where every other program could knock. Only [an update](#with-sessions-at-work) comes in from outside, over a socket in the folder that knows nothing else.
 - **Who is the person.** There are two ends, and only this program holds them: one for the app, with all that an agent can bring about, and one for its window. The window has the number of the app and may also do what a phone may, such as deleting sessions and shared files, each after a question. Only the connection says which end it is, never a header, a key or a name in a request.
 - **An agent with the mouse is not the person.** While a session uses the [desktop](#the-desktop), the window goes through the end of the app, which may not do those things. The page says so, and what to do: stop that session first.
 - **The desktop stays closed to the window**: its picture, and Go on, Skip and Take over. An agent with the mouse could press them, and who sits there sees the screen already.
@@ -1396,7 +1396,7 @@ The app from before this version cannot do this, so that one is replaced once wi
   - The sign is in the environment, and also where clearing that does not take it away. On Windows all of it is in one job object, which nothing in it can leave. On Linux the program looks at everything above it, up to the agent, and a command from another computer holds a file open.
   - **This is no wall.** A session directly on the computer has the rights of the person. It is not seen when the session lets something else start the program that was not started by a session: the task scheduler or a service, WMI, `systemd-run`, `cron`, `ssh` to the same computer, or a window that is open already, also through [the desktop](#the-desktop). On Linux it is not seen either when an agent clears the environment and also ends all that is between it and the program. A copy of the program that was changed looks at nothing. A sandbox does not reach the app at all.
   - A terminal that a session opened counts as the session. Start the program from one of your own.
-- **An app that is its own server** is asked through a socket in its settings, `server/admin.sock`, which that server has to open. The socket goes and comes with the app, so silence there is no failure for the first 5 minutes.
+- **An app that is its own server** is asked through a socket in its settings, `server/admin.sock`. It opens that once it holds the lock of its folder, and only for who has the rights of the person on that computer. It knows updates and nothing else: listing, letting in or removing a device is not there. App and server end and start together, so the socket goes and comes with them, and silence there is no failure for the first 5 minutes. If it cannot be opened, for example because the path is too long, `workmate.log` says so, and the app works on without updates of this kind.
 
 ### The update button
 
