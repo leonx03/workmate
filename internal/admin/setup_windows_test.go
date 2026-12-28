@@ -22,11 +22,11 @@ func TestForReal(t *testing.T) {
 	if windows.GetCurrentProcessToken().IsElevated() {
 		t.Fatal("this has to start without the rights of an administrator")
 	}
-	if err := Ready(); !errors.Is(err, ErrNotSet) {
-		t.Fatalf("there is a helper already: %v", err)
-	}
 	exe, _ := os.Executable()
 	pub, key, _ := ed25519.GenerateKey(nil)
+	if err := Ready(exe, pub); !errors.Is(err, ErrNotSet) {
+		t.Fatalf("there is a helper already: %v", err)
+	}
 	if err := Setup(helper, exe, pub); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestForReal(t *testing.T) {
 			t.Errorf("something is left: %v, task %v", err, known())
 		}
 	}()
-	if err := Ready(); err != nil {
+	if err := Ready(exe, pub); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 { // the second time right after the first

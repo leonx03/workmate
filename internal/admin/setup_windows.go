@@ -72,10 +72,10 @@ func approved() (conf, error) {
 	return c, nil
 }
 
-// Ready says whether the helper is set up, by this version.
-func Ready() error {
+// Ready says whether the helper is set up, by this version, for this program and key.
+func Ready(app string, key ed25519.PublicKey) error {
 	c, err := approved()
-	if err == nil && c.Version != Version {
+	if err == nil && (c.Version != Version || !strings.EqualFold(c.App, app) || !key.Equal(ed25519.PublicKey(c.Key))) {
 		return ErrOld
 	}
 	return err

@@ -31,8 +31,10 @@ type caller struct {
 
 // Start starts the helper through its task, without a prompt, and holds it.
 func Start(ctx context.Context, key ed25519.PrivateKey) (*Held, error) {
-	if err := Ready(); err != nil {
+	if c, err := approved(); err != nil {
 		return nil, err
+	} else if c.Version != Version {
+		return nil, ErrOld
 	}
 	dir, err := place()
 	if err != nil {

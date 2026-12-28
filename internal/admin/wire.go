@@ -27,7 +27,7 @@ var (
 	ErrRefused = errors.New("in the prompt of Windows somebody chose No")
 	ErrNoAdmin = errors.New("this Windows account has no administrator rights of its own")
 	ErrNotSet  = errors.New("the helper is not set up on this computer")
-	ErrOld     = errors.New("the helper on this computer is from another version of Workmate, so it has to be set up again")
+	ErrOld     = errors.New("the helper on this computer was set up for another Workmate, so it has to be set up again")
 	ErrSystem  = errors.New("administrator rights are only for Windows")
 )
 

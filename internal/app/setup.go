@@ -964,7 +964,7 @@ var tools = []agent.Tool{
 		Input: map[string]any{"type": "object", "required": []string{"path", "reason"}, "properties": map[string]any{
 			"path":   map[string]any{"type": "string", "description": "Full path on the user's computer."},
 			"reason": map[string]any{"type": "string", "description": "Why, in one sentence for the user."}}}},
-	filesTool, computerTool, putTool,
+	filesTool, computerTool, putTool, adminTool,
 	{Name: "push", Description: "Pushes the commits of this session's branch to the repository it came from, with the user's own sign-in. Use this instead of git push. Commit first.",
 		Input: map[string]any{"type": "object", "properties": map[string]any{
 			"repo": map[string]any{"type": "string", "description": "Which repository, as owner/name. Only needed if this session has more than one; each is in a folder of its own."}}}},
@@ -989,6 +989,8 @@ func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 		return said(a.sharedFiles(session, w, input))
 	case computerTool.Name:
 		return said(a.useComputer(session, w, input))
+	case adminTool.Name:
+		return said(a.runAsAdmin(session, input))
 	case putTool.Name:
 		var q struct{ Reason string }
 		json.Unmarshal(input, &q)

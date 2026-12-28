@@ -1,0 +1,406 @@
+package app
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/admin"
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// madeAdmin is a helper that runs nothing.
+type madeAdmin struct {
+	mu            sync.Mutex
+	away          bool
+	set           bool
+	no, broken    error // of the prompt, and of the start
+	setups        int
+	starts, stops int
+	ran           []admin.Task
+	waits         bool // a command goes on until it is stopped
+	in            func()
+}
+
+type madeHeld struct {
+	*madeAdmin
+	done chan struct{}
+	once sync.Once
+}
+
+func (m *madeAdmin) Here() bool { return !m.away }
+func (m *madeAdmin) Ready(ed25519.PublicKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.set {
+		return admin.ErrNotSet
+	}
+	return nil
+}
+func (m *madeAdmin) Setup(ed25519.PublicKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setups++
+	m.set = m.no == nil
+	return m.no
+}
+func (m *madeAdmin) Remove() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set = false
+	return nil
+}
+func (m *madeAdmin) Start(context.Context, ed25519.PrivateKey) (AdminHeld, error) {
+	if m.in != nil {
+		m.in()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.broken != nil {
+		return nil, m.broken
+	}
+	m.starts++
+	return &madeHeld{madeAdmin: m, done: make(chan struct{})}, nil
+}
+func (m *madeAdmin) Log(int) ([]admin.Line, error) { return nil, nil }
+
+func (h *madeHeld) Done() <-chan struct{} { return h.done }
+func (h *madeHeld) Close() {
+	h.once.Do(func() { close(h.done); h.mu.Lock(); h.stops++; h.mu.Unlock() })
+}
+func (h *madeHeld) Run(ctx context.Context, t admin.Task) (string, error) {
+	h.mu.Lock()
+	h.ran = append(h.ran, t)
+	waits := h.waits
+	h.mu.Unlock()
+	if waits {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-h.done:
+			return "", errors.New("the helper stopped")
+		}
+	}
+	return "done", nil
+}
+
+func (m *madeAdmin) counts() (ran, starts, stops int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.ran), m.starts, m.stops
+}
+
+// withAdmin gives an app with three sessions: one direct, one in the sandbox, and one of
+// an account that may run nothing.
+func withAdmin(t *testing.T) (*App, *madeAdmin) {
+	t.Helper()
+	a, home := newApp(t)
+	m := &madeAdmin{}
+	a.opt.Admin = m
+	dir := folder(t, home, "work")
+	if err := a.LinkFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Change("me", true, false, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}, wire.Change{Folder: dir, Account: "o", What: wire.Run, To: wire.No}); err != nil {
+		t.Fatal(err)
+	}
+	for id, w := range map[string]work{"direct": {Folder: dir, Account: "c", Place: wire.Direct}, "boxed": {Folder: dir, Account: "c", Place: wire.Sandbox}, "none": {Folder: dir, Account: "o", Place: wire.Direct}} {
+		a.works.change(id, func(x *work) { *x = w })
+	}
+	return a, m
+}
+
+func asAdmin(a *App, session, command string) agent.Reply {
+	b, _ := json.Marshal(map[string]string{"command": command, "reason": "a test"})
+	return a.call(session, adminTool.Name, b)
+}
+
+func turn(do, session string, minutes ...int) wire.AdminWord {
+	q := wire.AdminWord{Do: do, Session: session}
+	if len(minutes) > 0 {
+		q.Minutes = minutes[0]
+	}
+	return q
+}
+
+func (a *App) hasAdmin(session string) bool {
+	a.admins.mu.Lock()
+	defer a.admins.mu.Unlock()
+	return a.admins.on(session)
+}
+
+func TestAdminRunsOnlyWhileItIsOn(t *testing.T) {
+	a, m := withAdmin(t)
+	if r := asAdmin(a, "direct", "echo x"); r.OK || r.Text != adminNot {
+		t.Errorf("off: %+v", r)
+	}
+	if err := a.SetAdmin(turn("on", "direct"), "pc", true); err != nil {
+		t.Fatal(err)
+	}
+	if r := asAdmin(a, "direct", "echo x"); !r.OK || r.Text != "done" {
+		t.Errorf("on: %+v", r)
+	}
+	if r := asAdmin(a, "boxed", "echo x"); r.OK {
+		t.Error("it counts for another session")
+	}
+	if err := a.SetAdmin(turn("on", ""), "phone", false); err != nil {
+		t.Fatal(err)
+	}
+	if r := asAdmin(a, "boxed", "echo x"); !r.OK {
+		t.Errorf("a session in the sandbox: %+v", r)
+	}
+	if r := asAdmin(a, "none", "echo x"); r.OK {
+		t.Error("an account that may run nothing does it as administrator")
+	}
+	if err := a.SetAdmin(turn("off", "direct"), "pc", true); err != nil {
+		t.Fatal(err)
+	}
+	if a.hasAdmin("direct") || !a.hasAdmin("boxed") || !a.hasAdmin("a new one") {
+		t.Error("one that is off while all are on")
+	}
+	for _, c := range []string{"git push", "gh pr merge 3", "cd x; git push origin main"} {
+		if r := asAdmin(a, "boxed", c); r.OK {
+			t.Errorf("%s runs as administrator", c)
+		}
+	}
+	a.SetAdmin(turn("on", ""), "pc", true)
+	if !a.hasAdmin("direct") {
+		t.Error("on for all again does not count for the one that was off")
+	}
+	if _, starts, stops := m.counts(); m.setups != 1 || starts != 1 || stops != 0 {
+		t.Errorf("%d setups, %d starts, %d stops", m.setups, starts, stops)
+	}
+	if err := a.SetAdmin(turn("none", ""), "phone", false); err != nil {
+		t.Fatal(err)
+	}
+	if ran, _, stops := m.counts(); a.hasAdmin("direct") || a.hasAdmin("boxed") || stops != 1 || ran != 2 {
+		t.Errorf("after all off: %d ran, %d stops", ran, stops)
+	}
+}
+
+func TestAdminIsFirstSwitchedOnAtTheComputer(t *testing.T) {
+	a, m := withAdmin(t)
+	if err := a.SetAdmin(turn("on", "direct"), "phone", false); !errors.Is(err, errAdminFirst) || m.setups != 0 {
+		t.Errorf("from a phone: %v, %d prompts", err, m.setups)
+	}
+	m.no = admin.ErrRefused
+	if err := a.SetAdmin(turn("on", "direct"), "pc", true); !errors.Is(err, admin.ErrRefused) || a.hasAdmin("direct") || a.AdminState().Problem == "" {
+		t.Errorf("No at the prompt: %v", err)
+	}
+	m.no, m.broken = nil, errors.New("it does not start")
+	if err := a.SetAdmin(turn("on", "direct"), "pc", true); err == nil || a.hasAdmin("direct") {
+		t.Errorf("a helper that does not start: %v", err)
+	}
+	m.broken = nil
+	if err := a.SetAdmin(turn("on", "direct"), "phone", false); err != nil || !a.hasAdmin("direct") || a.AdminState().Problem != "" {
+		t.Errorf("from a phone, after the setup: %v", err)
+	}
+	if err := a.RemoveAdmin("pc"); err != nil || a.hasAdmin("direct") || m.set {
+		t.Errorf("taking it away: %v", err)
+	}
+	for _, q := range []wire.AdminWord{turn("on", "direct", 7), turn("on", "not a session"), turn("what", "")} {
+		if a.SetAdmin(q, "pc", true) == nil {
+			t.Errorf("%+v is fine", q)
+		}
+	}
+	m.away = true
+	if a.SetAdmin(turn("on", ""), "pc", true) == nil || a.AdminState() != nil || asAdmin(a, "direct", "echo x").OK {
+		t.Error("it is there without Windows")
+	}
+}
+
+func TestAdminStopsWhatRuns(t *testing.T) {
+	for name, c := range map[string]struct {
+		do   func(*App)
+		says error
+	}{
+		"off":       {func(a *App) { a.SetAdmin(turn("off", "direct"), "phone", false) }, errAdminOff},
+		"all off":   {func(a *App) { a.SetAdmin(turn("none", ""), "phone", false) }, errAdminOff},
+		"the end":   {func(a *App) { a.notice("direct", wire.Event{Kind: wire.Done}) }, errAdminHalt},
+		"stop":      {func(a *App) { a.interrupt("direct") }, errAdminHalt},
+		"put away":  {func(a *App) { a.SetAdmin(turn("drop", "direct"), "", false) }, errAdminOff},
+		"the clock": {func(a *App) { timesOver(a); a.adminOver() }, errAdminOver},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, m := withAdmin(t)
+			m.waits = true
+			if err := a.SetAdmin(turn("on", "direct", 60), "pc", true); err != nil {
+				t.Fatal(err)
+			}
+			end := make(chan agent.Reply, 1)
+			go func() { end <- asAdmin(a, "direct", "echo x") }()
+			eventually(t, "it runs", func() bool { ran, _, _ := m.counts(); return ran == 1 })
+			c.do(a)
+			select {
+			case r := <-end:
+				if r.OK || r.Text != c.says.Error() {
+					t.Errorf("%+v", r)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("it goes on")
+			}
+		})
+	}
+}
+
+// timesOver lets every time be over.
+func timesOver(a *App) {
+	a.admins.mu.Lock()
+	defer a.admins.mu.Unlock()
+	for id, x := range a.admins.kept.Sessions {
+		x.Until = 1
+		a.admins.kept.Sessions[id] = x
+	}
+}
+
+func TestAdminTimeIsOver(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", "direct", 60), "pc", true)
+	timesOver(a)
+	if r := asAdmin(a, "direct", "echo x"); r.OK || r.Text != adminNot { // also before anybody looked
+		t.Errorf("%+v", r)
+	}
+	a.adminOver()
+	if _, _, stops := m.counts(); stops != 1 || len(a.AdminState().Sessions) != 0 {
+		t.Errorf("the helper stays: %d", stops)
+	}
+}
+
+func TestAdminAfterARestart(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", "direct", 60), "pc", true)
+	a.SetAdmin(turn("on", "boxed"), "pc", true)
+	timesOver(a)
+	a.admins.mu.Lock()
+	a.admins.save()
+	key := string(a.admins.kept.Key)
+	a.admins.mu.Unlock()
+	a.closeAdmin()
+	a.admins.kept = adminKept{}
+	if err := a.admins.open(a.admins.path); err != nil {
+		t.Fatal(err)
+	}
+	if string(a.admins.kept.Key) != key {
+		t.Error("another key: the helper would not know it")
+	}
+	if a.hasAdmin("direct") || a.hasAdmin("boxed") { // timesOver made both old
+		t.Error("a time that is over counts after a restart")
+	}
+	a.SetAdmin(turn("on", "boxed"), "pc", true)
+	a.closeAdmin()
+	if err := a.admins.open(a.admins.path); err != nil || !a.hasAdmin("boxed") {
+		t.Errorf("without a time it is off after a restart: %v", err)
+	}
+	if r := asAdmin(a, "boxed", "echo x"); !r.OK {
+		t.Errorf("%+v", r)
+	}
+	if _, starts, _ := m.counts(); starts != 3 {
+		t.Errorf("%d starts", starts)
+	}
+	os.WriteFile(a.admins.path, []byte("{"), 0o600)
+	if err := a.admins.open(a.admins.path); err != nil || a.hasAdmin("boxed") {
+		t.Errorf("a file that is broken: %v", err)
+	}
+}
+
+// Who switches it off while it is being switched on, gets that.
+func TestAdminOffWins(t *testing.T) {
+	a, m := withAdmin(t)
+	m.in = func() { a.SetAdmin(turn("none", ""), "phone", false) }
+	if err := a.SetAdmin(turn("on", "direct"), "pc", true); err == nil || a.hasAdmin("direct") {
+		t.Errorf("%v", err)
+	}
+	if _, starts, stops := m.counts(); starts != stops {
+		t.Errorf("%d starts, %d stops", starts, stops)
+	}
+}
+
+func TestAdminWhereOnlyTheSandboxIs(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", ""), "pc", true)
+	a.keep(func(c *Config) { c.Mode = wire.ModeSandbox })
+	if r := asAdmin(a, "boxed", "echo x"); r.OK || r.Text != errAdminBoxed.Error() {
+		t.Errorf("%+v", r)
+	}
+	if err := a.SetAdmin(turn("on", ""), "pc", true); !errors.Is(err, errAdminBoxed) || a.AdminState().Never == "" {
+		t.Errorf("%v", err)
+	}
+	if ran, _, _ := m.counts(); ran != 0 {
+		t.Error("it ran")
+	}
+}
+
+// What cannot be written down does not run.
+func TestAdminNeedsItsRecord(t *testing.T) {
+	a, m := withAdmin(t)
+	a.SetAdmin(turn("on", ""), "pc", true)
+	a.outbox.file.Close()
+	if r := asAdmin(a, "direct", "echo x"); r.OK {
+		t.Errorf("%+v", r)
+	}
+	if ran, _, _ := m.counts(); ran != 0 {
+		t.Error("it ran")
+	}
+}
+
+// Nothing that an agent can ask of Workmate switches it on.
+func TestNoToolSwitchesAdminOn(t *testing.T) {
+	a, _ := withAdmin(t)
+	for _, x := range tools {
+		b, _ := json.Marshal(x)
+		if s := string(b); x.Name != adminTool.Name && (strings.Contains(s, "administrator") || strings.Contains(s, `"admin"`)) {
+			t.Errorf("%s knows of it", x.Name)
+		}
+	}
+	for _, in := range []string{`{"command":"on"}`, `{"do":"on"}`, `{"do":"on","command":"x","session":"direct"}`} {
+		a.call("direct", adminTool.Name, json.RawMessage(in))
+	}
+	a.call("direct", "propose_setup", json.RawMessage(`{"reason":"x","changes":[{"what":"admin","to":"yes"}]}`))
+	if a.hasAdmin("direct") {
+		t.Error("it is on")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(a.admins.path), "admin.json")); err == nil {
+		t.Error("something was written")
+	}
+}
+
+func TestTheWindowSwitchesAdmin(t *testing.T) {
+	a, _ := withAdmin(t)
+	h := a.Window(Desktop{})
+	post := func(path, body string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return w.Code
+	}
+	if got := post("/app/admin", `{"do":"on","session":"direct","minutes":60}`); got != 204 || !a.hasAdmin("direct") {
+		t.Errorf("on: %d", got)
+	}
+	if got := post("/app/admin", `{"do":"off","session":"direct"}`); got != 204 || a.hasAdmin("direct") {
+		t.Errorf("off: %d", got)
+	}
+	if got := post("/app/admin", `{"do":"on"}{`); got != 204 {
+		t.Errorf("all: %d", got)
+	}
+	// An agent with the mouse can press it. It can only take away.
+	a.guard(1)
+	defer a.guard(-1)
+	if got := post("/app/admin", `{"do":"on","session":"direct"}`); got != 403 {
+		t.Errorf("on while a session has the mouse: %d", got)
+	}
+	if got := post("/app/admin/remove", ``); got != 403 {
+		t.Errorf("remove while a session has the mouse: %d", got)
+	}
+	if got := post("/app/admin", `{"do":"none"}`); got != 204 || a.hasAdmin("direct") {
+		t.Errorf("off while a session has the mouse: %d", got)
+	}
+}
