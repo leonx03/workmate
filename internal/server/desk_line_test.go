@@ -459,3 +459,80 @@ func TestAStopWhileANewLineBegins(t *testing.T) {
 		}
 	})
 }
+
+// TestALateStopSaysNothingOfTheNextOne: one that did not arrive says so for its own turn,
+// and nothing about a turn that is stopped after that. An older app in the place of a newer
+// one confirms nothing, so nothing is late there.
+func TestALateStopSaysNothingOfTheNextOne(t *testing.T) {
+	late := func(t *testing.T) (*pressing, wire.Hello) {
+		p, _, h := newPressing(t).begins(wire.Hello{Presses: true})
+		if _, err := p.srv.store.Halt(p.id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		p.srv.stop(p.srv.linkOf(p.pc), p.id)
+		p.soon("the page says it", func() bool { return p.row().Unheard })
+		return p, h
+	}
+	// another ends the turn, begins the next one, and stops that on disk.
+	another := func(p *pressing) {
+		p.t.Helper()
+		p.posts(wire.Event{Kind: wire.Done})
+		if _, err := p.srv.store.Append(p.id, wire.Event{Kind: wire.User, ID: "next", Text: "and this", By: "phone"}); err != nil {
+			p.t.Fatal(err)
+		}
+		p.posts(wire.Event{Kind: wire.Got, ID: store.CommandID(p.srv.store.Pending(p.id)[0]), OK: true})
+		if evs, err := p.srv.store.Halt(p.id, "phone"); err != nil || len(evs) != 1 {
+			p.t.Fatal(evs, err)
+		}
+	}
+	t.Run("the same app", func(t *testing.T) {
+		p, _ := late(t)
+		another(p)
+		if p.row().Unheard {
+			t.Error("the page says it of the next turn at once")
+		}
+		p.srv.stop(p.srv.linkOf(p.pc), p.id)
+		if p.row().Unheard {
+			t.Error("the next Stop is late at once")
+		}
+		p.soon("the next one is late", func() bool { return p.row().Unheard })
+	})
+	t.Run("an older app, in the same turn", func(t *testing.T) {
+		p, h := late(t)
+		h.Presses = false
+		p.line(h)
+		time.Sleep(3 * hearsIn)
+		if p.row().Unheard {
+			t.Error("the page says something that it cannot know")
+		}
+	})
+	t.Run("an older app, in the next turn", func(t *testing.T) {
+		p, h := late(t)
+		h.Presses = false
+		p.line(h)
+		another(p)
+		p.srv.stop(p.srv.linkOf(p.pc), p.id)
+		time.Sleep(3 * hearsIn)
+		if p.row().Unheard {
+			t.Error("the page says something that it cannot know")
+		}
+	})
+	t.Run("an older app, after a Stop for the desktop", func(t *testing.T) {
+		p := newPressing(t)
+		p.line(wire.Hello{Presses: true})
+		p.shows(wire.Desktop{State: wire.DeskLive, Run: 5})
+		p.press(wire.DeskStop)
+		p.soon("the page says it", func() bool { return p.row().Unheard })
+		p.line(wire.Hello{})
+		if p.row().Unheard {
+			t.Error("the page says something that it cannot know")
+		}
+	})
+	t.Run("one more message is stopped", func(t *testing.T) {
+		p, _ := late(t)
+		x := p.srv.desks.stops[p.id]
+		if !x.lateFor(append([]string{"user:one more"}, x.Only...)) || x.lateFor([]string{"user:one more"}) {
+			t.Errorf("%+v", x)
+		}
+	})
+}

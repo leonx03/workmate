@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -43,7 +44,7 @@ func (s *Server) stop(l *link, session string) {
 		if d.stops == nil {
 			d.stops = map[string]press{}
 		}
-		d.stops[session] = press{c, l.id, again && old.late}
+		d.stops[session] = press{c, l.id, old.lateFor(c.Only)}
 		s.later(hearsIn, func() { s.stopIs(session, c.ID, true) })
 	}
 	d.mu.Unlock()
@@ -72,9 +73,9 @@ func (s *Server) stopIs(session, id string, late bool) {
 // for the desktop, whatever happens there by now.
 func (s *Server) unstopped(session string) bool {
 	s.desks.mu.Lock()
-	late, x := s.desks.stops[session].late, s.desks.pressed[session]
+	turn, x := s.desks.stops[session], s.desks.pressed[session]
 	s.desks.mu.Unlock()
-	return x.late && x.Text == wire.DeskStop || late && len(s.store.Halting(session)) > 0
+	return x.late && x.Text == wire.DeskStop || turn.lateFor(s.store.Halting(session))
 }
 
 // press is what a person pressed. late is that the app should have had it by now.
@@ -82,6 +83,11 @@ type press struct {
 	wire.Command
 	computer string
 	late     bool
+}
+
+// lateFor reports whether this is late for one of these turns.
+func (x press) lateFor(only []string) bool {
+	return x.late && slices.ContainsFunc(only, func(id string) bool { return slices.Contains(x.Only, id) })
 }
 
 var hearsIn = 3 * time.Second // that an app may take to confirm what a person pressed
@@ -108,12 +114,19 @@ func (s *Server) press(l *link, c wire.Command) {
 	}
 }
 
-// pressAgain sends over a new connection what the app did not confirm on the one before.
+// pressAgain sends over a new connection what the app did not confirm on the one before. An
+// older app confirms nothing, so with that one nothing of it can be late any more.
 func (s *Server) pressAgain(l *link) {
-	s.desks.mu.Lock()
-	defer s.desks.mu.Unlock()
-	for _, x := range s.desks.pressed {
-		if x.computer == l.id && l.hello.Presses {
+	d := &s.desks
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	mine := func(_ string, x press) bool { return x.computer == l.id }
+	if !l.hello.Presses {
+		maps.DeleteFunc(d.pressed, mine)
+		maps.DeleteFunc(d.stops, mine)
+	}
+	for id, x := range d.pressed {
+		if mine(id, x) {
 			l.send(x.Command)
 		}
 	}
