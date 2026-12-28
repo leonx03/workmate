@@ -557,6 +557,9 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 				fmt.Fprintf(&b, "  - %s %s\n", m.ID, strings.Join(m.Efforts, "/"))
 			}
 		}
+		if old := olderOf(a.Models); old != "" {
+			fmt.Fprintf(&b, "  - older, only if the user asks for one: %s\n", old)
+		}
 	}
 	list := slices.DeleteFunc(s.reached(me, l), inArchive)
 	fmt.Fprintf(&b, "\nSessions, the last used first (%d, without the archived ones):\n", len(list))
@@ -574,6 +577,29 @@ func (s *Server) leadLook(me wire.Session, l *link) (wire.Led, error) {
 		b.WriteString("\n" + taskList(me.Tasks))
 	}
 	return wire.Led{Text: b.String()}, nil
+}
+
+// olderOf names the models that have a newer one in their family. Those with the
+// same levels of effort stand together, because this text is read often.
+func olderOf(list []wire.Model) string {
+	levels, names := []string{}, map[string][]string{}
+	for _, m := range list {
+		if !m.Older {
+			continue
+		}
+		of := strings.Join(m.Efforts, "/")
+		if names[of] == nil {
+			levels = append(levels, of)
+		}
+		names[of] = append(names[of], m.ID)
+	}
+	for i, of := range levels {
+		levels[i] = strings.Join(names[of], ", ")
+		if of != "" {
+			levels[i] += " (" + of + ")"
+		}
+	}
+	return strings.Join(levels, "; ")
 }
 
 // leadArchived lists what leadLook leaves out, with Text only those that have it in
