@@ -2765,6 +2765,58 @@ func TestALeadHearsWhichModelsMayWork(t *testing.T) {
 	}
 }
 
+// Which models may work in a folder is only for a session that could lead there with
+// another model. Each of these folders has a rule for single models of its account, and it
+// hears no more of them than of any other that is closed to it.
+func TestALeadHearsNothingOfAClosedFolder(t *testing.T) {
+	refused := func(t *testing.T, n *net, id, folder string) {
+		t.Helper()
+		was := len(n.srv.store.List())
+		for _, model := range []string{"", "small"} {
+			if got, why := n.ask(wire.Lead{Session: id, Do: "start", Folder: folder, Model: model, Text: "x"}); why != errNotUnder.Error() {
+				t.Errorf("with %q: %+v %q", model, got, why)
+			}
+		}
+		if got := len(n.srv.store.List()); got != was {
+			t.Errorf("%d sessions, and there were %d", got, was)
+		}
+	}
+	t.Run("outside its own folder", func(t *testing.T) {
+		n, pc := leadNet(t)
+		n.keep(pc, "/other", map[string][]string{"c": {"small"}}, wire.Yes)
+		refused(t, n, n.begin(pc, "/w", "c", "big", wire.Coordinator), "/other")
+	})
+	t.Run("where the coordinator above it may not lead", func(t *testing.T) {
+		n, pc := leadNet(t)
+		n.withOlder(pc)
+		boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+		made, why := n.ask(wire.Lead{Session: boss, Do: "manage", Model: "claude-opus-4-7", Text: "x", OK: true})
+		if why != "" {
+			t.Fatal(why)
+		}
+		man := n.started(made).ID
+		if x := n.session(man); x.Account != "c" {
+			t.Fatalf("it is on another account: %+v", x)
+		}
+		n.keep(pc, "/w/a", map[string][]string{"c": {"claude-opus-4-6"}}, wire.Yes)
+		refused(t, n, man, "/w/a")
+		// Where the coordinator may, it does hear them.
+		n.keep(pc, "/w/a", map[string][]string{"c": {"big"}}, wire.Yes)
+		if _, why := n.ask(wire.Lead{Session: man, Do: "start", Folder: "/w/a", Text: "x"}); !strings.Contains(why, "leave these models: big.") {
+			t.Errorf("where the coordinator may: %q", why)
+		}
+	})
+	t.Run("where its account never may", func(t *testing.T) {
+		n, pc := leadNet(t)
+		n.keep(pc, "/w/a", map[string][]string{"c": {"small"}, "d": {"small"}}, wire.Yes)
+		n.keep(pc, "/w/a", map[string][]string{"d": {"small"}}, wire.Yes)
+		if f := rights.Find(n.srv.linkOf(pc).hello.Rights, "/w/a"); f.Models["c"]["small"] != wire.No {
+			t.Fatalf("no rule for a single model of this account: %+v", f)
+		}
+		refused(t, n, n.begin(pc, "/w", "c", "big", wire.Coordinator), "/w/a")
+	})
+}
+
 // Without a name for a model only the app knows which one it would be, so it decides. This
 // server only refuses if the account may not work there with any.
 func TestAStartWithoutAModelIsForTheApp(t *testing.T) {
