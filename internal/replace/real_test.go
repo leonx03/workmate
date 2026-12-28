@@ -705,7 +705,10 @@ func (o *office) is(role, outcome string) {
 	if s.Step != stepOver || s.Outcome != outcome {
 		o.Errorf("%s", b)
 	}
-	if x := o.status(); x.Phase != wire.UpdateDone && x.Phase != wire.UpdateOff || !x.Linked {
+	// The app links anew once, to tell that the version that was ready is not any more.
+	var x server.UpdateState
+	o.soon("the app is linked", func() bool { x = o.status(); return x.Linked })
+	if x.Phase != wire.UpdateDone && x.Phase != wire.UpdateOff {
 		o.Errorf("%+v", x)
 	}
 }
