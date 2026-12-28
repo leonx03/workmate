@@ -99,6 +99,11 @@ func onlyIPv4(conf []byte) ([]byte, error) {
 	for line := range bytes.Lines(conf) {
 		k, list, _ := strings.Cut(string(line), "=")
 		name := strings.ToLower(strings.TrimSpace(k))
+		// As gluetun reads it: a comment begins at the first of these, also
+		// without a space before it.
+		if i := strings.IndexAny(list, "#;"); i >= 0 {
+			list = list[:i]
+		}
 		if name != "address" && name != "allowedips" || !strings.Contains(list, ":") {
 			b.Write(line)
 			kept[name] = true
