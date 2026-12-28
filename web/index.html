@@ -404,7 +404,8 @@ const reportsWait = s => s.state !== 'asking' && s.state !== 'failed' && !hushed
 // dayTime is a time of today, or else with its day; later than this week that is a date.
 const dayTime = t => (today(t) ? '' : new Date(t).toLocaleDateString('en-GB', t - Date.now() < 6 * 864e5 ? {weekday: 'short'} : {day: 'numeric', month: 'short'}) + (t - Date.now() < 6 * 864e5 ? ' ' : ', ')) + new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const atTime = t => (today(t) ? 'at ' : 'on ') + dayTime(t);
-const limitWord = s => s.limit.why ? 'limit reached' : !computer(s.computer).online && s.limit.goes <= Date.now() ? awayWord(computer(s.computer)) : 'limit until ' + dayTime(s.limit.goes);
+// With hid it says no time, for a private session under a coordinator that is not private.
+const limitWord = (s, hid) => s.limit.why ? 'limit reached' : !computer(s.computer).online && s.limit.goes <= Date.now() ? awayWord(computer(s.computer)) : hid ? 'waits for a limit' : 'limit until ' + dayTime(s.limit.goes);
 // limitSays is in one line what becomes of it.
 function limitSays(s) {
   const c = computer(s.computer), {why, goes} = s.limit;
@@ -412,14 +413,14 @@ function limitSays(s) {
   return c.online ? 'Goes on by itself ' + atTime(goes) : goes > Date.now() ? `${today(goes) ? 'At' : 'On'} ${dayTime(goes)}, if ${c.name} is back` : `Goes on when ${c.name} is back`;
 }
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
-function status(s) {
+function status(s, hid) {
   const off = !computer(s.computer).online && s.state === 'running';
   if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
   if (s.parked && s.state !== 'asking') return el('span', {class: 'st off'}, 'paused for an update');
-  if (s.limit) return el('span', {class: limitAsks(s) ? 'st mine' : 'st off'}, limitWord(s));
+  if (s.limit) return el('span', {class: limitAsks(s) ? 'st mine' : 'st off'}, limitWord(s, hid));
   if (reportsWait(s)) return el('span', {class: 'st mine'}, 'reports wait');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
-  if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
+  if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', hid ? '' : clock(s.need.since));
   if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
   const is = asking(s) ? 'asking' : s.state;
   return el('span', {class: 'st ' + (off ? 'off' : is)}, off ? awayWord(computer(s.computer)) : WORD[is]);
@@ -497,8 +498,8 @@ function landSays(p) {
 const landStop = p => { const b = el('button', {class: 'b', 'data-k': `land/${p.repo}/${p.number}`, 'aria-label': `Do not merge ${p.repo} #${p.number}`, onclick: () => attempt(() => call('POST', '/api/landings/stop', {repo: p.repo, number: p.number}), b)}, 'Do not merge'); return b };
 // withStop puts that button beside a pull request that waits.
 const withStop = (p, line) => landSays(p) ? el('div', {class: 'land', 'data-k': `waits/${p.repo}/${p.number}`}, line, landStop(p)) : line;
-// aloneIn are those that a session waits for while no session in sight has them.
-const aloneIn = s => (s.landings || []).filter((x, i, all) => all.findIndex(y => samePR(x, y)) === i && !state.sessions.some(o => inSight(o) && prs(o).some(p => samePR(p, x))));
+// aloneIn are those that a session waits for while no session in sight shows them.
+const aloneIn = s => (s.landings || []).filter((x, i, all) => all.findIndex(y => samePR(x, y)) === i && !state.sessions.some(o => inSight(o) && (o.id === s.id || !secret(o)) && prs(o).some(p => samePR(p, x))));
 const prSays = p => [`#${p.number} ${PRS[p.state]}`, {running: 'checks running', failed: 'checks failed'}[p.checks], landSays(p)].filter(Boolean).join(' · ');
 const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
@@ -1105,7 +1106,8 @@ function piecesOf(lead) {
 function how(lead, first, who) {
   const {step, at, with: others = []} = first.work || {}, all = who.flatMap(w => [w.s, ...w.under]), on = w => [w.s, ...w.under].some(atWork), builds = step === 'building' || step === 'fixing';
   // The same pull request can be of two sessions. What is at its end stays so; else the newest word counts.
-  const by = new Map; for (const s of [...all].sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, secret(s) ? {...p, title: ''} : p) }
+  // Of a private session nothing of a pull request shows, only that it waits.
+  const by = new Map; for (const s of all.filter(s => !secret(s)).sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, p) }
   const list = [...by.values()], open = list.filter(p => !ENDED(p)), ended = list.length && !open.length, turn = atWork(lead) ? 'go' : 'you', find = f => open.find(f);
   // A thread that stopped is for its manager, as long as that one goes on.
   const stopped = s => s.state === 'failed' && !limitGoes(s) && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
@@ -1125,6 +1127,7 @@ function how(lead, first, who) {
   else if (doing(on)) [word, kind] = [step === 'review' ? 'in review' : step, 'go'];
   else if (all.some(atWork)) [word, kind] = ['working', 'go'];
   else if (all.some(limitGoes)) [word, kind] = ['waits for a limit', 'go'];
+  else if (all.some(s => secret(s) && waits(s))) [word, kind] = ['waits for you', 'you'];
   else if (p) [word, kind] = says;
   else if (first.state === 'failed' && who[0].s === first && !ended) [word, kind] = ['stopped', 'you'];
   else if (ended) [word, kind] = [list.some(p => p.state === 'merged') ? 'merged' : 'closed', 'done'];
@@ -1148,7 +1151,7 @@ function tally(s) {
   if (s.role === 'coordinator') { const all = piecesOf(s); return {all: all.length, you: all.filter(p => p.group === 'you').length, busy: all.filter(p => p.busy).length} }
   const all = threadsOf(s); return {all: all.length, you: all.filter(waits).length, busy: all.filter(atWork).length};
 }
-const MARK = {'asks you': 'asking', stopped: 'failed', 'not reachable': 'off', 'not ready': 'off', 'no sign': 'mine', 'limit reached': 'mine', 'waits for a limit': 'off', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
+const MARK = {'asks you': 'asking', 'waits for you': 'mine', stopped: 'failed', 'not reachable': 'off', 'not ready': 'off', 'no sign': 'mine', 'limit reached': 'mine', 'waits for a limit': 'off', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
 const RUN = {passed: 'idle', failed: 'failed', running: 'running', waiting: 'off'};
 // prLine is a pull request of a piece of work: a mark for each check, and the
 // name of the one that failed or else runs. An older app does not give those. What
@@ -1183,7 +1186,7 @@ function jobRow(s, lead, piece) {
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: called(s), 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', hid ? 'waits' : 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, called(s)), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was || hid ? '' : old === 'now' ? old : old + ' ago'),
     was && !off ? line(was) : '', hid ? line(waits(s) && 'Waits for you') : short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', hid ? '' : leftOut(s),
     own || short ? '' : about(''), piece || hid ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
@@ -1306,7 +1309,7 @@ const withCard = d => d.card ? [d, d.card] : [d];
 function threadCard(id) {
   const b = el('button', {class: 'th', 'data-to': id, onclick: () => go('s/' + id)}), d = el('div', {class: 'by'}, b);
   // The list of sessions may come in later than the conversation.
-  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s && secret(s) ? [el('b', {}, PRIVATE), status(s)] : s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && whereOf(s), modelName(s)].filter(Boolean).join(' · ')), el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
+  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s && secret(s) ? [el('b', {}, PRIVATE), status(s, true)] : s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && whereOf(s), modelName(s)].filter(Boolean).join(' · ')), el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
   d.name();
   return d;
 }

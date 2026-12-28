@@ -1305,7 +1305,7 @@ Each session that gives work away shows who works under it: the sessions that it
 
 #### Pieces of work
 
-The column of a coordinator has one line for each piece of work: a thread, with the threads that [the coordinator named](#coordinator-and-manager) to help with it, but for those that are deleted or archived. Without any word of the coordinator each thread is a piece of its own. A [private session](#models) under a coordinator that is not private is called "A private session" here, without its folder, model, step or times. Each has one word and stands in one group. The first row that fits counts:
+The column of a coordinator has one line for each piece of work: a thread, with the threads that [the coordinator named](#coordinator-and-manager) to help with it, but for those that are deleted or archived. Without any word of the coordinator each thread is a piece of its own. A [private session](#models) under a coordinator that is not private is called "A private session" here, without its folder, model, step, times or pull requests. The rows of the table do not look at those pull requests, and a usage limit shows without until when. Each has one word and stands in one group. The first row that fits counts:
 
 | # | When | Word | Group |
 | --- | --- | --- | --- |
@@ -1315,6 +1315,7 @@ The column of a coordinator has one line for each piece of work: a thread, with 
 | 3b | An agent gives [no sign of life](#no-sign-of-life) | no sign | Waiting for you |
 | 4 | It said building or fixing, and one that is no reviewer is at work; or in review, and a reviewer is | building, fixing, in review | On its way |
 | 5 | A session is at work, or a manager has work out | working | On its way |
+| 5b | A [private session](#models) waits for a person, whatever for | waits for you | Waiting for you |
 | 6 | An open pull request has conflicts | conflicts | On its way if the coordinator is at work, else Waiting for you |
 | 7 | Changes are requested | changes requested | Waiting for you |
 | 8 | Checks failed | checks failed | As 6 |
