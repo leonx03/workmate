@@ -4,6 +4,7 @@ package agent
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -54,6 +55,33 @@ func (x *Relay) Stand(h *Host) {
 // Next lets another app take over from the one before.
 func (x *Relay) Next(h *Host) {
 	h.trial = &trial{heard: func(line []byte) { x.Log(Seen{Out: string(line)}) }}
+}
+
+// Unlike says where the lines that the apps handled are not all that the agent wrote, once
+// each and in that order. It is empty if they are.
+func (x *Relay) Unlike(handled []string) string {
+	x.mu.Lock()
+	wrote := []string{}
+	for l := range bytes.Lines(x.said) {
+		if l = bytes.TrimSpace(l); len(l) > 0 {
+			wrote = append(wrote, string(l))
+		}
+	}
+	x.mu.Unlock()
+	at := 0
+	for at < min(len(wrote), len(handled)) && wrote[at] == handled[at] {
+		at++
+	}
+	if at == len(wrote) && at == len(handled) {
+		return ""
+	}
+	line := func(list []string) string {
+		if at < len(list) {
+			return cut(list[at], 300)
+		}
+		return "nothing"
+	}
+	return fmt.Sprintf("the agent wrote %d lines and %d were handled; line %d is\n%s\nand handled was\n%s", len(wrote), len(handled), at+1, line(wrote), line(handled))
 }
 
 // Do does something as a person, between two lines of the agent.

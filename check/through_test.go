@@ -68,7 +68,7 @@ func (x *through) app() *agent.Host {
 		Tools: []agent.Tool{{Name: "push", Description: "Pushes.", Always: true, Input: map[string]any{"type": "object", "properties": map[string]any{"branch": map[string]any{"type": "string"}}}}},
 	}
 	h.Call = func(session, _ string, input json.RawMessage) agent.Reply {
-		if !h.Ask(session, wire.Event{Tool: "Push", Text: string(input)}) {
+		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return agent.Reply{Text: "refused"}
 		}
 		return agent.Reply{Text: "pushed", OK: true}
@@ -204,6 +204,49 @@ func (x *through) swap(unread time.Duration) (s agent.Swapped, works bool) {
 	}
 	x.back = nil
 	return s, works
+}
+
+// whole looks whether all that the agent wrote was handled, once and in order. The played
+// conversation cannot show that: it only gets the lines that were handled.
+func (x *through) whole(c *count) {
+	x.t.Helper()
+	var handled []string
+	var unlike string
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // the last ones can be under way
+		handled = nil
+		x.mu.Lock()
+		for _, s := range x.seen {
+			if s.Out != "" {
+				handled = append(handled, s.Out)
+			}
+		}
+		x.mu.Unlock()
+		if unlike = x.relay.Unlike(handled); unlike == "" || time.Now().After(end) {
+			break
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lines += len(handled); unlike != "" {
+		c.lost++
+		x.t.Errorf("not each line was handled once and in order: %s", unlike)
+		return
+	}
+	// And it would have seen it.
+	at := rand.IntN(len(handled) - 1)
+	for handled[at] == handled[at+1] {
+		at = rand.IntN(len(handled) - 1)
+	}
+	round := slices.Clone(handled)
+	round[at], round[at+1] = round[at+1], round[at]
+	for what, list := range map[string][]string{
+		"a line that is gone": slices.Delete(slices.Clone(handled), at, at+1), "a line that came twice": slices.Insert(slices.Clone(handled), at, handled[at]),
+		"two lines changed round": round, "the last line gone": handled[:len(handled)-1],
+	} {
+		if x.relay.Unlike(list) == "" {
+			x.t.Errorf("the check does not see %s, at line %d", what, at+1)
+		}
+	}
 }
 
 // parts are what a conversation can be made of. The last one cannot be followed by
@@ -357,6 +400,7 @@ type count struct {
 	swaps, works, unlike int
 	tries, no            int // with a session at work
 	ahead                int64
+	lines, lost          int // that the agents wrote; conversations in which not each was handled once
 	longest              time.Duration
 	first                string // what that one waited for
 	why                  map[string]int
@@ -431,6 +475,7 @@ func TestThrough(t *testing.T) {
 					}
 				}
 				x.wait(wire.Done)
+				x.whole(c)
 				x.save(filepath.Join(dir, name+".jsonl"), false)
 			})
 		}
@@ -449,6 +494,7 @@ func TestThrough(t *testing.T) {
 	list, _ := os.ReadDir(dir)
 	t.Logf("swaps done: %d, of which %d with a session at work and %d with lines that were read and not handled; the longest wait for one was %v (%s)", c.swaps, c.works, c.ahead, c.longest.Round(time.Millisecond), c.first)
 	t.Logf("differences: %d in the state right after a swap, %d of %d conversations", c.unlike, unlike, len(list))
+	t.Logf("lines of the agents that were handled: %d; not all that they wrote, once and in order: %d of %d conversations", c.lines, c.lost, len(list))
 	t.Logf("not quiet within 15 seconds: %d of %d tries with a session at work %v", c.no, c.tries, c.why)
 	if c.works < most {
 		t.Errorf("only %d of %d swaps with a session at work", c.works, most)
@@ -466,6 +512,7 @@ func wander(t *testing.T, c *count, left *atomic.Int64, file string) {
 	defer func() { // also when it failed
 		close(over)
 		<-done
+		x.whole(c)
 		x.save(file, false)
 	}()
 	go func() {
