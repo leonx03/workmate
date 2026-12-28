@@ -17,6 +17,10 @@ import (
 // triesIn makes this program play an agent, which tries there what a command can.
 const triesIn = "WORKMATE_TEST_TRIES"
 
+// silent is behind the name of a file beside this program, if it has to say nothing for a
+// while when it is started as the holder.
+const silent = ".silent"
+
 // asAgent does what a process of these tests has to do; TestMain calls it.
 func asAgent() {
 	if len(os.Args) > 2 && os.Args[1] == "look" {
@@ -32,6 +36,12 @@ func asAgent() {
 		}
 		time.Sleep(time.Minute) // the host ends it before
 		os.Exit(0)
+	}
+	if len(os.Args) == 3 && strings.HasPrefix(os.Args[2], `Local\`) { // as the program that holds agents, which this is not
+		if _, err := os.Stat(os.Args[0] + silent); err == nil {
+			time.Sleep(15 * time.Second)
+		}
+		os.Exit(1)
 	}
 }
 

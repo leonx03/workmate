@@ -94,7 +94,7 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[Host](): {
 		"beside": stored,
 		"Claude": again, "Codex": again, "Env": again, "Emit": again, "Decide": again, "Kinds": again, "Why": again, "Real": again, "After": again, "Keeper": again, "Tools": again,
-		"Call": again, "Begin": again, "Dropped": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again,
+		"Call": again, "Begin": again, "Dropped": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "holding": again,
 		"mu": again, "all": again, "talks": again, "stage": again, "since": again,
 		"closing": empty,
 	},

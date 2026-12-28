@@ -93,7 +93,10 @@ func writeImage(t *testing.T, path string, size int) int64 {
 
 // TestAgents holds the same conversation with each kind of account: an answer,
 // an approved command, a refused file, and going on after a restart.
-func TestAgents(t *testing.T) {
+func TestAgents(t *testing.T) { agents(t, func(*testing.T, *agent.Host) {}) }
+
+// agents does that with hosts that are made ready first.
+func agents(t *testing.T, ready func(*testing.T, *agent.Host)) {
 	folder := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", folder).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
@@ -131,7 +134,8 @@ func TestAgents(t *testing.T) {
 					}
 					return kinds.Of(a.Command, kinds.Where{Power: a.Power, Dir: a.Dir})
 				}}
-			defer h.Close()
+			defer func() { h.Close() }()
+			ready(t, h)
 			// wait returns the first event of a kind, and forgets it and all before.
 			wait := func(kind string) wire.Event {
 				t.Helper()
@@ -164,6 +168,7 @@ func TestAgents(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			began := time.Now()
 			say("hello")
 			talk := wait(wire.Agent)
 			if talk.ID == "" || talk.Account != c.account.ID {
@@ -172,6 +177,7 @@ func TestAgents(t *testing.T) {
 			if ev := wait(wire.Text); !strings.Contains(ev.Text, "plum") || !strings.HasSuffix(ev.Text, "hello") {
 				t.Errorf("without what was said before: %q", ev.Text)
 			}
+			t.Logf("the first answer came after %v", time.Since(began).Round(time.Millisecond))
 			wait(wire.Done)
 
 			// The level of effort reaches the model, also halfway.
@@ -280,10 +286,12 @@ func TestAgents(t *testing.T) {
 			// A new agent goes on in the same conversation.
 			h.Close()
 			h = &agent.Host{Emit: h.Emit}
+			ready(t, h)
 			mu.Lock()
 			evs = nil
 			mu.Unlock()
 			job.Conversation = talk.ID
+			began = time.Now()
 			say("still there?")
 			if again := wait(wire.Agent); again.ID != talk.ID {
 				t.Errorf("another conversation: %s, was %s", again.ID, talk.ID)
@@ -291,6 +299,7 @@ func TestAgents(t *testing.T) {
 			if ev := wait(wire.Text); ev.Text != "You said: still there?" {
 				t.Errorf("%q", ev.Text)
 			}
+			t.Logf("the first answer of the next agent came after %v", time.Since(began).Round(time.Millisecond))
 			wait(wire.Done)
 
 			// What it left running in the background goes with it.

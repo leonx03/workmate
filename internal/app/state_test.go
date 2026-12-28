@@ -23,6 +23,9 @@ var statePlaces = map[string]string{
 
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
+
+	"through": isAgain, // the switch is on disk
+
 	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain, "newest": isAgain, "laid": isAgain,
 	"lives": isAgain, "boxes": isAgain, "lands": isAgain,
 	"comes":  isAgain, // on disk, and there is no session yet; the server says again what to do

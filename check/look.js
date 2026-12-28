@@ -206,6 +206,7 @@ const inFull = async p => { await seen(p); await press('Full screen')(p); await 
 const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
 // The same question, with the rest of the session as a choice. An older app does not offer that.
 const deskRest = (talk, name) => talk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', ...(name && {text: name})} : more]);
+const THROUGH = 'Sessions go on during an update';
 const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; more?.(d) };
 const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
 
@@ -3703,6 +3704,26 @@ const states = {
   'desk-given': {at: 's/s3', talk: deskDone, act: given},
   'desk-given-long': {at: 's/s3', talk: deskDone.map(([kind, more]) => [kind, kind === 'ask' ? {...more, text: 'A program with a really long name for a title of a window'} : more]), act: given},
   'desk-ended': {at: 's/s3', data: using('ended', {shot: 0}), talk: deskTalk},
+  ...Object.fromEntries(Object.entries({
+    off: [{has: true, on: false}, ['Off. Switch it on to try the first part'], 'Off'],
+    on: [{has: true, on: true}, ['On. Agents that start directly on this computer run in a small program beside Workmate.'], 'On'],
+    without: [{has: false, on: false}, ['This build of Workmate lacks the program for it, so nothing changes.']],
+    'without-on': [{has: false, on: true}, ['This build of Workmate lacks the program for it'], 'On'], // switched on in another build
+    problem: [{has: true, on: true, problem: 'open C:\\Users\\me\\AppData\\Roaming\\workmate\\holder\\workmate-holder-0123456789abcdef.exe: Access to the file is denied, because a virus scanner or another program on this computer has it open and does not let go of it.'}, ['That does not work now, so agents start the usual way: open C:', 'does not let go of it.'], 'On', 'Try again'],
+  }).flatMap(([name, [through, words, key, again]]) => [['', undefined], ['-narrow', 360]].map(([more, width]) => ['settings-through-' + name + more, {at: 'settings', on: 'window', both: true, width, data: d => { d.app.through = through }, act: async p => {
+    const row = p.locator('.it', {hasText: THROUGH}), text = (await row.innerText()).replace(/\s+/g, ' '), keys = await row.getByRole('button').allInnerTexts();
+    for (const t of ['A trial that is not finished: during an update sessions still stop or pause, as before.', ...words]) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`);
+    if (keys.join() !== [again, key].filter(Boolean).join()) throw new Error('its buttons are ' + keys);
+    if (key && await row.getByRole('button', {name: THROUGH}).getAttribute('aria-pressed') !== String(through.on)) throw new Error('the switch says something else');
+    await row.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }}]))),
+  'settings-through-press': {at: 'settings', on: 'window', data: d => { d.app.through = {has: true, on: false} }, act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/through' ? (app.through = {...app.through, ...JSON.parse(o.body)}, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
+    const key = p.getByRole('button', {name: THROUGH}), is = on => p.waitForFunction(([name, on]) => document.querySelector(`#main [aria-label="${name}"], main [aria-label="${name}"]`)?.getAttribute('aria-pressed') === on, [THROUGH, String(on)]);
+    await key.click(); await is(true); await key.click(); await is(false); await key.click(); await is(true); await key.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-through-phone': {at: 'settings', on: 'phone', data: d => { d.app.through = {has: true, on: true} }, act: async p => { if (await p.getByText(THROUGH).count()) throw new Error('a phone shows the switch of another computer') }},
+  'settings-through-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText(THROUGH).count()) throw new Error('it shows where agents cannot be held') }},
   'settings-desk-off': {at: 'settings', on: 'window', data: onDesk({on: false}), act: account('Use the desktop')},
   'settings-desk-sure': {at: 'settings', on: 'window', data: onDesk({on: false}), act: async p => { await p.locator('.it', {hasText: 'Use the desktop'}).getByRole('button', {name: 'Off'}).click(); await to('Are you sure')(p) }},
   'settings-desk-on': {at: 'settings', on: 'window', data: onDesk({}), act: account('Use the desktop')},

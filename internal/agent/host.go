@@ -87,6 +87,8 @@ type Host struct {
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
 
+	Holder Holder // for agents directly on this computer
+
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
 
@@ -98,6 +100,8 @@ type Host struct {
 	beside  atomic.Int64 // how many questions there were beside the work; see look.go
 
 	talks sync.Map // the last conversation of each session, as a talk
+
+	holding holding
 }
 
 // trial lets a test stand between the sessions and their agents.
@@ -472,6 +476,9 @@ func (h *Host) Send(j Job, text string) error {
 }
 
 func (h *Host) give(j Job, t turn) error {
+	if !j.Boxed {
+		h.getHolder()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.giveLocked(j, t)
@@ -1310,6 +1317,7 @@ func (h *Host) Stop(session string) {
 // that ends.
 func (h *Host) Close() {
 	h.closing.Store(true)
+	defer h.closesHolder()()
 	h.mu.Lock()
 	halted := []*run{}
 	for _, r := range h.all {
@@ -1321,6 +1329,7 @@ func (h *Host) Close() {
 		r.stop(closed)
 	}
 	h.mu.Unlock()
+	defer h.closeHolder()
 	late := time.After(2 * time.Second)
 	for _, r := range halted {
 		select {
@@ -1550,6 +1559,7 @@ func (r *run) tell(ev wire.Event) {
 func (r *run) read(out io.Reader) {
 	emit := r.emit
 	in := bufio.NewReaderSize(out, 64<<10)
+	holder, _ := out.(interface{ handled(upto int64) }) // it keeps what was not handled
 	for {
 		raw, err := in.ReadBytes('\n')
 		r.work.Lock()
@@ -1566,7 +1576,11 @@ func (r *run) read(out io.Reader) {
 		}
 		r.heard += int64(len(raw))
 		r.deaf = err != nil
+		upto := r.heard
 		r.work.Unlock()
+		if holder != nil {
+			holder.handled(upto)
+		}
 		if err != nil {
 			break
 		}
@@ -1580,6 +1594,9 @@ func (r *run) read(out io.Reader) {
 	upto := r.upto
 	r.mu.Unlock()
 	lacks := r.feed.lacks(upto) // without the lock, because it can take a moment
+	if lacks && r.box == nil && !r.host.closing.Load() {
+		r.host.getHolder() // for the new agent; the same
+	}
 	// Both locks from here until a new agent has the message: see locked. A newer message
 	// waits for that too, so it cannot come first.
 	r.host.mu.Lock()
