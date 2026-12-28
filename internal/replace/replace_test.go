@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +47,13 @@ func stand(t *testing.T, to, role string) {
 	if i := bytes.LastIndex(b[max(0, len(b)-200):], []byte(tail)); i >= 0 {
 		t.Fatal("this is a copy already")
 	}
-	if err := os.WriteFile(to, append(b, tail+role...), 0o700); err != nil {
+	// A program that another test starts just now would get this file with it, open to
+	// write, until it runs. Linux starts no file that somebody can write: "text file
+	// busy". With this lock no program begins until the file is closed.
+	syscall.ForkLock.RLock()
+	err = os.WriteFile(to, append(b, tail+role...), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -68,7 +75,7 @@ func roleOf(path string) string {
 }
 
 var quick = times{Look: 20 * time.Millisecond, Ask: 20 * time.Second, Lost: 3 * time.Second, Answer: 2 * time.Second, Link: 6 * time.Second, Relink: time.Second, Silent: 9 * time.Second,
-	Settle: 300 * time.Millisecond, Close: time.Second, End: 10 * time.Second, InUse: 2 * time.Second, Command: 20 * time.Second}
+	Settle: 300 * time.Millisecond, Close: time.Second, End: 10 * time.Second, Gone: time.Minute, InUse: 2 * time.Second, Command: 20 * time.Second}
 
 // cutAt makes the program end hard at that point: its name, or counted from 1.
 const cutAt = "WORKMATE_TEST_CUT"
@@ -148,6 +155,24 @@ func (f fake) write(dir string) {
 	whole(filepath.Join(dir, "server.json"), b)
 }
 
+// change is for all that read the server and write it again: a command that asks it, a
+// person on the page, an app that links. One at a time, or one writes over what another
+// changed meanwhile.
+func change(dir string, f func(*fake)) {
+	free, err := lock(filepath.Join(dir, "server.lock"))
+	for began := time.Now(); err != nil; free, err = lock(filepath.Join(dir, "server.lock")) {
+		if time.Since(began) > 20*time.Second {
+			panic(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer free()
+	var x fake
+	x.read(dir)
+	f(&x)
+	x.write(dir)
+}
+
 // whole writes a file in one step, so that nobody reads half of it. On Windows that
 // fails for a moment while somebody reads.
 func whole(path string, b []byte) {
@@ -171,9 +196,12 @@ func linked(dir string) string {
 	return string(b)
 }
 
-func reaches(dir string, args []string) int {
-	var f fake
-	f.read(dir)
+func reaches(dir string, args []string) (code int) {
+	change(dir, func(f *fake) { code = f.answers(dir, args) })
+	return code
+}
+
+func (f *fake) answers(dir string, args []string) int {
 	if f.Silent {
 		fmt.Fprintln(os.Stderr, "no such container")
 		return 1
@@ -194,7 +222,6 @@ func reaches(dir string, args []string) int {
 			f.Phase, f.Whose, f.Run = wire.UpdateReady, f.Next, "run of "+f.Next
 		}
 	}
-	defer func() { f.write(dir) }()
 	x := server.UpdateState{Computer: nameOf(f.Whose), ComputerID: f.Whose, Run: f.Run, Linked: run != "" || f.Whose != here, Server: f.Version, Apps: []server.UpdateApp{}}
 	for _, id := range f.Others {
 		x.Apps = append(x.Apps, server.UpdateApp{Name: nameOf(id), ID: id, Run: "run of " + id, Version: "old", Pauses: true})
@@ -275,10 +302,7 @@ func reaches(dir string, args []string) int {
 
 // renews is the command that replaces the server.
 func renews(dir, how string) int {
-	var f fake
-	f.read(dir)
-	f.Version, f.Silent, f.Far = how, how == "silent", how == "far"
-	f.write(dir)
+	change(dir, func(f *fake) { f.Version, f.Silent, f.Far = how, how == "silent", how == "far" })
 	if how == "fails" {
 		return 3
 	}
@@ -315,18 +339,16 @@ func standIn(role string) int {
 	case "far", "desk": // a person switches that off in its window, and nothing is in the history
 		goes = false
 		os.WriteFile(filepath.Join(dir, "config.json"), []byte(strings.Replace(mySettings, `"`+role+`":true,`, "", 1)), 0o600)
-	case "flash": // it links, and does not stay
-		time.AfterFunc(2*quick.Look, func() { os.Exit(1) })
 	}
 	run := fmt.Sprintf("%s-%d-%d", role, os.Getpid(), time.Now().UnixNano())
-	if role == "flash" { // so short that nobody can be sure to see it
-		var f fake
-		f.read(far)
-		f.Phase = wire.UpdateDone
-		f.write(far)
-	}
 	if goes {
 		whole(filepath.Join(far, "run"), []byte(run))
+	}
+	if role == "flash" { // it links, and is gone so soon that nobody can be sure to see it
+		// The real server has a link on disk before the app hears of it. So this ends
+		// only after that is written.
+		change(far, func(f *fake) { f.Phase = wire.UpdateDone })
+		time.AfterFunc(2*quick.Look, func() { os.Exit(1) })
 	}
 	for began := time.Now(); time.Since(began) < 3*time.Minute && is(far, ""); time.Sleep(20 * time.Millisecond) {
 		if now := time.Now(); goes && os.Chtimes(filepath.Join(far, "run"), now, now) != nil { // it is there, and stays as it is
@@ -680,6 +702,199 @@ func TestAnAppThatDoesNotClose(t *testing.T) {
 	p.check("new", outcomeNew)
 }
 
+// On a busy computer a look at what runs can take longer than the app may take to end.
+// It was ended then, and going back may not stop there with the new one in place.
+func TestAnAppThatIsGoneOnlyLater(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "mute")
+	c := exec.Command(p.fresh)
+	c.Env = p.env()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go c.Wait()
+	r := &runner{t: quick, dir: p.set, out: io.Discard, st: state{Place: p.fresh}}
+	r.t.End = time.Nanosecond
+	if err := r.endApp(); err != nil || !r.closed() {
+		t.Errorf("%v, closed: %v", err, r.closed())
+	}
+}
+
+// The time for a refusal counts from the first one in a row: one look that goes wrong
+// after a long wait is none, nor is a second start that is gone before it can be ended.
+func TestOneRefusalAfterALongWait(t *testing.T) {
+	t.Parallel()
+	r := &runner{t: quick, out: io.Discard}
+	r.t.Look, r.t.End = 5*time.Millisecond, 50*time.Millisecond
+	began, failed, again := time.Now(), false, false
+	r.looks = func() ([]int, error) {
+		switch long := time.Since(began); {
+		case long < 2*r.t.End:
+			return []int{1}, nil
+		case !failed:
+			failed = true
+			return nil, errors.New("no list")
+		case !again:
+			again = true
+			return []int{1, 2}, nil
+		case long < 4*r.t.End:
+			return []int{1}, nil
+		}
+		return nil, nil
+	}
+	r.ends = func(pid int) error {
+		if pid == 2 {
+			return errors.New("it is gone")
+		}
+		return nil
+	}
+	if err := r.endApp(); err != nil {
+		t.Error(err)
+	}
+	r.looks, r.ends = func() ([]int, error) { return []int{2}, nil }, func(int) error { return errors.New("no") }
+	if err := r.endApp(); err == nil { // that one is refused each time
+		t.Error("it waits for what never ends")
+	}
+}
+
+// resting is the program in this process, at the moment that the sessions rest and all
+// is laid ready. What it starts gets the environment of this process, so a test that
+// uses it is not beside others.
+func (p *place) resting() *runner {
+	p.t.Helper()
+	p.t.Setenv("WORKMATE_TEST_SERVER", p.at)
+	p.open()
+	r := p.runner()
+	if err := r.begin(context.Background()); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := r.ready(context.Background()); err != nil {
+		p.t.Fatal(err)
+	}
+	r.st.Step, r.st.App = stepApp, partBegun
+	if err := r.save(); err != nil {
+		p.t.Fatal(err)
+	}
+	return r
+}
+
+func (p *place) runner() *runner {
+	r := &runner{t: quick, dir: p.set, out: io.Discard}
+	r.o = options{reach: []string{p.self, "reach", p.at}, app: p.app, fresh: p.fresh, name: "pc", settings: p.set, moved: true}
+	r.reaches()
+	return r
+}
+
+// freeSoon lets go of a file a second after that is so. Until then nothing starts it.
+func freeSoon(free func(), ok func() bool) {
+	go func() {
+		for began := time.Now(); !ok() && time.Since(began) < 20*time.Second; {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(time.Second)
+		free()
+	}()
+}
+
+// No system starts a program that something has open to write. If that is so just after
+// the app was put in place, a good update may not go back for it.
+func TestTheNewAppStartsOnceItsFileIsFree(t *testing.T) {
+	p := newPlace(t, "new")
+	r := p.resting()
+	freeSoon(writes(t, p.app+newExt), func() bool { return !is(p.app+newExt, "") })
+	if err := r.renewApp(); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := runsFrom(p.app); len(list) != 1 || !strings.HasPrefix(linked(p.at), "new-") {
+		t.Errorf("%d apps run, linked %q: %v", len(list), linked(p.at), err)
+	}
+}
+
+// The same for the old one, or no Workmate runs at the end.
+func TestTheOldAppStartsOnceItsFileIsFree(t *testing.T) {
+	p := newPlace(t, "ends")
+	r := p.resting()
+	why := r.renewApp()
+	if why == nil {
+		t.Fatal("it works")
+	}
+	freeSoon(writes(t, p.app+oldExt), func() bool { return slices.Contains(p.server().Asked, "back") }) // that is just before it starts
+	if got := r.goBack(why.Error()); got != exitBack {
+		t.Errorf("%d", got)
+	}
+	p.check("old", outcomeBack)
+}
+
+// The old app was asked to close, and is only gone after the program gave up on that.
+// Somebody has to start it again then, and never while it still runs.
+func TestTheOldAppStartsAgainOnceItIsGone(t *testing.T) {
+	p := newPlace(t, "new")
+	os.WriteFile(filepath.Join(p.at, "deaf"), nil, 0o600)
+	r := p.resting()
+	was := linked(p.at)
+	r.t.Close, r.t.End = 50*time.Millisecond, 100*time.Millisecond
+	r.ends = func(int) error { return errors.New("the system does not let it") }
+	why := r.renewApp()
+	if why == nil {
+		t.Fatal("it was ended")
+	}
+	time.AfterFunc(3*time.Second, func() {
+		list, _ := runsFrom(p.app)
+		for _, pid := range list {
+			end(pid)
+		}
+	})
+	if got := r.goBack(why.Error()); got != exitBack {
+		t.Errorf("%d", got)
+	}
+	p.check("old", outcomeBack)
+	if linked(p.at) == was {
+		t.Error("it was not started again")
+	}
+}
+
+// If a person starts the app while the program tries, it does not start a second one.
+func TestThereAreNeverTwoApps(t *testing.T) {
+	p := newPlace(t, "new")
+	r := p.resting()
+	if gone, began, err := r.start(); gone != nil || began || err != nil {
+		t.Errorf("began %v: %v", began, err)
+	}
+	if list, err := runsFrom(p.app); len(list) != 1 {
+		t.Errorf("%d apps run: %v", len(list), err)
+	}
+}
+
+// The pages may not say that the old version is back while the new one is in place. The
+// next start goes on with it, and then they do.
+func TestThePagesHearWhatIsNotBack(t *testing.T) {
+	p := newPlace(t, "mute")
+	r := p.resting()
+	r.t.Link, r.t.End = 300*time.Millisecond, 100*time.Millisecond
+	why := r.renewApp()
+	if why == nil {
+		t.Fatal("it works")
+	}
+	r.ends = func(int) error { return errors.New("the system does not let it") }
+	if got := r.goBack(why.Error()); got != exitBack || roleOf(p.app) != "mute" {
+		t.Errorf("%d, the app is %q", got, roleOf(p.app))
+	}
+	if asked := p.server().Asked; !slices.Contains(asked, "unfinished") || slices.Contains(asked, "back") {
+		t.Errorf("the pages hear %q", asked)
+	}
+	if s := p.state(); s.Step != stepBack || s.Left == "" || s.Ended == 0 {
+		t.Errorf("%+v", s)
+	}
+	r = p.runner()
+	if err := r.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.repair(); got != exitBack || !slices.Contains(p.server().Asked, "back") {
+		t.Errorf("%d, the pages hear %q", got, p.server().Asked)
+	}
+	p.check("old", outcomeBack)
+}
+
 func TestAFullDiskTouchesNothing(t *testing.T) {
 	p := newPlace(t, "new")
 	p.open()
@@ -760,9 +975,7 @@ func TestApart(t *testing.T) {
 	if f.Phase != wire.UpdateGathering || slices.Contains(f.Asked, "wait") || slices.Contains(f.Asked, "stop") {
 		t.Errorf("it chose itself: %+v", f)
 	}
-	for f.Phase = wire.UpdateReady; p.server().Phase == wire.UpdateGathering; time.Sleep(5 * time.Millisecond) {
-		f.write(p.at) // as the page does; the other side can write over it
-	}
+	p.goesOn()
 	p.soon("it is done", func() bool { return p.state().Step == stepOver })
 	p.soon("nothing is left", func() bool { return !is(p.set, "before") })
 	p.check("new", outcomeNew)
@@ -1148,8 +1361,13 @@ func TestASessionCannotStartIt(t *testing.T) {
 		t.Cleanup(h.Close)
 		go h.Send(agent.Job{Session: "s", Message: "m", Folder: dir, Model: "x", Account: agent.Account{ID: "a", Kind: kind, Dir: dir, URL: "http://127.0.0.1:1"}}, "hello")
 		for _, name := range []string{"as it is", "cleared", "apart", "as the part apart", "to put it ready", "as the button"} {
-			p.soon(kind+" tries, "+name, func() bool { return is(dir, name) })
-			if b, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(b), "2 ") || !strings.Contains(string(b), "a session cannot") {
+			var b []byte // just after it got its name, Windows can still refuse to read it
+			p.soon(kind+" tries, "+name, func() (ok bool) {
+				var err error
+				b, err = os.ReadFile(filepath.Join(dir, name))
+				return err == nil
+			})
+			if !strings.HasPrefix(string(b), "2 ") || !strings.Contains(string(b), "a session cannot") {
 				t.Errorf("%s, %s: %s", kind, name, b)
 			}
 		}
@@ -1394,10 +1612,7 @@ func TestAVersionThatChangedIsNotPutThere(t *testing.T) {
 
 // goesOn is somebody who chooses on the page.
 func (p *place) goesOn() {
-	f := p.server()
-	for f.Phase = wire.UpdateReady; p.server().Phase == wire.UpdateGathering; time.Sleep(5 * time.Millisecond) {
-		f.write(p.at) // the other side can write over it
-	}
+	change(p.at, func(f *fake) { f.Phase = wire.UpdateReady })
 }
 
 // What a person puts ready while another version is put there is not lost.
