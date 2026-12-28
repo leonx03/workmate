@@ -705,7 +705,7 @@ The window of Workmate, the terminals that Workmate knows, the desktop of Window
 - Each use of the desktop has a number, and each wait for a person too. A Stop is for one use, and Go on and Skip are for one wait. So a word that comes late does nothing to what began after it, and twice is the same as once. A Skip for a step that a break called off does nothing more either: the task waits for **Go on**. A yes for longer from before a Stop ends with it, and so does a later use that began on that yes without a question.
 - A Stop that waits is not replaced by a Go on or Skip.
 - Who presses what, and where, is as before. **Take over** is sent once. So is all of it to an older app, which confirms nothing: there the page cannot tell that it did not arrive.
-- It is kept in the memory of the server only. If the server itself starts again before a Stop arrived, you have to press it once more.
+- The server keeps a Stop on disk too, in `stops.json`, until the app has it. So it also arrives after a new start of the server, and the page says until then that it did not. It goes away with its session or its computer. A Go on or Skip is only in memory, because that lets an agent do something: after a new start the page still shows that it waits, and you press it once more.
 - The ordinary Stop of a turn says it in the same way and with the same words. It is kept with the session, also when the server starts again, and goes with the next connection to the turn that it was for. The app confirms it before it ends the agent, so an agent that takes a while to end is no Stop that did not arrive. The words also go away when that turn ended by itself.
 - Without a task on the desktop the app can take 25 seconds to notice a silent line. The page says after three that the Stop did not arrive.
 
@@ -939,8 +939,10 @@ The sound starts from the message of the server and not from a timer, because ti
 
 - An agent gets 10 seconds to end its turn. If it does not, Workmate ends the agent; the conversation stays.
 - A message that is still on its way to the agent is taken back.
-- If the Stop did not arrive after three seconds, the page says so on top, in the words of a [Stop for the desktop](#the-desktop). That is only while the message that it is about did not end. How that ended stands under [the message](#a-message-that-was-not-carried-out), so never both of one message.
+- If the Stop did not arrive after three seconds, the page says so on top, in the words of a [Stop for the desktop](#the-desktop). That is only while the message that it is about did not end. If it is also about a message that was not sent, the page says that it is the Stop for what the agent is doing now. How that ended stands under [the message](#a-message-that-was-not-carried-out), so never both of one message.
 - The app first confirms a Stop, and then takes its message back or ends its turn. A Stop names its messages, and one that is sent again has a new name. So a Stop that comes late or twice does nothing to that one, or to a next message.
+- An agent can begin a turn by itself, because something in the background ended, while a message waits. One Stop ends both, once that message is with the agent. If it still waits before that, in the app or on the server, the first Stop takes it back and a second one ends the turn. If all that a Stop names is over, it leaves such a turn alone.
+- A message can reach Claude Code just when that begins a turn by itself. It then takes the message along in that turn, or begins with it afterwards. Newer versions say which, so the end of such a turn is not told as the end of the message, and Stop takes back a message that did not begin yet. With an older version the end can be told too early.
 - The end of a turn that was stopped reads **Stopped after …** with the time it took, and not **Done in …**.
 - What an agent notes for itself never shows, also not in conversations from before: it is left out when they are read, and stays on disk as it was.
 - If the computer knows of no work for the session, it says so, and the session is at rest.

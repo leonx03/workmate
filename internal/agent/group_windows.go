@@ -3,6 +3,7 @@ package agent
 import (
 	"log"
 	"os/exec"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -44,6 +45,9 @@ func (g *group) limit() (err error) {
 		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		limit.JobMemoryLimit = uintptr(most)
 	}
+	var pin runtime.Pinner // as in used
+	pin.Pin(&limit)
+	defer pin.Unpin()
 	if _, err := windows.SetInformationJobObject(g.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
 		return err
 	}
@@ -87,6 +91,9 @@ func (g *group) programs() (map[int]bool, bool) {
 		all, here uint32
 		ids       [4096]uintptr
 	}
+	var pin runtime.Pinner // as in used
+	pin.Pin(&list)
+	defer pin.Unpin()
 	if windows.QueryInformationJobObject(g.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil) != nil {
 		return nil, false
 	}
@@ -99,9 +106,14 @@ func (g *group) programs() (map[int]bool, bool) {
 
 func used(groups map[string]*group) map[string]uint64 {
 	out := map[string]uint64{}
+	// JobObjectMemoryUsageInformation
+	var m struct{ now, peak uint64 }
+	// Go does not see that Windows gets this address. On a stack that moves
+	// during the call, Windows would write to the old place and m stay 0.
+	var pin runtime.Pinner
+	pin.Pin(&m)
+	defer pin.Unpin()
 	for id, g := range groups {
-		// JobObjectMemoryUsageInformation
-		var m struct{ now, peak uint64 }
 		g.mu.Lock()
 		if g.job != 0 && windows.QueryInformationJobObject(g.job, 28, uintptr(unsafe.Pointer(&m)), uint32(unsafe.Sizeof(m)), nil) == nil {
 			out[id] = m.now

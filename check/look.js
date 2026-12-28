@@ -1868,7 +1868,7 @@ const states = {
   }},
   // One Stop can be about two: this one never left the server, and the one before it is with the app.
   'undone-beside-unheard': {...undone([...talk, ['user', {id: 'm0', text: 'Look at the order button first.'}], WISH, byPhone, ['done', {}]], {by: 'phone'}, d => { Object.assign(d.state.sessions[2], {state: 'running', unheard: true}) }), act: async p => {
-    const late = p.getByRole('status').filter({hasText: 'Stop did not arrive yet'}), now = more => p.evaluate(more => on.session({...rowOf('s3'), ...more}), more), says = () => undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit');
+    const late = p.getByRole('status').filter({hasText: 'desktop does not answer. The Stop for what the agent is doing now did not arrive yet, and goes on trying.'}), now = more => p.evaluate(more => on.session({...rowOf('s3'), ...more}), more), says = () => undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit');
     await late.waitFor(); await says(); await now({unheard: false}); await late.waitFor({state: 'detached'}); await says(); await now({undone: null}); await p.locator('.fell').waitFor({state: 'detached'});
     await now({unheard: true, undone: await p.evaluate(() => [{seq: ses.last - 2, end: ses.last, by: 'phone'}])}); await late.waitFor(); await says();
   }},
