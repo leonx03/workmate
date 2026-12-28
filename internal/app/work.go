@@ -116,6 +116,8 @@ type works struct {
 	pending underway
 	behind  bool            // the disk still has what is gone here
 	leaving map[string]bool // sessions that were deleted, as long as Workmate cleans up after them
+	offs    int             // how often the use from sessions was switched off
+	asked   map[string]int  // by session, how often that was when it last asked to leave its sandbox
 }
 
 // underway counts what is not done yet, as a WaitGroup does. But that panics if something
@@ -262,6 +264,7 @@ func (w *works) drop(session string) {
 	delete(w.all, session)
 	delete(w.fresh, session)
 	delete(w.bring, session)
+	delete(w.asked, session)
 	if b, err := json.Marshal(w.all); err == nil {
 		store.WriteFile(w.path, b)
 	}
