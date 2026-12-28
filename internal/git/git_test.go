@@ -337,6 +337,187 @@ func TestWhereAPushGoes(t *testing.T) {
 	}
 }
 
+// Main, PushesTo and HasTag give only the answer, for the tests in which git
+// always has one.
+func Main(ctx context.Context, dir string) []string { return must(MainOf(ctx, dir, "origin")) }
+
+func HasTag(ctx context.Context, folder, tag string) bool { return must(IsTag(ctx, folder, tag)) }
+
+func PushesTo(ctx context.Context, dir string) (remote, branch string) {
+	remote, branch, err := PushOf(ctx, dir)
+	return remote, must(branch, err)
+}
+
+func must[T any](x T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return x
+}
+
+// If git gives an error or is stopped, that is no answer.
+func TestNotKnownIsNotNo(t *testing.T) {
+	r := repo(t)
+	in(t, r, "tag", "v1")
+	ask := func(when string, ctx context.Context, dir string) {
+		t.Helper()
+		for _, name := range []string{"v1", "main", "nothing"} {
+			if yes, err := IsTag(ctx, dir, name); err == nil || yes {
+				t.Errorf("%s: is %s a tag: %v %v", when, name, yes, err)
+			}
+			if yes, err := IsBranch(ctx, dir, name); err == nil || yes {
+				t.Errorf("%s: is %s a branch: %v %v", when, name, yes, err)
+			}
+		}
+		if got, err := BranchOf(ctx, dir); err == nil || got != "" {
+			t.Errorf("%s: it is on %q %v", when, got, err)
+		}
+		if got, err := MainOf(ctx, dir, "origin"); err == nil || got != nil {
+			t.Errorf("%s: the main branch is %q %v", when, got, err)
+		}
+		if remote, branch, err := PushOf(ctx, dir); err == nil || remote != "" || branch != "" {
+			t.Errorf("%s: it pushes to %q %q %v", when, remote, branch, err)
+		}
+	}
+	over, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	ask("no time left", over, r)
+	ask("no folder", t.Context(), filepath.Join(r, "gone"))
+	ask("no repository", t.Context(), t.TempDir())
+	if Outside(over, t.TempDir()) || Outside(t.Context(), r) || Outside(t.Context(), filepath.Join(r, "gone")) || !Outside(t.Context(), t.TempDir()) {
+		t.Error("what is in no repository")
+	}
+
+	// On Windows a git that was stopped ends with 1 too, as one that says no.
+	_, err := run(t.Context(), r, "rev-parse", "--quiet", "--verify", "refs/tags/nothing^{commit}")
+	if !no(t.Context(), err) || no(over, err) {
+		t.Errorf("without time left it is a no: %v", err)
+	}
+
+	// A tag does not have to be of a commit.
+	in(t, r, "tag", "tree", "HEAD^{tree}")
+	if yes, err := IsTag(t.Context(), r, "tree"); err != nil || !yes {
+		t.Errorf("a tag of a tree: %v %v", yes, err)
+	}
+
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	ask("the folder is of another person", t.Context(), r)
+	if Outside(t.Context(), r) {
+		t.Error("a repository that git refuses is one")
+	}
+}
+
+// With git 2.54 there is a question about hooks before each other one. If that
+// goes wrong, git was not asked, whatever the code was that it ended with.
+func TestAFaultAboutHooksIsNotNo(t *testing.T) {
+	r := repo(t)
+	path, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := path + info.ModTime().String()
+	was := onlyByName(t.Context(), path)
+	versions.Store(key, true)
+	t.Cleanup(func() { versions.Store(key, was) })
+	if yes, err := IsTag(t.Context(), r, "nothing"); yes || err != nil {
+		t.Errorf("without a fault: %v %v", yes, err)
+	}
+	t.Setenv("GIT_TRACE", "1") // so it says something, and ends with 1 as there are no hooks
+	if yes, err := IsTag(t.Context(), r, "nothing"); yes || err == nil {
+		t.Errorf("a tag: %v %v", yes, err)
+	}
+	if yes, err := IsBranch(t.Context(), r, "nothing"); yes || err == nil {
+		t.Errorf("a branch: %v %v", yes, err)
+	}
+	if got, err := BranchOf(t.Context(), r); got != "" || err == nil {
+		t.Errorf("it is on %q %v", got, err)
+	}
+	if got, err := MainOf(t.Context(), r, "origin"); got != nil || err == nil {
+		t.Errorf("the main branch is %q %v", got, err)
+	}
+	if remote, branch, err := PushOf(t.Context(), r); remote != "" || branch != "" || err == nil {
+		t.Errorf("it pushes to %q %q %v", remote, branch, err)
+	}
+	if Outside(t.Context(), t.TempDir()) {
+		t.Error("it is not known whether that is in a repository")
+	}
+}
+
+// A name counts also if what it stands for is not on this computer: nothing is
+// fetched for a question, but git can do that for the push itself.
+func TestANameWithoutItsCommitIsThere(t *testing.T) {
+	r := repo(t)
+	lone := in(t, r, "commit-tree", "-m", "lone", "HEAD^{tree}")
+	in(t, r, "tag", "light", lone)
+	in(t, r, "tag", "-a", "-m", "x", "full", "HEAD")
+	in(t, r, "branch", "lone", lone)
+	for _, id := range []string{lone, in(t, r, "rev-parse", "refs/tags/full")} {
+		if err := os.Remove(filepath.Join(r, ".git", "objects", id[:2], id[2:])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"light", "full"} {
+		if yes, err := IsTag(t.Context(), r, name); !yes || err != nil {
+			t.Errorf("the tag %s: %v %v", name, yes, err)
+		}
+	}
+	if yes, err := IsBranch(t.Context(), r, "lone"); !yes || err != nil {
+		t.Errorf("the branch: %v %v", yes, err)
+	}
+}
+
+func TestTheMainBranchOfEachRemote(t *testing.T) {
+	r := repo(t)
+	check := func(when, remote string, want ...string) {
+		t.Helper()
+		got, err := MainOf(t.Context(), r, remote)
+		if (err == nil) != (want != nil) || !slices.Equal(got, want) {
+			t.Errorf("%s: %q %v, want %q", when, got, err, want)
+		}
+	}
+	at := func(name string) { t.Helper(); in(t, r, "update-ref", "refs/remotes/"+name, "HEAD") }
+	head := func(remote, to string) {
+		t.Helper()
+		in(t, r, "symbolic-ref", "refs/remotes/"+remote+"/HEAD", to)
+	}
+	check("nothing is known here", "fork", "main", "master")
+	at("fork/trunk")
+	check("only another branch is known", "fork")
+	check("that is about the other remote", "origin", "main", "master")
+	at("fork/master")
+	check("a usual one is among them", "fork", "main", "master")
+	head("fork", "refs/remotes/fork/trunk")
+	check("each its own", "fork", "main", "master", "trunk")
+	at("origin/next")
+	check("origin counts too", "fork")
+	head("origin", "refs/remotes/origin/next")
+	check("each its own", "fork", "next", "trunk")
+	for _, address := range []string{"https://example.com/me/shop.git", "git@example.com:me/shop.git", "../other", "/srv/shop.git", `C:\shop`, "C:/shop", "~/shop.git", "."} {
+		check(address, address, "next", "main", "master")
+	}
+
+	// With a branch or a tag of the same name git makes the short name longer.
+	in(t, r, "branch", "origin/next")
+	in(t, r, "tag", "origin/next")
+	check("in full", "origin", "next")
+	in(t, r, "config", "push.default", "upstream")
+	in(t, r, "remote", "add", "origin", "https://example.com/me/shop.git")
+	in(t, r, "config", "branch.main.remote", "origin")
+	in(t, r, "config", "branch.main.merge", "refs/heads/next")
+	if remote, branch, err := PushOf(t.Context(), r); remote != "origin" || branch != "next" || err != nil {
+		t.Errorf("it pushes to %q %q %v", remote, branch, err)
+	}
+
+	head("origin", "refs/heads/main")
+	check("it names no branch of the remote", "origin")
+}
+
 func TestTokenOfGit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the settings of the person are elsewhere there")
