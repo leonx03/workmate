@@ -9,14 +9,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
@@ -140,6 +143,82 @@ func TestWhereTheWorkIsAtAStart(t *testing.T) {
 				t.Errorf("%s, %s: on disk %q", x.what, when, got)
 			}
 		}
+	}
+}
+
+// diskAway makes a link to a folder that is not there, as after a disk was taken out.
+func diskAway(t *testing.T, link string) (back func()) {
+	t.Helper()
+	there := filepath.Join(t.TempDir(), "disk", "kept")
+	if os.MkdirAll(there, 0o700) != nil || os.Symlink(there, link) != nil {
+		if runtime.GOOS != "windows" || exec.Command("cmd", "/c", "mklink", "/J", link, there).Run() != nil {
+			t.Skip("no links here")
+		}
+	}
+	os.RemoveAll(filepath.Dir(there))
+	return func() { os.MkdirAll(there, 0o700) }
+}
+
+// If nobody can tell whether there is work here, nothing else is chosen, and the window
+// says what is wrong. Else the work is out of sight for good.
+func TestTheDataIsOnADiskThatIsAway(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "config.json"), []byte(oldSettings), 0o600) // an older version dropped the choice
+	back := diskAway(t, filepath.Join(dir, "server"))
+	a := aloneIn(t, dir, Options{Ask: true})
+	if got := a.Config().Home; got != HomeHere {
+		t.Fatalf("it is %q", got)
+	}
+	goes(t, a)
+	want := "Workmate cannot read what it keeps on this computer (server). Nothing was changed. Settings says where it is."
+	eventually(t, "it says what is wrong", func() bool { p := a.LinkProblem(); return p != nil && p.Text == want })
+	if a.Config().Home != HomeHere {
+		t.Error("it chose something else")
+	}
+	back()
+	eventually(t, "it goes on once the disk is back", func() bool { return a.LinkState() == Linked })
+}
+
+func TestAnEmptyFolderIsNoWork(t *testing.T) {
+	for what, make := range map[string]func(path string) error{
+		"an empty folder": func(path string) error { return os.Mkdir(path, 0o700) },
+		"a file":          func(path string) error { return os.WriteFile(path, []byte("x"), 0o600) },
+	} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "config.json"), []byte(oldSettings), 0o600)
+		if err := make(filepath.Join(dir, "server")); err != nil {
+			t.Fatal(err)
+		}
+		if got := aloneIn(t, dir, Options{Ask: true}).Config().Home; got != HomeServer {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+}
+
+// A computer with a server started before there was a choice to save, also with a full
+// disk. So it still does.
+func TestTheChoiceCannotBeSaved(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	os.WriteFile(config, []byte(oldSettings), 0o600)
+	for _, name := range []string{"outbox.jsonl", "workmate.log"} {
+		os.WriteFile(filepath.Join(dir, name), nil, 0o600)
+	}
+	shut, mode := dir, os.FileMode(0o500)
+	if runtime.GOOS == "windows" {
+		shut, mode = config, 0o400
+	}
+	os.Chmod(shut, mode)
+	defer os.Chmod(shut, 0o700)
+	if store.WriteFile(config, []byte(oldSettings)) == nil {
+		t.Skip("this user can write everywhere")
+	}
+	a := aloneIn(t, dir, Options{Ask: true})
+	if a.Config().Home != HomeServer || a.Config().Server != "box" {
+		t.Errorf("it is %q with %q", a.Config().Home, a.Config().Server)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "workmate.log")); strings.Count(string(b), "the settings could not be saved") != 1 {
+		t.Errorf("the log says %q", b)
 	}
 }
 
@@ -457,6 +536,7 @@ func TestWhatIsWrongWithTheData(t *testing.T) {
 		}
 		return fills{h, &fullNow}, nil
 	}
+	a.outbox.add("s", wire.Event{Kind: wire.Text, Text: "from before a crash"}) // it waits, and cannot get rid of it
 	goes(t, a)
 	says := func(text string) {
 		t.Helper()
@@ -464,6 +544,12 @@ func TestWhatIsWrongWithTheData(t *testing.T) {
 			p := a.LinkProblem()
 			return p != nil && p.Text == text
 		})
+		for range 30 { // and nothing else in turn
+			if p := a.LinkProblem(); p != nil && p.Text != text {
+				t.Fatalf("it says %q too", p.Text)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	linked := func() {
 		t.Helper()

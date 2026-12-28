@@ -80,13 +80,28 @@ func (a *App) home() string {
 		}
 		return HomeServer
 	}
-	if _, err := os.Stat(filepath.Join(a.dataDir(), "sessions")); err == nil {
+	if a.hasData() {
 		return HomeHere
 	}
 	if a.cfg.Key == "" && a.opt.Ask {
 		return HomeAsk
 	}
 	return HomeServer
+}
+
+// hasData reports whether there is work in the data folder. If that is there and cannot
+// be followed or read, such as a link to a disk that is not connected, nobody knows. Then
+// it counts as work, so that the window says what is wrong and nothing else is chosen.
+func (a *App) hasData() bool {
+	_, err := os.Stat(filepath.Join(a.dataDir(), "sessions"))
+	if err == nil {
+		return true
+	}
+	if st, err := os.Lstat(a.dataDir()); err != nil || st.Mode().IsRegular() {
+		return false
+	}
+	_, unread := os.ReadDir(a.dataDir())
+	return unread != nil || !errors.Is(err, os.ErrNotExist)
 }
 
 // host is the name by which this app asks its server.
