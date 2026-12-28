@@ -37,6 +37,9 @@ func (a *App) setLink(s string) {
 		a.down = time.Now()
 	}
 	a.mu.Unlock()
+	if was == Linked && s != Linked {
+		a.deskLost()
+	}
 	if was != s {
 		a.journal.write(map[string]string{Connecting: "link down", Waiting: "waits for approval", Linked: "link up"}[s])
 	}

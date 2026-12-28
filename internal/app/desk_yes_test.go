@@ -210,14 +210,26 @@ func calls(t *testing.T, pace time.Duration, do func(context.Context, *carded, *
 	t.Helper()
 	looksFast(t, pace)
 	c := &carded{front: notesOpen, yes: make(chan bool, 1)}
+	c.drive = newCard(c)
+	task, ctx, stop := c.begins(t, c, c.drive)
+	out := make(chan agent.Reply, 1)
+	go func() {
+		task.call.Lock()
+		defer task.call.Unlock()
+		err, before := do(ctx, c, task)
+		out <- c.app.halted(ctx, task, c.drive, err, before)
+	}()
+	return c, out, stop
+}
+
+// begins makes an app with a task on a desktop, that has this driver already.
+func (c *carded) begins(t *testing.T, on Desk, d DeskDriver) (*task, context.Context, context.CancelFunc) {
 	a := &App{link: Linked, outbox: &outbox{}}
-	c.app, a.opt.Desk, a.opt.Agent = a, c, &agent.Host{}
+	c.app, a.opt.Desk, a.opt.Agent = a, on, &agent.Host{}
 	a.desks.quit = make(chan struct{})
 	a.desks.views = map[string]*view{"s": {sending: true}} // so nothing goes to a server
-	d := newCard(c)
-	c.drive = d
 	ctx, stop := context.WithCancel(t.Context())
-	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}), shut: make(chan struct{}), timer: time.NewTimer(time.Hour),
+	task := &task{session: "s", program: notesOpen.Program, until: time.Now().Add(time.Hour), sure: time.Now(), window: notesOpen, way: asIs, poke: make(chan string, 1), done: make(chan struct{}), shut: make(chan struct{}), timer: time.NewTimer(time.Hour),
 		driver: d, turn: ctx, stop: stop, shown: desk.Picture{JPEG: []byte("x"), Width: 10, Height: 10, Bounds: desk.Rect{Width: 10, Height: 10}}}
 	a.desks.task = task
 	a.desks.run.Lock() // as who starts a driver does
@@ -225,14 +237,7 @@ func calls(t *testing.T, pace time.Duration, do func(context.Context, *carded, *
 	a.cfg = Config{Desk: true, Accounts: []agent.Account{{ID: "c", Kind: wire.Claude}},
 		Folders: []wire.Folder{{Path: "/shop", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.Yes, Desk: wire.Asks}}}}}
 	a.works.all = map[string]*work{"s": {Folder: "/shop", Account: "c", Place: wire.Direct}}
-	out := make(chan agent.Reply, 1)
-	go func() {
-		task.call.Lock()
-		defer task.call.Unlock()
-		err, before := do(ctx, c, task)
-		out <- a.halted(ctx, task, d, err, before)
-	}()
-	return c, out, stop
+	return task, ctx, stop
 }
 
 func soon(t *testing.T, what string, is func() bool) {
@@ -289,7 +294,7 @@ func (c *carded) now() wire.Desktop {
 	return d.views["s"].now
 }
 
-func (c *carded) links(to string) { c.app.mu.Lock(); defer c.app.mu.Unlock(); c.app.link = to }
+func (c *carded) links(to string) { c.app.setLink(cmp.Or(to, Connecting)) }
 
 func modelHears(t *testing.T, out chan agent.Reply) string {
 	t.Helper()
@@ -637,8 +642,8 @@ func approvedText(t *testing.T, tells error) (*carded, chan agent.Reply) {
 	return c, out
 }
 
-// TestATextGoesOnByItselfAfterABreak: there was no pause any more, so none begins.
-func TestATextGoesOnByItselfAfterABreak(t *testing.T) {
+// TestAnApprovedTextWaitsAfterABreak: it was being typed, so a person lets the task go on.
+func TestAnApprovedTextWaitsAfterABreak(t *testing.T) {
 	c, out := approvedText(t, nil)
 	c.links("")
 	soon(t, "it ends", func() (yes bool) { c.set(func() { yes = c.ends == 1 }); return })
@@ -647,7 +652,7 @@ func TestATextGoesOnByItselfAfterABreak(t *testing.T) {
 		t.Errorf("during the break: %d replies, %d letters", len(out), c.typed())
 	}
 	c.links(Linked)
-	if text := modelHears(t, out); !strings.Contains(text, "so the last step was called off") || !strings.Contains(text, partThere) || strings.Contains(text, "let it go on") {
+	if text := c.goesOn(t, out); !strings.Contains(text, "so the last step was called off") || !strings.Contains(text, partThere) || !strings.Contains(text, "let it go on") {
 		t.Errorf("the model hears: %s", text)
 	}
 }
