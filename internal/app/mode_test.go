@@ -387,6 +387,56 @@ func TestAlwaysCountsForTheProject(t *testing.T) {
 	check("for another session", wire.Asks, "copy")
 }
 
+// A question names the project of the merge or the push itself, and Always counts
+// only for that one, however the command names it.
+func TestEachProjectOfACommand(t *testing.T) {
+	a, dir := hasAll(t)
+	site := project(t, "me/site", filepath.Dir(dir), "site")
+	a.LinkFolder(site)
+	let(t, a, all(site, "o")...)
+	to, back := filepath.ToSlash(site), filepath.ToSlash(filepath.Join(dir, ".workmate", "one"))
+	const text = "https://github.com/me/site/pull/3"
+	asks := func(when, session, command string, want ...string) {
+		t.Helper()
+		act := agent.Action{What: wire.Run, Command: command, Now: begins(a, session)}
+		if got := a.decide(session, act); got != wire.Asks {
+			t.Errorf("%s: %s: %s", when, got, command)
+		} else if got := a.kindsOf(session, act); !slices.Equal(got, want) {
+			t.Errorf("%s: it offers %q, want %q: %s", when, got, want, command)
+		}
+	}
+	goes := func(when, session, command string) {
+		t.Helper()
+		if got := runIn(a, session, command); got != wire.Yes {
+			t.Errorf("%s: %s: %s", when, got, command)
+		}
+	}
+	for _, c := range []string{"gh pr merge 3 --body " + text, "gh pr merge 3 -R me/shop -t " + text, "gh pr merge https://github.com/me/shop/pull/3 -b " + text, "gh pr merge 3 -sR me/shop", "(cd " + to + " && git status); gh pr merge 3"} {
+		asks("a merge", "here", c, "land me/shop")
+	}
+	asks("two merges", "here", "gh pr merge 3; cd "+to+"; gh pr merge 3", "land me/shop", "land me/site")
+	asks("in a loop", "here", "for r in shop site; do gh pr merge 3 -R me/$r; done", "land me/shop", "land me/site")
+	asks("the branch of another", "copy", "git switch -c y && git -C "+to+" push", "land me/site")
+	asks("the branch of another", "here", "git -C "+to+" switch -c y && git push", "land me/shop")
+	asks("back again", "here", "cd "+to+" && git switch -c y && git push && cd "+filepath.ToSlash(dir)+" && git push", "land me/shop")
+	asks("each in turn", "copy", "for r in "+to+" "+back+"; do git -C $r push; done", "land me/site")
+	// These asked because of the branch of the other one.
+	goes("the main branch of another", "copy", "git -C "+to+" switch main && git push")
+	goes("back again", "copy", "cd "+to+" && git switch main && cd "+back+" && git push")
+	goes("in a shell of its own", "copy", "(cd "+to+" && git status); git push")
+
+	let(t, a, wire.Change{Folder: dir, What: wire.Always, Allow: "land me/site", To: wire.Yes})
+	goes("after always", "here", "gh pr merge 3 -R me/site")
+	goes("after always", "here", "gh pr merge "+text)
+	for _, c := range []string{"gh pr merge 3 -b " + text, "gh pr merge 3 -R me/shop -b " + text, "gh pr merge 3 -R me/shop -t '-R me/site'"} {
+		asks("after always for the other", "here", c, "land me/shop")
+	}
+	asks("after always for the other", "here", "gh pr merge 3 -R me/shop; gh pr merge 3 -R me/site", "land me/shop")
+	for _, c := range []string{"gh pr merge 3 -R example.com/me/site", "gh pr merge https://example.com/me/site/pull/3", "gh pr merge " + text + " -R me/shop", "gh pr merge $(cat x) -R me/site"} {
+		asks("it cannot be told", "here", c)
+	}
+}
+
 func TestTheMainBranch(t *testing.T) {
 	a, dir := hasAll(t)
 	gitIn(t, dir, "branch", "x")

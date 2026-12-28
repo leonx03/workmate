@@ -2,6 +2,8 @@ package kinds
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -201,13 +203,23 @@ const many = 1000
 
 // Landings gives the merges and pushes in a command.
 func Landings(command string, w Where) (list []Landing) {
-	x := out(command, w)
+	x, seen := out(command, w), map[string]bool{}
 	for _, p := range x.all {
-		if g, ok := p.push(); ok {
-			list = append(list, g)
-		} else if g, ok := p.merge(x.vague); ok {
-			list = append(list, g)
+		g, ok := p.push()
+		if !ok {
+			g, ok = p.merge(x.vague)
 		}
+		if !ok {
+			continue
+		}
+		if len(g.On)+len(g.To) < 20 { // what is read more than once counts once
+			is := fmt.Sprintf("%#v", g)
+			if seen[is] {
+				continue
+			}
+			seen[is] = true
+		}
+		list = append(list, g)
 	}
 	return list
 }
@@ -224,32 +236,40 @@ func AtGitHub(command string, w Where) (dirs []string) {
 
 // git gives the command of git, its words, and the folder it is about.
 func (p program) git() (does string, args []string, dir string) {
-	dir = p.dir
+	does, args, dir, _ = p.repo()
+	return does, args, dir
+}
+
+// repo does that too, and says with lost that it can be about another repository
+// than the one there.
+func (p program) repo() (does string, args []string, dir string, lost bool) {
+	dir, lost = p.dir, p.lost || p.x.much
 	if p.name() != "git" {
-		return "", nil, dir
+		return "", nil, dir, lost
 	}
 	for args = p.words[1:]; len(args) > 0 && strings.HasPrefix(args[0], "-"); args = args[1:] {
+		lost = lost || strings.HasPrefix(args[0], "--git-dir") || strings.HasPrefix(args[0], "--work-tree")
 		if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace"}, args[0]) && len(args) > 1 {
 			if args[0] == "-C" {
-				dir = p.full(dir, args[1])
+				dir = p.to(dir, args[1])
 			}
 			args = args[1:]
 		}
 	}
 	if len(args) == 0 {
-		return "", nil, dir
+		return "", nil, dir, lost
 	}
-	return args[0], args[1:], dir
+	return args[0], args[1:], dir, lost
 }
 
 var letters = regexp.MustCompile(`^-[a-zA-Z]+$`)
 
 func (p program) push() (g Landing, ok bool) {
-	does, args, dir := p.git()
+	does, args, dir, lost := p.repo()
 	if does != "push" && does != "send-pack" || dry(args) {
 		return g, false
 	}
-	g = Landing{Dir: dir, On: p.on}
+	g = Landing{Dir: dir}
 	words, gone, given := []string{}, false, false
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -301,7 +321,7 @@ func (p program) push() (g Landing, ok bool) {
 			switch {
 			case strings.Contains(to, "$"):
 				g.Vague = true
-			case tag || version.MatchString(to) || slices.Contains(p.tags, to) || len(p.tags) > many:
+			case tag || version.MatchString(to) || len(p.tags) > many || p.tagged(dir, to):
 				g.tags = g.tags || !lost
 			case strings.Contains(to, "*"):
 				g.All = true
@@ -316,13 +336,59 @@ func (p program) push() (g Landing, ok bool) {
 	if g.Named = given; !given && !g.All {
 		g.To = []string{Now}
 	}
+	on, sure := p.went(dir)
+	if g.On = on; !sure && slices.Contains(g.To, Now) {
+		g.Vague = true
+	}
+	if lost { // then its project cannot be told either
+		g.Vague, g.Remote = true, "$"
+	}
 	return g, true
 }
 
+// went gives to which branches the command went before, in the copy of a
+// repository that a folder is in. It is not sure if one of them can be of another.
+func (p program) went(dir string) (on []Switch, sure bool) {
+	sure = true
+	for _, s := range p.on {
+		if s.id == p.id && s.base != p.dir { // this one began in another of the folders that it can be in
+			continue
+		}
+		copy, _ := p.x.same(spotted{dir, p.id}, s.spotted)
+		switch {
+		case copy == differs:
+		case copy == isSame && (s.sure || s.id == p.id):
+			on = append(on, s.Switch)
+			sure = sure || s.Made // what was before that does not count any more
+		default:
+			sure = false
+		}
+	}
+	return on, sure
+}
+
+// tagged reports whether the command can have made a tag in the repository that a
+// folder is in.
+func (p program) tagged(dir, name string) bool {
+	return slices.ContainsFunc(p.tags, func(t made) bool {
+		if t.name != name {
+			return false
+		}
+		_, repo := p.x.same(spotted{dir, p.id}, t.spotted)
+		return repo != differs
+	})
+}
+
 var (
-	inAPI     = regexp.MustCompile(`(?i)(?:^|/)repos/([\w.-]+/[\w.-]+)/`)
+	inAPI     = regexp.MustCompile(`(?i)(?:^|[^\w.-])repos/([\w.-]+/[\w.-]+)/`)
 	inAddress = regexp.MustCompile(`(?i)github\.com/([\w.-]+/[\w.-]+)/pull/`)
-	named     = regexp.MustCompile(`(?:^|/)([\w.-]+/[\w.-]+)$`)
+	// These are the whole of a word. Another host is another project.
+	ofAPI     = regexp.MustCompile(`(?i)^((?:https?://)?api\.github\.com/|/)?repos/([\w.-]+/[\w.-]+|\{owner\}/\{repo\})/[^\s%\\]*$`)
+	ofRequest = regexp.MustCompile(`(?i)^https?://github\.com/([\w.-]+/[\w.-]+)/pull/\d+(?:[/?#]\S*)?$`)
+	ofRepo    = regexp.MustCompile(`(?i)^(?:(?:https?://)?github\.com/)?([\w.-]+/[\w.-]+)$`)
+	numbered  = regexp.MustCompile(`^#?\d+$`)
+	ofBranch  = regexp.MustCompile(`^\w[\w./:#+-]*$`)
+	atMerge   = regexp.MustCompile("(?i)[^\\s\"'`(),]*/merge[^\\s\"'`(),]*")
 	// tellers only say or look for a text; what they say goes nowhere.
 	tellers = append(strings.Fields("git sed awk tee jq head tail less rm mv cp mkdir touch ls"), says...)
 	// talkers can ask a server for something. Only for those is an address to
@@ -355,24 +421,230 @@ func (p program) merge(vague bool) (g Landing, ok bool) {
 	if !ok {
 		return g, false
 	}
-	for i, a := range args {
-		if v, is := strings.CutPrefix(a, "--repo="); is {
-			g.Repo = v
-		} else if (a == "-R" || a == "--repo") && i+1 < len(args) {
-			g.Repo = args[i+1]
-		} else if m := inAddress.FindStringSubmatch(a); m != nil {
-			g.Repo = m[1]
-		} else if m := inAPI.FindStringSubmatch(a); m != nil {
-			g.Repo = m[1]
+	known := false
+	switch cmd := p.name(); {
+	case cmd == "gh":
+		g.Repo, known = ofGh(does, args)
+	case requests[cmd].valued != "":
+		g.Repo, known = ofRequests(cmd, args)
+	default:
+		g.Repo, known = ofText(strings.Join(p.words, " "))
+	}
+	g.Vague = vague || p.lost || p.x.much || !known
+	return g, true
+}
+
+// A manual names the options of a program: those that have a value, and those
+// that have none.
+type manual struct{ valued, plain string }
+
+const bodyOf = "-R --repo -b --body -F --body-file --attach "
+
+var (
+	// ghKnows is for what of gh can name a project. A word that stands here for an
+	// option says nothing about the project, and with an option that is not here
+	// it cannot be told.
+	ghKnows = map[string]manual{
+		"pr merge":   {bodyOf + "-A --author-email --match-head-commit -t --subject", "--admin --auto -d --delete-branch --disable-auto -m --merge -r --rebase -s --squash"},
+		"pr comment": {bodyOf, "--create-if-none --delete-last --edit-last -e --editor -w --web --yes"},
+		"pr review":  {bodyOf, "-a --approve -c --comment -r --request-changes"},
+		"pr edit":    {bodyOf + "--add-assignee --add-label --add-project --add-reviewer -B --base -m --milestone --remove-assignee --remove-label --remove-project --remove-reviewer -t --title", "--remove-milestone"},
+		"pr create":  {bodyOf + "-a --assignee -B --base -H --head -l --label -m --milestone -p --project --recover -r --reviewer -T --template -t --title", "-d --draft --dry-run -e --editor -f --fill --fill-first --fill-verbose --no-maintainer-edit -w --web"},
+		"pr list":    {"-R --repo --app -a --assignee -A --author -B --base -H --head -q --jq --json -l --label -L --limit -S --search -s --state -t --template", "-d --draft -w --web"},
+		"pr close":   {"-R --repo -c --comment", "-d --delete-branch"},
+		"api":        {"--cache -F --field -H --header --hostname --input -q --jq -X --method -p --preview -f --raw-field -t --template", "-i --include --paginate --silent --slurp --verbose"},
+	}
+	ofPower = manual{"--uri --method --headers --body --contenttype --token --authentication --outfile --useragent --timeoutsec", "--usebasicparsing"}
+	// requests are the programs of which each word that is no option is an address.
+	requests = map[string]manual{
+		"curl": {"--url -X --request -H --header -d --data --data-raw --data-binary --data-ascii --data-urlencode --json -u --user --oauth2-bearer -o --output -w --write-out -A --user-agent -m --max-time --connect-timeout --retry --retry-delay -F --form --form-string",
+			"-s --silent -S --show-error -f --fail --fail-with-body -L --location -i --include -v --verbose -k --insecure -g --globoff --compressed --http1.1 --http2"},
+		"invoke-restmethod": ofPower, "irm": ofPower, "invoke-webrequest": ofPower, "iwr": ofPower,
+	}
+)
+
+// read takes the words of a program apart: those that are no option, and the
+// values that each option got. It is not ok with an option that is not known.
+func (m manual) read(args []string) (words []string, set map[string][]string, ok bool) {
+	valued, plain := strings.Fields(m.valued), strings.Fields(m.plain)
+	set = map[string][]string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(words, args[i+1:]...), set, true
+		} else if !strings.HasPrefix(a, "-") {
+			words = append(words, a)
+			continue
+		}
+		name, value, given := strings.Cut(a, "=")
+		if !strings.HasPrefix(a, "--") { // letters, of which the last can have a value
+			for name, value, given = "", a[1:], false; value != "" && !given; {
+				if name, value = "-"+value[:1], value[1:]; slices.Contains(valued, name) {
+					given = value != ""
+					value = strings.TrimPrefix(value, "=")
+					break
+				} else if !slices.Contains(plain, name) {
+					return nil, nil, false
+				}
+				given = strings.HasPrefix(value, "=")
+			}
+		}
+		switch {
+		case slices.Contains(plain, name):
+		case !slices.Contains(valued, name):
+			return nil, nil, false
+		default:
+			if !given {
+				if i++; i == len(args) {
+					return nil, nil, false
+				}
+				value = args[i]
+			}
+			set[name] = append(set[name], value)
 		}
 	}
-	if m := named.FindStringSubmatch(g.Repo); m != nil {
-		g.Repo = m[1]
+	return words, set, true
+}
+
+// A choice keeps the one project that all words name. No name stands for the one
+// of the folder.
+type choice struct {
+	repo       string
+	some, many bool
+}
+
+func (c *choice) add(repo string) {
+	c.many = c.many || c.some && !strings.EqualFold(c.repo, repo)
+	if !c.some {
+		c.repo, c.some = repo, true
 	}
-	// Only gh pr goes by the folder where it runs.
-	here := len(does) > 0 && does[0] == "pr" || strings.Contains(text, "{owner}")
-	g.Vague = vague || strings.Contains(g.Repo, "$") || g.Repo == "" && !here
-	return g, true
+}
+
+func (c *choice) one() (repo string, known bool) {
+	if !c.some || c.many {
+		return "", false
+	}
+	return c.repo, true
+}
+
+// ofGh says at which project gh does something, or nothing if that is the one of
+// the folder where it runs. It is not known if the words do not tell.
+func ofGh(does, args []string) (repo string, known bool) {
+	if len(does) == 0 {
+		return "", false
+	}
+	what := does[:1]
+	if does[0] != "api" {
+		what = does[:min(2, len(does))]
+	}
+	knows, ok := ghKnows[strings.Join(what, " ")]
+	if !ok {
+		return "", false
+	}
+	words, set, ok := knows.read(args)
+	if !ok || len(words) < len(what) || !slices.Equal(words[:len(what)], what) {
+		return "", false
+	}
+	words = words[len(what):]
+	var to choice
+	if does[0] == "api" {
+		for _, host := range set["--hostname"] {
+			if !strings.EqualFold(host, "github.com") {
+				return "", false
+			}
+		}
+		if len(words) != 1 {
+			return "", false
+		}
+		m := ofAPI.FindStringSubmatch(words[0])
+		if m == nil || strings.Contains(words[0], "..") {
+			return "", false
+		} else if m[2][0] == '{' {
+			m[2] = ""
+		}
+		return m[2], true
+	}
+	for _, v := range append(set["-R"], set["--repo"]...) {
+		if strings.Contains(v, "$") {
+			return "$", false
+		}
+		m := ofRepo.FindStringSubmatch(v)
+		if m == nil {
+			return "", false
+		}
+		to.add(m[1])
+	}
+	if len(words) > 0 && (what[1] == "create" || what[1] == "list") {
+		return "", false
+	}
+	all := strings.Fields(strings.Join(words, " ")) // a value can have more of them
+	for _, w := range all {
+		if m := ofRequest.FindStringSubmatch(w); m != nil {
+			to.add(m[1])
+		} else if !numbered.MatchString(w) && (len(all) > 1 || !ofBranch.MatchString(w) || strings.Contains(w, "://") || strings.Contains(strings.ToLower(w), "/pull/")) {
+			return "", false
+		} else if len(set["-R"])+len(set["--repo"]) == 0 {
+			to.add("")
+		}
+	}
+	if !to.some {
+		to.add("")
+	}
+	return to.one()
+}
+
+// ofRequests does that for a program that asks a server something.
+func ofRequests(cmd string, args []string) (repo string, known bool) {
+	if cmd != "curl" { // the options of PowerShell
+		args = slices.Clone(args)
+		for i, a := range args {
+			if strings.HasPrefix(a, "-") {
+				name, value, given := strings.Cut(a, ":")
+				if args[i] = "-" + strings.ToLower(name); given {
+					args[i] += "=" + value
+				}
+			}
+		}
+	}
+	words, set, ok := requests[cmd].read(args)
+	if !ok {
+		return "", false
+	}
+	var to choice
+	for _, w := range slices.Concat(words, set["--url"], set["--uri"]) {
+		if !to.address(w) {
+			return "", false
+		}
+	}
+	return to.one()
+}
+
+// address adds the project of a whole address of the API.
+func (c *choice) address(s string) bool {
+	m := ofAPI.FindStringSubmatch(s)
+	if m == nil || len(m[1]) < 2 || m[2][0] == '{' || strings.Contains(s, "..") {
+		return false
+	}
+	c.add(m[2])
+	return true
+}
+
+// ofText does that for a program of which the words are not known. All of it has
+// to be about one project.
+func ofText(s string) (repo string, known bool) {
+	if strings.Contains(s, "$") || mutates.MatchString(s) || callsGh(s) {
+		return "", false
+	}
+	var to choice
+	for _, at := range atMerge.FindAllString(s, -1) {
+		if !to.address(at) {
+			return "", false
+		}
+	}
+	for _, m := range append(inAPI.FindAllStringSubmatch(s, -1), inAddress.FindAllStringSubmatch(s, -1)...) {
+		to.add(m[1])
+	}
+	return to.one()
 }
 
 // ---- The programs in a command ----
@@ -382,17 +654,47 @@ func (p program) merge(vague bool) (g Landing, ok bool) {
 type program struct {
 	words []string
 	dir   string
-	on    []Switch
-	tags  []string // that the command made before
-	at    *reader  // to work out a path
+	id    int  // of the spot where it runs
+	sure  bool // it can only be in that folder
+	lost  bool // it can be about something else than its words and its folder say
+	on    []went
+	tags  []made  // that the command made before
+	at    *reader // to work out a path
+	x     *outs
 }
 
-// full is where a path leads from a folder.
-func (p program) full(dir, to string) string {
-	if dir = p.at.full(dir, to); len(dir) > longest {
+// A spotted folder is a folder as it was known at a spot. One that cannot be known is only
+// the same as itself at the same spot.
+type spotted struct {
+	dir string
+	id  int
+}
+
+type went struct {
+	Switch
+	spotted
+	base string // the folder where the program ran
+	sure bool
+}
+
+type made struct {
+	name string
+	spotted
+}
+
+// to is where a path leads from a folder.
+func (p program) to(dir, to string) string {
+	if to == "$" || to == "-" {
 		return "$"
 	}
-	return dir
+	if rest, home := strings.CutPrefix(to, "~"); home && p.at.Home != "" && (rest == "" || rest[0] == '/' || rest[0] == '\\') {
+		dir, to = p.at.Home, "./"+rest
+	}
+	full := p.at.full(dir, to)
+	if len(full) > longest || dir == "$" && !filepath.IsAbs(full) && !strings.HasPrefix(full, `\`) {
+		return "$"
+	}
+	return full
 }
 
 func (p program) name() string {
@@ -409,10 +711,202 @@ func (p program) name() string {
 type outs struct {
 	all   []program
 	now   program // what counts for the next one
+	spot  spot    // where that one runs
+	spots int
 	also  map[string][]string
+	power bool
 	vague bool // the repository of gh is set in another way
+	lost  bool // the next command is not read as a whole
+	much  bool // there are more ways to go than are looked at, so no folder is sure
 	deep  int
 	spent int // on filling in what variables and aliases stand for
+
+	copies map[string]copied
+}
+
+// ---- Where a command is ----
+
+// A spot is where a command got to. If it depends on how things go, it can be in
+// more than one folder, and then what follows is judged in each of them.
+type spot struct {
+	dirs []string
+	id   int
+	dead bool  // the shell has ended
+	back *spot // where popd goes
+}
+
+// folders is how many of them are kept apart.
+const folders = 8
+
+// in goes to one of these folders.
+func (x *outs) in(s spot, dirs ...string) spot {
+	list := []string{}
+	for _, d := range dirs {
+		if !slices.Contains(list, d) {
+			list = append(list, d)
+		}
+	}
+	if len(list) > folders {
+		list = append(list[:folders], "$")
+	}
+	x.spots++
+	s.dirs, s.id = list, x.spots
+	return s
+}
+
+// either is where a command is that came by one of two ways.
+func (x *outs) either(a, b spot) spot {
+	if a.dead != b.dead {
+		if a.dead {
+			return b
+		}
+		return a
+	}
+	if a.back != b.back {
+		a.back = nil
+	}
+	if a.id == b.id || !slices.ContainsFunc(b.dirs, func(d string) bool { return !slices.Contains(a.dirs, d) }) && len(a.dirs) == len(b.dirs) && !unclear(a.dirs) {
+		return a
+	}
+	return x.in(a, slices.Concat(a.dirs, b.dirs)...)
+}
+
+func unclear(dirs []string) bool {
+	return len(dirs) > 1 || slices.ContainsFunc(dirs, func(d string) bool { return strings.Contains(d, "$") })
+}
+
+// child reads what another shell does: that one can go elsewhere, but this one
+// stays where it is.
+func (x *outs) child(command string, power bool) {
+	from := x.spot
+	x.read(command, power)
+	x.spot = from
+}
+
+var goes = strings.Fields("cd chdir pushd set-location sl push-location")
+
+// cd goes to another folder.
+func (x *outs) cd(p program, cmd string, args []string) {
+	words, lost, all := []string{}, p.lost, len(args)
+	for ; len(args) > 0; args = args[1:] {
+		a := strings.ToLower(args[0])
+		switch {
+		case a == "--" && !x.power:
+			words, args = append(words, args[1:]...), args[:1]
+		case x.power && a == "/d", x.power && (a == "-path" || a == "-literalpath" || a == "-passthru"), !x.power && (a == "-p" || a == "-l" || a == "-e"):
+		case x.power && (a == "-erroraction" || a == "-ea" || a == "-stackname") && len(args) > 1:
+			args = args[1:]
+		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
+			lost = true
+		default:
+			words = append(words, args[0])
+		}
+	}
+	from := x.spot
+	dirs := []string{}
+	switch {
+	case len(words) > 0:
+		for _, d := range from.dirs {
+			dirs = append(dirs, p.to(d, words[len(words)-1]))
+		}
+		lost = lost || len(words) > 1
+	case all > 0 || p.lost || strings.HasPrefix(cmd, "push"):
+		dirs, lost = from.dirs, true
+	case x.power: // that depends on which shell it is
+		dirs = append(dirs, from.dirs...)
+		fallthrough
+	default:
+		dirs = append(dirs, p.to("$", "~"))
+	}
+	if lost {
+		dirs = append(slices.Clone(dirs), "$")
+	}
+	x.spot = x.in(from, dirs...)
+	if strings.HasPrefix(cmd, "push") {
+		x.spot.back = &from
+	}
+}
+
+// popd goes back to where pushd was.
+func (x *outs) popd(sure bool) {
+	if to := x.spot.back; sure && to != nil {
+		dead := x.spot.dead
+		x.spot = *to
+		x.spot.dead = dead
+	} else {
+		x.spot = x.in(x.spot, append(slices.Clone(x.spot.dirs), "$")...)
+		x.spot.back = nil
+	}
+}
+
+// ---- Which repository a folder is in ----
+
+type copied struct {
+	git  os.FileInfo // the .git of it, or nothing if that is not known
+	last bool        // nothing else shares its tags
+}
+
+type likeness int
+
+const (
+	differs likeness = iota
+	canBe
+	isSame
+)
+
+// same reports whether two folders are in the same copy of a repository, and
+// whether they are in the same repository.
+func (x *outs) same(a, b spotted) (copy, repo likeness) {
+	if a.dir == b.dir && a.id >= 0 && (a.id == b.id || !strings.Contains(a.dir, "$")) {
+		return isSame, isSame
+	}
+	if a.id < 0 || b.id < 0 {
+		return canBe, canBe
+	}
+	one, two := x.copyOf(a.dir), x.copyOf(b.dir)
+	switch {
+	case one.git == nil || two.git == nil:
+		return canBe, canBe
+	case os.SameFile(one.git, two.git):
+		return isSame, isSame
+	case one.last && two.last:
+		return differs, differs
+	}
+	return differs, canBe
+}
+
+// copyOf looks on the disk in which copy a folder is, if there may be a look.
+func (x *outs) copyOf(dir string) (c copied) {
+	c, ok := x.copies[dir]
+	if ok || len(x.copies) >= 50 || x.now.at.Look == nil || strings.Contains(dir, "$") || !filepath.IsAbs(dir) || !x.now.at.Look(dir) {
+		return c
+	}
+	defer func() { x.copies[dir] = c }()
+	at, err := filepath.EvalSymlinks(dir)
+	if err != nil || !x.now.at.Look(at) {
+		return c
+	}
+	there := func(parts ...string) bool {
+		_, err := os.Lstat(filepath.Join(append([]string{at}, parts...)...))
+		return !os.IsNotExist(err)
+	}
+	for range 100 {
+		st, err := os.Lstat(filepath.Join(at, ".git"))
+		switch {
+		case err == nil && st.Mode().IsRegular():
+			return copied{git: st}
+		case err == nil && st.IsDir() && there(".git", "HEAD") && there(".git", "objects") && there(".git", "refs"):
+			return copied{git: st, last: true}
+		case !os.IsNotExist(err), there("HEAD") && there("objects"): // git can see that in another way
+			return c
+		}
+		up := filepath.Dir(at)
+		if up == at {
+			break
+		}
+		at = up
+	}
+	return c
 }
 
 // spend reports whether so much more can be filled in. Without an end to that, a
@@ -466,18 +960,32 @@ func here(m []string, words []string) string {
 }
 
 // at says where a command got to, for as far as that says which branch it is on.
-func (x *outs) at() string { return x.now.dir + "\n" + strconv.Itoa(len(x.now.on)) }
+func (x *outs) at() string {
+	at := strings.Join(x.spot.dirs, "\n") + "\n" + strconv.Itoa(len(x.now.on))
+	if unclear(x.spot.dirs) {
+		at += " " + strconv.Itoa(x.spot.id)
+	}
+	return at
+}
+
+// setsGit is a command that says in another way which repository git is about.
+var setsGit = regexp.MustCompile(`\bGIT_(?:DIR|WORK_TREE)["'}]?\s*=`)
 
 func out(command string, w Where) (x *outs) {
 	w.Inside = nil
-	x = &outs{now: program{dir: w.Dir, at: &reader{Where: w}}, also: map[string][]string{}}
+	x = &outs{spot: spot{dirs: []string{w.Dir}}, also: map[string][]string{}, copies: map[string]copied{}}
+	x.now = program{at: &reader{Where: w}, x: x}
 	defer func() { recover() }() // as in Of; what was found counts
-	x.vague = strings.Contains(command, "GH_REPO")
+	x.vague = strings.Contains(command, "GH_REPO") || strings.Contains(command, "GH_HOST")
+	x.now.lost = setsGit.MatchString(command)
 	x.read(command, w.Power)
 	return x
 }
 
 func (x *outs) read(command string, power bool) {
+	was := x.power
+	x.power = power
+	defer func() { x.power = was }()
 	if x.deep++; x.deep <= 4 {
 		var f *syntax.File
 		err := errDeep
@@ -506,7 +1014,11 @@ const nested = 10_000
 func (x *outs) shell(f *syntax.File, command string) {
 	_, values, _ := stepsShell(command)
 	filled := map[string]string{}
+	each, now := valuesOf(f, command), map[string]string{} // now is the one of those to fill in
 	fill := func(name string) (string, bool) {
+		if v, ok := now[name]; ok {
+			return v, !strings.ContainsAny(v, "$`(")
+		}
 		if name == "HOME" && values[name] == "" && x.now.at.Home != "" {
 			return filepath.ToSlash(x.now.at.Home), true
 		}
@@ -596,32 +1108,279 @@ func (x *outs) shell(f *syntax.File, command string) {
 		}
 		return nil
 	}
-	syntax.Walk(f, func(n syntax.Node) bool {
+	// add does what a call says, once for each value of a variable that says where
+	// it goes.
+	add := func(c *syntax.CallExpr) {
+		first := words(c.Args)
+		names := []string{}
+		if aims(first) {
+			for _, w := range c.Args {
+				syntax.Walk(w, func(n syntax.Node) bool {
+					if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil && !slices.Contains(names, p.Param.Value) && len(each[p.Param.Value]) > 1 {
+						names = append(names, p.Param.Value)
+					}
+					_, inner := n.(*syntax.CmdSubst)
+					return !inner
+				})
+			}
+		}
+		if len(names) == 0 {
+			x.add(first)
+			return
+		}
+		ways := 1
+		for _, name := range names {
+			ways = min(ways*len(each[name]), folders*folders+1)
+		}
+		from := x.spot
+		var end *spot
+		for way := range min(ways, folders*folders) {
+			for _, name := range names {
+				now[name] = each[name][way%len(each[name])]
+				way /= len(each[name])
+			}
+			x.spot, x.lost = from, ways > folders*folders
+			x.add(words(c.Args))
+			if to := x.spot; end == nil {
+				end = &to
+			} else {
+				to = x.either(*end, to)
+				end = &to
+			}
+		}
+		clear(now)
+		x.spot, x.lost = *end, false
+	}
+
+	// good is where a command is if the last one went well. A cd counts as one that
+	// does, except where the command says what to do if not.
+	var good spot
+	var visit func(n syntax.Node) bool
+	do := func(list []*syntax.Stmt) {
+		good = x.spot
+		for _, s := range list {
+			syntax.Walk(s, visit)
+		}
+	}
+	// again does what can run more than once, until there is no new folder.
+	again := func(what func()) {
+		for i := 0; ; i++ {
+			from := x.spot
+			what()
+			x.spot = x.either(from, x.spot)
+			if i == 2 || !slices.ContainsFunc(x.spot.dirs, func(d string) bool { return !slices.Contains(from.dirs, d) }) {
+				return
+			} else if !x.spend(len(command)) {
+				x.much = true
+				return
+			} else if i == 1 {
+				x.spot = x.in(x.spot, append(slices.Clone(x.spot.dirs), "$")...)
+			}
+		}
+	}
+	type function struct {
+		body *syntax.Stmt
+		seen []string // the folders that it was read in
+		on   int      // how many steps to another branch there were then
+		busy bool
+	}
+	functions := map[string]*function{}
+	visit = func(n syntax.Node) bool {
+		from := x.spot
 		switch n := n.(type) {
 		case *syntax.Stmt:
 			if isShell(call(n)) {
 				for _, r := range n.Redirs {
 					switch r.Op {
 					case syntax.Hdoc, syntax.DashHdoc:
-						x.read(text(r.Hdoc), false)
+						x.child(text(r.Hdoc), false)
 					case syntax.WordHdoc:
-						x.read(text(r.Word), false)
+						x.child(text(r.Word), false)
 					}
 				}
 			}
+			list := false
+			if n.Cmd != nil {
+				b, ok := n.Cmd.(*syntax.BinaryCmd)
+				list = ok && b.Op != syntax.Pipe && b.Op != syntax.PipeAll && !n.Negated
+				syntax.Walk(n.Cmd, visit)
+			}
+			went := good
+			for _, r := range n.Redirs {
+				syntax.Walk(r, visit)
+			}
+			if n.Background || n.Coprocess {
+				x.spot = from
+			}
+			if good = x.spot; list && !n.Background && !n.Coprocess {
+				good = went
+			}
+			return false
 		case *syntax.BinaryCmd:
 			if said := call(n.X); n.Op == syntax.Pipe && isShell(call(n.Y)) && len(said) > 1 && (said[0] == "echo" || said[0] == "printf") {
-				x.read(strings.Join(said[1:], " "), false)
+				x.child(strings.Join(said[1:], " "), false)
 			}
+			syntax.Walk(n.X, visit)
+			end, well := x.spot, good
+			switch n.Op {
+			case syntax.AndStmt:
+				x.spot = well
+				syntax.Walk(n.Y, visit)
+				well = good
+				x.spot = x.either(end, x.spot)
+				good = well
+			case syntax.OrStmt:
+				if said := call(n.X); len(said) > 0 && slices.Contains(goes, said[0]) {
+					x.spot = x.either(from, end)
+				}
+				syntax.Walk(n.Y, visit)
+				x.spot = x.either(well, x.spot)
+				good = x.spot
+			default: // both sides of a pipe can be in a shell of their own
+				x.spot = from
+				syntax.Walk(n.Y, visit)
+				x.spot = x.either(from, x.spot)
+			}
+			return false
+		case *syntax.Subshell:
+			do(n.Stmts)
+			x.spot = from
+			return false
+		case *syntax.CmdSubst:
+			do(n.Stmts)
+			x.spot = from
+			return false
+		case *syntax.ProcSubst:
+			do(n.Stmts)
+			x.spot = from
+			return false
+		case *syntax.IfClause:
+			do(n.Cond)
+			if len(n.Cond) == 0 { // the last else
+				do(n.Then)
+				return false
+			}
+			not := x.spot
+			x.spot = good
+			do(n.Then)
+			end := x.spot
+			if x.spot = not; n.Else != nil {
+				syntax.Walk(n.Else, visit)
+			}
+			x.spot = x.either(end, x.spot)
+			return false
+		case *syntax.WhileClause:
+			again(func() { do(n.Cond); do(n.Do) })
+			return false
+		case *syntax.ForClause:
+			syntax.Walk(n.Loop, visit)
+			again(func() { do(n.Do) })
+			return false
+		case *syntax.CaseClause:
+			syntax.Walk(n.Word, visit)
+			from, end := x.spot, x.spot
+			for _, item := range n.Items {
+				for _, w := range item.Patterns {
+					syntax.Walk(w, visit)
+				}
+				do(item.Stmts)
+				end = x.either(end, x.spot)
+				if x.spot = from; item.Op != syntax.Break { // the next one can follow on it
+					x.spot = end
+				}
+			}
+			x.spot = end
+			return false
+		case *syntax.FuncDecl:
+			syntax.Walk(n.Body, visit)
+			x.spot = x.either(from, x.spot)
+			if n.Name != nil {
+				functions[n.Name.Value] = &function{body: n.Body, seen: from.dirs, on: len(x.now.on)}
+			}
+			return false
 		case *syntax.Assign:
 			if n.Name != nil && len(values[n.Name.Value]) <= longest && branchNow.MatchString(values[n.Name.Value]) {
 				asked[n.Name.Value] = x.at()
 			}
 		case *syntax.CallExpr:
-			x.add(words(n.Args))
+			add(n)
+			if len(n.Args) == 0 {
+				break
+			}
+			// A function runs where it is called.
+			if g := functions[n.Args[0].Lit()]; g != nil && !g.busy && (g.on != len(x.now.on) || slices.ContainsFunc(x.spot.dirs, func(d string) bool { return !slices.Contains(g.seen, d) || strings.Contains(d, "$") })) {
+				if len(g.seen) > folders || !x.spend(len(command)) {
+					x.much = true
+					break
+				}
+				g.busy, g.seen, g.on = true, slices.Compact(slices.Sorted(slices.Values(slices.Concat(g.seen, x.spot.dirs)))), len(x.now.on)
+				syntax.Walk(g.body, visit)
+				x.spot = x.either(from, x.spot)
+				g.busy = false
+			}
+		}
+		return true
+	}
+	syntax.Walk(f, visit)
+}
+
+// aims reports whether these words can say in which folder or at which project a
+// command does something.
+func aims(words []string) bool {
+	return slices.ContainsFunc(words, func(s string) bool {
+		if len(s) > 200 {
+			return false
+		}
+		name := program{words: []string{s}}.name()
+		return slices.Contains(goes, name) || name == "gh" || requests[name].valued != "" || name == "git" && slices.ContainsFunc(words, func(s string) bool { return s == "-C" || strings.HasPrefix(s, "--git-dir") })
+	})
+}
+
+// valuesOf gives the values of each variable that gets more than one, with what
+// is known filled in.
+func valuesOf(f *syntax.File, command string) map[string][]string {
+	list := map[string][]string{}
+	set := func(name string, from, to syntax.Pos) {
+		a, b := int(from.Offset()), int(to.Offset())
+		if a > b || b > len(command) || len(list[name]) > folders*folders {
+			return
+		}
+		if v := strings.TrimSpace(strings.Trim(command[a:b], "\"'")); len(v) > longest {
+			list[name] = append(list[name], "$")
+		} else if !slices.Contains(list[name], v) {
+			list[name] = append(list[name], v)
+		}
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.Assign:
+			if n.Name != nil && n.Value == nil && n.Array == nil && !n.Naked && !slices.Contains(list[n.Name.Value], "") {
+				list[n.Name.Value] = append(list[n.Name.Value], "")
+			} else if n.Name != nil && n.Value != nil {
+				if set(n.Name.Value, n.Value.Pos(), n.Value.End()); n.Append {
+					list[n.Name.Value] = append(list[n.Name.Value], "$")
+				}
+			}
+		case *syntax.WordIter:
+			for _, w := range n.Items {
+				set(n.Name.Value, w.Pos(), w.End())
+			}
 		}
 		return true
 	})
+	for _, values := range list {
+		for i, v := range values {
+			if len(values) > 1 {
+				values[i] = filledIn.ReplaceAllStringFunc(v, func(m string) string {
+					if in := list[strings.TrimLeft(m, "${")]; len(in) == 1 && !strings.Contains(m, "{") && !strings.ContainsAny(in[0], "$`(") && len(in[0]) < 200 {
+						return in[0]
+					}
+					return m
+				})
+			}
+		}
+	}
+	return list
 }
 
 var escaped = regexp.MustCompile(`(?s)\\(.)`)
@@ -637,6 +1396,16 @@ func isShell(words []string) bool {
 func (x *outs) pieces(command string) {
 	command = folded.ReplaceAllString(strings.ReplaceAll(command, "\r\n", "\n"), " ")
 	values, asked, words, now, open := map[string]string{}, map[string]string{}, []string{}, built{x: x}, false
+	// What stands between braces does not always run. After that it can be in the
+	// folder of before too, and what is set there is not sure any more.
+	type block struct {
+		from, failed spot
+		chain, loop  bool
+		first        int
+		set          []string
+	}
+	in, blocks, unsure, mixed, loop := block{}, []block{}, map[string]bool{}, false, false
+	was := x.spot // before the last command
 	word := func() {
 		if open {
 			words = append(words, now.String())
@@ -648,6 +1417,10 @@ func (x *outs) pieces(command string) {
 		if len(words) > 2 && strings.HasPrefix(words[0], "$") && words[1] == "=" {
 			name, value := strings.ToLower(words[0][1:]), strings.Join(words[2:], " ")
 			delete(asked, name)
+			delete(unsure, name)
+			if in.set = append(in.set, name); mixed {
+				unsure[name] = true
+			}
 			if value == Now || len(value) <= longest && setNow.MatchString(value) {
 				asked[name], value = x.at(), here(append(setNow.FindStringSubmatch(value), "", "")[:2], nil)
 			} else if len(value) > longest {
@@ -657,15 +1430,79 @@ func (x *outs) pieces(command string) {
 			words = words[2:]
 		}
 		if len(words) > 0 && (len(words) > 1 || !strings.HasPrefix(words[0], "$")) {
+			was, x.lost = x.spot, mixed
 			x.add(words)
+			x.lost = false
 		}
-		words = nil
+		words, mixed = nil, false
+	}
+	// over is the end of commands with && or || between them.
+	over := func() {
+		if in.chain {
+			x.spot, in.chain = x.either(in.failed, x.spot), false
+		}
+	}
+	and := func(or bool) {
+		if in.chain {
+			in.failed = x.either(in.failed, x.spot)
+		} else {
+			in.failed, in.chain = x.spot, true
+		}
+		if or {
+			x.spot = x.either(was, x.spot)
+		}
+	}
+	deeper := 0 // in more of them than are kept apart
+	begin := func() {
+		if len(blocks) == many {
+			deeper++
+			return
+		}
+		blocks = append(blocks, in)
+		in = block{from: x.spot, first: len(x.all)}
+	}
+	leave := func() {
+		if over(); deeper > 0 {
+			deeper--
+			return
+		} else if len(blocks) == 0 {
+			return
+		}
+		if in.loop && x.spot.id != in.from.id { // the next time it begins where this one ended
+			dirs := append(slices.Clone(x.spot.dirs), "$")
+			for _, p := range x.all[in.first:] {
+				if p.id != in.from.id {
+					continue
+				}
+				for _, dir := range dirs {
+					if slices.Contains(in.from.dirs, dir) {
+						continue
+					} else if len(x.all) > many {
+						x.much = true
+						break
+					}
+					p.dir, p.sure = dir, false
+					x.all = append(x.all, p)
+				}
+			}
+		}
+		x.spot = x.either(in.from, x.spot)
+		set := in.set
+		in, blocks = blocks[len(blocks)-1], blocks[:len(blocks)-1]
+		for _, name := range set {
+			unsure[name] = true
+		}
+		if in.set = append(in.set, set...); len(in.set) > many {
+			slices.Sort(in.set)
+			in.set = slices.Compact(in.set)
+		}
 	}
 	// fill puts a text with variables in it in the word.
 	fill := func(s string) {
 		from := 0
 		for _, at := range uses.FindAllStringIndex(s, -1) {
 			name := strings.ToLower(s[at[0]+1 : at[1]])
+			mixed = mixed || unsure[name]
 			if v, ok := values[name]; ok {
 				if asked[name] != "" && asked[name] != x.at() {
 					v = "$" // it is on another branch by now
@@ -702,7 +1539,30 @@ func (x *outs) pieces(command string) {
 		case c == ' ' || c == '\t':
 			word()
 		case strings.IndexByte(";|&\n(){}", c) >= 0:
-			end()
+			if word(); c == '(' && len(words) > 0 { // that gives it more words
+				if mixed = true; len(words) == 2 && words[1] == "=" {
+					words = append(words, "$")
+				}
+			}
+			loop = loop || (c == '(' || c == '{') && len(words) > 0 && slices.Contains(loops, strings.ToLower(words[0]))
+			switch end(); c {
+			case '(':
+				begin()
+			case '{':
+				begin()
+				in.loop, loop = loop, false
+			case ')', '}':
+				leave()
+			case ';', '\n':
+				over()
+			case '&', '|':
+				if i+1 < len(command) && command[i+1] == c {
+					i++
+					and(c == '|')
+				} else if c == '&' {
+					over()
+				}
+			}
 		case c == '#' && !open:
 			for i+1 < len(command) && command[i+1] != '\n' {
 				i++
@@ -724,9 +1584,13 @@ func (x *outs) pieces(command string) {
 		}
 	}
 	end()
+	for over(); len(blocks)+deeper > 0; {
+		leave()
+	}
 }
 
 var (
+	loops  = strings.Fields("foreach foreach-object for while do %")
 	isSet  = regexp.MustCompile(`^\$\w+\s*=`)
 	isUsed = regexp.MustCompile(`^\$\w+`)
 )
@@ -752,7 +1616,8 @@ var (
 
 // add takes the words of one command, and finds the program in it.
 func (x *outs) add(words []string) {
-	for range 20 {
+	lost := x.lost
+	for i := range 20 {
 		for len(words) > 0 && ofItem.MatchString(words[0]) {
 			words = words[1:]
 		}
@@ -767,10 +1632,12 @@ func (x *outs) add(words []string) {
 			if !x.spend(size) {
 				to = []string{"$"}
 			}
-			words = append(slices.Clone(to), words[1:]...)
+			if words = append(slices.Clone(to), words[1:]...); len(words) == 0 {
+				return
+			}
 		}
 		p := x.now
-		p.words = words
+		p.words, p.lost = words, p.lost || lost
 		cmd, args := p.name(), words[1:]
 		skip := func(valued []string) {
 			for len(args) > 0 && (strings.HasPrefix(args[0], "-") || ofItem.MatchString(args[0])) {
@@ -784,6 +1651,10 @@ func (x *outs) add(words []string) {
 			if skip(valued); cmd == "timeout" && len(args) > 0 {
 				args = args[1:]
 			}
+			// xargs gives it more words, and the others can start it elsewhere.
+			lost = lost || cmd == "xargs" || slices.ContainsFunc(words[1:len(words)-len(args)], func(s string) bool {
+				return (cmd == "env" || cmd == "sudo") && (s == "-C" || s == "-D" || strings.HasPrefix(s, "--chdir")) || cmd == "wsl" && s == "--cd"
+			})
 			words = args
 			continue
 		}
@@ -803,7 +1674,7 @@ func (x *outs) add(words []string) {
 		case shells.MatchString(cmd):
 			for i, a := range args {
 				if letters.MatchString(a) && strings.HasSuffix(a, "c") && i+1 < len(args) {
-					x.read(args[i+1], false)
+					x.child(args[i+1], false)
 					return
 				}
 			}
@@ -823,11 +1694,11 @@ func (x *outs) add(words []string) {
 					args = args[1:]
 				}
 			}
-			x.read(strings.Join(args, " "), true)
+			x.child(strings.Join(args, " "), true)
 		case cmd == "cmd":
 			for i, a := range args {
 				if strings.EqualFold(a, "/c") || strings.EqualFold(a, "//c") {
-					x.read(strings.Join(args[i+1:], " "), true)
+					x.child(strings.Join(args[i+1:], " "), true)
 					return
 				}
 			}
@@ -844,17 +1715,13 @@ func (x *outs) add(words []string) {
 			}
 		case (cmd == "set-alias" || cmd == "new-alias" || cmd == "sal") && len(args) == 2:
 			x.also[args[0]] = args[1:]
-		case (cmd == "cd" || cmd == "pushd" || cmd == "set-location" || cmd == "sl" || cmd == "chdir" || cmd == "push-location") && len(args) > 0:
-			if to := args[len(args)-1]; to == "$" || to == "-" {
-				x.now.dir = "$"
-			} else if rest, home := strings.CutPrefix(to, "~"); home && p.at.Home != "" {
-				x.now.dir = p.full(p.at.Home, "./"+rest)
-			} else {
-				x.now.dir = p.full(p.dir, to)
-			}
+		case slices.Contains(goes, cmd):
+			x.cd(p, cmd, args)
+		case cmd == "popd" || cmd == "pop-location":
+			x.popd(len(args) == 0 && !p.lost)
 		default:
-			x.all = append(x.all, p)
-			x.follow(p)
+			x.run(p)
+			x.spot.dead = x.spot.dead || cmd == "exit" && i == 0
 		}
 		return
 	}
@@ -870,13 +1737,29 @@ func (x *outs) file(p program, args []string) {
 			break
 		}
 	}
-	x.all = append(x.all, p)
+	x.run(p)
+}
+
+// run keeps a program, in each folder that it can be in.
+func (x *outs) run(p program) {
+	for _, dir := range x.spot.dirs {
+		p.dir, p.id, p.sure = dir, x.spot.id, len(x.spot.dirs) == 1
+		x.all = append(x.all, p)
+	}
+	for _, dir := range x.spot.dirs {
+		p.dir = dir
+		x.follow(p)
+	}
 }
 
 // follow keeps to which branch git goes, and which tags it makes.
 func (x *outs) follow(p program) {
-	does, args, _ := p.git()
-	names, made := []string{}, false
+	does, args, dir, lost := p.repo()
+	at := spotted{dir, p.id}
+	if lost {
+		at = spotted{"$", -1}
+	}
+	names, create := []string{}, false
 	for _, a := range args {
 		switch {
 		case a == "--":
@@ -886,15 +1769,17 @@ func (x *outs) follow(p program) {
 		case !strings.HasPrefix(a, "-"):
 			names = append(names, a)
 		case strings.EqualFold(a, "-b") || strings.EqualFold(a, "-c") || a == "--create" || a == "--orphan":
-			made = true
+			create = true
 		}
 	}
 	switch {
 	case does == "tag":
 		if len(x.now.tags) <= many { // what an earlier program has of it stays
-			x.now.tags = append(x.now.tags, names[:min(len(names), many+1)]...)
+			for _, name := range names[:min(len(names), many+1)] {
+				x.now.tags = append(x.now.tags, made{name, at})
+			}
 		}
-	case (does == "checkout" || does == "switch") && len(names) > 0 && (made || len(names) == 1):
-		x.now.on = append(x.now.on, Switch{Name: names[0], Made: made || does == "switch"})
+	case (does == "checkout" || does == "switch") && len(names) > 0 && (create || len(names) == 1):
+		x.now.on = append(x.now.on, went{Switch{Name: names[0], Made: create || does == "switch"}, at, p.dir, p.sure})
 	}
 }
