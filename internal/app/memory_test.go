@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,6 +75,12 @@ func TestMain(m *testing.M) {
 
 func answersAsAgent() {
 	var hog []byte
+	model := "its usual one"
+	for _, x := range os.Args {
+		if name, ok := strings.CutPrefix(x, "--model="); ok {
+			model = name
+		}
+	}
 	packed := false // it made a summary, and Workmate did not hear the new size yet
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
@@ -84,11 +91,13 @@ func answersAsAgent() {
 			Message struct{ Content string }
 			Request struct {
 				Brief string `json:"appendSystemPrompt"`
+				Model string
 			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil {
 			continue
 		}
+		model = cmp.Or(m.Request.Model, model)
 		if packed && strings.HasPrefix(m.ID, "get_context_usage") {
 			packed = false
 			fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"totalTokens":2000,"rawMaxTokens":200000}}}`+"\n", m.ID)
@@ -151,6 +160,9 @@ func answersAsAgent() {
 			fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make install"}}]}}`)
 		case strings.Contains(text, "serve"): // it goes on after the turn
 			fmt.Println(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
+			fmt.Println(`{"type":"result"}`)
+		case strings.Contains(text, "which model"):
+			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"runs %s"}]}}`+"\n", model)
 			fmt.Println(`{"type":"result"}`)
 		case strings.Contains(text, "think"):
 		case strings.Contains(text, "slow"): // to end, also when it is asked to stop

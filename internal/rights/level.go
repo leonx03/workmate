@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -27,6 +28,24 @@ func Level(f *wire.Folder, account, model string) string {
 		return Least(use, wire.Asks)
 	}
 	return Least(use, wire.Yes)
+}
+
+// PerModel reports whether a folder has a setting for single models of an account.
+func PerModel(f *wire.Folder, account string) bool { return len(f.Models[account]) > 0 }
+
+// Unsure reports whether a model is not known, and can be one that never may work in
+// a folder.
+func Unsure(f *wire.Folder, account, model string) bool {
+	return model == "" && slices.Contains(slices.Collect(maps.Values(f.Models[account])), wire.No)
+}
+
+// Reach is Level for what an agent at work reaches. A model that is not known gets
+// nothing in a folder where one never may: a yes would let that one in too.
+func Reach(f *wire.Folder, account, model string) string {
+	if Unsure(f, account, model) {
+		return wire.No
+	}
+	return Level(f, account, model)
 }
 
 // Ever reports whether an account can work in a folder with any model.
