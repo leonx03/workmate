@@ -21,12 +21,13 @@ import (
 //	deaf    it never reads anything
 //	reads   it reads readsOnly bytes, says so, and stays without reading more
 //	leaves  it reads as much, and ends
+//	much    it says so many lines of that length, and ends
 //	parent  it starts another one that says so and stays, and stays too
 func started(t *testing.T, how string) (process, *bufio.Reader) {
 	t.Helper()
 	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS="+how)
-	p := process(newGroup(c, "test"))
+	p := made(c)
 	if err := p.start(); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,15 @@ func started(t *testing.T, how string) (process, *bufio.Reader) {
 	return p, bufio.NewReader(p)
 }
 
-const readsOnly = 100_000
+const (
+	readsOnly = 100_000
+	much      = 3000 // lines, together far more than a holder keeps
+	muchLine  = 10_000
+)
+
+// made makes the process of a command. Each test here also runs with one in the holder; see
+// TestEachProcessInTheHolder.
+var made = func(c *exec.Cmd) process { return newGroup(c, "test") }
 
 func playProcess(how string) {
 	switch how {
@@ -51,6 +60,12 @@ func playProcess(how string) {
 		}
 		fmt.Fprintln(os.Stderr, "the first of it", strings.Repeat("x", 5000), "the last of it")
 		os.Exit(3)
+	case "much":
+		line := []byte(strings.Repeat("x", muchLine-1) + "\n")
+		for range much {
+			os.Stdout.Write(line)
+		}
+		os.Exit(0)
 	case "parent":
 		c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
 		c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=child")
@@ -98,7 +113,7 @@ func TestAProcess(t *testing.T) {
 }
 
 func TestAProcessThatDoesNotStart(t *testing.T) {
-	p := newGroup(exec.Command(t.TempDir()+"/nothing"), "test")
+	p := made(exec.Command(t.TempDir() + "/nothing"))
 	if err := p.start(); err == nil || !strings.HasPrefix(err.Error(), "the agent did not start: ") {
 		t.Errorf("it says %v", err)
 	}
@@ -257,3 +272,45 @@ func TestMemoryOfEachKind(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+// tellsHandled is an agent that another program holds: it wants to hear what was handled.
+type tellsHandled struct {
+	elsewhere
+	io.Reader
+	upto []int64
+}
+
+func (x *tellsHandled) Read(b []byte) (int, error) { return x.Reader.Read(b) }
+func (x *tellsHandled) handled(upto int64)         { x.upto = append(x.upto, upto) }
+
+// The one that holds an agent hears of each line right after that was handled, and nothing
+// of what another app goes on with.
+func TestWhatWasHandledIsTold(t *testing.T) {
+	x := &tellsHandled{Reader: strings.NewReader("one\nthree\n\nrest")}
+	h := &Host{Emit: func(string, wire.Event) {}}
+	r := &run{host: h, session: "s", group: x, feed: &feed{to: x}, asks: map[string]question{}, gone: make(chan struct{})}
+	r.p, r.stdin = seesHandled{quick{}, func(line string) {
+		if want := map[string]int{"one": 0, "three": 1, "rest": 3}[line]; len(x.upto) != want {
+			t.Errorf("before %q was handled it heard %v", line, x.upto)
+		}
+	}}, r.feed
+	h.all = map[string]*run{"s": r}
+	r.read(x)
+	if fmt.Sprint(x.upto) != "[4 10 11 15]" {
+		t.Errorf("it heard %v", x.upto)
+	}
+
+	x = &tellsHandled{Reader: strings.NewReader("one\n")}
+	r.deaf = true
+	r.read(x)
+	if len(x.upto) > 0 {
+		t.Errorf("of what another app handles it heard %v", x.upto)
+	}
+}
+
+type seesHandled struct {
+	quick
+	sees func(line string)
+}
+
+func (s seesHandled) handle(line []byte, _ func(wire.Event)) { s.sees(string(line)) }
