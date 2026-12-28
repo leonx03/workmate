@@ -482,6 +482,20 @@ func TestACopyOfAKeptRepositoryStaysWithItsModels(t *testing.T) {
 		}
 	}
 
+	// A clone with open rules of its own does not open the kept folder that it is linked to.
+	if err := a.LinkFolder(filepath.Join(filepath.Dir(open), "site")); err != nil {
+		t.Fatal(err)
+	}
+	a.keep(func(c *Config) {
+		c.Folders = rights.Clone(c.Folders)
+		f := rights.Find(c.Folders, filepath.Join(filepath.Dir(open), "site"))
+		f.Who["c"], f.Models, f.Known = wire.Rule{Use: wire.Yes}, nil, nil
+	})
+	o := a.works.change("openopen1", func(w *work) { w.Model, w.Real = "small-1", "small-1" })
+	if err := may(a.rules(o), o); err == nil || !strings.Contains(err.Error(), "copy of me/site") {
+		t.Errorf("a clone with rules of its own in a kept folder: %v", err)
+	}
+
 	// A copy of what nobody keeps for some models goes on with any model that may work
 	// there, also one that asks first.
 	a.keep(func(c *Config) {

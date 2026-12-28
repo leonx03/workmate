@@ -847,6 +847,7 @@ func TestWhatArrivesAsOneChoiceOnlyNarrows(t *testing.T) {
 	any := func(list ...string) string { return list[r.IntN(len(list))] }
 	carry := func(from []wire.Folder, cuts []wire.Cut) []wire.Folder {
 		t.Helper()
+		a.choice = nil // of the time before
 		a.keep(func(c *Config) { c.Folders, c.Cut = from, nil })
 		for _, c := range cuts {
 			was := a.Config().Folders
@@ -883,13 +884,18 @@ func TestWhatArrivesAsOneChoiceOnlyNarrows(t *testing.T) {
 
 	// Something else in the middle: what was held counts first, and then that.
 	cuts := fromPhone(t, a, n+1, home, ids, map[string][]string{"a": {"big-1"}})
-	other := wire.Cut{N: cuts[1].N + 1, By: "tablet", Folder: rights.Name(start, home), What: wire.Direct, To: wire.No, More: 7}
-	list := append(slices.Clone(cuts[:2]), other)
+	half := cuts[:len(cuts)-1]
+	if rights.Same(start, carry(start, oneByOne(half))) {
+		t.Fatal("half of it changes nothing, so this proves nothing")
+	}
+	other := wire.Cut{N: cuts[len(cuts)-1].N, By: "tablet", Folder: rights.Name(start, home), What: wire.Direct, To: wire.No, More: 7}
+	list := append(slices.Clone(half), other)
 	if one, each := carry(start, list), carry(start, oneByOne(list)); !rights.Same(one, each) || rights.Find(one, home).Direct {
 		t.Errorf("in the middle:\n%+v\n%+v", one, each)
 	}
-	next := slices.Clone(cuts[:2]) // the rest of it never came, and another one begins
-	for _, c := range cuts {
+	a.keep(func(c *Config) { c.Folders = start })
+	next := slices.Clone(half) // the rest of it never came, and another one begins
+	for _, c := range fromPhone(t, a, n+1, home, ids, map[string][]string{"b": {"small-1"}}) {
 		c.N += 100
 		next = append(next, c)
 	}
