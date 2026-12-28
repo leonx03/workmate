@@ -26,7 +26,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       await p.locator('#log .u', {hasText: 'echo alone'}).first().waitFor();
       must(true, 'after a new start the conversation is there');
       p.on('dialog', d => d.accept());
-      await press('Archive or delete');
+      await press('Diagnostics, archive or delete');
       await p.getByRole('dialog').getByRole('button', {name: 'Delete', exact: true}).click();
       await p.waitForFunction(id => !state.sessions.some(s => s.id === id), id);
       must(true, 'the window deletes it');
