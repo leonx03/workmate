@@ -435,6 +435,17 @@ func TestEachProjectOfACommand(t *testing.T) {
 	for _, c := range []string{"gh pr merge 3 -R example.com/me/site", "gh pr merge https://example.com/me/site/pull/3", "gh pr merge " + text + " -R me/shop", "gh pr merge $(cat x) -R me/site"} {
 		asks("it cannot be told", "here", c)
 	}
+
+	// What may not have run does not count as done, whatever the last step says.
+	for _, c := range []string{"f() { pushd " + to + "; git pull || return 1; popd; }; f; git push", "pushd " + to + "; pushd ../gone; popd; gh pr merge 3", "sync() { git switch main; }; cd " + to + "; sync; git push", "cd \"$X/..\"; git push"} {
+		asks("it may not have run", "copy", c)
+	}
+	asks("it may not have run", "copy", "git switch main; ls x && git switch -c y; git -C "+to+" switch main; git push", "land me/shop")
+	for _, c := range []string{"function Sync { git switch main }; cd " + to + "; Sync; git push", "foreach ($i in 1, 2) { git switch main; cd " + to + " }; git push", "gh pr merge 3 --body \"see `\" -R me/site\"", "try { Push-Location " + to + "; git pull; Pop-Location } catch { }; git push"} {
+		if got := a.decide("copy", agent.Action{What: wire.Run, Command: c, Power: true, Now: begins(a, "copy")}); got != wire.Asks {
+			t.Errorf("it may not have run: %s: %s", got, c)
+		}
+	}
 }
 
 func TestTheMainBranch(t *testing.T) {
