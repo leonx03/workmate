@@ -179,14 +179,16 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          go generate ./cmd/workmate
           CGO_ENABLED=0 go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" -o bin/workmate.exe ./cmd/workmate
+          go run ./internal/packed/make bin/workmate.exe
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/workmate-update.exe ./cmd/workmate-update
           ls -l bin
           test "$(go version -m bin/workmate.exe | sed -n 's/.*-tags=//p' | tr -d '\r')" = "$(tr -d '\r' < cmd/workmate/tags)"
           test $(stat -c %s bin/workmate.exe) -lt 40000000
       - name: The program that holds agents
-        # Not in bin: nobody uses it yet. TestCost runs in the parts above too, and here its
-        # numbers show.
+        # The app carries it, packed: the step above looks at that. TestCost runs in the parts
+        # above too, and here its numbers show.
         shell: bash
         run: |
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$RUNNER_TEMP/workmate-holder.exe" ./cmd/workmate-holder
