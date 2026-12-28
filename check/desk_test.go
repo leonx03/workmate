@@ -48,6 +48,7 @@ func (o *oneProgram) did() int { o.mu.Lock(); defer o.mu.Unlock(); return len(o.
 type oneDriver struct {
 	o    *oneProgram
 	once sync.Once
+	kill sync.Once
 	gone chan struct{}
 }
 
@@ -59,8 +60,10 @@ func (d *oneDriver) Closer(ctx context.Context, x, y int) (desk.Picture, error) 
 	return d.Look(ctx, editor.Bounds)
 }
 func (d *oneDriver) State(context.Context) (string, error) { return "running", nil }
+func (d *oneDriver) Kill()                                 { d.kill.Do(func() { close(d.gone) }) }
 func (d *oneDriver) Close() {
-	d.once.Do(func() { close(d.gone); d.o.mu.Lock(); d.o.shut = time.Now(); d.o.mu.Unlock() })
+	d.Kill()
+	d.once.Do(func() { d.o.mu.Lock(); d.o.shut = time.Now(); d.o.mu.Unlock() })
 }
 func (d *oneDriver) Do(ctx context.Context, s desk.Step) error {
 	d.o.mu.Lock()
