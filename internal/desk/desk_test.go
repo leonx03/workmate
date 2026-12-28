@@ -99,6 +99,11 @@ func fake(mode string) {
 			case "reviewing", "nack":
 				say(map[string]any{"status": mode, "reason": "too old"})
 			default:
+				act, _ := q.Params.Arguments["action"].(map[string]any)
+				if act["click"] == nil && act["move"] == nil && act["scroll"] == nil && q.Params.Arguments["post_action"] != nil {
+					fault = map[string]any{"code": -32602, "message": "Submission options require an MCP point move, click or scroll"}
+					break
+				}
 				say(map[string]any{"status": "executed"})
 			}
 		}
@@ -158,6 +163,9 @@ func TestLookAndDo(t *testing.T) {
 	log := calls()
 	if !strings.Contains(log, `"click":{"button":"left","count":1,"target":{"point":{"x":1,"y":0}}}`) {
 		t.Errorf("the click is not where it should be:\n%s", log)
+	}
+	if n := strings.Count(log, `"post_action":"client_managed"`); n != 3 {
+		t.Errorf("%d steps leave the check to Workmate, not the click, the move and the scroll:\n%s", n, log)
 	}
 	if strings.Contains(log, "a secret") {
 		t.Error("DeskDive got a key")

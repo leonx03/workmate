@@ -436,7 +436,11 @@ func (d *Driver) Do(ctx context.Context, s Step) error {
 	if s.Do == Type {
 		limit += time.Duration(len(s.Text)) * typeTime
 	}
-	a, err := d.tool(ctx, limit, "desktop_act", map[string]any{"action": act, "post_action": "client_managed"})
+	args := map[string]any{"action": act}
+	if s.Do == Click || s.Do == Move || s.Do == Scroll { // DeskDive refuses it with anything else
+		args["post_action"] = "client_managed"
+	}
+	a, err := d.tool(ctx, limit, "desktop_act", args)
 	if s.Do == Type && ctx.Err() != nil {
 		d.cmd.Process.Kill()
 		<-d.gone
