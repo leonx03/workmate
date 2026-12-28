@@ -2007,13 +2007,15 @@ function lookBelow() {
 // A desktop that waits for a person is no question: that is for who sees the screen, so in the thread.
 const desksBelow = () => withThreads([rowOf(ses.id)]).slice(1).filter(deskAsks).map(s => ({session: s.id, way: wayTo(s.id) || [s.id], private: secret(s), desk: true}));
 // moves notes when these buttons went to another place. Right after that a press does nothing:
-// it was meant for what stood there.
-let movedAt = -1000;
-const placesBelow = () => ses?.below.left ? [...document.querySelectorAll('#log .askq .b, #tray .b')].map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '';
-function moves(f) { const was = placesBelow(); try { return f() } finally { if (placesBelow() !== was) movedAt = performance.now() } }
+// it was meant for what stood there. The conversation and the tray each have a moment of their own:
+// while the coordinator writes its cards can move with each line, and the tray stands still. The tray
+// covers or uncovers what stands there, so that it opens or folds counts for both.
+const movedAt = {log: -1000, tray: -1000};
+const placesBelow = () => ['#log .askq .b', '#tray .b'].map(q => ses?.below.left ? ses.below.open + [...document.querySelectorAll(q)].map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '');
+function moves(f) { const was = placesBelow(); try { return f() } finally { const [log, tray] = placesBelow(), now = performance.now(); if (log !== was[0]) movedAt.log = now; if (tray !== was[1]) movedAt.tray = now } }
 // pressBelow sends an answer. What the server does with it shows: a no longer open question says so.
-async function pressBelow(x, ok, send) {
-  if (performance.now() - movedAt < 500 || x.sent || x.over) return;
+async function pressBelow(x, ok, send, where) {
+  if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
   const mine = ses, b = mine.below, at = document.activeElement, off = on => { for (const k of [x.card, x.row]) k?.querySelectorAll('.ops .b').forEach(e => { e.disabled = on }) };
   x.sent = true; off(true);
   try { await send(); x.over = {mine: true, ok, at: Date.now()} } catch (e) { x.unused = e.status === 409; note(e.message) }
@@ -2033,7 +2035,7 @@ function overBelow({a, over, unused}) {
 // askBox is one of them: whose it is, and under that the question. The same in the conversation and in the tray.
 function askBox(x, cls) {
   const {a} = x, line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: cls}, line, body), says = el('p', {class: 'sm'});
-  const q = a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send)});
+  const q = a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send, cls === 'w' ? 'tray' : 'log')});
   if (!q) body.append(el('b', {}, a.private ? 'Waits for you' : 'Its desktop waits for you'), says, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('s/' + a.session)}, a.private ? 'Open the session' : 'Open the thread')));
   let named = '', ended = false;
   d.fill = () => {
@@ -2329,7 +2331,7 @@ function openLog(id, of = '') {
   // The event of a scroll can come after that room was taken: so it counts with the
   // height from before, and not at all until there is one.
   let end = true, high = 0;
-  new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt = performance.now(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
   ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;

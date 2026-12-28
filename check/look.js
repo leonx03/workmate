@@ -897,7 +897,7 @@ const below = (list, more, state = 'idle') => ({at: 's/s0', both: true, talk: cr
 }});
 const card = (p, n = 0) => p.locator('#log .askq').nth(n), tray = p => p.locator('#tray'), barOf = p => p.locator('.now.below'), taps = (box, name) => box.getByRole('button', {name, exact: true}).click();
 // rests waits until nothing moved for so long that a press counts again.
-const rests = p => p.waitForFunction(() => performance.now() - movedAt > 520);
+const rests = p => p.waitForFunction(() => performance.now() - Math.max(movedAt.log, movedAt.tray) > 520);
 const opensTray = async p => { await barOf(p).click(); await tray(p).waitFor(); await rests(p) };
 const wantsSay = async (p, want) => { await p.waitForFunction(() => ses?.below.known); const is = await barOf(p).evaluate(b => b.hidden ? '' : [...b.children].map(e => e.textContent).join(' | ')); if (is !== want) throw new Error(`the bar of what waits says “${is}”, not “${want}”`) };
 // sentAnswers compares what went to the server, to the letter: never something about later, and nothing else.
@@ -1797,6 +1797,15 @@ const states = {
     await card(p).waitFor(); await p.evaluate(() => { moves(() => { $('log').style.paddingTop = '60px' }); [...document.querySelectorAll('.askq .b')][0].click() }); await calm(p); await sentAnswers(p); await rests(p);
     await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /answer$/.test(u) ? Promise.resolve(new Response('this computer is not reachable', {status: 502})) : real(u, o); window.realFetch = real }); await taps(card(p), 'Approve'); await p.locator('#note', {hasText: 'not reachable'}).waitFor(); await keysIn(card(p), 'Approve', 'Refuse');
     await p.evaluate(() => { window.fetch = window.realFetch; note('') }); await rests(p); await taps(card(p), 'Approve'); await card(p).getByText('You approved').waitFor(); await p.evaluate(() => { $('log').style.paddingTop = '' });
+  }},
+  // While the coordinator writes, its card moves up with each line and the list stands still: a press counts in the list, and not on what moved.
+  'below-writes': {...below([['s3', pushes]], null, 'running'), talk: [...much, ...crewTalk], act: async p => {
+    await card(p).waitFor(); await p.evaluate(() => { let n = 0; $('log').scrollTop = $('log').scrollHeight; window.writing = setInterval(() => on.delta({session: 's0', text: `Line ${++n} of a long answer.\n\n`}), 60) }); await p.waitForFunction(() => ses.text.includes('Line 20'));
+    await barOf(p).click(); await tray(p).waitFor(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }); await p.waitForTimeout(700); // the list took room, so somebody goes to the end again
+    await card(p).locator('.asked button').first().evaluate(b => new Promise((done, no) => { const at = () => b.getBoundingClientRect().top, was = at(); let n = 0; const look = () => at() !== was ? done(b.click()) : ++n > 200 ? no(new Error('the card does not move')) : requestAnimationFrame(look); look() })); await sentAnswers(p); // the card just moved
+    await tray(p).locator('.asked button').first().evaluate(b => { moves(() => { $('tray').style.transform = 'translateY(-20px)' }); b.click(); $('tray').style.transform = '' }); await sentAnswers(p); // and here the list did
+    await p.waitForTimeout(700); await taps(tray(p), 'Approve'); await card(p).getByText('You approved').waitFor({state: 'attached'}); await sentAnswers(p, 's3 {"id":"w0","ok":true}');
+    await p.evaluate(() => { clearInterval(window.writing); partial('') });
   }},
   // More answers can be on their way at once: only the newest list counts, and the page asks at most ten times a second.
   'below-order': {...below([]), on: 'window', act: async p => {
