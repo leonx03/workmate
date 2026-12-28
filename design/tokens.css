@@ -43,7 +43,7 @@
   --high: 1.55; /* from web/index.html "font:15px/1.55" */
   --semi: 600; /* from web/index.html ".row b{font-weight:600" */
   --bold: 650; /* from web/index.html ".st.running{color:var(--ink);font-weight:650}" */
-  --heavy: 700; /* from web/index.html ".fo.lead b{font-weight:700}" */
+  --heavy: 700; /* from web/index.html ".fo.sup b{font-weight:700}" */
 
   /* Space and shape. */
   --edge: 16px; /* from web/index.html --edge */
