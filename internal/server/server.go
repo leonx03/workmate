@@ -1229,11 +1229,6 @@ func (s *Server) Devices() []wire.Device { return s.devices.list() }
 
 func (l *link) send(c wire.Command) {
 	select {
-	case <-l.stop: // it missed one, and nothing may arrive in front of that
-		return
-	default:
-	}
-	select {
 	case l.out <- c:
 	default: // it does not take anything any more; let it connect again
 		l.close()

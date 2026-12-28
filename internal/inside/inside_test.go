@@ -180,6 +180,9 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 		{handler: "narrow", method: "POST", person: 204, path: func() (string, string) {
 			return "/api/folders", `{"computer":"` + pc + `","folder":"/x","account":"a","what":"push","to":"ask"}`
 		}},
+		{handler: "chooseModels", method: "POST", person: 204, path: func() (string, string) {
+			return "/api/folders/models", `{"computer":"` + pc + `","folder":"/x","picks":{"a":["m"]}}`
+		}},
 		{handler: "deleteFile", method: "DELETE", person: 204, path: func() (string, string) {
 			code, text := h.do(h.App(), "POST", "/api/files?folder=/x&name=x.txt&computer="+pc, "x")
 			var x wire.File

@@ -123,7 +123,12 @@ func (s *Server) cut(list ...cut) error {
 	s.mu.Unlock()
 	for _, x := range list {
 		for id, l := range links {
-			if id != x.From && (x.Only == "" || x.Only == id) {
+			if id == x.From || x.Only != "" && x.Only != id {
+				continue
+			}
+			select {
+			case <-l.stop: // it can have missed one, and nothing may arrive in front of that; it connects again
+			default:
 				l.send(wire.Command{Type: wire.Narrow, Cut: &x.Cut})
 			}
 		}
