@@ -87,6 +87,8 @@ class Tab {
     await this.settled();
   }
   async list() { await this.p.evaluate(() => tell('state', {...state, sessions: JSON.parse(localStorage.getItem('server'))})); await this.settled() }
+  // starts that wait for their folder: the server only tells them with the whole list
+  async comes(...arrivals) { await this.p.evaluate(arrivals => tell('state', {...state, arrivals}), arrivals.map(([id, n, kind]) => ({id, n, computer: 'c1', folder: '/work/' + id, get: {repo: 'me/' + id}, title: 'Begin', made: {}, ...(kind && {problem: {kind, text: 'It broke off.'}})}))); await this.settled() }
   async later(ms) { // with the sign of life that the server gives every ten seconds
     for (; ms > 0; ms -= 10 * SECOND) { await this.p.clock.runFor(Math.min(ms, 10 * SECOND)); await this.settled() }
   }
@@ -146,6 +148,12 @@ const cases = {
   'a question': [['ask'], t => t.row(session('a', 'asking', 11, 'ask'))],
   'stuck': [['stuck'], t => t.row(session('a', 'failed', 11, 'stuck'))],
   'a session that is ready': [['ready'], t => t.row(session('a', 'idle', 11, 'ready')), {sound: {...ON, ready: true}}],
+  // A start that waits for its folder needs somebody when it cannot go on, each time once.
+  'a start that breaks off': [['stuck', 'stuck'], async t => {
+    await t.comes(['x', 1]); if ((await t.kinds()).length) throw new Error('it sounds while it goes on');
+    await t.comes(['x', 1, 'broke']); await t.later(20 * SECOND); await t.comes(['x', 1, 'broke']); await t.list(); await t.later(20 * SECOND); await t.comes(['x', 2]); await t.comes(['x', 2, 'broke']);
+  }],
+  'a start that a person stopped, and that begins': [[], async t => { await t.comes(['x', 1]); await t.comes(['x', 2, 'stopped']); await t.comes(['x', 3]); await t.comes(); await t.row(session('x', 'running', 2)) }],
   'three at once': [['ask'], async t => { await t.row(session('a', 'asking', 11, 'ask'), session('b', 'asking', 11, 'ask'), session('c', 'failed', 11, 'stuck')); await t.later(20 * SECOND); await t.list() }],
   'three in one list, the question first': [['ask'], async t => {
     await t.p.evaluate(() => gone()); await t.row(session('a', 'failed', 11, 'stuck'), session('b', 'asking', 11, 'ask'), session('c', 'asking', 11, 'ask')); await t.later(5 * SECOND); await t.back();

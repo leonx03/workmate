@@ -71,14 +71,23 @@ func (s *Server) tooOld(l *link) string {
 	return "Update Workmate on " + s.called(l.id) + " first."
 }
 
-// askDisk sends a command to a computer and waits for the answer. The computer
-// itself decides whether it may; this only saves it the questions that it would
-// refuse anyway.
+// askDisk sends a command to a computer, and passes the answer on.
 func (s *Server) askDisk(w http.ResponseWriter, r *http.Request, computer string, c wire.Command) {
+	x, err := s.asksDisk(r.Context(), computer, c)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	reply(w, x)
+}
+
+// asksDisk sends it and waits for the answer. The computer itself decides whether it
+// may; this only saves it the questions that it would refuse anyway.
+func (s *Server) asksDisk(ctx context.Context, computer string, c wire.Command) (wire.Looked, error) {
+	off := refusal{http.StatusConflict, "this computer is not reachable"}
 	l := s.linkOf(computer)
 	if l == nil {
-		off(w)
-		return
+		return wire.Looked{}, off
 	}
 	c.ID = store.NewID()
 	key, answer := computer+" "+c.ID, make(chan wire.Looked, 1)
@@ -89,8 +98,7 @@ func (s *Server) askDisk(w http.ResponseWriter, r *http.Request, computer string
 	}
 	s.mu.Unlock()
 	if !known {
-		http.Error(w, "this folder is not in one that Workmate may work in", http.StatusBadRequest)
-		return
+		return wire.Looked{}, refusal{http.StatusBadRequest, "this folder is not in one that Workmate may work in"}
 	}
 	defer func() {
 		s.mu.Lock()
@@ -102,19 +110,18 @@ func (s *Server) askDisk(w http.ResponseWriter, r *http.Request, computer string
 	if c.Type == wire.Repos {
 		wait = reposTime
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	select {
 	case x := <-answer:
 		if x.Problem != "" {
-			http.Error(w, x.Problem, http.StatusBadRequest)
-			return
+			return wire.Looked{}, refusal{http.StatusBadRequest, x.Problem}
 		}
-		reply(w, x)
+		return x, nil
 	case <-l.stop:
-		off(w)
+		return wire.Looked{}, off
 	case <-ctx.Done():
-		http.Error(w, "this computer does not answer", http.StatusGatewayTimeout)
+		return wire.Looked{}, refusal{http.StatusGatewayTimeout, "this computer does not answer"}
 	}
 }
 

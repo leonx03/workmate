@@ -54,6 +54,7 @@ type world struct {
 	unhappy atomic.Value // the branch on which its reviewer asks for changes
 	merged  atomic.Value // what it was asked to merge
 	merges  atomic.Int32 // how often
+	web     string       // its repositories, each in a folder
 }
 
 func (w *world) compose(stdin string, args ...string) string {
@@ -581,6 +582,9 @@ func (w *world) fakeGitHub() *github.Client {
 			io.WriteString(rw, `{"merged":true}`)
 			return
 		}
+		if w.keeps(rw, r) {
+			return
+		}
 		if r.Method != http.MethodPost { // only questions, so it does not pass for the window of the app
 			http.NotFound(rw, r)
 			return
@@ -607,7 +611,75 @@ func (w *world) fakeGitHub() *github.Client {
 		json.NewEncoder(rw).Encode(map[string]any{"data": data})
 	}))
 	w.t.Cleanup(s.Close)
-	return &github.Client{URL: s.URL, Token: func(context.Context) (string, error) { return "made-up", nil }}
+	w.web = w.t.TempDir()
+	address := "file://" + filepath.ToSlash(w.web)
+	if filepath.Separator == '\\' {
+		address = "file:///" + filepath.ToSlash(w.web)
+	}
+	return &github.Client{URL: s.URL, Web: address, Token: func(context.Context) (string, error) { return "made-up", nil }}
+}
+
+// keeps answers for the repositories of the made-up GitHub, and makes a new one. What
+// has the name of one with .wait beside it is told only once that file is gone, so that a
+// test can do something while it is on its way.
+func (w *world) keeps(rw http.ResponseWriter, r *http.Request) bool {
+	is := func(name string) map[string]any {
+		return map[string]any{"full_name": name, "private": true, "size": 3, "pushed_at": "2026-12-01T10:00:00Z", "permissions": map[string]bool{"push": true}}
+	}
+	say := func(code int, x any) bool {
+		rw.WriteHeader(code)
+		json.NewEncoder(rw).Encode(x)
+		return true
+	}
+	switch what := r.Method + " " + r.URL.Path; {
+	case what == "GET /user":
+		return say(200, map[string]string{"login": "someone"})
+	case what == "GET /user/orgs":
+		return say(200, []string{})
+	case what == "GET /user/repos":
+		list := []map[string]any{}
+		all, _ := filepath.Glob(filepath.Join(w.web, "someone", "*.git"))
+		for _, x := range all {
+			list = append(list, is("someone/"+strings.TrimSuffix(filepath.Base(x), ".git")))
+		}
+		return say(200, list)
+	case what == "POST /user/repos":
+		var q struct{ Name string }
+		json.NewDecoder(r.Body).Decode(&q)
+		if err := exec.Command("git", "init", "-q", "--bare", "-b", "main", filepath.Join(w.web, "someone", filepath.Base(q.Name)+".git")).Run(); err != nil {
+			return say(500, map[string]string{"message": "no"})
+		}
+		return say(201, is("someone/"+q.Name))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"):
+		name := strings.TrimPrefix(r.URL.Path, "/repos/")
+		at := filepath.Join(w.web, filepath.FromSlash(name))
+		for r.Context().Err() == nil {
+			if _, err := os.Stat(at + ".wait"); err != nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if _, err := os.Stat(at + ".git"); err != nil {
+			return say(404, map[string]string{"message": "Not Found"})
+		}
+		return say(200, is(name))
+	}
+	return false
+}
+
+// holds puts a repository with one file there.
+func (w *world) holds(name string) {
+	w.t.Helper()
+	bare, tmp := filepath.Join(w.web, filepath.FromSlash(name)+".git"), w.t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, "is.txt"), []byte(name), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "--bare", "-b", "main", bare}, {"-C", tmp, "init", "-q", "-b", "main"}, {"-C", tmp, "add", "."},
+		{"-C", tmp, "-c", "user.name=me", "-c", "user.email=me@example.com", "commit", "-q", "-m", "first"}, {"-C", tmp, "push", "-q", bare, "main"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			w.t.Fatalf("%v: %s", err, out)
+		}
+	}
 }
 
 // ownCopies lets two sessions write the same file in a folder with git.
@@ -996,7 +1068,8 @@ func (w *world) page(id string, phone *tsnet.Server) {
 			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "workmate", "workmate"
 		}}
 	}
-	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder)
+	w.holds("someone/tides")
+	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder, w.web)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
 	out, err := c.CombinedOutput()
 	w.t.Logf("%s", bytes.TrimSpace(out))

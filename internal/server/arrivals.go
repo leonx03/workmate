@@ -1,6 +1,8 @@
 package server
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -493,8 +495,15 @@ func (s *Server) arrivalWord(w http.ResponseWriter, r *http.Request, c caller) {
 	if !read(w, r, maxMessage, &q) {
 		return
 	}
-	id := r.PathValue("id")
-	s.arrivals.turn.Lock()
+	id, at := r.PathValue("id"), "" // at is where the app says that another choice is already
+	if x, ok := s.arrivals.get(id); ok && q.Do == wire.WayThere && q.N == x.N && mayArrive(c, x.Computer) == nil && s.choosesThere(x, q.Start) {
+		var err error
+		if at, err = s.placeOf(r.Context(), x, q.Start.Get.Repo); err != nil {
+			refuse(w, err)
+			return
+		}
+	}
+	s.arrivals.turn.Lock() // not before: the app can take a while, and tells of arrivals meanwhile
 	defer s.arrivals.turn.Unlock()
 	x, ok := s.arrivals.get(id)
 	if !ok {
@@ -512,14 +521,14 @@ func (s *Server) arrivalWord(w http.ResponseWriter, r *http.Request, c caller) {
 		err = refusal{http.StatusConflict, "this start changed in the meantime"}
 	case !slices.Contains([]string{wire.WayAgain, wire.WayOther, wire.WayThere, wire.WayBare, wire.WayStop, wire.WayLeave}, q.Do):
 		err = refusal{http.StatusBadRequest, "unreadable request"}
-	case !slices.Contains(s.ways(x), q.Do):
+	case at == "" && !slices.Contains(s.ways(x), q.Do):
 		err = refusal{http.StatusConflict, "this cannot be done now"}
 	case q.Do == wire.WayLeave:
 		err = s.leaveArrival(x)
 	case q.Do == wire.WayStop:
 		err = s.stopArrival(x)
 	default:
-		err = s.nextWay(c, x, q.Do, q.Start)
+		err = s.nextWay(c, x, q.Do, at, q.Start)
 	}
 	if err != nil {
 		refuseArrival(w, err)
@@ -529,10 +538,58 @@ func (s *Server) arrivalWord(w http.ResponseWriter, r *http.Request, c caller) {
 	reply(w, map[string]any{"id": id, "n": q.N + 1})
 }
 
-// nextWay is what a person chooses after something went wrong.
-func (s *Server) nextWay(c caller, x arrival, do string, form *pressed) error {
-	at := ""
-	if x.Problem != nil {
+// choosesThere reports whether Go there is about another choice, after something went wrong,
+// and not about what the app said of this one.
+func (s *Server) choosesThere(x arrival, form *pressed) bool {
+	if form == nil || form.Get.Repo == "" || x.Problem == nil || x.Ready {
+		return false
+	}
+	return !strings.EqualFold(form.Get.Repo, x.Get.Repo) || !slices.Contains(s.ways(x), wire.WayThere)
+}
+
+// placeOf asks the app in which folder it has a repository already. The page has no say in
+// that. Nothing of the answer is kept but the folder, once the start goes there.
+func (s *Server) placeOf(ctx context.Context, x arrival, repo string) (string, error) {
+	no := func(why string) (string, error) { return "", refusal{http.StatusConflict, why} }
+	l := s.linkOf(x.Computer)
+	switch {
+	case !ownerAndName.MatchString(repo):
+		return "", refusal{http.StatusBadRequest, "give a repository on GitHub, as owner/name"}
+	case l == nil:
+		return no("this computer is not reachable")
+	case !s.gets(l):
+		return no(s.tooOld(l))
+	}
+	s.mu.Lock()
+	up := rights.Outer(l.hello.Rights, x.Folder)
+	s.mu.Unlock()
+	if up == nil {
+		return "", refusal{http.StatusBadRequest, "this folder is not in one that Workmate may work in"}
+	}
+	got, err := s.asksDisk(ctx, x.Computer, wire.Command{Type: wire.Repos, Folder: up.Path, Text: repo})
+	if err != nil {
+		return "", err
+	}
+	hub, name := cmp.Or(got.GitHub, &wire.GitHub{}), strings.ToLower(repo)
+	switch at := hub.Here[name]; {
+	case slices.Contains(hub.Coming, name):
+		return no(repo + " is on its way already")
+	case at == "" && hub.Problem != "":
+		return no(hub.Problem)
+	case at == "":
+		return no(repo + " is not in Workmate there any more")
+	case sameFolder(at, x.Folder):
+		return no("that is the folder of this start itself")
+	default:
+		return at, nil
+	}
+}
+
+// nextWay is what a person chooses after something went wrong. at is where to go for
+// another choice that is there already.
+func (s *Server) nextWay(c caller, x arrival, do, at string, form *pressed) error {
+	another := at != ""
+	if !another && x.Problem != nil {
 		at = x.Problem.At
 	}
 	if form == nil {
@@ -556,6 +613,9 @@ func (s *Server) nextWay(c caller, x arrival, do string, form *pressed) error {
 		x.Do, x.Bare, x.Made = wire.ArriveGet, false, wire.Made{}
 	case do == wire.WayThere:
 		x.Folder, x.Ready, x.Made = at, true, wire.Made{}
+		if another { // the app leaves the old choice, as it does for another one that it gets
+			x.Do, x.Bare, x.Get = wire.ArriveLeave, false, wire.Get{Repo: form.Get.Repo}
+		}
 	case do == wire.WayBare:
 		x.Do, x.Bare = wire.ArriveBare, true
 	default:
@@ -580,6 +640,9 @@ func (s *Server) nextWay(c caller, x arrival, do string, form *pressed) error {
 		return err
 	}
 	if x.Ready {
+		if x.Do == wire.ArriveLeave {
+			s.passArrival(x)
+		}
 		s.startArrived(x)
 	} else {
 		s.passArrival(x)
@@ -767,10 +830,14 @@ func (s *Server) startArrived(x arrival) {
 		}
 		return
 	}
-	if err := s.arrivals.take(x.ID, ""); err != nil {
+	cleans, last := "", wire.ArriveOver
+	if x.Do == wire.ArriveLeave { // until the app says that it left the choice before this one
+		cleans, last = x.Computer, wire.ArriveLeave
+	}
+	if err := s.arrivals.take(x.ID, cleans); err != nil {
 		log.Printf("storage: %v", err) // the next start finds the session
 	}
-	l.send(wire.Command{Type: wire.Arrive, Arrive: &wire.Arriving{ID: x.ID, Do: wire.ArriveOver}})
+	l.send(wire.Command{Type: wire.Arrive, Arrive: &wire.Arriving{ID: x.ID, Do: last}})
 }
 
 // stillLooks reports whether an app that just started did not look yet at an account that
