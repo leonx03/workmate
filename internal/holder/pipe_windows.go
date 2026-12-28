@@ -44,7 +44,11 @@ type pipe struct {
 
 // ends reads and writes one pipe, which can happen at the same time. Each has a handle of
 // its own, because a file of Go counts how far it is, and that is not made for both at once.
-type ends struct{ r, w *os.File }
+type ends struct {
+	r, w  *os.File
+	other windows.Handle // of an app: the program of the holder, to end that
+	still time.Duration  // of an app: how long a write waits while nothing of it goes through. The holder waits for ever
+}
 
 // newEnds has the handle from then on, also if it fails.
 func newEnds(h windows.Handle, name string) (*ends, error) {
@@ -54,11 +58,27 @@ func newEnds(h windows.Handle, name string) (*ends, error) {
 		windows.CloseHandle(h)
 		return nil, err
 	}
-	return &ends{os.NewFile(uintptr(h), name), os.NewFile(uintptr(w), name)}, nil
+	return &ends{r: os.NewFile(uintptr(h), name), w: os.NewFile(uintptr(w), name)}, nil
 }
 
-func (e *ends) Read(b []byte) (int, error)  { return e.r.Read(b) }
-func (e *ends) Write(b []byte) (int, error) { return e.w.Write(b) }
+func (e *ends) Read(b []byte) (int, error) { return e.r.Read(b) }
+
+// Write goes on for as long as the other end takes something now and then, however long all of
+// it takes. Else it closes the pipe, because Go knows no deadline for this end of it.
+func (e *ends) Write(b []byte) (n int, err error) {
+	if e.still == 0 {
+		return e.w.Write(b)
+	}
+	late := time.AfterFunc(e.still, func() { e.Close() })
+	defer late.Stop()
+	for n < len(b) && err == nil {
+		var some int
+		some, err = e.w.Write(b[n:min(n+piece, len(b))])
+		n += some
+		late.Reset(e.still)
+	}
+	return n, err
+}
 
 // waits is until when a read may wait. What is written before anybody is linked always
 // fits in the pipe, so it does not wait.
@@ -232,33 +252,45 @@ func open(name, file, sessions string, wait time.Duration) (*ends, error) {
 			return nil, ErrTaken
 		}
 	}
-	if err := genuine(h, file, sessions); err != nil {
+	pid, err := genuine(h, file, sessions)
+	if err != nil {
 		windows.CloseHandle(h)
 		return nil, err
 	}
-	return newEnds(h, name)
+	// It has the pipe, so it is there, and nobody else has its number.
+	other, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	e, err := newEnds(h, name)
+	if err != nil {
+		windows.CloseHandle(other)
+		return nil, err
+	}
+	e.other = other
+	return e, nil
 }
 
-func genuine(h windows.Handle, file, sessions string) error {
+func genuine(h windows.Handle, file, sessions string) (pid uint32, err error) {
 	job, err := openJob(sessions)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if job != 0 {
 		defer windows.CloseHandle(job)
 	}
-	var pid uint32
 	if err := windows.GetNamedPipeServerProcessId(h, &pid); err != nil {
-		return err
+		return 0, err
 	}
 	is, inside, err := who(pid, job)
 	if err != nil {
-		return fmt.Errorf("nobody can see who has the pipe of the holder: %w", err)
+		return 0, fmt.Errorf("nobody can see who has the pipe of the holder: %w", err)
 	}
 	if inside || !same(is, file) {
-		return errors.New("another program has the pipe of the holder")
+		return 0, errors.New("another program has the pipe of the holder")
 	}
-	return nil
+	return pid, nil
 }
 
 // awake is how long this computer has been on, without the time that it slept.

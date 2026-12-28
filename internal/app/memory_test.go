@@ -287,6 +287,7 @@ func memoryTestAt(t *testing.T, free uint64, client *http.Client, server string)
 		t.Fatal(err)
 	}
 	m.cfg.Server = server
+	opened(m.App)
 	folder, err := filepath.EvalSymlinks(t.TempDir()) // on GitHub it has a short name
 	if err != nil {
 		t.Fatal(err)

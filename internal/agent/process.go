@@ -13,7 +13,7 @@ import (
 )
 
 // process is an agent with all that it started. A run knows no more of it than this, so
-// that one can also be held by another program. So nothing that only counts in this
+// that one can also be held by another program, see Holder. So nothing that only counts in this
 // program comes through: no command, file or handle, and no error that has to be looked into.
 type process interface {
 	// start starts the agent, and started comes right after that: it sets the limits
@@ -72,7 +72,27 @@ func (h *Host) process(j Job, env, args []string) (process, error) {
 	c := exec.Command(path, args...)
 	c.Dir = j.Folder
 	c.Env = env
+	if p, ok := h.inHolder(c); ok {
+		return p, nil
+	}
 	return newGroup(c, h.Mark), nil
+}
+
+// Holder is how the app has its agents start in a program of their own, the holder, that
+// can go on while Workmate itself is replaced. Without On they never do. Only Windows has it.
+// Nothing here is called with a lock held that a session needs, except On and Says.
+type Holder struct {
+	// On says that an agent that starts now, directly on this computer, goes in there.
+	On func() bool
+	// File gives the program, which was looked at just before. Nobody can change it until
+	// letGo is called.
+	File func() (path string, letGo func(), err error)
+	// Says hears why agents start without it, or nothing once they do start in there.
+	Says func(problem string)
+	// Gone hears that a holder ended, so that its file can go.
+	Gone func()
+
+	Sessions string // for tests, which can run in a session: another name for the job object of all sessions
 }
 
 // direct is the part of a group that is the same everywhere: a program that this one

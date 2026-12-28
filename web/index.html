@@ -3457,6 +3457,16 @@ function deskSwitch() {
     deskSure && !d.on ? el('div', {class: 'step'}, el('b', {}, 'Are you sure?'), el('p', {}, 'A picture shows all that is on your screen: mail, passwords and what belongs to your customers too. It goes to the provider of the model, and you cannot take that back. A program that is approved can also do more than you see, such as open files.'),
       el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: set(true)}, 'Switch on'), el('button', {class: 'b', onclick: () => { deskSure = false; redraw() }}, 'Cancel'))) : aimPart());
 }
+// throughSwitch is a trial on this computer alone. It says only what is so now: agents start
+// in the program that holds them, and an update still stops them.
+function throughSwitch() {
+  const x = app.through, title = 'Sessions go on during an update', set = on => act('/app/through', () => ({on}));
+  if (!x) return ''; // an app from before this, or a system where nothing can hold agents
+  return el('div', {class: 'it'}, el('div', {}, el('b', {}, title), el('div', {class: 'dim sm'}, 'A trial that is not finished: during an update sessions still stop or pause, as before.'),
+    el('div', {class: 'dim sm'}, !x.has ? 'This build of Workmate lacks the program for it, so nothing changes.' : x.on ? 'On. Agents that start directly on this computer run in a small program beside Workmate. Those that ran before it was on stay where they are.' : 'Off. Switch it on to try the first part: agents that start directly on this computer then run in a small program beside Workmate.'),
+    x.has && x.on && x.problem ? el('div', {class: 'bad sm halt', role: 'status'}, 'That does not work now, so agents start the usual way: ' + x.problem) : ''),
+    x.has || x.on ? el('div', {class: 'ops'}, x.has && x.on && x.problem ? el('button', {class: 'b', onclick: set(true)}, 'Try again') : '', el('button', {class: 'b', 'aria-label': title, 'aria-pressed': String(!!x.on), onclick: set(!x.on)}, x.on ? 'On' : 'Off')) : '');
+}
 // ---- Sessions without a folder, on this computer ----
 // Only this window switches them on, for the accounts that a person ticks. What is
 // ticked stays while the choice is open, also when the page is drawn again.
@@ -3943,6 +3953,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
         el('button', {class: 'b', 'aria-pressed': String(!!app.far), disabled: app.mode === 'sandbox', onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),
       apartSwitch(),
       deskSwitch(),
+      throughSwitch(),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       alone() ? el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Where your work is kept'), el('div', {class: 'dim sm'}, 'On this computer. There is no copy anywhere else.'), el('div', {class: 'dim sm path'}, app.data)), app.again ? el('button', {class: 'b', onclick: () => introduce({naming: true})}, 'Use my server instead') : '')
         : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Server'), name), el('button', {class: 'b', onclick: act('/app/server', () => ({name: name.value}))}, 'Save')));

@@ -1,6 +1,7 @@
 /.env
 /bin/
 /look/
+/cmd/workmate/holder/*.zst
 /workmate-data/
 # What a program leaves when it crashes: large, and with its memory in it.
 /core

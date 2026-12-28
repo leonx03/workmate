@@ -37,7 +37,7 @@ const (
 	began   = 'b' // place, and why the agent did not start, or nothing. Nothing of it comes before this
 	output  = 'o' // place with the byte at which it begins, and the output
 	taken   = 't' // place with the number of a message, how many bytes went in, and what went wrong
-	ended   = 'x' // place, and Exit; after all output
+	ended   = 'x' // place, and Exit; after all output, and after taken of the last message
 
 	// The app says these. The first six get an answer.
 	start  = 's' // Command. The answer is only its place: see began

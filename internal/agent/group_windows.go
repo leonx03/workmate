@@ -40,9 +40,9 @@ func (g *group) limit() (err error) {
 	}
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if m, err := memory.Now(); err == nil {
+	if most := mostMemory(); most > 0 {
 		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
-		limit.JobMemoryLimit = uintptr(max(m.Total/2, 4<<30))
+		limit.JobMemoryLimit = uintptr(most)
 	}
 	if _, err := windows.SetInformationJobObject(g.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
 		return err
@@ -53,6 +53,16 @@ func (g *group) limit() (err error) {
 	}
 	defer windows.CloseHandle(p)
 	return windows.AssignProcessToJobObject(g.job, p)
+}
+
+// mostMemory is what an agent may use with all that it started, or 0 if nobody knows how
+// much there is.
+func mostMemory() uint64 {
+	m, err := memory.Now()
+	if err != nil {
+		return 0
+	}
+	return max(m.Total/2, 4<<30)
 }
 
 func (g *group) kill() {
