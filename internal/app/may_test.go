@@ -185,6 +185,24 @@ func TestALaterModelAsksFirst(t *testing.T) {
 	}
 }
 
+// An older model that a session starts by its name keeps to what the user set for it.
+func TestAnOlderModelKeepsItsRule(t *testing.T) {
+	list := []wire.Folder{{Path: "/w", Direct: true, Who: map[string]wire.Rule{"c": {Use: wire.Yes}},
+		Models: map[string]map[string]string{"c": {"claude-opus-4-6": wire.Asks, "claude-opus-4-7": wire.No}}}}
+	at := func(model string) work {
+		return work{Folder: "/w", Account: "c", Model: model, Real: model, Place: wire.Direct}
+	}
+	if err := may(list, at("claude-opus-4-8")); err != nil {
+		t.Errorf("one without a rule: %v", err)
+	}
+	if err := may(list, at("claude-opus-4-6")); err != errNotYet {
+		t.Errorf("one that asks first: %v", err)
+	}
+	if err := may(list, at("claude-opus-4-7")); err == nil || err == errNotYet {
+		t.Errorf("one that never may: %v", err)
+	}
+}
+
 func TestNeverIsAlsoNeverFromAbove(t *testing.T) {
 	a, home := newApp(t)
 	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
