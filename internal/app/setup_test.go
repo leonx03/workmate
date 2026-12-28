@@ -585,3 +585,62 @@ func TestOnlyTheseModelsElsewhere(t *testing.T) {
 		t.Errorf("every model from a phone: %v", err)
 	}
 }
+
+// waitsForSetup reports whether a choice of models waits for the lock of the setup
+// itself, and not for another one on its way there.
+func waitsForSetup() bool {
+	b := make([]byte, 4<<20)
+	for _, one := range strings.Split(string(b[:runtime.Stack(b, true)]), "\n\n") {
+		if _, own, in := strings.Cut(one, "internal/app."); in && strings.Contains(one, "[sync.Mutex.Lock") && strings.HasPrefix(own, "(*App).ChooseModels(") {
+			return true
+		}
+	}
+	return false
+}
+
+// An account that is added while a choice waits for its turn gets no way in: the choice
+// goes by the rules of when that turn comes, and not by those of when it was made.
+func TestOnlyTheseModelsSeesWhoJustCame(t *testing.T) {
+	for _, how := range []string{wire.ModeAuto, wire.ModeAsk} { // open, or open after a question
+		t.Run(how, func(t *testing.T) {
+			a, home := newApp(t)
+			twoModels(a, "c", "o")
+			dir := folder(t, home, "work")
+			a.LinkFolder(dir)
+			mode(t, a, how)
+			let(t, a, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes})
+			level := func(model string) string { return rights.Level(&a.Config().Folders[0], "later", model) }
+			done := make(chan error, 1)
+			func() {
+				a.setup.Lock()
+				defer a.setup.Unlock()
+				go func() {
+					done <- a.ChooseModels(ModelChoice{Folder: dir, Picks: map[string][]string{"c": {"big-1"}}})
+				}()
+				eventually(t, "the choice waits for the lock", waitsForSetup)
+				// What AddAccount does once it has the lock.
+				x := agent.Account{ID: "later", Name: "Later", Kind: wire.Own, URL: "http://127.0.0.1:1"}
+				s := a.setting()
+				s.Accounts[x.ID] = true
+				now := rights.Fill(a.Config().Folders, s)
+				if err := a.change(func(c *Config) { c.Accounts, c.Folders = append(slices.Clone(c.Accounts), x), now }); err != nil {
+					t.Fatal(err)
+				}
+				if level("big-1") == wire.No {
+					t.Fatal("the new account is closed already, so this shows nothing")
+				}
+			}()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			for _, model := range []string{"big-1", "small-1", ""} {
+				if got := level(model); got != wire.No {
+					t.Errorf("the account that just came, with %q: %s", model, got)
+				}
+			}
+			if may, only := rights.Only(a.Config().Folders, &a.Config().Folders[0]); !only || len(may) != 1 {
+				t.Errorf("%v %v", may, only)
+			}
+		})
+	}
+}
