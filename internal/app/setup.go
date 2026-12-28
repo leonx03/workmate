@@ -81,16 +81,21 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 // planned does that. From elsewhere a no does not let commands go on that asked,
 // so it never counts as more and always arrives.
 func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text []string, wider bool, err error) {
-	return a.plannedBy(changes, here, func(string) (string, bool) { return "", false })
+	return a.plannedBy(changes, here, notHeld)
 }
+
+func notHeld(string) (string, bool) { return "", false }
 
 // plannedBy is planned. What held gives another name is a folder that is not opened
 // now, so that is only looked at when the change is made.
 func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string) (to string, yes bool)) (now []wire.Folder, text []string, wider bool, err error) {
-	cfg := a.Config()
-	s := a.setting()
 	// Each change fills in all folders again, so the disk is only asked once for each.
-	wide := once(a.wide)
+	return a.plannedFrom(a.Config(), changes, here, held, once(a.wide))
+}
+
+// plannedFrom is that from the folders in a configuration, which need not be those of now.
+func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held func(path string) (to string, yes bool), wide func(path string) bool) (now []wire.Folder, text []string, wider bool, err error) {
+	s := a.setting()
 	s.Wide = wide
 	now = cfg.Folders
 	for _, c := range changes {
@@ -303,8 +308,7 @@ func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change)
 	if err != nil {
 		return err
 	}
-	// Only a person here takes a rule away, also if there is none.
-	if !here && (wider || slices.ContainsFunc(changes, func(c wire.Change) bool { return c.To == "" && c.Model == "" })) {
+	if !here && (wider || slices.ContainsFunc(changes, unsets)) {
 		return errWider
 	}
 	old := a.Config().Folders
@@ -321,6 +325,26 @@ func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change)
 		a.spread(old, changes)
 	}
 	return nil
+}
+
+// unsets reports whether a change takes a rule away. Only a person here does that, also if
+// there is none.
+func unsets(c wire.Change) bool { return c.To == "" && c.Model == "" }
+
+// lessen carries out the narrowings of one choice from elsewhere as one change. Each is
+// looked at by itself, as if it came alone: what would give more here is passed over, and
+// the rest counts.
+func (a *App) lessen(by string, changes []wire.Change) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	cfg, wide := a.Config(), once(a.wide)
+	old := cfg.Folders
+	for _, c := range changes {
+		if next, _, wider, err := a.plannedFrom(cfg, []wire.Change{c}, false, notHeld, wide); err == nil && !wider && !unsets(c) {
+			cfg.Folders = next
+		}
+	}
+	return a.replace(by, "", cfg.Folders, rights.Describe(old, cfg.Folders, a.accountName))
 }
 
 // ModelChoice says which models may work in a folder.
@@ -658,26 +682,70 @@ func (a *App) tellFolders(ctx context.Context) {
 
 // narrow carries out what was taken away on another device. It goes by name,
 // but unlinking by path, and never gives anything.
+//
+// A choice of models comes as many of these, which say how many still follow. Those are
+// one change, so the first ones wait for the last. If that does not come, the server tells
+// all of them again with the next connection, because none was carried out. Whatever else
+// comes in between, they count before that.
 func (a *App) narrow(c wire.Cut) {
-	cfg := a.Config()
-	if cfg.Cut != nil && c.N <= *cfg.Cut {
+	if cut := a.Config().Cut; cut != nil && c.N <= *cut {
 		return
 	}
+	part := c.Path == "" && (c.What == wire.Who || c.What == wire.Others) // else it is of no choice of models
+	if n := len(a.choice); n > 0 {
+		last := a.choice[n-1]
+		if c.N <= last.N {
+			return // it came twice
+		}
+		if !part || c.By != last.By || c.More != last.More-1 {
+			a.carryCuts(a.choice)
+			a.choice = nil
+		}
+	}
+	if !part {
+		a.carryCuts([]wire.Cut{c})
+		return
+	}
+	if a.choice = append(a.choice, c); c.More <= 0 {
+		a.carryCuts(a.choice)
+		a.choice = nil
+	}
+}
+
+// carryCuts does that with one narrowing, or with those of one choice.
+func (a *App) carryCuts(list []wire.Cut) {
+	cfg, changes := a.Config(), []wire.Change{}
+	for _, c := range list {
+		changes = append(changes, changesOf(cfg, c)...)
+	}
+	last := list[len(list)-1]
+	if len(list) > 1 {
+		a.lessen(last.By, changes)
+	} else {
+		for _, c := range changes {
+			a.Change(last.By, false, false, c)
+		}
+	}
+	a.followed(cfg.Home, last.N)
+}
+
+// changesOf gives what a narrowing changes on this computer.
+func changesOf(cfg Config, c wire.Cut) (out []wire.Change) {
 	for _, f := range cfg.Folders {
 		if rights.Name(cfg.Folders, f.Path) != c.Folder || c.Path != "" && c.Path != f.Path {
 			continue
 		}
 		if c.Account == "" {
-			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo, Allow: c.Allow})
+			out = append(out, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo, Allow: c.Allow})
 			continue
 		}
 		for _, x := range cfg.Accounts {
 			if x.Kind == c.Kind && strings.EqualFold(x.Name, c.Account) {
-				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, Allow: c.Allow, What: c.What, To: c.To})
+				out = append(out, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, Allow: c.Allow, What: c.What, To: c.To})
 			}
 		}
 	}
-	a.followed(cfg.Home, c.N)
+	return out
 }
 
 // followed writes down up to which narrowing this computer went along with its server.
