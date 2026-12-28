@@ -58,6 +58,8 @@ const (
 
 var aimTime = 3 * time.Minute // for a whole test; a model may think first
 
+var errNoAim = errors.New("only an own model that reads images can be tested")
+
 // aims keeps the tests that run. What they found is with the account.
 type aims struct {
 	one    sync.Mutex // held during a test, so that there is one at a time
@@ -91,7 +93,7 @@ func (a *App) aim(account, model string) error {
 	x, err := a.accountOf(account)
 	if err != nil || !slices.Contains(x.Sees, model) {
 		a.aims.mu.Unlock()
-		return errors.New("only an own model that reads images can be tested")
+		return errNoAim
 	}
 	if a.aims.run == nil {
 		a.aims.run, a.aims.silent = map[aimed]chan struct{}{}, map[aimed]bool{}

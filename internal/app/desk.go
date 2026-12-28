@@ -172,6 +172,7 @@ type task struct {
 	window desk.Window  // in front at that time
 
 	// Of a call of the agent, so call guards these.
+	near   bool   // the last picture is a sharp part
 	way    string // how the model was told to give places; empty if it may not
 	idle   *idle  // the last click changed nothing
 	landed []clicked
@@ -1021,6 +1022,7 @@ func (a *App) see(ctx context.Context, t *task, x DeskDriver, now string) (desk.
 	t.mu.Lock()
 	t.shown, t.window = p, w
 	t.mu.Unlock()
+	t.near = false
 	a.showTask(t, wire.DeskLive, now, p.JPEG)
 	return p, nil
 }
@@ -1145,6 +1147,7 @@ func (a *App) closer(t *task, x, y float64) agent.Reply {
 	}
 	px, py, err := a.reach(t, x, y)
 	if err != nil {
+		a.pointed(t, doCloser, x, y, nil, err, false)
 		p, e := a.see(ctx, t, d, "")
 		if e != nil {
 			return a.halted(ctx, t, d, e, "")
@@ -1153,13 +1156,14 @@ func (a *App) closer(t *task, x, y float64) agent.Reply {
 	}
 	a.showTask(t, wire.DeskLive, "looks closer", nil)
 	p, err := d.Closer(ctx, px, py)
+	a.pointed(t, doCloser, x, y, &[2]int{px, py}, err, false)
 	if err != nil {
 		return a.halted(ctx, t, d, err, "")
 	}
 	t.mu.Lock()
 	t.shown = p
 	t.mu.Unlock()
-	t.idle = nil
+	t.idle, t.near = nil, true
 	return a.pictured(t, p, "This is only the part around that place, sharp. Look without a place for the whole screen.")
 }
 
@@ -1229,7 +1233,7 @@ func (a *App) reach(t *task, x, y float64) (px, py int, err error) {
 		return 0, 0, err
 	}
 	if front.ID != t.window.ID || front.Bounds != t.window.Bounds {
-		return 0, 0, errors.New("the window in front moved or changed since your picture")
+		return 0, 0, errMoved
 	}
 	if px, py, err = t.pixel(x, y); err != nil {
 		return 0, 0, err
@@ -1239,7 +1243,7 @@ func (a *App) reach(t *task, x, y float64) (px, py int, err error) {
 		return 0, 0, err
 	}
 	if !w.Program.Same(t.program) {
-		return 0, 0, errors.New("this place belongs to another program than " + t.program.Name)
+		return 0, 0, fmt.Errorf("%w than %s", errNotProgram, t.program.Name)
 	}
 	if w.Terminal() {
 		return 0, 0, errors.New("this place is a terminal, and that can never be used")
@@ -1259,7 +1263,7 @@ func (a *App) click(ctx context.Context, t *task, x DeskDriver, step int, do des
 		t.idle = nil
 	}
 	if i := t.idle; i != nil && max(i.x-do.X, do.X-i.x, i.y-do.Y, do.Y-i.y) <= nearby {
-		return errors.New("a click on this place changed nothing before. Look closer first, with look and x and y")
+		return errHeld
 	}
 	if err := x.Do(ctx, do); err != nil {
 		return err
@@ -1350,7 +1354,7 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 }
 
 // deskStep checks one step and does it.
-func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s deskStep) error {
+func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s deskStep) (err error) {
 	if err := a.stillMay(t); err != nil {
 		return err
 	}
@@ -1366,16 +1370,12 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 	if do.Button == "" {
 		do.Button = "left"
 	}
-	var err error
-	if s.Do == desk.Type || s.Do == desk.Key {
-		front, err := a.opt.Desk.Front()
-		if err != nil {
-			return err
-		}
-		if !front.Of(t.program) {
-			return errors.New("another program is in front, or a terminal. Click in " + t.program.Name + " first")
-		}
-	} else {
+	if s.Do != desk.Type && s.Do != desk.Key {
+		var at *[2]int
+		clicks := len(t.landed)
+		defer func() {
+			a.pointed(t, s.Do, s.X, s.Y, at, err, len(t.landed) > clicks && t.landed[clicks].changed)
+		}()
 		if do.X, do.Y, err = a.reach(t, s.X, s.Y); err != nil {
 			return err
 		}
@@ -1383,6 +1383,15 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 			if do.ToX, do.ToY, err = a.reach(t, s.ToX, s.ToY); err != nil {
 				return err
 			}
+		}
+		at = &[2]int{do.X, do.Y}
+	} else {
+		front, err := a.opt.Desk.Front()
+		if err != nil {
+			return err
+		}
+		if !front.Of(t.program) {
+			return errors.New("another program is in front, or a terminal. Click in " + t.program.Name + " first")
 		}
 	}
 	a.showTask(t, wire.DeskLive, s.say(), nil)
