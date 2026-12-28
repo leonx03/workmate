@@ -84,7 +84,9 @@ type session struct {
 	begins []place         // of the messages with which something begins, also of reports
 	lands  []landed        // in the order in which they came
 	still  bool            // a person stopped it or put it away, and nobody wrote to it since
-	gave   map[string]bool // of pending, the messages that may have left the server
+	gave   map[string]bool // of pending, the messages that may have left the server: true if the app did not tell of it yet
+	had    map[string]bool // of pending, the messages that this app told of; it also says so when no turn begins
+	bare   bool            // the last end was of nothing: the app has no work here
 	back   []givenBack     // messages that no turn began with, and of which the end did not come yet
 	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
 }
@@ -230,7 +232,7 @@ func load(path, id string) (*session, error) {
 				}
 			}
 			for _, p := range ses.pending { // the server before this one can have passed it on
-				ses.gives(CommandID(p))
+				ses.gives(CommandID(p), false)
 			}
 			return ses, nil
 		}
@@ -426,15 +428,22 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.State = wire.Running
 		}
 	case wire.Got:
+		s.bare = false // what it tells of now came after that end
 		if id, waits := strings.CutPrefix(ev.ID, wire.Has); waits {
 			if slices.ContainsFunc(s.pending, func(p wire.Event) bool { return CommandID(p) == id }) {
 				s.there[id] = true
+				s.gives(id, false)
+				if s.had == nil {
+					s.had = map[string]bool{}
+				}
+				s.had[id] = true
 			}
 			break
 		}
 		// Only an app that tells of a message before its turn also says when none begins.
-		knows := s.there[ev.ID] || ev.Src == ""
+		knows := s.there[ev.ID] || s.had[ev.ID] || ev.Src == ""
 		delete(s.there, ev.ID)
+		delete(s.had, ev.ID)
 		delete(s.gave, ev.ID)
 		keep := s.pending[:0]
 		for _, p := range s.pending {
@@ -504,6 +513,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		was := s.sum.State
 		s.sum.Compacting, s.sum.Packing = false, 0
 		s.wentWell(ev)
+		s.bare = ev.Src != "" && ev.Kind == wire.Done && ev.Text == "" && s.turns == 0 && s.now == nil && s.alone == nil && s.turned == nil && len(s.back) == 0 && !s.sum.Parked
 		undone := s.undoes(ev)
 		s.end(ev)
 		s.turned = nil
@@ -522,6 +532,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.Kind == wire.Stopped {
 			s.turns = 0
 			clear(s.there) // if the app stopped, it does not have them any more
+			if ev.Cut != wire.CutUpdate {
+				clear(s.had) // and the next one can be older
+			}
 		}
 		if s.behindIt && len(keep)+s.turns == 0 && !s.sum.Archived {
 			s.wait = s.cut.at

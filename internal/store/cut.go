@@ -432,8 +432,9 @@ func (s *Store) Halting(id string) []string {
 	return list
 }
 
-// Settle ends the messages that a person stopped and that their computer does
-// not have. If it knows the session, it may still have those that it told of.
+// Settle is for a computer that links. It ends the messages that a person stopped and that
+// it does not have. If it knows the session, it may still have those that it told of. The
+// others are with the server again, so a later stop ends them here.
 func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
@@ -441,34 +442,53 @@ func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	var evs []wire.Event
 	for _, p := range ses.pending {
-		if name := CommandID(p); ses.halts[name] && !(known && ses.there[name]) {
+		if name := CommandID(p); !(known && ses.there[name]) {
+			delete(ses.gave, name)
+			delete(ses.there, name)
+		}
+	}
+	return ses.settle(func(name string) bool { return !ses.there[name] })
+}
+
+// settle ends the messages that a person stopped before their turn, by this rule. The
+// caller holds the lock.
+func (s *session) settle(rule func(name string) bool) ([]wire.Event, error) {
+	var evs []wire.Event
+	for _, p := range s.pending {
+		if name := CommandID(p); s.halts[name] && rule(name) {
 			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
 		}
 	}
 	if evs == nil {
 		return nil, nil
 	}
-	return ses.addLocked(evs)
+	return s.addLocked(evs)
 }
 
-// Leaves keeps that a message goes to the computer now, so that the agent can get it.
-func (s *Store) Leaves(id, name string) {
+// Leaves reports whether a message may go to the computer now, and keeps that it does, so
+// that the agent can get it. One that a person stopped never goes.
+func (s *Store) Leaves(id, name string) bool {
 	ses, err := s.get(id)
 	if err != nil {
-		return
+		return false
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	ses.gives(name)
+	if ses.halts[name] || !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return CommandID(p) == name }) {
+		return false
+	}
+	if _, is := ses.gave[name]; !is { // else it went before, and the app tells of it only once
+		ses.gives(name, true)
+	}
+	return true
 }
 
-func (s *session) gives(name string) {
+func (s *session) gives(name string, now bool) {
 	if s.gave == nil {
 		s.gave = map[string]bool{}
 	}
-	s.gave[name] = true
+	s.gave[name] = now
 }
 
 // SettleHere ends the messages that a person stopped before they went to the computer.
@@ -479,16 +499,27 @@ func (s *Store) SettleHere(id string) ([]wire.Event, error) {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	var evs []wire.Event
-	for _, p := range ses.pending {
-		if name := CommandID(p); ses.halts[name] && !ses.gave[name] && !ses.there[name] {
-			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
-		}
+	return ses.settle(func(name string) bool {
+		_, gave := ses.gave[name]
+		return !gave && !ses.there[name]
+	})
+}
+
+// SettleBare is for an app from before it named what it does not have. That answers a stop
+// with only an end if it has no work for the session, so what a person stopped there is not
+// with it any more. A message that it did not tell of yet can still be on its way to it.
+func (s *Store) SettleBare(id string) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
 	}
-	if evs == nil {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if !ses.bare {
 		return nil, nil
 	}
-	return ses.addLocked(evs)
+	ses.bare = false
+	return ses.settle(func(name string) bool { return !ses.gave[name] })
 }
 
 // ErrNotCut says that there is nothing to go on with.

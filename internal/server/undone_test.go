@@ -1,12 +1,19 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -189,4 +196,214 @@ func TestAStopWhileAnUpdateBegins(t *testing.T) {
 	p.to("after the update")
 	p.must("phone", "POST", "/api/sessions/"+id+"/messages", map[string]any{"again": x.Undone[0].Seq})
 	p.to("sent again", "c")
+}
+
+// tap is what an app reads from its link.
+type tap struct {
+	http.ResponseWriter
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (w *tap) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.Write(b)
+}
+
+func (w *tap) Flush() {}
+
+func (w *tap) read() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.String()
+}
+
+// truly links the app the way it does that itself, with these sessions at work, and gives
+// all that the server sends it from then on. Ends breaks that link.
+func (p *pier) truly(live ...string) (sent func() []wire.Command, ends func()) {
+	p.t.Helper()
+	hello := p.l.hello
+	hello.Live = live
+	if x := p.s.updates.get(); x.active() {
+		hello.Run, hello.Paused = x.Run, x.ID
+	}
+	b, _ := json.Marshal(hello)
+	ctx, stop := context.WithCancel(p.t.Context())
+	r := httptest.NewRequestWithContext(ctx, "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), nil)
+	r.Header.Set("X-Peer", "pc")
+	r.Header.Set("X-Workmate", "1")
+	r.Header.Set("Authorization", "Bearer key-of-pc")
+	w, over := &tap{ResponseWriter: httptest.NewRecorder()}, make(chan struct{})
+	before := p.s.linkOf(p.pc)
+	go func() { defer close(over); p.s.ServeHTTP(w, r) }()
+	ends = func() { stop(); <-over }
+	p.t.Cleanup(ends)
+	for p.s.linkOf(p.pc) == before || p.s.linkOf(p.pc) == nil {
+		select {
+		case <-over:
+			p.t.Fatalf("no link: %s", w.read())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	marks := 0
+	sent = func() (list []wire.Command) {
+		p.t.Helper()
+		marks++ // all that came before it is there once this is
+		mark := "mark-" + strconv.Itoa(marks)
+		p.s.linkOf(p.pc).send(wire.Command{Type: mark})
+		for end := time.Now().Add(10 * time.Second); !strings.Contains(w.read(), mark+`"`); time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				p.t.Fatalf("the app hears nothing: %s", w.read())
+			}
+		}
+		for _, l := range strings.Split(w.read(), "\n") {
+			var c wire.Command
+			if data, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(data), &c) == nil && !strings.HasPrefix(c.Type, "mark-") {
+				list = append(list, c)
+			}
+		}
+		return list
+	}
+	return sent, ends
+}
+
+// A message that a person stopped while an update held it never goes to the agent, however
+// that update ends and whatever the app says of it. It always ends, also with an app that
+// answers a stop of what it does not have with only an end.
+func TestAStoppedMessageIsNeverSent(t *testing.T) {
+	const old, now, silent = "an app from before", "an app of now", "an app that the stop does not reach"
+	for _, app := range []string{old, now, silent} {
+		for _, way := range []string{"given back", "given back, and linked again", "the server starts again", "the server starts again after the stop"} {
+			if app == silent && way == "given back" {
+				continue // the end of its link is how a stop gets lost
+			}
+			t.Run(app+", "+way, func(t *testing.T) {
+				p := newTide(t)
+				id := p.works("c", false)
+				path := "/api/sessions/" + id
+				again := strings.HasPrefix(way, "the server")
+				if again {
+					p.updating(nil) // so it never leaves the server
+				}
+				p.must("phone", "POST", path+"/messages", map[string]any{"text": "and this"})
+				name := wire.User + ":" + p.messages(id)[1].ID
+				if !again {
+					p.happen(id, wire.Event{Kind: wire.Got, ID: wire.Has + name})
+					p.updating(nil)
+				}
+				p.happen(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+				p.got()
+				all, ends := func() []wire.Command { return nil }, func() {}
+				links := func() {
+					last := all()
+					ends()
+					sent, over := p.truly()
+					all, ends = func() []wire.Command { return append(slices.Clone(last), sent()...) }, over
+				}
+				starts := func() {
+					last := all()
+					ends()
+					all, ends = func() []wire.Command { return last }, func() {}
+					p.restart()
+					p.updating(nil)
+					links()
+				}
+				switch way {
+				case "given back, and linked again":
+					links()
+				case "the server starts again":
+					starts()
+				}
+				answered := 0
+				for range 3 { // first for the turn that is parked, then for the message, and once more
+					p.must("phone", "POST", path+"/stop", nil)
+					stops := slices.DeleteFunc(append(all(), drain(p.l)...), func(c wire.Command) bool { return c.Type != "stop" })
+					for ; answered < len(stops) && app != silent; answered++ {
+						if app == now && slices.Contains(stops[answered].Only, name) {
+							p.happen(id, wire.Event{Kind: wire.Got, ID: name})
+						}
+						p.happen(id, wire.Event{Kind: wire.Done})
+					}
+				}
+				if way == "the server starts again after the stop" {
+					starts()
+				} else if app == silent {
+					links()
+				}
+				if x := p.session(id); busy(x) || len(x.Undone) != 1 || x.Undone[0].Sent || x.Undone[0].By != "phone" {
+					t.Errorf("it does not end: %s %+v", x.State, x.Undone)
+				}
+				p.updated()
+				p.s.deliverAll(p.pc)
+				for _, c := range append(all(), drain(p.l)...) {
+					if c.Type == wire.User && c.ID != p.messages(id)[0].ID {
+						t.Errorf("it went to the agent: %q", c.Text)
+					}
+				}
+				// The next one goes, and only that one.
+				p.must("phone", "POST", path+"/messages", map[string]any{"text": "the next"})
+				list := slices.DeleteFunc(append(all(), drain(p.l)...), func(c wire.Command) bool { return c.Type != wire.User })
+				if len(list) != 1 || list[0].Text != "the next" {
+					t.Errorf("after it went %+v", list)
+				}
+			})
+		}
+	}
+}
+
+func drain(l *link) (list []wire.Command) {
+	for len(l.out) > 0 {
+		list = append(list, <-l.out)
+	}
+	return list
+}
+
+// An app that still has a message ends that itself. After a break the server asks for that
+// once more, and does not send the message beside it.
+func TestAStopThatGotLostIsToldAgain(t *testing.T) {
+	p := newTide(t)
+	id, evs, err := p.s.store.Create(wire.Session{Title: "T", Computer: p.pc, Place: wire.Direct, Folder: "/w", Account: "c", Model: "m"}, "the work", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.s.deliver(id, evs[1:])
+	name := wire.User + ":" + evs[1].ID
+	p.happen(id, wire.Event{Kind: wire.Got, ID: wire.Has + name})
+	p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+	sent, _ := p.truly(id)
+	list := slices.DeleteFunc(sent(), func(c wire.Command) bool { return c.Type != "stop" && c.Type != wire.User })
+	if len(list) != 1 || list[0].Type != "stop" || !slices.Equal(list[0].Only, []string{name}) {
+		t.Fatalf("%+v", list)
+	}
+	if x := p.session(id); !busy(x) {
+		t.Errorf("it ended while the app has it: %+v", x)
+	}
+	p.happen(id, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
+	if x := p.session(id); busy(x) || len(x.Undone) != 1 {
+		t.Errorf("%s %+v", x.State, x.Undone)
+	}
+}
+
+// The end of something before it does not end a message that is on its way to the app.
+func TestAnEndLeavesWhatIsOnItsWay(t *testing.T) {
+	p := newTide(t)
+	id := p.works("c", false)
+	p.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done})
+	p.must("phone", "POST", "/api/sessions/"+id+"/messages", map[string]any{"text": "and this"})
+	name := wire.User + ":" + p.messages(id)[1].ID
+	p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+	p.happen(id, wire.Event{Kind: wire.Done}) // about a stop from before that message
+	if x := p.session(id); !busy(x) || len(x.Undone) != 0 {
+		t.Fatalf("%s %+v", x.State, x.Undone)
+	}
+	p.happen(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Got, ID: wire.Has + name}) // that end came first
+	if x := p.session(id); !busy(x) || len(x.Undone) != 0 {
+		t.Fatalf("%s %+v", x.State, x.Undone)
+	}
+	p.happen(id, wire.Event{Kind: wire.Got, ID: name, OK: true}, wire.Event{Kind: wire.Text, Text: "I begin."},
+		wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+	if x := p.session(id); busy(x) || len(x.Undone) != 1 || !x.Undone[0].Sent {
+		t.Errorf("%s %+v", x.State, x.Undone)
+	}
 }

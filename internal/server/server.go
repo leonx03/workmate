@@ -1245,9 +1245,11 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 	}
 	for _, ev := range evs {
 		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
+			if store.ForAgent(ev.Kind) && !s.store.Leaves(id, store.CommandID(ev)) {
+				continue
+			}
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
-				s.store.Leaves(id, store.CommandID(ev))
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
@@ -1663,6 +1665,11 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 		s.pushEvents(id, kept)
+		if evs, err := s.store.SettleBare(id); err != nil {
+			log.Printf("storage: %v", err)
+		} else {
+			s.pushEvents(id, evs)
+		}
 		ends := slices.ContainsFunc(kept, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped })
 		// Also a turn that ended well can leave one that it waited behind, and that waits again.
 		if x, err := s.store.Session(id); err == nil && ends && x.Limit != nil {
