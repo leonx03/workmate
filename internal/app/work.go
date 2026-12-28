@@ -482,8 +482,6 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, Sandbox, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
-		} else if running := a.boxOf(c.Session); running != nil {
-			err = running.Give(ctx, job.Files)
 		}
 		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
 			letGo()
@@ -671,7 +669,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 		if ctx.Err() != nil {
 			return // the server asks again
 		}
-		os.RemoveAll(a.skillsAt(c.Session, wire.Direct))
+		a.dropFiles(c.Session)
 		if later {
 			// Without an answer the server asks again, and after a new start of
 			// the app that counts. A copy on this computer had its turn: what
