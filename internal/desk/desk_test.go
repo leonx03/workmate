@@ -161,6 +161,35 @@ func begin(t *testing.T, mode string) (*Driver, func() string) {
 	return d, func() string { b, _ := os.ReadFile(filepath.Join(dir, "calls")); return string(b) }
 }
 
+// TestOwns: the card is known by the process that was started for this task, and by
+// nothing else.
+func TestOwns(t *testing.T) {
+	d, _ := begin(t, "good")
+	other, _ := begin(t, "good") // the same program
+	of := func(d *Driver) Window {
+		return Window{ID: 1, Program: Program{Path: d.cmd.Path, Name: "DeskDive"}, Process: uint32(d.cmd.Process.Pid)}
+	}
+	card, theirs := of(d), of(other)
+	if !d.Owns(card) || !other.Owns(theirs) {
+		t.Error("it does not know its own card")
+	}
+	if d.Owns(theirs) || other.Owns(card) {
+		t.Error("the card of another one counts")
+	}
+	unknown := card
+	unknown.Process = 0
+	if d.Owns(unknown) || (&Driver{}).Owns(unknown) {
+		t.Error("a window counts of which nobody knows the process")
+	}
+	d.Close()
+	if d.Owns(card) || d.Owns(unknown) {
+		t.Error("a card counts after the end of its DeskDive")
+	}
+	if !other.Owns(theirs) {
+		t.Error("the end of one is the end of the other")
+	}
+}
+
 func TestLookAndDo(t *testing.T) {
 	d, calls := begin(t, "good")
 	p, err := d.Look(t.Context(), Rect{100, 100, 400, 300})

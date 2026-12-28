@@ -21,6 +21,7 @@ type Window struct {
 	Program Program
 	Bounds  Rect
 	Classes []string // of the window, and of what is in it at the place that was asked for
+	Process uint32   // that the window belongs to, or 0 if Windows does not tell
 }
 
 var errSystem = errors.New("the desktop can only be used on Windows")
@@ -32,10 +33,6 @@ func (p Program) base() string {
 
 // Same reports whether two are the same program.
 func (p Program) Same(q Program) bool { return p.Path != "" && strings.EqualFold(p.Path, q.Path) }
-
-// Itself reports whether it is DeskDive, which shows a card of its own when it
-// wants a click.
-func (p Program) Itself() bool { return p.base() == strings.TrimSuffix(program, ".exe") }
 
 // never may be used: with these a click is as good as a command, or reaches
 // what guards the rest.

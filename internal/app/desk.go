@@ -62,7 +62,8 @@ type DeskDriver interface {
 	Closer(ctx context.Context, x, y int) (desk.Picture, error)
 	Do(ctx context.Context, s desk.Step) error
 	State(ctx context.Context) (string, error)
-	Kill() // at once, for a text only
+	Owns(w desk.Window) bool // whether a window is its own, such as its card
+	Kill()                   // at once, for a text only
 	Close()
 }
 
@@ -1127,6 +1128,7 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 			why = fell(i+1, err)
 			if errors.Is(err, errCut) {
 				if errors.Is(err, errFront) {
+					t.unsay()
 					if _, err := a.yielded(t, otherFront, true); err != nil {
 						return no("%s", said(why+" "+err.Error()))
 					}
@@ -1369,7 +1371,8 @@ func (a *App) stillMay(t *task) error {
 // decides. Nothing of it can happen meanwhile. An app that works alone has nobody who
 // can press Go on, also when all is well with its data. There the task ends, with every
 // yes of the session, and the page and the model hear why; part says that some of a
-// text can be there.
+// text can be there. The connection can be gone meanwhile, so the page hears of the
+// pause again and again.
 func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
 	if a.Config().Home == HomeHere {
 		why = strings.ToUpper(why[:1]) + why[1:] + ", so the task on the desktop ended."
@@ -1382,17 +1385,25 @@ func (a *App) yielded(t *task, why string, part bool) (word string, err error) {
 		}
 		return "", a.whyEnded(t)
 	}
-	select {
-	case <-t.poke: // that was about something before this
-	default:
-	}
 	a.showTask(t, wire.DeskPaused, "", nil)
 	a.dropTask(t)
+	for {
+		select {
+		case word = <-t.poke:
+			return word, nil
+		case <-t.done:
+			return "", a.whyEnded(t)
+		case <-time.After(deskPace):
+			a.showAgain(t.session)
+		}
+	}
+}
+
+// unsay forgets a word of a person that was about something before this.
+func (t *task) unsay() {
 	select {
-	case word = <-t.poke:
-		return word, nil
-	case <-t.done:
-		return "", a.whyEnded(t)
+	case <-t.poke:
+	default:
 	}
 }
 
@@ -1456,7 +1467,7 @@ func (a *App) watch(ctx context.Context, t *task, x DeskDriver, text bool, at in
 			// The card counts too, as long as it can be there.
 			same := w.ID == t.front.ID || at == begun || was == approved
 			switch {
-			case err != nil || !(w.Of(t.program) && same || at != approved && w.Program.Itself()):
+			case err != nil || !(w.Of(t.program) && same || at != approved && x.Owns(w)):
 				e.why = otherFront
 			case a.alone(t):
 				e.why = a.says("the connection with the server broke", lostData)
@@ -1518,7 +1529,7 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 	if h := (*desk.Halt)(nil); errors.As(err, &h) && h.State == desk.Reviewing {
 		e.to <- onCard
 		t.eye = e
-	} else if why := e.shut(); why != "" && !stopped(err) {
+	} else if why := e.shut(); ended(why, err) {
 		if why == otherFront {
 			return errFront
 		}
@@ -1534,6 +1545,15 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 func stopped(err error) bool {
 	h := (*desk.Halt)(nil)
 	return errors.As(err, &h) && h.State == desk.Stopped
+}
+
+// ended reports whether a step is over because of what the eye saw, and not because
+// of what DeskDive says itself. A pause counts for more than a connection that broke
+// at the same time: only a person lets that go on.
+func ended(why string, err error) bool {
+	h := (*desk.Halt)(nil)
+	pause := errors.As(err, &h) && (h.State == desk.Paused || h.State == desk.Stuck)
+	return why != "" && !stopped(err) && (why == otherFront || !pause)
 }
 
 // deskStep checks one step and does it.
@@ -1614,8 +1634,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		e = a.watch(ctx, t, x, false, onCard)
 	}
 	gone := func() string {
-		return a.says("The connection with the server was gone for a while", lostData) + ", so the last step was called off. Look well at what is there now."
+		return a.says("The connection with the server was gone for a while", lostData) + ", so the last step was called off."
 	}
+	clicked := false // a person did, so the step does not wait any more
 	for shown := ""; ; {
 		state := map[string]string{desk.Paused: wire.DeskPaused, desk.Stuck: wire.DeskStuck, desk.Reviewing: wire.DeskReview}[h.State]
 		if h.State == desk.Stopped {
@@ -1628,34 +1649,38 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		}
 		if shown != h.State {
 			shown = h.State
-			select {
-			case <-t.poke: // that was about something before this
-			default:
-			}
+			t.unsay()
 		}
 		a.showTask(t, state, "", nil)
 		note := "The user was at the computer in between, so look well at what is there now."
 		if h.State == desk.Reviewing {
 			note = "The last step waited for a click at the computer. The user may have refused it: look whether it happened."
 		}
-		word, lost := "", "" // why the step ended, if a person may have taken over
+		// lost is why the step ended, if a person may have taken over, or still had to
+		// say yes when the connection broke.
+		word, lost, broke := "", "", false
 		select {
 		case word = <-t.poke:
 		case <-e.cut():
 			if ctx.Err() != nil {
 				return end(a.whyEnded(t).Error())
 			}
-			if why := e.shut(); why == otherFront {
+			switch why := e.shut(); {
+			case why == otherFront:
 				lost = "Then " + why + ", so Workmate ended the last step."
-				break
+			case clicked: // it goes on by itself, as after any other text
+				word, before, note = wire.DeskResume, strings.TrimSpace(before+" "+gone()), "Look well at what is there now."
+			default:
+				lost, broke = gone(), true
 			}
-			word, before, note = wire.DeskResume, strings.TrimSpace(before+" "+gone()), ""
 		case <-time.After(deskPace / 2):
-			if a.alone(t) { // else a click at the computer still lets the step happen
+			// Else a click at the computer still lets the step happen. At any other
+			// pause DeskDive does nothing, so that stays as it is.
+			if h.State == desk.Reviewing && a.alone(t) {
 				if e.shut() == otherFront {
 					continue
 				}
-				word, note = wire.DeskResume, gone()
+				lost, broke = gone(), true
 				break
 			}
 			now, err := x.State(e.of(ctx))
@@ -1670,6 +1695,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			if e != nil && now != desk.Reviewing {
 				if e.text && !halts { // it is typed now, and the picture comes after it
 					e.to <- approved
+					clicked = true
 					a.showTask(t, wire.DeskLive, "", nil)
 					_, err = x.Look(e.ctx, t.window.Bounds)
 					if ctx.Err() != nil {
@@ -1677,7 +1703,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 						continue
 					}
 				}
-				if e.shut() != "" && !stopped(err) {
+				if ended(e.shut(), err) {
 					continue
 				}
 				e = nil
@@ -1699,7 +1725,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		if lost != "" {
 			before, note = strings.TrimSpace(before+" "+lost), "The user let it go on. Look well at what is there now."
 			why := noAnswer
-			if e.shut() == otherFront {
+			if broke {
+				why = a.says("the connection with the server broke", lostData)
+			} else if t.unsay(); e.shut() == otherFront {
 				why = otherFront
 			}
 			if word, err = a.yielded(t, why, part); err != nil {

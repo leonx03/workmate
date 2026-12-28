@@ -59,9 +59,16 @@ var collect = syscall.NewCallback(func(w windows.HWND, to *gather) uintptr {
 	return 1
 })
 
-func exeOf(w windows.HWND) string {
-	var pid uint32
-	if _, err := windows.GetWindowThreadProcessId(w, &pid); err != nil || pid == 0 {
+// processOf is 0 if Windows does not tell.
+func processOf(w windows.HWND) (pid uint32) {
+	if _, err := windows.GetWindowThreadProcessId(w, &pid); err != nil {
+		return 0
+	}
+	return pid
+}
+
+func exeOf(pid uint32) string {
+	if pid == 0 {
 		return ""
 	}
 	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
@@ -86,19 +93,19 @@ func class(w windows.HWND) string {
 // look tells about a top window. An app from the store has a frame around it
 // that belongs to Windows; the app itself is in it.
 func look(w windows.HWND) Window {
-	out := Window{ID: uintptr(w)}
+	out := Window{ID: uintptr(w), Process: processOf(w)}
 	var r windows.Rect
 	if ok, _, _ := getWindowRect.Call(uintptr(w), uintptr(unsafe.Pointer(&r))); ok != 0 {
 		out.Bounds = Rect{int(r.Left), int(r.Top), int(r.Right - r.Left), int(r.Bottom - r.Top)}
 	}
-	exe := exeOf(w)
+	exe := exeOf(out.Process)
 	if strings.EqualFold(filepath.Base(exe), "ApplicationFrameHost.exe") {
 		var in gather
 		windows.EnumChildWindows(w, collect, unsafe.Pointer(&in))
 		exe = "" // without the app nobody knows what it is
 		for _, c := range in.list {
 			if class(c) == "Windows.UI.Core.CoreWindow" {
-				exe = exeOf(c)
+				exe = exeOf(processOf(c))
 			}
 		}
 	}
@@ -291,7 +298,8 @@ func quiet(c *exec.Cmd) {
 }
 
 // tie puts a program that just started in a job object. Windows ends all that
-// is in it when Workmate is gone, also after a crash. free ends it as well.
+// is in it when Workmate is gone, also after a crash. free ends it as well. Until
+// then no other process gets the number of this one, because p stays open.
 func tie(c *exec.Cmd) (free func(), err error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -300,16 +308,20 @@ func tie(c *exec.Cmd) (free func(), err error) {
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit)))
+	var p windows.Handle
 	if err == nil {
-		var p windows.Handle
 		if p, err = windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(c.Process.Pid)); err == nil {
-			err = windows.AssignProcessToJobObject(job, p)
-			windows.CloseHandle(p)
+			if err = windows.AssignProcessToJobObject(job, p); err != nil {
+				windows.CloseHandle(p)
+			}
 		}
 	}
 	if err != nil {
 		windows.CloseHandle(job)
 		return nil, err
 	}
-	return sync.OnceFunc(func() { windows.CloseHandle(job) }), nil
+	return sync.OnceFunc(func() {
+		windows.CloseHandle(job)
+		windows.CloseHandle(p)
+	}), nil
 }
