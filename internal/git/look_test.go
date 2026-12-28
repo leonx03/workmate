@@ -21,7 +21,9 @@ import (
 func own(t *testing.T, more string) {
 	t.Helper()
 	home := t.TempDir()
-	write(t, filepath.Join(home, "global"), "[user]\n\tname = me\n\temail = me@example.com\n[core]\n\tautocrlf = false\n[protocol \"file\"]\n\tallow = always\n"+more)
+	write(t, filepath.Join(home, "global"), "[user]\n\tname = me\n\temail = me@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n"+
+		// Git would tidy up after a commit, while the test looks which files there are.
+		"[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[protocol \"file\"]\n\tallow = always\n"+more)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
@@ -101,8 +103,10 @@ func sameAsGit(t *testing.T, dir string) []string {
 			t.Errorf("the look wrote in %s", p)
 		}
 	}
-	if len(after) != len(before) {
-		t.Errorf("there were %d files, and now %d", len(before), len(after))
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			t.Errorf("%s is gone after the look", p)
+		}
 	}
 	lines := linesOf(got.changes)
 	if want := plainly(t, dir); !slices.Equal(lines, want) {
