@@ -239,6 +239,24 @@ func TestWhereAPushGoes(t *testing.T) {
 	}
 }
 
+// Main, PushesTo and HasTag give only the answer, for the tests in which git
+// always has one.
+func Main(ctx context.Context, dir string) []string { return must(MainOf(ctx, dir, "origin")) }
+
+func HasTag(ctx context.Context, folder, tag string) bool { return must(IsTag(ctx, folder, tag)) }
+
+func PushesTo(ctx context.Context, dir string) (remote, branch string) {
+	remote, branch, err := PushOf(ctx, dir)
+	return remote, must(branch, err)
+}
+
+func must[T any](x T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return x
+}
+
 // If git gives an error or is stopped, that is no answer.
 func TestNotKnownIsNotNo(t *testing.T) {
 	r := repo(t)

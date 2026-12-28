@@ -424,27 +424,6 @@ func plain(address string) string {
 	return ""
 }
 
-// Main, PushesTo and HasTag guess if it is not known. They go once nothing
-// decides by them any more.
-func Main(ctx context.Context, dir string) []string {
-	if names, err := MainOf(ctx, dir, "origin"); err == nil {
-		return names
-	}
-	return []string{"main", "master"}
-}
-
-func PushesTo(ctx context.Context, dir string) (remote, branch string) {
-	if remote, branch, err := PushOf(ctx, dir); err == nil {
-		return remote, branch
-	}
-	return "origin", ""
-}
-
-func HasTag(ctx context.Context, folder, tag string) bool {
-	ok, _ := IsTag(ctx, folder, tag)
-	return ok
-}
-
 // aRemote reports whether a push goes to a remote with a name, and not to an
 // address or a folder.
 func aRemote(to string) bool {

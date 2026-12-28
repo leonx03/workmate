@@ -388,9 +388,9 @@ func (a *App) toOthers(w work, act agent.Action, boxed bool) (why string, land [
 	defer cancel()
 	unknown := false
 	for _, g := range kinds.Landings(act.Command, at) {
-		repos, lands, tag := landing(ctx, g, at.Dir, at.Look)
+		repos, lands, tag := landing(ctx, g, at.Look)
 		if tag != "" {
-			return whyRelease + ": the tag " + tag, nil
+			return whyRelease + ": " + tag, nil
 		}
 		if !lands {
 			continue
@@ -458,10 +458,12 @@ func (a *App) pushThere(w work, act agent.Action) string {
 	return level
 }
 
-// landing looks in the repository whether something reaches the main branch, or
-// is a tag, and to which projects it goes. A merge of a pull
-// request counts whatever branch it goes to.
-func landing(ctx context.Context, g kinds.Landing, usual string, look func(string) bool) (repos []string, lands bool, tag string) {
+// landing looks in the repository whether something reaches the main branch, and
+// to which projects it goes. With tag it says that a tag is pushed, or that git
+// did not say whether it is one. A merge of a pull request counts whatever branch
+// it goes to. So does a push of which git did not say where it goes, or what the
+// main branch is.
+func landing(ctx context.Context, g kinds.Landing, look func(string) bool) (repos []string, lands bool, tag string) {
 	there := false // else the command makes it, or it cannot be known
 	if look(g.Dir) {
 		st, err := os.Stat(g.Dir)
@@ -475,19 +477,33 @@ func landing(ctx context.Context, g kinds.Landing, usual string, look func(strin
 		}
 		return repos, true, ""
 	}
-	dir := g.Dir
-	if !there {
-		dir = usual
+	unsure := func(name string) string { return "git did not say whether " + name + " is a tag" }
+	if !there { // so there is nothing to ask git
+		for _, to := range g.To {
+			if to != kinds.Now {
+				return nil, true, unsure(to)
+			}
+		}
+		return nil, true, ""
 	}
-	main := git.Main(ctx, dir)
-	remote, now := git.PushesTo(ctx, dir)
-	if !there {
-		now = ""
-	} else if g.Named && slices.Contains(g.To, kinds.Now) { // git is not set to another branch for that
-		now = git.Branch(ctx, dir)
+	remote, now, err := git.PushOf(ctx, g.Dir)
+	known := err == nil
+	if g.Remote != "" {
+		remote = g.Remote
+	}
+	main, err := git.MainOf(ctx, g.Dir, remote)
+	known = known && err == nil
+	if g.Named && slices.Contains(g.To, kinds.Now) { // git is not set to another branch for that
+		now, err = git.BranchOf(ctx, g.Dir)
+		known = known && err == nil
 	}
 	for _, s := range g.On {
-		if s.Made || slices.Contains(main, s.Name) || git.HasBranch(ctx, dir, s.Name) {
+		went := s.Made || slices.Contains(main, s.Name)
+		if !went {
+			went, err = git.IsBranch(ctx, g.Dir, s.Name)
+			known = known && err == nil
+		}
+		if went {
 			now = s.Name
 		}
 	}
@@ -496,16 +512,19 @@ func landing(ctx context.Context, g kinds.Landing, usual string, look func(strin
 		if to == kinds.Now {
 			to = now
 			lands = lands || now == "" || strings.Contains(now, "$")
-		} else if there && git.HasTag(ctx, dir, to) && !git.HasBranch(ctx, dir, to) {
-			return nil, false, to
+		} else if is, err := git.IsTag(ctx, g.Dir, to); err != nil {
+			return nil, true, unsure(to)
+		} else if is {
+			if branch, err := git.IsBranch(ctx, g.Dir, to); err != nil {
+				return nil, true, unsure(to)
+			} else if !branch {
+				return nil, true, "the tag " + to
+			}
 		}
 		lands = lands || slices.Contains(main, to)
 	}
-	if g.Remote != "" {
-		remote = g.Remote
-	}
-	if lands && there && !strings.Contains(remote, "$") {
-		repos = git.Projects(ctx, dir, remote)
+	if lands = lands || !known || ctx.Err() != nil; lands && !strings.Contains(remote, "$") {
+		repos = git.Projects(ctx, g.Dir, remote)
 	}
 	return repos, lands, ""
 }
