@@ -490,6 +490,94 @@ func TestTheMainBranch(t *testing.T) {
 	check("a branch that pushes to it", map[string]string{"git push": wire.Asks, "git push origin workmate/abc": wire.Yes, "git push origin HEAD": wire.Yes, `git push -u origin "$(git branch --show-current)"`: wire.Yes})
 }
 
+// What git does not say asks: a push may reach the main branch, or be of a tag.
+func TestWhatGitDoesNotSayAsks(t *testing.T) {
+	a, dir := hasAll(t)
+	gitIn(t, dir, "branch", "x")
+	gitIn(t, dir, "tag", "autumn")
+	gitIn(t, dir, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+	gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	gitIn(t, dir, "remote", "add", "fork", "https://github.com/me/fork.git")
+	home := filepath.Dir(dir)
+	folder(t, home, "plain")
+	const unsure = whyRelease + ": git did not say whether "
+	asks := func(t *testing.T, command, why string, offers ...string) {
+		t.Helper()
+		act := agent.Action{What: wire.Run, Command: command, Now: begins(a, "copy")}
+		if got := a.decide("copy", act); got != wire.Asks {
+			t.Errorf("%s: %s", got, command)
+		} else if got := a.why("copy", act); !strings.HasPrefix(got, why) {
+			t.Errorf("it says %q, want %q: %s", got, why, command)
+		} else if got := a.kindsOf("copy", act); !slices.Equal(got, offers) {
+			t.Errorf("it offers %q, want %q: %s", got, offers, command)
+		}
+	}
+	goes := func(t *testing.T, commands ...string) {
+		t.Helper()
+		for _, c := range commands {
+			if got := runIn(a, "copy", c); got != wire.Yes {
+				t.Errorf("%s: %s", got, c)
+			}
+		}
+	}
+	always := func(t *testing.T, project, to string) {
+		t.Helper()
+		let(t, a, wire.Change{Folder: dir, What: wire.Always, Allow: kinds.Land + project, To: to})
+	}
+	known := func(t *testing.T) {
+		t.Helper()
+		asks(t, "git push origin trunk", whyLand, "land me/shop")
+		asks(t, "git push origin autumn", whyRelease+": the tag autumn")
+		goes(t, "git push origin x", "git push", "git push https://github.com/me/shop x")
+	}
+	known(t)
+
+	// Also after Always for the project, because then it is not known which that is.
+	always(t, "me/shop", wire.Yes)
+	t.Run("no time left", func(t *testing.T) {
+		long := longSeen
+		defer func() { longSeen = long }()
+		longSeen = -1
+		asks(t, "git push origin trunk", unsure+"trunk is a tag")
+		asks(t, "git push origin autumn", unsure+"autumn is a tag")
+		asks(t, "git push", whyLand)
+		asks(t, "git push origin HEAD", whyLand)
+	})
+	t.Run("git refuses the repository", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+		asks(t, "git push origin trunk", unsure+"trunk is a tag")
+		asks(t, "git push origin autumn", unsure+"autumn is a tag")
+		asks(t, "git push", whyLand)
+	})
+	at := filepath.ToSlash(home)
+	for when, before := range map[string]string{
+		"the command makes the folder": "git clone https://github.com/me/shop " + at + "/new && cd " + at + "/new && ", "the folder cannot be told": "cd $X && ", "no repository": "cd " + at + "/plain && ",
+	} {
+		t.Run(when, func(t *testing.T) {
+			asks(t, before+"git push origin trunk", unsure+"trunk is a tag")
+			asks(t, before+"git push origin autumn", unsure+"autumn is a tag")
+			asks(t, before+"git push", whyLand)
+		})
+	}
+	always(t, "me/shop", wire.No)
+	known(t)
+
+	// Of another remote only a branch is known, and not whether it is the main one.
+	gitIn(t, dir, "update-ref", "refs/remotes/fork/stable", "HEAD")
+	asks(t, "git push fork stable", whyLand, "land me/fork")
+	asks(t, "git push fork autumn", whyRelease+": the tag autumn")
+	always(t, "me/fork", wire.Yes)
+	goes(t, "git push fork stable")
+	asks(t, "git push fork autumn", whyRelease+": the tag autumn")
+	always(t, "me/fork", wire.No)
+	gitIn(t, dir, "symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/stable")
+	asks(t, "git push fork stable", whyLand, "land me/fork")
+	asks(t, "git push fork trunk", whyLand, "land me/fork")
+	goes(t, "git push fork x")
+	known(t)
+}
+
 // A project that is not at GitHub goes by its address, or by its folder.
 func TestAProjectThatIsNotAtGitHub(t *testing.T) {
 	a, dir := hasAll(t)
