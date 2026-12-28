@@ -3,11 +3,16 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -103,11 +108,13 @@ func sameAsGit(t *testing.T, dir string) []string {
 	return lines
 }
 
-// touched gives files another time, so that git reads them again.
+var touches atomic.Int64
+
+// touched gives files another time each time, so that git reads them again.
 func touched(t *testing.T, dir string, names ...string) {
 	t.Helper()
 	for _, n := range names {
-		at := time.Now().Add(-time.Hour)
+		at := time.Now().Add(-time.Hour * time.Duration(touches.Add(1)))
 		if err := os.Chtimes(filepath.Join(dir, n), at, at); err != nil {
 			t.Fatal(err)
 		}
@@ -327,6 +334,271 @@ func TestALookUsesTheFiltersOfThePerson(t *testing.T) {
 	in(t, r, "config", "filter.mine.process", other)
 	if got, err := look(t.Context(), r, false); err != nil || len(got.changes) != 0 || !ran() || wrong() {
 		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// TestMain lets this program stand in for git-crypt, where that is not there. It
+// only takes the words that Workmate gives, and closes a file with the key.
+func TestMain(m *testing.M) {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "git-crypt" {
+		os.Exit(m.Run())
+	}
+	file, ok := "", false
+	if len(os.Args) == 3 && os.Args[1] == "clean" {
+		file, ok = strings.CutPrefix(os.Args[2], "--key-file=")
+	}
+	key, err := os.ReadFile(file)
+	text, err2 := io.ReadAll(os.Stdin)
+	if !ok || err != nil || err2 != nil || len(key) == 0 {
+		fmt.Fprintln(os.Stderr, "the stand-in got", os.Args[1:], err)
+		os.Exit(1)
+	}
+	for i := range text {
+		text[i] ^= key[i%len(key)]
+	}
+	os.Stdout.Write(append([]byte("\x00GITCRYPT\x00"), text...))
+	os.Exit(0)
+}
+
+// standIn puts the stand-in for git-crypt in the PATH.
+func standIn(t *testing.T) {
+	t.Helper()
+	bin, me := filepath.Join(t.TempDir(), "it's a place"), os.Args[0]
+	name := filepath.Join(bin, "git-crypt")
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	b, err := os.ReadFile(me)
+	if err = errors.Join(err, os.Mkdir(bin, 0o755), os.WriteFile(name, b, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// needs skips a test if a program is not here. In CI on Linux it has to be.
+func needs(t *testing.T, name string) {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil && os.Getenv("WORKMATE_TEST_FILTERS") != "" {
+		t.Fatalf("%s has to be here: %v", name, err)
+	} else if err != nil {
+		t.Skip(name + " is not on this computer")
+	}
+	said, _ := exec.Command(path, "version").CombinedOutput()
+	t.Logf("with the real %s: %s", name, strings.TrimSpace(string(said)))
+}
+
+// filtered makes a repository in which some files go through a filter.
+func filtered(t *testing.T, name, filter string, set func(dir string)) (dir string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), name)
+	in(t, filepath.Dir(dir), "init", "-q", "-b", "main", dir)
+	set(dir)
+	put(t, dir, map[string]string{".gitattributes": "*.bin filter=" + filter + " -text\n", "one.bin": "the first file", "two.bin": "the second file"})
+	in(t, dir, "add", ".")
+	in(t, dir, "commit", "-q", "-m", "filtered")
+	if held := in(t, dir, "cat-file", "blob", "HEAD:one.bin"); held == "the first file" {
+		t.Fatal("the filter did nothing, so the test proves nothing")
+	}
+	// Git does not trust the time of a file that is as new as the index.
+	touched(t, dir, ".gitattributes", "one.bin", "two.bin")
+	in(t, dir, "update-index", "--refresh")
+	return dir
+}
+
+// countsRight sees that a file counts only if its content changed, also if git
+// has to read it again, and that git itself says the same.
+func countsRight(t *testing.T, dir string, asGit bool) {
+	t.Helper()
+	for _, x := range []struct {
+		change map[string]string
+		want   []string
+	}{{nil, []string{}}, {map[string]string{"one.bin": "the first line"}, []string{" M one.bin"}}} {
+		put(t, dir, x.change)
+		touched(t, dir, "one.bin", "two.bin")
+		before := everything(t, dir)
+		got, err := look(t.Context(), dir, false)
+		if !maps.Equal(before, everything(t, dir)) {
+			t.Error("the look wrote in the folder")
+		}
+		if err != nil || !slices.Equal(linesOf(got.changes), x.want) || len(got.skipped) > 0 {
+			t.Errorf("%+v %v, want %q", got, err, x.want)
+		}
+		if asGit {
+			if want := plainly(t, dir); !slices.Equal(want, x.want) {
+				t.Errorf("git says %q, and not %q", want, x.want)
+			}
+		}
+	}
+}
+
+const ofLFS = "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n"
+
+func TestALookWithGitLFS(t *testing.T) {
+	needs(t, "git-lfs")
+	t.Run("of the person", func(t *testing.T) {
+		own(t, ofLFS)
+		leavesNothing(t)
+		dir := filtered(t, "shop", "lfs", func(string) {})
+		countsRight(t, dir, true)
+	})
+	t.Run("only in the folder", func(t *testing.T) {
+		own(t, "")
+		leavesNothing(t)
+		dir := filtered(t, "shop", "lfs", func(dir string) { in(t, dir, "lfs", "install", "--local") })
+		countsRight(t, dir, true)
+		put(t, dir, map[string]string{"one.bin": "the first file"})
+		// What the folder says under that name is never used.
+		command, ran := leaves(t)
+		for _, key := range []string{"clean", "smudge", "process"} {
+			in(t, dir, "config", "filter.lfs."+key, command)
+		}
+		in(t, dir, "config", "lfs.extension.mine.clean", command)
+		in(t, dir, "config", "lfs.extension.mine.smudge", command)
+		in(t, dir, "config", "lfs.extension.mine.priority", "0")
+		countsRight(t, dir, false)
+		if ran() {
+			t.Error("a look started a program that the folder names")
+		}
+	})
+}
+
+func TestALookWithGitCrypt(t *testing.T) {
+	needs(t, "git-crypt")
+	crypt := func(t *testing.T, dir string, args ...string) {
+		t.Helper()
+		c := exec.Command("git-crypt", args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git-crypt %v: %v %s", args, err, out)
+		}
+	}
+	for name, x := range map[string]struct {
+		filter string
+		init   []string
+		lock   []string
+	}{"one key": {"git-crypt", []string{"init"}, []string{"lock"}}, "a key with a name": {"git-crypt-team_a", []string{"init", "-k", "team_a"}, []string{"lock", "-k", "team_a"}}} {
+		t.Run(name, func(t *testing.T) {
+			own(t, "")
+			leavesNothing(t)
+			dir := filtered(t, "it's 100% mine", x.filter, func(dir string) { crypt(t, dir, x.init...) })
+			countsRight(t, dir, true)
+			in(t, dir, "checkout", "-q", "--", ".")
+			command, ran := leaves(t)
+			was := in(t, dir, "config", "filter."+x.filter+".clean")
+			in(t, dir, "config", "filter."+x.filter+".clean", command)
+			in(t, dir, "config", "filter."+x.filter+".process", command)
+			countsRight(t, dir, false)
+			if ran() {
+				t.Error("a look started a program that the folder names")
+			}
+			in(t, dir, "config", "filter."+x.filter+".clean", was)
+			in(t, dir, "config", "--unset", "filter."+x.filter+".process")
+			in(t, dir, "checkout", "-q", "--", ".")
+
+			crypt(t, dir, x.lock...)
+			touched(t, dir, "one.bin")
+			if got := sameAsGit(t, dir); len(got) != 0 {
+				t.Errorf("locked: %q", got)
+			}
+		})
+	}
+}
+
+// The same with the stand-in, which also sees how it is called.
+func TestALookCallsGitCrypt(t *testing.T) {
+	standIn(t)
+	for _, key := range []string{"default", "team-a_1"} {
+		t.Run(key, func(t *testing.T) {
+			own(t, "")
+			leavesNothing(t)
+			filter := "git-crypt"
+			if key != "default" {
+				filter += "-" + key
+			}
+			command, ran := leaves(t)
+			dir := filtered(t, "it's 100% mine", filter, func(dir string) {
+				put(t, dir, map[string]string{".git/git-crypt/keys/" + key: "plum"})
+				in(t, dir, "config", "filter."+filter+".clean", "git-crypt clean --key-file=.git/git-crypt/keys/"+key)
+			})
+			in(t, dir, "config", "filter."+filter+".clean", command)
+			in(t, dir, "config", "filter."+filter+".process", command)
+			countsRight(t, dir, false)
+			if ran() {
+				t.Error("a look started a program that the folder names")
+			}
+			// Without its key nobody knows what changed.
+			os.Remove(filepath.Join(dir, ".git", "git-crypt", "keys", key))
+			if got, err := look(t.Context(), dir, false); err == nil {
+				t.Errorf("without a key: %+v", got)
+			}
+		})
+	}
+}
+
+// If git-crypt is not here, that is only wrong for a file that needs it.
+func TestALookWithoutGitCrypt(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	standIn(t)
+	with := os.Getenv("PATH")
+	dir := filtered(t, "shop", "git-crypt", func(dir string) {
+		put(t, dir, map[string]string{".git/git-crypt/keys/default": "plum"})
+		in(t, dir, "config", "filter.git-crypt.clean", "git-crypt clean --key-file=.git/git-crypt/keys/default")
+	})
+	git, _ := exec.LookPath("git")
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATH", filepath.Dir(git))
+	} else {
+		bin := t.TempDir()
+		os.Symlink(git, filepath.Join(bin, "git"))
+		t.Setenv("PATH", bin)
+	}
+	if got, err := look(t.Context(), dir, false); err != nil || len(got.changes) > 0 {
+		t.Errorf("nothing to read again: %+v %v", got, err)
+	}
+	touched(t, dir, "one.bin")
+	if got, err := look(t.Context(), dir, false); err == nil {
+		t.Errorf("it says %+v, and it cannot know", got)
+	}
+	t.Setenv("PATH", with)
+	if got, err := look(t.Context(), dir, false); err != nil || len(got.changes) > 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// Another filter that only the folder names is not started. The file counts then,
+// and the name is told.
+func TestALookWithAnUnknownFilter(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	command, ran := leaves(t)
+	dir := filtered(t, "shop", "mine", func(dir string) { in(t, dir, "config", "filter.mine.clean", command+"; tr a-z A-Z") })
+	ran()
+	if got, err := look(t.Context(), dir, false); err != nil || len(got.changes) > 0 {
+		t.Errorf("nothing to read again: %+v %v", got, err)
+	}
+	touched(t, dir, "one.bin")
+	got, err := look(t.Context(), dir, false)
+	if err != nil || !slices.Equal(linesOf(got.changes), []string{" M one.bin"}) || !slices.Equal(got.skipped, []string{"mine"}) {
+		t.Errorf("%+v %v", got, err)
+	}
+	// Byte for byte what the commit holds is no work.
+	put(t, dir, map[string]string{"one.bin": "THE FIRST FILE"})
+	if got, err := look(t.Context(), dir, false); err != nil || len(got.changes) > 0 {
+		t.Errorf("the same as in the commit: %+v %v", got, err)
+	}
+	if ran() {
+		t.Error("a look started a program that the folder names")
+	}
+	// One that git reads only on the way to the folder says nothing here.
+	in(t, dir, "config", "filter.other.smudge", command)
+	in(t, dir, "config", "filter.a\u202eb\u00e9 "+strings.Repeat("x", 60)+".clean", command)
+	in(t, dir, "config", "filter.git-crypt-a b.clean", command)
+	in(t, dir, "config", "filter.fourth.process", command)
+	got, err = look(t.Context(), dir, false)
+	if want := []string{"mine", "ab\u00e9 " + strings.Repeat("x", 36), "git-crypt-a b"}; err != nil || !slices.Equal(got.skipped, want) {
+		t.Errorf("%q %v, want %q", got.skipped, err, want)
 	}
 }
 

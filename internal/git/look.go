@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // change is one line of git status.
@@ -21,6 +23,7 @@ type change struct {
 // found is what a look saw.
 type found struct {
 	changes []change
+	skipped []string // filters that only the folder names, and that were not started
 }
 
 // counts are the values in the settings of a folder that count for a look. None
@@ -44,18 +47,18 @@ func look(ctx context.Context, folder string, full bool) (out found, err error) 
 	// Here git also checks who owns the folder.
 	var b bytes.Buffer
 	if err := into(ctx, folder, &b, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects",
-		"--git-path", "info/exclude", "--git-path", "info/attributes", "--git-path", "info/sparse-checkout",
+		"--git-path", "info/exclude", "--git-path", "info/attributes", "--git-path", "info/sparse-checkout", "--git-path", "git-crypt/keys",
 		"--show-object-format", "--show-prefix", "--revs-only", "HEAD"); err != nil {
 		return out, err
 	}
 	at := strings.Split(strings.TrimSuffix(strings.ReplaceAll(b.String(), "\r\n", "\n"), "\n"), "\n")
-	if len(at) == 8 {
+	if len(at) == 9 {
 		at = append(at, "") // no commit yet
 	}
-	if len(at) != 9 || !isCommit.MatchString(at[8]) {
+	if len(at) != 10 || !isCommit.MatchString(at[9]) {
 		return out, errors.New("git gave an unknown answer")
 	}
-	top, index, objects, format, prefix, head := at[0], at[1], at[2], at[6], at[7], at[8]
+	top, index, objects, keys, format, prefix, head := at[0], at[1], at[2], at[6], at[7], at[8], at[9]
 	// The settings can name another folder for the files.
 	if !same(folder, filepath.Join(top, prefix)) {
 		return out, errors.New("git has the files of this folder at another place")
@@ -94,9 +97,12 @@ func look(ctx context.Context, folder string, full bool) (out found, err error) 
 	if err != nil {
 		return out, err
 	}
-	env = also(env, append(theirs, taken(list)...))
+	known, skipped := filters(list, keys)
+	out.skipped = skipped
+	env = also(env, slices.Concat(theirs, taken(list), known))
 	b.Reset()
-	if err := intoWith(ctx, env, folder, &b, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."); err != nil {
+	// Git LFS writes its hooks where they belong, and a file cannot hold them.
+	if err := intoWith(ctx, env, folder, &b, "-c", "core.hooksPath="+filepath.ToSlash(filepath.Join(dir, "hooks")), "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."); err != nil {
 		return out, err
 	}
 	out.changes = readStatus(b.String())
@@ -140,6 +146,74 @@ func taken(list []setting) (out []setting) {
 		}
 	}
 	return out
+}
+
+var ofGitCrypt = regexp.MustCompile(`^git-crypt(?:-([A-Za-z0-9_-]+))?$`)
+
+// filters gives the programs for the filters that only the settings of a folder
+// name. What is written there is never used. For Git LFS that is its own standard
+// text, and for git-crypt the one on this computer with the key of the repository.
+// The names of the others come back: a file that needs one of those counts as
+// changed, unless it is byte for byte what the commit holds.
+func filters(list []setting, keys string) (known []setting, skipped []string) {
+	names, theirs := []string{}, map[string]bool{}
+	for _, s := range list {
+		rest, ok := strings.CutPrefix(s.key, "filter.")
+		i := strings.LastIndex(rest, ".")
+		if !ok || i < 0 || rest[i:] != ".clean" && rest[i:] != ".process" {
+			continue
+		}
+		if name := rest[:i]; !s.inFolder() {
+			theirs[name] = true
+		} else if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		if theirs[name] {
+			continue
+		}
+		set := func(key, value string) {
+			known = append(known, setting{key: "filter." + name + "." + key, value: value})
+		}
+		if name == "lfs" {
+			set("clean", "git-lfs clean -- %f")
+			set("process", "git-lfs filter-process")
+			set("required", "true")
+		} else if m := ofGitCrypt.FindStringSubmatch(name); m != nil {
+			key := m[1]
+			if key == "" {
+				key = "default"
+			}
+			// If it is not here, a file that needs it cannot be read, and that is an error.
+			clean := "exit 1"
+			if path, err := exec.LookPath("git-crypt"); err == nil {
+				clean = quoted(filepath.ToSlash(path)) + " clean --key-file=" + quoted(keys+"/"+key)
+			}
+			set("clean", clean)
+			set("required", "true")
+		} else if name = shown(name); len(skipped) < 3 && name != "" {
+			skipped = append(skipped, name)
+		}
+	}
+	return known, skipped
+}
+
+// quoted makes one word of a text in the command of a filter. The shell reads that
+// after git, for which a percent sign means something.
+func quoted(s string) string {
+	return "'" + strings.NewReplacer("'", `'\''`, "%", "%%").Replace(s) + "'"
+}
+
+// shown keeps of a name what a person can see.
+func shown(name string) string {
+	list := []rune(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) || r == unicode.ReplacementChar {
+			return -1
+		}
+		return r
+	}, name))
+	return strings.TrimSpace(string(list[:min(len(list), 40)]))
 }
 
 // empty writes a repository with nothing in it, at a commit of another one.
