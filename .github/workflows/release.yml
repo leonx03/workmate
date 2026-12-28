@@ -29,11 +29,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/workflows"
-          state=$(gh api "$runs/build.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | .conclusion // .status // "not started"')
-          if [ "$state" != success ]; then
-            echo "::notice::No draft, because the checks of main are not green: $state"
-            exit 0
-          fi
+          # The checks of a push can be left out for files that were green before, so the full
+          # ones of the night count too, once there are any for this commit.
+          for event in push schedule; do
+            state=$(gh api "$runs/build.yml/runs?branch=main&event=$event&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | .conclusion // .status // "not started"')
+            if [ "$state" != success ] && [ "$event, $state" != "schedule, not started" ]; then
+              echo "::notice::No draft, because the checks of main are not green: $state"
+              exit 0
+            fi
+          done
           # With the button a person asks for it, also if there is a draft already.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             # Not in the line of the loop: there a failure would count as "no draft yet".
