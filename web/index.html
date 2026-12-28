@@ -1571,8 +1571,8 @@ function step(e) {
   case 'compacted': return cutLine(e);
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); return null;
-  case 'done': closeAsks(e.seq); if (endsWait(e)) return null; return after && !e.text ? null : e.text ? ses.wrong = el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)}, 'Done in ' + took(e.ms || 0));
-  case 'stopped': closeAsks(e.seq, e.cut === 'update' ? e.asks : []); return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
+  case 'done': ses.over.push(e.seq); closeAsks(e.seq); if (endsWait(e)) return null; return after && !e.text ? null : e.text ? ses.wrong = el('div', {class: 'bad'}, e.text, /not logged in|\/login|authenticat/i.test(e.text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null) : endLine(e);
+  case 'stopped': ses.over.push(e.seq); closeAsks(e.seq, e.cut === 'update' ? e.asks : []); return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : el('div', {class: 'bad'}, 'Stopped: ' + e.text);
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
   }
   return null;
@@ -1675,6 +1675,19 @@ function goWith(s) {
 }
 // endOf gives the step that ended a wait: a message, or that a person stopped it.
 const endOf = (of, w) => { const e = of.next.filter(e => e.seq > w.seq).sort((a, b) => a.seq - b.seq)[0]; return e && ![...of.waits.values()].some(x => x.seq > w.seq && x.seq < e.seq) ? e : null };
+// wasStopped says whether a person, or the one that leads, stopped the turn that ends with
+// this step. A stop can also be about a pull request that waits, with no turn at work. Then
+// the next end is of a message that came after it.
+function wasStopped(e) {
+  const from = Math.max(0, ...ses.over.filter(n => n < e.seq)), all = ses.next.filter(x => x.seq > from && x.seq < e.seq).sort((a, b) => a.seq - b.seq), sent = x => x.kind === 'user';
+  return all.some((h, i) => h.kind === 'halt' && (all.slice(0, i).some(sent) || !all.slice(i).some(sent)));
+}
+// endLine is the line at the end of a turn. Its stop can come in later, with older steps.
+function endLine(e) {
+  const b = el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)});
+  b.tell = () => { b.textContent = !wasStopped(e) ? 'Done in ' + took(e.ms || 0) : e.ms ? 'Stopped after ' + took(e.ms) : 'Stopped' }; b.tell();
+  return b;
+}
 // endsWait says of the end of a turn that something else shows it: the wait that it began,
 // also if that came in before it, or that a person stopped a wait.
 function endsWait(e) {
@@ -1705,6 +1718,8 @@ const deskOf = id => (state.desktops || {})[id], rowOf = id => state.sessions.fi
 const deskHeld = () => Object.entries(state.desktops || {}).some(([id, d]) => DESK.includes(d.state) && rowOf(id)?.computer === me.id);
 const minutesLeft = d => { const m = Math.ceil((d.until - Date.now()) / MIN); return m > 0 ? many(m, 'minute') + ' left' : 'the time is over' }, MIN = 6e4;
 const tellDesk = (id, what) => e => attempt(() => call('POST', APP && what === 'stop' && rowOf(id)?.computer === me.id && DESK.includes(deskOf(id)?.state) ? '/app/desk/stop' : `/api/sessions/${id}/desk`, {do: what}), e.currentTarget);
+// deskAsks says that its desktop waits for a person. That is as good as a question.
+const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state);
 const deskFull = () => document.body.classList.contains('desk');
 function fullDesk(on) {
   if (on && !APP) $('main').requestFullscreen?.().catch(() => {}); // a phone gives the whole screen, if its browser can
@@ -1840,6 +1855,8 @@ function showNow() {
   if (!s || !b) return;
   const c = computer(s.computer), kids = [...$('log').children].filter(e => !e.matches('.run'));
   const waits = ROLES[s.role] && s.state === 'idle' ? out(s) : [], held = reportsWait(s);
+  // A question goes first, of any session below this one, however deep.
+  const asks = ROLES[s.role] && s.state === 'idle' && withThreads([s]).slice(1).find(x => x.state === 'asking' || deskAsks(x));
   let kind = '', head = 'Ready', text = 'Your turn', from = 0, time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
@@ -1858,12 +1875,12 @@ function showNow() {
   else if (s.state === 'running' && s.now) {
     kind = 'busy'; head = 'Working'; [text, from] = nowOf(s); time = lasted(Date.now() - s.now.since);
     if (text === 'Thinks' && ses.text) text = 'Writes an answer';
-  } else if (!waits.length && s.state === 'idle' && s.landings?.length) {
+  } else if (!waits.length && !asks && s.state === 'idle' && s.landings?.length) {
     kind = 'waits'; head = 'Waits to merge'; text = s.landings.map(x => '#' + x.number).join(', ') + (c.online ? `, once ${s.landings.length > 1 ? 'their' : 'its'} checks are green` : `, when ${c.name} is back`); time = '';
-  } else if (waits.length) {
-    // A question goes first. Of one session the bar says what that does, of more which they are.
-    const [one, ...more] = waits, asks = waits.find(x => x.state === 'asking');
-    kind = 'waits'; head = `Waits for ${many(waits.length, 'session')}`; time = '';
+  } else if (waits.length || asks) {
+    // Of one session the bar says what that does, of more which they are.
+    const [one, ...more] = waits;
+    kind = 'waits'; head = `Waits for ${many(waits.length || 1, 'session')}`; time = '';
     if (asks) text = 'Asks you: ' + asks.title;
     else if (more.length) text = waits.sort((a, b) => b.updated - a.updated).map(x => x.title).join(', ');
     else if (one.state === 'idle') text = one.title;
@@ -1949,6 +1966,7 @@ async function readBack(mine) {
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
+      for (const d of log.querySelectorAll('.end')) d.tell();
       tidy();
       log.scrollTop = log.scrollHeight - from;
       shows ||= past.some(d => !d.hidden);
@@ -1984,7 +2002,7 @@ function openLog(id, of = '') {
   let end = true, high = 0;
   new ResizeObserver(() => { high = log.clientHeight; if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, next: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, next: [], over: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -2261,12 +2279,12 @@ function cutLine(e) {
   return d;
 }
 function gauge(id) {
-  let s = {}, open = false, said = '';
+  let s = {}, open = false, said = '', count = ''; // what was typed stays while this conversation is open
   const warn = el('div', {class: 'warn', hidden: true}), pan = el('section', {id: 'fill', hidden: true, 'aria-label': 'Context'});
   const box = el('div', {}, warn, pan);
   const button = box.button = el('button', {class: 'fill', hidden: true, 'aria-expanded': 'false', onclick: () => { open = !open; draw() }});
   const now = text => ev => attempt(async () => { await call('POST', `/api/sessions/${id}/compact`, {text: text?.value || ''}); open = false; said = ''; draw() }, ev.currentTarget);
-  const set = to => { const r = room(s); return attempt(() => call('POST', '/api/rooms', {kind: r.kind, model: s.model, ...r.set, ...to})) };
+  const set = (to, then) => { const r = room(s); return attempt(async () => { await call('POST', '/api/rooms', {kind: r.kind, model: s.model, ...r.set, ...to}); then?.() }) };
   function draw() {
     const r = room(s), {c, kind, limit, near, most} = r, codex = kind === 'openai', manual = !!r.set.manual;
     button.hidden = !c; if (!c) { box.hidden = true; return }
@@ -2287,12 +2305,13 @@ function gauge(id) {
     slide.value = limit;
     const text = el('input', {'aria-label': 'What must stay', placeholder: codex ? 'Codex chooses what stays' : 'What must stay? (optional)', disabled: codex, oninput: () => said = text.value});
     text.value = said;
-    const size = el('input', {type: 'number', min: '4000', inputmode: 'numeric', 'aria-label': 'Size in tokens', placeholder: 'Such as 65536'});
+    const size = el('input', {type: 'number', min: '4000', inputmode: 'numeric', 'aria-label': 'Size in tokens', placeholder: 'Such as 65536', oninput: () => count = size.value});
+    size.value = count;
     const go = el('button', {class: 'b main', disabled: !can, onclick: now(text)}, 'Compact now'), choice = (on, title, about) => el('button', {'aria-pressed': String(on), disabled: !kind, onclick: () => set({manual: title === 'Manual'})}, title, el('small', {}, about));
     const had = [...pan.querySelectorAll('button')].indexOf(document.activeElement);
     pan.replaceChildren(el('div', {class: 'top'}, el('div', {}, el('b', {}, K(c.used)), c.size ? ' of ' + K(c.size) : ' tokens'), limit ? el('span', {class: near ? 'bad' : 'dim'}, c.used >= limit ? 'full' : `${K(limit - c.used)} until ${manual && !codex ? 'it is full' : 'it is compacted'}`) : ''),
       c.size ? bar(r) : '', el('dl', {class: near ? 'near' : ''}, ...rows.flatMap(([i, n, v]) => [el('i', {class: 'c' + i}), el('dt', {}, n), el('dd', {}, K(v))])),
-      ...(!c.size && kind === 'own' ? [el('p', {}, 'The server of this model does not say how much it holds. Then nobody can warn you in time.'), el('div', {class: 'kp'}, size, el('button', {class: 'b', onclick: () => size.value && set({size: Math.round(+size.value)})}, 'Save')), r.set.size ? el('p', {class: 'dim sm'}, `Saved: ${K(r.set.size)}. It counts from the next message.`) : ''] : []),
+      ...(!c.size && kind === 'own' ? [el('p', {}, 'The server of this model does not say how much it holds. Then nobody can warn you in time.'), el('div', {class: 'kp'}, size, el('button', {class: 'b', onclick: () => size.value && set({size: Math.round(+size.value)}, () => { count = ''; draw() })}, 'Save')), r.set.size ? el('p', {class: 'dim sm'}, `Saved: ${K(r.set.size)}. It counts from the next message.`) : ''] : []),
       el('div', {class: 'duo', role: 'group', 'aria-label': 'Compacting'}, choice(!manual, 'Automatic', 'compacts at the limit'), choice(manual, 'Manual', codex ? `Codex still does at ${K(most)}` : 'warns you, and you choose')),
       !manual && most && kind ? el('label', {}, el('span', {}, `Limit for ${name}`, at), slide) : '',
       el('div', {class: 'kp'}, text, go),
@@ -2300,6 +2319,8 @@ function gauge(id) {
     if (had >= 0) pan.querySelectorAll('button')[had]?.focus();
   }
   box.fill = to => { s = to; draw() };
+  // shut closes the panel if it is open, and says whether it was.
+  box.shut = () => { if (!open || box.hidden) return false; const inside = pan.contains(document.activeElement); open = false; draw(); if (inside) button.focus(); return true };
   box.hidden = true;
   return box;
 }
@@ -3290,7 +3311,7 @@ function deskSwitch() {
 // Only this window switches them on, for the accounts that a person ticks. What is
 // ticked stays while the choice is open, also when the page is drawn again.
 let ticked = null; // the form that sent a person here stands in the history: from
-const apartOff = () => app.mode === 'sandbox' || app.mode === 'ask' && !app.direct; // who works directly here works nowhere without a folder either
+const apartOff = (mode = app.mode, direct = app.direct) => mode === 'sandbox' || mode === 'ask' && !direct; // who works directly here works nowhere without a folder either
 const shutIn = a => app.folders.filter(f => ruleOf(f, a.id).use === 'no');
 const andAll = names => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
 const ticks = () => { ticked = new Set(app.apart?.length ? app.apart : app.accounts.filter(a => !shutIn(a).length).map(a => a.id)) };
@@ -3307,24 +3328,24 @@ function asksHere() {
 const apartHit = keep => state.sessions.filter(s => s.apart && s.computer === me.id && (atWork(s) || app.working?.includes(s.id)) && !keep.includes(s.account));
 function apartSwitch() {
   if (!app.apart) return ''; // an app from before this
-  const off = apartOff(), on = app.apart, names = andAll(app.accounts.filter(a => on.includes(a.id)).map(a => a.name)), title = 'Sessions without a folder', again = to => { redraw(); $('main').querySelector(`[data-k="${to}"]`)?.focus({preventScroll: true}) };
+  const off = apartOff(), on = app.apart, names = andAll(app.accounts.filter(a => on.includes(a.id)).map(a => a.name)), title = 'Sessions without a folder', show = to => { again(); $('main').querySelector(`[data-k="${to}"]`)?.focus({preventScroll: true}) };
   const set = ids => e => { const b = e.currentTarget; return attempt(async () => {
     await askApp(); const hit = apartHit(ids);
     if (hit.length && !confirm(`${ids.length ? 'Change who may work without a folder?' : 'Switch off sessions without a folder?'}\n\n${saysStop(hit, computer(me.id))}`)) return;
-    try { await call('POST', '/app/apart', {accounts: ids}); ticked = null } finally { await askApp(); redraw() }
+    try { await call('POST', '/app/apart', {accounts: ids}); ticked = null } finally { await askApp(); again() }
     const from = history.state?.from; if (ids.length && from && view === 'settings') go(from.to, true, {fresh: from.fresh});
   }, b) };
   if (off) ticked = null;
   const now = ticked && app.accounts.filter(a => ticked.has(a.id)).map(a => a.id);
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, title), el('div', {class: 'dim sm'}, on.length ? `On, for ${names}. To start one, choose “No folder” at New session.` : off ? 'Off. Agents only work in the sandbox on this computer.' : 'Off. A session always starts in a folder.')),
-    el('div', {class: 'ops'}, on.length && !ticked ? el('button', {class: 'b', 'data-k': 'apart-who', 'aria-label': 'Change which accounts may work without a folder', onclick: () => { ticks(); again('apart-title') }}, 'Change') : '',
-      el('button', {class: 'b', 'data-k': 'apart', 'aria-label': title, 'aria-pressed': String(!!on.length), disabled: off, onclick: on.length ? set([]) : () => { ticked ? ticked = null : ticks(); again(ticked ? 'apart-title' : 'apart') }}, on.length ? 'On' : 'Off')),
+    el('div', {class: 'ops'}, on.length && !ticked ? el('button', {class: 'b', 'data-k': 'apart-who', 'aria-label': 'Change which accounts may work without a folder', onclick: () => { ticks(); show('apart-title') }}, 'Change') : '',
+      el('button', {class: 'b', 'data-k': 'apart', 'aria-label': title, 'aria-pressed': String(!!on.length), disabled: off, onclick: on.length ? set([]) : () => { ticked ? ticked = null : ticks(); show(ticked ? 'apart-title' : 'apart') }}, on.length ? 'On' : 'Off')),
     now ? el('div', {class: 'step'}, el('b', {tabindex: '-1', 'data-k': 'apart-title', style: 'outline:none'}, 'Which accounts may do this?'),
-      el('p', {}, 'Such a session can change and delete everything on this computer that you can. ' + asksHere() + ' Folders that you closed to an account stay closed, but a command can get around that.'),
-      el('div', {class: 'may', role: 'group', 'aria-label': 'Which accounts may do this?'}, ...app.accounts.map(a => { const shut = shutIn(a), has = ticked.has(a.id); return el('button', {class: 'opt', 'data-k': 'may/' + a.id, 'aria-pressed': String(has), onclick: () => { has ? ticked.delete(a.id) : ticked.add(a.id); again('may/' + a.id) }},
+      el('p', {}, 'Such a session can change and delete everything on this computer that you can. It can also read all of it, sign-ins and keys included, and the provider of its model sees what it reads. ' + asksHere() + ' Folders that you closed to an account stay closed, but a command can get around that.'),
+      el('div', {class: 'may', role: 'group', 'aria-label': 'Which accounts may do this?'}, ...app.accounts.map(a => { const shut = shutIn(a), has = ticked.has(a.id); return el('button', {class: 'opt', 'data-k': 'may/' + a.id, 'aria-pressed': String(has), onclick: () => { has ? ticked.delete(a.id) : ticked.add(a.id); show('may/' + a.id) }},
         el('i', {'aria-hidden': 'true'}, has ? '✓' : ''), el('b', {}, a.name), el('small', {}, [providers.find(([k]) => k === a.kind)?.[1], shut.length && `may not work in ${shut.length > 1 ? shut.length + ' of your folders' : base(shut[0].path)}`, !a.signedIn && (a.kind === 'own' ? 'does not answer' : 'not signed in')].filter(Boolean).join(' · '))) })),
       now.length ? '' : el('p', {class: 'sm', role: 'status'}, on.length ? 'Choose at least one account, or switch it off.' : 'Choose at least one account.'),
-      el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !now.length, onclick: set(now)}, on.length ? 'Save' : 'Switch on'), el('button', {class: 'b', onclick: () => { ticked = null; history.replaceState({...history.state, from: undefined}, ''); again('apart') }}, 'Cancel'))) : '');
+      el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !now.length, onclick: set(now)}, on.length ? 'Save' : 'Switch on'), el('button', {class: 'b', onclick: () => { ticked = null; history.replaceState({...history.state, from: undefined}, ''); show('apart') }}, 'Cancel'))) : '');
 }
 // seesStep asks a person whether an own model reads pictures; no server tells.
 const seesStep = a => a.kind !== 'own' || !app.desk?.on || !a.models?.length ? '' : el('div', {class: 'step'}, el('div', {}, 'Which of these read images? Only those can use the desktop.'),
@@ -3333,6 +3354,9 @@ const nestedIn = (list, f) => list.some(x => x !== f && holds(x.path, f.path));
 // firstFolder asks once where all work goes.
 const firstFolder = (act, key) => el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Choose your work folder'), el('div', {class: 'dim sm'}, 'One folder for all your work, on the disk that you want. Workmate shows everything in it, and you start sessions from there. Outside accounts may only work in it once you let them in.')),
   el('div', {class: 'ops'}, key || el('button', {class: 'b main', onclick: act('/app/folder/root')}, 'Choose folder')));
+// apartAfter are the accounts that can work without a folder once a change is put back. That
+// only takes away, and a line from before there was a choice leaves the one of now.
+const apartAfter = c => (c.mode ? apartOff(c.mode, c.direct) : apartOff()) ? [] : (c.apart || []).filter(id => app.apart?.includes(id));
 // changes is the history of the setup, which can be put back.
 function changes(act) {
   const box = el('div', {class: 'in'}), d = el('details', {ontoggle: async () => {
@@ -3340,7 +3364,7 @@ function changes(act) {
     unfolded.add('changes');
     const list = await attempt(() => call('GET', '/app/setup')) || [];
     box.replaceChildren(...(list.length ? list.map(c => el('div', {class: 'it'}, el('div', {}, el('div', {class: 'dim sm'}, `${new Date(c.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${c.by}`), ...c.text.map(t => el('div', {class: 'sm'}, ...honest(t)))),
-      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: sure('Put the setup back to how it was before this change?', () => c.before || [], act('/app/setup/restore', () => ({at: c.at})))}, 'Put back'))))
+      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: sure('Put the setup back to how it was before this change?', () => c.before || [], act('/app/setup/restore', () => ({at: c.at})), () => apartAfter(c))}, 'Put back'))))
       : [el('p', {class: 'dim sm'}, 'Nothing changed yet.')]));
   }}, el('summary', {}, el('b', {}, 'Changes of the setup')), box);
   d.open = unfolded.has('changes');
@@ -3411,8 +3435,9 @@ const act = (path, body, method) => e => attempt(async () => { try { await call(
 // at work.
 const rulesOn = c => APP && app && c.id === me.id ? app.folders : c.rights || [];
 function stopped(c, after) {
-  const may = (l, s) => rightsOf({rights: l}, s.folder)?.[s.place || 'direct'], now = rulesOn(c);
-  return state.sessions.filter(s => s.computer === c.id && !s.apart && (atWork(s) || APP && c.id === me.id && app.working?.includes(s.id)) && may(now, s) && !may(after, s));
+  // One without a folder only loses it if a linked folder lies around it.
+  const may = (l, s) => { const f = rightsOf({rights: l}, s.folder); return s.apart ? !f || f.direct : f?.[s.place || 'direct'] }, now = rulesOn(c);
+  return state.sessions.filter(s => s.computer === c.id && (atWork(s) || APP && c.id === me.id && app.working?.includes(s.id)) && may(now, s) && !may(after, s));
 }
 const saysStop = (hit, c) => { const some = hit.length > 1 ? 'sessions' : 'session'; return `This stops ${hit.length} running ${some}${hit.some(s => s.computer !== c.id) ? ', also on another computer' : ''}. What was not finished stays undone. The same ${some} can go on once this is allowed again.` };
 // mayStop asks a person first if switching off a place to work stops sessions.
@@ -3427,10 +3452,11 @@ async function mayStop(c, folder, what, to) {
   });
   return !hit.length || confirm(`Switch off ${what === 'direct' ? '“Directly on the computer”' : 'the sandbox'} for ${folder}?\n\n${saysStop(hit, c)}`);
 }
-// sure asks about other rules on this computer, which can take a place away too.
-const sure = (text, after, go) => e => { const b = e.currentTarget; return attempt(async () => {
+// sure asks about other rules on this computer, which can take a place away too. With keep
+// only those accounts can still work without a folder after it.
+const sure = (text, after, go, keep) => e => { const b = e.currentTarget; return attempt(async () => {
   await askApp();
-  const c = computer(me.id), hit = stopped(c, after());
+  const c = computer(me.id), hit = [...new Set([...stopped(c, after()), ...keep ? apartHit(keep()) : []])];
   if (confirm(text + (hit.length ? '\n\nA place to work goes away with it. ' + saysStop(hit, c) : ''))) await go({currentTarget: b});
 }, b) };
 const changeHere = (folder, account, what, to, one) => e => { const b = e.currentTarget; return attempt(async () => await mayStop(computer(me.id), folder, what, to) && act('/app/folder/change', () => ({folder, account, what, to, ...one}))({currentTarget: b}), b) };
@@ -3584,7 +3610,7 @@ function drawPage(at) {
 addEventListener('keydown', e => { if (e.key === 'Escape' && deskFull()) { e.preventDefault(); fullDesk(false) } });
 addEventListener('keydown', e => { if (e.key === 'Escape' && shown && !document.querySelector('dialog[open]')) { e.preventDefault(); leavePage() } });
 // Escape goes back to who started this session, if nothing else is open to leave.
-addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && goUp()) e.preventDefault() });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && (ses?.gauge?.shut() || goUp())) e.preventDefault() });
 // A page can say this too without a key. All it does is close that page.
 addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && deskFull()) go(view, true) });
@@ -3665,7 +3691,7 @@ function modeCard() {
   const pick = (mode, direct) => e => { const b = e.currentTarget; return attempt(async () => {
     await askApp();
     for (let again = false; ; again = true) {
-      const more = mode === 'ask' && direct && !app.direct, shown = app.opening, c = computer(me.id), hit = [...stopped(c, placed(mode, null, direct)), ...mode === 'sandbox' || mode === 'ask' && !direct && !app.direct ? apartHit([]) : []];
+      const more = mode === 'ask' && direct && !app.direct, shown = app.opening, c = computer(me.id), hit = [...new Set([...stopped(c, placed(mode, null, direct)), ...mode === 'sandbox' || mode === 'ask' && !direct && !app.direct ? apartHit([]) : []])];
       if (!await agrees(mode, more, shown, hit, c, again)) return;
       try { await call('POST', '/app/mode', more ? {mode, direct: shown} : {mode}); break } catch (e) {
         await askApp();
@@ -3763,7 +3789,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
         el('div', {class: 'ops'}, runKey(a, true), a.signedIn || a.kind === 'own' ? null : el('button', {class: 'b main', onclick: act(`/app/accounts/${a.id}/login`)}, 'Sign in'),
           app.accounts.length > 1 ? el('button', {class: 'b', onclick: e => confirm(`Remove ${a.name} from Workmate?`) && act(`/app/accounts/${a.id}`, null, 'DELETE')(e)}, 'Remove') : null), startStep(a), seesStep(a))),
       el('div', {class: 'it add'}, el('div', {}, el('b', {}, 'Add an account'), kind, extra, url, key, about), el('div', {class: 'ops'}, file, add, use)),
-      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.mode === 'sandbox' ? 'Off. Agents only work in the sandbox on this computer.' : app.far && app.mode === 'auto' && app.chosen ? 'On. A session on any computer can read here, copy a file from here, and run or start something here. If it goes on by itself where it runs, it also does here, and only asks for a release, a folder with a rule of its own, the main branch and some deleting. Another one asks for each place and each command. Sign-ins and keys stay closed for reading and copying.' : app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
+      el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use from sessions'), el('div', {class: 'dim sm'}, app.mode === 'sandbox' ? 'Off. Agents only work in the sandbox on this computer.' : app.far && app.mode === 'auto' && app.chosen ? 'On. A session on any computer can read here, copy a file from here, and run or start something here. If it goes on by itself where it runs, it also does here, and only asks for a release, a folder with a rule of its own, the main branch and some deleting. Another one asks for each place and each command. Sign-ins and keys stay closed for reading and copying. Switching it off also ends the yes to leave the sandbox of every session that runs on this computer.' : app.far ? 'On. A session on any computer can ask to read here, copy a file from here, or run and start something here. You approve each place once for each session, and each command. Sign-ins and keys stay closed. Switching it off also ends the yes to leave the sandbox of every session that runs on this computer.' : 'Off. Switch it on to say in a session: look on this computer, get that file, run this.')),
         el('button', {class: 'b', 'aria-pressed': String(!!app.far), disabled: app.mode === 'sandbox', onclick: act('/app/far', () => ({on: !app.far}))}, app.far ? 'On' : 'Off')),
       apartSwitch(),
       deskSwitch(),
