@@ -57,7 +57,7 @@ func Path(dir string) string { return filepath.Join(dir, "offer.json") }
 
 // Read gives nothing if no version was put ready.
 func Read(dir string) (*Offer, error) {
-	b, err := os.ReadFile(Path(dir))
+	b, err := readFile(Path(dir))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
@@ -81,6 +81,19 @@ func (x Offer) Write(dir string) error {
 		return err
 	}
 	return patient(func() error { return store.WriteFile(Path(dir), b) })
+}
+
+// moment is how long a look waits for a file that something else has for itself.
+var moment = 300 * time.Millisecond
+
+// readFile tries again for a moment: on Windows a file cannot be read while another
+// program has it for itself. One that is not there is not waited for.
+func readFile(path string) (b []byte, err error) {
+	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if b, err = os.ReadFile(path); err == nil || errors.Is(err, os.ErrNotExist) || time.Since(began) > moment {
+			return b, err
+		}
+	}
 }
 
 // patient tries again for a moment: on Windows a file cannot be replaced or taken away
@@ -184,7 +197,7 @@ const (
 
 // Last tells how the last update went, or is going. Nothing if there was none.
 func Last(dir string) (x Went) {
-	b, err := os.ReadFile(filepath.Join(dir, "replace.json"))
+	b, err := readFile(filepath.Join(dir, "replace.json"))
 	if err != nil || json.Unmarshal(b, &x) != nil {
 		return Went{}
 	}

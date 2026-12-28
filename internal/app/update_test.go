@@ -1582,6 +1582,16 @@ func (u *updater) shows() (x struct {
 	return x
 }
 
+// forgets takes away how the last update went. On Windows that is refused while the app
+// reads it, which it does every few moments here.
+func (u *updater) forgets() {
+	u.t.Helper()
+	eventually(u.t, "how the last update went is taken away", func() bool {
+		err := os.Remove(filepath.Join(u.app.opt.Dir, "replace.json"))
+		return err == nil || errors.Is(err, os.ErrNotExist)
+	})
+}
+
 // hears gives the first news of that kind that a phone gets.
 func (u *updater) hears(kind string, out any) {
 	u.t.Helper()
@@ -1663,7 +1673,7 @@ func TestTheWindowKnowsWhatIsReady(t *testing.T) {
 	if got := u.shows(); got.Offer == nil || got.Offer.ID != x.ID || !strings.Contains(got.Failed, "the old app") {
 		t.Errorf("%+v", got)
 	}
-	os.Remove(filepath.Join(u.app.opt.Dir, "replace.json"))
+	u.forgets()
 	if got := u.shows(); got.Offer != nil || got.Failed != "" {
 		t.Errorf("%+v", got)
 	}
@@ -1914,7 +1924,7 @@ func TestTheWindowSaysWhyItFailed(t *testing.T) {
 		t.Error("it still starts")
 	}
 	u.app.update.start = func(ready.Offer, string) error { return nil } // it goes on, and ends before the update began
-	os.Remove(filepath.Join(u.app.opt.Dir, "replace.json"))
+	u.forgets()
 	u.presses(204, wire.UpdateStart, "", x.ID)
 	if !u.shows().Starting {
 		t.Error("it does not start")

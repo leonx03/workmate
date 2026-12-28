@@ -85,6 +85,7 @@ type offers struct {
 	mu   sync.Mutex
 	mark string       // the size and time of each file in it, when it was last looked at
 	now  *ready.Offer // only if it can be put there
+	open bool         // a file could not be read then, so the next look reads it anew
 	said string       // the ID that the server heard of
 }
 
@@ -913,23 +914,33 @@ func (a *App) offered() *ready.Offer {
 			mark += fmt.Sprint(" ", i.Size(), " ", i.ModTime().UnixNano())
 		}
 	}
-	if mark == o.mark {
+	news := mark != o.mark
+	if !news && !o.open {
 		return o.now
 	}
-	o.mark, o.now = mark, nil
+	// A virus scanner can have a new file for itself just now. That says nothing of the
+	// version, and nothing in the mark changes when it is over.
+	refused := func(err error) bool {
+		return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ready.ErrChanged)
+	}
+	o.mark, o.now, o.open = mark, nil, false
 	self, err := os.Executable()
 	if err != nil {
 		return nil
 	}
 	here, err := os.Stat(self)
 	if place, err2 := os.Stat(x.App.Path); err != nil || err2 != nil || !os.SameFile(here, place) {
+		o.open = refused(err) || refused(err2)
 		return nil // it is for another app
 	}
 	if err := ready.Same(x.All()...); err != nil {
-		log.Printf("an update of Workmate: what was put ready is not used: %v", err)
+		if o.open = refused(err); news || !o.open { // not at each look
+			log.Printf("an update of Workmate: what was put ready is not used: %v", err)
+		}
 		return nil
 	}
 	if sum, err := ready.Sum(x.App.Path); err != nil || sum == x.New.Sum && x.Replace == "" && !half {
+		o.open = refused(err)
 		return nil
 	}
 	o.now = x
