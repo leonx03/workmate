@@ -592,6 +592,7 @@ type player struct {
 	in     []string
 	asks   []string
 	talk   string
+	slow   chan struct{} // closed when the tool of Workmate that takes long has ended
 
 	ms, askedMS int64 // when this step was, and when the size was last asked
 	asked       time.Time
@@ -647,9 +648,30 @@ func (p *player) app() *Host {
 		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return Reply{Text: "refused"}
 		}
+		var in struct{ Seconds float64 }
+		json.Unmarshal(input, &in)
+		if in.Seconds > 0 { // the agent went on meanwhile, so it ends where the recording says
+			slow := make(chan struct{})
+			p.mu.Lock()
+			p.slow = slow
+			p.mu.Unlock()
+			<-slow
+		}
 		return Reply{Text: "pushed", OK: true}
 	}
 	return h
+}
+
+// pushed ends the tool that takes long, if there is one.
+func (p *player) pushed() {
+	p.mu.Lock()
+	slow := p.slow
+	p.slow = nil
+	p.mu.Unlock()
+	if slow != nil {
+		close(slow)
+		p.settle()
+	}
 }
 
 var random = regexp.MustCompile(`(workmate-|left-)[a-z0-9]{26}|(initialize|get_context_usage|interrupt|set_model|apply_flag_settings|stop_task|codex-)\d{10,}`)
@@ -778,7 +800,10 @@ func (p *player) settle() {
 	p.until("all is done", func(r *run) bool {
 		why := r.quiet()
 		_, all := r.feed.rests()
-		return all && r.finds == nil && why != notTool && why != notLook && why != notSent
+		p.mu.Lock()
+		slow := p.slow != nil
+		p.mu.Unlock()
+		return all && r.finds == nil && (why != notTool || slow) && why != notLook && why != notSent
 	})
 }
 
@@ -851,6 +876,9 @@ func TestRecorded(t *testing.T) {
 			t.Parallel()
 			p, was, list := newPlayer(t), &player{names: map[string]string{}}, readRecording(t, file)
 			for _, x := range list {
+				if x.Event != nil && x.Event.Text == "pushed" || strings.Contains(x.In, `"pushed"`) {
+					p.pushed()
+				}
 				switch {
 				case x.Event != nil:
 					was.events = append(was.events, was.event(*x.Event))

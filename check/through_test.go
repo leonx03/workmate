@@ -74,7 +74,7 @@ func (x *through) app() *agent.Host {
 		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return agent.Reply{Text: "refused"}
 		}
-		var in struct{ Seconds float64 } // what a real one needs; TestRecorded does not wait
+		var in struct{ Seconds float64 } // what a real one needs; TestRecorded waits for the answer in the recording
 		json.Unmarshal(input, &in)
 		time.Sleep(time.Duration(in.Seconds * float64(time.Second)))
 		return agent.Reply{Text: "pushed", OK: true}
@@ -177,7 +177,14 @@ func (x *through) waitFor(kind string, long time.Duration) wire.Event {
 		}
 		x.mu.Unlock()
 	}
-	x.t.Fatalf("waited in vain for %s", kind)
+	x.mu.Lock()
+	var last strings.Builder
+	for _, s := range x.seen[max(0, len(x.seen)-30):] {
+		line, _ := json.Marshal(s)
+		fmt.Fprintf(&last, "\n%.300s", line)
+	}
+	x.mu.Unlock()
+	x.t.Fatalf("waited in vain for %s; the last lines:%s", kind, last.String())
 	return wire.Event{}
 }
 
