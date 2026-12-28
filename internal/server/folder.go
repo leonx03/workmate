@@ -19,9 +19,10 @@ import (
 // cuts is the list of narrowings, only ever added to. Each computer carries
 // out those that it did not have yet, also when it was off.
 type cuts struct {
-	path string
-	mu   sync.Mutex
-	all  []cut
+	path    string
+	sending sync.Mutex // held until all have it: a computer passes over a number below the last that it had
+	mu      sync.Mutex
+	all     []cut
 }
 
 type cut struct {
@@ -49,25 +50,36 @@ func openCuts(path string) (*cuts, error) {
 	return c, sc.Err()
 }
 
-func (c *cuts) add(x cut) (cut, error) {
+// add numbers narrowings and keeps them: all of them, or none.
+func (c *cuts) add(list []cut) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// The time, so that a number never comes back after a loss of data.
-	x.N = max(time.Now().UnixMilli(), c.lastLocked()+1)
-	b, err := json.Marshal(x)
-	if err != nil {
-		return x, err
+	last, lines := c.lastLocked(), []byte{}
+	for i := range list {
+		// The time, so that a number never comes back after a loss of data.
+		last = max(time.Now().UnixMilli(), last+1)
+		list[i].N = last
+		b, err := json.Marshal(list[i])
+		if err != nil {
+			return err
+		}
+		// A line end in front, so that a line that was cut off spoils only itself.
+		lines = append(append(append(lines, '\n'), b...), '\n')
 	}
 	f, err := os.OpenFile(c.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return x, err
+		return err
 	}
-	// A line end in front, so that a line that was cut off spoils only itself.
-	_, err = f.Write(append(append([]byte{'\n'}, b...), '\n'))
-	if err = errors.Join(err, f.Sync(), f.Close()); err == nil {
-		c.all = append(c.all, x)
+	was, err := f.Stat()
+	if err != nil {
+		return errors.Join(err, f.Close())
 	}
-	return x, err
+	_, err = f.Write(lines)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Truncate(c.path, was.Size()))
+	}
+	c.all = append(c.all, list...)
+	return nil
 }
 
 func (c *cuts) lastLocked() int64 {
@@ -94,31 +106,59 @@ func (c *cuts) after(computer string, n *int64) []wire.Cut {
 	return out
 }
 
-// cut stores a narrowing and tells the computers that are on.
-func (s *Server) cut(x cut) error {
-	x, err := s.cuts.add(x)
-	if err != nil {
+// cut stores narrowings, all or none, and tells the computers that are on, in this order.
+func (s *Server) cut(list ...cut) error {
+	s.cuts.sending.Lock()
+	defer s.cuts.sending.Unlock()
+	if err := s.cuts.add(list); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	links := map[string]*link{}
 	for id, l := range s.computers {
-		if l.hello.Rights != nil && id != x.From && (x.Only == "" || x.Only == id) {
+		if l.hello.Rights != nil {
 			links[id] = l
 		}
 	}
 	s.mu.Unlock()
-	for _, l := range links {
-		l.send(wire.Command{Type: wire.Narrow, Cut: &x.Cut})
+	for _, x := range list {
+		for id, l := range links {
+			if id == x.From || x.Only != "" && x.Only != id {
+				continue
+			}
+			select {
+			case <-l.stop: // it can have missed one, and nothing may arrive in front of that; it connects again
+			default:
+				l.send(wire.Command{Type: wire.Narrow, Cut: &x.Cut})
+			}
+		}
 	}
 	return nil
 }
+
+// cutFor writes a change by the names that it has on every computer.
+func cutFor(by string, folders []wire.Folder, accounts []wire.Account, q wire.Change) (cut, error) {
+	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: by, Folder: rights.Name(folders, q.Folder), Model: q.Model, What: q.What, To: q.To, Repo: q.Repo, Allow: q.Allow}}
+	if q.Account != "" {
+		i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == q.Account })
+		if i < 0 {
+			return x, errors.New("this account is not on that computer")
+		}
+		x.Kind, x.Account = accounts[i].Kind, accounts[i].Name
+	}
+	return x, nil
+}
+
+const (
+	notFromHere = "a computer that runs agents cannot change the rights elsewhere; use a phone or the window of that computer"
+	givesMore   = "this gives more rights, which is only possible in the Workmate window on that computer"
+)
 
 // narrow takes a right away from another device. Giving one is only possible
 // on the computer itself, which also refuses it if this server would try.
 func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	if !c.mayApprove {
-		http.Error(w, "a computer that runs agents cannot change the rights elsewhere; use a phone or the window of that computer", http.StatusForbidden)
+		http.Error(w, notFromHere, http.StatusForbidden)
 		return
 	}
 	var q struct {
@@ -146,7 +186,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	case wider:
-		http.Error(w, "this gives more rights, which is only possible in the Workmate window on that computer", http.StatusForbidden)
+		http.Error(w, givesMore, http.StatusForbidden)
 		return
 	case rights.Same(folders, next):
 		w.WriteHeader(http.StatusNoContent)
@@ -160,14 +200,10 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 			}
 		}
 	}
-	x := cut{Cut: wire.Cut{At: time.Now().UnixMilli(), By: c.name, Folder: rights.Name(folders, q.Folder), Model: q.Model, What: q.What, To: q.To, Repo: q.Repo, Allow: q.Allow}}
-	if q.Account != "" {
-		i := slices.IndexFunc(accounts, func(a wire.Account) bool { return a.ID == q.Account })
-		if i < 0 {
-			http.Error(w, "this account is not on that computer", http.StatusBadRequest)
-			return
-		}
-		x.Kind, x.Account = accounts[i].Kind, accounts[i].Name
+	x, err := cutFor(c.name, folders, accounts, q.Change)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	if q.What == wire.Link || q.What == wire.Sandbox || q.What == wire.Repo {
 		x.Only = q.Computer
@@ -180,6 +216,145 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// picked is a choice of models that another device made for a folder.
+type picked struct {
+	computer string
+	changes  []wire.Change
+	at       time.Time
+}
+
+// underway is how long a choice of models can be on its way to a computer. After that
+// the next one goes by the rights that the computer told, whatever became of this one.
+const underway = 30 * time.Second
+
+// arrived reports whether a choice counts in the rights that its computer told.
+func (p picked) arrived(folders []wire.Folder) bool {
+	next, err := folders, error(nil)
+	for _, c := range p.changes {
+		if next, _, err = rights.Apply(next, c); err != nil {
+			return true // the folder is gone, and the choice with it
+		}
+	}
+	return rights.Same(folders, next)
+}
+
+// chooseModels keeps a folder for some models, from another device. That only takes away:
+// a model that may not work there now, and every model, are for the window of the computer.
+// It goes there as narrowings, which each app looks at again and can refuse. So this does
+// not say that it counts already: the rights that the computer tells say that.
+func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove {
+		http.Error(w, notFromHere, http.StatusForbidden)
+		return
+	}
+	var q struct {
+		Computer, Folder string
+		Picks            map[string][]string // per account, by their full names
+		Inside, Every    bool
+	}
+	if !read(w, r, 64<<10, &q) {
+		return
+	}
+	if q.Every {
+		http.Error(w, givesMore, http.StatusForbidden)
+		return
+	}
+	s.picking.Lock()
+	defer s.picking.Unlock()
+	l, before := s.linkOf(q.Computer), s.linkOf(s.picked.computer)
+	if l == nil {
+		off(w)
+		return
+	}
+	s.mu.Lock()
+	folders, accounts, told := l.hello.Rights, l.hello.Accounts, []wire.Folder(nil)
+	if before != nil {
+		told = before.hello.Rights
+	}
+	s.mu.Unlock()
+	changes, err := fewerModels(folders, accounts, q.Folder, q.Picks, q.Inside)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	// Two at once would each go by what was there before the other. Nobody gets more by
+	// that, but what is left is what neither of them chose.
+	if before != nil && s.now().Sub(s.picked.at) < underway && !s.picked.arrived(told) {
+		http.Error(w, "another choice of models is still on its way; look at this folder again in a moment", http.StatusConflict)
+		return
+	}
+	list := []cut{}
+	for _, x := range changes {
+		one, err := cutFor(c.name, folders, accounts, x)
+		if err != nil { // it would stay as it is, and nobody would hear that
+			http.Error(w, "the accounts on that computer are just changing; try it again in a moment", http.StatusConflict)
+			return
+		}
+		list = append(list, one)
+	}
+	if err := s.cut(list...); err != nil {
+		fail(w, err)
+		return
+	}
+	s.picked = picked{q.Computer, changes, s.now()}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// fewerModels gives the changes for that, in the order in which none of them gives more.
+// If one does, it gives none.
+func fewerModels(folders []wire.Folder, accounts []wire.Account, path string, picks map[string][]string, inside bool) ([]wire.Change, error) {
+	ids := []string{}
+	for _, a := range accounts {
+		ids = append(ids, a.ID)
+		for _, m := range picks[a.ID] {
+			f := rights.Find(folders, path)
+			if f == nil || m == "" {
+				continue // Choose says what is wrong
+			}
+			if rights.Level(f, a.ID, m) == wire.No {
+				return nil, refusal{http.StatusForbidden, givesMore}
+			}
+			if _, had := f.Models[a.ID][m]; !had && listed(&a, m) == "" {
+				return nil, refusal{http.StatusBadRequest, a.Name + " has no model with the full name " + m}
+			}
+		}
+	}
+	list := []wire.Change{}
+	if inside { // first, or a folder that follows loses what it keeps
+		in, err := rights.ChooseInside(folders, path, ids, picks, true)
+		if err != nil {
+			return nil, refusal{http.StatusBadRequest, err.Error()}
+		}
+		list = in
+	}
+	own, err := rights.Choose(folders, path, ids, picks, true)
+	if err != nil {
+		return nil, refusal{http.StatusBadRequest, err.Error()}
+	}
+	list = append(list, own...)
+	next := folders
+	for _, x := range list {
+		wider := false
+		if next, wider, err = rights.Apply(next, x); err != nil {
+			return nil, refusal{http.StatusBadRequest, err.Error()}
+		} else if wider {
+			return nil, refusal{http.StatusForbidden, givesMore}
+		}
+	}
+	return list, nil
+}
+
+// listed gives the name of a model in the list of an account, by its full one. Empty is
+// that the account does not have it now.
+func listed(a *wire.Account, full string) string {
+	for _, m := range a.Models {
+		if rights.Real(a, m.ID) == full {
+			return m.ID
+		}
+	}
+	return ""
 }
 
 // narrowed takes what a computer narrowed itself, for the others.

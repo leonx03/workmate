@@ -89,6 +89,9 @@ func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text
 func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string) (to string, yes bool)) (now []wire.Folder, text []string, wider bool, err error) {
 	cfg := a.Config()
 	s := a.setting()
+	// Each change fills in all folders again, so the disk is only asked once for each.
+	wide := once(a.wide)
+	s.Wide = wide
 	now = cfg.Folders
 	for _, c := range changes {
 		to, shut := held(c.Folder)
@@ -127,7 +130,7 @@ func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string)
 				wider = wider || slices.ContainsFunc(f.Known[c.Account], func(m string) bool { return !slices.Contains(old, m) })
 			}
 		}
-		if c.What == wire.Who && c.To != wire.No && c.To != "" && !in && a.wide(c.Folder) {
+		if c.What == wire.Who && c.To != wire.No && c.To != "" && !in && wide(c.Folder) {
 			careful(now, c.Folder, c.Account)
 		}
 		if c.What == wire.Link && c.To == wire.Yes && !linked {
@@ -162,11 +165,24 @@ func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string)
 	wider = wider || rights.Wider(cfg.Folders, now)
 	text = rights.Describe(cfg.Folders, now, a.accountName)
 	for _, f := range now {
-		if was := rights.Find(cfg.Folders, f.Path); a.wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
+		if was := rights.Find(cfg.Folders, f.Path); wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
 			text = append(text, f.Path+": holds sign-ins and keys. Those stay closed for the reading tools of an agent, but a command that you approve directly on the computer can reach them")
 		}
 	}
 	return now, text, wider, nil
+}
+
+// once remembers what a look at a folder found, for as long as one change takes.
+func once(look func(path string) bool) func(path string) bool {
+	found := map[string]bool{}
+	return func(path string) bool {
+		yes, known := found[path]
+		if !known {
+			yes = look(path)
+			found[path] = yes
+		}
+		return yes
+	}
 }
 
 // shutClones keeps the clone of each repository that a folder does not have any
