@@ -126,6 +126,7 @@ type App struct {
 	update  updating
 	lands   landings
 	homes   homes
+	tries   tries
 }
 
 // States of the connection.
@@ -239,6 +240,7 @@ func Open(opt Options) (*App, error) {
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
+	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
 	opt.Agent.Mark = hex.EncodeToString(sum[:6])
@@ -377,6 +379,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchMissing(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
 	wg.Go(func() { a.watchClicks(ctx) })
+	wg.Go(func() { a.opt.Agent.TryNowAndThen(ctx, a.mayTry, a.tries.add) })
 	a.readyAhead()
 	if a.Config().Desk && a.opt.Desk.Here() {
 		go a.fetchDesk()
@@ -407,6 +410,7 @@ func (a *App) Run(ctx context.Context) {
 			pause(ctx, time.Second)
 		}
 	}
+	a.tries.close()
 	a.Quit()
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
