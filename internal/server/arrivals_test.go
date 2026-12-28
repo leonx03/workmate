@@ -485,6 +485,22 @@ func TestTwoDevicesAndOneStart(t *testing.T) {
 	}
 	y.job()
 	y.quiet("only one counts")
+
+	// Also if the same word would count again by now.
+	id = y.begins(fields{"folder": "/w/next", "get": wire.Get{Repo: "me/next"}})
+	y.job()
+	y.fails(id, 1, wire.TroubleBroke)
+	if code, why := y.word("phone", "", id, 1, wire.WayAgain, nil); code != 200 {
+		t.Fatal(code, why)
+	}
+	y.job()
+	y.fails(id, 2, wire.TroubleBroke)
+	for _, do := range []string{wire.WayAgain, wire.WayLeave} {
+		if code, _ := y.word("tablet", "", id, 1, do, nil); code != 409 {
+			t.Errorf("%s, after what this page saw: %d", do, code)
+		}
+	}
+	y.quiet("an old page")
 }
 
 // After each kind of problem these ways count, and nothing is tried by itself.
@@ -716,9 +732,11 @@ func TestTheSessionCannotStart(t *testing.T) {
 		t.Fatalf("%+v", x)
 	}
 	y.again(nil)
-	y.hello.Rights = rules
-	y.on()
+	y.on() // it could now
 	y.quiet("nothing is tried by itself")
+	if code := y.do("pc", "key", "POST", "/api/app/folders", rules); code != 204 {
+		t.Fatal(code)
+	}
 	if code, _ := y.word("tablet", "", id, 1, wire.WayAgain, nil); code != 400 {
 		t.Errorf("with the same account: %d", code)
 	}
@@ -775,6 +793,9 @@ func TestThrowAStartAway(t *testing.T) {
 	}
 	y.on()
 	y.job()
+	if code, _, why := y.press("phone", "", f); code != 409 || why != "this start was thrown away" {
+		t.Errorf("the press once more, with the computer on: %d %s", code, why)
+	}
 	y.tells(wire.Arrived{ID: id, Left: true})
 	gone("cleaned up", 0)
 	y.off()
@@ -797,6 +818,7 @@ func TestThrowAStartAway(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	y.tells(wire.Arrived{ID: id, N: 1, There: true}) // it was just ready
+	y.tells(wire.Arrived{ID: id, N: 2, There: true}) // and whoever stopped it wants no session now
 	y.tells(wire.Arrived{ID: id, N: 2, Made: wire.Made{Folder: true, Linked: true}, Problem: &wire.Trouble{Kind: wire.TroubleStopped, Text: "It was stopped."}})
 	if x, _, _ := y.sees("phone", id); !x.Made.Linked || x.Problem == nil || len(y.srv.store.List()) > 0 {
 		t.Errorf("%+v", x)
@@ -842,6 +864,7 @@ func TestAPressThatCannotBeStored(t *testing.T) {
 	}
 	y.quiet("not stored")
 	y.srv.arrivals.path = path
+	f["id"] = store.NewID() // of a page that was loaded again
 	if code, _, why := y.press("phone", "", f); code != 200 {
 		t.Fatal(code, why)
 	}
