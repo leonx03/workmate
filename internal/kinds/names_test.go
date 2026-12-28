@@ -33,6 +33,7 @@ func TestTheNamesOfAPush(t *testing.T) {
 	}
 	for c, want := range map[string]bool{
 		"git push origin tags/v1.2": true, "git push origin HEAD:tags/v1.2": true, "git push origin refs/tags/t": true, "git tag t && git push origin tags/t": true, "git tag tags/t && git push origin tags/t": true, "git push origin tag t": true,
+		"git push origin refs/tags/t:new": true, "git push origin v1.2:new": true, "git push origin tags/v1.2:new": true, "git tag t && git push origin t:new": true, "git push origin v1.2:refs/heads/x": false, "git push origin x:new": false, "git tag t && git push origin x:new": false,
 		"git push origin heads/x": false, "git push origin feature/tags/v1": false, "git push origin --delete tags/v1.2": false, "git tag t && git push origin heads/x": false, "git push origin refs/heads/tags/x": false,
 	} {
 		if got := Release(c, inShop(false)) != ""; got != want {
@@ -58,5 +59,126 @@ func TestWhereASwitchStarts(t *testing.T) {
 		if len(list) != 1 || len(list[0].On) != 1 || list[0].On[0] != want {
 			t.Errorf("%q: %+v, want %+v", c, list, want)
 		}
+	}
+}
+
+// What a push says of the names in it.
+func TestWhatAPushSays(t *testing.T) {
+	for c, want := range map[string]string{
+		"git push": "[] [] [HEAD]", "git push origin": "[] [] [HEAD]", "git push origin HEAD": "[] [] [HEAD]", "git push -u origin @": "[] [] [@]", "git push origin x": "[x] [] [x]", "git push -u origin x a/b": "[x a/b] [] [x a/b]",
+		"git push origin refs/heads/x": "[refs/heads/x] [] [refs/heads/x]", "git push origin +x": "[] [] [x]", "git push origin x:x": "[] [{x x}] [x]", "git push origin x:refs/heads/y": "[] [] [x]", "git push origin HEAD:y": "[] [] [HEAD]", "git push origin @:y": "[] [] [@]",
+		"git push origin --delete x": "[] [] []", "git push origin :x": "[] [] []", "git push --all": "[] [] []",
+		"git push origin $(git branch --show-current)": "[HEAD] [] [HEAD]", `git push -u origin "$(git rev-parse --abbrev-ref HEAD)"`: "[HEAD] [] [HEAD]", "git push origin refs/heads/$(git branch --show-current)": "[HEAD] [] [HEAD]", "B=$(git branch --show-current); git push origin $B": "[HEAD] [] [HEAD]",
+		"git push origin HEAD:$(git branch --show-current)": "[] [] [HEAD]", "git push origin $(git branch --show-current):y": "[] [] [HEAD]", `eval "git push origin $(git branch --show-current)"`: "[HEAD] [] [HEAD]",
+	} {
+		list := Landings(c, inShop(false))
+		if len(list) != 1 {
+			t.Fatalf("%q: %+v", c, list)
+		}
+		if got := fmt.Sprint(list[0].Plain, list[0].Moves, list[0].Sent); got != want {
+			t.Errorf("%q: %s, want %s", c, got, want)
+		}
+	}
+	for _, c := range []string{"$b = git branch --show-current; git push origin $b", "git push origin (git branch --show-current)", `git push -u origin "$(git branch --show-current)"`} {
+		if list := Landings(c, inShop(true)); len(list) != 1 || fmt.Sprint(list[0].Plain, list[0].To) != "[HEAD] [HEAD]" {
+			t.Errorf("PowerShell: %q: %+v", c, list)
+		}
+	}
+	for c, want := range map[string]bool{
+		"git switch -c x $A && git push origin x": false, "git switch -c $A && git push origin x": true, "git switch -c x || true; git push origin x": true, "git switch -c y || true; git push origin x": false, "git switch x || true; git push origin x": false, "git switch -c x && git push": false,
+	} {
+		if list := Landings(c, inShop(false)); len(list) != 1 || list[0].Fresh != want {
+			t.Errorf("%q: %+v, want %v", c, list, want)
+		}
+	}
+	for c, want := range map[string]string{
+		"git push": "||false", "git push --no-follow-tags": "||true", "git tag x; git push": "|x|false", "git tag -f x; git push": "|x|false", "git tag -a x -m y; git push": "x|y|false", "git tag -am y x; git push": "y|x|false", "git tag -s x; git push --no-follow-tags": "x||true",
+		"git tag -d x; git push": "||false", "git tag -l 'v*'; git push": "||false", "git tag; git push": "||false", "git tag --points-at x; git push": "||false",
+	} {
+		if list := Landings(c, inShop(false)); len(list) != 1 || fmt.Sprintf("%s|%s|%v", list[0].Tag, list[0].Light, list[0].Stay) != want {
+			t.Errorf("%q: %+v, want %s", c, list, want)
+		}
+	}
+}
+
+// A command can give git settings of its own. Then those here do not say where a push
+// goes.
+func TestSettingsInACommand(t *testing.T) {
+	for _, x := range []struct {
+		vague bool
+		list  []string
+	}{
+		{true, []string{
+			"git -c push.default=upstream push", "git -c PUSH.Default=upstream push origin x", "git -c remote.pushDefault=fork push", "git -c branch.x.merge=refs/heads/y push", "git -c url.a.insteadOf=b push origin x", "git -c include.path=x push", "git -c includeIf.gitdir:x.path=y push", "git -c alias.p=push push", "git -c user.name=x -c push.default=upstream push",
+			"git -c push.followTags push", "git -c $X push", "git -c $X=y push", "git --config-env=push.default=X push", "git --config-env push.default=X push", "git -c alias.p=push p", "git -c alias.p='push origin x' p", "git -c alias.p='!git push' p", "git --config-env=alias.p=X p",
+			"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream git push", "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream; git push", "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='push.default' GIT_CONFIG_VALUE_0=upstream git push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=x git push",
+			"GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=remote.origin.push GIT_CONFIG_VALUE_1=y git push", "GIT_CONFIG_COUNT=1 git push", "GIT_CONFIG_GLOBAL=x git push", "GIT_CONFIG_PARAMETERS=\"'a.b=c'\" git push origin x", "GIT_CONFIG_SYSTEM=x git push", "GIT_COMMON_DIR=x git push",
+		}},
+		{false, []string{
+			"git -c user.name=x push", "git -c core.autocrlf=false push origin x", "git -c a.b=c push -u origin x", "git -c http.extraHeader=$X push", "git --config-env=http.extraHeader=X push", "git --config-env http.extraHeader=X push origin x", "git -c user.name=pushy push", "git -c pushy.x=y push",
+			"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git push", "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; git push origin x", "GIT_TERMINAL_PROMPT=0 git push", "GIT_SSH_COMMAND='ssh -v' git push", "git -c push.default=upstream status; git push origin x", "git config user.name x && git push",
+		}},
+	} {
+		for _, c := range x.list {
+			list := Landings(c, inShop(false))
+			if len(list) != 1 {
+				t.Errorf("%q: %+v", c, list)
+			} else if got := list[0].Vague && list[0].Remote == "$"; got != x.vague || list[0].Vague && !got {
+				t.Errorf("%q: %+v, want %v", c, list, x.vague)
+			}
+		}
+	}
+	for c, want := range map[bool][]string{
+		true:  {"$env:GIT_CONFIG_COUNT = 1; $env:GIT_CONFIG_KEY_0 = 'push.default'; $env:GIT_CONFIG_VALUE_0 = 'upstream'; git push", "Set-Item env:GIT_CONFIG_GLOBAL x; git push", "[Environment]::SetEnvironmentVariable('GIT_CONFIG_GLOBAL', 'x'); git push"},
+		false: {"$env:GIT_CONFIG_COUNT = 1; $env:GIT_CONFIG_KEY_0 = 'user.name'; $env:GIT_CONFIG_VALUE_0 = 'x'; git push", "$env:GIT_TERMINAL_PROMPT = 0; git push"},
+	} {
+		for _, p := range want {
+			if list := Landings(p, inShop(true)); len(list) != 1 || list[0].Vague != c {
+				t.Errorf("PowerShell: %q: %+v, want %v", p, list, c)
+			}
+		}
+	}
+	for _, c := range []string{"git -c push.default=upstream status", "git -c alias.st=status st", "git -c alias.st='status -s' st", "git --config-env=push.default=X log", "git -c alias.x='!ls' x"} {
+		if list := Landings(c, inShop(false)); len(list) != 0 {
+			t.Errorf("%q: %+v", c, list)
+		}
+	}
+}
+
+func TestTheStepsToABranch(t *testing.T) {
+	unknown := &Switch{Name: "$", Made: true, New: true}
+	for c, want := range map[string]*Switch{
+		"switch '@{-1}'": {Name: "$", Made: true}, "checkout '@{-1}'": {Name: "$"}, "switch -": {Name: "$", Made: true}, "checkout -": {Name: "$"},
+		"checkout main --": {Name: "main"}, "switch main --": {Name: "main", Made: true}, "switch -- main": {Name: "main", Made: true}, "checkout --end-of-options main": {Name: "main"},
+		"switch --force-create main x": {Name: "main", Made: true, New: true, Start: "x"}, "switch --force-create=main x": {Name: "main", Made: true, New: true, Start: "x"}, "switch --create=w": {Name: "w", Made: true, New: true}, "switch --orphan=w": {Name: "w", Made: true, New: true},
+		"switch -Cmain x": {Name: "main", Made: true, New: true, Start: "x"}, "checkout -Bmain x": {Name: "main", Made: true, New: true, Start: "x"}, "checkout -fBmain x": {Name: "main", Made: true, New: true, Start: "x"}, "checkout -qB main x": {Name: "main", Made: true, New: true, Start: "x"}, "checkout -bw --": {Name: "w", Made: true, New: true},
+		"checkout -t -bw hub/x": {Name: "w", Made: true, New: true, Track: true, Start: "hub/x"}, "checkout hub/x -b w": {Name: "w", Made: true, New: true, Start: "hub/x"}, "switch --track=direct -c w hub/x": {Name: "w", Made: true, New: true, Track: true, Start: "hub/x"},
+		"switch --conflict diff3 main": {Name: "main", Made: true}, "checkout --conflict=merge main": {Name: "main"}, "checkout -qf main": {Name: "main"}, "checkout --quiet main": {Name: "main"}, "switch --discard-changes main": {Name: "main", Made: true}, "switch --recurse-submodules=no main": {Name: "main", Made: true}, "checkout a.txt": {Name: "a.txt"},
+		"switch --disc main": unknown, "switch --forc=main": unknown, "checkout --new-option main": unknown, "checkout -z main": unknown, "switch --track=inherit -c w main": unknown, "switch -c $(git branch --show-current)": {Name: "$", Made: true, New: true},
+		"checkout -- a.txt": nil, "checkout main -- a.txt": nil, "checkout main a.txt": nil, "checkout HEAD": nil, "checkout HEAD -- .": nil, "checkout --ours a.txt": nil, "checkout -p main": nil, "checkout --new-option -- a.txt": nil, "checkout": nil, "switch": nil, "switch $(git branch --show-current)": nil,
+	} {
+		for _, power := range []bool{false, true} {
+			list := Landings("git "+c+"; git push origin HEAD", inShop(power))
+			if len(list) != 1 {
+				t.Fatalf("%q: %+v", c, list)
+			}
+			on := list[0].On
+			if want == nil && len(on) != 0 || want != nil && (len(on) != 1 || on[0] != *want) {
+				t.Errorf("PowerShell %v: %q: %+v, want %+v", power, c, on, want)
+			}
+		}
+	}
+	for _, c := range []string{"git switch main 2>$null; git push origin HEAD", "git checkout main 2>&1 | Out-Null; git push origin HEAD", "git checkout main > $null; git push origin HEAD"} {
+		if list := Landings(c, inShop(true)); len(list) != 1 || len(list[0].On) != 1 || list[0].On[0].Name != "main" {
+			t.Errorf("PowerShell: %q: %+v", c, list)
+		}
+	}
+	for _, power := range []bool{false, true} { // PowerShell ends the word at a brace
+		if list := Landings("git switch @{-1}; git push origin HEAD", inShop(power)); len(list) != 1 || !list[0].Vague && len(list[0].On) != 1 {
+			t.Errorf("PowerShell %v: %+v", power, list)
+		}
+	}
+	if list := Landings("git -c branch.autoSetupMerge=always switch -c x && git push origin x", inShop(false)); len(list) != 1 || !list[0].Fresh {
+		t.Errorf("a step with settings of its own: %+v", list)
 	}
 }
