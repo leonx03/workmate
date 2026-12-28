@@ -621,6 +621,52 @@ func TestTheOuterFolderGetsARepository(t *testing.T) {
 	}
 }
 
+// In the sandbox a command can name a repository in any way, and what it then asks goes
+// through the gate. That lets nothing go but what is surely about the one repository.
+func TestTheGateKnowsNoOtherRepository(t *testing.T) {
+	x := newLone(t)
+	gitIn(t, x.shop, "remote", "add", "upstream", x.url("me/site"))
+	ask := func(session, method, address, body string) bool {
+		was, w := x.sent.Load(), httptest.NewRecorder()
+		x.a.gitHub(session, w, httptest.NewRequest(method, address, strings.NewReader(body)))
+		went := x.sent.Load() > was
+		if !went && w.Code != http.StatusForbidden {
+			t.Errorf("%s %s: %d", method, address, w.Code)
+		}
+		return went
+	}
+	let(t, x.a, always(x.shop, kinds.Issues+"me/shop", wire.Yes), always(x.shop, kinds.Pulls+"me/shop", wire.Yes), always(x.shop, kinds.Issues+"me/site", wire.Yes), always(x.shop, kinds.Pulls+"me/site", wire.Yes))
+	const at = "http://api.github.com"
+	for _, c := range [][3]string{
+		{"GET", "/repos/me/shop/pulls"}, {"GET", "/repos/Me/Shop"}, {"POST", "/repos/me/shop/pulls", `{"title":"x","head":"x","base":"main"}`}, {"PATCH", "/repos/me/shop/issues/3", `{"body":"me/site"}`},
+	} {
+		if !ask("box", c[0], at+c[1], c[2]) {
+			t.Errorf("its own: %q does not go", c)
+		}
+	}
+	for _, c := range [][3]string{
+		// gh with a name, a plain word that is a name, or an address of another one
+		{"GET", "/repos/me/site"}, {"GET", "/repos/ME/Site/pulls/3"}, {"POST", "/repos/me/site/pulls", `{"title":"x","head":"x","base":"main"}`}, {"PATCH", "/repos/me/site/issues/3", `{"body":"x"}`}, {"GET", "/repos/me/shop.git/pulls"},
+		{"GET", "/repos/me/shop/../site"}, {"GET", "/repos/me/shop/%2e%2e/site"}, {"GET", "/repos/me%2Fsite"}, {"GET", "/repos//me/site"}, {"GET", "/repos/https://github.com/me/site"}, {"GET", "/repos/github.com/me/site"},
+		// what does not say which one it is
+		{"GET", "/repositories/17"}, {"GET", "/site"}, {"GET", "/repos/site"}, {"GET", "/search/issues?q=repo:me/site"}, {"GET", "/user/repos"}, {"POST", "/user/repos", `{"name":"x"}`},
+		{"POST", "/graphql", `{"query":"query { repository(owner: \"me\", name: \"site\") { id } }"}`}, {"POST", "/graphql", `{"query":"mutation { x }","variables":{"repo":"me/shop"}}`},
+		{"POST", "/repos/me/shop/issues/3/sub_issues", `{"sub_issue_id":17}`},
+	} {
+		if ask("box", c[0], at+c[1], c[2]) {
+			t.Errorf("%q goes on to GitHub", c)
+		}
+	}
+	// One that is not for one repository goes as before.
+	far := project(t, "me/far", filepath.Dir(x.root), "far")
+	x.a.LinkFolder(far)
+	let(t, x.a, append(all(far, "o"), always(far, kinds.Issues+"me/far", wire.Yes))...)
+	x.a.works.change("far", func(w *work) { w.Folder, w.Account, w.Place, w.Box = far, "o", wire.Sandbox, "/work/far" })
+	if !ask("far", "POST", at+"/repos/me/far/issues/3/sub_issues", `{"sub_issue_id":17}`) {
+		t.Error("an issue under another one is refused in an ordinary folder")
+	}
+}
+
 // An open folder in an open folder, in an open folder: each stays for its own repository,
 // whatever way they are linked again, and in which order.
 func TestOpenFoldersInEachOther(t *testing.T) {

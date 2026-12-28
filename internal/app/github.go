@@ -64,6 +64,10 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "this session may not push to "+q.Repo+", and so not use it on GitHub")
 		return
 	}
+	if q.Vague && a.anyOnly(x.places()...) {
+		refuse(http.StatusForbidden, "this folder is only linked to one repository, and this does not say in which repository the other issue is")
+		return
+	}
 	if !q.Reads {
 		x, main := a.works.get(session), a.endsMain(r, x)
 		why := whySpeaks

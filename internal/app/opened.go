@@ -339,6 +339,12 @@ func (a *App) onlyAt(at []string) (only string, err error) {
 	return only, nil
 }
 
+// anyOnly reports whether one of these folders is open for one repository.
+func (a *App) anyOnly(at ...string) bool {
+	list := a.Config().Folders
+	return slices.ContainsFunc(at, func(p string) bool { f := rights.Around(list, p); return f != nil && rights.IsOnly(f) })
+}
+
 // leadsOnly says so if a push from a folder would go to another place than the one
 // repository that these are for.
 func (a *App) leadsOnly(ctx context.Context, folder string, at ...string) error {
