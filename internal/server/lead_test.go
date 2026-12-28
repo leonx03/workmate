@@ -291,6 +291,44 @@ func TestALeadFindsWhatIsArchived(t *testing.T) {
 	with(t, "reading what was found", read, "the total was counted twice")
 }
 
+// A start that waits for its folder is no session: nothing that an agent can ask has it.
+func TestNoAgentSeesAStart(t *testing.T) {
+	for _, role := range []string{wire.Coordinator, wire.Manager} {
+		n, pc := leadNet(t)
+		n.srv.mu.Lock()
+		n.srv.computers[pc].hello.Gets = true
+		n.srv.mu.Unlock()
+		lead := n.begin(pc, "/w", "c", "big", role)
+		id := store.NewID()
+		if code, why := n.text("phone", "POST", "/api/arrivals", map[string]any{"id": id, "computer": pc, "folder": "/w/plumbing", "account": "c", "model": "big", "place": wire.Sandbox, "text": "a plumber", "get": wire.Get{Repo: "me/pipes"}}); code != 200 {
+			t.Fatal(code, why)
+		}
+		for what, trouble := range map[string]*wire.Trouble{"on its way": nil, "after a problem": {Kind: wire.TroubleBroke, Text: "it broke"}} {
+			n.do("pc", "key", "POST", "/api/app/arrival", wire.Arrived{ID: id, N: 1, Step: wire.StepGet, Problem: trouble})
+			for _, q := range []wire.Lead{{Do: "look"}, {Do: "archived"}, {Do: "archived", Text: "plumber"}, {Do: "back"}, {Do: "back", Find: "plumber"}, {Do: "back", Open: true}, {Do: "read", To: id}, {Do: "send", To: id, Text: "x"}, {Do: "stop", To: id}, {Do: "archive", To: id}, {Do: "state", Text: "x"}} {
+				q.Session = lead
+				got, why := n.ask(q)
+				b, _ := json.Marshal(got)
+				for _, name := range []string{"plumb", "pipes"} {
+					if strings.Contains(string(b)+why, name) {
+						t.Errorf("%s, %s %s: %s %s", what, role, q.Do, b, why)
+					}
+				}
+				if q.To != "" && why == "" {
+					t.Errorf("%s, %s can %s it", what, role, q.Do)
+				}
+			}
+		}
+		if x, ok := n.srv.arrivals.get(id); !ok || x.N != 1 || x.Problem == nil {
+			t.Errorf("an agent changed it: %+v", x)
+		}
+		// The app has no way to press for an agent on another computer, or in a session.
+		if code := n.do("pc", "key", "POST", "/api/arrivals", map[string]any{"id": store.NewID(), "computer": "other", "folder": "/w/x", "text": "x", "get": wire.Get{Repo: "me/x"}}); code != 403 {
+			t.Errorf("for another computer: %d", code)
+		}
+	}
+}
+
 func TestALeadGetsSomeOfTheArchived(t *testing.T) {
 	p := newShelf(t, false)
 	for i := range maxListed + 1 {

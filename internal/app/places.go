@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/rights"
 )
 
 // freeIn gives the path of a new folder in another one. The folder may be worked
@@ -40,10 +41,36 @@ func (a *App) canHold(in, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if top := a.repoAround(in); top != "" {
+	if top := a.anyRepoAround(in); top != "" {
 		return "", errors.New("this folder is a repository, or in one: " + top + ". Choose a folder outside it")
 	}
+	for _, f := range a.Config().Folders { // the clone of one that is linked can still come
+		for _, r := range f.Repos {
+			if strings.EqualFold(clonePath(f.Path, r), path) {
+				return "", errors.New("this is the place of " + r + ", which is linked to " + f.Path)
+			}
+		}
+	}
 	return path, nil
+}
+
+// anyRepoAround is repoAround that also finds a repository around the linked folders.
+// The work folder stays the end: it holds the projects.
+func (a *App) anyRepoAround(path string) string {
+	list := a.Config().Folders
+	for {
+		if f := rights.Find(list, path); f != nil && f.Root {
+			return ""
+		}
+		if hasGit(path) {
+			return path
+		}
+		up := filepath.Dir(path)
+		if up == path {
+			return ""
+		}
+		path = up
+	}
 }
 
 // How far whereRepos looks. A test makes it less.
@@ -68,9 +95,10 @@ type seenRepo struct {
 
 // whereRepos tells for each repository on GitHub that is in Workmate in which folder
 // it is, by owner/name in small letters. If more than one has it, the shortest path
-// counts. It looks in the linked folders and does not follow links. part says that it
-// did not look everywhere, so what is not in the list can still be there.
-func (a *App) whereRepos(ctx context.Context) (here map[string]string, part bool) {
+// counts. It looks in the linked folders and does not follow links. What is linked and
+// still being fetched is in it with its place, and in coming. part says that it did not
+// look everywhere, so what is not in the list can still be there.
+func (a *App) whereRepos(ctx context.Context) (here map[string]string, coming map[string]bool, part bool) {
 	seen := &a.repos.seen
 	seen.mu.Lock()
 	defer seen.mu.Unlock()
@@ -91,7 +119,7 @@ func (a *App) whereRepos(ctx context.Context) (here map[string]string, part bool
 				x, ok := seen.all[path]
 				if !ok || !x.at.Equal(st.ModTime()) || x.size != st.Size() {
 					x = seenRepo{at: st.ModTime(), size: st.Size()}
-					x.repos, err = git.GitHub(ctx, path)
+					x.repos, err = isOf(ctx, path)
 				}
 				mu.Lock()
 				if err != nil {
@@ -117,7 +145,26 @@ func (a *App) whereRepos(ctx context.Context) (here map[string]string, part bool
 			}
 		}
 	}
-	return here, part || missed
+	coming = map[string]bool{}
+	for _, f := range a.Config().Folders {
+		for _, r := range f.Repos {
+			name, clone := strings.ToLower(r), clonePath(f.Path, r)
+			if _, ok := here[name]; !ok && !hasGit(clone) {
+				here[name], coming[name] = clone, true
+			}
+		}
+	}
+	return here, coming, part || missed
+}
+
+// isOf gives the repositories that a clone is the place of. That is the one of origin.
+// Another remote, such as the one that a fork came from, only counts without that.
+func isOf(ctx context.Context, path string) ([]string, error) {
+	list, err := git.GitHub(ctx, path)
+	if origin, _ := git.Origin(ctx, path); err == nil && origin != "" {
+		return []string{origin}, nil
+	}
+	return list, err
 }
 
 // eachClone walks the linked folders, the nearest ones first, and gives each

@@ -279,6 +279,14 @@ func (d *devices) runsAgents(addr string) bool {
 	return false
 }
 
+// has reports whether a device is linked.
+func (d *devices) has(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	return x != nil && !x.Waiting
+}
+
 func (d *devices) list() []wire.Device {
 	d.mu.Lock()
 	defer d.mu.Unlock()
