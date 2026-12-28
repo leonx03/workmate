@@ -130,6 +130,9 @@ const answersBelow = async (page, must, shot, where) => {
   const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/answer')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) };
   page.on('request', listen);
   const yes = `run: echo ${where} > yes-${where}.txt && echo went-on-${where}`, no = `run: echo ${where} > no-${where}.txt`;
+  // The first message after a note was written has that note in front, so the made-up model sees no command in it.
+  const hello = `hello from the ${where} below`;
+  await asks(hello); await goesOn(hello, hello);
   await asks(yes);
   const card = page.locator('#log .askq:not(.over)'), tray = page.locator('#tray');
   await card.getByText('May I use Bash?').waitFor();
