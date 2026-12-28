@@ -246,7 +246,7 @@ func (r *run) quiet() string {
 	case slices.ContainsFunc(r.queue, func(t turn) bool { return t.id == "" && !t.own }):
 		return notNamed
 	}
-	asking, words, free := 0, true, []request{}
+	asking, words, free := 0, true, []request{} // free: they began here, or do that without an answer
 	for id, q := range r.asks {
 		switch {
 		case q.looks:
@@ -274,6 +274,8 @@ func (r *run) quiet() string {
 		return notTool
 	case !words:
 		return notWords
+	case asking > len(free): // a question without a tool could not be answered in the next app
+		return notAlike
 	case asking > 0 && slices.ContainsFunc(free, func(x request) bool { return x.what != free[0].what }):
 		return notAlike
 	}
@@ -315,6 +317,9 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 		}
 	}
 	p, back, err := r.pack()
+	if err == nil { // what this version cannot read itself, stays here
+		_, err = states.open(p)
+	}
 	if err == nil {
 		r.deaf, r.stdin = true, nil // without closing it
 		if r.idle != nil {
@@ -342,7 +347,7 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 func (r *run) pack() (p parcel, back []string, err error) {
 	sent, _ := r.feed.rests()
 	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
-		Model: r.model, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Turns: r.turns, Begun: r.begun, Now: packTurn(r.now),
+		Model: r.model, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Begun: r.begun, Now: packTurn(r.now),
 		Context: r.context, Told: r.told, Low: r.low, Over: r.over, Began: r.began, Halts: r.halts, Beside: r.host.beside.Load()}
 	for _, t := range r.tools {
 		s.Tools = append(s.Tools, t.Name)
@@ -354,7 +359,11 @@ func (r *run) pack() (p parcel, back []string, err error) {
 			back = append(back, t.id)
 		}
 	}
-	s.Turns -= len(back)
+	// Counted here, because r.turns can be too low: a message that waits for an update
+	// is in it, and is taken off when a turn ends that the agent began by itself.
+	if s.Turns = len(s.Queue); r.begun {
+		s.Turns++
+	}
 	for id, q := range r.asks {
 		// A tool that did not ask it again yet still has to, also if this is the second time.
 		s.Asks[id] = askState{Rest: q.rest, Here: q.here, Tool: q.done != nil || q.alone, Raw: q.raw, Kinds: q.kinds, Act: q.act, Hash: q.hash, Name: q.name, No: q.no, Got: q.got, Ev: q.ev, Step: q.step, Text: q.text, At: q.at}

@@ -44,7 +44,7 @@ var places = map[reflect.Type]map[string]string{
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
 		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
-		"host":  again, "group": again, "feed": again, "stdin": again, "idle": again, "finds": again, "mu": again, "work": again, "gone": again,
+		"host":  again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
 		"upto": empty, "again": empty, // of no use any more, once the agent took all of the message
 		"latest": empty, // once the agent has its notes
 		"ending": empty, "ended": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
@@ -59,7 +59,7 @@ var places = map[reflect.Type]map[string]string{
 		"rest": stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
 		"no": stored, "alone": stored, "done": again, "after": again, "looks": empty, "within": empty,
 	},
-	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "what": again, "begin": again, "yes": empty}, // or of a question that is not asked any more
+	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "tool": again, "what": again, "begin": again, "over": again, "yes": empty}, // or of a question that is not asked any more
 
 	reflect.TypeFor[later](): {"id": stored, "line": stored},
 	reflect.TypeFor[claude](): {
@@ -455,7 +455,8 @@ func TestWhenASessionIsNotQuiet(t *testing.T) {
 		"one asks and another one waits": {notAlike, func(r *run) {
 			r.under, r.asks["1"], r.pause.idles = []request{{what: "a"}, {what: "b"}}, asks, 1
 		}},
-		"only the agent asks": {notTool, func(r *run) { r.under, r.asks["1"] = []request{{}}, question{} }},
+		"a question of a tool that is not there": {notAlike, func(r *run) { r.asks["1"] = asks }},
+		"only the agent asks":                    {notTool, func(r *run) { r.under, r.asks["1"] = []request{{}}, question{} }},
 	} {
 		x := newHeld(t, wire.Claude, wire.Asks)
 		x.r.feed = &feed{}
@@ -815,7 +816,7 @@ func (p *player) settle() {
 		p.mu.Lock()
 		runs := p.tool != nil
 		p.mu.Unlock()
-		return all && r.finds == nil && (why != notTool || runs) && why != notLook && why != notSent
+		return all && (why != notTool || runs) && why != notLook && why != notSent
 	})
 }
 
@@ -1134,6 +1135,14 @@ func (p *handed) call(h *Host) func(string, string, json.RawMessage) Reply {
 // next lets another app take over, once the session is quiet.
 func (p *handed) next() {
 	p.t.Helper()
+	if err := p.h.goOn(p.moved()); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// moved is next up to where the new app does something.
+func (p *handed) moved() *run {
+	p.t.Helper()
 	parcel, why := p.run().letGo(5 * time.Second)
 	if why != "" {
 		p.t.Fatal(why)
@@ -1144,12 +1153,10 @@ func (p *handed) next() {
 	p.h = p.app()
 	p.h.Call, p.h.Keeper = p.call(p.h), keeper
 	n, err := p.h.unpack(parcel, mine, nil, p.view)
-	if err == nil {
-		err = p.h.goOn(n)
-	}
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	return n
 }
 
 // still says that nothing happened: each question is open, and no tool began.
@@ -1385,6 +1392,369 @@ func aToolThatWaitsEndsWithItsTurn(t *testing.T, kind string) {
 		t.Error("the yes is still there")
 	}
 	r.mu.Unlock()
+}
+
+// gated lets a tool of Workmate that began wait until the test lets it go on.
+type gated struct {
+	*handed
+	mu    sync.Mutex
+	gates []chan struct{} // in the order in which they began; what it waits for before it looks at the rule
+	desk  bool            // it waits for the desktop there
+	works chan struct{}   // what it does takes until this, if there is one
+}
+
+func (g *gated) call(h *Host) func(string, string, json.RawMessage) Reply {
+	return func(session, _ string, _ json.RawMessage) Reply {
+		gate := make(chan struct{})
+		over := func() {}
+		if g.desk {
+			over = h.Waits(session)
+		}
+		g.mu.Lock()
+		g.gates = append(g.gates, gate)
+		g.mu.Unlock()
+		<-gate
+		over()
+		g.mu.Lock()
+		rule, works := g.rule, g.works
+		g.mu.Unlock()
+		if rule == wire.Asks { // the same words, whatever its input is
+			if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}, "refused"); !got.OK {
+				return Reply{Text: "refused"}
+			}
+		}
+		g.acts.Add(1)
+		if works != nil {
+			<-works
+		}
+		return Reply{Text: "pushed", OK: true}
+	}
+}
+
+func (g *gated) began(n int) {
+	g.t.Helper()
+	g.until(fmt.Sprint(n, " began"), func(*run) bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.gates) >= n
+	})
+}
+
+// stays says that after a while no more than so many tools began, asked and acted.
+func (g *gated) stays(what string, began, asked int, acts int32) {
+	g.t.Helper()
+	time.Sleep(10 * time.Millisecond)
+	g.mu.Lock()
+	n := len(g.gates)
+	g.mu.Unlock()
+	if n != began || len(g.asked()) != asked || g.acts.Load() != acts {
+		g.t.Fatalf("%s: %d began, %d asked and %d acted, and not %d, %d and %d", what, n, len(g.asked()), g.acts.Load(), began, asked, acts)
+	}
+}
+
+func (g *gated) now(rule string, works chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rule, g.works = rule, works
+}
+
+// comes lets the agent use a tool, and waits until that is under way.
+func (g *gated) comes(line string, under int) {
+	g.t.Helper()
+	g.tape.says(line + "\n")
+	g.until("it is under way", func(r *run) bool { return len(r.under) == under })
+}
+
+func (g *gated) says(answers ...string) {
+	g.t.Helper()
+	g.until("the agent has its answers", func(*run) bool { _, in := g.took(); return len(in) == len(answers) })
+	_, in := g.took()
+	for i, want := range answers {
+		id, text, _ := strings.Cut(want, " ")
+		if !strings.Contains(in[i], map[string]string{wire.Own: `"request_id":"` + id + `"`, wire.OpenAI: `"id":` + id + `,`}[g.kind]) || !strings.Contains(in[i], `"text":"`+text+`"`) {
+			g.t.Errorf("answer %d is %s, and not %q", i, in[i], want)
+		}
+	}
+}
+
+// taken is a session that a new app has, in which so many equal tools wait for an answer.
+func taken(t *testing.T, kind string, tools int) *gated {
+	g := &gated{handed: hands(t, kind, wire.Asks, tools)}
+	n := g.moved()
+	g.h.Call = g.call(g.h)
+	if err := g.h.goOn(n); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// A yes is of the tool that asked for it. Another one that shows the same asks itself,
+// whenever it comes, also if the rule changes in between.
+func TestAYesIsOfTheToolThatAsked(t *testing.T) { both(t, aYesIsOfTheToolThatAsked) }
+
+func aYesIsOfTheToolThatAsked(t *testing.T, kind string) {
+	equal := pushes(kind, 2)
+	for name, second := range map[string]string{"equal": equal, "other input": strings.Replace(equal, `{"branch":"main"}`, `{"branch":"main","more":1}`, 1)} {
+		if name != "equal" && second == equal {
+			t.Fatal("this shows nothing")
+		}
+		t.Run("always asks, "+name, func(t *testing.T) {
+			t.Parallel()
+			g := taken(t, kind, 1)
+			g.h.Answer("s", g.asked()[0], true, true)
+			g.began(1)
+			g.comes(second, 2)
+			g.stays("while the first did not use its yes", 1, 1, 0)
+			close(g.gates[0])
+			g.says("1 pushed")
+			g.began(2)
+			close(g.gates[1])
+			g.until("the second asks", func(*run) bool { return len(g.asked()) == 2 })
+			g.stays("before its answer", 2, 2, 1)
+			g.h.Answer("s", g.asked()[1], false, true)
+			g.says("1 pushed", "2 refused")
+			g.ends(1, "pushed", "refused")
+		})
+		t.Run("changes, "+name, func(t *testing.T) {
+			t.Parallel()
+			g, works := taken(t, kind, 1), make(chan struct{})
+			g.now(wire.Yes, works)
+			g.h.Answer("s", g.asked()[0], true, true)
+			g.began(1)
+			close(g.gates[0])
+			g.until("it acts", func(*run) bool { return g.acts.Load() == 1 })
+			g.now(wire.Asks, nil)
+			g.comes(second, 2)
+			g.stays("while the first acts", 1, 1, 1)
+			close(works)
+			g.began(2)
+			close(g.gates[1])
+			g.until("the second asks", func(*run) bool { return len(g.asked()) == 2 })
+			g.stays("before its answer", 2, 2, 1)
+			g.h.Answer("s", g.asked()[1], false, true)
+			g.says("1 pushed", "2 refused")
+			g.ends(1, "pushed", "refused")
+		})
+		t.Run("began before the yes, "+name, func(t *testing.T) {
+			t.Parallel()
+			g, works := taken(t, kind, 1), make(chan struct{})
+			g.comes(second, 2)
+			g.began(1) // that is the second one: the first waits for its answer
+			g.now(wire.Yes, works)
+			g.h.Answer("s", g.asked()[0], true, true)
+			g.began(2)
+			close(g.gates[1])
+			g.until("it acts", func(*run) bool { return g.acts.Load() == 1 })
+			g.now(wire.Asks, nil)
+			close(g.gates[0])
+			g.until("the second asks", func(*run) bool { return len(g.asked()) == 2 })
+			g.stays("before its answer", 2, 2, 1)
+			close(works)
+			g.says("1 pushed")
+			g.h.Answer("s", g.asked()[1], false, true)
+			g.ends(1, "pushed", "refused")
+		})
+	}
+
+	// Two that both have a yes use one each, and nobody is asked again.
+	g, works := taken(t, kind, 2), make(chan struct{})
+	g.now(wire.Asks, works)
+	for _, id := range g.asked() {
+		g.h.Answer("s", id, true, true)
+	}
+	g.began(1)
+	g.stays("one after the other", 1, 2, 0)
+	close(g.gates[0])
+	g.began(2) // while the first still acts
+	close(g.gates[1])
+	g.until("both act", func(*run) bool { return g.acts.Load() == 2 || len(g.asked()) > 2 })
+	g.stays("while both act", 2, 2, 2)
+	close(works)
+	g.ends(2, "pushed", "pushed")
+	g.stays("at the end", 2, 2, 2)
+
+	// One that still waited when the turn ended is not carried out.
+	g = taken(t, kind, 1)
+	g.h.Answer("s", g.asked()[0], true, true)
+	g.began(1)
+	g.comes(equal, 2)
+	g.run().finish("", func(wire.Event) {})
+	g.says("2 " + tooLate)
+	close(g.gates[0])
+	g.ends(0, tooLate, "refused")
+	g.stays("after the turn", 1, 1, 0)
+}
+
+// An answer can come, or be lost, just when a new app knows the session and did not carry
+// anything out yet. The tool hears what it would hear without a new app, and the agent gets
+// nothing else.
+func TestAnAnswerWhileItIsTakenOver(t *testing.T) { both(t, anAnswerWhileItIsTakenOver) }
+
+func anAnswerWhileItIsTakenOver(t *testing.T, kind string) {
+	for name, c := range map[string]struct {
+		answer func(h *Host, id string) bool
+		text   string
+		acts   int32
+	}{
+		"lost":   {func(h *Host, id string) bool { return h.Lose("s", id) }, "refused", 0},
+		"yes":    {func(h *Host, id string) bool { return h.Answer("s", id, true, true) }, "pushed", 1},
+		"no":     {func(h *Host, id string) bool { return h.Answer("s", id, false, true) }, "refused", 0},
+		"nobody": {func(h *Host, id string) bool { return h.LeaveOut("s", id) }, wire.NobodyText, 0},
+	} {
+		for _, rule := range []string{wire.Yes, wire.Asks} {
+			for _, held := range []bool{false, true} { // nothing may begin just then
+				t.Run(fmt.Sprint(name, " ", rule, " ", held), func(t *testing.T) {
+					t.Parallel()
+					p := hands(t, kind, rule, 1)
+					n, over := p.moved(), make(chan error, 1)
+					p.h.Keeper = &notes{}
+					n.work.Lock() // so it goes no further than that
+					go func() { over <- p.h.goOn(n) }()
+					for p.h.get("s") != n {
+						time.Sleep(time.Millisecond)
+					}
+					if held {
+						p.h.Pause()
+					}
+					if !c.answer(p.h, p.asks[0]) || p.h.Answer("s", p.asks[0], true, true) {
+						t.Error("it does not take one answer")
+					}
+					if _, in := p.took(); len(in) > 0 {
+						t.Errorf("the agent got %q", in)
+					}
+					n.work.Unlock()
+					if err := <-over; err != nil {
+						t.Fatal(err)
+					}
+					if held {
+						p.h.Lift()
+					}
+					if p.ends(c.acts, c.text); len(p.asked()) != 1 || p.calls.Load() != c.acts {
+						t.Errorf("asked %d times, and it began %d times", len(p.asked()), p.calls.Load())
+					}
+				})
+			}
+		}
+	}
+}
+
+// A tool that waits for the desktop before it asks keeps its question and its answer.
+func TestAToolThatWaitsForTheDesktop(t *testing.T) { both(t, aToolThatWaitsForTheDesktop) }
+
+func aToolThatWaitsForTheDesktop(t *testing.T, kind string) {
+	next := func(g *gated) {
+		n := g.moved()
+		g.mu.Lock()
+		g.gates = nil
+		g.mu.Unlock()
+		g.h.Call = g.call(g.h)
+		if err := g.h.goOn(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin := func() *gated {
+		g := &gated{handed: hands(t, kind, wire.Asks, 0), desk: true}
+		g.h.Call = g.call(g.h)
+		g.comes(pushes(kind, 1), 1)
+		g.began(1)
+		return g
+	}
+
+	g := begin()
+	next(g) // it did nothing yet, so it waits there again
+	g.began(1)
+	g.stays("without the desktop", 1, 0, 0)
+	close(g.gates[0])
+	g.until("it asks", func(r *run) bool { return len(r.asks) == 1 })
+	for range 2 { // its question is open, so it does not even wait
+		next(g)
+		g.stays("without an answer", 0, 1, 0)
+	}
+	g.h.Answer("s", g.asked()[0], true, true)
+	g.began(1)
+	if _, why := g.run().letGo(20 * time.Millisecond); why != notTool {
+		t.Fatalf("its yes would be lost: %q", why)
+	}
+	g.stays("with a yes, without the desktop", 1, 1, 0)
+	close(g.gates[0])
+	g.ends(1, "pushed")
+	g.stays("at the end", 1, 1, 1)
+
+	// One of two equal ones asked, and the other one still waits. Each asks once.
+	g = begin()
+	g.comes(pushes(kind, 2), 2)
+	g.began(2)
+	close(g.gates[0])
+	g.until("it asks", func(r *run) bool { return len(r.asks) == 1 })
+	next(g)
+	g.began(1)
+	g.stays("one waits for an answer and one for the desktop", 1, 1, 0)
+	g.h.Answer("s", g.asked()[0], true, true)
+	g.began(2)
+	close(g.gates[0])
+	close(g.gates[1])
+	g.until("one acted, and the other one asks", func(r *run) bool { return len(g.asked()) == 2 && len(r.under) == 1 })
+	g.stays("before the second answer", 2, 2, 1)
+	g.h.Answer("s", g.asked()[1], true, true)
+	g.ends(2, "pushed", "pushed")
+	g.stays("at the end", 2, 2, 2)
+}
+
+// A message waits for an update while the agent takes a turn by itself. That is no reason
+// for a package that nobody can read, and the message comes once.
+func TestAMessageThatWaitsDuringATurnOfTheAgent(t *testing.T) {
+	both(t, aMessageThatWaitsDuringATurnOfTheAgent)
+}
+
+func aMessageThatWaitsDuringATurnOfTheAgent(t *testing.T, kind string) {
+	begins, ends := `{"type":"system","subtype":"init"}`, `{"type":"result"}`
+	if kind == wire.OpenAI {
+		begins, ends = `{"method":"turn/started","params":{"threadId":"t","turn":{"id":"v"}}}`, `{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}`
+	}
+	for _, over := range []bool{false, true} {
+		p := partedOf(t, kind, strings.Replace(ends, `"v"`, `"u"`, 1))
+		p.h.Pause()
+		p.step(seenLine{Do: "say", ID: "m2", Text: "wait for me"})
+		p.step(seenLine{Out: begins})
+		if over {
+			p.step(seenLine{Out: ends})
+		}
+		p.in, p.moves = nil, true
+		if !p.swap() {
+			t.Fatalf("over %v: %v", over, p.why)
+		}
+		p.settle()
+		if _, in := p.took(); strings.Count(strings.Join(in, "\n"), "wait for me") != 1 {
+			t.Errorf("over %v: the agent got %q", over, in)
+		}
+		if r := p.run(); r.turns != 1 || !r.begun || len(r.queue) > 0 {
+			t.Errorf("over %v: %d turns, begun %v, %d wait", over, r.turns, r.begun, len(r.queue))
+		}
+	}
+}
+
+// What this version would refuse itself is not let go: all goes on as if nobody tried.
+func TestAStateThatCannotBeReadStays(t *testing.T) { both(t, aStateThatCannotBeReadStays) }
+
+func aStateThatCannotBeReadStays(t *testing.T, kind string) {
+	p := partedOf(t, kind, wants(kind, 1, "ask me"))
+	p.step(seenLine{Do: "say", ID: "m2", Text: "later"})
+	r := p.run()
+	r.mu.Lock()
+	r.folder = ""
+	r.mu.Unlock()
+	was := of(r, true)
+	if parcel, why := r.letGo(0); why != errParcel.Error() || parcel.data != nil {
+		t.Fatalf("why: %q", why)
+	}
+	if d := differs(of(r, true), was); d != "" || p.run() != r || len(p.back) > 0 {
+		t.Fatalf("given back %q, another state: %s", p.back, d)
+	}
+	p.in = nil
+	p.step(seenLine{Do: "yes", Nth: 1})
+	if _, in := p.took(); len(in) != 1 || len(r.asks) > 0 {
+		t.Errorf("it does not go on: %q", in)
+	}
 }
 
 // The rights are those of the new app. A step that was held goes by them, and a question
