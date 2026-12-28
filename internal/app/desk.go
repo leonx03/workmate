@@ -190,6 +190,8 @@ type task struct {
 	stop   context.CancelFunc
 	shown  desk.Picture // that the model saw last
 	window desk.Window  // in front at that time
+	sure   time.Time    // the server was there after this
+	gap    time.Time    // since when the connection can be broken that hold did not look at yet; zero if it was there
 
 	// Of a call of the agent, so call guards these.
 	near   bool        // the last picture is a sharp part
@@ -200,6 +202,8 @@ type task struct {
 	still  time.Time   // since when DeskDive leaves the mouse and keyboard alone; zero if it may use them
 	taken  bool        // DeskDive said that a person uses them
 	wait   int64       // number of the last wait for a person
+	last   time.Time   // that DeskDive was at a step; zero if a person let the task go on after it
+	hand   time.Time   // up to here the mouse and keyboard were used by DeskDive, or by a person who then let the task go on
 	landed []clicked
 }
 
@@ -636,7 +640,7 @@ func (a *App) startDesk(session string, q deskUse) agent.Reply {
 		if !g.until.IsZero() {
 			long = min(long, g.until.Sub(now))
 		}
-		t := &task{session: session, program: p, goal: goal, until: now.Add(long), done: make(chan struct{}), shut: make(chan struct{}), poke: make(chan string, 1)}
+		t := &task{session: session, program: p, goal: goal, until: now.Add(long), sure: time.Now(), done: make(chan struct{}), shut: make(chan struct{}), poke: make(chan string, 1)}
 		d.mu.Lock()
 		if d.ended[session] != turn {
 			d.mu.Unlock()
@@ -907,16 +911,71 @@ func (a *App) unwatched() error {
 // alone reports whether nobody can watch a task or stop it from afar.
 func (a *App) alone(t *task) bool { return t.mute.Load() || a.LinkState() != Linked }
 
+// broken reports the same, also if the connection is back since then.
+func (a *App) broken(t *task) bool { return a.alone(t) || !t.broke().IsZero() }
+
+// broke is since when the connection can be broken, if hold still has to look at that.
+func (t *task) broke() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.gap
+}
+
+// midway reports whether DeskDive can have been at a step when the connection broke.
+func (t *task) midway() bool {
+	from := t.broke()
+	return !from.IsZero() && !t.last.Before(from)
+}
+
+// lose keeps that the connection broke. When exactly nobody knows, so it counts from
+// the last time that the server was there for certain. An app that works alone has no
+// such connection.
+func (a *App) lose(t *task) {
+	if t == nil || a.Config().Home == HomeHere {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.gap.IsZero() {
+		t.gap = t.sure
+	}
+}
+
+// passed is broke for who deals with it now. What still goes on counts anew after that.
+func (a *App) passed(t *task) time.Time {
+	t.mu.Lock()
+	from := t.gap
+	t.gap = time.Time{}
+	t.mu.Unlock()
+	if !from.IsZero() && a.alone(t) {
+		a.lose(t)
+	}
+	return from
+}
+
+// deskLost is called when the link ends.
+func (a *App) deskLost() {
+	a.desks.mu.Lock()
+	t := a.desks.task
+	a.desks.mu.Unlock()
+	a.lose(t)
+}
+
 // tend asks the server all the time whether it is there, because the end of a
 // connection can go unnoticed for long. Without it a task ends soon.
 func (a *App) tend(t *task, most time.Duration) {
 	last := time.Now() // that it was there
 	for {
+		asked := time.Now()
 		if a.LinkState() == Linked && a.beat(min(deskMute, time.Until(last.Add(most)))) {
 			last = time.Now()
+			t.mu.Lock()
+			t.sure = asked
+			t.mu.Unlock()
 			t.mute.Store(false)
 		} else {
 			t.mute.Store(true)
+			a.lose(t)
 			if time.Since(last) >= most {
 				a.endTask(t, wire.DeskEnded, a.lonely())
 				return
@@ -940,16 +999,33 @@ func (a *App) beat(limit time.Duration) bool {
 	return a.post(ctx, "/api/app/ping", nil) == nil
 }
 
-// hold waits as long as a task is alone, and says why it ended if it did.
+// hold waits as long as a task is alone, and says why it ended if it did. It gives
+// errBroke if a person has to let the task go on after that: DeskDive can have been at a
+// step when the connection broke, or somebody used the mouse or keyboard since then.
+// Windows only tells of the last time that they were used.
 func (a *App) hold(t *task) error {
-	for a.alone(t) {
+	for a.alone(t) && !t.midway() {
 		select {
 		case <-t.done:
 			return a.whyEnded(t)
 		case <-time.After(deskPace / 10):
 		}
 	}
-	return nil
+	midway, from := t.midway(), a.passed(t)
+	if from.IsZero() {
+		return nil
+	}
+	person := a.touched(t.hand, from)
+	if !person && !midway {
+		return nil
+	}
+	t.still, t.taken = time.Time{}, false
+	if person {
+		if t.still = t.hand; from.After(t.still) {
+			t.still = from
+		}
+	}
+	return errBroke
 }
 
 // deskBack tells the server again what it forgot when the connection broke.
@@ -1098,6 +1174,13 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 	t.call.Lock()
 	defer t.call.Unlock()
 	x, ctx, err := a.ready(t)
+	if errors.Is(err, errBroke) {
+		before := ""
+		if len(steps) > 0 {
+			before = "Nothing was done."
+		}
+		return a.halted(context.Background(), t, nil, err, before)
+	}
 	if err != nil {
 		return no("%v", err)
 	}
@@ -1139,7 +1222,7 @@ func (a *App) deskSteps(t *task, steps []deskStep) agent.Reply {
 	why := ""
 	for i, s := range steps {
 		err := a.deskStep(ctx, t, x, i+1, s)
-		if h := (*desk.Halt)(nil); errors.As(err, &h) || ctx.Err() != nil {
+		if h := (*desk.Halt)(nil); errors.As(err, &h) || errors.Is(err, errBroke) || ctx.Err() != nil {
 			if errors.Is(err, errHalfway) {
 				why = fell(i+1, err)
 			}
@@ -1195,6 +1278,9 @@ func (a *App) closer(t *task, x, y float64) agent.Reply {
 	t.call.Lock()
 	defer t.call.Unlock()
 	d, ctx, err := a.ready(t)
+	if errors.Is(err, errBroke) {
+		return a.halted(context.Background(), t, nil, err, "")
+	}
 	if err != nil {
 		return no("%v", err)
 	}
@@ -1329,13 +1415,13 @@ func (a *App) click(ctx context.Context, t *task, x DeskDriver, step int, s desk
 	if err := a.stillMay(t); err != nil {
 		return err
 	}
-	if a.alone(t) {
+	if a.broken(t) {
 		return a.unwatched()
 	}
 	if do.X, do.Y, err = a.reach(t, s.X, s.Y); err != nil {
 		return err
 	}
-	if err := x.Do(ctx, do); err != nil {
+	if err := a.carry(ctx, t, x, do); err != nil {
 		return err
 	}
 	t.idle = nil
@@ -1366,6 +1452,8 @@ func fell(step int, err error) string {
 		return fmt.Sprintf("Step %d was done in part: %v.", step, err)
 	case errors.Is(err, errHalfway):
 		return fmt.Sprintf("Step %d stopped before its end: %v.", step, err)
+	case errors.Is(err, errUnsure):
+		return fmt.Sprintf("It is not known whether step %d was done: %v.", step, err)
 	}
 	return fmt.Sprintf("Step %d was not done: %v.", step, err)
 }
@@ -1388,7 +1476,7 @@ func (a *App) stillMay(t *task) error {
 }
 
 // yielded waits until a person lets a task go on whose step has ended without an
-// answer of DeskDive. It could be that somebody took over there, and who that is
+// answer of DeskDive, or that hold does not let go on after a break. It could be that somebody took over there, and who that is
 // decides. Nothing of it can happen meanwhile. An app that works alone has nobody who
 // can press Go on, also when all is well with its data. There the task ends, with every
 // yes of the session, and the page and the model hear why; part says that some of a
@@ -1459,18 +1547,56 @@ func (t *task) unsay() {
 	}
 }
 
-// again starts another driver for a task, once somebody can reach it.
+// again starts another driver for a task that a person let go on, once somebody can
+// reach it. If a person has to do that anew after a break, it waits for that too.
 func (a *App) again(t *task) (DeskDriver, context.Context, error) {
-	if err := a.hold(t); err != nil {
-		return nil, nil, err
+	for {
+		a.passed(t)
+		t.last, t.hand = time.Time{}, time.Now()
+		err := a.hold(t)
+		if errors.Is(err, errBroke) {
+			t.unsay()
+			_, err = a.yielded(t, serverBroke, false)
+		} else if err == nil {
+			return a.drive(t)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	return a.drive(t)
 }
+
+// resumed waits until a person lets a task go on, and then lets the model look again
+// with another driver. The model hears before first.
+func (a *App) resumed(t *task, why, before string, part bool) agent.Reply {
+	word, err := a.yielded(t, why, part)
+	if err != nil {
+		return no("%s", strings.TrimSpace(before+" "+err.Error()))
+	}
+	note := "The user let it go on. Look well at what is there now."
+	if word == wire.DeskSkip {
+		note = skipped
+	}
+	before = strings.TrimSpace(before + " " + note)
+	x, ctx, err := a.again(t)
+	if err != nil {
+		return no("%s", before+" "+err.Error())
+	}
+	p, err := a.see(ctx, t, x, "")
+	if err != nil {
+		return a.halted(ctx, t, x, err, before)
+	}
+	return a.pictured(t, p, before)
+}
+
+const skipped = "The user skipped the last step. Do not try it again."
 
 var (
 	errHalfway = errors.New("something of the text can be there; look before you type the rest")
 	errCut     = fmt.Errorf("so the typing stopped; %w", errHalfway) // by Workmate, which ended DeskDive for it
 	errFront   = fmt.Errorf(otherFront+", %w", errCut)
+	errBroke   = errors.New(serverBroke) // and a person has to let the task go on
+	errUnsure  = errors.New(serverBroke + " meanwhile, so look before you do it again")
 )
 
 // How far a step is, for who keeps an eye on it.
@@ -1481,8 +1607,9 @@ const (
 )
 
 const (
-	otherFront = "another window came to the front"
-	noAnswer   = "DeskDive gave no answer"
+	otherFront  = "another window came to the front"
+	noAnswer    = "DeskDive gave no answer"
+	serverBroke = "the connection with the server broke"
 )
 
 // eye looks at the window in front all the time that a step can reach it.
@@ -1521,8 +1648,8 @@ func (a *App) watch(ctx context.Context, t *task, x DeskDriver, text bool, at in
 			switch {
 			case err != nil || !(w.Of(t.program) && same || at != approved && x.Owns(w)):
 				e.why = otherFront
-			case a.alone(t):
-				e.why = a.says("the connection with the server broke", lostData)
+			case a.broken(t):
+				e.why = a.says(serverBroke, lostData)
 			default:
 				continue
 			}
@@ -1577,7 +1704,7 @@ func (e *eye) cut() <-chan struct{} {
 // unless it is certain that nothing was typed.
 func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) error {
 	e := a.watch(ctx, t, x, true, begun)
-	err := x.Do(e.ctx, do)
+	err := a.carry(e.ctx, t, x, do)
 	if h := (*desk.Halt)(nil); errors.As(err, &h) && h.State == desk.Reviewing {
 		e.to <- onCard
 		t.eye = e
@@ -1585,6 +1712,9 @@ func (a *App) typed(ctx context.Context, t *task, x DeskDriver, do desk.Step) er
 		if why == otherFront {
 			t.taken = paused(err)
 			return errFront
+		}
+		if why == serverBroke {
+			return fmt.Errorf("%w, %w", errBroke, errCut)
 		}
 		return fmt.Errorf("%s, %w", why, errCut) // also if all of it was typed: DeskDive is gone
 	}
@@ -1620,7 +1750,7 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 	if err := a.stillMay(t); err != nil {
 		return err
 	}
-	if a.alone(t) {
+	if a.broken(t) {
 		return a.unwatched()
 	}
 	t.still, t.taken = time.Time{}, false
@@ -1666,7 +1796,21 @@ func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s d
 	if s.Do == desk.Click {
 		return a.click(ctx, t, x, step, s, do)
 	}
-	return x.Do(ctx, do)
+	return a.carry(ctx, t, x, do)
+}
+
+// carry has DeskDive carry out a step, and keeps when that was.
+func (a *App) carry(ctx context.Context, t *task, x DeskDriver, s desk.Step) error {
+	err := x.Do(ctx, s)
+	if desk.Untouched(err) {
+		return err
+	}
+	t.last = time.Now()
+	t.hand = t.last
+	if h := (*desk.Halt)(nil); err == nil || s.Do == desk.Type || errors.As(err, &h) || t.broke().IsZero() {
+		return err
+	}
+	return fmt.Errorf("%w; %w", err, errUnsure)
 }
 
 func (a *App) pictured(t *task, p desk.Picture, text string) agent.Reply {
@@ -1684,6 +1828,29 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 	if ctx.Err() != nil {
 		return end(a.whyEnded(t).Error())
 	}
+	over := func() agent.Reply {
+		a.desks.forget(t.session)
+		a.endTask(t, wire.DeskEnded, stoppedBy)
+		return end(stoppedBy)
+	}
+	if errors.Is(err, errBroke) {
+		t.mu.Lock()
+		x := t.driver
+		t.mu.Unlock()
+		if x != nil { // what a person did there meanwhile still counts
+			switch stateOf(x, deskAsk) {
+			case desk.Stopped:
+				return over()
+			case desk.Paused:
+				t.taken = true
+			}
+		}
+		t.unsay()
+		if !part {
+			before = strings.TrimSpace(before + " The connection with the server was gone for a while.")
+		}
+		return a.resumed(t, serverBroke, before, part)
+	}
 	if !errors.As(err, &h) {
 		if _, e := x.State(ctx); e != nil {
 			a.dropTask(t) // it is gone; the next call starts another one
@@ -1694,15 +1861,17 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		e = a.watch(ctx, t, x, false, onCard)
 	}
 	gone := func() string {
-		return a.says("The connection with the server was gone for a while", lostData) + ", so the last step was called off."
+		text := a.says("The connection with the server was gone for a while", lostData) + ", so the last step was called off."
+		if !part {
+			text += a.says(" Somebody can have approved it just before, so it is not known whether it was done.", "")
+		}
+		return text
 	}
 	clicked := false // a person did, so the step does not wait any more
 	for shown := ""; ; {
 		state := map[string]string{desk.Paused: wire.DeskPaused, desk.Stuck: wire.DeskStuck, desk.Reviewing: wire.DeskReview}[h.State]
 		if h.State == desk.Stopped {
-			a.desks.forget(t.session)
-			a.endTask(t, wire.DeskEnded, stoppedBy)
-			return end(stoppedBy)
+			return over()
 		}
 		if state == "" {
 			return end("DeskDive is " + h.Error() + ".")
@@ -1717,8 +1886,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		if h.State == desk.Reviewing {
 			note = "The last step waited for a click at the computer. The user may have refused it: look whether it happened."
 		}
-		// lost is why the step ended, if a person may have taken over, or still had to
-		// say yes when the connection broke.
+		// lost is why the step ended, if a person has to let the task go on.
 		word, lost, broke := "", "", false
 		select {
 		case word = <-t.poke:
@@ -1729,15 +1897,17 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 			switch why := e.shut(); {
 			case why == otherFront:
 				lost = "Then " + why + ", so Workmate ended the last step."
-			case clicked: // it goes on by itself, as after any other text
+			case clicked && why != serverBroke: // an app that works alone goes on by itself
 				word, before, note = wire.DeskResume, strings.TrimSpace(before+" "+gone()), "Look well at what is there now."
 			default:
-				lost, broke = gone(), true
+				if lost, broke = gone(), true; clicked {
+					t.unsay() // that was about the wait for the click
+				}
 			}
 		case <-time.After(deskPace / 2):
 			// Else a click at the computer still lets the step happen. At any other
 			// pause DeskDive does nothing, so that stays as it is.
-			if h.State == desk.Reviewing && a.alone(t) {
+			if h.State == desk.Reviewing && a.broken(t) {
 				if e.shut() == otherFront {
 					continue
 				}
@@ -1752,6 +1922,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 				lost = err.Error() + "."
 				break
 			}
+			if h.State == desk.Reviewing && now != desk.Reviewing {
+				t.last = time.Now()
+			}
 			halts := slices.Contains([]string{desk.Paused, desk.Stuck, desk.Reviewing, desk.Stopped}, now)
 			if e != nil && now != desk.Reviewing {
 				if e.text && !halts { // it is typed now, and the picture comes after it
@@ -1759,6 +1932,7 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 					clicked, t.still = true, time.Time{}
 					a.showTask(t, wire.DeskLive, "", nil)
 					_, err = x.Look(e.ctx, t.window.Bounds)
+					t.last = time.Now()
 					if ctx.Err() != nil {
 						x.Kill() // it types on by itself
 						continue
@@ -1781,23 +1955,23 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 				h = &desk.Halt{State: now}
 				continue
 			}
+			t.hand = time.Now()
 		case <-ctx.Done():
 			return end(a.whyEnded(t).Error())
 		}
 		if lost != "" {
-			before, note = strings.TrimSpace(before+" "+lost), "The user let it go on. Look well at what is there now."
 			why := noAnswer
 			if broke {
-				why = a.says("the connection with the server broke", lostData)
+				why = a.says(serverBroke, lostData)
 			} else if t.unsay(); e.shut() == otherFront {
 				why = otherFront
+			} else if t.midway() {
+				why = serverBroke
 			}
-			if word, err = a.yielded(t, why, part); err != nil {
-				return end(err.Error())
-			}
+			return a.resumed(t, why, strings.TrimSpace(before+" "+lost), part)
 		}
 		if word == wire.DeskSkip {
-			note = "The user skipped the last step. Do not try it again."
+			note = skipped
 		}
 		if word != "" { // DeskDive has no word for going on, so another one starts
 			e.shut()
@@ -1811,6 +1985,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		if err != nil && errors.As(err, &h) {
 			shown = "" // it halted anew
 			continue
+		}
+		if errors.Is(err, errBroke) {
+			return a.halted(ctx, t, x, err, strings.TrimSpace(before+" "+note))
 		}
 		if ctx.Err() != nil {
 			return end(a.whyEnded(t).Error())
