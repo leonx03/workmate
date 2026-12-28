@@ -340,13 +340,14 @@ function problem(text = '') {
   const all = text.split('\n'), said = all.filter(l => !/\[ede_diagnostic\]|^\s*ended: (success|error_\S*)\s*$/.test(l));
   return said.length === all.length ? text : said.join('\n').trim() || BROKE;
 }
-let noteTimer;
-function note(text, stay) {
-  clearTimeout(noteTimer);
+// holds keeps a note for its time, also when the connection goes or comes back meanwhile.
+let noteTimer, noteHolds = false;
+function note(text, stay, holds) {
+  clearTimeout(noteTimer); noteHolds = !!holds;
   $('note').textContent = text; $('note').hidden = !text;
-  if (text && !stay) noteTimer = setTimeout(() => showLink(), 6000);
+  if (text && !stay) noteTimer = setTimeout(() => { noteHolds = false; showLink() }, 6000);
 }
-const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { if (!e.shown) note(e.message) } finally { if (b) b.disabled = false } };
+const attempt = async (f, b) => { if (b) b.disabled = true; try { return await f() } catch (e) { if (!e.shown) note(e.message, false, e.holds) } finally { if (b) b.disabled = false } };
 
 // alone says that this Workmate keeps its work on this computer, without a server. Then
 // there is no phone and no other computer either, so no text may send somebody there.
@@ -1311,7 +1312,7 @@ function bag(key, text, chosen, near, go) {
         const why = 'Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message));
         for (const x of now) x.says = '';
         list.stop = null; wrong(why, true); draw();
-        throw Object.assign(new Error(why), {told: true, shown: true});
+        throw Object.assign(new Error(why), {told: true, holds: true, shown: list.box.row.getClientRects().length > 0}); // who went to another page hears it there
       }
       list.stop = null; list.busy = now.length > 0; draw();
       try { const r = await message(ids); now.forEach(drop); return r } finally { for (const x of now) x.says = ''; list.busy = false; draw() }
@@ -4575,6 +4576,7 @@ async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; 
 // what it keeps while a full disk stops the work.
 const whyNot = () => app?.problem && (!online || alone()) && Date.now() - app.problem.since > 15000 ? app.problem.text : '';
 function showLink() {
+  if (noteHolds) return;
   // The first pages have no way to Settings yet, so the place stands here. The page itself says the rest.
   if (firstPage()) return note(alone() ? whyNot().replace('Settings says where it is.', () => `It is in ${app.data}.`) : '', true);
   if (APP && app && app.login) { note('', true); const n = $('note'); n.replaceChildren('Sign in to Tailscale once to reach your server. ', el('button', {class: 'b', onclick: () => call('POST', '/app/login')}, 'Sign in')); n.hidden = false; return }

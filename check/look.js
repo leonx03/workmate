@@ -1618,6 +1618,15 @@ const states = {
     // What did not change is gone from the new box too.
     await choose(p, 1); await press('Send')(p); await p.getByText('sending…').waitFor(); await leave(); await inBox(p, 'one and two'); await p.evaluate(() => arrives()); await p.locator('.chip').waitFor({state: 'detached'}); await calm(p); await inBox(p, ''); await p.evaluate(() => note(''));
   }},
+  // Who went to another page meanwhile hears there that it was not sent, and finds the line with the files. Who stayed only gets the line.
+  ...Object.fromEntries([['session', 's/s2', 's/s3'], ['list', 's/s2', ''], ['lead', leadOf(shop), 's/s3'], ['new', newIn(shop), 's/s3'], ['stays', 's/s2']].map(([name, at, to]) => ['files-left-' + name, {at, act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /added/.test(u) ? new Promise((_, no) => { window.breaks = () => no(new TypeError('Failed to fetch')) }) : real(u, o) });
+    const line = p.locator('.att [role=alert]', {hasText: 'Not sent. The server gave no answer.'}), note = p.locator('#note', {hasText: 'Not sent. The server gave no answer.'}), goes = async to => { await p.evaluate(to => { location.hash = to }, to); await p.waitForFunction(to => view === to, to) };
+    await p.getByRole('textbox', {name: 'Message'}).fill('What is wrong here?'); await choose(p, 1); await begin(p).click(); await p.getByText('sending…').waitFor();
+    await p.waitForFunction(() => window.breaks); if (to !== undefined) await goes(to);
+    await p.evaluate(() => breaks()); if (to === undefined) { await line.waitFor(); if (await note.isVisible()) throw new Error('it says it twice'); return }
+    await note.waitFor(); await p.evaluate(() => { const was = online; online = false; showLink(); online = true; showLink(); online = was }); if (!await note.isVisible()) throw new Error('the connection takes the note away'); await p.screenshot({path: path.join(out, `files-left-${name}-${await p.evaluate(() => innerWidth)}.png`)}); await goes(at); await line.waitFor(); if (await p.locator('main .chip').count() !== 1) throw new Error('the file is gone');
+  }}])),
   // Without a hand it ends by itself, after more time than a slow phone needs for the largest file.
   'files-late': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
     const [small, most] = await p.evaluate(() => [patience({size: 0}), patience({size: LARGEST})]); if (small < 3e4 || most < 3e5 || most > 6e5) throw new Error(`it waits ${small} to ${most} ms`);
