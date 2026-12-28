@@ -75,6 +75,9 @@ func fake(mode string) {
 			if mode == "hang" {
 				time.Sleep(time.Hour)
 			}
+			if mode == "reviewing" { // it types what a person approved, and only then takes a picture
+				time.Sleep(500 * time.Millisecond)
+			}
 			b := Rect{-1920, 0, 3840, 1080}
 			switch q.Params.Arguments["monitor_id"] {
 			case "left":
@@ -338,6 +341,25 @@ func TestNoAnswerInTimeCloses(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("the call waits for good")
+	}
+}
+
+// TestAPictureWaitsForTheText: DeskDive gives one after it typed what waited for
+// a click, and a long text takes longer than an answer may.
+func TestAPictureWaitsForTheText(t *testing.T) {
+	d, _ := begin(t, "reviewing")
+	was := callTime
+	callTime = 200 * time.Millisecond
+	defer func() { callTime = was }()
+	h := (*Halt)(nil)
+	if err := d.Do(t.Context(), Step{Do: Type, Text: strings.Repeat("x", 400)}); !errors.As(err, &h) || h.State != Reviewing {
+		t.Fatal(err)
+	}
+	if _, err := d.Look(t.Context(), Rect{}); err != nil {
+		t.Errorf("the picture after the text: %v", err)
+	}
+	if _, err := d.Look(t.Context(), Rect{}); !errors.Is(err, errSilent) {
+		t.Errorf("one without a text before it: %v", err)
 	}
 }
 
