@@ -148,6 +148,24 @@ func (f fake) write(dir string) {
 	whole(filepath.Join(dir, "server.json"), b)
 }
 
+// change is for all that read the server and write it again: a command that asks it, a
+// person on the page, an app that links. One at a time, or one writes over what another
+// changed meanwhile.
+func change(dir string, f func(*fake)) {
+	free, err := lock(filepath.Join(dir, "server.lock"))
+	for began := time.Now(); err != nil; free, err = lock(filepath.Join(dir, "server.lock")) {
+		if time.Since(began) > 20*time.Second {
+			panic(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer free()
+	var x fake
+	x.read(dir)
+	f(&x)
+	x.write(dir)
+}
+
 // whole writes a file in one step, so that nobody reads half of it. On Windows that
 // fails for a moment while somebody reads.
 func whole(path string, b []byte) {
@@ -171,9 +189,12 @@ func linked(dir string) string {
 	return string(b)
 }
 
-func reaches(dir string, args []string) int {
-	var f fake
-	f.read(dir)
+func reaches(dir string, args []string) (code int) {
+	change(dir, func(f *fake) { code = f.answers(dir, args) })
+	return code
+}
+
+func (f *fake) answers(dir string, args []string) int {
 	if f.Silent {
 		fmt.Fprintln(os.Stderr, "no such container")
 		return 1
@@ -194,7 +215,6 @@ func reaches(dir string, args []string) int {
 			f.Phase, f.Whose, f.Run = wire.UpdateReady, f.Next, "run of "+f.Next
 		}
 	}
-	defer func() { f.write(dir) }()
 	x := server.UpdateState{Computer: nameOf(f.Whose), ComputerID: f.Whose, Run: f.Run, Linked: run != "" || f.Whose != here, Server: f.Version, Apps: []server.UpdateApp{}}
 	for _, id := range f.Others {
 		x.Apps = append(x.Apps, server.UpdateApp{Name: nameOf(id), ID: id, Run: "run of " + id, Version: "old", Pauses: true})
@@ -275,10 +295,7 @@ func reaches(dir string, args []string) int {
 
 // renews is the command that replaces the server.
 func renews(dir, how string) int {
-	var f fake
-	f.read(dir)
-	f.Version, f.Silent, f.Far = how, how == "silent", how == "far"
-	f.write(dir)
+	change(dir, func(f *fake) { f.Version, f.Silent, f.Far = how, how == "silent", how == "far" })
 	if how == "fails" {
 		return 3
 	}
@@ -315,18 +332,16 @@ func standIn(role string) int {
 	case "far", "desk": // a person switches that off in its window, and nothing is in the history
 		goes = false
 		os.WriteFile(filepath.Join(dir, "config.json"), []byte(strings.Replace(mySettings, `"`+role+`":true,`, "", 1)), 0o600)
-	case "flash": // it links, and does not stay
-		time.AfterFunc(2*quick.Look, func() { os.Exit(1) })
 	}
 	run := fmt.Sprintf("%s-%d-%d", role, os.Getpid(), time.Now().UnixNano())
-	if role == "flash" { // so short that nobody can be sure to see it
-		var f fake
-		f.read(far)
-		f.Phase = wire.UpdateDone
-		f.write(far)
-	}
 	if goes {
 		whole(filepath.Join(far, "run"), []byte(run))
+	}
+	if role == "flash" { // it links, and is gone so soon that nobody can be sure to see it
+		// The real server has a link on disk before the app hears of it. So this ends
+		// only after that is written.
+		change(far, func(f *fake) { f.Phase = wire.UpdateDone })
+		time.AfterFunc(2*quick.Look, func() { os.Exit(1) })
 	}
 	for began := time.Now(); time.Since(began) < 3*time.Minute && is(far, ""); time.Sleep(20 * time.Millisecond) {
 		if now := time.Now(); goes && os.Chtimes(filepath.Join(far, "run"), now, now) != nil { // it is there, and stays as it is
@@ -760,9 +775,7 @@ func TestApart(t *testing.T) {
 	if f.Phase != wire.UpdateGathering || slices.Contains(f.Asked, "wait") || slices.Contains(f.Asked, "stop") {
 		t.Errorf("it chose itself: %+v", f)
 	}
-	for f.Phase = wire.UpdateReady; p.server().Phase == wire.UpdateGathering; time.Sleep(5 * time.Millisecond) {
-		f.write(p.at) // as the page does; the other side can write over it
-	}
+	p.goesOn()
 	p.soon("it is done", func() bool { return p.state().Step == stepOver })
 	p.soon("nothing is left", func() bool { return !is(p.set, "before") })
 	p.check("new", outcomeNew)
@@ -1148,8 +1161,13 @@ func TestASessionCannotStartIt(t *testing.T) {
 		t.Cleanup(h.Close)
 		go h.Send(agent.Job{Session: "s", Message: "m", Folder: dir, Model: "x", Account: agent.Account{ID: "a", Kind: kind, Dir: dir, URL: "http://127.0.0.1:1"}}, "hello")
 		for _, name := range []string{"as it is", "cleared", "apart", "as the part apart", "to put it ready", "as the button"} {
-			p.soon(kind+" tries, "+name, func() bool { return is(dir, name) })
-			if b, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(b), "2 ") || !strings.Contains(string(b), "a session cannot") {
+			var b []byte // just after it got its name, Windows can still refuse to read it
+			p.soon(kind+" tries, "+name, func() (ok bool) {
+				var err error
+				b, err = os.ReadFile(filepath.Join(dir, name))
+				return err == nil
+			})
+			if !strings.HasPrefix(string(b), "2 ") || !strings.Contains(string(b), "a session cannot") {
 				t.Errorf("%s, %s: %s", kind, name, b)
 			}
 		}
@@ -1394,10 +1412,7 @@ func TestAVersionThatChangedIsNotPutThere(t *testing.T) {
 
 // goesOn is somebody who chooses on the page.
 func (p *place) goesOn() {
-	f := p.server()
-	for f.Phase = wire.UpdateReady; p.server().Phase == wire.UpdateGathering; time.Sleep(5 * time.Millisecond) {
-		f.write(p.at) // the other side can write over it
-	}
+	change(p.at, func(f *fake) { f.Phase = wire.UpdateReady })
 }
 
 // What a person puts ready while another version is put there is not lost.
