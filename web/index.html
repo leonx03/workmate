@@ -197,7 +197,7 @@ textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;
 .u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
 /* The first start asks one thing at a time, in the middle. What stands beside it is not there yet. */
 body.first :is(#side,#sub,#threads,#pre,#upd){display:none!important}body.first main{display:flex!important}
-.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px;overflow-wrap:anywhere}.first>.dim:first-child{margin-bottom:0}.first>.dim+h1{margin-top:4px}.first h1{outline:0}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 40px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}.pg>div:empty{display:none}.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px;overflow-wrap:anywhere}.pg.first>.dim:first-child{margin-bottom:0}.pg.first>.dim+h1{margin-top:4px}.pg.first h1{outline:0}
 /* The same sign as on the list of models. */
 select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:linear-gradient(to top right,#0000 50%,currentcolor 51%) right 19px center/5px 6px no-repeat,linear-gradient(to top left,#0000 50%,currentcolor 51%) right 14px center/5px 6px no-repeat,var(--bg)}select option{background:var(--bg);color:var(--ink)}
 .pg .mdl{width:100%;min-height:48px;justify-content:space-between;font-size:16px}
@@ -228,7 +228,7 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 .file{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1.5px solid var(--line);padding:10px 12px}.file>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.file .ops{margin:0}
 @media(min-width:701px){.back{display:none}}
 @media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
-.todo{padding:14px var(--edge)}.todo .it+.it{margin-top:14px}.todo .it:first-child,.todos>.it:first-child{border:0;padding:0}#badname:not(:empty){margin-top:8px}
+.undone:not(.pg){padding:14px var(--edge)}.undone:not(.pg) .it+.it{margin-top:14px}.undone>.it:first-child{border:0;padding:0}#badname:not(:empty){margin-top:8px}
 </style>
 <script>
 // Light or dark is a choice of this device. It is here, and not with the rest, so
@@ -789,7 +789,7 @@ const openPlace = ({c, path}) => { const lead = coordinatorOf(c.id, path); lead 
 function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
-  if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'todo', 'data-k': 'todo'}, ...todo)) } // else the page beside the list has them
+  if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'undone', 'data-k': 'undone'}, ...todo)) } // else the page beside the list has them
   if (!state.sessions.some(inSight)) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   if (all.sites.length === 1) out.push(awayNote(all.sites[0].c)); // else the line under its name says it
   const {now, mine} = marked(all, open);
@@ -4057,7 +4057,7 @@ function draw() {
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
-  else { const todo = stillToDo(), says = todo.map(x => x.textContent).join(); if (changed || !$('main').firstChild || todoSaid !== says) { todoSaid = says; $('main').replaceChildren(el('div', {class: todo.length ? 'pg todos' : 'pg'}, ...todo, el('p', {class: 'dim'}, 'Choose a session, or start a new one.'))) } }
+  else { const todo = stillToDo(), says = todo.map(x => x.textContent).join(); if (changed || !$('main').firstChild || todoSaid !== says) { todoSaid = says; $('main').replaceChildren(el('div', {class: todo.length ? 'pg undone' : 'pg'}, ...todo, el('p', {class: 'dim'}, 'Choose a session, or start a new one.'))) } }
 }
 // anew begins with nothing chosen, also if that page is open already. Only what is typed keeps going without a folder: see meant.
 const anew = v => { fresh = {}; go(v) };
