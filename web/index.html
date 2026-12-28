@@ -377,12 +377,15 @@ function status(s) {
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
   if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
   if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
-  return el('span', {class: 'st ' + (off ? 'off' : s.state)}, off ? awayWord(computer(s.computer)) : WORD[s.state]);
+  const is = asking(s) ? 'asking' : s.state;
+  return el('span', {class: 'st ' + (off ? 'off' : is)}, off ? awayWord(computer(s.computer)) : WORD[is]);
 }
 // The list is in groups, by who or what has to do something now.
 const GROUPS = [['human', 'Waiting for human'], ['ci', 'Waiting for CI'], ['agent', 'Waiting for agent'], ['busy', 'In progress'], ['inactive', 'Inactive']];
 // hushed says since when the agent of a session at work gives no sign of life.
 const hushed = s => s.state === 'running' && s.need?.since;
+// asking says that it asks a person something, or that its desktop waits for one: the server tells that.
+const asking = s => s.state === 'asking' || s.state === 'running' && s.need?.kind === 'ask' && computer(s.computer).online;
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
 function group(s) {
   // What works or asks something is never out of sight, but for what a person put
@@ -390,7 +393,7 @@ function group(s) {
   // with the one that leads it, so also when its folder is not linked any more.
   if (s.archived ? !atWork(s) : astray(s) && !led(s) && s.state !== 'running' && s.state !== 'asking') return 'archived';
   if (limitGoes(s)) return 'agent';
-  if (s.state === 'asking' || s.state === 'failed' || hushed(s) || reportsWait(s)) return 'human';
+  if (asking(s) || s.state === 'failed' || hushed(s) || reportsWait(s)) return 'human';
   if (s.state === 'running') return s.queued || s.parked || !computer(s.computer).online ? 'agent' : 'busy';
   const open = prs(s).filter(p => p.state !== 'merged' && p.state !== 'closed');
   if (open.some(p => p.state === 'changes' || p.checks === 'failed')) return 'human';
@@ -753,7 +756,7 @@ function drawList() {
     el('p', {}, `This device is "${me.name}". Link it once:`),
     el('p', {}, 'On a phone that is linked already: Settings, Link.'),
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve'))) }
-  const rank = s => s.state === 'asking' ? 0 : 1;
+  const rank = s => asking(s) ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const all = rowsOf(folders()), open = view?.startsWith('s/') && state.sessions.find(s => s.id === idIn(view)), had = document.activeElement?.closest('#side, #sub, #threads');
   // The computer tells what is in a folder, one level at a time: in the work folder, in
@@ -955,6 +958,7 @@ function nowOf(s) {
   if (s.queued) return [`Waits for ${c.name}`];
   if (s.compacting) return ['Makes a summary of the conversation', s.packing];
   if (hushed(s)) return ['No sign of life', s.need.since];
+  if (asking(s)) return [deskSays(s.id)];
   if (begins(s)) return ['Still has to begin'];
   return step ? [step, s.now.from] : [n ? 'Waits for ' + many(n, 'subagent') : s.now ? 'Thinks' : ''];
 }
@@ -1015,7 +1019,7 @@ function how(lead, first, who) {
   const said = step && (builds ? step === 'building' ? 0 : open.some(p => p.merge === 'conflicts') ? 4 : open.some(p => p.checks === 'failed') ? 3 : 1 : 1);
   const doing = f => builds ? who.some(w => !w.reviews && f(w)) : step === 'review' && who.some(w => w.reviews && f(w));
   let word, kind, now = says[2], told = says[0] === 'ready for review';
-  if (all.some(s => s.state === 'asking')) [word, kind] = ['asks you', 'you'];
+  if (all.some(asking)) [word, kind] = ['asks you', 'you'];
   else if (all.some(s => s.state === 'running' && !computer(s.computer).online)) [word, kind] = [awayWord(computer(all.find(s => s.state === 'running' && !computer(s.computer).online).computer)), 'rest'];
   else if (stuck) [word, kind] = [all.some(limitAsks) && !all.some(s => stopped(s) && !s.limit) ? 'limit reached' : 'stopped', 'you'];
   else if (all.some(hushed)) [word, kind] = ['no sign', 'you']; // who leads only hears of an end
@@ -1080,7 +1084,7 @@ function jobRow(s, lead, piece) {
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: s.title, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was ? '' : old === 'now' ? old : old + ' ago'),
     was && !off ? line(was) : '', short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', leftOut(s),
     own || short ? '' : about(''), piece ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
@@ -1733,6 +1737,12 @@ function deskBar(s) {
   left.tick = () => { left.textContent = `▣ ${d.state === 'live' ? 'Works' : 'Waits'} in ${d.program}${deskFull() ? '' : ' on ' + deskAt(s.id)} · ${minutesLeft(d)}` }; left.tick();
   return el('div', {class: 'uses'}, left, el('button', {class: 'b', 'aria-label': 'Stop using the desktop', onclick: tellDesk(s.id, 'stop')}, '■ Stop'), deskFull() ? el('button', {class: 'b', onclick: () => fullDesk(false)}, 'Back') : '');
 }
+// deskSays is in one line what happens there, or what it waits for.
+function deskSays(id) {
+  const d = deskOf(id) || {}, at = deskAt(id);
+  return {live: d.now ? d.now[0].toUpperCase() + d.now.slice(1) : 'Looks at the screen', paused: `Paused: ${d.now || 'somebody uses the mouse or keyboard of ' + at}`, stuck: 'It does not get further', review: `DeskDive wants a click on ${at} itself`,
+    taken: `Another session uses the desktop of ${at}`, over: 'The approved time is over', ended: 'The use of the desktop was stopped'}[d.state] || '';
+}
 // deskCard is the last thing in the conversation while a session uses the
 // desktop. The picture changes in its place, and is never kept on this device.
 function deskCard() {
@@ -1742,10 +1752,9 @@ function deskCard() {
   box.append(title, more, img, ops);
   box.fill = () => {
     const d = deskOf(id), s = rowOf(id); if (!d || !s) return;
-    const at = deskAt(id), here = APP && s.computer === me.id, may = me.mayApprove && !me.window, using = DESK.includes(d.state);
+    const here = APP && s.computer === me.id, may = me.mayApprove && !me.window, using = DESK.includes(d.state);
     const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: tellDesk(id, what)}, text), from = may ? '' : ' on your phone', only = alone();
-    title.textContent = {live: d.now ? d.now[0].toUpperCase() + d.now.slice(1) : 'Looks at the screen', paused: `Paused: somebody uses the mouse or keyboard of ${at}`, stuck: 'It does not get further', review: `DeskDive wants a click on ${at} itself`,
-      taken: `Another session uses the desktop of ${at}`, over: 'The approved time is over', ended: 'The use of the desktop was stopped'}[d.state] || '';
+    title.textContent = deskSays(id);
     box.classList.toggle('waits', d.state !== 'live');
     const now = JSON.stringify([d.state, d.by, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
     if (now !== said) {
@@ -4162,14 +4171,16 @@ const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question an
 const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
-const knew = new Map; // the step of the last need of each session
+const knew = new Map; // the last need of each session: its step, and which wait of its desktop
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= rows === state.sessions;
   for (const s of rows) {
-    if (s.need && !(s.need.seq <= knew.get(s.id))) { knew.set(s.id, s.need.seq); if (!(ses?.id === s.id && atHand())) fresh.push(s.need.kind) }
+    // A desktop can wait more than once in one step. An older server does not number that.
+    const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
+    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!(ses?.id === s.id && atHand())) fresh.push(s.need.kind) }
     // Of a session at work the last step can still turn out to need somebody.
-    else if (old && !knew.has(s.id)) knew.set(s.id, s.last - (s.state === 'running'));
+    else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0});
   }
   const {on, ready} = sound(), kind = ['ask', 'stuck', ready && 'ready'].find(k => fresh.includes(k));
   if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000 && !(soft && kind !== 'ready')) return;

@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Program is one that is open.
@@ -22,6 +23,15 @@ type Window struct {
 	Bounds  Rect
 	Classes []string // of the window, and of what is in it at the place that was asked for
 	Process uint32   // that the window belongs to, or 0 if Windows does not tell
+}
+
+// since is the time between two moments of the clock of Windows, which counts in
+// milliseconds and starts again after 49 days. It can tell of input a little too late.
+func since(now, at uint32) time.Duration {
+	if at-now < 1000 {
+		return 0
+	}
+	return time.Duration(now-at) * time.Millisecond
 }
 
 var errSystem = errors.New("the desktop can only be used on Windows")

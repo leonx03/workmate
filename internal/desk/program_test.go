@@ -4,7 +4,22 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestSince: what was long ago is never now.
+func TestSince(t *testing.T) {
+	const day = 24 * 60 * 60 * 1000
+	for _, x := range []struct {
+		now, at uint32
+		want    time.Duration
+	}{{5000, 5000, 0}, {5000, 3000, 2 * time.Second}, {5000, 5016, 0}, {30 * day, 0, 30 * 24 * time.Hour}, {45 * day, day, 44 * 24 * time.Hour},
+		{1000, 1<<32 - 1000, 2 * time.Second}, {1<<32 - 10, 5, 0}, {1<<32 - 10, 1<<32 - 5, 0}} {
+		if got := since(x.now, x.at); got != x.want {
+			t.Errorf("from %d to %d: %v, not %v", x.at, x.now, got, x.want)
+		}
+	}
+}
 
 func TestPick(t *testing.T) {
 	list := []Program{{Path: `C:\Windows\System32\notepad.exe`, Name: "Notepad"}, {Path: `C:\Apps\Invoices\inv.exe`, Name: "Invoices"}, {Path: `C:\Apps\Invoices Pro\pro.exe`, Name: "Invoices Pro"}}

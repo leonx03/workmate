@@ -33,6 +33,7 @@ type carded struct {
 	upto  int       // letters after which the typing waits for its end, or 0 for all
 	tells error     // what comes of a text that ended while a picture had to wait for it
 	drive *cardDriver
+	used  time.Time // when the mouse or keyboard was last used
 }
 
 var (
@@ -47,6 +48,17 @@ const cardProcess = 400
 func (c *carded) set(f func())   { c.mu.Lock(); defer c.mu.Unlock(); f() }
 func (c *carded) Here() bool     { return true }
 func (c *carded) Now() time.Time { return time.Now() }
+func (c *carded) Used() (at time.Time) {
+	c.set(func() { at = c.used })
+	return at
+}
+
+// uses is for the lock held. What a person does later stays.
+func (c *carded) uses(at time.Time) {
+	if at.After(c.used) {
+		c.used = at
+	}
+}
 func (c *carded) Front() (w desk.Window, err error) {
 	c.set(func() {
 		if w = c.front; c.fails {
@@ -113,6 +125,7 @@ func (d *cardDriver) Do(_ context.Context, s desk.Step) error {
 				}
 				if halt = d.c.state != "running"; !halt {
 					d.c.got = append(d.c.got, d.c.front.Program.Name)
+					d.c.uses(time.Now())
 				}
 			})
 			if halt {
@@ -168,7 +181,7 @@ func looksFast(t *testing.T, pace time.Duration) {
 	for _, x := range []struct {
 		is *time.Duration
 		to time.Duration
-	}{{&deskPace, pace}, {&deskEye, 5 * time.Millisecond}} {
+	}{{&deskPace, pace}, {&deskEye, 5 * time.Millisecond}, {&deskHand, 300 * time.Millisecond}} {
 		if was := *x.is; was != x.to {
 			*x.is = x.to
 			t.Cleanup(func() { *x.is = was })
@@ -266,6 +279,14 @@ func (c *carded) shows() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.views["s"].now.State
+}
+
+// now is all that the page has of it.
+func (c *carded) now() wire.Desktop {
+	d := &c.app.desks
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.views["s"].now
 }
 
 func (c *carded) links(to string) { c.app.mu.Lock(); defer c.app.mu.Unlock(); c.app.link = to }
@@ -657,5 +678,142 @@ func TestAPauseCountsForMoreThanABreak(t *testing.T) {
 	d := &endless{gone: make(chan struct{}), err: errors.New("DeskDive stopped")}
 	if err := a.typed(t.Context(), &task{program: notesOpen.Program}, d, desk.Step{Do: desk.Type, Text: "a long text"}); !errors.Is(err, errCut) || errors.Is(err, errFront) {
 		t.Errorf("without a pause: %v", err)
+	}
+}
+
+// TestAWaitThatNobodySeesAsks: another window can come by itself, and DeskDive or the
+// connection can fail, while nobody is there. Then a person has to hear that the task
+// waits. Who used the mouse or keyboard just before is there and knows.
+func TestAWaitThatNobodySeesAsks(t *testing.T) {
+	looksFast(t, 20*time.Millisecond) // for all of them, as they run at the same time
+	key := deskStep{Do: desk.Key, Keys: []string{"enter"}}
+	const broke = "the connection with the server broke"
+	pops := func(c *carded) { c.set(func() { c.front = mailOpen }) }
+	types := func(c *carded) {
+		c.yes <- true
+		soon(t, "it types", func() bool { return c.typed() > 20 })
+		pops(c)
+	}
+	for _, x := range []struct {
+		name string
+		step deskStep
+		do   func(*carded)
+		why  string
+	}{
+		{"a key", key, pops, otherFront},
+		{"a text", command, pops, otherFront},
+		{"an approved text", command, types, otherFront},
+		{"no answer", key, func(c *carded) { c.drive.Kill() }, noAnswer},
+		{"a break, a key", key, func(c *carded) { c.links("") }, broke},
+		{"a break, a text", command, func(c *carded) { c.links("") }, broke},
+	} {
+		waits := func(t *testing.T, c *carded, do func(*carded), asks bool) {
+			t.Helper()
+			step := c.now().Wait
+			do(c)
+			soon(t, "it waits for Go on", func() bool {
+				now := c.now()
+				return now.State == wire.DeskPaused && now.Now == x.why && now.Asks == asks
+			})
+			wait := c.now().Wait
+			if step == 0 || wait <= step {
+				t.Errorf("it is wait %d, after %d for the click", wait, step)
+			}
+			for _, to := range []string{"", Linked, "", Linked} { // it stays as it is
+				c.links(to)
+				for end := time.Now().Add(deskHand / 2); time.Now().Before(end); time.Sleep(time.Millisecond) {
+					if now := c.now(); now.State != wire.DeskPaused || now.Now != x.why || now.Asks != asks || now.Wait != wait {
+						t.Fatalf("it changed: %+v", now)
+					}
+				}
+			}
+		}
+		for name, itself := range map[string]bool{"nobody is there": false, "DeskDive itself, before the step waited": true} {
+			t.Run(x.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				before := time.Now()
+				c, out, _ := waitsAt(t, x.step, 20*time.Millisecond)
+				if itself {
+					c.set(func() { c.uses(before) })
+				}
+				soon(t, "the page hears it", func() bool { return c.shows() == wire.DeskReview })
+				waits(t, c, x.do, true)
+				c.app.desks.of("s").poke <- wire.DeskResume
+				modelHears(t, out)
+				if c.now().Asks {
+					t.Error("it still asks after Go on")
+				}
+			})
+		}
+		t.Run(x.name+", a person is there", func(t *testing.T) {
+			t.Parallel()
+			c, out, _ := waitsAt(t, x.step, 20*time.Millisecond)
+			c.set(func() { c.uses(time.Now().Add(time.Hour)) }) // and goes on with it
+			soon(t, "the page hears it", func() bool { return c.shows() == wire.DeskReview })
+			waits(t, c, x.do, false)
+			c.app.desks.of("s").poke <- wire.DeskResume
+			modelHears(t, out)
+		})
+	}
+	t.Run("a person was there long before", func(t *testing.T) {
+		t.Parallel()
+		c, _, _ := waitsAt(t, key, 20*time.Millisecond)
+		time.Sleep(2 * deskTick)
+		c.set(func() { c.uses(time.Now()) })
+		time.Sleep(deskHand + deskTick)
+		pops(c)
+		soon(t, "it asks", func() bool { return c.now().Asks })
+	})
+	t.Run("an ordinary pause", func(t *testing.T) {
+		t.Parallel()
+		c, _, _ := waitsAt(t, key, 20*time.Millisecond)
+		c.set(func() { c.state, c.front = desk.Paused, mailOpen })
+		soon(t, "it is paused", func() bool { return c.shows() == wire.DeskPaused })
+		for end := time.Now().Add(2 * deskHand); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if now := c.now(); now.State != wire.DeskPaused || now.Now != "" || now.Asks {
+				t.Fatalf("%+v", now)
+			}
+		}
+		c.drive.Kill() // a person paused it, whatever comes of DeskDive after that
+		soon(t, "it says so", func() bool { return c.now().Now == noAnswer })
+		time.Sleep(2 * deskHand)
+		if c.now().Asks {
+			t.Error("a pause by a person asks")
+		}
+	})
+	t.Run("DeskDive says that a person came, as the window changes", func(t *testing.T) {
+		t.Parallel()
+		c, _, _ := waitsAt(t, command, 20*time.Millisecond)
+		c.set(func() { c.tells = &desk.Halt{State: desk.Paused} })
+		types(c)
+		soon(t, "it waits for Go on", func() bool { return c.now().Now == otherFront })
+		time.Sleep(2 * deskHand)
+		if c.now().Asks {
+			t.Error("a pause by a person asks")
+		}
+	})
+	for name, tells := range map[string]error{"nobody is there": nil, "a person came": &desk.Halt{State: desk.Paused}} {
+		t.Run("a text without a click, "+name, func(t *testing.T) {
+			t.Parallel()
+			c, out, _ := calls(t, 20*time.Millisecond, func(ctx context.Context, c *carded, task *task) (error, string) {
+				c.set(func() { c.tells = tells })
+				err := c.app.deskStep(ctx, task, plainDriver{c.drive}, 1, command)
+				if !errors.Is(err, errFront) {
+					t.Errorf("it ended because of %v", err)
+				}
+				c.app.yielded(task, otherFront, true) // as deskSteps does
+				return errors.New("it went on"), ""
+			})
+			soon(t, "it types", func() bool { return c.typed() > 0 })
+			pops(c)
+			soon(t, "it waits for Go on", func() bool { return c.now().Now == otherFront })
+			if tells == nil {
+				soon(t, "it asks", func() bool { return c.now().Asks })
+			} else if time.Sleep(2 * deskHand); c.now().Asks {
+				t.Error("a pause by a person asks")
+			}
+			c.app.desks.of("s").poke <- wire.DeskResume
+			modelHears(t, out)
+		})
 	}
 }

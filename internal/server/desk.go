@@ -26,6 +26,7 @@ type desktops struct {
 type waited struct {
 	state string
 	seq   int64
+	wait  int64 // its number, if the app gave one
 }
 
 type desktop struct {
@@ -48,14 +49,14 @@ func (d *desktops) list() map[string]wire.Desktop {
 	return out
 }
 
-// waits gives the desktops that wait for a person, each with the step at which that began.
-func (d *desktops) waits() map[string]int64 {
+// waits gives the desktops that wait for a person.
+func (d *desktops) waits() map[string]waited {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := map[string]int64{}
+	out := map[string]waited{}
 	for id, x := range d.all {
 		if x.seq > 0 {
-			out[id] = x.seq
+			out[id] = waited{x.State, x.seq, x.Wait}
 		}
 	}
 	return out
@@ -100,14 +101,15 @@ func (s *Server) setDesk(computer, session string, now wire.Desktop) bool {
 	if x.Shot = 0; old != nil && slices.Contains(using, now.State) {
 		x.Shot, x.jpeg = old.Shot, old.jpeg
 	}
-	if now.State == wire.DeskStuck || now.State == wire.DeskReview {
+	if now.State == wire.DeskStuck || now.State == wire.DeskReview || now.State == wire.DeskPaused && now.Asks {
+		same := func(x waited) bool { return x.seq > 0 && x.state == now.State && x.wait == now.Wait }
 		if sum, err := s.store.Session(session); err == nil {
 			x.seq = sum.Last
-			if before.state == now.State && before.seq > sum.Ended { // the same turn still waits for it
+			if same(before) && before.seq > sum.Ended { // the same turn still waits for it
 				x.seq = before.seq
 			}
 		}
-		if old != nil && old.State == now.State {
+		if old != nil && same(waited{old.State, old.seq, old.Wait}) {
 			x.seq = old.seq
 		}
 	}
@@ -134,7 +136,7 @@ func (s *Server) deskOff(computer string) {
 		if gone {
 			delete(s.desks.all, id)
 			if x.seq > 0 {
-				s.desks.was[id] = waited{x.State, x.seq}
+				s.desks.was[id] = waited{x.State, x.seq, x.Wait}
 			}
 		}
 		s.desks.mu.Unlock()

@@ -39,6 +39,7 @@ func (o *oneProgram) Programs() ([]desk.Program, error)       { return []desk.Pr
 func (o *oneProgram) Front() (desk.Window, error)             { return editor, nil }
 func (o *oneProgram) At(int, int) (desk.Window, error)        { return editor, nil }
 func (o *oneProgram) Raise(desk.Program) (desk.Window, error) { return editor, nil }
+func (o *oneProgram) Used() time.Time                         { return time.Time{} }
 func (o *oneProgram) Now() time.Time                          { return time.Now() }
 func (o *oneProgram) Start(context.Context) (app.DeskDriver, error) {
 	return &oneDriver{o: o, gone: make(chan struct{})}, nil

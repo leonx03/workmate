@@ -12,6 +12,7 @@ const NOW = Date.UTC(2026, 0, 14, 12), SECOND = 1000, MINUTE = 60 * SECOND;
 
 // A session, with what the server says that it needs.
 const session = (id, state, last, need) => ({id, title: 'Session ' + id, state, computer: 'c1', folder: '/work', account: 'a1', model: 'm1', updated: NOW, last, ...(need && {need: {kind: need, seq: last}})});
+const waits = (wait, seq = 11) => ({...session('a', 'running', seq), need: {kind: 'ask', seq, wait}}); // its desktop does
 const calm = [session('a', 'running', 10), session('b', 'running', 10), session('c', 'running', 10), session('d', 'idle', 10, 'ready')];
 const ON = {on: true, set: 'bell', loud: 'normal'};
 // The first tone of each sound tells which one it is.
@@ -153,6 +154,19 @@ const cases = {
   'a second question after ten seconds': [['ask', 'ask'], async t => { await t.row(session('a', 'asking', 11, 'ask')); await t.later(11 * SECOND); await t.row(session('a', 'asking', 15, 'ask')) }],
   'a new session that asks': [['ask'], t => t.row(session('new', 'asking', 3, 'ask'))],
   'a desktop that waits, at the step that the page knows': [['ask'], t => t.row({...session('a', 'running', 10, 'ask')})],
+  // A desktop can wait more than once in one step; the app numbers that. The same wait is never new.
+  'a second wait of a desktop in the same step': [['ask', 'ask'], async t => { await t.row(waits(1)); await t.later(20 * SECOND); await t.row(waits(2)) }],
+  'a second wait of a desktop, after Go on': [['ask', 'ask'], async t => { await t.row(waits(1)); await t.later(20 * SECOND); await t.row(session('a', 'running', 11)); await t.row(waits(2)) }],
+  'a second wait of a desktop while the connection was gone': [['ask', 'ask'], async t => { await t.row(waits(1)); await t.later(20 * SECOND); await t.p.evaluate(() => gone()); await t.row(waits(2)); await t.later(5 * SECOND); await t.back() }],
+  'a second wait of a desktop, of which the page knew the first': [['ask'], async t => { await t.later(20 * SECOND); await t.row(waits(2)) }, {sessions: [waits(1)]}],
+  'the same wait of a desktop': [['ask'], async t => {
+    await t.row(waits(1)); await t.later(20 * SECOND); await t.row(waits(1)); await t.p.evaluate(() => gone()); await t.later(5 * SECOND); await t.back();
+    await t.row(session('a', 'running', 11)); await t.row(waits(1)); await t.later(20 * SECOND); await t.row(waits(1, 13)); // of a server that began anew
+  }],
+  'a wait of a desktop behind a question': [['ask', 'ask'], async t => {
+    await t.row(waits(1)); await t.later(20 * SECOND); await t.row(session('a', 'asking', 12, 'ask')); await t.later(20 * SECOND); await t.row(waits(1)); // that is answered
+  }],
+  'a wait of a desktop that somebody called off there': [['ask'], async t => { await t.row(waits(1)); await t.later(20 * SECOND); await t.row(session('a', 'running', 11)); await t.list() }],
   'a hidden page': [['ask'], async t => { await t.hide(); await t.later(MINUTE); await t.row(session('a', 'asking', 11, 'ask')) }],
   'a hidden page with a dead connection': [['ask'], async t => {
     await t.hide(); const was = await t.p.evaluate(() => lines);
