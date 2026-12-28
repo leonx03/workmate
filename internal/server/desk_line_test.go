@@ -31,6 +31,7 @@ type pressing struct {
 	srv *Server
 	pc  string
 	id  string
+	n   int64 // events that the app told
 }
 
 func newPressing(t *testing.T) *pressing {
@@ -156,6 +157,24 @@ func (p *pressing) row() wire.Session {
 	return wire.Session{}
 }
 
+func (p *pressing) posts(ev wire.Event) {
+	p.t.Helper()
+	p.n++
+	ev.Src, ev.N = "r", p.n
+	if got := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: p.id, Event: ev}}); got != 204 {
+		p.t.Fatal(got)
+	}
+}
+
+// begins has the agent begin with the first message that waits.
+func (p *pressing) begins(h wire.Hello) (*pressing, func() wire.Command, wire.Hello) {
+	h.Live = []string{p.id}
+	next := p.line(h)
+	next()
+	p.posts(wire.Event{Kind: wire.Got, ID: store.CommandID(p.srv.store.Pending(p.id)[0]), OK: true})
+	return p, next, h
+}
+
 func (p *pressing) confirms(c wire.Command, n int64) {
 	p.t.Helper()
 	if got := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: p.id, Event: wire.Event{Kind: wire.Got, ID: wire.UseDesk + ":" + c.ID, Src: "r", N: n}}}); got != 204 {
@@ -256,23 +275,7 @@ func TestAnOlderAppGetsAPressOnce(t *testing.T) {
 // reason to say it, and once its turn is over there is none either.
 func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
 	row := (*pressing).row
-	n := int64(0)
-	posts := func(p *pressing, ev wire.Event) {
-		p.t.Helper()
-		n++
-		ev.Src, ev.N = "r", n
-		if got := p.do("pc", "POST", "/api/app/events", []wire.Posted{{Session: p.id, Event: ev}}); got != 204 {
-			p.t.Fatal(got)
-		}
-	}
-	begin := func(t *testing.T, h wire.Hello) (*pressing, func() wire.Command, wire.Hello) {
-		p := newPressing(t)
-		h.Live = []string{p.id}
-		next := p.line(h)
-		next()
-		posts(p, wire.Event{Kind: wire.Got, ID: store.CommandID(p.srv.store.Pending(p.id)[0]), OK: true})
-		return p, next, h
-	}
+	begin, posts := (*pressing).begins, (*pressing).posts
 	stop := func(p *pressing, next func() wire.Command) wire.Command {
 		p.t.Helper()
 		if got := p.do("phone", "POST", "/api/sessions/"+p.id+"/stop", nil); got != 204 {
@@ -285,7 +288,7 @@ func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
 		return c
 	}
 	t.Run("it arrives late", func(t *testing.T) {
-		p, next, h := begin(t, wire.Hello{Presses: true})
+		p, next, h := begin(newPressing(t), wire.Hello{Presses: true})
 		first := stop(p, next)
 		if first.ID == "" || row(p).Unheard {
 			t.Errorf("at once: %+v", first)
@@ -316,7 +319,7 @@ func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
 		}
 	})
 	t.Run("the turn ends by itself", func(t *testing.T) {
-		p, next, _ := begin(t, wire.Hello{Presses: true})
+		p, next, _ := begin(newPressing(t), wire.Hello{Presses: true})
 		stop(p, next)
 		p.soon("the page says it", func() bool { return row(p).Unheard })
 		posts(p, wire.Event{Kind: wire.Done})
@@ -325,7 +328,7 @@ func TestAnOrdinaryStopIsLateUntilTheAppHasIt(t *testing.T) {
 		}
 	})
 	t.Run("an older app", func(t *testing.T) {
-		p, next, _ := begin(t, wire.Hello{})
+		p, next, _ := begin(newPressing(t), wire.Hello{})
 		if c := stop(p, next); c.ID != "" {
 			t.Errorf("%+v", c)
 		}
@@ -397,4 +400,62 @@ func TestMarksLeaveRoomOnTheLine(t *testing.T) {
 	if n < 2 || last.Text != wire.DeskStop {
 		t.Errorf("%d on the line, and at the end %+v", n, last)
 	}
+}
+
+// TestAStopWhileANewLineBegins: it goes over the line that there is once it is on disk, and
+// whichever of the two the app confirms last, the page is right.
+func TestAStopWhileANewLineBegins(t *testing.T) {
+	t.Run("the line began before the Stop was on disk", func(t *testing.T) {
+		p, _, h := newPressing(t).begins(wire.Hello{Presses: true})
+		old := p.srv.linkOf(p.pc)
+		next := p.line(h)
+		if c := next(); c.Type != wire.Mark {
+			t.Fatalf("%+v", c)
+		}
+		if err := p.srv.halt(old, p.id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		c := next()
+		if c.Type != "stop" || c.ID == "" || len(c.Only) != 1 {
+			t.Fatalf("%+v", c)
+		}
+		p.soon("the page says it", func() bool { return p.row().Unheard })
+		p.posts(wire.Event{Kind: wire.Got, ID: "stop:" + c.ID})
+		if p.row().Unheard {
+			t.Error("the page still says it")
+		}
+	})
+	t.Run("the line began after that", func(t *testing.T) {
+		p, _, h := newPressing(t).begins(wire.Hello{Presses: true})
+		old := p.srv.linkOf(p.pc)
+		if _, err := p.srv.store.Halt(p.id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		next := p.line(h)
+		first := next()
+		p.srv.stop(old, p.id)
+		next() // the mark
+		second := next()
+		if first.Type != "stop" || second.Type != "stop" || second.ID == "" {
+			t.Fatalf("%+v, and %+v", first, second)
+		}
+		for _, c := range []wire.Command{first, second} {
+			p.posts(wire.Event{Kind: wire.Got, ID: "stop:" + c.ID})
+		}
+		time.Sleep(3 * hearsIn)
+		if p.row().Unheard {
+			t.Error("the page says it, and the app has both")
+		}
+	})
+	t.Run("nothing is left to stop", func(t *testing.T) {
+		p, _, h := newPressing(t).begins(wire.Hello{Presses: true})
+		old := p.srv.linkOf(p.pc)
+		next := p.line(h)
+		next()
+		p.srv.stop(old, p.id)
+		p.do("pc", "POST", "/api/app/ping?mark=2", nil)
+		if c := next(); c.Type != wire.Mark {
+			t.Errorf("a Stop without a name: %+v", c)
+		}
+	})
 }

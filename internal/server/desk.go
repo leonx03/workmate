@@ -27,10 +27,15 @@ type desktops struct {
 }
 
 // stop tells an app which turns a person stopped, also again over a new connection, and
-// keeps whether it has that.
+// keeps whether it has that. If a new line began since the caller looked, it goes there:
+// that one can have gone past this session before the Stop was on disk. Without a name it
+// could stop something newer there.
 func (s *Server) stop(l *link, session string) {
 	c, d := wire.Command{Type: "stop", Session: session, Only: s.store.Halting(session)}, &s.desks
 	d.mu.Lock()
+	if now := s.linkOf(l.id); now != nil && len(c.Only) > 0 {
+		l = now
+	}
 	old := d.stops[session]
 	again := slices.Equal(old.Only, c.Only)
 	if l.hello.Presses && len(c.Only) > 0 && !(again && old.ID == "") {
