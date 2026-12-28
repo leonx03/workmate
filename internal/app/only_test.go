@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -506,6 +507,83 @@ func TestACopyOfAKeptRepositoryStaysWithItsModels(t *testing.T) {
 	w := a.works.change("workwork1", func(w *work) { w.Model, w.Real = "small-1", "small-1" })
 	if err := may(a.rules(w), w); err != nil {
 		t.Errorf("a folder that is not kept: %v", err)
+	}
+}
+
+// Nobody is asked about a copy. So a model that asks first goes on with one, until the
+// clone or the folder that it is linked to is kept for some models, also if it is one of
+// those.
+func TestAModelThatAsksGoesOnWithNoCopyOfAKeptRepository(t *testing.T) {
+	a, home := newApp(t)
+	dir, open := keptRepos(t, a, home)
+	shut := filepath.Dir(open)
+	site := filepath.Join(shut, "site")
+	if err := a.LinkFolder(site); err != nil {
+		t.Fatal(err)
+	}
+	asks := func(path string, kept bool) { // small-1 asks first there, and big-1 does not
+		a.keep(func(c *Config) {
+			c.Folders = rights.Clone(c.Folders)
+			f, use := rights.Find(c.Folders, path), wire.Asks
+			if kept {
+				use = wire.No
+			}
+			f.Who["c"] = wire.Rule{Use: use, Write: wire.Yes, Run: wire.Yes}
+			f.Models = map[string]map[string]string{"c": {"big-1": wire.Yes, "small-1": wire.Asks}}
+		})
+	}
+	for _, x := range []struct{ session, folder, clone, kept string }{
+		{"cloneask1", dir, filepath.Join(dir, "shop"), filepath.Join(dir, "shop")},
+		{"aboveask1", open, site, shut}, // the clone has rules of its own, that are not kept
+	} {
+		asks(x.clone, false)
+		asks(x.kept, false)
+		as := func(real string) error { // what a message with that model comes to
+			w := a.works.change(x.session, func(w *work) {
+				w.Folder, w.Account, w.Place, w.Model, w.Real = x.folder, "c", wire.Direct, real, real
+			})
+			_, err := a.place(t.Context(), wire.Command{Session: x.session, Folder: x.folder, Account: "c", Model: real, Place: wire.Direct})
+			if said := may(a.rules(w), w); (said == nil) != (err == nil) {
+				t.Errorf("%s with %s: may says %v, and its place %v", x.session, real, said, err)
+			}
+			return err
+		}
+		if err := as("big-1"); err != nil {
+			t.Fatal(err)
+		}
+		had := a.works.get(x.session).Copies
+		i := slices.IndexFunc(had, func(c repoCopy) bool { return c.Clone == x.clone })
+		if i < 0 {
+			t.Fatalf("%s has no copy of %s, so this proves nothing: %+v", x.session, x.clone, had)
+		}
+		mine := filepath.Join(had[i].Dir, "mine.txt")
+		put1(t, mine, "not saved elsewhere")
+		untouched := func(when string) {
+			t.Helper()
+			if b, _ := os.ReadFile(mine); string(b) != "not saved elsewhere" {
+				t.Errorf("%s lost work %s: %q", x.session, when, b)
+			}
+			if got := a.works.get(x.session).Copies; !reflect.DeepEqual(got, had) {
+				t.Errorf("%s has other copies %s: %+v", x.session, when, got)
+			}
+		}
+		if err := as("small-1"); err != nil {
+			t.Errorf("%s, where nothing is kept: %v", x.session, err)
+		}
+		untouched("where nothing is kept")
+		asks(x.kept, true)
+		if err := as("small-1"); err == nil || !strings.Contains(err.Error(), "copy of "+had[i].Repo) {
+			t.Errorf("%s goes on with a model that asks first: %v", x.session, err)
+		}
+		untouched("after it was refused")
+		if err := as("big-1"); err != nil {
+			t.Errorf("%s does not go on with the model that may: %v", x.session, err)
+		}
+		asks(x.kept, false)
+		if err := as("small-1"); err != nil {
+			t.Errorf("%s, where nothing is kept any more: %v", x.session, err)
+		}
+		untouched("at the end")
 	}
 }
 
