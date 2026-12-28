@@ -865,6 +865,36 @@ func TestThereAreNeverTwoApps(t *testing.T) {
 	}
 }
 
+// The pages may not say that the old version is back while the new one is in place. The
+// next start goes on with it, and then they do.
+func TestThePagesHearWhatIsNotBack(t *testing.T) {
+	p := newPlace(t, "mute")
+	r := p.resting()
+	r.t.Link, r.t.End = 300*time.Millisecond, 100*time.Millisecond
+	why := r.renewApp()
+	if why == nil {
+		t.Fatal("it works")
+	}
+	r.ends = func(int) error { return errors.New("the system does not let it") }
+	if got := r.goBack(why.Error()); got != exitBack || roleOf(p.app) != "mute" {
+		t.Errorf("%d, the app is %q", got, roleOf(p.app))
+	}
+	if asked := p.server().Asked; !slices.Contains(asked, "unfinished") || slices.Contains(asked, "back") {
+		t.Errorf("the pages hear %q", asked)
+	}
+	if s := p.state(); s.Step != stepBack || s.Left == "" || s.Ended == 0 {
+		t.Errorf("%+v", s)
+	}
+	r = p.runner()
+	if err := r.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.repair(); got != exitBack || !slices.Contains(p.server().Asked, "back") {
+		t.Errorf("%d, the pages hear %q", got, p.server().Asked)
+	}
+	p.check("old", outcomeBack)
+}
+
 func TestAFullDiskTouchesNothing(t *testing.T) {
 	p := newPlace(t, "new")
 	p.open()

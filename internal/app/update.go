@@ -812,7 +812,7 @@ func (u *updating) starting(dir string) bool {
 		return false
 	}
 	x := ready.Last(dir)
-	if x.Step == ready.Over && x.Offer == u.which && x.Ended >= u.begun.UnixMilli() || time.Since(u.begun) > u.times.Start {
+	if (x.Step == ready.Over || x.Left != "") && x.Offer == u.which && x.Ended >= u.begun.UnixMilli() || time.Since(u.begun) > u.times.Start {
 		u.begun, u.wants = time.Time{}, false
 	}
 	return !u.begun.IsZero()
@@ -876,8 +876,12 @@ func (a *App) updateHere() any {
 	tried := u.which
 	u.mu.Unlock()
 	// Why it is not there, although a person tried. If somebody called it off, they know.
-	if x := ready.Last(a.opt.Dir); x.Offer != "" && (x.Offer == tried || out.Offer != nil && x.Offer == out.Offer.ID) && x.Step == ready.Over && x.Code != 0 && (x.Code != ready.Off || x.Outcome == ready.Half) {
-		out.Failed = line(x.Why)
+	if x := ready.Last(a.opt.Dir); x.Offer != "" && (x.Offer == tried || out.Offer != nil && x.Offer == out.Offer.ID) {
+		if x.Left != "" {
+			out.Failed = line(x.Why + ". And not all of the old version is back: " + x.Left)
+		} else if x.Step == ready.Over && x.Code != 0 && (x.Code != ready.Off || x.Outcome == ready.Half) {
+			out.Failed = line(x.Why)
+		}
 	}
 	return out
 }
@@ -890,7 +894,8 @@ func (a *App) wouldCut() []string {
 }
 
 // offered gives the version that a person put ready, if it can take the place of this
-// app and all of it is as it was then. The version that runs is no new one.
+// app and all of it is as it was then. The version that runs is no new one, unless going
+// back from it stopped halfway: then beginning once more goes on with that.
 func (a *App) offered() *ready.Offer {
 	o := &a.update.offers
 	o.mu.Lock()
@@ -900,7 +905,9 @@ func (a *App) offered() *ready.Offer {
 		o.mark, o.now = "", nil
 		return nil
 	}
-	mark := x.ID
+	last := ready.Last(a.opt.Dir)
+	half := last.Offer == x.ID && last.Left != ""
+	mark := fmt.Sprint(x.ID, " ", half)
 	for _, f := range append(x.All(), x.App) {
 		if i, err := os.Stat(f.Path); err == nil {
 			mark += fmt.Sprint(" ", i.Size(), " ", i.ModTime().UnixNano())
@@ -922,7 +929,7 @@ func (a *App) offered() *ready.Offer {
 		log.Printf("an update of Workmate: what was put ready is not used: %v", err)
 		return nil
 	}
-	if sum, err := ready.Sum(x.App.Path); err != nil || sum == x.New.Sum && x.Replace == "" {
+	if sum, err := ready.Sum(x.App.Path); err != nil || sum == x.New.Sum && x.Replace == "" && !half {
 		return nil
 	}
 	o.now = x

@@ -1373,6 +1373,7 @@ The script uses the program of the server, on the server itself. On a computer w
 | `workmate-server update cancel` | Calls it off | 0, 2 there is none |
 | `workmate-server update quit` | Asks the app to close, so that it can be replaced. Only once all is ready | 0, 2 not ready |
 | `workmate-server update back WHY` | Lets the pages say that the new version did not work and the old one is there again | 0, 2 there is no update |
+| `workmate-server update unfinished WHY LEFT` | The same if not all of the old one is there again, with what is not. If the app was put there with the button, that button stays, and pressing it goes on with going back | 0, 2 there is no update |
 
 They give 5 if the server does not answer. **A person has to choose** when no session in charge can tell how long work goes, when work that is stuck cannot be ended, after three times holding in vain, or when the computer is not reachable. With an app that does not let the sessions look yet, that is for all long work after 10 minutes. `wait` and `status` show who looked, and what it said. Then `update wait` once more means: wait on, and ask me again in 30 minutes.
 

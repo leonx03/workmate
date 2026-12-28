@@ -1138,7 +1138,7 @@ func (r *runner) goBack(why string) int {
 			r.st.know(x) // the app that did not work can still be on its list
 		}
 		if x.Phase == wire.UpdateReady {
-			r.wentBack() // the pages only show it once the old app links, because that ends the update
+			r.wentBack(left) // the pages only show it once the old app links, because that ends the update
 		}
 	}
 	var gone chan struct{}
@@ -1149,15 +1149,15 @@ func (r *runner) goBack(why string) int {
 			left = append(left, "the app does not start: "+err.Error())
 		}
 	}
-	r.wentBack()
+	r.wentBack(left)
 	if !began {
 		r.letGo() // what is there still runs, so the sessions go on in there
 	} else if r.works(gone) != nil {
 		r.say("The old app was started, but is not linked yet.")
 	}
-	r.wentBack() // an app that is its own server only hears it now
+	r.wentBack(left) // an app that is its own server only hears it now
 	if len(left) > 0 {
-		r.st.Left = strings.Join(left, "; ")
+		r.st.Left, r.st.Ended, r.st.Code = strings.Join(left, "; "), time.Now().UnixMilli(), exitBack
 		r.save() // still going back, so the next start tries again
 		r.say("Not all is back: %s. Start this again to try once more.", r.st.Left)
 		return exitBack
@@ -1189,13 +1189,17 @@ func (r *runner) untilGone() error {
 	return errors.New("the old app was asked to close, and it neither ends nor goes on")
 }
 
-// wentBack lets the pages say so. An older server does not know
+// wentBack lets the pages say so, or what is not back. An older server does not know
 // that, and says that Workmate was replaced.
-func (r *runner) wentBack() {
+func (r *runner) wentBack(left []string) {
 	if x, err := r.status(context.Background()); err != nil || !r.st.mine(x) {
 		return
 	}
-	r.act("back", clip(r.st.Why, 300))
+	if len(left) > 0 {
+		r.act("unfinished", clip(r.st.Why, 300), clip(strings.Join(left, "; "), 300))
+	} else {
+		r.act("back", clip(r.st.Why, 300))
+	}
 }
 
 // never ends it before anything was replaced.
