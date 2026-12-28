@@ -214,6 +214,9 @@ func playAgent(words []string) {
 	case "reads": // so many bytes and no more
 		io.CopyN(io.Discard, os.Stdin, int64(number(1)))
 		fmt.Println("read")
+	case "leaves": // the same, and then it ends
+		io.CopyN(io.Discard, os.Stdin, int64(number(1)))
+		os.Exit(0)
 	case "keeps": // writes all that it gets in a file
 		f, err := os.Create(words[1])
 		if err != nil {
@@ -1750,6 +1753,75 @@ func TestAHolderThatHangsDuringAMessage(t *testing.T) {
 			t.Error(s)
 		case <-late:
 			t.Fatal("something still waits")
+		}
+	}
+}
+
+// A holder that is still there after its line broke is ended, and its agents with it.
+func TestAHolderThatStaysIsEnded(t *testing.T) {
+	t.Parallel()
+	k := begins(t).links(t)
+	a := k.starts(t, "echo")
+	var g gone
+	g.sees(t, int(k.holder(t)))
+	for pid := range must(a.Programs()) {
+		g.sees(t, pid)
+	}
+	suspends(t, k.holder(t))
+	k.Close()
+	k.Finish()
+	g.check(t)
+}
+
+// An agent ends in the middle of a message. The app hears what it took of that, so it can
+// send that again, and is not left without knowing.
+func TestAnAgentThatEndsDuringAMessage(t *testing.T) {
+	t.Parallel()
+	k := begins(t).links(t)
+	for i := range 10 {
+		a := k.starts(t, "leaves", "100000")
+		if n, err := a.Write(make([]byte, 4<<20)); err == nil || errors.Is(err, ErrUnsure) || n == 4<<20 {
+			t.Fatalf("agent %d: %d, %v", i, n, err)
+		}
+		a.Wait()
+		a.Kill()
+	}
+}
+
+// heldIn is the input of an agent, of which a write comes back only when the test says so.
+type heldIn chan error
+
+func (h heldIn) Write([]byte) (int, error) { return 0, <-h }
+func (heldIn) Close() error                { return nil }
+
+// The holder tells that before it tells the end, also if the write comes back after it.
+func TestTheEndComesAfterTheLastMessage(t *testing.T) {
+	t.Parallel()
+	in, out := io.Pipe()
+	defer in.Close()
+	l := newLine(struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader(""), out})
+	hears := newLine(struct {
+		io.Reader
+		io.Writer
+	}{in, io.Discard})
+	s, writes := &server{agents: map[uint32]*agent{}}, make(heldIn)
+	a := &agent{id: 1, on: sync.NewCond(&s.mu), owner: l, claims: 1, in: writes}
+	s.agents[1] = a
+	go s.give(a, l, 1, 0)
+	if err := s.input(l, place{1, 1, 1}, []byte("x\n")); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	a.exit = &Exit{Code: 3}
+	a.on.Broadcast()
+	s.mu.Unlock()
+	go func() { time.Sleep(100 * time.Millisecond); writes <- io.ErrClosedPipe }()
+	for _, want := range []byte{taken, ended} {
+		if kind, _, err := hears.read(most); kind != want || err != nil {
+			t.Fatalf("the app hears %d, %v, and not %d", kind, err, want)
 		}
 	}
 }
