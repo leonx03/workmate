@@ -60,7 +60,7 @@ func (r *run) weigh() {
 		r.queue = slices.Insert(r.queue, 0, t)
 		r.turns++
 	} else {
-		r.startLocked(t)
+		r.startLocked(&t)
 	}
 }
 

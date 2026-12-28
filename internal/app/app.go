@@ -109,6 +109,8 @@ type App struct {
 	sends   sends
 	memory  waiting
 	toldMu  sync.Mutex // for the files of keepTold
+	hears   sync.Map   // by session, what is done when the turn with news about its notes ended well
+	packs   sync.Map   // the sessions that count as summarised, while nobody knows whether that works
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	telling sync.Mutex // held while the server hears of folders or accounts
@@ -248,6 +250,7 @@ func Open(opt Options) (*App, error) {
 		if ev.Kind == wire.Done || ev.Kind == wire.Stopped && ev.Cut == "" {
 			a.forgetAsked(session) // else the next message does that
 		}
+		a.keepsNews(session, ev)
 		a.record(session, ev)
 		a.notice(session, ev)
 		if ev.Kind == wire.Done {

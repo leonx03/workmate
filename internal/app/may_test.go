@@ -378,8 +378,8 @@ func TestAnAnswerEndsWithItsTurn(t *testing.T) {
 		do   func()
 		left int
 	}{
-		{"it goes on", func() { a.held.join("s", "user:1", true); a.begins("s", "user:1") }, 1},
-		{"another message", func() { a.held.join("s", "user:2", false); a.begins("s", "user:2") }, 0},
+		{"it goes on", func() { a.held.join("s", "user:1", true); a.begins("s", "user:1", nil) }, 1},
+		{"another message", func() { a.held.join("s", "user:2", false); a.begins("s", "user:2", nil) }, 0},
 		{"the end", func() { a.opt.Agent.Emit("s", wire.Event{Kind: wire.Done}) }, 0},
 		{"cut off", func() { a.opt.Agent.Emit("s", wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen}) }, 1},
 		{"parked", func() { a.opt.Agent.Emit("s", wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate}) }, 1},

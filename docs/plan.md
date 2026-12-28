@@ -1008,6 +1008,8 @@ What an agent gets to know beside your message is a **note**. There are three ki
 
 Agents record their instructions at the start of a conversation and use those again when it goes on. A session that is under way therefore gets a changed note with your next message. It gets only the lines that changed, because what is said stays in the conversation and is sent again with each step. If the app does not know any more what the agent has, the agent gets all of it.
 
+The news is worked out when the turn of that message begins, and counts as told once that turn ended well. So nothing is lost with a message that waited and was taken back, was refused or had to be sent again. If a turn with news failed or was cut off, the agent gets all of its notes with the next message. A request for a summary takes no news along: that comes with the message after it. After a summary the agent still has what it got at the start, so only what changed since then comes once more, and nothing if there was no change. All of its notes come instead if they changed again after the summary, as that can still tell of the older ones, or if the session is from before the app kept what a conversation began with. Each account of a session has a conversation of its own, so what was told and what a conversation began with are kept for each account apart.
+
 The limits: 16 KB for instructions and memory, 64 KB for a skill, 60 notes of a kind for each folder. A skill has at most 30 text files, of 256 KB together. Still to do: deciding about a changed file on the phone.
 
 ## Coordinator and manager

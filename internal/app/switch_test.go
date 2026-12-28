@@ -80,9 +80,9 @@ func TestAModelChangesWithItsTurn(t *testing.T) {
 	k := models(t)
 	host, before := k.app.opt.Agent, make(chan work, 2)
 	begin := host.Begin
-	host.Begin = func(session, id string) error {
+	host.Begin = func(session, id string, first *string) (string, error) {
 		before <- k.app.works.get(session)
-		return begin(session, id)
+		return begin(session, id, first)
 	}
 	k.begin("slow one")
 	eventually(t, "the first is at work", func() bool { return k.times("one") == 1 && len(k.app.preparing()) == 0 })
@@ -126,11 +126,11 @@ func TestATurnBeginsByTheRulesOfNow(t *testing.T) {
 	a.works.change("s", func(w *work) { w.Folder, w.Account, w.Place, w.Real = dir, "c", wire.Sandbox, "small-1" })
 	a.held.join("s", "two", false)
 	a.held.changes("s", "two", func(w *work) { w.Real = "big-1" })
-	if err := a.begins("s", "two"); err == nil || a.works.get("s").Real != "small-1" {
+	if _, err := a.begins("s", "two", nil); err == nil || a.works.get("s").Real != "small-1" {
 		t.Errorf("the turn begins: %v, with %q", err, a.works.get("s").Real)
 	}
 	a.held.changes("s", "two", func(w *work) { w.Real = "small-2" })
-	if err := a.begins("s", "two"); err != nil || a.works.get("s").Real != "small-2" {
+	if _, err := a.begins("s", "two", nil); err != nil || a.works.get("s").Real != "small-2" {
 		t.Errorf("the turn does not begin: %v, with %q", err, a.works.get("s").Real)
 	}
 }
