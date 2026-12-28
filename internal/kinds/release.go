@@ -178,7 +178,7 @@ type Landing struct {
 	Dir    string   // where it runs, or a $ if that cannot be known
 	Repo   string   // that the command names, as owner/name
 	Remote string   // that it pushes to; nothing if the command does not say
-	To     []string // the branches or tags that it pushes to; Now is the one that it is on
+	To     []string // the branches or tags that it pushes to, for Names; Now is the one that it is on
 	On     []Switch // what it went to before that, in the same command
 	Named  bool     // the command says so itself; else it goes where git sends it
 	All    bool     // every branch
@@ -193,8 +193,39 @@ const Now = "HEAD"
 // A Switch is a step to another branch. If it is not made there, the name can
 // also be a file.
 type Switch struct {
-	Name string
-	Made bool
+	Name  string
+	Made  bool
+	New   bool   // it makes the branch, from Start if that is not empty
+	Track bool   // it follows where it starts; if it is not new, Name is that place
+	Start string // nothing also if it may not follow that
+}
+
+// Names gives the branches and the tags that a name in a push can be. In full it is
+// one of them. Git also takes a part of the full name, and then what is there
+// decides, so each way to read it counts. The first of each is the name as it is
+// written.
+func Names(ref string) (branches, tags []string) {
+	if name, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return nil, []string{name}
+	}
+	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		if partly(name) {
+			tags = []string{name}
+		}
+		return []string{name}, tags
+	}
+	branches, tags = []string{ref}, []string{ref}
+	if name, ok := strings.CutPrefix(ref, "heads/"); ok {
+		branches = append(branches, name)
+	} else if name, ok := strings.CutPrefix(ref, "tags/"); ok {
+		tags = append(tags, name)
+	}
+	return branches, tags
+}
+
+// partly reports whether a name can also be a part of a longer one.
+func partly(name string) bool {
+	return strings.HasPrefix(name, "heads/") || strings.HasPrefix(name, "tags/") || strings.HasPrefix(name, "refs/")
 }
 
 // many is how many tags of a command are looked at. With more, each name that is
@@ -342,12 +373,21 @@ func (p program) push() (g Landing, ok bool) {
 			}
 			none := gone || two && from == ""
 			to, tag := strings.CutPrefix(to, "refs/tags/")
-			to = strings.TrimPrefix(to, "refs/heads/")
+			if name, full := strings.CutPrefix(to, "refs/heads/"); full && !partly(name) {
+				to = name
+			}
+			branches, tags := Names(to)
 			switch {
 			case strings.Contains(to, "$"):
 				g.Vague = true
-			case tag || version.MatchString(to) || len(p.tags) > many || p.tagged(dir, to, lost):
+			case tag:
 				g.tags = g.tags || !none
+			case len(p.tags) > many || slices.ContainsFunc(tags, func(t string) bool { return version.MatchString(t) || p.tagged(dir, t, lost) }):
+				if g.tags = g.tags || !none; none { // a branch can have that name too
+					for _, b := range branches {
+						g.To = append(g.To, "refs/heads/"+b)
+					}
+				}
 			case strings.Contains(to, "*"):
 				g.All = true
 			case to == Now || to == "@":
@@ -1931,7 +1971,7 @@ func (x *outs) follow(p program) {
 	if lost {
 		at = spotted{"$", -1}
 	}
-	names, create := []string{}, false
+	names, create, track, start := []string{}, false, false, ""
 	for _, a := range args {
 		switch {
 		case a == "--":
@@ -1942,7 +1982,12 @@ func (x *outs) follow(p program) {
 			names = append(names, a)
 		case strings.EqualFold(a, "-b") || strings.EqualFold(a, "-c") || a == "--create" || a == "--orphan":
 			create = true
+		case a == "-t" || a == "--track" || strings.HasPrefix(a, "--track="):
+			track = true
 		}
+	}
+	if create && len(names) > 1 && !slices.Contains(args, "--no-track") {
+		start = names[1]
 	}
 	switch {
 	case does == "tag":
@@ -1953,6 +1998,6 @@ func (x *outs) follow(p program) {
 		}
 	case (does == "checkout" || does == "switch") && len(names) > 0 && (create || len(names) == 1):
 		x.much = x.much || x.aside > 0
-		x.now.on = append(x.now.on, went{Switch{Name: names[0], Made: create || does == "switch"}, at, p.dir, p.sure, p.way})
+		x.now.on = append(x.now.on, went{Switch{names[0], create || track || does == "switch", create, track, start}, at, p.dir, p.sure, p.way})
 	}
 }

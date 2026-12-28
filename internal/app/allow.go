@@ -481,7 +481,9 @@ func landing(ctx context.Context, g kinds.Landing, look func(string) bool) (repo
 		}
 		return repos, true, ""
 	}
-	unsure := func(name string) string { return "git did not say whether " + name + " is a tag" }
+	unsure := func(name string) string {
+		return "git did not say whether " + strings.TrimPrefix(name, "refs/heads/") + " is a tag"
+	}
 	if !there { // so there is nothing to ask git
 		for _, to := range g.To {
 			if to != kinds.Now {
@@ -490,47 +492,157 @@ func landing(ctx context.Context, g kinds.Landing, look func(string) bool) (repo
 		}
 		return nil, true, ""
 	}
-	remote, now, err := git.PushOf(ctx, g.Dir)
-	known := err == nil
+	d := branchOf(ctx, g)
+	for _, to := range g.To {
+		if to == kinds.Now {
+			lands = lands || d.reaches(ctx, g)
+			continue
+		}
+		branches, tags := kinds.Names(to)
+		for i, t := range tags {
+			if is, err := git.IsTag(ctx, g.Dir, t); err != nil {
+				return nil, true, unsure(to)
+			} else if !is {
+				continue
+			} else if i > 0 { // whatever else has the name
+				return nil, true, "the tag " + t
+			}
+			if branch, err := git.IsBranch(ctx, g.Dir, t); err != nil {
+				return nil, true, unsure(to)
+			} else if !branch {
+				return nil, true, "the tag " + t
+			}
+		}
+		if len(tags) > 1 && !d.isBranch(ctx, g.Dir, to) { // there can be such a tag elsewhere
+			return nil, true, unsure(to)
+		}
+		lands = lands || d.isMain(branches)
+	}
+	if lands = lands || g.All || g.Vague || !d.known || ctx.Err() != nil; lands {
+		repos = d.projects(ctx, g.Dir)
+	}
+	return repos, lands, ""
+}
+
+// A bound is what the repository says about a push.
+type bound struct {
+	known   bool     // else git did not say all of this
+	remotes []string // where it goes; with more it cannot be told apart
+	main    []string // the names of the main branch there
+	on      []string // how the branch that the folder is on by then can be called; empty if it is on none
+	ways    git.Pushes
+	first   string // the remote before any step to another branch
+}
+
+// branchOf asks the repository that. Without a branch or a remote in the command the
+// settings decide.
+func branchOf(ctx context.Context, g kinds.Landing) (d bound) {
+	var err error
+	if !g.Named || len(g.On) > 0 {
+		d.ways, err = git.PushesOf(ctx, g.Dir)
+	} else if slices.Contains(g.To, kinds.Now) {
+		d.ways.Now, err = git.BranchOf(ctx, g.Dir)
+	}
+	d.known = err == nil
+	if d.ways.Now != "" {
+		d.on = []string{d.ways.Now}
+	}
+	if d.remotes = []string{g.Remote}; g.Remote == "" {
+		d.remotes = d.ways.To("").Remotes
+	}
+	d.first = d.remotes[0]
+	d.main, err = git.MainOf(ctx, g.Dir, d.remotes...)
+	if d.known = d.known && err == nil; !d.known {
+		return d
+	}
+	for _, s := range g.On {
+		next, went, err := d.ways.After(ctx, s)
+		d.known = d.known && err == nil
+		if names, _ := kinds.Names(s.Name); went || d.isMain(names) {
+			d.ways, d.on = next, append(names, next.Now)
+		}
+	}
+	if g.Remote != "" {
+		return d
+	}
+	was := d.remotes
+	d.remotes = d.ways.To("").Remotes
+	for _, r := range d.remotes { // what the one before says still counts
+		if slices.Contains(was, r) || r == "origin" {
+			continue
+		}
+		names, err := git.MainAt(ctx, g.Dir, r)
+		d.known, d.main = d.known && err == nil, append(d.main, names...)
+	}
+	return d
+}
+
+func (d bound) isMain(names []string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return slices.Contains(d.main, n) })
+}
+
+// isBranch reports whether a name that can also be of a tag is surely of a branch.
+func (d bound) isBranch(ctx context.Context, dir, name string) bool {
+	if slices.Contains(d.on, name) {
+		return true
+	}
+	is, err := git.IsBranch(ctx, dir, name)
+	if err == nil && !is {
+		is, err = git.AtRemote(ctx, dir, d.remotes[0], name)
+	}
+	return err == nil && is
+}
+
+// reaches reports whether a push of the branch that the folder is on can reach the
+// main branch.
+func (d bound) reaches(ctx context.Context, g kinds.Landing) bool {
+	if !d.known || len(d.on) == 0 || slices.ContainsFunc(d.on, func(n string) bool { return strings.Contains(n, "$") }) {
+		return true
+	}
+	if g.Named { // the settings do not send that to another branch
+		return d.isMain(d.on)
+	}
+	to := d.ways.To(g.Remote).Branch
+	if names, _ := kinds.Names(to); to == "" || d.isMain(names) || len(g.On) > 0 && d.isMain(d.on) {
+		return true
+	}
+	// Where the last push went counts too, if that can be another place.
+	other, _ := kinds.Names(d.ways.To("").Branch)
+	shared := g.Remote == "" && strings.Contains(d.first, "/") // refs of my/hub can be of my
+	if !shared && (len(g.On) > 0 || !d.isMain(d.on) && !d.isMain(other)) {
+		return false
+	}
+	remote, branch, err := git.PushOf(ctx, g.Dir)
+	if err != nil {
+		return true
+	}
 	if g.Remote != "" {
 		remote = g.Remote
 	}
 	main, err := git.MainOf(ctx, g.Dir, remote)
-	known = known && err == nil
-	if g.Named && slices.Contains(g.To, kinds.Now) { // git is not set to another branch for that
-		now, err = git.BranchOf(ctx, g.Dir)
-		known = known && err == nil
+	if len(g.On) == 0 {
+		return err != nil || branch == "" || slices.Contains(main, branch)
 	}
-	for _, s := range g.On {
-		went := s.Made || slices.Contains(main, s.Name)
-		if !went {
-			went, err = git.IsBranch(ctx, g.Dir, s.Name)
-			known = known && err == nil
+	return err != nil || slices.ContainsFunc(d.on, func(n string) bool { return slices.Contains(main, n) })
+}
+
+// projects gives where the push goes, or nothing if one of them cannot be named.
+func (d bound) projects(ctx context.Context, dir string) (out []string) {
+	for _, r := range d.remotes {
+		list := []string(nil)
+		if !strings.Contains(r, "$") {
+			list = git.Projects(ctx, dir, r)
 		}
-		if went {
-			now = s.Name
+		if len(list) == 0 {
+			return nil
 		}
-	}
-	lands = g.All || g.Vague
-	for _, to := range g.To {
-		if to == kinds.Now {
-			to = now
-			lands = lands || now == "" || strings.Contains(now, "$")
-		} else if is, err := git.IsTag(ctx, g.Dir, to); err != nil {
-			return nil, true, unsure(to)
-		} else if is {
-			if branch, err := git.IsBranch(ctx, g.Dir, to); err != nil {
-				return nil, true, unsure(to)
-			} else if !branch {
-				return nil, true, "the tag " + to
+		for _, x := range list {
+			if !slices.Contains(out, x) {
+				out = append(out, x)
 			}
 		}
-		lands = lands || slices.Contains(main, to)
 	}
-	if lands = lands || !known || ctx.Err() != nil; lands && !strings.Contains(remote, "$") {
-		repos = git.Projects(ctx, g.Dir, remote)
-	}
-	return repos, lands, ""
+	return out
 }
 
 // freeRead reports whether the reading tools may go to a place outside the
