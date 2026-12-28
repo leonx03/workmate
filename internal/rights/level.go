@@ -3,6 +3,7 @@ package rights
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -46,6 +47,31 @@ func Reach(f *wire.Folder, account, model string) string {
 		return wire.No
 	}
 	return Level(f, account, model)
+}
+
+// Strict reports whether a model that nobody knows gets No in a folder, as in one that
+// is kept for some models: there only the ones with a yes of their own may work.
+func Strict(f *wire.Folder, account string) bool { return Level(f, account, "") == wire.No }
+
+// Full reports whether a name says which model it is. Claude Code also has short names,
+// such as "opus", which mean another version after a release. Those have no number. An
+// own model, and one of another provider, has no other name.
+func Full(kind, model string) bool {
+	name, _, _ := strings.Cut(model, "[")
+	return model != "" && (kind != wire.Claude || strings.ContainsAny(name, "0123456789"))
+}
+
+// Untick gives the folders as they count for an account of which nobody can say which
+// model works: in a strict one no yes for a single model counts. All others stay the same.
+func Untick(list []wire.Folder, account string) []wire.Folder {
+	out := slices.Clone(list)
+	for i := range out {
+		if f := &out[i]; Strict(f, account) {
+			f.Models = maps.Clone(f.Models)
+			delete(f.Models, account)
+		}
+	}
+	return out
 }
 
 // Ever reports whether an account can work in a folder with any model.

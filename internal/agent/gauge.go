@@ -201,6 +201,15 @@ func (g *gauge) who(model, version string) {
 	}
 }
 
+// others tells which models worked beside the one of the session.
+func (g *gauge) others(names []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, name := range names {
+		g.t.Others = append(g.t.Others, word(name))
+	}
+}
+
 // word keeps a name short and in one piece, so that nothing else hides in it.
 func word(s string) string {
 	s = strings.Map(func(r rune) rune {
