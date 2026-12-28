@@ -270,7 +270,21 @@ func (a *App) askedFirst() (list []string) {
 // began after it, and goes on. A yes for longer ends in any case, and with it a task that
 // began on that alone.
 func (a *App) interrupt(session string, only ...string) {
-	if len(only) == 0 || slices.Contains(a.preparing(), session) || a.opt.Agent.Knows(session, only...) {
+	a.interruptIf(session, a.has(session, only...), only...)
+}
+
+// has reports whether one of these messages is not over yet: it is on its way to the
+// agent, or that has it. Without names that is whatever there is.
+func (a *App) has(session string, only ...string) bool {
+	a.works.mu.Lock()
+	comes := slices.ContainsFunc(a.works.halts, func(h *halting) bool { return h.session == session && slices.Contains(only, h.message) })
+	a.works.mu.Unlock()
+	return len(only) == 0 || comes || a.opt.Agent.Knows(session, only...)
+}
+
+// interruptIf is interrupt for who looked before whether there was something to stop.
+func (a *App) interruptIf(session string, has bool, only ...string) {
+	if has {
 		a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
 	} else {
 		a.desks.forget(session)

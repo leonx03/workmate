@@ -712,11 +712,92 @@ func TestAStopFromBefore(t *testing.T) {
 		t.Error("its own Stop does not end it")
 	}
 	soon(t, "the page knows", func() bool { return l.page().State == wire.DeskEnded })
+
+	// The same while it waits for another session that has the desktop.
+	others := &task{session: "another", done: make(chan struct{})}
+	has := func(x *task) { l.app.desks.mu.Lock(); defer l.app.desks.mu.Unlock(); l.app.desks.task = x }
+	has(others)
+	out = l.uses(map[string]any{"do": "start", "program": "notes", "task": "fill in a field"})
+	soon(t, "it waits for the desktop", func() bool { return l.page().State == wire.DeskTaken })
+	run := l.page().Run
+	word(wire.DeskStop, run-1)
+	select {
+	case r := <-out:
+		t.Errorf("a Stop from before ends the wait: %+v", r)
+	case <-time.After(5 * deskPace):
+	}
+	word(wire.DeskStop, run)
+	if r := l.hears(out); r.OK || !strings.Contains(r.Text, "go on without it") {
+		t.Errorf("its own Stop does not end the wait: %+v", r)
+	}
+	has(nil)
+
 	l.starts()
 	l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id})
 	if l.app.desks.of(l.id) != nil {
 		t.Error("the Stop of an older server does not end it")
 	}
+}
+
+// TestALateStopWhileAMessageComes: what is on its way to the agent has nothing to do with a
+// Stop for a turn before. A Stop for that message itself lets the mouse rest.
+func TestALateStopWhileAMessageComes(t *testing.T) {
+	l := newLined(t)
+	task := l.starts()
+	goes := make(chan struct{})
+	defer sync.OnceFunc(func() { close(goes) })()
+	l.app.works.inOrder(l.id, func() { <-goes }) // so that the message stays on its way
+	l.app.do(t.Context(), wire.Command{Type: wire.User, Session: l.id, ID: "next", Text: "and this", Folder: l.app.Config().Folders[0].Path, Place: wire.Direct, Account: "c"})
+	if !slices.Contains(l.app.preparing(), l.id) {
+		t.Fatal("no message is on its way")
+	}
+	stop := func(id string) {
+		l.app.do(t.Context(), wire.Command{Type: "stop", Session: l.id, Only: []string{wire.User + ":" + id}})
+	}
+	stop("of a turn before")
+	if r := l.hears(l.key(1)); !r.OK || l.app.desks.of(l.id) != task {
+		t.Errorf("a Stop from before ends the task: %+v", r)
+	}
+	stop("next")
+	if l.app.desks.of(l.id) != nil {
+		t.Error("a Stop for the message that comes does not end the task")
+	}
+	soon(t, "the page knows", func() bool { return l.page().State == wire.DeskEnded })
+}
+
+// TestALineBetweenTwoQuestions: it ends and another one begins before the app asks the
+// server again, so no question tells of it. All the same no step begins before a mark came:
+// what a person pressed meanwhile comes before that.
+func TestALineBetweenTwoQuestions(t *testing.T) {
+	lateAfter(t, time.Hour) // the app gives up no line by itself
+	l := newLined(t)
+	deskBeat = time.Second // newLined puts it back
+	l.starts()
+	anew := func(loses bool) {
+		t.Helper()
+		l.mu.Lock()
+		l.loses = loses
+		l.mu.Unlock()
+		n, _ := l.last()
+		l.app.mu.Lock()
+		l.app.relink()
+		l.app.mu.Unlock()
+		soon(t, "another line", func() bool { m, _ := l.last(); return m > n && l.app.LinkState() == Linked })
+	}
+	l.proven()
+	anew(true)
+	out := l.key(1)
+	select {
+	case r := <-out:
+		t.Errorf("a step without a mark: %+v", r)
+	case <-time.After(deskBeat / 2):
+	}
+	l.only()
+	anew(false)
+	if r := l.hears(out); !r.OK {
+		t.Errorf("%+v", r)
+	}
+	l.only(desk.Key)
 }
 
 // TestAStopAlsoEndsAUseThatBeganOnItsYes: a Stop takes the yes for longer away that there

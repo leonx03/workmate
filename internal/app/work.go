@@ -591,9 +591,10 @@ func (a *App) halt(session string, only ...string) {
 		}
 	}
 	a.mu.Unlock()
+	has := a.has(session, only...) // before they are taken back
 	a.takeBack(session, only...)
 	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
-	a.interrupt(session, only...)
+	a.interruptIf(session, has, only...)
 	for _, id := range gone {
 		a.confirm(session, id, false)
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})

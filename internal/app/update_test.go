@@ -100,6 +100,8 @@ func workingAgent(dir string) {
 				close(w.stops[m.Request.Task])
 				delete(w.stops, m.Request.Task)
 			}
+		case m.Request.Subtype == "interrupt":
+			w.halts()
 		case m.Request.Subtype == "side_question":
 			go w.judges(m.ID, m.Request.Question)
 		case m.Request.Subtype == "get_task_output":
@@ -108,6 +110,15 @@ func workingAgent(dir string) {
 			go w.answer(m.Message.Content)
 		}
 		w.mu.Unlock()
+	}
+}
+
+// halts ends the turn after Stop, if the test wants that. What was asked in it gets no
+// answer any more. The caller holds the lock.
+func (w *worker) halts() {
+	if _, err := os.Stat(filepath.Join(w.dir, "stops")); err == nil {
+		w.note("stopped", w.talk)
+		fmt.Println(`{"type":"result"}`)
 	}
 }
 
@@ -1973,6 +1984,47 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 	eventually(t, "the one that leads hears of it", func() bool { return reports() == before+1 })
 	u.lets("z")
 	u.idle(other)
+}
+
+// The agent began a turn by itself while a message waits for an update. The server knows
+// only of the message, and one Stop ends both.
+func TestOneStopEndsATurnOfTheAgentAndWhatWaits(t *testing.T) {
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	if err := os.WriteFile(filepath.Join(u.work, "stops"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := u.starts("run slow z") // keeps the update from being ready
+	u.until("ran", "slow z")
+	id := u.starts("behind a; run slow c")
+	u.until("ran", "slow c")
+	u.lets("a") // the agent answers that by itself after this turn
+	u.until("done", "a")
+	u.say("do: run slow m")
+	eventually(t, "the app has it", func() bool {
+		u.app.held.mu.Lock()
+		defer u.app.held.mu.Unlock()
+		return len(u.app.held.all) == 1
+	})
+	u.prepare()
+	u.phase(wire.UpdateHolding)
+	u.lets("c")
+	eventually(t, "its own turn is at a command", func() bool {
+		return slices.ContainsFunc(u.all(id, wire.Tool), func(ev wire.Event) bool { return strings.Contains(ev.Text, "quick after-a") })
+	})
+	if code, text := u.do(u.phone, "POST", "/api/sessions/"+id+"/stop", nil, nil); code != 204 {
+		t.Fatal(code, text)
+	}
+	eventually(t, "Stop reaches the agent", func() bool { return len(u.lines("stopped")) == 1 })
+	u.idle(id)
+	if err := u.srv.CallOff(); err != nil {
+		t.Fatal(err)
+	}
+	u.lets("z")
+	u.idle(other)
+	time.Sleep(100 * time.Millisecond)
+	if a, m := u.did("ran", "quick after-a"), u.did("ran", "slow m"); a+m > 0 || u.is(id).State != wire.Idle {
+		t.Errorf("after Stop its own turn ran %d, the message %d, and the session is %s", a, m, u.is(id).State)
+	}
 }
 
 // Somebody answers while all is held, and then chooses not to wait any more. A yes is for

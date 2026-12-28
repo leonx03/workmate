@@ -908,7 +908,7 @@ func TestOneServerForOneFolder(t *testing.T) {
 // What cannot be read stays as it is, and says which file it is. The folder is free
 // after that, so that a next try can go well.
 func TestADamagedFileStaysAsItIs(t *testing.T) {
-	for _, name := range []string{"devices.json", "rooms.json", "starts.json", "arrivals.json", "files/list.json", "added/list.json"} {
+	for _, name := range []string{"devices.json", "rooms.json", "starts.json", "arrivals.json", "stops.json", "files/list.json", "added/list.json"} {
 		dir := t.TempDir()
 		s, err := New(Options{Dir: dir})
 		if err != nil {
