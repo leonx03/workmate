@@ -438,7 +438,7 @@ func GitHubToken(ctx context.Context) (string, error) {
 		c := exec.CommandContext(ctx, path, args...)
 		c.Dir, c.Stdin, c.WaitDelay = home, strings.NewReader(stdin), time.Second
 		c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=")
-		quiet(c)
+		whole(c)
 		out, _ := c.Output()
 		return strings.TrimSpace(string(out))
 	}
