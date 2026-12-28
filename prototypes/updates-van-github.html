@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workmate: updates from GitHub (prototype)</title>
+<style>
+/* Values and rules of web/index.html. Everything on this page is made up. */
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;
+--edge:16px;--w:44rem;--in:1.1rem}
+:root[data-look=light]{color-scheme:light}:root[data-look=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;display:flex;flex-direction:column}
+h1,h2,p,ul{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}.b:hover{border-color:var(--ink)}
+.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}.b[aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}
+#app{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+/* A phone on a wide screen stands in the middle, at its own size. */
+.phone.wide{background:var(--up)}.phone.wide #app{flex:none;width:390px;height:min(800px,100%);margin:auto;border:1.5px solid var(--ink)}
+#note{background:var(--hot);color:var(--on);padding:8px var(--edge);font-weight:600;font-size:14px;flex:none}
+#upd{flex:none;font-size:14px;border-bottom:1px solid var(--line)}#upd>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:44px;padding:0 var(--edge);white-space:nowrap;background:var(--up)}
+#upd>button::before{content:"▸"}#upd>[aria-expanded=true]::before{content:"▾"}#upd>button b,#upd>button time{flex:none}#upd>button span{overflow:hidden;text-overflow:ellipsis}#upd>button time{margin-left:auto}#upd.wrong>button b{color:var(--hott)}
+#updin{padding:10px var(--edge)}#updin p{max-width:var(--w)}
+#body{flex:1;display:flex;min-height:0;position:relative}
+#side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}#list{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.head{display:flex;align-items:center;gap:10px;padding:6px var(--edge);min-height:57px;flex:none;border-bottom:1px solid var(--line)}.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.head .i{margin:0 -14px}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}.st.idle::before{content:"✓"}.st.off::before{content:"○"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}.row[aria-current=true] .st.running{color:inherit}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.now.busy::before{animation:none}}
+.foot{padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center;padding:0 4px;font-size:13px}#up{flex:1 0 100%}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px}#log>*{margin:0 0 14px;max-width:var(--w)}
+.u{display:flex;font-weight:650;background:var(--up);padding:9px 12px 9px 0}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now span{overflow:hidden;text-overflow:ellipsis}.now::before{content:"✓";color:var(--ink)}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}.now.waits::before{content:"○"}
+.cmp{display:flex;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none;min-height:48px;align-items:center;padding:0 12px;color:var(--dim)}
+.pg{flex:1;overflow-y:auto;padding:20px var(--edge) 80px}.pg>*{max-width:var(--w);margin-bottom:14px}.pg>*+h1{margin-top:36px}
+.pg.first{padding:8vh max(var(--edge),calc((100% - var(--w))/2)) 40px}
+.it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+.ops{display:flex;flex-wrap:wrap;gap:8px}
+dialog{margin:auto;width:min(460px,calc(100vw - 24px));max-height:80vh;overflow-y:auto;background:var(--bg);color:var(--ink);border:1.5px solid var(--ink);padding:0 14px 14px;font-size:15px}
+dialog:focus{outline:0}dialog h2{margin:14px 0 10px}dialog p{margin:0 0 8px}dialog .ops{margin-top:12px}dialog::backdrop{background:#0009}.phone.wide dialog{width:366px}
+.news{padding:0 0 0 var(--in);margin:0 0 12px}.news li+li{margin-top:4px}.news ::marker{color:var(--dim)}dialog a{color:inherit;text-underline-offset:3px}
+.gone{flex:1;display:grid;place-content:center;gap:8px;text-align:center;padding:24px}
+#proto{position:fixed;right:12px;bottom:12px;z-index:9;background:var(--hot);color:var(--on);border:1.5px solid var(--on);min-height:40px;padding:0 12px;font-weight:700;font-size:13px}
+/* Room for that button, so that it covers nothing of the app. */
+.cmp{margin-right:122px}.phone:not(.wide) .foot{padding-bottom:62px}
+#panel{position:fixed;right:12px;bottom:60px;z-index:9;width:min(330px,calc(100vw - 24px));max-height:calc(100vh - 80px);overflow-y:auto;background:var(--bg);border:1.5px solid var(--hot);padding:12px;font-size:13px}
+#panel h2{font-size:13px;margin:12px 0 6px}#panel h2:first-child{margin-top:0}#panel .ops{gap:6px}#panel .b{min-height:34px;padding:0 9px;font-size:13px}#panel p+p{margin-top:6px}
+</style>
+<body>
+<div id="app"></div>
+<button id="proto" data-prototype-button aria-expanded="false" aria-controls="panel">Prototype</button>
+<div id="panel" hidden></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (typeof v === 'boolean') e[k] = v; else e.setAttribute(k, v);
+  e.append(...kids.flat().filter(x => x || x === 0)); return e;
+}
+const NEW = '2026.12.28', OLD = '2026.12.20';
+const NEWS = ['A session can begin in a repository from GitHub', 'A message that was not sent says so, with Send again', 'On a phone, Send is always in reach'];
+// at: the screen it is about. work: sessions at work. Texts marked "now" in the notes are those of the app of today.
+const STATES = {
+  ready: {name: 'A new version', at: 'chat', up: 'Update', work: 2, about: 'It was found, fetched and proved without a word. The button is all that shows.'},
+  open: {name: 'What is new', at: 'chat', up: 'Update', work: 2, box: true, about: 'After a press on Update. With sessions at work there are the two choices of today.'},
+  quiet: {name: 'What is new, nobody at work', at: 'chat', up: 'Update', work: 0, box: true, about: 'The two choices do the same now, so there is one button.'},
+  waits: {name: 'Updating: waits', at: 'chat', up: 'Updating…', work: 2, bar: ['', 'Waits for 2 sessions', 'All sessions go on working. Once no long work is left, they pause for a moment.', '0:41'], about: 'The bar and the words of today.'},
+  swap: {name: 'Updating: the swap', at: 'swap', up: 'Updating…', work: 0, bar: ['', 'All sessions are paused', 'Workmate can be replaced now. After that all sessions go on by themselves.', '1:12'], about: 'The window closes and comes back by itself. A phone keeps its page and says that the connection is gone.'},
+  done: {name: 'Done', at: 'chat', work: 2, version: NEW, bar: ['', 'Done, 2 sessions went on', 'Workmate was replaced.'], about: 'The bar of today. The button is gone.'},
+  back: {name: 'Failed, and gone back', at: 'chat', up: 'Update', work: 2, open: true, failed: 'the new app does not start', bar: ['wrong', 'The old version is back', 'The new version did not work: the new app does not start. All sessions go on in the old one.'], about: 'The bar of today. The button stays, for one more try. A newer release takes its place.'},
+  latest: {name: 'Settings: newest version', at: 'settings', says: ['On. This is the newest version. Looked today at 14:05.'], on: true, about: 'Where a person can look, and switch it off.'},
+  fetch: {name: 'Settings: it downloads', at: 'settings', says: [`Version ${NEW} is being downloaded: 12 of 29 MB.`], on: true, about: 'Only Settings tells this. The button comes once it can really start.'},
+  offline: {name: 'Settings: no connection', at: 'settings', says: ['On. GitHub cannot be reached now, so nobody knows if there is a new version. Workmate looks again by itself.', 'It could look last on 24 December.'], on: true, about: 'No sign anywhere else: nothing is broken.'},
+  refused: {name: 'Settings: not proved, refused', at: 'settings', bad: `Version ${NEW} was refused: it is not proved to come from Workmate. Nothing of it was started, and it was thrown away.`, says: ['You do not have to do anything. Workmate goes on as it is, and looks again by itself.'], on: true, about: 'No button, no way to go on all the same.'},
+  off: {name: 'Settings: switched off', at: 'settings', says: ['Off. Workmate asks GitHub nothing, and you do not hear of a new version.'], on: false, about: 'A version that is ready already goes away too.'},
+  own: {name: 'Settings: a build of your own', at: 'settings', says: ['On. This is a build of your own, of 27 December. You hear of a release once there is one that is newer.'], on: true, own: true, about: 'The first time after the script of the owner.'},
+  install: {name: 'First start after a download', at: 'install', about: 'Only on Windows, on a computer without Workmate, when it starts from a folder such as Downloads.'},
+};
+const now = {state: 'ready', on: matchMedia('(max-width:700px)').matches ? 'phone' : 'window', look: '', open: false};
+const phone = () => now.on === 'phone';
+const go = state => { location.hash = `#a/${state}/${now.on}${now.look ? '/' + now.look : ''}` };
+function read() {
+  const [, state, on, look] = location.hash.slice(1).split('/');
+  if (STATES[state]) now.state = state;
+  if (on === 'phone' || on === 'window') now.on = on;
+  now.look = look === 'light' || look === 'dark' ? look : '';
+  now.open = !!STATES[now.state].open; draw();
+}
+const row = (name, st, says, small, cur) => el('button', {class: 'row', ...(cur && {'aria-current': 'true'})}, el('b', {}, name), st ? el('span', {class: 'st ' + st}, says) : '', small ? el('small', {}, small) : '');
+const parked = () => now.state === 'swap';
+function sessions() {
+  const busy = STATES[now.state].work > 0, st = parked() ? ['off', 'paused for an update'] : busy ? ['running', 'at work'] : ['idle', 'ready'];
+  return [row('Order button on small screens', ...st, phone() ? 'webshop · desktop' : '', !phone() && STATES[now.state].at !== 'settings'), row('Faster start page', ...st, phone() ? 'webshop · desktop' : ''), row('Clean up the notes', 'idle', 'ready', phone() ? 'notes · desktop' : '')];
+}
+function foot() {
+  const s = STATES[now.state];
+  return el('div', {class: 'foot'}, s.up ? el('button', {class: 'b', id: 'up', onclick: () => s.bar && !s.failed ? (now.open = true, draw()) : box()}, s.up) : '',
+    el('button', {class: 'b main'}, 'New session'), el('button', {class: 'b', onclick: () => go('latest')}, 'Settings'));
+}
+const side = () => el('nav', {id: 'side', 'aria-label': 'Folders'}, el('div', {class: 'head'}, el('h2', {}, 'Folders')), el('div', {id: 'list'}, row('webshop', '', '', '', false), sessions(), row('notes')), foot());
+function chat() {
+  const s = STATES[now.state];
+  return el('main', {}, el('div', {class: 'head'}, el('h2', {}, 'Order button on small screens')),
+    el('div', {id: 'log'}, el('div', {class: 'u'}, el('div', {}, 'Make the order button work on small screens.')), el('div', {}, 'The button was wider than the screen. It now takes the width that is there, and the cart keeps its contents.'), el('div', {class: 'dim sm'}, '✓ Ran the tests')),
+    s.work ? el('div', {class: 'now busy'}, el('b', {}, 'At work'), el('span', {}, 'Looks at the picture on a small phone')) : el('div', {class: 'now'}, el('b', {}, 'Ready'), el('span', {}, 'Your turn')),
+    el('div', {class: 'cmp'}, 'Message'));
+}
+function settings() {
+  const s = STATES[now.state], on = now.flip ?? s.on;
+  const updates = el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Updates'), s.bad && on ? el('div', {class: 'bad sm', role: 'status'}, s.bad) : '', (on ? s.on ? s.says : STATES.latest.says : STATES.off.says).map(t => el('div', {class: 'dim sm'}, t))),
+    el('div', {class: 'ops'}, on && now.state !== 'fetch' ? el('button', {class: 'b', onclick: e => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Looks…'; setTimeout(() => { b.disabled = false; b.textContent = 'Look now' }, 900) }}, 'Look now') : '',
+      el('button', {class: 'b', 'aria-label': 'Updates', 'aria-pressed': String(on), onclick: () => { now.flip = !on; draw() }}, on ? 'On' : 'Off')));
+  return el('main', {}, el('div', {class: 'head'}, phone() ? el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('ready')}, '‹') : '', el('h2', {}, 'Settings')),
+    el('div', {class: 'pg'}, el('h1', {}, 'This computer'),
+      phone() ? el('p', {class: 'dim'}, 'Updates are in Settings of the Workmate window on desktop. A phone has nothing to set for them.') : updates,
+      phone() ? '' : el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, 'Signed in. Sessions show their pull requests.'))),
+      el('h1', {}, 'Linked devices'), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'phone'), el('div', {class: 'dim sm'}, 'browser'))), el('p', {class: 'dim sm'}, s.own ? 'Workmate 4f2a9c1, a build of your own' : 'Workmate ' + OLD)));
+}
+function install() {
+  if (phone()) return el('div', {class: 'gone'}, el('b', {}, 'Nothing to see on a phone'), el('div', {class: 'dim sm'}, 'A phone only opens the page.'));
+  const done = el('p', {class: 'dim', hidden: true, role: 'status'}, 'It is in the Start menu now, and opens by itself.');
+  return el('main', {}, el('div', {class: 'pg first'}, el('h1', {}, 'Put Workmate on this computer?'), el('p', {}, 'It comes in the Start menu, and keeps itself up to date. Only for you, so Windows asks for no administrator.'),
+    el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: () => { done.hidden = false }}, 'Install'), el('button', {class: 'b'}, 'Only open it')), done));
+}
+function bar() {
+  const s = STATES[now.state]; if (!s.bar) return '';
+  const [kind, short, says, time] = s.bar;
+  return el('section', {id: 'upd', class: kind, 'aria-label': 'Update of Workmate'}, el('button', {'aria-expanded': String(now.open), onclick: () => { now.open = !now.open; draw() }}, el('b', {}, 'Update'), el('span', {}, short), time ? el('time', {}, time) : ''),
+    now.open ? el('div', {id: 'updin'}, el('p', {}, says), s.up && !s.failed ? el('div', {class: 'ops', style: 'margin-top:10px'}, phone() ? '' : el('button', {class: 'b', onclick: () => go('swap')}, 'Update now'), el('button', {class: 'b', onclick: () => go('ready')}, 'Call off')) : el('div', {class: 'ops', style: 'margin-top:10px'}, el('button', {class: 'b', onclick: () => go(s.failed ? 'ready' : 'latest')}, 'Close'))) : '');
+}
+function box() {
+  const s = STATES[now.state], shut = () => d.close(), start = () => { shut(); go(s.work ? 'waits' : 'swap') };
+  const d = el('dialog', {'aria-label': 'Update Workmate', tabindex: '-1', autofocus: true, onclick: e => e.target === d && shut(), onclose: () => d.remove()}, el('h2', {}, 'Update Workmate'),
+    el('p', {}, phone() ? `Version ${NEW} is ready on desktop. Start it there, in the window of Workmate.` : `Version ${NEW} is ready.`),
+    s.failed && !phone() ? el('p', {class: 'bad'}, `The last try did not work: ${s.failed}.`) : '',
+    el('ul', {class: 'news'}, NEWS.map(t => el('li', {}, t)), el('li', {}, el('a', {href: '#', onclick: e => e.preventDefault()}, '4 more, on GitHub'))),
+    phone() ? '' : [s.work ? el('p', {}, `${s.work} sessions are at work: “Update now” cuts off the step that each of them runs.`) : '',
+      el('p', {class: 'dim sm'}, 'The server in Docker on this computer is replaced too. If something does not work, the old version comes back by itself.'),
+      el('div', {class: 'ops'}, s.work ? [el('button', {class: 'b main', onclick: start}, 'Update when the steps are done'), el('button', {class: 'b', onclick: () => { shut(); go('swap') }}, 'Update now')] : el('button', {class: 'b main', onclick: start}, 'Update'))],
+    el('div', {class: 'ops'}, el('button', {class: 'b', onclick: shut}, 'Close')));
+  $('app').append(d); d.showModal();
+}
+function draw() {
+  const s = STATES[now.state], app = $('app');
+  document.documentElement.dataset.look = now.look;
+  document.body.className = [phone() && 'phone', phone() && innerWidth > 700 && 'wide'].filter(Boolean).join(' ');
+  if (s.at === 'install') app.replaceChildren(install());
+  else if (s.at === 'swap' && !phone()) app.replaceChildren(el('div', {class: 'gone'}, el('b', {}, 'The window is closed for a moment'), el('div', {class: 'dim sm'}, 'In the real app you see your desktop here. After some seconds Workmate opens again.')));
+  else {
+    const body = el('div', {id: 'body'});
+    if (!phone()) body.append(side(), s.at === 'settings' ? settings() : chat());
+    else if (s.at === 'settings') body.append(settings());
+    else body.append(el('main', {}, el('div', {class: 'head'}, el('h2', {}, 'Sessions')), el('div', {id: 'list'}, sessions()), foot()));
+    app.replaceChildren(...[s.at === 'swap' ? el('div', {id: 'note', role: 'status'}, 'No connection. Trying again…') : '', bar(), body].filter(Boolean));
+  }
+  if (s.box) box();
+  panel();
+}
+function panel() {
+  const pick = (list, is, on) => el('div', {class: 'ops'}, list.map(([k, name]) => el('button', {class: 'b', 'aria-pressed': String(is === k), onclick: () => on(k)}, name)));
+  const set = more => { Object.assign(now, more); go(now.state) };
+  $('panel').replaceChildren(el('h2', {}, 'Shown on'), pick([['window', 'Window'], ['phone', 'Phone']], now.on, on => set({on})),
+    el('h2', {}, 'Look'), pick([['', 'As the system'], ['light', 'Light'], ['dark', 'Dark']], now.look, look => set({look})),
+    el('h2', {}, 'State'), pick(Object.entries(STATES).map(([k, s]) => [k, s.name]), now.state, k => { now.flip = undefined; go(k) }),
+    el('h2', {}, 'About this state'), el('p', {}, STATES[now.state].about),
+    el('h2', {}, 'Assumed'), el('p', {}, 'Names, versions and texts of sessions are made up. The bar, the button and the two choices exist today; new are what is new in it, the line about the server, and Updates in Settings.'));
+}
+$('proto').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('proto').setAttribute('aria-expanded', String(!p.hidden)) };
+addEventListener('hashchange', () => { now.flip = undefined; read() });
+addEventListener('resize', () => { if (!document.querySelector('dialog[open]')) draw() });
+read();
+</script>
+</body>
+</html>
