@@ -42,11 +42,19 @@ type renaming struct {
 	work     map[string]string // of each place with work, from the folder on, how git sees it
 }
 
-func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
-	t.Helper()
+// quickShifts lets an app try a rename again soon. It changes nothing if that is so already.
+func quickShifts(t *testing.T) {
 	was, was2 := shiftAgain, shiftTry
+	if was == 50*time.Millisecond {
+		return
+	}
 	shiftAgain, shiftTry = 50*time.Millisecond, time.Second
 	t.Cleanup(func() { shiftAgain, shiftTry = was, was2 })
+}
+
+func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
+	t.Helper()
+	quickShifts(t)
 	k := newKeeper(t, append(change, func(k *keeper) {
 		k.before = func(a *App) { a.update.times = quick }
 	})...)

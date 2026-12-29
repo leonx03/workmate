@@ -100,8 +100,11 @@ var takes = []struct {
 // while it was held. Here that is held up each time, and lost with the connection.
 func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 	wait := shiftWait
+	t.Cleanup(func() { shiftWait, oneHome = wait, false })
 	shiftWait = 5 * time.Second // some of these wait that long
-	t.Cleanup(func() { shiftWait = wait })
+	quickShifts(t)              // this and the home are set before they begin, as they go at the same time
+	ownHome(t)
+	oneHome = true
 	for _, c := range []struct {
 		name  string
 		word  string // of the app, at which the phone takes it away
@@ -129,6 +132,7 @@ func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 				continue // with one right less what waited can go on, and once for each word is enough
 			}
 			t.Run(strings.ReplaceAll(fmt.Sprint(c.name, map[bool]string{false: " net", true: " all"}[all]), " ", "-"), func(t *testing.T) {
+				t.Parallel()
 				list := takes[:1]
 				if all {
 					list = takes
