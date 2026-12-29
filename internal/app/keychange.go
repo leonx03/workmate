@@ -1162,18 +1162,20 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	if slices.Contains(needs, wire.NeedsManager) && typed.manager == "" {
 		return errors.New("give the key that may make keys once more: nothing kept it")
 	}
+	// Only to say at once that the password is wrong. What follows can take long, and beside an
+	// agent that works directly nothing stays open.
 	token, err := a.openVault(v, typed.password)
+	clear(token)
 	if err != nil {
 		return err
 	}
-	r := &keyRun{id: c.ID, token: token, typed: typed, word: typed.password != "", words: make(chan keyOrder), done: make(chan struct{})}
+	r := &keyRun{id: c.ID, typed: typed, word: typed.password != "", words: make(chan keyOrder), done: make(chan struct{})}
 	var undo []func()
 	r.close = sync.OnceFunc(func() {
 		for _, f := range slices.Backward(undo) {
 			f()
 		}
 	})
-	undo = append(undo, func() { clear(token) })
 	good := false
 	defer func() {
 		if !good {
@@ -1223,6 +1225,14 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 		return err
 	}
 	undo = append(undo, free)
+	// The vault can be another one by now, or gone.
+	if v, ok = a.vault(v.ID); !ok {
+		return errVaultGone
+	}
+	if r.token, err = a.openVault(v, typed.password); err != nil {
+		return err
+	}
+	undo = append(undo, func() { clear(r.token) })
 	err = x.change(func(all []keyChange) ([]keyChange, error) {
 		i := x.at(all, c.ID)
 		if i < 0 {
