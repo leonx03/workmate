@@ -20,7 +20,10 @@ import (
 func two(t *testing.T, names ...string) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "none"))
+	global := filepath.Join(t.TempDir(), "global")
+	// Git would tidy up in the background, while the test copies the folder.
+	write(t, global, "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	key := strings.Join(names, " ")
 	if made[key] == nil {
 		r := repo(t)

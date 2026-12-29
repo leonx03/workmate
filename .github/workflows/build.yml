@@ -383,12 +383,42 @@ jobs:
         run: |
           npm install -g ${{ matrix.package }}
           go test -count=1 -timeout 25m -tags "check,$(cat cmd/workmate/tags)" -run '^TestThrough$/^${{ matrix.agent }}$' -v ./check 2>&1 | grep --line-buffered -vE '^20'
+  windows-keychange:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # A key change, from asking to revoked. Only Windows can lock the sign-in to a vault. The
+    # keeper in this is built here from this source, with a made-up service and vault that
+    # check/keeper.sh never puts in one.
+    #
+    # It is apart from the build, because it runs programs of others. It hands nothing on: no
+    # file, no cache and no program that people download.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache: false}
+      - name: Browser
+        # The version and the hash are in check/package-lock.json.
+        working-directory: check
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install chromium
+      - name: A key change
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          go test -count=1 -timeout 15m -tags "check,$(cat cmd/workmate/tags)" -run '^TestKeyChange$' -v ./check 2>&1 | grep --line-buffered -vE '^20' | tee keychange.txt
+          grep -q -- '--- PASS: TestKeyChange ' keychange.txt
   # Green only when all parts are. On main, parts may be left out if the job green says so,
   # and then all of them but the build.
   windows:
-    needs: [green, windows-test, windows-build, windows-through]
+    needs: [green, windows-test, windows-build, windows-through, windows-keychange]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-through.result }}" = "${{ needs.green.outputs.run == '' && 'success success success' || 'skipped success skipped' }}"
+      - run: test "${{ needs.windows-test.result }} ${{ needs.windows-build.result }} ${{ needs.windows-through.result }} ${{ needs.windows-keychange.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success' || 'skipped success skipped skipped' }}"

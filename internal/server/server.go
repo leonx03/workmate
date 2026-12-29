@@ -86,6 +86,7 @@ type Server struct {
 	picking     sync.Mutex        // held while a device keeps a folder for some models
 	picked      map[string]picked // the last of those choices, by computer; needs picking
 	choosing    sync.Mutex        // held from the choice of an account until the store has the message; taken after supervising and reports, never before
+	marking     sync.Mutex        // held while a coordinator is told what waits under it; taken after all of these
 	held        []ending          // that wait until an account has room; needs reports
 	stalled     map[string]*stall // the supervisors for which something waits like that; needs mu
 	again       []string          // sessions whose row goes to the pages once more; needs reports
@@ -220,6 +221,11 @@ func New(opt Options) (_ *Server, err error) {
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
+	}
+	for _, x := range st.List() { // and what ended or began while it was not told
+		if x.Role == wire.Coordinator {
+			s.markAsks(x.ID)
+		}
 	}
 	s.knownLimits()
 	if x := last.get(); x.active() {
@@ -512,9 +518,10 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 		return
 	}
 	s.noSupervisor(id, evs)
-	s.push(sse("steps", stepMsg{id, visible(evs)}))
+	s.push(sse("steps", stepMsg{id, s.forPage(id, evs)}))
 	s.pushRow(id)
 	s.updateMoved(evs)
+	s.asksMoved(id, evs)
 }
 
 // visible leaves out what is only for Workmate itself. The page still learns
@@ -571,7 +578,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 			if err != nil || len(evs) == 0 {
 				break
 			}
-			if !send(sse("steps", stepMsg{id, visible(evs)})) {
+			if !send(sse("steps", stepMsg{id, s.forPage(id, evs)})) {
 				return
 			}
 			after = evs[len(evs)-1].Seq
@@ -626,7 +633,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, _ caller) {
 	s.mu.Lock()
 	text := s.partial[id]
 	s.mu.Unlock()
-	reply(w, map[string]any{"events": visible(evs), "first": first, "last": last, "partial": text})
+	reply(w, map[string]any{"events": s.forPage(id, evs), "first": first, "last": last, "partial": text})
 }
 
 func fail(w http.ResponseWriter, err error) {
@@ -1231,11 +1238,12 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		refuse(w, err)
 		return
 	}
-	tell := s.deleted(sum)
+	tell, boss := s.deleted(sum), s.coordinatorOver(sum.ID)
 	if err := s.store.Delete(sum.ID); err != nil {
 		fail(w, err)
 		return
 	}
+	s.markAsks(boss)
 	defer tell()
 	if err := s.added.drop(func(x wire.File) bool { return x.Session == sum.ID }); err != nil {
 		log.Printf("storage: %v", err) // the next start tries again
@@ -1559,6 +1567,9 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			s.stop(l, sum.ID)
 		}
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
+		if sum.Archived { // one that asks is in sight again, now that its computer is there
+			s.markAsks(s.coordinatorOver(sum.ID))
+		}
 	}
 	s.lookLimits(c.id)
 	// After all of them, because this gives work to a supervisor, and
@@ -1665,7 +1676,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked}
 )
 
 // newer reports whether this server does not know a kind of step.
