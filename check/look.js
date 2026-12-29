@@ -1116,6 +1116,14 @@ const appSaid = (p, change, arg) => p.evaluate(([f, arg]) => { const real = wind
 const lessOpus = (x, [path, real]) => { for (const f of x.folders) if (f.path.startsWith(path)) for (const id in f.models) if (f.models[id][real]) f.models[id][real] = 'no' };
 const focusOnTick = (p, name) => tick(p, name).evaluate((e, name) => { if (document.activeElement !== e) throw new Error('the focus left the tick of ' + name) }, name);
 const sendsOld = async (p, on) => { await chooseOld(p); await pressIn(p, 'Only Opus 4.6'); await wentTo(p, sentOld(on === 'window')) };
+// Administrator rights: how it is on the computer of most sessions.
+const admin = (more, app) => d => { Object.assign(d.state.computers[0], {admin: {ready: true, sessions: {}, ...more}}); Object.assign(d.app, app) };
+const HOUR = 60 * MIN, adminRan = {ran: [{session: 's2', command: 'pnputil /add-driver label.inf /install', dir: 'C:\\Users\\me', at: new Date(NOW - 5 * MIN).toISOString()}, {session: 's5', command: 'New-NetFirewallRule -DisplayName "' + 'a rule with a very long name '.repeat(6) + '" -Direction Inbound', dir: 'C:\\', at: new Date(NOW - 50 * MIN).toISOString(), problem: 'the command failed: exit status 1'}], switched: [{at: NOW - 6 * MIN, do: 'on', session: 's2', by: 'phone', minutes: 60}]};
+const adminButton = p => p.getByRole('button', {name: /^Admin is (on|off)/});
+// On a phone the model, the context, the usage and Admin stand on one line.
+const oneLine = async p => { const tops = await p.locator('.who').first().evaluate(e => [...e.children].filter(x => x.offsetWidth).map(x => { const r = x.getBoundingClientRect(); return Math.round(r.top + r.height / 2) })); if (tops.length < 2 || Math.max(...tops) - Math.min(...tops) > 2) throw new Error('not on one line: ' + tops) };
+const askAdmin = async p => { await adminButton(p).click(); await p.locator('.turnon').waitFor(); await oneLine(p) };
+const turnedOn = async (p, text) => { await askAdmin(p); await p.getByRole('button', {name: 'Switch on', exact: true}).click(); await p.locator('.turnon').getByText(text).waitFor() };
 
 // Key changes, with made-up services, keys and vaults.
 const KEYPAGE = 'k/c1/k1', ITEM = 'a'.repeat(26) + '/' + 'b'.repeat(26), KEYLOSES = 'This program may have the only copy of a new key. If you end it, that key is lost for good. Workmate then revokes it at the service as soon as it can, and does nothing with the old key.', KEYROLLED = 'the service gave the old key another value, so the value from before may not work any more', KEYSHUTS = 'Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this.';
@@ -1144,6 +1152,24 @@ const keyNameGone = async p => { if (/website-2025/.test(await p.evaluate(() => 
 // What a session or a service wrote is only text.
 const untrusted = async p => { await p.locator('.key').waitFor(); const bad = await p.evaluate(() => [...document.querySelectorAll('.key img, .key a, .key script')].map(e => e.outerHTML)); if (bad.length) throw new Error('it is no text: ' + bad) };
 const states = {
+  'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
+  'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
+  'admin-on-time': {at: 's/s2', data: admin({sessions: {s2: {until: NOW + HOUR}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until 13:00. Switch it off'}).waitFor(); await oneLine(p) }},
+  'admin-over': {at: 's/s2', data: admin({sessions: {s2: {until: NOW - MIN}}}), act: p => p.getByRole('button', {name: 'Admin is off. Switch it on'}).waitFor()},
+  'admin-ask': {both: true, app: true, at: 's/s2', data: admin(), act: async p => { await askAdmin(p); await p.getByRole('button', {name: '4 hours'}).click(); if (await p.getByRole('button', {name: '4 hours'}).getAttribute('aria-pressed') !== 'true') throw new Error('the time is not chosen') }},
+  'admin-ask-sandbox': {both: true, on: 'phone', at: 's/s1', data: admin(), act: async p => { await askAdmin(p); await p.getByText('the sandbox does not protect the computer').waitFor() }},
+  'admin-ask-low': {on: 'phone', width: 390, height: 400, at: 's/s1', data: admin(), act: async p => { await askAdmin(p); await sendable(p); await p.getByRole('button', {name: 'Switch on', exact: true}).scrollIntoViewIfNeeded(); await sendable(p) }},
+  'admin-ask-own-model': {on: 'phone', at: 's/s5', data: admin(), act: askAdmin},
+  'admin-first': {app: true, at: 's/s2', data: admin({ready: false}), act: async p => { await askAdmin(p); await p.getByText('Windows asks once for permission').waitFor() }},
+  'admin-first-busy': {app: true, at: 's/s2', data: d => { admin({ready: false})(d); d.admins = {says: 'wait'} }, act: p => turnedOn(p, 'Choose Yes in the window of Windows')},
+  'admin-first-no': {both: true, app: true, at: 's/s2', data: d => { admin({ready: false})(d); d.admins = {says: 'in the prompt of Windows somebody chose No'} }, act: p => turnedOn(p, 'It is not on: in the prompt of Windows somebody chose No.')},
+  'admin-first-phone': {both: true, on: 'phone', at: 's/s2', data: admin({ready: false}), act: async p => { await askAdmin(p); await p.getByText('The first time is at the computer').waitFor(); if (await p.getByRole('button', {name: 'Switch on', exact: true}).count()) throw new Error('a phone can do the first time') }},
+  'admin-never': {at: 's/s2', data: admin({never: 'on this computer agents only work in the sandbox, so Admin cannot be on'}), act: askAdmin},
+  'admin-all': {both: true, data: admin({all: {until: NOW + 8 * HOUR}}), act: p => p.locator('#adm').getByText('Admin is on for all').waitFor()},
+  'admin-settings': {both: true, app: true, at: 'settings', data: admin({all: {}, sessions: {s3: {off: true}, s1: {until: NOW + HOUR}}}), act: async p => { await to('Admin for all sessions')(p); const [a, b] = await Promise.all(['Admin for all sessions', 'Off, while it is on for all'].map(x => p.getByText(x, {exact: true}).boundingBox())); if (Math.abs(a.x - b.x) > 1 || b.y < a.y + a.height) throw new Error('a session is not under the switch for all') }},
+  'admin-settings-off': {app: true, at: 'settings', data: admin({ready: false}), act: async p => { await to('Admin for all sessions')(p); await p.getByRole('button', {name: 'Admin for all sessions on desktop'}).click(); await p.locator('.turnon').getByText('Also those in the sandbox').waitFor() }},
+  'admin-settings-far': {on: 'phone', at: 'settings', data: admin({all: {}}), act: to('Admin for all sessions')},
+  'admin-log': {app: true, at: 'settings', data: d => { admin()(d); d.admins = {ran: adminRan} }, act: async p => { await to('Admin for all sessions')(p); await p.getByText('What ran as administrator').click(); await p.getByText('exit status 1').waitFor() }},
   // The first start of an app that can ask: where, the work folder, who does the work, and what is ready then.
   'start-where': {app: true, both: true, data: newHere(), act: first('Where do you want to work?', 'Work here', 'Use my server')},
   'start-where-wrong': {app: true, data: newHere({}, {'/app/home': 'a session uses this computer now and could press this itself; stop it first'}), act: async p => { await press('Work here')(p); await p.getByRole('alert').getByText('A session uses this computer now').waitFor() }},
@@ -4941,7 +4967,7 @@ function rules([touch, old]) {
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
     if (a.closest('.tabs')) return; // halves of one bar
-    const same = ['#side', '#sub', '#threads', '#log', '#updwho', '#tray'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    const same = ['#side', '#sub', '#threads', '#log', '#updwho', '#tray'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .turnon, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
@@ -4962,7 +4988,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, keychanges, bell}) {
+function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -5011,6 +5037,8 @@ function stand({waits, starts, update, here, keeps, fails, fault, older, page, a
     }
     if (at === '/app/update' && !opts?.body) { const x = self.here || here; return x === 'old' ? new Response('not found', {status: 404}) : answer(x || {offer: null, starting: false, work: 0}) }
     if (/^\/(api|app)\/update$/.test(at)) { const q = JSON.parse(opts.body); (window.words ||= []).push([at, q.id, q.do, q.step, q.offer].filter(Boolean).join(':')); return update?.refuses || here?.refuses ? new Response(update?.refuses || here.refuses, {status: 409}) : new Response(null, {status: 204}) }
+    if (at === '/app/admin' && admins?.says) return admins.says === 'wait' ? new Promise(() => {}) : new Response(admins.says, {status: 400});
+    if (at === '/app/admin/log') return answer(admins?.ran || {});
     if (at === '/app/status') return answer(app);
     if (at === '/api/diagnostics') return answer(fleet);
     if (/\/diagnostics$/.test(at)) return answer(report);

@@ -574,6 +574,9 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	}
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
+	if known(old.Mode) != wire.ModeSandbox && known(next.Mode) == wire.ModeSandbox {
+		go a.takeAdmin(wire.AdminWord{Do: wire.AdminNone}, by, true)() // it is off before this line is over
+	}
 	if old.Far != next.Far {
 		a.farChanged(next.Far)
 	}
@@ -1039,6 +1042,8 @@ func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 		return said(a.sharedFiles(session, w, input))
 	case computerTool.Name:
 		return said(a.useComputer(session, w, input))
+	case adminTool.Name:
+		return said(a.runAsAdmin(session, input))
 	case putTool.Name:
 		var q struct{ Reason string }
 		json.Unmarshal(input, &q)
