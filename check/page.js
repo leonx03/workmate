@@ -17,6 +17,16 @@ const choose = async (page, provider, model, effort, account) => {
   await unfold(model);
   await list.locator('details', {hasText: model}).first().getByRole('button', {name: effort, exact: true}).click();
 };
+// The computer here has no keeper and no vault, so nothing of a key change shows, and nobody can
+// begin one. Settings is open, before and after.
+const noKeys = async (name, page, must) => {
+  must(!await page.getByText('Key changes', {exact: true}).count() && !await page.locator('[data-k=keys]').count(), `${name}: without a vault there is no way to a key change`);
+  must(await page.evaluate(async app => { const x = await (await fetch(app ? '/app/status' : '/api/keychanges')).json(); return app ? !x.vaults : !Object.keys(x.computers).length }, name === 'window'), `${name}: without a vault it hears of none`);
+  await page.evaluate(() => go('keys'));
+  await page.getByText('There are none. For a new key Workmate needs a vault').waitFor();
+  must(!await page.getByRole('button', {name: /^Change a key/}).count(), `${name}: also by its address there is nothing to begin`);
+  await page.goBack(); await page.getByRole('heading', {name: 'Settings', exact: true}).waitFor();
+};
 // On a phone the folders, what is in one, and a session are pages after each other.
 const folderOf = (page, name) => page.locator('#list .fo:not(.past)', {hasText: name});
 const inIt = (page, title) => page.locator('#in .row', {hasText: title});
@@ -326,6 +336,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByText(/of [\d.]+ GB is free/).waitFor();
   must(true, 'the phone shows the memory of a computer');
   await shot(p, 'settings');
+  await noKeys('phone', p, must);
   await p.goBack();
   await p.getByRole('button', {name: 'New session', exact: true}).click();
   must(await p.getByRole('button', {name: /^Opus .* · medium · automatic ▾$/}).isVisible(), 'a new session begins with the newest Opus on medium');
@@ -665,6 +676,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window');
   await w.getByRole('button', {name: 'Settings', exact: true}).click();
   await w.getByText('Own rules for a folder').waitFor();
+  await noKeys('window', w, must);
   const card = w.locator('details').filter({hasText: 'direct'}).first();
   await card.locator('summary').first().click();
   await card.getByRole('combobox', {name: 'Claude: Push'}).selectOption({label: 'No'});
