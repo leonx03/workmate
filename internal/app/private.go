@@ -49,14 +49,14 @@ type PrivateStart struct {
 }
 
 var (
-	errPrivateHere  = errors.New("this private thread is open already")
-	errPrivateOver  = errors.New("this private thread is closed")
-	errPrivateBegin = errors.New("this is not how a private thread begins")
-	errPrivateTook  = errors.New("the sandbox of this private thread does not end")
+	errPrivateHere  = errors.New("this thread is open already")
+	errPrivateOver  = errors.New("this thread is closed")
+	errPrivateBegin = errors.New("this is not how such a thread begins")
+	errPrivateTook  = errors.New("the sandbox of this thread does not end")
 
 	errNoFile      = errors.New("this is not a file that can be read")
 	errLinkedFile  = errors.New("this is a link and not a file; choose the file itself")
-	errLargeFile   = errors.New("this file is too large for a private thread")
+	errLargeFile   = errors.New("this file is too large for such a thread")
 	errAnotherFile = errors.New("this file changed since it was chosen")
 )
 

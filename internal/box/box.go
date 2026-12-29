@@ -357,9 +357,9 @@ func (e *Engine) volume(session string) string { return e.name() + "-session-" +
 
 var (
 	// ErrTaken says that Docker already has something under the ID of a new private thread.
-	ErrTaken = errors.New("there is something of a private thread with this ID already")
+	ErrTaken = errors.New("there is something of a thread with this ID already")
 	// ErrNotWhole says that something of a private thread is gone, or that it never began.
-	ErrNotWhole = errors.New("the sandbox of this private thread is not whole, so it does not go on")
+	ErrNotWhole = errors.New("the sandbox of this thread is not whole, so it does not go on")
 	// ErrNotIn says that the chosen files are not in the sandbox. It never says which or why.
 	ErrNotIn = errors.New("the chosen files did not get into the sandbox")
 	// ErrOpen says that a gate has no mark of a private thread.
@@ -474,7 +474,7 @@ func (e *Engine) ForgetPrivate(ctx context.Context, id string) error {
 		return bad
 	}
 	if all, err = e.privates(ctx); err == nil && len(all[id]) > 0 {
-		err = errors.New("something of a private thread is still there")
+		err = errors.New("something of this thread is still there")
 	}
 	return err
 }

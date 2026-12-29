@@ -446,7 +446,7 @@ var silent = log.New(io.Discard, "", 0)
 func (g *Gate) private(w http.ResponseWriter, r *http.Request, own bool) {
 	way, _ := g.OwnWay.(*Way)
 	if !own || way == nil || way.To == nil || way.May == nil || way.Over == nil || g.Private.Model == "" {
-		http.Error(w, "Workmate: a private thread reaches nothing but its own model", http.StatusForbidden)
+		http.Error(w, "Workmate: this thread reaches nothing but its own model", http.StatusForbidden)
 		return
 	}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { g.answer(way, w, r) })
@@ -462,7 +462,7 @@ func (g *Gate) private(w http.ResponseWriter, r *http.Request, own bool) {
 func (g *Gate) answer(way *Way, w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix((&url.URL{Path: g.Private.Path}).EscapedPath(), "/") + "/v1/messages"
 	if r.Method != http.MethodPost || r.URL.EscapedPath() != path || r.URL.RawQuery != "" && r.URL.RawQuery != "beta=true" {
-		http.Error(w, "Workmate: a private thread can only ask its model for an answer", http.StatusForbidden)
+		http.Error(w, "Workmate: this thread can only ask its model for an answer", http.StatusForbidden)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAsk))
@@ -499,8 +499,8 @@ func (g *Gate) answer(way *Way, w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	errAsk   = errors.New("this is not a question that a private thread may ask")
-	errModel = errors.New("a private thread only gets answers of its own model")
+	errAsk   = errors.New("this is not a question that this thread may ask")
+	errModel = errors.New("this thread only gets answers of its own model")
 
 	// What the agent in the sandbox asks for an answer with. What is not here can make a
 	// server fetch something, or load or change a model.

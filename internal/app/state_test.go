@@ -36,6 +36,9 @@ var statePlaces = map[string]string{
 	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
 	"missed": isAgain, // the page knows it from the steps
 	"update": isAgain, // but not while its inside has a message for the session
+
+	"yeses":   isAgain, // on disk; each way asks for its own
+	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker
 }
 
 func TestEveryFieldOfTheAppHasAPlace(t *testing.T) {

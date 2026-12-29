@@ -244,7 +244,7 @@ func TestAPrivateThread(t *testing.T) {
 		t.Errorf("its conversation is %q", x.Talk())
 	}
 	brief, _ := os.ReadFile(readAgent(t, p.here) + ".brief")
-	if !strings.Contains(string(brief), "closed sandbox") || strings.Contains(string(brief), "push tool") || strings.Contains(string(brief), "read_outside") {
+	if hears := strings.Trim(string(brief), "\"\n"); !strings.HasPrefix(hears, "You work in a closed sandbox") || !strings.HasSuffix(hears, "that cannot work here.") || strings.Contains(hears, "read_outside") {
 		t.Errorf("its agent hears %s", brief)
 	}
 

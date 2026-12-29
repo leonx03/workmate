@@ -1378,7 +1378,7 @@ An agent of a newer version can send a field that is not in the list. Then the t
 
 **When something breaks off.** A new thread gets a mark in its own volume once all of it is there. Without that mark it never goes on, and a new thread never takes what is there under its ID. If the start fails, all of it is removed. After a crash, `PrivatesLeft` names each thread of which Docker still has something, and `DropPrivate` removes it: the container and both volumes. `PrivatePlaces` names all that belongs to one thread. A sandbox that a crash left running is taken away before its thread goes on. Without Docker each of these is an error, never "there is nothing".
 
-**It ends** when it is closed, when the app stops, and when the yes to its model goes. Its volumes stay until it is deleted. Workmate does not start the server of a model for it.
+**It ends** when it is closed, when the app stops, and when the yes to its model goes. It is never handed on to another app, as a session is at an update. Its volumes stay until it is deleted. Workmate does not start the server of a model for it.
 
 `go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate.
 
