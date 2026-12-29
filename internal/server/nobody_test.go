@@ -92,11 +92,11 @@ func TestNobodyAnswersALedSession(t *testing.T) {
 		supervised bool
 	}{
 		{"of a coordinator", func(q *quiet) string { return q.begin(q.boss, "", "/w", "c") }, true},
-		{"a manager of a coordinator", func(q *quiet) string { return q.begin(q.boss, wire.Manager, "/w", "c") }, true},
-		{"of a manager of the owner", func(q *quiet) string { return q.begin(q.begin("", wire.Manager, "/w", "c"), "", "/w", "c") }, true},
+		{"a lead of a coordinator", func(q *quiet) string { return q.begin(q.boss, wire.Lead, "/w", "c") }, true},
+		{"of a lead of the owner", func(q *quiet) string { return q.begin(q.begin("", wire.Lead, "/w", "c"), "", "/w", "c") }, true},
 		{"of the owner", func(q *quiet) string { return q.begin("", "", "/w", "c") }, false},
 		{"a coordinator", func(q *quiet) string { return q.boss }, false},
-		{"a manager of the owner", func(q *quiet) string { return q.begin("", wire.Manager, "/w", "c") }, false},
+		{"a lead of the owner", func(q *quiet) string { return q.begin("", wire.Lead, "/w", "c") }, false},
 		{"of the owner, with a message of a coordinator", func(q *quiet) string {
 			id := q.begin("", "", "/w", "c")
 			q.s.store.Append(id, wire.Event{Kind: wire.User, ID: "m", Text: "do", From: q.boss, By: wire.Coordinator})
@@ -165,9 +165,9 @@ func TestNobodyLeadsWhatAPersonWroteIn(t *testing.T) {
 	q.left("after an answer", id, ask, true)
 }
 
-// What Workmate tells a manager by itself is no new work. So one in which a person wrote
+// What Workmate tells a lead by itself is no new work. So one in which a person wrote
 // waits on through all of it, and one in which nobody wrote stays led.
-func TestNobodyLeadsAManagerByAReport(t *testing.T) {
+func TestNobodySupervisesALeadByAReport(t *testing.T) {
 	for what, message := range map[string]func(man, kid string) wire.Event{
 		"a report of its session": func(_, kid string) wire.Event { return wire.Event{From: kid, About: 2} },
 		"a report with failed checks": func(_, kid string) wire.Event {
@@ -183,7 +183,7 @@ func TestNobodyLeadsAManagerByAReport(t *testing.T) {
 	} {
 		for _, wrote := range []bool{true, false} {
 			q := newQuiet(t)
-			man := q.begin(q.boss, wire.Manager, "/w", "c")
+			man := q.begin(q.boss, wire.Lead, "/w", "c")
 			kid := q.begin(man, "", "/w", "c")
 			say := func(ev wire.Event) {
 				t.Helper()
@@ -348,7 +348,7 @@ func TestNobodyLeavesAPersonBehind(t *testing.T) {
 // after the time never counts, however deep the thread is.
 func TestNobodyAnswersUnderACoordinator(t *testing.T) {
 	q := newQuiet(t)
-	man := q.begin(q.boss, wire.Manager, "/w", "c")
+	man := q.begin(q.boss, wire.Lead, "/w", "c")
 	near, deep := q.begin(q.boss, "", "/w", "c"), q.begin(man, "", "/w", "c")
 	seen, unseen := q.asks(deep, "make it"), q.asks(near, "make it")
 	from := q.at
@@ -507,7 +507,7 @@ func TestNobodyRefusesAMerge(t *testing.T) {
 	of := q.begin(other, "", "/w", "c", 7)
 	q.ends(of)
 	x := q.waits(other, 7)
-	man := q.begin(q.boss, wire.Manager, "/w", "c")
+	man := q.begin(q.boss, wire.Lead, "/w", "c")
 	q.happen(man, wire.Event{Kind: wire.Ask, ID: "merge", Tool: "Merge", Text: "me/shop#7"})
 	answers(q.l)
 	q.later(tenMinutes)

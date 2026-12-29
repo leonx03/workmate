@@ -556,7 +556,7 @@ func (s *Server) waitOf(me, x wire.Session) wire.Event {
 		text += "It does not go on before the user lets it. After that you get a message when it has really ended. "
 	}
 	text += "If that takes too long, stop it and give the work to another model."
-	if me.Role == wire.Manager {
+	if me.Role == wire.Lead {
 		text += "\n\n" + taskList(me.Tasks)
 	}
 	return wire.Event{Text: text, From: x.ID, Waits: x.Limit.Seq}

@@ -254,7 +254,7 @@ func (s *Server) landTells(me wire.Session, f wire.Fault) bool {
 }
 
 // tellLandings tells the sessions on a computer how their waits ended: once, and what
-// ended together in one message. A manager that cannot hear it, or that a person
+// ended together in one message. A lead that cannot hear it, or that a person
 // stopped, does nothing more by itself, so then its coordinator hears that. It needs
 // reports.
 func (s *Server) tellLandings(l *link) {

@@ -503,7 +503,7 @@ func TestLookingBackSaysWho(t *testing.T) {
 func TestWhoMayLookBack(t *testing.T) {
 	p := newPast(t, false)
 	p.srv.computers["other"] = &link{id: "other", out: make(chan wire.Command, 256), stop: make(chan struct{})}
-	manager := p.session(wire.Session{Title: "goal", Role: wire.Manager, Account: "c"}, "THE GOAL")
+	lead := p.session(wire.Session{Title: "goal", Role: wire.Lead, Account: "c"}, "THE GOAL")
 	plain := p.session(wire.Session{Title: "plain", Account: "c"}, "A PLAIN ONE")
 	ask := func(pc string, q wire.SupervisorAsk) (int, string) {
 		q.Do, q.From = "back", 1
@@ -518,7 +518,7 @@ func TestWhoMayLookBack(t *testing.T) {
 	for what, x := range map[string]struct {
 		pc, id string
 		code   int
-	}{"a manager": {"pc", manager, 400}, "an ordinary session": {"pc", plain, 403}, "another computer": {"other", p.id, 403}} {
+	}{"a lead": {"pc", lead, 400}, "an ordinary session": {"pc", plain, 403}, "another computer": {"other", p.id, 403}} {
 		if code, got := ask(x.pc, wire.SupervisorAsk{Session: x.id}); code != x.code || strings.Contains(got, "message") || strings.Contains(got, "GOAL") || strings.Contains(got, "PLAIN") {
 			t.Errorf("%s: %d %s", what, code, got)
 		}

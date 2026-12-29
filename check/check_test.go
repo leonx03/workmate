@@ -411,7 +411,7 @@ func TestQuickCheck(t *testing.T) {
 	step("two sessions in one folder do not touch each other's files, and show their pull requests; deleting one keeps work that is nowhere else")
 
 	w.supervisesWithoutNotes(computer)
-	step("in a folder without instructions, skills or memory a coordinator and a manager lead, and each hears once what came out")
+	step("in a folder without instructions, skills or memory a coordinator and a lead give out work, and each hears once what came out")
 
 	w.notes(computer)
 	step("a session proposes a memory; after approval on the phone a new session knows it, and an open one hears of it")
@@ -879,12 +879,12 @@ func (w *world) supervises(computer wire.Computer) {
 
 	w.mergesWhenGreen(boss, answer)
 
-	// A coordinator starts a manager, that one starts a session, and only when that has
+	// A coordinator starts a lead, that one starts a session, and only when that has
 	// ended the coordinator hears of it.
-	chief := begin(wire.Coordinator, `call: start_session {"role":"manager","title":"The shed","task":"call: start_session {\"title\":\"The roof\",\"task\":\"mend the roof\"}"}`)
+	chief := begin(wire.Coordinator, `call: start_session {"role":"lead","title":"The shed","task":"call: start_session {\"title\":\"The roof\",\"task\":\"mend the roof\"}"}`)
 	may := w.waitEvent(chief, wire.Ask, 1)
-	if may.Tool != "Sessions" || !strings.HasPrefix(may.Text, "Start a manager in ") || !strings.Contains(may.Detail, "mend the roof") {
-		w.t.Errorf("the question about a manager: %+v", may)
+	if may.Tool != "Sessions" || !strings.HasPrefix(may.Text, "Start a lead in ") || !strings.Contains(may.Detail, "mend the roof") {
+		w.t.Errorf("the question about a lead: %+v", may)
 	}
 	do(w.phone, "POST", "/api/sessions/"+chief+"/answer", map[string]any{"id": may.ID, "ok": true}, nil)
 	if ev := w.waitEvent(chief, wire.Text, 3); !strings.Contains(ev.Text, "You said: mend the roof") {
@@ -900,11 +900,11 @@ func (w *world) supervises(computer wire.Computer) {
 			roof = s
 		}
 	}
-	if shed.Role != wire.Manager || shed.Parent != chief || roof.Role != "" || roof.Parent != shed.ID {
-		w.t.Errorf("the manager %+v and its session %+v", shed, roof)
+	if shed.Role != wire.Lead || shed.Parent != chief || roof.Role != "" || roof.Parent != shed.ID {
+		w.t.Errorf("the lead %+v and its session %+v", shed, roof)
 	}
 	if n := len(slices.DeleteFunc(w.events(chief), func(ev wire.Event) bool { return ev.Kind != wire.User || ev.From != shed.ID })); n != 1 {
-		w.t.Errorf("the coordinator heard %d times of its manager", n)
+		w.t.Errorf("the coordinator heard %d times of its lead", n)
 	}
 	// It says where that work stands, and the page gets that with the session.
 	w.say(chief, `call: tell_step {"session":"`+shed.ID+`","step":"building"}`)
@@ -921,7 +921,7 @@ func (w *world) supervises(computer wire.Computer) {
 		}
 	}
 
-	keeper := begin(wire.Manager, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)
+	keeper := begin(wire.Lead, `call: keep_tasks {"tasks":[{"text":"Sweep the hall","done":"no dust","state":"done","note":"It is clean."},{"text":"Paint the door of the hall in the colour of the shop","done":"it is blue","state":"busy"},{"text":"Hang the lamp","state":"todo"}]}`)
 	w.waitEvent(keeper, wire.Done, 1)
 	for _, s := range w.state().Sessions {
 		if s.ID == keeper && len(s.Tasks) != 3 {

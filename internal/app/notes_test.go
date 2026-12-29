@@ -177,8 +177,8 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	if text != "go" || !strings.HasPrefix(brief, role) || strings.Count(brief, role) != 1 {
 		t.Errorf("without notes: %q\n%s", text, brief)
 	}
-	for x, says := range map[string]string{"": "", wire.Manager: "You are a manager in Workmate"} {
-		if text, brief := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "manager") {
+	for x, says := range map[string]string{"": "", wire.Lead: "You are a lead in Workmate"} {
+		if text, brief := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "lead") {
 			t.Errorf("a session with the role %q: %q\n%s", x, text, brief)
 		}
 	}
@@ -229,7 +229,7 @@ func TestANewConversationOfACoordinator(t *testing.T) {
 		{"the message begins with it", wire.Coordinator, "/coordinator go", "", []wire.Note{skill}, 1, 1},
 		{"a skill for another model", wire.Coordinator, "go", "", []wire.Note{only}, 0, 1},
 		{"it goes on", wire.Coordinator, "go", "talk", []wire.Note{skill}, 0, 1},
-		{"a manager", wire.Manager, "go", "", []wire.Note{skill}, 0, 1},
+		{"a lead", wire.Lead, "go", "", []wire.Note{skill}, 0, 1},
 	} {
 		list = append([]wire.Note{}, x.list...)
 		job := agent.Job{Account: a.Config().Accounts[0], History: kept}
@@ -247,7 +247,7 @@ func TestANewConversationOfACoordinator(t *testing.T) {
 }
 
 // The text on a role names only tools that come with it. The model of a coordinator
-// sees what each of those is for from the start, and that of a manager its list.
+// sees what each of those is for from the start, and that of a lead its list.
 func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 	has := map[string]bool{}
 	for _, x := range roleTools(wire.Coordinator) {
@@ -268,30 +268,30 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		t.Error("a coordinator cannot say where work stands, or does not hear of it")
 	}
 	clear(has)
-	for _, x := range append(roleTools(wire.Manager), tools...) {
+	for _, x := range append(roleTools(wire.Lead), tools...) {
 		if has[x.Name] = true; x.Always != (x.Name == keeping.Name) {
-			t.Errorf("%s of a manager always shows: %v", x.Name, x.Always)
+			t.Errorf("%s of a lead always shows: %v", x.Name, x.Always)
 		}
 	}
-	names(roleNote(wire.Manager))
+	names(roleNote(wire.Lead))
 	if has["tell_step"] {
-		t.Error("a manager has the tool for where work stands")
+		t.Error("a lead has the tool for where work stands")
 	}
 }
 
-// Only a coordinator can start a manager, and its tool says what does not make one:
+// Only a coordinator can start a lead, and its tool says what does not make one:
 // a model that only names one in the task gets an ordinary session.
 func TestOnlyACoordinatorHasTheRole(t *testing.T) {
-	for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
+	for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false} {
 		for _, x := range roleTools(role) {
 			if x.Name != "start_session" {
 				continue
 			}
 			field, has := x.Input["properties"].(map[string]any)["role"].(map[string]any)
-			if has != want || strings.Contains(x.Description, "Only role makes a manager") != want {
+			if has != want || strings.Contains(x.Description, "Only role makes a lead") != want {
 				t.Errorf("%s: %+v", role, x)
 			}
-			if want && !slices.Equal(field["enum"].([]string), []string{wire.Manager}) {
+			if want && !slices.Equal(field["enum"].([]string), []string{"lead"}) {
 				t.Errorf("the choices: %v", field)
 			}
 		}
@@ -362,7 +362,7 @@ func TestACoordinatorKeeps(t *testing.T) {
 		if text, ok := a.supervise("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
 			t.Errorf("%s: %v %q", x.tool, ok, text)
 		}
-		for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
+		for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false} {
 			has := slices.ContainsFunc(roleTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
 			if has != want || strings.Contains(roleNote(role), x.tool) != want {
 				t.Errorf("%s with the role %s: %v", x.tool, role, has)
@@ -396,7 +396,7 @@ func TestACoordinatorLooksBack(t *testing.T) {
 	has := func(role string) bool {
 		return slices.ContainsFunc(roleTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
 	}
-	if !has(wire.Coordinator) || has(wire.Manager) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Manager), "look_back") {
+	if !has(wire.Coordinator) || has(wire.Lead) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Lead), "look_back") {
 		t.Error("the tool, or the line about it, is not only with a coordinator")
 	}
 }

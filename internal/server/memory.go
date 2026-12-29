@@ -823,7 +823,7 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 	text, n := "The sessions that you started and that are not archived, as they are now. Do not start again what one of them has:\n", 0
 	most -= 200
 	for _, x := range list {
-		if x.Role == wire.Manager && !busy(x) && (len(x.Landings) > 0 || slices.ContainsFunc(s.workOf(x.ID), busy)) {
+		if x.Role == wire.Lead && !busy(x) && (len(x.Landings) > 0 || slices.ContainsFunc(s.workOf(x.ID), busy)) {
 			x.State = waiting
 		}
 		line := "- " + row(me, s.timed(x)) + "\n"

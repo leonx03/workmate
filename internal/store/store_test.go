@@ -583,16 +583,27 @@ func TestWhatWasEndedForAnUpdate(t *testing.T) {
 	}
 }
 
-// What a manager was told by its own sessions is work for who started it, and
+// A session from before the role was called lead has the word manager in its file.
+func TestAStoredLead(t *testing.T) {
+	dir, id := t.TempDir(), NewID()
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(`{"seq":1,"at":1,"kind":"created","text":"T","computer":"pc","folder":"/x","role":"manager","from":"boss"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := open(t, dir).Session(id); err != nil || x.Role != wire.Lead || x.Parent != "boss" {
+		t.Errorf("%+v %v", x, err)
+	}
+}
+
+// What a lead was told by its own sessions is work for who started it, and
 // after a new start of the server too.
-func TestWhoHearsOfAManager(t *testing.T) {
+func TestWhoHearsOfALead(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	under, _, _ := s.Create(wire.Session{Role: wire.Manager, Parent: "boss"}, "go", "")
-	alone, _, _ := s.Create(wire.Session{Role: wire.Manager}, "go", "me")
+	under, _, _ := s.Create(wire.Session{Role: wire.Lead, Parent: "boss"}, "go", "")
+	alone, _, _ := s.Create(wire.Session{Role: wire.Lead}, "go", "me")
 	plain, _, _ := s.Create(wire.Session{Parent: "boss"}, "go", "")
 	for i, x := range []struct {
 		ev                  wire.Event
@@ -1683,7 +1694,7 @@ func TestTheAgentWorksWhileItsTurnWaits(t *testing.T) {
 // What Workmate sends after a limit is no new work.
 func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
 	s := open(t, t.TempDir())
-	boss, _, _ := s.Create(wire.Session{Title: "B", Computer: "pc", Folder: "/x", Role: wire.Manager}, "lead", "me")
+	boss, _, _ := s.Create(wire.Session{Title: "B", Computer: "pc", Folder: "/x", Role: wire.Lead}, "lead", "me")
 	for _, wrote := range []bool{false, true} {
 		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m", Parent: boss}, "one", "me")
 		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})

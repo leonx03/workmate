@@ -156,7 +156,7 @@ func TestTogetherNobodyGetsWhatMayNot(t *testing.T) {
 func TestChoosingAtTheSameTimeEnds(t *testing.T) {
 	n, pc := supervisorNet(t)
 	bosses := []string{}
-	for _, role := range []string{wire.Coordinator, wire.Manager, wire.Coordinator} {
+	for _, role := range []string{wire.Coordinator, wire.Lead, wire.Coordinator} {
 		bosses = append(bosses, n.begin(pc, "/w/a", "auto:claude", "big", role))
 	}
 	done := make(chan bool)
