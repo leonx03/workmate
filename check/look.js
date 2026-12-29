@@ -1178,6 +1178,124 @@ const nowhereOnPage = async p => { if (/a made-up password|a-made-up-/.test(awai
 const keyNameGone = async p => { if (/website-2025/.test(await p.evaluate(() => document.documentElement.outerHTML + JSON.stringify([keys, {...localStorage}])))) throw new Error('the name of a key stays') };
 // What a session or a service wrote is only text.
 const untrusted = async p => { await p.locator('.key').waitFor(); const bad = await p.evaluate(() => [...document.querySelectorAll('.key img, .key a, .key script')].map(e => e.outerHTML)); if (bad.length) throw new Error('it is no text: ' + bad) };
+// ---- Another name for a folder ----
+const rn = (path, on = 'c1') => addr('rn', path, on), pb = path => addr('pb', path), bare = clients => root + '\\clients\\' + clients, front = bare('shop-front');
+const LONGNAME = 'a-folder-with-a-new-name-that-is-really-much-too-long-for-a-phone', PLENTY = {folders: 2, sessions: 14, copies: 3, deleted: 1, instructions: 1, skills: 2, memory: 5, files: 3, starts: 1};
+const nameIn = p => p.getByLabel('Name', {exact: true}), okIn = p => p.locator('main [data-k=ok]');
+// gotName puts what the data says of a folder at another path, as it is once the server knows it. The move is the last one.
+const gotName = (d, from, to, more) => {
+  const esc = s => JSON.stringify(s).slice(1, -1), over = x => JSON.parse(JSON.stringify(x).replaceAll(esc(from) + '\\\\', esc(to) + '\\\\').replaceAll(esc(from) + '"', esc(to) + '"')), name = p => p.replace('D:\\', '').replaceAll('\\', '/');
+  const [one, ...rest] = d.state.computers; d.state.computers = [over(one), ...rest]; d.app.folders = over(d.app.folders); d.app.repos = over(d.app.repos || {});
+  d.state.sessions = d.state.sessions.map(s => s.computer === 'c1' ? over(s) : s); d.inIt = over(d.inIt || inIt);
+  const up = from.replace(/\\[^\\]+$/, ''); d.inIt[up] = d.inIt[up].map(n => up + '\\' + n === from ? to.split('\\').at(-1) : n);
+  d.state.moves = [...d.state.moves || [], {id: 'v1', computer: 'c1', from, to, name: name(from), as: name(to), at: NOW - 5 * MIN, along: {}, ...more}];
+};
+const isNamed = (more, entry) => d => { gotName(d, shop, front, more); d.app.renamed = [{id: 'v1', path: front, name: 'webshop', at: NOW - 5 * MIN, ...entry}] };
+const underWay = (moving, more, ...also) => d => { d.app.moving = {from: shop, to: front, there: false, stays: false, why: '', ...moving}; d.state.moves = [{id: 'v1', computer: 'c1', from: shop, to: front, name: 'work/clients/webshop', as: 'work/clients/shop-front', at: NOW, held: true, along: {}, ...more}]; for (const f of also) f(d) };
+const looksLike = (look, does) => d => { d.move = {look, does} };
+// types gives the folder that name, and waits for the look that belongs to it.
+const types = (name = 'shop-front') => async p => { await nameIn(p).fill(name); await p.waitForFunction(n => window.moved?.at(-1) === 'look ' + n, name); await p.getByText('Looking what goes along').waitFor({state: 'detached'}) };
+const reads = (yes, no = []) => async p => { const t = await p.locator('main').innerText(); for (const x of yes) if (!t.includes(x)) throw new Error('it does not say: ' + x); for (const x of no) if (t.includes(x)) throw new Error('it says: ' + x) };
+const mayPress = async (p, may, text = 'Rename') => { if (await okIn(p).innerText() !== text) throw new Error('the button says ' + await okIn(p).innerText()); if (await okIn(p).isEnabled() !== may) throw new Error(may ? 'the button is off' : 'the button is on') };
+const inTurn = (...all) => async p => { for (const f of all) await f(p) };
+const lose = (...others) => ({along: PLENTY, others});
+const theLaptop = {computer: 'c2', path: shop, sure: true}, more = (...names) => d => { for (const [i, name] of names.entries()) d.state.computers.push({id: 'n' + i, name, os: 'windows', online: i !== 1, seen: NOW - 300 * MIN, looks: true, folders: [], accounts: [], rights: [], seat: {}}) };
+// Each row that can be in the way, in the words of the app and with its way out.
+const WAYS = {
+  place: [{path: root + '\\clients', text: 'The folder that it is in was not found on this computer: ' + root + '\\clients. If its disk is not connected, connect it and try again.'}],
+  work: [{text: 'This is the work folder. Choose another one in Settings first.'}, 'Open Settings'],
+  own: [{path: deep, text: 'Workmate keeps its own data in this folder. Settings says where that is.'}, 'Open Settings'],
+  wide: [{text: 'This folder holds sign-ins of programs, so Workmate does not give it another name.'}],
+  repository: [{path: deep, text: 'This repository finds a part of itself by a whole path in this folder, and that would be another one then. Put that right with git first.'}],
+  fetched: [{path: notes, text: 'It has the name of its repository, and ' + notes + ' gives it to its sessions. Unlink it there first.'}, 'Open notes'],
+  link: [{path: shop + '\\pictures', text: 'This link leads to a place by its whole path, and it would lead nowhere after that. Remove it, or make it again after this.'}],
+  new: [{text: 'There is something with this name already.'}],
+  kept: [{path: notes, text: 'Workmate still has rules for a folder with that name. Unlink it first, or choose another name.'}, 'Open notes'],
+  name: [{folder: 'work/clients/shop-front', text: 'The present name and work/clients/shop-front are in each other, because two linked folders have one name. Choose another name.'}],
+  server: [{text: 'This needs the server, because sessions and instructions are kept there. It cannot be reached now.'}],
+  update: [{text: 'Workmate is being updated. Try it again after that.'}],
+  session: [{id: 's3', text: 'This session is at work in it, or waits for an answer. Stop it, or wait until it is done.'}, 'Stop it', 'Open it'],
+  background: [{id: 's2', text: 'A command of this session still runs in the background. Stop it, or wait until it is done.'}, 'Stop it', 'Open it'],
+  around: [{id: 's5', text: 'This session works in a folder around it, and was told at its start what is closed in it, by the present path. Stop it, or wait until it is done.'}, 'Stop it', 'Open it'],
+  cleaning: [{text: 'Workmate still cleans up after a session in this folder that was deleted. That can take some minutes; try it again after that.'}],
+  far: [{id: 's7', text: 'This session, often one on another computer, runs something on this computer. Nobody knows which folders that reaches. Stop it, or wait until it is done.'}, 'Stop it', 'Open it'],
+  arrival: [{id: 'g1', text: 'A start from GitHub waits there. Finish it, or throw it away first.'}, 'Open it'],
+  sending: [{path: deep, text: 'A repository in it is being fetched from GitHub. Wait until that is done.'}],
+  offer: [{text: 'An update of Workmate is ready, and its command for desktop names this folder. Do that update first, or put it ready again with a command that does not name the folder.'}, 'Open the update'],
+  open: [{text: 'Another program has a file open in it. Nothing changed. Close that program, often an editor or a terminal, and try again.'}],
+  note: [{kind: 'memory', name: 'a-name-that-is-really-very-long-for-a-memory-of-a-shop', folder: 'webshop', text: 'There is another memory a-name-that-is-really-very-long-for-a-memory-of-a-shop for webshop already, from another computer or from before. Make the texts the same, or remove one of them.'}, 'Open it'],
+  start: [{folder: 'work/private/notes', text: 'New sessions begin with something else in work/private/notes already, on another computer or from before. Make that the same first.'}, 'Open notes'],
+};
+const wayOf = what => ({what, ...WAYS[what][0]});
+const renaming = {
+  'rename': {at: rn(shop), app: true, both: true, data: looksLike({along: PLENTY}), act: inTurn(types(), reads(['Will be ' + front, 'Sessions, also archived ones', 'Memory', 'Rules and accounts stay the same'], ['Move', 'undefined']), p => mayPress(p, true))},
+  'rename-first': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY, inWay: [{what: 'new', text: 'It has that name already.'}]}), act: async p => { await p.getByText('Goes along').waitFor(); await reads([], ['in the way', 'has that name'])(p); await mayPress(p, false); if (!await nameIn(p).evaluate(e => e === document.activeElement)) throw new Error('the name does not have the focus') }},
+  'rename-little': {at: rn(root + '\\school'), on: 'window', act: inTurn(types('lessons'), reads(['All files in it.']), p => mayPress(p, true))},
+  'rename-looking': {at: rn(shop), on: 'window', data: looksLike('wait'), act: async p => { await p.getByText('Looking what goes along').waitFor(); await nameIn(p).fill('shop-front'); await mayPress(p, false) }},
+  'rename-bad-name': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY}), act: async p => { await p.getByText('Goes along').waitFor(); await nameIn(p).fill('shop?'); await p.getByText('A name cannot have').waitFor(); await mayPress(p, false) }},
+  'rename-no-look': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY, unseen: ['sessions']}), act: inTurn(types(), reads(['could not look everywhere in time']), p => mayPress(p, false))},
+  'rename-unseen': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY, unseen: ['files', 'open', 'update'], long: 12, again: 3, where: shop + '\\node_modules\\@demo\\shared', closes: [shop, deep]}), act: inTurn(types(), reads(['install the packages in ' + shop + ' again', '12 files get a path', 'open for one repository', 'no time to look at every file']), p => mayPress(p, true))},
+  'rename-long-name': {at: rn(deep), app: true, both: true, data: looksLike({along: PLENTY, others: [{computer: 'n0', path: deep, sure: true}], inWay: [wayOf('own')]}), act: inTurn(p => p.evaluate(() => { const s = structuredClone(state); s.computers.push({id: 'n0', name: 'a-computer-with-a-name-that-is-really-much-too-long', online: true, folders: [], accounts: [], rights: []}); window.stateNow = s; on.state(s) }), types(LONGNAME), p => mayPress(p, false))},
+  ...Object.fromEntries(Object.entries(WAYS).map(([what, [, ...out]]) => ['rename-way-' + what, {at: rn(shop), on: 'window', data: d => {
+    looksLike({along: {sessions: 4}, inWay: [wayOf(what)]})(d); if (what === 'offer') d.here = {offer: {id: 'u1', at: NOW, version: '1234567890'}, starting: false, work: 0};
+  }, act: async p => {
+    await types()(p); await reads(['This is in the way', wayOf(what).text], ['undefined'])(p); await mayPress(p, what === 'open', what === 'open' ? 'Try again' : 'Rename');
+    for (const b of out) await p.locator('main .lost').getByRole('button', {name: b, exact: true}).waitFor();
+    if (what !== 'open') await p.locator('main .lost').getByRole('button', {name: 'Look again'}).waitFor();
+  }}])),
+  'rename-ways': {at: rn(shop), app: true, both: true, data: looksLike({along: PLENTY, inWay: ['session', 'background', 'far', 'arrival', 'sending', 'link', 'note', 'start', 'open', 'server'].map(wayOf)}), act: inTurn(types(), reads(['These are in the way']), p => mayPress(p, false))},
+  // Stopping it goes by the page of that session or from here, and then the page looks again by itself.
+  'rename-stops': {at: rn(shop), on: 'window', data: looksLike({along: {sessions: 4}, inWay: [wayOf('session')]}), act: async p => {
+    await types()(p); await p.getByRole('button', {name: 'Stop it'}).click(); await p.waitForFunction(() => window.moved.includes('stop s3'));
+    await p.evaluate(() => { window.moveNow = {look: {along: {sessions: 4}}}; const s = structuredClone(state); s.sessions.find(s => s.id === 's3').state = 'idle'; window.stateNow = s; on.state(s) });
+    await p.getByText('This is in the way').waitFor({state: 'detached'}); await mayPress(p, true);
+  }},
+  'rename-loses': {at: rn(shop), app: true, both: true, data: d => { twice(d); looksLike(lose(theLaptop))(d) }, act: inTurn(types(), reads(['laptop has this folder too, and loses this:', 'Instructions, 2 skills, 5 memories, 3 shared files and what new sessions begin with.', 'No file on laptop is touched or deleted.', 'gives it back']), to('laptop has this folder'))},
+  'rename-loses-three': {at: rn(shop), app: true, data: d => { twice(d); more('attic', 'boat')(d); looksLike(lose(theLaptop, {computer: 'n0', path: shop, sure: true}, {computer: 'n1', path: shop, off: true}))(d) }, act: inTurn(types(), reads(['attic have this folder too, and lose this:', 'boat can have this folder too. It is not reachable now']), to('have this folder too, and'))},
+  'rename-loses-off': {at: rn(shop), on: 'window', data: looksLike(lose({computer: 'c2', path: shop, off: true})), act: inTurn(types(), reads(['laptop can have this folder too. It is not reachable now, so Workmate cannot look.', 'If so, this goes away there']), to('laptop can have'))},
+  'rename-loses-here': {at: rn(shop), on: 'window', data: looksLike(lose({computer: 'c1', path: 'E:\\clients\\webshop', sure: true})), act: inTurn(types(), reads(['E:\\clients\\webshop has this folder too, and loses this:']), to('has this folder too'))},
+  'rename-joins': {at: rn(shop), on: 'window', data: d => { twice(d); looksLike({along: PLENTY, joins: {instructions: 1, memory: 1}, joined: [{computer: 'c2', path: front, sure: true}]})(d) }, act: inTurn(types(), reads(['laptop has a folder with that name', 'instructions and 1 memory']), to('laptop has a folder'))},
+  'rename-alone': {app: true, at: rn(shop), both: true, data: onlyHere(looksLike({along: PLENTY})), act: async p => { await types()(p); await mayPress(p, true); await noServer(p) }},
+  'rename-busy': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY}, 'wait'), act: async p => { await types()(p); await okIn(p).click(); await p.waitForFunction(() => window.moved.at(-1) === 'do shop-front'); await mayPress(p, false, 'Renaming…') }},
+  'rename-open': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY}, {inWay: [wayOf('open')]}), act: async p => { await types()(p); await okIn(p).click(); await p.getByText('Another program has a file open').waitFor(); await mayPress(p, true, 'Try again') }},
+  'rename-refused': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY}, 'another folder gets another name now; try it again after that'), act: async p => { await types()(p); await okIn(p).click(); await p.getByText('Another folder gets another name now; try it again after that.').waitFor() }},
+  // The whole way: the page of the folder comes back at its new address, with the way back, and "Leave it here" ends that.
+  'rename-done': {at: rn(shop), app: true, both: true, data: d => { looksLike({along: PLENTY}, {id: 'v1', done: true, to: front, again: 3, where: shop + '\\node_modules\\a', mends: [deep]})(d); const x = clone(d); isNamed()(x); d.move.after = {app: {folders: x.app.folders, renamed: x.app.renamed}, inIt: x.inIt, state: x.state} }, act: async p => {
+    await types()(p); await okIn(p).click(); await p.getByText('webshop is now called shop-front.').waitFor(); await reads(['Install the packages in ' + front + ' again', 'Git does not know every copy', 'Put it back', 'Leave it here'], ['Not found'])(p);
+    await p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(front));
+  }},
+  'rename-left': {at: at(front), on: 'window', data: isNamed(), act: async p => { await p.getByRole('button', {name: 'Leave it here'}).click(); await p.getByText('is now called').waitFor({state: 'detached'}); if (await p.evaluate(() => window.moved.join()) !== 'leave v1') throw new Error('not left') }},
+  'rename-done-alone': {app: true, at: at(front), data: onlyHere(isNamed()), act: async p => { await p.getByText('webshop is now called shop-front.').waitFor(); await noServer(p) }},
+  'rename-back': {at: pb(front), app: true, both: true, data: d => { isNamed()(d); looksLike({path: front, to: shop, along: PLENTY, stays: [{kind: 'instructions', folder: 'work/clients/shop-front'}, {kind: 'memory', name: 'prices', folder: 'work/clients/shop-front'}, {kind: 'start', folder: 'work/clients/shop-front'}]})(d) }, act: async p => { await p.getByText('Stays under shop-front').waitFor(); await reads(['gets its old name back: ' + shop, 'Memory: prices'])(p); await mayPress(p, true, 'Put it back') }},
+  'rename-back-taken': {at: pb(front), on: 'window', data: d => { isNamed()(d); looksLike({path: front, along: {}, inWay: [{what: 'new', path: shop, text: 'There is something else at its old place now: ' + shop + '. Give that another name first.'}]})(d) }, act: async p => { await p.getByRole('button', {name: 'Rename that one'}).waitFor(); await mayPress(p, false, 'Put it back') }},
+  'rename-back-over': {at: pb(front), on: 'window', data: d => { isNamed()(d); d.app.renamed = [] }, act: async p => { await p.getByText('This name cannot be put back any more.').waitFor(); if (await okIn(p).count()) throw new Error('there is a button') }},
+  'rename-goes': {at: at(shop), on: 'window', data: underWay(), act: async p => { await p.getByText('Renaming webshop to shop-front…').waitFor(); await reads(['New sessions'], ['Put it back'])(p) }},
+  'rename-waits': {at: at(shop), app: true, both: true, data: underWay({there: true, why: 'It waits for the server: the server cannot be reached'}), act: async p => { await p.getByText('Waits for the server').waitFor(); await reads(['webshop is called shop-front now.', 'The server cannot be reached.'])(p) }},
+  'rename-stays': {at: at(shop), on: 'window', data: underWay({stays: true, why: 'It waits for the server: the server cannot be reached'}), act: async p => { await p.getByText('webshop keeps its name.').waitFor() }},
+  'rename-halfway': {at: at(shop), app: true, both: true, data: underWay({why: 'access is denied: ' + deep}), act: async p => { await p.getByText('This rename stopped halfway').waitFor() }},
+  'rename-waits-alone': {app: true, at: at(shop), data: onlyHere(underWay({there: true, why: 'It waits for the server.'})), act: async p => { await p.getByText('Almost done').waitFor(); await noServer(p) }},
+  // On a phone, or at another computer.
+  'rename-phone': {at: at(shop), on: 'phone', both: true, act: async p => { await p.getByText('You rename a folder in the Workmate window on desktop.').waitFor(); if (await p.getByRole('button', {name: 'Rename', exact: true}).count()) throw new Error('there is a button') }},
+  'rename-phone-address': {at: rn(shop), on: 'phone', act: p => p.getByText('You rename a folder in the Workmate window on desktop.').waitFor()},
+  'rename-phone-goes': {at: at(shop), on: 'phone', data: underWay(), act: p => p.getByText('webshop on desktop gets the name shop-front now').waitFor()},
+  'rename-phone-stopped': {at: at(shop), on: 'phone', both: true, data: d => { underWay()(d); Object.assign(d.state.computers[0], {online: false, seen: NOW - 20 * MIN}) }, act: async p => { await p.getByText('desktop stopped while it renamed this folder').waitFor(); await reads(['Until then nothing can begin in it.', 'under Linked devices'])(p) }},
+  'rename-held-elsewhere': {at: addr('f', shop, 'c2'), both: true, data: d => { twice(d); underWay()(d); d.app.moving = null }, act: async p => { await p.getByText('webshop on desktop gets the name shop-front now').waitFor(); await reads(['This folder has the same name', 'If desktop does not come back, remove it'])(p) }},
+  'rename-elsewhere': {at: addr('f', shop, 'c2'), both: true, data: d => { twice(d); isNamed({along: PLENTY, others: [theLaptop]})(d) }, act: async p => { await p.getByText('desktop renamed this folder to shop-front on').waitFor(); await reads(['This went along: instructions, 2 skills', 'No file here was touched.'])(p) }},
+  'rename-elsewhere-closed': {at: addr('f', shop, 'c2'), data: d => { twice(d); isNamed({along: PLENTY, others: [theLaptop]})(d) }, act: async p => { await p.getByRole('button', {name: 'Close'}).click(); await p.getByText('renamed this folder').waitFor({state: 'detached'}); await p.reload(); await p.getByText('New sessions').first().waitFor(); if (await p.getByText('renamed this folder').count()) throw new Error('it is back') }},
+  'rename-elsewhere-back': {at: addr('f', shop, 'c2'), data: d => { twice(d); const m = {computer: 'c1', along: PLENTY, others: [theLaptop]}; d.state.moves = [{...m, id: 'v1', from: shop, to: front, name: 'work/clients/webshop', as: 'work/clients/shop-front', at: NOW - 9 * MIN}, {...m, id: 'v2', back: 'v1', from: front, to: shop, name: 'work/clients/shop-front', as: 'work/clients/webshop', at: NOW - 5 * MIN, others: []}] }, act: async p => { await p.getByText('New sessions').first().waitFor(); await calm(p); await reads([], ['renamed this folder'])(p) }},
+  // Old addresses, a card, and a text that was not sent.
+  'rename-old-address': {at: at(shop), data: isNamed(), act: async p => { await p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(front)); await reads(['Settings of shop-front'])(p) }},
+  'rename-old-place-taken': {at: at(shop), data: d => { isNamed()(d); d.inIt[root + '\\clients'].push('webshop') }, act: async p => { await p.waitForFunction(() => disk.size > 0); await calm(p); if (await p.evaluate(() => whereIn(view).path) !== shop) throw new Error('the new folder there cannot be opened') }},
+  'rename-old-card': {at: 's/s2', talk: [['user', {text: 'Show the prices'}], ['shared', {id: 'f0', text: 'prices.html', folder: 'work/clients/webshop', at: NOW - 60 * MIN}], ['text', {text: 'Here they are.'}], ['done', {ms: 4000}]], data: d => { isNamed()(d); d.state.files = [{id: 'f1', name: 'prices.html', folder: 'work/clients/shop-front', size: 81234, at: NOW - 60 * MIN, by: 'desktop', session: 's2'}] }, act: async p => { await p.locator('#log .file').getByRole('button', {name: 'Open'}).waitFor() }},
+  // Somebody writes to a coordinator that did not begin yet, and the folder gets another name on its computer.
+  'rename-draft': {at: addr('c', root + '\\school'), act: async p => {
+    const box = p.getByLabel('Message', {exact: true}); await box.fill('Look at the lessons of spring'); const to = root + '\\lessons';
+    const d = clone(full); d.inIt = clone(inIt); gotName(d, root + '\\school', to); await p.evaluate(s => { window.stateNow = s; on.state(s) }, d.state);
+    await p.waitForFunction(want => location.hash === '#' + want, 'c/c1/' + encodeURIComponent(to)); if (await box.inputValue() !== 'Look at the lessons of spring') throw new Error('the text is lost');
+    if (await p.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('draft/c/') && k.includes('school')))) throw new Error('the text is at the old place too');
+  }},
+};
+
 const states = {
   'admin-off': {both: true, at: 's/s2', data: admin(), act: async p => { await adminButton(p).waitFor(); await oneLine(p) }},
   'admin-on': {both: true, at: 's/s2', data: admin({sessions: {s2: {by: 'phone'}}}), act: async p => { await p.getByRole('button', {name: 'Admin is on until somebody switches it off. Switch it off'}).waitFor(); await oneLine(p) }},
@@ -4295,6 +4413,7 @@ const states = {
   'folder-create-git-skipped-long': {at: at(notes), on: 'window', width: 390, height: 1400, data: wants({...branch, skipped: longFilters}), act: creates(['This folder names a program'])},
   'folder-delete-narrow': {at: at(shop), on: 'window', width: 420, data: d => { d.contents = {...lots, busy: ['s3']} }, act: bin('What goes away')},
   'folder-delete-may-not': {at: at(shop), on: 'window', data: d => { d.contents = {why: 'this folder holds sign-ins or more than work, so Workmate does not delete it'} }, act: bin('holds sign-ins')},
+  ...renaming,
   'folder-unlink': {at: at('E:\\loose\\an-old-test-folder'), on: 'window', data: d => { d.app.folders.push({...d.app.folders[2], path: 'E:\\loose\\an-old-test-folder'}); d.state.computers[0].rights = d.app.folders; d.contents = {loose: true, files: 3, bytes: 900} }, act: bin('Deleting takes away')},
   'folder-usual': {at: at(root)},
   'folder-follows': {at: at(deep), data: starts(own)},
@@ -5198,7 +5317,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell}) {
+function stand({waits, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -5313,6 +5432,19 @@ function stand({waits, replies = true, starts, update, here, keeps, fails, fault
     if (at === '/app/folder/publish') return goes === 'wait' ? new Promise(() => {}) : typeof goes === 'string' ? new Response(goes, {status: 400}) : answer({...goes, ...(/into=/.test(url) && {into: new URL(url, location).searchParams.get('into')})});
     if (at === '/app/folder/link') return fit ? answer({fit}) : new Response('GitHub cannot be reached now. Nothing changed.', {status: 400});
     if (at === '/app/folder/contents') return contents === 'busy' ? new Promise(() => {}) : answer({path: new URL(url, location).searchParams.get('path'), ...contents});
+    // Another name for a folder. look and does are what the app finds and answers: an object, a text that
+    // says no, or wait. What was asked stands in moved.
+    if (at === '/app/folder/move') {
+      const q = opts?.method === 'POST' && JSON.parse(opts.body), u = new URL(url, location).searchParams, now = window.moveNow ?? move ?? {}, says = q ? now.does : now.look, back = q ? q.back : u.get('back');
+      const path = q ? q.path : u.get('path'), name = q ? q.name : u.get('name'); (window.moved ||= []).push([q ? 'do' : 'look', back ? 'back ' + back : name || ''].join(' ').trim());
+      if (says === 'wait') return new Promise(() => {});
+      if (typeof says === 'string') return new Response(says, {status: 409});
+      const got = {path, ...name && {to: path.replace(/[^\\]+$/, name)}, along: {}, ...says}, no = q && !got.id;
+      if (q && !no && move.after) { Object.assign(app, move.after.app); Object.assign(inIt, move.after.inIt); window.stateNow = move.after.state; setTimeout(() => on.state(move.after.state), 50) }
+      return new Response(JSON.stringify(got), {status: no ? 409 : 200, headers: {'Content-Type': 'application/json'}});
+    }
+    if (at === '/app/folder/move/leave') { (window.moved ||= []).push('leave ' + JSON.parse(opts.body).id); app.renamed = []; return new Response(null, {status: 204}) }
+    if (/\/stop$/.test(at)) { (window.moved ||= []).push('stop ' + at.split('/')[3]); return new Response(null, {status: 204}) }
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
     if (at === '/app/desk/clicks') { if (opts?.method === 'DELETE') { app.clicks = []; return new Response(null, {status: 204}) } return app.clicks === 'wait' ? new Promise(() => {}) : app.clicks === 'bad' ? new Response('no', {status: 500}) : answer(app.clicks || []) }
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
