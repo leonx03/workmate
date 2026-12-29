@@ -377,9 +377,9 @@ func TestAPrivateSessionIsNotFoundByItsTitle(t *testing.T) {
 	p := newShelf(t, false)
 	id := p.put(wire.Session{Title: "Plum cart", Own: true}, ended)
 	got := p.finds(p.id, "")
-	with(t, "without a search", got, "(1):\n", id+` "(private)"`)
+	with(t, "without a search", got, "(1):\n", id+` "(on a local model)"`)
 	lacks(t, "without a search", got, "Plum")
-	for _, search := range []string{"plum", "cart", "private", "(private)", "p"} {
+	for _, search := range []string{"plum", "cart", "local", "(on a local model)", "p"} {
 		if got := p.finds(p.id, search); got != "No archived session in reach has that in its title." {
 			t.Errorf("%s: %q", search, got)
 		}
@@ -484,7 +484,7 @@ func TestASupervisorAsksBeforeItGoesOverAWall(t *testing.T) {
 	private := n.begin(pc, "/w/a", "o", "qwen", "")
 	n.finish(private, "the secret")
 	look, _ := n.ask(wire.SupervisorAsk{Session: boss, Do: "look"})
-	if !strings.Contains(look.Text, private+` "(private)"`) {
+	if !strings.Contains(look.Text, private+` "(on a local model)"`) {
 		t.Errorf("%s", look.Text)
 	}
 	if got, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "read", To: private}); err == "" {
@@ -496,7 +496,7 @@ func TestASupervisorAsksBeforeItGoesOverAWall(t *testing.T) {
 		t.Errorf("%+v", ev)
 	}
 	own := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
-	if got, _ := n.ask(wire.SupervisorAsk{Session: own, Do: "start", Account: "Seat", Model: "big", Text: "x"}); !strings.Contains(got.Ask, "private") || !got.Tells || got.Leaves {
+	if got, _ := n.ask(wire.SupervisorAsk{Session: own, Do: "start", Account: "Seat", Model: "big", Text: "x"}); !strings.Contains(got.Ask, "on a local model") || !got.Tells || got.Leaves {
 		t.Errorf("from an own model to an outside one: %+v", got)
 	}
 	if got, err := n.ask(wire.SupervisorAsk{Session: own, Do: "read", To: private}); !strings.Contains(got.Text, "another secret") {
@@ -1034,7 +1034,7 @@ func TestAReportToACoordinatorIsShort(t *testing.T) {
 	if got := hear(wire.Coordinator, "", "", end); !strings.HasSuffix(got, "\n\n(It said nothing.)") {
 		t.Errorf("one without a word: %q", got)
 	}
-	if got := hear(wire.Coordinator, "home", "qwen", says("a secret"), says("another"), end); strings.Contains(got, "secret") || strings.Contains(got, "another") || strings.Contains(got, rest) || !strings.Contains(got, "stays private") {
+	if got := hear(wire.Coordinator, "home", "qwen", says("a secret"), says("another"), end); strings.Contains(got, "secret") || strings.Contains(got, "another") || strings.Contains(got, rest) || !strings.Contains(got, "does not come here") {
 		t.Errorf("a private one: %q", got)
 	}
 	big := strings.Repeat("b", 5000)
@@ -1278,7 +1278,7 @@ func TestACoordinatorStartsALead(t *testing.T) {
 	}
 	// A private coordinator tells an outside model something.
 	own := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
-	if got, _ := n.ask(wire.SupervisorAsk{Session: own, Do: "manage", Account: "Seat", Model: "big", Text: "x"}); !got.StartsLead || !got.Tells || !strings.Contains(got.Ask, "This session is private") {
+	if got, _ := n.ask(wire.SupervisorAsk{Session: own, Do: "manage", Account: "Seat", Model: "big", Text: "x"}); !got.StartsLead || !got.Tells || !strings.Contains(got.Ask, "This session is on a local model") {
 		t.Errorf("%+v", got)
 	}
 	// Only a coordinator does it, and never by way of an ordinary session.
@@ -2639,7 +2639,7 @@ func TestAFaultWhileTheCoordinatorMoves(t *testing.T) {
 	if len(got) != 1 || got[0].Own || got[0].Account != "c" {
 		t.Fatalf("%+v", got)
 	}
-	if strings.Contains(got[0].Text, "secret") || !strings.Contains(got[0].Text, "(private)") || !strings.Contains(got[0].Text, "checks failed") {
+	if strings.Contains(got[0].Text, "secret") || !strings.Contains(got[0].Text, "(on a local model)") || !strings.Contains(got[0].Text, "checks failed") {
 		t.Errorf("the outside model gets: %s", got[0].Text)
 	}
 }

@@ -1869,9 +1869,10 @@ func TestAStepNamesNothingPrivate(t *testing.T) {
 	for _, x := range []struct {
 		tool, text, want string
 	}{
-		{wire.PrivateFile, "SECRET.txt", "Private file: a file from a private session"},
-		{wire.PrivateFile, wire.PrivateText("one"), "Private file: a file from a private session, private-one"},
-		{"Sessions", other, "Sessions: a message to another session, and which one stays private"},
+		{wire.PrivateFile, "SECRET.txt", "Private file: a file from a session on a local model"},
+		{wire.PrivateFile, wire.PrivateText("one"), "Private file: a file from a session on a local model, private-one"},
+		{wire.PrivateFile, "a file from a private session, private-one", "Private file: a file from a session on a local model, private-one"}, // from before these words
+		{"Sessions", other, "Sessions: a message to another session, and which one is not told"},
 		{"Sessions", "Send a message to the session named \"the shop\"", "Sessions: Send a message to the session named \"the shop\""},
 	} {
 		ask := wire.Event{Kind: wire.Ask, ID: "q", Tool: x.tool, Text: x.text, Detail: "file: SECRET.txt"}
@@ -1886,6 +1887,10 @@ func TestAStepNamesNothingPrivate(t *testing.T) {
 		if got, _ := s.LeftOut(id, 0); len(got) != 1 || got[0].Step != x.want {
 			t.Errorf("%s, left out: %+v", x.want, got)
 		}
+	}
+	old, now := wire.Event{Tool: wire.PrivateFile, Text: "a file from a private session, private-one"}, wire.Event{Tool: wire.PrivateFile, Text: wire.PrivateText("one")}
+	if sameStep(old) != sameStep(now) {
+		t.Error("a question from before these words is another one")
 	}
 	if got := stepOf(wire.Event{Tool: "Sessions", Text: other}, true); !strings.Contains(got, "SECRET") {
 		t.Errorf("an own model: %q", got)

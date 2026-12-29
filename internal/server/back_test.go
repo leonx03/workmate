@@ -464,7 +464,7 @@ func TestLookingBackSaysWho(t *testing.T) {
 	report := func(from, text string) wire.Event {
 		return wire.Event{Kind: wire.User, From: from, About: 2, By: "Workmate", Text: text, Account: "c"}
 	}
-	p.add(report(home, "(private) ended"), report(gone, "old ended"),
+	p.add(report(home, "(on a local model) ended"), report(gone, "old ended"),
 		wire.Event{Kind: wire.User, From: home, Faults: []wire.Fault{{Repo: "o/r", Number: 1}}, By: "Workmate", Text: "Checks failed"},
 		wire.Event{Kind: wire.User, Cut: wire.CutUpdate, By: "phone", Text: "Go on"},
 		wire.Event{Kind: wire.Text, Tool: wire.Self, Text: "by itself"},
@@ -473,7 +473,7 @@ func TestLookingBackSaysWho(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := p.back(wire.SupervisorAsk{From: 1})
-	for _, want := range []string{", the session " + home + " (private):\n> (private) ended\n", ", a session that is gone:\n> old ended\n", ", Workmate:\n> Checks failed\n", ", Workmate:\n> Go on\n",
+	for _, want := range []string{", the session " + home + " (on a local model):\n> (on a local model) ended\n", ", a session that is gone:\n> old ended\n", ", Workmate:\n> Checks failed\n", ", Workmate:\n> Go on\n",
 		", Workmate:\nby itself\n", ", Workmate: make the sandbox\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("without %q:\n%s", want, got)
@@ -491,7 +491,7 @@ func TestLookingBackSaysWho(t *testing.T) {
 	}
 	p.add(user("and outside again"))
 	got = p.back(wire.SupervisorAsk{From: 1})
-	if strings.Contains(got, "SECRET") || !strings.Contains(got, "now at home") || !strings.Contains(got, "written for an own model") || !strings.Contains(got, "you used start_session: \n") {
+	if strings.Contains(got, "SECRET") || !strings.Contains(got, "now at home") || !strings.Contains(got, "written for a local model") || !strings.Contains(got, "you used start_session: \n") {
 		t.Errorf("after it moved to an outside model:\n%s", got)
 	}
 	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {

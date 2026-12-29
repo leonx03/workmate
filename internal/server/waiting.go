@@ -18,7 +18,7 @@ import (
 // ended, so that this stays there. It holds no words of that session.
 
 // waitingAsk is one of them. Way goes from the session right under the coordinator to the
-// one that asks. Of a private session there is only that it waits.
+// one that asks. Of a session on a local model there is only that it waits.
 type waitingAsk struct {
 	Session string     `json:"session"`
 	Way     []string   `json:"way"`
@@ -152,7 +152,7 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 }
 
 // forPage is what a page gets of the steps of a session. A mark gets the words of its
-// question, or only that it was private. How a private one ended is not told either. Of a
+// question, or only that it was on a local model. How such a one ended is not told either. Of a
 // coordinator it also gets with which message a turn begins, and no more of that than the ID.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	begins := func(ev wire.Event) bool {
