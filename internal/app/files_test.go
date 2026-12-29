@@ -383,7 +383,13 @@ func (x *twoApps) files(dir string) map[string]string {
 			return err
 		}
 		text := []byte("a folder")
-		if !d.IsDir() {
+		if linked(is.Mode()) { // each kind of link, also a junction
+			to, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			text = []byte("a link to " + to)
+		} else if !d.IsDir() {
 			if text, err = os.ReadFile(p); err != nil {
 				return err
 			}

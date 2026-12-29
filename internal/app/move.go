@@ -72,7 +72,9 @@ const (
 	wayWide    = "wide"       // it holds sign-ins, or the new place would
 	wayRepo    = "repository" // it is a part of one
 	wayFetched = "fetched"    // it is there for the folder around it
+	wayLink    = "link"       // it does not lead by itself to where it is, or something about it would lead elsewhere after that
 	wayNew     = "new"        // the new name or place cannot be
+	wayKept    = "kept"       // Workmate still has something under the new name, also if nothing is on the disk there
 	wayServer  = "server"     // that is away, older, or says no
 	wayBehind  = "background" // a session is not at work, and something that it started still runs
 	wayAround  = "around"     // a session is at work around it, and was told by the old path what is closed
@@ -82,14 +84,14 @@ const (
 	wayOpen    = "open"       // another program has a file open in it
 )
 
-var wayOrder = []string{wayPlace, wayRoot, wayOwn, wayWide, wayRepo, wayFetched, wayNew, wire.WayName, wayServer, wire.WayUpdate, wire.WaySession, wayBehind, wayAround, wayCleans,
+var wayOrder = []string{wayPlace, wayRoot, wayOwn, wayWide, wayRepo, wayFetched, wayLink, wayNew, wayKept, wire.WayName, wayServer, wire.WayUpdate, wire.WaySession, wayBehind, wayAround, wayCleans,
 	wire.WayFar, wire.WayArrival, waySending, wayOffer, wayOpen, wire.WayNote, wire.WayStart}
 
 // Where it looks.
 const (
 	seenPlace    = "place"
 	seenSessions = "sessions"
-	seenFiles    = "files"  // how long their paths get
+	seenFiles    = "files"  // how long their paths get, and where links in it lead
 	seenOpen     = "open"   // whether another program has one open
 	seenServer   = "server" // also what other computers lose
 	seenOffer    = "update"
@@ -136,6 +138,8 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 		list := a.staysPut(path)
 		if err != nil {
 			list = append(list, hurdle(wayNew, err.Error()))
+		} else if kept := a.keptAt(path, to); len(kept) > 0 {
+			to, list = "", append(list, kept...)
 		}
 		return func() { out.To = to; add(list)() }
 	})
@@ -177,8 +181,9 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 		if to != "" {
 			look(seenFiles, func() func() {
 				<-free
-				n, all := longer(soon, path, to)
+				n, links, all := filesIn(soon, path, to)
 				return func() {
+					add(links)()
 					if out.Long = n; !all {
 						out.Unseen = append(out.Unseen, seenFiles)
 					}
@@ -226,18 +231,14 @@ func (a *App) staysPut(path string) (out []Hurdle) {
 	for _, f := range cfg.Folders {
 		if f.Root && f.Path == path {
 			add(wayRoot, f.Path, "This is your work folder. Choose another one in Settings first.")
-		} else if f.Root && within(path, f.Path) {
+		} else if f.Root && leadsIn(path, f.Path) {
 			add(wayRoot, f.Path, "It holds your work folder: "+f.Path+". Choose another one in Settings first.")
+		} else if !within(path, f.Path) && leadsIn(path, f.Path) {
+			add(wayLink, f.Path, "This linked folder leads to it by a link. After this that would lead nowhere, and its rules would not count here any more. Unlink it first.")
 		}
 	}
 
-	holds := func(place string) bool { // by each name that both have
-		if place == "" {
-			return false
-		}
-		real, err := filepath.EvalSymlinks(place)
-		return within(path, place) || err == nil && within(path, real)
-	}
+	holds := func(place string) bool { return leadsIn(path, place) }
 	if holds(a.opt.Dir) {
 		add(wayOwn, a.opt.Dir, "It holds the settings of Workmate, so it stays where it is.")
 	}
@@ -256,10 +257,29 @@ func (a *App) staysPut(path string) (out []Hurdle) {
 		add(wayOwn, "", "It holds the folder of a session without a linked folder, so it stays where it is.")
 	}
 	home, _ := os.UserHomeDir()
-	if len(out) == 0 && (filepath.Dir(path) == path || home != "" && under(path, home) || a.wide(path)) {
+	if len(out) == 0 && (filepath.Dir(path) == path || home != "" && (under(path, home) || holds(home)) || a.wide(path)) {
 		add(wayWide, "", "This folder holds sign-ins or more than work, so Workmate leaves it where it is.")
 	}
 
+	if err := straight(path); err != nil {
+		add(wayLink, "", err.Error())
+	}
+	if list, err := mounts(); err != nil {
+		add(wayLink, "", "Workmate cannot see which disks have their place in this folder, so it leaves it where it is.")
+	} else {
+		for _, at := range list {
+			if at != path && within(path, at) {
+				add(wayLink, at, "Another disk or folder has its place here, in this folder. Take that away first.")
+			}
+		}
+		here, err := diskOf(path)
+		around, err2 := diskOf(filepath.Dir(path))
+		if err := cmp.Or(err, err2); err != nil {
+			add(wayLink, "", "Workmate cannot see on which disk this folder is, so it leaves it where it is: "+err.Error())
+		} else if here != around || slices.Contains(list, path) && filepath.Dir(path) != path {
+			add(wayLink, "", "Another disk or folder has its place here, so this folder cannot get another name.")
+		}
+	}
 	if top := a.anyRepoAround(filepath.Dir(path)); top != "" {
 		add(wayRepo, top, "This is part of a repository. Let a session do it, so that it is in a commit.")
 	}
@@ -292,11 +312,15 @@ func (a *App) newPlaceOf(path, in, name string) (string, error) {
 		if _, err := a.canHold(in, name); err != nil {
 			return "", err
 		}
+		if err := straight(in); err != nil {
+			return "", err
+		}
 		here, err := diskOf(path)
 		there, err2 := diskOf(in)
-		if err := cmp.Or(err, err2); err != nil {
+		list, err3 := mounts()
+		if err := cmp.Or(err, err2, err3); err != nil {
 			return "", err
-		} else if here != there {
+		} else if here != there || mountOf(list, path) != mountOf(list, in) {
 			return "", errors.New("this place is on another disk")
 		}
 	} else if err := goodName(name); err != nil {
@@ -341,17 +365,202 @@ func (a *App) wouldClose(path, to string) bool {
 			return false
 		}
 		rel, err := filepath.Rel(strings.ToLower(to), strings.ToLower(place))
-		if err != nil {
-			return true
-		}
-		_, err = os.Lstat(filepath.Join(path, rel)) // on a system with capitals it can be there in others
-		return !errors.Is(err, fs.ErrNotExist)
+		return err != nil || hasNamed(path, strings.Split(rel, string(filepath.Separator)))
 	})
 }
 
-// longer counts the files whose path gets too long for some programs, by the units in which
-// Windows counts. all says that it saw every file.
-func longer(ctx context.Context, from, to string) (n int, all bool) {
+// hasNamed reports whether there is something in a folder with these names on the way to it, in
+// whatever capitals: what is closed is that on each system. What cannot be read can have it.
+func hasNamed(dir string, names []string) bool {
+	if len(names) == 0 {
+		return true
+	}
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		return false
+	}
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return slices.ContainsFunc(list, func(e fs.DirEntry) bool {
+		return strings.EqualFold(e.Name(), names[0]) && hasNamed(filepath.Join(dir, e.Name()), names[1:])
+	})
+}
+
+// keptAt lists what Workmate still has under the new name, or deeper in it, and that does not go
+// along. The disk does not tell: a folder can be gone while its rules, or a yes of a session, are
+// still there, and those would count for the folder that gets its name. Capitals make no
+// difference on any system, because they make none in the name of a folder at the server.
+func (a *App) keptAt(path, to string) (out []Hurdle) {
+	is := func(place string) bool {
+		names := everyName(place)
+		return slices.ContainsFunc(names, func(p string) bool { return under(to, p) }) && !slices.ContainsFunc(names, func(p string) bool { return within(path, p) })
+	}
+	add := func(at, text string) {
+		out = append(out, Hurdle{InWay: wire.InWay{What: wayKept}, Path: at, Text: text})
+	}
+	cfg := a.Config()
+	for _, f := range cfg.Folders {
+		if is(f.Path) {
+			add(f.Path, "There are rules for this folder already, of a linked folder that is gone or that has this name in other capitals. Unlink that one first, or choose another name.")
+		}
+	}
+	for _, x := range cfg.Accounts {
+		if is(x.Dir) || is(x.Start) {
+			add(cmp.Or(x.Dir, x.Start), "The account "+x.Name+" has its sign-in or its server there. Choose another name.")
+		}
+	}
+	for _, d := range cfg.Deleted {
+		if is(d.Path) || is(d.Dir) || is(d.Of) {
+			add(d.Path, "This folder was deleted and can be put back there. Put it back, or remove it for good, in Settings under Deleted folders. Or choose another name.")
+		}
+	}
+	// Each place that is known of a session: its folder, its copies, the clones of those, and where
+	// it has a yes. By rebased, so that a new one is not forgotten here.
+	all := map[string][]string{}
+	a.works.mu.Lock()
+	for id, w := range a.works.all {
+		w.rebased(func(place string) string {
+			if w.Place != wire.Sandbox || place != w.Dir || place == w.Folder { // else it is a place in the sandbox
+				all[id] = append(all[id], place)
+			}
+			return place
+		})
+	}
+	a.works.mu.Unlock()
+	for id, places := range all {
+		if slices.ContainsFunc(places, is) {
+			out = append(out, concerns(wayKept, id, "This session still has its folder, a copy or a yes there, from before. Delete it, or choose another name."))
+		}
+	}
+	return out
+}
+
+// ---- Links ----
+
+// everyName gives a place as it is written, and as it is called where that really is: through each
+// kind of link on the way, also if the last part is gone.
+func everyName(place string) []string {
+	if !filepath.IsAbs(place) {
+		return nil
+	}
+	out := append([]string{place}, ownNames(place)...)
+	if runtime.GOOS != "windows" { // there ownNames follows them all
+		if real, err := realPath(place); err == nil {
+			out = append(out, real)
+		}
+	}
+	return out
+}
+
+// leadsIn reports whether a place is in a folder, by any name that it has.
+func leadsIn(folder, place string) bool {
+	return within(folder, place) || slices.ContainsFunc(everyName(place), func(p string) bool { return within(folder, p) })
+}
+
+// straight says why a path does not lead by itself to where it is. What cannot be seen is no yes.
+func straight(path string) error {
+	for at := path; ; at = filepath.Dir(at) {
+		st, err := os.Lstat(at)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return errors.New("Workmate cannot see what " + at + " is, so it leaves this where it is: " + err.Error())
+		} else if err == nil && linked(st.Mode()) && !st.IsDir() { // a folder that is no link can be special too, such as one of a cloud
+			return errors.New(at + " is a link to another folder, or the place of another disk. Use the folder itself")
+		}
+		if filepath.Dir(at) == at {
+			break
+		}
+	}
+	if name, sure := otherName(path); !sure {
+		return errors.New("Workmate cannot see where " + path + " really is, so it leaves this where it is")
+	} else if name != "" {
+		return errors.New(path + " is a link to another folder: it really is " + name + ". Use the folder itself")
+	}
+	return nil
+}
+
+// mounts gives the places where Linux shows a disk, or another folder: there is no link to see at
+// one, and nothing goes from one to another in one step. Other systems show them as a link or as
+// another disk. A test has others.
+var mounts = func() ([]string, error) {
+	if runtime.GOOS != "linux" {
+		return nil, nil
+	}
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	return mountsIn(string(b)), err
+}
+
+// mountsIn reads that list. Each line has the place as its fifth word, with some signs as a number.
+func mountsIn(text string) (out []string) {
+	for line := range strings.Lines(text) {
+		if words := strings.Fields(line); len(words) > 4 {
+			out = append(out, strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(words[4]))
+		}
+	}
+	return out
+}
+
+// mountOf gives the one that a path is in.
+func mountOf(list []string, path string) (out string) {
+	for _, at := range list {
+		if within(at, path) && len(at) > len(out) {
+			out = at
+		}
+	}
+	return out
+}
+
+// leadsSame reports whether a link in a folder still leads to the same thing after that folder went
+// from one place to another. sure says that this can be told from what the link says.
+func leadsSame(link, says, from, to string) (same, sure bool) {
+	disk := filepath.VolumeName(link)
+	if runtime.GOOS == "windows" {
+		says = filepath.FromSlash(says)
+		if strings.HasPrefix(says, `\\?\`) || strings.HasPrefix(says, `\\.\`) || strings.HasPrefix(says, `\??\`) {
+			return false, false // a disk by another name than its letter
+		} else if strings.HasPrefix(says, `\`) && !strings.HasPrefix(says, `\\`) {
+			says = disk + says
+		} else if filepath.VolumeName(says) != "" && !filepath.IsAbs(says) {
+			return false, false
+		}
+	}
+	was, now := says, says
+	if says == "" {
+		return false, false
+	} else if !filepath.IsAbs(says) {
+		// The way up from a name goes by where that really is, and that is not in the text.
+		down := false
+		for _, part := range strings.Split(says, string(filepath.Separator)) {
+			if part == ".." && down {
+				return false, false
+			}
+			down = down || part != ".." && part != "." && part != ""
+		}
+		dir := filepath.Dir(link)
+		was, now = filepath.Join(dir, says), filepath.Join(rights.Rebase(from, to, dir), says)
+	}
+	was, now = filepath.Clean(was), filepath.Clean(now)
+	then := rights.Rebase(from, to, was)
+	if !within(then, now) || !within(now, then) {
+		return false, true
+	}
+	// From elsewhere it can come back in by another link, that has the old place.
+	return within(from, was) || !leadsIn(from, was), true
+}
+
+// ---- What is in it ----
+
+// filesIn counts the files whose path gets too long for some programs, by the units in which
+// Windows counts, and says so if a link leads to something else after that, or if nobody can tell.
+// all says that it saw every file.
+func filesIn(ctx context.Context, from, to string) (n int, links []Hurdle, all bool) {
+	said := map[string]bool{}
+	says := func(at, text string) { // the first one is enough: it can be one of thousands
+		if !said[text] {
+			said[text] = true
+			links = append(links, Hurdle{InWay: wire.InWay{What: wayLink}, Path: at, Text: text})
+		}
+	}
 	size := func(s string) int { return len(utf16.Encode([]rune(s))) }
 	more := size(to) - size(from)
 	all = true
@@ -364,12 +573,48 @@ func longer(ctx context.Context, from, to string) (n int, all bool) {
 			all = false
 			return nil
 		}
+		if linked(d.Type()) && !d.IsDir() && p != from {
+			target, err := os.Readlink(p)
+			same, sure := false, false
+			if err == nil {
+				same, sure = leadsSame(p, target, from, to)
+			}
+			if !sure {
+				says(p, "This is a link, and Workmate cannot tell whether it leads to the same after that. There can be more of them. Remove it first, and make it again after that.")
+			} else if !same {
+				says(p, "This link leads to something else after that, or nowhere. There can be more of them, such as in node_modules. Remove it first, and make it again after that.")
+			}
+		}
 		if was := size(p); !d.IsDir() && was <= longPath && was+more > longPath {
 			n++
 		}
 		return nil
 	})
-	return n, all
+	return n, links, all
+}
+
+// sessionsAt is sessionsIn, also for one that has a place in the folder by another name, such as
+// that of a link to it.
+func (a *App) sessionsAt(path string) []string {
+	out, all := a.sessionsIn(path), map[string][]string{}
+	a.works.mu.Lock()
+	for id, w := range a.works.all {
+		all[id] = append(all[id], w.Folder)
+		for _, x := range w.Copies {
+			all[id] = append(all[id], x.Clone)
+		}
+	}
+	for _, h := range a.works.halts {
+		all[h.session] = append(all[h.session], h.folder)
+	}
+	a.works.mu.Unlock()
+	for id, places := range all {
+		if !slices.Contains(out, id) && slices.ContainsFunc(places, func(p string) bool { return leadsIn(path, p) }) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // heldOpen reports whether another program has something open in a folder, or works in it. Only
@@ -381,7 +626,7 @@ func (a *App) heldOpen(ctx context.Context, path string) (held, sure bool) {
 	}
 	// An agent can hold it too, and one without work is stopped before a move.
 	own := a.opt.Agent.Memory()
-	if slices.ContainsFunc(a.sessionsIn(path), func(id string) bool { _, is := own[id]; return is }) {
+	if slices.ContainsFunc(a.sessionsAt(path), func(id string) bool { _, is := own[id]; return is }) {
 		return false, false
 	}
 	for began := time.Now(); ; time.Sleep(50 * time.Millisecond) {
@@ -444,7 +689,7 @@ func (a *App) tiedTo(path, to string) (out GoesAlong, closes []string, list []Hu
 		}
 	}
 
-	in := a.sessionsIn(path)
+	in := a.sessionsAt(path)
 	turns := append(a.preparing(), a.opt.Agent.Live()...)
 	behind := a.opt.Agent.AtWork() // also of one that said all it had to say
 	for _, id := range in {
@@ -472,8 +717,17 @@ func (a *App) tiedTo(path, to string) (out GoesAlong, closes []string, list []Hu
 	if updates {
 		list = append(list, hurdle(wire.WayUpdate, updatingText))
 	}
-	reaches := func(place string) bool { return rights.Within(path, place) || to != "" && rights.Within(to, place) }
-	if a.isSending(path) || to != "" && a.isSending(to) {
+	// The new place in any capitals, as the server does.
+	reaches := func(place string) bool { return rights.Within(path, place) || to != "" && under(to, place) }
+	busy := func() bool {
+		for p, x := range a.sendState() {
+			if x.Busy && reaches(p) {
+				return true
+			}
+		}
+		return false
+	}
+	if a.isSending(path) || to != "" && a.isSending(to) || busy() {
 		list = append(list, hurdle(waySending, "Something of it is on its way to GitHub. Wait until that is done."))
 	}
 	a.repos.mu.Lock()
@@ -484,8 +738,8 @@ func (a *App) tiedTo(path, to string) (out GoesAlong, closes []string, list []Hu
 	}
 	a.repos.mu.Unlock()
 	a.comes.mu.Lock()
-	for id := range a.comes.runs {
-		if reaches(a.comes.all[id].Folder) {
+	for id, x := range a.comes.all { // also one that nobody works on now
+		if reaches(x.Folder) || x.Word != nil && reaches(x.Word.Folder) {
 			list = append(list, concerns(wire.WayArrival, id, arrivalText))
 		}
 	}

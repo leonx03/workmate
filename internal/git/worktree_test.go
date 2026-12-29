@@ -733,3 +733,195 @@ func TestMovingDoesNotWaitWithoutEnd(t *testing.T) {
 		t.Errorf("after it: %v", err)
 	}
 }
+
+// A deleted repository can wait that had the new name, or the old one, before. It is another one
+// than the repository that moved, and both keep their own copies.
+func TestMovedKnowsWhichRepositoryMoved(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		had   string // the place of the deleted one
+		known bool   // Workmate knows the copy of the one that moved
+	}{
+		"the new name, and its copy is known":     {"store", true},
+		"the new name, and nobody knows its copy": {"store", false},
+		"the old name, and its copy is known":     {"shop", true},
+		"the old name, and nobody knows its copy": {"shop", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newShifted(t)
+			from, to, bin := x.top, filepath.Join(x.home, "store"), filepath.Join(x.home, "bin", c.had)
+			// The deleted one has a copy with the same name, with work of its own.
+			aside := filepath.Join(x.home, "aside")
+			shift(t, from, aside)
+			gone := filepath.Join(x.home, c.had)
+			begin(t, gone)
+			old := &shifted{t: t, home: x.home, top: gone, own: filepath.Join(gone, Dir, "one")}
+			old.copy(old.own, "workmate/one")
+			was := busy(t, old.own, "the deleted one")
+			shift(t, gone, bin)
+			shift(t, aside, from)
+
+			shift(t, from, to)
+			own := filepath.Join(to, Dir, "one")
+			known := Known{Away: []Waiting{{From: to, To: bin}}} // as the app writes it then
+			if c.known {
+				known.At = []string{own}
+			}
+			ask := func() Known { return known }
+			if err := Moving(func() error { return Moved(t.Context(), to, from, to, ask) }); err != nil {
+				t.Fatal(err)
+			}
+			if !sound(own) {
+				t.Error("git does not know the copy of the one that moved")
+			}
+			if _, err := Worktree(t.Context(), to, filepath.Join(to, Dir, "next"), "workmate/next", ask); err != nil {
+				t.Fatal(err)
+			}
+			if got := holding(t, own); got != x.was {
+				t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
+			}
+			shift(t, to, aside)
+			shift(t, bin, to) // the deleted one is put back
+			if err := Mend(t.Context(), to, knows(own), own); err != nil {
+				t.Fatal(err)
+			}
+			if got := holding(t, own); got != was {
+				t.Errorf("the copy of the deleted one holds\n%s\nand it was\n%s", got, was)
+			}
+		})
+	}
+}
+
+// Without a repository in a folder itself git takes the one around it. That one is not asked for,
+// so nothing changes in it, and who asks hears that.
+func TestTheRepositoryAroundAFolderIsAnotherOne(t *testing.T) {
+	t.Parallel()
+	for name, inside := range map[string]func(t *testing.T, dir string){
+		"nothing is there": func(t *testing.T, dir string) {},
+		"it is broken": func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newShifted(t)
+			from, to := filepath.Join(x.top, "from"), filepath.Join(x.top, "to")
+			if err := os.MkdirAll(to, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			inside(t, to)
+			// Its copy is in the folder that moves, so by its place it is one to be told.
+			own := filepath.Join(to, "one")
+			in(t, x.top, "worktree", "move", x.own, own)
+			entry := filepath.Join(x.top, ".git", "worktrees", "one", "gitdir")
+			write(t, entry, filepath.ToSlash(filepath.Join(from, "one", ".git"))+"\n")
+			files := func() string {
+				a, _ := os.ReadFile(entry)
+				b, _ := os.ReadFile(filepath.Join(own, ".git"))
+				c, _ := os.ReadFile(filepath.Join(x.top, ".git", "info", "exclude"))
+				return string(a) + string(b) + string(c)
+			}
+			was := files()
+			if err := Moving(func() error { return Moved(t.Context(), to, from, to, nil) }); !errors.Is(err, errNoTop) {
+				t.Errorf("moved: %v", err)
+			}
+			if err := Mend(t.Context(), to, nil, own); !errors.Is(err, errNoTop) {
+				t.Errorf("mended: %v", err)
+			}
+			if _, err := Worktree(t.Context(), to, filepath.Join(to, "two"), "workmate/two", nil); !errors.Is(err, errNoTop) {
+				t.Errorf("a new copy: %v", err)
+			}
+			if files() != was {
+				t.Errorf("it is\n%s\nand it was\n%s", files(), was)
+			}
+			write(t, entry, filepath.ToSlash(filepath.Join(own, ".git"))+"\n")
+			if got := holding(t, own); got != x.was {
+				t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
+			}
+		})
+	}
+}
+
+// A copy of another repository, that got another place, does not become one of this repository
+// because both have a copy with that name.
+func TestACopyOfAnotherRepositoryIsNotMended(t *testing.T) {
+	t.Parallel()
+	x := newShifted(t)
+	other := filepath.Join(x.home, "other")
+	begin(t, other)
+	in(t, other, "worktree", "add", "-q", "-b", "workmate/one", filepath.Join(other, "one"))
+	was := busy(t, filepath.Join(other, "one"), "other")
+	strange := filepath.Join(x.home, "strange")
+	shift(t, filepath.Join(other, "one"), strange)
+	if err := os.RemoveAll(x.own); err != nil { // so nothing at its own place says no
+		t.Fatal(err)
+	}
+	if err := Mend(t.Context(), x.top, knows(strange), strange); !errors.Is(err, errStranger) {
+		t.Errorf("it is mended here: %v", err)
+	}
+	if err := Mend(t.Context(), other, knows(strange), strange); err != nil {
+		t.Fatal(err)
+	}
+	if got := holding(t, strange); got != was {
+		t.Errorf("the copy holds\n%s\nand it was\n%s", got, was)
+	}
+}
+
+// Something of another repository can wait at the place of a copy. It keeps no session from its own
+// copy, and a copy that is known from being mended.
+func TestWhatWaitsOfAnotherRepositoryIsNotInTheWay(t *testing.T) {
+	t.Parallel()
+	x := newShifted(t)
+	other, bin := filepath.Join(x.home, "other"), filepath.Join(x.home, "bin")
+	begin(t, other)
+	in(t, other, "worktree", "add", "-q", "-b", "workmate/one", filepath.Join(bin, "one"))
+	if err := os.MkdirAll(filepath.Join(bin, "two"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	begin(t, filepath.Join(bin, "two")) // no copy, but a repository
+	two := filepath.Join(x.top, Dir, "two")
+	known := func() Known {
+		return Known{At: []string{x.own, two}, Away: []Waiting{{From: x.own, To: filepath.Join(bin, "one")}, {From: two, To: filepath.Join(bin, "two")}}}
+	}
+	if got, err := Worktree(t.Context(), x.top, two, "workmate/two", known); err != nil || got != "workmate/two" {
+		t.Fatalf("a repository waits there: %q %v", got, err)
+	}
+	now := filepath.Join(x.home, "now")
+	shift(t, x.own, now)
+	if err := Mend(t.Context(), x.top, func() Known { return Known{At: []string{now}, Away: known().Away} }, now); err != nil {
+		t.Errorf("a copy of another repository waits at its old place: %v", err)
+	}
+	if got := holding(t, now); got != x.was {
+		t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
+	}
+	if err := os.RemoveAll(now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Worktree(t.Context(), x.top, x.own, "workmate/one", known); err != nil || got != "workmate/one" {
+		t.Errorf("a copy of another repository waits there: %q %v", got, err)
+	}
+}
+
+// A person made a copy on the branch of a session, outside the folders of Workmate, and then the
+// repository got another place. The copy still names the old one, but it is there.
+func TestACopyOfAPersonOnTheBranchOfASession(t *testing.T) {
+	t.Parallel()
+	x := newShifted(t)
+	mine := filepath.Join(x.home, "mine")
+	in(t, x.top, "worktree", "move", x.own, mine)
+	top := filepath.Join(x.home, "store")
+	shift(t, x.top, top)
+	_, err := Worktree(t.Context(), top, filepath.Join(top, Dir, "one"), "workmate/one", nil)
+	if err == nil || !strings.Contains(err.Error(), mine) {
+		t.Errorf("it says %v", err)
+	}
+	if err := Mend(t.Context(), top, nil, mine); err != nil {
+		t.Fatal(err)
+	}
+	if got := holding(t, mine); got != x.was {
+		t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
+	}
+}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/server"
@@ -73,6 +74,40 @@ func (x *toMove) turns(id string) {
 		defer x.a.works.mu.Unlock()
 		delete(x.a.works.last, id)
 	})
+}
+
+// link makes a link to a folder as each user can make one: on Windows that is a junction. For
+// that the name of a test can have no comma, because mklink takes it as the end of a path.
+func (x *toMove) link(to string, at ...string) string {
+	x.t.Helper()
+	path := filepath.Join(at...)
+	kind := "symbolic link"
+	if runtime.GOOS == "windows" {
+		kind = "junction"
+	}
+	links()[kind](x.t, to, path)
+	return path
+}
+
+// symlink makes a symbolic link with exactly this text.
+func (x *toMove) symlink(says string, at ...string) string {
+	x.t.Helper()
+	path := filepath.Join(at...)
+	if err := os.Symlink(says, path); err != nil && runtime.GOOS == "windows" {
+		x.t.Skip("this user makes no symbolic links here")
+	} else {
+		ok(x.t, err)
+	}
+	return path
+}
+
+// shows has the system say that a disk or another folder has its place at these paths.
+func (x *toMove) shows(places ...string) {
+	was := mounts
+	x.t.Cleanup(func() { mounts = was })
+	mounts = func() ([]string, error) {
+		return append([]string{filepath.VolumeName(x.home) + string(filepath.Separator)}, places...), nil
+	}
 }
 
 // rows writes what is in the way: what it is, and the session or place that it names.
@@ -157,12 +192,85 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 		{"not there", func(x *toMove) []string { x.path = filepath.Join(x.root, "gone"); return []string{"place"} }, "was not found"},
 		{"of Workmate itself", func(x *toMove) []string { x.path = folder(x.t, x.shop, git.Dir, "one"); return []string{"place"} }, "belongs to git or to Workmate"},
 		{"a link", func(x *toMove) []string {
-			x.path = filepath.Join(x.root, "link")
-			if err := os.Symlink(x.shop, x.path); err != nil {
-				x.t.Skip("this user makes no links here")
+			x.path = x.symlink(x.shop, x.root, "link")
+			return []string{"place"}
+		}, "is a link"},
+		{"a link that each user can make", func(x *toMove) []string {
+			x.path = x.link(x.shop, x.root, "link")
+			if runtime.GOOS == "windows" {
+				return []string{"link"}
 			}
 			return []string{"place"}
 		}, "is a link"},
+		{"a folder in a link", func(x *toMove) []string {
+			folder(x.t, x.shop, "deep")
+			x.path = filepath.Join(x.link(x.shop, x.root, "link"), "deep")
+			return []string{"place"} // Windows says that it was not found
+		}, ""},
+		{"the place of another disk", func(x *toMove) []string { x.shows(x.shop); return []string{"link"} }, "Another disk"},
+		{"another disk in it", func(x *toMove) []string {
+			at := folder(x.t, x.shop, "disk")
+			x.shows(at)
+			return []string{"link " + at}
+		}, "Another disk"},
+		{"nobody can tell which disks there are", func(x *toMove) []string {
+			was := mounts
+			x.t.Cleanup(func() { mounts = was })
+			mounts = func() ([]string, error) { return nil, errors.New("not allowed") }
+			return []string{"link"}
+		}, "cannot see"},
+		{"a linked folder that leads to it", func(x *toMove) []string {
+			at := x.link(x.shop, x.root, "link")
+			ok(x.t, x.a.keep(func(c *Config) { // with the same rules, so that work can begin in both
+				f := rights.Clone(c.Folders)[slices.IndexFunc(c.Folders, func(f wire.Folder) bool { return f.Path == x.shop })]
+				f.Path = at
+				c.Folders = append(slices.Clone(c.Folders), f)
+			}))
+			return []string{"link " + at}
+		}, "Unlink it first"},
+		{"the work folder by a link", func(x *toMove) []string {
+			outer := x.links(folder(x.t, x.home, "outer"))
+			folder(x.t, outer, "in")
+			at := x.link(filepath.Join(outer, "in"), x.home, "link")
+			ok(x.t, x.a.keep(func(c *Config) {
+				for i := range c.Folders {
+					c.Folders[i].Root = false
+				}
+				c.Folders = append(slices.Clone(c.Folders), wire.Folder{Path: at, Root: true})
+			}))
+			x.path = outer
+			return []string{"work " + at}
+		}, "holds your work folder"},
+		{"the sign-in of an account by a link", func(x *toMove) []string {
+			at := x.link(folder(x.t, x.shop, "seat"), x.home, "seat")
+			ok(x.t, x.a.keep(func(c *Config) { c.Accounts[0].Dir = at }))
+			return []string{"own " + at}
+		}, "sign-in of the account Claude"},
+
+		// Links in it.
+		{"a link in it to elsewhere", func(x *toMove) []string { x.link(folder(x.t, x.home, "elsewhere"), x.shop, "out"); return nil }, ""},
+		{"a link in it to itself with its whole path", func(x *toMove) []string {
+			return []string{"link " + x.link(folder(x.t, x.shop, "deep"), x.shop, "in")}
+		}, "leads to something else"},
+		{"a link in it that comes back by another link", func(x *toMove) []string {
+			back := x.link(folder(x.t, x.shop, "deep"), x.home, "back")
+			return []string{"link " + x.link(back, x.shop, "in")}
+		}, "leads to something else"},
+		{"a link in it that nobody can read", func(x *toMove) []string {
+			folder(x.t, x.shop, "deep")
+			return []string{"link " + x.symlink(filepath.Join("deep", "..", "a.txt"), x.shop, "odd")}
+		}, "cannot tell"},
+		{"a short link in it to what is in it", func(x *toMove) []string { x.symlink("a.txt", x.shop, "short"); return nil }, ""},
+		{"a short link in it to what is beside it", func(x *toMove) []string {
+			write(x.t, "x", x.root, "beside.txt")
+			x.symlink(filepath.Join("..", "beside.txt"), x.shop, "short")
+			return nil
+		}, ""},
+		{"a short link in it, and it goes elsewhere", func(x *toMove) []string {
+			write(x.t, "x", x.root, "beside.txt")
+			x.in, x.name = folder(x.t, x.root, "clients"), ""
+			return []string{"link " + x.symlink(filepath.Join("..", "beside.txt"), x.shop, "short")}
+		}, "leads to something else"},
 		{"a part of a repository", func(x *toMove) []string {
 			gitIn(x.t, x.shop, "init", "-q")
 			x.path = folder(x.t, x.shop, "deep", "part")
@@ -187,7 +295,7 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 		{"the name of another one in other capitals", func(x *toMove) []string {
 			folder(x.t, x.root, "Store")
 			if x.name = "store"; !there(filepath.Join(x.root, "store")) {
-				return nil // this system tells them apart
+				x.t.Skip("this system tells them apart")
 			}
 			return []string{"new"}
 		}, "already"},
@@ -199,6 +307,11 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 		{"a place for sign-ins", func(x *toMove) []string {
 			x.path, x.name = x.links(folder(x.t, x.home, "stuff")), "Library"
 			folder(x.t, x.path, "Cookies")
+			return []string{"new"}
+		}, "place for sign-ins"},
+		{"a place for sign-ins in other capitals", func(x *toMove) []string {
+			x.path, x.name = x.links(folder(x.t, x.home, "stuff")), "library"
+			folder(x.t, x.path, "COOKIES")
 			return []string{"new"}
 		}, "place for sign-ins"},
 		{"that name without any", func(x *toMove) []string {
@@ -217,12 +330,24 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 		}, "is a repository"},
 		{"in a folder that is not linked", func(x *toMove) []string { x.in = folder(x.t, x.home, "elsewhere"); return []string{"new"} }, "not in one"},
 		{"in a link to elsewhere", func(x *toMove) []string {
-			x.in = filepath.Join(x.root, "link")
-			if err := os.Symlink(folder(x.t, x.home, "elsewhere"), x.in); err != nil {
-				x.t.Skip("this user makes no links here")
-			}
+			x.in = x.symlink(folder(x.t, x.home, "elsewhere"), x.root, "link")
 			return []string{"new"}
 		}, "is a link"},
+		{"in a link to elsewhere that each user can make", func(x *toMove) []string {
+			x.in = x.link(folder(x.t, x.home, "elsewhere"), x.root, "link")
+			return []string{"new"}
+		}, "is a link"},
+		{"deeper in a link to elsewhere", func(x *toMove) []string {
+			folder(x.t, x.home, "elsewhere", "deep")
+			x.in = filepath.Join(x.link(filepath.Join(x.home, "elsewhere"), x.root, "link"), "deep")
+			return []string{"new"} // Windows says that it was not found
+		}, ""},
+		{"in itself by a link", func(x *toMove) []string { x.in = x.link(x.shop, x.root, "link"); return []string{"new"} }, "is a link"},
+		{"in a folder that is shown from elsewhere", func(x *toMove) []string {
+			x.in = folder(x.t, x.root, "clients", "deep")
+			x.shows(filepath.Dir(x.in))
+			return []string{"new"}
+		}, "another disk"},
 		{"on another disk", func(x *toMove) []string {
 			x.in = folder(x.t, x.root, "mounted")
 			was := diskOf
@@ -248,6 +373,17 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 			x.a.works.change("copy-one1", func(w *work) { w.Copies = []repoCopy{{Clone: filepath.Join(x.shop, "site")}} })
 			x.turns("copy-one1")
 			return []string{"session copy-one1"}
+		}, "at work"},
+		{"a session by the name of a link", func(x *toMove) []string {
+			at := x.link(x.shop, x.root, "link")
+			x.works("linked-on", at, wire.Sandbox)
+			x.turns("linked-on")
+			x.works("deeper-on", filepath.Join(at, "deep"), wire.Direct)
+			x.turns("deeper-on")
+			x.works("copied-on", x.root, wire.Sandbox)
+			x.a.works.change("copied-on", func(w *work) { w.Copies = []repoCopy{{Clone: filepath.Join(at, "site")}} })
+			x.turns("copied-on")
+			return []string{"session copied-on", "session deeper-on", "session linked-on"}
 		}, "at work"},
 		{"a session that was deleted just now", func(x *toMove) []string {
 			x.works("left-one1", x.shop, wire.Direct)
@@ -323,6 +459,13 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 			})
 			return []string{"arrival in", "arrival to"}
 		}, "start from GitHub"},
+		{"a start from GitHub that nobody works on now", func(x *toMove) []string {
+			x.a.comes.mu.Lock()
+			defer x.a.comes.mu.Unlock()
+			x.a.comes.all["in"] = arrival{ID: "in", Folder: filepath.Join(x.shop, "new")}
+			x.a.comes.all["to"] = arrival{ID: "to", Word: &word{Folder: filepath.Join(x.root, "STORE")}}
+			return []string{"arrival in", "arrival to"}
+		}, "start from GitHub"},
 		{"Workmate is updated", func(x *toMove) []string {
 			x.a.update.close()
 			x.t.Cleanup(func() { x.a.update.reopen() })
@@ -387,6 +530,168 @@ func sameFiles(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// What Workmate still has under the new name would count for the folder that gets it, so that name
+// is taken, whatever is on the disk. So is a place deeper in it, and one in other capitals.
+func TestANameThatWorkmateStillHas(t *testing.T) {
+	yes := func(x *toMove, do func(w *work)) string { x.a.works.change("old-one11", do); return "kept old-one11" }
+	deleted := func(x *toMove, d Deleted) string {
+		ok(x.t, x.a.keep(func(c *Config) { c.Deleted = []Deleted{d} }))
+		return "kept " + d.Path
+	}
+	for _, c := range []struct {
+		name string
+		do   func(x *toMove, at string) string
+		says string
+	}{
+		{"rules", func(x *toMove, at string) string { return "kept " + x.links(at) }, "Unlink that one first"},
+		{"a deleted folder", func(x *toMove, at string) string {
+			return deleted(x, Deleted{ID: "1", Path: at, Dir: filepath.Join(x.root, git.Dir, "deleted", "1")})
+		}, "remove it for good"},
+		{"a deleted clone", func(x *toMove, at string) string {
+			return deleted(x, Deleted{ID: "1", Path: filepath.Join(x.root, "site"), Dir: filepath.Join(x.root, git.Dir, "deleted", "1"), Of: at})
+		}, "remove it for good"},
+		{"a session", func(x *toMove, at string) string {
+			return yes(x, func(w *work) { w.Folder, w.Place = at, wire.Sandbox })
+		}, "Delete it"},
+		{"the copy of a session", func(x *toMove, at string) string {
+			return yes(x, func(w *work) { w.Folder, w.Dir = x.root, filepath.Join(at, git.Dir, "one") })
+		}, "Delete it"},
+		{"a clone", func(x *toMove, at string) string {
+			return yes(x, func(w *work) {
+				w.Folder, w.Place, w.Copies = x.root, wire.Sandbox, []repoCopy{{Clone: filepath.Join(at, "site"), Dir: "/work/site"}}
+			})
+		}, "Delete it"},
+		{"what a session may read", func(x *toMove, at string) string {
+			return yes(x, func(w *work) { w.Folder, w.Reads = x.root, []string{at} })
+		}, "Delete it"},
+		{"what a session may do there", func(x *toMove, at string) string {
+			return yes(x, func(w *work) { w.Folder, w.Allow = x.root, []string{"c " + kinds.Folder + at} })
+		}, "Delete it"},
+		{"the sign-in of an account", func(x *toMove, at string) string {
+			ok(x.t, x.a.keep(func(c *Config) { c.Accounts[0].Dir = filepath.Join(at, "seat") }))
+			return "kept " + filepath.Join(at, "seat")
+		}, "account Claude"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newToMove(t)
+			clients := folder(t, x.root, "clients")
+			by := x.link(x.root, x.home, "by")
+			try := func(how, in, name, at string) {
+				t.Helper()
+				cfg := x.a.Config()
+				x.in, x.name = in, name
+				want := c.do(x, at)
+				got := x.look()
+				if !slices.Equal(rows(got), []string{want}) || got.To != "" || !strings.Contains(got.InWay[0].Text, c.says) {
+					t.Errorf("%s: %+v, and it goes to %q; want %q", how, got.InWay, got.To, want)
+				}
+				ok(t, x.a.keep(func(now *Config) { *now = cfg }))
+				x.a.works.change("old-one11", func(w *work) { *w = work{} })
+			}
+			try("exactly there", "", "store", filepath.Join(x.root, "store"))
+			try("deeper", "", "store", filepath.Join(x.root, "store", "deep", "er"))
+			try("in other capitals", "", "store", filepath.Join(x.root, "STORE", "deep"))
+			try("by the name of a link", "", "store", filepath.Join(by, "store"))
+			try("in another folder", clients, "", filepath.Join(clients, "shop"))
+
+			// Beside it nothing is taken, and what is in the folder itself goes along.
+			for how, at := range map[string]string{"beside": filepath.Join(x.root, "stores"), "in the folder itself": filepath.Join(x.shop, "deep")} {
+				if c.name == "the sign-in of an account" && how != "beside" {
+					continue // that is in the way for another reason
+				}
+				cfg := x.a.Config()
+				c.do(x, at)
+				for _, name := range []string{"store", "Shop"} {
+					x.in, x.name = "", name
+					if got := x.look(); !slices.Equal(rows(got), []string{"server"}) || got.To == "" {
+						t.Errorf("%s, as %s: %q, and it goes to %q", how, name, rows(got), got.To)
+					}
+				}
+				ok(t, x.a.keep(func(now *Config) { *now = cfg }))
+				x.a.works.change("old-one11", func(w *work) { *w = work{} })
+			}
+		})
+	}
+}
+
+// The rules of a folder that is gone gave an account more than the folder that got its name.
+func TestTheRulesOfAFolderThatIsGoneDoNotCount(t *testing.T) {
+	x := newToMove(t)
+	let(t, x.a, wire.Change{Folder: x.shop, Account: "c", What: wire.Who, To: wire.No})
+	gone := folder(t, x.root, "store")
+	ok(t, x.a.LinkFolder(gone))
+	let(t, x.a, all(gone, "c")...)
+	ok(t, os.Remove(gone))
+	if got := x.look(); !slices.Contains(rows(got), "kept "+gone) || got.To != "" {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestWhereALinkLeadsAfterAMove(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	ok(t, err)
+	at := func(parts ...string) string { return filepath.Join(append([]string{home}, parts...)...) }
+	from, rename, move := at("work", "shop"), at("work", "store"), at("clients", "shop")
+	type to struct{ path, want string }
+	for _, c := range []struct {
+		says string
+		to   []to
+	}{
+		{at("lib"), []to{{rename, "same"}, {move, "same"}}},
+		{at("work", "shopping"), []to{{rename, "same"}, {move, "same"}}},
+		{at("work", "shop", "x"), []to{{rename, "other"}, {move, "other"}}},
+		{at("work", "shop"), []to{{rename, "other"}}},
+		{"x", []to{{rename, "same"}, {move, "same"}}},
+		{"./x", []to{{rename, "same"}, {move, "same"}}},
+		{"../x", []to{{rename, "same"}, {move, "same"}}}, // the link is one deeper
+		{"../../lib", []to{{rename, "same"}, {move, "other"}}},
+		{"../../shop/x", []to{{rename, "other"}, {move, "same"}}},
+		{"../../../lib", []to{{rename, "same"}, {move, "same"}}},
+		{"x/../../../lib", []to{{rename, "unknown"}}},
+		{"", []to{{rename, "unknown"}}},
+	} {
+		for _, x := range c.to {
+			got := "unknown"
+			if same, sure := leadsSame(filepath.Join(from, "deep", "link"), c.says, from, x.path); sure && same {
+				got = "same"
+			} else if sure {
+				got = "other"
+			}
+			if got != x.want {
+				t.Errorf("%s, to %s: %s, want %s", c.says, x.path, got, x.want)
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, says := range []string{`\\?\Volume{0}\x`, `\??\C:\x`, `C:x`} {
+			if _, sure := leadsSame(filepath.Join(from, "link"), says, from, rename); sure {
+				t.Errorf("%s: it is sure of that", says)
+			}
+		}
+		if same, sure := leadsSame(filepath.Join(from, "link"), from[2:]+`\x`, from, rename); same || !sure {
+			t.Errorf("a link without the letter of the disk: %v %v", same, sure)
+		}
+	}
+}
+
+// The list of Linux, with a folder that is shown at another place too. That has the same disk.
+func TestTheDisksOfLinux(t *testing.T) {
+	list := mountsIn("22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n" +
+		"30 22 8:1 /elsewhere /work/out rw - ext4 /dev/sda1 rw\n" +
+		`31 22 8:2 / /my\040disk\134x rw - ext4 /dev/sdb1 rw` + "\n\nhalf a line\n")
+	if want := []string{"/", "/work/out", `/my disk\x`}; !slices.Equal(list, want) {
+		t.Errorf("%q, want %q", list, want)
+	}
+	for path, want := range map[string]string{"/work/shop": "/", "/work/out": "/work/out", "/work/out/deep": "/work/out", "/work/outer": "/"} {
+		if got := mountOf(list, filepath.FromSlash(path)); runtime.GOOS != "windows" && got != want {
+			t.Errorf("%s is in %s, want %s", path, got, want)
+		}
+	}
+	if list, err := mounts(); err != nil || runtime.GOOS == "linux" && !slices.Contains(list, "/") {
+		t.Errorf("of this computer: %q %v", list, err)
+	}
 }
 
 func TestWhichCommandsNameAFolder(t *testing.T) {
@@ -650,7 +955,7 @@ func TestALookAtAMoveEnds(t *testing.T) {
 	x := newToMove(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if n, all := longer(ctx, x.shop, x.shop+"x"); n != 0 || all {
+	if n, _, all := filesIn(ctx, x.shop, x.shop+"x"); n != 0 || all {
 		t.Errorf("a look at the files that was stopped says that it saw all: %d %v", n, all)
 	}
 }
