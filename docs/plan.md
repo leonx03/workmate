@@ -1489,10 +1489,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 32.8 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
+| App on Windows | 33.2 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
-| [Keeper](#vaults), which the app fetches and does not carry | 25.9 MB on Windows and 25.5 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
+| [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
