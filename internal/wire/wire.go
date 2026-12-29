@@ -210,6 +210,7 @@ type Choice struct {
 	Session  string   `json:"session,omitempty"` // the thread that it is about
 	File     string   `json:"file,omitempty"`    // the ID of a shared file that belongs to it
 	Name     string   `json:"name,omitempty"`    // of that file
+	Folder   string   `json:"folder,omitempty"`  // of that file: shared again it has another ID, but the same place
 	Own      bool     `json:"own,omitempty"`     // written on a local model, and no person let an outside one have it since
 
 	How  string `json:"how,omitempty"`  // it ended; empty while it is open

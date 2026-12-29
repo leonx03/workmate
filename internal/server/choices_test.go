@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -991,4 +992,41 @@ func playChoices(t *testing.T, seed uint64) map[string]int {
 		check()
 	}
 	return did
+}
+
+// A coordinator makes the page of a choice better while that waits. Then the choice has the new one.
+func TestAChoiceKeepsItsFile(t *testing.T) {
+	c := newChooser(t)
+	name := rights.Name(c.l.hello.Rights, c.session(c.boss).Folder)
+	share := func(text, from string, own bool) wire.File {
+		t.Helper()
+		f, err := c.s.files.put(wire.File{Folder: name, Name: "colours.html", Session: from, Own: own}, false, strings.NewReader(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	has := func(what string, f wire.File) {
+		t.Helper()
+		list, _ := c.waiting("")
+		evs, _ := c.page()
+		i := slices.IndexFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.LeftChoice })
+		if len(list) != 1 || i < 0 || list[0].File != f.ID || evs[i].Choice.File != f.ID || list[0].Name != f.Name {
+			t.Errorf("%s: %+v, and not %+v", what, list, f)
+		}
+		if told := c.s.choicesText(c.session(c.boss), 1<<20); strings.Contains(told, "File: colours.html") != (f.ID != "") {
+			t.Errorf("%s: %s", what, told)
+		}
+	}
+	first := share("one", c.boss, false)
+	c.leaves(wire.SupervisorAsk{Question: "Which colour?", Options: []string{"Red", "Blue"}, File: "colours.html"})
+	has("as it was left", first)
+	second := share("two", c.boss, false)
+	has("shared again", second)
+	if _, err := c.s.files.remove(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	has("deleted", wire.File{})
+	share("three", "another", true)
+	has("another one, of a session on a local model", wire.File{})
 }

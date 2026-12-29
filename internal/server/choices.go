@@ -117,7 +117,7 @@ func (s *Server) superviseChoice(me wire.Session, l *link, q wire.SupervisorAsk)
 		if f.ID == "" {
 			return no("your folder has no shared file with that name; shared_files gives them")
 		}
-		c.File, c.Name = f.ID, f.Name
+		c.File, c.Name, c.Folder = f.ID, f.Name, f.Folder
 	}
 	all := s.store.Choices(me.ID)
 	c.ID = fmt.Sprintf("c%d", len(all)+1)
@@ -170,6 +170,19 @@ func (s *Server) sharedAs(me wire.Session, l *link, name string) (f wire.File) {
 		}
 	}
 	return f
+}
+
+// fileOf gives the shared file that belongs to a choice, if me may have it. Shared again it is
+// the new one, which is what the user should look at.
+func (s *Server) fileOf(me wire.Session, c wire.Choice) (wire.File, bool) {
+	f, is := s.files.get(c.File)
+	if !is && c.Folder != "" {
+		f, is = s.files.named(c.Folder, c.Name)
+	}
+	if !is || f.Own && !me.Own {
+		return wire.File{}, false
+	}
+	return f, true
 }
 
 // plain gives the words of a model on one line, without what a person cannot see. That can
@@ -398,7 +411,7 @@ func (s *Server) choiceText(me wire.Session, c wire.Choice) string {
 	if c.Why != "" {
 		text += "Why: " + c.Why + "\n"
 	}
-	if f, is := s.files.get(c.File); is && (me.Own || !f.Own) {
+	if f, is := s.fileOf(me, c); is {
 		text += "File: " + f.Name + "\n"
 	}
 	return text + "\n"
@@ -433,9 +446,8 @@ func (s *Server) choicesText(me wire.Session, most int) string {
 func (s *Server) choiceFor(me wire.Session, c wire.Choice) wire.Choice {
 	if s.mayTell(me, c) {
 		c.Own, c.Left = false, false
-		if f, is := s.files.get(c.File); !is || f.Own && !me.Own {
-			c.File, c.Name = "", ""
-		}
+		f, _ := s.fileOf(me, c)
+		c.File, c.Name, c.Folder = f.ID, f.Name, f.Folder
 		return c
 	}
 	less := wire.Choice{ID: c.ID, Session: c.Session, Seq: c.Seq, At: c.At, Private: true}
