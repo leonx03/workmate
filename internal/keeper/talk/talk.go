@@ -67,7 +67,7 @@ const (
 	Try    = "try"    // only step 1: does the vault work?
 	Change = "change" // steps 1 to 7. It cannot revoke the old key
 	Mend   = "mend"   // after a keeper that did not say End, or said that something is Left, and only once that one ended
-	Revoke = "revoke" // step 8, after the yes of a person. Also if one before it did not say End
+	Revoke = "revoke" // step 8, after the yes of a person, and only if the change before it ended with a new key that is ready. Also if one before it did not say End
 )
 
 type Task struct {
@@ -150,8 +150,12 @@ type Say struct {
 	Ask   laid.Ask `json:"ask,omitempty"`
 	Holds bool     `json:"holds,omitempty"` // it has the only copy of a new key, and waits for a person
 	Why   Reason   `json:"why,omitempty"`
-	End   laid.End `json:"end,omitempty"`  // of Try it is AtWork if the vault works: no key was changed
-	Left  bool     `json:"left,omitempty"` // End: something of Note may still be there, so Mend it later
+	End   laid.End `json:"end,omitempty"` // of Try it is AtWork if the vault works: no key was changed
+
+	// Left: something of Note may still be there. That stays so, also over a Revoke that ends
+	// without it, until a Mend does. The End of a Mend with Left is only how it is for now: it
+	// does not take the place of an End that was seen before.
+	Left bool `json:"left,omitempty"`
 }
 
 // A Reason is one of these texts and nothing else.

@@ -781,7 +781,9 @@ A vault is a password manager to which Workmate brings a new key, so that nobody
 
 If the vault does not answer within the time of a step, that counts as "not sure", also if its library never comes back.
 
-**After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left.
+**One keeper at a time.** The app writes down which keeper it started, in `keepers.json` and not with the vault, before that one gets its task. As long as it runs, no other is started for whatever vault or key, also not by the next app, or after the vault was removed and added again. A keeper that has the only copy of a new key does not end by itself. If it can never finish, a person can end it in the window, and first reads what is lost with it.
+
+**After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left, once the keeper of the last one ended.
 
 **A new version of the keeper** comes with a version of Workmate: the owner releases it, and then its version, sizes and hashes go in `internal/app/vault.go`. An app never takes another one by itself.
 

@@ -496,6 +496,8 @@ func obey(r *run, s talk.Say) {
 		r.send(talk.Order{Do: talk.Again, To: s.N})
 	case s.Say == talk.Ask:
 		r.send(talk.Order{Do: talk.Stop})
+	case s.Say == talk.Refused && len(r.says) == 1: // the task itself, so there is nothing to wait for
+		r.send(talk.Order{Do: talk.Stop})
 	}
 }
 
@@ -674,7 +676,7 @@ func TestAChange(t *testing.T) {
 			t.Errorf("it shows %+v: all keys, and no name with a key in it", s.Keys)
 		}
 	}
-	if !slices.Equal(steps, []int{1, 2, 3, 4, 5, 6, 7}) || !slices.Equal(about, []int{1, 3, 4}) {
+	if !slices.Equal(steps, []int{1, 2, 3, 4, 5, 6, 7}) || !slices.Equal(about, []int{1, 3, 4, 7}) {
 		t.Errorf("the steps were %v, and before %v it asked to write down", steps, about)
 	}
 	if n := r.end.Note; n.New != "n1" || n.Old.Number != "k1" {
@@ -1820,7 +1822,7 @@ func TestOrdersThatDoNotFit(t *testing.T) {
 		"mending without a note":    with(mend(nil), func(*talk.Task) {}),
 		"mending another name":      with(mend(note()), func(t *talk.Task) { t.Note.Name = "shop" }),
 		"mending a longer name":     with(mend(note()), func(t *talk.Task) { t.Note.Name += "\nshop" }),
-		"mending step 7":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 7 }),
+		"taking back after step 7":  with(mend(note()), func(t *talk.Task) { t.Note.Step, t.Note.Back = 7, true }),
 		"mending step 9":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 9 }),
 		"taking back after step 8":  with(mend(note()), func(t *talk.Task) { t.Note.Step, t.Note.Back = 8, true }),
 		"taking back the old key":   with(mend(note()), func(t *talk.Task) { t.Note.Rolled, t.Note.Back = true, true }),
@@ -2275,7 +2277,7 @@ func TestMendingAfterStep8(t *testing.T) {
 	})
 	beside(t, "a crash just before", func(t *testing.T) {
 		w, note := after(t, obey, map[string]fault{"revoke": killFirst})
-		mended(t, w, note, laid.StillWorks, "")
+		mended(t, w, note, laid.NotChecked, talk.OldKeyStays) // nobody knows that it was before, and not after
 	})
 	beside(t, "nobody can try the new key", func(t *testing.T) {
 		w, note := after(t, obey, nil)
@@ -2400,5 +2402,157 @@ func TestTheManagerKeyItself(t *testing.T) {
 				t.Errorf("%+v, revoked %v", r.end, w.revoked)
 			}
 		})
+	}
+}
+
+// afterMake gives these faults from the moment that there is a new key.
+func afterMake(faults map[string]fault) func(int, string) fault {
+	made := false
+	return func(_ int, op string) fault {
+		if made = made || op == "make"; made {
+			return faults[op]
+		}
+		return fine
+	}
+}
+
+func (w *world) trials() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.ContainsFunc(w.items, func(i item) bool { return strings.HasSuffix(i.name, "-try") })
+}
+
+// The new key was called ready, and only the made-up value is still in the vault. From there on
+// mending clears that up, and the new key stays, also if the service refuses it for a moment.
+func TestMendingAfterAChangeOnlyClearsUp(t *testing.T) {
+	t.Parallel()
+	beside(t, "a service that makes keys", func(t *testing.T) {
+		w := newWorld(t)
+		stuck := map[string]fault{"remove": broken}
+		w.fault = afterMake(stuck)
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			if s.Say == talk.About && s.Step == 4 { // one that an earlier try left
+				w.mu.Lock()
+				w.items = append(w.items, item{number: "t1", name: s.Note.Name + "-try", value: "made up"})
+				w.mu.Unlock()
+			}
+			obey(r, s)
+		})
+		if r.end == nil || r.end.End != laid.StillWorks || !r.end.Left || r.note.Step != 7 {
+			t.Fatalf("%+v, and the note is %+v", r.end, r.note)
+		}
+		w.set(failing(map[string]fault{"try": refuses}))
+		m := w.keep(mend(r.note), obey)
+		if m.end == nil || m.end.End == laid.StillWorks || m.end.Left || !w.works(newKey) || !w.saved() || len(w.revoked) > 0 {
+			t.Errorf("%+v, revoked %v, in the vault %v", m.end, w.revoked, w.saved())
+		}
+		if w.trials() {
+			t.Error("the made-up value is still in the vault")
+		}
+		w.heal()
+		if m = w.keep(mend(r.note), obey); m.end == nil || m.end.End != laid.StillWorks {
+			t.Errorf("%+v", m.end)
+		}
+	})
+	beside(t, "a service where a person revokes", func(t *testing.T) {
+		w := newWorld(t)
+		w.keys = append(w.keys, held{Key: talk.Key{Number: "p1", Name: "pasted"}, value: newKey})
+		task := change()
+		task.Card, task.Manager, task.Made = "by-hand", talk.Source{}, talk.NewSecret(newKey)
+		note := w.keep(task, obey).note
+		if note.Step != 7 {
+			t.Errorf("after the change the note is %+v", note)
+		}
+		early := *note
+		early.Step = 4 // the app could not write down the last one
+		task = change()
+		task.Do, task.Card, task.Manager, task.Note, task.Old = talk.Revoke, "by-hand", talk.Source{}, &early, talk.Source{Typed: talk.NewSecret(oldKey)}
+		r := w.keep(task, obey)
+		if r.note.Step != 8 {
+			t.Errorf("after step 8 the note is %+v", r.note)
+		}
+		w.set(failing(map[string]fault{"try": refuses}))
+		for _, n := range []*talk.Note{note, r.note} {
+			m := mend(n)
+			m.Card, m.Manager = "by-hand", talk.Source{}
+			if e := w.keep(m, obey).end; e == nil || e.End != laid.NotReady || e.Left || !w.saved() {
+				t.Errorf("mending %+v: %+v, and in the vault %v", n, e, w.saved())
+			}
+		}
+	})
+}
+
+// What was left of a change is not forgotten over step 8.
+func TestStep8ClearsUpToo(t *testing.T) {
+	t.Parallel()
+	for _, stays := range []bool{false, true} {
+		beside(t, fmt.Sprint("it stays ", stays), func(t *testing.T) {
+			w := newWorld(t)
+			note := w.keep(change(), obey).note
+			w.items = append(w.items, item{number: "t1", name: note.Name + "-try", value: "made up"})
+			if stays {
+				w.fault = failing(map[string]fault{"remove": broken})
+			}
+			r := w.keep(revoke(note), obey)
+			if r.end == nil || r.end.End != laid.Revoked || r.end.Left != stays || w.trials() != stays {
+				t.Errorf("%+v, and the made-up value is there %v", r.end, w.trials())
+			}
+		})
+	}
+	beside(t, "where a person revokes", func(t *testing.T) {
+		w := newWorld(t)
+		w.keys = append(w.keys, held{Key: talk.Key{Number: "p1", Name: "pasted"}, value: newKey})
+		task := change()
+		task.Card, task.Manager, task.Made = "by-hand", talk.Source{}, talk.NewSecret(newKey)
+		note := w.keep(task, obey).note
+		w.items = append(w.items, item{number: "t1", name: note.Name + "-try", value: "made up"})
+		task = change()
+		task.Do, task.Card, task.Manager, task.Note = talk.Revoke, "by-hand", talk.Source{}, note
+		if r := w.keep(task, obey); r.end == nil || r.end.Left || w.trials() {
+			t.Errorf("%+v, and the made-up value is there %v", r.end, w.trials())
+		}
+	})
+}
+
+// It was asked to revoke the old key, and then the keeper was gone. A list that still has that
+// key says nothing, because it can be behind.
+func TestMendingAfterRevokingWithAListThatIsBehind(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	note := w.keep(change(), obey).note
+	w.fault, w.stuck = failing(map[string]fault{"revoke": killAfter}), true
+	r := w.keep(revoke(note), obey)
+	w.heal()
+	if !r.killed || r.note.Step != 8 {
+		t.Fatalf("killed %v, and the note is %+v", r.killed, r.note)
+	}
+	if e := w.keep(mend(r.note), obey).end; e == nil || e.End != laid.NotChecked || e.Why != talk.OldKeyStays || e.Left {
+		t.Errorf("%+v", e)
+	}
+	w.stuck = false
+	if e := w.keep(mend(r.note), obey).end; e == nil || e.End != laid.Revoked {
+		t.Errorf("once the list has it: %+v", e)
+	}
+}
+
+// Only a keeper that tried the new key itself says that it is ready.
+func TestMendingSaysReadyOnlyAfterALook(t *testing.T) {
+	t.Parallel()
+	for _, step := range []int{7, 8} {
+		for _, away := range []string{"find", "read", "try"} {
+			beside(t, fmt.Sprint(step, " ", away), func(t *testing.T) {
+				w := newWorld(t)
+				note := w.keep(change(), obey).note
+				note.Step = step
+				w.fault = failing(map[string]fault{away: broken})
+				e := w.keep(mend(note), obey).end
+				if e == nil || !e.Left || strings.Contains(e.End.String(), "ready: yes") || e.End.String() == "" || e.End == laid.AtWork {
+					t.Errorf("%+v", e)
+				}
+				if !w.saved() || !w.works(newKey) {
+					t.Error("the new key went")
+				}
+			})
+		}
 	}
 }

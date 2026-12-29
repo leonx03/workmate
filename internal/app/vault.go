@@ -67,14 +67,11 @@ type Vault struct {
 	Word  bool        `json:"word,omitempty"`  // with a password too
 	Tried int64       `json:"tried,omitempty"` // when it last worked, in Unix milliseconds
 	Note  *speak.Note `json:"note,omitempty"`  // the made-up value of a try that did not come to its end
-
-	// The last keeper that was started for it. It can go on after an app that is gone, so
-	// nothing is mended before that one ended.
-	Keeper *proc `json:"keeper,omitempty"`
 }
 
 type vaults struct {
-	turn sync.Mutex // held while one is used
+	turn    sync.Mutex // held while one is used
+	keepers keepers
 
 	mu      sync.Mutex
 	busy    string            // what goes on: fetching or trying
@@ -107,23 +104,26 @@ func (a *App) vaultState() any {
 	if !a.hasKeeper() && len(cfg.Vaults) == 0 {
 		return nil
 	}
+	runs := []map[string]any{}
+	for _, r := range x.keepers.running() {
+		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": r.loses()})
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	list := []map[string]any{}
 	for _, v := range cfg.Vaults {
 		list = append(list, map[string]any{"id": v.ID, "name": v.Name, "reads": v.Reads, "word": v.Word, "tried": v.Tried, "problem": x.problem[v.ID]})
 	}
-	return map[string]any{"has": a.hasKeeper(), "word": cfg.worksHere(), "busy": x.busy, "list": list}
+	return map[string]any{"has": a.hasKeeper(), "word": cfg.worksHere(), "busy": x.busy, "list": list, "runs": runs}
 }
 
 var (
-	errNoKeeper   = errors.New("this version of Workmate cannot use vaults yet")
-	errVaultBusy  = errors.New("a vault is in use already; wait until that is done")
-	errAtWork     = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
-	errKeeperRuns = errors.New("the program that uses the vault is still busy with the last time; wait until it is done")
-	errVaultGone  = errors.New("this vault was removed")
-	errToken      = errors.New("this is not the token of a service account of 1Password")
-	errKeeper     = errors.New("the program that uses the vault stopped halfway; try it again")
+	errNoKeeper  = errors.New("this version of Workmate cannot use vaults yet")
+	errVaultBusy = errors.New("a vault is in use already; wait until that is done")
+	errAtWork    = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
+	errVaultGone = errors.New("this vault was removed")
+	errToken     = errors.New("this is not the token of a service account of 1Password")
+	errKeeper    = errors.New("the program that uses the vault stopped halfway; try it again")
 )
 
 // AddVault keeps a vault if it works: a made-up value goes in, comes back and is removed.
@@ -330,6 +330,9 @@ func (a *App) withKeeper(do func(ctx context.Context, program string) error) err
 		return errVaultBusy
 	}
 	defer x.turn.Unlock()
+	if err := x.keepers.free(); err != nil {
+		return err
+	}
 	defer x.does("")
 	// Not that of the request: a page that goes away may not end this halfway.
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTime+2*keeperTime)
@@ -447,10 +450,9 @@ func (a *App) tryVault(ctx context.Context, program, id, token string) error {
 		return errVaultGone
 	}
 	task := speak.Task{Do: speak.Try, Vault: speak.Vault{Kind: v.Kind, Name: v.Name, Reads: v.Reads, Token: speak.NewSecret(token)}}
-	if v.Keeper != nil && v.Keeper.alive() {
-		return errKeeperRuns
+	began := func(p proc) error {
+		return a.vaults.keepers.add(keeperRun{ID: store.NewID(), Proc: p, Vault: v.Name, At: time.Now().UnixMilli()})
 	}
-	began := func(p proc) error { return a.noteVault(id, func(v *Vault) { v.Keeper = &p }) }
 	about := func(n speak.Note) error { return a.noteVault(id, func(v *Vault) { v.Note = &n }) }
 	if v.Note != nil {
 		first := task
@@ -469,7 +471,6 @@ func (a *App) tryVault(ctx context.Context, program, id, token string) error {
 	}
 	works := end.End == laiddown.AtWork && why == ""
 	if err := a.noteVault(id, func(v *Vault) {
-		v.Keeper = nil // ask ended it
 		if !end.Left {
 			v.Note = nil
 		}

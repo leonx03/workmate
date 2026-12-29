@@ -596,12 +596,14 @@ func TestAKeyOfAnthropic(t *testing.T) {
 	}
 	task.Do, task.Made, task.Note, task.Old = talk.Revoke, talk.Secret{}, r.note, talk.Source{Typed: talk.NewSecret(s.keys[0].value)}
 	r = s.keep(task, func(r *run, say talk.Say) {
-		if say.Say == talk.Ask {
-			s.mu.Lock()
-			s.keys[0].dead = true
-			s.mu.Unlock()
-			r.send(talk.Order{Do: talk.Again, To: say.N})
+		if say.Say != talk.Ask {
+			obey(r, say)
+			return
 		}
+		s.mu.Lock()
+		s.keys[0].dead = true
+		s.mu.Unlock()
+		r.send(talk.Order{Do: talk.Again, To: say.N})
 	})
 	if r.end == nil || r.end.End != laid.Revoked {
 		t.Errorf("%+v", r.end)

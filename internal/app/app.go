@@ -264,6 +264,7 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
+	a.vaults.keepers.open(filepath.Join(opt.Dir, keepersFile))
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
 	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
