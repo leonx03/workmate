@@ -1900,17 +1900,20 @@ type KeyChange struct {
 	// Step is 1 to 8. In KeyRevokes and KeyOver it is the furthest that something was done at, also
 	// if a keeper was at an earlier one after that, to clear up.
 	Step int `json:"step,omitempty"`
-	// Unbegun says in KeyRevokes that the last try to revoke the old key stopped before anything
-	// was asked of the service. Why is of the try before it.
+	// Unbegun says in KeyRevokes that the last try stopped before it asked the service to revoke
+	// anything. Why is of the try before it.
 	Unbegun bool `json:"unbegun,omitempty"`
 
-	Ask   laid.Ask    `json:"ask,omitempty"` // which of the eight questions it is, if it is one
-	Why   talk.Reason `json:"why,omitempty"`
-	Keys  []talk.Key  `json:"keys,omitempty"`  // to choose from
-	Old   *talk.Key   `json:"old,omitempty"`   // the one to revoke. A yes gives it back as it is
-	New   string      `json:"new,omitempty"`   // the number of the new key at the service
-	Name  string      `json:"name,omitempty"`  // its name there and in the vault, while something may be left
-	Loses string      `json:"loses,omitempty"` // what is lost if a person throws the new key away, or ends the keeper
+	Ask  laid.Ask    `json:"ask,omitempty"` // which of the eight questions it is, if it is one
+	Why  talk.Reason `json:"why,omitempty"`
+	Keys []talk.Key  `json:"keys,omitempty"` // to choose from
+	Old  *talk.Key   `json:"old,omitempty"`  // the one to revoke. A yes gives it back as it is
+	New  string      `json:"new,omitempty"`  // the number of the new key at the service
+	Name string      `json:"name,omitempty"` // its name there and in the vault, while something may be left
+	// Under goes with Name, and says what a person may do with what has it. Empty is that nobody
+	// knows, so then too nobody is told to remove it.
+	Under string `json:"under,omitempty"`
+	Loses string `json:"loses,omitempty"` // what is lost if a person throws the new key away, or ends the keeper
 
 	// Rolled says that the service gave the old key another value instead of making a second
 	// key. So the value from before may not work any more, and the new one can be the only one
@@ -1936,6 +1939,12 @@ type KeyChange struct {
 	Says string   `json:"says,omitempty"` // End in words
 	Left bool     `json:"left,omitempty"` // something may still be at the service or in the vault
 }
+
+// What can be under the Name of a key change.
+const (
+	UnderNew  = "new"  // the new key, which was ready. Only the made-up value of step 1 can be left, under that name with -try behind it
+	UnderRest = "rest" // surely no key that was ready, so it may go
+)
 
 // What a yes can need.
 const (

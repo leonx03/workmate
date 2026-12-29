@@ -1638,6 +1638,91 @@ func TestAnotherValueIsStillSaidOnceItIsOver(t *testing.T) {
 	k.nowhere()
 }
 
+// Of what is left a person may only be told to remove it if the new key surely was not ready. This
+// goes by each end and each furthest step, and by what else the app knows.
+func TestWhatMayBeSaidOfWhatIsLeft(t *testing.T) {
+	k := newKeyTest(t, false)
+	yes := []bool{false, true}
+	for end := laiddown.AtWork; end <= laiddown.NotReady; end++ {
+		for reached := range 9 {
+			for _, seen := range yes {
+				for _, back := range yes {
+					for _, rolled := range yes {
+						for _, state := range []string{wire.KeyClears, wire.KeyRevokes, wire.KeyOver} {
+							c := keyChange{ID: "one", State: state, Card: "cloudflare", End: end, Reached: reached, Step: min(reached, 6), Seen: seen, Back: back, Rolled: rolled, Left: true, names: keyNames{Name: newKeyName}}
+							ready := reached >= 7 || keyWorks(end)
+							want := "" // it can have been ready without anybody seeing it
+							switch {
+							case ready:
+								want = wire.UnderNew
+							case !rolled && (back || seen && end != laiddown.AtWork):
+								want = wire.UnderRest
+							}
+							if x := k.a.showKey(c); x.Name != newKeyName || x.Under != want {
+								t.Errorf("%s, end %d, step %d, seen %v, back %v, another value %v: under its name is %q, and not %q", state, end, reached, seen, back, rolled, x.Under, want)
+							}
+							// The same if it cannot be read any more: then nobody can say that it may go.
+							for _, lost := range []string{lostNames, lostRun, lostList} {
+								if c.Lost = lost; state != wire.KeyOver {
+									continue
+								}
+								x := k.a.showKey(c)
+								if x.Under == wire.UnderRest || !strings.Contains(x.Unread, "do not remove") {
+									t.Errorf("end %d, step %d, lost %s: %q, %q", end, reached, lost, x.Under, x.Unread)
+								}
+								if ready && lost != lostList && !rolled && strings.Contains(x.Unread, "can be left") {
+									t.Errorf("end %d, step %d, lost %s: the new key is called a rest: %s", end, reached, lost, x.Unread)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// A keeper from before goes on without the app, so the key can be in the vault by now.
+	for reached := range 9 {
+		for _, card := range []string{"anthropic", "cloudflare"} {
+			x := k.a.showKey(keyChange{ID: "one", State: wire.KeyAlone, Live: true, Card: card, Reached: reached})
+			if strings.Contains(x.Loses, "do that at the service") || card == "anthropic" && reached < 7 && !strings.Contains(x.Loses, "Only if the key is not there") {
+				t.Errorf("%s, step %d: %s", card, reached, x.Loses)
+			}
+		}
+	}
+}
+
+// The case of all of it that a person meets: Workmate stops after the old key was revoked, and the
+// person does not want it to clear up.
+func TestLeavingItAfterRevokingWasCutOff(t *testing.T) {
+	k := newKeyTest(t, true)
+	k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {append(goodRevoke()[:2:2], act{Crash: true})}})
+	k.must(wire.KeyStart, k.starting())
+	k.must(wire.KeyRevoke, map[string]any{"yes": k.until(wire.KeyRevokes).Old, "password": vaultWord})
+	if c := k.until(wire.KeyClears); c.Under != wire.UnderNew {
+		t.Errorf("%+v", c)
+	}
+	k.must(wire.KeyLeave, nil)
+	for range 2 {
+		if c := k.until(wire.KeyOver); !c.Left || c.End != laiddown.NotChecked || c.Step != 8 || c.Under != wire.UnderNew {
+			t.Errorf("%+v", c)
+		}
+		k.restart()
+	}
+	// A key that was thrown away stays one that may go, also once its note is gone.
+	n := *noteAt(4)
+	n.Back = true
+	k.plays(plays{speak.Change: {append(goodChange()[:4:4], act{Say: speak.Say{Say: speak.About, Step: 4, Note: &n}}, act{Crash: true})}})
+	body := k.starting()
+	body["id"], body["n"] = "", 0
+	k.must(wire.KeyStart, body)
+	k.until(wire.KeyClears)
+	k.must(wire.KeyLeave, nil)
+	k.restart()
+	if c := k.now(); c.State != wire.KeyOver || c.Under != wire.UnderRest {
+		t.Errorf("thrown away: %+v", c)
+	}
+}
+
 // Workmate starts again while the old key is being revoked. What clears up then is at step 6 or 7,
 // and the page still has to know that revoking was tried, also once it is over.
 func TestThatRevokingWasTriedStays(t *testing.T) {
@@ -1817,7 +1902,7 @@ func TestNamesThatDoNotOpen(t *testing.T) {
 		unread string
 	}{
 		{"ready, and it waits for revoking", keyChange{State: wire.KeyRevokes, Do: speak.Change, End: laiddown.StillWorks, Seen: true}, laiddown.StillWorks, false, readyUnread},
-		{"the same, with something left", keyChange{State: wire.KeyRevokes, Do: speak.Change, End: laiddown.StillWorks, Seen: true, Left: true}, laiddown.StillWorks, true, leftUnread},
+		{"the same, with something left", keyChange{State: wire.KeyRevokes, Do: speak.Change, End: laiddown.StillWorks, Seen: true, Left: true}, laiddown.StillWorks, true, safeUnread},
 		{"while it revokes", keyChange{State: wire.KeyAtWork, Do: speak.Revoke, Live: true, End: laiddown.StillWorks, Seen: true}, laiddown.NotChecked, false, readyUnread},
 		{"while it makes one", keyChange{State: wire.KeyAtWork, Do: speak.Change, Live: true}, laiddown.NotReady, true, leftUnread},
 		{"with another value for the old key", keyChange{State: wire.KeyClears, Do: speak.Change, End: laiddown.NotChecked, Seen: true, Left: true, Rolled: true}, laiddown.NotChecked, true, rolledUnread},

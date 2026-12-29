@@ -110,6 +110,8 @@ func (a *App) vaultState() any {
 			loses = readyLoses
 		} else if ok && c.Rolled {
 			loses = rolledLoses
+		} else if ok && r.Hand && c.State == wire.KeyAlone {
+			loses = handAlone
 		}
 		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": loses})
 	}
