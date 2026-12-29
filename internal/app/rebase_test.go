@@ -68,7 +68,7 @@ var inSettings = map[string][]string{
 	"it is in tied, so rebase changes it":                                              {"config.json", "work.json", "files.json", "offer.json"},
 	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "servers.json"},
 	"the server keeps it, and gets the new name too":                                   {"server"},
-	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts"},
+	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts", "admin.json"},
 	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
 	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
 	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
