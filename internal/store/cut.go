@@ -18,16 +18,19 @@ type begun struct {
 	msg  wire.Event // with which it began
 	text string     // what the person asked, also when it goes on after a cut
 	seq  int64      // of that
-	own  bool       // a person asked it, and no other session or Workmate
-	said bool       // the agent did something since
-	did  bool       // the same, but not counting what it did before a cut
-	last *begun     // what was cut off before this one, to go back to if no agent gets this
-	sure bool       // each step of it was kept before it happened
-	open map[string]string
-	note string // what the agent has to hear after an update; it did once it does something
-	halt bool   // a person stopped it
-	desk bool   // it used the desktop
-	told []told // the answers to its questions; after an update only to those that stayed open
+	// turns are the messages with which it really began: its own first, and then those of the turns
+	// that it finishes too. A note of Workmate goes on with none, so it begins a turn of its own.
+	turns []int64
+	own   bool   // a person asked it, and no other session or Workmate
+	said  bool   // the agent did something since
+	did   bool   // the same, but not counting what it did before a cut
+	last  *begun // what was cut off before this one, to go back to if no agent gets this
+	sure  bool   // each step of it was kept before it happened
+	open  map[string]string
+	note  string // what the agent has to hear after an update; it did once it does something
+	halt  bool   // a person stopped it
+	desk  bool   // it used the desktop
+	told  []told // the answers to its questions; after an update only to those that stayed open
 
 	// The rest is for a turn that ended on the usage limit of its account.
 	prior   []*begun      // turns that ended on it while this one waited behind them, the oldest first
@@ -66,6 +69,9 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	}
 	was := s.cut
 	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
+	if s.now.turns = s.onward[msg.Seq]; s.now.turns == nil {
+		s.now.turns = []int64{msg.Seq}
+	}
 	s.wait = nil
 	if was != nil && (was.limited || msg.Cut != "") {
 		s.now.prior, s.now.hide = was.earlier(), was.hide
@@ -219,7 +225,22 @@ func (b *begun) tell(note string) *begun {
 	own := *b
 	own.said, own.did, own.tells, own.note = true, false, true, note
 	own.told, own.prior, own.held, own.halt, own.idle = nil, nil, false, false, false
+	own.turns = nil
 	return &own
+}
+
+// goesOn gives the messages of the turns that a message goes on with, the one that was cut
+// off first. A note goes on with none.
+func (b *begun) goesOn() []int64 {
+	list := slices.Clone(b.turns)
+	for _, p := range b.prior {
+		for _, seq := range p.turns {
+			if !slices.Contains(list, seq) {
+				list = append(list, seq)
+			}
+		}
+	}
+	return list
 }
 
 func (s *session) stopped(b *begun) {

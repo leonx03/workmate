@@ -374,6 +374,16 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.sum.Asker = s.sum.Parent
 			}
 		}
+		// It goes on with what was cut off. After an update only a parked turn goes on, and else
+		// this is a note about what has ended.
+		if on := ev.Cut != "" && (ev.Cut != wire.CutUpdate || s.sum.Parked); on && s.cut != nil {
+			if list := s.cut.goesOn(); len(list) > 0 {
+				if s.onward == nil {
+					s.onward = map[int64][]int64{}
+				}
+				s.onward[ev.Seq] = list
+			}
+		}
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
 		}
@@ -382,16 +392,6 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.sum.Context = nil
 			}
 			s.sum.Account, s.sum.Auto = ev.Account, ev.Auto
-		}
-		if b := cmp.Or(s.cut, s.last); ev.Cut != "" && b != nil {
-			if s.onward == nil {
-				s.onward = map[int64][]int64{}
-			}
-			list := []int64{b.seq}
-			for _, p := range b.prior {
-				list = append(list, p.seq)
-			}
-			s.onward[ev.Seq] = list
 		}
 		s.wait = nil
 		s.sum.Halter, s.still = "", false
@@ -1528,7 +1528,8 @@ func (s *Store) Replies(id string) []Reply {
 }
 
 // Onward gives, for each message with which a turn went on after it was cut off, the place of
-// the message that the turn began with, and then of those that it finishes too.
+// the message that the turn first began with, and then of those that it finishes too. A message
+// of Workmate that is not in it begins a turn of its own.
 func (s *Store) Onward(id string) map[int64][]int64 {
 	ses, err := s.get(id)
 	if err != nil {

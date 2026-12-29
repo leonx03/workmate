@@ -3409,7 +3409,7 @@ func TestAReportOnATurnThatWentOn(t *testing.T) {
 			goOn(q, id)
 			q.takes(id)
 			q.speaks(id, "it is red")
-		}, 3, []string{"in it: 1,", wroteThere + "make it red", "It said to that:", "it is red"}, []string{"It stopped", left}},
+		}, 3, []string{"in it: 0.", wentOnWith, "it is red"}, []string{"make it red", "It stopped", left}},
 		{"the same, with a second reply during it", func(q *quiet, id string) {
 			q.speaks(id, "the work is done")
 			red(q, id)
@@ -3421,7 +3421,7 @@ func TestAReportOnATurnThatWentOn(t *testing.T) {
 			q.speaks(id, "it is red")
 			q.takes(id)
 			q.speaks(id, "the door too")
-		}, 3, []string{"in it: 2,", wroteThere + "make it red", "it is red", wroteThere + "and the door?", "the door too"}, []string{"It stopped"}},
+		}, 3, []string{"in it: 1,", wentOnWith, "it is red", wroteThere + "and the door?", "the door too"}, []string{"make it red", "It stopped"}},
 		{"what was typed there was cut off and goes on", func(q *quiet, id string) {
 			q.speaks(id, "the work is done")
 			typed(q, id)
@@ -3472,6 +3472,42 @@ func TestAReportOnATurnThatWentOn(t *testing.T) {
 			q.speaks(id, "THEWORKISDONE")
 			is(q, id)
 		}, 2, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"an update, a reply before the agent has it, and a second update", func(q *quiet, id string) {
+			parked(q, id, func() {})
+			q.s.updates.now = update{ID: "u", Computer: q.pc, Phase: wire.UpdateHolding}
+			q.happen(id, stop(wire.CutUpdate))
+			q.s.updates.now = update{}
+			again, err := q.s.store.GoOnParked(id)
+			if err != nil || len(again) != 1 {
+				q.t.Fatal(again, err)
+			}
+			red(q, id)
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(again[0]), OK: true})
+			parked(q, id, func() {})
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 1, []string{"in it: 1,", "THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{left, nothingSaid, "It stopped"}},
+		{"a note after an update, when the reply was answered and reported", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			is(q, id)
+			if evs, err := q.s.store.AfterUpdate(id, "This was ended for the update."); err != nil || len(evs) != 1 {
+				q.t.Fatal(evs, err)
+			}
+			q.takes(id)
+			q.speaks(id, "NOTED")
+		}, 3, []string{"in it: 0.", "NOTED"}, []string{"make it red", "it is red", wentOnWith, left}},
+		{"the same, and the reply is not reported yet", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			if evs, err := q.s.store.AfterUpdate(id, "This was ended for the update."); err != nil || len(evs) != 1 {
+				q.t.Fatal(evs, err)
+			}
+			q.speaks(id, "it is red")
+			q.takes(id)
+			q.speaks(id, "NOTED")
+		}, 2, []string{"in it: 1,", wroteThere + "make it red", "it is red", "After that it heard something from Workmate, and said:", "NOTED"}, []string{left}},
 	} {
 		for _, restart := range []bool{false, true} {
 			q := newQuiet(t)
