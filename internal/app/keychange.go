@@ -73,7 +73,7 @@ type keyChange struct {
 	Over bool           `json:"over,omitempty"` // it heard the end, or will
 	Rest int64          `json:"rest,omitempty"` // since then only clearing up and revoking are left
 
-	Lost   string   `json:"lost,omitempty"`   // what of it could not be read: lostList or lostNames
+	Lost   string   `json:"lost,omitempty"`   // what of it could not be read: lostList, lostNames or lostRun
 	Locked []byte   `json:"locked,omitempty"` // names, see internal/seal
 	names  keyNames // the same, open
 
@@ -171,6 +171,7 @@ const keyShutList = "Workmate cannot read its list of key changes on that comput
 const (
 	lostList  = "list"  // all of it, so nobody knows which there were
 	lostNames = "names" // what is locked, so this one cannot go on
+	lostRun   = "run"   // all but that a keeper runs for it
 
 	listUnread  = "Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there."
 	leftUnread  = "Workmate could not open what it kept of this key change, so it does not go on. A new key can be left at the service and in the vault, under a name that begins with workmate-. Look there."
@@ -216,6 +217,15 @@ func (x *keychanges) readLocked(runs []keeperRun) {
 		// A line says so until a person takes it away.
 		now := x.now().UnixMilli()
 		x.all = []keyChange{{ID: store.NewID(), N: 1, State: wire.KeyOver, At: now, Since: now, Left: true, Lost: lostList}}
+		for _, r := range runs {
+			if r.Change != "" { // it may have the only copy, so a person has to see it and can end it
+				id := r.Change
+				if id == someChange {
+					id = store.NewID()
+				}
+				x.all = append(x.all, keyChange{ID: id, N: 1, State: wire.KeyAlone, At: r.At, Since: now, Live: true, Left: true, Vault: r.Vault, Lost: lostRun})
+			}
+		}
 		x.damaged, x.late = append([]byte{}, b...), true // not nil, also if it was empty
 		return
 	}
@@ -223,32 +233,31 @@ func (x *keychanges) readLocked(runs []keeperRun) {
 		c := &x.all[i]
 		open, err := seal.OpenWithoutPassword(c.Locked)
 		if (err != nil || json.Unmarshal(open, &c.names) != nil) && c.State != wire.KeyOver {
+			c.names, c.Lost = keyNames{}, cmp.Or(c.Lost, lostNames)
+		}
+		switch lost := c.Lost != "" && c.State != wire.KeyOver; {
+		case c.Live && slices.ContainsFunc(runs, func(r keeperRun) bool { return r.isFor(c.ID) }):
+			c.to(wire.KeyAlone) // also if it was lost: its keeper may have the only copy
+		case lost:
 			c.unread()
-			continue
-		}
-		if !c.Live {
-			continue // of one that is over too
-		}
-		if slices.ContainsFunc(runs, func(r keeperRun) bool { return r.isFor(c.ID) }) {
-			c.to(wire.KeyAlone)
-		} else {
+		case c.Live: // so it is not over
 			c.broke()
 		}
 	}
 }
 
-// unread ends one of which nobody can open the names. Without its note nothing can be cleared
-// up or revoked. What was seen of it before still holds.
+// unread ends one of which nobody can open the names, once no keeper runs for it. Without its
+// note nothing can be cleared up or revoked. What was seen of it before still holds.
 func (c *keyChange) unread() {
-	c.names = keyNames{}
 	if c.State == wire.KeyAsked {
+		c.Lost = "" // nothing was made, so there is nothing to look at
 		c.finish(laiddown.DidNotStart, "")
 		return
 	}
 	if c.Live && c.Do != speak.Mend {
 		c.Seen = false
 	}
-	c.End, c.Seen, c.Lost = c.endNow(), true, lostNames
+	c.End, c.Seen = c.endNow(), true
 	c.Left = c.Left || !keyWorks(c.End)
 	c.finish(c.End, c.Why)
 }
@@ -380,6 +389,12 @@ func (x *keychanges) list() []keyChange {
 	return slices.Clone(x.all)
 }
 
+// goesOn says that a key change is still there and can clear up after its keeper.
+func (x *keychanges) goesOn(id string) bool {
+	c, ok := x.get(id)
+	return ok && c.State != wire.KeyOver && c.Lost == ""
+}
+
 func (*keychanges) at(all []keyChange, id string) int {
 	return slices.IndexFunc(all, func(c keyChange) bool { return c.ID == id })
 }
@@ -483,6 +498,10 @@ func (c *keyChange) endNow() laiddown.End {
 
 // broke goes on after a keeper that is gone and did not say its end.
 func (c *keyChange) broke() {
+	if c.Lost != "" {
+		c.unread()
+		return
+	}
 	c.Live = false
 	switch note := c.names.Note; {
 	case note == nil: // it never came to a step that changes something
@@ -606,18 +625,22 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 		x.Until = c.Since + a.keys.times.Answer.Milliseconds()
 	}
 	switch {
+	case c.State != wire.KeyOver: // its keeper still runs, and Loses says the rest
 	case c.Lost == lostList:
 		x.Unread = listUnread
-	case c.Lost == lostNames && c.Left:
+	case c.Lost != "" && c.Left:
 		x.Unread = leftUnread
-	case c.Lost == lostNames:
+	case c.Lost != "":
 		x.Unread = readyUnread
 	}
-	if (c.Seen || c.State == wire.KeyOver) && c.Lost != lostList {
+	if (c.Seen || c.State == wire.KeyOver) && c.Lost != lostList && c.Lost != lostRun {
 		x.End, x.Says = c.End, c.End.String()
 	}
 	if c.State == wire.KeyHolds || c.State == wire.KeyAlone {
-		if x.Loses = keeperLoses; byHand(c.Card) {
+		switch x.Loses = keeperLoses; {
+		case c.Lost != "":
+			x.Loses = someLoses
+		case byHand(c.Card):
 			x.Loses = handLoses
 		}
 		if a.Config().worksHere() {

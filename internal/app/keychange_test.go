@@ -1926,3 +1926,53 @@ func TestAListThatIsLockedForAMoment(t *testing.T) {
 		t.Errorf("the good one was put away: %q", kept)
 	}
 }
+
+// What the app kept of a key change is gone, but its keeper lives and has the only copy. A person
+// sees that agents wait for it, and can end it.
+func TestAKeeperOfAKeyChangeThatCannotBeRead(t *testing.T) {
+	for _, what := range []string{"its names", "the list", "the list, and which keeper runs"} {
+		k := newKeyTest(t, true)
+		k.inPlace()
+		k.plays(plays{speak.Change: {append(goodChange()[:4], holding())}})
+		hold, file := filepath.Join(k.dir, holdFile), filepath.Join(k.a.opt.Dir, keyChangesFile)
+		ok(t, os.WriteFile(hold, nil, 0o600))
+		k.asked("the key of the shop")
+		k.must(wire.KeyStart, k.starting())
+		k.until(wire.KeyHolds)
+		k.restart(func() {
+			if what != "its names" {
+				ok(t, os.WriteFile(file, []byte("[{"), 0o600))
+				if what != "the list" {
+					ok(t, os.WriteFile(filepath.Join(k.a.opt.Dir, keepersFile), []byte("[{"), 0o600))
+				}
+				return
+			}
+			var all []keyChange
+			b, err := os.ReadFile(file)
+			ok(t, err)
+			ok(t, json.Unmarshal(b, &all))
+			all[0].Locked = []byte("not a lock")
+			b, err = json.Marshal(all)
+			ok(t, err)
+			ok(t, os.WriteFile(file, b, 0o600))
+		})
+		for range 2 { // also after one more start
+			if c := k.until(wire.KeyAlone); c.Loses != someLoses || c.Shuts != keyShuts || c.Unread != "" {
+				t.Fatalf("%s: the person sees %+v", what, c)
+			}
+			if runs := vaultsIn(t, k.a).Runs; len(runs) != 1 || runs[0].Loses != someLoses {
+				t.Errorf("%s: the window shows %+v", what, runs)
+			}
+			if k.directly() {
+				t.Errorf("%s: an agent works directly beside the only copy", what)
+			}
+			k.restart()
+		}
+		k.until(wire.KeyAlone)
+		k.must(wire.KeyDrop, nil)
+		if c := k.until(wire.KeyOver); !c.Left || c.Unread != leftUnread || strings.Contains(c.Says, "ready: yes") {
+			t.Errorf("%s: after a person ended it: %+v", what, c)
+		}
+		eventually(t, "agents go on", k.directly)
+	}
+}

@@ -103,7 +103,11 @@ func (a *App) vaultState() any {
 	cfg, x := a.Config(), &a.vaults
 	runs := []map[string]any{}
 	for _, r := range x.keepers.running() {
-		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": r.loses()})
+		loses := r.loses()
+		if r.Change != "" && !a.keys.goesOn(r.Change) {
+			loses = someLoses // nothing revokes a lost key any more
+		}
+		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": loses})
 	}
 	if !a.hasKeeper() && len(cfg.Vaults)+len(runs) == 0 {
 		return nil
