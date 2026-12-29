@@ -1412,7 +1412,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 39.8 MB, measured on 28 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 39.6 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
@@ -1423,13 +1423,14 @@ Agents come on top, see [Memory](#memory). The server gets at most 256 MB from D
 
 The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
+`check/build.sh` also packs the page in the app, which saves 0.4 MB. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.
+
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |
 | `webclient` | Tailscale's own page about this device. It is on by itself, but only the app itself can reach it, and it never does. Showing it to other devices needs a setting that Workmate never makes |
 | `serve`, `drive`, `appconnectors` | Serve and Funnel, shared folders, and being a connector for others. Each needs a setting on this computer that Workmate never makes, and the network cannot switch it on |
 | `netlog` | Logs of connections for Tailscale. Workmate always has all logs to Tailscale switched off |
 | `debugeventbus`, `hujsonconf` | A debug page, and comments in a settings file. Only Tailscale's own service uses them |
-| `exitnodehealth` | Warnings about an exit node that somebody chose and that does not work. Workmate never chooses one and never reads these warnings. They change nothing of a connection; health itself stays |
 | `routecheck` | Which of several routers answers. Without a part that Workmate never had, the answer is the same |
 
 Kept on purpose: all that makes or guards a connection, such as Tailnet Lock, certificates, ways through a router, proxies, DNS and health. Also signing in with a key from the environment (`oauthkey`), because the library reads that by itself. Using exit nodes and routes of others stays too: Workmate does not set them, and leaving them out was not needed. After an update of the library, look again if this still holds.

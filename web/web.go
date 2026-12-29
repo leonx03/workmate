@@ -8,13 +8,33 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
 )
 
+// As it is in the source, or packed: check/build.sh does that, to keep the app small.
+//
 //go:embed index.html
-var index []byte
+var embedded []byte
+
+var index = unpack(embedded)
+
+// unpack gives the page itself, also of one that is packed with gzip.
+func unpack(b []byte) []byte {
+	if !bytes.HasPrefix(b, []byte("\x1f\x8b")) {
+		return b
+	}
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err == nil {
+		b, err = io.ReadAll(z)
+	}
+	if err != nil {
+		panic("the page in this program is broken: " + err.Error())
+	}
+	return b
+}
 
 //go:embed icon.svg
 var iconSVG []byte

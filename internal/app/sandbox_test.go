@@ -83,8 +83,12 @@ func actsAsDocker(name, here string, args []string) int {
 			fmt.Fprintln(os.Stderr, "no answer from "+here)
 			return 1
 		}
+		insist := patient() // a test that looks at these files holds them open, on Windows
 		for _, name := range args[slices.Index(args, "/opt/box/skills")+1:] {
-			os.RemoveAll(filepath.Join(here, "skills", name))
+			if err := insist(func() error { return os.RemoveAll(filepath.Join(here, "skills", name)) }); err != nil {
+				fmt.Fprintln(os.Stderr, err) // as the real one, which stops at an error
+				return 1
+			}
 		}
 		for t := tar.NewReader(os.Stdin); ; {
 			h, err := t.Next()

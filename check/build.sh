@@ -41,11 +41,23 @@ right_server() { # FILE
   go run ./internal/release/make holds "$release" "$1"
 }
 
+# In the app the page is packed: go takes that file in the place of web/index.html. Any
+# other build has the page as it is, and works the same.
+pack_page() {
+  page=$(mktemp -d) # not in bin, as all in there is handed on
+  trap 'rm -r "$page"' EXIT
+  page=$(cygpath -m "$page" 2>/dev/null || echo "$page") # go on Windows does not know /tmp
+  gzip -9 -n -c web/index.html > "$page/index.html.gz"
+  echo "{\"Replace\": {\"web/index.html\": \"$page/index.html.gz\"}}" > "$page/overlay.json"
+  WORKMATE_TEST_PAGE=packed go test -count=1 -tags "$(cat cmd/workmate/tags)" -overlay "$page/overlay.json" ./web
+}
+
 case ${1:-} in
 windows)
   mkdir -p "$out"
+  pack_page
   go generate ./cmd/workmate
-  CGO_ENABLED=0 go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
+  CGO_ENABLED=0 go build -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
@@ -53,9 +65,10 @@ windows)
   ;;
 linux)
   mkdir -p "$out"
+  pack_page
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
   CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
-  go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w$name" -o "$out/workmate" ./cmd/workmate
+  go build -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w$name" -o "$out/workmate" ./cmd/workmate
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release" ./cmd/workmate-release
   right_app "$out/workmate" "$out/workmate-release"
