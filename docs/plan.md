@@ -1451,7 +1451,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 39.7 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 32.8 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 25.9 MB on Windows and 25.5 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -1464,6 +1464,8 @@ Agents come on top, see [Memory](#memory). The server gets at most 256 MB from D
 The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
 `check/build.sh` also packs the page in the app, which saves 0.4 MB. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.
+
+On Windows that script also leaves out one lookup of Wails, which saves 6.9 MB. Wails asks by reflection for the methods of each service that an app hands it. Workmate hands it none, but because of that one lookup the linker keeps every exported method of every type in the app. The script builds with the files of Wails as they are, but for that line; nothing of it is unpacked or slower at the start. Whoever hands Wails a service gets an error at the start of the app, and has to take `drop_methods` out of the script. The script stops if Wails changed that line, or if something else in the app looks up methods like this. On Linux it saves nothing, as the library for D-Bus has the same lookup.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |
