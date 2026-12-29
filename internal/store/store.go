@@ -94,6 +94,8 @@ type session struct {
 	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
 	marks  []wire.AskMark  // of a coordinator; see Marks. Replaced, never changed
 
+	choices []Choice // of a coordinator; see Choices. Replaced, never changed
+
 	replies []*Reply            // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
 	wrote   []Writer            // everybody who gave work here, each with the first message
@@ -283,7 +285,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -291,6 +293,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	}
 	s.parted(ev)
 	s.goesOn(ev)
+	s.choose(ev)
 	state := s.sum.State
 	switch ev.Kind {
 	case wire.Created:
@@ -842,6 +845,11 @@ func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
 	}
 	if ev.Again > 0 && !ses.isUndone(ev.Again) {
 		return nil, ErrWentOn
+	}
+	if ev.Answers != nil && ev.Again == 0 { // sent again, it closed its choice already
+		if err := ses.isOpen(ev.Answers.ID); err != nil {
+			return nil, err
+		}
 	}
 	return ses.addLocked([]wire.Event{ev})
 }

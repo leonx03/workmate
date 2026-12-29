@@ -271,6 +271,14 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 .asked>p{margin:4px 0 0}.asked .because,.asked>.sm{font-size:13px;color:var(--dim)}.asked>pre{background:var(--side);border:1px solid var(--line);padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:9.5em;overflow-y:auto}.asked .ops .b{min-width:110px;justify-content:center}
 /* The tray with all that waits, on its bar. */
 #tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
+/* A choice of the coordinator: a button for each answer, and one line under the text of its turn. */
+.opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.opts .b{min-height:44px;max-width:100%;padding:8px 14px;line-height:1.35;overflow-wrap:anywhere}.opts .b small{display:block;font-size:13px;font-weight:400}.opts .own{border-style:dashed;font-weight:400}.asked>.by-whom{margin-top:8px}.asked>.opts+*{margin-top:10px}#tray .w.over>.asked{position:sticky;top:8px}
+.asked>.file{margin-top:10px;padding:6px 6px 6px 12px;flex-wrap:nowrap}.asked>.file>div:first-child{flex:1 1 0;min-width:0}.asked>.file .b{padding:0 10px;font-size:13px}.asked>.file .ops{flex:none;flex-wrap:nowrap}
+#log>.cq{margin-bottom:14px}.cq>.asked{margin-top:0}.cq>.asked>b{display:block}.cq .to{display:block;min-height:32px;font-size:13px;color:var(--dim);text-decoration:underline;text-underline-offset:4px}.cq .to:hover{color:var(--ink)}.cq .to[hidden]{display:none}.cq.past>.asked{border-color:var(--line)}.cq.past>.asked>b{font-weight:400;color:var(--dim)}
+#under{flex:0 1 auto;min-height:0;margin:0 var(--edge) 8px;border:1.5px solid var(--hott);max-height:min(42vh,400px);overflow-y:auto;overscroll-behavior:contain}#under[hidden]{display:none}#under .w{padding:10px 14px 14px}#under .w+.w{border-top:1px solid var(--line)}#under .w.over{padding-block:8px}#under:not(:has(.w:not(.over))){border-color:var(--line)}#under .w.over>.asked{padding-left:0}
+.about{display:flex;align-items:center;gap:8px;flex:1 0 100%;min-width:0;padding:2px 2px 2px 12px;border-bottom:1px solid var(--line);font-size:13px}.about[hidden]{display:none}.about .chat{flex:none}.about>span:not(.chat){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.about .no{color:var(--hott)}.cmp .about button{flex:none;display:grid;place-items:center;width:44px;padding:0;background:none;font-weight:400}.cmp .about button:hover{background:var(--up);color:var(--ink)}
+.w:focus{outline:none}.w.hit{outline:2px solid var(--hot);outline-offset:-3px;animation:hit 1.6s forwards}@keyframes hit{0%,60%{outline-color:var(--hot)}100%{outline-color:transparent}}@media(prefers-reduced-motion:reduce){.w.hit{animation:none}}
+@media(pointer:coarse),(max-width:700px){.cq .to{min-height:44px}}@media(max-width:700px){.opts .b{flex:1 1 100%}}
 button.now{width:auto;text-align:start}.now>i{margin-left:auto;padding-left:1.2ch;font-style:normal;font-weight:650;flex:none}#heard{position:fixed;clip-path:inset(50%);pointer-events:none}
 @media(pointer:coarse),(max-width:700px){.tl{min-height:44px}.tl+.asked{margin-top:0}.asked .ops .b{flex:1 1 0}}
 /* The desktop: a line in the head, and the live picture at the end of the conversation. */
@@ -355,7 +363,7 @@ let adding = 'claude'; // the kind of account in the form
 // keyOf tells one message from another. A file gets another name each time that it
 // is brought to the server, so what it is counts.
 const brought = new Map, fileKey = f => [f.name, f.size, f.lastModified].join('/');
-const keyOf = (path, body, files) => [path, body.computer, body.folder, ...(body.get ? [body.get.repo, body.get.new ? body.get.public ? 'public' : 'new' : 'there'] : []), body.again ? 'again ' + body.again : body.text, ...files].join('\n');
+const keyOf = (path, body, files) => [path, body.computer, body.folder, ...(body.get ? [body.get.repo, body.get.new ? body.get.public ? 'public' : 'new' : 'there'] : []), ...(body.answers ? ['answers ' + body.answers] : []), body.again ? 'again ' + body.again : body.text, ...files].join('\n');
 // namely gives a message a name. When the reply gets lost and the same message is
 // sent again, it has the same name, so the server knows it.
 function namely(path, body) {
@@ -459,6 +467,7 @@ function status(s, hid) {
   if (reportsWait(s)) return el('span', {class: 'st mine'}, 'reports wait');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
   if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', hid ? '' : clock(s.need.since));
+  if (s.state === 'idle' && toChoose(s)) return el('span', {class: 'st mine'}, 'waits for you');
   if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
   const is = asking(s) ? 'asking' : s.state;
   return el('span', {class: 'st ' + (off ? 'off' : is)}, off ? awayWord(computer(s.computer)) : WORD[is]);
@@ -472,8 +481,12 @@ const asking = s => s.state === 'asking' || s.state === 'running' && s.need?.kin
 // coming are the starts that still wait for their folder. In the list each stands as a session, in the folder around the new one.
 const comings = () => (state.arrivals || []).filter(x => !state.sessions.some(s => s.id === x.id));
 const asRow = x => ({id: x.id, coming: x, title: 'Getting ' + x.get.repo, computer: x.computer, folder: aroundOf(x.folder), state: x.problem ? 'idle' : 'running', updated: 0});
+// toChoose says that a choice waits: one that this coordinator left, or one about this thread. That counts for
+// as long as it is open, whatever the session does meanwhile. Its row names the threads, and no words.
+const toChoose = s => !!s.choices?.length || !!s.parent && state.sessions.some(x => x.choices?.includes(s.id));
 const atWork = s => (s.state === 'running' || s.state === 'asking') && computer(s.computer).online;
-function group(s) {
+function group(s) { const g = standsIn(s); return g !== 'archived' && !s.coming && toChoose(s) ? 'human' : g }
+function standsIn(s) {
   if (s.coming) return s.coming.problem ? 'human' : computer(s.computer).online ? 'busy' : 'agent';
   // What works or asks something is never out of sight, but for what a person put
   // away on a computer that is not reachable: that one may never come back. A thread has its place
@@ -817,7 +830,8 @@ function mend(box, kids) {
 const asksYou = n => n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : '';
 const withThreads = list => list.flatMap(s => ROLES[s.role] ? [s, ...withThreads(threadsOf(s).filter(supervisorIn))] : [s]);
 // needing is how many of these wait for a person, with the threads of a supervisor.
-const needing = list => list.reduce((n, s) => n + waits(s) + (ROLES[s.role] ? tally(s).you : 0), 0);
+// A choice about a thread counts with that thread, and not once more with who left it.
+const needing = list => list.reduce((n, s) => n + (waits(s) && (!s.choices || standsIn(s) === 'human' || s.choices.some(id => !rowOf(id) || !inSight(rowOf(id))))) + (ROLES[s.role] ? tally(s).you : 0), 0);
 const missing = f => f.c.online && missingOn(f.c, f.path);
 // rowsOf gives the rows of the first column. Of each place that is its name, its work
 // folder, the folders right in that with under each the deeper ones that have a
@@ -1181,6 +1195,7 @@ function how(supervisor, first, who) {
   const doing = f => builds ? who.some(w => !w.reviews && f(w)) : step === 'review' && who.some(w => w.reviews && f(w));
   let word, kind, now = says[2], told = says[0] === 'ready for review';
   if (all.some(asking)) [word, kind] = ['asks you', 'you'];
+  else if (all.some(toChoose)) [word, kind] = ['waits for you', 'you'];
   else if (all.some(s => s.state === 'running' && !computer(s.computer).online)) [word, kind] = [awayWord(computer(all.find(s => s.state === 'running' && !computer(s.computer).online).computer)), 'rest'];
   else if (stuck) [word, kind] = [all.some(limitAsks) && !all.some(s => stopped(s) && !s.limit) ? 'limit reached' : 'stopped', 'you'];
   else if (all.some(hushed)) [word, kind] = ['no sign', 'you']; // a supervisor only hears of an end
@@ -1242,7 +1257,7 @@ function pieceList(supervisor) {
 function jobRow(s, supervisor, piece) {
   const hid = secret(s), now = s.now, live = !hid && inTurn(s), mine = threadsOf(s).filter(supervisorIn), n = !piece || piece.group === 'you' ? mine.filter(waits).length : 0, busy = mine.filter(x => group(x) === 'busy').length, list = !piece && s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
   // Of a piece the pull requests stand with the piece, so who made them is just ready.
-  const g = piece && s.state === 'idle' ? '' : group(s), waiting = s.state === 'idle' && (piece ? out(s).length : jobOf(s) === 'busy'), own = piece?.id === s.id, short = piece && s.state === 'idle' && !waiting && !n;
+  const g = piece && s.state === 'idle' && !toChoose(s) ? '' : group(s), waiting = s.state === 'idle' && (piece ? out(s).length : jobOf(s) === 'busy'), own = piece?.id === s.id, short = piece && s.state === 'idle' && !waiting && !n;
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
   const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] || 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(supervisor.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: called(s), 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
@@ -1374,7 +1389,8 @@ function drawUp(s) {
   const b = ses.up, up = upOf(s); b.hidden = !up;
   if (!up) return;
   // The button itself stays, and so does the focus.
-  const now = [el('b', {}, '← Back to ' + up.title), status(up)];
+  const asks = up.choices ? withThreads([up]).slice(1).filter(x => x.state === 'asking' || deskAsks(x)).reduce((n, x) => n + Math.max(1, Object.keys(x.until || {}).length), up.choices.length) : 0;
+  const now = [el('b', {}, '← Back to ' + up.title), asks ? el('span', {class: 'st asking'}, forYou(asks)) : status(up)];
   if (b.innerHTML !== now.map(e => e.outerHTML).join('')) b.replaceChildren(...now);
 }
 const withCard = d => d.card ? [d, d.card] : [d];
@@ -1714,6 +1730,7 @@ function step(e) {
   switch (e.kind) {
   case 'asked': ses.cut = after; return mark(e);
   case 'told': ses.cut = after; return toldMark(e);
+  case 'choice': ses.cut = after; return choiceMark(e);
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     ses.next.push(e); ses.flow.push({seq: e.seq, user: e});
@@ -1723,6 +1740,7 @@ function step(e) {
       const [b, box] = folded('Goes on', e.cut === 'update' ? 'by itself, after the update' : e.by === 'Workmate' ? 'by itself, where it was cut off' : 'where it was cut off · ' + e.by, '', ...honest(e.text));
       return named(el('div', {class: 'ln by'}, b, box), () => {});
     }
+    if (e.answers) return answerMark(e);
     if (!e.from) return el('div', {class: 'u'}, el('div', {}, e.text ? el('div', {}, e.text) : '', ...added(e.files || [])));
     // Between sessions: who it is from, and the text for who wants to see it.
     const open = el('button', {class: 'b', onclick: () => go('s/' + e.from)}, 'Open that session'), told = e.by === 'Workmate', mine = ses.id;
@@ -2076,7 +2094,7 @@ function drawDesk() {
   if (!d) { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
   if (stick) log.scrollTop = log.scrollHeight;
 }
-function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); drawBelow(); if (stick) log.scrollTop = log.scrollHeight }
+function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); drawBelow(); drawUnder(); if (stick) log.scrollTop = log.scrollHeight }
 // ---- What waits under a coordinator ----
 // What the sessions under a coordinator ask, at every depth, shows in its conversation too, and
 // a person can answer it there for that one time. The server says what waits, and of a private
@@ -2096,11 +2114,11 @@ function lookBelow() {
   b.soon = setTimeout(async () => {
     b.soon = 0; if (ses !== mine) return;
     b.last = performance.now(); const n = ++b.asked;
-    let list = null, gone = false, replies = false;
-    try { const r = await call('GET', `/api/sessions/${mine.id}/waiting`); list = r.asks || []; replies = !!r.replies } catch (e) { gone = e.status === 404 }
+    let list = null, gone = false, replies = false, choices = [];
+    try { const r = await call('GET', `/api/sessions/${mine.id}/waiting`); list = r.asks || []; replies = !!r.replies; choices = r.choices || [] } catch (e) { gone = e.status === 404 }
     if (ses !== mine || n < b.got) return;
     if (!list && !gone) { if (n === b.asked) setTimeout(() => ses === mine && n === b.asked && online && lookBelow(), 5000); return }
-    b.got = n; b.known = !gone; b.list = list || []; const anew = b.replies !== replies; b.replies = replies;
+    b.got = n; b.known = !gone; b.list = list || []; b.choices = choices.map(c => learns(c).c.id); const anew = b.replies !== replies; b.replies = replies;
     moves(() => { if (anew) drawRows(); drawBelow() });
   }, Math.max(0, b.last + 100 - performance.now()));
 }
@@ -2112,7 +2130,7 @@ const desksBelow = () => withThreads([rowOf(ses.id)]).slice(1).filter(deskAsks).
 // stands where the question was, also after the page loads again, and an open one has its card there.
 // The steps can come twice, or one before a step that is older: only the newest of a question counts.
 const markOf = (session, id, seq) => { let k = null; for (const x of ses.marks.values()) if (x.session === session && x.id === id && (!seq || x.seq === seq) && (!k || x.seq > k.seq)) k = x; return k };
-const markFor = a => a.desk ? null : markOf(a.session, a.event.id, a.event.seq);
+const markFor = a => a.desk || a.choice ? null : markOf(a.session, a.event.id, a.event.seq);
 const endedOf = k => k?.last.asked.how ? k.last : null;
 // mark takes in one of these steps, and gives the line for its place if that has to be made.
 function mark(e) {
@@ -2151,16 +2169,17 @@ function putAsk(d) {
 }
 // leaves takes a card away. If its question has a place here, the line of that stays.
 function leaves(x) {
-  const k = markFor(x.a) || [...ses.marks.values()].find(k => k.card === x.card); x.row?.remove();
+  x.row?.remove(); if (x.a.choice) return;
+  const k = markFor(x.a) || [...ses.marks.values()].find(k => k.card === x.card);
   if (k?.card === x.card) { k.card = keptLine(k); k.card.at = x.card.at; x.card.replaceWith(k.card) } else x.card.remove();
 }
 // moves notes when these buttons went to another place. Right after that a press does nothing:
 // it was meant for what stood there. The conversation and the tray each have a moment of their own:
 // while the coordinator writes its cards can move with each line, and the tray stands still. The tray
 // covers or uncovers what stands there, so that it opens or folds counts for both.
-const movedAt = {log: -1000, tray: -1000};
-const placesBelow = () => ['#log :is(.askq, .told) .b', '#tray .b'].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
-function moves(f) { const was = placesBelow(); try { return f() } finally { const [log, tray] = placesBelow(), now = performance.now(); if (log !== was[0]) movedAt.log = now; if (tray !== was[1]) movedAt.tray = now } }
+const movedAt = {log: -1000, tray: -1000, under: -1000};
+const placesBelow = () => ['#log :is(.askq, .told, .cq) button', '#tray .b', '#under .b'].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
+function moves(f) { const was = placesBelow(); try { return f() } finally { const now = performance.now(); placesBelow().forEach((x, i) => { if (x !== was[i]) movedAt[['log', 'tray', 'under'][i]] = now }) } }
 // pressBelow sends an answer. What the server does with it shows: a no longer open question says so.
 async function pressBelow(x, ok, send, where) {
   if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
@@ -2205,18 +2224,20 @@ function askBox(x, cls, kept) {
 }
 const inBox = (e, box) => { if (!e?.isConnected || !e.checkVisibility()) return false; const r = e.getBoundingClientRect(), b = box.getBoundingClientRect(); return r.bottom > b.top + 1 && r.top < b.bottom - 1 };
 // seenBelow are the threads of which a question is in sight.
-const seenBelow = () => [...ses.below.all.values()].filter(x => !x.over && !x.a.private && !x.a.desk && (inBox(x.card.lastChild, $('log')) || inBox(x.row, ses.below.tray))).map(x => x.a.session);
+const seenBelow = () => [...ses.below.all.values()].filter(x => !x.over && !x.a.private && !x.a.desk && !x.a.choice && (inBox(x.card.lastChild, $('log')) || inBox(x.row, ses.below.tray))).map(x => x.a.session);
 const writes = () => { const e = document.activeElement; return !!e?.matches('textarea, input') && (!!e.value || Date.now() - did < QUIET) };
 // endWriting puts what the coordinator is writing back at the end, once that is a step.
 function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq, .told');) e.after(ses.partial) }
+const forYou = n => `${n} ${n === 1 ? 'waits' : 'wait'} for you`;
+const whoWaits = ({a}) => a.private ? PRIVATE : a.choice && !a.session ? a.choice.question : a.choice && !rowOf(a.session) ? 'A deleted thread' : nameBelow(a.session);
 // drawBelow gives each its card, at the end of the conversation at the moment that it comes, and
 // draws the tray and its bar. The page only goes along if somebody was at the end, does not type
 // and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
 function drawBelow() {
   const b = ses?.below, log = $('log'); if (!b?.bar) return;
-  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) k.card?.fill(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
+  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) k.card?.fill(); drawChoices(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
   // The list can be older than the step that says that it ended.
-  const now = new Map([...b.list, ...desksBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
+  const now = new Map([...b.list, ...desksBelow(), ...choicesBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.choice ? 'choice/' + a.choice.id : a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
   const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b')].some(e => inBox(e, log)) && !b.open;
   const top = e => e.getBoundingClientRect().top, seen = replyShows(log) ? ses.reply.d : [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
   for (const [key, a] of now) {
@@ -2224,29 +2245,31 @@ function drawBelow() {
     if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
     if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { b.all.delete(key); leaves(x); x = null } // it waits again
     if (x) { x.a = a; continue }
-    b.all.set(key, x = {a}); x.card = askBox(x, 'askq'); fresh.push(x);
+    b.all.set(key, x = {a, of: ses.id}); if (!a.choice) x.card = askBox(x, 'askq'); fresh.push(x);
   }
   for (const [key, x] of b.all) {
     if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+    if (x.a.choice) { x.a = choiceAt(ses.picks.get(x.a.choice.id).c); continue }
     const e = x.over && endedOf(markFor(x.a)); if (!e) continue;
     Object.assign(x.over, {how: e.asked.how, by: e.asked.by, at: e.at});
     if (!x.a.private && wordless(e.asked)) { b.all.delete(key); leaves(x) } // its thread is private now, or gone
   }
   const all = [...b.all.values()], open = all.filter(x => !x.over); b.left = open.length;
-  if (ses.last) for (const x of open) if (!x.card.isConnected) {
+  if (ses.last) for (const x of open) if (x.card && !x.card.isConnected) {
     const k = markFor(x.a); if (!k?.card?.isConnected) { putAsk(x.card); if (k) k.card = x.card; continue }
     x.card.at = k.card.at; k.card.replaceWith(x.card); k.card = x.card; // where it was asked
   }
   for (const k of ses.marks.values()) k.card?.fill();
   if (b.open) {
     if (b.tray.firstChild && open.some(x => !x.row)) b.tray.style.maxHeight = b.tray.offsetHeight + 'px'; // more comes under it, and the rest stays
-    for (const x of open) if (!x.row) b.tray.append(x.row = askBox(x, 'w'));
+    const at = x => x.a.choice?.at || x.a.event?.at || Infinity;
+    for (const x of open.filter(x => !x.row).sort((x, y) => at(x) - at(y) || 0)) b.tray.append(x.row = x.a.choice ? choiceBox(x, 'tray') : askBox(x, 'w'));
   }
-  for (const x of all) { x.card.fill(); x.row?.fill() }
-  const says = [b.left ? `${b.left} ${b.left === 1 ? 'waits' : 'wait'} for you` : 'Nothing waits any more', [...new Set(open.map(x => x.a.private ? PRIVATE : nameBelow(x.a.session)))].join(', '), b.open ? 'Fold' : 'Answer'];
-  if (b.said !== says.join('\n')) { b.said = says.join('\n'); b.bar.replaceChildren(el('b', {}, says[0]), el('span', {}, says[1]), el('i', {}, says[2])) }
+  drawChoices(); for (const x of all) { x.card?.fill(); x.row?.fill() }
+  const says = [b.left ? forYou(b.left) : 'Nothing waits any more', [...new Set(open.map(whoWaits))].join(', '), b.open ? 'Fold' : 'Answer'];
+  if (b.said !== says.join('\n')) { b.said = says.join('\n'); b.bar.replaceChildren(el('b', {}, says[0]), el('span', {}, ...honest(says[1])), el('i', {}, says[2])) }
   b.bar.setAttribute('aria-expanded', String(b.open)); b.bar.hidden = !b.left && !b.open; b.tray.hidden = !b.open;
-  const x = fresh.at(-1); if (x && b.began) b.heard.textContent = `${x.a.private ? PRIVATE : nameBelow(x.a.session)} asks you: ${x.card.querySelector('.asked b')?.textContent}`;
+  const x = fresh.at(-1); if (x && b.began) b.heard.textContent = x.a.choice ? 'The coordinator asks you: ' + (x.a.private ? 'about ' + PRIVATE[0].toLowerCase() + PRIVATE.slice(1) : x.a.choice.question) : `${whoWaits(x)} asks you: ${x.card.querySelector('.asked b')?.textContent}`;
   b.began = true; showNow();
   if (fresh.length && follows) log.scrollTop = log.scrollHeight; else if (seen?.isConnected) log.scrollTop += top(seen) - from;
   ses.reads();
@@ -2264,6 +2287,132 @@ function barBelow() {
   b.heard = el('div', {id: 'heard', role: 'status'}); b.tray = el('div', {id: 'tray', role: 'region', 'aria-label': 'Waits for you', hidden: true});
   b.bar = el('button', {class: 'now asks below', hidden: true, 'aria-controls': 'tray', 'aria-expanded': 'false', onclick: () => { if (!shutTray()) { b.open = true; moves(drawBelow) } }});
   return b;
+}
+// ---- A choice that a coordinator left ----
+// It waits beside the conversation and is answered once at most; the server sees to that. It is no approval
+// and gives no right. Each step about one, and the list of what waits, has it as it is then: the newest
+// counts, but one that ended never waits again. All words in it are of a model, so they are only text.
+function learns(c) {
+  let k = ses.picks.get(c.id); if (!k) ses.picks.set(c.id, k = {c, line: null, answers: new Map});
+  if (c.how || !k.c.how) k.c = c; else if (c.private) k.c = {...c, how: 'gone'};
+  return k;
+}
+// unsaid: this conversation may not have its words. The server leaves them out, and what is here already goes.
+const unsaid = c => !!c.private || !!c.session && secret(rowOf(c.session));
+const LOCAL = ' (this is about a session on a local model, so its words are only there)';
+const withoutWords = c => ({id: c.id, session: c.session, seq: c.seq, at: c.at, private: true, ...(c.how && {how: 'gone'})});
+const answerWithout = c => `The choice ${c.id}: ${c.option ? 'option ' + c.option : 'own words'}${LOCAL}`;
+const choiceAt = c => ({choice: c, session: c.session || '', way: c.session ? wayTo(c.session) || [c.session] : [], private: unsaid(c), gone: !!c.session && !rowOf(c.session)});
+const choicesBelow = () => (ses.below.choices || []).map(id => ses.picks.get(id).c).filter(c => !c.how).map(choiceAt);
+const drawChoices = () => { for (const k of ses.picks.values()) { k.line?.fill(); k.answers.forEach(d => d.fill()) } ses.drawAbout?.() };
+const endOfChoice = c => c.how === 'answered' ? 'You said: ' + begins90(c.option ? c.options[c.option - 1] : c.words || '') : c.how === 'taken' ? 'The coordinator took this back' + (c.why ? ': ' + c.why : '.') : 'This does not wait any more.';
+// choiceMark gives the line in the conversation: what was asked, and what became of it.
+function choiceMark(e) {
+  if (!e.choice) return null;
+  const k = learns(e.choice); if (e.seq !== k.c.seq || k.line) { k.line?.fill(); return null }
+  if (k.c.session) ses.flow.push({seq: e.seq, about: k.c.session});
+  const what = el('b'), end = el('p', {class: 'sm', hidden: true}), to = el('button', {class: 'to', onclick: () => { if (performance.now() - movedAt.log >= 500) toChoice(k.c.id) }}, 'Answer'), body = el('div', {class: 'asked'}, what, end, to), d = el('div', {class: 'cq'}, body); let drawn = '';
+  d.fill = () => {
+    const c = k.c, hid = unsaid(c), f = c.how && !hid && choiceFile(c), now = JSON.stringify([c, hid, f && f.textContent]); if (now === drawn) return;
+    const at = document.activeElement === to, says = hid ? 'Something about a session on a local model' : c.question; drawn = now;
+    if (what.textContent !== says) what.replaceChildren(...honest(says));
+    d.classList.toggle('past', !!c.how); end.hidden = !c.how; to.hidden = !!c.how; to.setAttribute('aria-label', 'Answer: ' + says);
+    end.replaceChildren(...c.how ? honest(hid ? 'This does not wait any more.' : endOfChoice(c)) : []);
+    body.querySelector('.file')?.remove(); if (f) body.append(f);
+    if (at && c.how) $('log').focus({preventScroll: true});
+  };
+  d.fill();
+  return k.line = d;
+}
+// answerMark is the message with which a person answered.
+function answerMark(e) {
+  const k = learns(e.choice || {id: e.answers.id, private: true}), text = el('div'), d = el('div', {class: 'u'}, el('div', {}, text, ...added(e.files || [])));
+  d.fill = () => { if (unsaid(k.c) && !k.c.private) e.text = answerWithout(k.c); if (text.textContent !== e.text) text.textContent = e.text };
+  d.anew = now => { e.text = now.text; d.fill() }; d.fill(); k.answers.set(e.seq, d);
+  return d;
+}
+// learnsAll takes the newest of what a kept conversation had already.
+function learnsAll(events) { for (const e of events) if (e.choice) { const k = learns(e.choice); if (e.answers) k.answers.get(e.seq)?.anew(e) } }
+// choiceFile is the page or file that belongs to it. Shared again it is another one, in the same place.
+function choiceFile(c) {
+  if (!c.name) return '';
+  const all = state.files || [], f = all.find(f => f.id === c.file) || fileAt(c.folder, c.name); if (f?.own && f.id !== c.file) return '';
+  return el('div', {class: 'file'}, el('div', {}, el('b', {}, ...honest(c.name)), el('div', {class: 'dim sm'}, f ? `${isPage(f) ? 'Page' : 'File'} · ${sizeOf(f.size)}` : 'This file was deleted.')), f ? el('div', {class: 'ops'}, ...isPage(f) ? [el('button', {class: 'b', 'data-k': 'file', onclick: () => showPage(f)}, 'Open the page')] : fileOps(f)) : '');
+}
+// toChoice opens the tray at this one.
+function toChoice(id) {
+  const b = ses.below; b.open = true; moves(drawBelow);
+  const row = b.all.get('choice/' + id)?.row; if (!row) return lookBelow();
+  row.scrollIntoView({block: 'nearest'}); row.classList.remove('hit'); row.offsetWidth; row.classList.add('hit'); row.focus({preventScroll: true});
+}
+// answersChoice sends it, as a message to the coordinator with the model that this has.
+async function answersChoice(boss, id, text) {
+  const s = rowOf(boss); if (!s) throw new Error('Not sent. This coordinator is not there any more.');
+  if (ses?.id === boss && ses.gives) return ses.gives(text, give => give({text, files: [], answers: id}));
+  const who = choiceOf(s); if (!who.now().model) throw new Error('Not sent. The model of the coordinator cannot be used now. Open its conversation to choose another one.');
+  return givesTo(boss, who, text, give => give({text, files: [], answers: id}));
+}
+// choiceBox is one with its buttons: in the tray, or above the message box of the thread that it is about.
+// There all of it shows, also of a private one: who reads that thread can read this too.
+function choiceBox(x, where) {
+  const line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: 'w', tabindex: '-1'}, where === 'tray' ? line : '', body); let named = '', drawn = '';
+  const press = text => async () => {
+    if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
+    const mine = ses, off = on => d.querySelectorAll('.b').forEach(e => { e.disabled = on }), at = document.activeElement;
+    const had = body.contains(at); x.sent = true; x.wrong = null; drawn = ''; body.querySelector('[role=alert]')?.remove(); off(true);
+    try { if (await answersChoice(x.of, x.a.choice.id, text)) x.over = {mine: true, text, at: Date.now()} }
+    catch (e) { const lost = !e.status || [408, 502, 503, 504].includes(e.status); x.unused = e.status === 409; x.wrong = {text: e.message, again: lost && e.told ? text : ''} }
+    x.sent = false; off(false); if (ses !== mine) return x.wrong && note(x.wrong.text);
+    if (had && document.activeElement === document.body) (at.isConnected ? at : d).focus({preventScroll: true}); // a button that is off loses it
+    if (where === 'tray') { if (x.over && ![...mine.below.all.values()].some(y => !y.over)) shutTray(); moves(drawBelow); lookBelow() } else { moves(drawUnder); lookUnder(true) }
+  };
+  const own = () => { if (performance.now() - movedAt[where] >= 500 && !x.sent) ses.ownWords({boss: x.of, id: x.a.choice.id}) };
+  const swaps = (...kids) => { const on = body.contains(document.activeElement) && document.activeElement.dataset.k; body.replaceChildren(...kids); if (on !== false) (body.querySelector(`[data-k="${on}"]`) || d).focus({preventScroll: true}) };
+  d.fill = () => {
+    const {a} = x, c = a.choice, hid = where === 'tray' && a.private;
+    const way = a.way.map(id => [id, a.gone ? 'A deleted thread' : hid && id === a.session ? PRIVATE : nameBelow(id)]), names = JSON.stringify(way);
+    if (named !== names) { named = names; line.hidden = !way.length; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
+    if (x.over) {
+      const how = hid ? 'This does not wait any more.' : c.how ? endOfChoice(c) : x.over.mine ? 'You said: ' + begins90(x.over.text) : 'This does not wait any more.', ok = !hid && (c.how ? c.how === 'answered' : x.over.mine), now = 'over ' + how; if (drawn === now) return;
+      if (where === 'tray' && !/^over/.test(drawn) && drawn) d.style.minHeight = d.getBoundingClientRect().height + 'px'; // until the tray folds, so nothing slides under a finger
+      drawn = now; d.classList.add('over'); d.classList.remove('hit');
+      return swaps(...saysOver(el('span', {}, ok ? '✓ ' : '○ '), el('span', {class: 'of-ask', title: how}, ...honest(how))), x.unused && !x.over.mine ? el('p', {class: 'unused sm'}, 'Your answer was not used.') : '');
+    }
+    const held = APP && deskHeld(), no = held ? 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Answer it on another device.') : APP || me.mayApprove ? '' : 'Answer this on a phone or in the Workmate window of a computer.';
+    const local = where !== 'tray' && secret(rowOf(a.session)); // words of their own go only where the coordinator may have them
+    const file = choiceFile(c), now = JSON.stringify([hid, no, local, c, file && file.textContent, x.wrong]); if (drawn === now) return;
+    drawn = now; d.setAttribute('role', 'group'); d.setAttribute('aria-label', hid ? PRIVATE : c.question);
+    if (hid) return swaps(el('b', {}, 'Waits for you'), el('p', {class: 'sm'}, 'What it asks shows only in the session itself.'), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'open', onclick: () => go('s/' + a.session)}, 'Open the session')));
+    swaps(el('b', {}, ...honest(c.question)), file,
+      no ? el('p', {}, no) : el('div', {class: 'opts'}, ...c.options.map((o, i) => el('button', {class: i + 1 === c.advice ? 'b main' : 'b', 'data-k': 'pick/' + i, onclick: press(o)}, el('span', {}, ...honest(o), i + 1 === c.advice ? el('small', {}, 'Advice') : ''))), local ? '' : el('button', {class: 'b own', 'data-k': 'own', onclick: own}, 'Something else…')),
+      x.wrong ? el('div', {role: 'alert'}, el('p', {class: 'bad sm'}, x.wrong.text), x.wrong.again && !no ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'again', onclick: press(x.wrong.again)}, 'Send again')) : '') : '',
+      c.why ? el('p', {class: 'sm'}, ...honest('Why this advice: ' + c.why)) : '',
+      el('p', {class: 'sm by-whom'}, where === 'tray' ? 'The coordinator asks this. An answer gives it no rights.' : 'The coordinator asks this, and not this session. Your answer goes to the coordinator, and gives no rights.'));
+    if (x.sent) d.querySelectorAll('.b').forEach(e => { e.disabled = true });
+  };
+  d.fill();
+  return d;
+}
+// In a thread stand the choices about it. The row of its coordinator says that there are some.
+async function lookUnder(anew) {
+  const mine = ses, u = mine?.under; if (!u || mine.of || coordinating()) return;
+  const all = state.sessions.filter(s => s.choices?.includes(mine.id)).map(s => s.id), key = JSON.stringify(all.map(id => [id, rowOf(id).choices])); if (key === u.key && !anew) return;
+  u.key = key; const n = ++u.asked; let list = [];
+  try { list = (await Promise.all(all.map(async boss => ((await call('GET', `/api/sessions/${boss}/waiting?of=${mine.id}`)).choices || []).map(c => ({boss, c}))))).flat() }
+  catch (e) { if (e.status !== 404) return void setTimeout(() => { if (ses === mine && n === u.asked && online) lookUnder(true) }, 5000) }
+  if (ses !== mine || n < u.got) return;
+  u.got = n; u.list = list; moves(drawUnder);
+}
+function drawUnder() {
+  const u = ses?.under; if (!u?.box) return;
+  const now = new Map(u.list.map(x => [x.boss + '/' + x.c.id, x]));
+  for (const [key, {boss, c}] of now) {
+    const a = {choice: c, session: ses.id, way: []}, x = u.all.get(key);
+    if (x) { x.a = a; if (!x.over?.mine) x.over = null; continue }
+    const y = {a, of: boss}; u.all.set(key, y); u.box.append(y.row = choiceBox(y, 'under'));
+  }
+  for (const [key, x] of u.all) { if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()}; x.row.fill() }
+  u.box.hidden = !u.all.size; ses.drawAbout?.();
 }
 // ---- A reply to a thread ----
 // A person can write to a thread from the conversation of its coordinator. The thread stays with who
@@ -2463,7 +2612,7 @@ function foldSteps(log, past) {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .askq, .told, .file, .given')) said = false;
+    else if (!e.matches('.a, .ask, .askq, .told, .cq, .file, .given')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   const [last, now] = lately(all);
@@ -2497,21 +2646,21 @@ function foldSteps(log, past) {
 // message until all of those are gone.
 function turnsOf() {
   const out = [], sent = new Map, unsure = new Set; let t = null, next = [], halt = 0, told = false, back = ses.first > 1;
-  const now = () => t ||= {texts: [], tools: [], blind: told || back || !next.length};
+  const now = () => t ||= {texts: [], tools: [], about: [], blind: told || back || !next.length};
   const over = end => { const m = now().got ? sent.get(t.got) : t.blind ? null : next.shift(); out.push({...t, msg: unsure.has(m) && !t.got ? null : m, end}); t = null; back = false };
   for (const x of ses.flow.sort((a, b) => a.seq - b.seq)) {
     if (x.got) { told = true; now().got = x.got } else if (x.user) {
       sent.set(x.user.id, x.user); if (x.user.cut) { next.unshift(x.user); continue }
       next.push(x.user);
       if (next.some(m => unsure.has(m) || !t && (back || m.seq < out.at(-1)?.end?.seq))) for (const m of next) unsure.add(m);
-    } else if (x.text) now().texts.push(x.text); else if (x.tool) now().tools.push(x.tool); else if (x.halt) halt = x.seq;
+    } else if (x.about) now().about.push(x.about); else if (x.text) now().texts.push(x.text); else if (x.tool) now().tools.push(x.tool); else if (x.halt) halt = x.seq;
     else if (!x.aside) { const odd = x.end.kind === 'done' && x.end.text && next.length > 1; over(x.end); if (odd) for (const m of next) unsure.add(m); if (halt) { next = next.filter(m => m.seq > halt); halt = 0 } }
   }
   if (t) over();
   let was = [];
   for (const t of out) { // first whom it heard, then whom it started or wrote to
     const m = t.msg, heard = !m ? [] : m.cut ? was : m.threads?.length ? m.threads : [m.from];
-    t.ids = was = [...new Set([...heard, ...t.tools.map(d => d.made || d.ok && d.wrote)])].filter(id => id && id !== ses.id);
+    t.ids = was = [...new Set([...heard, ...t.tools.map(d => d.made || d.ok && d.wrote), ...t.about])].filter(id => id && id !== ses.id);
   }
   return out;
 }
@@ -2556,6 +2705,12 @@ function calmTurns(log, on) {
   const past = !turns.length ? 0 : turns.at(-1).end?.seq ?? Infinity, ends = turns.map(t => t.end?.seq ?? Infinity);
   const turnAt = at => { let a = 0, b = ends.length; while (a < b) { const m = a + b >> 1; if (ends[m] < at) a = m + 1; else b = m } return turns[a] };
   for (const t of turns) { t.steps = []; t.texts = t.texts.filter(d => d.isConnected && !d.matches('.raw')); t.text = t.texts.at(-1) }
+  // A choice stands under the last text of its turn. It stays where it is while somebody has it in hand.
+  for (const {c, line: d} of [...ses.picks.values()].sort((a, b) => a.c.seq - b.c.seq)) {
+    const t = d?.isConnected && turnAt(c.seq), x = t && t.text; if (!x || x.parentNode !== log || d.contains(document.activeElement) || !getSelection().isCollapsed && getSelection().containsNode(d, true)) continue;
+    const to = t.under || (x.more?.parentNode === log ? x.more : x); if (to.nextSibling !== d) to.after(d);
+    d.at = x.at + .5; t.under = d;
+  }
   for (const d of [...[...ses.lines.values()].flatMap(x => [...x.box.children]), ...log.children]) {
     const t = d.at && !d.held && turnAt(d.at); if (!t) continue;
     if (d.at === t.end?.seq) t.last = d;
@@ -2718,7 +2873,7 @@ function add(events) {
     // The server can send this one before a step that is older, so it does not count as the last one.
     if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d); continue }
     if (e.seq <= ses.last) continue;
-    ses.last = e.seq;
+    ses.last = e.seq; marks ||= !!e.choice;
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
     endWriting();
@@ -2794,9 +2949,9 @@ function openLog(id, of = '') {
   // height from before, and not at all until there is one. So does who leaves just then.
   let end = true, high = 0;
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
-  new ResizeObserver(() => { const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); high = log.clientHeight; if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (typing) { ses.reply.grow(); seeReply() } else if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  new ResizeObserver(() => { const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); high = log.clientHeight; if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (ses?.under.all.size) movedAt.under = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (typing) { ses.reply.grow(); seeReply() } else if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, boxes: new Map, reply: null, cards: [], below: {known: false, replies: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, picks: new Map, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], below: {known: false, replies: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -2821,7 +2976,7 @@ async function givesTo(id, who, text, how) {
   const to = pick(who), now = rowOf(id) || {}, out = now.own && accountOf({...now, ...to})?.kind !== 'own', big = fit(now, to, text);
   if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return false;
   if (out && !confirm('This session was on a local model until now. May all of it go to an outside model?')) return false;
-  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to, share: out}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true}) }))
+  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to, share: out}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true, status: e.status}) }))
     .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
   return true;
 }
@@ -2840,24 +2995,45 @@ async function openSession(id, back, from) {
   const focus = () => { clear(); setFocus(!focused()) };
   // A message of which the reply got lost, but that is in the conversation, is
   // not sent again. The same words later are a new message.
+  // Words of their own to a choice are typed in this same box. Which choice stays with the text that is not sent yet.
+  const about = el('div', {class: 'about', hidden: true}), aboutKey = 'about/' + id, aboutWhat = mine.aboutWhat = () => load(aboutKey, null);
+  const drops = to => { if (JSON.stringify(aboutWhat()) !== JSON.stringify(to)) return; localStorage.removeItem(aboutKey); if (ses?.id === id) { ses.drawAbout?.(); ses.hint?.() } };
+  let aboutSays = '';
+  mine.drawAbout = () => {
+    const to = aboutWhat(), x = to && mine.under.all.get(to.boss + '/' + to.id), c = to && (to.boss === id ? mine.picks.get(to.id)?.c : x?.a.choice), over = !!(c?.how || x?.over);
+    const what = !c ? 'a choice of the coordinator' : to.boss === id && unsaid(c) ? PRIVATE : c.question, now = to ? over + what : ''; about.hidden = !to; if (now === aboutSays) return;
+    aboutSays = now; if (!to) return about.replaceChildren();
+    const at = about.contains(document.activeElement);
+    about.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), el('span', {title: what, ...(over && {class: 'no', role: 'status'})}, ...honest((over ? 'Does not wait any more: ' : 'About: ') + what)), el('button', {type: 'button', 'aria-label': 'Not about this', title: 'Not about this', onclick: () => { drops(to); input.focus({preventScroll: true}) }}, '✕'));
+    if (at) about.lastChild.focus({preventScroll: true});
+  };
+  mine.ownWords = to => { keep(aboutKey, to); if (!input.checkVisibility()) shutReply(); shutTray(); mine.drawAbout(); mine.hint(); input.focus({preventScroll: true}) };
   mine.arrived = () => {
     if (button.disabled) return; // the reply can still come
     const all = load('unsure', []), here = all.filter(x => mine.said.has(x[1]));
     if (!here.length) return;
     keep('unsure', all.filter(x => !here.includes(x)));
-    const now = keyOf(`/api/sessions/${id}/messages`, {text: input.value}, files.list.map(x => fileKey(x.file)));
-    if (here.some(x => x[0] === now)) { clear(); files.empty() }
+    const now = keyOf(`/api/sessions/${id}/messages`, {text: input.value, answers: aboutWhat()?.id}, files.list.map(x => fileKey(x.file)));
+    if (here.some(x => x[0] === now)) { clear(); files.empty(); drops(aboutWhat()) }
   };
   const hints = suggest(input, () => skillsIn(computer(row().computer), row().apart ? '' : row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
-  mine.hint = () => { input.placeholder = mine.reply ? 'Message to the coordinator' : focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
+  mine.hint = () => { input.placeholder = aboutWhat() ? 'Your answer' : mine.reply ? 'Message to the coordinator' : focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
-    const said = input.value;
-    if (!await gives(said, give => files.send(ids => give({text: said, files: ids})))) return;
+    const said = input.value, to = aboutWhat();
+    if (to && !said.trim()) throw new Error('Write your answer too, and not only a file.');
+    if (to && to.boss !== id) {
+      if (files.list.length) throw new Error('A file cannot go with this answer. Take it out first, or press ✕ to write to this thread.');
+      if (!await answersChoice(to.boss, to.id, said)) return;
+      const x = mine.under.all.get(to.boss + '/' + to.id); if (x) x.over = {mine: true, text: said, at: Date.now()};
+      moves(drawUnder); lookUnder(true);
+    } else if (!await gives(said, give => files.send(ids => give({text: said, files: ids, ...(to && {answers: to.id})})))) return;
+    if (to) drops(to);
     for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
     log.scrollTop = log.scrollHeight;
   }, button).then(() => mine.arrived());
   const gives = async (text, how) => { const to = who.now(); if (!await givesTo(id, who, text, how)) return false; keepPick(to); who.touched = false; return true };
+  mine.gives = gives;
   // The message can be far above what is on the page.
   const sentAs = async u => [...mine.said.values()].find(e => e.seq === u.seq) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
   mine.again = async u => { if (!await gives((await sentAs(u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
@@ -2879,11 +3055,12 @@ async function openSession(id, back, from) {
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
   // A tap goes to the question, to the card of a wait, or to the end.
   ses.held = el('div', {class: 'awaynote', role: 'note', hidden: true}); const {heard, tray, bar} = barBelow();
+  mine.under.box = el('div', {id: 'under', role: 'region', 'aria-label': 'Waits for you', hidden: true});
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
-  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, heard, tray, bar, ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
-  grow(); drawHead();
+  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, mine.under.box, heard, tray, bar, ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, about, files.row, files.input, plus(files), input, button));
+  grow(); mine.drawAbout(); mine.hint(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
   if (old) { ses.first = old.first; add(old.events); ses.last = old.last; log.scrollTop = log.scrollHeight }
@@ -2892,7 +3069,7 @@ async function openSession(id, back, from) {
   try {
     const r = await firstSteps(mine);
     if (!r || ses !== mine) return;
-    ses.first = r.first; add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
+    ses.first = r.first; learnsAll(r.events); add(r.events); ses.last = Math.max(ses.last, r.last); partial(r.partial || '');
     log.scrollTop = log.scrollHeight;
     keep('last/' + id, r); trim(id);
     connect(); if (back) await land(mine, from); fill();
@@ -2988,7 +3165,7 @@ function drawHead() {
   ses.known.replaceChildren(...limits.length > 1 ? [el('span', {class: 'wide'}, limits.slice(0, -1).join(' · ') + ' · '), limits.at(-1)] : limits);
   drawAdmin(s);
   const key = isOff(next) && runKey(next, true, ' model'); ses.start.hidden = !key; ses.start.replaceChildren(key || '');
-  ses.gauge.fill(s); ses.showFit(); showNow(); drawUp(s);
+  lookUnder(); ses.gauge.fill(s); ses.showFit(); showNow(); drawUp(s);
   mend(h, [el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
       s.state === 'running' || s.state === 'asking' || s.compacting ? el('button', {class: 'i', 'aria-label': 'Stop', title: 'Stop', onclick: e => attempt(() => call('POST', `/api/sessions/${s.id}/stop`), e.currentTarget)}, '■') : null,
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
@@ -6277,6 +6454,17 @@ if (APP) { askUp(); let n = 0; setInterval(() => { if (!document.hidden && (here
 
 // ---- Live ----
 let rulesSeen;
+// forgets takes the words of a question, a reply or a choice out of the conversations that are kept here,
+// once its thread is private or gone.
+function forgets() {
+  for (const id of load('kept', [])) if (rowOf(id)?.role === 'coordinator') {
+    const x = load('last/' + id, null), hide = x?.events.filter(e => e.text && (e.kind === 'asked' && wordless(e.asked) || e.kind === 'told' && wordless(e.told))) || [];
+    const local = x?.events.filter(e => e.choice?.session && !e.choice.private && (!rowOf(e.choice.session) || secret(rowOf(e.choice.session)))) || [];
+    for (const e of local) { if (e.answers) e.text = answerWithout(e.choice); e.choice = withoutWords(e.choice) }
+    for (const e of hide) delete e.text;
+    if (hide.length || local.length) keep('last/' + id, x);
+  }
+}
 let loaded = false; // whether the server told what there is
 const on = {
   state(s) {
@@ -6292,21 +6480,20 @@ const on = {
     const rules = JSON.stringify(computer(me.id).rights); if (APP && (rules !== rulesSeen || alone() && !view)) { rulesSeen = rules; askApp() }
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
-    for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
-      else if (rowOf(id).role === 'coordinator') { // nor do the words of a question of a thread that is private now, or gone
-        const x = load('last/' + id, null), hide = x?.events.filter(e => e.text && (e.kind === 'asked' && wordless(e.asked) || e.kind === 'told' && wordless(e.told))) || [];
-        if (hide.length) { for (const e of hide) delete e.text; keep('last/' + id, x) }
-      }
+    for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); localStorage.removeItem('about/' + id); bags.delete(id) }
+    forgets();
     keep('kept', ids.filter(known)); sweepWays();
     const wrote = load('replies', []); if (wrote.length) keep('replies', wrote.filter(id => known(id) || void localStorage.removeItem('draft/' + id)));
     drawUpdate();
-    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); if (end && ses === mine) $('log').scrollTop = $('log').scrollHeight; lookBelow() }
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); if (end && ses === mine) $('log').scrollTop = $('log').scrollHeight; lookBelow(); lookUnder(true) }
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
     if (view === 'd/' + s.id && state.sessions[i]?.state !== s.state) openDiagnostics(s.id, true);
     if (view === 'm/' + s.id && state.sessions[i]?.state !== s.state) openKept(s.id, true);
+    const went = !!state.sessions[i]?.own !== !!s.own;
     if (i < 0) state.sessions.push(s); else state.sessions[i] = s;
+    if (went) { forgets(); redrawAsks(); lookBelow() }
     needs([s]);
     drawList(); drawHead(); if (view === 'archived') openPast(); keep('state', state);
   },

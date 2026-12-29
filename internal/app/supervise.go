@@ -88,6 +88,16 @@ var (
 			"done":  text("The name of a decision to put away, such as d3. Leave out to keep one."),
 			"why":   text("With done: that it is carried out, or what replaced it."),
 		})}
+	leaving = agent.Tool{Name: "leave_choice", Description: "Leaves the user a question with buttons, beside this conversation. It holds up nothing: you get its name at once, such as c3, and go on or end your turn. It waits until the user answers, also in a new conversation, and the answer comes to you as a message of the user. Use it when the user has to choose between a few clear things, and not for what you can decide yourself. An answer is no approval: what needs one still asks for it. If the user answers in a message of their own, or the question does not count any more, take it back with done and why. At most eight wait at the same time.",
+		Input: input([]string{}, map[string]any{
+			"question": text("One question, clear without this conversation, in the language of the user. Plain text, at most 300 characters."),
+			"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The answers to choose from, 2 to 4, at most 80 characters each. The user can always answer in their own words, so do not add that."},
+			"advice":   map[string]any{"type": "integer", "description": "The number of the option that you advise, where 1 is the first. Leave out if you advise none."},
+			"why":      text("With advice: why, in one or two sentences. With done: why you take it back. At most 300 characters."),
+			"session":  text("The name of the session under you that it is about, as show_sessions gives it. Leave out if it is about none."),
+			"file":     text("The name of one shared file that shows what it is about, as shared_files gives it. Leave out if there is none."),
+			"done":     text("The name of a choice to take back, such as c3. Leave out to leave one."),
+		})}
 	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back.",
 		Input: input([]string{"tasks"}, map[string]any{"tasks": map[string]any{"type": "array", "items": input([]string{"text", "state"}, map[string]any{
 			"text":  text("What has to be done."),
@@ -120,6 +130,7 @@ const coordinatorNote = `You are the coordinator of this folder in Workmate. Her
 - When a session ends its turn, you get a message with the end of what it said. The user does not see that message. End your turn instead of waiting for it, and use read_session if you need the rest.
 - The user sees beside this conversation how each session is doing, so write no lists or tables about that. Tell what came out of the work, and what the user has to decide.
 - Say with tell_step where a piece of work stands, right after you start or continue a session.
+- If the user has to choose between a few clear things, leave that with leave_choice, and go on with what does not need it. It waits with buttons, and the answer comes as a message. If they answer in other words, take the choice back.
 - Keep each decision of the user with keep_decision, in the turn in which they make it, also if it is one word. Put it away once it is carried out or replaced.
 - At the end of a turn that changed what is at work, what waits or what comes next, bring your state up to date with keep_state.
 - After this conversation was shortened, first use look_back without find and from: it gives what was kept.
@@ -157,7 +168,7 @@ func roleNote(role string) string {
 func roleTools(role string) []agent.Tool {
 	switch role {
 	case wire.Coordinator:
-		list := append(append([]agent.Tool{}, supervising...), merging, standing, placing, deciding, recalling)
+		list := append(append([]agent.Tool{}, supervising...), merging, standing, leaving, placing, deciding, recalling)
 		for i, t := range list {
 			if supervisorDoes[t.Name] == "start" {
 				list[i] = starting(t)
@@ -174,7 +185,7 @@ func roleTools(role string) []agent.Tool {
 }
 
 var supervisorDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
-	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back", "keep_state": "state", "keep_decision": "decide"}
+	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back", "keep_state": "state", "keep_decision": "decide", "leave_choice": "choice"}
 
 func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool) {
 	if tool == merging.Name {
@@ -199,6 +210,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		Open                                                                           bool
 		Archived                                                                       bool
 		Search                                                                         string
+		Question, File                                                                 string
+		Options                                                                        []string
+		Advice                                                                         int
 	}
 	// No tool has an account any more. A model that names one still hears from the
 	// server that Workmate chose it.
@@ -213,7 +227,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	}
 	ask := wire.SupervisorAsk{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
 		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
-		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why}
+		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why, Question: q.Question, Options: q.Options, Advice: q.Advice, File: q.File}
 	if do == "look" && (q.Archived || strings.TrimSpace(q.Search) != "") {
 		do = "archived" // an older server does not know this, and so never gives the ordinary list for it
 		ask.Do, ask.Text = do, q.Search
@@ -233,6 +247,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
 	}
 	if (do == "state" || do == "decide") && err != nil && err.Error() == "there is no such session under this one" { // the same
+		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
+	}
+	if do == "choice" && err != nil && (err.Error() == "there is no such session under this one" || err.Error() == "unknown request") { // the same: it looks for a session first
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
 	}
 	if do == "back" && err != nil && err.Error() == "there is no such session under this one" { // the same

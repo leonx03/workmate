@@ -193,7 +193,9 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	begins := func(ev wire.Event) bool {
 		return ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":")
 	}
-	if !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Asked || ev.Kind == wire.Told || begins(ev) }) {
+	if !slices.ContainsFunc(evs, func(ev wire.Event) bool {
+		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || begins(ev)
+	}) {
 		return visible(evs)
 	}
 	me, err := s.store.Session(id)
@@ -204,6 +206,8 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	for _, ev := range evs {
 		if me.Role == wire.Coordinator && begins(ev) {
 			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true})
+		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
+			out = append(out, s.choiceStep(me, ev)...)
 		} else {
 			out = append(out, visible([]wire.Event{ev})...)
 		}
@@ -263,5 +267,9 @@ func (s *Server) waitsUnder(w http.ResponseWriter, r *http.Request, _ caller) {
 		}
 		out = append(out, waitingAsk{Session: x.ID, Way: x.way, Until: until[x.ID][x.ask.ID], Event: visible([]wire.Event{x.ask})[0]})
 	}
-	reply(w, map[string]any{"asks": out, "replies": true}) // an older server takes a reply for a message in the session itself
+	all := map[string]any{"asks": out, "replies": true} // an older server takes a reply for a message in the session itself
+	if list := s.openChoices(me, r.URL.Query().Get("of")); len(list) > 0 {
+		all["choices"] = list
+	}
+	reply(w, all)
 }
