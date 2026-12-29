@@ -367,6 +367,9 @@ func TestAFolderUnlinkedByItselfStaysThat(t *testing.T) {
 	one := func(path string, local, around bool) []wire.Folder {
 		return []wire.Folder{{Path: path, Local: local, LocalAround: around}}
 	}
+	only := func(path string, local bool) []wire.Folder {
+		return []wire.Folder{{Path: path, Local: local, OnlyFor: "me/shop"}}
+	}
 	for _, c := range []struct {
 		what     string
 		old, now []wire.Folder
@@ -377,6 +380,10 @@ func TestAFolderUnlinkedByItselfStaysThat(t *testing.T) {
 		{"another folder in capitals", one("/w/a", true, false), one("/w/A", true, true), true},
 		{"only around it", one("/w/a", true, true), one("/w/a", true, true), true},
 		{"linked", one("/w/a", false, false), one("/w/a", true, true), true},
+		{"open for one repository", only("/w/a", false), one("/w/a", true, true), false},
+		{"it was open for one repository", only("/w/a", true), one("/w/a", true, true), false},
+		{"another folder open for one repository", only("/w/b", false), one("/w/a", true, true), true},
+		{"the one around it open for one repository", only("/w", false), one("/w/a", true, true), true},
 		{"new in the list", one("/w", true, false), one("/w/a", true, true), true},
 	} {
 		if KeepWho(c.old, c.now); !c.now[0].Local || c.now[0].LocalAround != c.around {

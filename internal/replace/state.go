@@ -59,6 +59,9 @@ type state struct {
 	Judged  bool              `json:"judged,omitempty"` // whether they may go back was looked at
 }
 
+// Written is what is in replace.json, for who has to know all paths that are kept.
+type Written = state
+
 // Steps. Each is written down before it begins.
 const (
 	stepWait   = "waiting"   // nothing was replaced
