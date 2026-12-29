@@ -42,14 +42,16 @@ const (
 	maxNews  = 20  // releases of which the news are in the list
 )
 
-// programs are what check/build.sh built, and as which files they go in a release. Apps
-// that people have look for them by what they are for, their system and being packed.
+// programs are what check/build.sh and check/keeper.sh built, and as which files they go in a
+// release. Apps that people have look for them by what they are for, their system and being
+// packed. Only the keeper is asked for by its name: an app takes the one version it knows.
 var programs = []struct{ built, name, use, system string }{
 	{"workmate.exe", "workmate-windows.zst", "app", "windows/amd64"},
 	{"workmate", "workmate-linux.zst", "app", "linux/amd64"},
 	{"workmate-update.exe", "workmate-update-windows.zst", "update", "windows/amd64"},
 	{"workmate-update", "workmate-update-linux.zst", "update", "linux/amd64"},
 	{"workmate-server.tar", "workmate-server.tar.zst", "server", "linux/amd64"},
+	{"workmate-keeper.exe", "workmate-keeper-windows.zst", "keeper", "windows/amd64"},
 }
 
 func main() {
@@ -329,7 +331,7 @@ func content(b []byte) release.Content {
 func list(args []string) error {
 	f := flag.NewFlagSet("list", flag.ContinueOnError)
 	from := f.String("start", "", "the folder that start made")
-	built := f.String("built", "", "the folder with what check/build.sh built")
+	built := f.String("built", "", "the folder with the programs that were built")
 	dir := f.String("out", "", "the folder for the files of the release")
 	if err := f.Parse(args); err != nil {
 		return err

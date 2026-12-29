@@ -1196,6 +1196,54 @@ func (h *Host) Leave(ctx context.Context, session string) bool {
 	}
 }
 
+// Vacate lets every agent go that is directly on this computer, and waits until they are gone
+// with all that they started: until then one can still begin a turn by itself. It says no if one
+// has a turn or left something running, and that one stays. Whoever calls it keeps new ones from
+// starting. One in a sandbox is no matter.
+func (h *Host) Vacate(ctx context.Context) bool {
+	for {
+		list := slices.DeleteFunc(h.runs(), func(r *run) bool { return r.box != nil })
+		if len(list) == 0 {
+			return true
+		}
+		// Once more after that: one that ended by itself can have a new one in its place.
+		if !vacate(ctx, list) {
+			return false
+		}
+	}
+}
+
+func vacate(ctx context.Context, list []*run) bool {
+	lookAll(list)
+	busy := func(r *run) bool {
+		return r.turns > 0 || r.held > 0 || r.stdin != nil && (len(r.pause.looks) > 0 || len(r.long()) > 0)
+	}
+	for _, r := range list {
+		r.mu.Lock()
+		no := busy(r)
+		r.mu.Unlock()
+		if no {
+			return false
+		}
+	}
+	for _, r := range list {
+		r.mu.Lock()
+		rests := !busy(r) && r.restLocked(startsAnew) // it can have begun just now
+		r.mu.Unlock()
+		if !rests {
+			return false
+		}
+	}
+	for _, r := range list {
+		select {
+		case <-r.gone:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
 // Renew lets a session start a new agent at its next message, because what
 // holds for the current one changed. With a reason it also stops at once.
 func (h *Host) Renew(session, why string) {

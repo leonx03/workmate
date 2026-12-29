@@ -1,0 +1,553 @@
+package app
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	speak "github.com/leonx03/workmate/internal/keeper/talk"
+	laiddown "github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/packed"
+	"github.com/leonx03/workmate/internal/release"
+	"github.com/leonx03/workmate/internal/seal"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// A vault is a password manager to which Workmate brings new keys: see "Vaults" in the plan.
+// The app keeps its sign-in locked, and gives it to nobody but the keeper, a program of its
+// own that the app fetches when the first vault is added. Only a person in the window of this
+// computer adds, tries or removes one. For now it can only be tried.
+
+// keeperNow is the one version of the keeper that this app takes, with the numbers that the
+// signed list of that release has for it. Without a version there is no keeper yet, and then
+// the window shows nothing of vaults and the app refuses them.
+var keeperNow = keeperRelease{}
+
+type keeperRelease struct {
+	version       string
+	pack, program release.Content
+	at            string // the address, for tests
+}
+
+const (
+	keeperPack = "workmate-keeper-windows.zst" // as internal/release/make calls it
+	keeperDir  = "keeper"                      // in the settings folder, with the program and nothing else
+	keeperName = "workmate-keeper-"
+
+	fetchTime  = 5 * time.Minute
+	keeperTime = 5 * time.Minute // for one task that can only try
+	mostVaults = 10
+	leastWord  = 12 // letters of a password, as for the key of a release
+)
+
+// Vault is what the app keeps of one. An older version drops it, and then the sign-in has to
+// be given again.
+type Vault struct {
+	ID    string      `json:"id"`
+	Kind  string      `json:"kind"`
+	Name  string      `json:"name"`            // where new keys go
+	Reads string      `json:"reads,omitempty"` // a second one, from which keys are only read
+	Token []byte      `json:"token"`           // locked, see internal/seal
+	Word  bool        `json:"word,omitempty"`  // with a password too
+	Tried int64       `json:"tried,omitempty"` // when it last worked, in Unix milliseconds
+	Note  *speak.Note `json:"note,omitempty"`  // the made-up value of a try that did not come to its end
+}
+
+type vaults struct {
+	turn sync.Mutex // held while one is used
+
+	mu      sync.Mutex
+	busy    string            // what goes on: fetching or trying
+	problem map[string]string // by vault, of the last try
+	shut    chan struct{}     // closed once agents may work directly again; nothing if they may
+	inside  int               // commands from elsewhere that run here
+
+	run func(context.Context) (path string, letGo func(), err error) // for tests: instead of keeperFile
+}
+
+func (a *App) hasKeeper() bool {
+	return seal.Can && (keeperNow.version != "" || a.vaults.run != nil)
+}
+
+// vaultsAfter are the vaults that stay with these settings. When direct work is switched on
+// all of them go, and where agents may work directly there is never one without a password.
+func vaultsAfter(before, c Config) []Vault {
+	switch {
+	case !c.worksHere():
+		return c.Vaults
+	case !before.worksHere():
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(c.Vaults), func(v Vault) bool { return !v.Word })
+}
+
+// vaultState is what the window shows: never a sign-in, not even locked.
+func (a *App) vaultState() any {
+	cfg, x := a.Config(), &a.vaults
+	if !a.hasKeeper() && len(cfg.Vaults) == 0 {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	list := []map[string]any{}
+	for _, v := range cfg.Vaults {
+		list = append(list, map[string]any{"id": v.ID, "name": v.Name, "reads": v.Reads, "word": v.Word, "tried": v.Tried, "problem": x.problem[v.ID]})
+	}
+	return map[string]any{"has": a.hasKeeper(), "word": cfg.worksHere(), "busy": x.busy, "list": list}
+}
+
+var (
+	errNoKeeper  = errors.New("this version of Workmate cannot use vaults yet")
+	errVaultBusy = errors.New("a vault is in use already; wait until that is done")
+	errAtWork    = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
+	errVaultGone = errors.New("this vault was removed")
+	errToken     = errors.New("this is not the token of a service account of 1Password")
+	errKeeper    = errors.New("the program that uses the vault stopped halfway; try it again")
+)
+
+// AddVault keeps a vault if it works: a made-up value goes in, comes back and is removed.
+func (a *App) AddVault(name, reads, token, word string) error {
+	name, reads, token = strings.TrimSpace(name), strings.TrimSpace(reads), strings.TrimSpace(token)
+	cfg := a.Config()
+	switch {
+	case !a.hasKeeper():
+		return errNoKeeper
+	case name == "" || len(name) > 200 || len(reads) > 200:
+		return errors.New("give the name of the vault, as 1Password shows it")
+	case name == reads:
+		return errors.New("the second vault has to be another one")
+	case !strings.HasPrefix(token, "ops_") || len(token) > 16<<10 || strings.ContainsAny(token, " \t\r\n"):
+		return errToken
+	case len(cfg.Vaults) >= mostVaults:
+		return errors.New("there are too many vaults; remove one first")
+	case slices.ContainsFunc(cfg.Vaults, func(v Vault) bool { return v.Name == name }):
+		return errors.New("this vault is there already; remove it first to give it another token")
+	}
+	if !cfg.worksHere() {
+		word = ""
+	} else if utf8.RuneCountInString(word) < leastWord {
+		return fmt.Errorf("agents may work directly on this computer, so choose a password of %d characters or more", leastWord)
+	}
+	return a.withKeeper(func(ctx context.Context, program string) error {
+		var locked []byte
+		var err error
+		if word == "" { // if direct work was switched on meanwhile, keep takes this one out again
+			locked, err = seal.LockWithoutPassword([]byte(token))
+		} else {
+			locked, err = seal.LockWithPassword([]byte(token), word)
+		}
+		if err != nil {
+			return err
+		}
+		v := Vault{ID: store.NewID(), Kind: "1password", Name: name, Reads: reads, Token: locked, Word: word != ""}
+		if err := a.keep(func(c *Config) { c.Vaults = append(slices.Clone(c.Vaults), v) }); err != nil {
+			return err
+		}
+		if err := a.tryVault(ctx, program, v.ID, token); err != nil {
+			left := ""
+			if v, ok := a.vault(v.ID); ok && v.Note != nil {
+				left = "; a made-up value can still be in the vault, called " + v.Note.Name + "-try, and you can delete it there"
+			}
+			a.dropVault(v.ID)
+			return fmt.Errorf("%w%s", err, left)
+		}
+		return nil
+	})
+}
+
+// TryVault does that again, with the password if it has one.
+func (a *App) TryVault(id, word string) error {
+	if !a.hasKeeper() {
+		return errNoKeeper
+	}
+	return a.withKeeper(func(ctx context.Context, program string) error {
+		v, ok := a.vault(id)
+		if !ok {
+			return errVaultGone
+		}
+		token, err := a.openVault(v, word)
+		if err != nil {
+			return err
+		}
+		defer clear(token)
+		err = a.tryVault(ctx, program, id, string(token))
+		a.vaults.says(id, err)
+		return err
+	})
+}
+
+// openVault gives the sign-in of a vault. Where agents may work directly it has to be locked with
+// a password, whatever the settings say of it: a program that can change its token there can
+// change that too.
+func (a *App) openVault(v Vault, word string) ([]byte, error) {
+	if a.Config().worksHere() || v.Word || word != "" {
+		return seal.OpenWithPassword(v.Token, word)
+	}
+	return seal.OpenWithoutPassword(v.Token)
+}
+
+// RemoveVault takes the sign-in away, also while it is tried.
+func (a *App) RemoveVault(id string) error {
+	if _, ok := a.vault(id); !ok {
+		return errVaultGone
+	}
+	if err := a.dropVault(id); err != nil {
+		return err
+	}
+	if len(a.Config().Vaults) == 0 && a.vaults.turn.TryLock() {
+		defer a.vaults.turn.Unlock()
+		a.tidyKeeper("")
+	}
+	return nil
+}
+
+func (a *App) dropVault(id string) error {
+	a.vaults.says(id, nil)
+	return a.keep(func(c *Config) {
+		c.Vaults = slices.DeleteFunc(slices.Clone(c.Vaults), func(v Vault) bool { return v.ID == id })
+	})
+}
+
+func (a *App) vault(id string) (Vault, bool) {
+	all := a.Config().Vaults
+	if at := slices.IndexFunc(all, func(v Vault) bool { return v.ID == id }); at >= 0 {
+		return all[at], true
+	}
+	return Vault{}, false
+}
+
+// noteVault changes one that is still there.
+func (a *App) noteVault(id string, do func(*Vault)) error {
+	there := false
+	err := a.keep(func(c *Config) {
+		c.Vaults = slices.Clone(c.Vaults)
+		for i := range c.Vaults {
+			if c.Vaults[i].ID == id {
+				there = true
+				do(&c.Vaults[i])
+			}
+		}
+	})
+	if err == nil && !there {
+		err = errVaultGone
+	}
+	return err
+}
+
+func (x *vaults) says(id string, err error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	delete(x.problem, id)
+	if err != nil && err != errVaultGone {
+		if x.problem == nil {
+			x.problem = map[string]string{}
+		}
+		x.problem[id] = err.Error()
+	}
+}
+
+func (x *vaults) does(what string) {
+	x.mu.Lock()
+	x.busy = what
+	x.mu.Unlock()
+}
+
+// ---- Nobody works directly meanwhile ----
+
+// enter waits as long as a vault is in use. Whoever is about to work directly on this computer
+// asks this first. That is no wall: what an agent left on this computer to start in another way
+// goes on.
+func (x *vaults) enter(ctx context.Context) (leave func(), err error) {
+	for {
+		x.mu.Lock()
+		shut := x.shut
+		if shut == nil {
+			x.inside++
+			x.mu.Unlock()
+			return sync.OnceFunc(func() { x.mu.Lock(); x.inside--; x.mu.Unlock() }), nil
+		}
+		x.mu.Unlock()
+		select {
+		case <-shut:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// aside holds back who comes now, and says whether somebody works directly already. An agent
+// that has nothing to do can still begin a turn by itself, so it goes: its next message starts
+// it again. Once this gives free, no agent is directly on this computer.
+func (a *App) aside(ctx context.Context) (free func(), err error) {
+	x := &a.vaults
+	shut := make(chan struct{})
+	x.mu.Lock()
+	x.shut = shut
+	inside := x.inside
+	x.mu.Unlock()
+	free = func() {
+		x.mu.Lock()
+		x.shut = nil
+		x.mu.Unlock()
+		close(shut)
+	}
+	// In this order: a session on its way to its agent is in the one list, and then in the other.
+	if inside > 0 || slices.ContainsFunc(a.preparing(), func(id string) bool {
+		w := a.works.get(id)
+		return w.Place == wire.Direct || w.Folder == "" // of a new one it is not known yet
+	}) || !a.opt.Agent.Vacate(ctx) {
+		free()
+		return nil, errAtWork
+	}
+	return free, nil
+}
+
+// withKeeper does something with the keeper, while nobody works directly here.
+func (a *App) withKeeper(do func(ctx context.Context, program string) error) error {
+	x := &a.vaults
+	if !x.turn.TryLock() {
+		return errVaultBusy
+	}
+	defer x.turn.Unlock()
+	defer x.does("")
+	// Not that of the request: a page that goes away may not end this halfway.
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTime+2*keeperTime)
+	defer cancel()
+	x.does("fetching")
+	get := a.keeperFile
+	if x.run != nil {
+		get = x.run
+	}
+	program, letGo, err := get(ctx)
+	if err != nil {
+		return err
+	}
+	defer letGo()
+	free, err := a.aside(ctx)
+	if err != nil {
+		return err
+	}
+	defer free()
+	x.does("trying")
+	return do(ctx, program)
+}
+
+// ---- The program ----
+
+func (k keeperRelease) address() string {
+	return cmp.Or(k.at, "https://github.com/"+release.Repo+"/releases/download/"+k.version+"/"+keeperPack)
+}
+
+// keeperFile gives the keeper for one start, as holderFile does for the holder. It is fetched
+// if it is not there, or is not that version.
+func (a *App) keeperFile(ctx context.Context) (path string, letGo func(), err error) {
+	k := keeperNow
+	var want [sha256.Size]byte
+	if b, err := hex.DecodeString(k.program.Sum); err != nil || copy(want[:], b) != len(want) {
+		return "", nil, errNoKeeper
+	}
+	name := keeperName + k.program.Sum[:16] + ".exe"
+	at := filepath.Join(a.opt.Dir, keeperDir, name)
+	if path, letGo, err = pinned(at, want); err == nil {
+		return path, letGo, nil
+	}
+	b, err := k.fetch(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	a.tidyKeeper(name)
+	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+		return "", nil, err
+	}
+	if err := store.WriteFile(at, b); err != nil {
+		return "", nil, err
+	}
+	if path, letGo, err = pinned(at, want); err != nil {
+		return "", nil, fmt.Errorf("the program that uses the vault cannot be started: %w", err)
+	}
+	return path, letGo, nil
+}
+
+func isContent(b []byte, c release.Content) bool {
+	sum := sha256.Sum256(b)
+	return int64(len(b)) == c.Size && hex.EncodeToString(sum[:]) == c.Sum
+}
+
+func (k keeperRelease) fetch(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTime)
+	defer cancel()
+	fail := func(why any) ([]byte, error) {
+		return nil, fmt.Errorf("the program that uses the vault could not be fetched: %v", why)
+	}
+	q, err := http.NewRequestWithContext(ctx, http.MethodGet, k.address(), nil)
+	if err != nil {
+		return fail(err)
+	}
+	resp, err := http.DefaultClient.Do(q)
+	if err != nil {
+		return fail(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(resp.Status)
+	}
+	pack, err := io.ReadAll(io.LimitReader(resp.Body, k.pack.Size+1))
+	if err != nil {
+		return fail(err)
+	}
+	if !isContent(pack, k.pack) {
+		return fail("it is not the file that this version of Workmate knows")
+	}
+	b, err := packed.OpenTo(pack, k.program.Size)
+	if err != nil || !isContent(b, k.program) {
+		return fail("what is in it is not the program that this version of Workmate knows")
+	}
+	return b, nil
+}
+
+// tidyKeeper removes the keepers that nobody uses, all but one.
+func (a *App) tidyKeeper(but string) {
+	dir := filepath.Join(a.opt.Dir, keeperDir)
+	list, _ := os.ReadDir(dir)
+	for _, f := range list {
+		if f.Name() != but && (strings.HasPrefix(f.Name(), keeperName) || strings.HasPrefix(f.Name(), ".new-")) {
+			os.Remove(filepath.Join(dir, f.Name()))
+		}
+	}
+	os.Remove(dir) // only if nothing is in it
+}
+
+// ---- Talking with it ----
+
+// tryVault lets the keeper try one, and first remove what an earlier try left there.
+func (a *App) tryVault(ctx context.Context, program, id, token string) error {
+	v, ok := a.vault(id)
+	if !ok {
+		return errVaultGone
+	}
+	task := speak.Task{Do: speak.Try, Vault: speak.Vault{Kind: v.Kind, Name: v.Name, Reads: v.Reads, Token: speak.NewSecret(token)}}
+	about := func(n speak.Note) error { return a.noteVault(id, func(v *Vault) { v.Note = &n }) }
+	if v.Note != nil {
+		first := task
+		first.Do, first.Note = speak.Mend, v.Note
+		end, why, err := ask(ctx, program, first, about)
+		if err != nil {
+			return err
+		}
+		if end.Left {
+			return vaultSays(why)
+		}
+	}
+	end, why, err := ask(ctx, program, task, about)
+	if err != nil {
+		return err
+	}
+	works := end.End == laiddown.AtWork && why == ""
+	if err := a.noteVault(id, func(v *Vault) {
+		if !end.Left {
+			v.Note = nil
+		}
+		if works {
+			v.Tried = time.Now().UnixMilli()
+		}
+	}); err != nil {
+		return err
+	}
+	if !works {
+		a.journal.write("a vault was tried and does not work: " + string(why))
+		return vaultSays(why)
+	}
+	return nil
+}
+
+// vaultSays gives a reason of the keeper in words for a person.
+func vaultSays(why speak.Reason) error {
+	switch why {
+	case speak.VaultAway:
+		return errors.New("1Password cannot be reached now; look at the connection and try it again")
+	case speak.VaultTooWide:
+		return errors.New("this token reaches more vaults than you named, so Workmate does not use it; make a service account for only those")
+	case speak.VaultUnknown:
+		return errors.New("this token does not reach a vault with that name; look at the name and at the vaults of the service account")
+	}
+	return errors.New("1Password refuses it; the service account has to be able to read and write in this vault")
+}
+
+// passedKeeper is all that the keeper gets to know of the environment. So no variable makes it
+// go by a proxy, trust other certificates or keep its memory.
+var passedKeeper = []string{"SystemRoot"}
+
+// ask starts a keeper for a task that can only try, and waits for its end. It has no key that
+// could get lost, so it is ended when the time is over. The sign-in goes over its input.
+func ask(ctx context.Context, program string, task speak.Task, about func(speak.Note) error) (end speak.Say, why speak.Reason, err error) {
+	ctx, cancel := context.WithTimeout(ctx, keeperTime)
+	defer cancel()
+	c := exec.CommandContext(ctx, program)
+	alone(c)
+	c.Dir, c.Env, c.WaitDelay = filepath.Dir(program), []string{}, 5*time.Second
+	for _, name := range passedKeeper {
+		if v, ok := os.LookupEnv(name); ok {
+			c.Env = append(c.Env, name+"="+v)
+		}
+	}
+	in, err := c.StdinPipe()
+	if err != nil {
+		return end, "", err
+	}
+	out, err := c.StdoutPipe()
+	if err != nil {
+		return end, "", err
+	}
+	if err := c.Start(); err != nil {
+		return end, "", fmt.Errorf("the program that uses the vault does not start: %w", err)
+	}
+	defer func() {
+		cancel() // after its end there is nothing that it still has to do
+		c.Wait()
+	}()
+	say := json.NewEncoder(in)
+	say.Encode(speak.Order{Do: speak.Start, Task: &task})
+	lines := bufio.NewScanner(out)
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		var s speak.Say
+		if json.Unmarshal(lines.Bytes(), &s) != nil {
+			return end, "", errKeeper
+		}
+		switch s.Say {
+		case speak.About:
+			do := speak.Order{Do: speak.Go, To: s.N}
+			if s.Note == nil {
+				return end, "", errKeeper
+			}
+			if err = about(*s.Note); err != nil {
+				do = speak.Order{Do: speak.Stop}
+			}
+			say.Encode(do)
+		case speak.Ask: // the person hears why, and can try it again
+			why = s.Why
+			say.Encode(speak.Order{Do: speak.Stop})
+		case speak.Refused:
+			return end, "", errToken
+		case speak.End:
+			return s, cmp.Or(why, s.Why), err
+		}
+	}
+	return end, "", errKeeper
+}

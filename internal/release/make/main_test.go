@@ -335,6 +335,7 @@ func TestTheList(t *testing.T) {
 		"workmate-update-windows.zst update windows/amd64 true",
 		"workmate-update-linux.zst update linux/amd64 true",
 		"workmate-server.tar.zst server linux/amd64 true",
+		"workmate-keeper-windows.zst keeper windows/amd64 true",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("got  %q\nwant %q", names, want)

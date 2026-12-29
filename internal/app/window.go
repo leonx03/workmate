@@ -145,7 +145,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
+		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)
@@ -557,6 +557,23 @@ func (a *App) Window(d Desktop) http.Handler {
 		fail(w, a.AllVPN(q.All))
 	})
 	mux.HandleFunc("DELETE /app/vpn", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVPN()) })
+	mux.HandleFunc("POST /app/vaults", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Name, Reads, Token, Password string }
+		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.AddVault(q.Name, q.Reads, q.Token, q.Password))
+	})
+	mux.HandleFunc("POST /app/vaults/{id}/try", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Password string }
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.TryVault(r.PathValue("id"), q.Password))
+	})
+	mux.HandleFunc("DELETE /app/vaults/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVault(r.PathValue("id"))) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		go a.haveImage(context.Background())
 		w.WriteHeader(http.StatusNoContent)
