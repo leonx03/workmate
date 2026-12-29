@@ -57,6 +57,9 @@ func actsAsVaultKeeper() int {
 	}
 	task := next().Task
 	dir := filepath.Dir(os.Args[0])
+	if b, err := os.ReadFile(filepath.Join(dir, playsFile)); err == nil && task.Do != speak.Try {
+		return playsAKeyChange(dir, b, task, lines, say)
+	}
 	f, _ := os.OpenFile(filepath.Join(dir, "asked"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	fmt.Fprintf(f, "%s %s,%s args %d env %q\n", task.Do, task.Vault.Name, task.Vault.Reads, len(os.Args)-1, os.Environ())
 	f.Close()
@@ -158,7 +161,7 @@ func nowhere(t *testing.T, dir string, secrets ...string) {
 	t.Helper()
 	looked := 0
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || d.Name() == "lock" { // nobody can read that of a server that runs, and it is empty
 			return nil
 		}
 		b, err := os.ReadFile(path)

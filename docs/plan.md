@@ -754,7 +754,7 @@ What this does not stop is under [Safety](#safety).
 
 ## Vaults
 
-**Half built.** The parts are there, but no release has the keeper yet, so the window shows nothing of this and the app refuses it. Changing a key comes later: for now a vault can only be added and tried.
+**Half built.** The parts are there, but no release has the keeper yet, so the window shows nothing of this and the app refuses it. [Changing a key](#changing-a-key) is behind a door that is shut: for now a vault can only be added and tried.
 
 A vault is a password manager to which Workmate brings a new key, so that nobody has to copy it. The first kind is 1Password.
 
@@ -786,6 +786,42 @@ If the vault does not answer within the time of a step, that counts as "not sure
 **After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left, once the keeper of the last one ended.
 
 **A new version of the keeper** comes with a version of Workmate: the owner releases it, and then its version, sizes and hashes go in `internal/app/vault.go`. An app never takes another one by itself.
+
+### Changing a key
+
+**Shut.** All of this is built, without a page, and stands behind the constant `KeyChanges` in `internal/wire/wire.go`, which says no. So no session is offered the tool, and the app and the server refuse every request about it. Only a test can open it, and a test looks that no program does.
+
+A coordinator or lead asks for a new key in the place of one that is in use, or a person begins it. Workmate makes the key, puts it in the vault, tries it, and asks a person whether the old one is revoked. No session, model, server, page or log ever has a key.
+
+| State | What goes on | What a person can say |
+| --- | --- | --- |
+| `asked` | A session asked. After an hour without an answer it did not start | `start` with the service, the vault and the key that may make keys, or `refuse` |
+| `work` | The keeper is at one of the 8 steps | `stop` |
+| `waits` | A question, for at most an hour: which key it is, or whether to try again | `pick`, `again`, `stop` |
+| `holds` | The keeper has the only copy of the new key. It waits without end | `again`, or `drop` after reading what is lost |
+| `alone` | The app started again, and a keeper of before is still busy | `drop`, which ends it |
+| `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless it needs something that has to be typed | `clear`, `leave` |
+| `revokes` | The new key is ready and both work. This waits for days if need be | `revoke` with the old key exactly as it was shown, or `keep` |
+| `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps the last 200 | `forget` |
+
+**Who gets what.** Nobody gets a key.
+
+| Who | What they get |
+| --- | --- |
+| The window of that computer, and a device that may approve | The states, and the names, dates and numbers of keys. The window shows nothing while a session uses the desktop |
+| Another computer that runs agents | Nothing |
+| The session that asked | That it began, at most two of three fixed questions, and one end, all from `internal/laid`. If the person did not say within an hour whether the old key goes, or something is still left then, it hears how it is at that moment, and nothing after that |
+| Diagnostics | How many are not over |
+| The server | The same as a device that may approve, only in memory. It forgets that when the computer goes |
+| The disk of that computer | The state. Names and numbers of keys, and what the session wrote, are locked with the account of Windows |
+
+**What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it.
+
+**What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it.
+
+**Where agents may work directly** the password is needed at each start of a keeper, and no agent works directly meanwhile. A question holds that up for 10 minutes. After that the keeper is let go, and an answer starts a new one, with the password. One with the only copy stays, but agents can work again.
+
+**After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It never revokes the old key: that takes a new yes. An update waits as long as a keeper is at work.
 
 ## Shared files
 
@@ -1875,7 +1911,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 - The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
-- A vault at the real 1Password. The keeper was tried on made-up vaults, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release.
+- A vault at the real 1Password. The keeper was tried on made-up vaults, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.

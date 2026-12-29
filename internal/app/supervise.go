@@ -180,6 +180,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	if tool == merging.Name {
 		return a.merge(session, in)
 	}
+	if tool == keyTool.Name {
+		return a.threadKey(session, in)
+	}
 	do := supervisorDoes[tool]
 	if do == "" {
 		return "unknown tool", false

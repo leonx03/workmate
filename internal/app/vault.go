@@ -74,7 +74,7 @@ type vaults struct {
 	keepers keepers
 
 	mu      sync.Mutex
-	busy    string            // what goes on: fetching or trying
+	busy    string            // what goes on: fetching, trying or changing
 	problem map[string]string // by vault, of the last try
 	shut    chan struct{}     // closed once agents may work directly again; nothing if they may
 	inside  int               // commands from elsewhere that run here
@@ -504,6 +504,17 @@ func vaultSays(why speak.Reason) error {
 // go by a proxy, trust other certificates or keep its memory.
 var passedKeeper = []string{"SystemRoot"}
 
+// onlyFor makes a command of the keeper: apart from the app, and with only those variables.
+func onlyFor(c *exec.Cmd, program string) {
+	alone(c)
+	c.Dir, c.Env = filepath.Dir(program), []string{}
+	for _, name := range passedKeeper {
+		if v, ok := os.LookupEnv(name); ok {
+			c.Env = append(c.Env, name+"="+v)
+		}
+	}
+}
+
 // ask starts a keeper for a task that can only try, and waits for its end. It has no key that
 // could get lost, so it is ended when the time is over. The sign-in goes over its input, and
 // only after began wrote down which keeper it is: without its task a keeper does nothing.
@@ -511,13 +522,8 @@ func ask(ctx context.Context, program string, task speak.Task, began func(proc) 
 	ctx, cancel := context.WithTimeout(ctx, keeperTime)
 	defer cancel()
 	c := exec.CommandContext(ctx, program)
-	alone(c)
-	c.Dir, c.Env, c.WaitDelay = filepath.Dir(program), []string{}, 5*time.Second
-	for _, name := range passedKeeper {
-		if v, ok := os.LookupEnv(name); ok {
-			c.Env = append(c.Env, name+"="+v)
-		}
-	}
+	onlyFor(c, program)
+	c.WaitDelay = 5 * time.Second
 	in, err := c.StdinPipe()
 	if err != nil {
 		return end, "", err
