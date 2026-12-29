@@ -154,6 +154,17 @@ const answersBelow = async (page, must, shot, where) => {
   await page.locator('.now.below').waitFor({state: 'hidden'}); // the list folds after the last answer
   await tray.waitFor({state: 'hidden'});
   page.off('request', listen);
+  // What became of them stays there, also when the page loads again, and the way back from the thread goes to that line.
+  await page.reload();
+  const line = says => page.locator('#log .askq.over', {hasText: says}).last();
+  await line('You approved').waitFor();
+  await line('You refused').waitFor();
+  must(await line('You approved').getByText('Bash').count() && !await page.locator('#log .askq .ops button').count(), `the lines stay when the page loads again, on the ${where}, and have no buttons`);
+  await line('You refused').getByRole('button', {name: 'Open the thread The hall'}).click();
+  await page.locator('main .head h2', {hasText: 'The hall'}).waitFor();
+  await page.locator('main .upto').click();
+  await line('You refused').waitFor();
+  must(await page.evaluate(() => ses.id) === boss && await page.evaluate(() => !!document.activeElement.closest('.askq')), 'and back from the thread goes to the line');
   must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
   must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
 };
