@@ -31,7 +31,7 @@ func goesBack(t *testing.T, a *App, id string) (code int, out Moved, text string
 	t.Helper()
 	var look ToMove
 	seen, why := inWindow(a, "GET", "/app/folder/move?back="+id, nil, &look)
-	code, text = inWindow(a, "POST", "/app/folder/move", map[string]string{"back": id}, &out)
+	code, text = inWindow(a, "POST", "/app/folder/move", map[string]any{"back": id, "saw": look}, &out)
 	if seen == 200 && !slices.Equal(rows(look), rows(out.ToMove)) || seen != 200 && (seen != code || why != text) {
 		t.Errorf("the look says %d %q, and then it is %d %q", seen, rows(look), code, rows(out.ToMove))
 	}
@@ -206,7 +206,7 @@ func TestPuttingBackInAFolderThatMoved(t *testing.T) {
 		t.Helper()
 		x.drafts(a, 0) // it follows what was written
 		var out Moved
-		if code, text := inWindow(a, "POST", "/app/folder/move", map[string]string{"path": path, "name": name}, &out); code != 200 || !out.Done {
+		if code, text := looksAndMoves(t, a, path, name, &out); code != 200 || !out.Done {
 			t.Fatal(code, text)
 		}
 		return out.ID
@@ -279,7 +279,7 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 				x.stop()
 			}
 			var out Moved
-			if code, text := inWindow(x.pc, "POST", "/app/folder/move", map[string]string{"path": shop, "name": "store"}, &out); code != 200 || !out.Done {
+			if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done {
 				t.Fatal(code, text)
 			}
 			x.drafts(x.pc, 0)
@@ -342,7 +342,7 @@ func TestAnEarlierSetupFollowsTheNames(t *testing.T) {
 		time.Sleep(2 * time.Millisecond) // no two changes at the same moment
 		x.drafts(a, 0)
 		var out Moved
-		if code, text := inWindow(a, "POST", "/app/folder/move", map[string]string{"path": path, "name": name}, &out); code != 200 || !out.Done {
+		if code, text := looksAndMoves(t, a, path, name, &out); code != 200 || !out.Done {
 			t.Fatal(code, text)
 		}
 	}
@@ -520,7 +520,7 @@ func TestADeletedFolderComesBackInOneThatGotAnotherName(t *testing.T) {
 func TestWhoMayPutBack(t *testing.T) {
 	x := newTwoApps(t)
 	var out Moved
-	inWindow(x.pc, "POST", "/app/folder/move", map[string]string{"path": filepath.Join(x.home, "shop"), "name": "store"}, &out)
+	looksAndMoves(t, x.pc, filepath.Join(x.home, "shop"), "store", &out)
 	if !out.Done {
 		t.Fatalf("%+v", out)
 	}

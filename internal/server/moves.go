@@ -336,11 +336,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x)}
-		if x.renames() {
-			there := x // the other way round: what is under the new name now
-			there.From, there.Name, there.As = x.To, x.As, x.Name
-			out.Joins, out.JoinedBy = s.along(there), s.others(there)
-		}
+		out.Joins, out.JoinedBy = s.joins(x)
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
 		last := s.cuts.lastFor(c.id)
@@ -413,13 +409,16 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 			if in := s.inWay(x); len(in) > 0 {
 				return wire.Moving{Move: x.Move, InWay: in}, nil
 			}
+			x.Along, x.Others = s.along(x), s.others(x) // another one can have come just before it was held
 			x.Held, x.Cut = true, s.cuts.lastFor(c.id)
 			if err := s.moves.put(x); err != nil {
 				return none, err
 			}
 			s.pushState()
 		}
-		return wire.Moving{Move: x.Move, Cut: x.Cut}, nil
+		out := wire.Moving{Move: x.Move, Cut: x.Cut, Stays: s.stays(x)}
+		out.Joins, out.JoinedBy = s.joins(x)
+		return out, nil
 	case wire.MoveLetGo:
 		if known && x.Going {
 			return none, refusal{http.StatusConflict, "this folder is at its new place already"}
@@ -619,6 +618,12 @@ func (s *Server) others(x move) (out []wire.HasToo) {
 		}
 	}
 	return out
+}
+
+// joins is the other way round: what is under the new name already, and who has that name.
+func (s *Server) joins(x move) (wire.Along, []wire.HasToo) {
+	x.From, x.Name, x.As = x.To, x.As, x.Name
+	return s.along(x), s.others(x)
 }
 
 // askOthers asks the computers that are on whether such a folder is really there. Only a

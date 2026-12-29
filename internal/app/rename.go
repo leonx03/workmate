@@ -96,6 +96,7 @@ var (
 type Moved struct {
 	ToMove
 	ID    string   `json:"id,omitempty"`
+	More  bool     `json:"more,omitempty"`  // nothing changed, because more is lost now than the person saw
 	Done  bool     `json:"done"`            // it has its new name
 	Waits string   `json:"waits,omitempty"` // that is not finished: what for
 	Mends []string `json:"mends,omitempty"` // repositories of which git does not know all copies at their new place; that is tried again before a turn there
@@ -414,23 +415,23 @@ func (m *shifts) isCut() bool {
 }
 
 // MoveFolder gives a folder another name in the folder that it is in. A person asked for it in
-// the window of this computer. If something is in the way, nothing changed. An error says that
-// it could not even look.
-func (a *App) MoveFolder(ctx context.Context, path, in, name string) (Moved, error) {
+// the window of this computer, after the look that saw is. If something is in the way, or more is lost
+// than that look said, nothing changed. An error says that it could not even look.
+func (a *App) MoveFolder(ctx context.Context, path, in, name string, saw ToMove) (Moved, error) {
 	if in != "" && filepath.Clean(in) != filepath.Dir(path) {
 		return Moved{}, errOnlyName
 	}
-	return a.moveFolder(ctx, path, name, "")
+	return a.moveFolder(ctx, path, name, "", saw)
 }
 
 // PutNameBack gives a folder the name that it had before one of these. It is the same the other
 // way round, with all that is looked at and all that can be in the way.
-func (a *App) PutNameBack(ctx context.Context, id string) (Moved, error) {
-	return a.moveFolder(ctx, "", "", id)
+func (a *App) PutNameBack(ctx context.Context, id string, saw ToMove) (Moved, error) {
+	return a.moveFolder(ctx, "", "", id, saw)
 }
 
 // moveFolder does either: with back the folder and the name follow from the one that is put back.
-func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, error) {
+func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMove) (Moved, error) {
 	m := &a.moves
 	if !m.turn.TryLock() {
 		return Moved{}, errMoves
@@ -485,6 +486,9 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 	if out.To == "" || !holds.done || slices.ContainsFunc(out.Unseen, func(s string) bool { return s != seenOpen && s != seenFiles && s != seenOffer }) {
 		return stops(hurdle(wayPlace, "Workmate could not look everywhere in time, so nothing changed. Try it again."))
 	}
+	if out.More = out.losesMore(saw); out.More {
+		return out, nil
+	}
 	if !a.update.passes(a.opt.Dir, moveStep) {
 		return stops(hurdle(wire.WayUpdate, updatingText))
 	}
@@ -499,16 +503,24 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 
 	// 1. The server holds the folder. First it hears all that it did not hear yet.
 	x := shift{ID: store.NewID(), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back}
-	cut, list := a.holdsMove(life, x)
+	held, list := a.holdsMove(life, x)
 	if len(list) > 0 {
 		return stops(list...)
 	}
+	cut := held.Cut
 	if err := m.after("held"); err != nil {
 		return out, err
 	}
 	free := func(list ...Hurdle) (Moved, error) {
 		a.letMoveGo(life, x)
 		return stops(list...)
+	}
+	// Another computer can have got such a folder since the look. While this one is held no text changes.
+	if out.holds(held); out.losesMore(saw) {
+		a.letMoveGo(life, x)
+		out.More = true
+		out.ToMove, _ = a.looksAtMove(life, moveTime, path, "", name, back) // that one asks the others too
+		return stops()
 	}
 	if !a.waits(life, func() bool { return a.knowsCut(cut) }) {
 		return free(hurdle(wayServer, "A change of rights from another device did not come through yet, so nothing changed. Try it again."))
@@ -617,11 +629,11 @@ func (a *App) moveSays(ctx context.Context, q wire.MoveAsk) (out wire.Moving, co
 	return out, code, err
 }
 
-// holdsMove has the server hold the folder, and gives the last narrowing that this app has to know
-// before it goes on.
-func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle) {
-	not := func(why string) (int64, []Hurdle) {
-		return 0, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
+// holdsMove has the server hold the folder, and gives what it says then. In it is the last narrowing
+// that this app has to know before it goes on.
+func (a *App) holdsMove(ctx context.Context, x shift) (held wire.Moving, list []Hurdle) {
+	not := func(why string) (wire.Moving, []Hurdle) {
+		return wire.Moving{}, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
 	}
 	if err := a.freesAll(ctx, ctx); errors.Is(err, errUnheard) || errors.Is(err, errOlder) {
 		return not("It waits for the server: " + err.Error() + ".")
@@ -636,7 +648,7 @@ func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle)
 	own := a.comes.own
 	a.comes.mu.Unlock()
 	if err := a.keep(func(c *Config) { c.Hold = &Hold{ID: x.ID, From: x.From, To: x.To, As: own} }); err != nil {
-		return 0, []Hurdle{hurdle(wayPlace, "Workmate could not write down what it does, so nothing changed: "+err.Error())}
+		return wire.Moving{}, []Hurdle{hurdle(wayPlace, "Workmate could not write down what it does, so nothing changed: "+err.Error())}
 	}
 	out, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To, Back: x.Back})
 	if list = hurdlesOf(out.InWay); err != nil { // it can have heard that all the same
@@ -647,7 +659,7 @@ func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle)
 	if len(list) > 0 {
 		a.letMoveGo(ctx, x)
 	}
-	return out.Cut, list
+	return out, list
 }
 
 // Hold is a folder that this app asked a server to hold. It is written down before that, and goes

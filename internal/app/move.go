@@ -53,6 +53,44 @@ type ToMove struct {
 	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
 }
 
+// holds takes in what the server says once it holds the folder. It does not ask the others again then,
+// so of a folder that one of them found just before, that stays.
+func (x *ToMove) holds(held wire.Moving) {
+	sure := func(now, before []wire.HasToo) []wire.HasToo {
+		for i, o := range now {
+			now[i].Sure = o.Sure || slices.ContainsFunc(before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path && b.Sure })
+		}
+		return now
+	}
+	x.Along.Along, x.Others = held.Along, sure(held.Others, x.Others)
+	if len(held.JoinedBy) > 0 { // an older server does not say these of a hold
+		x.Joined = sure(held.JoinedBy, x.Joined)
+	}
+	if held.Joins != (wire.Along{}) {
+		x.Joins = held.Joins
+	}
+	if len(held.Stays) > 0 {
+		x.Stays = held.Stays
+	}
+}
+
+// losesMore reports whether somebody loses something, or gets something that counts, that an earlier
+// look did not say. Less than that is no reason to ask a person again.
+func (x ToMove) losesMore(saw ToMove) bool {
+	who := func(now, before []wire.HasToo) bool {
+		return slices.ContainsFunc(now, func(o wire.HasToo) bool {
+			return !slices.ContainsFunc(before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path && (b.Sure || !o.Sure) })
+		})
+	}
+	what := func(now, before wire.Along) bool {
+		return now.Instructions > before.Instructions || now.Skills > before.Skills || now.Memory > before.Memory || now.Files > before.Files || now.Starts > before.Starts
+	}
+	return who(x.Others, saw.Others) || len(x.Others) > 0 && what(x.Along.Along, saw.Along.Along) ||
+		who(x.Joined, saw.Joined) || what(x.Joins, saw.Joins) ||
+		slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return !slices.Contains(saw.Stays, s) }) ||
+		slices.ContainsFunc(x.Closes, func(path string) bool { return !slices.Contains(saw.Closes, path) })
+}
+
 // GoesAlong is how much of what Workmate keeps goes along.
 type GoesAlong struct {
 	Folders  int `json:"folders,omitempty"`  // with rules of their own

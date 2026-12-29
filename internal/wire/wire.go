@@ -1800,12 +1800,12 @@ type Moving struct {
 	Last  *int64  `json:"last,omitempty"`  // the last narrowing that the server keeps for this computer, or 0: before it knows that one, nothing begins there. An older server does not say it
 	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
 
-	// Of a look: what there is already under the new name, and who has that name. All of it
-	// counts here too after that.
+	// Of a look and a hold: what there is already under the new name, and who has that name. All of
+	// it counts here too after that. An older server only says it of a look.
 	Joins    Along    `json:"joins,omitzero"`
 	JoinedBy []HasToo `json:"joinedBy,omitempty"`
 
-	Stays []Stays `json:"stays,omitempty"` // of a look at one that puts another one back. An older server does not say it
+	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
 }
 
 // Stays is something that was under the present name of a folder before the folder got that name. It stays
