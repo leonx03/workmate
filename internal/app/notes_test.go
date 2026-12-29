@@ -717,7 +717,8 @@ func TestNoNewsOfNotesGetsLost(t *testing.T) {
 			os.WriteFile(n.file()+".ends", nil, 0o600)
 			n.room = &wire.Room{Limit: 1000} // so Workmate itself wants one after this turn
 			n.says("b (fills)")
-			eventually(n.t, "the agent is gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+			host := n.a.opt.Agent
+			eventually(n.t, "the agent is gone", func() bool { return host.Busy()+host.Idle() == 0 && len(host.Memory()) == 0 })
 			n.says("c (ends)")
 			n.got("c", "one>two")
 			n.says("d (ends)")

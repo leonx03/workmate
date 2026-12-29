@@ -782,7 +782,7 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 		}
 		at := x.to
 		if x.moves(); lets {
-			at = x.from
+			at, shiftWait = x.from, wait // that one wait is over; the message has its usual time for the rest
 		}
 		if !once.Load() {
 			t.Fatal("the test proves nothing")
