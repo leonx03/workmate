@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -60,8 +61,9 @@ var (
 	errAnotherFile = errors.New("this file changed since it was chosen")
 )
 
-// privateWork is where its agent begins. The chosen files are beside it.
-const privateWork = "thread"
+// aTalk is the form in which Claude Code calls a conversation. The name comes from inside the
+// sandbox and is kept outside it, so one of another form is not taken.
+var aTalk = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // PrivateThread is one that is open: it can be at work, or wait for a message.
 type PrivateThread struct {
@@ -134,7 +136,7 @@ func (p *privateThreads) close() {
 // refuses a model that no person switched on, and a computer without Docker. If a new one
 // fails halfway, all of it goes again; what a crash leaves is in PrivatesLeft.
 func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread, error) {
-	if s.ID.String() == "" || s.Hear == nil || s.Again && len(s.Files) > 0 || !s.Again && s.Talk != "" || len(s.Tools) > 0 && s.Call == nil {
+	if s.ID.String() == "" || s.Hear == nil || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
 		return nil, errPrivateBegin
 	}
 	x, err := a.accountOf(s.Account)
@@ -248,7 +250,7 @@ func (t *PrivateThread) start(ctx context.Context) (*box.Box, error) {
 		b.Close()
 		return nil, errPrivateOver
 	}
-	return b, b.Folder(ctx, privateWork)
+	return b, b.Folder(ctx, box.PrivateFolder)
 }
 
 // gate is the only way out of its sandbox: the answers of its model.
@@ -292,7 +294,7 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 	} else if err := t.way.May(); err != nil {
 		return err
 	}
-	job := agent.Job{Session: t.id, Message: store.NewID(), Folder: box.Work + "/" + privateWork, Account: t.account, Model: t.model,
+	job := agent.Job{Session: t.id, Message: store.NewID(), Folder: box.Work + "/" + box.PrivateFolder, Account: t.account, Model: t.model,
 		Conversation: t.Talk(), Boxed: true, Room: wire.Room{Size: t.size}}
 	take := func() {
 		t.mu.Lock()
@@ -318,7 +320,7 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 // Stop ends the answer that it works on.
 func (t *PrivateThread) Stop() { t.host.Interrupt(t.id) }
 
-// Talk is how its agent calls the conversation. It says nothing of what is in there.
+// Talk is how its agent calls the conversation, always in the form of aTalk.
 func (t *PrivateThread) Talk() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -341,6 +343,9 @@ func (t *PrivateThread) Close() {
 
 func (t *PrivateThread) heard(_ string, ev wire.Event) {
 	if ev.Kind == wire.Agent {
+		if !aTalk.MatchString(ev.ID) {
+			return
+		}
 		t.mu.Lock()
 		t.talk = ev.ID
 		t.mu.Unlock()

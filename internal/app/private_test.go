@@ -2,11 +2,14 @@ package app
 
 import (
 	"archive/tar"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,7 +67,7 @@ func actsForPrivate(here string, args []string) (code int, did bool) {
 		fmt.Print("H\x00\x00\x00\x00\x00\x00\x00\x00")
 		io.Copy(io.Discard, os.Stdin)
 		os.Remove(at("boxes", name))
-	case args[0] == "exec" && strings.Contains(all, " take "):
+	case args[0] == "exec" && strings.Contains(all, "tar --extract"):
 		b, err := io.ReadAll(os.Stdin)
 		if err != nil || os.WriteFile(at("files.tar"), b, 0o600) != nil {
 			return 1, true
@@ -74,11 +78,29 @@ func actsForPrivate(here string, args []string) (code int, did bool) {
 		if _, err := os.Stat(at("volumes", boxIn(args)+"-login", "begun")); err != nil {
 			return 1, true
 		}
-	case args[0] == "exec" && strings.Contains(all, "/usr/bin/realpath"):
-		if last == "/work/leak" {
-			last = "/login/x"
+	case args[0] == "exec" && strings.Contains(all, "realpath"):
+		b, _ := io.ReadAll(os.Stdin)
+		if string(b) == "/work/leak" {
+			b = []byte("/login/x")
 		}
-		fmt.Println(last)
+		os.Stdout.Write(b)
+	case args[0] == "exec" && strings.Contains(all, " hand ") && strings.Contains(all, "cat > "):
+		b, _ := io.ReadAll(os.Stdin)
+		os.WriteFile(at("hand-"+last), b, 0o600)
+	case args[0] == "exec" && strings.Contains(all, " hand "):
+		b, _ := os.ReadFile(at("hand-" + last))
+		os.Remove(at("hand-" + last))
+		os.WriteFile(at("handed"), b, 0o600)
+		given := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+		n, _ := strconv.Atoi(given[1])
+		if os.Args = given[2+n:]; os.Args[0] != "claude" {
+			return 0, true
+		}
+		hears, _ := os.ReadFile(at("agent"))
+		talk, _ := os.ReadFile(at("talk"))
+		os.Setenv(actsAsAgent, string(hears))
+		os.Setenv(actsAsAgent+"_TALK", cmp.Or(string(talk), madeUpTalk))
+		answersAsAgent()
 	default:
 		return 0, false
 	}
@@ -96,7 +118,10 @@ type privateTest struct {
 	said []wire.Event
 }
 
-const madeUpKey = "a-made-up-key"
+const (
+	madeUpKey  = "a-made-up-key"
+	madeUpTalk = "0a1b2c3d-0a1b-4c2d-8e3f-0a1b2c3d4e5f"
+)
 
 func newPrivateTest(t *testing.T) *privateTest {
 	d := newDockerTest(t)
@@ -133,6 +158,8 @@ func newID(t *testing.T) store.PrivateID {
 	}
 	return id
 }
+
+func idOf(x *PrivateThread) store.PrivateID { id, _ := store.ReadPrivateID(x.id); return id }
 
 func (p *privateTest) with(id store.PrivateID) PrivateStart {
 	return PrivateStart{ID: id, Account: "o", Model: local, Hear: p.heard}
@@ -208,7 +235,7 @@ func TestAPrivateThread(t *testing.T) {
 		got = append(got, h.Name+"="+string(b))
 	}
 	in.Close()
-	if !slices.Equal(got, []string{"1/a-secret-name.txt=a-secret-word", "2/a-secret-name.txt=a-secret-word"}) {
+	if !slices.Equal(got, []string{"1/a-secret-name.txt=a-secret-word", "2/a-secret-name.txt=a-secret-word", "all="}) {
 		t.Errorf("in the sandbox came %q", got)
 	}
 
@@ -220,7 +247,7 @@ func TestAPrivateThread(t *testing.T) {
 		}
 	}
 	args := strings.Fields(run)
-	mounts := []string{}
+	mounts, empty := []string{}, map[string]bool{}
 	for i, a := range args {
 		if a == "--volume" {
 			mounts = append(mounts, args[i+1])
@@ -228,9 +255,17 @@ func TestAPrivateThread(t *testing.T) {
 		if slices.ContainsFunc([]string{"--mount", "-v", "--publish", "-p", "--link", "--volumes-from", "--device", "--privileged", "--label", "--dns", "--add-host", "--env-file"}, func(x string) bool { return a == x || strings.HasPrefix(a, x+"=") }) {
 			t.Errorf("its sandbox has %s", a)
 		}
-		if a == "--env" && !strings.HasSuffix(args[i+1], "=") {
-			t.Errorf("its sandbox gets %s", args[i+1])
+		if a == "--env" {
+			empty[args[i+1]] = true
 		}
+	}
+	// Those are empty, and nothing else is there.
+	want := map[string]bool{}
+	for _, v := range []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		want[v+"="], want[strings.ToLower(v)+"="] = true, true
+	}
+	if !maps.Equal(empty, want) {
+		t.Errorf("its sandbox gets %v", empty)
 	}
 	if !slices.Equal(mounts, []string{volumes[1] + ":/login", volumes[0] + ":/work"}) || !strings.Contains(run, " --name "+name+" ") || !strings.Contains(run, " --network none ") || !strings.Contains(run, " --log-driver none ") {
 		t.Errorf("it starts with %s", run)
@@ -240,12 +275,21 @@ func TestAPrivateThread(t *testing.T) {
 		ok(t, x.Say(t.Context(), "a-secret-question"))
 		p.until("it answers", func() bool { return p.count(wire.Done) == i+1 })
 	}
-	if x.Talk() != "talk" {
+	if x.Talk() != madeUpTalk {
 		t.Errorf("its conversation is %q", x.Talk())
 	}
 	brief, _ := os.ReadFile(readAgent(t, p.here) + ".brief")
 	if hears := strings.Trim(string(brief), "\"\n"); !strings.HasPrefix(hears, "You work in a closed sandbox") || !strings.HasSuffix(hears, "that cannot work here.") || strings.Contains(hears, "read_outside") {
 		t.Errorf("its agent hears %s", brief)
+	}
+
+	// What its agent reads and writes, with the words in a path that nobody else may see.
+	for path, may := range map[string]string{"/work/files/1/a-secret-name.txt": wire.Yes, "/work/thread/a-secret-path\nof two lines": wire.Yes, "/login/a-secret-path": wire.No} {
+		for _, do := range []string{"Read", wire.Write} {
+			if got := x.decide("", agent.Action{What: do, Paths: []string{path}}); got != may {
+				t.Errorf("%s %q: %s", do, path, got)
+			}
+		}
 	}
 
 	// No list, tool or command for ordinary sessions meets it.
@@ -286,12 +330,12 @@ func TestAPrivateThread(t *testing.T) {
 		t.Errorf("a new one with the same ID: %v", err)
 	}
 	again := p.with(id)
-	again.Again, again.Talk = true, "talk"
+	again.Again, again.Talk = true, madeUpTalk
 	x, err = p.StartPrivate(t.Context(), again)
 	ok(t, err)
 	ok(t, x.Say(t.Context(), "a-secret-question"))
 	p.until("it goes on", func() bool { return p.count(wire.Done) == 3 })
-	if !strings.Contains(p.calls(), "--resume talk") {
+	if b, _ := os.ReadFile(filepath.Join(p.here, "handed")); !strings.Contains(string(b), "--resume\x00"+madeUpTalk+"\x00") || !strings.Contains(string(b), "ANTHROPIC_BASE_URL=http://"+box.OwnHost+"/base\x00") || strings.Contains(string(b), madeUpKey) {
 		t.Error("it began another conversation")
 	}
 	// Its agent goes for want of work, and comes back in a sandbox with the same files.
@@ -315,7 +359,7 @@ func TestAPrivateThread(t *testing.T) {
 			t.Errorf("the folder of the app changed: %s", filepath.Base(at))
 		}
 	}
-	for _, word := range []string{"a-secret", madeUpKey, p.cfg.Folders[0].Path, "example.com"} {
+	for _, word := range []string{"a-secret", madeUpKey, madeUpTalk, local, "/base", p.cfg.Folders[0].Path, "example.com"} {
 		if strings.Contains(p.calls(), word) {
 			t.Errorf("Docker is told %q", word)
 		}
@@ -347,6 +391,9 @@ func TestAPrivateThreadIsRefused(t *testing.T) {
 	try("no ID", errPrivateBegin, func(s *PrivateStart) { s.ID = store.PrivateID{} })
 	try("nobody hears it", errPrivateBegin, func(s *PrivateStart) { s.Hear = nil })
 	try("tools that nobody carries out", errPrivateBegin, func(s *PrivateStart) { s.Tools = []agent.Tool{{Name: "x"}} })
+	for _, talk := range []string{"talk", "a-secret " + madeUpTalk, madeUpTalk + "\n", strings.ToUpper(madeUpTalk), "--model=other"} {
+		try("a conversation with another name", errPrivateBegin, func(s *PrivateStart) { s.Again, s.Talk = true, talk })
+	}
 	try("new files for one that goes on", errPrivateBegin, func(s *PrivateStart) { s.Again, s.Files = true, []box.Chosen{{}} })
 	if p.calls() != "" {
 		t.Errorf("Docker was asked:\n%s", p.calls())
@@ -377,7 +424,7 @@ func TestAPrivateThreadIsRefused(t *testing.T) {
 // Whatever breaks, nothing of a new one stays. If that fails too, as after a crash, what stays
 // is known, is never used by a thread, and can be removed later.
 func TestAPrivateThreadThatBreaks(t *testing.T) {
-	for at, stays := range map[string]bool{"volume create NAME-work": false, "volume create NAME-login": true, "run --rm": true, "mkdir -p": true, " take 1": true, "/usr/bin/touch": true} {
+	for at, stays := range map[string]bool{"volume create NAME-work": false, "volume create NAME-login": true, "run --rm": true, "mkdir -p": true, "tar --extract": true, "/usr/bin/touch": true} {
 		for _, crash := range []bool{false, true} {
 			t.Run(fmt.Sprint(at, ", crash ", crash), func(t *testing.T) {
 				p := newPrivateTest(t)
@@ -396,7 +443,7 @@ func TestAPrivateThreadThatBreaks(t *testing.T) {
 				if err == nil || p.threads.has(id.String()) {
 					t.Fatalf("it began: %v", err)
 				}
-				if at == " take 1" && !crash && (strings.Contains(err.Error(), "a-secret") || !errors.Is(err, box.ErrNotIn)) {
+				if at == "tar --extract" && !crash && (strings.Contains(err.Error(), "a-secret") || !errors.Is(err, box.ErrNotIn)) {
 					t.Errorf("it says %v", err)
 				}
 				ok(t, os.Remove(filepath.Join(p.here, "breaks")))
@@ -455,6 +502,40 @@ func TestAPrivateSandboxThatWasLeft(t *testing.T) {
 	ok(t, p.DropPrivate(t.Context(), id))
 	if p.left() != "" {
 		t.Errorf("after deleting there is %q", p.left())
+	}
+}
+
+// The name of a conversation comes from inside the sandbox, so it can be anything.
+func TestAPrivateConversationHasNoOtherName(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	writeAt(t, filepath.Join(p.here, "talk"), "a-secret-word")
+	x, err := p.StartPrivate(t.Context(), p.with(newID(t)))
+	ok(t, err)
+	ok(t, x.Say(t.Context(), "hello"))
+	p.until("it answers", func() bool { return p.count(wire.Done) == 1 })
+	if x.Talk() != "" || p.count(wire.Agent) != 0 {
+		t.Errorf("it is called %q, and %d were told", x.Talk(), p.count(wire.Agent))
+	}
+	x.host.Stop(x.id)
+	ok(t, x.Say(t.Context(), "hello"))
+	p.until("it answers again", func() bool { return p.count(wire.Done) == 2 })
+	if strings.Contains(p.calls(), "a-secret") {
+		t.Error("Docker hears that name")
+	}
+}
+
+// When the app ends, so do the private threads that are open.
+func TestTheAppEndsItsPrivateThreads(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	x, err := p.StartPrivate(t.Context(), p.with(newID(t)))
+	ok(t, err)
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	p.Run(ctx)
+	if name, _ := p.PrivatePlaces(idOf(x)); !x.closed() || strings.Contains(p.left()+" ", name+" ") {
+		t.Errorf("after the app ended there is %q", p.left())
 	}
 }
 

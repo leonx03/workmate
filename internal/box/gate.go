@@ -443,6 +443,15 @@ const maxAsk = 64 << 20 // bytes in one question, with the whole conversation
 // silent keeps what goes wrong with a private thread out of the log of the app.
 var silent = log.New(io.Discard, "", 0)
 
+// server answers what comes out of a sandbox.
+func (g *Gate) server() *http.Server {
+	s := &http.Server{Handler: g, ReadHeaderTimeout: time.Minute}
+	if g.Private != nil {
+		s.ErrorLog = silent
+	}
+	return s
+}
+
 func (g *Gate) private(w http.ResponseWriter, r *http.Request, own bool) {
 	way, _ := g.OwnWay.(*Way)
 	if !own || way == nil || way.To == nil || way.May == nil || way.Over == nil || g.Private.Model == "" {

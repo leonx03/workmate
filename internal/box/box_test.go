@@ -2,7 +2,9 @@ package box
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -14,7 +16,9 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -504,9 +508,14 @@ func asks(t *testing.T, g *Gate, agent, tunnel bool, method, target, body string
 	t.Helper()
 	s := httptest.NewServer(g)
 	defer s.Close()
-	p, _ := url.Parse(s.URL)
+	return askAt(t, s.URL, g.Secret, agent, tunnel, method, target, body, head...)
+}
+
+func askAt(t *testing.T, gate, secret string, agent, tunnel bool, method, target, body string, head ...string) (int, string) {
+	t.Helper()
+	p, _ := url.Parse(gate)
 	if agent {
-		p.User = url.UserPassword("agent", g.Secret)
+		p.User = url.UserPassword("agent", secret)
 	}
 	r, err := http.NewRequest(method, target, strings.NewReader(body))
 	if err != nil {
@@ -525,7 +534,7 @@ func asks(t *testing.T, g *Gate, agent, tunnel bool, method, target, body string
 				return nil, err
 			}
 			io.WriteString(c, "CONNECT "+to+" HTTP/1.1\r\nHost: "+to+"\r\nProxy-Authorization: Basic "+
-				base64.StdEncoding.EncodeToString([]byte("agent:"+g.Secret))+"\r\n\r\n")
+				base64.StdEncoding.EncodeToString([]byte("agent:"+secret))+"\r\n\r\n")
 			in := bufio.NewReader(c)
 			if resp, err := http.ReadResponse(in, nil); err != nil || resp.StatusCode != 200 {
 				return nil, errors.New("no tunnel")
@@ -752,4 +761,133 @@ func TestAPrivateSandboxWantsAClosedGate(t *testing.T) {
 			t.Errorf("%+v: %v", g, err)
 		}
 	}
+}
+
+// Docker keeps the arguments of each call, so in those about a private thread there is
+// nothing that is not of a fixed form. An ordinary call cannot be about one.
+func TestDockerHearsOnlyFixedWordsOfAPrivateThread(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	e := &Engine{path: []string{"no-such-program"}, image: "workmate-sandbox:1"}
+	name, volumes := e.PrivateNames(id)
+	other, _ := e.PrivateNames(strings.Repeat("b", 26))
+	random := strings.Repeat("A", 26)
+	for _, args := range [][]string{{"rm", "--force", name}, {"volume", "create", volumes[0]}, {"run", "--volume", volumes[1] + ":" + Login, "workmate-sandbox:1"}, {"exec", name, "/bin/bash", "-c", handOut, "hand", random}} {
+		if c, err := e.private(t.Context(), id, args...); err != nil || !slices.Equal(c.Args[1:], args) {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	for _, arg := range []string{"a-secret", "", "x", "1", "/work/files/1/a-secret.txt", "/work/thread/x", "--label=a-secret", "--env=X=a-secret", "HTTP_PROXY=a-secret", "--name=" + name, other, name + "-a-secret",
+		volumes[0] + ":/other", "workmate-sandbox:2", random + "A", strings.ToLower(random), handOut + " ", name + "\n", "workmate-session-x"} {
+		if c, err := e.private(t.Context(), id, "exec", arg); !errors.Is(err, errWord) || c != nil || arg != "" && arg != "x" && arg != "1" && strings.Contains(err.Error(), arg) {
+			t.Errorf("Docker hears %q: %v", arg, err)
+		}
+	}
+	for _, id := range []string{"a-secret", "../x", "aaaaaaaaaaaa ", "short", strings.Repeat("a", 41)} {
+		if _, err := e.private(t.Context(), id, "ps"); !errors.Is(err, errWord) {
+			t.Errorf("with the ID %q: %v", id, err)
+		}
+	}
+	if _, err := e.private(t.Context(), "", "rm", name); !errors.Is(err, errWord) {
+		t.Errorf("a call about all of them names one: %v", err)
+	}
+	for _, arg := range []string{name, volumes[0], volumes[1], volumes[0] + ":" + Work} {
+		if _, err := e.command(t.Context(), "exec", arg); !errors.Is(err, errWord) {
+			t.Errorf("an ordinary call is about %q: %v", arg, err)
+		}
+	}
+	for _, arg := range []string{"workmate-private-x", "x " + name, name + "-notes.txt", "/work/" + name} { // words of an ordinary session
+		if _, err := e.command(t.Context(), "exec", arg); err != nil {
+			t.Errorf("an ordinary call with %q: %v", arg, err)
+		}
+	}
+
+	// All that a sandbox can do goes that way, whoever calls it.
+	b := &Box{engine: e, id: id, name: name, secret: rand.Text()}
+	for what, do := range map[string]func() error{
+		"a folder":  func() error { return b.Folder(t.Context(), "a-secret") },
+		"a file":    func() error { return b.Put(t.Context(), Work+"/x", "a-secret", strings.NewReader("")) },
+		"a command": func() error { _, err := b.Command(t.Context(), "/", "echo", "a-secret"); return err },
+		"another place": func() error {
+			_, err := b.Command(t.Context(), "/work/a-secret", "mkdir")
+			return err
+		},
+		"a variable": func() error { _, err := b.exec(t.Context(), "login", "/", []string{"X=a-secret"}, "mkdir"); return err },
+	} {
+		if err := do(); !errors.Is(err, errWord) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	// These start no-such-program, so they fail later, and without what they were given.
+	if _, err := b.Real(t.Context(), "/work/a-secret"); err == nil || errors.Is(err, errWord) || strings.Contains(err.Error(), "a-secret") {
+		t.Errorf("where a path leads: %v", err)
+	}
+	if _, err := b.Agent(t.Context(), "/work/thread", []string{"X=a-secret"}, "claude", "--model=a-secret"); err == nil || errors.Is(err, errWord) || strings.Contains(err.Error(), "a-secret") {
+		t.Errorf("an agent: %v", err)
+	}
+	if _, err := b.Agent(t.Context(), "/work/thread", nil, "claude", "a\x00b"); !errors.Is(err, errWord) {
+		t.Errorf("an agent with two arguments in one: %v", err)
+	}
+}
+
+// What goes wrong at the gate of a private thread is not in the log of the app.
+func TestAPrivateGateLogsNothing(t *testing.T) {
+	var logged lockedText
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	breaks := func(way *Way) { way.May = func() error { panic("a-secret") } }
+	for what, x := range map[string]struct {
+		change func(*Way)
+		tunnel bool
+	}{"a question": {breaks, false}, "a question in a tunnel": {breaks, true}, "an answer that breaks off": {func(*Way) {}, false}} {
+		at, came, _ := model(t, false, func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Length", "99")
+			io.WriteString(w, "the first words") // and no more, so the connection breaks
+		})
+		for _, private := range []bool{false, true} {
+			logged.Reset()
+			g := closed(t, at, make(chan struct{}))
+			x.change(g.OwnWay.(*Way))
+			if !private {
+				g.Private, g.Allow, g.Hosts, g.Route, g.GitHub = nil, nil, nil, nil, nil
+			}
+			s := g.server()
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go s.Serve(l)
+			askAt(t, "http://"+l.Addr().String(), g.Secret, true, x.tunnel, "POST", answers, question)
+			for end := time.Now().Add(time.Second); time.Now().Before(end) && logged.String() == ""; {
+				time.Sleep(10 * time.Millisecond)
+			}
+			s.Close()
+			if said := logged.String(); (said == "") != private {
+				t.Errorf("%s, private %v, %d came: the log says %q", what, private, came.Load(), said)
+			}
+		}
+	}
+}
+
+type lockedText struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedText) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedText) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func (l *lockedText) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.Reset()
 }
