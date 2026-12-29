@@ -47,14 +47,14 @@ Tailscale signs devices out after a while. For the server, choose **Disable key 
 
 ### Get the app
 
-The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get the same program as from there:
+The app is not released yet. Take it from the latest [build of `main` that succeeded](https://github.com/leonx03/workmate/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess); one that failed can hold a program too, but not all of its tests passed. Or build it with Go, in this folder. The file `cmd/workmate/tags` says which parts of the network library stay out, so that you get the same program as from there, only 0.4 MB larger, because its page is not packed:
 
 | | Command |
 | --- | --- |
 | Windows, in PowerShell | `go generate ./cmd/workmate; $env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
 | Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
 
-`sh check/build.sh windows` and `sh check/build.sh linux` do the same with `workmate-update` beside it, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
+`sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed and `workmate-update` beside it, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.
 
 To work on Workmate, `go build ./...` without tags is fine too: that program is only larger. `go generate ./cmd/workmate` makes [the program that holds agents](docs/plan.md#a-program-that-holds-agents), which the app for Windows carries. Without it the app works too, and says in its settings that it has none. Do it again after each change in `internal/holder`; `go run ./internal/packed/make workmate.exe` looks whether an app carries what the source gives now.
 
