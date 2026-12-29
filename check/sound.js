@@ -128,6 +128,13 @@ const cases = {
     const quiet = {...session('a', 'running', 10, 'stuck')}; quiet.need.since = NOW - 10 * MINUTE;
     await t.row(quiet); await t.later(20 * SECOND); await t.row(quiet); await t.list(); await t.row(session('a', 'running', 10)); await t.later(20 * SECOND); await t.row(quiet);
   }],
+  // A coordinator that ends a turn with nothing for the user: it needs what it needed before, at the same step.
+  'a turn with nothing for the user': [['ready'], async t => {
+    const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(need && {need: {kind: 'ready', seq: need}})});
+    await t.row(boss('running', 9)); await t.row(boss('idle', 12, 12)); await t.later(20 * SECOND);
+    await t.row(boss('running', 15)); await t.row(boss('idle', 20, 12)); await t.later(20 * SECOND); await t.list(); await t.p.evaluate(() => gone()); await t.later(5 * SECOND); await t.back();
+    await t.row({...session('f', 'running', 5), role: 'coordinator'}); await t.row({...session('f', 'idle', 9), role: 'coordinator'}); // nobody needed to look before it
+  }, {sound: {...ON, ready: true}}],
   'the setting off': [[], t => t.row(session('a', 'asking', 11, 'ask'), session('b', 'failed', 11, 'stuck')), {sound: {...ON, on: false}}],
   'never chosen': [[], t => t.row(session('a', 'asking', 11, 'ask')), {sound: null}],
   'the open session with somebody at it': [['ask'], async t => {

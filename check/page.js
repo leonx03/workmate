@@ -223,6 +223,18 @@ const repliesBelow = async (page, must, shot, where) => {
   await line.waitFor();
   must(await line.count() === 1 && await line.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
 };
+// nothingBelow lets a coordinator say that a turn has nothing for the user. A person began that turn, so it shows.
+const nothingBelow = async (page, must) => {
+  const boss = await page.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent), why = 'the hall is swept';
+  await page.evaluate(([boss, text]) => call('POST', `/api/sessions/${boss}/messages`, {text}), [boss, 'call: nothing_for_user ' + JSON.stringify({why})]);
+  await until(page, 'the end of the turn that has nothing for the user', async ([boss, why]) => {
+    const {events} = await call('GET', `/api/sessions/${boss}/events`), at = events.findLastIndex(e => e.kind === 'user' && e.text.includes(why));
+    return at >= 0 && events.slice(at).some(e => e.kind === 'done') && rowOf(boss).state === 'idle';
+  }, [boss, why]);
+  const {events} = await page.evaluate(boss => call('GET', `/api/sessions/${boss}/events`), boss), since = events.slice(events.findLastIndex(e => e.kind === 'user' && e.text.includes(why)));
+  must(since.some(e => e.kind === 'tool' && e.tool.endsWith('nothing_for_user') && since.some(x => x.kind === 'result' && x.id === e.id && x.ok)), 'a coordinator can say that a turn has nothing for the user');
+  must(!since.some(e => e.kind === 'quiet') && await page.locator('#log > .u', {hasText: why}).isVisible() && await page.locator('#log > .turnline').last().isVisible(), 'and a turn that a person began shows anyway');
+};
 // choicesBelow lets a coordinator leave a choice about its thread, and a person answer it with a button.
 // The coordinator ended its turn by then, and the answer begins a new one. This waits for the end of that too.
 const choicesBelow = async (page, must, shot, where) => {
@@ -665,6 +677,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await answersBelow(p, must, shot, 'phone');
   await repliesBelow(p, must, shot, 'phone');
   await choicesBelow(p, must, shot, 'phone');
+  await nothingBelow(p, must);
   await shelf();
   await client().click();
   await p.getByRole('button', {name: 'Coordinator of client'}).click();
