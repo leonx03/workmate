@@ -126,6 +126,18 @@ const climbs = async (page, top, wide) => {
   for (let i = 0; await page.locator('#sub').isVisible(); i++) { if (i > 9) throw new Error('the arrow never comes at the list'); const from = await page.locator('#sub .up').getAttribute('aria-label') + await name(); await page.locator('#sub .up').click(); await page.waitForFunction(from => !document.getElementById('sub').checkVisibility() || document.querySelector('#sub .up').getAttribute('aria-label') + document.querySelector('#sub h2').textContent !== from, from) }
   if (!await page.locator('#side').isVisible()) throw new Error('the arrow at the top does not go to the list');
 };
+// farBack scrolls up until this is there, as a person does: a conversation begins with its last 60
+// steps. Then it goes to the end again, where the next question comes.
+const farBack = async (page, what) => {
+  await page.waitForFunction(() => ses?.last && !ses.busy);
+  while (!await what.count()) {
+    if (await page.evaluate(() => ses.first <= 1 && !ses.busy) && !await what.count()) throw new Error('it is not in the conversation, also not at its beginning: ' + what);
+    await page.locator('#log').evaluate(l => { l.scrollTop = 0 });
+    await page.waitForTimeout(100);
+  }
+  await what.waitFor();
+  await page.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight });
+};
 // answersBelow lets a person answer what a thread asks in the conversation of its coordinator: one
 // yes in the card, and one no in the list above the message box. The page stays with the coordinator:
 // the messages to the thread do not go through its message box.
@@ -164,6 +176,17 @@ const answersBelow = async (page, must, shot, where) => {
   await page.locator('.now.below').waitFor({state: 'hidden'}); // the list folds after the last answer
   await tray.waitFor({state: 'hidden'});
   page.off('request', listen);
+  // What became of them stays there, also when the page loads again, and the way back from the thread goes to that line.
+  await page.reload();
+  const line = says => page.locator('#log .askq.over', {hasText: says}).last();
+  await line('You approved').waitFor();
+  await line('You refused').waitFor();
+  must(await line('You approved').getByText('Bash').count() && !await page.locator('#log .askq .ops button').count(), `the lines stay when the page loads again, on the ${where}, and have no buttons`);
+  await line('You refused').getByRole('button', {name: 'Open the thread The hall'}).click();
+  await page.locator('main .head h2', {hasText: 'The hall'}).waitFor();
+  await page.locator('main .upto').click();
+  await line('You refused').waitFor();
+  must(await page.evaluate(() => ses.id) === boss && await page.evaluate(() => !!document.activeElement.closest('.askq')), 'and back from the thread goes to the line');
   must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
   must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
 };
@@ -553,15 +576,26 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
   await p.locator('#in .boss').click();
-  await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
+  const named = page => page.locator('#log > .tls').getByRole('button', {name: 'Open the thread The hall'}).first();
+  await named(p).waitFor();
   await p.getByRole('button', {name: /^Who works/}).click();
   await p.locator('#crew .row', {has: p.getByText('The hall', {exact: true})}).click();
   await p.locator('.ln', {hasText: 'Task'}).waitFor();
   must(await p.locator('#log').getByText('You said: sweep the hall').isVisible(), 'a coordinator shows its threads, and each opens');
   await p.getByRole('button', {name: 'Coordinator', exact: true}).click();
-  await p.locator('#log .th').waitFor();
+  await named(p).waitFor();
   must(await p.locator('.ln', {hasText: 'Report'}).count() && !await p.locator('.ln', {hasText: 'Report'}).first().isVisible(), 'a coordinator does not show the reports that it gets');
   await shot(p, 'coordinator');
+  await named(p).click();
+  await p.locator('main .head h2', {hasText: 'The hall'}).waitFor();
+  await p.locator('main .upto').click();
+  const made = p.locator('#log .th', {hasText: 'The hall'}), itsTurn = p.locator('#log > .turnline', {has: p.locator('.th', {hasText: 'The hall'})});
+  await itsTurn.waitFor();
+  must(!await made.isVisible(), 'an answer of a coordinator names its thread and opens it, and the steps of its turn are one line');
+  await itsTurn.locator(':scope > button').click();
+  await made.waitFor();
+  await itsTurn.locator(':scope > button').click();
+  await made.waitFor({state: 'hidden'});
   await answersBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
@@ -634,7 +668,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window-folded');
   await w.getByRole('button', {name: 'Unfold the folders'}).click();
   await w.goto(windowURL + '/#s/' + await w.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent));
-  await w.locator('#log .th', {hasText: 'The hall'}).waitFor();
+  await farBack(w, named(w));
   await answersBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page

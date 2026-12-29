@@ -24,6 +24,22 @@ const must = (ok, what) => { if (!ok) throw new Error(what); said.push('✓ ' + 
     if (shots) await p.screenshot({path: `${shots}/keychange-${what}-${name}.png`, fullPage: true});
   } };
   const box = (p, name) => p.getByRole('group', {name, exact: true}), press = (p, name) => p.getByRole('button', {name, exact: true}).click();
+  // No keeper starts while an agent works directly on that computer, and that is a rule. A session
+  // that asked still answers to what it heard, so whoever says yes waits until the list shows that
+  // all of them are ready.
+  const begins = async button => {
+    await phone.waitForFunction(() => state.sessions.length > 0 && state.sessions.every(s => !['running', 'asking'].includes(s.state)), null, {timeout: 60000}).catch(() => { throw new Error('a session is still at work after a minute') });
+    await button.click();
+  };
+  const button = name => win.getByRole('button', {name, exact: true});
+  // What follows a yes that starts the keeper, on both pages. A no of Workmate ends the check at
+  // once, with its reason: nothing here presses again.
+  const follows = async name => {
+    const no = win.locator('.wrong').first();
+    await box(win, name).or(no).first().waitFor();
+    if (await no.isVisible()) { await look('refused'); throw new Error('Workmate said no: ' + await no.textContent()) }
+    await box(phone, name).waitFor();
+  };
 
   await ({asked, hand})[part]();
   // A wrong password is the one answer that may be an error in the console.
@@ -49,7 +65,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); said.push('✓ ' + 
     await win.getByRole('alert').first().waitFor();
     must(await win.getByLabel('Password of this sign-in', {exact: true}).inputValue() === '', 'with a wrong password nothing begins, and the field is empty: ' + await win.getByRole('alert').first().textContent());
     await win.getByLabel('Password of this sign-in', {exact: true}).fill(word);
-    await press(win, 'Start');
+    await begins(button('Start'));
 
     // Two keys have that name.
     await phone.getByText('More than one key fits').first().waitFor();
@@ -62,12 +78,12 @@ const must = (ok, what) => { if (!ok) throw new Error(what); said.push('✓ ' + 
     for (const p of [phone, win]) await box(p, 'Revoke the old key?').waitFor();
     await look('revoke');
     must(/website-2025/.test(await phone.locator('.ask').textContent()) && await phone.getByRole('button', {name: 'Revoke the old key', exact: true}).count() === 0, 'the phone shows which key, and only the window can say yes with the password');
-    const yes = win.getByRole('button', {name: 'Revoke the old key', exact: true});
+    const yes = button('Revoke the old key');
     must(!await win.getByRole('checkbox').isChecked() && await yes.isDisabled(), 'nothing is chosen beforehand');
     await win.getByLabel('Password of this sign-in', {exact: true}).fill(word);
     await win.getByRole('checkbox').check();
-    await yes.click();
-    for (const p of [phone, win]) await box(p, 'How it ended').waitFor();
+    await begins(yes);
+    await follows('How it ended');
     await look('over');
     for (const [name, p] of [['phone', phone], ['window', win]]) {
       const text = await p.evaluate(() => document.documentElement.outerHTML + JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage}) + location.href);
@@ -82,7 +98,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); said.push('✓ ' + 
     await win.getByLabel('Service', {exact: true}).selectOption({label: 'Anthropic'});
     await win.getByLabel('The new key', {exact: true}).fill(made);
     await win.getByLabel('Password of this sign-in', {exact: true}).fill(word);
-    await press(win, 'Start');
+    await begins(button('Start'));
     await box(win, 'The old key, step by step').waitFor();
     await phone.locator('main .row', {hasText: 'Key for Anthropic'}).click();
     await box(phone, 'The old key, step by step').waitFor();
@@ -90,8 +106,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); said.push('✓ ' + 
     must(await phone.locator('input').count() === 0 && /do not revoke it yet/.test(await phone.locator('.ask').textContent()), 'the page says to give the old key first, and not to revoke it yet; the phone has no field for it');
     await win.getByLabel('The old key', {exact: true}).fill(old);
     await win.getByLabel('Password of this sign-in', {exact: true}).fill(word);
-    await press(win, 'Try the old key');
-    for (const p of [phone, win]) await box(p, 'Now revoke the old key at Anthropic').waitFor();
+    await begins(button('Try the old key'));
+    await follows('Now revoke the old key at Anthropic');
     await look('hand-now');
     must(true, 'the keeper saw the old key work, and only then the page says to revoke it');
     // Who says it too early hears that the service still took it.

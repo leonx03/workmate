@@ -1891,3 +1891,102 @@ func TestAStepNamesNothingPrivate(t *testing.T) {
 		t.Errorf("an own model: %q", got)
 	}
 }
+
+// A mark is kept, also after a restart, and changes nothing but the number of the last step.
+func TestMarksOfQuestions(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boss, _, err := s.Create(wire.Session{Title: "all", Role: wire.Coordinator}, "go", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, _ := s.Session(boss)
+	mark := func(id string, seq int64, how string) {
+		t.Helper()
+		if _, err := s.Append(boss, wire.Event{At: was.Updated + 5000, Kind: wire.Asked, Asked: &wire.AskMark{Session: "x", ID: id, Seq: seq, How: how}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(what string, want ...string) {
+		t.Helper()
+		for range 2 {
+			var got []string
+			for _, m := range s.Marks(boss) {
+				got = append(got, fmt.Sprint(m.ID, m.Seq, m.How))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: %q, not %q", what, got, want)
+			}
+			if s, err = Open(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mark("a", 3, "")
+	mark("b", 4, "")
+	mark("a", 9, "") // the same name in a later turn is another question
+	open("three", "a3", "b4", "a9")
+	mark("a", 3, wire.AskApproved)
+	mark("b", 4, wire.AskLeft)
+	open("one ended, and to one a yes can still come", "a9", "b4left")
+	mark("b", 4, wire.AskApproved)
+	mark("a", 9, wire.AskGone)
+	open("all ended")
+	if _, err := s.Append(boss, wire.Event{Kind: wire.Asked}); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := s.Session(boss)
+	if now.Last = was.Last; !reflect.DeepEqual(now, was) {
+		t.Errorf("%+v\nnot\n%+v", now, was)
+	}
+}
+
+func TestHowAQuestionEnded(t *testing.T) {
+	ask := wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "ls"}
+	yes, no := wire.Event{Kind: wire.Answer, ID: "q", OK: true, By: "phone"}, wire.Event{Kind: wire.Answer, ID: "q", By: "tablet"}
+	filler := make([]wire.Event, 1200)
+	for i := range filler {
+		filler[i] = wire.Event{Kind: wire.Text, Text: "x"}
+	}
+	for what, x := range map[string]struct {
+		evs     []wire.Event
+		how, by string
+	}{
+		"approved":           {[]wire.Event{yes, no}, wire.AskApproved, "phone"},
+		"refused":            {[]wire.Event{no, yes}, wire.AskRefused, "tablet"},
+		"nobody":             {[]wire.Event{Nobody("q"), no}, wire.AskLeft, ""},
+		"nobody, then a yes": {[]wire.Event{Nobody("q"), yes}, wire.AskApproved, "phone"},
+		"taken back":         {[]wire.Event{{Kind: wire.Answer, ID: "q", By: "cancelled"}}, wire.AskGone, ""},
+		"another one":        {[]wire.Event{{Kind: wire.Answer, ID: "p", OK: true}, {Kind: wire.Done}, yes}, wire.AskGone, ""},
+		"after an update":    {[]wire.Event{{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}}, yes}, wire.AskApproved, "phone"},
+		"far away":           {append(slices.Clone(filler), yes), wire.AskApproved, "phone"},
+		"not known":          {nil, wire.AskGone, ""},
+	} {
+		s, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := s.Create(wire.Session{Title: "one"}, "go", "phone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.Append(id, append([]wire.Event{ask}, x.evs...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := wire.AskMark{Session: id, ID: "q", Seq: out[0].Seq}
+		if how, by := s.EndOfAsk(m); how != x.how || by != x.by {
+			t.Errorf("%s: %s by %q, not %s by %q", what, how, by, x.how, x.by)
+		}
+		if got := s.AskText(m); got != "Bash: ls" {
+			t.Errorf("%s: %q", what, got)
+		}
+		m.ID = "p"
+		if got := s.AskText(m); got != "" {
+			t.Errorf("the words of another step: %q", got)
+		}
+	}
+}

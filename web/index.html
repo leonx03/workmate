@@ -242,7 +242,21 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 /* What a thread asks, in the conversation of its coordinator: a line that says whose it is, and the question under it. */
 .tl{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px;color:var(--dim)}.tl .chat{width:14px;height:10px;margin:0 2px 3px 0}.tl i{font-style:normal;flex:none}
 .tl button{flex:0 100 auto;min-width:4ch;min-height:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}.tl button:last-child{flex-shrink:1}.tl button:hover{color:var(--ink);text-decoration-color:currentcolor}
-#log>.askq{margin-bottom:22px}#log>.askq.over{margin-bottom:12px}.asked{border-left:4px solid var(--hot);margin-top:5px;padding:4px 0 4px 12px;overflow-wrap:anywhere}.over>.asked{border-color:var(--line);margin-top:2px;padding-block:0}
+#log>.askq{margin-bottom:22px}.asked{border-left:4px solid var(--hot);margin-top:5px;padding:4px 0 4px 12px;overflow-wrap:anywhere}
+/* Above an answer: which threads it is about. The curve runs from the text up to the bubble of each. */
+#log>.tls{display:grid;margin:0 0 3px}.tl.curve{position:relative;padding-left:22px}
+.tl.curve::before{content:"";position:absolute;left:5px;top:50%;bottom:0;width:12px;border:solid var(--dim);border-width:1.5px 0 0 1.5px;border-top-left-radius:9px;opacity:.7}.tl.curve:not(:first-child)::after{content:"";position:absolute;left:5px;top:0;height:calc(50% + 8px);border-left:1.5px solid var(--dim);opacity:.7}
+/* An older answer has three lines. What is in it counts as lines too, also code and a table. */
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.a.clamp>*+*,.clamp li>*+*{margin-top:0}.clamp :is(.cp,.tb,table,thead,tbody,tr){display:block;overflow:visible}.clamp :is(th,td){display:inline;border:0;padding:0 1ch 0 0}.clamp .cp button,.clamp hr{display:none}.clamp .cp pre{padding:0 12px;overflow:visible;white-space:pre-wrap}.clamp :is(h3,h4){font-size:15px;line-height:inherit}
+#log>.more{display:block;margin-top:-8px;min-height:32px;font-size:13px;font-weight:600;color:var(--dim)}#log>.more:hover{color:var(--ink)}
+/* All the work of a turn, in one line under what was said. */
+#log>.turnline{margin:-8px 0 14px}.turnline>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.turnline>button:hover{color:var(--ink)}.turnline>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.turnline .bad{flex:none}
+.turnline>button::before{content:"▸";flex:none}.turnline>button[aria-expanded=true]::before{content:"▾"}.turnline>button::after{content:"";flex:1 1 20px;min-width:12px;border-top:1px solid var(--line)}
+.stepsin{margin:0 0 8px 1ch;padding-left:12px;border-left:3px solid var(--line)}.stepsin>.a{padding:6px 0;font-size:14px}.stepsin>.by{margin:6px 0}
+@media(pointer:coarse),(max-width:700px){#log>.more,.turnline>button{min-height:44px}.tls>.curve:first-child{margin-top:-8px}.tls>.curve:last-child{margin-bottom:-9px}.tls>.curve:last-child::before{bottom:9px}}
+/* Once it ended it is one dim line: whose it was, and what became of it. Where both do not fit they stand under each other. */
+#log>.askq.over{display:flex;flex-wrap:wrap;align-items:center;gap:0 1.5ch;margin-bottom:12px;font-size:13px}.askq.over>.tl{max-width:100%}.over>.asked{border:0;margin:0;padding:0;min-width:0}.askq.over>.asked{max-width:100%}.w.over>.asked{padding-left:16px}
+.asked .end-of{display:flex;margin:0;color:var(--dim)}.end-of>span{flex:none}.end-of>.of-ask{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}@media(min-width:701px){.end-of{white-space:pre}}@media(max-width:700px){.asked .end-of{display:block}}.asked .unused{margin:0}
 .asked>p{margin:4px 0 0}.asked .because,.asked>.sm{font-size:13px;color:var(--dim)}.asked>pre{background:var(--side);border:1px solid var(--line);padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:9.5em;overflow-y:auto}.asked .ops .b{min-width:110px;justify-content:center}
 /* The tray with all that waits, on its bar. */
 #tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
@@ -1295,14 +1309,18 @@ function supervisorTabs(s) {
 // Above a session that another one started is the way back to that one, and above
 // a subagent that to its session. It goes to the place where the person was, and
 // so does going back in the browser.
-const leftAt = new Map, crewAt = new Map; // by conversation, until the page loads again
+// Those places stay in this tab, also when the page loads again, but only the last ones.
+const leftAt = new Map((() => { try { return JSON.parse(sessionStorage.getItem('places')) || [] } catch { return [] } })()), crewAt = new Map; // by conversation
 let returns = false; // the page that opens now is one to go back to
 // leaving keeps which step was at the top, because the steps are drawn anew.
 function leaving(id) {
   const log = $('log'); if (!log) return;
   const at = e => e.getBoundingClientRect(), top = at(log).top, seen = [...log.children].find(e => e.checkVisibility() && at(e).bottom > top);
   let e = seen?.matches('.run') ? seen.nextSibling : seen; while (e && !e.at) e = e.previousSibling;
-  leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(seen).top - top, card: !!document.activeElement?.closest('#log')});
+  // What has no step of its own counts from the one before it.
+  const from = e?.checkVisibility() ? e : seen;
+  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named]]})});
+  try { sessionStorage.setItem('places', JSON.stringify([...leftAt].slice(-20))) } catch {}
 }
 // land goes there, and puts the focus on what led to the other session.
 async function land(mine, from) {
@@ -1318,15 +1336,19 @@ async function land(mine, from) {
   if (from) focusOn(from, p?.card);
 }
 function focusOn(id, card) {
-  const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), th = $('log')?.querySelector(`[data-to="${key}"], .subs [data-k="${key}"]`);
+  const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), log = $('log'), ways = [...log?.querySelectorAll(`[data-to="${key}"], .subs [data-k="${key}"]`) || []];
+  const th = ways.find(e => inBox(e, log)) || ways.find(e => e.checkVisibility()) || ways[0]; // a thread can stand there more than once
   const to = [card ? th : row, row, th, $('log')].find(e => e?.checkVisibility());
   to?.focus({preventScroll: true}); if (to === row) row?.scrollIntoView({block: 'nearest'});
   // A long list of subagents scrolls by itself. The conversation is in its place already.
   const box = to?.closest('.subs .rows'); if (!box) return;
   const a = box.getBoundingClientRect(), b = to.getBoundingClientRect(); box.scrollTop += b.top < a.top ? b.top - a.top : Math.max(0, b.bottom - a.bottom);
 }
-// upOf is who the open conversation works for.
-const upOf = s => ses.of ? s : above(s);
+// leads says whether this session is anywhere above that one.
+const leads = (boss, id) => { for (let s = rowOf(id), n = 0; s && n < 20; n++) { if (s.parent === boss) return true; s = rowOf(s.parent) } return false };
+// upOf is where the way back goes: to the conversation from which this one was opened if that
+// leads it, at any depth, and else to who started it.
+const upOf = s => { if (ses.of) return s; const by = rowOf(history.state?.by); return by && leads(by.id, s.id) ? by : above(s) };
 function goUp() {
   const s = ses && state.sessions.find(x => x.id === ses.id), up = s && upOf(s);
   if (up) { returns = true; go('s/' + up.id) }
@@ -1673,9 +1695,10 @@ function question(d, sid, e, out) {
 function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
+  case 'asked': ses.cut = after; return mark(e);
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
-    ses.next.push(e);
+    ses.next.push(e); ses.flow.push({seq: e.seq, user: e});
     ses.said.set(e.id, e); ses.arrived();
     if (e.cut === 'limit') return wentOn(e);
     if (e.cut) { // the same turn, after it was cut off
@@ -1689,7 +1712,7 @@ function step(e) {
     // The list of sessions may come in later than the conversation. A coordinator
     // shows no reports, because the card says how the thread is. It stays in its
     // place, so that the steps of two turns do not fold together.
-    d.name = () => { const s = state.sessions.find(x => x.id === e.from), here = state.sessions.find(x => x.id === mine); d.hidden = told && (!here || here.role === 'coordinator'); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s ? called(s) : 'a deleted session'); open.hidden = !s };
+    d.name = () => { const s = state.sessions.find(x => x.id === e.from), here = state.sessions.find(x => x.id === mine); d.hidden = told && (!here || here.role === 'coordinator'); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s ? calledHere(s) : 'a deleted session'); open.hidden = !s };
     d.name();
     return d;
   }
@@ -1697,16 +1720,17 @@ function step(e) {
     const d = prose(e.text);
     // A remark along the way: one short paragraph.
     d.small = d.children.length === 1 && d.firstChild.tagName === 'P' && e.text.length <= 400;
-    ses.words = {d, text: e.text};
+    ses.words = {d, text: e.text}; ses.flow.push({seq: e.seq, text: d});
     return d;
   }
   case 'tool': {
     const res = el('span', {class: 'r sm'}), [name, text] = said(e), raw = /^mcp__/.test(e.tool) ? e.tool + '\n' : '';
     const [b, box] = folded(name, text, res, raw, ...honest(e.detail || '')), d = el('div', {class: 'ln'}, b, box);
-    d.says = [name, text]; d.tool = e.tool; d.from = e.at; d.side = res;
+    d.says = [name, text]; d.tool = e.tool; d.from = e.at; d.side = res; ses.flow.push({seq: e.seq, tool: d});
+    if (/(^|__)message_session$/.test(e.tool)) d.wrote = /(?:^|\n)session: (\w+)/.exec(e.detail || '')?.[1];
     d.done = r => { d.ok = !!r.ok; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
       const made = r.ok && /(^|__)start_session$/.test(e.tool) && /^Started as (\w+)\./.exec(r.text || '');
-      if (made) { d.card = threadCard(made[1]); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
+      if (made) { d.made = made[1]; d.card = threadCard(made[1]); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
     ses.tools.set(e.id, d);
     // Older steps are read backwards, so the result can be there first.
     const early = ses.results.get(e.id); if (early) d.done(early);
@@ -1745,18 +1769,19 @@ function step(e) {
   case 'shared': return fileCard(e);
   case 'compacted': return cutLine(e);
   case 'limited': return waitCard(e);
-  case 'halt': ses.next.push(e); return null;
+  case 'halt': ses.next.push(e); ses.flow.push({seq: e.seq, halt: true}); return null;
+  case 'got': ses.cut = after; ses.flow.push({seq: e.seq, got: e.id}); return null; // the turn of that message begins
   case 'turn': // only told of a folder that is kept for some models
     return e.turn?.others?.length ? el('div', {class: 'lost', role: 'note'}, el('b', {}, 'Another model also worked in this turn: ' + andAll(e.turn.others)), el('div', {}, 'Claude Code used it beside the model of this session, for example for a helper. Workmate only hears that after the turn, so nothing was stopped, and that model has seen what it was given.')) : null;
   case 'done': {
-    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq);
+    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq); ses.flow.push({seq: e.seq, end: e, aside: after && !text});
     if (endsWait(e)) return null;
     if (!text) return after ? null : endLine(e);
     if (text === BROKE) return endLine(e, 'The agent stopped halfway');
     return ses.wrong = el('div', {class: 'bad'}, text, /not logged in|\/login|authenticat/i.test(text) ? el('p', {}, 'On that computer, open Workmate, choose Settings and then Sign in. You can also choose another model here. Send your message again after that.') : null);
   }
   case 'stopped': {
-    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text}); closeAsks(e.seq, e.cut === 'update' ? e.asks : []);
+    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text}); closeAsks(e.seq, e.cut === 'update' ? e.asks : []); ses.flow.push({seq: e.seq, end: e});
     return e.cut === 'update' ? el('div', {class: 'halt dim sm'}, 'Paused for an update') : e.cut ? cutCard(e) : endLine(e, 'Stopped: ' + text);
   }
   case 'lost': return el('div', {class: 'bad sm'}, 'One step could not be read from disk.');
@@ -1914,7 +1939,7 @@ function wasStopped(e) {
 // how says how it ended if nobody stopped it.
 function endLine(e, how) {
   const b = el('button', {class: 'end', title: 'Diagnostics', onclick: () => go('d/' + ses.id)});
-  b.tell = () => { b.textContent = !wasStopped(e) ? how || 'Done in ' + took(e.ms || 0) : e.ms ? 'Stopped after ' + took(e.ms) : 'Stopped' }; b.tell();
+  b.tell = () => { b.plain = !how && !wasStopped(e); b.textContent = !wasStopped(e) ? how || 'Done in ' + took(e.ms || 0) : e.ms ? 'Stopped after ' + took(e.ms) : 'Stopped' }; b.tell();
   return b;
 }
 // endsWait says of the end of a turn that something else shows it: the wait that it began,
@@ -2043,6 +2068,9 @@ const coordinating = () => !!ses && !ses.of && rowOf(ses.id)?.role === 'coordina
 // wayTo goes from the session right under the open coordinator to this one.
 const wayTo = id => { const way = []; for (let s = rowOf(id); s && way.length < 20; s = rowOf(s.parent)) { if (s.id === ses.id) return way; way.unshift(s.id) } return null };
 const isBelow = id => !rowOf(id) || !!wayTo(id)?.length;
+// calledHere is the name of a session in the open conversation. A coordinator on an outside model gives no
+// title of a private one, also if it does not lead that.
+const calledHere = s => coordinating() && s.own && !rowOf(ses.id).own ? PRIVATE : called(s);
 const nameBelow = id => { const s = rowOf(id); return s ? called(s) : 'A session' };
 // lookBelow asks for it at most ten times a second. Of answers that pass each other the newest counts.
 function lookBelow() {
@@ -2060,6 +2088,54 @@ function lookBelow() {
 }
 // A desktop that waits for a person is no question: that is for who sees the screen, so in the thread.
 const desksBelow = () => withThreads([rowOf(ses.id)]).slice(1).filter(deskAsks).map(s => ({session: s.id, way: wayTo(s.id) || [s.id], private: secret(s), desk: true}));
+// ---- What a question became ----
+// The conversation of a coordinator keeps that a thread asked, and how that ended: two steps, that
+// the server makes. The first has the place and the words, and the second only how. So the line
+// stands where the question was, also after the page loads again, and an open one has its card there.
+// The steps can come twice, or one before a step that is older: only the newest of a question counts.
+const markOf = (session, id, seq) => { let k = null; for (const x of ses.marks.values()) if (x.session === session && x.id === id && (!seq || x.seq === seq) && (!k || x.seq > k.seq)) k = x; return k };
+const markFor = a => a.desk ? null : markOf(a.session, a.event.id, a.event.seq);
+const endedOf = k => k?.last.asked.how ? k.last : null;
+// mark takes in one of these steps, and gives the line for its place if that has to be made.
+function mark(e) {
+  const {session, id, seq, how} = e.asked || {}; if (!session) return null;
+  const key = [session, id, seq].join('/'); let k = ses.marks.get(key);
+  if (!k) ses.marks.set(key, k = {session, id, seq, last: e}); else if (e.seq > k.last.seq) k.last = e;
+  if (how) return null;
+  k.text = e.text || '';
+  // A card that stands there already is the place. One that is far below the step has none of its own.
+  const x = [...ses.below.all.values()].find(x => x.card.isConnected && markFor(x.a) === k);
+  if (x) {
+    k.card = x.card; let up = x.card.previousSibling; while (up && !up.at) up = up.previousSibling;
+    if (!up || up.at < e.seq) x.card.at ??= e.seq;
+    return null;
+  }
+  return k.card ? null : k.card = keptLine(k);
+}
+// hidden words: of a private session, and of one that is not there to ask whether it is.
+const wordless = m => { const s = rowOf(m.session); return m.private || !s || secret(s) };
+// keptLine is that line without a card. It is out of sight as long as nothing is known of the end.
+function keptLine(k) {
+  const x = {a: {session: k.session, event: {id: k.id, seq: k.seq}}}, d = askBox(x, 'askq', true), fill = d.fill;
+  d.fill = () => {
+    const e = endedOf(k), hid = wordless(k.last.asked), s = rowOf(k.session); d.hidden = !e; if (!e) return;
+    Object.assign(x.a, {private: !!s && hid, gone: !s, way: s && wayTo(k.session) || [k.session]});
+    x.over = {...e.asked, at: e.at, text: hid ? '' : k.text}; fill();
+  };
+  d.fill();
+  return d;
+}
+// putAsk puts something at the end, but under what is being written, so that this stays in its place.
+function putAsk(d) {
+  let at = ses.partial; if (!ses.text) return at.before(d);
+  while (at.nextElementSibling?.matches('.askq')) at = at.nextElementSibling;
+  at.after(d);
+}
+// leaves takes a card away. If its question has a place here, the line of that stays.
+function leaves(x) {
+  const k = markFor(x.a) || [...ses.marks.values()].find(k => k.card === x.card); x.row?.remove();
+  if (k?.card === x.card) { k.card = keptLine(k); k.card.at = x.card.at; x.card.replaceWith(k.card) } else x.card.remove();
+}
 // moves notes when these buttons went to another place. Right after that a press does nothing:
 // it was meant for what stood there. The conversation and the tray each have a moment of their own:
 // while the coordinator writes its cards can move with each line, and the tray stands still. The tray
@@ -2079,26 +2155,32 @@ async function pressBelow(x, ok, send, where) {
   if (x.over && ![...b.all.values()].some(y => !y.over)) shutTray(); // the last one
   moves(drawBelow); lookBelow();
 }
-// overBelow is what became of it, in one line. How it ended elsewhere stands in the thread.
+// overBelow is what became of it, in one line: how, what it was about, and when. What somebody pressed
+// here goes first, then what the server says. Until it says so, only that it is not open any more.
+const BECAME = {approved: ['✓ You approved', '✓ Approved'], refused: ['✕ You refused', '✕ Refused'], left: ['○ Left out, nobody answered'], gone: ['○ Not open any more']};
+const saysOver = (...parts) => [el('p', {class: 'end-of sm'}, ...parts)];
 function overBelow({a, over, unused}) {
-  if (a.private) return ['○ Does not wait any more'];
-  if (a.desk) return ['○ Its desktop does not wait any more'];
-  const e = a.event, at = new Date(over.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}), what = honest(brief(said(e).filter(Boolean).join(': ')));
-  return [over.mine ? over.ok ? '✓ You approved · ' : '✕ You refused · ' : '○ Not open any more · ', ...what, (over.ok && e.tool === 'Desk' ? ', 10 minutes' : '') + ' · ' + at + (unused && !over.mine ? '. Your answer was not used.' : '')];
+  if (a.private) return saysOver('○ Does not wait any more');
+  if (a.desk) return saysOver('○ Its desktop does not wait any more');
+  const e = a.event, how = over.mine ? over.ok ? 'approved' : 'refused' : BECAME[over.how] ? over.how : 'gone', [mine, others] = BECAME[how];
+  const words = !others || over.mine || over.by && over.by === me.name ? mine : others + (over.by ? ' on ' + brief(over.by) : '');
+  // The server keeps the step as "tool: text".
+  const [, tool, text] = /^([\w.-]+)(?:: ([^]*))?$/.exec(over.text || '') || [], what = e.tool ? said(e).filter(Boolean).join(': ') : tool ? said({tool, text}).filter(Boolean).join(': ') : over.text || '';
+  return [...saysOver(el('span', {}, ...honest(words)), what && ' · ', what && el('span', {class: 'of-ask', title: what}, ...honest(brief(what))), (over.mine && over.ok && e.tool === 'Desk' ? ', 10 minutes' : '') + ' · ' + seenAt({seen: over.at})), unused && !over.mine ? el('p', {class: 'unused sm'}, 'Your answer was not used.') : ''];
 }
 // askBox is one of them: whose it is, and under that the question. The same in the conversation and in the tray.
-function askBox(x, cls) {
+function askBox(x, cls, kept) {
   const {a} = x, line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: cls}, line, body), says = el('p', {class: 'sm'});
-  const q = a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send, cls === 'w' ? 'tray' : 'log')});
-  if (!q) body.append(el('b', {}, a.private ? 'Waits for you' : 'Its desktop waits for you'), says, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('s/' + a.session)}, a.private ? 'Open the session' : 'Open the thread')));
-  let named = '', ended = false;
+  const q = kept || a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send, cls === 'w' ? 'tray' : 'log')});
+  if (!q && !kept) body.append(el('b', {}, a.private ? 'Waits for you' : 'Its desktop waits for you'), says, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('s/' + a.session)}, a.private ? 'Open the session' : 'Open the thread')));
+  let named = '', ended = '';
   d.fill = () => {
-    const way = x.a.way.map(id => [id, a.private && id === a.session ? PRIVATE : nameBelow(id)]), now = JSON.stringify(way);
-    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', el('button', {'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
+    const way = x.a.way.map(id => [id, a.gone ? 'A deleted thread' : a.private && id === a.session ? PRIVATE : nameBelow(id)]), now = JSON.stringify(way);
+    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
     if (x.over) {
-      if (ended) return; ended = true;
-      const at = body.contains(document.activeElement); if (x.row === d) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
-      d.classList.add('over'); body.replaceChildren(el('p', {class: 'dim sm'}, ...overBelow(x))); if (at) line.querySelector('button')?.focus({preventScroll: true});
+      const says = overBelow(x), now = says.map(e => e.textContent).join('\n'); if (ended === now) return;
+      const at = body.contains(document.activeElement); if (x.row === d && !ended) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
+      ended = now; d.classList.add('over'); body.replaceChildren(...says); if (at) line.querySelector('button')?.focus({preventScroll: true});
     } else if (q) { q.until(); q.draw() } else says.textContent = a.private ? 'What it asks shows only in the session itself.' : deskSays(a.session);
   };
   return d;
@@ -2114,23 +2196,30 @@ function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementS
 // and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
 function drawBelow() {
   const b = ses?.below, log = $('log'); if (!b?.bar) return;
-  if (!coordinating() || !b.known) { for (const x of b.all.values()) { x.card.remove(); x.row?.remove() } b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
-  const now = new Map([...b.list, ...desksBelow()].map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
+  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) k.card?.fill(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
+  // The list can be older than the step that says that it ended.
+  const now = new Map([...b.list, ...desksBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
   const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b')].some(e => inBox(e, log)) && !b.open;
   const top = e => e.getBoundingClientRect().top, seen = [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
   for (const [key, a] of now) {
     let x = b.all.get(key);
-    if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { x.card.remove(); x.row?.remove(); x = null; b.all.delete(key) } // it waits again
+    if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
+    if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { b.all.delete(key); leaves(x); x = null } // it waits again
     if (x) { x.a = a; continue }
     b.all.set(key, x = {a}); x.card = askBox(x, 'askq'); fresh.push(x);
   }
-  for (const [key, x] of b.all) if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+  for (const [key, x] of b.all) {
+    if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+    const e = x.over && endedOf(markFor(x.a)); if (!e) continue;
+    Object.assign(x.over, {how: e.asked.how, by: e.asked.by, at: e.at});
+    if (!x.a.private && wordless(e.asked)) { b.all.delete(key); leaves(x) } // its thread is private now, or gone
+  }
   const all = [...b.all.values()], open = all.filter(x => !x.over); b.left = open.length;
   if (ses.last) for (const x of open) if (!x.card.isConnected) {
-    let at = ses.partial; if (!ses.text) { at.before(x.card); continue }
-    while (at.nextElementSibling?.matches('.askq')) at = at.nextElementSibling;
-    at.after(x.card); // under what is being written, so that this stays in its place
+    const k = markFor(x.a); if (!k?.card?.isConnected) { putAsk(x.card); if (k) k.card = x.card; continue }
+    x.card.at = k.card.at; k.card.replaceWith(x.card); k.card = x.card; // where it was asked
   }
+  for (const k of ses.marks.values()) k.card?.fill();
   if (b.open) {
     if (b.tray.firstChild && open.some(x => !x.row)) b.tray.style.maxHeight = b.tray.offsetHeight + 'px'; // more comes under it, and the rest stays
     for (const x of open) if (!x.row) b.tray.append(x.row = askBox(x, 'w'));
@@ -2200,11 +2289,16 @@ function lately(all) {
 }
 // tidy puts one line above each run of steps, or takes those lines away. A
 // question that is still open is no step, so it always shows.
-function tidy() {
-  const log = $('log'), on = focused(), kept = new Set;
+function tidy(stick) {
+  const log = $('log');
   if (!log || !ses) return;
   if (ses.of) return drawHelper();
-  const all = [...log.children].filter(e => !e.matches('.run, .raw') && e !== ses.partial), folds = new Set;
+  if (coordinating()) return keepsSight(log, () => foldSteps(log, calmTurns(log, focused())), stick);
+  foldSteps(log, 0);
+}
+// foldSteps does that for what comes after a step. In a coordinator the turns before it are calm already.
+function foldSteps(log, past) {
+  const on = focused(), kept = new Set, all = [...log.children].filter(e => !e.matches('.run, .raw, .askq[hidden], .tls, .more, .turnline') && e !== ses.partial && !(e.at <= past)), folds = new Set;
   // From the end of each turn to its start: only the last text stays, or a long one.
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
@@ -2226,8 +2320,156 @@ function tidy() {
     kept.add(run); run.show(steps);
     if (run.nextSibling !== steps[0]) log.insertBefore(run, steps[0]);
   }
-  for (const e of log.querySelectorAll(':scope>.run')) if (!kept.has(e)) e.remove();
+  for (const e of log.querySelectorAll(':scope>.run')) if (!kept.has(e) && !e.left) e.remove();
   showNow();
+}
+// ---- The turns of a coordinator ----
+// Above the last text of a turn stands which threads that is about. With Focus on, all steps of the
+// turn are one line under it, and of an older text only three lines show. While a turn goes on it
+// looks as in any other session, so that nothing moves under who follows it.
+//
+// turnsOf reads the turns from the steps. The server says with which message a turn begins, and from
+// the first time that it does, a turn without that has no message: it began by itself, or further back.
+// Before that, as with an older server, each message has a turn of its own, in the order in which they
+// came. What goes on after a cut comes first, and after a stop nothing that was sent before it comes any
+// more. If one still waits from before the last end when another comes, it may have got no turn, and an end
+// with an error may be of one that waited. Then it is not sure whose the next turns are, and none has a
+// message until all of those are gone.
+function turnsOf() {
+  const out = [], sent = new Map, unsure = new Set; let t = null, next = [], halt = 0, told = false, back = ses.first > 1;
+  const now = () => t ||= {texts: [], tools: [], blind: told || back || !next.length};
+  const over = end => { const m = now().got ? sent.get(t.got) : t.blind ? null : next.shift(); out.push({...t, msg: unsure.has(m) && !t.got ? null : m, end}); t = null; back = false };
+  for (const x of ses.flow.sort((a, b) => a.seq - b.seq)) {
+    if (x.got) { told = true; now().got = x.got } else if (x.user) {
+      sent.set(x.user.id, x.user); if (x.user.cut) { next.unshift(x.user); continue }
+      next.push(x.user);
+      if (next.some(m => unsure.has(m) || !t && (back || m.seq < out.at(-1)?.end?.seq))) for (const m of next) unsure.add(m);
+    } else if (x.text) now().texts.push(x.text); else if (x.tool) now().tools.push(x.tool); else if (x.halt) halt = x.seq;
+    else if (!x.aside) { const odd = x.end.kind === 'done' && x.end.text && next.length > 1; over(x.end); if (odd) for (const m of next) unsure.add(m); if (halt) { next = next.filter(m => m.seq > halt); halt = 0 } }
+  }
+  if (t) over();
+  let was = [];
+  for (const t of out) { // first whom it heard, then whom it started or wrote to
+    const m = t.msg, heard = !m ? [] : m.cut ? was : m.threads?.length ? m.threads : [m.from];
+    t.ids = was = [...new Set([...heard, ...t.tools.map(d => d.made || d.ok && d.wrote)])].filter(id => id && id !== ses.id);
+  }
+  return out;
+}
+// aboutLine names the threads of one text. Of more than four it names three until somebody wants all.
+function aboutLine(text) {
+  const mine = ses, d = el('div', {class: 'tls by', role: 'group', 'aria-label': 'About'}); let drawn = '', ids = [];
+  d.name = () => {
+    const all = ids.map(id => { const s = rowOf(id); return [id, s ? calledHere(s) : 'A deleted thread', !!s] }), some = all.length > 4 && !mine.named.has(text.at) ? all.slice(0, 3) : all;
+    const now = JSON.stringify([some, all.length]); if (now === drawn) return;
+    const on = d.contains(document.activeElement) && document.activeElement.dataset.to; drawn = now;
+    d.replaceChildren(...some.map(([id, name, there]) => el('div', {class: 'tl curve'}, el('span', {class: 'chat', 'aria-hidden': 'true'}), there ? el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name) : el('span', {}, name))),
+      ...some.length < all.length ? [el('div', {class: 'tl curve'}, el('button', {onclick: () => { mine.named.add(text.at); moves(d.name); d.children[3].querySelector('button')?.focus({preventScroll: true}) }}, `and ${all.length - some.length} more`))] : []);
+    if (on) d.querySelector(`[data-to="${CSS.escape(on)}"]`)?.focus({preventScroll: true});
+  };
+  d.show = list => { ids = list; d.name() };
+  return d;
+}
+// turnLine holds the steps of one turn, and says how many, how long that took and when.
+function turnLine(key) {
+  const mine = ses, name = el('span'), bad = el('span', {class: 'bad'}), box = el('div', {class: 'stepsin'});
+  const b = el('button', {onclick: () => { if (box.hidden) mine.shown.add(key); else mine.shown.delete(key); moves(open) }}, name, bad), d = el('div', {class: 'turnline by'}, b, box);
+  const open = () => { box.hidden = !mine.shown.has(key); b.setAttribute('aria-expanded', String(!box.hidden)) };
+  d.box = box; open();
+  d.show = ({tools, end}) => {
+    const n = tools.filter(x => x.ok === false).length; bad.textContent = n ? n + ' failed' : ''; bad.hidden = !n;
+    d.name = () => { const text = many(tools.length, 'step') + (end?.ms ? ' in ' + took(end.ms) : '') + ' · ' + seenAt({seen: end?.at || tools.at(-1).from}); if (name.textContent !== text) name.textContent = text }; d.name();
+  };
+  return d;
+}
+// goesHome puts a step back between the others, in front of the line that held it.
+function goesHome(d, line) {
+  let to = line; while (to.previousSibling && !(to.previousSibling.at < d.at)) to = to.previousSibling;
+  to.before(d);
+}
+// inHand says whether somebody unfolded, selected or has the focus on one of these steps, in sight.
+const inHand = steps => { const s = getSelection(), on = document.activeElement; return steps.flatMap(d => d.run ? [d.run, ...withCard(d)] : withCard(d)).some(d => d.checkVisibility() && (d.open || d.contains(on) || d.querySelector('[aria-expanded="true"]') || !s.isCollapsed && s.containsNode(d, true))) };
+// calmTurns draws all turns that ended, and gives the last step of those. If somebody has steps in hand
+// when their turn ends, that turn stays as it is until the conversation is drawn again.
+function calmTurns(log, on) {
+  const s = rowOf(ses.id), turns = turnsOf(), lines = new Set, about = new Set, whole = [];
+  if (/^(running|asking)$/.test(s.state) && turns.length && !turns.at(-1).end) for (const d of turns.pop().texts) whole.push(d);
+  const past = !turns.length ? 0 : turns.at(-1).end?.seq ?? Infinity, ends = turns.map(t => t.end?.seq ?? Infinity);
+  const turnAt = at => { let a = 0, b = ends.length; while (a < b) { const m = a + b >> 1; if (ends[m] < at) a = m + 1; else b = m } return turns[a] };
+  for (const t of turns) { t.steps = []; t.texts = t.texts.filter(d => d.isConnected && !d.matches('.raw')); t.text = t.texts.at(-1) }
+  for (const d of [...[...ses.lines.values()].flatMap(x => [...x.box.children]), ...log.children]) {
+    const t = d.at && !d.held && turnAt(d.at); if (!t) continue;
+    if (d.at === t.end?.seq) t.last = d;
+    if (!isStep(d) && !d.card && !(d.small && d !== t.text)) { if (d.parentNode === log) t.stands = d; continue }
+    t.steps.push(d); if (d.card) { d.card.at = d.at; d.card.held = true } // it goes where its step goes
+  }
+  for (const t of turns) {
+    const key = t.end?.seq || 0, had = ses.judged.has(key); if (key) ses.judged.add(key);
+    if (on && !had && inHand(t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
+    const left = ses.left.has(key), folds = on && t.tools.length > 0 && !left; let line = ses.lines.get(key);
+    for (const d of t.steps) { if (d.run) d.run.left = left; if (left) d.side?.classList.remove('spin') }
+    if (t.last?.tell) t.last.hidden = folds && t.last.plain;
+    if (t.text && t.ids.length) {
+      const d = t.text.about ||= aboutLine(t.text); d.show(t.ids); about.add(d);
+      if (t.text.parentNode !== log) goesHome(t.text, t.text.closest('.turnline'));
+      if (t.text.previousSibling !== d) t.text.before(d);
+    }
+    if (!folds) continue;
+    if (!line) ses.lines.set(key, line = turnLine(key));
+    lines.add(line); line.show(t);
+    const {last, stands} = t, to = stands?.more?.isConnected ? stands.more : stands;
+    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected) t.steps[0].before(line);
+    const list = t.steps.sort((a, b) => a.at - b.at).flatMap(withCard);
+    for (const d of t.steps) { d.hidden = !!d.card; d.run = null; d.classList.remove('late'); d.side?.classList.remove('spin') }
+    for (const d of [...line.box.children]) if (!list.includes(d)) goesHome(d, line);
+    if (list.some((d, i) => line.box.children[i] !== d)) line.box.replaceChildren(...list);
+  }
+  for (const [key, line] of ses.lines) if (!lines.has(line)) { for (const d of [...line.box.children]) goesHome(d, line); line.remove(); ses.lines.delete(key) }
+  for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d)) d.remove();
+  const texts = turns.flatMap(t => t.texts.filter(d => d.parentNode === log)), last = texts.pop();
+  shorten(log, on ? texts : [], [...on ? [] : texts, ...last ? [last] : [], ...whole]);
+  return on ? past : 0;
+}
+// shorten leaves three lines of the older texts, if they have more. What somebody unfolded stays so.
+// One that stood whole in sight when a newer one came is only folded once it is out of sight.
+function shorten(log, texts, whole) {
+  const wide = log.clientWidth; ses.stays.clear(); ses.wide = wide;
+  for (const d of whole) { d.classList.remove('clamp'); d.more?.remove(); d.stood = true }
+  if (!wide) return;
+  for (const d of texts) {
+    if (d.stood && !d.matches('.clamp') && !ses.whole.has(d.at) && inUse(d, log)) { ses.stays.add(d); continue }
+    d.stood = false; d.classList.toggle('clamp', d.wide !== wide || d.long);
+  }
+  const all = texts.filter(d => !ses.stays.has(d)), anew = all.filter(d => d.wide !== wide); // measured together, for the speed
+  for (const [d, long] of anew.map(d => [d, d.scrollHeight > d.clientHeight + 2])) { d.wide = wide; d.long = long }
+  for (const d of all) {
+    const open = d.long && ses.whole.has(d.at); d.classList.toggle('clamp', d.long && !open);
+    if (!d.long) { d.more?.remove(); continue }
+    const b = d.more ||= moreOf(d); b.textContent = open ? 'Show less' : 'Show all'; b.setAttribute('aria-expanded', String(open));
+    if (d.nextSibling !== b) d.after(b);
+  }
+}
+const inUse = (d, log) => inBox(d, log) || d.contains(document.activeElement) || !getSelection().isCollapsed && getSelection().containsNode(d, true);
+function moreOf(d) {
+  const mine = ses;
+  // A link further on in the text can get the focus too, and then all of it shows.
+  d.addEventListener('focusin', () => { if (d.matches('.clamp')) { mine.whole.add(d.at); moves(() => tidy(false)) } });
+  return el('button', {class: 'more', onclick: () => {
+    const less = mine.whole.delete(d.at); if (!less) mine.whole.add(d.at);
+    moves(() => { tidy(false); if (less) d.scrollIntoView({block: 'nearest'}) });
+  }});
+}
+// keepsSight keeps what is in sight at its place while f changes what is around it, or keeps the end in sight.
+function keepsSight(log, f, stick = atEnd(log)) {
+  const at = e => e.getBoundingClientRect(), {top, bottom} = at(log), seen = [];
+  if (!stick) for (const e of log.children) { if (!e.at || !e.checkVisibility()) continue; const r = at(e); if (r.top >= bottom) break; if (r.bottom > top) seen.push([e, r.top]) }
+  f();
+  const [e, was] = seen.find(([e]) => e.parentNode === log && e.checkVisibility()) || [];
+  if (stick) log.scrollTop = log.scrollHeight; else if (e) log.scrollTop += at(e).top - was;
+}
+// passes folds what stood whole and is out of sight now, once nobody scrolls any more.
+function passes() {
+  const mine = ses, log = $('log'); if (!mine?.stays.size) return;
+  clearTimeout(mine.passing); mine.passing = setTimeout(() => { if (ses === mine && [...mine.stays].some(d => !inUse(d, log))) moves(() => tidy(false)) }, 150);
 }
 // showNow says what the session does at this moment, and who has to act.
 function showNow() {
@@ -2289,9 +2531,9 @@ let day = new Date().toDateString();
 function newDay() { const now = new Date().toDateString(); if (now === day) return; day = now; if (view !== null) { drawUpdate(); draw() } }
 setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { showNow(); stay(); document.querySelector('.uses span')?.tick() } }, 1000);
 function setFocus(on) {
-  keep('focus', on);
+  keep('focus', on); ses.left.clear();
   // What you were reading stays where it was.
-  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
+  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run, .tls, .more, .turnline') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
   tidy();
   log.scrollTop = end || !seen ? log.scrollHeight : log.scrollTop + seen.getBoundingClientRect().top - from;
   ses.hint();
@@ -2309,14 +2551,17 @@ const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
 const isHere = e => ses.of ? e.parent === ses.of || e.id === ses.of || /^(answer|done|stopped)$/.test(e.kind) : !e.parent || e.kind === 'ask';
 const stepAt = e => { const d = !isHere(e) || ses.of && isEdge(e) ? null : step(e); if (d) d.at = e.seq; return d };
 function add(events) {
-  const log = $('log'), stick = atEnd(log);
+  const log = $('log'), stick = atEnd(log); let marks = false;
   for (const e of events) {
+    // The server can send this one before a step that is older, so it does not count as the last one.
+    if (e.kind === 'asked') { const d = stepAt(e); marks = true; if (d) putAsk(d); continue }
     if (e.seq <= ses.last) continue;
     ses.last = e.seq;
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
     endWriting();
   }
+  if (marks && !ses.of) { drawBelow(); lookBelow() }
   drawUndone(); tidy();
   if (stick) log.scrollTop = log.scrollHeight;
 }
@@ -2350,11 +2595,12 @@ async function readBack(mine) {
       // Answers and results come after what they belong to.
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
+      for (const k of mine.marks.values()) k.card?.fill();
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
       for (const d of log.querySelectorAll('.end')) d.tell();
       drawUndone(); tidy();
       log.scrollTop = log.scrollHeight - from;
-      shows ||= past.some(d => !d.hidden);
+      shows ||= past.some(d => !d.hidden && d.parentNode === log); // not what went into the line of its turn
     }
     return true;
   } catch (e) { note(e.message); return false }
@@ -2380,15 +2626,15 @@ async function toWait() {
 }
 // openLog makes the place for the steps of a session, or of one subagent in it.
 function openLog(id, of = '') {
-  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atLast(); if (log.scrollTop < 400) older() }});
+  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atLast(); if (log.scrollTop < 400) older(); passes() }});
   // Who reads the end keeps seeing it when the head or the keyboard takes room.
   // The event of a scroll can come after that room was taken: so it counts with the
   // height from before, and not at all until there is one. So does who leaves just then.
   let end = true, high = 0;
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
-  new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -2410,6 +2656,7 @@ async function firstSteps(mine) {
 }
 async function openSession(id, back, from) {
   const log = openLog(id), mine = ses; mine.workers = workers(id);
+  if (back) [mine.whole, mine.shown, mine.named] = (leftAt.get(id)?.open || [[], [], []]).map(l => new Set(l));
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: matchMedia('(pointer:fine)').matches ? 'send' : 'enter',
     oninput: () => { grow(); keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
@@ -4523,10 +4770,11 @@ const keyStatus = c => { const [k, t] = c.state === 'over' ? !c.end ? ['failed',
 // What the program saw happen to the old key. Any other reason says nothing of how that is.
 const ROLLED = 'the service gave the old key another value, so the value from before may not work any more';
 const KEYSEEN = {[ROLLED]: 'and the service gave the old one another value', 'the service does not have the old key any more': 'and the service does not have the old one any more', 'the service shows the old key as switched off': 'and the service shows the old one as switched off'};
+const keySeen = c => c.rolled ? ROLLED : KEYSEEN[c.why] ? c.why : '';
 // keyOld says how the old key is, and is empty if nobody saw that.
-const keyOld = c => { const t = c.rolled ? ROLLED : KEYSEEN[c.why] ? c.why : c.end === 3 ? 'the old key is revoked' : [2, 7, 8, 9, 10, 11].includes(c.end) ? 'the old key still worked when Workmate looked' : ''; return t && sentence(t) };
+const keyOld = c => { const t = keySeen(c) || (c.end === 3 ? 'the old key is revoked' : [2, 7, 8, 9, 10, 11].includes(c.end) ? 'the old key still worked when Workmate looked' : ''); return t && sentence(t) };
 const KEYENDS = {1: 'It did not start', 2: 'The new key is ready, and Workmate left the old one as it is', 3: 'The new key is ready, and the old one is revoked', 4: 'The new key is ready. Nobody saw how it is with the old one', 11: 'The new key is ready, but the old one was not revoked', 12: 'It did not work, and nobody saw how it is with the old key'};
-const keyEnd = c => c.unread && !c.end ? 'Workmate could not read this key change' : [4, 12].includes(c.end) && KEYSEEN[c.why] ? `${c.end === 4 ? 'The new key is ready' : 'It did not work'}, ${c.end === 4 ? KEYSEEN[c.why] : KEYSEEN[c.why].replace('old one', 'old key')}` : KEYENDS[c.end] || 'It did not work. Workmate left the old key as it is';
+const keyEnd = c => c.unread && !c.end ? 'Workmate could not read this key change' : ([4, 12].includes(c.end) || c.rolled) && keySeen(c) ? `${keyReady(c) ? 'The new key is ready' : 'It did not work'}, ${keyReady(c) ? KEYSEEN[keySeen(c)] : KEYSEEN[keySeen(c)].replace('old one', 'old key')}` : KEYENDS[c.end] || 'It did not work. Workmate left the old key as it is';
 // keyLine is in one line how it is.
 const keyLine = c => ({asked: 'A session asks for a new key', work: keyStep(c), waits: keyGoing(c) ? 'Now revoke the old key' : 'It waits for an answer', holds: 'The new key is not surely in the vault', alone: 'It is still busy from before Workmate started again', clears: 'Not all is cleared up yet', revokes: 'May the old key go?', over: keyEnd(c)})[c.state] || '';
 const KEYSTEPS = ['Try the vault with a made-up value', 'Find the old key at the service', 'Make a second key with the same rights', 'Put the new key in the vault', 'Read it back from the vault', 'Try it at the service', 'Clear up', 'Revoke the old key'];
@@ -4658,9 +4906,15 @@ const keyHolds = c => keyAsk('The new key is not surely in the vault', el('p', {
   c.why ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '', c.shuts ? el('p', {}, c.shuts) : '', ...keyThrow(c, 'Throw the new key away'));
 const keyAlone = c => el('div', {class: 'step', role: 'group', 'aria-label': 'A program from before'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'A program from before is still busy with this'), el('p', {}, 'Workmate started again meanwhile and cannot talk with it any more. It ends by itself once it is done. No other key change can begin before that.'), keyRolled(c), c.shuts ? el('p', {}, c.shuts) : '', ...keyThrow(c, 'End that program'));
 const KEYONLY = 'Do not remove what is under that name in the vault as long as something uses this key.';
+// keyLeft says what can be left and where, and keyMayGo what a person may do with it. Once the new
+// key was ready it is what has the name, and only the made-up value beside it can go. If the app
+// does not say that it surely was not, nobody knows, and nobody is told to remove anything.
+const keyNew = c => c.under === 'new' || keyReady(c) || c.step > 6, keyRest = c => c.under === 'rest' && !c.rolled && !keyNew(c);
+const keyLeft = c => keyNew(c) && c.name ? ['An item with a made-up value can still be in the vault, under the name ', el('b', {}, theirs(c.name + '-try')), '. '] : ['Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. '];
+const keyMayGo = (c, rest) => keyNew(c) && c.name ? ['Only that one can go. What is under ', el('b', {}, theirs(c.name)), ' itself is the new key, so leave that.'] : c.rolled || keySeen(c) === ROLLED ? [KEYONLY] : keyRest(c) ? [rest] : ['Nobody saw whether the new key works. It can be under that name, so do not remove what is there as long as something uses it.'];
 function keyClears(c) {
-  const needs = keyNeeds(c), must = !!c.needs?.length, title = must ? 'Clearing up needs you' : 'Not all is cleared up yet', kids = [el('p', {}, 'Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. ', c.rolled ? '' : keyOld(c)), keyRolled(c), c.why && !KEYSEEN[c.why] ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '',
-    must ? '' : el('p', {}, 'Workmate tries it again by itself.'), ...needs.kids, el('p', {class: 'sm'}, c.rolled ? KEYONLY : 'If you leave it, look yourself for that name at the service and in the vault, and remove it there.'), el('div', {class: 'ops'}, needs.no ? '' : keyYes(c, needs, 'Clear up now', {do: 'clear'}, {main: true}), keyYes(c, null, 'Leave it', {do: 'leave'}))];
+  const needs = keyNeeds(c), must = !!c.needs?.length, title = must ? 'Clearing up needs you' : 'Not all is cleared up yet', kids = [el('p', {}, ...keyLeft(c), c.rolled ? '' : keyOld(c)), keyRolled(c), c.why && !KEYSEEN[c.why] ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '',
+    must ? '' : el('p', {}, 'Workmate tries it again by itself.'), ...needs.kids, el('p', {class: 'sm'}, ...keyMayGo(c, 'If you leave it, look yourself for that name at the service and in the vault, and remove it there.')), el('div', {class: 'ops'}, needs.no ? '' : keyYes(c, needs, 'Clear up now', {do: 'clear'}, {main: true}), keyYes(c, null, 'Leave it', {do: 'leave'}))];
   return must ? keyAsk(title, ...kids) : el('div', {class: 'step', role: 'group', 'aria-label': title}, el('b', {tabindex: '-1', 'data-k': 'ask'}, title), ...kids);
 }
 // The question about revoking. Nothing is chosen in it, and a tick comes before the button.
@@ -4669,22 +4923,23 @@ function keyRevokes(c) {
   const tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)], keeps = text => keyYes(c, null, text, {do: 'keep'}), sure = text => el('label', {class: 'tick'}, tick, el('span', {}, text));
   // After a try it says first what came of that. Only an end that was seen says how the old key is.
   const stays = c.end === 11, tried = stays || c.end === 4 && c.step === 8, why = c.why && !KEYSEEN[c.why] && !(stays && c.why === 'the old key is still there') ? `${sentence(c.why)} ${KEYNOTGONE[c.why] || KEYWHY[c.why] || ''} ` : '';
+  const unbegun = c.unbegun ? el('p', {'data-k': 'unbegun'}, el('b', {}, 'The last try did not begin.'), ' The program for it stopped before it asked the service to revoke anything. It did nothing with the old key.') : '';
   const last = tried ? el('p', {'data-k': 'last'}, el('b', {}, stays ? 'The old key was not revoked. ' : 'Nobody saw whether the old key is revoked. '), why, keyOld(c), stays ? '' : ' It can be gone already: look at the service.') : '';
   const first = el('p', {}, 'The new key is in the vault ', theirs(c.vault), ', and it worked when Workmate tried it. ', tried ? '' : (keyOld(c) || (hand && !c.why ? 'Workmate did nothing with the old key.' : `Nobody saw how it is with the old key${c.why ? ': ' + c.why : ''}.`)) + ' ', 'You can leave this open until you are ready.'), places = 'First change every place that uses the old key. Workmate does not know them all.';
   // Only a key that was seen to work can be seen to go. So the old one is given before it is revoked.
-  if (hand) return keyAsk('The old key, step by step', last, first, el('ol', {}, ...[places, `Give the old key ${here ? 'here' : 'in the Workmate window of ' + ofComputer(c.on)}, and do not revoke it yet. Workmate looks whether ${s.name} takes it.`, `This page then says when to revoke it. You do that at ${s.name} yourself: Workmate cannot do it there.`, 'Workmate looks whether it is gone.'].map(t => el('li', {}, t))),
+  if (hand) return keyAsk('The old key, step by step', unbegun, last, first, el('ol', {}, ...[places, `Give the old key ${here ? 'here' : 'in the Workmate window of ' + ofComputer(c.on)}, and do not revoke it yet. Workmate looks whether ${s.name} takes it.`, `This page then says when to revoke it. You do that at ${s.name} yourself: Workmate cannot do it there.`, 'Workmate looks whether it is gone.'].map(t => el('li', {}, t))),
     ...needs.no ? needs.kids : here ? [keyField(OLD, 'Workmate only tries it, and does not keep it.', true), ...needs.kids, el('div', {class: 'ops'}, keyYes(c, {lacks: () => !typed(OLD) && OLD || needs.lacks?.(), gives: () => ({...needs.gives?.(), old: typed(OLD)})}, 'Try the old key', {do: 'revoke'}, {main: true}))] : [onlyThere(c.on)],
     el('p', {class: 'sm'}, stays ? 'You can also leave it as it is.' : 'You can also end it here, for example if the old key is revoked already. Then it says that nobody checked the old key.'), el('div', {class: 'ops'}, keeps(stays ? 'Keep the old key' : 'End without a look')));
-  return keyAsk('Revoke the old key?', last, first, old ? el('dl', {}, ...tell('Old key', el('b', {}, theirs(old.name || 'without a name'))), ...tell('Number', theirs(old.number, 80)), ...tell('Made', keyDay(old.made) || 'The service does not say'), ...tell('Last used', old.used ? el('b', {}, keyDay(old.used)) : 'The service does not say, so something can still use it'), ...(old.off ? tell('Now', 'switched off') : [])) : '',
+  return keyAsk('Revoke the old key?', unbegun, last, first, old ? el('dl', {}, ...tell('Old key', el('b', {}, theirs(old.name || 'without a name'))), ...tell('Number', theirs(old.number, 80)), ...tell('Made', keyDay(old.made) || 'The service does not say'), ...tell('Last used', old.used ? el('b', {}, keyDay(old.used)) : 'The service does not say, so something can still use it'), ...(old.off ? tell('Now', 'switched off') : [])) : '',
     el('p', {}, places + ' Revoking cannot be undone.'), ...needs.kids, needs.no || !old ? '' : sure('Nothing uses the old key any more'), el('div', {class: 'ops'}, needs.no || !old ? '' : keyYes(c, needs, 'Revoke the old key', () => ({do: 'revoke', yes: old}), {off: !keyForm.ticked}), keeps('Keep the old key')));
 }
 // keyOver is what stays: no name of a key, only how it went and what a person has to know.
 function keyOver(c) {
-  const ready = keyReady(c), hand = !!keyCard(c)?.hand, last = c.step === 8, step = c.end === 11 ? 8 : c.end > 4 && c.end < 11 ? c.end - 4 : 0, tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)];
-  const rows = !c.end ? [] : c.end === 1 ? tell('Keys', 'none was made or changed') : [...tell('New key', ready ? 'in the vault, and it worked when Workmate tried it' : c.left ? 'not ready, and it may still be there' : last && c.why === 'the new key is not in the vault' ? 'not in the vault any more' : last && c.why === 'the new key does not work' ? 'in the vault, but the service did not take it any more' : hand ? 'not in the vault. Revoke it at the service yourself' : step && step < 3 ? 'was not made' : 'not ready, and nothing of it is left'), ...(c.new && (ready || c.left) ? tell('Its number', theirs(c.new, 80)) : []),
-    ...tell('Old key', c.end === 3 ? 'revoked, and the service has it no more' : KEYSEEN[c.why] ? sentence(c.why) : [4, 12].includes(c.end) ? 'not checked: ' + (last ? 'it can be revoked already, so look at the service' : 'look at it at the service') : step && step < 3 ? 'Workmate did nothing with it' : 'still worked when Workmate looked'), ...(step ? tell('Stopped at', KEYSTEPS[step - 1]) : []), ...(c.why && !KEYSEEN[c.why] ? tell('Why', sentence(c.why)) : [])];
+  const ready = keyReady(c), hand = !!keyCard(c)?.hand, last = c.step === 8, saved = c.step > 6, seen = keySeen(c), step = c.end === 11 ? 8 : c.end > 4 && c.end < 11 ? c.end - 4 : 0, tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)];
+  const rows = !c.end ? [] : c.end === 1 ? tell('Keys', 'none was made or changed') : [...tell('New key', ready ? 'in the vault, and it worked when Workmate tried it' : c.left && !saved ? keyRest(c) || c.rolled ? 'not ready, and it may still be there' : 'nobody saw whether it works, and it may still be there' : saved ? c.why === 'the new key is not in the vault' ? 'not in the vault any more' : `in the vault, but ${c.why === 'the new key does not work' ? 'the service did not take it any more' : 'nobody saw it work any more'}` : hand ? 'not in the vault. Revoke it at the service yourself' : step && step < 3 ? 'was not made' : 'not ready, and nothing of it is left'), ...(c.new && (ready || c.left) ? tell('Its number', theirs(c.new, 80)) : []),
+    ...tell('Old key', c.end === 3 ? 'revoked, and the service has it no more' : seen ? sentence(seen) : [4, 12].includes(c.end) ? 'not checked: ' + (last ? 'it can be revoked already, so look at the service' : 'look at it at the service') : step && step < 3 ? 'Workmate did nothing with it' : 'still worked when Workmate looked'), ...(step ? tell('Stopped at', KEYSTEPS[step - 1]) : []), ...(c.why && !KEYSEEN[c.why] ? tell('Why', sentence(c.why)) : [])];
   return [el('div', {class: 'step', role: 'group', 'aria-label': 'How it ended'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, keyEnd(c)), rows.length ? el('dl', {}, ...rows) : '', c.unread ? el('p', {}, c.unread) : '',
-    c.left && !c.unread ? el('p', {class: 'bad'}, 'Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. ', c.why === ROLLED ? KEYONLY : 'Look there, and remove it.') : '', ready ? el('p', {}, (c.why === ROLLED ? 'Every place that uses the key needs the new value from the vault. ' : c.end === 3 || c.why === 'the service does not have the old key any more' ? '' : 'If the old key has to go, revoke it at the service. ') + KEYWORKS) : '',
+    c.left && !c.unread ? el('p', {class: 'bad'}, ...keyLeft(c), ...keyMayGo(c, 'Look there, and remove it.')) : '', ready ? el('p', {}, (seen === ROLLED ? 'Every place that uses the key needs the new value from the vault. ' : c.end === 3 || c.why === 'the service does not have the old key any more' ? '' : 'If the old key has to go, revoke it at the service. ') + KEYWORKS) : '',
     el('div', {class: 'ops'}, keyYes(c, null, 'Remove this line', {do: 'forget'}))), c.end > 1 ? keyFold('keycleared', 'What was cleared up, and what was not', el('ul', {}, ...['The program that had the keys has ended. It wrote no key to the disk. Its memory could have been in the page file or the sleep file of the computer, and Workmate cannot clear those.', 'Its connections are closed. What the service and the password manager keep in their own logs stays there.',
       'The sign-in to the vault stays, locked, for the next time. Remove takes it away, in Settings.', 'Names, dates and numbers of keys went out of Workmate, all but the number of the new one. A page without a connection clears them when it is back, and a picture of the screen stays.', 'The session that asked only got fixed words: how it is with the new and the old key, and at which step it stopped.'].map(t => el('li', {}, t)))) : ''];
 }
@@ -4904,9 +5159,9 @@ const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () 
 // was typed. A field goes by its name and that of the block it is in.
 function again() {
   const inputs = () => [...$('main').querySelectorAll('input')], name = f => f.getAttribute('aria-label') + '\n' + f.closest('.it')?.querySelector('b')?.textContent;
-  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep') && on.dataset.k;
+  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep, .bell') && on.dataset.k;
   redraw();
-  if (at) $('main').querySelector(`.keep [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
+  if (at) $('main').querySelector(`:is(.keep, .bell) [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
   for (const f of was.size ? inputs() : []) if (was.has(name(f))) { f.value = was.get(name(f)); filled.add(f) }
 }
 // What a person is in the middle of is not drawn again. A tick for a model is no typing: it
@@ -5203,7 +5458,7 @@ function openSettings() {
   pg.append(keysPart());
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
-  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard());
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard(), ...noticeCard());
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
@@ -5513,8 +5768,11 @@ function stillToDo() {
 // Each page knows from which list it was opened, for the way back.
 // Opening what is open already brings back what stands beside it.
 // From the archived sessions a session is opened too, but Settings are above those.
-// more is what goes along in its step in the history: see hold.
-function go(v, replace, more) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last}; if (replace) history.replaceState({...history.state, fresh: undefined, from: undefined, ...more}, '', '#' + v); else history.pushState({...from, ...more}, '', '#' + v); draw() }
+// more is what goes along in its step in the history: see hold. That step also keeps from
+// which conversation this one was opened. Between a session and its own parts that stays.
+const talkIn = v => /^[st]\//.test(v || '') ? idIn(v) : '';
+const openedBy = v => { const to = talkIn(v), from = talkIn(view); return !to || !from ? undefined : from === to ? history.state?.by : from };
+function go(v, replace, more) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last, by: openedBy(v)}; if (replace) history.replaceState({...history.state, fresh: undefined, from: undefined, ...more}, '', '#' + v); else history.pushState({...from, ...more}, '', '#' + v); draw() }
 // upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
 function upTo() {
   const up = history.state?.up || '', supervisor = /^[st]\//.test(view) && state.sessions.find(s => s.id === idIn(view) && s.role);
@@ -5546,7 +5804,7 @@ function draw() {
   // On a phone a column is a page, which was out of sight meanwhile. From a folder down begins at the top.
   if (changed && PHONE.matches) { if (!v) $('list').scrollTop = listAt; else if (SUBS.test(v)) $('in').scrollTop = (returns || page && !SUBS.test(page)) && inAt.get(at) || 0 }
   // Only what the open session started leads the focus back to its row.
-  const back = returns, up = back && was && (was.of ? was.id : state.sessions.find(s => s.id === was.id)?.parent), from = up && up === v.slice(2) ? was.of ? 'sub/' + was.of : was.id : ''; returns = false;
+  const back = returns, to = v.slice(2), from = !back || !was ? '' : was.of ? was.id === to ? 'sub/' + was.of : '' : leads(to, was.id) ? was.id : ''; returns = false;
   if (changed && was) { if (!was.of) refreshKept(was.id); ses = null }
   if (from && v.startsWith('t/')) focusOn(from);
   if (v.startsWith('s/')) { if (!changed) drawHead(); else if (subIn(v)) openSub(idIn(v), subIn(v), back); else openSession(idIn(v), back, from) }
@@ -5666,6 +5924,64 @@ for (const k of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(
 document.addEventListener('visibilitychange', soundOn); // a phone can take the sound away in between
 addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
 
+// ---- Notices ----
+// A notice about a key change reaches a device on which Workmate is closed. The server sends one of
+// three texts, and worker.js shows it. This only switches that on, for this browser, once somebody
+// asks for it. Without a computer on which a key can be changed nothing of it shows.
+const NOTICES = ['A key change worked.', 'A key change did not work.', 'A key change needs you.'];
+const TAB = Math.random().toString(36).slice(2); // so that the server knows which page is in sight
+let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
+let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
+const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();
+// addressMark is how the server names an address, which itself never comes back.
+const addressMark = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+async function readNotices() {
+  if (APP || !keysMay() || noticing || Date.now() - noticesAt < 10000) return;
+  noticesAt = Date.now(); let x = null;
+  try {
+    x = await call('GET', '/api/notices'); const way = x.key && await noticeWay().catch(() => null), mine = load('notices', '');
+    x.on = !!way && !!x.mark && await addressMark(way.endpoint) === x.mark;
+    if (!x.on && mine && mine === x.mark) { await call('DELETE', '/api/notices'); x.mark = '' } // this browser took it away
+    keep('notices', x.on ? x.mark : '');
+  } catch { if (!x) return } // an older server, or none: all stays as it was
+  if (noticing || JSON.stringify(x) === JSON.stringify(notices)) return;
+  notices = x; if (view === 'settings' && !typing()) again();
+}
+// noticeNot says why this browser cannot show any, and what to do about it.
+const noticeNot = () => !isSecureContext ? 'It cannot work here, because this page did not come over https. Open Workmate at its https address, if your server has one.'
+  : !('PushManager' in window && 'serviceWorker' in navigator && 'Notification' in window) ? 'standalone' in navigator && !navigator.standalone ? 'On an iPhone or iPad this only works from the Home Screen. Tap Share, choose Add to Home Screen, and open Workmate from there.' : 'This browser cannot show notices.'
+  : Notification.permission === 'denied' ? 'This browser refuses notices of Workmate. Allow them for this address in the settings of the browser, and come back here.' : '';
+// setNotices is only ever called by a click, because then a browser may ask.
+async function setNotices(on) {
+  if (noticing) return;
+  const asks = on && Notification.requestPermission(); // first of all, or the click does not count any more
+  noticing = on ? 'Switching on…' : 'Switching off…'; noticeWrong = ''; again();
+  try {
+    let way = await noticeWay().catch(() => null);
+    if (!on) { await call('DELETE', '/api/notices'); keep('notices', ''); await way?.unsubscribe().catch(() => {}); notices = {key: notices.key, on: false} }
+    else if (await asks !== 'granted') noticeWrong = noticeNot() ? '' : 'The browser did not get a yes, so it stays off.';
+    else {
+      await navigator.serviceWorker.register('/worker.js', {scope: '/', updateViaCache: 'none'});
+      const at = await navigator.serviceWorker.ready; await way?.unsubscribe(); // it can be of another server key
+      way = await at.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(notices.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))});
+      const {endpoint: address, keys: {p256dh: key, auth}} = way.toJSON();
+      try { await call('POST', '/api/notices', {address, key, auth}) } catch (e) { await way.unsubscribe().catch(() => {}); throw e }
+      const mark = await addressMark(address); keep('notices', mark); notices = {key: notices.key, mark, on: true}; connect(); // which now says whether this page is in sight
+    }
+  } catch (e) { noticeWrong = e.status ? sentence(e.message) : on ? 'This browser could not be signed up at the push service of its maker. Try it again later.' : 'The server gave no answer, so it is still on. Try it again.' }
+  noticing = ''; if (view === 'settings') { again(); $('main').querySelector('[data-k="notices"]')?.focus({preventScroll: true}) }
+}
+document.addEventListener('visibilitychange', () => { if (!APP && load('notices', '')) fetch('/api/notices/shown', {method: 'POST', keepalive: true, headers: {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({tab: TAB, shown: !document.hidden})}).catch(() => {}) });
+function noticeCard() {
+  readNotices(); if (APP || !keysMay() || !notices?.key) return [];
+  const on = notices.on, not = noticeNot(), name = 'Notices about key changes', bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
+  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, 'You also get them while Workmate is closed, and not while you have it open here. A notice says one of three things, and never which key, service or session it is about:'),
+    el('ul', {class: 'dim sm'}, ...NOTICES.map(t => el('li', {}, t))),
+    el('p', {class: 'dim sm'}, el('b', {}, 'What others see: '), 'a notice goes through the company that made this phone or browser. It cannot read the text. It does see that Workmate sent one, and when.'),
+    el('div', {class: 'it bell'}, el('div', {}, el('b', {}, name), noticing ? el('div', {class: 'spin sm', role: 'status'}, noticing) : bad ? el('div', {class: 'bad sm', role: 'status'}, bad) : el('div', {class: 'dim sm', role: 'status'}, on ? 'On, in this browser.' : 'Off. The browser asks you too, once you switch it on.')),
+      not && !on ? '' : el('button', {class: 'b', 'data-k': 'notices', 'aria-label': name, 'aria-pressed': String(on), disabled: !!noticing, onclick: () => setNotices(!on)}, on ? 'On' : 'Off'))];
+}
+
 // ---- An update of Workmate ----
 // The server says how far it is. What it waits for comes from sessions, so all of
 // it goes in as text.
@@ -5772,6 +6088,8 @@ let loaded = false; // whether the server told what there is
 const on = {
   state(s) {
     loaded = true;
+    // A column that opens makes the conversation narrower, and so longer. Who was at its end stays there.
+    const mine = ses, end = !!mine && !!$('log') && atEnd($('log'));
     const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
     // What went from a disk or came back changes what is in the folders around it.
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
@@ -5782,9 +6100,13 @@ const on = {
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
+      else if (rowOf(id).role === 'coordinator') { // nor do the words of a question of a thread that is private now, or gone
+        const x = load('last/' + id, null), hide = x?.events.filter(e => e.kind === 'asked' && e.text && wordless(e.asked)) || [];
+        if (hide.length) { for (const e of hide) delete e.text; keep('last/' + id, x) }
+      }
     keep('kept', ids.filter(known)); sweepWays();
     drawUpdate();
-    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); lookBelow() }
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); if (end && ses === mine) $('log').scrollTop = $('log').scrollHeight; lookBelow() }
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
@@ -5841,7 +6163,7 @@ async function connect() {
           if (t) { setOnline(true); feed(t) }
         }
       }
-      const r = await fetch('/api/live' + query, {signal: mine.signal, cache: 'no-store'});
+      const r = await fetch('/api/live' + query + (load('notices', '') ? `${query ? '&' : '?'}tab=${TAB}&shown=${+!document.hidden}` : ''), {signal: mine.signal, cache: 'no-store'});
       if (r.status === 403) { await whoami(); throw new Error('not linked') }
       if (!r.ok) throw new Error(r.statusText);
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();

@@ -52,10 +52,18 @@ var icon512 []byte
 
 // What Chrome on Android asks before it installs the page as an app: a name, a
 // start_url, display, and icons of 192 and 512 pixels, all on https. It needs no
-// service worker.
+// service worker. The one that there is only shows notices.
 const manifest = `{"id":"/","name":"Workmate","short_name":"Workmate","start_url":"/","scope":"/","display":"standalone","background_color":"#0b2227","theme_color":"#0b2227","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png"},{"src":"/icon.png","sizes":"512x512","type":"image/png","purpose":"maskable"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}`
 
+// For notices while Workmate is closed. A browser gets it once somebody switches those on, and the
+// window of the app never does.
+//
+//go:embed worker.js
+var worker []byte
+
 var inline = regexp.MustCompile(`(?s)<(script|style)>(.*?)</(?:script|style)>`)
+
+const workerPath = "/worker.js"
 
 type file struct {
 	kind  string
@@ -92,6 +100,9 @@ func Handler(app bool) http.Handler {
 		hashes[string(m[1])] += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	}
 	policy := "default-src 'none'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src" + hashes["script"] + "; style-src" + hashes["style"]
+	if !app {
+		policy += "; worker-src 'self'"
+	}
 	files := map[string]file{
 		"/":                     pack("text/html; charset=utf-8", html),
 		"/icon.svg":             pack("image/svg+xml", iconSVG),
@@ -99,6 +110,9 @@ func Handler(app bool) http.Handler {
 		"/icon-192.png":         pack("image/png", icon192),
 		"/icon-512.png":         pack("image/png", icon512),
 		"/manifest.webmanifest": pack("application/manifest+json", []byte(manifest)),
+	}
+	if !app {
+		files[workerPath] = pack("text/javascript; charset=utf-8", worker)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f, ok := files[r.URL.Path]
@@ -108,7 +122,9 @@ func Handler(app bool) http.Handler {
 		}
 		h := w.Header()
 		h.Set("Content-Type", f.kind)
-		h.Set("Content-Security-Policy", policy)
+		if h.Set("Content-Security-Policy", policy); r.URL.Path == workerPath {
+			h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'") // so it can ask nothing, and only show the icon
+		}
 		h.Set("Cache-Control", "no-cache")
 		h.Set("ETag", f.tag)
 		h.Set("Vary", "Accept-Encoding")
