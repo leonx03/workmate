@@ -111,9 +111,19 @@ func (n *network) start(a *App) (stop func()) {
 	return stop
 }
 
-func newNetwork(t *testing.T) (*network, *http.Client) {
+// oneHome is that the parts of a test share the home folder of that test. A part that sets its own
+// cannot go at the same time as another one.
+var oneHome bool
+
+func ownHome(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
+}
+
+func newNetwork(t *testing.T) (*network, *http.Client) {
+	if !oneHome {
+		ownHome(t)
+	}
 	n := &network{t: t, dir: t.TempDir()}
 	n.open()
 	t.Cleanup(func() { n.srv.Close() }) // the last one, after a test has told what it saw there

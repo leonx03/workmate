@@ -924,7 +924,7 @@ func TestWhatTheServerHasInTheWay(t *testing.T) {
 	x := newToMove(t)
 	x.works("both-one1", x.shop, wire.Direct)
 	x.turns("both-one1")
-	answer := wire.Moving{InWay: []wire.InWay{{What: wire.WaySession, ID: "both-one1"}, {What: wire.WaySession, ID: "elsewhere"}, {What: wire.WayArrival, ID: "a"}, {What: wire.WayUpdate}, {What: wire.WayFar, ID: "f"},
+	answer := wire.Moving{Last: new(int64), InWay: []wire.InWay{{What: wire.WaySession, ID: "both-one1"}, {What: wire.WaySession, ID: "elsewhere"}, {What: wire.WayArrival, ID: "a"}, {What: wire.WayUpdate}, {What: wire.WayFar, ID: "f"},
 		{What: wire.WayNote, Kind: wire.MemoryNote, Name: "colour", Folder: "work/store"}, {What: wire.WayStart, Folder: "work/store"}, {What: wire.WayName, Folder: "work/store"}, {What: "later"}}}
 	x.a.opt.Client = &http.Client{Transport: trips(func(r *http.Request) (*http.Response, error) {
 		var q wire.MoveAsk

@@ -112,12 +112,13 @@ func (s *starts) keep(all map[string]wire.Start) error {
 }
 
 // clash lists the folders where new sessions begin with something else under the new name
-// than under the old one.
-func (s *starts) clash(from, to string) (out []wire.InWay) {
+// than under the old one, but for what stays.
+func (s *starts) clash(from, to string, stay *had) (out []wire.InWay) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, name := range slices.Sorted(maps.Keys(s.all)) {
-		if rest, in := inName(from, name); in {
+		rest, in := inName(from, name)
+		if is, both := stay.has(startKey(rest)); in && (!is || both) {
 			if x, there := s.all[to+rest]; there && !reflect.DeepEqual(x, s.all[name]) {
 				out = append(out, wire.InWay{What: wire.WayStart, Folder: to + rest})
 			}
@@ -126,15 +127,19 @@ func (s *starts) clash(from, to string) (out []wire.InWay) {
 	return out
 }
 
-// move gives what a folder begins with another name, with that of the folders in it.
-func (s *starts) move(from, to string) error {
+// move gives what a folder begins with another name, with that of the folders in it. For what
+// stays see noteBook.move.
+func (s *starts) move(from, to string, stay *had) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	all, moved := map[string]wire.Start{}, map[string]wire.Start{}
 	for name, x := range s.all {
-		if rest, in := inName(from, name); in {
+		rest, in := inName(from, name)
+		is, both := stay.has(startKey(rest))
+		if in && (!is || both) {
 			moved[to+rest] = x
-		} else {
+		}
+		if !in || is {
 			all[name] = x
 		}
 	}

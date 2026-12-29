@@ -269,6 +269,7 @@ func TestAStartFromHereIsNotOfAPhone(t *testing.T) {
 	t.Cleanup(func() { resp.Body.Close() })
 	lines := bufio.NewReader(resp.Body)
 	pc := h.me(h.App()).ID
+	read := map[string]bool{} // one that is sent while the app links can come twice, and the app then does it once
 	for what, by := range map[string]http.RoundTripper{"the app": h.App(), "the window": h.Person()} {
 		id := store.NewID()
 		if code, text := h.do(by, "POST", "/api/arrivals", `{"id":"`+id+`","computer":"`+pc+`","folder":"/x/`+id+`","account":"a","model":"m","text":"go","get":{"repo":"me/`+id+`","new":true,"public":true},"phone":true}`); code != 200 {
@@ -283,9 +284,13 @@ func TestAStartFromHereIsNotOfAPhone(t *testing.T) {
 			if v, ok := strings.CutPrefix(line, "data: "); !ok || json.Unmarshal([]byte(v), &c) != nil || c.Arrive == nil {
 				continue
 			}
+			if read[c.Arrive.ID] && !c.Arrive.Phone {
+				continue
+			}
 			if c.Arrive.ID != id || c.Arrive.Phone {
 				t.Errorf("%s: %+v", what, c.Arrive)
 			}
+			read[id] = true
 			break
 		}
 	}
