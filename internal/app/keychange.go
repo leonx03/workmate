@@ -107,6 +107,7 @@ type keychanges struct {
 	all   []keyChange
 	run   *keyRun // the one keeper that is at work
 	times keyTimes
+	now   func() time.Time // for tests: another clock
 
 	news    chan struct{}   // look now
 	anew    atomic.Bool     // there is a new line to the server, which has nothing yet
@@ -140,6 +141,9 @@ var (
 // handLoses is keeperLoses for a key that a person made.
 const handLoses = "This program has the new key that you gave. If you end it, that key does not get in the vault, and Workmate cannot revoke it: do that at the service. The old key still works."
 
+// keyShuts is what a person hears of it on a computer where agents may work directly.
+const keyShuts = "Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this."
+
 // keyWorks says whether the new key is, after this end.
 func keyWorks(end laiddown.End) bool {
 	at8, _ := laiddown.StoppedAt(8)
@@ -155,7 +159,7 @@ func byHand(card string) bool {
 // ---- On disk ----
 
 func (x *keychanges) open(path string, runs []keeperRun) {
-	x.path, x.times, x.news = path, usualKeyTimes, make(chan struct{}, 1)
+	x.path, x.times, x.now, x.news = path, usualKeyTimes, time.Now, make(chan struct{}, 1)
 	x.life, x.over = context.WithCancel(context.Background())
 	b, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(b, &x.all) != nil {
@@ -471,6 +475,9 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 	if c.State == wire.KeyHolds || c.State == wire.KeyAlone {
 		if x.Loses = keeperLoses; byHand(c.Card) {
 			x.Loses = handLoses
+		}
+		if a.Config().worksHere() {
+			x.Shuts = keyShuts
 		}
 	}
 	if c.Left || c.State == wire.KeyClears {
@@ -850,7 +857,7 @@ type keyRun struct {
 	words   chan keyOrder
 	done    chan struct{}
 
-	free  func() // lets agents work directly here again; nothing if they may
+	word  bool // the sign-in was opened with the password
 	close func()
 }
 
@@ -917,7 +924,7 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	if err != nil {
 		return err
 	}
-	r := &keyRun{id: c.ID, token: token, typed: typed, words: make(chan keyOrder), done: make(chan struct{})}
+	r := &keyRun{id: c.ID, token: token, typed: typed, word: typed.password != "", words: make(chan keyOrder), done: make(chan struct{})}
 	var undo []func()
 	r.close = sync.OnceFunc(func() {
 		for _, f := range slices.Backward(undo) {
@@ -963,10 +970,11 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	}
 	undo = append(undo, letGo)
 	r.program = program
-	if r.free, err = a.aside(ctx); err != nil {
+	free, err := a.aside(ctx)
+	if err != nil {
 		return err
 	}
-	undo = append(undo, r.letWork)
+	undo = append(undo, free)
 	err = x.change(func(all []keyChange) ([]keyChange, error) {
 		i := x.at(all, c.ID)
 		if i < 0 {
@@ -1012,19 +1020,26 @@ func (c *keyChange) starts(do string) {
 	c.to(wire.KeyAtWork)
 }
 
-func (r *keyRun) letWork() {
-	if r.free != nil {
-		r.free()
-		r.free = nil
-	}
+// forget lets go of what was typed and of the sign-in, once the last keeper has them.
+func (r *keyRun) forget() {
+	clear(r.token)
+	r.typed = keyTyped{}
 }
 
-// doTasks lets one keeper after the other do its task, for as long as the one before allows.
+// mayStart looks once more before each keeper: none lives, and the password was given if agents
+// may work directly here by now. That none does is what beginKeeper took, until this is over.
+func (a *App) mayStart(r *keyRun) bool {
+	return a.vaults.keepers.free() == nil && (r.word || !a.Config().worksHere())
+}
+
+// doTasks does what a person said yes to at once: for clearing up before a change or before
+// revoking, one keeper after the other. After one that did not say its end no other starts
+// here. That goes through beginKeeper again, with the password if agents may work directly.
 func (a *App) doTasks(r *keyRun, tasks []string) {
 	x := &a.keys
 	for i := 0; i < len(tasks); i++ {
 		do := tasks[i]
-		if a.vaults.keepers.free() != nil { // the last one did not go
+		if !a.mayStart(r) {
 			x.set(r.id, func(c *keyChange) { c.broke() })
 			return
 		}
@@ -1035,8 +1050,8 @@ func (a *App) doTasks(r *keyRun, tasks []string) {
 		if !ok {
 			return
 		}
-		end, how := a.oneKeeper(r, c, do)
 		more := i+1 < len(tasks)
+		end, how := a.oneKeeper(r, c, do, !more)
 		switch how {
 		case keeperLeft: // the app goes, and its keeper goes on
 			return
@@ -1065,17 +1080,8 @@ func (a *App) doTasks(r *keyRun, tasks []string) {
 			}
 			return
 		case keeperBroke:
-			if x.set(r.id, func(c *keyChange) { c.broke() }) != nil {
-				return
-			}
-			// All that is needed to clear up is still here, so that comes at once.
-			if c, _ := x.get(r.id); do == speak.Mend || c.State != wire.KeyClears {
-				return
-			}
-			tasks, i = []string{speak.Mend}, -1
-			if x.set(r.id, func(c *keyChange) { c.starts(speak.Mend) }) != nil {
-				return
-			}
+			x.set(r.id, func(c *keyChange) { c.broke() })
+			return
 		}
 	}
 }
@@ -1125,8 +1131,8 @@ const (
 var early = []laiddown.End{laiddown.NotChecked + 1, laiddown.NotChecked + 2, laiddown.NotChecked + 3}
 
 // oneKeeper starts a keeper and talks with it until its end. It never ends one that may have
-// the only copy of a key.
-func (a *App) oneKeeper(r *keyRun, c keyChange, do string) (end speak.Say, how int) {
+// the only copy of a key. After the last one the app has nothing more of what it was given.
+func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak.Say, how int) {
 	x := &a.keys
 	task, ok := a.taskFor(r, c, do)
 	if !ok {
@@ -1191,6 +1197,9 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string) (end speak.Say, how i
 	}
 	say := json.NewEncoder(in)
 	say.Encode(speak.Order{Do: speak.Start, Task: &task})
+	if task = (speak.Task{}); last {
+		r.forget()
+	}
 	var open *speak.Say // what waits for a person
 	var since time.Time // of that
 	parting, begun := false, false
@@ -1232,7 +1241,7 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string) (end speak.Say, how i
 					say.Encode(speak.Order{Do: speak.Stop})
 					continue
 				}
-				open, since = &s, time.Now()
+				open, since = &s, x.now()
 			case speak.Refused:
 				if !begun { // the task itself. It is not in what it waits for, so it can end
 					p.end()
@@ -1254,14 +1263,13 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string) (end speak.Say, how i
 		case w := <-r.words:
 			w.went <- a.passToKeeper(r, w, &open, say)
 		case <-tick.C:
-			if open == nil || time.Since(since) < x.times.Near {
+			// The keeper with the only copy stays, however long that takes, and nobody works
+			// directly here beside it. Any other goes if agents wait long enough for it, and an
+			// answer starts a new one.
+			if open == nil || open.Holds || x.now().Sub(since) < x.times.Near || !a.Config().worksHere() {
 				continue
 			}
-			// Who works directly here waited long enough. The keeper with the only copy stays; any
-			// other goes if agents may do that, and an answer starts a new one.
 			switch {
-			case open.Holds || !a.Config().worksHere():
-				r.letWork()
 			case open.Say == speak.Ask && open.Step == 6: // the key is in the vault, and the note is enough to go on
 				p.end()
 				if how = ends(keeperParted); how != keeperParted {
@@ -1325,15 +1333,6 @@ func (a *App) passToKeeper(r *keyRun, w keyOrder, open **speak.Say, say *json.En
 	if c, ok := a.keys.get(r.id); s == nil || !ok || c.N != w.n {
 		return errKeyStale
 	}
-	if r.free == nil { // agents could work directly here since
-		ctx, cancel := context.WithTimeout(a.keys.life, keeperTime)
-		defer cancel()
-		free, err := a.aside(ctx)
-		if err != nil {
-			return err
-		}
-		r.free = free
-	}
 	w.To = s.N
 	if err := say.Encode(w.Order); err != nil {
 		return errKeeperGone
@@ -1351,7 +1350,6 @@ func (a *App) passToKeeper(r *keyRun, w keyOrder, open **speak.Say, say *json.En
 func (a *App) watchKeys(ctx context.Context) {
 	x := &a.keys
 	defer x.leave()
-	a.besideAlone(ctx)
 	tick := time.NewTicker(x.times.Look)
 	defer tick.Stop()
 	var sent []byte // vaults change too, so it looks each time
@@ -1387,38 +1385,8 @@ func (x *keychanges) leave() {
 	x.work.Wait()
 }
 
-// besideAlone keeps agents from working directly here while a keeper of before is still busy,
-// for as long as they would wait for a question.
-func (a *App) besideAlone(ctx context.Context) {
-	alone := func() bool {
-		return slices.ContainsFunc(a.keys.list(), func(c keyChange) bool { return c.State == wire.KeyAlone })
-	}
-	if !alone() || !a.Config().worksHere() || !a.vaults.turn.TryLock() {
-		return
-	}
-	free, err := a.aside(ctx)
-	if err != nil { // one was faster
-		a.vaults.turn.Unlock()
-		return
-	}
-	a.keys.work.Go(func() {
-		defer a.vaults.turn.Unlock()
-		defer free()
-		late := time.After(a.keys.times.Near)
-		for alone() {
-			select {
-			case <-late:
-				return
-			case <-a.keys.life.Done():
-				return
-			case <-time.After(a.keys.times.Look):
-			}
-		}
-	})
-}
-
 func (a *App) lookAtKeys() {
-	x, now := &a.keys, time.Now()
+	x, now := &a.keys, a.keys.now()
 	for _, c := range x.list() {
 		over := func(since int64) bool { return now.UnixMilli()-since >= x.times.Answer.Milliseconds() }
 		late := over(c.Since)

@@ -775,7 +775,7 @@ A vault is a password manager to which Workmate brings a new key, so that nobody
 - **Direct work is switched on later:** a sign-in without a password is removed, also when the choice is put back or was changed in the file. You give it again, with a password.
 - **Where agents may work directly, one without a password is never opened**, whatever the settings say of it and whatever you type. That goes by what lets an agent work directly now: the choice for all folders, each folder by itself, sessions without a folder, and **Use from sessions**. One of them is enough, and a choice that Workmate does not know counts as direct work.
 
-**While a vault is in use** no agent begins to work directly on that computer: a message waits, and a command for this computer from another session too. If an agent works directly already, or left something running in the background, the vault is refused. An agent with nothing to do is let go first, because it could still begin a turn by itself, and the vault waits until it is gone. Its next message starts it again, in the same conversation.
+**While a vault is in use** no agent begins to work directly on that computer. That holds as long as any keeper lives there, however long that takes, also after the app started again and before the first agent of that app. A message waits, and its conversation says why. A command from another session waits for a minute; then nothing was run, and the answer says why. Neither says which key it is about. If an agent works directly already, or left something running in the background, the vault is refused. An agent with nothing to do is let go first, because it could still begin a turn by itself, and the vault waits until it is gone. Its next message starts it again, in the same conversation.
 
 **Where it connects.** The keeper reaches only the site of the vault, which stands in the token and has to be of 1Password, and that of the service whose key it changes. It connects through one place in its code, with HTTPS, without a proxy and without following to another site. The library of 1Password is a closed part that asks its surroundings for every connection, so it gets that same one. A test runs the real library and looks where it goes, and another one looks that no other file of the keeper has a network of its own.
 
@@ -798,9 +798,9 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 | `asked` | A session asked. After an hour without an answer it did not start | `start` with the service, the vault and the key that may make keys, or `refuse` |
 | `work` | The keeper is at one of the 8 steps | `stop` |
 | `waits` | A question, for at most an hour: which key it is, or whether to try again | `pick`, `again`, `stop` |
-| `holds` | The keeper has the only copy of the new key. It waits without end | `again`, or `drop` after reading what is lost |
-| `alone` | The app started again, and a keeper of before is still busy | `drop`, which ends it |
-| `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless it needs something that has to be typed | `clear`, `leave` |
+| `holds` | The keeper has the only copy of the new key. It waits without end, and agents that work directly there wait for it | `again`, or `drop` after reading what is lost |
+| `alone` | The app started again, and a keeper of before is still busy. Agents that work directly there wait for it | `drop`, which ends it |
+| `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless something has to be typed: then it waits, and `needs` says what | `clear`, `leave` |
 | `revokes` | The new key is ready and both work. This waits for days if need be | `revoke` with the old key exactly as it was shown, or `keep` |
 | `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps the last 200 | `forget` |
 
@@ -819,9 +819,13 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 
 **What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it.
 
-**Where agents may work directly** the password is needed at each start of a keeper, and no agent works directly meanwhile. A question holds that up for 10 minutes. After that the keeper is let go, and an answer starts a new one, with the password. One with the only copy stays, but agents can work again.
+**Where agents may work directly** no keeper starts without the password, and no agent works directly as long as one lives. One yes can take two keepers, the first to clear up and the next to do the task, and the password that came with it counts for both.
 
-**After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It never revokes the old key: that takes a new yes. An update waits as long as a keeper is at work.
+- **A question** holds agents up for 10 minutes. After that the keeper is let go, and once it is gone they go on. An answer starts a new one, with the password.
+- **A keeper with the only copy stays, and agents wait as long as it does.** A person sees that in `shuts`, with `holds` and `alone`, and can act: try again, or end it after reading what is lost.
+- **What the app has:** it forgets the sign-in and what was typed when the last keeper of that yes has them. The keeper holds on to the key that may make keys, because without it the new key cannot be revoked if it has to go.
+
+**After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It starts like any other: where agents may work directly, not by itself but after the password. It never revokes the old key: that takes a new yes. An update waits as long as a keeper is at work.
 
 ## Shared files
 

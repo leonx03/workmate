@@ -1874,6 +1874,10 @@ type KeyChange struct {
 	Name  string      `json:"name,omitempty"`  // its name there and in the vault, while something may be left
 	Loses string      `json:"loses,omitempty"` // what is lost if a person throws the new key away, or ends the keeper
 
+	// Shuts says, while the new key is not safe yet, that agents wait for that. It is empty where
+	// none may work directly.
+	Shuts string `json:"shuts,omitempty"`
+
 	// Needs is what the next yes needs and what is not there: a vault, or what only the window
 	// of that computer takes.
 	Needs   []string `json:"needs,omitempty"`
