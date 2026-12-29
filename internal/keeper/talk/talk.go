@@ -159,6 +159,7 @@ const (
 	NoKeyFits      Reason = "no key fits"
 	KeyLost        Reason = "the new key was made, but it did not arrive"
 	NewKeyFails    Reason = "the new key does not work"
+	OtherRights    Reason = "nobody saw that the new key has exactly the rights of the old one"
 	OldKeyChanged  Reason = "the service gave the old key another value, so the value from before may not work any more"
 	OldKeyGone     Reason = "the service does not have the old key any more"
 	OldKeyStays    Reason = "the old key is still there"

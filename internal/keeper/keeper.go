@@ -45,11 +45,20 @@ var (
 	ErrAway = errors.New("out of reach")
 )
 
+// Two more, only for Make.
+var (
+	// errNotMade: it surely made no key. What else went wrong is wrapped with it.
+	errNotMade = errors.New("no key was made")
+	// errRights: it made a key, and that has other rights than the old one, or nobody can tell.
+	errRights = errors.New("the rights of the new key are not those of the old one")
+)
+
 // A Service makes and revokes keys, with a manager key.
 type Service interface {
 	// List gives all keys, or an error: never a part of them.
 	List(ctx context.Context, manager talk.Secret) ([]talk.Key, error)
-	// Make makes one key with this name and the rights of the old one. It asks once.
+	// Make makes one key with this name and exactly the rights of the old one. It asks once, and
+	// gives no value of a key with other rights: that key has to go.
 	Make(ctx context.Context, manager talk.Secret, name string, old talk.Key) (number string, value talk.Secret, err error)
 	// Try does a request that changes nothing.
 	Try(ctx context.Context, key talk.Secret) error
@@ -63,8 +72,8 @@ type Card struct {
 	Open func(*http.Client) Service
 }
 
-// cards is filled by the files of the cards, as kinds is by those of the vaults.
-var cards = map[string]Card{}
+// cards has those that come with Workmate, see cards.go. No other counts.
+var cards = shipped()
 
 // How long things may take. Only the tests change them.
 var (

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -53,6 +54,11 @@ func TestMain(m *testing.M) {
 		os.Exit(9)
 	}
 	trust(cert)
+	if to := os.Getenv("KEEPER_DIAL"); to != "" { // the real names of services lead to this computer
+		dial = func(d *net.Dialer, ctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, network, to)
+		}
+	}
 	pause, retry, patience, writing = 5*time.Millisecond, 30*time.Millisecond, 20*time.Second, 20*time.Second
 	if os.Getenv("KEEPER_LATER") != "" {
 		behind = 0
@@ -1640,7 +1646,7 @@ func TestClean(t *testing.T) {
 			t.Errorf("%q still has %q", text, got)
 		}
 	}
-	for _, text := range []string{"", "shop", "Made-Up", "made up shop 7f3a", "2026-12-29T10:11:12Z", "ed17574386854bf78a67040be0a770b0", "ключ 鍵 100%", newName(), "--"} {
+	for _, text := range []string{"", "shop", "Made-Up", "made up shop 7f3a", "2026-12-29T10:11:12Z", "ed17574386854bf78a67040be0a770b0", "ключ 鍵 100%", newName(), stand(key), "--"} {
 		if got := k.clean(text); got != text {
 			t.Errorf("%q became %q", text, got)
 		}

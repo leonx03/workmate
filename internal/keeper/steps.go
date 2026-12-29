@@ -261,11 +261,12 @@ func (k *keeper) findOld() talk.Reason {
 	}
 }
 
-// matching gives the key with this number, or else all with this name.
+// matching gives the key with this number, or else all with this name. Of a service whose
+// numbers do not leave the keeper it can also be the one that the service itself shows.
 func matching(keys []talk.Key, which string) []talk.Key {
 	var named []talk.Key
 	for _, key := range keys {
-		if key.Number == which {
+		if key.Number == which || key.Number == stand(which) {
 			return []talk.Key{key}
 		}
 		if key.Name == which {
@@ -337,13 +338,17 @@ func (k *keeper) makeNew() talk.Reason {
 			k.left = true
 			return talk.OldKeyChanged
 		}
-		surely := errors.Is(err, ErrRefuses) || errors.Is(err, ErrTooMany)
+		surely := errors.Is(err, ErrRefuses) || errors.Is(err, ErrTooMany) || errors.Is(err, errNotMade)
 		there, lookErr := k.lookForNew()
 		switch {
-		case there:
-			// Nobody can get to know it any more, so it goes. The old one was not touched.
+		case there || k.made != "":
+			// Nobody can get to know it any more, or nobody may, so it goes. The old one was not
+			// touched.
 			if k.revokeNew() != nil {
 				k.left = true
+			}
+			if errors.Is(err, errRights) {
+				return talk.OtherRights
 			}
 			return talk.KeyLost
 		case lookErr != nil || !surely:
@@ -791,6 +796,8 @@ func away(err error) bool {
 
 func serviceReason(err error) talk.Reason {
 	switch {
+	case errors.Is(err, errRights):
+		return talk.OtherRights
 	case errors.Is(err, ErrRefuses):
 		return talk.ServiceRefuses
 	case errors.Is(err, ErrTooMany):
