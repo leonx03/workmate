@@ -51,6 +51,9 @@ func rebase(from, to string, x tied) tied {
 		for i := range o.Files {
 			o.Files[i].Path = at(o.Files[i].Path)
 		}
+		if o.Release != nil { // the list is only somewhere else: it is proved again there
+			o.Release = &ready.File{Path: at(o.Release.Path), Sum: o.Release.Sum}
+		}
 		x.Offer = &o
 	}
 	return x
