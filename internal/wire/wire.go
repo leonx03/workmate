@@ -863,7 +863,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -1466,6 +1466,8 @@ type Hello struct {
 	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
 
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
+
+	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -1972,6 +1974,54 @@ func OpenKeyChanges(t interface {
 
 // ChangeKey is the kind of Command with a word of a person about a key change: Key.
 const ChangeKey = "key change"
+
+// LookPrivate is the kind of Command after which an app asks which of its private threads are over,
+// with PrivateHere. It names none itself, and only an app with Hello.Private gets it.
+const LookPrivate = "look private"
+
+// What an app tells about a private thread goes by requests of its own. They say "thread", so that
+// one of these is never taken for a request about an ordinary session, or the other way around.
+
+// PrivateSteps are finished steps for the store of private threads.
+type PrivateSteps struct {
+	Thread string  `json:"thread"`
+	Steps  []Event `json:"steps"`
+}
+
+// PrivateOver asks to delete what the server has of a thread. The answer is a PrivateDone. With
+// Last the app has cleared up all of its own, and the server forgets the ID too.
+type PrivateOver struct {
+	Thread string `json:"thread"`
+	Last   bool   `json:"last,omitempty"`
+}
+
+// PrivateDone says whether all is gone. If not, the server goes on with it, and the app asks again.
+type PrivateDone struct {
+	Done bool `json:"done"`
+}
+
+// PrivateHere names the threads that an app still has something of. The answer is a PrivateHere with
+// those that are over.
+type PrivateHere struct {
+	Threads []string `json:"threads"`
+}
+
+// PrivateUses asks whether an ordinary session on that computer uses an account, or is about to.
+type PrivateUses struct {
+	Account string `json:"account"`
+}
+
+// PrivateUsed is the answer to that.
+type PrivateUsed struct {
+	Used bool `json:"used"`
+}
+
+// The step for which an update waits as long as a private thread is at work or is being cleared up.
+// It is the same for one and for more, and says nothing else.
+const (
+	PrivateStepID   = StepTidying + "-private"
+	PrivateStepText = "finish a private thread. The update waits until that rests, or a person stops it"
+)
 
 // What a thread can ask about a key change, as the Do of a SupervisorAsk. An older server
 // does not know them, and refuses.

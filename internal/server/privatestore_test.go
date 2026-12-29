@@ -1,0 +1,349 @@
+package server
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+var withPrivates = wire.Hello{Run: "r1", Pauses: true, Private: true, Accounts: []wire.Account{{ID: "a", Name: "a", Kind: "own"}, {ID: "b", Name: "b", Kind: "own"}}}
+
+// privateNet has a computer "pc" with a private thread, and an ordinary session on it.
+func privateNet(t *testing.T) (n *net, pc string, id store.PrivateID, line *bufio.Reader) {
+	n = newNet(t)
+	n.join("phone", "")
+	pc = n.join("pc", "key")
+	line, _ = n.connect("pc", "key", withPrivates)
+	return n, pc, n.private(pc), line
+}
+
+func (n *net) private(pc string) store.PrivateID {
+	n.t.Helper()
+	n.until("the computer is on", func() bool { return n.srv.linkOf(pc) != nil })
+	x, err := n.srv.NewPrivate(store.PrivateAbout{Title: "zebratitle", Computer: pc, Account: "a", Model: "zebramodel"})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return x.ID
+}
+
+func (n *net) tells(peer, key, what string, body any) (int, string) {
+	n.t.Helper()
+	resp := n.request(n.t.Context(), peer, key, "POST", "/api/app/private/"+what, body)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, strings.TrimSpace(string(b))
+}
+
+func saidThere(id string, n int64) wire.PrivateSteps {
+	return wire.PrivateSteps{Thread: id, Steps: []wire.Event{{Kind: wire.Text, Text: fmt.Sprint("zebraword ", n), Src: "s", N: n}}}
+}
+
+func (n *net) privateSteps(id store.PrivateID) []store.PrivateEvent {
+	n.t.Helper()
+	st, err := n.srv.privates.open(false)
+	if err != nil || st == nil {
+		n.t.Fatal(err)
+	}
+	evs, err := st.Events(id, 0, 0, 100)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return evs
+}
+
+func TestOnlyItsComputerTellsOfAPrivateThread(t *testing.T) {
+	n, pc, id, _ := privateNet(t)
+	n.join("other", "key2")
+	n.connect("other", "key2", withPrivates)
+	ordinary, _, err := n.srv.store.Create(wire.Session{Title: "x", Computer: pc, Folder: "f", Account: "a"}, "hello", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, text := n.tells("pc", "key", "steps", saidThere(id.String(), 1)); code != http.StatusNoContent {
+		t.Fatalf("its own computer: %d %s", code, text)
+	}
+	if code, _ := n.tells("pc", "key", "steps", saidThere(id.String(), 1)); code != http.StatusNoContent || len(n.privateSteps(id)) != 1 {
+		t.Errorf("the same step once more: %d, and there are %d", code, len(n.privateSteps(id)))
+	}
+
+	// Who may not know of it hears the same as for an ID that was never given.
+	never, text := n.tells("pc", "key", "steps", saidThere(store.NewID(), 1))
+	if never != http.StatusNotFound {
+		t.Errorf("an ID that nobody gave: %d %s", never, text)
+	}
+	for _, what := range []string{"steps", "over"} {
+		body := func(s string) any {
+			if what == "over" {
+				return wire.PrivateOver{Thread: s}
+			}
+			return saidThere(s, 2)
+		}
+		for who, try := range map[string][3]string{"another computer": {"other", "key2", id.String()}, "an ordinary session": {"pc", "key", ordinary}, "no ID": {"pc", "key", "../x"}, "nothing": {"pc", "key", ""}} {
+			if code, got := n.tells(try[0], try[1], what, body(try[2])); code != never || got != text {
+				t.Errorf("%s, %s: %d %s", what, who, code, got)
+			}
+		}
+		if code, _ := n.tells("phone", "", what, body(id.String())); code != http.StatusForbidden && code != http.StatusUnauthorized {
+			t.Errorf("%s, a device of a person: %d", what, code)
+		}
+		if code, _ := n.tells("pc", "wrong", what, body(id.String())); code < 400 {
+			t.Errorf("%s, a wrong key: %d", what, code)
+		}
+		if code, _ := n.tells("pc", "key", what, map[string]any{"thread": id.String(), "session": ordinary}); code != http.StatusBadRequest {
+			t.Errorf("%s, a request that names both: %d", what, code)
+		}
+	}
+	if code, got := n.tells("other", "key2", "here", wire.PrivateHere{Threads: []string{id.String(), ordinary}}); code != 200 || got != `{"threads":[]}` {
+		t.Errorf("another computer asks which are over: %d %s", code, got)
+	}
+
+	// The ordinary requests do not know it, and nothing of it is among the sessions.
+	if n.do("pc", "key", "POST", "/api/app/events", []wire.Posted{{Session: id.String(), Event: wire.Event{Kind: wire.Text, Text: "zebra", Src: "s", N: 9}}}); len(n.srv.store.List()) != 1 || len(n.privateSteps(id)) != 1 {
+		t.Error("an ordinary step came in a private thread, or made a session")
+	}
+	for _, path := range []string{"/api/sessions/" + id.String() + "/events", "/api/sessions/" + id.String() + "/diagnostics", "/api/diagnostics"} {
+		resp := n.request(t.Context(), "phone", "", "GET", path, nil)
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.Body.Close(); strings.Contains(string(b), "zebra") || strings.Contains(string(b), id.String()) {
+			t.Errorf("%s has something of it", path)
+		}
+	}
+
+	// A step of a newer app has a field that this server does not know.
+	newer := map[string]any{"thread": id.String(), "steps": []any{map[string]any{"kind": wire.Text, "text": "newer", "src": "s", "n": 3, "later": true}}}
+	if code, _ := n.tells("pc", "key", "steps", newer); code != http.StatusNoContent || len(n.privateSteps(id)) != 2 {
+		t.Errorf("a step of a newer app: %d", code)
+	}
+
+	// Kinds of steps that only people, or an ordinary session, have.
+	for _, kind := range []string{wire.User, wire.Delta, wire.Branch, "fault", ""} {
+		q := saidThere(id.String(), 5)
+		q.Steps[0].Kind = kind
+		if code, _ := n.tells("pc", "key", "steps", q); code != http.StatusNoContent || len(n.privateSteps(id)) != 2 {
+			t.Errorf("a step %q: %d, and there are %d", kind, code, len(n.privateSteps(id)))
+		}
+	}
+}
+
+func TestAPrivateThreadGoesAtTheServer(t *testing.T) {
+	n, pc, id, line := privateNet(t)
+	n.tells("pc", "key", "steps", saidThere(id.String(), 1))
+	if n.srv.Empty() {
+		t.Error("it says that nothing would be lost")
+	}
+	done := `{"done":true}`
+	for i := range 2 {
+		if code, got := n.tells("pc", "key", "over", wire.PrivateOver{Thread: id.String()}); code != 200 || got != done {
+			t.Errorf("time %d: %d %s", i+1, code, got)
+		}
+	}
+	if code, _ := n.tells("pc", "key", "steps", saidThere(id.String(), 2)); code != http.StatusGone {
+		t.Errorf("a step after its end: %d", code)
+	}
+	if code, got := n.tells("pc", "key", "here", wire.PrivateHere{Threads: []string{id.String()}}); code != 200 || !strings.Contains(got, id.String()) {
+		t.Errorf("is it over: %d %s", code, got)
+	}
+	if !n.srv.Empty() || store.PrivateThere(n.srv.privates.dir, filepath.Join(n.srv.privates.dir, privateKeys)) {
+		t.Error("something of it stays")
+	}
+	n.tells("pc", "key", "over", wire.PrivateOver{Thread: id.String(), Last: true})
+	if len(n.srv.privates.book.Of()) != 0 {
+		t.Error("its ID stays in the book")
+	}
+
+	// A person deletes one: the app hears that it has to look, without which one.
+	id = n.private(pc)
+	if err := n.srv.EndPrivate(id); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if c := command(t, line); c.Type == wire.LookPrivate {
+			if b, _ := json.Marshal(c); strings.Contains(string(b), id.String()) {
+				t.Errorf("the command is %s", b)
+			}
+			break
+		}
+	}
+	n.until("it is deleted", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+	if err := n.srv.EndPrivate(store.PrivateID{}); !errors.Is(err, store.ErrUnknown) {
+		t.Errorf("one that is not there: %v", err)
+	}
+}
+
+// What a server that crashed did not delete goes at its next start, and what the disk held on to
+// goes later. Until then nobody hears that it is gone.
+func TestDeletingAPrivateThreadGoesOn(t *testing.T) {
+	was := clearAgain
+	clearAgain = 1
+	defer func() { clearAgain = was }()
+	dir := t.TempDir()
+	open := func() *Server {
+		s, err := New(Options{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	st, err := s.privates.open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _, err := st.Create(store.PrivateAbout{Title: "zebra", Computer: "pc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.privates.book.Put(x.ID, privateGoes) // and there it crashed
+	s.Close()
+	s = open()
+	n := &net{t: t, srv: s}
+	n.until("it is deleted", func() bool { return s.privates.book.Is(x.ID) == privateGone })
+	if !s.Empty() {
+		t.Error("something stays")
+	}
+	s.Close()
+
+	// The folder cannot be opened: the rest of the server works, and it counts as something.
+	keys := filepath.Join(dir, privateDir, privateKeys)
+	if err := errors.Join(os.RemoveAll(filepath.Join(dir, privateDir)), os.MkdirAll(filepath.Dir(keys), 0o700), os.WriteFile(keys, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	if s.Empty() {
+		t.Error("it says that nothing would be lost, and nobody knows")
+	}
+	if s.privates.book.Put(x.ID, privateGoes); s.privates.clear(x.ID) {
+		t.Error("it says that a thread is deleted that nobody can look for")
+	}
+}
+
+func TestWhatGoesWithAPrivateThread(t *testing.T) {
+	n, pc, id, _ := privateNet(t)
+	is := func(what, word string) {
+		t.Helper()
+		n.until(what, func() bool { return n.srv.privates.book.Is(id) == word })
+	}
+	accounts := func(ids ...string) {
+		list := []wire.Account{}
+		for _, x := range ids {
+			list = append(list, wire.Account{ID: x, Name: x, Kind: "own"})
+		}
+		n.do("pc", "key", "POST", "/api/app/accounts", list)
+	}
+	accounts("a")
+	accounts()
+	if n.srv.privates.book.Is(id) != "" {
+		t.Error("it is over because another account went, or an app did not say which there are")
+	}
+	accounts("b")
+	is("its account went", privateGone)
+
+	id = n.private(pc)
+	hello := withPrivates
+	hello.Accounts = hello.Accounts[1:]
+	n.connect("pc", "key", hello)
+	is("its account went while the app was off", privateGone)
+
+	id = n.private(pc)
+	other := n.join("other", "key2")
+	if err := n.srv.Remove(other); err != nil || n.srv.privates.book.Is(id) != "" {
+		t.Errorf("another computer goes: %v", err)
+	}
+	if err := n.srv.Remove(pc); err != nil {
+		t.Fatal(err)
+	}
+	is("its computer was removed", privateGone)
+	if !n.srv.Empty() {
+		t.Error("something stays")
+	}
+}
+
+func TestAnOlderAppGetsNothingPrivate(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true})
+	n.until("the computer is on", func() bool { return n.srv.linkOf(pc) != nil })
+	if _, err := n.srv.NewPrivate(store.PrivateAbout{Computer: pc}); !errors.Is(err, errPrivateApp) {
+		t.Errorf("a thread for it: %v", err)
+	}
+	if _, err := n.srv.NewPrivate(store.PrivateAbout{Computer: "nobody"}); !errors.Is(err, errPrivateApp) {
+		t.Errorf("a thread for nobody: %v", err)
+	}
+	if _, err := os.Stat(n.srv.privates.dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("there is a folder for private threads")
+	}
+	resp := n.request(t.Context(), "pc", "key", "GET", "/api/me", nil)
+	defer resp.Body.Close()
+	if b, _ := io.ReadAll(resp.Body); !strings.Contains(string(b), `"private":true`) {
+		t.Errorf("it does not say that it knows them: %s", b)
+	}
+}
+
+func TestWhoUsesAModelServer(t *testing.T) {
+	n, pc, _, _ := privateNet(t)
+	uses := func(peer, key, account string, want bool) {
+		t.Helper()
+		if _, got := n.tells(peer, key, "uses", wire.PrivateUses{Account: account}); got != fmt.Sprintf(`{"used":%v}`, want) {
+			t.Errorf("%s, account %s: %s", peer, account, got)
+		}
+	}
+	uses("pc", "key", "a", false) // the private thread does not count
+	x, _, err := n.srv.store.Create(wire.Session{Title: "x", Computer: pc, Folder: "f", Account: "a"}, "do", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses("pc", "key", "a", true) // its message waits
+	uses("pc", "key", "b", false)
+	n.join("other", "key2")
+	uses("other", "key2", "a", false)
+	n.finish(x, "done")
+	n.until("it rests", func() bool { return !busy(n.session(x)) && len(n.srv.store.Pending(x)) == 0 })
+	uses("pc", "key", "a", false)
+}
+
+// What the server keeps of an update, and what it writes anywhere else, says at most that one
+// private thread is at work.
+func TestAnUpdateSaysNothingOfAPrivateThread(t *testing.T) {
+	n, pc, id, _ := privateNet(t)
+	n.tells("pc", "key", "steps", saidThere(id.String(), 1))
+	n.sets(update{ID: "u", Computer: pc, Run: "r1", Phase: wire.UpdateGathering})
+	q := wire.Paused{ID: "u", Run: "r1", Phase: wire.UpdateGathering, Ended: map[string][]string{id.String(): {"zebraended"}}, Steps: []wire.Step{
+		{ID: "zebrastep", Session: id.String(), Kind: wire.StepRuns, Text: "zebracommand"},
+		{ID: wire.PrivateStepID, Session: "zebra", Kind: wire.StepRuns, Text: "zebracommand", Why: "zebrawhy"},
+		{ID: "own", Session: "s", Kind: wire.StepRuns, Text: "npm test"}}}
+	if code, text := n.asks("/api/app/pause", q); code != 200 {
+		t.Fatalf("%d %s", code, text)
+	}
+	b, _ := json.Marshal(n.srv.updates.get())
+	if s := string(b); strings.Contains(s, "zebra") || strings.Contains(s, id.String()) || strings.Count(s, wire.PrivateStepText) != 2 || !strings.Contains(s, "npm test") {
+		t.Errorf("the update is %s", s)
+	}
+	filepath.WalkDir(n.srv.opt.Dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != "lock" {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Error(err)
+			}
+			if strings.Contains(string(b), "zebra") {
+				t.Errorf("%s has something of it", d.Name())
+			}
+			if strings.Contains(string(b), id.String()) {
+				t.Errorf("%s has its ID", d.Name())
+			}
+		}
+		return nil
+	})
+}

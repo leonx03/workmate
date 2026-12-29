@@ -583,6 +583,7 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 	if phase == wire.UpdateParked && len(far) == 0 {
 		phase = wire.UpdateReady
 	}
+	s.privates.leaveOut(&q)
 	ok := false
 	was := s.updates.get()
 	x, _ := s.updates.change(q.ID, func(x *update) {
