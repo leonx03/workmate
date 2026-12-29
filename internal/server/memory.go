@@ -515,10 +515,8 @@ func (r *remembered) hold(x unkept) {
 
 func (r *remembered) answer(ask, ev wire.Event) {
 	// Which question it is about.
-	title := strings.TrimSpace(ask.Tool + " " + clip(ask.Text, maxUsed))
-	if r.own && !r.me.Own && ask.Tool != mergeTool {
-		title = staysPrivate(ask.Tool)
-	}
+	heard := heardAs(r.me, ask, r.own)
+	title := strings.TrimSpace(heard.Tool + " " + clip(heard.Text, maxUsed))
 	if _, _, is := backAnswer(ask, ev); !is {
 		return
 	}

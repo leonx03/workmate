@@ -2,10 +2,10 @@
 // the only part of Workmate that has the key: not the model, the app, the server or the page.
 //
 // The order of the steps is in steps.go, and no order from outside changes it. The keeper
-// connects only to the site of a card, see reach.go. It writes nothing to disk and has no
-// log. What it says is in the package talk: a step, a fixed reason, and the names, dates and
-// numbers of keys. An error of a service or a vault can have a key in it, so none is ever
-// passed on: it only decides which reason is given.
+// connects only to the site of the card and to the one of the vault, see reach.go. It writes
+// nothing to disk and has no log. What it says is in the package talk: a step, a fixed
+// reason, and the names, dates and numbers of keys. An error of a service or a vault can
+// have a key in it, so none is ever passed on: it only decides which reason is given.
 //
 // While it has the only copy of a new key it does not end, also not if the app is gone.
 package keeper
@@ -40,19 +40,6 @@ var (
 	ErrAway = errors.New("out of reach")
 )
 
-// A Vault is a password manager. The keeper asks it only for items that it made itself, and
-// for the ones that the task names.
-type Vault interface {
-	// Store makes a new item, also if there is one with that name, and gives what Read takes.
-	Store(ctx context.Context, name string, value talk.Secret) (item string, err error)
-	// Find gives all items with exactly this name that are not archived.
-	Find(ctx context.Context, name string) (items []string, err error)
-	Read(ctx context.Context, item string) (talk.Secret, error)
-	Archive(ctx context.Context, item string) error
-	// Remove takes away a made-up value, for good.
-	Remove(ctx context.Context, item string) error
-}
-
 // A Service makes and revokes keys, with a manager key.
 type Service interface {
 	// List gives all keys, or an error: never a part of them.
@@ -71,11 +58,8 @@ type Card struct {
 	Open func(*http.Client) Service
 }
 
-// These are filled by the files of the vaults and the cards.
-var (
-	vaults = map[string]func(ctx context.Context, name string, token talk.Secret) (Vault, error){}
-	cards  = map[string]Card{}
-)
+// cards is filled by the files of the cards, as kinds is by those of the vaults.
+var cards = map[string]Card{}
 
 // How long things may take. Only the tests change them.
 var (
@@ -88,12 +72,14 @@ var (
 )
 
 // Main is the whole program. It takes no arguments, because others can see those. The app
-// starts it without GOTRACEBACK, because that can make the system keep its memory.
+// starts it without GOTRACEBACK, because that can make the system keep its memory, and
+// without the variable with which the library of a vault would print.
 func Main(args []string, in io.Reader, out io.Writer) int {
 	log.SetOutput(io.Discard) // the network library has a log
-	if len(args) > 0 || os.Getenv("GOTRACEBACK") != "" || noCrashReport() != nil {
+	if len(args) > 0 || os.Getenv("GOTRACEBACK") != "" || os.Getenv("EXTISM_ENABLE_WASI_OUTPUT") != "" || noCrashReport() != nil {
 		return 1
 	}
+	lend(nil)
 	// It ends by itself, and an app that is gone may not end it halfway.
 	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
 	k := &keeper{out: out, in: orders(in)}
@@ -134,6 +120,7 @@ type keeper struct {
 	asked   []laid.Ask
 
 	task    talk.Task
+	open    func(context.Context) (Vault, error)
 	vault   Vault
 	service Service
 	secrets []talk.Secret // all that it had, to look for in what it says
@@ -168,7 +155,8 @@ func (k *keeper) take(t talk.Task) bool {
 	card, known := cards[t.Card]
 	one := func(s talk.Source) bool { return (s.Item == "") != s.Typed.IsZero() }
 	manager := one(t.Manager) && !card.Hand || t.Manager.IsZero() && card.Hand
-	ok := vaults[t.Vault.Kind] != nil && !t.Vault.Token.IsZero()
+	kind, ok := kinds[t.Vault.Kind]
+	ok = ok && !t.Vault.Token.IsZero()
 	switch t.Do {
 	case talk.Try:
 		ok = ok && t.Card == "" && t.Manager.IsZero()
@@ -193,6 +181,15 @@ func (k *keeper) take(t talk.Task) bool {
 	if !ok {
 		return false
 	}
+	site, err := kind.Site(t.Vault.Token)
+	if err != nil {
+		return false
+	}
+	client, err := reach(site)
+	if err != nil {
+		return false
+	}
+	k.open = func(ctx context.Context) (Vault, error) { return kind.Open(ctx, client, t.Vault) }
 	if known {
 		client, err := reach(card.Site)
 		if err != nil {

@@ -862,12 +862,15 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if same {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
-	// That a private session goes to an outside model is a yes like any other. The app looks
-	// itself whether its window may give one now.
+	// That a private session goes to an outside model is a yes like any other. A window gives
+	// none while a session uses the desktop that it is on.
 	forNext := func() (*wire.Account, bool, error) {
 		acc, auto, err := s.forNext(l, sum, q.Account, q.Model, q.Share)
 		if err == nil && sum.Own && acc.Kind != wire.Own && !c.mayApprove && (!c.isComputer || c.id != sum.Computer) {
 			return nil, false, refusal{http.StatusForbidden, "a computer that runs agents cannot let a private session go to an outside model; use a phone or that computer's Workmate window"}
+		}
+		if err == nil && sum.Own && acc.Kind != wire.Own && c.isComputer && s.desks.usedOn(c.id) {
+			return nil, false, refusal{http.StatusForbidden, "a session uses this computer now and could press this itself; confirm it on another device"}
 		}
 		return acc, auto, err
 	}

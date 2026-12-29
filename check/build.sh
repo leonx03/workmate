@@ -52,18 +52,44 @@ pack_page() {
   WORKMATE_TEST_PAGE=packed go test -count=1 -tags "$(cat cmd/workmate/tags)" -overlay "$page/overlay.json" ./web
 }
 
+# Wails looks up the methods of each service that an app hands it. This app hands it none,
+# but one such lookup makes the linker keep every exported method of every type, which is
+# 7 MB. So go sees Wails here as the folder wails, which is only in the overlay: the files of
+# the module as they are, but for one line. With that a service would be an error at the
+# start. Not on Linux, where the library for D-Bus has such a lookup too.
+drop_methods() {
+  go mod download github.com/wailsapp/wails/v3 # it may not be here yet, and this holds it to go.sum
+  from=$(go list -m -f '{{.Dir}}' github.com/wailsapp/wails/v3 | tr '\\' /)
+  file=pkg/application/bindings.go
+  lookup='getMethods(service.Instance())'
+  [ "$(grep -cF "$lookup" "$from/$file")" = 1 ] ||
+    { echo "$file of Wails does not have $lookup once, so look again how to leave it out" >&2; exit 1; }
+  sed "s/$lookup/[]*BoundMethod(nil), fmt.Errorf(\"this app is built without services, see check\/build.sh\")/" "$from/$file" > "$page/bindings.go"
+  {
+    sed 's/}}$/,/' "$page/overlay.json"
+    (cd "$from" && find go.mod go.sum internal pkg -type f ! -path "$file") | sed "s|.*|\"wails/&\": \"$from/&\",|"
+    echo "\"wails/$file\": \"$page/bindings.go\"}}"
+  } > "$page/all.json"
+  mv "$page/all.json" "$page/overlay.json"
+  cp go.sum "$page/go.sum"
+  { cat go.mod; echo; echo 'replace github.com/wailsapp/wails/v3 => ./wails'; } > "$page/go.mod"
+}
+
 case ${1:-} in
 windows)
   mkdir -p "$out"
   pack_page
+  drop_methods
   go generate ./cmd/workmate
-  CGO_ENABLED=0 go build -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
+  CGO_ENABLED=0 go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
   right_app "$out/workmate.exe" "$out/workmate-release.exe"
   below "$out/workmate-admin.exe" 8000000
+  ! grep -aqF 'reflect.Value.Method' "$out/workmate.exe" ||
+    { echo "$out/workmate.exe looks up methods by reflection, which costs 7 MB: see drop_methods" >&2; exit 1; }
   ;;
 linux)
   mkdir -p "$out"

@@ -546,3 +546,76 @@ func TestNoUpdateAsAdministrator(t *testing.T) {
 		t.Error("it ran")
 	}
 }
+
+// A command as administrator works directly on this computer, also for a session in the
+// sandbox. So it waits while a vault is in use, and none is used while it runs.
+func TestAdminAndAVaultKeepApart(t *testing.T) {
+	a, m := withAdmin(t)
+	dir := withVaults(t, a)
+	mode(t, a, wire.ModeAsk)
+	for _, id := range []string{"boxed", "direct"} {
+		if err := a.SetAdmin(turn("on", id), "pc", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := filepath.Join(dir, "wait")
+	os.WriteFile(wait, nil, 0o600)
+	added := make(chan string, 1)
+	go func() {
+		_, text := addVault(a, goodToken, vaultWord)
+		added <- text
+	}()
+	eventually(t, "it is tried", func() bool { return vaultsIn(t, a).Busy == "trying" })
+	ask := func(session string) chan agent.Reply {
+		end := make(chan agent.Reply, 1)
+		go func() { end <- asAdmin(a, session, "echo x") }()
+		eventually(t, "it waits", func() bool {
+			a.admins.mu.Lock()
+			defer a.admins.mu.Unlock()
+			return len(a.admins.runs[session]) == 1
+		})
+		return end
+	}
+	boxed, direct := ask("boxed"), ask("direct")
+	time.Sleep(200 * time.Millisecond)
+	if ran, _, _ := m.counts(); ran != 0 {
+		t.Errorf("%d ran while a vault was in use", ran)
+	}
+	a.SetAdmin(turn("off", "direct"), "pc", true)
+	if r := <-direct; r.OK || r.Text != errAdminOff.Error() {
+		t.Errorf("switched off while it waited: %+v", r)
+	}
+	// What the account may counts again after the wait.
+	a.works.change("boxed", func(w *work) { w.Account = "o" })
+	os.Remove(wait)
+	if text := <-added; text != "" {
+		t.Fatal(text)
+	}
+	if r := <-boxed; r.OK {
+		t.Errorf("it may not any more: %+v", r)
+	}
+	a.works.change("boxed", func(w *work) { w.Account = "c" })
+	if ran, _, _ := m.counts(); ran != 0 {
+		t.Errorf("%d ran", ran)
+	}
+	id := a.Config().Vaults[0].ID
+	if r := asAdmin(a, "boxed", "echo x"); !r.OK {
+		t.Errorf("%+v", r)
+	}
+	if err := a.TryVault(id, vaultWord); err != nil {
+		t.Errorf("after a command: %v", err)
+	}
+	m.mu.Lock()
+	m.waits = true
+	m.mu.Unlock()
+	end := ask("boxed")
+	eventually(t, "it runs", func() bool { ran, _, _ := m.counts(); return ran == 2 })
+	if err := a.TryVault(id, vaultWord); err != errAtWork {
+		t.Errorf("while a command runs: %v", err)
+	}
+	a.interrupt("boxed")
+	<-end
+	if err := a.TryVault(id, vaultWord); err != errAtWork {
+		t.Errorf("just after a stop, when the helper can still be ending it: %v", err)
+	}
+}

@@ -320,7 +320,24 @@ func (s *Server) appFiles(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	_, may := s.reach(sum, l)
-	reply(w, slices.DeleteFunc(s.files.all(), func(x wire.File) bool { return !may(x.Folder) }))
+	list := slices.DeleteFunc(s.files.all(), func(x wire.File) bool { return !may(x.Folder) })
+	for i, x := range list {
+		list[i].Name = s.nameFor(sum, l, x)
+	}
+	reply(w, list)
+}
+
+// nameFor is the name of a shared file for the model of a session. That of a file from a
+// private session is as private as the rest of it: only who may read that session gets it.
+func (s *Server) nameFor(sum wire.Session, l *link, x wire.File) string {
+	if !x.Own || sum.Own {
+		return x.Name
+	}
+	from, err := s.store.Session(x.Session)
+	if err == nil && !from.Own && (from.ID == sum.ID || sum.Role != "" && slices.ContainsFunc(s.reached(sum, l), func(y wire.Session) bool { return y.ID == from.ID })) {
+		return x.Name // a person let that session go on with an outside model
+	}
+	return wire.PrivateName(x.ID)
 }
 
 func (s *Server) appTake(w http.ResponseWriter, r *http.Request, c caller) {
@@ -336,7 +353,10 @@ func (s *Server) appTake(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if x.Own && !sum.Own && r.URL.Query().Get("ok") == "" {
-		http.Error(w, "this file comes from a private session", http.StatusPreconditionRequired)
+		// The app asks the person, who has to know which file it is.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPreconditionRequired)
+		json.NewEncoder(w).Encode(wire.File{ID: x.ID, Name: x.Name})
 		return
 	}
 	s.send(w, x)

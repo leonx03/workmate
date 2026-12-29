@@ -30,6 +30,7 @@ import (
 const (
 	adminEvery = 5 * time.Second // how often to look whether a time is over
 	adminPast  = 100             // switches that are kept
+	adminGone  = 5 * time.Second // after a stop: the helper ends the command a moment later
 )
 
 // Admin is the helper of this computer. A test puts another one in its place.
@@ -692,6 +693,22 @@ func (a *App) runAsAdmin(session string, input json.RawMessage) (string, bool) {
 			delete(x.runs, session)
 		}
 	}()
+	// It works directly on this computer, also for a session in the sandbox. So it waits for a
+	// vault that is in use, and what the session may can have changed meanwhile.
+	leave, err := a.vaults.enter(ctx)
+	if err != nil {
+		return context.Cause(ctx).Error(), false
+	}
+	defer func() {
+		if ctx.Err() != nil {
+			time.AfterFunc(adminGone, leave)
+			return
+		}
+		leave()
+	}()
+	if err := a.mayAdmin(a.judging(session), q.Command, q.Folder); err != nil {
+		return err.Error(), false
+	}
 	what := q.Command + "\nin: " + q.Folder
 	if q.Reason != "" {
 		what += "\nwhy: " + line(q.Reason)

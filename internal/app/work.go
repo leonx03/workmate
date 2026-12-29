@@ -368,6 +368,14 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			halted()
 			return
 		}
+		if c.Place == wire.Direct {
+			passed, err := a.vaults.enter(ctx)
+			if err != nil {
+				halted()
+				return
+			}
+			passed() // from here on aside finds this session by itself
+		}
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.
 		if w := a.works.get(c.Session); w.Folder != "" && (w.Folder != c.Folder || w.Place != c.Place || w.Apart != c.Apart) {

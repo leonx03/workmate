@@ -68,14 +68,13 @@ jobs:
         run: sh check/build.sh linux
         env: {RELEASE: 2000.01.01.2, OUT: "${{ runner.temp }}/release"}
       - name: The keeper of keys
-        # For both systems, and not in bin: nothing starts it yet, so nobody gets it. The
-        # library of a vault still comes in, and may take 13 MB of this.
-        run: |
-          for system in linux windows; do
-            CGO_ENABLED=0 GOOS=$system go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/keeper-$system" ./cmd/workmate-keeper
-            ls -l "$RUNNER_TEMP/keeper-$system"
-            test $(stat -c %s "$RUNNER_TEMP/keeper-$system") -lt 25000000
-          done
+        # For both systems, and not in bin: the app does not carry it. It has a limit of its own.
+        run: sh check/keeper.sh linux windows
+        env: {OUT: "${{ runner.temp }}/keeper"}
+      - name: The keeper, for the release below
+        if: needs.green.outputs.run == ''
+        run: sh check/keeper.sh windows
+        env: {OUT: "${{ runner.temp }}/release"}
       - name: The window starts
         if: needs.green.outputs.run == ''
         # Ubuntu blocks the sandbox of WebKitGTK for programs without an
