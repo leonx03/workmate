@@ -899,7 +899,7 @@ const below = (list, more, state = 'idle') => ({at: 's/s0', both: true, talk: cr
 }});
 const card = (p, n = 0) => p.locator('#log .askq').nth(n), tray = p => p.locator('#tray'), barOf = p => p.locator('.now.below'), taps = (box, name) => box.getByRole('button', {name, exact: true}).click();
 // rests waits until nothing moved for so long that a press counts again.
-const rests = p => p.waitForFunction(() => performance.now() - Math.max(movedAt.log, movedAt.tray) > 520);
+const rests = p => p.waitForFunction(() => performance.now() - Math.max(movedAt.log, movedAt.tray, movedAt.under) > 520);
 const opensTray = async p => { await barOf(p).click(); await tray(p).waitFor(); await rests(p) };
 const wantsSay = async (p, want) => { await p.waitForFunction(() => ses?.below.known); const is = await barOf(p).evaluate(b => b.hidden ? '' : [...b.children].map(e => e.textContent).join(' | ')); if (is !== want) throw new Error(`the bar of what waits says “${is}”, not “${want}”`) };
 // sentAnswers compares what went to the server, to the letter: never something about later, and nothing else.
@@ -969,11 +969,37 @@ const opensReply = async (p, name, half) => { await p.waitForFunction(() => ses?
 const wroteTo = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.to, x.via || 'itself', x.again || x.text].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
 const boxIs = async (p, ...want) => { const is = await rbx(p).evaluate(e => [...e.querySelectorAll('p, .b')].filter(e => e.checkVisibility()).map(e => e.textContent)); if (is.join('\n') !== want.join('\n')) throw new Error(`the box says “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
 const toldAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .told').evaluateAll(l => l.map(e => [e.querySelector('.tl').textContent, ...[...e.querySelectorAll(':scope > p, :scope > .ops > .b')].filter(e => e.checkVisibility()).map(e => e.textContent)].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`it keeps “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const inPlace = (q, what) => async (p, e) => { await calm(p); const ok = await e.evaluate((e, q) => { const r = e.getBoundingClientRect(), l = document.querySelector(q).getBoundingClientRect(); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1 }, q); if (!ok) throw new Error(what) }, inTray = inPlace('#tray', 'it is out of sight in the tray'), inSight1 = inPlace('#under', 'the advice is out of sight');
 const inSight = async (p, what, e) => { const ok = await e.evaluate(e => { const r = e.getBoundingClientRect(), l = $('log').getBoundingClientRect(); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1 }); if (!ok) throw new Error(what + ' is out of sight') };
 const says0 = async (p, want) => { await calm(p); const is = await rbx(p).locator('p.dim').first().textContent(); if (is !== want) throw new Error(`the box says “${is}”, not “${want}”`) };
 const mainText = p => p.locator('.cmp textarea');
 const atWork5 = [heard(['s3']), ...['1', '2', '3', '4', '5'].flatMap(n => tool('l' + n, 'Read', n + '.md', true))];
 const sixth = d => { crew('s1', 's2', 's3', 's4', 's5', 's6')(d); d.state.sessions.find(s => s.id === 's4').title = '<b>Order</b> & [pay](https://example.com)' };
+// ---- A choice that a coordinator left ----
+// Each is as the server gives it. leaving puts them in the conversation, in a turn that a thread began, and
+// before the last words of that turn, as they come. The made-up server takes one answer to each.
+const SMALL = 'The small one, under the picture', PAGE = {file: 'f9', name: 'order-button.html', folder: 'work/clients'};
+const photo = {id: 'c1', question: 'Which order button do we take?', options: ['The large one, at the bottom', SMALL, 'Both'], advice: 2, why: 'It leaves room for the text, and three of the four shops that I looked at do it.', session: 's3', ...PAGE};
+const friday = {id: 'c2', question: 'Go on with the packages on Friday, or first the start page?', options: ['On Friday', 'First the start page'], at: NOW - 20 * MIN}, odd = {id: 'c3', session: 's4',
+  question: '<b>Approve</b> [the push](https://example.com) of `main` & ' + 'a-very-long-word-without-a-place-to-break'.repeat(3) + '?', options: ['<img src=x onerror=alert(1)>', '**Yes**, and ' + long, 'another-long-word-'.repeat(4)], advice: 1, why: '# Not a title\n' + long + ', and ' + long};
+const leaving = (list, more, state = 'idle', text = 'The start page has a new order button. I made three of them, and put them on one page, so you can try each on your phone.') => {
+  const talk = [wrote('m1', 'How is everything?', 3000), begun('m1'), ...tool('p1', 'Read', 'plan.md', true), ...ends('I look at it.', 2900), came('r1', 's3', 2000), begun('r1'), ...tool('p2', 'Read', 'report.md', true), ...list.map(c => ['choice', {...ago1(1950), choice: c}]), ...tool('p3', 'Read', 'plan.md', true), ...ends(text, 1900)];
+  talk.forEach(([kind, e], i) => { if (kind === 'choice') Object.assign(e.choice = {at: NOW - 32 * MIN, ...e.choice}, {seq: i + 1}) });
+  return {at: 's/s0', both: true, talk, data: d => {
+    crew('s1', 's2', 's3', 's4')(d); for (const s of d.state.sessions) if (/^s[1-4]$/.test(s.id)) Object.assign(s, {state: 'idle', prs: []}); d.state.files = [{id: 'f9', folder: 'work/clients', name: 'order-button.html', size: 48211, at: NOW, by: 'desktop'}];
+    const s0 = one(d, 's0'); if (state === 'running') Object.assign(s0, {state, now: doing(6, 'Bash', 'gh pr checks 42', 40)}); d.choices = talk.filter(([kind]) => kind === 'choice').map(([, e]) => ({...e.choice})); s0.choices = d.choices.filter(c => !c.how).map(c => c.session || ''); s0.need = {kind: 'ready', seq: 12}; more?.(d);
+  }};
+};
+const cline = (p, n = 0) => p.locator('#log > .cq').nth(n), pickIn = (box, name) => box.getByRole('button', {name}), under = p => p.locator('#under'), ownIs = async (p, want) => { await calm(p); const is = await p.locator('.about').evaluate(e => e.hidden ? '' : e.children[1].textContent); if (is !== want) throw new Error(`above the box stands “${is}”, not “${want}”`) };
+// clineIs compares the lines in the conversation, and chosenAre the answers that went to the server.
+const clinesAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .cq').evaluateAll(l => l.map(e => [...e.querySelectorAll('.asked > :is(b, p, .to), .file b')].filter(e => e.checkVisibility()).map(e => e.textContent).join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the lines are “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const chosenAre = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.to, x.answers || 'a message', x.text].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const optionsIn = async (box, ...want) => { await box.waitFor(); const is = await box.locator('.opts .b').evaluateAll(l => l.map(b => b.innerText.replace(/\s+/g, ' ').trim())); if (is.join('\n') !== want.join('\n')) throw new Error(`it has the buttons “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const opensChoice = async (p, n = 0) => { await p.waitForFunction(() => ses?.below.left); await rests(p); await cline(p, n).getByRole('button', {name: /^Answer/}).click(); await tray(p).waitFor(); await rests(p) }, OWN = 'Something else…', ADV = SMALL + ' Advice';
+// elsewhere is what the server does when somebody answers on another device, or the coordinator takes it back.
+const elsewhere = (p, id, how, more) => p.evaluate(([id, how, more]) => window.endsChoice(id, how, more), [id, how, more]);
+// noSecret looks through the page and through what this device kept.
+const noSecret = async (p, when) => { await calm(p); const bad = await p.evaluate(() => (document.body.outerHTML + JSON.stringify([...Object.keys(localStorage)].filter(k => k.startsWith('last/')).map(k => localStorage.getItem(k)))).match(/.{50}SECRET.{20}/s)?.[0]); if (bad) throw new Error(`${when} there is still something of it: ${bad}`) };
 // ---- A usage limit ----
 // A turn that ended on one: s3 waits for its account. The number of the last step is that of
 // the wait, as the server has it.
@@ -3461,6 +3487,141 @@ const states = {
     if (on === 'window' && await mainText(p).getAttribute('placeholder') !== 'Message to the coordinator') throw new Error('the other box does not say whose it is');
     await opensReply(p, long); if (await rbx(p).count() !== 1) throw new Error('more than one box is open'); await opensReply(p, PAGE3); await rtext(p).fill('Does the old address go to the new page too?');
   }},
+  // Where a choice stands in the conversation: under the words of its turn, whether that came live or not.
+  'choice-line': {...leaving([photo, friday]), act: async p => {
+    await wantsSay(p, `2 wait for you | ${PAGE3}, ${friday.question} | Answer`); await clinesAre(p, photo.question + ' | Answer', friday.question + ' | Answer');
+    const order = await p.evaluate(() => [...$('log').children].filter(e => e.checkVisibility()).map(e => e.className.split(' ')[0]).slice(-5).join()); if (order !== 'tls,a,cq,cq,turnline') throw new Error('the order is ' + order);
+    if (await p.locator('.now:not(.below)').isVisible()) throw new Error('two bars say that it waits');
+  }},
+  'choice-tray': {...leaving([photo, friday, odd]), act: async (p, on) => {
+    await opensChoice(p); await optionsIn(tray(p).locator('.w').nth(2), 'On Friday', 'First the start page', OWN); await optionsIn(tray(p).locator('.w').nth(0), photo.options[0], ADV, 'Both', OWN);
+    await says(p, '#tray', PAGE3, photo.question, 'order-button.html', 'Page', 'Open the page', 'Why this advice: ' + photo.why, 'The coordinator asks this. An answer gives it no rights.'); if (!await tray(p).locator('.w.hit').evaluate(e => e === document.activeElement && e.textContent.includes('Which order button'))) throw new Error('it does not go to the one that was pressed');
+    if (await tray(p).locator('.b.main').count() !== 2) throw new Error('the advice does not stand out'); await inTray(p, tray(p).locator('.w.hit .main'));
+  }},
+  // What a model wrote is text and nothing else, also where it is very long.
+  'choice-odd': {...leaving([odd], d => { one(d, 's4').title = '<b>Order</b> & [pay](https://example.com)' }), act: async p => {
+    await opensChoice(p); await says(p, '#tray', '<b>Order</b> & [pay](https://example.com)', odd.question, ...odd.options, '# Not a title'); await says(p, '#log', odd.question);
+    if (await p.locator('#tray :is(img, a, strong, em, h1, code), .cq :is(img, a, strong, em, h1, code), .below :is(b b, a, img)').count()) throw new Error('something of its words became more than text');
+  }},
+  // An answer goes once, to the choice that was shown, with the model of the coordinator.
+  'choice-answers': {...leaving([photo, friday]), act: async (p, on) => {
+    await opensChoice(p); const box = tray(p).locator('.w', {hasText: photo.question}); await p.evaluate(() => { window.sendsNow = 'wait' }); await pickIn(box, ADV).click(); await p.waitForFunction(() => window.letGo);
+    if (await box.locator('.opts .b:not(:disabled)').count()) throw new Error('it can be pressed twice'); await p.evaluate(() => { window.sendsNow = ''; letGo() }); await tray(p).getByText('You said: ' + SMALL).waitFor(); await chosenAre(p, 's0 | c1 | ' + SMALL);
+    const q = await p.evaluate(() => wrote[0]); if (q.model !== 'm1' || q.via || q.again || !/^[a-z0-9]{26}$/.test(q.id)) throw new Error('it went as ' + JSON.stringify(q));
+    if (!await tray(p).isVisible()) throw new Error('it folds while another one waits'); await wantsSay(p, `1 waits for you | ${friday.question} | Fold`); await clinesAre(p, `${photo.question} | You said: ${SMALL} | order-button.html`, friday.question + ' | Answer');
+    await rests(p); await pickIn(tray(p), 'On Friday').click(); await tray(p).waitFor({state: 'hidden'}); await wantsSay(p, ''); await chosenAre(p, 's0 | c1 | ' + SMALL, 's0 | c2 | On Friday'); await says(p, '#log .u', PAGE3 + ': ' + SMALL);
+  }},
+  // In their own words: above the message box stands to what, also after the page loads again.
+  'choice-own': {...leaving([photo, friday]), act: async p => {
+    await opensChoice(p); await pickIn(tray(p).locator('.w', {hasText: photo.question}), OWN).click(); await tray(p).waitFor({state: 'hidden'}); await ownIs(p, 'About: ' + photo.question);
+    if (await mainText(p).getAttribute('placeholder') !== 'Your answer' || !await mainText(p).evaluate(e => e === document.activeElement)) throw new Error('the box is not ready for the answer');
+    await p.locator('.about button').click(); await ownIs(p, ''); if (await mainText(p).getAttribute('placeholder') !== 'Message') throw new Error('it still is an answer');
+    await opensChoice(p); await pickIn(tray(p).locator('.w', {hasText: photo.question}), OWN).click(); await mainText(p).fill('The small one, but in blue');
+    await p.evaluate(() => { go(''); }); await calm(p); await p.evaluate(() => go('s/s0')); await p.waitForFunction(() => ses?.below.left); await ownIs(p, 'About: ' + photo.question); if (await mainText(p).inputValue() !== 'The small one, but in blue') throw new Error('the text is gone');
+  }},
+  'choice-own-sent': {...leaving([photo, friday]), act: async p => {
+    await opensChoice(p); await pickIn(tray(p).locator('.w', {hasText: friday.question}), OWN).click(); await mainText(p).fill('Neither, I am away'); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await ownIs(p, ''); await chosenAre(p, 's0 | c2 | Neither, I am away');
+    await clinesAre(p, photo.question + ' | Answer', friday.question + ' | You said: Neither, I am away'); if (await mainText(p).inputValue()) throw new Error('the text is still in the box');
+    await mainText(p).fill('And how is the rest?'); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await p.waitForFunction(() => wrote.length === 2); await chosenAre(p, 's0 | c2 | Neither, I am away', 's0 | a message | And how is the rest?');
+  }},
+  // Somebody was first: with the tray open, with a text half typed, and at the same moment.
+  'choice-elsewhere': {...leaving([photo, friday]), act: async p => {
+    await opensChoice(p); const box = tray(p).locator('.w', {hasText: 'Which order button'}), top = await pickIn(tray(p), 'On Friday').boundingBox(); await elsewhere(p, 'c1', 'answered', {option: 3}); await box.waitFor({state: 'detached'}).catch(() => {}); await says(p, '#tray', 'You said: Both'); await wantsSay(p, `1 waits for you | ${friday.question} | Fold`);
+    if ((await pickIn(tray(p), 'On Friday').boundingBox()).y !== top.y) throw new Error(`what is under a finger moved from ${top.y} to ${(await pickIn(tray(p), 'On Friday').boundingBox()).y}`); await clinesAre(p, `${photo.question} | You said: Both | order-button.html`, friday.question + ' | Answer');
+    await elsewhere(p, 'c2', 'taken', {why: 'the packages are done already'}); await says(p, '#tray', 'The coordinator took this back: the packages are done already'); await wantsSay(p, 'Nothing waits any more |  | Fold'); if (!await tray(p).isVisible()) throw new Error('it folds by itself');
+  }},
+  'choice-late': {...leaving([photo, friday]), act: async p => {
+    await opensChoice(p); await pickIn(tray(p).locator('.w', {hasText: friday.question}), OWN).click(); await mainText(p).fill('Neither'); await elsewhere(p, 'c2', 'answered', {option: 1}); await ownIs(p, 'Does not wait any more: ' + friday.question);
+    await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await p.locator('#note').getByText('Not sent. This was answered already.').waitFor(); if (await mainText(p).inputValue() !== 'Neither') throw new Error('the text is gone'); if (await p.locator('#log .u', {hasText: 'Neither'}).count()) throw new Error('it stands in the conversation');
+    // Pressed here before the page hears that it is over.
+    await opensChoice(p); await p.evaluate(() => { const c = leftNow.find(c => c.id === 'c1'); c.how = 'answered'; c.option = 1 }); await pickIn(tray(p), 'Both').click(); await tray(p).getByText('Your answer was not used.').waitFor();
+  }},
+  // The answer of the server got lost. The same one again has the same name, so it counts once.
+  'choice-lost': {...leaving([photo, {...friday, options: photo.options}]), act: async p => {
+    await opensChoice(p); const box = tray(p).locator('.w', {hasText: photo.question}); await p.evaluate(() => { window.sendsNow = 'lost' }); await pickIn(box, 'Both').click(); await box.getByRole('alert').getByText('it only goes once').waitFor(); await rests(p);
+    await pickIn(tray(p).locator('.w', {hasText: friday.question}), 'Both').click(); await p.waitForFunction(() => wrote.length === 2); await calm(p); await rests(p); await pickIn(box, 'Send again').click(); await p.waitForFunction(() => wrote.length === 3); await calm(p);
+    const ids = await p.evaluate(() => wrote.map(x => x.id)); if (ids[0] !== ids[2] || ids[0] === ids[1]) throw new Error('the names of the messages are ' + ids.join()); await chosenAre(p, 's0 | c1 | Both', 's0 | c2 | Both', 's0 | c1 | Both'); await inTray(p, pickIn(box, 'Send again'));
+  }},
+  // It comes while somebody reads further up and types: nothing moves. And its line goes under the words of its turn.
+  'choice-comes': {...leaving([friday], null, 'running'), act: async p => {
+    await p.waitForFunction(() => ses?.below.left); await mainText(p).fill('And the mails'); await p.locator('#log').evaluate(l => { l.style.flexBasis = l.style.maxHeight = '180px' }); await calm(p); await p.locator('#log').evaluate(l => { l.scrollTop = 20 }); await calm(p); const was = await placesOf(p);
+    await p.evaluate(c => window.leavesChoice(c), {...photo, id: 'c9'}); await wantsSay(p, `2 wait for you | ${friday.question}, ${PAGE3} | Answer`); await nothingMoved(p, was, 'a new choice'); if (!/^The coordinator asks you: Which order button/.test(await p.locator('#heard').textContent())) throw new Error('nobody hears of it');
+    await comes(p, [20, 'text', {text: 'That is all for now.'}], [21, 'done', {ms: 9000}]); await p.evaluate(() => on.session({...rowOf('s0'), state: 'idle', now: undefined})); await calm(p); await p.locator('#log').evaluate(l => { l.style.flexBasis = l.style.maxHeight = ''; l.scrollTop = l.scrollHeight });
+    const order = await p.evaluate(() => [...$('log').children].filter(e => e.checkVisibility()).map(e => e.className.split(' ')[0]).slice(-3).join()); if (order !== 'a,cq,end') throw new Error('the order is ' + order);
+  }},
+  // No buttons where an agent could press them, or where the server takes no answer.
+  'choice-held': {...leaving([photo], using('live', {now: 'open the list of customers'})), on: 'window', act: async p => {
+    await opensChoice(p); await says(p, '#tray', photo.question, 'A session uses the mouse on this computer now', 'Answer it on another device.'); if (await tray(p).locator('.opts').count()) throw new Error('it has buttons'); await p.evaluate(() => on.desk({session: 's3', desk: {}})); await optionsIn(tray(p), photo.options[0], ADV, 'Both', OWN); await p.evaluate(() => on.desk({session: 's3', desk: {state: 'live', program: 'Text Editor', now: 'type', until: Date.now() + 9e5}})); await tray(p).locator('.opts').waitFor({state: 'detached'});
+  }},
+  'choice-browser': {...leaving([photo], d => { Object.assign(d.me, {mayApprove: false}) }), on: 'phone', act: async p => { await opensChoice(p); await says(p, '#tray', 'Answer this on a phone or in the Workmate window of a computer.'); if (await tray(p).locator('.opts').count()) throw new Error('it has buttons') }},
+  // About a session on a local model there is only that something waits.
+  'choice-private': {...leaving([{id: 'c1', session: 's5', private: true}, friday], d => { Object.assign(one(d, 's5'), {parent: 's0', title: 'SECRET plum cart', state: 'idle', now: ended('SECRET')}) }), act: async (p, on) => {
+    await wantsSay(p, `2 wait for you | A session on a local model, ${friday.question} | Answer`); await opensChoice(p); await says(p, '#tray', 'A session on a local model', 'Waits for you', 'What it asks shows only in the session itself.', 'Open the session'); await clinesAre(p, 'Something about a session on a local model | Answer', friday.question + ' | Answer'); await noSecret(p, 'With a private one');
+    await elsewhere(p, 'c1', 'gone'); await clinesAre(p, 'Something about a session on a local model | This does not wait any more.', friday.question + ' | Answer');
+  }},
+  // A thread goes on with a local model after that: its words go out of all that shows, and of what is kept here.
+  'choice-hides': {...leaving([{...photo, question: 'SECRET one?', options: ['SECRET a', 'SECRET b'], why: 'SECRET why', name: 'SECRET.html'}, {...friday, session: 's3', question: 'SECRET two?', how: 'answered', option: 1, options: ['SECRET c', 'd'], answer: 30}, {...friday, id: 'c4'}], d => { one(d, 's3').title = 'SECRET title' }), act: async p => {
+    await p.evaluate(c => { on.steps({session: 's0', events: [{seq: ses.last + 1, at: Date.now(), kind: 'user', id: 'z1', text: 'SECRET title: SECRET c', by: 'phone', answers: {id: 'c2'}, choice: leftNow.find(c => c.id === 'c2')}]}) }); await opensChoice(p); await says(p, '#tray', 'SECRET one?'); await says(p, '#log', 'SECRET title: SECRET c');
+    await p.evaluate(() => { const all = {...state, files: [], sessions: state.sessions.map(s => s.id === 's3' ? {...s, own: true, account: 'a4', model: 'own-model'} : s)}; window.stateNow = all; if (APP) on.state(all); else { state.files = []; on.session(all.sessions.find(s => s.id === 's3')) } }); await p.waitForFunction(() => $('tray').textContent.includes('shows only in the session itself')); await noSecret(p, 'After it became private');
+    await clinesAre(p, 'Something about a session on a local model | Answer', 'Something about a session on a local model | This does not wait any more.', friday.question + ' | Answer'); await says(p, '#log', 'The choice c2: option 1 (this is about a session on a local model, so its words are only there)');
+  }},
+  // In the thread itself it stands above the message box, and goes to the coordinator.
+  'choice-thread': {...leaving([photo, friday]), at: 's/s3', act: async (p, on) => {
+    await under(p).waitFor(); await optionsIn(under(p), photo.options[0], ADV, 'Both', OWN); await says(p, '#under', photo.question, 'order-button.html', 'The coordinator asks this, and not this session.'); await says(p, 'main .upto', 'Back to Coordinator of clients', '2 wait for you'); await says(p, '#head', 'waits for you'); await inSight1(p, under(p).locator('.main'));
+  }},
+  'choice-thread-answers': {...leaving([photo, friday]), at: 's/s3', act: async p => {
+    await under(p).waitFor(); await rests(p); await pickIn(under(p), ADV).click(); await says(p, '#under', 'You said: ' + SMALL); await chosenAre(p, 's0 | c1 | ' + SMALL); await says(p, 'main .upto', '1 waits for you'); if (await under(p).locator('.opts').count()) throw new Error('it can be answered again');
+  }},
+  'choice-thread-own': {...leaving([photo]), at: 's/s3', act: async p => {
+    await under(p).waitFor(); await rests(p); await pickIn(under(p), OWN).click(); await ownIs(p, 'About: ' + photo.question); await mainText(p).fill('In blue'); await calm(p); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await says(p, '#under', 'You said: In blue'); await chosenAre(p, 's0 | c1 | In blue'); await ownIs(p, '');
+    await mainText(p).fill('How is it?'); await p.locator('.cmp').getByRole('button', {name: 'Send'}).click(); await p.waitForFunction(() => wrote.length === 2); await chosenAre(p, 's0 | c1 | In blue', 's3 | a message | How is it?');
+  }},
+  'choice-thread-long': {...leaving([odd, {...photo, session: 's4'}, {...friday, session: 's4'}]), at: 's/s4', width: 360, act: async p => { await under(p).waitFor(); await says(p, '#under', odd.question); await calm(p); const [h, box] = await p.evaluate(() => [$('log').clientHeight, $('main').querySelector('.cmp').getBoundingClientRect().bottom <= innerHeight]); if (h < 80 || !box) throw new Error(`the conversation has ${h} pixels left`); if (await p.locator('#under img, #under a').count()) throw new Error('its words became more than text') }},
+  // There all of it shows, and only the buttons: words of their own would go to an outside model.
+  'choice-thread-private': {...leaving([{...photo, session: 's5'}], d => { Object.assign(one(d, 's5'), {parent: 's0', state: 'idle'}); one(d, 's0').choices = ['s5'] }), at: 's/s5', talk: steady(2), act: async p => { await under(p).waitFor(); await optionsIn(under(p), photo.options[0], ADV, 'Both'); await says(p, '#under', photo.question) }},
+  // Who waits for you: in the column, in the list, and in the count.
+  'choice-column': {...leaving([photo, friday]), width: 1440, act: async (p, on) => {
+    if (on === 'phone') await p.evaluate(() => go('t/s0')); await says(p, '#crew', 'Waiting for you', PAGE3 + ' waits for you'); const is = await p.evaluate(() => [group(rowOf('s0')), group(rowOf('s3')), group(rowOf('s2')), tally(rowOf('s0')).you, needing([rowOf('s0')])].join()); if (is !== 'human,human,inactive,1,2') throw new Error('it counts ' + is);
+    await elsewhere(p, 'c2', 'answered', {option: 1}); if (await p.evaluate(() => needing([rowOf('s0')])) !== 1) throw new Error('one choice about a thread counts twice'); await elsewhere(p, 'c1', 'answered', {option: 1}); const then = await p.evaluate(() => [group(rowOf('s0')), group(rowOf('s3')), needing([rowOf('s0')])].join()); if (then !== 'inactive,inactive,0') throw new Error('after the last one it counts ' + then); await elsewhere(p, 'c1', '');
+  }},
+  'choice-list': {...leaving([photo, friday]), at: '', width: 1200},
+  'choice-low': {...leaving([photo, friday]), on: 'phone', width: 360, height: 400, act: async p => { await opensChoice(p); const [t, box] = await p.evaluate(() => [$('tray').getBoundingClientRect(), $('main').querySelector('.cmp').getBoundingClientRect()].map(r => [r.height, r.bottom])); if (t[0] < 60 || box[1] > 400) throw new Error(`the tray is ${t[0]} pixels high, and the box ends at ${box[1]}`) }},
+  'choice-keys': {...leaving([photo, friday]), on: 'window', act: async p => {
+    await p.waitForFunction(() => ses?.below.left); await rests(p); await cline(p).getByRole('button').focus(); await p.keyboard.press('Enter'); await tray(p).waitFor(); await rests(p); await p.keyboard.press('Tab'); await p.keyboard.press('Tab'); await p.keyboard.press('Tab');
+    const on = await p.evaluate(() => document.activeElement.innerText.replace(/\s+/g, ' ')); if (on !== photo.options[0]) throw new Error('the third Tab is at ' + on); await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await says(p, '#tray', 'You said: ' + SMALL); if (!await p.evaluate(() => $('tray').contains(document.activeElement))) throw new Error('the focus is gone');
+    await p.keyboard.press('Escape'); await tray(p).waitFor({state: 'hidden'});
+  }},
+  // Steps, lists of before and after, and two ends of the same choice, in made-up orders: a choice that ended never
+  // has buttons again, it has one line, and at the end the page says what the server knows.
+  'choice-orders': {...leaving([]), on: 'window', act: async p => {
+    await p.waitForFunction(() => ses?.below.known); await calm(p); const bad = await p.evaluate(async () => {
+      const wrong = [], many = 120; let seq = 500; window.leftNow = [];
+      for (let seed = 1; seed <= many; seed++) {
+        let r = seed * 7919; const dice = n => (r = r * 1103515245 + 12345 & 0x7fffffff, (r >> 8) % n), all = [], lists = [[]], over = new Set, did = [];
+        const gives = (c, more) => add([{seq: seq = Math.max(seq, ses.last) + 1, at: Date.now(), kind: 'choice', choice: {...c}, ...more}]);
+        for (let i = 0; i < 14; i++) {
+          const c = all[dice(all.length || 1)], what = dice(7); did.push(what);
+          if (what < 2 && all.length < 4 || !c) { const c = {id: `x${seed}n${all.length}`, question: `Number ${all.length} of ${seed}?`, options: ['A', 'B'], at: Date.now(), seq: Math.max(seq, ses.last) + 1, ...(dice(2) && {session: 's3'})}; all.push(c); gives(c) }
+          else if (what === 2 && !c.how) { Object.assign(c, {how: 'answered', option: 1 + dice(2)}); over.add(c.id); gives(c, {kind: 'user', id: 'u' + seq, text: c.question + ' ' + c.options[c.option - 1], answers: {id: c.id}}) }
+          else if (what === 3 && !c.how) { Object.assign(c, {how: 'taken', why: 'done'}); over.add(c.id); gives(c) }
+          else if (what === 4) { if (ses.below.open) shutTray(); else { ses.below.open = true; drawBelow() } }
+          else { const l = lists[dice(lists.length)]; ses.below.choices = l.map(c => learns({...c}).c.id); drawBelow() } // also one of before
+          lists.push(all.filter(c => !c.how).map(c => ({...c})));
+          for (const id of over) { const row = ses.below.all.get('choice/' + id)?.row; if (row?.isConnected && row.querySelector('.opts')) wrong.push(`${seed}: ${id} has buttons after ${did}`); if (!ses.picks.get(id).c.how) wrong.push(`${seed}: ${id} is open again after ${did}`) }
+        }
+        ses.below.choices = lists.at(-1).map(c => learns({...c}).c.id); drawBelow(); const open = all.filter(c => !c.how).length; if (ses.below.left !== open) wrong.push(`${seed}: ${ses.below.left} wait, not ${open}`);
+        for (const c of all) { const l = [...document.querySelectorAll('#log > .cq')].filter(e => e.textContent.includes(c.question)), says = c.how ? c.how === 'taken' ? 'took this back: done' : 'You said: ' + c.options[c.option - 1] : 'Answer'; if (l.length !== 1 || !l[0].innerText.includes(says)) wrong.push(`${seed}: ${c.id} has ${l.length} lines, with ${l[0]?.innerText}`) }
+        for (const c of all) c.how ||= 'gone'; for (const c of all) gives(c); ses.below.choices = []; drawBelow();
+      }
+      return wrong;
+    });
+    if (bad.length) throw new Error(bad.slice(0, 5).join('; '));
+  }},
+  // The page of a choice opens beside it, and shared again the new one does.
+  'choice-page': {...leaving([photo]), on: 'window', act: async p => {
+    await opensChoice(p); await p.evaluate(() => { state.files = [{...state.files[0], id: 'f10', size: 52000}]; redrawAsks() }); await says(p, '#tray', '52 KB'); await pickIn(tray(p), 'Open the page').click(); await p.waitForFunction(() => !$('pre').hidden && $('pre').querySelector('iframe').src.includes('f10')); await p.evaluate(() => closePage()); await calm(p); if (!await tray(p).isVisible()) throw new Error('the tray folded');
+    await p.evaluate(() => { state.files = []; redrawAsks() }); await says(p, '#tray', 'This file was deleted.');
+  }},
   // It goes to the thread above the box and to nobody else, as it was typed. The mark of it comes from the server.
   'reply-sends': {at: 's/s0', both: true, data: replying(d => { one(d, 's3').auto = true }), talk: replyTalk, act: async (p, on) => {
     await p.waitForFunction(() => ses?.below.known); if (on === 'window') await mainText(p).fill('And can the mails'); await opensReply(p, PAGE3); const text = '  Does the old address\nalso go to the new page? '; await rtext(p).fill(text);
@@ -5154,7 +5315,7 @@ function rules([touch, old]) {
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
     if (a.closest('.tabs')) return; // halves of one bar
-    const same = ['#side', '#sub', '#threads', '#log', '#updwho', '#tray'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .turnon, .warn, .foot'));
+    const same = ['#side', '#sub', '#threads', '#log', '#updwho', '#tray', '#under'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .turnon, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
@@ -5175,7 +5336,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell}) {
+function stand({waits, choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -5231,17 +5392,25 @@ function stand({waits, replies = true, starts, update, here, keeps, fails, fault
     if (/\/diagnostics$/.test(at)) return answer(report);
     // What waits under a coordinator, by what its sessions do, or as a state gives it. An older server
     // knows no such address. What is answered goes in answers, and is no longer open after that.
+    const seenBy = (c, boss) => { const x = (window.stateNow || state).sessions, of = id => x.find(s => s.id === id); return c.private || c.session && of(c.session)?.own && !of(boss)?.own ? {id: c.id, session: c.session, seq: c.seq, at: c.at, private: true, ...(c.how && {how: 'gone'})} : c };
+    const leftAt = (boss, of) => { const all = (window.leftNow ??= boss === 's0' && choices || []).filter(c => !c.how && (!of || c.session === of)); return all.length && {choices: all.map(c => of ? {...c} : seenBy(c, boss))} };
+    const tellsLeft = events => { on.steps({session: 's0', events}); on.session({...rowOf('s0'), choices: leftNow.some(c => !c.how) ? leftNow.filter(c => !c.how).map(c => c.session || '') : undefined}) }, next = () => window.nextSeq = Math.max(window.nextSeq || 0, events.length) + 1;
+    window.endsChoice = (id, how, more, text) => { const c = (window.leftNow ??= choices || []).find(c => c.id === id); if (!how) { for (const k of ['how', 'option', 'words', 'answer']) delete c[k]; return tellsLeft([]) } Object.assign(c, {how, ...more}); const seq = next(); const e = {seq, at: Date.now(), choice: seenBy(c, 's0')}; if (how === 'answered') c.answer = seq;
+      tellsLeft([how === 'answered' ? {...e, kind: 'user', id: 'by' + seq, by: 'phone', text: text || `${c.session ? rowOf(c.session).title + ':' : c.question} ${c.words || c.options[c.option - 1]}`, answers: {id}, ...(c.session && {threads: [c.session]})} : {...e, kind: 'choice'}]) };
+    window.leavesChoice = c => { const seq = next(); (window.leftNow ??= choices || []).push(c = {at: Date.now(), ...c, seq}); tellsLeft([{seq, at: Date.now(), kind: 'choice', choice: seenBy(c, 's0')}]) };
     if (/\/waiting$/.test(at)) {
       const now = window.waitsNow ?? waits, boss = at.split('/')[3], all = (window.stateNow || state).sessions, of = id => all.find(s => s.id === id); window.looked = (window.looked || 0) + 1;
       if (now === 'old') return new Response('404 page not found', {status: 404});
       const way = id => { const s = of(id); return !s ? null : s.parent === boss ? [id] : s.parent && way(s.parent) ? [...way(s.parent), id] : null };
       const list = now || all.filter(s => s.state === 'asking' && !s.archived && way(s.id)).map(s => ({session: s.id, event: {kind: 'ask', id: 'w-' + s.id, tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button'}}));
-      return answer({replies: window.repliesNow ?? replies, asks: list.filter(a => !(window.isOver ||= []).includes(a.event.id)).map(a => { const hid = of(a.session)?.own && !of(boss).own; return {way: way(a.session), ...a, ...(hid && {private: true, event: {kind: 'ask', id: a.event.id}})} })});
+      return answer({replies: window.repliesNow ?? replies, ...(leftAt(boss, new URL(url, location).searchParams.get('of')) || {}), asks: list.filter(a => !(window.isOver ||= []).includes(a.event.id)).map(a => { const hid = of(a.session)?.own && !of(boss).own; return {way: way(a.session), ...a, ...(hid && {private: true, event: {kind: 'ask', id: a.event.id}})} })});
     }
     // What goes to a session stands in wrote, with whose it is. sendsNow says what goes wrong with it.
     if (opts?.method === 'POST' && /^\/api\/sessions\/\w+\/messages$/.test(at)) {
       (window.wrote ||= []).push({to: at.split('/')[3], ...JSON.parse(opts.body)}); const says = window.sendsNow;
-      if (says === 'wait') await new Promise(r => { window.letGo = r }); else if (says === 'lost') throw new TypeError('no connection'); else if (says) return new Response(says[1], {status: says[0]});
+      if (says === 'wait') await new Promise(r => { window.letGo = r }); if (says === 'lost') throw new TypeError('no connection'); else if (says && says !== 'wait') return new Response(says[1], {status: says[0]});
+      const {answers, text} = wrote.at(-1), c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
+      if (c) { const n = c.options?.indexOf(text) + 1; endsChoice(c.id, 'answered', n ? {option: n} : {words: text}) }
       return new Response(null, {status: 204});
     }
     if (/\/answer$/.test(at)) {
