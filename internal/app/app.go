@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -66,6 +67,9 @@ type Config struct {
 	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
 	Through  bool            `json:"through,omitempty"` // agents directly on this computer start in the holder; an older version drops this
 	Vaults   []Vault         `json:"vaults,omitempty"`  // password managers for new keys; an older version drops them. See vaultsAfter
+
+	// Local models that may work privately. An older version drops them, and then all are off. See privatesAfter.
+	Privates privateModels `json:"privates,omitempty"`
 }
 
 // Options of the app.
@@ -74,6 +78,7 @@ type Options struct {
 	Version string
 	Client  *http.Client // reaches the server by name
 	Addrs   func() []string
+	Near    box.Near      // other devices on that network; nothing if there is none
 	Network func() string // the state of the private network, as Tailscale calls it; empty if not known
 	Agent   *agent.Host
 	Sandbox *box.Engine
@@ -141,6 +146,7 @@ type App struct {
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
+	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 }
 
 // States of the connection.
@@ -234,6 +240,12 @@ func Open(opt Options) (*App, error) {
 	}
 	if now := vaultsAfter(a.cfg, a.cfg); len(now) != len(a.cfg.Vaults) { // somebody else changed the file
 		a.cfg.Vaults = now
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
+	if now := privatesAfter(a.cfg); !slices.Equal(now, a.cfg.Privates) { // the same
+		a.cfg.Privates = now
 		if err := a.save(); err != nil {
 			return nil, err
 		}
@@ -335,6 +347,7 @@ func (a *App) keep(f func(*Config)) error {
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
 	a.cfg.Vaults = vaultsAfter(old, a.cfg)
+	a.cfg.Privates = privatesAfter(a.cfg)
 	if err := a.save(); err != nil {
 		a.cfg = old
 		return err

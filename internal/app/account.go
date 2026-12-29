@@ -128,6 +128,7 @@ func (a *App) accounts() []wire.Account {
 				u.Runs = state
 			}
 		}
+		u.Private = a.cfg.Privates.privately(x.ID)
 		out = append(out, u)
 	}
 	return out
@@ -160,7 +161,11 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 func (a *App) tellAccounts(ctx context.Context) {
 	a.telling.Lock()
 	defer a.telling.Unlock()
-	if b, err := json.Marshal(a.accounts()); err == nil && a.LinkState() == Linked {
+	if a.LinkState() != Linked {
+		return
+	}
+	a.checkPrivates()
+	if b, err := json.Marshal(a.accounts()); err == nil {
 		a.post(ctx, "/api/app/accounts", b)
 	}
 }

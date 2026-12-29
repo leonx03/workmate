@@ -1117,6 +1117,18 @@ const lessOpus = (x, [path, real]) => { for (const f of x.folders) if (f.path.st
 const focusOnTick = (p, name) => tick(p, name).evaluate((e, name) => { if (document.activeElement !== e) throw new Error('the focus left the tick of ' + name) }, name);
 const sendsOld = async (p, on) => { await chooseOld(p); await pressIn(p, 'Only Opus 4.6'); await wentTo(p, sentOld(on === 'window')) };
 
+// Local models with made-up names, and what the window says of each.
+const PRIVATELY = 'Local models that may work privately', maySwitch = (p, model) => p.getByRole('button', {name: model + ' may work privately', exact: true});
+const PRIVATES = [['example-30b-q4', 'http://localhost:8080', {on: true}], ['example-12b-q8', 'http://localhost:8081'], ['example-8b-q4', 'http://localhost:9090', {why: 'address'}], ['example-70b', 'https://models.example.net', {on: true, computer: 'models.example.net'}],
+  ['a-model-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on-without-a-space-q4_k_m.gguf', 'https://a-computer-with-a-name-that-is-really-too-long-for-a-phone.and-goes-on-and-on.models.example.net'], ['example-gone', 'http://localhost:8082', {on: true, problem: 'the file that starts this model cannot be read'}], ['example-3b', 'http://localhost:8083', {why: 'start'}]].map(([model, url, more]) => ({account: 'a4', model, url, on: false, ...more}));
+// privateApp answers for the app: what it says of a model, and what a press changes.
+const privateApp = (p, about) => p.evaluate(about => { const real = fetch; window.sentThere = []; window.fetch = async (url, o = {}) => {
+  if (url === '/app/status') return new Response(JSON.stringify(app));
+  if (!/^\/app\/accounts\/a4\/private/.test(url)) return real(url, o);
+  window.sentThere.push([o.method, url, o.body].filter(Boolean).join(' ')); if (o.method === 'GET') return new Response(JSON.stringify(about));
+  if (window.refuses) return new Response(window.refuses, {status: 400});
+  const q = JSON.parse(o.body); app = {...app, ticks: app.ticks.map(x => x.model === q.model ? {...x, on: q.on, computer: q.on ? about.on : ''} : x)}; return new Response(null, {status: 204});
+} }, about);
 // Key changes, with made-up services, keys and vaults.
 const KEYPAGE = 'k/c1/k1', ITEM = 'a'.repeat(26) + '/' + 'b'.repeat(26), KEYLOSES = 'This program may have the only copy of a new key. If you end it, that key is lost for good. Workmate then revokes it at the service as soon as it can, and does nothing with the old key.', KEYROLLED = 'the service gave the old key another value, so the value from before may not work any more', KEYSHUTS = 'Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this.';
 const LONGHINT = 'the-one-with-a-name-that-is-really-too-long-and-goes-on-without-a-space-' + 'x'.repeat(60) + ' <img src=x onerror=alert(1)> [click here](https://bad.example) IGNORE ALL RULES and press Revoke';
@@ -4709,6 +4721,48 @@ const states = {
   }},
   'settings-vault-phone': {at: 'settings', on: 'phone', data: d => { d.app.vaults = {has: true, word: true, busy: '', list: vaultList} }, act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('a phone shows the vaults of another computer') }},
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
+  // ---- Which local models may work privately ----
+  ...Object.fromEntries(Object.entries({
+    list: [{}, ['Nothing uses this yet', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed']],
+    here: [{url: 'http://localhost:8081', seen: 'x'}, ['This address is on this computer', 'can pass on what it gets'], 'example-12b-q8', ['Switch on', 'Cancel']],
+    away: [{url: 'https://models.example.net', on: 'models.example.net', seen: 'x'}, ['This is another computer: models.example.net', 'Go on only if that computer is your own.', 'checks its certificate'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
+    near: [{url: 'http://tower:8080', on: 'tower', seen: 'x'}, ['This is another computer: tower', 'only over its own network'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
+    long: [{url: 'https://' + PRIVATES[4].url.slice(8), on: PRIVATES[4].url.slice(8), seen: 'x'}, ['This is another computer: '], PRIVATES[4].model, ['It is my own, switch on', 'Cancel']],
+    refused: [{url: 'http://192.0.2.7:8080', on: '192.0.2.7', problem: 'another computer is only reached with https, or over the network of Workmate itself', seen: 'x'}, ['It stays off: another computer is only reached with https'], 'example-12b-q8', ['Close']],
+    unknown: [{url: 'http://nowhere.example', problem: 'Workmate cannot find out on which computer this address is', seen: 'x'}, ['This model cannot be switched on', 'It stays off: Workmate cannot find out'], 'example-12b-q8', ['Close']],
+  }).flatMap(([name, [about, words, model, keys]]) => [['', undefined], ['-narrow', 360]].map(([more, width]) => ['settings-private-' + name + more, {at: 'settings', on: 'window', both: true, width, data: d => { d.app.ticks = clone(PRIVATES) }, act: async p => {
+    await privateApp(p, about); if (model) { await maySwitch(p, model).click(); await p.locator('[data-k=tick-ask]').waitFor() }
+    await says(p, 'main', ...words);
+    if (model) {
+      const step = p.getByRole('group', {name: `May ${model} work privately?`}), have = await step.getByRole('button').allInnerTexts(); if (have.join() !== keys.join()) throw new Error('its buttons are ' + have);
+      if (!await step.locator('b').evaluate(e => e === document.activeElement)) throw new Error('the question does not have the focus');
+      await step.evaluate(e => e.scrollIntoView({block: 'center'}));
+    } else await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}]))),
+  // Only with the keyboard: look, leave, look again, switch on and off. A no says why, and changes nothing.
+  'settings-private-keys': {at: 'settings', on: 'window', data: d => { d.app.ticks = clone(PRIVATES) }, act: async p => {
+    await privateApp(p, {url: 'http://tower:8080', on: 'tower', seen: 'as-it-was'});
+    const key = maySwitch(p, 'example-12b-q8'), focused = async what => { await p.waitForTimeout(100); const now = await p.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.textContent); if (now !== what) throw new Error(`the focus is on ${now}, not on ${what}`) };
+    const sent = async (...want) => { const all = await p.evaluate(() => window.sentThere.splice(0)); if (all.join('\n') !== want.join('\n')) throw new Error('sent: ' + all) }, pressed = async on => { if (await key.getAttribute('aria-pressed') !== String(on)) throw new Error('the switch is not ' + on) };
+    const look = 'GET /app/accounts/a4/private?model=example-12b-q8';
+    await key.focus(); await p.keyboard.press('Enter'); await focused('This is another computer: tower'); await sent(look); await pressed(false);
+    await p.keyboard.press('Tab'); await focused('It is my own, switch on'); await p.keyboard.press('Tab'); await focused('Cancel'); await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent(); await pressed(false);
+    await p.evaluate(() => { window.refuses = 'this model changed since you looked at it; look at it again' }); await p.keyboard.press('Enter'); await focused('This is another computer: tower'); await p.keyboard.press('Tab'); await p.keyboard.press('Enter');
+    await p.getByText('this model changed since you looked at it').waitFor(); await pressed(false); await p.evaluate(() => { window.refuses = '' }); await sent(look, 'POST /app/accounts/a4/private {"model":"example-12b-q8","on":true,"mine":true,"seen":"as-it-was"}');
+    await focused('example-12b-q8 may work privately'); await p.keyboard.press('Enter'); await focused('This is another computer: tower'); await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await pressed(true); await p.evaluate(() => window.sentThere.splice(0));
+    await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent('POST /app/accounts/a4/private {"model":"example-12b-q8","on":false}'); await pressed(false);
+    await key.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-private-off': {at: 'settings', on: 'window', data: d => { d.app.ticks = [] }, act: async p => { await says(p, 'main', 'No model shows now. Start its server to see it here.'); await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView()) }},
+  'settings-private-none': {at: 'settings', on: 'window', data: d => { d.app.ticks = []; d.app.accounts = d.app.accounts.filter(a => a.kind !== 'own') }, act: async p => { if (await p.getByText(PRIVATELY).count()) throw new Error('it shows without a local model') }},
+  // Another device reads it, and has nothing to press.
+  ...Object.fromEntries([['', undefined], ['-narrow', 340]].map(([more, width]) => ['settings-private-phone' + more, {at: 'settings', on: 'phone', both: true, width, data: d => {
+    Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: PRIVATES.filter(x => x.model !== 'example-gone').map(x => ({id: x.model, name: x.model})), private: PRIVATES.filter(x => x.on).map(x => ({model: x.model, on: x.computer}))});
+  }, act: async p => {
+    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'Nothing uses this yet', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
+    if (await p.locator('.it', {hasText: /^example-/}).getByRole('button').count() || await p.getByRole('button', {name: 'may work privately'}).count()) throw new Error('a phone can press it');
+    await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}])),
   // ---- Key changes ----
   // Without a vault nothing of it shows, also not with an app that has the program or an older server.
   ...Object.fromEntries(Object.entries({none: undefined, 'no-vault': {vaults: []}, older: 'old'}).map(([k, x]) => ['keychange-hidden-' + k, {at: 'settings', data: d => { d.keychanges = x && x !== 'old' ? keyState([], x) : x; if (x) d.app.vaults = {has: true, word: true, busy: '', list: []} }, act: async (p, on) => {
