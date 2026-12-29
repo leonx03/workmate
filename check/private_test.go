@@ -4,7 +4,6 @@ package check
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -192,7 +191,7 @@ const (
 
 // strictly asks at the gate with the secret of the agent itself, as somebody who has got hold
 // of that. Each line says what came back.
-const strictly = `
+const strictly = `: MADE BY THIS TEST
 S=SECRET
 say() { what=$1; shift; echo "$what $(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --path-as-is -x "http://$S@127.0.0.1:3128" "$@")"; }
 good='{"model":"own-model","max_tokens":9,"messages":[{"role":"user","content":"hello"}]}'
@@ -378,17 +377,15 @@ func TestPrivateThread(t *testing.T) {
 	t.Log("✓ no command, commit, push or tool gets anything out")
 
 	asks := func(sandbox string) string {
-		all, _ := exec.Command("ps", "-eww", "-o", "args").Output()
-		secret := ""
-		for line := range strings.Lines(string(all)) {
-			if strings.Contains(line, " "+sandbox+" ") {
-				secret = cmp.Or(secret, regexp.MustCompile("agent:[A-Z2-7]{26}").FindString(line))
-			}
+		// As the user of the agent, with all that this one may.
+		as := func(script string) string {
+			return r.docker("exec", "--user", "0:0", sandbox, "/opt/box/enter", "login", "/bin/bash", "-c", script)
 		}
+		secret := regexp.MustCompile("agent:[A-Z2-7]{26}").FindString(as("cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"))
 		if secret == "" {
 			t.Fatal("the secret of the agent is not known, so the gate is not tried")
 		}
-		return r.docker("exec", "--user", "1001:1000", sandbox, "bash", "-c", strings.NewReplacer("MODEL", r.model, "SECRET", secret).Replace(strictly))
+		return as(strings.NewReplacer("MODEL", r.model, "SECRET", secret).Replace(strictly))
 	}
 	out = asks(name)
 	if !strings.Contains(out, "THE END") {
@@ -509,7 +506,7 @@ func TestPrivateThread(t *testing.T) {
 		t.Errorf("Docker told nothing, so this tests nothing: %.2000s", all)
 	}
 	for line := range strings.Lines(all) {
-		if strings.Contains(line, "quince") {
+		if strings.Contains(line, "quince") || strings.Contains(line, id.String()) && !strings.Contains(line, "MADE BY THIS TEST") && slices.ContainsFunc([]string{"own-model", "/base", "agent:", talk}, func(x string) bool { return strings.Contains(line, x) }) {
 			t.Errorf("Docker noted %.1000s", line)
 		}
 	}
