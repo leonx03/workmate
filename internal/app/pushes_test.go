@@ -188,8 +188,7 @@ func TestTheRemoteThatGitUses(t *testing.T) {
 	}
 }
 
-// A tag that goes along by the settings is a push of a tag.
-// It holds for each sign in a name too.
+// The promise holds for each sign in a name.
 func TestEverySignInAName(t *testing.T) {
 	a, dir := hasAll(t)
 	at(t, dir, "refs/heads/fix", "refs/heads/één", "refs/remotes/origin/main")
@@ -215,6 +214,7 @@ func TestEverySignInAName(t *testing.T) {
 	}
 }
 
+// A tag that goes along by the settings is a push of a tag.
 func TestATagThatGoesAlong(t *testing.T) {
 	a, dir := hasAll(t)
 	t.Setenv("GIT_COMMITTER_DATE", "1500000000 +0000")
