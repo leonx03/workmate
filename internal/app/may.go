@@ -286,6 +286,7 @@ func (a *App) has(session string, only ...string) bool {
 func (a *App) interruptIf(session string, has bool, only ...string) {
 	if has {
 		a.deskTurn(session, true) // also with names: who presses Stop wants the mouse to rest
+		a.admins.stop(session)
 	} else {
 		a.desks.forget(session)
 		if t := a.desks.of(session); t != nil && t.yes > 0 && a.desks.detach(t, stoppedBy) {

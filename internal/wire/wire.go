@@ -860,6 +860,7 @@ type Command struct {
 	About   int64    `json:"about,omitempty"` // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
 	Arrive *Arriving `json:"arrive,omitempty"`
+	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
 
 	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
 }
@@ -1430,8 +1431,47 @@ type Hello struct {
 
 	Keys bool `json:"keys,omitempty"` // it knows ChangeKey, and its door is open
 
+	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
+
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 }
+
+// Admin is how administrator rights stand on a computer with Windows.
+type Admin struct {
+	Ready    bool               `json:"ready"`             // a person set the helper up, so it can be switched on from elsewhere too
+	Never    string             `json:"never,omitempty"`   // why it cannot be on, if so
+	Busy     bool               `json:"busy,omitempty"`    // it is being switched on
+	Problem  string             `json:"problem,omitempty"` // why the last time did not work
+	All      *AdminOn           `json:"all,omitempty"`     // for all sessions, also new ones
+	Sessions map[string]AdminOn `json:"sessions"`          // where it is on, or off while it is on for all
+}
+
+// AdminOn is one switch that is on; or, with Off, one that a person set to off while it
+// is on for all.
+type AdminOn struct {
+	Until int64  `json:"until,omitempty"` // Unix milliseconds; 0 is until a person switches it off
+	Off   bool   `json:"off,omitempty"`
+	By    string `json:"by,omitempty"`
+}
+
+// AdminWord is what a person says about it. Without a Session it is about all of them.
+type AdminWord struct {
+	Session string `json:"session,omitempty"`
+	Do      string `json:"do"`
+	Minutes int    `json:"minutes,omitempty"`
+}
+
+// UseAdmin is the Command with that. Text is one of the words below.
+const (
+	UseAdmin     = "admin"
+	AdminTurnOn  = "on"
+	AdminTurnOff = "off"
+	AdminNone    = "none" // off everywhere
+	AdminDrop    = "drop" // the session was archived or deleted
+)
+
+// AdminMinutes are the times that a person can choose; 0 has no end.
+var AdminMinutes = []int{0, 60, 4 * 60, 8 * 60}
 
 // Apart says who may work directly on a computer without a linked folder. Only a
 // person in the window of that computer changes it: no Change or Cut does, and
@@ -1827,6 +1867,7 @@ type Computer struct {
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
 	Offer    *Offer    `json:"offer,omitempty"`
+	Admin    *Admin    `json:"admin,omitempty"` // nothing while it is off, or where it cannot be
 }
 
 // Device is anything that was, or wants to be, linked.

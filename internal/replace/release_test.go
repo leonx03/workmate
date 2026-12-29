@@ -99,21 +99,27 @@ func newDraft(t *testing.T, dir, version string, at time.Time, app, update []byt
 		t.Fatal(err)
 	}
 	d := &draft{t, dir, release.List{Repo: release.Repo, Version: version, Number: n, Commit: strings.Repeat("c", 40), Time: at}}
-	w, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
 	// As internal/release/make does it: first the app for who installs it for the first
 	// time, which is not in this folder, and those of another system are there too.
 	d.list.Files = []release.File{{Name: "app-plain", For: ready.ForApp, System: ready.System, Content: contentOf(app)},
 		{Name: "other.zst", For: ready.ForApp, System: "plan9/amd64", Content: contentOf([]byte("x")), Unpacked: &release.Content{Size: 1, Sum: hashOf([]byte("x"))}}}
 	for use, b := range map[string][]byte{ready.ForApp: app, ready.ForUpdate: update} {
-		pack, plain := w.EncodeAll(b, nil), contentOf(b)
-		d.puts(use+".zst", pack)
-		d.list.Files = append(d.list.Files, release.File{Name: use + ".zst", For: use, System: ready.System, Content: contentOf(pack), Unpacked: &plain})
+		d.adds(use, b)
 	}
 	return d
+}
+
+// adds packs a program and puts it in the list.
+func (d *draft) adds(use string, b []byte) {
+	d.t.Helper()
+	w, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer w.Close()
+	pack, plain := w.EncodeAll(b, nil), contentOf(b)
+	d.puts(use+".zst", pack)
+	d.list.Files = append(d.list.Files, release.File{Name: use + ".zst", For: use, System: ready.System, Content: contentOf(pack), Unpacked: &plain})
 }
 
 func (d *draft) puts(name string, b []byte) {

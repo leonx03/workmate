@@ -330,10 +330,12 @@ func TestTheList(t *testing.T) {
 	want := []string{
 		"workmate.exe app windows/amd64 false",
 		"workmate app linux/amd64 false",
+		"workmate-admin.exe admin windows/amd64 false",
 		"workmate-windows.zst app windows/amd64 true",
 		"workmate-linux.zst app linux/amd64 true",
 		"workmate-update-windows.zst update windows/amd64 true",
 		"workmate-update-linux.zst update linux/amd64 true",
+		"workmate-admin-windows.zst admin windows/amd64 true",
 		"workmate-server.tar.zst server linux/amd64 true",
 		"workmate-keeper-windows.zst keeper windows/amd64 true",
 	}

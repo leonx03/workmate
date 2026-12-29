@@ -44,6 +44,11 @@ var secrets = []string{
 // it really has, and by the one it is looked for: see names.
 func (a *App) closed() []string {
 	list := []string{a.opt.Dir}
+	if a.opt.Admin != nil {
+		if dir := a.opt.Admin.Folder(); dir != "" {
+			list = append(list, dir)
+		}
+	}
 	for _, x := range a.Config().Accounts {
 		if x.Dir != "" {
 			list = append(list, x.Dir)
