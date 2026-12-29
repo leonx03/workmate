@@ -3,6 +3,11 @@
 # "work". Arguments: folder, the last commit the app has.
 cd "/work/$1" 2>/dev/null || { echo clean; exit; }
 [ -z "$(git status --porcelain --untracked-files=all --ignore-submodules=none || echo fault)" ] || exit 0
+# Git says nothing of files in the folder of a submodule that is not filled.
+[ -z "$(git ls-files --stage -z | while IFS= read -r -d '' l; do
+	sub=${l#*$'\t'}
+	[[ $l != 160000\ * || -e $sub/.git || ! -d $sub ]] || find "./$sub" ! -type d -print -quit || echo fault
+done)" ] || exit 0
 # What it fetched from or pushed to a remote is there too.
 [ -z "$(git rev-list -n 1 HEAD "--exclude=refs/remotes/*" --all --not "$2" --remotes || echo fault)" ] || exit 0
 echo clean
