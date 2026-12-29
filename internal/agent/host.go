@@ -234,6 +234,7 @@ type run struct {
 	feed    *feed               // the same, also once stdin is closed; never changes
 	upto    int64               // of the feed: where the message of this turn ends
 	again   *turn               // this turn, as long as a new agent could get it
+	laying  *laying             // what has to be ready before the message of this turn goes out
 	asks    map[string]question // that are open
 	stale   bool                // its next message needs a new agent
 	leaves  string              // why it goes as soon as it is at rest, if it does; see Bind
@@ -663,7 +664,10 @@ func (e notBegun) Unwrap() error { return e.error }
 
 // Refused is what Begin gives if only this message may not begin. The agent stays then, with
 // all that it still runs.
-type Refused struct{ Why error }
+type Refused struct {
+	Why  error
+	Tell func() // for a message that waited: it does not come again, and this tells why. Called without a lock
+}
 
 func (e Refused) Error() string { return e.Why.Error() }
 func (e Refused) Unwrap() error { return e.Why }
@@ -704,15 +708,9 @@ func (r *run) begin(t *turn) error {
 		}
 		t.text, t.before = before+t.text, before
 	}
+	r.laying = nil
 	if r.box != nil && t.job != nil && t.job.Files != nil { // a new sandbox has them already
-		files := t.job.Files
-		r.feed.first(func() error { // it can take a while, and holds up only this turn
-			err := files(context.Background(), r.box)
-			if err != nil {
-				go r.stop(err.Error())
-			}
-			return err
-		})
+		r.lays(t.job.Files)
 	}
 	r.latest = nil
 	return nil
@@ -752,7 +750,12 @@ func (r *run) gives(t turn) {
 
 // sendTurn sends the message of a turn itself. The caller holds the lock.
 func (r *run) sendTurn(v any) error {
-	err := r.sendLocked(v)
+	var err error
+	if x := r.laying; x != nil {
+		err = r.sendAfter(x, v)
+	} else {
+		err = r.sendLocked(v)
+	}
 	if r.feed != nil {
 		r.upto = r.feed.came()
 	}
@@ -785,7 +788,9 @@ func (r *run) rested() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.turns == 0 && r.stdin != nil {
+		since := r.began
 		r.restLater()
+		r.began = since // it goes on resting: the longest idle one goes first
 	}
 }
 
@@ -1456,6 +1461,7 @@ func (r *run) stop(why string) {
 
 // endLocked says that the agent ends now, and why.
 func (r *run) endLocked(why string) {
+	r.leavesOff()
 	r.loses(why)
 	r.ended = why
 	r.ending.Store(true)
@@ -1698,6 +1704,7 @@ func (r *run) read(out io.Reader) {
 		r.box.Close()
 	}
 	r.mu.Lock()
+	r.leavesOff()
 	upto := r.upto
 	r.mu.Unlock()
 	lacks := r.feed.lacks(upto) // without the lock, because it can take a moment

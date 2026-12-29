@@ -188,3 +188,219 @@ func TestNoTurnInACopyThatGitTakesForAnother(t *testing.T) {
 		t.Errorf("the new one: %q", got)
 	}
 }
+
+// stillServes checks that an agent is still there with what it runs in the background, and that
+// nobody heard of an end of that.
+func stillServes(t *testing.T, a *App, session, when string) {
+	t.Helper()
+	if !slices.Contains(a.opt.Agent.AtWork(), session) {
+		t.Errorf("%s: what ran in the background is gone", when)
+	}
+	for _, ev := range (&memoryTest{App: a, t: t}).events(session) {
+		if ev.Kind == wire.Stopped || ev.Kind == wire.Tool && strings.HasPrefix(ev.Text, "end what still ran in the background") {
+			t.Errorf("%s: %s %s", when, ev.Kind, ev.Text)
+		}
+	}
+}
+
+// ends gives what the turns and messages of a session ended with.
+func ends(a *App, session string) (all []string) {
+	for _, ev := range (&memoryTest{App: a}).events(session) {
+		if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+			all = append(all, ev.Text)
+		}
+	}
+	return all
+}
+
+// ---- Files of skills that do not get in the sandbox ----
+
+// Only the message that needs them is refused, or stopped by a person. The agent stays.
+func TestFilesThatDoNotGetInTheSandboxEndNoWork(t *testing.T) {
+	const s = "skills0001"
+	for _, how := range []string{"fails", "holds"} {
+		t.Run(how, func(t *testing.T) {
+			b := newBoxed(t)
+			b.n.brings("paint", "1")
+			b.says("model-b", "a serve (goes)")
+			b.hears("a serve")
+			b.rests()
+			stillServes(t, b.App, s, "at first")
+
+			b.n.brings("paint", "2")
+			asks := func() int { return strings.Count(b.calls(), "/opt/box/skills") }
+			before := asks()
+			b.put(how)
+			b.says("model-b", "b (ends)")
+			b.until("Docker is asked", func() bool { return asks() > before })
+			if how == "holds" {
+				b.halt(s)
+			}
+			b.rests()
+			b.until("the message has an end", func() bool { return len(ends(b.App, s)) == 2 })
+			want := map[string]string{"fails": "the files of your skills could not be put in the sandbox; send this again"}[how]
+			if got := ends(b.App, s); len(got) != 2 || got[1] != want {
+				t.Errorf("the ends are %q", got)
+			}
+			stillServes(t, b.App, s, "after it")
+
+			b.take(how)
+			b.says("model-b", "c (ends)")
+			b.hears("c")
+			b.rests()
+			if got := b.lies(); got != "paint 2" {
+				t.Errorf("then %q lies ready", got)
+			}
+			if slices.ContainsFunc(b.n.heard(), func(x string) bool { return strings.Contains(x, "b (") }) {
+				t.Error("the agent got the message without the files")
+			}
+			stillServes(t, b.App, s, "after the next message")
+		})
+	}
+}
+
+// What a message that did not go out had to tell of the notes comes with the next one.
+func TestAStopBeforeTheFilesAreThereLosesNoNews(t *testing.T) {
+	const s = "skills0001"
+	b := newBoxed(t)
+	b.n.brings("paint", "1")
+	b.says("model-b", "a (waits)")
+	b.hears("a")
+	b.n.brings("paint", "2")
+	b.n.changes(wire.Note{Kind: wire.Instructions, Text: "be kind\nrule two"})
+	b.says("model-b", "b (ends)")
+	b.until("it waits", func() bool { return len(b.preparing()) == 0 })
+	before := strings.Count(b.calls(), "/opt/box/skills")
+	b.put("holds")
+	ok(t, os.WriteFile(b.heard+".goes", nil, 0o600))
+	b.until("Docker is asked", func() bool { return strings.Count(b.calls(), "/opt/box/skills") > before })
+	b.halt(s)
+	b.rests()
+	b.take("holds")
+	b.says("model-b", "c (ends)")
+	b.hears("c")
+	b.rests()
+	list := append(b.n.heard(), b.n.briefs()...)
+	if !slices.ContainsFunc(list, func(x string) bool { return strings.Contains(x, "rule two") }) {
+		t.Errorf("the agent never hears of the change: %q", b.n.heard())
+	}
+}
+
+// Docker can be silent when the app closes, while a closed skill waits to lose its files.
+func TestTheAppClosesWhileDockerIsSilent(t *testing.T) {
+	b := newBoxed(t)
+	b.n.brings("paint", "1")
+	b.n.brings("sing", "1")
+	b.says("model-b", "a (ends)")
+	b.hears("a")
+	b.rests()
+	b.n.brings("sing", "2")
+	before := strings.Count(b.calls(), "/opt/box/skills")
+	b.put("holds")
+	b.says("model-b", "b (ends)")
+	b.until("Docker is asked", func() bool { return strings.Count(b.calls(), "/opt/box/skills") > before })
+	b.n.brings("paint", "1", "chatgpt")
+	b.n.learns()
+	b.Quit()
+	over := make(chan struct{})
+	go func() { b.works.pending.Wait(); close(over) }()
+	select {
+	case <-over:
+	case <-time.After(5 * time.Second):
+		t.Error("the app waits for Docker")
+	}
+	b.take("holds")
+}
+
+// ---- A message for another account ----
+
+// The agent at rest only makes way once nothing stands in the way of the message.
+func TestAMessageThatCannotBeginEndsNoWork(t *testing.T) {
+	for how, does := range map[string]func(n *noted) (mend func()){
+		"the notes cannot be read": func(n *noted) func() {
+			away := func(is bool) { n.mu.Lock(); n.away = is; n.mu.Unlock() }
+			away(true)
+			return func() { away(false) }
+		},
+		"git takes its copy for another one": func(n *noted) func() {
+			work, other := filepath.Join(n.dir, "work"), filepath.Join(n.dir, "other copy")
+			gitIn(n.t, work, "worktree", "add", "-q", "--detach", other)
+			link := filepath.Join(n.a.works.get("s").Dir, ".git")
+			was, err := os.ReadFile(link)
+			ok(n.t, err)
+			wrong, err := os.ReadFile(filepath.Join(other, ".git"))
+			ok(n.t, err)
+			ok(n.t, os.WriteFile(link, wrong, 0o600))
+			return func() { ok(n.t, os.WriteFile(link, was, 0o600)) }
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			n := newNoted(t, wire.Claude)
+			work := filepath.Join(n.dir, "work")
+			gitIn(t, work, "init", "-q", "-b", "main")
+			gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "first")
+			n.says("a serve (goes)")
+			stillServes(t, n.a, "s", "at first")
+			mend := does(n)
+			n.who = "o"
+			n.gives(wire.User, "b (ends)")
+			if got := ends(n.a, "s"); len(got) != 2 || got[1] == "" {
+				t.Errorf("the ends are %q", got)
+			}
+			stillServes(t, n.a, "s", "after the refusal")
+			if w := n.a.works.get("s"); w.Account != "c" {
+				t.Errorf("the session goes by %s", w.Account)
+			}
+			mend()
+			n.gives(wire.User, "c (ends)")
+			eventually(t, "the other one is at work", func() bool { return n.a.opt.Agent.Has("s", "o") })
+		})
+	}
+	t.Run("no sign-in for the sandbox", func(t *testing.T) {
+		const s = "skills0001"
+		b := newBoxed(t)
+		b.keep(func(c *Config) {
+			c.Accounts = append(c.Accounts, agent.Account{ID: "x", Name: "Other seat", Kind: wire.Claude, Dir: folder(t, b.here, "other")})
+			c.Folders[0].Who["x"] = wire.Rule{Write: wire.Yes}
+		})
+		b.says("model-b", "a serve (goes)")
+		b.hears("a serve")
+		b.rests()
+		x := b.cfg.Accounts[len(b.cfg.Accounts)-1]
+		b.prepare(t.Context(), wire.Command{Session: s, Folder: b.work, Account: "x", Place: wire.Sandbox, Text: "b (ends)"},
+			agent.Job{Session: s, Message: "b", Folder: b.work, Account: x})
+		b.until("it is refused", func() bool { return len(ends(b.App, s)) == 2 })
+		if got := ends(b.App, s); !strings.Contains(got[len(got)-1], "did not sign in for the sandbox") {
+			t.Errorf("the ends are %q", got)
+		}
+		stillServes(t, b.App, s, "after the refusal")
+	})
+}
+
+// ---- A skill that was removed ----
+
+// Who sent the message hears why it did not go. What waited behind it comes again.
+func TestAMessageWithARemovedSkillHearsWhy(t *testing.T) {
+	n := newNoted(t, wire.Claude)
+	n.skill("paint")
+	n.gives(wire.User, "a (waits)")
+	n.message("a")
+	first, second := n.gives(wire.User, "/paint b (ends)"), n.gives(wire.User, "c (ends)")
+	n.changes(wire.Note{Kind: wire.Skill, Name: "paint", Gone: true})
+	n.learns()
+	n.goes()
+	taken := func(id string) bool {
+		n.a.mu.Lock()
+		defer n.a.mu.Unlock()
+		return n.a.taken["s"+id]
+	}
+	eventually(t, "what waited behind it comes again", func() bool { return !taken(second) })
+	eventually(t, "who sent it hears why", func() bool { return len(ends(n.a, "s")) == 2 })
+	if got := ends(n.a, "s"); got[1] != "the skill paint was removed while this message waited; send it again" {
+		t.Errorf("the ends are %q", got)
+	}
+	if !taken(first) {
+		t.Error("it comes again, without the reason")
+	}
+	n.names("all messages", strings.Join(n.heard(), "\n"), "b (ends)", false)
+}

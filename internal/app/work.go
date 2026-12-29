@@ -479,12 +479,6 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			refuse(err.Error())
 			return
 		}
-		if other && !begins() {
-			return
-		}
-		if a.mayDesk(then()) == nil {
-			job.Tools = append(slices.Clone(job.Tools), deskTool)
-		}
 		var b *box.Box
 		var err error
 		var news func(*string) string
@@ -492,6 +486,18 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		signed := job.Account.Kind == wire.Own || job.Account.Sandbox // for the sandbox
 		c.Text, news, err = a.withNotes(ctx, c, &job)
 		a.held.tells(c.Session, job.Message, news)
+		if err == nil && job.Boxed && !signed {
+			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, Sandbox, and then Sign in for the sandbox")
+		}
+		if other && err == nil && !job.Boxed {
+			err = a.mendCopies(ctx, c.Session)
+		}
+		if other && err == nil && !begins() { // with an error it stays, and only this message is refused
+			return
+		}
+		if a.mayDesk(then()) == nil {
+			job.Tools = append(slices.Clone(job.Tools), deskTool)
+		}
 		letGo := func() {}
 		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			// An idle agent stays while its files come in, and so does its sandbox.
@@ -508,9 +514,9 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			}
 			// First, because it can take minutes, and the room that it gets now is
 			// kept for only a moment.
-			if job.Boxed && signed && woke != nil {
+			if job.Boxed && woke != nil {
 				err = a.haveImage(ctx) // the conversation does not show it
-			} else if job.Boxed && signed {
+			} else if job.Boxed {
 				err = a.imageFor(ctx, c.Session)
 			}
 			if err == nil && woke != nil {
@@ -540,8 +546,6 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				}
 			}
 			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
-		} else if !signed {
-			err = errors.New(job.Account.Name + " did not sign in for the sandbox of this computer yet. Open Workmate there, choose Settings, Sandbox, and then Sign in for the sandbox")
 		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}

@@ -153,7 +153,11 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	kind := job.Account.Kind
 	job.Files = func(ctx context.Context, in agent.Place) error {
 		b, _ := in.(*box.Box) // nothing directly on the computer
-		return a.layFiles(ctx, c.Session, b, from, kind, c.Model, bring)
+		err := a.layFiles(ctx, c.Session, b, from, kind, c.Model, bring)
+		if err != nil && b != nil {
+			a.hears.Delete(c.Session) // the message does not go out, so what it told of the notes is not known
+		}
+		return err
 	}
 	all = a.withPlaces(all, c.Session, c.Place)
 	if text, err = notes.Expand(c.Text, all, job.Account.Kind, c.Model); err != nil {
@@ -197,7 +201,7 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 			if is, err := notes.Expand(x, from.now(all), kind, c.Model); err != nil {
 				return err
 			} else if is == x {
-				return errors.New("the skill " + x[1:] + " was removed while this message waited; send it again")
+				return errRemoved{x[1:]}
 			}
 		}
 		if c.Place != wire.Direct {
@@ -211,6 +215,13 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	}
 	t := telling{c.Session, job.Message, c.Account, job.Latest, still}
 	return text, func(first *string) string { return a.news(t, first) }, nil
+}
+
+// errRemoved names a skill in a message that was removed before the turn of that.
+type errRemoved struct{ skill string }
+
+func (e errRemoved) Error() string {
+	return "the skill " + e.skill + " was removed while this message waited; send it again"
 }
 
 // telling is a message whose conversation may have to hear of its notes.
