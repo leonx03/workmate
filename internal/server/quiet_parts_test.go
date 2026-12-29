@@ -250,17 +250,17 @@ func TestEachPartOfTheRuleOfTheServer(t *testing.T) {
 		shows  bool
 		ready  bool
 	}{
-		"a good one":                              {},
-		"it said that of another turn":            {func(_ *store.Ended, p *proposal, _ *readyAt) { p.turn = 3 }, true, false},
-		"it said that of no turn":                 {func(_ *store.Ended, p *proposal, _ *readyAt) { p.turn = 0 }, true, false},
-		"it asks something in why":                {func(_ *store.Ended, p *proposal, _ *readyAt) { p.asks = true }, true, false},
-		"from a session that is not there":        {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Msg.From = "x" }, true, false},
-		"about a session that is not there":       {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Msg.Threads = append(e.Msg.Threads, "x") }, true, false},
-		"the end before it needed a person":       {func(_ *store.Ended, _ *proposal, r *readyAt) { r.ready = true }, false, true},
-		"nobody could see the end before it":      {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Rested = false }, false, true},
-		"it is not known what the end before was": {func(_ *store.Ended, _ *proposal, r *readyAt) { r.end = 1 }, true, false},
-		"but the one that does not show says so":  {func(e *store.Ended, _ *proposal, r *readyAt) { r.end, e.Hidden, e.Ready = 1, true, true }, false, true},
-		"and it says too that nobody was needed":  {func(e *store.Ended, _ *proposal, r *readyAt) { r.end, r.ready, e.Hidden = 1, true, true }, false, false},
+		"a good one":                                         {},
+		"it said that of another turn":                       {func(_ *store.Ended, p *proposal, _ *readyAt) { p.turn = 3 }, true, false},
+		"it said that of no turn":                            {func(_ *store.Ended, p *proposal, _ *readyAt) { p.turn = 0 }, true, false},
+		"it asks something in why":                           {func(_ *store.Ended, p *proposal, _ *readyAt) { p.asks = true }, true, false},
+		"from a session that is not there":                   {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Msg.From = "x" }, true, false},
+		"about a session that is not there":                  {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Msg.Threads = append(e.Msg.Threads, "x") }, true, false},
+		"the end before it needed a person":                  {func(_ *store.Ended, _ *proposal, r *readyAt) { r.ready = true }, false, true},
+		"nobody could see the end before it":                 {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Rested = false }, false, true},
+		"it is not known what the end before was":            {func(_ *store.Ended, _ *proposal, r *readyAt) { r.end = 1 }, true, false},
+		"nor if the one that does not show says that it did": {func(e *store.Ended, _ *proposal, r *readyAt) { r.end, e.Hidden, e.Ready = 1, true, true }, true, false},
+		"and it says too that nobody was needed":             {func(e *store.Ended, _ *proposal, r *readyAt) { r.end, r.ready, e.Hidden = 1, true, true }, false, false},
 	} {
 		ev := turn(x.change)
 		if (ev == nil) != x.shows || ev != nil && (ev.Quiet.Ready != x.ready || ev.Quiet.First != 4 || ev.Quiet.Last != 12) {

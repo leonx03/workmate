@@ -117,14 +117,12 @@ func (s *Server) hides(me wire.Session) func(store.Ended) *wire.Event {
 				return nil
 			}
 		}
-		// The end before it still needs a person if it did just now, or if nobody could see it yet.
-		ready := !t.Rested || seen.ready
-		if t.Rested && seen.end != t.Shown {
-			if !t.Hidden { // it is not known whether it did
-				return nil
-			}
-			ready = t.Ready
+		// The end before it still needs a person if it did just now, or if nobody could see it yet. After a
+		// new start of the server it is only known if the turn before this one says that it did not.
+		if t.Rested && seen.end != t.Shown && (!t.Hidden || t.Ready) {
+			return nil
 		}
+		ready := !t.Rested || seen.end == t.Shown && seen.ready
 		return &wire.Event{Kind: wire.Quiet, Threads: t.Msg.Threads, Quiet: &wire.QuietTurn{First: t.Steps[0].Seq, Last: t.Steps[len(t.Steps)-1].Seq, Ready: ready}}
 	}
 }
