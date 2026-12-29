@@ -1,0 +1,1082 @@
+package store
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/seal"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// aboutOne has a word of its own in each field, and so do the steps of someSteps.
+var aboutOne = PrivateAbout{Title: "zebratitle", Computer: "zebracomputer", Account: "zebraaccount", Model: "zebramodel",
+	Files: []string{"zebrafile.txt"}, Choices: []laid.Question{{Name: "zebraname", Choices: []string{"zebrachoice", "zebraother"}}}}
+
+func someSteps(from, n int) (evs []wire.Event) {
+	for i := range n {
+		evs = append(evs, wire.Event{Kind: wire.Text, Text: fmt.Sprintf("zebratext %d", from+i), Detail: "zebradetail", Src: "zebrasrc", N: int64(from + i)})
+	}
+	return evs
+}
+
+func openPrivate(t *testing.T, dir string) *Private {
+	t.Helper()
+	p, err := OpenPrivate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if !p.closed {
+			p.Close()
+		}
+	})
+	return p
+}
+
+// onePrivate is a closed folder with one thread that has four parts and five steps.
+func onePrivate(t *testing.T) (dir string, id PrivateID) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id = addPrivate(t, p)
+	p.Close()
+	return dir, id
+}
+
+func addPrivate(t *testing.T, p *Private) PrivateID {
+	t.Helper()
+	x, _, err := p.Create(aboutOne, someSteps(1, 2)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, do := range []func() error{
+		func() error { _, err := p.Append(x.ID, someSteps(3, 1)...); return err },
+		func() error { return p.Change(x.ID, func(a *PrivateAbout) { a.Model = "zebrasecond" }) },
+		func() error { _, err := p.Append(x.ID, someSteps(4, 2)...); return err },
+	} {
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return x.ID
+}
+
+// onDisk gives all files of a folder by their name in it, but not the lock.
+func onDisk(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() == "lock" {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		name, _ := filepath.Rel(dir, path)
+		files[filepath.ToSlash(name)] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// putDown makes a folder with these files.
+func putDown(t *testing.T, files map[string]string) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	for name, text := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func textsOf(t *testing.T, p *Private, id PrivateID) (texts []string) {
+	t.Helper()
+	evs, err := p.Events(id, 0, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ev := range evs {
+		if ev.Seq != int64(i+1) {
+			t.Errorf("step %d has number %d", i+1, ev.Seq)
+		}
+		texts = append(texts, ev.Text)
+	}
+	return texts
+}
+
+func wantTexts(n int) (texts []string) {
+	for _, ev := range someSteps(1, n) {
+		texts = append(texts, ev.Text)
+	}
+	return texts
+}
+
+// quietError fails if an error tells something of a thread, or where it is.
+func quietError(t *testing.T, err error) {
+	t.Helper()
+	if s := fmt.Sprintf("%v %+v %#v", err, err, err); strings.Contains(s, "zebra") || strings.ContainsAny(s, `/\`) {
+		t.Errorf("an error tells too much: %s", s)
+	}
+}
+
+func TestPrivateTextIsNowhereInTheFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id := addPrivate(t, p)
+	key := string(p.all[id].key)
+	if len(key) != chacha20poly1305.KeySize {
+		t.Fatal("no key to look for")
+	}
+	files := onDisk(t, dir)
+	if len(files) < 3 {
+		t.Fatalf("only %d files", len(files))
+	}
+	for name, text := range files {
+		for _, word := range []string{"zebra", key} {
+			for _, form := range []string{word, hex.EncodeToString([]byte(word)), base64.StdEncoding.EncodeToString([]byte(word))[:4*(len(word)/3)]} {
+				if strings.Contains(name+"\n"+strings.ToLower(text), strings.ToLower(form)) {
+					t.Errorf("%s has it", name)
+				}
+			}
+		}
+	}
+	x, err := p.Thread(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := p.Events(id, 0, 0, 10)
+	if err != nil || len(evs) != 5 {
+		t.Fatalf("%d steps, %v", len(evs), err)
+	}
+	list, refused := p.List()
+	for _, v := range []any{x, &x, x.PrivateAbout, evs, evs[0], &evs[0], list, refused} {
+		if s := fmt.Sprintf("%v %+v %#v %s %q %x %d", v, v, v, v, v, v, v); strings.Contains(s, "zebra") || strings.Contains(s, hex.EncodeToString([]byte("zebra"))) {
+			t.Errorf("%T goes into a log: %s", v, s)
+		}
+	}
+}
+
+// The choice that was made cannot be told from the size of a file.
+func TestPrivateSizesSayLittle(t *testing.T) {
+	p := openPrivate(t, t.TempDir())
+	sizes := map[int64]bool{}
+	for _, word := range []string{"no", "yes", "invoice", "a much longer choice of forty characters"} {
+		x, _, err := p.Create(PrivateAbout{Title: word}, wire.Event{Kind: wire.Text, Text: word, At: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(p.textFile(x.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes[st.Size()] = true
+	}
+	if len(sizes) != 1 {
+		t.Errorf("sizes tell them apart: %v", sizes)
+	}
+}
+
+func TestPrivateComesBackAsItWas(t *testing.T) {
+	dir, id := onePrivate(t)
+	p := openPrivate(t, dir)
+	list, refused := p.List()
+	if len(list) != 1 || len(refused) != 0 {
+		t.Fatalf("%d threads, refused %v", len(list), refused)
+	}
+	want := aboutOne.clone()
+	want.Model = "zebrasecond"
+	if x := list[0]; !reflect.DeepEqual(x.PrivateAbout, want) || x.ID != id || x.Last != 5 || x.Began == 0 || x.Updated < x.Began {
+		t.Errorf("it came back otherwise: last %d, began %d, updated %d", x.Last, x.Began, x.Updated)
+	}
+	if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(5)) {
+		t.Errorf("%q", got)
+	}
+
+	// The app sends again what it did not hear of.
+	if evs, err := p.Append(id, someSteps(4, 3)...); err != nil || len(evs) != 1 || evs[0].Seq != 6 {
+		t.Errorf("%d new steps, %v", len(evs), err)
+	}
+	if evs, err := p.Append(id, someSteps(1, 6)...); err != nil || len(evs) != 0 {
+		t.Errorf("%d new steps, %v", len(evs), err)
+	}
+	if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(6)) {
+		t.Errorf("%q", got)
+	}
+
+	// What was given out is a copy.
+	list[0].Files[0], list[0].Choices[0].Choices[0] = "x", "x"
+	if x, _ := p.Thread(id); !reflect.DeepEqual(x.PrivateAbout, want) {
+		t.Error("somebody else changed it")
+	}
+	if got, ok := ReadPrivateID(id.String()); !ok || got != id {
+		t.Error("its ID does not come back")
+	}
+	for _, bad := range []string{"", "user", "../" + id.String(), strings.ToUpper(id.String()), id.String() + nowExt} {
+		if _, ok := ReadPrivateID(bad); ok {
+			t.Errorf("%q is an ID", bad)
+		}
+	}
+	if _, err := p.Thread(PrivateID{NewID()}); !errors.Is(err, ErrUnknown) {
+		t.Errorf("one that is not there: %v", err)
+	}
+	p.Close()
+	if _, err := p.Append(id, someSteps(9, 1)...); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("after closing: %v", err)
+	}
+	if _, _, err := p.Create(aboutOne); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("after closing: %v", err)
+	}
+}
+
+// Pages come in the same way as those of an ordinary session.
+func TestPrivatePages(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := openPrivate(t, filepath.Join(dir, "private"))
+	x, _, err := p.Create(aboutOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewID()
+	s.all[plain] = fresh(filepath.Join(dir, "sessions", plain+".jsonl"), plain)
+	for _, n := range []int{1, 3, 2, 5, 1} {
+		from := int(s.all[plain].sum.Last) + 1
+		if _, err := s.Append(plain, someSteps(from, n)...); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Append(x.ID, someSteps(from, n)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for after := int64(0); after < 14; after++ {
+		for before := int64(0); before < 14; before++ {
+			for _, limit := range []int{1, 2, 4, 100} {
+				want, err1 := s.Events(plain, after, before, limit)
+				got, err2 := p.Events(x.ID, after, before, limit)
+				same := err1 == nil && err2 == nil && slices.EqualFunc(want, got, func(a wire.Event, b PrivateEvent) bool { return a.Seq == b.Seq && a.Text == b.Text })
+				if !same {
+					t.Fatalf("after %d before %d limit %d: %d and %d, %v %v", after, before, limit, len(want), len(got), err1, err2)
+				}
+			}
+		}
+	}
+}
+
+func TestOrdinarySessionsKnowNoPrivateOnes(t *testing.T) {
+	data := t.TempDir()
+	p := openPrivate(t, filepath.Join(data, "private"))
+	id := addPrivate(t, p)
+	for _, dir := range []string{"sessions", "private", "private/threads", "private/keys"} {
+		s, err := Open(filepath.Join(data, filepath.FromSlash(dir)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.List()) != 0 || len(s.Settled()) != 0 || len(s.Used()) != 0 || len(s.Deleted("zebracomputer")) != 0 {
+			t.Errorf("%s: an ordinary list has something", dir)
+		}
+		for what, err := range map[string]error{
+			"Events":  second(s.Events(id.String(), 0, 0, 10)),
+			"Session": second(s.Session(id.String())),
+			"Append":  second(s.Append(id.String(), someSteps(1, 1)...)),
+			"Walk":    s.Walk(id.String(), func(wire.Event) { t.Error("a walk goes through it") }),
+			"Delete":  s.Delete(id.String()),
+		} {
+			if !errors.Is(err, ErrUnknown) {
+				t.Errorf("%s of %s: %v", what, dir, err)
+			}
+		}
+		if s.History(id.String(), 0, 1<<20) != "" {
+			t.Errorf("%s: it has a history", dir)
+		}
+		os.Remove(filepath.Join(data, filepath.FromSlash(dir), "reports.json")) // of the ordinary store
+	}
+	p.Close()
+	p = openPrivate(t, filepath.Join(data, "private"))
+	if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(5)) {
+		t.Errorf("the ordinary store changed it: %q", got)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
+// The compiler refuses a private thread for each function of ordinary sessions.
+func TestTheCompilerKeepsPrivateApart(t *testing.T) {
+	kinds := []reflect.Type{reflect.TypeFor[PrivateID](), reflect.TypeFor[PrivateEvent](), reflect.TypeFor[[]PrivateEvent](), reflect.TypeFor[PrivateThread](), reflect.TypeFor[PrivateAbout](), reflect.TypeFor[*Private]()}
+	store := reflect.TypeFor[*Store]()
+	if store.NumMethod() < 40 {
+		t.Fatalf("only %d methods", store.NumMethod())
+	}
+	for i := range store.NumMethod() {
+		m := store.Method(i)
+		for j := 1; j < m.Type.NumIn(); j++ {
+			for _, k := range kinds {
+				if in := m.Type.In(j); k.AssignableTo(in) || k.ConvertibleTo(in) || in.Kind() == reflect.Slice && k.AssignableTo(in.Elem()) {
+					t.Errorf("%s takes a %v", m.Name, k)
+				}
+			}
+		}
+	}
+
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("there is no compiler here")
+	}
+	build := func(lines ...string) string {
+		dir := t.TempDir()
+		text := "package store\n\nimport \"github.com/leonx03/workmate/internal/wire\"\n\nvar _ wire.Event\n\nfunc _(s *Store, p *Private, id PrivateID, evs []PrivateEvent, x PrivateThread) {\n" + strings.Join(lines, "\n") + "\n}\n"
+		here, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, over := filepath.Join(dir, "x.go"), filepath.Join(dir, "over.json")
+		b, _ := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(here, "zz_refused.go"): file}})
+		if err := errors.Join(os.WriteFile(file, []byte(text), 0o600), os.WriteFile(over, b, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command("go", "build", "-overlay", over, "-gcflags=-e", ".")
+		out, _ := c.CombinedOutput()
+		return string(out)
+	}
+	if out := build("p.Append(id)", "s.Append(id.String(), evs[0].Event)"); out != "" {
+		t.Fatalf("what may be is refused: %s", out)
+	}
+	wrong := []string{
+		"s.Events(id, 0, 0, 1)", "s.Append(id)", "s.Session(id)", "s.Walk(id, nil)", "s.Delete(id)", "s.History(id, 0, 1)", "s.Pending(id)",
+		`s.Append("x", evs...)`, `s.Append("x", evs[0])`, "s.Session(string(id))", "_ = wire.Session{ID: id}", "_ = []wire.Session{x}", "_ = wire.Session(x)", "s = p", `p.Append("x")`,
+	}
+	out := build(wrong...)
+	for i, line := range wrong {
+		if at := fmt.Sprintf("x.go:%d:", 8+i); !strings.Contains(out, at) {
+			t.Errorf("the compiler takes %q", line)
+		}
+	}
+}
+
+// partsOf cuts a text at its parts.
+func partsOf(t *testing.T, text string) (parts []string) {
+	t.Helper()
+	for len(text) > 0 {
+		n := 4 + int(binary.LittleEndian.Uint32([]byte(text[:4])))
+		parts = append(parts, text[:n])
+		text = text[n:]
+	}
+	return parts
+}
+
+// refuses opens a folder and looks that a thread is refused, stays as it is, and can be deleted.
+func refuses(t *testing.T, what string, files map[string]string, id PrivateID, want error) {
+	t.Helper()
+	dir := putDown(t, files)
+	p, err := OpenPrivate(dir)
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
+		return
+	}
+	defer p.Close()
+	list, refused := p.List()
+	if len(list) != 0 || len(refused) != 1 || refused[0].ID != id || !errors.Is(refused[0].Err, want) {
+		t.Errorf("%s: %d open, refused %v", what, len(list), refused)
+		return
+	}
+	for _, err := range []error{second(p.Thread(id)), second(p.Events(id, 0, 0, 1)), second(p.Append(id, someSteps(9, 1)...)), p.Change(id, func(*PrivateAbout) {})} {
+		if !errors.Is(err, want) {
+			t.Errorf("%s: %v", what, err)
+		}
+		quietError(t, err)
+	}
+	if !maps.Equal(onDisk(t, dir), files) {
+		t.Errorf("%s: something was changed over it", what)
+	}
+	if err := p.Delete(id); err != nil {
+		t.Errorf("%s: it cannot be deleted: %v", what, err)
+	}
+	for name := range onDisk(t, dir) {
+		if strings.Contains(name, id.String()) {
+			t.Errorf("%s: %s is still there", what, name)
+		}
+	}
+}
+
+func TestAChangedPrivateThreadIsRefused(t *testing.T) {
+	dir, id := onePrivate(t)
+	files := onDisk(t, dir)
+	text, now := "threads/"+id.String(), "keys/"+id.String()+nowExt
+	with := func(name, b string) map[string]string {
+		x := maps.Clone(files)
+		x[name] = b
+		return x
+	}
+	without := func(name string) map[string]string {
+		x := maps.Clone(files)
+		delete(x, name)
+		return x
+	}
+	parts := partsOf(t, files[text])
+	if len(parts) != 4 {
+		t.Fatalf("%d parts", len(parts))
+	}
+	for i, order := range [][]int{{0, 1, 2}, {0, 1}, {0}, {}, {1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 2, 1, 3}, {1, 0, 2, 3}, {0, 1, 1, 2, 3}, {0, 1, 2, 2}, {3, 3, 3, 3}} {
+		var b string
+		for _, x := range order {
+			b += parts[x]
+		}
+		refuses(t, fmt.Sprintf("parts %d %v", i, order), with(text, b), id, ErrPrivate)
+	}
+	for _, name := range []string{text, now} {
+		b := files[name]
+		for at := 0; at < len(b); at += 1 + len(b)/40 {
+			bad := []byte(b)
+			bad[at] ^= 1
+			refuses(t, fmt.Sprintf("%s changed at %d", name[:5], at), with(name, string(bad)), id, ErrPrivate)
+		}
+		for _, n := range []int{0, 1, 3, 4, 27, 28, len(b) / 2, len(b) - 1} {
+			refuses(t, fmt.Sprintf("%s cut at %d", name[:5], n), with(name, b[:n]), id, ErrPrivate)
+		}
+		refuses(t, name[:5]+" gone", without(name), id, ErrPrivate)
+	}
+}
+
+func TestPrivatePartsStayWithTheirThread(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	one, two := addPrivate(t, p), addPrivate(t, p)
+	p.Close()
+	files := onDisk(t, dir)
+	place := map[string]string{"text": "threads/%s", "now": "keys/%s" + nowExt, "key": "keys/%s"}
+	all := slices.Sorted(maps.Keys(place))
+	for mask := 1; mask < 1<<len(all); mask++ { // these files of one get the name of two
+		x := maps.Clone(files)
+		what := ""
+		for i, name := range all {
+			from := fmt.Sprintf(place[name], one)
+			if mask&(1<<i) != 0 {
+				x[fmt.Sprintf(place[name], two)] = files[from]
+				what += name + " "
+			}
+			delete(x, from)
+		}
+		refuses(t, what+"of another thread", x, two, ErrPrivate)
+	}
+}
+
+func TestAnEarlierTextIsSeen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id := addPrivate(t, p)
+	was := onDisk(t, dir)
+	if _, err := p.Append(id, someSteps(6, 1)...); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	now := onDisk(t, dir)
+	text := "threads/" + id.String()
+	x := maps.Clone(now)
+	x[text] = was[text]
+	refuses(t, "the text of before", x, id, ErrPrivate)
+
+	// A part that was written, and then not kept, does not fit in the place of the one that was.
+	other := putDown(t, was)
+	p = openPrivate(t, other)
+	if _, err := p.Append(id, wire.Event{Kind: wire.Text, Text: "zebratext 7"}); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	x[text] = onDisk(t, other)[text]
+	refuses(t, "another last part", x, id, ErrPrivate)
+
+	// This is what nobody can see, and the design says so.
+	p = openPrivate(t, putDown(t, was))
+	if got := textsOf(t, p, id); len(got) != 5 {
+		t.Errorf("a whole copy has %d steps", len(got))
+	}
+}
+
+// A thread that is refused does not stop the others.
+func TestOneRefusedAndOneNot(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	one, two := addPrivate(t, p), addPrivate(t, p)
+	p.Close()
+	if err := os.Truncate(p.textFile(one), 100); err != nil {
+		t.Fatal(err)
+	}
+	p = openPrivate(t, dir)
+	if list, refused := p.List(); len(list) != 1 || list[0].ID != two || len(refused) != 1 {
+		t.Fatalf("%d open, refused %v", len(list), refused)
+	}
+	if got := textsOf(t, p, two); len(got) != 5 {
+		t.Errorf("%q", got)
+	}
+	addPrivate(t, p)
+}
+
+func TestPrivateChangedWhileItIsOpen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id := addPrivate(t, p)
+	b, err := os.ReadFile(p.textFile(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, do := range map[string]func() error{
+		"cut":  func() error { return os.WriteFile(p.textFile(id), b[:100], 0o600) },
+		"gone": func() error { return os.Remove(p.textFile(id)) },
+	} {
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+		was := onDisk(t, dir)
+		if _, err := p.Events(id, 0, 0, 10); !errors.Is(err, ErrPrivate) {
+			t.Errorf("%s: reading gives %v", what, err)
+		}
+		if _, err := p.Append(id, someSteps(6, 1)...); !errors.Is(err, ErrPrivate) {
+			t.Errorf("%s: writing gives %v", what, err)
+		}
+		if !maps.Equal(was, onDisk(t, dir)) {
+			t.Errorf("%s: something was written", what)
+		}
+		if err := os.WriteFile(p.textFile(id), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Append(id, someSteps(6, 1)...); err != nil || len(textsOf(t, p, id)) != 6 {
+		t.Errorf("once it is back: %v", err)
+	}
+}
+
+func TestADeletedPrivateThreadCannotBeOpened(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id, other := addPrivate(t, p), addPrivate(t, p)
+	was := onDisk(t, dir)
+	if err := p.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	for name := range onDisk(t, dir) {
+		if strings.Contains(name, id.String()) {
+			t.Errorf("%s is still there", name)
+		}
+	}
+	for _, err := range []error{second(p.Thread(id)), second(p.Events(id, 0, 0, 1)), second(p.Append(id, someSteps(9, 1)...)), p.Delete(id)} {
+		if !errors.Is(err, ErrUnknown) {
+			t.Errorf("after deleting: %v", err)
+		}
+	}
+	if list, refused := p.List(); len(list) != 1 || list[0].ID != other || len(refused) != 0 {
+		t.Errorf("%d left, refused %v", len(list), refused)
+	}
+	p.Close()
+
+	// A copy of the folder from before, without its key. With <id>.now it is a rest that goes,
+	// and without it nobody knows what happened, so it stays closed.
+	key := "keys/" + id.String()
+	copied := maps.Clone(was)
+	delete(copied, key)
+	p = openPrivate(t, putDown(t, copied))
+	if _, err := p.Events(id, 0, 0, 1); !errors.Is(err, ErrUnknown) {
+		t.Errorf("a copy without the key: %v", err)
+	}
+	delete(copied, key+nowExt)
+	delete(copied, "keys/"+other.String())
+	delete(copied, "keys/"+other.String()+nowExt)
+	delete(copied, "threads/"+other.String())
+	refuses(t, "only the text", copied, id, ErrNoKey)
+	// The key of another thread does not open it either.
+	copied = maps.Clone(was)
+	copied[key] = was["keys/"+other.String()]
+	p = openPrivate(t, putDown(t, copied))
+	if _, err := p.Events(id, 0, 0, 1); !errors.Is(err, ErrPrivate) {
+		t.Errorf("with another key: %v", err)
+	}
+}
+
+// photographed runs something and gives the folder as it was before and after each change, so as
+// a crash there would leave it.
+func photographed(t *testing.T, dir string, do func()) (all []map[string]string) {
+	t.Helper()
+	was := privateDisk
+	defer func() { privateDisk = was }()
+	photo := func() { all = append(all, onDisk(t, dir)) }
+	privateDisk.replace = func(path string, b []byte) error {
+		photo()
+		// What WriteFile leaves behind if it stops halfway.
+		half := onDisk(t, dir)
+		name, _ := filepath.Rel(dir, filepath.Join(filepath.Dir(path), ".new-1"))
+		half[filepath.ToSlash(name)] = string(b[:len(b)/2])
+		all = append(all, half)
+		defer photo()
+		return was.replace(path, b)
+	}
+	privateDisk.write = func(path string, at int64, b []byte) error {
+		photo()
+		err := was.write(path, at, b)
+		after := onDisk(t, dir)
+		name, _ := filepath.Rel(dir, path)
+		name = filepath.ToSlash(name)
+		if at > 0 {
+			for _, n := range []int{1, 4, 30, len(b) / 2, len(b) - 1} { // it broke off, or the disk has only its size
+				if n < len(b) {
+					torn := maps.Clone(after)
+					torn[name] = after[name][:int(at)+n]
+					empty := maps.Clone(after)
+					empty[name] = torn[name] + strings.Repeat("\x00", len(b)-n)
+					all = append(all, torn, empty)
+				}
+			}
+		}
+		photo()
+		return err
+	}
+	privateDisk.remove = func(path string) error {
+		photo()
+		defer photo()
+		return was.remove(path)
+	}
+	do()
+	photo()
+	return all
+}
+
+func TestACrashWhilePrivateIsWritten(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	first := addPrivate(t, p)
+	var id PrivateID
+	for what, x := range map[string]struct {
+		do   func() error
+		ends func(p *Private) string // empty if it is right
+	}{
+		"making one": {
+			func() error { x, _, err := p.Create(aboutOne, someSteps(1, 2)...); id = x.ID; return err },
+			func(p *Private) string {
+				for _, x := range p.all {
+					if x.id != first && (x.row.Last != 2 || x.row.Title != "zebratitle") {
+						return "half a thread"
+					}
+				}
+				return ""
+			},
+		},
+		"adding to one": {
+			func() error { _, err := p.Append(first, someSteps(6, 3)...); return err },
+			func(p *Private) string {
+				if n := len(textsOf(t, p, first)); n != 5 && n != 8 {
+					return fmt.Sprintf("%d steps", n)
+				}
+				return ""
+			},
+		},
+	} {
+		for i, files := range photographed(t, dir, func() {
+			if err := x.do(); err != nil {
+				t.Fatal(err)
+			}
+		}) {
+			after := putDown(t, files)
+			p := openPrivate(t, after)
+			list, refused := p.List()
+			if len(refused) != 0 || !slices.ContainsFunc(list, func(x PrivateThread) bool { return x.ID == first }) {
+				t.Errorf("%s, crash %d: %d open, refused %v", what, i, len(list), refused)
+				continue
+			}
+			if wrong := x.ends(p); wrong != "" {
+				t.Errorf("%s, crash %d: %s", what, i, wrong)
+			}
+			// It goes on as if nothing happened, and nothing comes twice.
+			if _, err := p.Append(first, someSteps(6, 3)...); err != nil {
+				t.Errorf("%s, crash %d: %v", what, i, err)
+			}
+			for range 2 {
+				if got := textsOf(t, p, first); !slices.Equal(got, wantTexts(8)) {
+					t.Errorf("%s, crash %d: %q", what, i, got)
+				}
+				p.Close()
+				p = openPrivate(t, after)
+			}
+			want := 3 * len(p.all)
+			if _, err := os.Stat(filepath.Join(after, "keys", hereFile)); err == nil {
+				want++
+			}
+			if n := len(onDisk(t, after)); n != want {
+				t.Errorf("%s, crash %d: %d files, not %d", what, i, n, want)
+			}
+			p.Close()
+		}
+		if _, err := p.Thread(id); what == "making one" && err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestACrashWhilePrivateIsDeleted(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id, other := addPrivate(t, p), addPrivate(t, p)
+	key := "keys/" + id.String()
+	locked := onDisk(t, dir)[key]
+	photos := photographed(t, dir, func() {
+		if err := p.Delete(id); err != nil {
+			t.Fatal(err)
+		}
+	})
+	left := 0
+	for i, files := range photos {
+		if files[key] == locked { // nothing happened yet
+			left++
+			continue
+		}
+		for name, b := range files {
+			if strings.Contains(b, locked) {
+				t.Errorf("crash %d: %s still has the key", i, name)
+			}
+		}
+		// Also a crash while the next start clears up.
+		dir := putDown(t, files)
+		again := photographed(t, dir, func() { openPrivate(t, dir).Close() })
+		for j, files := range again {
+			dir := putDown(t, files)
+			p := openPrivate(t, dir)
+			if _, err := p.Events(id, 0, 0, 1); !errors.Is(err, ErrUnknown) {
+				t.Errorf("crash %d and %d: %v", i, j, err)
+			}
+			if got := textsOf(t, p, other); len(got) != 5 {
+				t.Errorf("crash %d and %d: the other one has %d steps", i, j, len(got))
+			}
+			if _, refused := p.List(); len(refused) != 0 || p.Sweep() != 0 {
+				t.Errorf("crash %d and %d: refused %v", i, j, refused)
+			}
+			p.Close()
+			for name := range onDisk(t, dir) {
+				if strings.Contains(name, id.String()) {
+					t.Errorf("crash %d and %d: %s stays", i, j, name)
+				}
+			}
+		}
+	}
+	if left != 1 || len(photos) < 6 {
+		t.Errorf("the key goes at change %d of %d, and not at the first", left, len(photos))
+	}
+}
+
+// failing lets change n of the disk fail, and all after it if forGood.
+func failing(t *testing.T, n int, forGood bool, err error, do func()) (happened bool) {
+	t.Helper()
+	was := privateDisk
+	defer func() { privateDisk = was }()
+	i := 0
+	fails := func() bool { i++; return i == n || forGood && i > n }
+	bad := func(path string) error { return &os.PathError{Op: "write", Path: path, Err: err} }
+	privateDisk.replace = func(path string, b []byte) error {
+		if fails() {
+			return bad(path)
+		}
+		return was.replace(path, b)
+	}
+	privateDisk.write = func(path string, at int64, b []byte) error {
+		if fails() {
+			if at > 0 && len(b) > 0 { // some of it can be there
+				was.write(path, at, b[:len(b)/2])
+			}
+			return bad(path)
+		}
+		return was.write(path, at, b)
+	}
+	privateDisk.remove = func(path string) error {
+		if fails() {
+			return bad(path)
+		}
+		return was.remove(path)
+	}
+	do()
+	return i >= n
+}
+
+func TestAFullDiskForPrivate(t *testing.T) {
+	for _, forGood := range []bool{false, true} {
+		for n := 1; ; n++ {
+			dir := filepath.Join(t.TempDir(), "private")
+			p := openPrivate(t, dir)
+			id := addPrivate(t, p)
+			var errs []error
+			more := failing(t, n, forGood, syscall.ENOSPC, func() {
+				_, err1 := p.Append(id, someSteps(6, 1)...)
+				_, _, err2 := p.Create(aboutOne)
+				err3 := p.Change(id, func(a *PrivateAbout) { a.Title = "zebrathird" })
+				errs = []error{err1, err2, err3}
+			})
+			if !more {
+				break
+			}
+			steps, threads, title := 6, 2, "zebrathird"
+			for i, err := range errs {
+				if err == nil {
+					continue
+				}
+				if quietError(t, err); !Full(err) {
+					t.Errorf("%d: %v", n, err)
+				}
+				switch i {
+				case 0:
+					steps = 5
+				case 1:
+					threads = 1
+				case 2:
+					title = "zebratitle"
+				}
+			}
+			for _, when := range []string{"then", "after a start"} {
+				x, err := p.Thread(id)
+				if when != "then" && forGood && x.Title == "zebrathird" {
+					title = x.Title // all of it was there, and the disk did not take it away again either
+				}
+				if list, refused := p.List(); err != nil || x.Title != title || x.Last != int64(steps) || len(list) != threads || len(refused) != 0 {
+					t.Errorf("%d %s: %d threads, %d steps, %v, %v", n, when, len(list), x.Last, refused, err)
+				}
+				if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(steps)) {
+					t.Errorf("%d %s: %q", n, when, got)
+				}
+				p.Close()
+				p = openPrivate(t, dir)
+			}
+			if _, err := p.Append(id, someSteps(6, 2)...); err != nil || !slices.Equal(textsOf(t, p, id), wantTexts(7)) {
+				t.Errorf("%d, once there is room: %v", n, err)
+			}
+			p.Close()
+		}
+	}
+}
+
+func TestDeletingPrivateThatGoesWrong(t *testing.T) {
+	for _, forGood := range []bool{false, true} {
+		for n := 1; ; n++ {
+			dir := filepath.Join(t.TempDir(), "private")
+			p := openPrivate(t, dir)
+			id := addPrivate(t, p)
+			var err error
+			if !failing(t, n, forGood, syscall.EACCES, func() { err = p.Delete(id) }) {
+				break
+			}
+			_, look := p.Thread(id)
+			switch {
+			case err == nil || errors.Is(err, ErrRest):
+				if !errors.Is(look, ErrUnknown) {
+					t.Errorf("%d: it says %v and the thread is there: %v", n, err, look)
+				}
+				if err != nil && p.Sweep() != 0 {
+					t.Errorf("%d: something stays", n)
+				}
+			default:
+				quietError(t, err)
+				if look != nil {
+					t.Errorf("%d: it says %v and the thread is not there: %v", n, err, look)
+				}
+				if err := p.Delete(id); err != nil {
+					t.Errorf("%d, once more: %v", n, err)
+				}
+			}
+			p.Close()
+			for name := range onDisk(t, dir) {
+				if strings.Contains(name, id.String()) {
+					t.Errorf("%d: %s stays", n, name)
+				}
+			}
+		}
+	}
+}
+
+func TestAPrivateFileInUse(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows holds on to a file that somebody reads")
+	}
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id := addPrivate(t, p)
+	hold := func(path string) *os.File {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	f := hold(p.nowFile(id))
+	time.AfterFunc(200*time.Millisecond, func() { f.Close() })
+	if _, err := p.Append(id, someSteps(6, 1)...); err != nil {
+		t.Errorf("in use for a moment: %v", err)
+	}
+
+	defer func(was time.Duration) { maxPatient = was }(maxPatient)
+	maxPatient = 100 * time.Millisecond
+	key, text := hold(p.keyFile(id)), hold(p.textFile(id))
+	if err := p.Delete(id); !errors.Is(err, ErrRest) {
+		t.Errorf("in use for longer: %v", err)
+	}
+	if b, err := os.ReadFile(p.keyFile(id)); err == nil && !bytes.HasPrefix(b, erased) {
+		t.Error("the key is still there")
+	}
+	if _, err := p.Thread(id); !errors.Is(err, ErrUnknown) {
+		t.Errorf("it is still open: %v", err)
+	}
+	key.Close()
+	text.Close()
+	if n := p.Sweep(); n != 0 || len(onDisk(t, dir)) != 0 {
+		t.Errorf("%d stay, %d files", n, len(onDisk(t, dir)))
+	}
+}
+
+func TestOneProgramHasThePrivateFolder(t *testing.T) {
+	dir := t.TempDir()
+	p := openPrivate(t, dir)
+	if _, err := OpenPrivate(dir); !errors.Is(err, ErrTaken) {
+		t.Errorf("a second one: %v", err)
+	}
+	p.Close()
+	openPrivate(t, dir)
+}
+
+func TestManyAtOnceOnPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id, goes := addPrivate(t, p), addPrivate(t, p)
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Go(func() {
+			for j := range 5 {
+				if _, err := p.Append(id, wire.Event{Kind: wire.Text, Text: "zebra", Src: fmt.Sprint("src", i), N: int64(j + 1)}); err != nil {
+					t.Error(err)
+				}
+				if _, err := p.Append(goes, wire.Event{Kind: wire.Text, Text: "zebra"}); err != nil && !errors.Is(err, ErrUnknown) {
+					t.Error(err)
+				}
+				if _, err := p.Events(id, 0, 0, 100); err != nil {
+					t.Error(err)
+				}
+				p.List()
+			}
+		})
+	}
+	wg.Go(func() {
+		if err := p.Delete(goes); err != nil {
+			t.Error(err)
+		}
+		if _, _, err := p.Create(aboutOne); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Wait()
+	p.Close()
+	p = openPrivate(t, dir)
+	list, refused := p.List()
+	if x, err := p.Thread(id); err != nil || x.Last != 35 || len(list) != 2 || len(refused) != 0 {
+		t.Errorf("%d steps, %d threads, refused %v, %v", x.Last, len(list), refused, err)
+	}
+}
+
+// What locked the keys can be gone, or of another user. Then nothing is made anew over it.
+func TestAPrivateKeyThatDoesNotOpen(t *testing.T) {
+	dir, id := onePrivate(t)
+	files := onDisk(t, dir)
+	key := "keys/" + id.String()
+	x := maps.Clone(files)
+	x[key] = "locked by somebody else, and not here"
+	refuses(t, "a key of somebody else", x, id, seal.ErrOther)
+	x[key] = ""
+	refuses(t, "an empty key", x, id, seal.ErrOther)
+
+	// The whole folder with the keys is gone.
+	x = map[string]string{"threads/" + id.String(): files["threads/"+id.String()]}
+	refuses(t, "no keys", x, id, ErrNoKey)
+	dir = putDown(t, x)
+	openPrivate(t, dir).Close()
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := openPrivate(t, dir)
+	if got := textsOf(t, p, id); len(got) != 5 {
+		t.Errorf("once the keys are back: %q", got)
+	}
+	p.Close()
+
+	if seal.Can {
+		return // there is no file
+	}
+	user := "keys/" + hereFile
+	x = maps.Clone(files)
+	delete(x, user)
+	refuses(t, "no file of the user", x, id, seal.ErrOther)
+	dir = putDown(t, x)
+	p = openPrivate(t, dir)
+	if _, _, err := p.Create(aboutOne); !errors.Is(err, seal.ErrOther) {
+		t.Errorf("a new file in the place of the old one: %v", err)
+	}
+	if !maps.Equal(onDisk(t, dir), x) {
+		t.Error("something was made")
+	}
+	if err := p.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	addPrivate(t, p) // now there is nothing to lose
+	p.Close()
+
+	dir = putDown(t, files)
+	if err := os.Chmod(filepath.Join(dir, "keys", hereFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p = openPrivate(t, dir)
+	if _, err := p.Thread(id); !errors.Is(err, seal.ErrShown) {
+		t.Errorf("a file for everybody: %v", err)
+	}
+	if _, _, err := p.Create(aboutOne); !errors.Is(err, seal.ErrShown) {
+		t.Errorf("a file for everybody: %v", err)
+	}
+}
+
+// Text of a newer version is not left out without a word.
+func TestAPrivatePartOfANewerVersion(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	id := addPrivate(t, p)
+	x := p.all[id]
+	b, err := x.shut("part", len(x.parts), x.tag, map[string]any{"at": 1, "zebranew": "zebra"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := x.now(len(x.parts)+1, x.size+int64(len(b)), tagOf(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(privateDisk.write(p.textFile(id), x.size, b), privateDisk.replace(p.nowFile(id), now)); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	refuses(t, "a newer version", onDisk(t, dir), id, ErrPrivate)
+}

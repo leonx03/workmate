@@ -1,0 +1,835 @@
+package store
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/seal"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Private threads are kept apart from the ordinary sessions: in a folder, a list and types of
+// their own. What Store does never meets one. In the folder are:
+//
+//	keys/<id>      the key of a thread, locked for this user of this computer
+//	keys/<id>.now  how much text there is, locked with that key
+//	keys/user      what opens the keys, only where Windows does not do that
+//	threads/<id>   the text, in parts that are only added, locked with that key
+//
+// Without its key a thread is nothing: it is made by writing the key last, and deleted by
+// removing the key first. So what has no key is a rest that may go, and what has one has to be
+// whole. If it is not, it is refused and stays as it is. As long as there is text there is also
+// <id>.now: that is made before it and goes after it.
+//
+// Each part is locked together with the ID, its place and the part before it, and <id>.now says
+// which part is the last. So a part cannot be changed, swapped, repeated, left out or moved to
+// another thread, and the text cannot be cut or put back to what it was. What nobody can see is
+// that all files of a thread were put back together.
+
+var (
+	// ErrPrivate is a thread of which something is missing or was changed, also if a newer
+	// version wrote it.
+	ErrPrivate = errors.New("this thread is damaged or was changed, so it is not opened")
+	// ErrNoKey is a thread of which the text is there and all that was in the folder with keys is
+	// gone. Workmate itself never leaves that behind, so it can come back, and nothing is removed.
+	ErrNoKey = errors.New("the key of this thread is not there")
+	// ErrRest says that a thread is deleted and nobody can open it any more, but that a file of
+	// it is still there. Deleting it again, Sweep and the next start try that again.
+	ErrRest = errors.New("this thread is deleted, but a locked rest of it could not be removed yet")
+
+	errPrivateLarge = errors.New("this is too large for one part of a thread")
+	errPrivateText  = errors.New("this cannot be written in a thread")
+)
+
+// PrivateID names a private thread. It is not a string, so the compiler refuses it for a
+// function of ordinary sessions.
+type PrivateID struct{ id string }
+
+func (x PrivateID) String() string { return x.id }
+
+// ReadPrivateID reads one that came from outside. It does not say that there is such a thread.
+func ReadPrivateID(s string) (x PrivateID, ok bool) {
+	if !goodID.MatchString(s) {
+		return x, false
+	}
+	return PrivateID{s}, true
+}
+
+// PrivateAbout is what is known of a private thread besides its steps. All of it is locked.
+type PrivateAbout struct {
+	Title    string          `json:"title,omitempty"`
+	Computer string          `json:"computer,omitempty"`
+	Account  string          `json:"account,omitempty"`
+	Model    string          `json:"model,omitempty"`
+	Files    []string        `json:"files,omitempty"`   // their names
+	Choices  []laid.Question `json:"choices,omitempty"` // that were laid down
+}
+
+// Format keeps it out of logs and errors, whatever verb somebody uses.
+func (PrivateAbout) Format(f fmt.State, _ rune) { io.WriteString(f, "(not shown)") }
+
+func (a PrivateAbout) clone() PrivateAbout {
+	a.Files, a.Choices = slices.Clone(a.Files), slices.Clone(a.Choices)
+	for i := range a.Choices {
+		a.Choices[i].Choices = slices.Clone(a.Choices[i].Choices)
+	}
+	return a
+}
+
+// PrivateThread is one in the list.
+type PrivateThread struct {
+	PrivateAbout
+	ID             PrivateID
+	Began, Updated int64 // Unix milliseconds
+	Last           int64 // the number of the last step
+}
+
+// PrivateEvent is a step of a private thread. It has a type of its own, so that it does not go
+// to an ordinary session by accident.
+type PrivateEvent struct{ wire.Event }
+
+// Format keeps it out of logs and errors.
+func (PrivateEvent) Format(f fmt.State, _ rune) { io.WriteString(f, "(not shown)") }
+
+// PrivateRefused is a thread that is there and cannot be opened. It can be deleted.
+type PrivateRefused struct {
+	ID  PrivateID
+	Err error
+}
+
+// Private is a folder of private threads.
+type Private struct {
+	text, keys string // folders
+	unlock     func()
+
+	mu      sync.RWMutex
+	here    *seal.Here // nil as long as there is none
+	why     error      // that here could not be opened
+	all     map[PrivateID]*private
+	refused map[PrivateID]error
+	rests   map[PrivateID]bool // deleted, with a file that is still there
+	closed  bool
+}
+
+type private struct {
+	mu    sync.Mutex
+	id    PrivateID
+	key   []byte // nil once it is deleted
+	parts []privatePart
+	size  int64
+	tag   []byte // of the last part
+	row   PrivateThread
+	seen  map[string]int64 // highest N per Src
+}
+
+// privatePart is where a part of the text is.
+type privatePart struct {
+	at, size int64
+	after    []byte // the tag of the part before it
+	first, n int64  // its steps
+}
+
+// inPart is what a part has in it. Steps stay as they were written, so that one of a newer
+// version is not lost.
+type inPart struct {
+	At    int64             `json:"at"`
+	About *PrivateAbout     `json:"about,omitempty"`
+	Steps []json.RawMessage `json:"steps,omitempty"`
+}
+
+// privateNow is what <id>.now has in it: the parts that were kept for certain.
+type privateNow struct {
+	Parts int    `json:"parts"`
+	Size  int64  `json:"size"`
+	Tag   []byte `json:"tag"`
+}
+
+const (
+	nowExt   = ".now"
+	hereFile = "user"
+	padTo    = 256      // so that a short answer cannot be told from another one by its size
+	largest  = 64 << 20 // of one part
+	partHead = 4 + chacha20poly1305.NonceSizeX
+)
+
+// maxPatient is how long a file may be in use by another program. A test makes it shorter.
+var maxPatient = 2 * time.Second
+
+// erased takes the place of a key before its file goes.
+var erased = []byte("deleted\n")
+
+// privateDisk is all that changes something in the folder. A test puts a full disk in its place,
+// or looks what a crash would leave behind.
+var privateDisk = struct {
+	replace func(path string, data []byte) error
+	// write puts data at a place in a file that is there, and cuts off what was behind it.
+	write  func(path string, at int64, data []byte) error
+	remove func(path string) error
+}{WriteFile, writeEnd, os.Remove}
+
+func writeEnd(path string, at int64, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return err
+	} else if st.Size() < at { // else it would be filled up with nothing
+		return ErrPrivate
+	}
+	if at > 0 {
+		if err := f.Truncate(at); err != nil {
+			return err
+		}
+	}
+	if _, err := f.WriteAt(data, at); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// inUse reports whether Windows says that another program has a file open.
+func inUse(err error) bool {
+	return runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(5)) || errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33)))
+}
+
+// quietly does something with a file. It waits a moment for another program, such as a scanner,
+// and leaves the names of folders out of the error.
+func quietly(do func() error) error {
+	err := do()
+	for began := time.Now(); inUse(err) && time.Since(began) < maxPatient; err = do() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if p := (*os.PathError)(nil); errors.As(err, &p) {
+		return p.Err
+	}
+	if l := (*os.LinkError)(nil); errors.As(err, &l) {
+		return l.Err
+	}
+	return err
+}
+
+func readQuietly(path string) (b []byte, err error) {
+	err = quietly(func() (err error) { b, err = os.ReadFile(path); return err })
+	return b, err
+}
+
+// OpenPrivate opens the folder of private threads, for one program at a time, and finishes what
+// was being deleted. A thread that cannot be opened does not stop the others: see List.
+func OpenPrivate(dir string) (_ *Private, err error) {
+	var unlock func()
+	if err := quietly(func() (err error) { unlock, err = Lock(dir); return err }); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
+	p := &Private{text: filepath.Join(dir, "threads"), keys: filepath.Join(dir, "keys"), unlock: unlock,
+		all: map[PrivateID]*private{}, refused: map[PrivateID]error{}, rests: map[PrivateID]bool{}}
+	for _, d := range []string{p.keys, p.text} {
+		if err := quietly(func() error { return os.MkdirAll(d, 0o700) }); err != nil {
+			return nil, err
+		}
+	}
+	syncDir(dir)
+	keys, err := inFolder(p.keys)
+	if err != nil {
+		return nil, err
+	}
+	text, err := inFolder(p.text)
+	if err != nil {
+		return nil, err
+	}
+	p.here, p.why = seal.OpenHere(filepath.Join(p.keys, hereFile))
+	for _, name := range keys {
+		if id, ok := ReadPrivateID(name); ok {
+			if t, err := p.load(id); errors.Is(err, errErased) {
+				p.rests[id] = true
+			} else if err != nil {
+				p.refused[id] = err
+			} else {
+				p.all[id] = t
+			}
+		}
+	}
+	for _, name := range keys {
+		if id, ok := ReadPrivateID(strings.TrimSuffix(name, nowExt)); ok && p.all[id] == nil && p.refused[id] == nil {
+			p.rests[id] = true
+		}
+	}
+	for _, name := range text {
+		if id, ok := ReadPrivateID(name); ok && p.all[id] == nil && p.refused[id] == nil && !p.rests[id] {
+			p.refused[id] = ErrNoKey
+		}
+	}
+	for d, names := range map[string][]string{p.keys: keys, p.text: text} {
+		for _, name := range names {
+			if strings.HasPrefix(name, ".new-") { // of a write that was cut off
+				quietly(func() error { return privateDisk.remove(filepath.Join(d, name)) })
+			}
+		}
+	}
+	p.sweep()
+	return p, nil
+}
+
+func inFolder(dir string) (names []string, err error) {
+	var list []os.DirEntry
+	err = quietly(func() (err error) { list, err = os.ReadDir(dir); return err })
+	for _, x := range list {
+		names = append(names, x.Name())
+	}
+	return names, err
+}
+
+// Close lets go of the folder and forgets the keys.
+func (p *Private) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	for _, t := range p.all {
+		t.mu.Lock()
+		t.forget()
+		t.mu.Unlock()
+	}
+	p.unlock()
+}
+
+func (t *private) forget() {
+	clear(t.key)
+	t.key = nil
+}
+
+var errErased = errors.New("this key was removed")
+
+// load reads all of a thread that has a key. It changes nothing.
+func (p *Private) load(id PrivateID) (*private, error) {
+	locked, err := readQuietly(p.keyFile(id))
+	if err != nil {
+		return nil, err
+	}
+	if bytes.HasPrefix(locked, erased) {
+		return nil, errErased
+	}
+	if errors.Is(p.why, seal.ErrNoFile) {
+		return nil, seal.ErrOther
+	} else if p.why != nil {
+		return nil, p.why
+	}
+	t := &private{id: id, seen: map[string]int64{}, row: PrivateThread{ID: id}}
+	if t.key, err = p.here.Open(locked); err != nil {
+		return nil, err
+	} else if len(t.key) != chacha20poly1305.KeySize {
+		return nil, seal.ErrOther
+	}
+	b, err := readQuietly(p.nowFile(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrPrivate
+	} else if err != nil {
+		return nil, err
+	}
+	var now privateNow
+	if b, _, err = t.open("now", 0, nil, b); err != nil || strictly(b, &now) != nil || now.Parts < 1 {
+		return nil, ErrPrivate
+	}
+
+	var f *os.File
+	err = quietly(func() (err error) { f, err = os.Open(p.textFile(id)); return err })
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrPrivate
+	} else if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, quietly(func() error { return err })
+	}
+	for t.size < st.Size() {
+		size, in, tag, err := t.next(f, st.Size())
+		if errors.Is(err, ErrPrivate) && len(t.parts) >= now.Parts {
+			break // a write that broke off: nobody heard that it was kept, and the next one goes over it
+		} else if err != nil {
+			return nil, err
+		}
+		if len(t.parts) == 0 && in.About == nil {
+			return nil, ErrPrivate
+		}
+		t.apply(in, size, tag)
+		if len(t.parts) == now.Parts && (t.size != now.Size || !bytes.Equal(t.tag, now.Tag)) {
+			return nil, ErrPrivate
+		}
+	}
+	if len(t.parts) < now.Parts {
+		return nil, ErrPrivate
+	}
+	return t, nil
+}
+
+// next reads the part behind the last one. It gives ErrPrivate if there is no whole one, and
+// another error if the disk does not give it.
+func (t *private) next(f *os.File, end int64) (size int64, in inPart, tag []byte, err error) {
+	var head [4]byte
+	if end-t.size < partHead {
+		return 0, in, nil, ErrPrivate
+	}
+	if _, err := f.ReadAt(head[:], t.size); err != nil {
+		return 0, in, nil, quietly(func() error { return err })
+	}
+	size = 4 + int64(binary.LittleEndian.Uint32(head[:]))
+	if size > end-t.size || size > largest {
+		return 0, in, nil, ErrPrivate
+	}
+	in, tag, err = t.read(f, privatePart{at: t.size, size: size, after: t.tag}, len(t.parts))
+	return size, in, tag, err
+}
+
+// read opens part i.
+func (t *private) read(f *os.File, x privatePart, i int) (in inPart, tag []byte, err error) {
+	b := make([]byte, x.size)
+	if _, err := f.ReadAt(b, x.at); errors.Is(err, io.EOF) {
+		return in, nil, ErrPrivate
+	} else if err != nil {
+		return in, nil, quietly(func() error { return err })
+	}
+	plain, tag, err := t.open("part", i, x.after, b)
+	if err != nil {
+		return in, nil, err
+	}
+	if strictly(plain, &in) != nil {
+		return in, nil, ErrPrivate
+	}
+	return in, tag, nil
+}
+
+// strictly refuses what this version does not know, because leaving it out would lose it.
+func strictly(b []byte, to any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	return d.Decode(to)
+}
+
+// apply moves the thread on by a part that is on disk.
+func (t *private) apply(in inPart, size int64, tag []byte) {
+	t.parts = append(t.parts, privatePart{at: t.size, size: size, after: t.tag, first: t.row.Last + 1, n: int64(len(in.Steps))})
+	t.size += size
+	t.tag = tag
+	if t.row.Last += int64(len(in.Steps)); t.row.Began == 0 {
+		t.row.Began = in.At
+	}
+	t.row.Updated = max(t.row.Updated, in.At)
+	if in.About != nil {
+		t.row.PrivateAbout = in.About.clone()
+	}
+	for _, b := range in.Steps {
+		if ev := decode(b); ev.Src != "" {
+			t.seen[ev.Src] = max(t.seen[ev.Src], ev.N)
+		}
+	}
+}
+
+// about is what a part is locked together with.
+func (t *private) about(what string, i int, after []byte) []byte {
+	b := fmt.Appendf(nil, "workmate thread 1\n%s\n%s\n%d\n", what, t.id.id, i)
+	return append(b, after...)
+}
+
+// shut locks a text: its size, a nonce, and the rest, of which the end is the tag.
+func (t *private) shut(what string, i int, after []byte, v any) ([]byte, error) {
+	plain, err := json.Marshal(v)
+	if err != nil {
+		return nil, errPrivateText // the other one can have a part of the text
+	}
+	defer clear(plain)
+	if len(plain) > largest/2 {
+		return nil, errPrivateLarge
+	}
+	plain = append(plain, bytes.Repeat([]byte{' '}, padTo-len(plain)%padTo)...)
+	defer clear(plain)
+	lock, err := chacha20poly1305.NewX(t.key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, partHead, partHead+len(plain)+lock.Overhead())
+	binary.LittleEndian.PutUint32(out, uint32(cap(out)-4))
+	rand.Read(out[4:])
+	return lock.Seal(out, out[4:], plain, t.about(what, i, after)), nil
+}
+
+// open gives a text that was locked, and its tag.
+func (t *private) open(what string, i int, after, b []byte) (plain, tag []byte, err error) {
+	lock, err := chacha20poly1305.NewX(t.key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(b) < partHead+lock.Overhead() || int64(binary.LittleEndian.Uint32(b)) != int64(len(b)-4) {
+		return nil, nil, ErrPrivate
+	}
+	if plain, err = lock.Open(nil, b[4:partHead], b[partHead:], t.about(what, i, after)); err != nil {
+		return nil, nil, ErrPrivate
+	}
+	return plain, tagOf(b), nil
+}
+
+func tagOf(b []byte) []byte { return bytes.Clone(b[len(b)-chacha20poly1305.Overhead:]) }
+
+func (p *Private) textFile(id PrivateID) string { return filepath.Join(p.text, id.id) }
+func (p *Private) keyFile(id PrivateID) string  { return filepath.Join(p.keys, id.id) }
+func (p *Private) nowFile(id PrivateID) string  { return filepath.Join(p.keys, id.id+nowExt) }
+
+// steps makes a part of what is new, and gives that as it can be told.
+func (t *private) steps(about *PrivateAbout, evs []wire.Event) (in inPart, out []PrivateEvent, err error) {
+	in = inPart{At: time.Now().UnixMilli(), About: about}
+	seen := map[string]int64{}
+	for _, ev := range evs {
+		if ev.Src != "" {
+			if ev.N <= max(t.seen[ev.Src], seen[ev.Src]) {
+				continue // it came before
+			}
+			seen[ev.Src] = ev.N
+		}
+		if ev.At == 0 {
+			ev.At = in.At
+		}
+		ev.Seq = 0
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return in, nil, errPrivateText
+		}
+		in.Steps = append(in.Steps, b)
+		ev.Seq = t.row.Last + int64(len(in.Steps))
+		out = append(out, PrivateEvent{ev})
+	}
+	return in, out, nil
+}
+
+// Create makes a private thread with its first steps. When it returns, all of it is on disk.
+func (p *Private) Create(about PrivateAbout, evs ...wire.Event) (PrivateThread, []PrivateEvent, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	none := func(err error) (PrivateThread, []PrivateEvent, error) { return PrivateThread{}, nil, err }
+	if p.closed {
+		return none(os.ErrClosed)
+	}
+	if errors.Is(p.why, seal.ErrNoFile) {
+		if len(p.all)+len(p.refused) > 0 { // it was there, and may come back
+			return none(seal.ErrOther)
+		}
+		here, err := seal.NewHere(filepath.Join(p.keys, hereFile))
+		if err != nil {
+			return none(err)
+		}
+		p.here, p.why = here, nil
+	} else if p.why != nil {
+		return none(p.why)
+	}
+	id := PrivateID{NewID()}
+	t := &private{id: id, key: make([]byte, chacha20poly1305.KeySize), seen: map[string]int64{}, row: PrivateThread{ID: id}}
+	rand.Read(t.key)
+	in, out, err := t.steps(&about, evs)
+	if err != nil {
+		return none(err)
+	}
+	part, err := t.shut("part", 0, nil, in)
+	if err != nil {
+		return none(err)
+	}
+	now, err := t.now(1, int64(len(part)), tagOf(part))
+	if err != nil {
+		return none(err)
+	}
+	key, err := p.here.Lock(t.key)
+	if err != nil {
+		return none(err)
+	}
+	for _, x := range []struct {
+		path string
+		data []byte
+	}{{p.nowFile(id), now}, {p.textFile(id), part}, {p.keyFile(id), key}} { // the key comes last
+		if err := quietly(func() error { return privateDisk.replace(x.path, x.data) }); err != nil {
+			p.rests[id] = true
+			t.forget()
+			p.sweep()
+			return none(err)
+		}
+	}
+	t.apply(in, int64(len(part)), tagOf(part))
+	p.all[id] = t
+	return t.told(), out, nil
+}
+
+func (t *private) now(parts int, size int64, tag []byte) ([]byte, error) {
+	return t.shut("now", 0, nil, privateNow{parts, size, tag})
+}
+
+func (t *private) told() PrivateThread {
+	row := t.row
+	row.PrivateAbout = row.clone()
+	return row
+}
+
+// get gives a thread with its lock held.
+func (p *Private) get(id PrivateID) (*private, error) {
+	p.mu.RLock()
+	t, refused, closed := p.all[id], p.refused[id], p.closed
+	p.mu.RUnlock()
+	switch {
+	case closed:
+		return nil, os.ErrClosed
+	case refused != nil:
+		return nil, refused
+	case t == nil:
+		return nil, ErrUnknown
+	}
+	t.mu.Lock()
+	if t.key == nil {
+		t.mu.Unlock()
+		return nil, ErrUnknown
+	}
+	return t, nil
+}
+
+// add keeps a part. If that fails, the thread is as it was before. Only if the disk refuses even to
+// take the part away again, and nothing is added before the next start, it can be there after that.
+func (p *Private) add(t *private, in inPart) error {
+	b, err := t.shut("part", len(t.parts), t.tag, in)
+	if err != nil {
+		return err
+	}
+	now, err := t.now(len(t.parts)+1, t.size+int64(len(b)), tagOf(b))
+	if err != nil {
+		return err
+	}
+	path := p.textFile(t.id)
+	err = quietly(func() error { return privateDisk.write(path, t.size, b) })
+	if err == nil {
+		err = quietly(func() error { return privateDisk.replace(p.nowFile(t.id), now) })
+	}
+	if err != nil {
+		if !errors.Is(err, ErrPrivate) {
+			quietly(func() error { return privateDisk.write(path, t.size, nil) }) // else the next one does it
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrPrivate // somebody took the text away, and nothing is made in its place
+		}
+		return err
+	}
+	t.apply(in, int64(len(b)), tagOf(b))
+	return nil
+}
+
+// Append keeps steps, all or none, and returns the new ones with their number. One that came
+// before from the same Src is left out. When it returns, they are on disk.
+func (p *Private) Append(id PrivateID, evs ...wire.Event) ([]PrivateEvent, error) {
+	t, err := p.get(id)
+	if err != nil {
+		return nil, err
+	}
+	defer t.mu.Unlock()
+	in, out, err := t.steps(nil, evs)
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	if err := p.add(t, in); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Change keeps something else of a thread, such as another title.
+func (p *Private) Change(id PrivateID, change func(*PrivateAbout)) error {
+	t, err := p.get(id)
+	if err != nil {
+		return err
+	}
+	defer t.mu.Unlock()
+	about := t.row.clone()
+	change(&about)
+	return p.add(t, inPart{At: time.Now().UnixMilli(), About: &about})
+}
+
+// Thread gives one of the list. Its error says whether there is none or it cannot be opened.
+func (p *Private) Thread(id PrivateID) (PrivateThread, error) {
+	t, err := p.get(id)
+	if err != nil {
+		return PrivateThread{}, err
+	}
+	defer t.mu.Unlock()
+	return t.told(), nil
+}
+
+// List gives all threads, the last used first, and those that cannot be opened.
+func (p *Private) List() (list []PrivateThread, refused []PrivateRefused) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, t := range p.all {
+		t.mu.Lock()
+		list = append(list, t.told())
+		t.mu.Unlock()
+	}
+	for id, err := range p.refused {
+		refused = append(refused, PrivateRefused{id, err})
+	}
+	slices.SortFunc(list, func(a, b PrivateThread) int {
+		if a.Updated != b.Updated {
+			return int(min(max(b.Updated-a.Updated, -1), 1))
+		}
+		return strings.Compare(a.ID.id, b.ID.id)
+	})
+	slices.SortFunc(refused, func(a, b PrivateRefused) int { return strings.Compare(a.ID.id, b.ID.id) })
+	return list, refused
+}
+
+// Events returns at most limit steps with a number between after and before, in the same way as
+// those of a Store.
+func (p *Private) Events(id PrivateID, after, before int64, limit int) ([]PrivateEvent, error) {
+	t, err := p.get(id)
+	if err != nil {
+		return nil, err
+	}
+	defer t.mu.Unlock()
+	from, to := max(after, 0), t.row.Last
+	if before > 0 {
+		to = min(before-1, to)
+	}
+	if to-from > int64(limit) {
+		if after > 0 {
+			to = from + int64(limit)
+		} else {
+			from = to - int64(limit)
+		}
+	}
+	out := []PrivateEvent{}
+	if from >= to {
+		return out, nil
+	}
+	var f *os.File
+	if err := quietly(func() (err error) { f, err = os.Open(p.textFile(id)); return err }); errors.Is(err, os.ErrNotExist) {
+		return nil, ErrPrivate
+	} else if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	for i, x := range t.parts {
+		if x.n == 0 || x.first+x.n-1 <= from || x.first > to {
+			continue
+		}
+		in, _, err := t.read(f, x, i)
+		if err != nil {
+			return nil, err
+		}
+		for j, b := range in.Steps {
+			if seq := x.first + int64(j); seq > from && seq <= to {
+				ev := decode(b)
+				ev.Seq = seq
+				out = append(out, PrivateEvent{ev})
+			}
+		}
+	}
+	return out, nil
+}
+
+// Delete removes a thread, also one that cannot be opened: first its key, and then the rest. With
+// any error but ErrRest it is still there.
+func (p *Private) Delete(id PrivateID) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return os.ErrClosed
+	}
+	t, refused := p.all[id], p.refused[id] != nil
+	if t != nil || refused {
+		if t != nil {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+		}
+		if err := p.erase(id); err != nil {
+			return err
+		}
+		if t != nil {
+			t.forget()
+		}
+		delete(p.all, id)
+		delete(p.refused, id)
+		p.rests[id] = true
+	} else if !p.rests[id] {
+		return ErrUnknown
+	}
+	if p.clear(id); p.rests[id] {
+		return ErrRest
+	}
+	return nil
+}
+
+// erase makes a key unreadable: it writes over it, because a small file that only loses its name
+// can often be read back, and removes it. One of the two is enough.
+func (p *Private) erase(id PrivateID) error {
+	path := p.keyFile(id)
+	var over []byte
+	err := quietly(func() error {
+		st, err := os.Stat(path)
+		if err == nil {
+			over = make([]byte, max(st.Size(), int64(len(erased))))
+			copy(over, erased)
+			err = privateDisk.write(path, 0, over)
+		}
+		return err
+	})
+	if e := quietly(func() error { return privateDisk.remove(path) }); e == nil || errors.Is(e, os.ErrNotExist) {
+		syncDir(p.keys)
+		return nil
+	} else if err != nil {
+		return e
+	}
+	return nil // the file is still there, without the key
+}
+
+// clear removes what is left of a thread without a key.
+func (p *Private) clear(id PrivateID) {
+	gone := func(path string) bool {
+		err := quietly(func() error { return privateDisk.remove(path) })
+		syncDir(filepath.Dir(path))
+		return err == nil || errors.Is(err, os.ErrNotExist)
+	}
+	key := gone(p.keyFile(id))
+	if gone(p.textFile(id)) && gone(p.nowFile(id)) && key { // in this order: see ErrNoKey
+		delete(p.rests, id)
+	}
+}
+
+func (p *Private) sweep() int {
+	for id := range p.rests {
+		p.clear(id)
+	}
+	return len(p.rests)
+}
+
+// Sweep tries again to remove what is left of deleted threads, and says of how many that did not
+// work. Nobody can open those.
+func (p *Private) Sweep() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return len(p.rests)
+	}
+	return p.sweep()
+}
