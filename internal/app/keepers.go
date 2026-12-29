@@ -48,6 +48,7 @@ const (
 	keeperLoses = "This program may have the only copy of a new key. If you end it, that key is lost for good. Workmate then revokes it at the service as soon as it can, and does nothing with the old key."
 	someLoses   = "Workmate could not read what this program is for. It may have the only copy of a new key. If you end it, that key is lost for good, and it can stay at the service. Workmate does nothing with the old key."
 	rolledLoses = "The service gave the old key another value instead of making a second key, and this program may have the only copy of it. If you end it, that value is lost for good. The value from before may not work any more, so what uses the old key can stop working."
+	readyLoses  = "The new key is in the vault, and it stays there, so no key is lost if you end this program. If it was revoking the old key, that can have happened already."
 	trialLoses  = "This program only tries the vault, so no key is lost. A made-up value can stay in the vault until you try it again."
 )
 

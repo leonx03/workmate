@@ -4820,10 +4820,11 @@ const keyStatus = c => { const [k, t] = c.state === 'over' ? !c.end ? ['failed',
 // What the program saw happen to the old key. Any other reason says nothing of how that is.
 const ROLLED = 'the service gave the old key another value, so the value from before may not work any more';
 const KEYSEEN = {[ROLLED]: 'and the service gave the old one another value', 'the service does not have the old key any more': 'and the service does not have the old one any more', 'the service shows the old key as switched off': 'and the service shows the old one as switched off'};
+const keySeen = c => c.rolled ? ROLLED : KEYSEEN[c.why] ? c.why : '';
 // keyOld says how the old key is, and is empty if nobody saw that.
-const keyOld = c => { const t = c.rolled ? ROLLED : KEYSEEN[c.why] ? c.why : c.end === 3 ? 'the old key is revoked' : [2, 7, 8, 9, 10, 11].includes(c.end) ? 'the old key still worked when Workmate looked' : ''; return t && sentence(t) };
+const keyOld = c => { const t = keySeen(c) || (c.end === 3 ? 'the old key is revoked' : [2, 7, 8, 9, 10, 11].includes(c.end) ? 'the old key still worked when Workmate looked' : ''); return t && sentence(t) };
 const KEYENDS = {1: 'It did not start', 2: 'The new key is ready, and Workmate left the old one as it is', 3: 'The new key is ready, and the old one is revoked', 4: 'The new key is ready. Nobody saw how it is with the old one', 11: 'The new key is ready, but the old one was not revoked', 12: 'It did not work, and nobody saw how it is with the old key'};
-const keyEnd = c => c.unread && !c.end ? 'Workmate could not read this key change' : [4, 12].includes(c.end) && KEYSEEN[c.why] ? `${c.end === 4 ? 'The new key is ready' : 'It did not work'}, ${c.end === 4 ? KEYSEEN[c.why] : KEYSEEN[c.why].replace('old one', 'old key')}` : KEYENDS[c.end] || 'It did not work. Workmate left the old key as it is';
+const keyEnd = c => c.unread && !c.end ? 'Workmate could not read this key change' : ([4, 12].includes(c.end) || c.rolled) && keySeen(c) ? `${keyReady(c) ? 'The new key is ready' : 'It did not work'}, ${keyReady(c) ? KEYSEEN[keySeen(c)] : KEYSEEN[keySeen(c)].replace('old one', 'old key')}` : KEYENDS[c.end] || 'It did not work. Workmate left the old key as it is';
 // keyLine is in one line how it is.
 const keyLine = c => ({asked: 'A session asks for a new key', work: keyStep(c), waits: keyGoing(c) ? 'Now revoke the old key' : 'It waits for an answer', holds: 'The new key is not surely in the vault', alone: 'It is still busy from before Workmate started again', clears: 'Not all is cleared up yet', revokes: 'May the old key go?', over: keyEnd(c)})[c.state] || '';
 const KEYSTEPS = ['Try the vault with a made-up value', 'Find the old key at the service', 'Make a second key with the same rights', 'Put the new key in the vault', 'Read it back from the vault', 'Try it at the service', 'Clear up', 'Revoke the old key'];
@@ -4955,9 +4956,15 @@ const keyHolds = c => keyAsk('The new key is not surely in the vault', el('p', {
   c.why ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '', c.shuts ? el('p', {}, c.shuts) : '', ...keyThrow(c, 'Throw the new key away'));
 const keyAlone = c => el('div', {class: 'step', role: 'group', 'aria-label': 'A program from before'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'A program from before is still busy with this'), el('p', {}, 'Workmate started again meanwhile and cannot talk with it any more. It ends by itself once it is done. No other key change can begin before that.'), keyRolled(c), c.shuts ? el('p', {}, c.shuts) : '', ...keyThrow(c, 'End that program'));
 const KEYONLY = 'Do not remove what is under that name in the vault as long as something uses this key.';
+// keyLeft says what can be left and where, and keyMayGo what a person may do with it. Once the new
+// key was ready it is what has the name, and only the made-up value beside it can go. If the app
+// does not say that it surely was not, nobody knows, and nobody is told to remove anything.
+const keyNew = c => c.under === 'new' || keyReady(c) || c.step > 6, keyRest = c => c.under === 'rest' && !c.rolled && !keyNew(c);
+const keyLeft = c => keyNew(c) && c.name ? ['An item with a made-up value can still be in the vault, under the name ', el('b', {}, theirs(c.name + '-try')), '. '] : ['Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. '];
+const keyMayGo = (c, rest) => keyNew(c) && c.name ? ['Only that one can go. What is under ', el('b', {}, theirs(c.name)), ' itself is the new key, so leave that.'] : c.rolled || keySeen(c) === ROLLED ? [KEYONLY] : keyRest(c) ? [rest] : ['Nobody saw whether the new key works. It can be under that name, so do not remove what is there as long as something uses it.'];
 function keyClears(c) {
-  const needs = keyNeeds(c), must = !!c.needs?.length, title = must ? 'Clearing up needs you' : 'Not all is cleared up yet', kids = [el('p', {}, 'Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. ', c.rolled ? '' : keyOld(c)), keyRolled(c), c.why && !KEYSEEN[c.why] ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '',
-    must ? '' : el('p', {}, 'Workmate tries it again by itself.'), ...needs.kids, el('p', {class: 'sm'}, c.rolled ? KEYONLY : 'If you leave it, look yourself for that name at the service and in the vault, and remove it there.'), el('div', {class: 'ops'}, needs.no ? '' : keyYes(c, needs, 'Clear up now', {do: 'clear'}, {main: true}), keyYes(c, null, 'Leave it', {do: 'leave'}))];
+  const needs = keyNeeds(c), must = !!c.needs?.length, title = must ? 'Clearing up needs you' : 'Not all is cleared up yet', kids = [el('p', {}, ...keyLeft(c), c.rolled ? '' : keyOld(c)), keyRolled(c), c.why && !KEYSEEN[c.why] ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '',
+    must ? '' : el('p', {}, 'Workmate tries it again by itself.'), ...needs.kids, el('p', {class: 'sm'}, ...keyMayGo(c, 'If you leave it, look yourself for that name at the service and in the vault, and remove it there.')), el('div', {class: 'ops'}, needs.no ? '' : keyYes(c, needs, 'Clear up now', {do: 'clear'}, {main: true}), keyYes(c, null, 'Leave it', {do: 'leave'}))];
   return must ? keyAsk(title, ...kids) : el('div', {class: 'step', role: 'group', 'aria-label': title}, el('b', {tabindex: '-1', 'data-k': 'ask'}, title), ...kids);
 }
 // The question about revoking. Nothing is chosen in it, and a tick comes before the button.
@@ -4966,22 +4973,23 @@ function keyRevokes(c) {
   const tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)], keeps = text => keyYes(c, null, text, {do: 'keep'}), sure = text => el('label', {class: 'tick'}, tick, el('span', {}, text));
   // After a try it says first what came of that. Only an end that was seen says how the old key is.
   const stays = c.end === 11, tried = stays || c.end === 4 && c.step === 8, why = c.why && !KEYSEEN[c.why] && !(stays && c.why === 'the old key is still there') ? `${sentence(c.why)} ${KEYNOTGONE[c.why] || KEYWHY[c.why] || ''} ` : '';
+  const unbegun = c.unbegun ? el('p', {'data-k': 'unbegun'}, el('b', {}, 'The last try did not begin.'), ' The program for it stopped before it asked the service to revoke anything. It did nothing with the old key.') : '';
   const last = tried ? el('p', {'data-k': 'last'}, el('b', {}, stays ? 'The old key was not revoked. ' : 'Nobody saw whether the old key is revoked. '), why, keyOld(c), stays ? '' : ' It can be gone already: look at the service.') : '';
   const first = el('p', {}, 'The new key is in the vault ', theirs(c.vault), ', and it worked when Workmate tried it. ', tried ? '' : (keyOld(c) || (hand && !c.why ? 'Workmate did nothing with the old key.' : `Nobody saw how it is with the old key${c.why ? ': ' + c.why : ''}.`)) + ' ', 'You can leave this open until you are ready.'), places = 'First change every place that uses the old key. Workmate does not know them all.';
   // Only a key that was seen to work can be seen to go. So the old one is given before it is revoked.
-  if (hand) return keyAsk('The old key, step by step', last, first, el('ol', {}, ...[places, `Give the old key ${here ? 'here' : 'in the Workmate window of ' + ofComputer(c.on)}, and do not revoke it yet. Workmate looks whether ${s.name} takes it.`, `This page then says when to revoke it. You do that at ${s.name} yourself: Workmate cannot do it there.`, 'Workmate looks whether it is gone.'].map(t => el('li', {}, t))),
+  if (hand) return keyAsk('The old key, step by step', unbegun, last, first, el('ol', {}, ...[places, `Give the old key ${here ? 'here' : 'in the Workmate window of ' + ofComputer(c.on)}, and do not revoke it yet. Workmate looks whether ${s.name} takes it.`, `This page then says when to revoke it. You do that at ${s.name} yourself: Workmate cannot do it there.`, 'Workmate looks whether it is gone.'].map(t => el('li', {}, t))),
     ...needs.no ? needs.kids : here ? [keyField(OLD, 'Workmate only tries it, and does not keep it.', true), ...needs.kids, el('div', {class: 'ops'}, keyYes(c, {lacks: () => !typed(OLD) && OLD || needs.lacks?.(), gives: () => ({...needs.gives?.(), old: typed(OLD)})}, 'Try the old key', {do: 'revoke'}, {main: true}))] : [onlyThere(c.on)],
     el('p', {class: 'sm'}, stays ? 'You can also leave it as it is.' : 'You can also end it here, for example if the old key is revoked already. Then it says that nobody checked the old key.'), el('div', {class: 'ops'}, keeps(stays ? 'Keep the old key' : 'End without a look')));
-  return keyAsk('Revoke the old key?', last, first, old ? el('dl', {}, ...tell('Old key', el('b', {}, theirs(old.name || 'without a name'))), ...tell('Number', theirs(old.number, 80)), ...tell('Made', keyDay(old.made) || 'The service does not say'), ...tell('Last used', old.used ? el('b', {}, keyDay(old.used)) : 'The service does not say, so something can still use it'), ...(old.off ? tell('Now', 'switched off') : [])) : '',
+  return keyAsk('Revoke the old key?', unbegun, last, first, old ? el('dl', {}, ...tell('Old key', el('b', {}, theirs(old.name || 'without a name'))), ...tell('Number', theirs(old.number, 80)), ...tell('Made', keyDay(old.made) || 'The service does not say'), ...tell('Last used', old.used ? el('b', {}, keyDay(old.used)) : 'The service does not say, so something can still use it'), ...(old.off ? tell('Now', 'switched off') : [])) : '',
     el('p', {}, places + ' Revoking cannot be undone.'), ...needs.kids, needs.no || !old ? '' : sure('Nothing uses the old key any more'), el('div', {class: 'ops'}, needs.no || !old ? '' : keyYes(c, needs, 'Revoke the old key', () => ({do: 'revoke', yes: old}), {off: !keyForm.ticked}), keeps('Keep the old key')));
 }
 // keyOver is what stays: no name of a key, only how it went and what a person has to know.
 function keyOver(c) {
-  const ready = keyReady(c), hand = !!keyCard(c)?.hand, last = c.step === 8, step = c.end === 11 ? 8 : c.end > 4 && c.end < 11 ? c.end - 4 : 0, tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)];
-  const rows = !c.end ? [] : c.end === 1 ? tell('Keys', 'none was made or changed') : [...tell('New key', ready ? 'in the vault, and it worked when Workmate tried it' : c.left ? 'not ready, and it may still be there' : last && c.why === 'the new key is not in the vault' ? 'not in the vault any more' : last && c.why === 'the new key does not work' ? 'in the vault, but the service did not take it any more' : hand ? 'not in the vault. Revoke it at the service yourself' : step && step < 3 ? 'was not made' : 'not ready, and nothing of it is left'), ...(c.new && (ready || c.left) ? tell('Its number', theirs(c.new, 80)) : []),
-    ...tell('Old key', c.end === 3 ? 'revoked, and the service has it no more' : KEYSEEN[c.why] ? sentence(c.why) : [4, 12].includes(c.end) ? 'not checked: ' + (last ? 'it can be revoked already, so look at the service' : 'look at it at the service') : step && step < 3 ? 'Workmate did nothing with it' : 'still worked when Workmate looked'), ...(step ? tell('Stopped at', KEYSTEPS[step - 1]) : []), ...(c.why && !KEYSEEN[c.why] ? tell('Why', sentence(c.why)) : [])];
+  const ready = keyReady(c), hand = !!keyCard(c)?.hand, last = c.step === 8, saved = c.step > 6, seen = keySeen(c), step = c.end === 11 ? 8 : c.end > 4 && c.end < 11 ? c.end - 4 : 0, tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)];
+  const rows = !c.end ? [] : c.end === 1 ? tell('Keys', 'none was made or changed') : [...tell('New key', ready ? 'in the vault, and it worked when Workmate tried it' : c.left && !saved ? keyRest(c) || c.rolled ? 'not ready, and it may still be there' : 'nobody saw whether it works, and it may still be there' : saved ? c.why === 'the new key is not in the vault' ? 'not in the vault any more' : `in the vault, but ${c.why === 'the new key does not work' ? 'the service did not take it any more' : 'nobody saw it work any more'}` : hand ? 'not in the vault. Revoke it at the service yourself' : step && step < 3 ? 'was not made' : 'not ready, and nothing of it is left'), ...(c.new && (ready || c.left) ? tell('Its number', theirs(c.new, 80)) : []),
+    ...tell('Old key', c.end === 3 ? 'revoked, and the service has it no more' : seen ? sentence(seen) : [4, 12].includes(c.end) ? 'not checked: ' + (last ? 'it can be revoked already, so look at the service' : 'look at it at the service') : step && step < 3 ? 'Workmate did nothing with it' : 'still worked when Workmate looked'), ...(step ? tell('Stopped at', KEYSTEPS[step - 1]) : []), ...(c.why && !KEYSEEN[c.why] ? tell('Why', sentence(c.why)) : [])];
   return [el('div', {class: 'step', role: 'group', 'aria-label': 'How it ended'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, keyEnd(c)), rows.length ? el('dl', {}, ...rows) : '', c.unread ? el('p', {}, c.unread) : '',
-    c.left && !c.unread ? el('p', {class: 'bad'}, 'Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. ', c.why === ROLLED ? KEYONLY : 'Look there, and remove it.') : '', ready ? el('p', {}, (c.why === ROLLED ? 'Every place that uses the key needs the new value from the vault. ' : c.end === 3 || c.why === 'the service does not have the old key any more' ? '' : 'If the old key has to go, revoke it at the service. ') + KEYWORKS) : '',
+    c.left && !c.unread ? el('p', {class: 'bad'}, ...keyLeft(c), ...keyMayGo(c, 'Look there, and remove it.')) : '', ready ? el('p', {}, (seen === ROLLED ? 'Every place that uses the key needs the new value from the vault. ' : c.end === 3 || c.why === 'the service does not have the old key any more' ? '' : 'If the old key has to go, revoke it at the service. ') + KEYWORKS) : '',
     el('div', {class: 'ops'}, keyYes(c, null, 'Remove this line', {do: 'forget'}))), c.end > 1 ? keyFold('keycleared', 'What was cleared up, and what was not', el('ul', {}, ...['The program that had the keys has ended. It wrote no key to the disk. Its memory could have been in the page file or the sleep file of the computer, and Workmate cannot clear those.', 'Its connections are closed. What the service and the password manager keep in their own logs stays there.',
       'The sign-in to the vault stays, locked, for the next time. Remove takes it away, in Settings.', 'Names, dates and numbers of keys went out of Workmate, all but the number of the new one. A page without a connection clears them when it is back, and a picture of the screen stays.', 'The session that asked only got fixed words: how it is with the new and the old key, and at which step it stopped.'].map(t => el('li', {}, t)))) : ''];
 }
@@ -5201,9 +5209,9 @@ const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () 
 // was typed. A field goes by its name and that of the block it is in.
 function again() {
   const inputs = () => [...$('main').querySelectorAll('input')], name = f => f.getAttribute('aria-label') + '\n' + f.closest('.it')?.querySelector('b')?.textContent;
-  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep') && on.dataset.k;
+  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep, .bell') && on.dataset.k;
   redraw();
-  if (at) $('main').querySelector(`.keep [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
+  if (at) $('main').querySelector(`:is(.keep, .bell) [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
   for (const f of was.size ? inputs() : []) if (was.has(name(f))) { f.value = was.get(name(f)); filled.add(f) }
 }
 // What a person is in the middle of is not drawn again. A tick for a model is no typing: it
@@ -5500,7 +5508,7 @@ function openSettings() {
   pg.append(keysPart());
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
-  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard());
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard(), ...noticeCard());
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
@@ -5964,6 +5972,64 @@ for (const k of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(
 document.addEventListener('visibilitychange', soundOn); // a phone can take the sound away in between
 addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
 
+// ---- Notices ----
+// A notice about a key change reaches a device on which Workmate is closed. The server sends one of
+// three texts, and worker.js shows it. This only switches that on, for this browser, once somebody
+// asks for it. Without a computer on which a key can be changed nothing of it shows.
+const NOTICES = ['A key change worked.', 'A key change did not work.', 'A key change needs you.'];
+const TAB = Math.random().toString(36).slice(2); // so that the server knows which page is in sight
+let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
+let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
+const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();
+// addressMark is how the server names an address, which itself never comes back.
+const addressMark = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+async function readNotices() {
+  if (APP || !keysMay() || noticing || Date.now() - noticesAt < 10000) return;
+  noticesAt = Date.now(); let x = null;
+  try {
+    x = await call('GET', '/api/notices'); const way = x.key && await noticeWay().catch(() => null), mine = load('notices', '');
+    x.on = !!way && !!x.mark && await addressMark(way.endpoint) === x.mark;
+    if (!x.on && mine && mine === x.mark) { await call('DELETE', '/api/notices'); x.mark = '' } // this browser took it away
+    keep('notices', x.on ? x.mark : '');
+  } catch { if (!x) return } // an older server, or none: all stays as it was
+  if (noticing || JSON.stringify(x) === JSON.stringify(notices)) return;
+  notices = x; if (view === 'settings' && !typing()) again();
+}
+// noticeNot says why this browser cannot show any, and what to do about it.
+const noticeNot = () => !isSecureContext ? 'It cannot work here, because this page did not come over https. Open Workmate at its https address, if your server has one.'
+  : !('PushManager' in window && 'serviceWorker' in navigator && 'Notification' in window) ? 'standalone' in navigator && !navigator.standalone ? 'On an iPhone or iPad this only works from the Home Screen. Tap Share, choose Add to Home Screen, and open Workmate from there.' : 'This browser cannot show notices.'
+  : Notification.permission === 'denied' ? 'This browser refuses notices of Workmate. Allow them for this address in the settings of the browser, and come back here.' : '';
+// setNotices is only ever called by a click, because then a browser may ask.
+async function setNotices(on) {
+  if (noticing) return;
+  const asks = on && Notification.requestPermission(); // first of all, or the click does not count any more
+  noticing = on ? 'Switching on…' : 'Switching off…'; noticeWrong = ''; again();
+  try {
+    let way = await noticeWay().catch(() => null);
+    if (!on) { await call('DELETE', '/api/notices'); keep('notices', ''); await way?.unsubscribe().catch(() => {}); notices = {key: notices.key, on: false} }
+    else if (await asks !== 'granted') noticeWrong = noticeNot() ? '' : 'The browser did not get a yes, so it stays off.';
+    else {
+      await navigator.serviceWorker.register('/worker.js', {scope: '/', updateViaCache: 'none'});
+      const at = await navigator.serviceWorker.ready; await way?.unsubscribe(); // it can be of another server key
+      way = await at.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(notices.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))});
+      const {endpoint: address, keys: {p256dh: key, auth}} = way.toJSON();
+      try { await call('POST', '/api/notices', {address, key, auth}) } catch (e) { await way.unsubscribe().catch(() => {}); throw e }
+      const mark = await addressMark(address); keep('notices', mark); notices = {key: notices.key, mark, on: true}; connect(); // which now says whether this page is in sight
+    }
+  } catch (e) { noticeWrong = e.status ? sentence(e.message) : on ? 'This browser could not be signed up at the push service of its maker. Try it again later.' : 'The server gave no answer, so it is still on. Try it again.' }
+  noticing = ''; if (view === 'settings') { again(); $('main').querySelector('[data-k="notices"]')?.focus({preventScroll: true}) }
+}
+document.addEventListener('visibilitychange', () => { if (!APP && load('notices', '')) fetch('/api/notices/shown', {method: 'POST', keepalive: true, headers: {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({tab: TAB, shown: !document.hidden})}).catch(() => {}) });
+function noticeCard() {
+  readNotices(); if (APP || !keysMay() || !notices?.key) return [];
+  const on = notices.on, not = noticeNot(), name = 'Notices about key changes', bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
+  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, 'You also get them while Workmate is closed, and not while you have it open here. A notice says one of three things, and never which key, service or session it is about:'),
+    el('ul', {class: 'dim sm'}, ...NOTICES.map(t => el('li', {}, t))),
+    el('p', {class: 'dim sm'}, el('b', {}, 'What others see: '), 'a notice goes through the company that made this phone or browser. It cannot read the text. It does see that Workmate sent one, and when.'),
+    el('div', {class: 'it bell'}, el('div', {}, el('b', {}, name), noticing ? el('div', {class: 'spin sm', role: 'status'}, noticing) : bad ? el('div', {class: 'bad sm', role: 'status'}, bad) : el('div', {class: 'dim sm', role: 'status'}, on ? 'On, in this browser.' : 'Off. The browser asks you too, once you switch it on.')),
+      not && !on ? '' : el('button', {class: 'b', 'data-k': 'notices', 'aria-label': name, 'aria-pressed': String(on), disabled: !!noticing, onclick: () => setNotices(!on)}, on ? 'On' : 'Off'))];
+}
+
 // ---- An update of Workmate ----
 // The server says how far it is. What it waits for comes from sessions, so all of
 // it goes in as text.
@@ -6146,7 +6212,7 @@ async function connect() {
           if (t) { setOnline(true); feed(t) }
         }
       }
-      const r = await fetch('/api/live' + query, {signal: mine.signal, cache: 'no-store'});
+      const r = await fetch('/api/live' + query + (load('notices', '') ? `${query ? '&' : '?'}tab=${TAB}&shown=${+!document.hidden}` : ''), {signal: mine.signal, cache: 'no-store'});
       if (r.status === 403) { await whoami(); throw new Error('not linked') }
       if (!r.ok) throw new Error(r.statusText);
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();

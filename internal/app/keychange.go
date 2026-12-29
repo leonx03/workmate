@@ -67,6 +67,13 @@ type keyChange struct {
 	Kept bool         `json:"kept,omitempty"` // a person said that the old key stays
 	Bare bool         `json:"bare,omitempty"` // clearing up came to where it needs the manager key, and had none
 
+	// What its notes said, because the last one goes with the names once it is over.
+	Reached int  `json:"reached,omitempty"` // the furthest step that a keeper was about to do something at
+	Rolled  bool `json:"rolled,omitempty"`  // the service gave the old key another value
+	Back    bool `json:"back,omitempty"`    // the new key has to go, because it did not work or a person threw it away
+
+	Unbegun bool `json:"unbegun,omitempty"` // the last try to revoke stopped before it asked the service to revoke anything
+
 	Tell []wire.KeyTell `json:"tell,omitempty"` // what the thread did not hear yet
 	Told int            `json:"told,omitempty"` // so many questions
 	Sent int            `json:"sent,omitempty"` // up to this one the server can have them, so no other gets their number
@@ -101,13 +108,17 @@ type keyTimes struct {
 	// Where agents may work directly, they wait no longer than this for an answer of a person.
 	// The one exception is a keeper with the only copy of a new key: beside that one they wait
 	// without end, until the key is safe or a person ends it.
-	Near  time.Duration
+	Near time.Duration
+	// So long a yes of a person is kept while an agent still works directly here. That is often so
+	// just when a question shows: what the thread hears waited for the same keeper to go. It is
+	// shorter than the page holds its buttons, see keyBusy there.
+	Kept  time.Duration
 	Look  time.Duration
 	Again time.Duration // between two tries to clear up; longer each time
 	Tell  time.Duration // for a thread that cannot hear it now
 }
 
-var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
+var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Kept: 10 * time.Second, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
 
 type keychanges struct {
 	word  sync.Mutex // held while the word of one person is carried out; taken before mu
@@ -124,6 +135,7 @@ type keychanges struct {
 
 	news    chan struct{}   // look now
 	anew    atomic.Bool     // there is a new line to the server, which has nothing yet
+	spoke   atomic.Int64    // when a person last said something in the window here, in Unix milliseconds
 	knows   atomic.Bool     // the server took how all of them are, so it is not an older one
 	life    context.Context // over once the app goes: its keeper goes on alone, and nothing is written any more
 	over    context.CancelFunc
@@ -159,8 +171,14 @@ var (
 // handLoses is keeperLoses for a key that a person made.
 const handLoses = "This program has the new key that you gave. If you end it, that key does not get in the vault, and Workmate cannot revoke it: do that at the service. Workmate does nothing with the old key."
 
+// handAlone is handLoses once the app started again: that program went on without it.
+const handAlone = "This program has the new key that you gave, and can have put it in the vault meanwhile. If you end it, look in the vault. Only if the key is not there, revoke it at the service: Workmate cannot do that. Workmate does nothing with the old key."
+
 // keyShuts is what a person hears of it on a computer where agents may work directly.
 const keyShuts = "Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this."
+
+// readyShuts is keyShuts once the new key is in the vault.
+const readyShuts = "Agents that work directly on that computer wait as long as this program is there."
 
 // keyLate is what a person hears as long as the file cannot be written.
 const keyLate = "Workmate cannot write down how far a key change is on that computer. Its disk may be full. Workmate tries it again by itself; until then a restart of it can forget the last step."
@@ -174,9 +192,11 @@ const (
 	lostNames = "names" // what is locked, so this one cannot go on
 	lostRun   = "run"   // all but that a keeper runs for it
 
-	listUnread  = "Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there."
-	leftUnread  = "Workmate could not open what it kept of this key change, so it does not go on. A new key can be left at the service and in the vault, under a name that begins with workmate-. Look there."
-	readyUnread = "Workmate could not open what it kept of this key change, so it does not go on. The new key is in the vault. If the old one has to go, revoke it at the service."
+	listUnread   = "Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there, and do not remove one that something uses."
+	leftUnread   = "Workmate could not open what it kept of this key change, so it does not go on. A new key can be left at the service and in the vault, under a name that begins with workmate-. Look there, and do not remove it as long as something uses it."
+	rolledUnread = "Workmate could not open what it kept of this key change, so it does not go on. The service gave the old key another value. The item in the vault under a name that begins with workmate- can have the only one that works, so do not remove it."
+	safeUnread   = "Workmate could not open what it kept of this key change, so it does not go on. The new key was ready. At the service and in the vault it has a name that begins with workmate-, so do not remove what has such a name."
+	readyUnread  = "Workmate could not open what it kept of this key change, so it does not go on. The new key is in the vault. If the old one has to go, revoke it at the service."
 )
 
 // keyWorks says whether the new key is, after this end.
@@ -510,6 +530,7 @@ func (c *keyChange) broke() {
 		c.finish(end, speak.Stopped)
 	case c.Do == speak.Revoke && note.Step < 8: // it did not get to asking for that
 		c.noQuestion()
+		c.Unbegun, c.Step = true, note.Step
 		c.to(wire.KeyRevokes)
 	default:
 		if c.Do != speak.Mend {
@@ -559,6 +580,8 @@ func (c *keyChange) noted(note *speak.Note) {
 	if note != nil {
 		c.names.Note, c.names.Name = note, note.Name
 		c.names.New = cmp.Or(note.New, c.names.New)
+		c.Reached, c.Rolled = max(c.Reached, note.Step), c.Rolled || note.Rolled
+		c.Back = c.Back || note.Back
 	}
 }
 
@@ -608,8 +631,24 @@ func keyMay(c keyChange) []string {
 // keeper that goes on needs no more than its note.
 func (c keyChange) tried() bool { return c.names.Note != nil && c.names.Note.Step >= 4 }
 
-// rolled says that the service gave the old key another value, as far as a keeper told.
-func (c keyChange) rolled() bool { return c.names.Note != nil && c.names.Note.Rolled }
+// safe says that the new key was seen in the vault and seen to work. From then on no keeper takes
+// it away.
+func (c keyChange) safe() bool { return c.Reached >= 7 }
+
+// under says what can have the name of this key change at the service and in the vault. A keeper
+// goes on with a new key also if the app is gone, so without an end that was seen nobody knows
+// whether that key was ready. Then it is empty.
+func (c keyChange) under() string {
+	switch {
+	case c.safe() || keyWorks(c.End):
+		return wire.UnderNew
+	case c.Lost != "" || c.Rolled:
+		return ""
+	case c.Back || c.Seen && c.End != laiddown.AtWork:
+		return wire.UnderRest
+	}
+	return ""
+}
 
 func (a *App) keyVault(c keyChange) (Vault, bool) {
 	if v, ok := a.vault(c.VaultID); ok {
@@ -624,14 +663,21 @@ func (a *App) keyVault(c keyChange) (Vault, bool) {
 
 func (a *App) showKey(c keyChange) wire.KeyChange {
 	x := wire.KeyChange{ID: c.ID, N: c.N, State: c.State, At: c.At, Since: c.Since, Session: c.Session, About: c.names.About, Hint: c.names.Hint,
-		Card: c.Card, Vault: c.Vault, Step: c.Step, Ask: c.Ask, Why: c.Why, Keys: c.names.Keys, New: c.names.New, Needs: a.keyNeeds(c), May: keyMay(c), Problem: c.problem, Left: c.Left, Rolled: c.rolled()}
+		Card: c.Card, Vault: c.Vault, Step: c.Step, Ask: c.Ask, Why: c.Why, Keys: c.names.Keys, New: c.names.New, Needs: a.keyNeeds(c), May: keyMay(c), Problem: c.problem, Left: c.Left, Rolled: c.Rolled}
 	if c.State == wire.KeyAsked || c.State == wire.KeyWaits {
 		x.Until = c.Since + a.keys.times.Answer.Milliseconds()
+	}
+	if c.State == wire.KeyRevokes || c.State == wire.KeyOver {
+		x.Step, x.Unbegun = max(c.Step, c.Reached), c.Unbegun
 	}
 	switch {
 	case c.State != wire.KeyOver: // its keeper still runs, and Loses says the rest
 	case c.Lost == lostList:
 		x.Unread = listUnread
+	case c.Lost != "" && c.Rolled:
+		x.Unread = rolledUnread
+	case c.Lost != "" && c.Left && c.under() == wire.UnderNew:
+		x.Unread = safeUnread
 	case c.Lost != "" && c.Left:
 		x.Unread = leftUnread
 	case c.Lost != "":
@@ -644,17 +690,23 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 		switch x.Loses = keeperLoses; {
 		case c.Lost != "":
 			x.Loses = someLoses
+		case c.safe():
+			x.Loses = readyLoses
+		case byHand(c.Card) && c.State == wire.KeyAlone:
+			x.Loses = handAlone
 		case byHand(c.Card):
 			x.Loses = handLoses
-		case c.rolled():
+		case c.Rolled:
 			x.Loses = rolledLoses
 		}
 		if a.Config().worksHere() {
-			x.Shuts = keyShuts
+			if x.Shuts = keyShuts; c.safe() {
+				x.Shuts = readyShuts
+			}
 		}
 	}
 	if c.Left || c.State == wire.KeyClears {
-		x.Name = c.names.Name
+		x.Name, x.Under = c.names.Name, c.under()
 	}
 	if note := c.names.Note; c.State == wire.KeyRevokes && note != nil && note.Old.Number != "" {
 		old := note.Old
@@ -665,7 +717,7 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 
 // KeyState is all that there is, for the window here and for the server.
 func (a *App) keyState() wire.KeyState {
-	x := wire.KeyState{Changes: []wire.KeyChange{}, Vaults: []wire.KeyVault{}, Services: services()}
+	x := wire.KeyState{Changes: []wire.KeyChange{}, Vaults: []wire.KeyVault{}, Services: services(), Spoke: a.keys.spoke.Load()}
 	for _, c := range a.keys.list() {
 		x.Changes = append(x.Changes, a.showKey(c))
 	}
@@ -789,6 +841,7 @@ func (a *App) threadKey(session string, in json.RawMessage) (string, bool) {
 // keyTyped is what only the window here takes. It is in no file and in no answer.
 type keyTyped struct {
 	here     bool
+	waits    bool // a person says it now, so it waits a moment for an agent at work
 	password string
 	manager  string // the key that may make keys
 	made     string // the new key, where a person makes them
@@ -854,6 +907,7 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 		return errKeyBusy
 	}
 	defer x.word.Unlock()
+	typed.waits = true
 	if q.ID == "" {
 		if q.Do != wire.KeyStart {
 			return errKeyStale
@@ -1159,6 +1213,12 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	undo = append(undo, letGo)
 	r.program = program
 	free, err := a.aside(ctx)
+	// word is held all this time, so no other yes comes in between, and change below looks whether
+	// it is still the same question.
+	for end := time.Now().Add(x.times.Kept); err == errAtWork && typed.waits && ctx.Err() == nil && time.Now().Before(end); {
+		pause(ctx, gateLook)
+		free, err = a.aside(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -1202,10 +1262,11 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 
 func (c *keyChange) starts(do string) {
 	c.noQuestion()
-	c.Do, c.Live = do, true
+	c.Do, c.Live, c.Unbegun = do, true, false
 	if do == speak.Change { // a new keeper makes a new name, and this one is over
 		c.names.Note, c.names.New, c.names.Name = nil, "", ""
 		c.Seen, c.End, c.Step, c.Why, c.Rest = false, laiddown.AtWork, 1, "", 0
+		c.Reached, c.Rolled, c.Back = 0, false, false
 	}
 	c.to(wire.KeyAtWork)
 }
@@ -1743,7 +1804,11 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 			return
 		}
 		trim := strings.TrimSpace
-		fail(w, a.keyWord(q.KeyWord, keyTyped{here: true, password: q.Password, manager: trim(q.Manager), made: trim(q.Made), old: trim(q.Old)}))
+		if err = a.keyWord(q.KeyWord, keyTyped{here: true, password: q.Password, manager: trim(q.Manager), made: trim(q.Made), old: trim(q.Old)}); err == nil {
+			a.keys.spoke.Store(time.Now().UnixMilli())
+			a.keys.ring()
+		}
+		fail(w, err)
 	})
 	// The server has the same for other devices. The window goes only by the way above, where
 	// nothing leaves this computer and a session that uses the desktop is seen.

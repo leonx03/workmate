@@ -447,6 +447,10 @@ type keyWorld struct {
 	stopSrv func()
 }
 
+// thinks is how long the model takes for an answer to what a thread hears of its key change. So
+// that thread is surely still at work when the next question is there.
+const thinks = 3 * time.Second
+
 func newKeyWorld(t *testing.T) *keyWorld {
 	k := &keyWorld{t: t, shop: newShop(t), heard: &heard{}, word: "a made-up password " + random()}
 	program, pack := realKeeper(t, k.shop)
@@ -467,7 +471,14 @@ func newKeyWorld(t *testing.T) *keyWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	through := httptest.NewServer(k.heard.hears("the model", true, httputil.NewSingleHostReverseProxy(model)))
+	answers := httputil.NewSingleHostReverseProxy(model)
+	through := httptest.NewServer(k.heard.hears("the model", true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Body = io.NopCloser(bytes.NewReader(b)); bytes.Contains(b, []byte("This is about the key change")) {
+			time.Sleep(thinks)
+		}
+		answers.ServeHTTP(w, r)
+	})))
 	t.Cleanup(through.Close)
 	k.model = through.URL
 	temp := filepath.Join(home, "temp")
@@ -589,9 +600,14 @@ func (k *keyWorld) comes(state string) (c wire.KeyChange) {
 	return c
 }
 
-// window says something in the window of the computer.
+// window says something in the window of the computer, once no agent works there any more: until
+// then no keeper starts, and that is a rule.
 func (k *keyWorld) window(path string, body any) {
 	k.t.Helper()
+	k.until("no session is at work", func() bool {
+		st := k.state()
+		return len(st.Computers) > 0 && !slices.ContainsFunc(st.Sessions, func(s wire.Session) bool { return s.State == wire.Running || s.State == wire.Asking })
+	})
 	if code, why := do(k.atPC, "POST", path, body, nil); code/100 != 2 {
 		k.t.Fatalf("%s: %d %s", path, code, why)
 	}
