@@ -576,15 +576,26 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
   await p.locator('#in .boss').click();
-  await p.locator('#log .th', {hasText: 'The hall'}).waitFor();
+  const named = page => page.locator('#log > .tls').getByRole('button', {name: 'Open the thread The hall'}).first();
+  await named(p).waitFor();
   await p.getByRole('button', {name: /^Who works/}).click();
   await p.locator('#crew .row', {has: p.getByText('The hall', {exact: true})}).click();
   await p.locator('.ln', {hasText: 'Task'}).waitFor();
   must(await p.locator('#log').getByText('You said: sweep the hall').isVisible(), 'a coordinator shows its threads, and each opens');
   await p.getByRole('button', {name: 'Coordinator', exact: true}).click();
-  await p.locator('#log .th').waitFor();
+  await named(p).waitFor();
   must(await p.locator('.ln', {hasText: 'Report'}).count() && !await p.locator('.ln', {hasText: 'Report'}).first().isVisible(), 'a coordinator does not show the reports that it gets');
   await shot(p, 'coordinator');
+  await named(p).click();
+  await p.locator('main .head h2', {hasText: 'The hall'}).waitFor();
+  await p.locator('main .upto').click();
+  const made = p.locator('#log .th', {hasText: 'The hall'}), itsTurn = p.locator('#log > .turnline', {has: p.locator('.th', {hasText: 'The hall'})});
+  await itsTurn.waitFor();
+  must(!await made.isVisible(), 'an answer of a coordinator names its thread and opens it, and the steps of its turn are one line');
+  await itsTurn.locator(':scope > button').click();
+  await made.waitFor();
+  await itsTurn.locator(':scope > button').click();
+  await made.waitFor({state: 'hidden'});
   await answersBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
@@ -657,7 +668,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(w, 'window-folded');
   await w.getByRole('button', {name: 'Unfold the folders'}).click();
   await w.goto(windowURL + '/#s/' + await w.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent));
-  await farBack(w, w.locator('#log .th', {hasText: 'The hall'}));
+  await farBack(w, named(w));
   await answersBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page

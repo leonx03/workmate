@@ -924,6 +924,41 @@ const comes = (p, ...list) => p.evaluate(list => { const last = window.lastSeq ?
 // orderOf is what stands around the lines: the last words of the coordinator and the lines, from the top.
 const orderOf = p => p.evaluate(() => [...$('log').children].filter(e => e.checkVisibility() && e.matches('.a, .askq')).map(e => e.matches('.askq') ? e.matches('.over') ? 'line' : 'card' : e.textContent.slice(0, 12).trim()).slice(-6).join(' | '));
 const push = 'Push: faster-start';
+// ---- The turns of a coordinator ----
+// heard is a message by Workmate about these threads; from an older server it only has the first. gives and
+// begins1 are steps with which the coordinator sends one a message, or begins it.
+const heard = (ids, more) => ['user', {from: ids[0], threads: ids, by: 'Workmate', text: 'This comes from Workmate, not from the user. The user does not see this message.', ...more}], was = (id, more) => heard([id], {threads: undefined, ...more});
+const gives = (id, to, ok = true) => [['tool', {id, tool: 'mcp__workmate__message_session', text: '', detail: `session: ${to}\ntext: \nsession: s6\nGo on.`}], ['result', {id, ok, text: ok ? 'Sent. You get a message when it is finished.' : 'this session is at work'}]];
+const begins1 = (id, to) => [['tool', {id, tool: 'mcp__workmate__start_session', text: 'a title', detail: 'task: the whole message'}], ['result', {id, ok: true, text: `Started as ${to}. You get a message when it is finished, so do not wait or look for it in this turn.`}]];
+const answers = (text, ms = 9000) => [['text', {text}], ['done', {ms}]], lead = d => d.state.sessions.find(s => s.id === 's0');
+// tall is clearly more than three lines in each font, and brief1 clearly one.
+const tall = (name, n = 9) => `${name} begins here. ` + 'A sentence that takes up some room in the conversation. '.repeat(n), brief1 = 'All is well.';
+// aboutIs compares the names above a text, from the top, and linesAre the lines with the steps of a turn.
+const aboutIs = async (p, text, ...want) => {
+  const is = await p.locator('#log > .a', {hasText: text}).evaluate(e => { const up = e.previousElementSibling; return up?.matches('.tls') && up.checkVisibility() ? [...up.children].map(x => x.textContent) : [] });
+  if (is.join('\n') !== want.join('\n')) throw new Error(`above “${text}” stands ${is.join(' and ') || 'nothing'}, not ${want.join(' and ') || 'nothing'}`);
+};
+const linesAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .turnline > button').evaluateAll(l => l.map(b => [...b.children].filter(e => e.checkVisibility()).map(e => e.textContent).join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the steps are “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+// linesOf counts the lines that show of a text, by their place on the screen.
+const linesOf = (p, text) => p.locator('#log > .a', {hasText: text}).evaluate(e => {
+  const box = e.getBoundingClientRect(), r = document.createRange(), tops = []; r.selectNodeContents(e);
+  for (const x of [...r.getClientRects()].filter(x => x.width > 0 && x.height > 0).sort((a, b) => a.bottom - b.bottom)) if (x.top < box.bottom - 3 && x.height < 40 && !(x.bottom - tops.at(-1) < 9)) tops.push(x.bottom);
+  return tops.length;
+});
+const wholeIs = async (p, text, want) => { const is = await p.locator('#log > .a', {hasText: text}).evaluate(e => [!e.matches('.clamp') && e.scrollHeight <= e.clientHeight + 1, e.nextElementSibling?.matches('.more') ? e.nextElementSibling.textContent : '']); if (is.join() !== [want === true || want === 'Show less', want === true ? '' : want].join()) throw new Error(`“${text}” is ${is[0] ? 'whole' : 'short'} with “${is[1]}”, not ${want}`) };
+// topOf is where a text stands on the screen.
+const topOf = (p, text) => p.locator('#log > .a', {hasText: text}).evaluate(e => Math.round(e.getBoundingClientRect().top)), scrolls = (p, text, to) => p.locator('#log > .a', {hasText: text}).evaluate((e, to) => { const l = $('log'); l.scrollTop += e.getBoundingClientRect().top - l.getBoundingClientRect().top - to }, to);
+// taken is a conversation with the times of real work: came is a report, wrote a message of a person, begun
+// says with which message a turn begins, and ends is the answer with its end. takenAre looks whose each is.
+const ago1 = s => ({at: NOW - s * 1000}), came = (id, who, s) => heard([who], {id, ...ago1(s)}), wrote = (id, text, s) => ['user', {id, text, by: 'phone', ...ago1(s)}], begun = id => ['got', {id, ok: true}];
+const ends = (text, s) => [['text', {text, ...ago1(s)}], ['done', {ms: 9000, ...ago1(s)}]], CART = 'Make the order button work on small screens and check that the cart keeps its contents';
+const taken = [wrote('m1', 'How is it?', 3000), begun('m1'), ...tool('u1', 'Read', 'a.md', true), came('r1', 's3', 2990), ...ends('First.', 2980), begun('r1'), came('r2', 's1', 2905), ...ends('Second.', 2890), begun('r2'), ...ends('Third.', 2870), // it thinks for 75 seconds
+  came('r3', 's2', 2000), came('r4', 's4', 2000), begun('r3'), ...ends('Fourth.', 1900), begun('r4'), ...ends('Fifth.', 1800), // two at once
+  came('r5', 's3', 1500), wrote('m2', 'And now?', 1499), begun('r5'), came('r6', 's1', 1490), ...ends('Sixth.', 1400), begun('m2'), ...ends('Seventh.', 1300), begun('r6'), ...tool('u6', 'Read', 'c.md', true), came('r7', 's2', 1290), ['done', {text: 'This model may not work here', ...ago1(1289)}], ...ends('Half of it.', 1200), // r7 gets no turn
+  came('r8', 's4', 900), begun('r8'), ...ends('Ninth.', 800), ...ends('Tenth.', 700), ...ends('Eleventh.', 600)]; // the last two began by themselves
+const takenAre = async (p, ...none) => { for (const [text, ...want] of [['First.'], ['Second.', 'Look at the slow start page'], ['Third.', CART], ['Fourth.', 'Write a file hello.txt'], ['Fifth.', 'Update the packages'], ['Sixth.', 'Look at the slow start page'], ['Seventh.'], ['Half of it.'], ['Ninth.', 'Update the packages'], ['Tenth.'], ['Eleventh.']]) await aboutIs(p, text, ...none.includes(text) ? [] : want) };
+const atWork5 = [heard(['s3']), ...['1', '2', '3', '4', '5'].flatMap(n => tool('l' + n, 'Read', n + '.md', true))];
+const sixth = d => { crew('s1', 's2', 's3', 's4', 's5', 's6')(d); d.state.sessions.find(s => s.id === 's4').title = '<b>Order</b> & [pay](https://example.com)' };
 // ---- A usage limit ----
 // A turn that ended on one: s3 waits for its account. The number of the last step is that of
 // the wait, as the server has it.
@@ -2730,6 +2765,8 @@ const states = {
   'list-lead': {width: 1200, data: aLead(), act: folder('webshop')},
   'crew': {at: 's/s0', data: crew(), talk: crewTalk, act: async p => {
     const n = await p.locator('#log .th').count(); if (n !== 3) throw new Error(`${n} cards of threads, not 3`);
+    if (await p.locator('#log .th:visible').count()) throw new Error('a card of a thread stands outside the line of its turn');
+    await p.locator('#log .turnline > button').click();
     await p.locator('#log .th', {hasText: 'Make the order button'}).waitFor();
   }},
   // A lead stands with its coordinator, and has threads of its own when it is open.
@@ -3218,11 +3255,152 @@ const states = {
   }},
   'folder-1440': {on: 'window', at: 's/s2', width: 1440, act: p => columns(p, 'AB', 'a folder without a coordinator')},
   'folders-in-folders': {width: 1440, act: async p => { await around('private')(p); await p.locator('#in .fo', {hasText: 'holiday'}).waitFor(); await p.locator('#in .fo', {hasText: 'notes'}).waitFor() }},
+  // Above an answer stands which threads it is about: one, two, or three and how many more.
+  'turns-about': {at: 's/s0', both: true, data: sixth, talk: [['user', {text: 'Ask the one of the packages to go on, and begin with the photos'}], ...tool('a1', 'Read', 'plan.md', true), ...gives('a2', 's2'), ...gives('a3', 's6', false), ...begins1('a4', 's3'), ...answers('Two threads work on it.'),
+    heard(['s4']), ...tool('a5', 'Bash', 'gh pr view 9', true), ...answers('That one is ready.'), heard(['s2', 's3', 's4', 's5', 's6', 's1']), ...answers('All six are merged.')], act: async p => {
+    await p.getByText('All six are merged.').waitFor(); await calm(p);
+    await aboutIs(p, 'Two threads work', 'Write a file hello.txt', 'Look at the slow start page'); await aboutIs(p, 'That one is ready', '<b>Order</b> & [pay](https://example.com)');
+    if (await p.locator('#log .tls b, #log .tls a').count()) throw new Error('a title is not only text');
+    await linesAre(p, '4 steps in 9s · 12:00 | 1 failed', '1 step in 9s · 12:00');
+    const names = await p.locator('#log .tls').last().locator('.tl').allTextContents(); if (names.length !== 4 || names[3] !== 'and 3 more') throw new Error('of six it says ' + names.join(' and '));
+  }},
+  'turns-about-all': {at: 's/s0', both: true, data: sixth, talk: [heard(['s2', 's3', 's4', 's5', 's6', 's1']), ...answers('All six are merged.'), heard(['s2', 's3', 's4', 's5']), ...answers('These four are ready.')], act: async p => {
+    await p.getByRole('button', {name: 'and 3 more', exact: true}).click(); const all = p.locator('#log .tls').first().locator('.tl'); if (await all.count() !== 6 || await p.getByText(/^and \d+ more$/).count()) throw new Error('not all six show');
+    const on = await p.evaluate(() => document.activeElement.dataset.to); if (on !== 's5') throw new Error('the focus is on ' + (on || 'nothing')); if (await p.locator('#log .tls').last().locator('.tl').count() !== 4) throw new Error('four are too many');
+  }},
+  // The name opens the thread, and the way back leads to it.
+  'turns-about-open': {at: 's/s0', data: sixth, talk: [heard(['s3']), ...answers('That one is ready.')], act: async p => {
+    const name = p.getByRole('button', {name: 'Open the thread Look at the slow start page', exact: true}); await name.first().click(); await goes(p, 's/s3', 'the name'); await calm(p);
+    await p.locator('main .upto').click(); await goes(p, 's/s0', 'the way back'); await p.locator('#log .tls').waitFor(); await calm(p);
+    const on = await p.evaluate(() => document.activeElement.closest('.tls') ? document.activeElement.dataset.to : ''); if (on !== 's3') throw new Error('the focus is on ' + (on || 'something else'));
+  }},
+  // One that is deleted has no link, and of a private one the conversation gives no title, also not of one
+  // that this coordinator does not lead. An older server names one thread, and a merge can have none.
+  'turns-about-hides': {at: 's/s0', both: true, data: d => { crew('s1', 's2', 's3')(d); for (const [i, title] of [[1, 'SECRET plum cart'], [4, 'SECRET pear cart']]) Object.assign(d.state.sessions[i], {title, own: true, model: 'own-model', account: 'a4'}) }, talk: [
+    heard(['s2', 'gone']), ...answers('First.'), heard(['s5']), ...answers('Second.'), was('s3'), ...answers('Third.'), was('gone', {about: 2}), ...answers('Fourth.'), was('s0', {lands: ['l1']}), ...answers('Fifth.')], act: async p => {
+    await p.getByText('Fifth.').waitFor(); await calm(p); await aboutIs(p, 'First.', 'A private session', 'A deleted thread'); await aboutIs(p, 'Second.', 'A private session');
+    await aboutIs(p, 'Third.', 'Look at the slow start page'); await aboutIs(p, 'Fourth.', 'A deleted thread'); await aboutIs(p, 'Fifth.');
+    if (await p.locator('main').evaluate(e => /SECRET|own-model/.test(e.outerHTML))) throw new Error('the conversation has the title of a private session'); if (await p.locator('#log .tl', {hasText: 'deleted'}).locator('button').count()) throw new Error('a deleted thread can be opened');
+    await p.evaluate(() => { const all = structuredClone(state); all.sessions.find(s => s.id === 's3').title = 'Another name'; all.sessions = all.sessions.filter(s => s.id !== 's5'); on.state(all) }); await aboutIs(p, 'Third.', 'Another name'); await aboutIs(p, 'Second.', 'A deleted thread');
+  }},
+  // What came while it was at work is for the turn after that one. After a stop it does not come any more,
+  // and what goes on after an update is about the same threads.
+  'turns-queue': {at: 's/s0', data: crew('s1', 's2', 's3', 's4'), talk: [...tool('u0', 'Read', 'z.md', true), heard(['s4']), ...answers('By itself.'), ...answers('They have news.'), ['user', {text: 'How is it?'}], ...tool('u1', 'Read', 'a.md', true), heard(['s2']), heard(['s3']), ...answers('It goes well.'), ...tool('u2', 'Read', 'b.md', true), ...answers('The file is there.'), ...answers('The page is fast.'),
+    ['user', {text: 'And now?'}], ...tool('u3', 'Read', 'c.md', true), heard(['s2']), ['halt', {}], ['done', {ms: 2000}], heard(['s3']), ...answers('Fast again.'),
+    heard(['s4']), ...tool('u4', 'Read', 'd.md', true), heard(['s3']), ['stopped', {cut: 'update', text: 'Workmate is being updated'}], ['user', {cut: 'update', by: 'Workmate', text: 'Go on.'}], ...tool('u5', 'Read', 'e.md', true), ...answers('The packages are new.'), ...answers('Still fast.')], act: async p => {
+    await p.getByText('Still fast.').waitFor(); await calm(p); await aboutIs(p, 'By itself.'); await aboutIs(p, 'They have news.', 'Update the packages'); await aboutIs(p, 'It goes well.'); await aboutIs(p, 'The file is there.', 'Write a file hello.txt'); await aboutIs(p, 'The page is fast.', 'Look at the slow start page');
+    await aboutIs(p, 'Fast again.', 'Look at the slow start page'); await aboutIs(p, 'The packages are new.', 'Update the packages'); await aboutIs(p, 'Still fast.', 'Look at the slow start page');
+    await p.locator('#log .end', {hasText: 'Stopped after 2s'}).waitFor();
+  }},
+  // An older answer has three lines, whatever is in it. The newest one is whole.
+  'turns-older': {at: 's/s0', both: true, data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...answers(tall('One')), heard(['s3']), ...answers('## Two\n\nThis is in the page:\n\n```\n' + 'width: 100%;\n'.repeat(12) + '```\n\nThat is all.'), heard(['s1']), ...answers('Three has a table:\n\n| Name | Size |\n| --- | --- |\n' + '| a page | 12 KB |\n'.repeat(9)),
+    ...answers('Four has a list:\n\n' + '- a point\n'.repeat(9)), ...answers(brief1), heard(['s3']), ...tool('o1', 'Read', 'a.md', true), ...answers(tall('Six') + '\n\n' + tall('And'))], act: async p => {
+    await p.getByText('Six begins here').waitFor(); await calm(p);
+    for (const text of ['One begins', 'This is in the page', 'Three has a table', 'Four has a list']) { await wholeIs(p, text, 'Show all'); const n = await linesOf(p, text); if (n < 2 || n > 3) throw new Error(`“${text}” shows ${n} lines`) }
+    await wholeIs(p, brief1, true); await wholeIs(p, 'Six begins', true);
+    await scrolls(p, 'One begins', 60); await calm(p);
+  }},
+  'turns-older-all': {at: 's/s0', both: true, data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...answers(tall('One')), heard(['s3']), ...answers(tall('Two', 40)), heard(['s1']), ...answers('Three is short.')], act: async p => {
+    await p.getByText('Three is short.').waitFor(); await scrolls(p, 'One begins', 40); await calm(p); const at = await topOf(p, 'One begins'), more = p.locator('#log > .a', {hasText: 'One begins'}).locator('+ .more');
+    await more.click(); await wholeIs(p, 'One begins', 'Show less'); await wholeIs(p, 'Two begins', 'Show all'); if (await topOf(p, 'One begins') !== at) throw new Error('the text moved');
+    // It stays so with news, in a narrower window, and on the way back. The rest is measured again.
+    await comes(p, [1, 'user', {from: 's3', threads: ['s3'], by: 'Workmate', text: 'x'}], [2, 'text', {text: 'Four is new.'}], [3, 'done', {ms: 1000}]); await wholeIs(p, 'One begins', 'Show less');
+    await p.evaluate(() => go('s/s3')); await calm(p); await p.goBack(); await p.locator('#log > .a', {hasText: 'One begins'}).waitFor(); await calm(p); await wholeIs(p, 'One begins', 'Show less');
+    const now = await topOf(p, 'One begins'); if (Math.abs(now - at) > 2) throw new Error(`the place was ${at} and is ${now}`);
+    await more.click(); await wholeIs(p, 'One begins', 'Show all'); await more.click();
+  }},
+  'turns-older-wide': {at: 's/s0', on: 'window', data: crew('s1', 's3'), talk: [['user', {text: 'How is it?'}], ...answers('Some words of one text. '.repeat(6)), heard(['s1']), ...answers('Two is short.')], act: async p => {
+    await p.getByText('Two is short.').waitFor(); await calm(p); await wholeIs(p, 'Some words', true); await p.setViewportSize({width: 320, height: 780}); await calm(p); await wholeIs(p, 'Some words', 'Show all'); await p.setViewportSize({width: 1000, height: 780}); await calm(p); await wholeIs(p, 'Some words', true);
+  }},
+  // The server says with which message a turn begins, so each answer has its own thread, whatever comes
+  // in between and however long a turn thinks. The same after loading, live, and when older steps come in.
+  'turns-taken': {at: 's/s0', data: crew('s1', 's2', 's3', 's4'), talk: taken, act: async p => { await p.getByText('Eleventh.').waitFor(); await calm(p); await takenAre(p) }},
+  'turns-taken-live': {at: 's/s0', data: crew('s1', 's2', 's3', 's4'), talk: taken.slice(0, 1), act: async p => {
+    await p.locator('#log .u').first().waitFor(); for (const [i, [kind, more]] of taken.slice(1).entries()) await comes(p, [i + 1, kind, more]);
+    await p.getByText('Eleventh.').waitFor(); await calm(p); await takenAre(p);
+  }},
+  'turns-taken-past': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3', 's4'), talk: [...much.slice(0, 200), came('r0', 's2', 900), begun('r0'), ...[...Array(70)].flatMap((_, i) => tool('p' + i, 'Read', `part-${i}.md`, true)), came('r1', 's3', 800), ...ends('The long one.', 790), begun('r1'), came('r2', 's1', 700), ...ends('The next one.', 690), begun('r2'), ...ends('The last one.', 680), ...ends(tall('By itself', 60), 600)], act: async p => {
+    await p.getByText('By itself begins').waitFor(); await calm(p); const rest = async () => { await aboutIs(p, 'By itself begins'); await aboutIs(p, 'The next one.', 'Look at the slow start page'); await aboutIs(p, 'The last one.', CART) };
+    await rest(); if (await p.evaluate(() => ses.first <= 1)) throw new Error('all is there already'); await aboutIs(p, 'The long one.');
+    for (let n = 0; n < 5 && !await p.evaluate(() => ses.flow.some(x => x.got === 'r0')); n++) { await p.evaluate(() => older()); await calm(p) }
+    await aboutIs(p, 'The long one.', 'Write a file hello.txt'); await rest();
+  }},
+  // An older server does not say it. Then the page goes by the order, and names none where that is not sure.
+  'turns-taken-untold': {at: 's/s0', data: crew('s1', 's2', 's3', 's4'), talk: taken.filter(x => x[0] !== 'got'), act: async p => { await p.getByText('Eleventh.').waitFor(); await calm(p); await takenAre(p, 'Second.', 'Third.') }},
+  // What somebody unfolded, selected or has the focus on while a turn goes on stays as it is when it ends,
+  // also in the turns after that. It folds when the conversation is drawn again, or with Focus.
+  'turns-inhand': {at: 's/s0', both: true, data: d => { crew('s1', 's3')(d); lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }, talk: [['user', {text: 'How is it?'}], ...answers(tall('One', 40)), ...atWork5], act: async p => {
+    const run = p.locator('#log > .run > button'), step = p.locator('#log > .ln:not(.run) > button', {hasText: '2.md'}); await run.click(); await step.click(); await calm(p);
+    await p.locator('#log').evaluate(l => { l.scrollTop -= 120 }); await calm(p);
+    const now = () => step.evaluate(b => [b === document.activeElement, b.getAttribute('aria-expanded'), b.nextElementSibling.checkVisibility(), Math.round(b.getBoundingClientRect().top), [...b.closest('#log').querySelectorAll('.ln:not(.by) > button')].filter(e => e.checkVisibility()).length].join()), was = await now(), same = async what => { await calm(p); const is = await now(); if (is !== was) throw new Error(`${what} made ${was} into ${is}`) };
+    if (!was.startsWith('true,true,true')) throw new Error('it is not open: ' + was);
+    await comes(p, [1, 'text', {text: 'The page is fast.'}]); await same('the answer'); await comes(p, [2, 'done', {ms: 4000}]); await same('the end'); await aboutIs(p, 'The page is fast.', 'Look at the slow start page');
+    await comes(p, [3, ...heard(['s1'])], [4, ...tool('n1', 'Read', 'n.md', true)[0]], [5, ...tool('n1', 'Read', 'n.md', true)[1]], [6, 'text', {text: 'The cart is next.'}], [7, 'done', {ms: 1000}]); await calm(p);
+    const later = await p.locator('#log > .turnline').evaluateAll(l => l.at(-1).textContent); if (!/^1 step in 1s/.test(later) || !(await now()).startsWith('true,true,true')) throw new Error('after the next turn: ' + later + ', ' + await now());
+  }},
+  'turns-inhand-again': {at: 's/s0', data: d => { crew('s1', 's3')(d); lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }, talk: atWork5, act: async p => {
+    const step = p.locator('#log .ln:not(.run) > button', {hasText: '5.md'}), over = () => comes(p, [1, 'text', {text: 'The page is fast.'}], [2, 'done', {ms: 4000}]);
+    await step.evaluate(b => { const r = document.createRange(); r.selectNodeContents(b.querySelector('.o')); getSelection().removeAllRanges(); getSelection().addRange(r) });
+    await over(); await linesAre(p); if (!await step.isVisible() || await p.evaluate(() => String(getSelection())) !== '5.md') throw new Error('what was selected is gone');
+    await p.evaluate(() => setFocus(false)); await linesAre(p); await p.evaluate(() => setFocus(true)); await linesAre(p, '5 steps in 4s · 12:00'); if (await step.isVisible()) throw new Error('Focus does not fold it');
+  }},
+  // A new answer moves nothing for who reads an older one. That stays whole until it is out of sight, and
+  // then what is in sight stays where it is.
+  'turns-still': {at: 's/s0', both: true, data: d => { crew('s1', 's3')(d); lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }, talk: [...much.slice(0, 119), heard(['s3']), ...tool('v0', 'Read', 'a.md', true), ...answers(tall('Old', 60))], act: async p => {
+    await p.getByText('Old begins here').waitFor(); await scrolls(p, 'Old begins', 80); await calm(p); const at = await topOf(p, 'Old begins'), same = async what => { await calm(p); const now = await topOf(p, 'Old begins'); if (Math.abs(now - at) > 1) throw new Error(`${what} moved it from ${at} to ${now}`) };
+    await comes(p, [1, 'user', {from: 's1', threads: ['s1'], by: 'Workmate', text: 'x'}]); await same('a report'); await comes(p, [2, 'tool', {id: 'v1', tool: 'Read', text: 'b.md', detail: 'b.md'}], [3, 'result', {id: 'v1', ok: true, text: ''}]); await same('a step');
+    await comes(p, [4, 'text', {text: tall('New')}], [5, 'done', {ms: 1000}]); await same('the answer'); await wholeIs(p, 'New begins', true); await wholeIs(p, 'Old begins', true);
+    await aboutIs(p, 'New begins', 'Make the order button work on small screens and check that the cart keeps its contents');
+    // Reading on, over the end of the old one. It folds above what is in sight.
+    await scrolls(p, 'New begins', 20); const was = await topOf(p, 'New begins'); await p.waitForTimeout(500); await wholeIs(p, 'Old begins', 'Show all'); const now = await topOf(p, 'New begins'); if (Math.abs(now - was) > 1) throw new Error(`folding moved it from ${was} to ${now}`);
+  }},
+  // All steps of a turn are one line under the answer, also around a question, a file and an error, which
+  // stay in sight. What was started stands in it.
+  'turns-steps': {at: 's/s0', both: true, data: d => { crew('s1', 's3')(d); pages(d) }, talk: [['user', {text: 'Begin with the start page'}], ...tool('t1', 'Read', 'plan.md', true), ['text', {text: 'One moment.'}], ['ask', {id: 'q1', tool: 'Bash', text: 'npm ci', detail: 'npm ci'}], ['answer', {id: 'q1', ok: true, by: 'phone'}], ...tool('t2', 'Bash', 'npm ci', false), shared('numbers.csv', 'h2'), ...begins1('t3', 's3'), ...tool('t4', 'Bash', 'git log', true), ...answers('It is at work.', 95000),
+    heard(['s1']), ...tool('t5', 'Read', 'a.md', true), ['done', {text: 'The agent could not be reached'}]], act: async p => {
+    await p.getByText('It is at work.').waitFor(); await linesAre(p, '4 steps in 1m 35s · 12:00 | 1 failed', '1 step · 12:00');
+    const show = () => p.locator('#log').evaluate(l => [...l.children].filter(e => e.checkVisibility() && !e.matches('.askq')).map(e => e.matches('.tls') ? 'about' : e.matches('.turnline') ? 'steps' : e.matches('.file') ? 'file' : e.matches('.bad') ? 'error' : e.matches('.u') ? 'you' : e.matches('.a') ? 'text' : e.className).join(' '));
+    const is = await show(); if (is !== 'you file about text steps steps error') throw new Error('in sight are ' + is);
+    await p.locator('#log .turnline > button').first().click(); const box = await p.locator('#log .stepsin').first().evaluate(b => [...b.children].filter(e => e.checkVisibility()).map(e => e.matches('.a') ? 'text' : e.matches('.by') ? 'card' : e.querySelector('.o').textContent)); if (box.join() !== 'plan.md,text,Bash · phone,npm ci,card,git log') throw new Error('in the line are ' + box.join());
+  }},
+  // A question of the coordinator itself stays in sight while it waits.
+  'turns-asks': {at: 's/s0', both: true, data: d => { crew('s1', 's3')(d); lead(d).state = 'asking'; lead(d).now = doing(1, 'Bash', 'npm ci', 5) }, talk: [heard(['s3']), ...answers(tall('One')), heard(['s1']), ...tool('k1', 'Read', 'a.md', true), ...tool('k2', 'Read', 'b.md', true), ...tool('k3', 'Read', 'c.md', true), ['ask', {id: 'q1', tool: 'Bash', text: 'npm ci', detail: 'npm ci'}]], act: async p => {
+    await p.locator('#log .ask').getByRole('button', {name: 'Approve', exact: true}).waitFor(); await linesAre(p); await wholeIs(p, 'One begins', true);
+  }},
+  // While it works it looks as in any session. At the end the steps become one line, and who is at the end stays there.
+  'turns-live': {at: 's/s0', data: d => { crew('s1', 's3')(d); lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }, talk: [['user', {text: 'How is it?'}], ...answers(tall('One')), heard(['s3']), ...['1', '2', '3', '4'].flatMap(n => tool('l' + n, 'Read', n + '.md', true)), ['text', {text: 'One moment.'}]], act: async p => {
+    await p.locator('#log > .run').waitFor(); await linesAre(p); if (await p.locator('#log .tls').count()) throw new Error('a turn that goes on has names'); await wholeIs(p, 'One begins', true);
+    await comes(p, [1, 'text', {text: 'The page is fast.'}], [2, 'done', {ms: 4000}]); await linesAre(p, '4 steps in 4s · 12:00'); await aboutIs(p, 'The page is fast.', 'Look at the slow start page');
+    if (await p.locator('#log > .run').count() || await p.getByText('One moment.').isVisible()) throw new Error('the steps are not one line'); if (!await asEnd(p)) throw new Error('it left the end');
+  }},
+  // Reading back: a turn of which the begin was not there gets its thread and the rest of its steps then,
+  // and what is in sight stays there.
+  'turns-past': {at: 's/s0', data: crew('s1', 's3'), page: 60, talk: [...much, heard(['s3']), ...[...Array(50)].flatMap((_, i) => tool('p' + i, 'Read', `part-${i}.md`, true)), ...answers('The long one is done.'), ...much.slice(0, 42), ['user', {text: 'And all of it?'}], ...answers(tall('Last', 30))], act: async p => {
+    await p.getByText('Last begins here').waitFor(); await calm(p); const line = () => p.locator('#log > .a', {hasText: 'The long one is done.'}).evaluate(e => { let x = e; while (x && !x.matches('.turnline')) x = x.nextElementSibling; return x.querySelector('button').textContent });
+    if (await p.evaluate(() => ses.first > 1) && /^50 steps/.test(await line())) throw new Error('it knows all steps already');
+    await p.locator('#log').evaluate(l => { l.scrollTop = 500 }); await calm(p);
+    for (let n = 0; n < 9 && !/^50 steps/.test(await line()); n++) {
+      const was = await p.evaluate(() => { const l = $('log'), e = [...l.children].find(e => e.at && e.checkVisibility() && e.getBoundingClientRect().top > l.getBoundingClientRect().top); window.kept1 = e; return e.getBoundingClientRect().top });
+      await p.evaluate(() => older()); await calm(p); const now = await p.evaluate(() => kept1.getBoundingClientRect().top); if (Math.abs(now - was) > 1) throw new Error(`reading back moved it from ${was} to ${now}`);
+    }
+    if (!/^50 steps in 9s/.test(await line())) throw new Error('its line says ' + await line()); await aboutIs(p, 'The long one is done.', 'Look at the slow start page');
+  }},
+  // Without Focus all shows as before, with the names above it, and with Focus on it folds again.
+  'turns-focus': {at: 's/s0', both: true, data: crew('s1', 's3'), talk: [['user', {text: 'Begin with the start page'}], ...tool('f1', 'Read', 'plan.md', true), ['text', {text: 'One moment.'}], ...begins1('f2', 's3'), ...tool('f3', 'Bash', 'git log', true), ...answers(tall('One')), heard(['s1']), ...tool('f4', 'Read', 'a.md', true), ...answers('Two is short.')], act: async p => {
+    const all = () => p.locator('#log').evaluate(l => [...l.children].filter(e => e.checkVisibility() && !e.matches('.askq')).map(e => e.matches('.a') ? e.textContent.slice(0, 5).trim() : e.matches('.turnline') ? 'steps' : e.matches('.u') ? 'you' : e.matches('.tls') ? 'about' : e.querySelector('.o')?.textContent || e.className).join(' | '));
+    await p.getByText('Two is short.').waitFor(); await calm(p); const was = await all(); if (was !== 'you | about | One b | more | steps | about | Two i | steps') throw new Error('with Focus it has ' + was);
+    await p.locator('#log .turnline > button').first().click(); await p.getByLabel('Message').fill('/focus'); await press('Send')(p); await calm(p);
+    const now = await all(); if (now !== 'you | plan.md | One m | by | git log | about | One b | end | a.md | about | Two i | end') throw new Error('without Focus it has ' + now); await wholeIs(p, 'One begins', true);
+    await p.evaluate(() => setFocus(true)); await calm(p); const again = await all(); if (again.replace('Show less', 'more') !== was) throw new Error('with Focus again it has ' + again); await p.evaluate(() => setFocus(false)); await calm(p);
+  }},
+  // A lead under a coordinator has none of this.
+  'turns-lead': {at: 's/m0', data: chain(), talk: [heard(['s3']), ...tool('g1', 'Read', 'a.md', true), ...tool('g2', 'Read', 'b.md', true), ...answers(tall('One')), heard(['s1']), ...answers('Two is short.')], act: async p => {
+    await p.getByText('Two is short.').waitFor(); await calm(p); if (await p.locator('#log :is(.tls, .turnline, .clamp, .more)').count()) throw new Error('a lead looks as a coordinator'); await p.locator('#log > .run', {hasText: '2 steps'}).waitFor(); await p.locator('#log > .end').first().waitFor();
+  }},
   // A report is for the coordinator only: the card says how the thread is.
   'coordinator-reports': {at: 's/s0', data: crew(), talk: told, act: async p => {
     await p.getByText('Both are done').waitFor(); await showsReports(p, false);
-    const runs = await p.locator('#log .run').allInnerTexts();
-    if (runs.length !== 3) throw new Error('the steps before and after a report fold together: ' + runs.join(' / '));
+    await linesAre(p, '2 steps in 9s · 12:00', '4 steps in 3s · 12:00'); await aboutIs(p, 'Both are done', 'Write a file hello.txt');
   }},
   // So is a message about failed checks. What the coordinator does with it shows.
   'coordinator-faults': {at: 's/s0', both: true, data: d => { crew()(d); d.state.sessions.find(s => s.id === 's0').state = 'running' }, talk: [...crewTalk,
@@ -4691,7 +4869,7 @@ function rules([touch, old]) {
     for (const e of c.children) if (seen.includes(e) && Math.abs(box(e).left - left) > 1) bad.push('not on the left edge: ' + name(e));
   }
   // Controls. Rows of a list may touch; other controls may not.
-  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .kept, .cap, .spine, summary, .m, .i, .ln > button, .pr';
+  const all = seen.filter(e => e.matches('button, input, select, textarea, summary, a') && (!e.closest('.a') || e.matches('button'))), rows = '.row, .kept, .cap, .spine, summary, .m, .i, .ln > button, .pr, .tls button';
   if (touch) for (const e of all) if (box(e.matches('input[type=checkbox]') && e.closest('label') || e).height < 43.5) // a tap on its label ticks it too
     bad.push('too low for a finger: ' + name(e));
   const loose = all.filter(e => !e.matches(rows) && !e.closest('.cmp, .duo') && !(e.closest('dialog') && e.matches('.shut')));
@@ -4868,7 +5046,7 @@ function stand({waits, starts, update, here, keeps, fails, fault, older, page, a
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost || s.note ? 'visible' : 'hidden'});
-      if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u, #log .ln').first().waitFor();
+      if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u:visible, #log .ln:visible, #log > .a:visible').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();

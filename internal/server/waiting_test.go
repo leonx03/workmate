@@ -458,6 +458,40 @@ func TestAMarkChangesNothingElse(t *testing.T) {
 	}
 }
 
+// A page hears of a coordinator with which message a turn begins: only its ID, and nothing of what
+// else the computer tells of messages. Of any other session it hears nothing of that.
+func TestAPageHearsWithWhichMessageATurnBegins(t *testing.T) {
+	n, pc := supervisorNet(t)
+	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	for _, id := range []string{boss, n.thread(pc, boss, wire.Lead, "c", "big"), n.thread(pc, boss, "", "c", "big")} {
+		first := n.srv.store.Pending(id)[0].ID
+		n.happen(id, wire.Event{Kind: wire.Got, ID: wire.Has + wire.User + ":" + first}, wire.Event{Kind: wire.Got, ID: wire.User + ":" + first, OK: true, Text: "SECRET", At: 5},
+			wire.Event{Kind: wire.Text, Text: "hello"}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Got, ID: wire.User + ":refused"},
+			wire.Event{Kind: wire.Got, ID: "compact:sum", OK: true}, wire.Event{Kind: wire.Got, ID: "stop:one"})
+		var got struct{ Events []map[string]any }
+		code, raw := n.text("phone", "GET", "/api/sessions/"+id+"/events?own=1", nil)
+		if json.Unmarshal([]byte(raw), &got); code != 200 {
+			t.Fatal(code, raw)
+		}
+		var kinds, said []string
+		for _, ev := range got.Events {
+			kinds = append(kinds, ev["kind"].(string))
+			if ev["kind"] == wire.Got {
+				delete(ev, "seq")
+				b, _ := json.Marshal(ev)
+				said = append(said, string(b))
+			}
+		}
+		want, wantKinds := "", "user text done"
+		if id == boss {
+			want, wantKinds = `{"id":"`+first+`","kind":"got","ok":true}`, "user got text done"
+		}
+		if strings.Join(said, " ") != want || strings.Join(kinds, " ") != wantKinds {
+			t.Errorf("a page gets %s as %s, not %s as %s", kinds, said, wantKinds, want)
+		}
+	}
+}
+
 // Of a private session the mark says only that it waited, on the disk and on the page.
 func TestTheMarkOfAPrivateSession(t *testing.T) {
 	n, pc := supervisorNet(t)

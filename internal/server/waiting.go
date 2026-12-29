@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -151,15 +152,26 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 }
 
 // forPage is what a page gets of the steps of a session. A mark gets the words of its
-// question, or only that it was private. How a private one ended is not told either.
+// question, or only that it was private. How a private one ended is not told either. Of a
+// coordinator it also gets with which message a turn begins, and no more of that than the ID.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
-	out := visible(evs)
-	if !slices.ContainsFunc(out, func(ev wire.Event) bool { return ev.Kind == wire.Asked }) {
-		return out
+	begins := func(ev wire.Event) bool {
+		return ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":")
+	}
+	if !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Asked || begins(ev) }) {
+		return visible(evs)
 	}
 	me, err := s.store.Session(id)
 	if err != nil {
-		return out
+		return visible(evs)
+	}
+	out := make([]wire.Event, 0, len(evs))
+	for _, ev := range evs {
+		if me.Role == wire.Coordinator && begins(ev) {
+			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true})
+		} else {
+			out = append(out, visible([]wire.Event{ev})...)
+		}
 	}
 	for i := range out {
 		m := out[i].Asked

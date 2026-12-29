@@ -245,12 +245,13 @@ type Event struct {
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
-	Files    []File   `json:"files,omitempty"` // that a person added to a message
-	Asks     []string `json:"asks,omitempty"`  // of a Stopped for an update: the questions that this does not close
-	Under    []Ending `json:"under,omitempty"` // of a report: what From could not hear itself, so this is for that too
-	Lands    []string `json:"lands,omitempty"` // of a message about a Land that ended: the ID of each that it tells of
-	Waits    int64    `json:"waits,omitempty"` // of a message that From waits for a usage limit: the Seq of that wait
-	Again    int64    `json:"again,omitempty"` // of a message that a person sent again: the Seq of the one that was not carried out
+	Files    []File   `json:"files,omitempty"`   // that a person added to a message
+	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update: the questions that this does not close
+	Under    []Ending `json:"under,omitempty"`   // of a report: what From could not hear itself, so this is for that too
+	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
+	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
+	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
+	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
 
 	Limited  *AtLimit  `json:"limited,omitempty"`
 	Landing  *Land     `json:"landing,omitempty"`
