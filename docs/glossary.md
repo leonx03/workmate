@@ -11,7 +11,7 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Starter pack** | Planned, it does not exist yet: the base workflow that a new user can get, to choose and change. How it works is not decided. |
 | **Session** | A conversation with an agent and the work that it does. The server keeps it, so another computer or model can go on with it. |
 | **Coordinator** | The session that leads all work in a folder and the folders in it, through other sessions. Only a person starts one. |
-| **Lead** | The session that brings one goal to its end, step by step, with a list of tasks and a session for each. It is called manager until that is renamed. |
+| **Lead** | The session that brings one goal to its end, step by step, with a list of tasks and a session for each. It was called manager before, and is still stored under that name. |
 | **Supervisor** | A session that has other sessions work for it: a coordinator or a lead. Those sessions are its threads. The page does not use this word; it names the role. |
 | **Notes** | What an agent gets to know beside your message. Instructions come whole in every session; a skill (a way of working) and a memory (facts and decisions) are read when they are needed. |
 | **Linked folder** | A folder on a computer in which agents may work, with rights for each account. They also count in the folders in it, up to one with rights of its own. |

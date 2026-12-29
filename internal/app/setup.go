@@ -224,8 +224,9 @@ func (a *App) begin(list []wire.Folder, path string) {
 	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
 	if up := rights.Around(others, path); up != nil {
 		like(f, up)
-		f.Set = nil   // so it follows
-		f.Repos = nil // those stay with the folder around it, which this one may use
+		f.LocalAround = up.Local && up.OnlyFor == "" // nobody unlinked this one by itself
+		f.Set = nil                                  // so it follows
+		f.Repos = nil                                // those stay with the folder around it, which this one may use
 		f.Always = maps.Clone(f.Always)
 		delete(f.Always, "") // that counts in every folder already
 		return
@@ -244,11 +245,12 @@ func (a *App) begin(list []wire.Folder, path string) {
 	a.know(f, true)
 }
 
-// like gives a folder all rights of another one.
+// like gives a folder all rights of another one. If that is unlinked, this one is so by
+// itself.
 func like(f, from *wire.Folder) {
 	path, root := f.Path, f.Root
 	*f = *from // with the one repository that it is open for, if it is; see SetRoot
-	f.Path, f.Root = path, root
+	f.Path, f.Root, f.LocalAround = path, root, false
 }
 
 // SetRoot makes a folder the work folder: the one that holds all work. A person
@@ -525,7 +527,8 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
-	old, now := a.Config(), next.Folders
+	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
+	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
@@ -535,10 +538,11 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if session != "" {
 		who = "" // a person approved it there; by is not a name then
 	}
-	now = rights.Clone(now) // it can be the list that others read now
 	rights.Mark(old.Folders, now, who, at)
-	if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
-		return err
+	if !same || !rights.OnlyWho(old.Folders, now) { // else there is nothing to tell, or to put back
+		if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
+			return err
+		}
 	}
 	if err := a.keep(func(c *Config) {
 		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)

@@ -3,6 +3,7 @@ package replace
 import (
 	"io"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +22,9 @@ func endsWithStarter(t *testing.T, c *exec.Cmd) (end func()) {
 	}
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+	var pin runtime.Pinner // Go does not see that Windows gets this address
+	pin.Pin(&limit)
+	defer pin.Unpin()
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
 		t.Fatal(err)
 	}

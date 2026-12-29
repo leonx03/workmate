@@ -29,7 +29,7 @@ func TestStart(t *testing.T) {
 		Rights: []wire.Folder{{Path: "/work", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}}}})
 	defer cut()
 
-	full := wire.Start{Place: wire.Direct, Role: wire.Manager, Kind: wire.Claude, Model: "opus", Effort: "high", Seat: &wire.Seat{Kind: wire.Claude, Name: "one"}}
+	full := wire.Start{Place: wire.Direct, Role: wire.Lead, Kind: wire.Claude, Model: "opus", Effort: "high", Seat: &wire.Seat{Kind: wire.Claude, Name: "one"}}
 	set(204, "phone", "", "work", full)
 	set(204, "pc", "key", "work/shop", wire.Start{}) // as usual, whatever is around it
 	set(403, "browser-on-pc", "", "work", wire.Start{Place: wire.Sandbox})
@@ -148,5 +148,17 @@ func TestTheSeatOfAComputer(t *testing.T) {
 	}
 	if got := n.srv.devices.seat(other); got != (wire.Seat{}) {
 		t.Errorf("of a computer that is gone: %+v", got)
+	}
+}
+
+// A choice from before the role was called lead still counts.
+func TestAStartWithTheStoredWord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "starts.json")
+	if err := os.WriteFile(path, []byte(`{"work":{"role":"manager"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStarts(path)
+	if err != nil || s.list()["work"].Role != wire.Lead {
+		t.Errorf("%+v %v", s, err)
 	}
 }

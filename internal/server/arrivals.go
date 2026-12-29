@@ -271,7 +271,7 @@ func (s *Server) fits(c caller, x *arrival, q pressed) (add []wire.File, err err
 		return bad("the message is empty")
 	case q.Role == wire.Coordinator:
 		return bad("a coordinator starts in a folder that is there")
-	case q.Role != "" && q.Role != wire.Manager:
+	case q.Role != "" && q.Role != wire.Lead:
 		return bad("unknown role")
 	case len(q.Files) > wire.MostAdded:
 		return bad(fmt.Sprintf("too many files; at most %d in one message", wire.MostAdded))

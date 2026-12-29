@@ -54,6 +54,77 @@ func TestWhereASessionWorks(t *testing.T) {
 	}
 }
 
+// A folder can get another place, and git finds the copies in it nowhere by itself. Each
+// is whole again at the next turn, and no other session makes git forget it.
+func TestACopyIsMendedBeforeATurn(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	was := folder(t, home, "was")
+	repo, group := folder(t, was, "repo"), folder(t, was, "group")
+	gitIn(t, repo, "init", "-q", "-b", "main")
+	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "first")
+	a.LinkFolder(group)
+	let(t, a, link(group, "me/shop", wire.Yes), wire.Change{Folder: group, What: wire.Direct, To: wire.Yes})
+	a.getRepos(t.Context())
+	command := func(session, folder string) wire.Command {
+		a.works.change(session, func(w *work) { w.Folder, w.Account, w.Place = folder, "o", wire.Direct })
+		return wire.Command{Session: session, Folder: folder, Account: "o", Place: wire.Direct}
+	}
+	place := func(session, folder string) string {
+		t.Helper()
+		dir, err := a.place(t.Context(), command(session, folder))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	place("first-one1", repo)
+	place("asleep-one", repo)
+	place("cloned-one", group)
+	place("cloned-two", group)
+	for session, dir := range map[string]string{"first-one1": "", "asleep-one": "", "cloned-one": "shop", "cloned-two": "shop"} {
+		os.WriteFile(filepath.Join(a.works.get(session).Dir, dir, "work.txt"), []byte(session), 0o600)
+	}
+	a.repos.pending.Wait()
+
+	now := filepath.Join(home, "now")
+	if err := move(was, now); err != nil {
+		t.Fatal(err)
+	}
+	to := func(path string) string { return now + strings.TrimPrefix(path, was) }
+	for _, session := range []string{"first-one1", "asleep-one", "cloned-one", "cloned-two"} {
+		a.works.change(session, func(w *work) {
+			w.Folder, w.Dir = to(w.Folder), to(w.Dir)
+			w.Copies = slices.Clone(w.Copies)
+			for i := range w.Copies {
+				w.Copies[i].Clone, w.Copies[i].Dir = to(w.Copies[i].Clone), to(w.Copies[i].Dir)
+			}
+		})
+	}
+	a.keep(func(c *Config) {
+		for i := range c.Folders {
+			c.Folders[i].Path = to(c.Folders[i].Path)
+		}
+	})
+	repo, group = to(repo), to(group)
+
+	whole := func(session, dir string) {
+		t.Helper()
+		if got := gitIn(t, dir, "status", "--porcelain", "--branch"); got != "## workmate/"+session[:8]+"\n?? work.txt" {
+			t.Errorf("%s: %q", session, got)
+		}
+	}
+	place("brand-new1", repo) // this one makes git clean up its list
+	whole("asleep-one", a.works.get("asleep-one").Dir)
+	whole("first-one1", place("first-one1", repo))
+	if got := a.works.get("first-one1").Branch; got != "workmate/first-on" {
+		t.Errorf("its branch is %q", got)
+	}
+	whole("cloned-one", filepath.Join(place("cloned-one", group), "shop"))
+	place("cloned-new", group)
+	whole("cloned-two", filepath.Join(a.works.get("cloned-two").Dir, "shop"))
+}
+
 func TestPullRequestsMadeWithGh(t *testing.T) {
 	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
 	if err != nil {

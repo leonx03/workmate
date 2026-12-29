@@ -345,7 +345,7 @@ func TestAPausedDesktopAsksIfNobodyIsThere(t *testing.T) {
 // The supervisor hears how work ended, so nobody else has to. Only a person
 // can answer a question.
 func TestWorkThatIsSupervised(t *testing.T) {
-	for _, role := range []string{wire.Coordinator, wire.Manager} {
+	for _, role := range []string{wire.Coordinator, wire.Lead} {
 		t.Run(role, func(t *testing.T) {
 			n, _, boss, kid := supervisedNet(t, role)
 			p := n.open()
@@ -426,7 +426,7 @@ func TestWorkOfOneThatCannotHear(t *testing.T) {
 
 // What an account had no room for is told later. Then it needs nobody any more.
 func TestWorkThatIsToldLater(t *testing.T) {
-	n, pc, boss, kid := supervisedNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.used(pc, "c", "d")
 	n.end(kid, "an error")
 	if x := n.now(kid); x == nil || x.Kind != wire.NeedStuck {
@@ -458,10 +458,10 @@ func TestAStopByTheSupervisor(t *testing.T) {
 	p.says(kid, "", 0)
 }
 
-// Nobody hears of the work of a manager that is put away, but its coordinator
+// Nobody hears of the work of a lead that is put away, but its coordinator
 // hears that, and why.
-func TestAManagerThatCannotHear(t *testing.T) {
-	m := newManaged(t)
+func TestALeadThatCannotHear(t *testing.T) {
+	m := newWithLead(t)
 	kid := m.kid()
 	m.finish(m.man, "I wait")
 	m.takes(kid)
@@ -472,9 +472,9 @@ func TestAManagerThatCannotHear(t *testing.T) {
 	p.says(kid, "", 0)
 }
 
-// What a person said to a manager in between is no work of its coordinator.
-func TestAPersonInAManagerThatIsSupervised(t *testing.T) {
-	m := newManaged(t)
+// What a person said to a lead in between is no work of its coordinator.
+func TestAPersonInALeadThatIsSupervised(t *testing.T) {
+	m := newWithLead(t)
 	m.finish(m.man, "done")
 	m.heard(1)
 	m.write(m.man, "and for me?")
@@ -531,10 +531,10 @@ func TestADesktopThatWaitsOverABrokenConnection(t *testing.T) {
 	}
 }
 
-// The coordinator heard of earlier work of a manager. That is not the end of what a
-// person let that manager begin after it.
-func TestWorkOfAPersonInAManagerThatIsPutAway(t *testing.T) {
-	m := newManaged(t)
+// The coordinator heard of earlier work of a lead. That is not the end of what a
+// person let that lead begin after it.
+func TestWorkOfAPersonInALeadThatIsPutAway(t *testing.T) {
+	m := newWithLead(t)
 	m.finish(m.man, "done")
 	m.heard(1)
 	m.write(m.man, "and one for me")
@@ -548,10 +548,10 @@ func TestWorkOfAPersonInAManagerThatIsPutAway(t *testing.T) {
 	p.says(kid, wire.NeedStuck, m.session(kid).Last)
 }
 
-// The coordinator heard of it with the manager. That stays so when the computer
+// The coordinator heard of it with the lead. That stays so when the computer
 // connects again, and all reports are looked at once more.
 func TestWhatTheCoordinatorHeardStaysHeard(t *testing.T) {
-	m := newManaged(t)
+	m := newWithLead(t)
 	kid := m.kid()
 	m.finish(m.man, "I wait")
 	m.takes(kid)
@@ -570,7 +570,7 @@ func TestWhatTheCoordinatorHeardStaysHeard(t *testing.T) {
 // That also holds after a new start of the server, for exactly that end: an update
 // would otherwise sound for it once more.
 func TestWhatTheCoordinatorHeardStaysHeardAfterARestart(t *testing.T) {
-	m := newManaged(t)
+	m := newWithLead(t)
 	kid := m.kid()
 	m.finish(m.man, "I wait")
 	m.takes(kid)

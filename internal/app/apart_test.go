@@ -866,7 +866,7 @@ func TestTheFolderOfASessionWithoutOne(t *testing.T) {
 		"another session":        func(c *wire.Command) { c.Session = "zzzzzzzz12345678" },
 		"a short name":           func(c *wire.Command) { c.Session, c.Folder = "abc", filepath.Join(in, "abc") },
 		"a name with a way out":  func(c *wire.Command) { c.Session, c.Folder = "../../ab", filepath.Join(in, "../../ab") },
-		"a role":                 func(c *wire.Command) { c.Role = wire.Manager },
+		"a role":                 func(c *wire.Command) { c.Role = wire.Lead },
 		"a branch":               func(c *wire.Command) { c.Branch = "x" },
 		"the sandbox":            func(c *wire.Command) { c.Place = wire.Sandbox },
 		"an account not chosen":  func(c *wire.Command) { c.Account = "other" },
@@ -1043,7 +1043,7 @@ func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
 		"message_session": `{"session":"x","text":"x"}`,
 	}
 	before := len(a.History(100))
-	all := slices.Concat(tools, roleTools(wire.Coordinator), roleTools(wire.Manager), []agent.Tool{{Name: "something_new"}})
+	all := slices.Concat(tools, roleTools(wire.Coordinator), roleTools(wire.Lead), []agent.Tool{{Name: "something_new"}})
 	for _, tool := range all {
 		if slices.Contains(apartTools, tool.Name) {
 			continue
