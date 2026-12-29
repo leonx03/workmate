@@ -1271,7 +1271,7 @@ For a local model, Claude Code gives all its tools from the start. Otherwise it 
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
-**What a local model saw.** A session on a local model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. It is an ordinary session: Workmate does not give what is in it to an outside model without a yes, and promises nothing more. Still to do: private threads, with a store of their own that other models cannot read.
+**What a local model saw.** A session on a local model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. It is an ordinary session: Workmate does not give what is in it to an outside model without a yes, and promises nothing more. Still to do: private threads, with a store of their own that other models cannot read. [Which local models may do that](#which-local-models-may-work-privately) can be set already.
 
 **Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
 
@@ -1307,6 +1307,50 @@ Workmate can start and stop the server of a local model. In **Settings** on the 
 - **A changed file does not start.** An agent may be able to write to it. Workmate keeps a fingerprint of the file, and asks you to choose it again after a change. Other files that the script uses are not checked.
 
 What is set on the computer outside the script, such as in the firmware or the driver of the graphics card, stays as it is. Workmate does not touch or check that.
+
+### Which local models may work privately
+
+A setting for private threads, which do not exist yet. Until then nothing uses it, and the page says so. It changes nothing for an ordinary session on a local model.
+
+**Each local model is off until a person switches it on**, in Settings of the window of the computer that has its account. Other devices only read it: which ones are on, and on which computer. The app refuses it while a session uses the desktop or a browser there, and no session, phone or server can ask for it.
+
+**What a person switches on** is one model: its account, its full name, its address, and the file that starts its server, with its options and fingerprint. If one of these is different, it is off:
+
+| What happens | What the setting does |
+| --- | --- |
+| A new model, or another name | Off, as each model at first |
+| Another address, another start file, other options, or a changed file | Off, and the page says which of these changed. It stays off if that changes back |
+| The account is removed | The setting goes with it. An account that is added again begins with all models off |
+| Its address on the network of Workmate leads to another device, or Workmate is signed in to another network | Off, and the page says so. It stays off if that changes back |
+| The start file cannot be read, or that network is off or does not say which device it is | It may not work privately as long as that lasts |
+| The setting is damaged, or an older version dropped it | What cannot be read is off |
+| It changes between the look and the press | The press is refused, and the person looks again |
+
+**Where it may run.** The app decides at each request, with a new connection each time. It asks no proxy, also not one from the environment, and refuses a server that points to another address.
+
+| The address is | Allowed |
+| --- | --- |
+| On this computer | Every address behind the name has to belong to this computer. The app connects to the addresses that it looked at, and does not look the name up again. One address elsewhere is enough for no |
+| On another computer, with https | After a person called that computer their own. The certificate has to be valid for that name |
+| On another computer, over the network of Workmate itself, with http | After a person called that computer their own, and only that device of that network. The app finds it in the list of its own network, not at a name server, and refuses a connection that would go around that network. Not with [the server inside the app](#the-server-inside-the-app), which has no such network |
+| On another computer, with http and not over that network | Never |
+| Not known, because the name cannot be looked up | Never |
+
+For another computer the page names it, before the yes and after it.
+
+**What the yes to another computer is bound to:**
+
+- **With https: the name in its address.** The certificate proves that name at each connection. Whoever has a valid certificate for the name is that computer, also over the network of Workmate.
+- **With http, over the network of Workmate: one device in one network.** A name or an address there can go to another device, and is given out anew in each network. So with the yes the app keeps the ID that the device has for as long as it is in that network, and which network that is. A device that is added again has a new ID. A control server that gives its networks no lasting ID is known by its address and the name of the network, so with another name the setting goes off. Without an ID there is no yes.
+
+The app compares both at each request: before the connection, and again once it is there and nothing was sent. It connects to the address that belongs to that ID. If two devices have the same name or address, it is no. The ID stays in the settings of that computer: no session, page or server gets it with this setting.
+
+**What Workmate cannot see**, and the page says both:
+
+- The program behind an address can pass on what it gets, also to a cloud. That holds for an address on this computer too.
+- Another model can stand under the same name. Workmate knows a model by the name that its server gives it.
+
+In the code `privateWay` in `internal/app/privatemodels.go` gives the only way to such a server, for the gate of a sandbox. It ends when the setting changes. `mayPrivately` answers for a start.
 
 ### How full a conversation is
 

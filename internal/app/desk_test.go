@@ -430,12 +430,13 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 	c := newDesk(t)
 	at := func(method, path string, body any) int { return atHandler(c.win, method, path, body) }
 	other := c.session(c.phone, c.a, c.dir, "c")
+	given := map[string]bool{} // the window has an answer before the server does, so one from before can still look open
 	question := func(session string) (id string, out chan bool) {
 		out = make(chan bool, 1)
 		go func() { out <- c.a.opt.Agent.Ask(session, wire.Event{Tool: "Bash", Text: "x", Detail: "x"}) }()
 		eventually(t, "a question", func() bool {
 			for _, e := range c.events(c.phone, session) {
-				if e.Kind == wire.Ask {
+				if e.Kind == wire.Ask && !given[e.ID] {
 					id = e.ID
 				}
 				if e.Kind == wire.Answer && e.ID == id {
@@ -444,6 +445,7 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 			}
 			return id != ""
 		})
+		given[id] = true
 		return id, out
 	}
 	c.begin(1, 10)
