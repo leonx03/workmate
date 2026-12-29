@@ -62,6 +62,7 @@ type Server struct {
 	arrivals *arrivals
 	updates  *updates
 	keys     keyBook
+	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
 	mux      *http.ServeMux
@@ -100,6 +101,9 @@ type watcher struct {
 	id   string
 
 	approves bool // when it opened
+
+	tab   string // by which the page names itself; empty for one that does not say whether it is shown
+	shown bool   // somebody has it in sight; needs mu of the server
 }
 
 func (w *watcher) close() { w.once.Do(func() { close(w.stop) }) }
@@ -181,6 +185,10 @@ func New(opt Options) (_ *Server, err error) {
 	if err != nil {
 		return nil, unreadable("update.json", err)
 	}
+	bell, err := openNotices(filepath.Join(opt.Dir, noticesFile))
+	if err != nil {
+		return nil, unreadable(noticesFile, err)
+	}
 	st, err := store.Open(filepath.Join(opt.Dir, "sessions"))
 	if err != nil {
 		return nil, unreadable("sessions", err)
@@ -203,7 +211,7 @@ func New(opt Options) (_ *Server, err error) {
 	}); err != nil {
 		return nil, unreadable("added/list.json", err)
 	}
-	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, mux: http.NewServeMux(),
+	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
@@ -218,6 +226,7 @@ func New(opt Options) (_ *Server, err error) {
 	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
 	s.freeMoves()
 	s.finishMoves("")
+	s.siftNotices()
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
@@ -308,6 +317,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/keychanges", s.viewer(s.keyWord))
 	s.mux.HandleFunc("POST /api/app/keychanges", s.computer(s.appKeys))
 	s.mux.HandleFunc("POST /api/app/keychanges/tell", s.computer(s.tellKey))
+	s.mux.HandleFunc("GET /api/notices", s.noticeGuard(s.readNotice))
+	s.mux.HandleFunc("POST /api/notices", s.noticeGuard(s.askNotices))
+	s.mux.HandleFunc("DELETE /api/notices", s.noticeGuard(s.endNotices))
+	s.mux.HandleFunc("POST /api/notices/shown", s.noticeGuard(s.noticeShown))
 }
 
 // Commit is set at a build that does not see the repository, such as that of the
@@ -366,6 +379,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 type caller struct {
 	id         string
 	name       string
+	addr       string // on the own network
 	isComputer bool
 	// mayApprove is false for a computer that runs agents, whichever way it
 	// comes in: an agent there could otherwise approve its own request.
@@ -399,7 +413,7 @@ func (s *Server) who(r *http.Request) (caller, error) {
 	if d.Waiting {
 		return caller{id: d.ID, name: d.Name}, errWaiting
 	}
-	return caller{id: d.ID, name: d.Name, isComputer: d.Computer, mayApprove: p.Person || !d.Computer && !s.devices.runsAgents(p.Addr), person: p.Person}, nil
+	return caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, mayApprove: p.Person || !d.Computer && !s.devices.runsAgents(p.Addr), person: p.Person}, nil
 }
 
 func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
@@ -556,7 +570,9 @@ func stream(w http.ResponseWriter) func([]byte) bool {
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
-	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove}
+	q := r.URL.Query()
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
+	s.noticesLook(c, me.shown)
 	s.mu.Lock()
 	s.watchers[me] = true
 	s.mu.Unlock()
@@ -1319,6 +1335,7 @@ func (s *Server) Remove(id string) error {
 		}
 	}
 	s.mu.Unlock()
+	s.siftNotices()
 	s.desks.gone(id)
 	s.endMoves(id)
 	s.pushState()
@@ -1502,6 +1519,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, err)
 		return
 	}
+	s.siftNotices() // a device can turn out to be a browser on this computer
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	s.mu.Lock()
 	if old := s.computers[c.id]; old != nil {

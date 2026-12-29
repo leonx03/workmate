@@ -279,6 +279,14 @@ func (d *devices) runsAgents(addr string) bool {
 	return false
 }
 
+// person reports whether this is a linked device without an app, such as a phone.
+func (d *devices) person(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	return x != nil && !x.Waiting && !x.Computer
+}
+
 // has reports whether a device is linked.
 func (d *devices) has(id string) bool {
 	d.mu.Lock()

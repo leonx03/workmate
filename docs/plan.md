@@ -829,13 +829,16 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | Where | What |
 | --- | --- |
 | The first column | A row as long as one goes on, with a mark if it waits for a person. One that ended stays there until somebody looked. It gives the sound of a question |
+| A phone or browser that asked for it | One of three [notices](#a-notice-on-a-phone), also while Workmate is closed |
 | Key changes, under Settings | All of them, for each computer with a vault, and the button to begin one |
 | The page of one | How far it is, one question at a time, and at the end what was cleared up and what was not |
 | Settings of the window, under the vaults | Which program uses a vault now, and the button to end it |
 
 - **Typing a key or a password** is only possible in the window of that computer. A phone says so, and shows no field for it. The browser does not keep these fields or fill them in, and they are empty after sending, after an error and when the page is left.
-- **The question about revoking** shows the name and number of the old key, and when it was made and last used, or that the service does not say. Nothing is chosen in it: a tick comes before the button, and a word goes out once. If a try failed, or nobody saw what came of it, the question comes back and first says that, with the reason.
-- **Of the old key** the page says only what was seen, and when nobody looked it says that. If the service gave the old key another value instead of making a second key, each text warns that the new value can be the only one that works.
+- **The question about revoking** shows the name and number of the old key, and when it was made and last used, or that the service does not say. Nothing is chosen in it: a tick comes before the button, and a word goes out once. If a try failed, or nobody saw what came of it, the question comes back and first says that, with the reason. That holds after a restart too. If the program for the try stopped before it asked the service to revoke anything, the question says that the try did not begin.
+- **What may be left** is named only as far as it is known. From step 7 on the new key itself has the name `workmate-…`, so then the page names only the made-up value beside it, `workmate-…-try`, and says to leave the key. It says to remove what has the name only if the new key surely was not ready: a keeper said so, or was taking it back. A keeper goes on with a new key also if the app stops, so if nobody saw the end, nobody is told to remove anything.
+- **Of the old key** the page says only what was seen, and when nobody looked it says that. If the service gave the old key another value instead of making a second key, each text warns that the new value can be the only one that works, also once it is over.
+- **Before a person ends a program** they read what is lost. Once the new key was seen in the vault and seen to work, that is nothing: it stays there.
 - **Which key it is** always shows with its number, because names can look the same.
 - **Names from a service and what a session wrote** are shown as text, cut if they are long, and with a mark for characters that do not show.
 - **Names of keys leave the page** when the change is over, when the device may not see it any more, and in the window while a session uses the desktop.
@@ -863,7 +866,8 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | Another computer that runs agents | Nothing |
 | The session that asked | That it began, at most two of three fixed questions, and one end, all from `internal/laid`. If the person did not say within an hour whether the old key goes, or something is still left then, it hears how it is at that moment, and nothing after that |
 | Diagnostics | How many are not over |
-| The server | The same as a device that may approve, only in memory. It forgets that when the computer goes |
+| The server | The same as a device that may approve, only in memory. It forgets that when the computer goes. While a device has [notices](#a-notice-on-a-phone) on, it writes down the random number of each key change, when it began, and which notice was given |
+| The push service of a browser that has notices on | That this server sent a notice, and when |
 | The disk of that computer | The state. Names and numbers of keys, and what the session wrote, are locked with the account of Windows |
 
 **What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it.
@@ -1092,6 +1096,28 @@ A device can sound when a session newly [needs a person](#who-needs-a-person): o
 - **What it cannot do.** A computer that sleeps or is muted makes no sound, a phone only does with the page on the screen, and a browser can put a tab in the background to sleep.
 
 The sound starts from the message of the server and not from a timer, because timers of a hidden page can wait a minute. While its sound is on, a hidden page also looks whether its connection still lives. `node check/sound.js` opens the page in a muted browser and counts the sounds in every case above, also in those that have to stay silent.
+
+### A notice on a phone
+
+A [key change](#changing-a-key) can wait for a person who does not have Workmate open. A device can ask for notices, in Settings. They are off at first, and each device only chooses for itself. There are three, and no other text can be sent:
+
+| Notice | When |
+| --- | --- |
+| A key change worked. | The old key is revoked, and the keeper saw all of it |
+| A key change did not work. | It ended without a new key that works, or nobody answered the session within an hour |
+| A key change needs you. | A session asks for one, a question waits, the keeper holds the only copy, the old key can be revoked, or the new key is ready while the old one is already gone or got another value |
+
+What a person ended or refused gives none. Each thing is told once, also after a start of the server, and what was there before the first device asked is not told.
+
+- **What goes out:** the text, sealed for that browser (RFC 8291) and always equally long, and a signature of this server (RFC 8292). No name of a key, service, session, folder, person or computer is in it, nor in the headers, and those are the same for all three. A push service wants an address to ask about the sender. It gets `https://example.com`, from every server, because a real one would point to a person.
+- **Where it goes:** only over https to `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com`. The server looks at that when a device asks and again each time that it sends, goes through no proxy, follows nothing, and refuses a name that points inward. A server that may not reach the internet can send none.
+- **What the company of the phone or browser sees:** that this server sent something, from which network address, to which browser, and when. Not the text. The page says so before it is switched on.
+- **Who can ask:** a device that may approve, from a page at the server. A computer that runs agents cannot ask, and cannot see or change who gets them. The window of the app has no such setting. A device that is removed or may not approve any more loses them at once, and so does one of which the push service says that it is gone.
+- **When there is none:** while a page of Workmate is in sight on that device. A device gets at most 10 in an hour. Those that a session can cause by itself count apart, also at most 10, so they never take the place of what needs the owner. Of these the next one within an hour only comes after somebody looked at Workmate on that device, or said something about a key change on any device or in the window of the computer. The app tells the server when that was last in the window, and nothing else of it.
+- **If it does not arrive,** the server tries it twice more, after half a minute and after five minutes. Settings then says that the last one did not arrive. A push service keeps one for a day for a phone that is off.
+- **What stays at the server:** the key with which it signs, and the address and keys of each browser. They are in `notices.json` in its data folder, in no log, error or diagnostics, and a page never gets them back. Like the list of devices, they are in a copy of that folder.
+- **In the browser** `web/worker.js` shows one of the three texts, and a click opens Workmate. It keeps nothing and has no part in loading the page, so it cannot make an old one stay.
+- **What it needs:** https, and on an iPhone or iPad Workmate on the Home Screen. The page says which of these is missing, and the browser only asks after a click. As long as no computer of the server has a keeper and a vault, the setting is not there.
 
 ### Stopping
 
@@ -2010,7 +2036,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - ChatGPT with a real subscription, and own models with a real server. Both were tried with a fake model.
 - The tray icon on every Linux desktop. Some need an extension for it.
 - The app on Ubuntu 24.04 and later as it comes. Ubuntu blocks the sandbox that WebKitGTK puts around the page, and the app then stops at once. The package for Ubuntu has to bring an AppArmor profile; switching the sandbox off is not an option.
-- Notifications on a phone. They need HTTPS.
+- [Notices](#a-notice-on-a-phone) on a real phone or through a real push service. They were tried with a made-up one, and with the examples of the standards.
 - The sound on a real Windows computer: with the window minimised, in the tray, with the screen locked, and after half an hour in the background.
 - The program that holds agents, on a computer that sleeps, with a virus scanner that looks at it, and in daily use. The real Claude Code and Codex were tried in it with a made-up model.
 - The memory of agents with real, long conversations, and on a real Windows computer with Docker inside WSL.

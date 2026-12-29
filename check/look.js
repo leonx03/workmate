@@ -1131,6 +1131,10 @@ const onKeys = (changes, more) => d => { d.keychanges = keyState(changes, more);
 const onKey = (...texts) => async p => { for (const t of texts) await p.locator('main .pg').getByText(t).first().waitFor() };
 const pressKey = (p, name) => p.getByRole('button', {name, exact: true}).click();
 const saysWord = async (p, want) => { await p.waitForFunction(() => window.keyWords?.length); const all = await p.evaluate(() => window.keyWords.map(w => JSON.parse(w))), sort = x => JSON.stringify(Object.fromEntries(Object.entries(x).sort())); if (all.length !== 1 || sort(all[0]) !== sort(want)) throw new Error('it says ' + JSON.stringify(all)) };
+// Notices: what the server says of them, and in way what the browser can do or does wrong.
+const onBell = more => d => { onKeys([])(d); d.bell = {key: 'B' + 'A'.repeat(86), way: 'good', ...more} };
+const bell = p => p.locator('[data-k="notices"]'), atBell = async (p, text) => { const it = p.locator('.it', {hasText: 'Notices about key changes'}); await it.getByText(text).waitFor(); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'})) };
+const noBell = async p => { await p.getByText('Sound on this device').waitFor(); await p.waitForTimeout(100); if (await p.getByText('Notices', {exact: false}).count()) throw new Error('it shows something of notices') };
 // saysNot looks that no text of the question says how the old key is, where nobody saw that.
 const saysNot = async (p, ...texts) => { const all = await p.locator('main .pg').textContent(); for (const t of texts) if (all.includes(t)) throw new Error('it says “' + t + '”') };
 // comesTo is news of the key change that the page shows.
@@ -4753,8 +4757,8 @@ const states = {
   'keychange-vault-gone': {at: KEYPAGE, on: 'window', data: onKeys([keyIs('waits', {step: 1, ask: 6, why: 'the vault cannot be reached', needs: ['vault']})]), act: onKey('was removed.')},
   'keychange-holds': {at: KEYPAGE, both: true, data: onKeys([holdsKey]), act: onKey('The new key is not surely in the vault')},
   // The service gave the old key another value, so nobody may hear that it still works.
-  ...Object.fromEntries(Object.entries({holds: {step: 4, why: 'the vault cannot be reached', loses: KEYLOSES, shuts: KEYSHUTS}, alone: {step: 4, loses: KEYLOSES}, waits: {step: 6, ask: 5, why: 'the new key does not work', until: NOW + 40 * MIN}, clears: {step: 4, end: 12, why: KEYROLLED, name: 'workmate-7f3a9c21'}, over: {end: 12, left: true, why: KEYROLLED, name: 'workmate-7f3a9c21'}, 'over-ready': {end: 4, why: KEYROLLED, new: '7f3a9c21'}}).map(([k, more]) => ['keychange-rolled-' + k, {at: KEYPAGE, both: k === 'holds', on: k === 'holds' ? undefined : 'phone', data: onKeys([keyIs(k.split('-')[0], {rolled: k.slice(0, 4) !== 'over', ...more})]), act: async p => {
-    await onKey('The service gave the old key another value')(p); await saysNot(p, 'still work', 'nothing with the old', 'Nothing is done with the old', 'Look there, and remove it', 'and remove it there', 'revoke it at the service'); if (k === 'over-ready') await says(p, '.step', 'needs the new value from the vault');
+  ...Object.fromEntries(Object.entries({holds: {step: 4, why: 'the vault cannot be reached', loses: KEYLOSES, shuts: KEYSHUTS}, alone: {step: 4, loses: KEYLOSES}, waits: {step: 6, ask: 5, why: 'the new key does not work', until: NOW + 40 * MIN}, clears: {step: 4, end: 12, why: KEYROLLED, name: 'workmate-7f3a9c21'}, over: {end: 12, left: true, why: KEYROLLED, name: 'workmate-7f3a9c21'}, 'over-ready': {end: 4, why: KEYROLLED, new: '7f3a9c21'}, 'over-unsaid': {end: 12, left: true, rolled: true, name: 'workmate-7f3a9c21'}, 'over-unsaid-ready': {end: 4, left: true, rolled: true, name: 'workmate-7f3a9c21'}}).map(([k, more]) => ['keychange-rolled-' + k, {at: KEYPAGE, both: k === 'holds', on: k === 'holds' ? undefined : 'phone', data: onKeys([keyIs(k.split('-')[0], {rolled: k.slice(0, 4) !== 'over', ...more})]), act: async p => {
+    await onKey('The service gave the old key another value')(p); await saysNot(p, 'still work', 'nothing with the old', 'Nothing is done with the old', 'Look there, and remove it', 'and remove it there', 'revoke it at the service'); if (/ready$/.test(k)) await says(p, '.step', 'needs the new value from the vault');
   }}])),
   'keychange-holds-hand': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('holds', {card: 'pay', step: 4, why: 'the vault cannot be reached', loses: KEYLOSES})]), act: async p => { await onKey('The new key is not surely in the vault')(p); await saysNot(p, 'the only copy, in', 'still work') }},
   'keychange-holds-sure': {at: KEYPAGE, data: onKeys([holdsKey]), act: async p => { await p.getByRole('button', {name: 'Throw the new key away…'}).click(); await says(p, '.ask', 'that key is lost for good'); if ((await p.evaluate(() => window.keyWords || [])).length) throw new Error('it goes without a second yes'); await p.getByRole('button', {name: 'Throw the new key away', exact: true}).waitFor() }},
@@ -4762,6 +4766,22 @@ const states = {
   'keychange-clears': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('clears', {step: 7, name: 'workmate-7f3a9c21', why: 'the service cannot be reached'})]), act: onKey('Workmate tries it again by itself.')},
   // Of the old key it says only what an end that was seen says.
   ...Object.fromEntries(Object.entries({unseen: [{}, null], revoked: [{end: 3, step: 8}, 'The old key is revoked.'], seen: [{end: 10}, 'The old key still worked when Workmate looked.'], gone: [{end: 12, why: 'the service does not have the old key any more'}, 'The service does not have the old key any more.']}).map(([k, [more, text]]) => ['keychange-clears-' + k, {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('clears', {step: 6, name: 'workmate-7f3a9c21', ...more})]), act: async p => { await onKey('Workmate tries it again by itself.', ...text ? [text] : [])(p); await saysNot(p, 'still works', ...text ? [] : ['The old key']) }}])),
+  // Whatever the end, the furthest step and what the app says of it: nobody is told to remove the
+  // new key if it was ready, or can have been. Without a word of the app nobody knows that.
+  'keychange-left-all': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('clears', {name: 'workmate-7f3a9c21'})]), act: async p => {
+    await p.locator('.key').waitFor();
+    const wrong = await p.evaluate(() => {
+      const wrong = [], was = structuredClone(keys.c1.changes[0]), name = 'workmate-7f3a9c21';
+      for (const state of ['clears', 'over']) for (const under of ['new', 'rest', undefined]) for (const rolled of [false, true]) for (const card of ['dns', 'pay']) for (let end = 0; end <= 12; end++) for (let step = 1; step <= 8; step++) {
+        keys.c1.changes = [{...was, state, under, rolled, card, end, step, left: true, name, n: ++was.n}]; showKeys(true);
+        const ready = under === 'new' || step > 6 || [2, 3, 4, 11].includes(end), t = $('main').querySelector('.pg').textContent, tells = /remove it|revoke it at the service yourself/i.test(t), warns = ready ? t.includes(`${name}-try`) && t.includes(`What is under ${name} itself is the new key, so leave that.`) : /do not remove what is/i.test(t);
+        if (tells !== (under === 'rest' && !rolled && !ready) || warns === tells) wrong.push([state, under, rolled, card, end, step].join(' ') + ': ' + t);
+      }
+      keys.c1.changes = [{...was, under: 'new', end: 4, step: 8, state: 'over', left: true, name, n: ++was.n}]; showKeys(true); return wrong;
+    });
+    if (wrong.length) throw new Error(`${wrong.length} of 2496 are wrong, such as ${wrong[0]}`);
+    await says(p, '.step', 'in the vault, and it worked', 'under the name workmate-7f3a9c21-try');
+  }},
   'keychange-clears-needs': {at: KEYPAGE, both: true, data: onKeys([keyIs('clears', {step: 7, name: 'workmate-7f3a9c21', why: 'the key that may make keys is needed', needs: ['password', 'manager']})]), act: async (p, on) => { await onKey('Clearing up needs you')(p); if (await p.locator('input').count() !== (on === 'phone' ? 0 : 2)) throw new Error('its fields') }},
   // The question about revoking: what it shows, that nothing is chosen, and that it goes once.
   'keychange-revoke': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: theKeys[0]})]), act: async p => {
@@ -4785,6 +4805,10 @@ const states = {
     off: [{end: 4, why: 'the service shows the old key as switched off'}, ['The service shows the old key as switched off.'], ['still work']],
     unlooked: [{end: 4, step: 7, why: 'the service cannot be reached'}, ['Nobody saw how it is with the old key: the service cannot be reached.'], ['still work', 'was not revoked']],
   }).map(([k, [more, texts, nots = []]]) => ['keychange-revoke-again-' + k, {at: KEYPAGE, both: k === 'unseen', on: k === 'unseen' ? undefined : 'phone', data: onKeys([keyIs('revokes', {step: 8, old: theKeys[0], ...more})]), act: async p => { await onKey('Revoke the old key?')(p); await says(p, '.ask', ...texts); await saysNot(p, 'nothing is broken', ...nots) }}])),
+  // The program for a try stopped before it asked the service to revoke anything.
+  ...Object.fromEntries(Object.entries({seen: [{end: 2}, ['The old key still worked when Workmate looked.']], again: [{end: 11, why: 'the service refuses access'}, ['The old key was not revoked.']], unseen: [{end: 4, why: 'the service cannot be reached'}, ['Nobody saw how it is with the old key']], hand: [{card: 'pay', end: 4, old: undefined}, []]}).map(([k, [more, texts]]) => ['keychange-revoke-unbegun-' + k, {at: KEYPAGE, both: k === 'seen', on: k === 'seen' ? undefined : 'phone', data: onKeys([keyIs('revokes', {unbegun: true, old: theKeys[0], ...more})]), act: async p => {
+    await onKey('The last try did not begin.')(p); await says(p, '.ask', 'stopped before it asked the service to revoke anything. It did nothing with the old key.', ...texts); await saysNot(p, 'asked anything', 'It can be gone already', 'Nobody saw whether the old key is revoked');
+  }}])),
   // Where a person revokes the key: first the keeper sees the old one work, then the person
   // revokes it, and then the keeper sees that it is gone.
   'keychange-revoke-hand': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {card: 'pay', end: 4})]), act: async (p, on) => {
@@ -4804,8 +4828,8 @@ const states = {
   'keychange-revoke-hand-again': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {card: 'pay', step: 8, end: 11, why: 'the old key is still there'})]), act: async p => { await onKey('The old key was not revoked.', 'The old key still worked when Workmate looked.')(p); await p.getByRole('button', {name: 'Keep the old key', exact: true}).waitFor() }},
   'keychange-revoke-hand-unknown': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('revokes', {card: 'pay', step: 8, end: 4, why: 'what was given as the old key cannot be it, or did not work, so nobody saw that key go'})]), act: async p => { await onKey('Nobody saw whether the old key is revoked.', 'cannot be it, or did not work', 'while it still works')(p) }},
   // How it ended.
-  ...Object.fromEntries(Object.entries({done: [{end: 3, new: '7f3a9c21'}, 'revoked, and the service has it no more'], kept: [{end: 2}, 'still worked when Workmate looked'], unchecked: [{end: 4, card: 'pay'}, 'not checked: look at it at the service'], refused: [{end: 1, card: '', vault: ''}, 'none was made or changed'], failed: [{end: 10, why: 'the new key does not work'}, 'Try it at the service'], left: [{end: 8, left: true, name: 'workmate-7f3a9c21', why: 'the vault refuses'}, 'workmate-7f3a9c21'], stays: [{end: 11, why: 'the old key is still there'}, 'was not revoked'], nothing: [{end: 12, why: 'the vault refuses'}, 'nobody saw how it is'], begun: [{end: 5, why: 'the vault refuses'}, 'Workmate did nothing with it'], hand: [{end: 12, card: 'pay', step: 4, why: 'a person threw the new key away'}, 'Revoke it at the service yourself'], fails: [{end: 12, step: 8, why: 'the new key does not work'}, 'in the vault, but the service did not take it any more'], gone: [{end: 4, why: 'the service does not have the old key any more'}, 'and the service does not have the old one any more'],
-    unread: [{end: 0, card: '', vault: '', left: true, unread: 'Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there.'}, 'put that file aside']}).map(([k, [more, text]]) => ['keychange-over-' + k, {at: KEYPAGE, both: k === 'done' || k === 'failed', on: ['done', 'failed'].includes(k) ? undefined : 'phone', data: onKeys([keyIs('over', more)]), act: async p => { await onKey(text)(p); if (k === 'done') await p.getByText('What was cleared up, and what was not').click() }}])),
+  ...Object.fromEntries(Object.entries({done: [{end: 3, new: '7f3a9c21'}, 'revoked, and the service has it no more'], kept: [{end: 2}, 'still worked when Workmate looked'], unchecked: [{end: 4, card: 'pay'}, 'not checked: look at it at the service'], refused: [{end: 1, card: '', vault: ''}, 'none was made or changed'], failed: [{end: 10, why: 'the new key does not work'}, 'Try it at the service'], left: [{end: 8, left: true, name: 'workmate-7f3a9c21', why: 'the vault refuses'}, 'workmate-7f3a9c21'], stays: [{end: 11, why: 'the old key is still there'}, 'was not revoked'], nothing: [{end: 12, why: 'the vault refuses'}, 'nobody saw how it is'], begun: [{end: 5, why: 'the vault refuses'}, 'Workmate did nothing with it'], hand: [{end: 12, card: 'pay', step: 4, why: 'a person threw the new key away'}, 'Revoke it at the service yourself'], fails: [{end: 12, step: 8, why: 'the new key does not work'}, 'in the vault, but the service did not take it any more'], 'fails-early': [{end: 12, step: 7, why: 'the new key does not work'}, 'in the vault, but the service did not take it any more'], stays7: [{end: 12, card: 'pay', step: 7, why: 'it was stopped'}, 'in the vault, but nobody saw it work any more'], gone: [{end: 4, why: 'the service does not have the old key any more'}, 'and the service does not have the old one any more'],
+    unread: [{end: 0, card: '', vault: '', left: true, unread: 'Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there, and do not remove one that something uses.'}, 'put that file aside']}).map(([k, [more, text]]) => ['keychange-over-' + k, {at: KEYPAGE, both: k === 'done' || k === 'failed', on: ['done', 'failed'].includes(k) ? undefined : 'phone', data: onKeys([keyIs('over', more)]), act: async p => { await onKey(text)(p); if (k === 'done') await p.getByText('What was cleared up, and what was not').click() }}])),
   'keychange-problem': {at: KEYPAGE, data: onKeys([keyIs('waits', {step: 1, ask: 7, why: 'the vault refuses', problem: 'an agent works directly on this computer now; wait until it is done, or stop it first'})]), act: onKey('An agent works directly on this computer now; wait until it is done')},
   // Who may not see it, and what goes from the page then.
   'keychange-barred': {at: KEYPAGE, on: 'phone', data: d => { d.keychanges = 'a computer that runs agents cannot see or do this; use a phone, or the Workmate window of the computer with the key change' }, act: onKey('A computer that runs agents cannot see or do this')},
@@ -4846,6 +4870,43 @@ const states = {
     await p.evaluate(() => { app.clicks = null }); await to('Clicks in the last 30 days')(p);
   }},
   'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  // Notices on this device: only where a key can be changed, and nothing is asked before a click.
+  'notices-hidden': {at: 'settings', data: d => { onBell({mark: undefined, key: undefined})(d); d.keychanges = undefined }, act: async p => { await noBell(p) }},
+  'notices-hidden-old': {at: 'settings', on: 'phone', data: d => { onKeys([])(d); d.bell = 'old' }, act: async p => { await p.getByText('Key changes', {exact: true}).waitFor(); await noBell(p) }},
+  'notices-hidden-window': {at: 'settings', on: 'window', data: onBell(), act: async p => { await p.getByText('Key changes', {exact: true}).waitFor(); await noBell(p); if (await p.evaluate(() => window.belled)) throw new Error('the window asks for them') }},
+  'notices-hidden-barred': {at: 'settings', on: 'phone', data: d => { onBell()(d); d.me.mayApprove = false }, act: async p => { await noBell(p); if (await p.evaluate(() => window.belled)) throw new Error('a device that may not approve asks for them') }},
+  'notices-off': {at: 'settings', on: 'phone', both: true, data: onBell(), act: async p => {
+    await atBell(p, 'Off. The browser asks you too'); for (const t of ['A key change worked.', 'A key change did not work.', 'A key change needs you.', 'goes through the company that made this phone or browser', 'cannot read the text', 'and when']) await says(p, '.pg', t);
+    const did = await p.evaluate(() => [window.belled, window.askedYou, window.started]); if (JSON.stringify(did) !== '[["GET"],null,null]') throw new Error('it does something before a click: ' + JSON.stringify(did));
+  }},
+  'notices-on': {at: 'settings', on: 'phone', both: true, data: onBell(), act: async p => {
+    await atBell(p, 'Off.'); await bell(p).click(); await atBell(p, 'On, in this browser.'); const did = await p.evaluate(() => [window.askedYou, window.started, window.belled.at(-1), window.signedUp, document.activeElement.dataset.k, localStorage.notices]);
+    const want = [1, ['/worker.js', '/'], 'POST {"address":"https://push.example/made-up","key":"made-up-key","auth":"made-up-auth"}', [true, 65], 'notices', '"0102030405060708"']; if (JSON.stringify(did) !== JSON.stringify(want)) throw new Error(JSON.stringify(did));
+  }},
+  'notices-on-off': {at: 'settings', on: 'phone', data: onBell(), act: async p => {
+    await bell(p).click(); await atBell(p, 'On, in this browser.'); await bell(p).click(); await atBell(p, 'Off.'); const did = await p.evaluate(() => [window.belled.at(-1), window.wayNow, localStorage.notices]); if (JSON.stringify(did) !== '["DELETE",null,"\\"\\""]') throw new Error(JSON.stringify(did));
+  }},
+  'notices-elsewhere': {at: 'settings', on: 'phone', data: onBell({mark: 'ffffffffffffffff'}), act: p => atBell(p, 'Off.')}, // another browser of this device has them
+  'notices-busy': {at: 'settings', on: 'phone', data: onBell({way: 'wait'}), act: async p => { await bell(p).click(); await atBell(p, 'Switching on…'); if (await bell(p).isEnabled()) throw new Error('it can go twice') }},
+  ...Object.fromEntries(Object.entries({http: 'did not come over https', iphone: 'only works from the Home Screen', none: 'This browser cannot show notices.', denied: 'This browser refuses notices of Workmate.'}).map(([way, text]) => ['notices-cannot-' + way, {at: 'settings', on: 'phone', data: onBell({way}), act: async p => { await atBell(p, text); if (await bell(p).count()) throw new Error('it can be switched on') }}])),
+  ...Object.fromEntries(Object.entries({refused: 'This browser refuses notices of Workmate.', dismissed: 'The browser did not get a yes', fails: 'could not be signed up at the push service'}).map(([way, text]) => ['notices-wrong-' + way, {at: 'settings', on: 'phone', data: onBell({way}), act: async p => { await bell(p).click(); await atBell(p, text); if (await p.evaluate(() => window.belled.some(b => b !== 'GET'))) throw new Error('the server hears of it') }}])),
+  'notices-wrong-server': {at: 'settings', on: 'phone', data: onBell({no: 'no key can be changed on a computer of this server, so there is nothing to notice'}), act: async p => { await bell(p).click(); await atBell(p, 'No key can be changed on a computer of this server'); if (await p.evaluate(() => window.wayNow)) throw new Error('the browser stays signed up') }},
+  'notices-failed': {at: 'settings', on: 'phone', data: onBell({mark: '0102030405060708', failed: true, has: true}), act: p => atBell(p, 'The last one did not arrive')},
+  // What a phone shows, drawn from what the worker really asks of the browser.
+  'notices-shown': {at: '', on: 'phone', act: async p => {
+    const did = await p.evaluate(async source => {
+      const on = {}, shown = [], opened = [], tell = async (kind, more) => { let all = []; on[kind]({waitUntil: x => all.push(x), ...more}); await Promise.all(all) };
+      const has = {addEventListener: (k, f) => { on[k] = f }, skipWaiting: () => {}, registration: {showNotification: async (title, more) => { shown.push([title, more]) }}, clients: {matchAll: async () => window.openNow || [], openWindow: async to => { opened.push(to) }}};
+      new Function(...Object.keys(has), source)(...Object.values(has));
+      for (const t of ['A key change needs you.', 'A key change did not work.', 'A key change worked.', 'Another text', 'A key change worked. ', '{"title": "x", "url": "https://bad.example"}', '']) await tell('push', {data: {text: () => t}});
+      await tell('push', {data: null}); const notification = {close: () => { opened.push('closed') }, data: 'https://bad.example', tag: 'https://bad.example'};
+      await tell('notificationclick', {notification}); window.openNow = [{url: 'https://workmate.example/api/files/x/page', focus: () => opened.push('a file')}, {url: 'https://workmate.example/#s/1', focus: () => opened.push('the page')}]; await tell('notificationclick', {notification});
+      document.body.innerHTML = ''; document.body.style.cssText = 'display:block;padding:90px 14px;background:#26323a;font:16px system-ui'; // no colours of Workmate: this is the phone
+      for (const [title, {body}] of shown) { const e = document.createElement('div'), b = document.createElement('b'), s = document.createElement('div'); e.style.cssText = 'margin-bottom:10px;padding:14px 16px;border-radius:18px;background:#e9eef1;color:#111'; b.textContent = title; s.textContent = body; e.append(b, s); document.body.append(e) }
+      return [shown.map(([t, m]) => [t, m.body, m.icon]), opened];
+    }, fs.readFileSync(path.join(__dirname, '..', 'web', 'worker.js'), 'utf8'));
+    const want = [['A key change needs you.', 'A key change did not work.', 'A key change worked.'].map(t => ['Workmate', t, '/icon-192.png']), ['closed', '/', 'closed', 'the page']]; if (JSON.stringify(did) !== JSON.stringify(want)) throw new Error(JSON.stringify(did));
+  }},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
 
@@ -4897,8 +4958,18 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, keychanges}) {
+function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, keychanges, bell}) {
   if (self !== top) return;
+  if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
+    const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
+    put(window, 'isSecureContext', true); put(crypto, 'subtle', {digest: async () => Uint8Array.from({length: 32}, (_, i) => i + 1).buffer}); window.wayNow = bell.has ? sub : null;
+    if (way === 'iphone') put(navigator, 'standalone', false);
+    if (way !== 'iphone' && way !== 'none') {
+      const at = {pushManager: {getSubscription: async () => window.wayNow, subscribe: async o => { if (way === 'fails') throw new DOMException('no', 'AbortError'); window.signedUp = [o.userVisibleOnly, o.applicationServerKey.length]; return window.wayNow = sub }}};
+      put(window, 'PushManager', class {}); put(navigator, 'serviceWorker', {getRegistration: async () => at, register: async (file, o) => { window.started = [file, o.scope]; return at }, ready: Promise.resolve(at)});
+      const says = {permission: way === 'denied' ? 'denied' : 'default', requestPermission: () => { window.askedYou = (window.askedYou || 0) + 1; says.permission = {refused: 'denied', dismissed: 'default'}[way] || 'granted'; return way === 'wait' ? new Promise(() => {}) : Promise.resolve(says.permission) }}; put(window, 'Notification', says);
+    }
+  }
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = () => `event: state\ndata: ${JSON.stringify(window.stateNow || state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
@@ -4926,6 +4997,13 @@ function stand({waits, starts, update, here, keeps, fails, fault, older, page, a
       const here = at.startsWith('/app'), now = window.keysNow ??= keychanges;
       if (opts?.method === 'POST') { (window.keyWords ||= []).push(opts.body); return window.keyNo ? new Response(window.keyNo, {status: 400}) : new Response(null, {status: here ? 204 : 202}) }
       return now === 'old' ? new Response('404 page not found', {status: 404}) : typeof now === 'string' ? new Response(now, {status: 403}) : here ? now ? answer(now) : new Response('this version of Workmate cannot use vaults yet', {status: 403}) : answer({computers: now && now.vaults.length + now.changes.length ? {c1: now} : {}});
+    }
+    if (at === '/api/notices') {
+      const does = opts?.method || 'GET'; (window.belled ||= []).push(does + (opts?.body ? ' ' + opts.body : ''));
+      if (!bell || bell === 'old') return new Response('404 page not found', {status: 404});
+      if (does === 'GET') return answer({key: bell.key, mark: bell.mark, failed: bell.failed});
+      if (does === 'POST' && bell.no) return new Response(bell.no, {status: 409});
+      bell.mark = does === 'POST' ? '0102030405060708' : undefined; return new Response(null, {status: 204});
     }
     if (at === '/app/update' && !opts?.body) { const x = self.here || here; return x === 'old' ? new Response('not found', {status: 404}) : answer(x || {offer: null, starting: false, work: 0}) }
     if (/^\/(api|app)\/update$/.test(at)) { const q = JSON.parse(opts.body); (window.words ||= []).push([at, q.id, q.do, q.step, q.offer].filter(Boolean).join(':')); return update?.refuses || here?.refuses ? new Response(update?.refuses || here.refuses, {status: 409}) : new Response(null, {status: 204}) }
