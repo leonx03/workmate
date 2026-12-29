@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -178,23 +179,94 @@ type Landing struct {
 	Dir    string   // where it runs, or a $ if that cannot be known
 	Repo   string   // that the command names, as owner/name
 	Remote string   // that it pushes to; nothing if the command does not say
-	To     []string // the branches or tags that it pushes to; Now is the one that it is on
+	To     []string // the branches or tags that it pushes to, for Names; Now is the one that it is on
 	On     []Switch // what it went to before that, in the same command
 	Named  bool     // the command says so itself; else it goes where git sends it
 	All    bool     // every branch
 	Vague  bool     // it cannot be told where it goes
 
-	tags bool
+	Plain []string // the names without a colon, so that the settings of git count for them; with Now that of the branch that it is on
+	Moves []Move   // what gets a short name there
+	Sent  []string // what it sends, of all of them
+	Fresh bool     // the command can have made a branch, and it is not told what that follows
+	Tag   string   // that the command made, with a text in it, so that it can go along
+	Light string   // that it made without one
+	Stay  bool     // no tag goes along
+	tags  bool
 }
+
+// A Move is what stands before and after a colon.
+type Move struct{ From, To string }
 
 // Now stands for the branch that a folder is on.
 const Now = "HEAD"
 
+// byName stands behind Now in a word if the command asked git for the name of that
+// branch. For a name the settings of git count, and for HEAD they do not.
+const byName = "\ue338"
+
+// elsewhere stands before a > with which PowerShell sends what a program says to
+// another place. Without it that is a part of a word.
+const elsewhere = "\ue339"
+
+var unmarked = strings.NewReplacer(byName, "", elsewhere, "")
+
+func plainly(s string) string { return unmarked.Replace(s) }
+
+// signed reports whether a text has one of those in it by itself, or a part of a sign
+// that can become one. Then nothing in it can be told.
+func signed(s string) bool { return strings.ContainsAny(s, byName+elsewhere) || !utf8.ValidString(s) }
+
+// Signs that are written by their number. They are not worked out: untold is put before
+// each of them, and all of it is read on as it stands. It is a whole name, so that it
+// means nothing else with the sign behind it.
+const untold = "$_"
+
+var (
+	coded      = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3})`)
+	codedPower = regexp.MustCompile("`(?:u\\{[0-9a-fA-F]{1,6}\\}|0)")
+)
+
+func unworked(signs *regexp.Regexp, s string) string {
+	return signs.ReplaceAllStringFunc(s, func(m string) string { return untold + m })
+}
+
 // A Switch is a step to another branch. If it is not made there, the name can
 // also be a file.
 type Switch struct {
-	Name string
-	Made bool
+	Name  string
+	Made  bool
+	New   bool   // it makes the branch, from Start if that is not empty
+	Track bool   // it follows where it starts; if it is not new, Name is that place
+	Start string // nothing also if it may not follow that
+}
+
+// Names gives the branches and the tags that a name in a push can be. In full it is
+// one of them. Git also takes a part of the full name, and then what is there
+// decides, so each way to read it counts. The first of each is the name as it is
+// written.
+func Names(ref string) (branches, tags []string) {
+	if name, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return nil, []string{name}
+	}
+	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		if partly(name) {
+			tags = []string{name}
+		}
+		return []string{name}, tags
+	}
+	branches, tags = []string{ref}, []string{ref}
+	if name, ok := strings.CutPrefix(ref, "heads/"); ok {
+		branches = append(branches, name)
+	} else if name, ok := strings.CutPrefix(ref, "tags/"); ok {
+		tags = append(tags, name)
+	}
+	return branches, tags
+}
+
+// partly reports whether a name can also be a part of a longer one.
+func partly(name string) bool {
+	return strings.HasPrefix(name, "heads/") || strings.HasPrefix(name, "tags/") || strings.HasPrefix(name, "refs/")
 }
 
 // many is how many tags of a command are looked at. With more, each name that is
@@ -215,7 +287,7 @@ func Landings(command string, w Where) (list []Landing) {
 		judged[g.Dir] = true
 		// With -C it is about another folder than where it runs.
 		_, args, _ := p.git()
-		if begin := strings.Join(p.words[:len(p.words)-len(args)], " "); x.anywhere(p) && len(begins) < folders && !slices.Contains(begins, begin) {
+		if begin := strings.Join(p.words[:max(0, len(p.words)-len(args))], " "); x.anywhere(p) && len(begins) < folders && !slices.Contains(begins, begin) {
 			begins = append(begins, begin)
 			for _, p.dir = range x.been {
 				at := g
@@ -271,12 +343,22 @@ func (p program) repo() (does string, args []string, dir string, lost bool) {
 	if p.name() != "git" {
 		return "", nil, dir, lost
 	}
+	set := func(s string) {
+		key, _, _ := strings.Cut(strings.ToLower(s), "=")
+		lost = lost || steers.MatchString(key)
+	}
 	for args = p.words[1:]; len(args) > 0 && strings.HasPrefix(args[0], "-"); args = args[1:] {
 		lost = lost || strings.HasPrefix(args[0], "--git-dir") || strings.HasPrefix(args[0], "--work-tree")
-		if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace"}, args[0]) && len(args) > 1 {
-			if args[0] == "-C" {
+		if s, ok := strings.CutPrefix(args[0], "--config-env="); ok {
+			set(s)
+		}
+		if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}, args[0]) && len(args) > 1 {
+			switch args[0] {
+			case "-C":
 				lost = lost || dim(dir, args[1])
 				dir = p.to(dir, args[1])
+			case "-c", "--config-env":
+				set(args[1])
 			}
 			args = args[1:]
 		}
@@ -287,10 +369,49 @@ func (p program) repo() (does string, args []string, dir string, lost bool) {
 	return args[0], args[1:], dir, lost
 }
 
+// ofGit are commands of git. Another meaning that a setting gives them does not count.
+var ofGit = strings.Fields(`push send-pack switch checkout tag branch commit merge worktree add am apply archive bisect blame bundle cat-file cherry cherry-pick clean clone config describe diff
+	fetch for-each-ref format-patch gc grep init log ls-files ls-remote ls-tree merge-base mv notes pull range-diff rebase reflog remote reset restore rev-list rev-parse revert rm
+	shortlog show show-ref sparse-checkout stash status submodule symbolic-ref update-index update-ref version`)
+
+// itsOwn reports whether a word is a command that the program gives git itself.
+func (p program) itsOwn(does string, args []string) bool {
+	return does != "" && !slices.Contains(ofGit, does) && slices.ContainsFunc(p.words[:max(0, len(p.words)-len(args)-1)], func(s string) bool {
+		key, _, _ := strings.Cut(strings.ToLower(strings.TrimPrefix(s, "--config-env=")), "=")
+		return strings.TrimSuffix(key, ".command") == "alias."+strings.ToLower(does)
+	})
+}
+
+// bare gives the words without where PowerShell sends what the program says.
+func (p program) bare() []string {
+	if !slices.ContainsFunc(p.said, func(s string) bool { return strings.Contains(s, elsewhere) }) {
+		return p.said
+	}
+	out := p.said[:1:1]
+	for i := 1; i < len(p.said); i++ {
+		word, _, found := strings.Cut(p.said[i], elsewhere)
+		if !found || len(word) > 1 || word != "" && !strings.Contains("*0123456789", word) {
+			out = append(out, word)
+		}
+		if found && strings.HasSuffix(p.said[i], ">") { // the place is the next word
+			i++
+		}
+	}
+	return out
+}
+
+// steers is a setting of git that can change where a push goes, or that cannot be
+// read.
+var steers = regexp.MustCompile(`^(?:push|remote|branch|checkout|url|include|includeif|alias)\.|^$|[$` + "`" + `\x{e338}]`)
+
 var letters = regexp.MustCompile(`^-[a-zA-Z]+$`)
 
 func (p program) push() (g Landing, ok bool) {
+	p.words = p.bare()
 	does, args, dir, lost := p.repo()
+	if p.itsOwn(does, args) {
+		does, args = "push", nil
+	}
 	if does != "push" && does != "send-pack" || dry(args) {
 		return g, false
 	}
@@ -306,6 +427,8 @@ func (p program) push() (g Landing, ok bool) {
 			g.tags = true
 		case a == "--delete":
 			gone = true
+		case a == "--no-follow-tags":
+			g.Stay = true
 		case a == "--repo" && i+1 < len(args):
 			i++
 			g.Remote = args[i]
@@ -325,6 +448,7 @@ func (p program) push() (g Landing, ok bool) {
 	if len(words) > 0 {
 		g.Remote, words = words[0], words[1:]
 	}
+	g.Remote = plainly(g.Remote)
 	for i := 0; i < len(words); i++ {
 		if words[i] == "tag" && i+1 < len(words) {
 			i++
@@ -334,6 +458,15 @@ func (p program) push() (g Landing, ok bool) {
 		for _, ref := range strings.Fields(words[i]) {
 			given = true
 			from, to, two := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
+			name := from // Now also if it is asked for
+			if strings.Contains(from, byName) {
+				if name = strings.TrimPrefix(strings.TrimPrefix(from, "refs/"), "heads/"); name != Now+byName {
+					name = "$" // only a part of it
+				}
+				name = plainly(name)
+			}
+			head := from == Now || from == "@"
+			from, to = plainly(from), plainly(to)
 			if !two {
 				to = from
 			} else if to == "" { // only what is on both sides
@@ -341,13 +474,32 @@ func (p program) push() (g Landing, ok bool) {
 				continue
 			}
 			none := gone || two && from == ""
+			if !none {
+				g.Sent = append(g.Sent, name)
+				if !two && !head && ref[0] != '+' {
+					g.Plain = append(g.Plain, name)
+				} else if two && !head && name != Now && !strings.HasPrefix(to, "refs/") && !strings.ContainsAny(to, "$*") {
+					_, tags := Names(from)
+					g.tags = g.tags || strings.HasPrefix(from, "refs/tags/") || slices.ContainsFunc(tags, func(t string) bool { return version.MatchString(t) || p.tagged(dir, t, lost) })
+					g.Moves = append(g.Moves, Move{name, to})
+				}
+			}
 			to, tag := strings.CutPrefix(to, "refs/tags/")
-			to = strings.TrimPrefix(to, "refs/heads/")
+			if name, full := strings.CutPrefix(to, "refs/heads/"); full && !partly(name) {
+				to = name
+			}
+			branches, tags := Names(to)
 			switch {
 			case strings.Contains(to, "$"):
 				g.Vague = true
-			case tag || version.MatchString(to) || len(p.tags) > many || p.tagged(dir, to, lost):
+			case tag:
 				g.tags = g.tags || !none
+			case len(p.tags) > many || slices.ContainsFunc(tags, func(t string) bool { return version.MatchString(t) || p.tagged(dir, t, lost) }):
+				if g.tags = g.tags || !none; none { // a branch can have that name too
+					for _, b := range branches {
+						g.To = append(g.To, "refs/heads/"+b)
+					}
+				}
 			case strings.Contains(to, "*"):
 				g.All = true
 			case to == Now || to == "@":
@@ -359,9 +511,29 @@ func (p program) push() (g Landing, ok bool) {
 	}
 	g.Vague = g.Vague || strings.Contains(g.Remote, "$")
 	if g.Named = given; !given && !g.All {
-		g.To = []string{Now}
+		g.To, g.Sent = []string{Now}, []string{Now}
 	}
-	on, sure := p.went(dir)
+	for _, t := range p.tags {
+		if _, repo := p.x.same(spotted{dir, p.id}, t.spotted); t.is == noTag || repo == differs && !lost {
+			continue
+		} else if t.is == light {
+			g.Light = t.name
+		} else {
+			g.Tag = t.name
+		}
+	}
+	on, sure, fresh := p.went(dir)
+	for _, s := range on {
+		if s.New && strings.Contains(s.Name, "$") {
+			fresh = append(fresh, s.Name)
+		}
+	}
+	g.Fresh = slices.ContainsFunc(fresh, func(made string) bool {
+		return slices.ContainsFunc(g.Plain, func(ref string) bool {
+			branches, _ := Names(ref)
+			return strings.Contains(made, "$") || slices.Contains(branches, made)
+		})
+	})
 	if g.On = on; !sure && slices.Contains(g.To, Now) {
 		g.Vague = true
 	}
@@ -373,8 +545,8 @@ func (p program) push() (g Landing, ok bool) {
 
 // went gives to which branches the command went before, in the copy of a
 // repository that a folder is in. It is not sure if one of them can be of another,
-// or may not have run.
-func (p program) went(dir string) (on []Switch, sure bool) {
+// or may not have run. Of such ones, fresh are the branches that they make.
+func (p program) went(dir string) (on []Switch, sure bool, fresh []string) {
 	ran := map[*way]bool{}
 	for w := p.way; w != nil; w = w.from {
 		ran[w] = true
@@ -391,10 +563,12 @@ func (p program) went(dir string) (on []Switch, sure bool) {
 			on = append(on, s.Switch)
 			sure = sure || s.Made // what was before that does not count any more
 		default:
-			sure = false
+			if sure = false; s.New {
+				fresh = append(fresh, s.Name)
+			}
 		}
 	}
-	return on, sure
+	return on, sure, fresh
 }
 
 // tagged reports whether the command can have made a tag in the repository that a
@@ -684,6 +858,7 @@ func ofText(s string) (repo string, known bool) {
 // A $ stands for what cannot be known.
 type program struct {
 	words []string
+	said  []string // the same, with byName and elsewhere in them
 	dir   string
 	id    int  // of the spot where it runs
 	sure  bool // it can only be in that folder
@@ -713,7 +888,31 @@ type went struct {
 
 type made struct {
 	name string
+	is   tagging
 	spotted
+}
+
+// A tagging is what a command does with a tag.
+type tagging int
+
+const (
+	noTag tagging = iota // it lists or deletes them
+	light
+	withText
+)
+
+var noTags = regexp.MustCompile(`^(?:-[a-zA-Z]*[dlv][a-zA-Z]*|-n\d*|--(?:delete|list|verify|contains|no-contains|merged|no-merged|points-at|sort|format|column|ignore-case)(?:=.*)?)$`)
+
+func taggingOf(args []string) tagging {
+	is := light
+	for _, a := range args {
+		if noTags.MatchString(a) {
+			return noTag
+		} else if strings.HasPrefix(a, "-") && a != "-f" && a != "--force" && a != "--create-reflog" && a != "--no-sign" {
+			is = withText
+		}
+	}
+	return is
 }
 
 // to is where a path leads from a folder.
@@ -1036,7 +1235,7 @@ func here(m []string, words []string) string {
 	if m == nil || strings.Trim(m[1], `"'`) != of {
 		return "$"
 	}
-	return Now
+	return Now + byName
 }
 
 // at says where a command got to, for as far as that says which branch it is on.
@@ -1049,15 +1248,40 @@ func (x *outs) at() string {
 }
 
 // setsGit is a command that says in another way which repository git is about.
-var setsGit = regexp.MustCompile(`\bGIT_(?:DIR|WORK_TREE)["'}]?\s*=`)
+var setsGit = regexp.MustCompile(`(?i)\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)["'}]?\s*\+?=`)
+
+var (
+	setsMore = regexp.MustCompile(`(?i)(?:\benv:|\b)GIT_CONFIG(\w*)["'}]?\s*(?:\+?=|,)|\benv:GIT_CONFIG(\w*)`)
+	aSetting = regexp.MustCompile(`(?i)\bGIT_CONFIG_KEY_\d+["'}]?\s*(?:=|,)\s*["']?([^\s"',;)]*)`)
+)
+
+// setsWay reports whether a command gives git settings of its own in variables, and
+// those can change where a push goes, or they cannot be read.
+func setsWay(command string) bool {
+	keys, counted := 0, false
+	for _, m := range setsMore.FindAllStringSubmatch(command, -1) {
+		switch what := strings.ToLower(m[1] + m[2]); {
+		case strings.HasPrefix(what, "_key_"):
+			keys--
+		case what == "_count" || strings.HasPrefix(what, "_value_"):
+			counted = true
+		default:
+			return true
+		}
+	}
+	all := aSetting.FindAllStringSubmatch(command, -1)
+	keys += len(all)
+	return keys < 0 || counted && len(all) == 0 || slices.ContainsFunc(all, func(m []string) bool { return steers.MatchString(strings.ToLower(m[1])) })
+}
 
 func out(command string, w Where) (x *outs) {
 	w.Inside = nil
 	x = &outs{spot: spot{dirs: []string{w.Dir}, way: &way{}}, also: map[string][]string{}, copies: map[string]copied{}}
 	x.now, x.been = program{at: &reader{Where: w}, x: x}, []string{w.Dir}
 	defer func() { recover() }() // as in Of; what was found counts
+	x.much = signed(command) || signed(w.Home)
 	x.vague = strings.Contains(command, "GH_REPO") || strings.Contains(command, "GH_HOST")
-	x.now.lost = setsGit.MatchString(command)
+	x.now.lost = setsGit.MatchString(command) || setsWay(command)
 	x.read(command, w.Power)
 	// A step can also be made from another folder than where it stands.
 	for _, dir := range x.been[:min(len(x.been), leads)] {
@@ -1133,10 +1357,18 @@ func (x *outs) shell(f *syntax.File, command string) {
 	part = func(to *built, p syntax.WordPart, quoted bool, before []string) bool {
 		switch p := p.(type) {
 		case *syntax.Lit:
-			to.WriteString(escaped.ReplaceAllString(strings.ReplaceAll(p.Value, "\\\n", ""), "$1"))
+			s := p.Value
+			if quoted { // there the sign stays escaped, for what reads this text
+				s = unworked(coded, s)
+			}
+			to.WriteString(escaped.ReplaceAllString(strings.ReplaceAll(s, "\\\n", ""), "$1"))
 			return false
 		case *syntax.SglQuoted:
-			to.WriteString(p.Value)
+			if p.Dollar {
+				to.WriteString(unworked(coded, p.Value))
+			} else {
+				to.WriteString(p.Value)
+			}
 			return false
 		case *syntax.DblQuoted:
 			for _, q := range p.Parts {
@@ -1306,7 +1538,7 @@ func (x *outs) shell(f *syntax.File, command string) {
 			return false
 		case *syntax.BinaryCmd:
 			if said := call(n.X); n.Op == syntax.Pipe && isShell(call(n.Y)) && len(said) > 1 && (said[0] == "echo" || said[0] == "printf") {
-				x.child(strings.Join(said[1:], " "), false)
+				x.child(unworked(coded, strings.Join(said[1:], " ")), false)
 			}
 			if n.Op == syntax.OrStmt { // it says that this can go wrong
 				x.part()
@@ -1536,14 +1768,16 @@ func (x *outs) pieces(command string) {
 	end := func() {
 		word()
 		if len(words) > 2 && strings.HasPrefix(words[0], "$") && words[1] == "=" {
-			name, value := strings.ToLower(words[0][1:]), strings.Join(words[2:], " ")
+			name, value := strings.ToLower(words[0][1:]), strings.ReplaceAll(strings.Join(words[2:], " "), elsewhere, "")
 			delete(asked, name)
 			delete(unsure, name)
-			if in.set = append(in.set, name); mixed {
+			if in.set = append(in.set, name); mixed || strings.Contains(value, "[") { // that can be worked out, as [char] is
 				unsure[name] = true
 			}
-			if value == Now || len(value) <= longest && setNow.MatchString(value) {
-				asked[name], value = x.at(), here(append(setNow.FindStringSubmatch(value), "", "")[:2], nil)
+			if value == Now || value == Now+byName {
+				asked[name] = x.at()
+			} else if len(value) <= longest && setNow.MatchString(value) {
+				asked[name], value = x.at(), here(setNow.FindStringSubmatch(value), nil)
 			} else if len(value) > longest {
 				value = "$"
 			}
@@ -1645,6 +1879,13 @@ func (x *outs) pieces(command string) {
 	if x.power {
 		escape = '`'
 	}
+	// sign puts the sign behind an escape in the word.
+	sign := func(i int) {
+		if at := codedPower.FindStringIndex(command[i-1 : min(i+9, len(command))]); x.power && !x.cmd && at != nil && at[0] == 0 {
+			now.WriteString(untold)
+		}
+		now.WriteByte(command[i])
+	}
 	for i := 0; i < len(command); i++ {
 		switch c := command[i]; {
 		case c == '@' && i+2 < len(command) && (command[i+1] == '\'' || command[i+1] == '"') && command[i+2] == '\n':
@@ -1652,7 +1893,11 @@ func (x *outs) pieces(command string) {
 			if to < 0 {
 				to = len(command) - i - 2
 			}
-			now.WriteString(command[i+2 : i+2+to])
+			if s := command[i+2 : i+2+to]; x.power && command[i+1] == '"' {
+				now.WriteString(unworked(codedPower, s))
+			} else {
+				now.WriteString(s)
+			}
 			open = true
 			i += to + 4
 		case c == '\'' || c == '"':
@@ -1673,7 +1918,7 @@ func (x *outs) pieces(command string) {
 				if c == '"' && command[i] == escape && i+1 < len(command) {
 					text()
 					i++
-					now.WriteByte(command[i])
+					sign(i)
 					from = i + 1
 				}
 			}
@@ -1682,7 +1927,7 @@ func (x *outs) pieces(command string) {
 			mixed = mixed || c == '\'' && x.cmd // no quote there
 		case c == escape && i+1 < len(command):
 			i++
-			now.WriteByte(command[i])
+			sign(i)
 			open = true
 		case c == ' ' || c == '\t':
 			word()
@@ -1746,6 +1991,9 @@ func (x *outs) pieces(command string) {
 				now.WriteByte(c)
 			}
 		default:
+			if c == '>' && x.power && !(x.cmd && i > 0 && command[i-1] == '^') && !strings.HasSuffix(now.String(), ">") {
+				now.WriteString(elsewhere)
+			}
 			mixed = mixed || x.power && (c == ',' || c == '^' && i+1 < len(command) && command[i+1] == '"') // more words than one, or no quote
 			now.WriteByte(c)
 			open = true
@@ -1807,7 +2055,7 @@ func (x *outs) add(words []string) {
 			}
 		}
 		p := x.now
-		p.words, p.lost = words, p.lost || lost
+		p.words, p.said, p.lost = spoken(words), words, p.lost || lost
 		cmd, args := p.name(), words[1:]
 		skip := func(valued []string) {
 			for len(args) > 0 && (strings.HasPrefix(args[0], "-") || ofItem.MatchString(args[0])) {
@@ -1889,7 +2137,7 @@ func (x *outs) add(words []string) {
 		case (cmd == "set-alias" || cmd == "new-alias" || cmd == "sal") && len(args) == 2:
 			x.also[args[0]] = args[1:]
 		case slices.Contains(goes, cmd):
-			x.cd(p, cmd, args)
+			x.cd(p, cmd, spoken(args))
 		default:
 			x.run(p)
 			x.spot.dead = x.spot.dead || cmd == "exit" && i == 0
@@ -1898,12 +2146,25 @@ func (x *outs) add(words []string) {
 	}
 }
 
+// spoken gives words without byName and elsewhere.
+func spoken(words []string) []string {
+	if !slices.ContainsFunc(words, func(s string) bool { return strings.ContainsAny(s, byName+elsewhere) }) {
+		return words
+	}
+	words = slices.Clone(words)
+	for i, s := range words {
+		words[i] = plainly(s)
+	}
+	return words
+}
+
 // file keeps the program that is in the first word that is no option.
 func (x *outs) file(p program, args []string) {
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") {
 			if isScriptFile(a) {
-				p.words = append([]string{"./" + path.Base(strings.ReplaceAll(a, `\`, "/"))}, "")
+				p.words = append([]string{"./" + path.Base(strings.ReplaceAll(plainly(a), `\`, "/"))}, "")
+				p.said = p.words
 			}
 			break
 		}
@@ -1926,33 +2187,119 @@ func (x *outs) run(p program) {
 
 // follow keeps to which branch git goes, and which tags it makes.
 func (x *outs) follow(p program) {
+	p.words = spoken(p.bare())
 	does, args, dir, lost := p.repo()
 	at := spotted{dir, p.id}
 	if lost {
 		at = spotted{"$", -1}
 	}
-	names, create := []string{}, false
-	for _, a := range args {
+	switch does {
+	case "tag":
+		if len(x.now.tags) <= many { // what an earlier program has of it stays
+			names := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-") && a != "-" })
+			for i, name := range names[:min(len(names), many+1)] {
+				if name == "-" {
+					name = "$"
+				}
+				is := taggingOf(args)
+				if is != noTag && i > 0 { // the first one is its name, unless a text stands before it
+					is = min(is, light)
+				}
+				x.now.tags = append(x.now.tags, made{name, is, at})
+			}
+		}
+	case "checkout", "switch":
+		if s, ok := stepTo(does, args); ok {
+			x.much = x.much || x.aside > 0
+			x.now.on = append(x.now.on, went{s, at, p.dir, p.sure, p.way})
+		}
+	}
+}
+
+// calm are the options of checkout and switch that change nothing about where they
+// go, and restores those with which checkout only gives back files.
+var (
+	calm = strings.Fields(`--quiet --progress --no-progress --force --discard-changes --merge --no-merge --detach --guess --no-guess --ignore-other-worktrees
+		--no-ignore-other-worktrees --recurse-submodules --no-recurse-submodules --overlay --no-overlay --overwrite-ignore --no-overwrite-ignore --end-of-options`)
+	restores = strings.Fields("--patch --ours --theirs --pathspec-from-file --pathspec-file-nul")
+)
+
+// stepTo gives the branch that git goes to. An option that is not known here makes that
+// it cannot be told.
+func stepTo(does string, args []string) (s Switch, ok bool) {
+	names, files, lost, loose := []string{}, false, false, false
+	inherits := func(how string) { s.Track, lost = true, lost || how != "" && how != "direct" }
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		makes := func(name string, given bool) {
+			if s.New = true; !given && i+1 < len(args) {
+				i++
+				name = args[i]
+			}
+			s.Name = name
+		}
+		option, value, with := strings.Cut(a, "=")
 		switch {
+		case a == "--" && does == "checkout" && i+1 < len(args):
+			i, files = len(args), true
 		case a == "--":
-			return // files
-		case a == "-":
-			names = append(names, "$")
-		case !strings.HasPrefix(a, "-"):
+		case a == "-" || !strings.HasPrefix(a, "-"):
 			names = append(names, a)
-		case strings.EqualFold(a, "-b") || strings.EqualFold(a, "-c") || a == "--create" || a == "--orphan":
-			create = true
+		case option == "--create" || option == "--force-create" || option == "--orphan":
+			makes(value, with)
+		case option == "--track":
+			inherits(value)
+		case a == "--no-track":
+			loose = true
+		case option == "--conflict":
+			if !with {
+				i++
+			}
+		case slices.Contains(restores, option) && does == "checkout":
+			files = true
+		case strings.HasPrefix(a, "--"):
+			lost = lost || !slices.Contains(calm, option)
+		default:
+			for j := 1; j < len(a); j++ {
+				switch rest := a[j+1:]; a[j] {
+				case 'b', 'B', 'c', 'C':
+					makes(rest, rest != "")
+					j = len(a)
+				case 't':
+					inherits(rest)
+					j = len(a)
+				case 'p', '2', '3':
+					files = true
+				case 'q', 'f', 'm', 'd', 'l':
+				default:
+					lost = true
+				}
+			}
 		}
 	}
 	switch {
-	case does == "tag":
-		if len(x.now.tags) <= many { // what an earlier program has of it stays
-			for _, name := range names[:min(len(names), many+1)] {
-				x.now.tags = append(x.now.tags, made{name, at})
-			}
+	case files && !s.New:
+		return s, false
+	case lost:
+		return Switch{Name: "$", Made: true, New: true}, true
+	case s.New:
+		if s.Name == "" {
+			return s, false
+		} else if s.Name == Now {
+			s.Name = "$"
 		}
-	case (does == "checkout" || does == "switch") && len(names) > 0 && (create || len(names) == 1):
-		x.much = x.much || x.aside > 0
-		x.now.on = append(x.now.on, went{Switch{Name: names[0], Made: create || does == "switch"}, at, p.dir, p.sure, p.way})
+		if len(names) > 0 && !loose {
+			s.Start = names[0]
+		}
+	case len(names) != 1, !s.Track && names[0] == Now: // it stays where it is
+		return s, false
+	default:
+		s.Name = names[0]
 	}
+	if strings.HasPrefix(s.Name, "-") || s.Name == "@" || strings.Contains(s.Name, "@{") { // a brace can end the word
+
+		s.Name = "$"
+	}
+	s.Made = s.New || s.Track || does == "switch"
+	return s, true
 }
