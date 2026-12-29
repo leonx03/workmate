@@ -24,6 +24,7 @@ var statePlaces = map[string]string{
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
+	"lookUp":  isAgain, // only a test has one
 	"through": isAgain, // the switch is on disk
 	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
 	"keys":    isAgain, // on disk; its keeper goes on by itself, and the next app sees that
