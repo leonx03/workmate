@@ -162,3 +162,44 @@ func TestAStartWithTheStoredWord(t *testing.T) {
 		t.Errorf("%+v %v", s, err)
 	}
 }
+
+func TestStartsGoAlong(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "starts.json")
+	s, err := openStarts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, box := wire.Start{Place: wire.Direct, Seat: &wire.Seat{Kind: wire.Claude, Name: "one"}}, wire.Start{Place: wire.Sandbox}
+	for name, x := range map[string]wire.Start{"work": box, "work/shop": direct, "work/shop/deep": box, "work/shopping": box, "work/store/deep": direct} {
+		if err := s.set(name, &x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if in := s.clash("work/shop", "work/store"); len(in) != 1 || in[0].Folder != "work/store/deep" {
+		t.Errorf("%+v", in)
+	}
+	same := box
+	if err := s.set("work/store/deep", &same); err != nil {
+		t.Fatal(err)
+	}
+	if in := s.clash("work/shop", "work/store"); len(in) > 0 {
+		t.Errorf("%+v", in)
+	}
+	look := func(when string, want map[string]wire.Start) {
+		t.Helper()
+		again, err := openStarts(path)
+		if err != nil || !reflect.DeepEqual(s.list(), want) || !reflect.DeepEqual(again.list(), want) {
+			t.Errorf("%s: %+v, on disk %+v %v", when, s.list(), again.list(), err)
+		}
+	}
+	for _, when := range []string{"once", "twice the same"} {
+		if err := s.move("work/shop", "work/store"); err != nil {
+			t.Fatal(err)
+		}
+		look(when, map[string]wire.Start{"work": box, "work/store": direct, "work/store/deep": box, "work/shopping": box})
+	}
+	if err := s.move("work/store", "work/shop"); err != nil {
+		t.Fatal(err)
+	}
+	look("back", map[string]wire.Start{"work": box, "work/shop": direct, "work/shop/deep": box, "work/shopping": box})
+}

@@ -33,6 +33,7 @@ type files struct {
 	one  int64 // the most in one file
 	mu   sync.Mutex
 	list []wire.File
+	may  func(wire.File) error // says why a file cannot come in its folder now; nil if there is nobody to ask
 }
 
 func openFiles(dir string, one int64) (*files, error) {
@@ -102,8 +103,43 @@ func goodName(name string) error {
 	return nil
 }
 
-func (f *files) find(folder, name string) int {
-	return slices.IndexFunc(f.list, func(x wire.File) bool { return x.Folder == folder && strings.EqualFold(x.Name, name) })
+func (f *files) find(folder, name string) int { return findFile(f.list, folder, name) }
+
+func findFile(list []wire.File, folder, name string) int {
+	return slices.IndexFunc(list, func(x wire.File) bool { return x.Folder == folder && strings.EqualFold(x.Name, name) })
+}
+
+// freeName gives a file a number behind its name, if there is one with that name.
+func freeName(list []wire.File, x wire.File) string {
+	name, ext := x.Name, filepath.Ext(x.Name)
+	for n := 2; findFile(list, x.Folder, name) >= 0; n++ {
+		name = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(x.Name, ext), n, ext)
+	}
+	return name
+}
+
+// move gives the files of a folder, and of those in it, another name for their folder. One
+// whose name is taken there gets a number.
+func (f *files) move(from, to string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list, taken := slices.Clone(f.list), []wire.File{}
+	for _, x := range list {
+		if _, in := inName(from, x.Folder); !in {
+			taken = append(taken, x)
+		}
+	}
+	if len(taken) == len(list) {
+		return nil
+	}
+	for i, x := range list {
+		if rest, in := inName(from, x.Folder); in {
+			x.Folder = to + rest
+			x.Name = freeName(taken, x)
+			list[i], taken = x, append(taken, x)
+		}
+	}
+	return f.save(list)
 }
 
 // write puts what is in a file on disk, or nothing of it.
@@ -163,17 +199,18 @@ func (f *files) put(x wire.File, beside bool, from io.Reader) (wire.File, error)
 	}()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.may != nil {
+		if err := f.may(x); err != nil {
+			return x, err
+		}
+	}
 	if err := f.fits(f.list, x.Size); err != nil {
 		return x, err
 	}
 	list := slices.Clone(f.list)
 	old := ""
 	if beside {
-		ext := filepath.Ext(x.Name)
-		stem := strings.TrimSuffix(x.Name, ext)
-		for n := 2; f.find(x.Folder, x.Name) >= 0; n++ {
-			x.Name = fmt.Sprintf("%s (%d)%s", stem, n, ext)
-		}
+		x.Name = freeName(f.list, x)
 	} else if i := f.find(x.Folder, x.Name); i >= 0 {
 		if x.Session == "" || list[i].Session != x.Session {
 			return x, errFile("there is a file with this name already; choose another name")

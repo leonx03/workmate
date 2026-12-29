@@ -49,6 +49,12 @@ const Halt = "halt"
 // the server can refuse. As a Command it says that the one named ID waits no more.
 const Landing = "landing"
 
+// Moved is the folder of a session that got another place on its computer, by the Move
+// with this ID. Folder is the folder now, Detail where its own copy is now, if it has one
+// there, and Text the new title, if the title had the name of the folder in it. Only the
+// server writes it.
+const Moved = "moved"
+
 // Has stands before the ID of a Got when a message is on the computer, but has
 // to wait there. The server keeps it until its turn begins.
 const Has = "has:"
@@ -1516,6 +1522,11 @@ type Note struct {
 	Text   string `json:"text,omitempty"`
 	Gone   bool   `json:"gone,omitempty"` // this version removes it
 
+	// Moved is with Gone, if nobody removed it: it went along with its folder, and has this
+	// name as its Folder now. Another computer that has the folder too keeps its file. The
+	// app says moved=1 when it asks for all notes, or it does not hear of these.
+	Moved string `json:"moved,omitempty"`
+
 	// Models says who gets a skill, if not every model: "claude", "chatgpt" or
 	// "local" for a kind of account, or a part of the name of a model.
 	Models []string `json:"models,omitempty"`
@@ -1534,6 +1545,90 @@ type AllNotes struct {
 	N     int64  `json:"n"`     // of the last version
 	New   bool   `json:"new"`   // since the version that was asked about
 	Notes []Note `json:"notes"` // also those that were removed
+}
+
+// What an app asks with a MoveAsk.
+const (
+	MoveLook  = "look"   // what goes along, who loses that, and what is in the way; changes nothing
+	MoveHold  = "hold"   // nothing new begins there from now on, if nothing is in the way
+	MoveDone  = "done"   // the folder is at its new place, so all that the server has of it follows
+	MoveLetGo = "let go" // it stays where it is; without an ID this is about all that this computer holds
+)
+
+// MoveAsk is about a folder of the computer that asks, which gets another name or place.
+type MoveAsk struct {
+	Do   string `json:"do"`
+	ID   string `json:"id"`             // the app makes it, and the same one twice is one move
+	From string `json:"from,omitempty"` // paths, of a look and a hold
+	To   string `json:"to,omitempty"`
+
+	// Of MoveDone, how the linked folders are now, as in Hello, and what the app says of
+	// folders that are not there and that stay; nothing means that this did not change.
+	Folders []Folder `json:"folders,omitzero"`
+	Missing []string `json:"missing,omitzero"`
+	Left    []string `json:"left,omitzero"`
+}
+
+// Move is a folder that got another place, or is about to.
+type Move struct {
+	ID       string   `json:"id"`
+	Computer string   `json:"computer"`
+	From     string   `json:"from"` // paths
+	To       string   `json:"to"`
+	Name     string   `json:"name"` // as in rights.Name, before and after
+	As       string   `json:"as"`
+	At       int64    `json:"at"`
+	Held     bool     `json:"held,omitempty"` // it did not happen yet, and until then nothing begins there
+	Along    Along    `json:"along"`
+	Others   []HasToo `json:"others,omitempty"`
+}
+
+// MostMoves is how many of those that happened a server keeps.
+const MostMoves = 50
+
+// Along is how much goes along by the name of a folder, with the folders in it.
+type Along struct {
+	Instructions int `json:"instructions,omitempty"`
+	Skills       int `json:"skills,omitempty"`
+	Memory       int `json:"memory,omitempty"`
+	Files        int `json:"files,omitempty"`  // shared ones
+	Starts       int `json:"starts,omitempty"` // what new sessions begin with
+}
+
+// HasToo is a folder with the same name elsewhere, that loses what goes along.
+type HasToo struct {
+	Computer string `json:"computer"` // it can be the same one, with another disk for example
+	Path     string `json:"path"`
+	Sure     bool   `json:"sure,omitempty"` // it is linked there itself, or that computer found it; else it can be there
+	Off      bool   `json:"off,omitempty"`  // so nobody can look
+}
+
+// What can be in the way of a Move at the server.
+const (
+	WaySession = "session" // one is at work there
+	WayArrival = "arrival" // a start from GitHub waits there
+	WayUpdate  = "update"  // Workmate is being updated on that computer
+	WayNote    = "note"    // there is a note with another text under the new name
+	WayStart   = "start"   // new sessions begin with something else under the new name
+	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
+)
+
+// InWay is one thing in the way. Of a session it has no title, so that it tells nothing of
+// a private one.
+type InWay struct {
+	What   string `json:"what"`
+	ID     string `json:"id,omitempty"`     // of the session or arrival
+	Kind   string `json:"kind,omitempty"`   // of the note
+	Name   string `json:"name,omitempty"`   // of the note
+	Folder string `json:"folder,omitempty"` // the new name, of a note or start
+}
+
+// Moving is the answer to a MoveAsk.
+type Moving struct {
+	Move
+	Done  bool    `json:"done,omitempty"`  // it happened, now or before
+	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
+	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
 }
 
 // NoteFile is a text file beside a skill.
@@ -1651,6 +1746,7 @@ type State struct {
 	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
 	Notes     []Note           `json:"notes"`            // without their texts
 	Arrivals  []Arrival        `json:"arrivals,omitempty"`
+	Moves     []Move           `json:"moves,omitempty"` // of folders: the last ones, the oldest first, and those that are held
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 }
