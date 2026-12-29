@@ -268,6 +268,37 @@ func TestTheThreadsOfARemovedComputerGoLater(t *testing.T) {
 	})
 	n.until("it goes once it can be read", func() bool { return n.srv.privates.book.Is(id) == privateGone })
 
+	// Also if nothing is linked after that.
+	n = newNet(t)
+	pc = n.join("pc", "key")
+	n.connect("pc", "key", withPrivates)
+	id = n.private(pc)
+	for _, d := range n.srv.Devices() {
+		if d.ID != pc {
+			n.srv.Remove(d.ID)
+		}
+	}
+	if err := n.srv.Remove(pc); err != nil || n.srv.devices.any() {
+		t.Fatalf("something is linked: %v", err)
+	}
+	n.until("it goes with the last device", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+
+	// Let in again it has the same ID, and what it begins then stays.
+	n.join("pc", "key")
+	n.connect("pc", "key", withPrivates)
+	id = n.private(pc)
+	if err := n.srv.Remove(n.join("other", "key2")); err != nil {
+		t.Fatal(err)
+	}
+	n.until("it looked", func() bool {
+		n.srv.privates.mu.Lock()
+		defer n.srv.privates.mu.Unlock()
+		return !n.srv.privates.clearing
+	})
+	if n.srv.privates.book.Is(id) != "" {
+		t.Error("a new thread of a computer that was let in again ended")
+	}
+
 	dir := t.TempDir()
 	start := func(devices string) *Server {
 		if devices != "" {

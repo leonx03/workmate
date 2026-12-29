@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,7 +44,8 @@ type privateShelf struct {
 	st       *store.Private // nothing as long as there is no folder, or it could not be opened
 	closed   bool
 	clearing bool                       // a goroutine is at it
-	behind   bool                       // threads of computers that were removed can still be there
+	behind   bool                       // threads of computers that are not linked can still be there
+	removed  map[string]bool            // of those, the ones that were removed since the start
 	whose    map[store.PrivateID]string // the computers of threads, as far as those could be read since the start
 }
 
@@ -424,12 +426,18 @@ func (s *Server) goOnClearing() {
 	s.beside(func() {
 		for first := true; first || s.rests(clearAgain); first = false {
 			p.mu.Lock()
-			behind := p.behind
+			behind, removed := p.behind, maps.Clone(p.removed)
 			p.behind = false // before it looks: another computer can go meanwhile
 			p.mu.Unlock()
-			if behind && s.endPrivates(func(x store.PrivateThread) bool { return !s.devices.has(x.Computer) }) != nil {
+			known := s.devices.any()
+			if behind {
+				err := s.endPrivates(func(x store.PrivateThread) bool { return removed[x.Computer] || known && !s.devices.has(x.Computer) })
 				p.mu.Lock()
-				p.behind = true
+				if err != nil {
+					p.behind = true
+				} else {
+					maps.DeleteFunc(p.removed, func(id string, _ bool) bool { return removed[id] }) // it can be let in again
+				}
 				p.mu.Unlock()
 			}
 			for _, id := range p.book.Of(privateGoes) {
@@ -445,15 +453,21 @@ func (s *Server) goOnClearing() {
 	})
 }
 
-// endRemoved ends the threads of all computers that are not linked any more, and tries that again for
-// as long as they cannot be read. Without any linked device it does nothing: then the list of those
-// can be lost, and a computer that is let in again gets its old ID and its threads.
-func (s *Server) endRemoved() {
-	if s.devices.any() {
-		s.privates.mu.Lock()
-		s.privates.behind = true
-		s.privates.mu.Unlock()
+// endRemoved ends the threads of all computers that are not linked any more, and of the one that is
+// removed now, and tries that again for as long as they cannot be read. If nothing is linked at all,
+// only what is removed ends: then the list of devices can be lost, and a computer that is let in again
+// gets its old ID and its threads.
+func (s *Server) endRemoved(now ...string) {
+	p := &s.privates
+	p.mu.Lock()
+	p.behind = true
+	for _, id := range now {
+		if p.removed == nil {
+			p.removed = map[string]bool{}
+		}
+		p.removed[id] = true
 	}
+	p.mu.Unlock()
 	s.goOnClearing()
 }
 

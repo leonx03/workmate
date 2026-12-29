@@ -1365,7 +1365,7 @@ func (s *Server) Remove(id string) error {
 	if err := s.devices.remove(id); err != nil {
 		return err
 	}
-	s.endRemoved()
+	s.endRemoved(id)
 	if err := s.arrivals.cleaned("", id); err != nil { // it never comes back to say so
 		log.Printf("storage: %v", err)
 	}
