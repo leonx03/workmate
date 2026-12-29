@@ -72,7 +72,7 @@ var inSettings = map[string][]string{
 	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
 	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
 	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
-	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
+	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "keepersFile", "keyChangesFile", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
 	"it is there only while something goes on, and nothing reads it after a new start": {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
 }
 
