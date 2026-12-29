@@ -5,6 +5,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -74,6 +75,7 @@ type session struct {
 	said   []string         // the names of the last messages
 	asked  int64            // place of the last message
 	heard  map[string]int64 // which message the last report was about, by the session that it came from
+	upto   map[string]int64 // the last step that can be in it, if it says so
 	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
 	under  map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
 	told   map[wire.Fault]bool
@@ -91,6 +93,11 @@ type session struct {
 	back   []givenBack     // messages that no turn began with, and of which the end did not come yet
 	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
 	marks  []wire.AskMark  // of a coordinator; see Marks. Replaced, never changed
+
+	replies []*Reply            // that a person sent from the conversation of a coordinator
+	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
+	wrote   []Writer            // everybody who gave work here, each with the first message
+	tells   map[replyKey]string // of a coordinator: how each of those ended, as its conversation says
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -276,7 +283,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -294,12 +301,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.said = slices.Delete(s.said, 0, len(s.said)-maxSaid)
 		}
 		if ev.Cut == "" {
-			s.sum.Aside = ev.From == "" && s.sum.Role != "" && s.sum.Parent != ""
-			s.sum.Wrote = ev.From == "" || s.sum.Wrote && !s.givesWork(ev)
+			// A reply is a part of the work that goes on here, and gives a session that a
+			// person had taken over back to who led it.
+			s.sum.Aside = ev.From == "" && !ev.Reply() && s.sum.Role != "" && s.sum.Parent != ""
+			s.sum.Wrote = !ev.Reply() && (ev.From == "" || s.sum.Wrote && !s.givesWork(ev))
 		}
 		if ev.Cut == "" && !ev.ByWorkmate() {
 			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
+			}
+			if !slices.ContainsFunc(s.wrote, func(w Writer) bool { return w.From == ev.From && w.Via == ev.Via }) {
+				s.wrote = append(s.wrote, Writer{ev.From, ev.Via, ev.Seq})
 			}
 		}
 		if ev.Cut == "" {
@@ -310,9 +322,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		if ev.About > 0 {
 			if s.heard == nil {
-				s.heard = map[string]int64{}
+				s.heard, s.upto = map[string]int64{}, map[string]int64{}
 			}
-			s.heard[ev.From] = ev.About
+			s.heard[ev.From], s.upto[ev.From] = ev.About, ev.Upto
 		}
 		if ev.Waits > 0 {
 			if s.waited == nil {
@@ -351,7 +363,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.sum.Context = nil // the other one starts anew
 			}
 			s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
-			if s.sum.Asker = ev.From; ev.From == "" {
+			if ev.Reply() {
+				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via})
+				// Only who is between this session and that coordinator hears of it. The coordinator
+				// can have given this work itself, and else it is who started the session.
+				if s.sum.Alone = 0; s.sum.Asker != ev.Via {
+					s.sum.Asker = s.sum.Parent
+				}
+			} else if s.sum.Asker = ev.From; ev.From == "" {
 				s.sum.Alone = 0
 			} else {
 				s.sum.Alone++
@@ -359,6 +378,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 			if s.sum.Role != "" && (ev.From == "" || ev.ByWorkmate()) { // who leads answers to who started it, not to who else writes in it
 				s.sum.Asker = s.sum.Parent
 			}
+		}
+		// It goes on with what was cut off. After an update only a parked turn goes on, and else
+		// this is a note about what has ended.
+		if on := ev.Cut != "" && (ev.Cut != wire.CutUpdate || s.sum.Parked); on && s.cut != nil {
+			if s.onward == nil {
+				s.onward = map[int64][]int64{}
+			}
+			s.onward[ev.Seq] = s.cut.goesOn()
 		}
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
@@ -512,6 +539,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.marks = append(s.marks, *m)
 			}
 		}
+	case wire.Told:
+		if m := ev.Told; m != nil {
+			if s.tells == nil {
+				s.tells = map[replyKey]string{}
+			}
+			s.tells[replyKey{m.Session, m.Seq}] = m.How
+		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
 	case wire.Landing:
@@ -538,6 +572,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Compacting, s.sum.Packing = false, 0
 		s.wentWell(ev)
 		s.bare = ev.Src != "" && ev.Kind == wire.Done && ev.Text == "" && s.turns == 0 && s.now == nil && s.alone == nil && s.turned == nil && len(s.back) == 0 && !s.sum.Parked
+		ends := s.endsReplies(ev)
 		undone := s.undoes(ev)
 		s.end(ev)
 		s.turned = nil
@@ -564,6 +599,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.wait = s.cut.at
 		}
 		s.behindIt = false
+		ends(undone)
 		s.sum.State = wire.Idle
 		if len(keep)+s.turns > 0 || s.sum.Parked {
 			s.sum.State = wire.Running
@@ -842,6 +878,18 @@ func (s *Store) Heard(supervisor, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.heard[id]
+}
+
+// HeardUpto returns the last step of a session that can be in the last report on it, or 0 if that
+// does not say so, because it is from an older server.
+func (s *Store) HeardUpto(supervisor, id string) int64 {
+	ses, err := s.get(supervisor)
+	if err != nil {
+		return 0
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.upto[id]
 }
 
 // HeardWait returns the last wait for a usage limit of a session of which the supervisor
@@ -1409,6 +1457,194 @@ func (s *Store) EndOfAsk(m wire.AskMark) (how, by string) {
 		}
 		after = evs[len(evs)-1].Seq
 	}
+}
+
+// Reply is a message that a person sent from the conversation of a coordinator.
+type Reply struct {
+	Seq, At int64
+	Via     string // that coordinator
+	End     int64  // the step that ended its turn, or 0 as long as that goes on, or can by itself
+	How     string // and how, as in wire.ReplyMark
+}
+
+// replyKey names one: the session that got it, and its place there.
+type replyKey struct {
+	session string
+	seq     int64
+}
+
+// goesOnWith reports whether the turn of a message did not end yet. One that waits for a
+// usage limit, or for an update, goes on later.
+func (s *session) goesOnWith(seq int64) bool {
+	in := func(b *begun) bool {
+		return b != nil && (b.seq == seq || slices.ContainsFunc(b.prior, func(p *begun) bool { return p.seq == seq }))
+	}
+	return slices.ContainsFunc(s.pending, func(p wire.Event) bool { return p.Kind == wire.User && p.Seq == seq }) ||
+		in(s.now) || in(s.cut) && (s.sum.Parked || s.wait != nil || s.atWork())
+}
+
+// endsReplies keeps with which step the turn of a reply ended. It comes before end, which
+// forgets the turn, and what it returns after that. A turn that goes on after this gets a
+// later end, so an end only counts once goesOnWith says no.
+func (s *session) endsReplies(ev wire.Event) func(*wire.Undone) {
+	if len(s.replies) == 0 {
+		return func(*wire.Undone) {}
+	}
+	b, was := s.now, s.ends
+	if s.sum.Parked {
+		b = s.cut
+	} else if b == nil {
+		b = was
+	}
+	wrong := ev.Kind == wire.Stopped || ev.Text != ""
+	how, seqs := wire.ReplyDone, []int64{}
+	if b != nil {
+		seqs = append(seqs, b.seq)
+		if b.msg.Cut != "" { // it finished these too
+			for _, p := range b.prior {
+				seqs = append(seqs, p.seq)
+			}
+		}
+		halt := b.halt || b == was || s.sum.Parked || s.turned != nil && s.turned.Halted
+		switch {
+		case !b.said && (halt || ev.Kind == wire.Stopped && ev.Cut == ""):
+			how = wire.ReplyUndone
+		case halt:
+			how = wire.ReplyStopped
+		case wrong:
+			how = wire.ReplyFailed
+		}
+	} else if wrong {
+		how = wire.ReplyFailed
+	}
+	return func(back *wire.Undone) {
+		for _, r := range s.replies {
+			if back != nil && !back.Sent && back.Seq == r.Seq { // no agent got it; another turn can go on
+				r.End, r.How = ev.Seq, wire.ReplyUndone
+				continue
+			}
+			// An older app takes more messages in one turn, and that has the name of the first.
+			if slices.Contains(seqs, r.Seq) || r.End == 0 && !s.goesOnWith(r.Seq) {
+				r.End, r.How = ev.Seq, how
+			}
+		}
+	}
+}
+
+// Replies gives those of a session, the oldest first.
+func (s *Store) Replies(id string) []Reply {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.repliesNow()
+}
+
+// Onward gives, for each message with which a turn went on after it was cut off, the place of
+// the message that the turn first began with, and then of those that it finishes too. A 0 is what
+// no message began. A message of Workmate that is not in it begins a turn of its own.
+func (s *Store) Onward(id string) map[int64][]int64 {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return maps.Clone(ses.onward)
+}
+
+// Writer is who gave work to a session: the session From, a person from the conversation of the
+// coordinator Via, or with neither a person in the session itself. First is their first message.
+type Writer struct {
+	From, Via string
+	First     int64
+}
+
+// Wrote gives everybody who ever gave work to a session, also with a message that no agent got.
+func (s *Store) Wrote(id string) []Writer {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return slices.Clone(ses.wrote)
+}
+
+func (s *session) repliesNow() (list []Reply) {
+	for _, r := range s.replies {
+		x := *r
+		if s.goesOnWith(r.Seq) {
+			x.End, x.How = 0, ""
+		}
+		list = append(list, x)
+	}
+	return list
+}
+
+// NewTells gives what the conversation of a coordinator does not say yet of the replies that
+// were sent from there, in the order in which they were sent. Of a session that is deleted
+// nothing more comes.
+func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	tells := maps.Clone(ses.tells)
+	ses.mu.Unlock()
+	type told struct {
+		wire.ReplyMark
+		at int64
+	}
+	var list []told
+	s.mu.RLock()
+	for thread, x := range s.all {
+		if x == ses {
+			continue
+		}
+		x.mu.Lock()
+		for _, r := range x.repliesNow() {
+			if r.Via != id {
+				continue
+			}
+			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq}, replyKey{thread, r.Seq}
+			how, is := tells[key]
+			if !is {
+				list = append(list, told{m, r.At})
+			}
+			if m.End, m.How = r.End, r.How; how == "" && r.How != "" {
+				list = append(list, told{m, r.At})
+			}
+			delete(tells, key)
+		}
+		x.mu.Unlock()
+	}
+	s.mu.RUnlock()
+	for key, how := range tells {
+		if how == "" {
+			list = append(list, told{wire.ReplyMark{Session: key.session, Seq: key.seq, How: wire.ReplyStopped}, 0})
+		}
+	}
+	slices.SortStableFunc(list, func(a, b told) int {
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.Session, b.Session), cmp.Compare(a.Seq, b.Seq))
+	})
+	for _, x := range list {
+		out = append(out, x.ReplyMark)
+	}
+	return out
+}
+
+// ReplyText is what a person wrote in the message of a mark, and whether it went to a
+// private session. Not there any more, it is empty.
+func (s *Store) ReplyText(m wire.ReplyMark) (text string, own bool) {
+	evs, err := s.Events(m.Session, m.Seq-1, m.Seq+1, 1)
+	if err != nil || len(evs) != 1 || evs[0].Seq != m.Seq || !evs[0].Reply() {
+		return "", false
+	}
+	return evs[0].Text, evs[0].Own
 }
 
 // Conversation returns the agent's own name for the conversation, if the last

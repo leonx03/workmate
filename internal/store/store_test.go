@@ -1995,3 +1995,159 @@ func TestHowAQuestionEnded(t *testing.T) {
 		}
 	}
 }
+
+// How the turn of a reply ended follows from the steps, so it is the same after a restart. As
+// long as it goes on, or can by itself, there is no end.
+func TestHowAReplyEnds(t *testing.T) {
+	const boss = "bossbossboss"
+	limited := func(why string) wire.Event {
+		return wire.Event{Kind: wire.Limited, Limited: &wire.AtLimit{Account: "c", Kind: wire.Claude, Why: why, Goes: 5, At: 1}}
+	}
+	got := func(id string) wire.Event { return wire.Event{Kind: wire.Got, ID: "user:" + id, OK: true} }
+	user := func(id string) wire.Event {
+		return wire.Event{Kind: wire.User, ID: id, Text: id, By: "phone", Account: "c", Model: "m"}
+	}
+	cut := func(id, how string) wire.Event {
+		ev := user(id)
+		ev.Cut, ev.By = how, wire.Self
+		return ev
+	}
+	said, done, halt := wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Halt, By: "phone"}
+	full := wire.Event{Kind: wire.Done, Text: "You've hit your limit"}
+	begun := []wire.Event{got("reply"), said}
+	for what, x := range map[string]struct {
+		evs []wire.Event
+		how string
+		end int // which of the steps after the reply ended it, from 1
+	}{
+		"it waits":                       {nil, "", 0},
+		"it waits behind another":        {[]wire.Event{said}, "", 0},
+		"it began":                       {begun, "", 0},
+		"it ended":                       {append(begun[:2:2], done), wire.ReplyDone, 3},
+		"it ended, and more came":        {append(begun[:2:2], done, user("m2"), got("m2"), said, wire.Event{Kind: wire.Done, Text: "no"}), wire.ReplyDone, 3},
+		"it went wrong":                  {append(begun[:2:2], wire.Event{Kind: wire.Done, Text: "no"}), wire.ReplyFailed, 3},
+		"the agent is gone":              {append(begun[:2:2], wire.Event{Kind: wire.Stopped, Text: "gone"}), wire.ReplyFailed, 3},
+		"it was cut off, and goes on":    {append(begun[:2:2], wire.Event{Kind: wire.Stopped, Cut: wire.CutOff}, cut("on", wire.CutOff)), "", 0},
+		"it went on, and ended":          {append(begun[:2:2], wire.Event{Kind: wire.Stopped, Cut: wire.CutOff}, cut("on", wire.CutOff), got("on"), said, done), wire.ReplyDone, 7},
+		"it was cut off, for a person":   {append(begun[:2:2], wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen}), wire.ReplyFailed, 3},
+		"an update":                      {append(begun[:2:2], wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate}), "", 0},
+		"stopped during an update":       {append(begun[:2:2], wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate}, halt, done), wire.ReplyStopped, 5},
+		"a limit":                        {append(begun[:2:2], full, limited("")), "", 0},
+		"a limit that needs a person":    {append(begun[:2:2], full, limited(wire.LimitOpen)), "", 0},
+		"stopped at a limit":             {append(begun[:2:2], full, limited(""), halt, done), wire.ReplyStopped, 6},
+		"put away at a limit":            {append(begun[:2:2], full, limited(""), wire.Event{Kind: wire.Archive, OK: true}), wire.ReplyFailed, 3},
+		"a person took over at a limit":  {append(begun[:2:2], full, limited(""), user("m2")), wire.ReplyFailed, 3},
+		"it went on after a limit":       {append(begun[:2:2], full, limited(""), cut("on", wire.CutLimit), got("on"), said, done), wire.ReplyDone, 8},
+		"stopped halfway":                {append(begun[:2:2], halt, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, done), wire.ReplyStopped, 5},
+		"stopped at once":                {[]wire.Event{got("reply"), halt, done}, wire.ReplyUndone, 3},
+		"stopped before its turn":        {[]wire.Event{halt, {Kind: wire.Got, ID: "user:reply"}, done}, wire.ReplyUndone, 3},
+		"refused, the rights changed":    {[]wire.Event{got("reply"), {Kind: wire.Stopped, Text: "it may not"}}, wire.ReplyUndone, 2},
+		"given back, the other goes on":  {[]wire.Event{{Kind: wire.Got, ID: "has:user:reply"}, halt, {Kind: wire.Got, ID: "user:reply"}, done, said}, wire.ReplyUndone, 4},
+		"another turn in the same agent": {append(begun[:2:2], done, said, done), wire.ReplyDone, 3},
+	} {
+		dir := t.TempDir()
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, evs, err := s.Create(wire.Session{Title: "one", Parent: boss, Account: "c", Model: "m"}, "go", "phone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		add := func(evs ...wire.Event) (last int64) {
+			t.Helper()
+			for _, ev := range evs {
+				out, err := s.Append(id, ev)
+				if err != nil || len(out) != 1 {
+					t.Fatal(out, err)
+				}
+				last = out[0].Seq
+			}
+			return last
+		}
+		add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, said)
+		if behind := what == "it waits behind another" || strings.HasPrefix(what, "given back"); !behind {
+			add(done)
+		}
+		reply := user("reply")
+		reply.Via = boss
+		at := add(reply)
+		// A turn that ended on a limit has both steps in one write.
+		for i := 0; i < len(x.evs); i++ {
+			if i+1 < len(x.evs) && x.evs[i+1].Kind == wire.Limited {
+				if _, err := s.Append(id, x.evs[i], x.evs[i+1]); err != nil {
+					t.Fatal(err)
+				}
+				i++
+				continue
+			}
+			add(x.evs[i])
+		}
+		want := Reply{Seq: at, Via: boss, How: x.how}
+		if x.end > 0 {
+			want.End = at + int64(x.end)
+		}
+		for range 2 {
+			list := s.Replies(id)
+			if len(list) == 1 {
+				list[0].At = 0
+			}
+			if len(list) != 1 || list[0] != want {
+				t.Errorf("%s: %+v, not %+v", what, list, want)
+			}
+			if s, err = Open(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// Who leads a session after what a person writes: from the conversation of the coordinator, and
+// in the session itself.
+func TestAReplyStaysWithWhoLeads(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const boss, lead = "bossbossboss", "leadleadlead"
+	for what, x := range map[string]struct {
+		role, parent string
+		from         []string // who writes: a session, "via" for a reply, or "" for a person there
+		asker        string
+		aside, wrote bool
+	}{
+		"a reply":                              {"", boss, []string{"via"}, boss, false, false},
+		"typed there":                          {"", boss, []string{""}, "", false, true},
+		"typed there, then a reply":            {"", boss, []string{"", "via"}, boss, false, false},
+		"a reply, then typed there":            {"", boss, []string{"via", ""}, "", false, true},
+		"work of another one, then a reply":    {"", lead, []string{boss, "via"}, boss, false, false},
+		"to a lead":                            {wire.Lead, boss, []string{"via"}, boss, false, false},
+		"typed in a lead":                      {wire.Lead, boss, []string{""}, boss, true, true},
+		"typed in a lead, then a reply":        {wire.Lead, boss, []string{"", "via"}, boss, false, false},
+		"a reply to a lead, then typed there":  {wire.Lead, boss, []string{"via", ""}, boss, true, true},
+		"a message of an agent that says via":  {"", boss, []string{lead + " via"}, lead, false, false},
+		"what goes on after a cut and has via": {"", boss, []string{"", "cut via"}, "", false, true},
+	} {
+		id, _, err := s.Create(wire.Session{Title: "one", Role: x.role, Parent: x.parent, Account: "c", Model: "m"}, "go", x.parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, from := range x.from {
+			ev := wire.Event{Kind: wire.User, ID: NewID(), Text: "x", Account: "c", Model: "m"}
+			if by, via := strings.CutSuffix(from, "via"); via {
+				ev.Via, from = boss, strings.TrimSpace(by)
+			}
+			if from == "cut" {
+				ev.Cut, ev.By = wire.CutOff, wire.Self
+			} else {
+				ev.From = from
+			}
+			if _, err := s.Append(id, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if sum, _ := s.Session(id); sum.Asker != x.asker || sum.Aside != x.aside || sum.Wrote != x.wrote {
+			t.Errorf("%s: %q, aside %v, wrote %v", what, sum.Asker, sum.Aside, sum.Wrote)
+		}
+	}
+}

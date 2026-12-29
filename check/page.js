@@ -138,6 +138,11 @@ const farBack = async (page, what) => {
   await what.waitFor();
   await page.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight });
 };
+// until asks the page again and again, also for what it has to fetch. waitForFunction does not wait
+// for that: a promise counts as a yes, so it goes on at once.
+const until = async (page, what, is, arg) => {
+  for (const end = Date.now() + 20000; !await page.evaluate(is, arg); await page.waitForTimeout(300)) if (Date.now() > end) throw new Error('it never came: ' + what);
+};
 // answersBelow lets a person answer what a thread asks in the conversation of its coordinator: one
 // yes in the card, and one no in the list above the message box. The page stays with the coordinator:
 // the messages to the thread do not go through its message box.
@@ -145,10 +150,10 @@ const answersBelow = async (page, must, shot, where) => {
   const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), sent = [];
   const asks = text => page.evaluate(([id, text]) => call('POST', `/api/sessions/${id}/messages`, {text}), [thread, text]);
   // goesOn waits until the thread ended the turn of that message, with that in its answer.
-  const goesOn = (text, says) => page.waitForFunction(async ([id, text, says]) => {
+  const goesOn = (text, says) => until(page, says, async ([id, text, says]) => {
     const {events} = await call('GET', `/api/sessions/${id}/events`), rest = events.slice(events.findLastIndex(e => e.kind === 'user' && e.text === text) + 1);
     return rest.length < events.length && rest.some(e => e.kind === 'text' && e.text.includes(says)) && rest.some(e => e.kind === 'done');
-  }, [thread, text, says], {polling: 500});
+  }, [thread, text, says]);
   const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/answer')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) };
   page.on('request', listen);
   const yes = `run: echo ${where} > yes-${where}.txt && echo went-on-${where}`, no = `run: echo ${where} > no-${where}.txt`;
@@ -189,6 +194,34 @@ const answersBelow = async (page, must, shot, where) => {
   must(await page.evaluate(() => ses.id) === boss && await page.evaluate(() => !!document.activeElement.closest('.askq')), 'and back from the thread goes to the line');
   must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
   must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
+};
+// repliesBelow lets a person write to a thread from the conversation of its coordinator. The thread gets
+// it as it was typed, once, and the coordinator hears at the end what was written and what came of it.
+// It waits until the coordinator has answered that report: a session at work counts for its account, so
+// Automatic would take another one for the next message of this check.
+const repliesBelow = async (page, must, shot, where) => {
+  const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), text = `does the door close, asks the ${where}`, sent = [];
+  const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) }, line = page.locator('#log > .told', {hasText: text});
+  page.on('request', listen);
+  // The page was just loaded again, and the last answer that names the thread can be further back.
+  const arrow = page.getByRole('button', {name: 'Reply to the thread The hall', exact: true}).last();
+  await farBack(page, arrow);
+  await arrow.click();
+  const box = page.getByRole('textbox', {name: 'Message to the thread The hall', exact: true});
+  await box.fill(text);
+  await shot(page, `reply-${where}`);
+  await page.getByRole('button', {name: 'Send to this thread', exact: true}).click();
+  await line.waitFor(); await box.waitFor({state: 'detached'});
+  must(await page.evaluate(() => ses.id) === boss, `a reply to a thread goes from the conversation of its coordinator, on the ${where}`);
+  await until(page, 'the report about the reply, and what the coordinator said to it', async ([thread, boss, text]) => {
+    const of = async id => (await call('GET', `/api/sessions/${id}/events`)).events, all = await of(thread), it = all.filter(e => e.kind === 'user' && e.text === text), rest = all.filter(e => e.seq > it[0]?.seq), up = await of(boss);
+    return it.length === 1 && rest.some(e => e.kind === 'text' && e.text.includes(text)) && rest.some(e => e.kind === 'done') && up.some(e => e.told?.seq === it[0].seq && e.told.how === 'done') && up.some(e => e.kind === 'user' && e.from === thread && e.text.split(text).length > 2 && up.some(x => x.kind === 'done' && x.seq > e.seq));
+  }, [thread, boss, text]);
+  page.off('request', listen);
+  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
+  await page.reload();
+  await line.waitFor();
+  must(await line.count() === 1 && await line.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
 };
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -597,6 +630,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await itsTurn.locator(':scope > button').click();
   await made.waitFor({state: 'hidden'});
   await answersBelow(p, must, shot, 'phone');
+  await repliesBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
   await p.getByRole('button', {name: 'Coordinator of client'}).click();
@@ -670,6 +704,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.goto(windowURL + '/#s/' + await w.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent));
   await farBack(w, named(w));
   await answersBelow(w, must, shot, 'window');
+  await repliesBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
@@ -677,6 +712,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByText(/The new message:\s*and now with this/).waitFor();
+  must(await w.evaluate(id => rowOf(id).account === computer(rowOf(id).computer).accounts[0].id, id), 'Automatic takes the first account when nobody is at work');
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByRole('button', {name: 'Approve', exact: true}).click();

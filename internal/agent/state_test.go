@@ -69,7 +69,7 @@ var places = map[reflect.Type]map[string]string{
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
-		"shown": stored, "ends": stored, "woken": stored,
+		"shown": stored, "ends": stored, "woken": stored, "own": stored,
 		"asides": stored, // that have their answer: their copy of the conversation still gets a no to all it asks
 		"r":      again, "job": empty, "waiting": empty, "summary": empty,
 	},
