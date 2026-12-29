@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -339,6 +340,58 @@ func TestNobodyLeavesAPersonBehind(t *testing.T) {
 	}
 	if code, _ := q.do("stranger", "POST", "/api/sessions/"+id+"/here", nil); code == http.StatusNoContent {
 		t.Error("a stranger is there")
+	}
+}
+
+// In the conversation of a coordinator a person sees what its threads ask. Being there
+// moves the time of the thread whose question is in sight, and of no other. An answer
+// after the time never counts, however deep the thread is.
+func TestNobodyAnswersUnderACoordinator(t *testing.T) {
+	q := newQuiet(t)
+	man := q.begin(q.boss, wire.Manager, "/w", "c")
+	near, deep := q.begin(q.boss, "", "/w", "c"), q.begin(man, "", "/w", "c")
+	seen, unseen := q.asks(deep, "make it"), q.asks(near, "make it")
+	from := q.at
+	until := func() string {
+		code, raw := q.do("phone", "GET", "/api/sessions/"+q.boss+"/waiting", nil)
+		var got struct{ Asks []waitingAsk }
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &got) != nil {
+			t.Fatal(code, raw)
+		}
+		out := []string{}
+		for _, x := range got.Asks {
+			out = append(out, x.Event.ID+" after "+time.UnixMilli(x.Until).Sub(time.UnixMilli(from.UnixMilli())).String())
+		}
+		slices.Sort(out)
+		return strings.Join(out, ", ")
+	}
+	if got, want := until(), seen+" after 10m0s, "+unseen+" after 10m0s"; got != want {
+		t.Fatalf("%s, not %s", got, want)
+	}
+	answers(q.l)
+	q.later(9 * time.Minute)
+	q.must("phone", "POST", "/api/sessions/"+deep+"/here", nil)
+	if got, want := until(), seen+" after 19m0s, "+unseen+" after 10m0s"; got != want {
+		t.Errorf("%s, not %s", got, want)
+	}
+	// Being at the coordinator itself is not being at a question of its threads.
+	q.must("phone", "POST", "/api/sessions/"+q.boss+"/here", nil)
+	q.later(time.Minute)
+	q.left("the one that was not in sight", near, unseen, true)
+	if got, want := until(), seen+" after 19m0s"; got != want {
+		t.Errorf("%s, not %s", got, want)
+	}
+	q.later(9 * time.Minute)
+	q.left("the one that was", deep, seen, true)
+	for id, ask := range map[string]string{near: unseen, deep: seen} {
+		for _, ok := range []bool{true, false} {
+			if code, text := q.do("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok}); code != http.StatusConflict || text != wire.LateText {
+				t.Errorf("%v after the time: %d %s", ok, code, text)
+			}
+		}
+	}
+	if got := answers(q.l); len(got) > 0 || until() != "" {
+		t.Errorf("a late answer counts: %+v, and %q waits", got, until())
 	}
 }
 

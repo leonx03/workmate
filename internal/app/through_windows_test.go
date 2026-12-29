@@ -533,6 +533,7 @@ func TestMemoryInTheHolder(t *testing.T) {
 		"idle agents make room":            TestIdleAgentsMakeRoom,
 		"work in the background goes last": TestWorkInTheBackgroundMakesRoomLast,
 		"the largest stops":                TestTheLargestStopsWhenMemoryRunsOut,
+		"a kept folder has none of before": TestAnAgentOfBeforeDoesNotStayInAKeptFolder,
 	})
 }
 

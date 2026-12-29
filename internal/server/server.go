@@ -82,7 +82,7 @@ type Server struct {
 	unsaid   map[string]bool   // private sessions whose last question did not say that an outside model hears it; needs leads
 	reports  sync.Mutex        // held while one hears that work has ended
 	picking  sync.Mutex        // held while a device keeps a folder for some models
-	picked   picked            // the last of those choices; needs picking
+	picked   map[string]picked // the last of those choices, by computer; needs picking
 	choosing sync.Mutex        // held from the choice of an account until the store has the message; taken after leads and reports, never before
 	held     []ending          // that wait until an account has room; needs reports
 	stalled  map[string]*stall // the sessions that lead for which something waits like that; needs mu
@@ -222,6 +222,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
+	s.mux.HandleFunc("GET /api/sessions/{id}/waiting", s.viewer(s.waitsUnder))
 	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
 	s.mux.HandleFunc("GET /api/sessions/{id}/memory", s.viewer(s.remembers))
 	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))

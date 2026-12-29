@@ -168,7 +168,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #head details{font-size:13px;flex:none}#head summary{min-height:44px;padding:0 var(--edge)}#head summary b{font-weight:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#head summary .dim{flex:none}@media(pointer:fine){#head summary{min-height:32px}}
 #head dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 2ch;margin:0;padding:0 var(--edge) 10px calc(var(--edge) + 2ch)}#head dt{color:var(--dim)}#head dd{margin:0;overflow-wrap:anywhere}
 /* In a window it is one line, and the folder is in the line above. */
-@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}
+@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}.now>i{grid-area:1/3/3;align-self:center}
 .run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
 dialog .ops{margin:4px 0 12px var(--in);gap:6px}dialog .ops .b{flex:1 1 auto;justify-content:center;padding:0 3px;font-size:14px}
 dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-between;gap:10px;padding:0 12px}dialog [aria-pressed=true],.pg [aria-pressed=true]{background:var(--z);color:var(--on);border-color:var(--z)}
@@ -226,6 +226,15 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 #pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
 #pre .bar h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#pre .bar small{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body.full #side,body.full #sub,body.full #threads,body.full main{display:none!important}@media(max-width:1099px){body.pre main{display:none}}@media(min-width:1100px){body.pre:not(.full) #pre{border-left:1px solid var(--line)}}
+/* What a thread asks, in the conversation of its coordinator: a line that says whose it is, and the question under it. */
+.tl{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px;color:var(--dim)}.tl .chat{width:14px;height:10px;margin:0 2px 3px 0}.tl i{font-style:normal;flex:none}
+.tl button{flex:0 100 auto;min-width:4ch;min-height:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}.tl button:last-child{flex-shrink:1}.tl button:hover{color:var(--ink);text-decoration-color:currentcolor}
+#log>.askq{margin-bottom:22px}#log>.askq.over{margin-bottom:12px}.asked{border-left:4px solid var(--hot);margin-top:5px;padding:4px 0 4px 12px;overflow-wrap:anywhere}.over>.asked{border-color:var(--line);margin-top:2px;padding-block:0}
+.asked>p{margin:4px 0 0}.asked .because,.asked>.sm{font-size:13px;color:var(--dim)}.asked>pre{background:var(--side);border:1px solid var(--line);padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:9.5em;overflow-y:auto}.asked .ops .b{min-width:110px;justify-content:center}
+/* The tray with all that waits, on its bar. */
+#tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
+button.now{width:auto;text-align:start}.now>i{margin-left:auto;padding-left:1.2ch;font-style:normal;font-weight:650;flex:none}#heard{position:fixed;clip-path:inset(50%);pointer-events:none}
+@media(pointer:coarse),(max-width:700px){.tl{min-height:44px}.tl+.asked{margin-top:0}.asked .ops .b{flex:1 1 0}}
 /* The desktop: a line in the head, and the live picture at the end of the conversation. */
 .uses{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px var(--edge);background:var(--up);border-bottom:1px solid var(--line);font-size:13px}.uses>span{flex:1 1 170px;overflow-wrap:anywhere}
 .desk>b::before{content:"● ";color:var(--hot)}.desk.waits>b::before{content:none}.desk p{margin-top:4px}.desk img{display:block;width:100%;height:auto;aspect-ratio:auto 16/9;margin-top:10px;background:#000;border:1px solid var(--line)}
@@ -395,7 +404,8 @@ const reportsWait = s => s.state !== 'asking' && s.state !== 'failed' && !hushed
 // dayTime is a time of today, or else with its day; later than this week that is a date.
 const dayTime = t => (today(t) ? '' : new Date(t).toLocaleDateString('en-GB', t - Date.now() < 6 * 864e5 ? {weekday: 'short'} : {day: 'numeric', month: 'short'}) + (t - Date.now() < 6 * 864e5 ? ' ' : ', ')) + new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const atTime = t => (today(t) ? 'at ' : 'on ') + dayTime(t);
-const limitWord = s => s.limit.why ? 'limit reached' : !computer(s.computer).online && s.limit.goes <= Date.now() ? awayWord(computer(s.computer)) : 'limit until ' + dayTime(s.limit.goes);
+// With hid it says no time, for a private session under a coordinator that is not private.
+const limitWord = (s, hid) => s.limit.why ? 'limit reached' : !computer(s.computer).online && s.limit.goes <= Date.now() ? awayWord(computer(s.computer)) : hid ? 'waits for a limit' : 'limit until ' + dayTime(s.limit.goes);
 // limitSays is in one line what becomes of it.
 function limitSays(s) {
   const c = computer(s.computer), {why, goes} = s.limit;
@@ -403,14 +413,14 @@ function limitSays(s) {
   return c.online ? 'Goes on by itself ' + atTime(goes) : goes > Date.now() ? `${today(goes) ? 'At' : 'On'} ${dayTime(goes)}, if ${c.name} is back` : `Goes on when ${c.name} is back`;
 }
 const WORD = {idle: 'ready', running: 'working', asking: 'asks you', failed: 'stopped'};
-function status(s) {
+function status(s, hid) {
   const off = !computer(s.computer).online && s.state === 'running';
   if (group(s) === 'archived') return el('span', {class: 'st'}, 'archived');
   if (s.parked && s.state !== 'asking') return el('span', {class: 'st off'}, 'paused for an update');
-  if (s.limit) return el('span', {class: limitAsks(s) ? 'st mine' : 'st off'}, limitWord(s));
+  if (s.limit) return el('span', {class: limitAsks(s) ? 'st mine' : 'st off'}, limitWord(s, hid));
   if (reportsWait(s)) return el('span', {class: 'st mine'}, 'reports wait');
   if (s.queued && !off) return el('span', {class: 'st'}, 'sent');
-  if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', clock(s.need.since));
+  if (hushed(s)) return el('span', {class: 'st mine'}, 'no sign ', hid ? '' : clock(s.need.since));
   if (ROLES[s.role] && s.state === 'idle' && (s.landings?.length || out(s).length)) return el('span', {class: 'st off'}, 'waits');
   const is = asking(s) ? 'asking' : s.state;
   return el('span', {class: 'st ' + (off ? 'off' : is)}, off ? awayWord(computer(s.computer)) : WORD[is]);
@@ -488,8 +498,8 @@ function landSays(p) {
 const landStop = p => { const b = el('button', {class: 'b', 'data-k': `land/${p.repo}/${p.number}`, 'aria-label': `Do not merge ${p.repo} #${p.number}`, onclick: () => attempt(() => call('POST', '/api/landings/stop', {repo: p.repo, number: p.number}), b)}, 'Do not merge'); return b };
 // withStop puts that button beside a pull request that waits.
 const withStop = (p, line) => landSays(p) ? el('div', {class: 'land', 'data-k': `waits/${p.repo}/${p.number}`}, line, landStop(p)) : line;
-// aloneIn are those that a session waits for while no session in sight has them.
-const aloneIn = s => (s.landings || []).filter((x, i, all) => all.findIndex(y => samePR(x, y)) === i && !state.sessions.some(o => inSight(o) && prs(o).some(p => samePR(p, x))));
+// aloneIn are those that a session waits for while no session in sight shows them.
+const aloneIn = s => (s.landings || []).filter((x, i, all) => all.findIndex(y => samePR(x, y)) === i && !state.sessions.some(o => inSight(o) && (o.id === s.id || !secret(o)) && prs(o).some(p => samePR(p, x))));
 const prSays = p => [`#${p.number} ${PRS[p.state]}`, {running: 'checks running', failed: 'checks failed'}[p.checks], landSays(p)].filter(Boolean).join(' · ');
 const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
@@ -993,6 +1003,12 @@ addEventListener('resize', () => { const again = held.length; held = []; if (aga
 const startedBy = s => state.sessions.filter(x => x.parent === s.id), threadsOf = s => startedBy(s).filter(inSight);
 const above = s => state.sessions.find(x => x.id === s.parent && ROLES[x.role]);
 const leadOf = s => !s ? null : ROLES[s.role] ? s : above(s);
+// called is the name of a session wherever its coordinator shows. secret says of which one that
+// is only that it is private: it has an own model, and the coordinator above it an outside one.
+const PRIVATE = 'A private session';
+const bossOf = s => { for (let n = 0; s && n < 20; n++) if ((s = above(s))?.role === 'coordinator') return s; return null };
+const secret = s => { const boss = s?.own && bossOf(s); return !!boss && !boss.own };
+const called = s => secret(s) ? PRIVATE : s.title;
 // led is the session that a thread stands with in the list, as long as that is there.
 // A manager can be a thread too, with threads of its own.
 const led = s => { const lead = above(s); return lead && group(lead) !== 'archived' ? lead : null };
@@ -1078,7 +1094,7 @@ function piecesOf(lead) {
     const who = [{s}, ...others.map(h => ({s: ids.get(h.id), reviews: h.as === 'review'}))].filter(w => !taken.has(w.s.id));
     for (const w of who) taken.add(w.s.id);
     const now = who.filter(w => inSight(w.s)).map(w => ({...w, under: withThreads([w.s]).slice(1)}));
-    if (now.length) out.push({id: s.id, title: s.title, who: now, at: Math.max(...now.map(w => atWork(w.s) ? w.s.now?.since || w.s.at || w.s.updated : w.s.updated)), ...how(lead, s, now)});
+    if (now.length) out.push({id: s.id, title: called(s), who: now, at: Math.max(...now.map(w => atWork(w.s) ? w.s.now?.since || w.s.at || w.s.updated : w.s.updated)), ...how(lead, s, now)});
   };
   for (const s of all) if (!of.has(s.id)) take(s, (s.work?.with || []).filter(h => of.get(h.id)?.first === s.id));
   // Who is left helps a helper. It gets a line of its own, so nobody is out of sight.
@@ -1090,7 +1106,8 @@ function piecesOf(lead) {
 function how(lead, first, who) {
   const {step, at, with: others = []} = first.work || {}, all = who.flatMap(w => [w.s, ...w.under]), on = w => [w.s, ...w.under].some(atWork), builds = step === 'building' || step === 'fixing';
   // The same pull request can be of two sessions. What is at its end stays so; else the newest word counts.
-  const by = new Map; for (const s of [...all].sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, p) }
+  // Of a private session nothing of a pull request shows, only that it waits.
+  const by = new Map; for (const s of all.filter(s => !secret(s)).sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, p) }
   const list = [...by.values()], open = list.filter(p => !ENDED(p)), ended = list.length && !open.length, turn = atWork(lead) ? 'go' : 'you', find = f => open.find(f);
   // A thread that stopped is for its manager, as long as that one goes on.
   const stopped = s => s.state === 'failed' && !limitGoes(s) && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
@@ -1110,6 +1127,7 @@ function how(lead, first, who) {
   else if (doing(on)) [word, kind] = [step === 'review' ? 'in review' : step, 'go'];
   else if (all.some(atWork)) [word, kind] = ['working', 'go'];
   else if (all.some(limitGoes)) [word, kind] = ['waits for a limit', 'go'];
+  else if (all.some(s => secret(s) && waits(s))) [word, kind] = ['waits for you', 'you'];
   else if (p) [word, kind] = says;
   else if (first.state === 'failed' && who[0].s === first && !ended) [word, kind] = ['stopped', 'you'];
   else if (ended) [word, kind] = [list.some(p => p.state === 'merged') ? 'merged' : 'closed', 'done'];
@@ -1133,17 +1151,17 @@ function tally(s) {
   if (s.role === 'coordinator') { const all = piecesOf(s); return {all: all.length, you: all.filter(p => p.group === 'you').length, busy: all.filter(p => p.busy).length} }
   const all = threadsOf(s); return {all: all.length, you: all.filter(waits).length, busy: all.filter(atWork).length};
 }
-const MARK = {'asks you': 'asking', stopped: 'failed', 'not reachable': 'off', 'not ready': 'off', 'no sign': 'mine', 'limit reached': 'mine', 'waits for a limit': 'off', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
+const MARK = {'asks you': 'asking', 'waits for you': 'mine', stopped: 'failed', 'not reachable': 'off', 'not ready': 'off', 'no sign': 'mine', 'limit reached': 'mine', 'waits for a limit': 'off', building: 'running', fixing: 'running', 'in review': 'running', working: 'running', conflicts: 'failed', 'changes requested': 'mine', 'checks failed': 'failed', 'checks running': 'off', [GREEN]: 'off', 'ready to merge': 'idle', approved: 'idle', merged: 'idle', ready: 'idle'};
 const RUN = {passed: 'idle', failed: 'failed', running: 'running', waiting: 'off'};
 // prLine is a pull request of a piece of work: a mark for each check, and the
 // name of the one that failed or else runs. An older app does not give those. What
 // the word of the piece does not say of a merge that waits stands there instead.
 function prLine(p, word) {
   const runs = ENDED(p) ? [] : p.runs || [], it = runs.find(c => c.state === 'failed') || runs.find(c => c.state === 'running'), more = Math.max(0, runs.length - 5) + (p.more || 0), waits = landSays(p);
-  return withStop(p, el('div', {class: 'runs', 'data-k': `pr/${p.repo}/${p.number}`, title: `${p.repo} #${p.number}: ${p.title}`}, ...runs.length ? [el('span', {}, '#' + p.number), ...runs.slice(0, 5).map(c => sign(RUN[c.state] || '', honest(`${c.name} ${c.state}`).map(x => x.textContent ?? x).join(''))), more ? el('span', {}, '+' + more) : '', el('span', waits && waits !== word ? {class: 'whole'} : {}, ...waits && waits !== word ? [waits] : it ? honest(it.name) : [])] : [prRow(p)]));
+  return withStop(p, el('div', {class: 'runs', 'data-k': `pr/${p.repo}/${p.number}`, title: `${p.repo} #${p.number}` + (p.title && ': ' + p.title)}, ...runs.length ? [el('span', {}, '#' + p.number), ...runs.slice(0, 5).map(c => sign(RUN[c.state] || '', honest(`${c.name} ${c.state}`).map(x => x.textContent ?? x).join(''))), more ? el('span', {}, '+' + more) : '', el('span', waits && waits !== word ? {class: 'whole'} : {}, ...waits && waits !== word ? [waits] : it ? honest(it.name) : [])] : [prRow(p)]));
 }
 function pieceRow(p, lead) {
-  const to = p.who[0].s, list = p.who.find(w => w.s.role === 'manager' && w.s.tasks?.length)?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
+  const to = p.who[0].s, list = p.who.find(w => w.s.role === 'manager' && w.s.tasks?.length && !secret(w.s))?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
   return el('div', {class: 'pc', 'data-k': 'piece/' + p.id},
     // Its key says what it opens: another session, once the first one is archived.
     el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
@@ -1162,16 +1180,16 @@ function pieceList(lead) {
 // jobRow is the row of a session. In a piece of work the first one has no title,
 // because the piece has that, and one that is done is a single line.
 function jobRow(s, lead, piece) {
-  const now = s.now, live = inTurn(s), mine = threadsOf(s).filter(led), n = !piece || piece.group === 'you' ? mine.filter(waits).length : 0, busy = mine.filter(x => group(x) === 'busy').length, list = !piece && s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
+  const hid = secret(s), now = s.now, live = !hid && inTurn(s), mine = threadsOf(s).filter(led), n = !piece || piece.group === 'you' ? mine.filter(waits).length : 0, busy = mine.filter(x => group(x) === 'busy').length, list = !piece && s.tasks || [], subs = subsOf(s).length + (now?.more || 0);
   // Of a piece the pull requests stand with the piece, so who made them is just ready.
   const g = piece && s.state === 'idle' ? '' : group(s), waiting = s.state === 'idle' && (piece ? out(s).length : jobOf(s) === 'busy'), own = piece?.id === s.id, short = piece && s.state === 'idle' && !waiting && !n;
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
-  const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)].filter(Boolean).join(' · '), fullness(s)));
-  return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: s.title, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
-    own ? about('is') : el('b', {}, s.title), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was ? '' : old === 'now' ? old : old + ' ago'),
-    was && !off ? line(was) : '', short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', leftOut(s),
-    own || short ? '' : about(''), piece ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+  const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(lead.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
+  return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: called(s), 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
+    reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', hid ? 'waits' : 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
+    own ? about('is') : el('b', {}, called(s)), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was || hid ? '' : old === 'now' ? old : old + ' ago'),
+    was && !off ? line(was) : '', hid ? line(waits(s) && 'Waits for you') : short ? '' : does(s), n ? el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`) : '', hid ? '' : leftOut(s),
+    own || short ? '' : about(''), piece || hid ? '' : el('div', {class: 'prs'}, ...prs(s).map(prRow)));
 }
 // subRow is one subagent. It opens its steps.
 function subRow(s, x, word) {
@@ -1291,7 +1309,7 @@ const withCard = d => d.card ? [d, d.card] : [d];
 function threadCard(id) {
   const b = el('button', {class: 'th', 'data-to': id, onclick: () => go('s/' + id)}), d = el('div', {class: 'by'}, b);
   // The list of sessions may come in later than the conversation.
-  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && whereOf(s), modelName(s)].filter(Boolean).join(' · ')), el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
+  d.name = () => { const s = state.sessions.find(x => x.id === id); b.disabled = !s; b.replaceChildren(...(s && secret(s) ? [el('b', {}, PRIVATE), status(s, true)] : s ? [el('b', {}, s.title), status(s), el('small', {}, [s.folder && whereOf(s), modelName(s)].filter(Boolean).join(' · ')), el('div', {class: 'prs'}, ...prs(s).map(prRow))] : [el('b', {}, 'A deleted thread')])) };
   d.name();
   return d;
 }
@@ -1569,6 +1587,54 @@ function folded(name, text, side, ...inside) {
   const b = el('button', {'aria-expanded': 'false', onclick: () => { box.hidden = !box.hidden; b.setAttribute('aria-expanded', String(!box.hidden)) }}, el('span', {class: 'g'}), el('span', {}, name), el('span', {class: 'o'}, text), side || '');
   return [b, box];
 }
+// question draws in d what a session asks, and says who may answer it on this device. The same
+// rules count where the thread is open and with its coordinator. That is with out: there a yes is
+// only for this one time, and what is pressed goes to out.press. The server and the app look again.
+function question(d, sid, e, out) {
+  const [name] = said(e), other = /^mcp__/.test(e.tool), desk = e.tool === 'Desk', rest = !out && desk && e.keep === 'session'; // a person can also choose the rest of the session
+  let minutes = 10, hours = 2, drawn;
+  const send = (ok, keep, long) => call('POST', `/api/sessions/${sid}/answer`, {id: e.id, ok, keep, ...(desk && ok && !keep && {minutes}), ...(long && {minutes: hours * 60})});
+  const give = (ok, keep, long) => ev => out ? out.press(ok, () => send(ok)) : attempt(() => send(ok, keep, long), ev.currentTarget);
+  // What the same yes can count for later. More than this session is only
+  // given at the computer itself.
+  const later = () => {
+    const list = e.kinds || [], s = rowOf(sid) || {}, f = APP && app && !s.apart && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), land = about(list, 'land').join(' and '), free = s.place !== 'sandbox' && about(list, 'run').length, ruled = about(list, 'folder').length;
+    const calm = f && !e.computer && !isAuto(f, s.account) ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go(spotAt('f', me.id, f.path))}, 'Fewer questions: auto mode')) : '';
+    if (!list.length) return /^(Bash|PowerShell|Monitor|Command)$/.test(e.tool) && !e.computer ? el('div', {class: 'later'}, el('p', {class: 'sm'}, e.why?.includes('release to production') ? 'A release is approved each time.' : 'This can only be approved once, because Workmate cannot tell for sure what it does.'), calm) : '';
+    return el('div', {class: 'later'}, el('p', {}, 'Or do not ask again for this:'), el('ul', {}, ...sayKinds(list).map(t => el('li', {}, t))),
+      land ? el('p', {}, `Does a merge in ${land} go live by itself? Then approve it once each time. If not, choose Always and it never asks here again. That counts for every account on this computer.`) : '',
+      any.length ? el('p', {}, `${any.join(', ')} can run anything that is in the project.`) : '',
+      free ? el('p', {}, 'This counts for commands that stay in the folder of the session, as far as Workmate can see. There is no wall around them.') : '',
+      el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for this session'), f && !ruled ? el('button', {class: 'b', onclick: give(true, 'always')}, land ? 'Always for ' + land : 'Always in ' + base(f.path)) : ''),
+      ruled ? el('p', {class: 'sm'}, 'Its rules are under Settings, Folders, in the Workmate window on that computer.') : f ? calm : s.apart ? '' : el('p', {class: 'sm'}, 'You can choose always in the Workmate window on that computer.'));
+  };
+  // About a computer: on a phone, or in the window of that one.
+  // Until when it waits is not drawn with the rest, so that what somebody fills in stays when that moves.
+  const line = el('p', {class: 'sm'}), until = () => { const row = rowOf(sid), at = row ? row.until?.[e.id] : out?.until; line.hidden = !at; line.textContent = at ? `Without an answer this is left out at ${new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}.` : '' };
+  const draw = () => {
+    // It is answered in the window of the computer that it is about: another one, or that of the session.
+    const on = e.computer || rowOf(sid)?.computer, far = e.computer && computer(e.computer).name, elsewhere = !!on && APP && on !== me.id, there = computer(on).name;
+    const only = e.here && !APP; // more rights are only given at the computer itself
+    const held = APP && deskHeld(); // an agent has the mouse here, and could press this itself
+    const who = e.parent && (!out && ses.tools.get(e.parent)?.says[1] || subsOf(rowOf(sid) || {}).find(x => x.id === e.parent)?.name); // the subagent that asks
+    const now = JSON.stringify([there, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(sid), who]); if (now === drawn) return;
+    // An older app gives a few words instead of a sentence.
+    const because = w => /^[a-z]/.test(w) ? 'Why it asks: ' + w : /[.…]$/.test(w) ? w : w + '.';
+    drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(sid)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a manager /.test(e.text) ? 'May I start a manager?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', out ? '' : line, el('pre', {class: e.tool === 'Leave' ? 'first' : '', ...(out && {tabindex: '0'})}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
+      desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions, until this turn ends or the time is over. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
+      held && !elsewhere ? el('div', {}, el('p', {}, 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Approve it on your phone.')), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse'))) :
+      only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on ' + (out ? there : 'that computer') + '.') : '',
+      held && !elsewhere ? '' : only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${there}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, desk ? `Approve for ${minutes} minutes` : 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
+        : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'), !only && !elsewhere && !held && (me.mayApprove || APP) && !out ? desk ? el('div', {class: 'ops', role: 'group', 'aria-label': 'For how long'}, ...[10, 30].map(m => el('button', {class: 'b', 'aria-pressed': String(m === minutes), onclick: () => { minutes = m; draw() }}, m + ' minutes'))) : later() : '',
+        rest && !only && !elsewhere && !held && (me.mayApprove || APP) ? el('div', {class: 'later'}, el('p', {}, `Or do not ask again for ${e.text} in this session. That also counts in later turns, when you do not look, until you stop it or Workmate restarts.`),
+          el('div', {class: 'ops'}, el('label', {class: 'hours'}, 'Hours ', el('input', {type: 'number', min: 1, max: 24, step: 1, value: hours, inputmode: 'numeric', oninput: x => {
+            const n = Number(x.target.value), ok = Number.isInteger(n) && n >= 1 && n <= 24, b = d.querySelector('.long'); if (ok) hours = n;
+            b.disabled = !ok; b.textContent = ok ? `Approve for ${many(n, 'hour')}` : 'Choose 1 to 24 hours' }})),
+            el('button', {class: 'b long', onclick: give(true, 'session', true)}, `Approve for ${many(hours, 'hour')}`)),
+          el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for the rest of this session'))) : '', out ? line : '');
+  };
+  return {draw, until};
+}
 function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
@@ -1588,7 +1654,7 @@ function step(e) {
     // The list of sessions may come in later than the conversation. A coordinator
     // shows no reports, because the card says how the thread is. It stays in its
     // place, so that the steps of two turns do not fold together.
-    d.name = () => { const s = state.sessions.find(x => x.id === e.from), here = state.sessions.find(x => x.id === mine); d.hidden = told && (!here || here.role === 'coordinator'); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s?.title || 'a deleted session'); open.hidden = !s };
+    d.name = () => { const s = state.sessions.find(x => x.id === e.from), here = state.sessions.find(x => x.id === mine); d.hidden = told && (!here || here.role === 'coordinator'); b.querySelector('.o').textContent = (told ? '' : 'from ') + (s ? called(s) : 'a deleted session'); open.hidden = !s };
     d.name();
     return d;
   }
@@ -1636,47 +1702,8 @@ function step(e) {
     // Once answered, that of a subagent only stands with its other steps. What was left out stays here too.
     if (e.parent && !ses.of) { const close = d.close; d.close = a => { close(a); if (!a.nobody) d.remove() } }
     if (known) { d.close(known); d.fill = again; return e.parent && !ses.of && !known.nobody ? null : d }
-    const desk = e.tool === 'Desk'; let minutes = 10, hours = 2;
-    const give = (ok, keep, long) => ev => attempt(() => call('POST', `/api/sessions/${ses.id}/answer`, {id: e.id, ok, keep, ...(desk && ok && !keep && {minutes}), ...(long && {minutes: hours * 60})}), ev.currentTarget);
-    // What the same yes can count for later. More than this session is only
-    // given at the computer itself.
-    const later = () => {
-      const list = e.kinds || [], s = state.sessions.find(s => s.id === ses.id) || {}, f = APP && app && !s.apart && rightsOf({rights: app.folders}, s.folder || ''), any = openEnded(list), land = about(list, 'land').join(' and '), free = s.place !== 'sandbox' && about(list, 'run').length, ruled = about(list, 'folder').length;
-      const calm = f && !e.computer && !isAuto(f, s.account) ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go(spotAt('f', me.id, f.path))}, 'Fewer questions: auto mode')) : '';
-      if (!list.length) return /^(Bash|PowerShell|Monitor|Command)$/.test(e.tool) && !e.computer ? el('div', {class: 'later'}, el('p', {class: 'sm'}, e.why?.includes('release to production') ? 'A release is approved each time.' : 'This can only be approved once, because Workmate cannot tell for sure what it does.'), calm) : '';
-      return el('div', {class: 'later'}, el('p', {}, 'Or do not ask again for this:'), el('ul', {}, ...sayKinds(list).map(t => el('li', {}, t))),
-        land ? el('p', {}, `Does a merge in ${land} go live by itself? Then approve it once each time. If not, choose Always and it never asks here again. That counts for every account on this computer.`) : '',
-        any.length ? el('p', {}, `${any.join(', ')} can run anything that is in the project.`) : '',
-        free ? el('p', {}, 'This counts for commands that stay in the folder of the session, as far as Workmate can see. There is no wall around them.') : '',
-        el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for this session'), f && !ruled ? el('button', {class: 'b', onclick: give(true, 'always')}, land ? 'Always for ' + land : 'Always in ' + base(f.path)) : ''),
-        ruled ? el('p', {class: 'sm'}, 'Its rules are under Settings, Folders, in the Workmate window on that computer.') : f ? calm : s.apart ? '' : el('p', {class: 'sm'}, 'You can choose always in the Workmate window on that computer.'));
-    };
-    // About a computer: on a phone, or in the window of that one.
-    // Until when it waits is not drawn with the rest, so that what somebody fills in stays when that moves.
-    const until = el('p', {class: 'sm'}); d.until = () => { const at = rowOf(ses.id)?.until?.[e.id]; until.hidden = !at; until.textContent = at ? `Without an answer this is left out at ${new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}.` : '' };
-    let drawn; d.fill = () => {
-      if (again()) return;
-      d.until();
-      const far = e.computer && computer(e.computer).name, elsewhere = e.computer && APP && e.computer !== me.id;
-      const only = e.here && !APP; // more rights are only given at the computer itself
-      const held = APP && deskHeld(); // an agent has the mouse here, and could press this itself
-      const who = e.parent && (ses.tools.get(e.parent)?.says[1] || subsOf(state.sessions.find(s => s.id === ses.id) || {}).find(x => x.id === e.parent)?.name); // the subagent that asks
-      const now = JSON.stringify([far, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(ses.id), who]); if (now === drawn) return;
-      // An older app gives a few words instead of a sentence.
-      const because = w => /^[a-z]/.test(w) ? 'Why it asks: ' + w : /[.…]$/.test(w) ? w : w + '.';
-      drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(ses.id)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a manager /.test(e.text) ? 'May I start a manager?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', until, el('pre', {class: e.tool === 'Leave' ? 'first' : ''}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
-        desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions, until this turn ends or the time is over. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
-        held && !elsewhere ? el('div', {}, el('p', {}, 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Approve it on your phone.')), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse'))) :
-        only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on that computer.') : '',
-        held && !elsewhere ? '' : only && me.mayApprove ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse')) : only ? '' : elsewhere ? el('p', {}, `Answer this on a phone, or in the Workmate window on ${far}.`) : me.mayApprove || APP ? el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: give(true)}, desk ? `Approve for ${minutes} minutes` : 'Approve'), el('button', {class: 'b', onclick: give(false)}, 'Refuse'))
-          : el('p', {}, 'Answer this on a phone or in the Workmate window of that computer.'), !only && !elsewhere && !held && (me.mayApprove || APP) ? desk ? el('div', {class: 'ops', role: 'group', 'aria-label': 'For how long'}, ...[10, 30].map(m => el('button', {class: 'b', 'aria-pressed': String(m === minutes), onclick: () => { minutes = m; d.fill() }}, m + ' minutes'))) : later() : '',
-          rest && !only && !elsewhere && !held && (me.mayApprove || APP) ? el('div', {class: 'later'}, el('p', {}, `Or do not ask again for ${e.text} in this session. That also counts in later turns, when you do not look, until you stop it or Workmate restarts.`),
-            el('div', {class: 'ops'}, el('label', {class: 'hours'}, 'Hours ', el('input', {type: 'number', min: 1, max: 24, step: 1, value: hours, inputmode: 'numeric', oninput: x => {
-              const n = Number(x.target.value), ok = Number.isInteger(n) && n >= 1 && n <= 24, b = d.querySelector('.long'); if (ok) hours = n;
-              b.disabled = !ok; b.textContent = ok ? `Approve for ${many(n, 'hour')}` : 'Choose 1 to 24 hours' }})),
-              el('button', {class: 'b long', onclick: give(true, 'session', true)}, `Approve for ${many(hours, 'hour')}`)),
-            el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(true, 'session')}, 'Approve for the rest of this session'))) : '');
-    }; d.fill();
+    const q = question(d, ses.id, e); d.until = q.until;
+    d.fill = () => { if (again()) return; q.until(); q.draw() }; d.fill();
     return d;
   }
   case 'answer': { answered(ses, e); const d = ses.asks.get(e.id); if (d) d.close(ses.answers.get(e.id)); return null }
@@ -1969,7 +1996,131 @@ function drawDesk() {
   if (!d) { ses.desk?.remove(); ses.desk = null } else { if (!ses.desk) log.append(ses.desk = deskCard()); ses.desk.fill() }
   if (stick) log.scrollTop = log.scrollHeight;
 }
-function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); if (stick) log.scrollTop = log.scrollHeight }
+function redrawAsks() { if (!ses) return; const log = $('log'), stick = log && atEnd(log); ses.asks.forEach(d => d.fill()); ses.cards.forEach(d => d.fill()); showNow(); drawBelow(); if (stick) log.scrollTop = log.scrollHeight }
+// ---- What waits under a coordinator ----
+// What the sessions under a coordinator ask, at every depth, shows in its conversation too, and
+// a person can answer it there for that one time. The server says what waits, and of a private
+// session only that it does. The steps of those sessions are no more here than a sign to ask the
+// server again. An older server does not know the question: then all shows as it always did.
+const leading = () => !!ses && !ses.of && rowOf(ses.id)?.role === 'coordinator';
+// wayTo goes from the session right under the open coordinator to this one.
+const wayTo = id => { const way = []; for (let s = rowOf(id); s && way.length < 20; s = rowOf(s.parent)) { if (s.id === ses.id) return way; way.unshift(s.id) } return null };
+const isBelow = id => !rowOf(id) || !!wayTo(id)?.length;
+const nameBelow = id => { const s = rowOf(id); return s ? called(s) : 'A session' };
+// lookBelow asks for it at most ten times a second. Of answers that pass each other the newest counts.
+function lookBelow() {
+  const mine = ses, b = mine?.below; if (!leading() || b.soon) return;
+  b.soon = setTimeout(async () => {
+    b.soon = 0; if (ses !== mine) return;
+    b.last = performance.now(); const n = ++b.asked;
+    let list = null, gone = false;
+    try { list = (await call('GET', `/api/sessions/${mine.id}/waiting`)).asks || [] } catch (e) { gone = e.status === 404 }
+    if (ses !== mine || n < b.got) return;
+    if (!list && !gone) { if (n === b.asked) setTimeout(() => ses === mine && n === b.asked && online && lookBelow(), 5000); return }
+    b.got = n; b.known = !gone; b.list = list || [];
+    moves(drawBelow);
+  }, Math.max(0, b.last + 100 - performance.now()));
+}
+// A desktop that waits for a person is no question: that is for who sees the screen, so in the thread.
+const desksBelow = () => withThreads([rowOf(ses.id)]).slice(1).filter(deskAsks).map(s => ({session: s.id, way: wayTo(s.id) || [s.id], private: secret(s), desk: true}));
+// moves notes when these buttons went to another place. Right after that a press does nothing:
+// it was meant for what stood there. The conversation and the tray each have a moment of their own:
+// while the coordinator writes its cards can move with each line, and the tray stands still. The tray
+// covers or uncovers what stands there, so that it opens or folds counts for both.
+const movedAt = {log: -1000, tray: -1000};
+const placesBelow = () => ['#log .askq .b', '#tray .b'].map(q => ses?.below.left ? ses.below.open + [...document.querySelectorAll(q)].map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '');
+function moves(f) { const was = placesBelow(); try { return f() } finally { const [log, tray] = placesBelow(), now = performance.now(); if (log !== was[0]) movedAt.log = now; if (tray !== was[1]) movedAt.tray = now } }
+// pressBelow sends an answer. What the server does with it shows: a no longer open question says so.
+async function pressBelow(x, ok, send, where) {
+  if (performance.now() - movedAt[where] < 500 || x.sent || x.over) return;
+  const mine = ses, b = mine.below, at = document.activeElement, off = on => { for (const k of [x.card, x.row]) k?.querySelectorAll('.ops .b').forEach(e => { e.disabled = on }) };
+  x.sent = true; off(true);
+  try { await send(); x.over = {mine: true, ok, at: Date.now()} } catch (e) { x.unused = e.status === 409; note(e.message) }
+  x.sent = false; off(false);
+  if (ses !== mine) return;
+  if (document.activeElement === document.body && at.isConnected) at.focus({preventScroll: true}); // a button that is off loses it
+  if (x.over && ![...b.all.values()].some(y => !y.over)) shutTray(); // the last one
+  moves(drawBelow); lookBelow();
+}
+// overBelow is what became of it, in one line. How it ended elsewhere stands in the thread.
+function overBelow({a, over, unused}) {
+  if (a.private) return ['○ Does not wait any more'];
+  if (a.desk) return ['○ Its desktop does not wait any more'];
+  const e = a.event, at = new Date(over.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}), what = honest(brief(said(e).filter(Boolean).join(': ')));
+  return [over.mine ? over.ok ? '✓ You approved · ' : '✕ You refused · ' : '○ Not open any more · ', ...what, (over.ok && e.tool === 'Desk' ? ', 10 minutes' : '') + ' · ' + at + (unused && !over.mine ? '. Your answer was not used.' : '')];
+}
+// askBox is one of them: whose it is, and under that the question. The same in the conversation and in the tray.
+function askBox(x, cls) {
+  const {a} = x, line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: cls}, line, body), says = el('p', {class: 'sm'});
+  const q = a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send, cls === 'w' ? 'tray' : 'log')});
+  if (!q) body.append(el('b', {}, a.private ? 'Waits for you' : 'Its desktop waits for you'), says, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('s/' + a.session)}, a.private ? 'Open the session' : 'Open the thread')));
+  let named = '', ended = false;
+  d.fill = () => {
+    const way = x.a.way.map(id => [id, a.private && id === a.session ? PRIVATE : nameBelow(id)]), now = JSON.stringify(way);
+    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', el('button', {'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
+    if (x.over) {
+      if (ended) return; ended = true;
+      const at = body.contains(document.activeElement); if (x.row === d) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
+      d.classList.add('over'); body.replaceChildren(el('p', {class: 'dim sm'}, ...overBelow(x))); if (at) line.querySelector('button')?.focus({preventScroll: true});
+    } else if (q) { q.until(); q.draw() } else says.textContent = a.private ? 'What it asks shows only in the session itself.' : deskSays(a.session);
+  };
+  return d;
+}
+const inBox = (e, box) => { if (!e?.isConnected || !e.checkVisibility()) return false; const r = e.getBoundingClientRect(), b = box.getBoundingClientRect(); return r.bottom > b.top + 1 && r.top < b.bottom - 1 };
+// seenBelow are the threads of which a question is in sight.
+const seenBelow = () => [...ses.below.all.values()].filter(x => !x.over && !x.a.private && !x.a.desk && (inBox(x.card.lastChild, $('log')) || inBox(x.row, ses.below.tray))).map(x => x.a.session);
+const writes = () => { const e = document.activeElement; return !!e?.matches('textarea, input') && (!!e.value || Date.now() - did < QUIET) };
+// endWriting puts what the coordinator is writing back at the end, once that is a step.
+function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq');) e.after(ses.partial) }
+// drawBelow gives each its card, at the end of the conversation at the moment that it comes, and
+// draws the tray and its bar. The page only goes along if somebody was at the end, does not type
+// and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
+function drawBelow() {
+  const b = ses?.below, log = $('log'); if (!b?.bar) return;
+  if (!leading() || !b.known) { for (const x of b.all.values()) { x.card.remove(); x.row?.remove() } b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
+  const now = new Map([...b.list, ...desksBelow()].map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
+  const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b')].some(e => inBox(e, log)) && !b.open;
+  const top = e => e.getBoundingClientRect().top, seen = [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
+  for (const [key, a] of now) {
+    let x = b.all.get(key);
+    if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { x.card.remove(); x.row?.remove(); x = null; b.all.delete(key) } // it waits again
+    if (x) { x.a = a; continue }
+    b.all.set(key, x = {a}); x.card = askBox(x, 'askq'); fresh.push(x);
+  }
+  for (const [key, x] of b.all) if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+  const all = [...b.all.values()], open = all.filter(x => !x.over); b.left = open.length;
+  if (ses.last) for (const x of open) if (!x.card.isConnected) {
+    let at = ses.partial; if (!ses.text) { at.before(x.card); continue }
+    while (at.nextElementSibling?.matches('.askq')) at = at.nextElementSibling;
+    at.after(x.card); // under what is being written, so that this stays in its place
+  }
+  if (b.open) {
+    if (b.tray.firstChild && open.some(x => !x.row)) b.tray.style.maxHeight = b.tray.offsetHeight + 'px'; // more comes under it, and the rest stays
+    for (const x of open) if (!x.row) b.tray.append(x.row = askBox(x, 'w'));
+  }
+  for (const x of all) { x.card.fill(); x.row?.fill() }
+  const says = [b.left ? `${b.left} ${b.left === 1 ? 'waits' : 'wait'} for you` : 'Nothing waits any more', [...new Set(open.map(x => x.a.private ? PRIVATE : nameBelow(x.a.session)))].join(', '), b.open ? 'Fold' : 'Answer'];
+  if (b.said !== says.join('\n')) { b.said = says.join('\n'); b.bar.replaceChildren(el('b', {}, says[0]), el('span', {}, says[1]), el('i', {}, says[2])) }
+  b.bar.setAttribute('aria-expanded', String(b.open)); b.bar.hidden = !b.left && !b.open; b.tray.hidden = !b.open;
+  const x = fresh.at(-1); if (x && b.began) b.heard.textContent = `${x.a.private ? PRIVATE : nameBelow(x.a.session)} asks you: ${x.card.querySelector('.asked b')?.textContent}`;
+  b.began = true; showNow();
+  if (fresh.length && follows) log.scrollTop = log.scrollHeight; else if (seen?.isConnected) log.scrollTop += top(seen) - from;
+  ses.reads();
+}
+// The tray holds all that waits, above the message box, wherever a person is in the conversation.
+function shutTray() {
+  const b = ses?.below; if (!b?.open) return false;
+  const inside = b.tray.contains(document.activeElement);
+  b.open = false; for (const x of b.all.values()) { x.row?.remove(); x.row = null } b.tray.style.maxHeight = '';
+  moves(drawBelow); if (inside) (b.bar.hidden ? ses.now : b.bar).focus({preventScroll: true});
+  return true;
+}
+function barBelow() {
+  const b = ses.below;
+  b.heard = el('div', {id: 'heard', role: 'status'}); b.tray = el('div', {id: 'tray', role: 'region', 'aria-label': 'Waits for you', hidden: true});
+  b.bar = el('button', {class: 'now asks below', hidden: true, 'aria-controls': 'tray', 'aria-expanded': 'false', onclick: () => { if (!shutTray()) { b.open = true; moves(drawBelow) } }});
+  return b;
+}
 // ---- Focus ----
 // Focus folds the work between what you say and the answer: the steps, and the
 // short remarks between them. The last remark stays, and so does a longer text.
@@ -2021,7 +2172,7 @@ function tidy() {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .file, .given')) said = false;
+    else if (!e.matches('.a, .ask, .askq, .file, .given')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   const [last, now] = lately(all);
@@ -2049,7 +2200,7 @@ function showNow() {
   const waits = ROLES[s.role] && s.state === 'idle' ? out(s) : [], held = reportsWait(s);
   // A question goes first, of any session below this one, however deep.
   const asks = ROLES[s.role] && s.state === 'idle' && withThreads([s]).slice(1).find(x => x.state === 'asking' || deskAsks(x));
-  let kind = '', head = 'Ready', text = 'Your turn', from = 0, time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
+  let kind = '', head = 'Ready', text = 'Your turn', from = 0, rests = s.state === 'idle', time = s.updated ? ago(s.updated).replace(/^\d+\S*$/, '$& ago') : '';
   if (s.state === 'asking') { const n = [...ses.asks.values()].filter(d => d.matches('.ask')); kind = 'asks'; head = 'Waits for you'; text = n.at(-1)?.querySelector('b')?.textContent || 'A question'; time = '' }
   else if (s.parked) { kind = 'waits'; head = 'Paused for an update'; text = c.online ? 'Goes on by itself' : `Goes on when ${c.name} is back`; time = '' }
   else if (s.state === 'running' && c.online && ['paused', 'stuck', 'review', 'taken'].includes(deskOf(s.id)?.state)) { kind = 'asks'; head = 'Waits for you'; text = ses.desk?.querySelector('b').textContent || ''; time = '' }
@@ -2073,9 +2224,9 @@ function showNow() {
     // Of one session the bar says what that does, of more which they are.
     const [one, ...more] = waits;
     kind = 'waits'; head = `Waits for ${many(waits.length || 1, 'session')}`; time = '';
-    if (asks) text = 'Asks you: ' + asks.title;
-    else if (more.length) text = waits.sort((a, b) => b.updated - a.updated).map(x => x.title).join(', ');
-    else if (one.state === 'idle') text = one.title;
+    if (asks) text = 'Asks you: ' + called(asks);
+    else if (more.length) text = waits.sort((a, b) => b.updated - a.updated).map(called).join(', ');
+    else if (one.state === 'idle' || secret(one)) text = called(one);
     else { [text, from] = nowOf(one); text ||= one.title; if (inTurn(one)) time = lasted(Date.now() - one.now.since) }
   } else if (s.state === 'running') { // from an older server
     let does; for (const e of kids.reverse()) { if (e.matches('.u, .end, .halt')) break; if (e.says && e.ok === undefined) { does = e.says.filter(Boolean).join(': '); break } }
@@ -2083,6 +2234,9 @@ function showNow() {
     time = ses.began?.at ? took(Math.max(0, Date.now() - ses.began.at)) : '';
   } else if (s.state === 'failed') { kind = 'wrong'; head = 'Stopped'; text = s.undone ? 'Send it again, or write what to do' : 'Something went wrong. Write again to go on'; if (s.undone?.some(u => !u.sent)) { head = 'Not sent'; text = 'Send it again, or change it first' } if (s.undone?.every(u => u.by)) kind = 'waits'; if (s.cut) { head = 'Cut off'; text = c.online ? 'Press Go on, or write what to do' : `Can go on when ${c.name} is back` } }
   else if (s.state === 'idle' && s.undone) [kind, head, text] = ['waits', ...s.undone.some(u => !u.sent) ? ['Not sent', 'Send it again, or change it first'] : ['Stopped', 'Send it again, or write what to do']];
+  // What waits under it has a bar of its own. That one takes the place of this one if it only says
+  // that nothing goes on here.
+  rests &&= !kind || /^Waits (for \d+ sessions?|to merge)$/.test(head); b.hidden = rests && !!ses.below.left;
   const now = [kind, head, text].join('\n');
   if (b.said !== now) { b.said = now; b.className = 'now ' + kind; b.replaceChildren(el('b', {}, head), el('span', {}, text), el('time', {class: 'dur', title: 'This step'}), el('time', {title: kind === 'busy' ? 'The whole turn' : ''})) }
   b.children[2].textContent = from ? took(Math.max(0, Date.now() - from)) : ''; b.lastChild.textContent = time;
@@ -2124,6 +2278,7 @@ function add(events) {
     ses.last = e.seq;
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
+    endWriting();
   }
   drawUndone(); tidy();
   if (stick) log.scrollTop = log.scrollHeight;
@@ -2133,7 +2288,7 @@ function partial(text) { const began = !ses.text !== !text; ses.text = text; wri
 function paint() {
   if (!ses || ses.painting) return;
   const mine = ses; ses.painting = true;
-  requestAnimationFrame(() => { mine.painting = false; if (ses !== mine) return; const log = $('log'), stick = atEnd(log); partial(ses.text); if (stick) log.scrollTop = log.scrollHeight });
+  requestAnimationFrame(() => { mine.painting = false; if (ses !== mine) return; const log = $('log'), stick = atEnd(log); moves(() => { partial(ses.text); if (stick) log.scrollTop = log.scrollHeight }) });
 }
 async function older() {
   const mine = ses;
@@ -2194,9 +2349,9 @@ function openLog(id, of = '') {
   // height from before, and not at all until there is one. So does who leaves just then.
   let end = true, high = 0;
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
-  new ResizeObserver(() => { high = log.clientHeight; if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -2277,11 +2432,11 @@ async function openSession(id, back, from) {
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});
   const showFit = ses.showFit = () => { const f = fit(row(), who.now(), input.value); fits.textContent = f?.text || ''; fits.className = 'fits sm' + (f?.stop ? ' bad' : ' dim'); fits.hidden = !f };
   // A tap goes to the question, to the card of a wait, or to the end.
-  ses.held = el('div', {class: 'awaynote', role: 'note', hidden: true});
+  ses.held = el('div', {class: 'awaynote', role: 'note', hidden: true}); const {heard, tray, bar} = barBelow();
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
-  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
+  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, heard, tray, bar, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
   grow(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -2391,7 +2546,7 @@ function drawHead() {
       el('button', {class: 'i', 'aria-label': 'Diagnostics, archive or delete', title: 'Diagnostics, archive or delete', 'aria-haspopup': 'dialog', onclick: () => putAway(s.id)}, '⋯')),
     leadTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + (s.apart ? nameOf(c) : c.name)), el('span', {}, whereOf(s)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), tasks(s), deskBar(s), unheard(s)]);
-  drawDesk(); showNow(); fill(); // what waits on the desktop is known only now
+  drawDesk(); drawBelow(); showNow(); fill(); // what waits on the desktop is known only now
 }
 // bareNote says why a session without a folder cannot go on, and what to do.
 function bareNote(s) {
@@ -4221,7 +4376,7 @@ function drawPage(at) {
 addEventListener('keydown', e => { if (e.key === 'Escape' && deskFull()) { e.preventDefault(); fullDesk(false) } });
 addEventListener('keydown', e => { if (e.key === 'Escape' && shown && !document.querySelector('dialog[open]')) { e.preventDefault(); leavePage() } });
 // Escape goes back to who started this session, if nothing else is open to leave.
-addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && (ses?.gauge?.shut() || goUp())) e.preventDefault() });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && view?.startsWith('s/') && !deskFull() && !shown && !document.querySelector('dialog[open]') && !e.target.closest?.('select') && (ses?.gauge?.shut() || shutTray() || goUp())) e.preventDefault() });
 // A page can say this too without a key. All it does is close that page.
 addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
 document.addEventListener('fullscreenchange', () => {
@@ -4801,12 +4956,15 @@ function needs(rows, all) {
 // atHand says whether somebody is at this page now.
 const atHand = () => document.hasFocus() && did > began && Date.now() - did < 60000;
 // stay tells the server that somebody does something in a session of which a question
-// would be left out in time, at most once a minute. That moves the time, and nothing else.
+// would be left out in time, or with its question in sight here, at most once a minute. That moves the time, and nothing else.
 const told = new Map; // when, of each session
 function stay() {
-  const id = ses?.id, now = Date.now(), last = told.get(id) || 0;
-  if (!id || !Object.keys(rowOf(id)?.until || {}).length || !atHand() || did <= last || now - last < 60000) return;
-  told.set(id, now); call('POST', `/api/sessions/${id}/here`).catch(() => {});
+  if (!ses || !atHand()) return;
+  for (const id of new Set([ses.id, ...seenBelow()])) {
+    const now = Date.now(), last = told.get(id) || 0;
+    if (!Object.keys(rowOf(id)?.until || {}).length || did <= last || now - last < 60000) continue;
+    told.set(id, now); call('POST', `/api/sessions/${id}/here`).catch(() => {});
+  }
 }
 function soundCard() {
   const now = sound(), set = more => { keep('sound', {...sound(), ...more}); allow(); soundIs() };
@@ -4948,7 +5106,7 @@ const on = {
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
     keep('kept', ids.filter(known)); sweepWays();
     drawUpdate();
-    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks() }
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); lookBelow() }
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);
@@ -4966,9 +5124,9 @@ const on = {
     if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
     if (was?.state !== m.desk.state) redrawAsks();
   },
-  steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events) },
+  steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (leading() && m.events.some(e => /^(ask|answer|done|stopped)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
-  partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); if (!ses.of) partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk() } }, // it comes after all steps
+  partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); if (!ses.of) partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk(); endWriting(); lookBelow() } }, // it comes after all steps, with each new connection
   memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again() },
   tick() {},
 };
@@ -4979,7 +5137,7 @@ function parser() {
     for (const p of parts) {
       const m = /^event: (\w+)\ndata: (.*)$/s.exec(p);
       // What cannot be drawn is no lost connection: a new one brings the same again.
-      if (m && on[m[1]]) try { on[m[1]](JSON.parse(m[2])) } catch (e) { reportError(e) }
+      if (m && on[m[1]]) try { moves(() => on[m[1]](JSON.parse(m[2]))) } catch (e) { reportError(e) }
     }
   };
 }
@@ -5088,7 +5246,7 @@ function using() {
     || ![...document.querySelectorAll('.cmp textarea')].every(kept) || !!ses?.who?.touched;
 }
 function calm() {
-  return (document.hidden || Date.now() - did > QUIET) && !using() && calls === 0 && !document.querySelector('dialog[open], #log .ask') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());
+  return (document.hidden || Date.now() - did > QUIET) && !using() && calls === 0 && !document.querySelector('dialog[open], #log .ask, #log .askq:not(.over)') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());
 }
 // showNewer says that a newer page waits for what somebody has here, and what is lost by not waiting.
 function showNewer() {
