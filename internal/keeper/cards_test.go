@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	show "github.com/leonx03/workmate/internal/keeper/cards"
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
 )
@@ -1044,5 +1045,32 @@ func TestWhatTheCardOfAnthropicSays(t *testing.T) {
 	var f cardFile
 	if err := json.Unmarshal(b, &f); err != nil || !strings.Contains(f.Manager, "Admin API") || strings.Contains(f.Manager, "only a person") {
 		t.Errorf("%q, %v", f.Manager, err)
+	}
+}
+
+// What a person sees of a service before they say yes is what the keeper reads.
+func TestWhatIsShownOfACard(t *testing.T) {
+	shown := show.Services()
+	if len(shown) != len(cards) || len(shown) < 3 {
+		t.Fatalf("%d of %d cards are shown", len(shown), len(cards))
+	}
+	for _, s := range shown {
+		b, _ := cardFiles.ReadFile("cards/" + s.Card + ".json")
+		var f cardFile
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Fatal(err)
+		}
+		paths := map[string]string{"try": f.Try.Path}
+		if !f.Hand {
+			paths = map[string]string{"list": f.List.Path, "rights": f.Rights.Path, "make": f.Make.Path, "try": f.Try.Path, "revoke": f.Revoke.Path}
+		}
+		if s.Site != cards[s.Card].Site || s.Hand != cards[s.Card].Hand || s.Name != f.Name || s.Manager == "" || len(s.Cannot) == 0 || len(s.Requests) != len(paths) {
+			t.Errorf("%+v", s)
+		}
+		for _, q := range s.Requests {
+			if paths[q.Does] != q.Path {
+				t.Errorf("%s: %+v, want %q", s.Card, q, paths[q.Does])
+			}
+		}
 	}
 }

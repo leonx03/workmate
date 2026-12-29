@@ -60,6 +60,7 @@ type Server struct {
 
 	arrivals *arrivals
 	updates  *updates
+	keys     keyBook
 	nobody   nobodies
 	limits   limits
 	mux      *http.ServeMux
@@ -95,6 +96,8 @@ type watcher struct {
 	stop chan struct{} // closed when it cannot keep up or may no longer look
 	once sync.Once
 	id   string
+
+	approves bool // when it opened
 }
 
 func (w *watcher) close() { w.once.Do(func() { close(w.stop) }) }
@@ -286,6 +289,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/left", s.computer(s.leftOver))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(s.ping))
+	s.mux.HandleFunc("GET /api/keychanges", s.viewer(s.readKeys))
+	s.mux.HandleFunc("POST /api/keychanges", s.viewer(s.keyWord))
+	s.mux.HandleFunc("POST /api/app/keychanges", s.computer(s.appKeys))
+	s.mux.HandleFunc("POST /api/app/keychanges/tell", s.computer(s.tellKey))
 }
 
 // Commit is set at a build that does not see the repository, such as that of the
@@ -533,7 +540,7 @@ func stream(w http.ResponseWriter) func([]byte) bool {
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
-	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id}
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove}
 	s.mu.Lock()
 	s.watchers[me] = true
 	s.mu.Unlock()
@@ -1478,6 +1485,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if mine {
 			s.keepSeen(c.id)
 			s.deskOff(c.id)
+			s.forgetKeys(c.id)
 			s.pushState()
 		}
 	}()

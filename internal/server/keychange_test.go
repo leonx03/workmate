@@ -1,0 +1,324 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/keeper/talk"
+	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Made up. No name of a key may be anywhere but at a device that may approve.
+const keyName = "shop-made-up-name"
+
+type keyNet struct {
+	*net
+	pc, boss string
+	commands *bufio.Reader
+	cut      func()
+}
+
+// newKeyNet has a computer with a coordinator, a phone, and a browser on that computer.
+func newKeyNet(t *testing.T, open bool) *keyNet {
+	t.Helper()
+	if open {
+		wire.OpenKeyChanges(t)
+	}
+	n, pc := supervisorNet(t)
+	n.join("browser", "")
+	hello := n.srv.linkOf(pc).hello
+	hello.Keys = open
+	k := &keyNet{net: n, pc: pc}
+	k.commands, k.cut = n.connect("pc", "key", hello)
+	k.boss = n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	command(t, k.commands) // its first message
+	return k
+}
+
+func oldKeyOf() *talk.Key {
+	return &talk.Key{Number: "k1", Name: keyName, Made: "2026-01-02", Used: "2026-12-01"}
+}
+
+func (k *keyNet) change(state string) wire.KeyChange {
+	c := wire.KeyChange{ID: "one", N: 3, State: state, Session: k.boss, Since: 5, Card: "cloudflare", Vault: "Example keys"}
+	switch state {
+	case wire.KeyWaits:
+		c.Ask, c.Why, c.Keys = laid.WhichKey, talk.WhichKey, []talk.Key{*oldKeyOf()}
+	case wire.KeyRevokes:
+		c.Old = oldKeyOf()
+	}
+	return c
+}
+
+func (k *keyNet) tellAll(list ...wire.KeyChange) {
+	k.t.Helper()
+	if code := k.do("pc", "key", "POST", "/api/app/keychanges", wire.KeyState{Changes: list, Vaults: []wire.KeyVault{{ID: "v", Name: "Example keys"}}}); code != 204 {
+		k.t.Fatal(code)
+	}
+}
+
+func (k *keyNet) said(peer, key, method, path string, body any) (int, string) {
+	k.t.Helper()
+	resp := k.request(k.t.Context(), peer, key, method, path, body)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestTheDoorOfKeyChangesIsShut(t *testing.T) {
+	k := newKeyNet(t, false)
+	if wire.KeyChanges || wire.KeyChangesOpen() {
+		t.Fatal("the door is open: take this test away with the page")
+	}
+	for _, x := range []struct {
+		peer, key, method, path string
+		body                    any
+	}{
+		{"phone", "", "GET", "/api/keychanges", nil},
+		{"phone", "", "POST", "/api/keychanges", wire.KeyWord{Computer: k.pc, Do: wire.KeyStart}},
+		{"pc", "key", "POST", "/api/app/keychanges", wire.KeyState{}},
+		{"pc", "key", "POST", "/api/app/keychanges/tell", wire.KeyTell{ID: "x", Session: k.boss, End: laid.Revoked}},
+	} {
+		if code, text := k.said(x.peer, x.key, x.method, x.path, x.body); code != 403 || !strings.Contains(text, errKeysShut.Error()) {
+			t.Errorf("%s %s: %d %s", x.method, x.path, code, text)
+		}
+	}
+	for _, do := range []string{wire.AskKey, wire.HintKey, wire.StopKey} {
+		if _, err := k.ask(wire.SupervisorAsk{Session: k.boss, Do: do, Text: "the key of the shop"}); err != errNoSuch.Error() { // as an older server
+			t.Errorf("%s: %q", do, err)
+		}
+	}
+}
+
+// What opens the door for a test is in no program.
+func TestOnlyTestsOpenTheDoor(t *testing.T) {
+	opens, looked := regexp.MustCompile(`OpenKeyChanges|keyChangesInTest`), 0
+	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name := d.Name(); d.IsDir() && path != "../.." && (strings.HasPrefix(name, ".") || name == "node_modules") {
+			return filepath.SkipDir
+		}
+		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		looked++
+		b, err := os.ReadFile(path)
+		if opens.Match(b) && filepath.ToSlash(path) != "../../internal/wire/wire.go" {
+			t.Errorf("%s opens it", path)
+		}
+		return err
+	})
+	if err != nil || looked < 50 {
+		t.Errorf("%d files, %v", looked, err)
+	}
+}
+
+func TestWhoSeesAKeyChange(t *testing.T) {
+	k := newKeyNet(t, true)
+	streams := map[string]*strings.Builder{}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{}, 2)
+	for _, peer := range []string{"phone", "browser"} {
+		resp := k.request(ctx, peer, "", "GET", "/api/live", nil)
+		b := &strings.Builder{}
+		streams[peer] = b
+		go func() { io.Copy(b, resp.Body); resp.Body.Close(); done <- struct{}{} }()
+	}
+	k.until("both look", func() bool { k.srv.mu.Lock(); defer k.srv.mu.Unlock(); return len(k.srv.watchers) == 2 })
+	k.tellAll(k.change(wire.KeyRevokes))
+	if code, text := k.said("phone", "", "GET", "/api/keychanges", nil); code != 200 || !strings.Contains(text, keyName) || !strings.Contains(text, k.pc) {
+		t.Errorf("a phone: %d %s", code, text)
+	}
+	for _, x := range [][2]string{{"browser", ""}, {"pc", "key"}} { // a browser beside agents, and that computer itself
+		if code, text := k.said(x[0], x[1], "GET", "/api/keychanges", nil); code != 403 || strings.Contains(text, keyName) {
+			t.Errorf("%s: %d %s", x[0], code, text)
+		}
+	}
+	if n := k.srv.allWithNeeds()[0].Need; n == nil || n.Kind != wire.NeedKey {
+		t.Errorf("the thread that asked needs %+v", n)
+	}
+	resp := k.request(t.Context(), "browser", "", "GET", "/api/diagnostics", nil)
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if n := resp.Header.Get("X-Workmate-Key-Changes"); n != "1" || strings.Contains(string(b), keyName) || strings.Contains(string(b), "cloudflare") {
+		t.Errorf("the diagnostics have %q and %s", n, b)
+	}
+	look, _ := k.ask(wire.SupervisorAsk{Session: k.boss, Do: "look"})
+	k.tellAll()
+	if n := k.srv.allWithNeeds()[0].Need; n != nil && n.Kind == wire.NeedKey {
+		t.Error("after its end the thread still needs somebody")
+	}
+
+	// The names go with the computer, and the server never wrote them down.
+	k.tellAll(k.change(wire.KeyRevokes))
+	k.cut()
+	k.until("the names are gone", func() bool {
+		_, text := k.said("phone", "", "GET", "/api/keychanges", nil)
+		return !strings.Contains(text, keyName)
+	})
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	<-done
+	if !strings.Contains(streams["phone"].String(), "event: keys\n") || strings.Contains(streams["browser"].String(), "event: keys\n") {
+		t.Error("the news is for the devices that may approve, and only for those")
+	}
+	for what, text := range map[string]string{"the stream of a phone": streams["phone"].String(), "the stream of a browser": streams["browser"].String(), "what the thread sees": look.Text} {
+		if strings.Contains(text, keyName) {
+			t.Errorf("the name of a key is in %s", what)
+		}
+	}
+	for path, text := range all(t, k.srv.opt.Dir) {
+		if strings.Contains(text, keyName) || strings.Contains(text, "Example keys") {
+			t.Errorf("%s has a name", path)
+		}
+	}
+}
+
+func TestTheWordOfAPerson(t *testing.T) {
+	k := newKeyNet(t, true)
+	k.tellAll(k.change(wire.KeyRevokes))
+	yes := func(change ...func(map[string]any)) map[string]any {
+		b, _ := json.Marshal(wire.KeyWord{ID: "one", N: 3, Computer: k.pc, Do: wire.KeyRevoke, Yes: oldKeyOf()})
+		q := map[string]any{}
+		json.Unmarshal(b, &q)
+		for _, f := range change {
+			f(q)
+		}
+		return q
+	}
+	set := func(name string, to any) func(map[string]any) { return func(q map[string]any) { q[name] = to } }
+	other := oldKeyOf()
+	other.Number = "k2"
+	renamed := oldKeyOf()
+	renamed.Name = "another"
+	for _, x := range []struct {
+		what, peer, key string
+		body            map[string]any
+		code            int
+	}{
+		{"a browser beside agents", "browser", "", yes(), 403},
+		{"a computer with agents", "pc", "key", yes(), 403},
+		{"without the key", "phone", "", yes(set("yes", nil)), 409},
+		{"another key", "phone", "", yes(set("yes", other)), 409},
+		{"a key with another name", "phone", "", yes(set("yes", renamed)), 409},
+		{"an older view", "phone", "", yes(set("n", 2)), 409},
+		{"another key change", "phone", "", yes(set("id", "two")), 409},
+		{"another computer", "phone", "", yes(set("computer", "x")), 409},
+		{"something else", "phone", "", yes(set("do", "show")), 400},
+		{"a password", "phone", "", yes(set("password", "made-up-word")), 400},
+		{"a key", "phone", "", yes(set("manager", "made-up-key")), 400},
+	} {
+		if code, text := k.said(x.peer, x.key, "POST", "/api/keychanges", x.body); code != x.code || strings.Contains(text, "made-up-") {
+			t.Errorf("%s: %d %s, want %d", x.what, code, text, x.code)
+		}
+	}
+	if code, text := k.said("phone", "", "POST", "/api/keychanges", yes()); code != http.StatusAccepted {
+		t.Fatalf("%d %s", code, text)
+	}
+	// It is the first command that came: none of the others got through.
+	if c := command(t, k.commands); c.Type != wire.ChangeKey || c.Key == nil || c.Key.Do != wire.KeyRevoke || *c.Key.Yes != *oldKeyOf() {
+		t.Errorf("%+v", c)
+	}
+	k.tellAll(k.change(wire.KeyWaits))
+	if code, _ := k.said("phone", "", "POST", "/api/keychanges", yes()); code != 409 {
+		t.Errorf("revoking while something else is asked: %d", code)
+	}
+}
+
+func TestAnOlderAppGetsNoKeyChange(t *testing.T) {
+	k := newKeyNet(t, true)
+	hello := k.srv.linkOf(k.pc).hello
+	hello.Keys = false
+	k.connect("pc", "key", hello)
+	k.until("the older app is linked", func() bool { l := k.srv.linkOf(k.pc); return l != nil && !l.hello.Keys })
+	if code, text := k.said("phone", "", "POST", "/api/keychanges", wire.KeyWord{Computer: k.pc, Do: wire.KeyStart}); code != 409 || !strings.Contains(text, "older") {
+		t.Errorf("%d %s", code, text)
+	}
+}
+
+func TestWhatAThreadHearsOfAKeyChange(t *testing.T) {
+	k := newKeyNet(t, true)
+	k.finish(k.boss, "I wait")
+	tell := func(want int, q wire.KeyTell) {
+		t.Helper()
+		q.ID = "one"
+		if q.Session == "" {
+			q.Session = k.boss
+		}
+		was := k.session(k.boss).Last
+		code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", q)
+		if code != want {
+			t.Errorf("%+v: %d %s, want %d", q, code, text, want)
+		}
+		if came := k.session(k.boss).Last > was; came && code != 204 {
+			t.Errorf("%+v: it was refused, and the thread has it", q)
+		}
+	}
+	heard := func() string {
+		t.Helper()
+		ev := k.last(k.boss)
+		if ev.Kind != wire.User || ev.By != "Workmate" {
+			t.Errorf("%+v", ev)
+		}
+		return ev.Text
+	}
+	tell(204, wire.KeyTell{End: laid.AtWork})
+	if s := heard(); !strings.HasSuffix(s, "\n"+laid.AtWork.String()) {
+		t.Errorf("%q", s)
+	}
+	last := k.session(k.boss).Last
+	tell(204, wire.KeyTell{End: laid.AtWork}) // the answer got lost
+	if k.session(k.boss).Last != last {
+		t.Error("it heard the same twice")
+	}
+	tell(400, wire.KeyTell{N: 1, Ask: laid.NoVault}) // only for a person
+	tell(400, wire.KeyTell{N: 1, Ask: 99})
+	tell(400, wire.KeyTell{End: 99})
+	tell(410, wire.KeyTell{N: 2, Ask: laid.WhichKey})
+	tell(204, wire.KeyTell{N: 1, Ask: laid.WhichKey})
+	if s := heard(); !strings.Contains(s, laid.WhichKey.String()) {
+		t.Errorf("%q", s)
+	}
+	tell(204, wire.KeyTell{N: 2, Ask: laid.NewKeyFails})
+	tell(410, wire.KeyTell{N: 3, Ask: laid.WhichKey})
+	tell(410, wire.KeyTell{Session: "nobody", End: laid.Revoked})
+	tell(204, wire.KeyTell{End: laid.Revoked})
+	if s := heard(); !strings.HasSuffix(s, "\n"+laid.Revoked.String()) {
+		t.Errorf("%q", s)
+	}
+	last = k.session(k.boss).Last
+	tell(204, wire.KeyTell{End: laid.StillWorks}) // counts as told, and is not
+	tell(410, wire.KeyTell{End: laid.AtWork, Session: k.begin(k.pc, "/w", "c", "big", "")})
+	if k.session(k.boss).Last != last {
+		t.Error("it heard more than one end")
+	}
+}
+
+func TestWhatAThreadCanAsk(t *testing.T) {
+	k := newKeyNet(t, true)
+	for _, do := range []string{wire.AskKey, wire.HintKey} {
+		for text, good := range map[string]bool{"the key of the shop": true, strings.Repeat("é", wire.MostHint): true, strings.Repeat("e", wire.MostHint+1): false, " \n": false} {
+			if _, err := k.ask(wire.SupervisorAsk{Session: k.boss, Do: do, Text: text}); (err == "") != good {
+				t.Errorf("%s with %d bytes: %q", do, len(text), err)
+			}
+		}
+	}
+	plain := k.begin(k.pc, "/w", "c", "big", "")
+	if _, err := k.ask(wire.SupervisorAsk{Session: plain, Do: wire.AskKey, Text: "a key"}); err == "" {
+		t.Error("a session that leads no others asked for one")
+	}
+}
