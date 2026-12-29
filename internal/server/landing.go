@@ -297,6 +297,11 @@ func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
 		if ev.From == me.ID && len(have) > 0 { // without a session it would pass for one of a person
 			ev.From = have[0].ID
 		}
+		for _, y := range have {
+			if y.ID != me.ID && !slices.Contains(ev.Threads, y.ID) {
+				ev.Threads = append(ev.Threads, y.ID)
+			}
+		}
 		how, why := " was merged", x.Why
 		if x.Unsure {
 			how = " may have been merged or not; look at GitHub before you do anything with it"
