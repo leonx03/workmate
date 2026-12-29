@@ -209,7 +209,9 @@ func TestAnotherComputerHearsNothingOfAPrivateThread(t *testing.T) {
 
 	// One that is damaged says of no computer that it is there, and its ID is enough to delete it.
 	id = n.private(pc)
-	n.reads(func(dir string) { must(os.WriteFile(key(dir), []byte("zebra"), 0o600)) })
+	n.reads(func(dir string) {
+		must(os.WriteFile(filepath.Join(dir, "threads", id.String()), []byte("zebra"), 0o600))
+	})
 	if code, _ := n.tells("other", "key2", "steps", saidThere(id.String(), 1)); code != http.StatusNotFound {
 		t.Errorf("a step for one that is damaged: %d", code)
 	}
@@ -217,6 +219,128 @@ func TestAnotherComputerHearsNothingOfAPrivateThread(t *testing.T) {
 		t.Errorf("one that is damaged is not deleted: %s", got)
 	}
 	same("after it was damaged and deleted")
+}
+
+// A key that is away can come back, so nothing is deleted for it, and what its own computer asked is
+// done after that. Nobody waits for it.
+func TestAPrivateThreadWhoseKeyIsAway(t *testing.T) {
+	n, pc, id, _ := privateNet(t)
+	other := n.join("other", "key2")
+	n.connect("other", "key2", withPrivates)
+	n.tells("pc", "key", "steps", saidThere(id.String(), 1))
+	aside := t.TempDir()
+	moves := func(id store.PrivateID, back bool) { // and then the server starts
+		t.Helper()
+		n.reads(func(dir string) {
+			for _, name := range []string{id.String(), id.String() + ".now"} {
+				from, to := filepath.Join(dir, privateKeys, name), filepath.Join(aside, name)
+				if back {
+					from, to = to, from
+				}
+				if err := os.Rename(from, to); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		n.srv.endRemoved()
+		n.until("it looked", func() bool {
+			n.srv.privates.mu.Lock()
+			defer n.srv.privates.mu.Unlock()
+			return !n.srv.privates.clearing // also if the key stays away for good
+		})
+	}
+	over := func(peer, key string, id store.PrivateID, want string) {
+		t.Helper()
+		if _, got := n.tells(peer, key, "over", wire.PrivateOver{Thread: id.String()}); got != want {
+			t.Errorf("%s ends it, and hears %s", peer, got)
+		}
+	}
+	never, _ := store.ReadPrivateID(store.NewID())
+	const later = `{"done":false,"later":true}`
+
+	moves(id, false)
+	if code, _ := n.tells("pc", "key", "steps", saidThere(id.String(), 2)); code != http.StatusNotFound {
+		t.Errorf("a step: %d", code)
+	}
+	over("other", "key2", id, later)
+	over("other", "key2", never, later)
+	if len(n.srv.privates.book.Of()) != 1 {
+		t.Error("the book has a thread that was never there")
+	}
+	if _, got := n.tells("other", "key2", "here", wire.PrivateHere{Threads: []string{id.String()}}); got != `{"threads":[]}` {
+		t.Errorf("which are over: %s", got)
+	}
+	x := n.private(pc) // the others go on
+	if code, _ := n.tells("pc", "key", "steps", saidThere(x.String(), 1)); code != http.StatusNoContent {
+		t.Errorf("a step for another thread: %d", code)
+	}
+	over("pc", "key", x, `{"done":true}`)
+	n.tells("pc", "key", "over", wire.PrivateOver{Thread: x.String(), Last: true})
+
+	moves(id, true)
+	if len(n.srv.privates.book.Of()) != 0 {
+		t.Error("another computer ended it, or that it asked is still written down")
+	}
+	if code, _ := n.tells("pc", "key", "steps", saidThere(id.String(), 2)); code != http.StatusNoContent || len(n.privateSteps(id)) != 2 {
+		t.Errorf("a step once the key is back: %d", code)
+	}
+	over("other", "key2", never, "there is no such thread")
+
+	// Its own computer ends it, also after another one asked that.
+	moves(id, false)
+	over("other", "key2", id, later)
+	over("pc", "key", id, later)
+	over("pc", "key", id, later)
+	over("other", "key2", id, later) // that takes nothing away
+	if n.srv.Empty() {
+		t.Error("it is deleted, and nobody knows whose it is")
+	}
+	moves(id, true)
+	n.until("it goes once the key is back", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+	over("pc", "key", id, `{"done":true}`)
+
+	// It can turn out to be damaged: then that its computer asked is enough.
+	id = n.private(pc)
+	moves(id, false)
+	over("pc", "key", id, later)
+	if err := os.WriteFile(filepath.Join(n.srv.privates.dir, "threads", id.String()), []byte("zebra"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	moves(id, true)
+	n.until("the damaged one goes", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+
+	// A person removes the computer, and lets it in again before the key is back.
+	id = n.private(pc)
+	others := n.private(other)
+	moves(id, false)
+	moves(others, false)
+	if err := n.srv.Remove(pc); err != nil {
+		t.Fatal(err)
+	}
+	n.until("it is written down", func() bool { return len(n.srv.privates.book.Of(privateAsked)) == 2 })
+	if again := n.join("pc", "key"); again != pc {
+		t.Fatal("it got another ID")
+	}
+	n.connect("pc", "key", withPrivates)
+	moves(id, true)
+	moves(others, true)
+	n.until("it goes with its computer", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+	if n.srv.privates.book.Is(others) != "" {
+		t.Error("the one of another computer went too")
+	}
+	over("other", "key2", others, `{"done":true}`)
+
+	// A person does not have to wait for the key.
+	id = n.private(pc)
+	moves(id, false)
+	over("other", "key2", id, later)
+	if err := n.srv.EndPrivate(id); err != nil {
+		t.Fatal(err)
+	}
+	n.until("a person deleted it", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+	if over("pc", "key", id, `{"done":true}`); !n.srv.Empty() {
+		t.Error("something stays")
+	}
 }
 
 // As long as the book cannot be read, nothing is deleted and nobody is told anything.
@@ -525,6 +649,27 @@ func TestWhoUsesAModelServer(t *testing.T) {
 	uses("other", "key2", "a", false) // its model is surely at its own computer
 	n.finish(x, "done")
 	n.until("it rests", func() bool { return !busy(n.session(x)) && len(n.srv.store.Pending(x)) == 0 })
+	uses("pc", "key", "a", false)
+
+	// A message that waits to join a turn counts, and so does the turn that it joined, until its one end.
+	for _, text := range []string{"one", "two"} {
+		if code := n.do("phone", "", "POST", "/api/sessions/"+x+"/messages", map[string]string{"text": text}); code != 204 {
+			t.Fatal(code)
+		}
+	}
+	waits := n.srv.store.Pending(x)
+	if len(waits) != 2 {
+		t.Fatalf("%d messages wait", len(waits))
+	}
+	first, second := wire.User+":"+waits[0].ID, wire.User+":"+waits[1].ID
+	for _, step := range []wire.Event{{Kind: wire.Got, ID: first, OK: true}, {Kind: wire.Given, ID: second, OK: true}, {Kind: wire.Read, ID: second}, {Kind: wire.Text, Text: "both"}} {
+		n.happen(x, step)
+		uses("pc", "key", "a", true)
+	}
+	if len(n.srv.store.Pending(x)) != 0 {
+		t.Error("the message that was read still waits")
+	}
+	n.happen(x, wire.Event{Kind: wire.Done})
 	uses("pc", "key", "a", false)
 
 	// A session on another computer can have its model on this one, also while that computer is off.

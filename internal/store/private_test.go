@@ -1530,6 +1530,16 @@ func TestTheBookOfPrivateThreads(t *testing.T) {
 	if word, computer := OpenPrivateBook(path).Whose(two); word != "gone" || computer != "pc" || len(b.Of("gone")) != 1 {
 		t.Errorf("it is %q of %q", word, computer)
 	}
+	add := func(word, of string) (string, string) { return word + "!", of + " pc2" }
+	if err := b.Change(two, add); err != nil {
+		t.Error(err)
+	}
+	if word, computers := OpenPrivateBook(path).Whose(two); word != "gone!" || computers != "pc pc2" {
+		t.Errorf("after a change it is %q of %q", word, computers)
+	}
+	if err := b.Change(one, func(string, string) (string, string) { return "", "pc" }); err != nil || len(b.Of()) != 1 {
+		t.Errorf("a thread without a word is in it: %v", err)
+	}
 	put(b, two, "")
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an empty book has a file: %v", err)

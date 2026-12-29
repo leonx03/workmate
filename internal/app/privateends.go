@@ -288,8 +288,8 @@ func (a *App) sendPrivate(ctx context.Context) bool {
 		e.unsent.took(id, len(steps))
 		return true
 	}
-	switch code {
-	case http.StatusNotFound, http.StatusGone, http.StatusRequestEntityTooLarge, http.StatusBadRequest:
+	switch code { // a 404 can also be about a key that is away, so that waits, and the hour counts
+	case http.StatusGone, http.StatusRequestEntityTooLarge, http.StatusBadRequest:
 		e.mu.Lock()
 		t := e.known[id]
 		e.mu.Unlock()
@@ -486,6 +486,8 @@ func (a *App) clearPrivate(ctx context.Context, id store.PrivateID) error {
 		code, err := a.tellPrivate(ctx, a.privateServer(), "over", wire.PrivateOver{Thread: s}, &done)
 		if code == http.StatusNotFound { // and so that server never had it, or it is gone
 			return e.book.Put(id, "")
+		} else if err == nil && done.Later { // the server wrote that down, and goes on with it alone
+			return cmp.Or(e.book.Put(id, ""), errPrivateRest)
 		} else if err == nil && !done.Done {
 			err = errPrivateRest
 		}
@@ -606,7 +608,8 @@ func (a *App) looksPrivate() {
 // PrivatePlaces names. Without an error all of that is gone, and the server of its model goes off
 // right after, if that can. After an error Workmate goes on with it by itself, also after a new
 // start, and PrivatesToClear counts it. That goes too for one that the server made and that did not
-// begin here. Only if the book cannot be read, nothing happens.
+// begin here; but if the server cannot say whether it has that, because a key is away there, only the
+// server goes on with it. Only if the book cannot be read, nothing happens.
 func (a *App) DropPrivate(ctx context.Context, id store.PrivateID) error {
 	e := &a.ends
 	if id.String() == "" {

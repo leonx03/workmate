@@ -586,6 +586,67 @@ func TestDeletingAPrivateThreadThatDidNotBegin(t *testing.T) {
 	}
 }
 
+// While the key of a thread is away at the server, the thread waits, and the others go on. Its steps
+// are told once the key is back.
+func TestAPrivateThreadWaitsForItsKey(t *testing.T) {
+	p := readyForPrivate(t)
+	aside := t.TempDir()
+	keys := func(id store.PrivateID, back bool) { // the server stops, and starts after this
+		t.Helper()
+		p.srv.Close()
+		for _, name := range []string{id.String(), id.String() + ".now"} {
+			from, to := filepath.Join(p.data, "private", "keys", name), filepath.Join(aside, name)
+			if back {
+				from, to = to, from
+			}
+			ok(t, os.Rename(from, to))
+		}
+		p.serve()
+	}
+	x, y := p.starts(), p.starts()
+	keys(x.ID, false)
+	asks := p.calling("steps")
+	x.heard("", wire.Event{Kind: wire.Text, Text: "a-secret-answer"})
+	p.until("it asks more than once", func() bool { return p.calling("steps") > asks+1 })
+	y.heard("", wire.Event{Kind: wire.Text, Text: "a-secret-other"})
+	told := func(text string) func() bool {
+		return func() (is bool) { p.set(func() { is = slices.Contains(p.told, text) }); return is }
+	}
+	p.until("the other one is told", told("a-secret-other"))
+	if waits, _ := p.ends.unsent.waits(x.id); !waits || x.closed() || p.ends.over(x.ID) {
+		t.Errorf("its step waits: %v, and it is called %q", waits, p.word(x.ID))
+	}
+	keys(x.ID, true)
+	p.until("its step is told", told("a-secret-answer"))
+
+	// If the key stays away, the hour ends it here, and its conversation goes once the key is back.
+	keys(x.ID, false)
+	x.heard("", wire.Event{Kind: wire.Text, Text: "a-secret-later"})
+	p.goesBy(62)
+	p.until("the hour is over", func() (is bool) {
+		p.set(func() { is = slices.Equal(p.ended, []error{errPrivateLine}) })
+		return is
+	})
+	if !p.clearPrivates(t.Context()) || p.word(x.ID) != privateOver || strings.Contains(p.left(), x.id) {
+		t.Errorf("it is called %q, and there is %q", p.word(x.ID), p.left())
+	}
+
+	// One that did not begin here is not in the way: the server goes on with it alone.
+	z := p.fresh()
+	keys(z, false)
+	if err := p.DropPrivate(t.Context(), z); !errors.Is(err, errPrivateRest) || p.word(z) != "" {
+		t.Errorf("it did not begin: %v, and it is called %q", err, p.word(z))
+	}
+	keys(z, true)
+	ok(t, p.DropPrivate(t.Context(), y.ID))
+	keys(x.ID, true)
+	p.clears("the keys are back")
+	p.until("all is gone", p.srv.Empty)
+	if n := p.toClear(); n != 0 {
+		t.Errorf("to clear up are %d", n)
+	}
+}
+
 // What comes for a thread after it was closed does not put it back at work: then an update would wait
 // for it, and the next start would delete it.
 func TestAClosedPrivateThreadStaysAtRest(t *testing.T) {

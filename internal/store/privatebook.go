@@ -10,7 +10,8 @@ import (
 )
 
 // PrivateBook is a short list on disk of private threads for which something has to be done or
-// known, each under one word. That of a server also has the ID of the computer that a thread was on.
+// known, each under one word. That of a server also has the ID of the computer that a thread was on,
+// or of those that asked for something.
 // The file has nothing else in it, and it is gone when the list is empty.
 type PrivateBook struct {
 	mu    sync.Mutex
@@ -66,6 +67,17 @@ func (b *PrivateBook) Put(id PrivateID, word string) error {
 func (b *PrivateBook) PutOf(id PrivateID, word, computer string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.put(id, booked{word, computer})
+}
+
+// Change gives a thread another word and computer, by those that it has now. Nothing comes in between.
+func (b *PrivateBook) Change(id PrivateID, to func(word, computer string) (string, string)) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	word, computer := to(b.all[id].word, b.all[id].of)
+	if word == "" {
+		computer = ""
+	}
 	return b.put(id, booked{word, computer})
 }
 

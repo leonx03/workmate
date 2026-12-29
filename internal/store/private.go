@@ -709,6 +709,12 @@ func (p *Private) get(id PrivateID) (*private, error) {
 // disk gave one, or another program had a file. What is damaged or not there stays so until a start.
 func PrivatePasses(err error) bool { return passes(err) }
 
+// PrivateAway says of such an error that the key is not there or does not open here. That can be over
+// at another start, so it is no proof that the thread is damaged.
+func PrivateAway(err error) bool {
+	return err != nil && !passes(err) && !errors.Is(err, ErrPrivate)
+}
+
 func passes(err error) bool {
 	return err != nil && !slices.ContainsFunc([]error{ErrPrivate, ErrNoKey, seal.ErrOther, seal.ErrShown, seal.ErrNoFile}, func(x error) bool { return errors.Is(err, x) })
 }

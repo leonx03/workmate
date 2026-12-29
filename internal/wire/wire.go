@@ -2121,8 +2121,11 @@ type PrivateOver struct {
 }
 
 // PrivateDone says whether all is gone. If not, the server goes on with it, and the app asks again.
+// Later is the answer about each thread that the server does not know, as long as there is one whose
+// key is away: if it is that one, and of this computer, the server deletes it once the key is there.
 type PrivateDone struct {
-	Done bool `json:"done"`
+	Done  bool `json:"done"`
+	Later bool `json:"later,omitempty"`
 }
 
 // PrivateHere names the threads that an app still has something of. The answer is a PrivateHere with
