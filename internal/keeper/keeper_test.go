@@ -2556,3 +2556,71 @@ func TestMendingSaysReadyOnlyAfterALook(t *testing.T) {
 		}
 	}
 }
+
+// At step 8 only a refusal says that the new key does not work. A service that is busy says
+// nothing about it, and then the question about revoking stays open.
+func TestABusyServiceAtStep8(t *testing.T) {
+	t.Parallel()
+	ready := func(what string, e *talk.Say) {
+		t.Helper()
+		if e == nil || !strings.HasPrefix(e.End.String(), "new key ready: yes") || e.End == laid.Revoked || e.Why == "" || e.Why == talk.NewKeyFails {
+			t.Errorf("%s: %+v", what, e)
+		}
+	}
+	for _, f := range []fault{broken, lost, panics} {
+		for _, after := range []bool{false, true} {
+			beside(t, fmt.Sprintf("%s, after revoking %v", f, after), func(t *testing.T) {
+				w := newWorld(t)
+				note := w.keep(change(), obey).note
+				gone := !after
+				w.fault = func(_ int, op string) fault {
+					if gone = gone || op == "revoke"; gone && op == "try" {
+						return f
+					}
+					return fine
+				}
+				r := w.keep(revoke(note), obey)
+				ready("the service is busy", r.end)
+				if w.works(oldKey) == after {
+					t.Errorf("the old key works: %v", !after)
+				}
+				w.heal()
+				if r = w.keep(revoke(r.note), obey); r.end == nil || r.end.End != laid.Revoked {
+					t.Errorf("once more: %+v", r.end)
+				}
+			})
+		}
+	}
+	beside(t, "where a person revokes", func(t *testing.T) {
+		w := newWorld(t)
+		w.keys = append(w.keys, held{Key: talk.Key{Number: "p1", Name: "pasted"}, value: newKey})
+		task := change()
+		task.Card, task.Manager, task.Made = "by-hand", talk.Source{}, talk.NewSecret(newKey)
+		note := w.keep(task, obey).note
+		task = change()
+		task.Do, task.Card, task.Manager, task.Note, task.Old = talk.Revoke, "by-hand", talk.Source{}, note, talk.Source{Typed: talk.NewSecret(oldKey)}
+		w.fault = failing(map[string]fault{"try": broken})
+		ready("before", w.keep(task, obey).end)
+		w.heal()
+		ready("after the person revoked it", w.keep(task, func(r *run, s talk.Say) {
+			if s.Say != talk.Ask {
+				obey(r, s)
+				return
+			}
+			w.mu.Lock()
+			w.keys[0].dead = true
+			w.mu.Unlock()
+			tried := 0
+			w.set(func(_ int, op string) fault {
+				if op != "try" {
+					return fine
+				}
+				if tried++; tried == 1 { // of the old key
+					return fine
+				}
+				return broken
+			})
+			r.send(talk.Order{Do: talk.Again, To: s.N})
+		}).end)
+	})
+}

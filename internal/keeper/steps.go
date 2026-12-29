@@ -734,18 +734,22 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 	if !k.has() {
 		return k.notReady(5, talk.NotInVault)
 	}
-	if k.note.Rolled && k.works(k.value) == nil {
-		return k.notRevoked(talk.OldKeyChanged) // the new key has the number of the old one
-	}
 	there, err := k.lookForNew()
 	if err != nil {
 		return k.notRevoked(serviceReason(err))
 	}
 	isOld := func(key talk.Key) bool { return key.Number == yes.Number }
 	at := slices.IndexFunc(k.keys, isOld)
+	works := k.works(k.value)
 	switch {
-	case !there || k.works(k.value) != nil:
+	case errors.Is(works, ErrRefuses): // only this says that it does not work
 		return k.notReady(6, talk.NewKeyFails)
+	case works != nil:
+		return k.notRevoked(serviceReason(works))
+	case k.note.Rolled:
+		return k.notRevoked(talk.OldKeyChanged) // the new key has the number of the old one
+	case !there: // it works, and the list does not have it
+		return k.notRevoked(serviceReason(errShape))
 	case at < 0:
 		return laid.Revoked, "" // one before this one did it, or a person
 	case k.keys[at].Name != yes.Name || k.keys[at].Made != yes.Made:
@@ -774,8 +778,12 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 			continue
 		}
 		if !slices.ContainsFunc(k.keys, isOld) {
-			if k.works(k.value) != nil {
-				return laid.NotReady, talk.NewKeyFails // Revoked would say that the new key is ready
+			// Revoked would say that the new key is ready.
+			switch err := k.works(k.value); {
+			case errors.Is(err, ErrRefuses):
+				return laid.NotReady, talk.NewKeyFails
+			case err != nil:
+				return laid.NotChecked, serviceReason(err)
 			}
 			return laid.Revoked, ""
 		}
@@ -804,8 +812,11 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 	if !k.has() {
 		return k.notReady(5, talk.NotInVault)
 	}
-	if k.works(k.value) != nil {
+	switch err := k.works(k.value); {
+	case errors.Is(err, ErrRefuses):
 		return k.notReady(6, talk.NewKeyFails)
+	case err != nil:
+		return k.notRevoked(serviceReason(err))
 	}
 	if k.task.Old.IsZero() {
 		return laid.NotChecked, ""
@@ -831,8 +842,11 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 		if err = safely(try); errors.Is(err, ErrRefuses) {
 			// The person may have revoked the wrong one, or the service refuses all for a
 			// moment. So the new one has to work, and after that the old one is tried again.
-			if k.works(k.value) != nil {
+			switch err := k.works(k.value); {
+			case errors.Is(err, ErrRefuses):
 				return laid.NotReady, talk.NewKeyFails
+			case err != nil:
+				return laid.NotChecked, serviceReason(err)
 			}
 			err = safely(try)
 		}
