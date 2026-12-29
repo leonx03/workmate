@@ -490,6 +490,10 @@ func (a *App) waitsFor() []wire.Step {
 		out = append(out, wire.Step{ID: wire.StepTidying + "-" + id + "-" + session, Session: session, Kind: wire.StepTidying, Text: text, Since: time.Now().UnixMilli()})
 	}
 	for session := range u.inside {
+		if session == keyStep {
+			tidies("key", "", "change a key")
+			continue
+		}
 		tidies("ready", session, "make a message ready for its agent")
 	}
 	a.works.mu.Lock()

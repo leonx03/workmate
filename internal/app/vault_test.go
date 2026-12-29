@@ -57,6 +57,9 @@ func actsAsVaultKeeper() int {
 	}
 	task := next().Task
 	dir := filepath.Dir(os.Args[0])
+	if b, err := os.ReadFile(filepath.Join(dir, playsFile)); err == nil && task.Do != speak.Try {
+		return playsAKeyChange(dir, b, task, lines, say)
+	}
 	f, _ := os.OpenFile(filepath.Join(dir, "asked"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	fmt.Fprintf(f, "%s %s,%s args %d env %q\n", task.Do, task.Vault.Name, task.Vault.Reads, len(os.Args)-1, os.Environ())
 	f.Close()
@@ -134,6 +137,7 @@ type vaultsShown struct {
 		Word                     bool
 		Tried                    int64
 	}
+	Runs []struct{ ID, Vault, Loses string }
 }
 
 func vaultsIn(t *testing.T, a *App) (x *vaultsShown) {
@@ -157,7 +161,7 @@ func nowhere(t *testing.T, dir string, secrets ...string) {
 	t.Helper()
 	looked := 0
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || d.Name() == "lock" { // nobody can read that of a server that runs, and it is empty
 			return nil
 		}
 		b, err := os.ReadFile(path)
@@ -316,8 +320,8 @@ func TestAKeeperThatStillRuns(t *testing.T) {
 	if code, text := addVault(a, goodToken, vaultWord); code != http.StatusNoContent {
 		t.Fatalf("%d %s", code, text)
 	}
-	if v := a.Config().Vaults[0]; v.Keeper != nil {
-		t.Errorf("after its end: %+v", v.Keeper)
+	if runs := a.vaults.keepers.running(); len(runs) > 0 {
+		t.Errorf("after its end: %+v", runs)
 	}
 	id, wait, asked := a.Config().Vaults[0].ID, filepath.Join(dir, "wait"), filepath.Join(dir, "asked")
 	ok(t, os.WriteFile(wait, nil, 0o600))
@@ -329,8 +333,8 @@ func TestAKeeperThatStillRuns(t *testing.T) {
 			t.Fatal("the keeper does not begin")
 		}
 	}
-	if v := a.Config().Vaults[0]; v.Keeper == nil || !v.Keeper.alive() {
-		t.Fatalf("it is not written down which keeper runs: %+v", v.Keeper)
+	if runs := a.vaults.keepers.running(); len(runs) != 1 || !runs[0].Proc.alive() {
+		t.Fatalf("it is not written down which keeper runs: %+v", runs)
 	}
 	next, err := Open(a.opt)
 	ok(t, err)
@@ -350,8 +354,91 @@ func TestAKeeperThatStillRuns(t *testing.T) {
 	}
 
 	// Its number can be of another program by now.
-	ok(t, next.noteVault(id, func(v *Vault) { v.Keeper = &proc{PID: os.Getpid(), Born: born(os.Getpid()) + 1} }))
+	ok(t, next.vaults.keepers.add(keeperRun{ID: "other", Proc: proc{PID: os.Getpid(), Born: born(os.Getpid()) + 1}}))
+	if err := next.EndKeeper("other"); !errors.Is(err, errKeeperGone) {
+		t.Errorf("another program with its number: %v", err)
+	}
 	ok(t, next.TryVault(id, vaultWord))
+}
+
+// leftBehind has a keeper that goes on for an app that is gone, and gives the next app.
+func leftBehind(t *testing.T) (next *App, dir string) {
+	t.Helper()
+	a, _ := newApp(t)
+	dir = withVaults(t, a)
+	mode(t, a, wire.ModeAsk)
+	if code, text := addVault(a, goodToken, vaultWord); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, text)
+	}
+	wait := filepath.Join(dir, "wait")
+	ok(t, os.WriteFile(wait, nil, 0o600))
+	first := make(chan error, 1)
+	go func() { first <- a.TryVault(a.Config().Vaults[0].ID, vaultWord) }()
+	eventually(t, "the keeper begins", func() bool { return a.Config().Vaults[0].Note != nil })
+	t.Cleanup(func() { os.Remove(wait); <-first })
+	next, err := Open(a.opt)
+	ok(t, err)
+	t.Cleanup(func() { next.outbox.file.Close() })
+	next.vaults.run = a.vaults.run
+	return next, dir
+}
+
+// Which keeper runs is not forgotten with its vault, or a second one could take back the key
+// that the first one still holds.
+func TestAKeeperOutlivesItsVault(t *testing.T) {
+	next, dir := leftBehind(t)
+	started := func() int { b, _ := os.ReadFile(filepath.Join(dir, "asked")); return strings.Count(string(b), "\n") }
+	was := started()
+	refused := func(when string) {
+		t.Helper()
+		if code, text := addVault(next, goodToken, vaultWord); code != http.StatusBadRequest || text != errKeeperRuns.Error() {
+			t.Errorf("%s: %d %s", when, code, text)
+		}
+		if n := started(); n != was {
+			t.Errorf("%s: a second keeper got a task", when)
+		}
+	}
+	ok(t, next.RemoveVault(next.Config().Vaults[0].ID))
+	refused("the vault was removed")
+	mode(t, next, wire.ModeSandbox)
+	mode(t, next, wire.ModeAsk)
+	refused("direct work was switched on")
+	third, err := Open(next.opt)
+	ok(t, err)
+	defer third.outbox.file.Close()
+	if runs := third.vaults.keepers.running(); len(runs) != 1 {
+		t.Errorf("after one more start it knows of %+v", runs)
+	}
+}
+
+// A keeper that can never finish does not lock its vault for ever: a person ends it, and hears
+// before that what is lost.
+func TestEndingAKeeper(t *testing.T) {
+	next, _ := leftBehind(t)
+	runs := vaultsIn(t, next).Runs
+	if len(runs) != 1 || runs[0].Loses != trialLoses || runs[0].Vault != "Example keys" {
+		t.Fatalf("the window shows %+v", runs)
+	}
+	if (keeperRun{Change: "x"}).loses() != keeperLoses || !strings.Contains(keeperLoses, "that key is lost") {
+		t.Error("it does not say that the only copy is lost")
+	}
+	end := func(id string) (int, string) { return press(next, http.MethodPost, "/app/keepers/"+id+"/end", nil) }
+	if code, _ := end("x"); code != http.StatusBadRequest || len(next.vaults.keepers.running()) != 1 {
+		t.Errorf("another number: %d", code)
+	}
+	next.desks.on.Add(1) // a session uses the desktop, and could press it
+	if code, _ := end(runs[0].ID); code != http.StatusForbidden || len(next.vaults.keepers.running()) != 1 {
+		t.Errorf("while a session uses the desktop: %d", code)
+	}
+	next.desks.on.Add(-1)
+	if code, text := end(runs[0].ID); code != http.StatusNoContent || len(next.vaults.keepers.running()) != 0 {
+		t.Errorf("%d %s", code, text)
+	}
+	id := next.Config().Vaults[0].ID
+	if next.Config().Vaults[0].Note == nil {
+		t.Error("what it left is forgotten")
+	}
+	ok(t, next.TryVault(id, vaultWord)) // which mends first
 }
 
 // Which keeper runs is written down before it gets its task. If that fails, it gets none.

@@ -67,19 +67,16 @@ type Vault struct {
 	Word  bool        `json:"word,omitempty"`  // with a password too
 	Tried int64       `json:"tried,omitempty"` // when it last worked, in Unix milliseconds
 	Note  *speak.Note `json:"note,omitempty"`  // the made-up value of a try that did not come to its end
-
-	// The last keeper that was started for it. It can go on after an app that is gone, so
-	// nothing is mended before that one ended.
-	Keeper *proc `json:"keeper,omitempty"`
 }
 
 type vaults struct {
-	turn sync.Mutex // held while one is used
+	turn    sync.Mutex // held while one is used
+	keepers keepers
 
 	mu      sync.Mutex
-	busy    string            // what goes on: fetching or trying
+	busy    string            // what goes on: fetching, trying or changing
 	problem map[string]string // by vault, of the last try
-	shut    chan struct{}     // closed once agents may work directly again; nothing if they may
+	shut    bool              // no agent may begin to work directly
 	inside  int               // commands from elsewhere that run here
 
 	run func(context.Context) (path string, letGo func(), err error) // for tests: instead of keeperFile
@@ -107,23 +104,26 @@ func (a *App) vaultState() any {
 	if !a.hasKeeper() && len(cfg.Vaults) == 0 {
 		return nil
 	}
+	runs := []map[string]any{}
+	for _, r := range x.keepers.running() {
+		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": r.loses()})
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	list := []map[string]any{}
 	for _, v := range cfg.Vaults {
 		list = append(list, map[string]any{"id": v.ID, "name": v.Name, "reads": v.Reads, "word": v.Word, "tried": v.Tried, "problem": x.problem[v.ID]})
 	}
-	return map[string]any{"has": a.hasKeeper(), "word": cfg.worksHere(), "busy": x.busy, "list": list}
+	return map[string]any{"has": a.hasKeeper(), "word": cfg.worksHere(), "busy": x.busy, "list": list, "runs": runs}
 }
 
 var (
-	errNoKeeper   = errors.New("this version of Workmate cannot use vaults yet")
-	errVaultBusy  = errors.New("a vault is in use already; wait until that is done")
-	errAtWork     = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
-	errKeeperRuns = errors.New("the program that uses the vault is still busy with the last time; wait until it is done")
-	errVaultGone  = errors.New("this vault was removed")
-	errToken      = errors.New("this is not the token of a service account of 1Password")
-	errKeeper     = errors.New("the program that uses the vault stopped halfway; try it again")
+	errNoKeeper  = errors.New("this version of Workmate cannot use vaults yet")
+	errVaultBusy = errors.New("a vault is in use already; wait until that is done")
+	errAtWork    = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
+	errVaultGone = errors.New("this vault was removed")
+	errToken     = errors.New("this is not the token of a service account of 1Password")
+	errKeeper    = errors.New("the program that uses the vault stopped halfway; try it again")
 )
 
 // AddVault keeps a vault if it works: a made-up value goes in, comes back and is removed.
@@ -275,42 +275,109 @@ func (x *vaults) does(what string) {
 
 // ---- Nobody works directly meanwhile ----
 
-// enter waits as long as a vault is in use. Whoever is about to work directly on this computer
-// asks this first. That is no wall: what an agent left on this computer to start in another way
-// goes on.
+// enter waits as long as a vault is in use, and as long as any keeper lives, also one of an app
+// that is gone: it has the sign-in to the vault, and perhaps keys. Whoever is about to work
+// directly on this computer asks this first. That is no wall: what an agent left on this
+// computer to start in another way goes on.
 func (x *vaults) enter(ctx context.Context) (leave func(), err error) {
 	for {
-		x.mu.Lock()
-		shut := x.shut
-		if shut == nil {
-			x.inside++
-			x.mu.Unlock()
-			return sync.OnceFunc(func() { x.mu.Lock(); x.inside--; x.mu.Unlock() }), nil
+		if leave := x.tryEnter(); leave != nil {
+			return leave, nil
 		}
-		x.mu.Unlock()
 		select {
-		case <-shut:
+		case <-time.After(gateLook):
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 }
 
+const gateLook = 50 * time.Millisecond
+
+// tryEnter gives nothing if it has to wait.
+func (x *vaults) tryEnter() (leave func()) {
+	x.mu.Lock() // a keeper only starts, and is written down, while aside holds it shut
+	defer x.mu.Unlock()
+	if x.shut || len(x.keepers.running()) > 0 {
+		return nil
+	}
+	x.inside++
+	return sync.OnceFunc(func() { x.mu.Lock(); x.inside--; x.mu.Unlock() })
+}
+
+// These say the same whatever goes on, because sessions see them: how far a key change is goes
+// only to a person, with the key change itself.
+const (
+	gateWaits = "wait until the vault is not in use"
+	gateWhy   = "Workmate uses a vault on this computer now, for a key, and no agent works directly here until that is done. That can take long if it waits for a person: the Workmate window of this computer shows what it needs."
+	gateOver  = "The vault is not in use any more."
+)
+
+var errGate = errors.New("Nothing was run. " + gateWhy + " Tell the user, and try it again after that.")
+
+// Shorter than this nobody hears of it, and a command from another session waits no longer than
+// farGate: its agent stands still meanwhile.
+var (
+	gateSilent = time.Second
+	farGate    = time.Minute
+)
+
+// passGate is enter for a message of a session. If it takes long the conversation says why, and
+// an update does not wait for it, as at waitForRoom. A session that only wakes has no turn to
+// say it in.
+func (a *App) passGate(ctx context.Context, session string, wakes bool) error {
+	x := &a.vaults
+	if leave := x.tryEnter(); leave != nil {
+		leave() // from here on aside finds this session by itself
+		return nil
+	}
+	a.update.leave(session)
+	defer a.update.enter(ctx, session)
+	told, from := "", time.Now()
+	say := func(ev wire.Event) {
+		if told != "" {
+			ev.ID, ev.At = told, time.Now().UnixMilli()
+			a.record(session, ev)
+		}
+	}
+	for {
+		if a.update.held() { // the same message comes again if this app is replaced
+			say(wire.Event{Kind: wire.Result, OK: true, Text: "Workmate is being updated. This goes on after that."})
+			told, from = "", time.Now()
+			a.update.enter(ctx, session)
+			a.update.leave(session)
+		}
+		if err := ctx.Err(); err != nil {
+			say(wire.Event{Kind: wire.Result, Text: "Stopped before the vault was free."})
+			return err
+		}
+		if leave := x.tryEnter(); leave != nil {
+			leave()
+			say(wire.Event{Kind: wire.Result, OK: true, Text: gateOver})
+			return nil
+		}
+		if told == "" && !wakes && time.Since(from) >= gateSilent {
+			told = store.NewID()
+			say(wire.Event{Kind: wire.Tool, Tool: wire.Self, Text: gateWaits, Detail: gateWhy + " The message goes on by itself after that. Stop takes it back."})
+		}
+		pause(ctx, gateLook)
+	}
+}
+
 // aside holds back who comes now, and says whether somebody works directly already. An agent
 // that has nothing to do can still begin a turn by itself, so it goes: its next message starts
-// it again. Once this gives free, no agent is directly on this computer.
+// it again. Once this gives free, no agent is directly on this computer. After free none begins as
+// long as a keeper lives, see enter.
 func (a *App) aside(ctx context.Context) (free func(), err error) {
 	x := &a.vaults
-	shut := make(chan struct{})
 	x.mu.Lock()
-	x.shut = shut
+	x.shut = true
 	inside := x.inside
 	x.mu.Unlock()
 	free = func() {
 		x.mu.Lock()
-		x.shut = nil
+		x.shut = false
 		x.mu.Unlock()
-		close(shut)
 	}
 	// In this order: a session on its way to its agent is in the one list, and then in the other.
 	if inside > 0 || slices.ContainsFunc(a.preparing(), func(id string) bool {
@@ -330,6 +397,9 @@ func (a *App) withKeeper(do func(ctx context.Context, program string) error) err
 		return errVaultBusy
 	}
 	defer x.turn.Unlock()
+	if err := x.keepers.free(); err != nil {
+		return err
+	}
 	defer x.does("")
 	// Not that of the request: a page that goes away may not end this halfway.
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTime+2*keeperTime)
@@ -447,10 +517,9 @@ func (a *App) tryVault(ctx context.Context, program, id, token string) error {
 		return errVaultGone
 	}
 	task := speak.Task{Do: speak.Try, Vault: speak.Vault{Kind: v.Kind, Name: v.Name, Reads: v.Reads, Token: speak.NewSecret(token)}}
-	if v.Keeper != nil && v.Keeper.alive() {
-		return errKeeperRuns
+	began := func(p proc) error {
+		return a.vaults.keepers.add(keeperRun{ID: store.NewID(), Proc: p, Vault: v.Name, At: time.Now().UnixMilli()})
 	}
-	began := func(p proc) error { return a.noteVault(id, func(v *Vault) { v.Keeper = &p }) }
 	about := func(n speak.Note) error { return a.noteVault(id, func(v *Vault) { v.Note = &n }) }
 	if v.Note != nil {
 		first := task
@@ -469,7 +538,6 @@ func (a *App) tryVault(ctx context.Context, program, id, token string) error {
 	}
 	works := end.End == laiddown.AtWork && why == ""
 	if err := a.noteVault(id, func(v *Vault) {
-		v.Keeper = nil // ask ended it
 		if !end.Left {
 			v.Note = nil
 		}
@@ -503,6 +571,17 @@ func vaultSays(why speak.Reason) error {
 // go by a proxy, trust other certificates or keep its memory.
 var passedKeeper = []string{"SystemRoot"}
 
+// onlyFor makes a command of the keeper: apart from the app, and with only those variables.
+func onlyFor(c *exec.Cmd, program string) {
+	alone(c)
+	c.Dir, c.Env = filepath.Dir(program), []string{}
+	for _, name := range passedKeeper {
+		if v, ok := os.LookupEnv(name); ok {
+			c.Env = append(c.Env, name+"="+v)
+		}
+	}
+}
+
 // ask starts a keeper for a task that can only try, and waits for its end. It has no key that
 // could get lost, so it is ended when the time is over. The sign-in goes over its input, and
 // only after began wrote down which keeper it is: without its task a keeper does nothing.
@@ -510,13 +589,8 @@ func ask(ctx context.Context, program string, task speak.Task, began func(proc) 
 	ctx, cancel := context.WithTimeout(ctx, keeperTime)
 	defer cancel()
 	c := exec.CommandContext(ctx, program)
-	alone(c)
-	c.Dir, c.Env, c.WaitDelay = filepath.Dir(program), []string{}, 5*time.Second
-	for _, name := range passedKeeper {
-		if v, ok := os.LookupEnv(name); ok {
-			c.Env = append(c.Env, name+"="+v)
-		}
-	}
+	onlyFor(c, program)
+	c.WaitDelay = 5 * time.Second
 	in, err := c.StdinPipe()
 	if err != nil {
 		return end, "", err
