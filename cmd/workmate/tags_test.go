@@ -20,8 +20,10 @@ import (
 func TestOneListOfTags(t *testing.T) {
 	const use, server = `$(cat cmd/workmate/tags)"`, `WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh`
 	app := regexp.MustCompile("(?m)(CGO_ENABLED=0;? )?go build ([^`\n]*) \\./cmd/workmate(?:$|[\\s`])")
-	// Where it goes, and the name of a release, which an ordinary build does not have.
-	out := regexp.MustCompile(` -o \S+|\$name`)
+	// Where it goes, the name of a release and the packed page, which an ordinary build does
+	// not have.
+	const packs = ` -overlay "$page/overlay.json"`
+	out := regexp.MustCompile(` -o \S+|\$name|` + regexp.QuoteMeta(packs))
 	const script = "check/build.sh"
 	builds, without := map[string][]string{}, 0
 	for _, name := range []string{".github/workflows/build.yml", ".github/workflows/release.yml", script, "README.md"} {
@@ -32,6 +34,9 @@ func TestOneListOfTags(t *testing.T) {
 		for _, m := range app.FindAllStringSubmatch(string(b), -1) {
 			if !strings.Contains(m[2], `-tags "`+use) {
 				t.Errorf("%s builds the app with a list of its own: %s", name, m[0])
+			}
+			if name == script && !strings.Contains(" "+m[2], packs) {
+				t.Errorf("%s builds an app without the packed page: %s", name, m[0])
 			}
 			builds[name] = append(builds[name], fmt.Sprintf("without C: %v, %s", m[1] != "", out.ReplaceAllString(" "+m[2], "")))
 		}

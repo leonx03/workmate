@@ -237,6 +237,7 @@ func realApp(role string) int {
 	logTo(far, "app")
 	log.Print("app ", role)
 	server.Commit = role
+	server.Release = releaseOf[role] // as the build of a release sets it
 	for began := time.Now(); is(far, "power off") && time.Since(began) < time.Minute; time.Sleep(10 * time.Millisecond) {
 	}
 	how, alone := strings.CutPrefix(role, "alone-")

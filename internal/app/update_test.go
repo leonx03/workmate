@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -1691,6 +1693,134 @@ func TestTheWindowKnowsWhatIsReady(t *testing.T) {
 	if s := u.state(); s.Phase != "" {
 		t.Errorf("an update began: %+v", s)
 	}
+}
+
+// The app proves a release itself, at each look. One that is not proved, or not newer,
+// gives no button, and nothing of what it says is shown. An own build needs no key.
+func TestTheWindowShowsOnlyAReleaseThatIsProved(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noKey atomic.Bool
+	keys, running := ready.Keys, server.Release
+	t.Cleanup(func() { ready.Keys, server.Release = keys, running }) // once the app is closed
+	ready.Keys = func() (release.Keys, error) {
+		if noKey.Load() {
+			return nil, release.ErrNoKey
+		}
+		return release.Keys{"test": pub}, nil
+	}
+	server.Release = "2026.12.27"
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	told := func() *wire.Offer {
+		var s wire.State
+		u.hears("state", &s)
+		return s.Computers[0].Offer
+	}
+	const text = "A line that the owner signed"
+	signs := func(version string, key ed25519.PrivateKey) []byte {
+		t.Helper()
+		n, err := release.Number(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := ready.Sum(filepath.Join(u.work, "a new version"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		is := release.Content{Size: 3, Sum: sum}
+		l := release.List{Repo: release.Repo, Version: version, Number: n, Commit: strings.Repeat("c", 40), Time: time.Now(), News: []release.News{{Version: version, New: []string{text}}}}
+		for _, use := range []string{ready.ForApp, ready.ForUpdate} {
+			l.Files = append(l.Files, release.File{Name: use + ".zst", For: use, System: ready.System, Content: is, Unpacked: &is})
+		}
+		b, err := release.Sign(l, "test", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	at := filepath.Join(u.work, release.Signed)
+	// puts makes a release ready, with the hash that its list has now.
+	puts := func(list []byte) ready.Offer {
+		t.Helper()
+		x := u.puts()
+		if err := os.WriteFile(at, list, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := ready.Of(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.Release = &f
+		if err := x.Write(u.app.opt.Dir); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	shown := func(what string, x ready.Offer) {
+		t.Helper()
+		if got := u.shows().Offer; got == nil || got.ID != x.ID {
+			t.Errorf("%s: there is no button: %+v", what, got)
+		}
+	}
+	hidden := func(what string, x ready.Offer) {
+		t.Helper()
+		b, err := json.Marshal(u.app.updateHere())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{x.ID, x.Version, text, "2026.12"} {
+			if strings.Contains(string(b), s) {
+				t.Errorf("%s: the window shows %q: %s", what, s, b)
+			}
+		}
+		u.presses(409, wire.UpdateNow, "", x.ID)
+	}
+
+	u.puts() // the programs, of which each list has the hash
+	good := signs("2026.12.28", key)
+	x := puts(good)
+	shown("a release that is newer", x)
+	eventually(t, "the phone hears of it", func() bool { o := told(); return o != nil && o.ID == x.ID })
+
+	changed := bytes.Clone(good)
+	changed[len(changed)-3] ^= 1
+	if err := os.WriteFile(at, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hidden("its list changed", x)
+	eventually(t, "the phone hears that it is gone", func() bool { return told() == nil })
+	hidden("its list changed, and the hash with it", puts(changed))
+	hidden("another key", puts(signs("2026.12.28", other)))
+	hidden("the release that runs", puts(signs("2026.12.27", key)))
+	hidden("older than the one that runs", puts(signs("2026.12.26", key)))
+
+	if err := os.MkdirAll(ready.Releases(u.app.opt.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	x = puts(good)
+	for _, seen := range []struct {
+		number int64
+		shown  bool
+	}{{2026122801, true}, {2026122802, false}} { // the highest that was proved may come again
+		if err := ready.Saw(u.app.opt.Dir, seen.number); err != nil {
+			t.Fatal(err)
+		}
+		if what := fmt.Sprint(seen.number, " was proved"); seen.shown {
+			shown(what, x)
+		} else {
+			hidden(what, x)
+		}
+	}
+
+	noKey.Store(true)
+	hidden("a build without a key", puts(signs("2026.12.29", key)))
+	shown("an own build, in a build without a key", u.puts())
 }
 
 func TestAPersonBeginsAnUpdate(t *testing.T) {

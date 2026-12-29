@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,7 +185,8 @@ func TestForm(t *testing.T) {
 		"a name twice":            func(l *List) { l.Files[1].Name = "Workmate.EXE" },
 	}
 	for _, name := range []string{"", ".", "..", "../workmate.exe", `..\workmate.exe`, "a/b", `a\b`, "/workmate", `C:\workmate.exe`,
-		"C:workmate.exe", "workmate.exe:x", ".hidden", "-ready", "workmate.exe.", "workmate.exe ", "work\nmate", "work\x00mate", "wörkmate", strings.Repeat("a", 101)} {
+		"C:workmate.exe", "workmate.exe:x", ".hidden", "-ready", "workmate.exe.", "workmate.exe ", "work\nmate", "work\x00mate", "wörkmate", strings.Repeat("a", 101),
+		"NUL", "con.exe", "Aux.tar.zst", "COM1", "lpt9.zst", "seen.json", "Seen.JSON", "release.signed", "RELEASE.signed", "2026.12.28", "2026.12.28.2"} {
 		bad[fmt.Sprintf("the file name %q", name)] = func(l *List) { l.Files[0].Name = name }
 	}
 	for what, change := range bad {
@@ -195,6 +197,13 @@ func TestForm(t *testing.T) {
 			t.Errorf("%s: it was signed", what)
 		}
 	}
+	for _, name := range []string{"console.exe", "com.zst", "com10", "nul-1", "seen.json.zst", "2026.12.28.exe"} {
+		l := example()
+		l.Files[0].Name = name
+		if _, err := Open(byHand(raw(t, l), "main", priv), keys); err != nil {
+			t.Errorf("the file name %q: %v", name, err)
+		}
+	}
 	for _, name := range []string{"", "a b", "a\nb"} {
 		if _, err := Sign(example(), name, priv); err == nil {
 			t.Errorf("a key with the name %q signed", name)
@@ -202,6 +211,19 @@ func TestForm(t *testing.T) {
 	}
 	if _, err := Sign(example(), "main", nil); err == nil {
 		t.Error("signed without a key")
+	}
+}
+
+// The file for who installs it for the first time comes before the packed one.
+func TestPacked(t *testing.T) {
+	l := example()
+	if f, err := l.Packed("app", "windows/amd64"); err != nil || f.Name != "workmate-windows.zst" {
+		t.Errorf("got %+v, %v", f, err)
+	}
+	for _, x := range [][2]string{{"update", "windows/amd64"}, {"app", "linux/amd64"}, {"", ""}} {
+		if f, err := l.Packed(x[0], x[1]); err == nil {
+			t.Errorf("%q: got %+v", x, f)
+		}
 	}
 }
 
@@ -277,6 +299,43 @@ func TestKeys(t *testing.T) {
 	for _, s := range []string{"main", line, ":" + line, "main:", "main:" + line[4:], "main:" + line + ",", "main:" + line + ",main:" + line, "ma in:" + line} {
 		if k, err := parse(s); k != nil || err == nil || errors.Is(err, ErrNoKey) {
 			t.Errorf("%q: got %v, %v", s, k, err)
+		}
+	}
+}
+
+// For each of these keys somebody without the private one can make a signature.
+func TestWeakKeys(t *testing.T) {
+	var points [][]byte
+	for _, s := range small {
+		for _, sign := range []byte{0, 0x80} {
+			b, err := hex.DecodeString(s)
+			if err != nil || len(b) != ed25519.PublicKeySize {
+				t.Fatalf("%s: %v", s, err)
+			}
+			b[31] |= sign
+			points = append(points, b)
+		}
+	}
+	forged := 0
+	for _, pub := range points {
+		if k, err := parse("main:" + base64.StdEncoding.EncodeToString(pub)); k != nil || err == nil || errors.Is(err, ErrNoKey) {
+			t.Errorf("%x: got %v, %v", pub, k, err)
+		}
+		for i := range 64 * len(points) {
+			sig := append(bytes.Clone(points[i%len(points)]), make([]byte, 32)...)
+			if ed25519.Verify(pub, fmt.Append(nil, i), sig) {
+				forged++
+				break
+			}
+		}
+	}
+	// Two ways to write a sign that is not there are no point for some versions of Go.
+	if forged < len(small) {
+		t.Errorf("only %d of %d keys took a made-up signature, so the list is not of weak ones", forged, len(points))
+	}
+	for range 100 {
+		if pub, _ := pair(t); weak(pub) {
+			t.Errorf("refuses the good key %x", pub)
 		}
 	}
 }

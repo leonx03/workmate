@@ -93,6 +93,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(looksItself) == "" {
 		inSession = func() bool { return false }
 	}
+	trustsTheTest()
 	switch role := roleOf(self); {
 	case os.Getenv(triesTo) != "":
 		tries(os.Getenv(triesTo))

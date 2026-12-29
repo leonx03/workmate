@@ -2,9 +2,11 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"image/png"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -51,4 +53,31 @@ func TestThePageCanBeInstalled(t *testing.T) {
 			t.Errorf("no icon %q in %v", want, has)
 		}
 	}
+}
+
+// check/build.sh runs this once more with the page packed, as the app has it.
+func TestThePageIsWhole(t *testing.T) {
+	source, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(index, source) {
+		t.Errorf("the page has %d bytes, and its source %d", len(index), len(source))
+	}
+	if os.Getenv("WORKMATE_TEST_PAGE") == "packed" && len(embedded) >= len(source)/2 {
+		t.Errorf("%d bytes are in the program, so the page is not packed", len(embedded))
+	}
+	var small bytes.Buffer
+	z := gzip.NewWriter(&small)
+	z.Write(source)
+	z.Close()
+	if !bytes.Equal(unpack(small.Bytes()), source) {
+		t.Error("a packed page does not come out as it went in")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("half a page is served")
+		}
+	}()
+	unpack(small.Bytes()[:small.Len()/2])
 }

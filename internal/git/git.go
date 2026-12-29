@@ -539,21 +539,21 @@ func aRemote(to string) bool {
 	return !strings.ContainsAny(to, `:\~`) && !strings.HasPrefix(to, "/") && !strings.HasPrefix(to, ".")
 }
 
-// MainOf returns the names that the main branch can have for a push to a remote
-// or an address: the one that origin says, and the one that this remote says. If
+// MainOf returns the names that the main branch can have for a push to remotes
+// or addresses: the one that origin says, and the one that each of these says. If
 // one of them says nothing here, the two usual names count for it. With an error
 // it is not known.
-func MainOf(ctx context.Context, dir, remote string) (names []string, err error) {
-	usual, from := []string{"main", "master"}, []string{"origin"}
-	if remote != "origin" {
-		from = append(from, remote)
+func MainOf(ctx context.Context, dir string, remotes ...string) (names []string, err error) {
+	from := []string{"origin"}
+	for _, r := range remotes {
+		if !slices.Contains(from, r) {
+			from = append(from, r)
+		}
 	}
 	for _, r := range from {
-		says := usual
-		if aRemote(r) {
-			if says, err = mainAt(ctx, dir, r, usual); err != nil {
-				return nil, err
-			}
+		says, err := MainAt(ctx, dir, r)
+		if err != nil {
+			return nil, err
 		}
 		for _, n := range says {
 			if !slices.Contains(names, n) {
@@ -564,7 +564,12 @@ func MainOf(ctx context.Context, dir, remote string) (names []string, err error)
 	return names, nil
 }
 
-func mainAt(ctx context.Context, dir, remote string, usual []string) ([]string, error) {
+// MainAt is MainOf for what one remote or address says itself.
+func MainAt(ctx context.Context, dir, remote string) ([]string, error) {
+	usual := []string{"main", "master"}
+	if !aRemote(remote) {
+		return usual, nil
+	}
 	at := "refs/remotes/" + remote + "/"
 	unknown := fmt.Errorf("it is not known here what the main branch of %s is", remote)
 	// In full: git makes the short name longer if something else has it too.
@@ -587,8 +592,10 @@ func mainAt(ctx context.Context, dir, remote string, usual []string) ([]string, 
 	return usual, nil
 }
 
-// PushOf returns where a push goes that names nothing. The branch is empty if
-// the folder is on none. With an error it is not known.
+// PushOf returns where the last push went that git keeps, for one that names
+// nothing. Without that it is the branch itself, at origin. The branch is empty if
+// the folder is on none. With an error it is not known. PushesOf says where the
+// next one goes.
 func PushOf(ctx context.Context, dir string) (remote, branch string, err error) {
 	to, err := run(ctx, dir, "rev-parse", "--symbolic-full-name", "@{push}")
 	if err == nil {

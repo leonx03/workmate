@@ -41,6 +41,9 @@ func TestMain(m *testing.M) {
 	}
 	// And none looks for the sign-in of this computer: that can take 15 seconds.
 	signIn = func(context.Context) (string, error) { return "", github.ErrNoSignIn }
+	// Nor does the clock decide what asks: on a busy computer git can need more than the 5
+	// seconds of a look. The tests about that limit set it themselves.
+	longSeen = time.Hour
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
 	}
