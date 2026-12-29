@@ -75,7 +75,7 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got a
 	}()
 	look := time.NewTicker(50 * time.Millisecond)
 	defer look.Stop()
-	for {
+	for turned := false; ; {
 		select {
 		case got, answered = <-q.done:
 			return got, answered
@@ -83,11 +83,14 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got a
 			return got, false
 		case <-look.C:
 		}
-		if !a.opt.Agent.Working(session) {
+		if a.opt.Agent.Working(session) {
+			turned = true
+			continue // an answer still counts
+		} else if !turned {
 			continue
 		}
-		// The agent of before began a turn by itself. The end of that closes this question too, so
-		// after it this is asked once more, unless there is an answer already.
+		// The agent of before began a turn by itself. The end of that closed this question at the
+		// server, so it is asked once more, unless there is an answer already.
 		a.mu.Lock()
 		delete(a.asks, ev.ID)
 		a.mu.Unlock()

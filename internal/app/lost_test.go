@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
@@ -75,20 +76,36 @@ func TestARefusedAccountEndsNoWork(t *testing.T) {
 }
 
 // What ran in the background can end while a person is asked, and then its agent begins a turn by
-// itself. The end of that closes the question at the server, so it comes once more.
+// itself. The end of that closes the question at the server, so it comes once more. Until then an
+// answer counts.
 func TestAQuestionOutlivesATurnOfTheAgent(t *testing.T) {
-	k := busyBehind(t)
-	k.gives("two", "d", "", "answer two")
-	first := asking(t, k.app)
-	ok(t, os.WriteFile(filepath.Join(k.dir, "heard.wakes"), nil, 0o600))
-	eventually(t, "that turn is over", func() bool { return k.count(wire.Done) == 2 })
-	eventually(t, "it is asked once more", func() bool { return k.count(wire.Ask) == 2 })
-	id := k.last(wire.Ask).ID
-	if id == first {
-		t.Fatal("it is the same question")
+	for _, during := range []bool{false, true} {
+		t.Run(map[bool]string{false: "answered after it", true: "answered during it"}[during], func(t *testing.T) {
+			k := busyBehind(t)
+			tells := func(what string) { ok(t, os.WriteFile(filepath.Join(k.dir, "heard."+what), nil, 0o600)) }
+			k.gives("two", "d", "", "answer two")
+			first := asking(t, k.app)
+			tells("wakes")
+			eventually(t, "the agent begins", func() bool { return k.app.opt.Agent.Working(k.id) })
+			time.Sleep(200 * time.Millisecond) // the app has seen it by now
+			if during {
+				if !k.app.answered(k.id, first, false, true) {
+					t.Error("the answer does not count")
+				}
+				tells("rests")
+				eventually(t, "that turn is over", func() bool { return len(k.app.preparing()) == 0 && !k.app.opt.Agent.Working(k.id) })
+				if n := k.count(wire.Ask); n != 1 || k.times("two") != 0 {
+					t.Errorf("asked %d times, and heard %q", n, k.heard())
+				}
+				return
+			}
+			tells("rests")
+			eventually(t, "it is asked once more", func() bool { return k.count(wire.Ask) == 2 })
+			id := k.last(wire.Ask).ID
+			eventually(t, "the answer counts", func() bool { return k.app.answered(k.id, id, true, true) })
+			eventually(t, "the other one is at work", func() bool { return k.times("two") == 1 })
+		})
 	}
-	eventually(t, "the answer counts", func() bool { return k.app.answered(k.id, id, true, true) })
-	eventually(t, "the other one is at work", func() bool { return k.times("two") == 1 })
 }
 
 // The rules can change for the model of a message that waits behind a turn. Then only that

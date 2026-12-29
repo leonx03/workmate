@@ -173,13 +173,14 @@ func answersAsAgent() {
 		case strings.Contains(text, "serve"): // it goes on after the turn
 			fmt.Println(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
 			fmt.Println(`{"type":"result"}`)
-			go func() { // it begins a turn by itself then
-				for !gone(file + ".wakes") {
-					time.Sleep(10 * time.Millisecond)
+			go func() { // a turn that it begins by itself
+				for _, x := range []string{`.wakes {"type":"system","subtype":"init","session_id":"talk"}`, `.rests {"type":"result"}`} {
+					name, line, _ := strings.Cut(x, " ")
+					for !gone(file + name) {
+						time.Sleep(10 * time.Millisecond)
+					}
+					fmt.Println(line)
 				}
-				fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
-				time.Sleep(200 * time.Millisecond)
-				fmt.Println(`{"type":"result"}`)
 			}()
 		case strings.Contains(text, "which model"):
 			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"runs %s"}]}}`+"\n", model)
