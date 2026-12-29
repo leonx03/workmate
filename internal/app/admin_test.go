@@ -613,6 +613,20 @@ func TestAdminAndAVaultKeepApart(t *testing.T) {
 	if err := a.SetAdmin(turn("on", "boxed"), "pc", true); err != nil {
 		t.Fatal(err)
 	}
+	// The keeper can live for long, so the agent hears it after a while.
+	was := farGate
+	farGate = 200 * time.Millisecond
+	if free, err = a.aside(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r := asAdmin(a, "boxed", "echo x"); r.OK || r.Text != errGate.Error() {
+		t.Errorf("when it takes long: %+v", r)
+	}
+	free()
+	farGate = was
+	if ran, _, _ := m.counts(); ran != 0 {
+		t.Errorf("%d ran", ran)
+	}
 	if r := asAdmin(a, "boxed", "echo x"); !r.OK {
 		t.Errorf("%+v", r)
 	}

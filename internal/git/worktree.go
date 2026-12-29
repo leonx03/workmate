@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 )
 
@@ -57,9 +59,10 @@ type Known struct {
 // Waiting is a folder that waits at another place until somebody puts it back.
 type Waiting struct{ From, To string }
 
-// waits gives the place where the copy that belongs at path waits, or nothing. One deleted
-// folder can wait in another one.
-func (k Known) waits(path string) string {
+// waits gives each place where something of git waits that belonged at path. One deleted
+// folder can wait in another one. More than one can have been at the same place, one after the
+// other, so the place alone does not say which repository or copy it is: see claims and mayBe.
+func (k Known) waits(path string) (out []string) {
 	for i, a := range k.Away {
 		rel, err := filepath.Rel(a.From, path)
 		if err != nil || !filepath.IsLocal(rel) {
@@ -67,13 +70,52 @@ func (k Known) waits(path string) string {
 		}
 		now := filepath.Join(a.To, rel)
 		if _, err := os.Lstat(filepath.Join(now, ".git")); !errors.Is(err, os.ErrNotExist) {
-			return now
+			out = append(out, now)
 		}
-		if deeper := (Known{Away: slices.Delete(slices.Clone(k.Away), i, i+1)}).waits(now); deeper != "" {
-			return deeper
-		}
+		out = append(out, Known{Away: slices.Delete(slices.Clone(k.Away), i, i+1)}.waits(now)...)
 	}
-	return ""
+	return out
+}
+
+// claims reports whether there is a copy at a place that says that git keeps it at this entry,
+// and that is not surely one of another repository. If that cannot be read, it is one.
+func claims(at, entry string) bool {
+	name, unread := entryOf(at)
+	if errors.Is(unread, os.ErrNotExist) || errors.Is(unread, errStranger) {
+		return false
+	} else if unread != nil {
+		return true
+	}
+	// Not by its name: on some systems one in other capitals is the same.
+	return sameFile(filepath.Join(filepath.Dir(entry), name), entry) && !ofAnother(at, entry)
+}
+
+// mayBe reports whether there is a copy at a place that can be one of this repository, also if
+// git does not know it there any more.
+func mayBe(at, common string) bool {
+	name, err := entryOf(at)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errStranger) {
+		return false
+	}
+	return err != nil || !ofAnother(at, filepath.Join(common, "worktrees", name))
+}
+
+// ofAnother reports whether what a copy names is there, is not this entry, and is of no other
+// copy. If it is of another one, that repository only took the old place of this one.
+func ofAnother(at, entry string) bool {
+	named, err := pointer(filepath.Join(at, ".git"))
+	if err != nil || sameFile(named, entry) {
+		return false
+	}
+	if _, err := os.Stat(named); err != nil {
+		return false
+	}
+	link, err := pointer(filepath.Join(named, "gitdir"))
+	if err != nil || sameFile(link, filepath.Join(at, ".git")) {
+		return true
+	}
+	back, err := pointer(link)
+	return err != nil || !sameFile(back, named)
 }
 
 // places is held for reading from the question where the copies are until git has forgotten
@@ -88,10 +130,127 @@ var places sync.RWMutex
 // whichever repositories. Meanwhile git forgets and mends none. What known has to say of the
 // new place is written down in f too, before the folder goes: then a program that ends halfway
 // knows it when it begins again.
+//
+// It tries for some seconds and then gives ErrBusy: who calls it mostly holds something that
+// others wait for. While it tries, nobody else has to wait for it.
 func Moving(f func() error) error {
-	places.Lock()
+	for began := time.Now(); !places.TryLock(); time.Sleep(20 * time.Millisecond) {
+		if time.Since(began) > movingTime {
+			return ErrBusy
+		}
+	}
 	defer places.Unlock()
 	return f()
+}
+
+const movingTime = 3 * time.Second
+
+// ErrBusy says that git is still at work on a copy, so no folder can get another place now.
+var ErrBusy = errors.New("git is still at work on a copy of a repository")
+
+// Moved tells git the new places of all copies of a repository after a folder went from one
+// place to another: those in that folder, and those of a repository in it. It goes by what git
+// itself keeps, so also a copy that Workmate does not know is not forgotten, and neither is
+// one that waits in a deleted folder. The work in a copy stays as it is, and a second time it
+// changes nothing. It is for who is in Moving.
+//
+// The folder is where the repository belongs now, also if it waits itself, and known has the
+// new places too. A deleted repository can wait that had this place before, or that got it by
+// this: then it is not known which one the caller means, so each of them hears of its own copies.
+// In one that surely is no repository of this place nothing changes, and that is an error.
+func Moved(ctx context.Context, folder, from, to string, known func() Known) error {
+	k := asked(known)
+	all := k.waits(folder)
+	if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
+		all = append([]string{folder}, all...)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(all) == 0 {
+		return fmt.Errorf("%s: %w", folder, errNoTop)
+	}
+	problems := []error{}
+	for _, is := range all {
+		if err := movedIn(ctx, is, folder, from, to, k); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", is, err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// movedIn is Moved for one repository, that is at one place now and belongs in folder.
+func movedIn(ctx context.Context, is, folder, from, to string, known Known) error {
+	common, err := commonDir(ctx, is)
+	if err != nil {
+		return err
+	}
+	list, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	home := common // where that belongs
+	if rel, err := filepath.Rel(is, common); err == nil && filepath.IsLocal(rel) {
+		home = filepath.Join(folder, rel)
+	}
+	problems := []error{}
+	for _, e := range list {
+		entry := filepath.Join(common, "worktrees", e.Name())
+		at := func(now string) []string { // where its copy can be, the surest one first
+			places := append([]string{now}, known.waits(now)...)
+			if rel, err := filepath.Rel(folder, now); err == nil && filepath.IsLocal(rel) {
+				places = append([]string{filepath.Join(is, rel)}, places...) // it went with its repository
+			}
+			return places
+		}
+		if err := movedOne(entry, filepath.Join(home, "worktrees", e.Name()), from, to, at); err != nil && !errors.Is(err, os.ErrNotExist) {
+			problems = append(problems, fmt.Errorf("%s: %w", e.Name(), err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// movedOne is Moved for one copy: what git keeps of it is at entry, and belongs at home. at gives
+// where a copy that belongs somewhere can be.
+func movedOne(entry, home, from, to string, at func(now string) []string) error {
+	file := filepath.Join(entry, "gitdir")
+	was, err := pointerIn(file, rights.Rebase(to, from, home)) // a path from there on was written there
+	if err != nil {
+		return err
+	}
+	now := rights.Rebase(from, to, was)
+	// First which copy it is, by what that says itself. Without one it is gone, or something else
+	// is there now.
+	link := ""
+	for _, place := range at(filepath.Dir(now)) {
+		x := filepath.Join(place, ".git")
+		if st, err := os.Lstat(x); errors.Is(err, os.ErrNotExist) || err == nil && !st.Mode().IsRegular() {
+			continue
+		} else if err != nil {
+			return err
+		}
+		named, err := pointerIn(x, filepath.Dir(was))
+		if err != nil {
+			return err
+		}
+		if samePlace(rights.Rebase(from, to, named), home) {
+			link = x
+			break
+		}
+	}
+	if said, err := pointerIn(file, home); err != nil {
+		return err
+	} else if said != now {
+		if err := store.WriteFile(file, []byte(filepath.ToSlash(now)+"\n")); err != nil {
+			return err
+		}
+	}
+	if link == "" {
+		return nil
+	}
+	if said, err := pointerIn(link, filepath.Dir(now)); err != nil || said == home {
+		return err
+	}
+	return store.WriteFile(link, []byte("gitdir: "+filepath.ToSlash(home)+"\n"))
 }
 
 // asked gives what is known now. That can change until nothing moves any more, so it is only
@@ -110,6 +269,7 @@ var (
 	errStranger = errors.New("this folder is no copy of this repository, or git does not know it any more")
 	errShared   = errors.New("another copy of this repository says that it is the same one")
 	errWaits    = errors.New("this copy is in a folder that was deleted and can be put back. Put that folder back, or remove it for good")
+	errNoTop    = errors.New("there is no repository at this place itself")
 	errBack     = errors.New("this copy was put back just now. Try it again")
 )
 
@@ -150,9 +310,7 @@ func mend(ctx context.Context, folder string, known Known, at []string) error {
 	// cannot show any more.
 	all := slices.Concat(known.At, at)
 	for _, path := range known.At {
-		if now := known.waits(path); now != "" {
-			all = append(all, now)
-		}
+		all = append(all, known.waits(path)...)
 	}
 	shared := sharing(common, all)
 	problems := []error{}
@@ -168,10 +326,18 @@ func mend(ctx context.Context, folder string, known Known, at []string) error {
 	return errors.Join(problems...)
 }
 
-// commonDir is where a repository keeps what is of all its copies.
+// commonDir is where a repository keeps what is of all its copies. If there is none in the
+// folder itself, or one that is broken, git takes the one around it. That is another one.
 func commonDir(ctx context.Context, folder string) (string, error) {
-	dir, err := run(ctx, folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	return filepath.FromSlash(dir), err
+	out, err := run(ctx, folder, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
+	if err != nil {
+		return "", err
+	}
+	dir, inner, _ := strings.Cut(out, "\n")
+	if strings.TrimSpace(inner) != "" {
+		return "", errNoTop
+	}
+	return filepath.FromSlash(strings.TrimSpace(dir)), nil
 }
 
 // sharing gives the copies that name the same entry of git as another one. What a copy
@@ -233,6 +399,9 @@ func mendOne(common, path string, known Known) error {
 		return err
 	}
 	entry := filepath.Join(common, "worktrees", name) // what git keeps of this copy
+	if ofAnother(path, entry) {
+		return errStranger
+	}
 	was, err := pointer(filepath.Join(entry, "gitdir"))
 	if errors.Is(err, os.ErrNotExist) {
 		return errStranger
@@ -248,7 +417,7 @@ func mendOne(common, path string, known Known) error {
 			}
 		}
 		at := filepath.Dir(was)
-		if known.waits(at) != "" || slices.ContainsFunc(known.At, func(p string) bool { return samePlace(p, at) && !samePlace(p, path) }) {
+		if slices.ContainsFunc(known.waits(at), func(p string) bool { return claims(p, entry) }) || slices.ContainsFunc(known.At, func(p string) bool { return samePlace(p, at) && !samePlace(p, path) }) {
 			return errStranger
 		}
 	}
@@ -261,8 +430,9 @@ func mendOne(common, path string, known Known) error {
 // prune lets git forget the copy that belongs at path, because somebody deleted it by hand,
 // and all others that are gone. Those that Workmate knows are mended first. If one of them is
 // not in order after that, or a copy waits in a deleted folder, only the one at path is
-// forgotten. One that waits itself is not, and that is an error.
-func prune(ctx context.Context, folder, path string, ask func() Known) error {
+// forgotten, and what still has the branch of it. One that waits itself is not, and that is
+// an error.
+func prune(ctx context.Context, folder, path, branch string, ask func() Known) error {
 	places.RLock()
 	defer places.RUnlock()
 	// The caller saw nothing there, but that was before nothing could move.
@@ -272,19 +442,22 @@ func prune(ctx context.Context, folder, path string, ask func() Known) error {
 		return err
 	}
 	known := asked(ask)
-	if known.waits(path) != "" {
-		return errWaits
-	}
 	common, err := commonDir(ctx, folder)
 	if err != nil {
 		return err
+	}
+	waits := func(p string) bool {
+		return slices.ContainsFunc(known.waits(p), func(at string) bool { return mayBe(at, common) })
+	}
+	if waits(path) {
+		return errWaits
 	}
 	all := mend(ctx, folder, known, known.At) == nil
 	list, err := kept(common)
 	if err != nil {
 		return err
 	}
-	if all && !slices.ContainsFunc(slices.Concat(known.At, list), func(p string) bool { return known.waits(p) != "" }) {
+	if all && !slices.ContainsFunc(known.At, waits) && !slices.ContainsFunc(list, func(e copyKept) bool { return waits(e.at) }) {
 		if _, err := run(ctx, folder, "worktree", "prune"); err != nil {
 			return err
 		}
@@ -292,12 +465,26 @@ func prune(ctx context.Context, folder, path string, ask func() Known) error {
 			return err
 		}
 	}
-	if !slices.ContainsFunc(list, func(p string) bool { return samePlace(p, path) }) {
-		return nil
+	if slices.ContainsFunc(list, func(e copyKept) bool { return samePlace(e.at, path) }) {
+		os.Remove(path) // only if it is empty; git wants it whole or not there
+		if _, err = run(ctx, folder, "worktree", "remove", "--force", "--force", path); err != nil {
+			return err
+		}
 	}
-	os.Remove(path) // only if it is empty; git wants it whole or not there
-	_, err = run(ctx, folder, "worktree", "remove", "--force", "--force", path)
-	return err
+	for _, e := range list {
+		if e.branch != branch || samePlace(e.at, path) {
+			continue
+		}
+		// The repository got another place, and git still has this copy at the old one. As long
+		// as it has, no other copy gets that branch.
+		if at := e.whose(path, known); at != "" {
+			return fmt.Errorf("another copy of this repository has the branch %s: %s. Put that copy on another branch, or remove it, and try again", branch, at)
+		}
+		if err := os.RemoveAll(e.dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // takeAway removes a copy that is there. If its folder went away since, git would only forget
@@ -312,19 +499,61 @@ func takeAway(ctx context.Context, folder, path string) error {
 	return err
 }
 
-// kept gives the places of all copies that git keeps something of, also of those that are
-// gone.
-func kept(common string) (out []string, err error) {
+// copyKept is what git keeps of a copy.
+type copyKept struct {
+	dir    string // where it keeps that
+	at     string // the place of the copy, as git knows it
+	branch string // empty if it is on none
+}
+
+// kept gives all that git keeps something of, also those that are gone.
+func kept(common string) (out []copyKept, err error) {
 	list, err := os.ReadDir(filepath.Join(common, "worktrees"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	for _, e := range list {
-		if link, err := pointer(filepath.Join(common, "worktrees", e.Name(), "gitdir")); err == nil {
-			out = append(out, filepath.Dir(link))
+		x := copyKept{dir: filepath.Join(common, "worktrees", e.Name())}
+		if link, err := pointer(filepath.Join(x.dir, "gitdir")); err == nil {
+			x.at = filepath.Dir(link)
+			head, _ := os.ReadFile(filepath.Join(x.dir, "HEAD"))
+			if name, ok := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/"); ok {
+				x.branch = name
+			}
+			out = append(out, x)
 		}
 	}
 	return out, nil
+}
+
+// whose gives the place of the copy that an entry is of, or nothing if that is gone. The one
+// that belongs at path is gone: who asks looked there.
+func (e copyKept) whose(path string, known Known) string {
+	if _, err := os.Lstat(filepath.Join(e.dir, "locked")); !errors.Is(err, os.ErrNotExist) {
+		return e.at // a person said that it stays, also if its disk is away
+	}
+	if claims(e.at, e.dir) {
+		return e.at
+	}
+	for _, p := range known.waits(e.at) {
+		if claims(p, e.dir) {
+			return p
+		}
+	}
+	for _, at := range known.At {
+		if samePlace(at, path) {
+			continue
+		}
+		if samePlace(at, e.at) {
+			return at
+		}
+		for _, p := range append([]string{at}, known.waits(at)...) {
+			if claims(p, e.dir) {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // samePlace compares paths as this system does, also if nothing is there.
@@ -355,14 +584,17 @@ func sound(path string) bool {
 
 // pointer reads the path in a file with which git points to another place. It can be one
 // from the folder of that file.
-func pointer(file string) (string, error) {
+func pointer(file string) (string, error) { return pointerIn(file, filepath.Dir(file)) }
+
+// pointerIn is pointer for a file that belongs in dir, and can be somewhere else now.
+func pointerIn(file, dir string) (string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return "", err
 	}
 	to := filepath.FromSlash(strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:")))
 	if !filepath.IsAbs(to) {
-		to = filepath.Join(filepath.Dir(file), to)
+		to = filepath.Join(dir, to)
 	}
 	return filepath.Clean(to), nil
 }

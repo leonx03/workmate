@@ -140,6 +140,11 @@ func (s *Server) farAsked(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this session waits for enough already", http.StatusConflict)
 		return
 	}
+	if err := s.moves.anyOn(x.to); err != nil { // with the lock: a hold looks at this list after it began
+		f.mu.Unlock()
+		refuse(w, err)
+		return
+	}
 	if f.all == nil {
 		f.all = map[string]*far{}
 	}
@@ -185,6 +190,20 @@ func (s *Server) farResult(w http.ResponseWriter, r *http.Request, c caller) {
 		s.closeAsk(x)
 	}
 	reply(w, map[string]any{"text": x.text, "ok": x.ok})
+}
+
+// farsOn lists the sessions that wait for something that a computer carries out for them.
+func (s *Server) farsOn(computer string) (out []string) {
+	f := &s.fars
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range f.all {
+		if x.to == computer && x.over.IsZero() && !slices.Contains(out, x.Session) {
+			out = append(out, x.Session)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // closeAsk takes back a question that needs no answer any more.

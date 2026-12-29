@@ -369,12 +369,10 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 			return
 		}
 		if c.Place == wire.Direct {
-			passed, err := a.vaults.enter(ctx)
-			if err != nil {
+			if a.passGate(ctx, c.Session, woke != nil) != nil {
 				halted()
 				return
 			}
-			passed() // from here on aside finds this session by itself
 		}
 		// The rights follow from these two, so a session keeps them, whatever
 		// the server says.

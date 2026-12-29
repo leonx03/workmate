@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -136,7 +137,7 @@ func TestOnlyLinkedDevices(t *testing.T) {
 	paths := []struct{ method, path string }{{"GET", "/api/live"}, {"GET", "/api/sessions/x/events"}, {"GET", "/api/sessions/x/diagnostics"}, {"GET", "/api/sessions/x/memory"}, {"GET", "/api/diagnostics"}, {"POST", "/api/sessions"}, {"POST", "/api/sessions/x/messages"},
 		{"POST", "/api/sessions/x/answer"}, {"POST", "/api/sessions/x/stop"}, {"POST", "/api/sessions/x/go-on"}, {"POST", "/api/sessions/x/archive"}, {"DELETE", "/api/sessions/x"}, {"POST", "/api/devices/x/approve"}, {"DELETE", "/api/devices/x"},
 		{"GET", "/api/app/link"}, {"POST", "/api/app/events"}, {"POST", "/api/app/ping"}, {"GET", "/api/repos"},
-		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}}
+		{"POST", "/api/arrivals"}, {"GET", "/api/arrivals/x"}, {"POST", "/api/arrivals/x"}, {"POST", "/api/app/arrival"}, {"POST", "/api/app/move"}}
 	for _, p := range paths {
 		for _, key := range []string{"", "key"} {
 			if got := n.do("stranger", key, p.method, p.path, nil); got != 403 {
@@ -851,19 +852,11 @@ func TestStepsOfSubagentsApart(t *testing.T) {
 // all gives what is in a folder, by name.
 func all(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	out := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Name() == "lock" { // nobody reads that one while it is held
-			return err
-		}
-		b, err := os.ReadFile(path)
-		out[path] = string(b)
-		return err
-	})
+	walks, err := filetest.Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	return walks[len(walks)-1]
 }
 
 // Two servers on one folder would write over each other. The second one is refused

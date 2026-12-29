@@ -44,12 +44,8 @@ func (a *App) canHold(in, name string) (string, error) {
 	if top := a.anyRepoAround(in); top != "" {
 		return "", errors.New("this folder is a repository, or in one: " + top + ". Choose a folder outside it")
 	}
-	for _, f := range a.Config().Folders { // the clone of one that is linked can still come
-		for _, r := range f.Repos {
-			if strings.EqualFold(clonePath(f.Path, r), path) {
-				return "", errors.New("this is the place of " + r + ", which is linked to " + f.Path)
-			}
-		}
+	if folder, repo := a.placeFor(path); repo != "" { // the clone of one that is linked can still come
+		return "", errors.New("this is the place of " + repo + ", which is linked to " + folder)
 	}
 	return path, nil
 }

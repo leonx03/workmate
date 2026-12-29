@@ -695,9 +695,11 @@ func (a *App) runAsAdmin(session string, input json.RawMessage) (string, bool) {
 	}()
 	// It works directly on this computer, also for a session in the sandbox. So it waits for a
 	// vault that is in use, and what the session may can have changed meanwhile.
-	leave, err := a.vaults.enter(ctx)
+	short, cancel := context.WithTimeout(ctx, farGate)
+	leave, err := a.vaults.enter(short)
+	cancel()
 	if err != nil {
-		return context.Cause(ctx).Error(), false
+		return cmp.Or(context.Cause(ctx), errGate).Error(), false
 	}
 	defer func() {
 		if ctx.Err() != nil {

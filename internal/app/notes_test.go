@@ -876,3 +876,38 @@ func TestNotesOfANewConversation(t *testing.T) {
 	n.says("f (ends)")
 	n.got("f", "two>three")
 }
+
+// The folder of this session went to another name on another computer, with its notes. The
+// session goes on, and hears at its next turn what does not count here any more.
+func TestASessionHearsThatItsNotesWentAlong(t *testing.T) {
+	n := newNoted(t, wire.Claude)
+	has := func(list ...wire.Note) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.list = append([]wire.Note{{Kind: wire.Instructions, Text: "for everybody", N: 1}}, list...)
+	}
+	own, colour := wire.Note{Kind: wire.Instructions, Folder: "work", Text: "only in this one", N: 2}, wire.Note{Kind: wire.MemoryNote, Folder: "work", Name: "colour", About: "the colour", Text: "blue", N: 3}
+	has(own, colour)
+	n.says("a (ends)")
+	n.got("a", noNews)
+	went := func(x wire.Note, at int64) wire.Note {
+		return wire.Note{Kind: x.Kind, Folder: x.Folder, Name: x.Name, N: at, Gone: true, Moved: "store"}
+	}
+	has(went(own, 4), went(colour, 5))
+	n.says("b (ends)")
+	heard := n.heard()
+	news, _, _ := strings.Cut(heard[len(heard)-1], "b (ends)")
+	if !strings.Contains(news, "- only in this one") || !strings.Contains(news, "the colour") || strings.Contains(news, "for everybody\n+") || strings.Contains(news, "- for everybody") {
+		t.Errorf("it heard %q", news)
+	}
+	n.says("c (ends)")
+	n.got("c", noNews)
+	// Back again, before its next turn: what it had counts once more.
+	own.N, colour.N = 6, 7
+	has(own, colour)
+	n.says("d (ends)")
+	heard = n.heard()
+	if news, _, _ = strings.Cut(heard[len(heard)-1], "d (ends)"); !strings.Contains(news, "+ only in this one") {
+		t.Errorf("it heard %q", news)
+	}
+}

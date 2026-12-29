@@ -1,0 +1,61 @@
+{
+  "name": "SendGrid",
+  "documentation": [
+    "https://www.twilio.com/docs/sendgrid/api-reference/api-keys",
+    "https://www.twilio.com/docs/sendgrid/api-reference/api-keys/retrieve-all-api-keys-belonging-to-the-authenticated-user",
+    "https://www.twilio.com/docs/sendgrid/api-reference/api-keys/retrieve-an-existing-api-key",
+    "https://www.twilio.com/docs/sendgrid/api-reference/api-keys/create-api-keys",
+    "https://www.twilio.com/docs/sendgrid/api-reference/api-keys/delete-api-keys",
+    "https://www.twilio.com/docs/sendgrid/api-reference/api-key-permissions/retrieve-a-list-of-scopes-for-which-this-user-has-access",
+    "https://www.twilio.com/docs/sendgrid/ui/account-and-settings/api-keys",
+    "https://github.com/twilio/sendgrid-oai/blob/main/spec/yaml/tsg_api_keys_v3.yaml"
+  ],
+  "read": "2026-12-29",
+  "manager": "An API key with Full Access to API Keys, and with every right of the key to replace: SendGrid gives no key more rights than the one that makes it",
+  "cannot": [
+    "Show when a key was made or last used: SendGrid does not say it",
+    "Replace the manager key itself, or go on if it cannot see which key in the list that is: it looks for the ID between the dots of the key, as in the examples of SendGrid",
+    "Show the ID of a key: it can be a part of the key itself, so another number takes its place. The name is as it is at SendGrid",
+    "See whether a key is one with Full Access. The new key gets the rights that the old one has now, and not those that SendGrid adds to Full Access later",
+    "A key for billing with a manager key that is not for billing, and any other key of which SendGrid gives the copy other rights than were asked: then it stops",
+    "Keys of a subuser in the EU, which are at another site, and keys of a subuser with a manager key of the parent account"
+  ],
+  "site": "https://api.sendgrid.com",
+  "sign": "Authorization: Bearer {key}",
+  "most": 100,
+  "list": {
+    "path": "/v3/api_keys",
+    "status": 200,
+    "at": "result",
+    "number": "api_key_id",
+    "name": "name",
+    "inKey": true
+  },
+  "rights": {
+    "path": "/v3/api_keys/{number}",
+    "status": 200,
+    "at": ["result", ""],
+    "number": "api_key_id",
+    "shape": {
+      "scopes": ["copy"],
+      "api_key_id": "leave",
+      "name": "leave"
+    }
+  },
+  "make": {
+    "path": "/v3/api_keys",
+    "status": 201,
+    "name": "name",
+    "number": "api_key_id",
+    "value": "api_key"
+  },
+  "try": {
+    "path": "/v3/scopes",
+    "status": 200,
+    "at": "scopes"
+  },
+  "revoke": {
+    "path": "/v3/api_keys/{number}",
+    "status": 204
+  }
+}

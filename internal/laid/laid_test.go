@@ -286,7 +286,7 @@ func TestKeyChange(t *testing.T) {
 	for step := 1; step <= 6; step++ {
 		want = append(want, fmt.Sprintf("new key ready: no\nold key: still works\nstopped at: step %d", step))
 	}
-	want = append(want, "new key ready: yes\nold key: still works\nstopped at: step 8")
+	want = append(want, "new key ready: yes\nold key: still works\nstopped at: step 8", "new key ready: no\nold key: not checked")
 	var ends []string
 	for e := DidNotStart; e.String() != ""; e++ {
 		ends = append(ends, e.String())
@@ -294,7 +294,7 @@ func TestKeyChange(t *testing.T) {
 	if !slices.Equal(ends, want) {
 		t.Errorf("the ends are %q", ends)
 	}
-	for e, text := range map[End]string{AtWork: "at work", DidNotStart: want[0], StillWorks: want[1], Revoked: want[2], NotChecked: want[3], -1: "", 12: ""} {
+	for e, text := range map[End]string{AtWork: "at work", DidNotStart: want[0], StillWorks: want[1], Revoked: want[2], NotChecked: want[3], NotReady: want[11], -1: "", 13: ""} {
 		if e.String() != text {
 			t.Errorf("end %d is %q, want %q", int(e), e, text)
 		}
@@ -325,7 +325,7 @@ func TestKeyChange(t *testing.T) {
 		}
 	}
 
-	// All that a thread can hear at its most: 11 ends, after no question, one
+	// All that a thread can hear at its most: 12 ends, after no question, one
 	// or two of them.
 	heard := map[string]bool{}
 	var hear func(asked []Ask)
@@ -342,7 +342,7 @@ func TestKeyChange(t *testing.T) {
 		}
 	}
 	hear(nil)
-	if len(heard) != 803 || len(heard) > mostAnswers {
+	if len(heard) != 876 || len(heard) > mostAnswers {
 		t.Errorf("%d different outcomes", len(heard))
 	}
 }

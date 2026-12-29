@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/leonx03/workmate/internal/rights"
@@ -32,6 +33,11 @@ func (s *Server) look(w http.ResponseWriter, r *http.Request, _ caller) {
 func (s *Server) makeFolder(w http.ResponseWriter, r *http.Request, _ caller) {
 	var q struct{ Computer, Folder, Name string }
 	if read(w, r, 8<<10, &q) {
+		// With the name behind it: the new place of a folder is in one that is not held.
+		if err := s.moves.at(q.Computer, strings.TrimRight(q.Folder, `/\`)+"/"+q.Name); err != nil {
+			refuse(w, err)
+			return
+		}
 		s.askDisk(w, r, q.Computer, wire.Command{Type: wire.Make, Folder: q.Folder, Text: q.Name})
 	}
 }

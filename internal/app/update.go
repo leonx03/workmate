@@ -327,7 +327,7 @@ func (a *App) getReady(ctx context.Context) {
 			return
 		}
 		waits := u.tries() >= mostVain || time.Now().Before(rest) || a.LinkState() != Linked ||
-			slices.ContainsFunc(steps, func(s wire.Step) bool { return wire.Long(s.Kind) || u.inVain(s.ID) })
+			slices.ContainsFunc(steps, func(s wire.Step) bool { return forLong(s) || u.inVain(s.ID) })
 		if waits || !a.holdAll(ctx, set, tell) {
 			if !waits {
 				rest = time.Now().Add(u.times.Hold / 10) // so that all of them get somewhere
@@ -390,7 +390,7 @@ func (a *App) holdAll(ctx context.Context, set func(string, []wire.Step), tell f
 		steps = append(steps, far...)
 		// Only a person ends long work, so others are not held for what becomes that
 		// now. A command that was there already may still end in time.
-		long := slices.ContainsFunc(steps, func(s wire.Step) bool { return wire.Long(s.Kind) && !seen[s.ID] })
+		long := slices.ContainsFunc(steps, func(s wire.Step) bool { return forLong(s) && !seen[s.ID] })
 		for _, s := range steps {
 			seen[s.ID] = true
 		}
@@ -468,6 +468,17 @@ func (a *App) tellPause(ctx context.Context, b []byte) ([]wire.Step, error) {
 	return got.Far, nil
 }
 
+// A key change can wait for a person, for an hour or without end, and what it waits for is only
+// for a device that may approve. So its step says the same whatever goes on, and as long as it is
+// there the agents are not held.
+const (
+	keyStepID   = wire.StepTidying + "-key"
+	keyStepText = "change a key. The update waits until that rests, also if a person has to answer something for it first"
+)
+
+// forLong says whether nobody may be held for this step, because it can take long.
+func forLong(s wire.Step) bool { return wire.Long(s.Kind) || s.ID == keyStepID }
+
 // waitsFor is all that keeps this computer from a safe point.
 func (a *App) waitsFor() []wire.Step {
 	out := a.opt.Agent.Steps()
@@ -483,6 +494,9 @@ func (a *App) waitsFor() []wire.Step {
 	u := &a.update
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.inside[keyStep] > 0 {
+		out = append(out, wire.Step{ID: keyStepID, Kind: wire.StepTidying, Text: keyStepText, Since: time.Now().UnixMilli()})
+	}
 	if u.shut == nil {
 		return out // what is made ready now can still begin
 	}
@@ -490,6 +504,9 @@ func (a *App) waitsFor() []wire.Step {
 		out = append(out, wire.Step{ID: wire.StepTidying + "-" + id + "-" + session, Session: session, Kind: wire.StepTidying, Text: text, Since: time.Now().UnixMilli()})
 	}
 	for session := range u.inside {
+		if session == keyStep {
+			continue
+		}
 		tidies("ready", session, "make a message ready for its agent")
 	}
 	a.works.mu.Lock()

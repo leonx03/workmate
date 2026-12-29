@@ -138,6 +138,7 @@ type App struct {
 	tries   tries
 	through through
 	vaults  vaults
+	keys    keychanges
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
@@ -273,6 +274,10 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
+	a.vaults.keepers.open(filepath.Join(opt.Dir, keepersFile), a.keepersThere)
+	if wire.KeyChangesOpen() {
+		a.keys.open(filepath.Join(opt.Dir, keyChangesFile), a.vaults.keepers.running())
+	}
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
 	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
@@ -440,6 +445,9 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
 	wg.Go(func() { a.watchAdmin(ctx) })
+	if wire.KeyChangesOpen() {
+		wg.Go(func() { a.watchKeys(ctx) })
+	}
 	for ctx.Err() == nil {
 		one, cancel := context.WithCancel(ctx)
 		a.mu.Lock()
@@ -535,7 +543,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
-	hello.Presses = true
+	hello.Presses, hello.Keys = true, a.hasKeys()
 	hello.Gets = true
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
@@ -566,6 +574,8 @@ func (a *App) connect(life, ctx context.Context) error {
 	on.anew, a.line = a.relink, on
 	a.mu.Unlock()
 	a.setLink(Linked)
+	a.keys.anew.Store(true)
+	a.keys.ring()
 	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
 		go a.tellFolders(life)
 	}
@@ -672,6 +682,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.pausing(ctx, *c.Pause)
 		return
 	}
+	if c.Type == wire.ChangeKey && c.Key != nil && wire.KeyChangesOpen() {
+		go a.passedKey(*c.Key)
+		return
+	}
 	if c.Type == wire.Landing { // the server ended it already
 		a.stopLandings(func(x landingOf) (string, string) {
 			if x.session != c.Session || x.ID != c.ID {
@@ -692,7 +706,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: roleTools(c.Role)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), a.keyTools(c.Role))}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}

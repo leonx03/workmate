@@ -12,7 +12,10 @@ package keeper
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,9 +23,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
@@ -40,15 +46,27 @@ var (
 	ErrAway = errors.New("out of reach")
 )
 
+// Two more, only for Make.
+var (
+	// errNotMade: it surely made no key. What else went wrong is wrapped with it.
+	errNotMade = errors.New("no key was made")
+	// errRights: it made a key, and that has other rights than the old one, or nobody can tell.
+	errRights = errors.New("the rights of the new key are not those of the old one")
+)
+
 // A Service makes and revokes keys, with a manager key.
 type Service interface {
 	// List gives all keys, or an error: never a part of them.
 	List(ctx context.Context, manager talk.Secret) ([]talk.Key, error)
-	// Make makes one key with this name and the rights of the old one. It asks once.
+	// Make makes one key with this name and exactly the rights of the old one. It asks once, and
+	// gives no value of a key with other rights: that key has to go.
 	Make(ctx context.Context, manager talk.Secret, name string, old talk.Key) (number string, value talk.Secret, err error)
 	// Try does a request that changes nothing.
 	Try(ctx context.Context, key talk.Secret) error
 	Revoke(ctx context.Context, manager talk.Secret, number string) error
+	// Own gives the number of the manager key itself, as the last List gave it. It is empty if
+	// that key is surely not in there, and an error if nobody can tell.
+	Own(ctx context.Context, manager talk.Secret) (number string, err error)
 }
 
 // A Card is a service with its site. Its Service has only this client to go out with.
@@ -58,8 +76,8 @@ type Card struct {
 	Open func(*http.Client) Service
 }
 
-// cards is filled by the files of the cards, as kinds is by those of the vaults.
-var cards = map[string]Card{}
+// cards has those that come with Workmate, see cards.go. No other counts.
+var cards = shipped()
 
 // How long things may take. Only the tests change them.
 var (
@@ -72,11 +90,10 @@ var (
 )
 
 // Main is the whole program. It takes no arguments, because others can see those. The app
-// starts it without GOTRACEBACK, because that can make the system keep its memory, and
-// without the variable with which the library of a vault would print.
+// starts it with a short list of variables, and with one of refused it does not start.
 func Main(args []string, in io.Reader, out io.Writer) int {
 	log.SetOutput(io.Discard) // the network library has a log
-	if len(args) > 0 || os.Getenv("GOTRACEBACK") != "" || os.Getenv("EXTISM_ENABLE_WASI_OUTPUT") != "" || noCrashReport() != nil {
+	if len(args) > 0 || slices.ContainsFunc(refused, func(name string) bool { return os.Getenv(name) != "" }) || noCrashReport() != nil {
 		return 1
 	}
 	lend(nil)
@@ -90,24 +107,49 @@ func Main(args []string, in io.Reader, out io.Writer) int {
 	return 0
 }
 
+var refused = []string{
+	"GOTRACEBACK",                   // the system can keep the memory
+	"EXTISM_ENABLE_WASI_OUTPUT",     // the library of a vault would print
+	"SSL_CERT_FILE", "SSL_CERT_DIR", // Go would trust other certificates than those of the system
+}
+
 const mostOrder = 1 << 20
 
-// orders reads what the app says. It is closed when the app is gone.
+// orders reads what the app says. It is closed when the app is gone. An order that is too long
+// is refused as a whole, as any other that nobody can read.
 func orders(in io.Reader) <-chan talk.Order {
 	c := make(chan talk.Order, 16)
 	go func() {
 		defer close(c)
-		lines := bufio.NewScanner(in)
-		lines.Buffer(nil, mostOrder)
-		for lines.Scan() {
+		r := bufio.NewReader(in)
+		for {
+			line, err := readLine(r)
+			if err != nil && len(line) == 0 {
+				return
+			}
 			var o talk.Order
-			if json.Unmarshal(lines.Bytes(), &o) != nil {
+			if len(line) > mostOrder || json.Unmarshal(line, &o) != nil {
 				o = talk.Order{} // which is refused
 			}
 			c <- o
 		}
 	}()
 	return c
+}
+
+// readLine gives a line without its end. Of one that is too long it keeps just enough to see
+// that, and skips the rest.
+func readLine(r *bufio.Reader) (line []byte, err error) {
+	for {
+		var part []byte
+		part, err = r.ReadSlice('\n')
+		if room := mostOrder + 2 - len(line); room > 0 {
+			line = append(line, part[:min(room, len(part))]...)
+		}
+		if err != bufio.ErrBufferFull {
+			return bytes.TrimSuffix(line, []byte("\n")), err
+		}
+	}
 }
 
 type keeper struct {
@@ -124,14 +166,15 @@ type keeper struct {
 	vault   Vault
 	service Service
 	secrets []talk.Secret // all that it had, to look for in what it says
+	forms   []string      // the same, as they can also be written
 
 	manager talk.Secret
+	own     string     // the number of the manager key itself, if the service has one for it
 	keys    []talk.Key // the last list
 	value   talk.Secret
 	item    string // where value surely is
 	made    string // the number of the key that this very keeper made
 	seen    bool   // a list had the new key
-	rolled  bool   // the service gave the old key another value, instead of making one
 	note    talk.Note
 	left    bool
 }
@@ -152,6 +195,9 @@ func (k *keeper) begin() bool {
 
 // take looks whether a task is complete and has nothing that does not belong in it.
 func (k *keeper) take(t talk.Task) bool {
+	// What a person pasted can have a space or a line end around it. Then it would not be found
+	// in a text, and the new key could pass as the old one.
+	t.Manager.Typed, t.Made, t.Old.Typed = trim(t.Manager.Typed), trim(t.Made), trim(t.Old.Typed)
 	card, known := cards[t.Card]
 	one := func(s talk.Source) bool { return (s.Item == "") != s.Typed.IsZero() }
 	manager := one(t.Manager) && !card.Hand || t.Manager.IsZero() && card.Hand
@@ -163,10 +209,10 @@ func (k *keeper) take(t talk.Task) bool {
 	case talk.Change:
 		ok = ok && known && manager && t.Made.IsZero() != card.Hand
 	case talk.Mend:
-		ok = ok && rightNote(t.Note) && t.Note.Step <= 6 && (known || t.Card == "" && t.Note.Step == 1) && (manager || t.Manager.IsZero())
+		ok = ok && rightNote(t.Note) && (known || t.Card == "" && t.Note.Step == 1) && (manager || t.Manager.IsZero())
 		ok = ok && (t.Note.Step < 3 || card.Hand || !t.Note.Asked.IsZero())
 	case talk.Revoke:
-		ok = ok && known && rightNote(t.Note) && manager
+		ok = ok && known && rightNote(t.Note) && !t.Note.Back && manager // the old key is all there is if the new one goes
 		if card.Hand {
 			ok = ok && t.Yes == nil && (one(t.Old) || t.Old.IsZero())
 		} else {
@@ -206,24 +252,75 @@ func (k *keeper) hide(secrets ...talk.Secret) {
 	for _, s := range secrets {
 		if !s.IsZero() {
 			k.secrets = append(k.secrets, s)
+			k.forms = append(k.forms, forms(s.Reveal())...)
 		}
 	}
 }
 
-const mostText = 200
+// trim takes away what does not show around a key. A key itself has nothing of that.
+func trim(s talk.Secret) talk.Secret {
+	return talk.NewSecret(strings.TrimFunc(s.Reveal(), func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsGraphic(r) }))
+}
+
+const (
+	mostText = 200
+	piece    = 8 // this many letters and digits of a key after each other are a part of it
+)
 
 // clean is for a text of a service: a name, a date or a number. It is empty if there is a
-// key in it, and never long.
+// key in it or a part of one, also in other capitals, with other marks in between, or in
+// base64, hex or the form of an address. It is never long.
 func (k *keeper) clean(text string) string {
+	if r := []rune(text); len(r) > mostText {
+		text = string(r[:mostText])
+	}
 	for _, s := range k.secrets {
 		if strings.Contains(text, s.Reveal()) {
 			return ""
 		}
 	}
-	if r := []rune(text); len(r) > mostText {
-		return string(r[:mostText])
+	for _, look := range []string{bare(text), bare(unescape(text))} {
+		for _, form := range k.forms {
+			if len(form) < piece && strings.Contains(look, form) {
+				return ""
+			}
+			for i := piece; i <= len(look); i++ {
+				if strings.Contains(form, look[i-piece:i]) {
+					return ""
+				}
+			}
+		}
 	}
 	return text
+}
+
+// forms gives how a key can also be written, each as bare gives it. In base64 it looks
+// different for each of the three places where it can begin.
+func forms(key string) (all []string) {
+	all = append(all, bare(key), hex.EncodeToString([]byte(key)))
+	for from := range min(3, len(key)) {
+		all = append(all, bare(base64.RawStdEncoding.EncodeToString([]byte(key[from:]))))
+	}
+	return slices.DeleteFunc(all, func(form string) bool { return form == "" }) // of a key with only marks
+}
+
+// bare leaves only the letters and digits, without capitals.
+func bare(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, text)
+}
+
+var escaped = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+func unescape(text string) string {
+	return escaped.ReplaceAllStringFunc(text, func(s string) string {
+		b, _ := hex.DecodeString(s[1:])
+		return string(b)
+	})
 }
 
 // say tells the app something. If the app is gone it says nothing: what nobody reads would

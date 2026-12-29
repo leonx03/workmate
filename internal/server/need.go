@@ -70,6 +70,11 @@ func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
 			if y := s.stalled[x.ID]; y != nil && y.at.Long() && !x.Archived && !x.Parked && x.Limit == nil {
 				x.Need = y.need(x.Need)
 			}
+			if x.Need == nil || x.Need.Kind == wire.NeedReady { // else it needs something itself first
+				if n := s.keys.need(x.ID); n != nil && !x.Archived {
+					x.Need = n
+				}
+			}
 		}
 	}
 }

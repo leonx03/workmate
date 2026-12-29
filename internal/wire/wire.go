@@ -7,7 +7,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/leonx03/workmate/internal/keeper/talk"
+	"github.com/leonx03/workmate/internal/laid"
 )
 
 // Kinds of Event. A session is the list of its events and nothing else.
@@ -48,6 +52,12 @@ const Halt = "halt"
 // how that ended: Event.Landing says it, all of it each time. The app waits and merges;
 // the server can refuse. As a Command it says that the one named ID waits no more.
 const Landing = "landing"
+
+// Moved is the folder of a session that got another place on its computer, by the Move
+// with this ID. Folder is the folder now, Detail where its own copy is now, if it has one
+// there, and Text the new title, if the title had the name of the folder in it. Only the
+// server writes it.
+const Moved = "moved"
 
 // Has stands before the ID of a Got when a message is on the computer, but has
 // to wait there. The server keeps it until its turn begins.
@@ -392,6 +402,7 @@ const (
 	NeedAsk   = "ask"   // it asks something
 	NeedStuck = "stuck" // it stopped, and nobody else goes on with it; or its agent gives no sign of life
 	NeedReady = "ready" // it has finished
+	NeedKey   = "key"   // the key change that it asked for waits for a person
 )
 
 // Roles of a session that leads others, a supervisor. It can start and follow sessions
@@ -457,7 +468,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state or decide
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, or AskKey, HintKey or StopKey (with Text)
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -789,7 +800,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -819,6 +830,8 @@ type Command struct {
 
 	Arrive *Arriving `json:"arrive,omitempty"`
 	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
+
+	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
 }
 
 // Mark is the kind of Command that only shows that the line works. It goes over the line
@@ -1364,8 +1377,11 @@ type Hello struct {
 
 	Offer *Offer `json:"offer,omitempty"`
 
-	Presses bool   `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
-	Admin   *Admin `json:"admin,omitempty"`   // nothing where it cannot be, or from an app that does not know it
+	Keys bool `json:"keys,omitempty"` // it knows ChangeKey, and its door is open
+
+	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
+
+	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -1581,6 +1597,12 @@ type Note struct {
 	Text   string `json:"text,omitempty"`
 	Gone   bool   `json:"gone,omitempty"` // this version removes it
 
+	// Moved is with Gone, if nobody removed it: it went along with its folder, and has this
+	// name as its Folder now. Another computer that has the folder too keeps its file. The
+	// app says moved=1 when it asks for all notes, or it does not hear of these, and with went
+	// how many of them it has.
+	Moved string `json:"moved,omitempty"`
+
 	// Models says who gets a skill, if not every model: "claude", "chatgpt" or
 	// "local" for a kind of account, or a part of the name of a model.
 	Models []string `json:"models,omitempty"`
@@ -1599,6 +1621,91 @@ type AllNotes struct {
 	N     int64  `json:"n"`     // of the last version
 	New   bool   `json:"new"`   // since the version that was asked about
 	Notes []Note `json:"notes"` // also those that were removed
+}
+
+// What an app asks with a MoveAsk.
+const (
+	MoveLook  = "look"   // what goes along, who loses that, and what is in the way; changes nothing
+	MoveHold  = "hold"   // nothing new begins there from now on, if nothing is in the way
+	MoveDone  = "done"   // the folder is at its new place, so all that the server has of it follows
+	MoveLetGo = "let go" // it stays where it is; without an ID this is about all that this computer holds
+)
+
+// MoveAsk is about a folder of the computer that asks, which gets another name or place.
+type MoveAsk struct {
+	Do   string `json:"do"`
+	ID   string `json:"id"`             // the app makes it, and the same one twice is one move
+	From string `json:"from,omitempty"` // paths, of a look and a hold
+	To   string `json:"to,omitempty"`
+
+	// Of MoveDone, how the linked folders are now, as in Hello, and what the app says of
+	// folders that are not there and that stay; nothing means that this did not change.
+	Folders []Folder `json:"folders,omitzero"`
+	Missing []string `json:"missing,omitzero"`
+	Left    []string `json:"left,omitzero"`
+}
+
+// Move is a folder that got another place, or is about to.
+type Move struct {
+	ID       string   `json:"id"`
+	Computer string   `json:"computer"` // it holds the folder, and removing that computer ends it
+	From     string   `json:"from"`     // paths
+	To       string   `json:"to"`
+	Name     string   `json:"name"` // as in rights.Name, before and after
+	As       string   `json:"as"`
+	At       int64    `json:"at"`
+	Held     bool     `json:"held,omitempty"` // it did not happen yet, and until then nothing begins there
+	Along    Along    `json:"along"`
+	Others   []HasToo `json:"others,omitempty"`
+}
+
+// MostMoves is how many of those that happened a server keeps.
+const MostMoves = 50
+
+// Along is how much goes along by the name of a folder, with the folders in it.
+type Along struct {
+	Instructions int `json:"instructions,omitempty"`
+	Skills       int `json:"skills,omitempty"`
+	Memory       int `json:"memory,omitempty"`
+	Files        int `json:"files,omitempty"`  // shared ones
+	Starts       int `json:"starts,omitempty"` // what new sessions begin with
+}
+
+// HasToo is a folder with the same name elsewhere, that loses what goes along.
+type HasToo struct {
+	Computer string `json:"computer"` // it can be the same one, with another disk for example
+	Path     string `json:"path"`
+	Sure     bool   `json:"sure,omitempty"` // it is linked there itself, or that computer found it; else it can be there
+	Off      bool   `json:"off,omitempty"`  // so nobody can look
+}
+
+// What can be in the way of a Move at the server.
+const (
+	WaySession = "session" // one is at work there
+	WayArrival = "arrival" // a start from GitHub waits there
+	WayUpdate  = "update"  // Workmate is being updated on that computer
+	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
+	WayNote    = "note"    // there is a note with another text under the new name
+	WayStart   = "start"   // new sessions begin with something else under the new name
+	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
+)
+
+// InWay is one thing in the way. Of a session it has no title, so that it tells nothing of
+// a private one.
+type InWay struct {
+	What   string `json:"what"`
+	ID     string `json:"id,omitempty"`     // of the session or arrival, or of the session that a far is for
+	Kind   string `json:"kind,omitempty"`   // of the note
+	Name   string `json:"name,omitempty"`   // of the note
+	Folder string `json:"folder,omitempty"` // the new name, of a note or start
+}
+
+// Moving is the answer to a MoveAsk.
+type Moving struct {
+	Move
+	Done  bool    `json:"done,omitempty"`  // it happened, now or before
+	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
+	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
 }
 
 // NoteFile is a text file beside a skill.
@@ -1717,6 +1824,7 @@ type State struct {
 	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
 	Notes     []Note           `json:"notes"`            // without their texts
 	Arrivals  []Arrival        `json:"arrivals,omitempty"`
+	Moves     []Move           `json:"moves,omitempty"` // of folders: the last ones, the oldest first, and those that are held
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 }
@@ -1732,4 +1840,185 @@ type Peer struct {
 	// Person is true for the window of an app that is its own server: who sits there
 	// may do what a phone may. Only the connection says so, never the request.
 	Person bool
+}
+
+// ---- Changing a key ----
+
+// KeyChanges is the door of all of this: as long as it says no, the tool is not offered and
+// the app and the server refuse each request about it.
+const KeyChanges = false
+
+var keyChangesInTest atomic.Bool
+
+func KeyChangesOpen() bool { return KeyChanges || keyChangesInTest.Load() }
+
+// OpenKeyChanges opens the door for one test. TestOnlyTestsOpenTheDoor looks that no program
+// calls it.
+func OpenKeyChanges(t interface {
+	Helper()
+	Cleanup(func())
+}) {
+	t.Helper()
+	was := keyChangesInTest.Swap(true)
+	t.Cleanup(func() { keyChangesInTest.Store(was) })
+}
+
+// ChangeKey is the kind of Command with a word of a person about a key change: Key.
+const ChangeKey = "key change"
+
+// What a thread can ask about a key change, as the Do of a SupervisorAsk. An older server
+// does not know them, and refuses.
+const (
+	AskKey  = "key ask"  // Text says which key, for the person
+	HintKey = "key hint" // Text helps the person with a question
+	StopKey = "key stop"
+)
+
+// MostHint is how many characters such a Text may have.
+const MostHint = 1000
+
+// How far a key change is.
+const (
+	KeyAsked   = "asked"   // a thread asked for it, and a person has to say yes
+	KeyAtWork  = "work"    // the keeper is at Step
+	KeyWaits   = "waits"   // for an answer of a person: Why, or which of the Keys
+	KeyHolds   = "holds"   // the keeper has the only copy of the new key and waits for a person, without end
+	KeyAlone   = "alone"   // a keeper of before the app started again is still busy; Loses says what goes if a person ends it
+	KeyClears  = "clears"  // something may be left at the service or in the vault, and goes once Needs is there
+	KeyRevokes = "revokes" // the new key is ready, and a person says whether the old one goes
+	KeyOver    = "over"    // only this line stays
+)
+
+// A KeyChange is what a person sees of one, on a device that may approve or in the window of
+// that computer. It has the names, dates and numbers of keys, so nobody else gets it: no
+// thread, and no computer with agents. A key itself is never in it.
+type KeyChange struct {
+	ID       string `json:"id"`
+	N        int64  `json:"n"` // goes up with each step. A word of a person names the one that they saw
+	Computer string `json:"computer,omitempty"`
+	State    string `json:"state"`
+	At       int64  `json:"at"`              // it began, in Unix milliseconds
+	Since    int64  `json:"since"`           // it came to its State
+	Until    int64  `json:"until,omitempty"` // it stops by itself then, if there is no answer
+
+	Session string `json:"session,omitempty"` // the thread that asked; none if a person began it
+	About   string `json:"about,omitempty"`   // what that thread wrote. Nobody checked it
+	Hint    string `json:"hint,omitempty"`    // the same, for the question that is open
+
+	Card  string `json:"card,omitempty"`
+	Vault string `json:"vault,omitempty"` // its name
+	Step  int    `json:"step,omitempty"`  // 1 to 8
+
+	Ask   laid.Ask    `json:"ask,omitempty"` // which of the eight questions it is, if it is one
+	Why   talk.Reason `json:"why,omitempty"`
+	Keys  []talk.Key  `json:"keys,omitempty"`  // to choose from
+	Old   *talk.Key   `json:"old,omitempty"`   // the one to revoke. A yes gives it back as it is
+	New   string      `json:"new,omitempty"`   // the number of the new key at the service
+	Name  string      `json:"name,omitempty"`  // its name there and in the vault, while something may be left
+	Loses string      `json:"loses,omitempty"` // what is lost if a person throws the new key away, or ends the keeper
+
+	// Shuts says, while the new key is not safe yet, that agents wait for that. It is empty where
+	// none may work directly.
+	Shuts string `json:"shuts,omitempty"`
+
+	// Needs is what the next yes needs and what is not there: a vault, or what only the window
+	// of that computer takes.
+	Needs   []string `json:"needs,omitempty"`
+	Problem string   `json:"problem,omitempty"` // why the last word of a person was not done
+	// May is what that yes can take too, and what can stay empty: NeedsManager. Without it
+	// clearing up can come to where it needs it, and then it asks once more.
+	May []string `json:"may,omitempty"`
+	// Unread says that the app could not read what it kept of this one, or of all of them, and
+	// what a person has to look at now. Of all of them there is no End.
+	Unread string `json:"unread,omitempty"`
+
+	End  laid.End `json:"end,omitempty"`
+	Says string   `json:"says,omitempty"` // End in words
+	Left bool     `json:"left,omitempty"` // something may still be at the service or in the vault
+}
+
+// What a yes can need.
+const (
+	NeedsPassword = "password" // of the vault, because agents may work directly on that computer
+	NeedsManager  = "manager"  // the key that may make keys, because it was typed
+	NeedsMade     = "made"     // the new key, because a person made it and pasted it
+	NeedsVault    = "vault"    // the vault was removed; a person adds it again under the same name
+)
+
+// What a person can say about a key change.
+const (
+	KeyStart  = "start"  // yes, with Card, Vault and Item; without an ID it is a new one
+	KeyRefuse = "refuse" // no
+	KeyPick   = "pick"   // Number is the key to replace
+	KeyAgain  = "again"  // try once more
+	KeyStop   = "stop"
+	KeyDrop   = "drop"   // throw away the only copy of the new key; Loses said what that does
+	KeyClear  = "clear"  // clear up now
+	KeyLeave  = "leave"  // do not clear up any more
+	KeyRevoke = "revoke" // Yes is the old key, as it was shown
+	KeyKeep   = "keep"   // the old key stays
+	KeyForget = "forget" // take the line away
+)
+
+// A KeyWord is one of these. It has no place for a key, a sign-in or a password: those are
+// only typed in the window of the computer itself, and never go through the server.
+type KeyWord struct {
+	ID       string `json:"id,omitempty"`
+	N        int64  `json:"n,omitempty"`
+	Computer string `json:"computer,omitempty"`
+	Do       string `json:"do"`
+
+	Card  string `json:"card,omitempty"`
+	Vault string `json:"vault,omitempty"` // its ID
+	// Item is where the key that may make keys stands in the vault: the link that the password
+	// manager gives for an item, or its number behind that of the vault. Where a person makes
+	// the keys it is the old key, at a KeyRevoke.
+	Item  string `json:"item,omitempty"`
+	Which string `json:"which,omitempty"` // the name or number of the old key, if the person knows it
+
+	Number string    `json:"number,omitempty"`
+	Yes    *talk.Key `json:"yes,omitempty"`
+}
+
+// KeyState is all that a computer has of this.
+type KeyState struct {
+	Changes  []KeyChange  `json:"changes"`
+	Vaults   []KeyVault   `json:"vaults"`
+	Services []KeyService `json:"services"`
+	Problem  string       `json:"problem,omitempty"` // why the last start of a person, that no thread asked for, did not begin
+	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, and goes on trying
+}
+
+type KeyVault struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Reads string `json:"reads,omitempty"`
+	Word  bool   `json:"word,omitempty"` // a use needs its password
+}
+
+// A KeyService is what a person sees of a card before they say yes.
+type KeyService struct {
+	Card     string       `json:"card"`
+	Name     string       `json:"name"`
+	Site     string       `json:"site"`
+	Hand     bool         `json:"hand,omitempty"` // a person makes and revokes the keys there
+	Manager  string       `json:"manager"`        // which key may make keys
+	Cannot   []string     `json:"cannot"`
+	Requests []KeyRequest `json:"requests"` // all that are ever made
+}
+
+type KeyRequest struct {
+	Does   string `json:"does"` // list, rights, make, try or revoke
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+// KeyTell is what the thread that asked gets to hear: one of the texts of internal/laid, by
+// its number.
+type KeyTell struct {
+	ID      string   `json:"id"`
+	Session string   `json:"session"`
+	N       int      `json:"n,omitempty"` // of a question: the first or the second
+	Ask     laid.Ask `json:"ask,omitempty"`
+	End     laid.End `json:"end"` // without an Ask. AtWork is that it began
 }
