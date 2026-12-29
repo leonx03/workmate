@@ -752,6 +752,38 @@ After 15 seconds without the server the task ends.
 
 What this does not stop is under [Safety](#safety).
 
+## Vaults
+
+**Half built.** The parts are there, but no release has the keeper yet, so the window shows nothing of this and the app refuses it. Changing a key comes later: for now a vault can only be added and tried.
+
+A vault is a password manager to which Workmate brings a new key, so that nobody has to copy it. The first kind is 1Password.
+
+**The keeper** (`workmate-keeper`) is the only program that uses a vault. It is apart from the app, because the library of 1Password is larger than the room that the app has left. The app fetches one fixed version when the first vault is added, in Settings of the window. It starts only if its size and SHA-256 are those that the app knows, and those are looked at again before each start. It runs for one task and stops. It opens no port, writes no file, and takes no sign-in from an argument or the environment.
+
+| What | How |
+| --- | --- |
+| Adding one | In the window: the name of the vault and the token of a service account, not your own sign-in. With it can come the name of a second vault that Workmate only reads, for keys that can make keys. The vault is kept only if the try works |
+| The try | A made-up value goes in, is read back, compared and removed. If it broke off halfway, the next try first removes what was left |
+| A token that reaches more | It is refused if it reaches any vault that you did not name, also one with the same name |
+| Who may | Only the window of this computer, and not while a session uses the desktop. Not a phone, another computer or an agent |
+| Removing it | The app forgets the sign-in, also during a try. The service account itself you delete at 1Password |
+
+**The sign-in** is on this computer and never at the server. It is locked with the account of Windows, so on Linux there are no vaults yet. The page never gets it back, and the setup that a session can read does not have it.
+
+- **Agents work only in the sandbox:** that lock is all.
+- **Agents may work directly:** it is also locked with a password of 12 characters or more, which you type at each use and which is not kept. That holds for every choice but "Only in the sandbox".
+- **Direct work is switched on later:** a sign-in without a password is removed, also when the choice is put back or was changed in the file. You give it again, with a password.
+
+**While a vault is in use** no agent begins to work directly on that computer: a message waits, and a command for this computer from another session too. If an agent works directly already, the vault is refused.
+
+**Where it connects.** The keeper reaches only the site of the vault, which stands in the token and has to be of 1Password, and that of the service whose key it changes. It connects through one place in its code, with HTTPS, without a proxy and without following to another site. The library of 1Password is a closed part that asks its surroundings for every connection, so it gets that same one. A test runs the real library and looks where it goes, and another one looks that no other file of the keeper has a network of its own.
+
+If the vault does not answer within the time of a step, that counts as "not sure", also if its library never comes back.
+
+**After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left.
+
+**A new version of the keeper** comes with a version of Workmate: the owner releases it, and then its version, sizes and hashes go in `internal/app/vault.go`. An app never takes another one by itself.
+
 ## Shared files
 
 Each folder where sessions work has a place for loose files, for you and for those sessions. It is on the server, so it is the same from every computer, and git does not see it. With the [server inside the app](#the-server-inside-the-app) it is on that computer.
@@ -1407,6 +1439,8 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - Another agent directly on that computer, with a command that you approved or with [all commands](#all-commands) switched on, can use the mouse without Workmate. A phone that is mirrored on that desktop by a program that Workmate does not know can be used to approve.
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
   - While agents are [held by a program of their own](#a-program-that-holds-agents), which is off at first: another program of the same user. The holder checks what Windows shows of a program that links, and that is no wall between programs of one user. The number of claims only shows that somebody claimed an agent.
+  - The sign-in of a [vault](#vaults) is shielded, not private, on a computer where agents work directly. A program that an agent left running goes on while the vault is used, with the rights of your account.
+  - What a service account may do in a vault is decided at 1Password. Workmate sees which vaults it reaches, and not whether it may only read the second one.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 
 ## Size
@@ -1415,9 +1449,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 39.6 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 39.7 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
+| [Keeper](#vaults), which the app fetches and does not carry | 25.9 MB on Windows and 25.5 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
@@ -1698,14 +1733,14 @@ GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft i
 | Step | What happens |
 | --- | --- |
 | Look | It stops if the checks of the newest commit of `main` are not green, also those of the night, if nothing changed for people since the last release, or if there is a draft of that commit already. It tries at five hours of the night, because `main` can still be busy. With the button at GitHub a person asks for one at once |
-| Build | `check/build.sh` builds all programs and the image, as in the checks, now with the name of the release in them |
+| Build | `check/build.sh` builds the programs and the image, as in the checks, now with the name of the release in them. `check/keeper.sh` builds the [keeper](#vaults), which has no name in it |
 | List | `internal/release/make` packs the programs, and writes the list with the size and the SHA-256 of each |
 | Draft | GitHub attests each file: which workflow made it, from which commit. Then the new draft is made, and after that the one of before is deleted |
 
 - **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`.
 - **What is new** comes from the titles of the merged pull requests since the last release: `feat` is new, `fix` is repaired, the rest is left out. A line `News: ...` in the text of a pull request takes the place of its title, also for another kind, and `News: none` leaves it out. At most 50 lines of each, and 160 letters a line. The news of up to 19 releases before it come from the list of the last one, if that is signed with a key that this version trusts. The oldest are left out if the list would be too large.
 - **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page of the draft it shows as it was typed, and calls nobody. Its author can still change it after the merge, until the draft is made. The attestation says which workflow made the list, and nothing about these texts: the owner reads them.
-- **The files**: `workmate.exe` and `workmate` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
+- **The files**: `workmate.exe` and `workmate` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. Also `workmate-keeper-windows.zst`, which an app takes only from the one release that it knows. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
 - **Few hands.** The workflow uses only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files on and to attest them. Each action stands there by its full commit, nothing comes from npm, and it takes no kept files of the checks, because those run programs from npm. Only the last job may write, and that one runs no code of this repository. It never runs for a pull request. A test looks at all of this.
 - **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. It never deletes a release, nor a draft with `release.signed`: that one is the owner's, who is about to release it. If the name was released meanwhile, no draft is made.
 - **Nothing half.** If an upload breaks off, the new draft is deleted and the old one stays. If GitHub does not answer a question, no draft is made.
@@ -1826,6 +1861,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - [Wails](https://wails.io) for the window, the tray and the folder window.
 - [tsnet](https://tailscale.com/kb/1244/tsnet), Tailscale's library, for the connection.
 - [DeskDive](https://github.com/lymvista/DeskDive) (MIT or Apache-2.0) for the screen, mouse and keyboard on Windows. The app fetches one fixed version when you switch the desktop on; it is not in the download of Workmate. Each start unpacks it into a folder that was just emptied, because Windows also takes libraries from beside a program.
+- [1Password's library for Go](https://github.com/1password/onepassword-sdk-go) (MIT), for [vaults](#vaults). Only the keeper has it. Its core is a closed part in WebAssembly, which [wazero](https://github.com/tetratelabs/wazero) (Apache-2.0) runs without C.
 - [Myco](https://github.com/myco-ai/myco) (MIT) as a source for driving Claude Code and Codex from Go. Its code was read, not run.
 - [Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol), which other agents speak.
 
@@ -1833,6 +1869,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 - The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
+- A vault at the real 1Password. The keeper was tried on made-up vaults, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.
