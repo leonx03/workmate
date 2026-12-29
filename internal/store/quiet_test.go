@@ -186,6 +186,44 @@ func TestAStopAlwaysShows(t *testing.T) {
 	if e := w.hiding(true, theEnd()...); e != nil {
 		t.Errorf("after a stop at rest: %+v", e)
 	}
+	// The stop still counts at the end of a turn whose message waited already, so that end needs nobody. A
+	// turn that does not show would take that away.
+	report := func() wire.Event {
+		return wire.Event{Kind: wire.User, ID: NewID(), From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true}
+	}
+	for _, early := range []bool{false, true} { // whether the next message comes before that end
+		w = readyToHide(t)
+		wait, next := report(), report()
+		w.step(wait, wire.Event{Kind: wire.Halt, By: "phone"})
+		w.hiding(false, theEnd()...)
+		if early {
+			w.step(next)
+		}
+		w.step(wire.Event{Kind: wire.Got, ID: CommandID(wait), OK: true})
+		w.hiding(false, theEnd()...)
+		if x := w.sum(); !early && (x.State != wire.Idle || x.Halter == "") {
+			t.Fatalf("%+v", x)
+		}
+		if !early {
+			w.step(next)
+		}
+		w.step(wire.Event{Kind: wire.Got, ID: CommandID(next), OK: true})
+		if e := w.hiding(false, theEnd()...); e != nil {
+			t.Errorf("early %v: after a turn that waited at a stop: %+v", early, e)
+		}
+		w.next(report())
+		if e := w.hiding(false, theEnd()...); e == nil {
+			t.Errorf("early %v: and the one after that is not as always", early)
+		}
+	}
+	w = readyToHide(t) // the same for a turn that the agent begins by itself after that
+	w.step(wire.Event{Kind: wire.Halt, By: "phone"})
+	w.hiding(false, theEnd()...)
+	w.hiding(false, theEnd()...)
+	w.next(report())
+	if e := w.hiding(false, theEnd()...); e != nil {
+		t.Errorf("after a turn that began by itself after a stop: %+v", e)
+	}
 }
 
 func TestAVeryLongTurnShows(t *testing.T) {

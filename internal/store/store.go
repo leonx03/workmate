@@ -99,6 +99,7 @@ type session struct {
 
 	shows, showed lastShown // the last turn that shows, and what that was before the last end
 	ending        *Ended    // the turn that ended with the last step, if all of it is certain
+	halt          int64     // the last time that somebody stopped it
 
 	replies []*Reply            // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
@@ -572,7 +573,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Quiet:
 		s.hide(ev)
 	case wire.Halt:
-		s.sum.Halter, s.shows.well = ev.By, false
+		s.sum.Halter, s.halt, s.shows.well = ev.By, ev.Seq, false
 		if s.wait != nil {
 			s.stopped(s.cut)
 			s.ends = s.cut
@@ -627,7 +628,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
 		}
-		s.showed, s.shows = s.shows, lastShown{end: ev.Seq, well: s.well.at == ev.Seq && !halted}
+		s.showed, s.shows = s.shows, lastShown{end: ev.Seq, well: s.well.at == ev.Seq && !halted && s.well.msg.Seq >= s.halt} // a stop is also of what waited then
 		s.sum.Shown = 0
 		if undone != nil {
 			s.sum.Undone = append(slices.Clone(s.sum.Undone), *undone)

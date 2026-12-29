@@ -27,7 +27,7 @@ type Ended struct {
 // lastShown is the last turn that shows.
 type lastShown struct {
 	end  int64
-	well bool // it ended well, and nobody stopped it
+	well bool // it ended well, and nobody stopped it since the message that began it
 }
 
 // endsForSure gives the turn that ends with this step. It comes before all that forgets the turn.

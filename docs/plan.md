@@ -1575,7 +1575,7 @@ An ordinary session works for you alone. Two kinds lead other sessions: a coordi
 1. The session is a coordinator, and used the tool in this turn.
 2. A message by Workmate began the turn, and the server marked it as fine when it wrote it. That is only so for a report on work that ended well, and for merges that all surely happened. In that work nothing was stopped, cut off, refused or left out, no check failed, no pull request has a conflict, was closed or needs changes, no task is stuck, no file was shared, no tool of Workmate was refused or failed, no person wrote, and nothing that was said has a question mark. Checks that failed count also if they passed after that, and a question that got no answer counts as refused. A report on a thread that ever got a reply of yours is never fine, and neither is any report of a lead: what went wrong in the sessions under it is not in its own steps, so the server cannot be sure.
 3. No message of a person is part of the turn or waits, and the turn does not go on after a cut or finish another one too.
-4. It ended without an error, and nobody stopped it or the turn before it.
+4. It ended without an error, and nobody stopped it or the turn before it. A stop also counts for what waited behind it.
 5. It asked nothing, left no choice, shared no file, and none of its steps failed. It has at most 500 steps.
 6. It only looked at sessions and folders, wrote to a thread, said where work stands, looked back or kept its state, or read and searched files. Any other tool, and each command, makes it show.
 7. No text in it has a question mark.
