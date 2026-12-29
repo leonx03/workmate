@@ -292,12 +292,15 @@ func (s *session) answered(ask, ev wire.Event) {
 	if b == nil || ask.Computer != "" || ev.By == "cancelled" {
 		return
 	}
-	b.told = append(b.told, told{ask.ID, stepOf(ask), ev.OK, ev.Nobody})
+	b.told = append(b.told, told{ask.ID, stepOf(ask, s.sum.Own), ev.OK, ev.Nobody})
 }
 
-// stepOf is what a question is about, in one line.
-func stepOf(ask wire.Event) string {
-	ask = ask.Unnamed() // an agent hears this
+// stepOf is what a question is about, in one line. An agent hears this; own says that it
+// has an own model.
+func stepOf(ask wire.Event, own bool) string {
+	if !own {
+		ask = ask.Unnamed()
+	}
 	step := ask.Tool
 	if text := strings.Join(strings.Fields(cmp.Or(ask.Text, ask.Detail)), " "); text != "" {
 		step += ": " + short(text, 300)

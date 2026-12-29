@@ -1065,11 +1065,14 @@ func PrivateName(id string) string { return "private-" + id }
 // PrivateText is the Text of that question.
 func PrivateText(id string) string { return privateText + PrivateName(id) }
 
-// Unnamed gives a question as an agent hears it: of a private file without its name,
-// whatever its Text is.
+// Unnamed gives a question as an outside model hears it: without the name of a private
+// file, and without that of another session if it does not say whether that one is private.
 func (e Event) Unnamed() Event {
-	if e.Tool == PrivateFile && !strings.HasPrefix(e.Text, privateText) {
+	switch {
+	case e.Tool == PrivateFile && !strings.HasPrefix(e.Text, privateText):
 		e.Text = "a file from a private session"
+	case e.Tool == "Sessions" && strings.HasPrefix(e.Text, "Send a message to the session \""):
+		e.Text = "a message to another session, and which one stays private"
 	}
 	return e
 }

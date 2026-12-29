@@ -333,18 +333,18 @@ func (s *Server) threadName(me wire.Session, id string) string {
 // nobody reports whether a question ended without an answer of a person.
 func nobody(ev wire.Event) bool { return ev.Unanswered() }
 
-// namesOther is how a question about a message to another session began before it kept the
-// name of a private one out. It does not say which session it was, so what it was about
-// stays out for all of them. Questions of now begin in another way; see superviseSend.
-const namesOther = "Send a message to the session \""
-
-// heardAs gives a question as the model of a coordinator may hear it. Own says that it had
-// an own model then. What it was about can name what is private; of a merge it is only the
-// pull request.
+// heardAs gives a question as the model of a coordinator may hear it, or a person if me.Own
+// is set for that. Own says that it had an own model then. What it was about can name what is
+// private; of a merge it is only the pull request.
 func heardAs(me wire.Session, ask wire.Event, own bool) wire.Event {
 	switch {
+	case me.Own && ask.Tool == wire.PrivateFile:
+		first, _, _ := strings.Cut(ask.Detail, "\n")
+		if name, is := strings.CutPrefix(first, "file: "); is {
+			ask.Text = name
+		}
 	case me.Own || ask.Tool == mergeTool:
-	case own || ask.Tool == "Sessions" && strings.HasPrefix(ask.Text, namesOther):
+	case own:
 		ask.Tool, ask.Text = ask.Tool+" (for what stays private, because it was with an own model)", ""
 	default:
 		return ask.Unnamed()

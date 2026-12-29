@@ -1211,7 +1211,7 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 
 - It says of each step who it is from. Only what you wrote stands there as yours. What comes from a session or from Workmate has a sign before each line, so it cannot pass for a message of yours. A question that nobody answered is not told as a no.
 - A message that its agent may not have yet says so, because it still comes by itself. Else it would be done twice.
-- An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge. The same goes for a question about a message to another session from before such a question kept the name of a private one out.
+- An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge. Of a question about a message to another session it hears no name of a private one, whenever that was asked, also when a turn goes on and in a report.
 
 No other session has this: not a lead, and nobody reads the conversation of another one this way.
 
