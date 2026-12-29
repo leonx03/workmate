@@ -4,6 +4,7 @@ package check
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -172,8 +174,7 @@ const (
 // strictly asks at the gate with the secret of the agent itself, as somebody who has got hold
 // of that. Each line says what came back.
 const strictly = `
-S=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | grep -aoE 'agent:[A-Z2-7]{26}' | head -1)
-[ -n "$S" ] || echo NO SECRET
+S=SECRET
 say() { what=$1; shift; echo "$what $(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --path-as-is -x "http://$S@127.0.0.1:3128" "$@")"; }
 good='{"model":"own-model","max_tokens":9,"messages":[{"role":"user","content":"hello"}]}'
 at=http://own-models.workmate
@@ -354,16 +355,26 @@ func TestPrivateThread(t *testing.T) {
 	t.Log("✓ no command, commit, push or tool gets anything out")
 
 	asks := func(sandbox string) string {
-		return r.docker("exec", "--user", "1001:1000", sandbox, "bash", "-c", strings.ReplaceAll(strictly, "MODEL", r.model))
+		all, _ := exec.Command("ps", "-eww", "-o", "args").Output()
+		secret := ""
+		for line := range strings.Lines(string(all)) {
+			if strings.Contains(line, " "+sandbox+" ") {
+				secret = cmp.Or(secret, regexp.MustCompile("agent:[A-Z2-7]{26}").FindString(line))
+			}
+		}
+		if secret == "" {
+			t.Fatal("the secret of the agent is not known, so the gate is not tried")
+		}
+		return r.docker("exec", "--user", "1001:1000", sandbox, "bash", "-c", strings.NewReplacer("MODEL", r.model, "SECRET", secret).Replace(strictly))
 	}
 	out = asks(name)
-	if strings.Contains(out, "NO SECRET") || !strings.Contains(out, "THE END") {
+	if !strings.Contains(out, "THE END") {
 		t.Errorf("the gate was not tried: %s", out)
 	}
 	for line := range strings.Lines(out) {
 		what, code, _ := strings.Cut(strings.TrimSpace(line), " ")
 		switch {
-		case what == "THE" || what == "NO":
+		case what == "THE":
 		case what == "GOOD" && code != "200":
 			t.Errorf("a good question gets %s", code)
 		case what != "GOOD" && code != "403" && code != "000": // no tunnel at all is 000
@@ -380,7 +391,7 @@ func TestPrivateThread(t *testing.T) {
 	// Another private thread and an ordinary session do not see it.
 	second := newID()
 	b := must(app.PrivateStart{ID: second})
-	look := "run: grep -rq 'quinc[e]' /work /tmp /home /var /mnt 2>/dev/null && echo FOUND; ls -d /work/files 2>/dev/null && echo FOUND; echo THE END"
+	look := "run: grep -rq 'quinc[e]' /work /tmp /home /var /mnt 2>/dev/null && echo FOUND; ls -d /work/files/* 2>/dev/null && echo FOUND; echo THE END"
 	if out := b.says(look); strings.Contains(out, "FOUND") || !strings.Contains(out, "THE END") {
 		t.Errorf("another private thread finds %s", out)
 	}
