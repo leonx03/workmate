@@ -665,13 +665,14 @@ func settleWho(list []wire.Folder) {
 	}
 }
 
-// KeepWho lets a folder that was unlinked by itself, and still is unlinked, stay that. On
-// the way from old to now it can have been linked, or out of the list, and nobody who
-// approves that sees it.
+// KeepWho lets a folder that was unlinked by itself, and still is unlinked, stay that. One
+// that is or was open for one repository counts as such a folder too: see shutIn. On the way
+// from old to now it can have been linked, or out of the list, and nobody who approves that
+// sees it.
 func KeepWho(old, now []wire.Folder) {
 	for i := range now {
 		f := &now[i]
-		if was := Around(old, f.Path); f.LocalAround && was != nil && Within(f.Path, was.Path) && was.Local && !was.LocalAround {
+		if was := Around(old, f.Path); f.LocalAround && was != nil && Within(f.Path, was.Path) && (was.Local && !was.LocalAround || was.OnlyFor != "") {
 			f.LocalAround = false
 		}
 	}
