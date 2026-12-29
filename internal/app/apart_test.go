@@ -1043,7 +1043,7 @@ func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
 		"message_session": `{"session":"x","text":"x"}`,
 	}
 	before := len(a.History(100))
-	all := slices.Concat(tools, leadTools(wire.Coordinator), leadTools(wire.Manager), []agent.Tool{{Name: "something_new"}})
+	all := slices.Concat(tools, roleTools(wire.Coordinator), roleTools(wire.Manager), []agent.Tool{{Name: "something_new"}})
 	for _, tool := range all {
 		if slices.Contains(apartTools, tool.Name) {
 			continue

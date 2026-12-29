@@ -171,7 +171,7 @@ func (s *Server) busyOn(computer string) map[string]int {
 
 // next is the account for a message that no person sends. It is chosen as for
 // one that a person sends: only on Automatic, and not while the agent works. With self
-// it is a message of Workmate, and not of a session that leads.
+// it is a message of Workmate, and not of a supervisor.
 func (s *Server) next(l *link, x wire.Session, self bool) (*wire.Account, error) {
 	if x.Auto && l != nil && x.State != wire.Running && x.State != wire.Asking {
 		kind := ""
@@ -417,7 +417,7 @@ func (h *hit) learn(a *wire.Account) {
 	}
 }
 
-// says tells a person, or a session that leads, that nothing is left. Only a
+// says tells a person, or a supervisor, that nothing is left. Only a
 // person can choose an account, so that is not in it.
 func (h hit) says(now time.Time) error {
 	left := inWords(h.until.Sub(now))

@@ -13,7 +13,7 @@ import (
 
 // A coordinator of a folder that only holds projects: it has no git itself, and
 // its work is in the repositories in it.
-func TestSandboxLeads(t *testing.T) {
+func TestSandboxSupervises(t *testing.T) {
 	r := newRoom(t)
 	shop := r.folder
 	r.folder = filepath.Dir(shop)

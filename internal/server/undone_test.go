@@ -151,13 +151,13 @@ func TestSendAgainToAComputerThatIsAway(t *testing.T) {
 func TestNoAgentSendsAgain(t *testing.T) {
 	p := newPier(t)
 	id, at := p.stoppedAtOnce()
-	lead := p.begin("", wire.Coordinator, "/w", "c")
+	supervisor := p.begin("", wire.Coordinator, "/w", "c")
 	for _, do := range []string{"again", "resend", "undone"} {
-		if code, _ := p.do("pc", "POST", "/api/app/lead", wire.Lead{Session: lead, Do: do, To: id}); code == http.StatusNoContent {
+		if code, _ := p.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: supervisor, Do: do, To: id}); code == http.StatusNoContent {
 			t.Errorf("a tool can do %q", do)
 		}
 	}
-	p.do("pc", "POST", "/api/app/lead", map[string]any{"session": lead, "do": "send", "to": id, "text": "", "again": at})
+	p.do("pc", "POST", "/api/app/lead", map[string]any{"session": supervisor, "do": "send", "to": id, "text": "", "again": at})
 	p.happen(id, wire.Event{Kind: wire.User, ID: "x", Text: "the work", Again: at})
 	if code, _ := p.do("stranger", "POST", "/api/sessions/"+id+"/messages", map[string]any{"again": at}); code != http.StatusForbidden {
 		t.Errorf("a device that waits for a yes: %d", code)

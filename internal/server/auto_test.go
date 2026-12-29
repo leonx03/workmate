@@ -9,14 +9,14 @@ import (
 
 // A session that another one starts, or gives a message, stays with an account,
 // and so with the auto mode that this account has and no other.
-func TestALeadGivesTheAutoModeOfTheAccount(t *testing.T) {
-	n, pc := leadNet(t)
+func TestASupervisorGivesTheAutoModeOfTheAccount(t *testing.T) {
+	n, pc := supervisorNet(t)
 	l := n.srv.linkOf(pc)
 	n.srv.mu.Lock()
 	rights.Find(l.hello.Rights, "/w").Always = map[string][]string{"c": {"auto"}}
 	n.srv.mu.Unlock()
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	start := func(q wire.Lead) wire.Session {
+	start := func(q wire.SupervisorAsk) wire.Session {
 		t.Helper()
 		had := map[string]bool{}
 		for _, x := range n.srv.store.List() {
@@ -34,16 +34,16 @@ func TestALeadGivesTheAutoModeOfTheAccount(t *testing.T) {
 		t.Fatal("no session")
 		return wire.Session{}
 	}
-	kid := start(wire.Lead{})
+	kid := start(wire.SupervisorAsk{})
 	if kid.Account != "c" {
 		t.Errorf("it works with %s", kid.Account)
 	}
 	n.finish(kid.ID, "done")
 	n.finish(boss, "done")
-	if _, err := n.ask(wire.Lead{Session: boss, Do: "send", To: kid.ID, Text: "again"}); err != "" || n.session(kid.ID).Account != "c" {
+	if _, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "send", To: kid.ID, Text: "again"}); err != "" || n.session(kid.ID).Account != "c" {
 		t.Errorf("after a message: %s %s", n.session(kid.ID).Account, err)
 	}
-	if x := start(wire.Lead{Account: "Home", Model: "qwen"}); x.Account != "o" {
+	if x := start(wire.SupervisorAsk{Account: "Home", Model: "qwen"}); x.Account != "o" {
 		t.Errorf("another account: %s", x.Account)
 	}
 }

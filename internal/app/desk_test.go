@@ -500,7 +500,7 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 // its coordinator.
 func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 	c := newDesk(t)
-	boss := c.leader(c.phone, c.a, c.dir, "c")
+	boss := c.supervisor(c.phone, c.a, c.dir, "c")
 	know := func() { // the agent of the test does not say which models there are
 		c.a.mu.Lock()
 		c.a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "m"}}}
