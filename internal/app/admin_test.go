@@ -223,6 +223,28 @@ func TestAdminIsFirstSwitchedOnAtTheComputer(t *testing.T) {
 	}
 }
 
+// A Stop can come late. If its message is over, the command is of a later one and goes on.
+func TestALateStopLeavesACommandOfALaterMessage(t *testing.T) {
+	a, m := withAdmin(t)
+	m.waits = true
+	if err := a.SetAdmin(turn("on", "direct", 0), "pc", true); err != nil {
+		t.Fatal(err)
+	}
+	end := make(chan agent.Reply, 1)
+	go func() { end <- asAdmin(a, "direct", "echo x") }()
+	eventually(t, "it runs", func() bool { ran, _, _ := m.counts(); return ran == 1 })
+	a.interrupt("direct", "a message that is over")
+	select {
+	case r := <-end:
+		t.Fatalf("it was stopped: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	a.interrupt("direct")
+	if r := <-end; r.Text != errAdminHalt.Error() {
+		t.Errorf("%+v", r)
+	}
+}
+
 func TestAdminStopsWhatRuns(t *testing.T) {
 	for name, c := range map[string]struct {
 		do   func(*App)

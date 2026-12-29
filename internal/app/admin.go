@@ -626,10 +626,10 @@ const adminNot = "Admin is off for this session, so nothing ran. Go on with what
 
 // mayAdmin says why a session may not run a command as administrator, if it may not,
 // apart from the switch.
-func (a *App) mayAdmin(w work, command string) error {
+func (a *App) mayAdmin(w work, command, dir string) error {
 	list := a.rules(w)
 	f := rights.Around(list, w.Folder)
-	act := agent.Action{What: wire.Run, Command: command, Power: true}
+	act := agent.Action{What: wire.Run, Command: command, Dir: dir, Power: true}
 	switch {
 	case !a.opt.Admin.Here():
 		return admin.ErrSystem
@@ -641,7 +641,7 @@ func (a *App) mayAdmin(w work, command string) error {
 		return errors.New("this account may not work in this folder")
 	case rights.Least(rights.Of(f, w.Account).Run, rights.Of(f, w.Account).Write) == wire.No:
 		return errors.New("this account may not run commands in this folder, so not as administrator either")
-	case stays(list, w) && kinds.GitHub(command), a.refused(w, act) != "", kinds.Pushes(command, true), kinds.Merges(command, true):
+	case stays(list, w) && kinds.GitHub(command), a.refused(w, act) != "", kinds.Pushes(command, true), kinds.Merges(command, true), len(kinds.Landings(command, startOf(w, act))) > 0:
 		return errors.New("a push, a merge or something else at GitHub needs no administrator rights; do that in the usual way")
 	case kinds.Serves(command, true):
 		return errors.New("only a person links devices or replaces Workmate, so that does not run as administrator")
@@ -664,7 +664,7 @@ func (a *App) runAsAdmin(session string, input json.RawMessage) (string, bool) {
 	if !filepath.IsAbs(q.Folder) {
 		return "folder has to be a full path on the computer", false
 	}
-	if err := a.mayAdmin(a.judging(session), q.Command); err != nil {
+	if err := a.mayAdmin(a.judging(session), q.Command, q.Folder); err != nil {
 		return err.Error(), false
 	}
 	// From here switching it off, or stopping the session, stops this.
