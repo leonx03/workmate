@@ -2176,7 +2176,7 @@ Under the list, with New session and Settings, there is a button **Update** as l
 
 #### A release and the server in Docker
 
-**Tried with a made-up Docker only, and not yet with a real one.** Where the work is on a server, `workmate-update -ready -release` finds that server in Docker on the same computer and puts it ready with the app. Nobody writes a command for it. The code is in `internal/replace/docker.go`.
+**Tried with a real Docker on Linux only, at GitHub.** The job `linux-install` does so with both ways in which Docker keeps images, and also cuts it off there; see `check/release_test.go`. Docker Desktop and Docker in WSL were not tried. Where the work is on a server, `workmate-update -ready -release` finds that server in Docker on the same computer and puts it ready with the app. Nobody writes a command for it. The code is in `internal/replace/docker.go`.
 
 **Which container.** Docker is found in the way of the [sandbox](#sandbox), so also in WSL. All of this has to be true, or nothing is put ready and one sentence says what does not fit. The way with own commands works then too:
 
