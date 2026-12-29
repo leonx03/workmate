@@ -142,6 +142,7 @@ func openAnew(t *testing.T, a *App, change func(map[string]any)) *App {
 	next, err := Open(a.opt)
 	ok(t, err)
 	t.Cleanup(func() { next.repos.pending.Wait(); next.outbox.file.Close() })
+	next.lookUp = a.lookUp
 	hasModels(next, local, "example-12b-q8")
 	return next
 }
@@ -417,6 +418,8 @@ func onTower(t *testing.T, a *App, home, host string) (*tower, *atomic.Int32) {
 	ok(t, err)
 	n := newTower(at.Host)
 	a.opt.Near = n
+	// Its name is only known there. Windows would look for it for seconds, each time.
+	a.lookUp = func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("no such name") }
 	setLocal(t, a, func(x *agent.Account) { x.URL = "http://" + net.JoinHostPort(host, at.Port()) })
 	ok(t, a.keep(func(c *Config) { c.Home = HomeServer }))
 	return n, came
