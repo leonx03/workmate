@@ -79,31 +79,36 @@ func TestARefusedAccountEndsNoWork(t *testing.T) {
 // itself. The end of that closes the question at the server, so it comes once more. Until then an
 // answer counts.
 func TestAQuestionOutlivesATurnOfTheAgent(t *testing.T) {
-	for _, during := range []bool{false, true} {
-		t.Run(map[bool]string{false: "answered after it", true: "answered during it"}[during], func(t *testing.T) {
+	for name, x := range map[string]struct{ during, yes bool }{"a yes after it": {false, true}, "a yes during it": {true, true}, "a no during it": {true, false}} {
+		t.Run(name, func(t *testing.T) {
 			k := busyBehind(t)
 			tells := func(what string) { ok(t, os.WriteFile(filepath.Join(k.dir, "heard."+what), nil, 0o600)) }
 			k.gives("two", "d", "", "answer two")
-			first := asking(t, k.app)
+			id, asked := asking(t, k.app), 1
 			tells("wakes")
 			eventually(t, "the agent begins", func() bool { return k.app.opt.Agent.Working(k.id) })
 			time.Sleep(200 * time.Millisecond) // the app has seen it by now
-			if during {
-				if !k.app.answered(k.id, first, false, true) {
+			if x.during {
+				if !k.app.answered(k.id, id, x.yes, true) {
 					t.Error("the answer does not count")
 				}
+				time.Sleep(200 * time.Millisecond)
 				tells("rests")
-				eventually(t, "that turn is over", func() bool { return len(k.app.preparing()) == 0 && !k.app.opt.Agent.Working(k.id) })
-				if n := k.count(wire.Ask); n != 1 || k.times("two") != 0 {
-					t.Errorf("asked %d times, and heard %q", n, k.heard())
-				}
-				return
+			} else {
+				tells("rests")
+				eventually(t, "it is asked once more", func() bool { return k.count(wire.Ask) == 2 })
+				id, asked = k.last(wire.Ask).ID, 2
+				eventually(t, "the answer counts", func() bool { return k.app.answered(k.id, id, x.yes, true) })
 			}
-			tells("rests")
-			eventually(t, "it is asked once more", func() bool { return k.count(wire.Ask) == 2 })
-			id := k.last(wire.Ask).ID
-			eventually(t, "the answer counts", func() bool { return k.app.answered(k.id, id, true, true) })
-			eventually(t, "the other one is at work", func() bool { return k.times("two") == 1 })
+			eventually(t, "that is over", func() bool { return len(k.app.preparing()) == 0 && !k.app.opt.Agent.Working(k.id) })
+			if x.yes {
+				eventually(t, "the other one gets it", func() bool { return k.times("two") == 1 })
+			} else if k.times("two") != 0 {
+				t.Errorf("heard %q", k.heard())
+			}
+			if n := k.count(wire.Ask); n != asked {
+				t.Errorf("asked %d times, want %d", n, asked)
+			}
 		})
 	}
 }
