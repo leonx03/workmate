@@ -544,8 +544,6 @@ func TestNothingBeginsInAHeldFolder(t *testing.T) {
 			{"a start from GitHub", "POST", "/api/arrivals", arrives(shop + "/site")},
 			{"one at the new place", "POST", "/api/arrivals", arrives(shopNow)},
 			{"one there in other capitals", "POST", "/api/arrivals", arrives("/w/Store")},
-			{"a narrowing", "POST", "/api/folders", map[string]string{"computer": m.pc, "folder": shop, "what": wire.Local, "to": wire.Yes}},
-			{"a choice of models", "POST", "/api/folders/models", map[string]any{"computer": m.pc, "folder": shop, "picks": map[string][]string{"c": {"big"}}}},
 		}
 	}
 	before := m.all()

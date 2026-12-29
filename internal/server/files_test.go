@@ -67,7 +67,7 @@ func TestSharedFilesGoAlong(t *testing.T) {
 	}
 	went := []string{"store a (3).txt", "shopping a.txt", "store A.TXT", "store a (2).txt", "store/deep b", "store/deep c", "store a (2) (2).txt"}
 	for _, when := range []string{"once", "twice the same"} {
-		if err := f.move("shop", "store"); err != nil {
+		if err := f.move("shop", "store", nil); err != nil {
 			t.Fatal(err)
 		}
 		look(when, went...)

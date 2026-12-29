@@ -1628,6 +1628,7 @@ type MoveAsk struct {
 	ID   string `json:"id"`             // the app makes it, and the same one twice is one move
 	From string `json:"from,omitempty"` // paths, of a look and a hold
 	To   string `json:"to,omitempty"`
+	Back string `json:"back,omitempty"` // of those too: the ID of the move that this one puts back, so only what went along then goes
 
 	// Of MoveDone, how the linked folders are now, as in Hello, and what the app says of
 	// folders that are not there and that stay; nothing means that this did not change.
@@ -1648,6 +1649,7 @@ type Move struct {
 	Held     bool     `json:"held,omitempty"` // it did not happen yet, and until then nothing begins there
 	Along    Along    `json:"along"`
 	Others   []HasToo `json:"others,omitempty"`
+	Back     string   `json:"back,omitempty"` // the earlier one that it puts back
 }
 
 // MostMoves is how many of those that happened a server keeps.
@@ -1695,7 +1697,7 @@ type InWay struct {
 type Moving struct {
 	Move
 	Done  bool    `json:"done,omitempty"`  // it happened, now or before
-	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
+	Cut   int64   `json:"cut,omitempty"`   // the app has to know this narrowing before it goes on after a hold, and before anything begins there after the end of one
 	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
 
 	// Of a look: what there is already under the new name, and who has that name. All of it

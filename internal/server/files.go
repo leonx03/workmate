@@ -119,13 +119,18 @@ func freeName(list []wire.File, x wire.File) string {
 }
 
 // move gives the files of a folder, and of those in it, another name for their folder. One
-// whose name is taken there gets a number.
-func (f *files) move(from, to string) error {
+// whose name is taken there gets a number. For what stays see noteBook.move.
+func (f *files) move(from, to string, stay *had) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	goes := func(x wire.File) (rest string, yes bool) {
+		rest, in := inName(from, x.Folder)
+		is, _ := stay.has(fileKey(x.ID))
+		return rest, in && !is
+	}
 	list, taken := slices.Clone(f.list), []wire.File{}
 	for _, x := range list {
-		if _, in := inName(from, x.Folder); !in {
+		if _, yes := goes(x); !yes {
 			taken = append(taken, x)
 		}
 	}
@@ -133,8 +138,11 @@ func (f *files) move(from, to string) error {
 		return nil
 	}
 	for i, x := range list {
-		if rest, in := inName(from, x.Folder); in {
+		if rest, yes := goes(x); yes {
 			x.Folder = to + rest
+			if stay != nil && stay.Names[x.ID] != "" { // as it was called there
+				x.Name = stay.Names[x.ID]
+			}
 			x.Name = freeName(taken, x)
 			list[i], taken = x, append(taken, x)
 		}
