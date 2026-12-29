@@ -308,7 +308,7 @@ jobs:
         shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
-          go test -count=1 -tags "check,$(cat cmd/workmate/tags)" -run 'TestAgents|TestClosed|TestApart' -v ./check
+          go test -count=1 -tags "check,$(cat cmd/workmate/tags)" -run 'TestAgents|TestClosed|TestApart|TestMove' -v ./check
       - name: The window starts
         if: needs.green.outputs.run == ''
         shell: pwsh

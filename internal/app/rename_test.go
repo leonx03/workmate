@@ -547,6 +547,13 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 		if err := x.app.DeleteFolder(t.Context(), x.to, nil); err == nil || !there(x.to) {
 			t.Errorf("%s it can be deleted: %v", when, err)
 		}
+		for _, at := range []string{x.dir, x.from, x.to} {
+			os.MkdirAll(x.from, 0o700) // somebody makes a new one there
+			if err := x.app.LinkFolder(at); err == nil || !strings.Contains(err.Error(), "gets another name now") {
+				t.Errorf("%s, linking %s: %v", when, at, err)
+			}
+			os.Remove(x.from)
+		}
 		if _, err := x.app.PutBack(x.app.Config().Deleted[0].ID); err == nil {
 			t.Errorf("%s a folder in it can be put back", when)
 		}

@@ -77,6 +77,7 @@ const (
 var (
 	shiftLook  = 3 * time.Minute  // the look at all that is in the folder, before anything is held
 	shiftWait  = 10 * time.Second // for the server, and for what else goes on in the app
+	shiftLeave = 20 * time.Second // for the agents to go: one that does not is ended after 10
 	shiftTry   = 3 * time.Second  // for the disk, because a virus scanner can hold a file for a moment
 	shiftAgain = 5 * time.Second  // between two tries to finish one
 )
@@ -373,7 +374,11 @@ func (a *App) MoveFolder(ctx context.Context, path, in, name string) (Moved, err
 		return free(hurdle(wayServer, "A change of rights from another device did not come through yet, so nothing changed. Try it again."))
 	}
 
-	// 2. Nothing else begins, and then it looks once more.
+	// 2. Nothing else begins, and then it looks once more. The agents go before that, as a real one
+	// can need seconds for it, and a right that is taken away does not wait behind them.
+	if list := a.lets(life, x); len(list) > 0 {
+		return free(list...)
+	}
 	open, list := a.closesFor(life, x)
 	if len(list) > 0 {
 		return free(list...)
@@ -595,10 +600,22 @@ func (a *App) stillInWay(ctx context.Context, x shift, name string, cut int64) (
 	if len(list) > 0 {
 		return list
 	}
-	short, cancel := context.WithTimeout(ctx, shiftWait)
+	return a.lets(ctx, x) // one can have begun something by itself just now
+}
+
+// lets has the agents of the sessions there go, all at the same time, and tells which one did not.
+func (a *App) lets(ctx context.Context, x shift) (list []Hurdle) {
+	ctx, cancel := context.WithTimeout(ctx, shiftLeave)
 	defer cancel()
-	for _, id := range in {
-		if !a.opt.Agent.Leave(short, id) { // it began something by itself just now
+	in := a.sessionsAt(x.From)
+	gone := make([]bool, len(in))
+	var all sync.WaitGroup
+	for i, id := range in {
+		all.Go(func() { gone[i] = a.opt.Agent.Leave(ctx, id) })
+	}
+	all.Wait()
+	for i, id := range in {
+		if !gone[i] {
 			list = append(list, atWorkIn(id))
 		}
 	}

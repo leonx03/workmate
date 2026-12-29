@@ -250,7 +250,10 @@ func (a *App) news(t telling, first *string) string {
 		})
 	}
 	a.hears.Store(t.session, turn)
-	return strings.TrimSpace("The user gave the folder of this session another name. It was " + w.Was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news)
+	if news == "" {
+		news = "---\n\nThe message:\n\n" // as notes.News ends
+	}
+	return "The user gave the folder of this session another name. It was " + w.Was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news
 }
 
 func (a *App) noteNews(t telling, first *string) string {

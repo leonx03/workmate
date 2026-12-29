@@ -308,6 +308,13 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 
 // changeLocked is Change for who holds a.setup already.
 func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change) error {
+	for _, c := range changes { // the server would take a new one there for the folder that moves
+		if c.What == wire.Link && c.To == wire.Yes {
+			if err := a.moves.around(c.Folder); err != nil {
+				return err
+			}
+		}
+	}
 	now, text, wider, err := a.planned(changes, here)
 	if err != nil {
 		return err
