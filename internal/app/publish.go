@@ -126,6 +126,9 @@ func (a *App) isSending(path string) bool {
 
 // claim makes sure that there is one at a time.
 func (a *App) claim(path string, s sending) error {
+	if err := a.moves.heldAt(path); err != nil {
+		return err
+	}
 	a.sends.mu.Lock()
 	defer a.sends.mu.Unlock()
 	for p, x := range a.sends.all {

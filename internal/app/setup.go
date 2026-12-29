@@ -261,6 +261,8 @@ func (a *App) SetRoot(path string) error {
 	path, err := a.linkable(path)
 	if err != nil {
 		return err
+	} else if err := a.moves.around(path); err != nil {
+		return err
 	}
 	cfg := a.Config()
 	now := rights.Clone(cfg.Folders)
@@ -690,7 +692,7 @@ func keepOut(list []wire.Folder, accounts []agent.Account) {
 func (a *App) tellFolders(ctx context.Context) {
 	a.telling.Lock()
 	defer a.telling.Unlock()
-	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked && a.post(ctx, "/api/app/folders", b) != nil {
+	if b, err := json.Marshal(a.moves.told(a.Config().Folders)); err == nil && a.LinkState() == Linked && a.post(ctx, "/api/app/folders", b) != nil {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.relink()

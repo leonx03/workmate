@@ -449,6 +449,22 @@ func (a *App) Window(d Desktop) http.Handler {
 		q := r.URL.Query()
 		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
 	})
+	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path, In, Name string }
+		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Path == "" || q.Name == "" {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		x, err := a.MoveFolder(r.Context(), q.Path, q.In, q.Name)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if w.Header().Set("Content-Type", "application/json"); x.ID == "" || len(x.InWay) > 0 { // nothing changed
+			w.WriteHeader(http.StatusConflict)
+		}
+		json.NewEncoder(w).Encode(x)
+	})
 	mux.HandleFunc("GET /app/folder/contents", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(a.Contents(r.Context(), r.URL.Query().Get("path")))
 	})

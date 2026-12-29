@@ -1,0 +1,1233 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// A folder on the disk gets another name, with all that Workmate knows about it, or nothing
+// changes at all. The disk says what is true: the folder is at the old place or at the new
+// one. Around that the app writes down what it is doing, in move.json in its own folder, and
+// puts a mark in the folder, because a path does not say which folder it is. As long as the
+// folder is at the old place all is taken back. Once it is at the new one the rest follows,
+// and each step of that can be done twice. An app that starts looks at this first.
+
+// shift is that, as move.json has it.
+type shift struct {
+	ID     string   `json:"id"` // at the server too, and in the mark
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	At     int64    `json:"at"`
+	Repos  []string `json:"repos,omitempty"`  // the repositories in it, or with a copy in it, where they belonged before
+	Made   bool     `json:"made,omitempty"`   // the folder of Workmate in it is there only for the mark
+	Marked bool     `json:"marked,omitempty"` // the mark is in it; before that nothing moved
+	There  bool     `json:"there,omitempty"`  // it is at the new place, and all here follows that; only the server still has to
+}
+
+// shifts is the one that goes on, if there is one.
+type shifts struct {
+	path  string
+	turn  sync.Mutex         // held for one move, and for each try to finish one
+	looks sync.RWMutex       // held while git looks at what a session did, outside its turn
+	step  func(string) error // for tests: with an error the app is gone after that step
+
+	mu    sync.Mutex    // taken last
+	now   *shift        // as it is in move.json, or nothing
+	busy  chan struct{} // while the steps go on, so that no turn begins; closed when they end
+	rest  chan struct{} // until the server was told too, or that did not go well; a turn in the folder itself waits for that
+	ends  bool          // the rules at the new place do not follow those at the old one any more
+	said  bool          // the server has it
+	why   string        // what it waits for
+	frees bool          // the server can still hold a folder that this app let go
+	cut   bool          // for tests: the app is gone
+	last  []shift       // what was finished since this start
+}
+
+var (
+	errMoves    = errors.New("another folder gets another name now; try it again after that")
+	errOnlyName = errors.New("a folder can only get another name now, and not another place")
+	errMoveCut  = errors.New("stopped by a test")
+	errDisk     = errors.New("the disk does not answer")
+)
+
+const (
+	moveMark = "move" // the file in the folder of Workmate
+	moveStep = "-move-"
+)
+
+// How long each part may take. A test makes them shorter.
+var (
+	shiftLook  = 3 * time.Minute  // the look at all that is in the folder, before anything is held
+	shiftWait  = 10 * time.Second // for the server, and for what else goes on in the app
+	shiftTry   = 3 * time.Second  // for the disk, because a virus scanner can hold a file for a moment
+	shiftAgain = 5 * time.Second  // between two tries to finish one
+)
+
+// Moved is what became of it.
+type Moved struct {
+	ToMove
+	ID    string   `json:"id,omitempty"`
+	Done  bool     `json:"done"`            // it has its new name
+	Waits string   `json:"waits,omitempty"` // that is not finished: what for
+	Mends []string `json:"mends,omitempty"` // repositories of which git does not know all copies at their new place; that is tried again before a turn there
+}
+
+// ---- What others see of it ----
+
+func (m *shifts) open(path string) error {
+	m.path, m.frees = path, true
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var x shift
+	if err := json.Unmarshal(b, &x); err != nil {
+		return err
+	}
+	if x.ID == "" || !filepath.IsAbs(x.From) || !filepath.IsAbs(x.To) {
+		return errors.New("move.json is not whole")
+	}
+	m.now = &x
+	return nil
+}
+
+// note changes what is written down.
+func (m *shifts) note(f func(*shift)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x := *m.now
+	f(&x)
+	b, err := json.Marshal(x)
+	if err == nil {
+		err = store.WriteFile(m.path, b)
+	}
+	if err == nil {
+		m.now = &x
+	}
+	return err
+}
+
+func (m *shifts) get() (x shift, is bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now == nil {
+		return x, false
+	}
+	return *m.now, true
+}
+
+// sameName reports whether the two names are one to the rules: only other capitals, on a
+// system where those make no difference.
+func (x shift) sameName() bool { return rights.Within(x.From, x.To) }
+
+// has reports whether a place is in the folder, at its old or its new place.
+func (x shift) has(path string) bool { return rights.Within(x.From, path) || under(x.To, path) }
+
+func (x shift) at(path string) string { return rights.Rebase(x.From, x.To, path) }
+
+// heldAt says so for a place in a folder that gets another name.
+func (m *shifts) heldAt(path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now == nil || !m.now.has(path) {
+		return nil
+	}
+	return m.whyLocked()
+}
+
+// around says it for a folder that holds it as well.
+func (m *shifts) around(path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now == nil || !m.now.has(path) && !under(path, m.now.From) && !under(path, m.now.To) {
+		return nil
+	}
+	return m.whyLocked()
+}
+
+func (m *shifts) whyLocked() error {
+	text := "this folder gets another name now: " + m.now.From + " becomes " + m.now.To
+	if m.why != "" {
+		text += ". " + m.why
+	}
+	return errors.New(text)
+}
+
+func (m *shifts) waitsFor(why string) {
+	m.mu.Lock()
+	m.why = why
+	m.mu.Unlock()
+}
+
+// beside keeps the rules for the new place beside those for the old one, so that they count
+// from the first moment, whatever a person changes meanwhile. old is the list before that
+// change. If the folder has no rules of its own there is nothing to keep.
+func (m *shifts) beside(old, now []wire.Folder) []wire.Folder {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x := m.now
+	if x == nil || !x.Marked || x.There || m.ends || x.sameName() || !x.rules(old) {
+		return now
+	}
+	mine := slices.DeleteFunc(rights.Clone(now), func(f wire.Folder) bool { return !rights.Within(x.From, f.Path) })
+	return append(x.without(now), rights.Rename(mine, x.From, x.To)...)
+}
+
+// rules reports whether there are any for the old place.
+func (x shift) rules(list []wire.Folder) bool {
+	return slices.ContainsFunc(list, func(f wire.Folder) bool { return rights.Within(x.From, f.Path) })
+}
+
+// without leaves out the rules for the new place, as long as those for the old one are there.
+func (x shift) without(list []wire.Folder) []wire.Folder {
+	if x.sameName() || !x.rules(list) {
+		return list
+	}
+	return slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return rights.Within(x.To, f.Path) })
+}
+
+// told gives the folders as the server has to know them. It hears of the new place in one
+// message with all that belongs to it, so until then the folder is at the old one for it.
+func (m *shifts) told(list []wire.Folder) []wire.Folder {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x := m.now
+	if x == nil || m.said || !x.Marked {
+		return list
+	} else if x.rules(list) && !x.sameName() {
+		return x.without(list)
+	}
+	return rights.Rename(list, x.To, x.From)
+}
+
+// here gives the folders without those that are only the new place of one that is not there yet.
+func (m *shifts) here(list []wire.Folder) []wire.Folder {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now == nil || !m.now.Marked {
+		return list
+	}
+	return m.now.without(list)
+}
+
+// passes lets a turn begin, once no steps go on. A message can have come before them, so then
+// it goes to where its folder is now. since is how many were finished when it came.
+func (a *App) passes(ctx context.Context, since int, c *wire.Command, job *agent.Job, mine *halting) error {
+	m := &a.moves
+	for {
+		m.mu.Lock()
+		busy, last := m.busy, slices.Clone(m.last[min(since, len(m.last)):])
+		if busy == nil && m.now != nil && m.now.has(c.Folder) {
+			busy = m.rest
+		}
+		m.mu.Unlock()
+		if busy != nil {
+			select {
+			case <-busy:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		for _, x := range last {
+			c.Folder, job.Folder = x.at(c.Folder), x.at(job.Folder)
+			if c.Place != wire.Sandbox { // there it is a place in the sandbox
+				c.Dir = x.at(c.Dir)
+			}
+		}
+		a.works.mu.Lock()
+		mine.folder = c.Folder
+		a.works.mu.Unlock()
+		return nil
+	}
+}
+
+// goes reports whether a folder is on its way just now, or got there since so many were.
+func (m *shifts) goes(since int, folder string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return (m.busy != nil || m.rest != nil) && m.now != nil && m.now.has(folder) || len(m.last) > since
+}
+
+func (m *shifts) finished() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.last)
+}
+
+// ---- The steps ----
+
+// after is called when a step is done. With an error the app is gone, for a test.
+func (m *shifts) after(step string) error {
+	if m.step == nil || m.step(step) == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.cut = true
+	m.mu.Unlock()
+	return errMoveCut
+}
+
+func (m *shifts) isCut() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cut
+}
+
+// MoveFolder gives a folder another name in the folder that it is in. A person asked for it in
+// the window of this computer. If something is in the way, nothing changed. An error says that
+// it could not even look.
+func (a *App) MoveFolder(ctx context.Context, path, in, name string) (Moved, error) {
+	if in != "" && filepath.Clean(in) != filepath.Dir(path) {
+		return Moved{}, errOnlyName
+	}
+	m := &a.moves
+	if !m.turn.TryLock() {
+		return Moved{}, errMoves
+	}
+	defer m.turn.Unlock()
+	if m.isCut() {
+		return Moved{}, errMoveCut
+	}
+	if x, waits := m.get(); waits {
+		if err := m.heldAt(path); err != nil {
+			return Moved{}, err
+		}
+		return Moved{}, errors.New("the folder " + x.From + " still gets another name; that has to be finished first")
+	}
+	// The page can be closed meanwhile, and the app waits for this before it closes.
+	life, ended, err := a.untilQuit(context.WithoutCancel(ctx))
+	if err != nil {
+		return Moved{}, errors.New("Workmate closes now")
+	}
+	defer ended()
+	rest := make(chan struct{})
+	m.mu.Lock()
+	m.rest = rest
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.rest = nil
+		m.mu.Unlock()
+		close(rest)
+	}()
+
+	look, holds := a.looksAtMove(life, shiftLook, path, "", name)
+	out := Moved{ToMove: look}
+	stops := func(list ...Hurdle) (Moved, error) {
+		out.InWay = append(out.InWay, list...)
+		return out, nil
+	}
+	if len(out.InWay) > 0 {
+		return out, nil
+	}
+	if out.To == "" || !holds.done || slices.ContainsFunc(out.Unseen, func(s string) bool { return s != seenOpen && s != seenFiles && s != seenOffer }) {
+		return stops(hurdle(wayPlace, "Workmate could not look everywhere in time, so nothing changed. Try it again."))
+	}
+	if !a.update.passes(a.opt.Dir, moveStep) {
+		return stops(hurdle(wire.WayUpdate, updatingText))
+	}
+	left := false
+	leave := func() {
+		if !left {
+			left = true
+			a.update.leave(moveStep)
+		}
+	}
+	defer leave()
+
+	// 1. The server holds the folder. First it hears all that it did not hear yet.
+	x := shift{ID: store.NewID(), From: path, To: out.To, At: time.Now().UnixMilli(), Repos: holds.repos}
+	cut, list := a.holdsMove(life, x)
+	if len(list) > 0 {
+		return stops(list...)
+	}
+	if err := m.after("held"); err != nil {
+		return out, err
+	}
+	free := func(list ...Hurdle) (Moved, error) {
+		a.letMoveGo(life, x.ID)
+		return stops(list...)
+	}
+	if !a.waits(life, func() bool { return a.knowsCut(cut) }) {
+		return free(hurdle(wayServer, "A change of rights from another device did not come through yet, so nothing changed. Try it again."))
+	}
+
+	// 2. Nothing else begins, and then it looks once more.
+	open, list := a.closesFor(life, x)
+	if len(list) > 0 {
+		return free(list...)
+	}
+	list = a.stillInWay(life, x, name, cut)
+	if err := m.after("locked"); err != nil {
+		open()
+		return out, err
+	}
+	if len(list) > 0 || life.Err() != nil { // the app closes
+		open()
+		return free(list...)
+	}
+	x.Repos = a.reposOf(x)
+
+	// 3 to 7.
+	out.ID = x.ID
+	life = context.WithoutCancel(life) // from here on it goes to its end, or back
+	mends, err := a.goesOver(life, x)
+	open()
+	if errors.Is(err, errMoveCut) {
+		return out, err
+	}
+	if _, is := m.get(); !is { // it is where it was, and all is taken back
+		a.letMoveGo(life, x.ID)
+		var h hurdleError
+		if errors.As(err, &h) {
+			return stops(Hurdle(h))
+		}
+		return stops(hurdle(wayPlace, "Nothing changed: "+err.Error()))
+	}
+	now, _ := m.get()
+	if out.Done, out.Mends = now.There, mends; !now.There {
+		text := err.Error()
+		m.waitsFor(text)
+		out.Waits = text
+		return out, nil
+	}
+	leave() // the rest can wait long for the server, and an update may go on meanwhile
+	a.startRepos()
+
+	// 8 and 9.
+	if err := a.finishes(life); errors.Is(err, errMoveCut) {
+		return out, err
+	} else if err != nil {
+		out.Waits = err.Error()
+	}
+	return out, nil
+}
+
+// hurdleError is something in the way that only showed when it was done.
+type hurdleError Hurdle
+
+func (h hurdleError) Error() string { return h.Text }
+
+// waits gives something a moment to become so.
+func (a *App) waits(ctx context.Context, f func() bool) bool {
+	for began := time.Now(); !f(); time.Sleep(20 * time.Millisecond) {
+		if ctx.Err() != nil || time.Since(began) > shiftWait {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) knowsCut(n int64) bool {
+	cut := a.Config().Cut
+	return n == 0 || cut != nil && *cut >= n
+}
+
+// moveSays sends a word about a move to the server.
+func (a *App) moveSays(ctx context.Context, q wire.MoveAsk) (out wire.Moving, code int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, shiftWait)
+	defer cancel()
+	b, err := json.Marshal(q)
+	if err != nil {
+		return out, 0, err
+	}
+	resp, code, err := a.fetch(ctx, http.MethodPost, "/api/app/move", strings.NewReader(string(b)))
+	if err != nil {
+		return out, code, err
+	}
+	defer resp.Body.Close()
+	err = json.NewDecoder(resp.Body).Decode(&out)
+	return out, code, err
+}
+
+// holdsMove has the server hold the folder, and gives the last narrowing that this app has to know
+// before it goes on.
+func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle) {
+	not := func(why string) (int64, []Hurdle) {
+		return 0, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
+	}
+	if err := a.freesAll(ctx); err != nil {
+		return not("It cannot be reached now.")
+	}
+	a.sendCuts(ctx)
+	if len(a.Config().Pending) > 0 || !a.waits(ctx, a.outbox.told) {
+		return not("It does not have all yet that happened here. Try it again in a moment.")
+	}
+	out, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To})
+	if err != nil { // it can have heard that all the same
+		a.letMoveGo(ctx, x.ID)
+		return not("It says: " + err.Error())
+	}
+	return out.Cut, hurdlesOf(out.InWay)
+}
+
+// letMoveGo tells the server that a folder stays where it is. If that does not arrive, the
+// app says it again later.
+func (a *App) letMoveGo(ctx context.Context, id string) {
+	if _, _, err := a.moveSays(context.WithoutCancel(ctx), wire.MoveAsk{Do: wire.MoveLetGo, ID: id}); err != nil {
+		a.moves.mu.Lock()
+		a.moves.frees = true
+		a.moves.mu.Unlock()
+	}
+}
+
+// freesAll lets go what the server can still hold from before: of an app that stopped, or of
+// a word that did not arrive.
+func (a *App) freesAll(ctx context.Context) error {
+	m := &a.moves
+	m.mu.Lock()
+	frees := m.frees && m.now == nil
+	m.mu.Unlock()
+	if !frees {
+		return nil
+	}
+	_, code, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLetGo})
+	if err != nil && code != http.StatusNotFound && code != http.StatusMethodNotAllowed { // else it is older, and holds nothing
+		return err
+	}
+	m.mu.Lock()
+	m.frees = false
+	m.mu.Unlock()
+	return nil
+}
+
+// closesFor lets nothing begin that has to do with a folder that moves, and waits a moment for
+// what goes on. The function opens all of it again.
+func (a *App) closesFor(ctx context.Context, x shift) (open func(), list []Hurdle) {
+	m := &a.moves
+	m.mu.Lock()
+	busy := make(chan struct{})
+	m.busy = busy
+	m.mu.Unlock()
+	undo := []func(){func() {
+		m.mu.Lock()
+		m.busy = nil
+		m.mu.Unlock()
+		close(busy)
+	}}
+	open = func() {
+		for _, f := range slices.Backward(undo) {
+			f()
+		}
+	}
+	short, cancel := context.WithTimeout(ctx, shiftWait)
+	defer cancel()
+	places := []string{}
+	for _, f := range a.Config().Folders {
+		for _, r := range f.Repos {
+			if clone := clonePath(f.Path, r); x.has(clone) {
+				places = append(places, strings.ToLower(clone), strings.ToLower(x.at(clone)))
+			}
+		}
+	}
+	slices.Sort(places)
+	for _, place := range slices.Compact(places) { // always before the setup
+		done, err := a.awaitClone(short, place)
+		if err != nil {
+			open()
+			return nil, []Hurdle{{InWay: wire.InWay{What: waySending}, Path: place, Text: "A repository in it is being fetched from GitHub. Wait until that is done."}}
+		}
+		undo = append(undo, done)
+	}
+	for _, l := range []struct {
+		try  func() bool
+		done func()
+	}{{a.setup.TryLock, a.setup.Unlock}, {a.files.mu.TryLock, a.files.mu.Unlock}, {m.looks.TryLock, m.looks.Unlock}} {
+		if !a.waits(short, l.try) {
+			open()
+			return nil, []Hurdle{hurdle(wayPlace, "Workmate is at work with this folder or its setup now. Nothing changed; try it again in a moment.")}
+		}
+		undo = append(undo, l.done)
+	}
+	return open, nil
+}
+
+// stillInWay looks once more when nothing can begin any more, and lets the agents without work
+// go. What is in the folder, and what the server says, was seen while it was held.
+func (a *App) stillInWay(ctx context.Context, x shift, name string, cut int64) (list []Hurdle) {
+	if err := a.workable(x.From); err != nil {
+		return []Hurdle{hurdle(wayPlace, err.Error())}
+	}
+	to, err := a.newPlaceOf(x.From, "", name)
+	if err != nil {
+		return []Hurdle{hurdle(wayNew, err.Error())}
+	} else if to != x.To {
+		return []Hurdle{hurdle(wayNew, "The new name leads to another place now. Try it again.")}
+	}
+	list = append(a.staysPut(x.From), a.keptAt(x.From, x.To)...)
+	_, _, more := a.tiedTo(x.From, x.To)
+	list = append(list, more...)
+	if named, err := a.offerNames(x.From, x.To); err == nil { // one that cannot be read is never begun
+		list = append(list, named...)
+	}
+	if len(a.Config().Pending) > 0 || !a.knowsCut(cut) {
+		list = append(list, hurdle(wayServer, "A right changed just now, and the server does not know that yet. Try it again in a moment."))
+	}
+	in := a.sessionsAt(x.From)
+	a.works.mu.Lock()
+	for id := range a.works.bring {
+		if slices.Contains(in, id) {
+			list = append(list, concerns(wayCleans, id, "Workmate still takes the commits of this session out of its sandbox. Try it again in a moment."))
+		}
+	}
+	a.works.mu.Unlock()
+	if len(list) > 0 {
+		return list
+	}
+	short, cancel := context.WithTimeout(ctx, shiftWait)
+	defer cancel()
+	for _, id := range in {
+		if !a.opt.Agent.Leave(short, id) { // it began something by itself just now
+			list = append(list, atWorkIn(id))
+		}
+	}
+	return list
+}
+
+// reposOf gives the repositories that git has to be told about, where they belong now: those that
+// were found, and those of which a session has a copy.
+func (a *App) reposOf(x shift) []string {
+	out := slices.Clone(x.Repos)
+	add := func(repo string, places ...string) {
+		if repo != "" && !slices.Contains(out, repo) && slices.ContainsFunc(append(places, repo), func(p string) bool { return rights.Within(x.From, p) }) {
+			out = append(out, repo)
+		}
+	}
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	for _, w := range a.works.all {
+		if w == nil || w.Place == wire.Sandbox {
+			continue
+		}
+		if w.Dir != "" && w.Dir != w.Folder && len(w.Copies) == 0 {
+			add(w.Folder, w.Dir)
+		}
+		for _, c := range w.Copies {
+			add(c.Clone, c.Dir)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// goesOver does the steps between the last look and the word to the server. The caller holds
+// all that closesFor holds. After an error the folder is where it was and nothing of it is left,
+// or something waits, and then get says what.
+func (a *App) goesOver(ctx context.Context, x shift) (mends []string, err error) {
+	m := &a.moves
+	back := func(err error) ([]string, error) {
+		if errors.Is(err, errMoveCut) {
+			return nil, err
+		}
+		if bad := a.takesBack(); bad != nil {
+			return nil, errors.New("Workmate could not take all of it back, and tries that again: " + bad.Error())
+		}
+		return nil, err
+	}
+	// 3. What it does is written down, and then the folder gets its mark.
+	_, none := os.Lstat(filepath.Join(x.From, git.Dir))
+	if x.Made = errors.Is(none, fs.ErrNotExist); x.Made {
+		if err := git.Hide(ctx, x.From); err != nil {
+			return nil, err
+		}
+	}
+	m.mu.Lock()
+	m.now, m.ends, m.said, m.why = &x, false, false, ""
+	m.mu.Unlock()
+	if err := m.note(func(*shift) {}); err != nil {
+		m.mu.Lock()
+		m.now = nil
+		m.mu.Unlock()
+		os.Remove(m.path) // it is not there, or not known
+		return nil, err
+	}
+	if err := m.after("noted"); err != nil {
+		return nil, err
+	}
+	if err := putMark(x.From, x.ID); err != nil {
+		return back(err)
+	}
+	if err := m.after("mark"); err != nil {
+		return nil, err
+	}
+	if err := m.note(func(x *shift) { x.Marked = true }); err != nil {
+		return back(err)
+	}
+	if err := m.after("marked"); err != nil {
+		return nil, err
+	}
+	// 4. The rules for the new place.
+	if err := a.keep(func(*Config) {}); err != nil {
+		return back(err)
+	}
+	if err := m.after("rules"); err != nil {
+		return nil, err
+	}
+	// 5 and 6. In between git may not forget a copy.
+	went := false
+	err = git.Moving(func() error {
+		if err := renames(x); err != nil {
+			return err
+		}
+		went = true
+		if err := m.after("renamed"); err != nil {
+			return err
+		}
+		if err := putMark(x.To, x.ID); err != nil { // the old one went along
+			log.Printf("the mark of a folder that got another name: %v", err)
+		}
+		syncFolder(filepath.Dir(x.To))
+		if err := m.after("renamed for sure"); err != nil {
+			return err
+		}
+		mends = a.tellsGit(ctx, x)
+		return m.after("git")
+	})
+	if errors.Is(err, git.ErrBusy) {
+		err = hurdleError(hurdle(wayPlace, "Workmate is still at work on a copy of a repository, so nothing changed. That can take some minutes; try it again after that."))
+	}
+	if err != nil && !went {
+		return back(err)
+	} else if err != nil {
+		return mends, err
+	}
+	return mends, a.follows()
+}
+
+// renames gives the folder its new name on the disk.
+func renames(x shift) error {
+	for began := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+		err := renameNew(x.From, x.To)
+		if err == nil {
+			return nil
+		}
+		there, bad := os.Lstat(x.To)
+		is, bad2 := os.Lstat(x.From)
+		if errors.Is(err, fs.ErrExist) || bad == nil && (bad2 != nil || !os.SameFile(there, is)) {
+			return hurdleError(hurdle(wayNew, errTaken.Error()))
+		}
+		if runtime.GOOS != "windows" || errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if time.Since(began) > shiftTry {
+			return hurdleError(hurdle(wayOpen, openText))
+		}
+	}
+}
+
+// tellsGit tells git the new places of all copies, and gives the repositories where that did
+// not go well. Those are tried again before each turn.
+func (a *App) tellsGit(ctx context.Context, x shift) (mends []string) {
+	for _, repo := range x.Repos {
+		known := func() (out git.Known) {
+			for _, r := range []string{repo, x.at(repo)} { // the second if the sessions followed already
+				k := a.copiesOf(r)()
+				for _, p := range k.At {
+					if p = x.at(p); !slices.Contains(out.At, p) {
+						out.At = append(out.At, p)
+					}
+				}
+				for _, w := range k.Away {
+					if w = (git.Waiting{From: x.at(w.From), To: x.at(w.To)}); !slices.Contains(out.Away, w) {
+						out.Away = append(out.Away, w)
+					}
+				}
+			}
+			return out
+		}
+		short, cancel := context.WithTimeout(ctx, copyTime)
+		if err := git.Moved(short, x.at(repo), x.From, x.To, known); err != nil {
+			mends = append(mends, x.at(repo))
+			log.Printf("git does not know all copies of a repository at their new place: %v", err)
+		}
+		cancel()
+	}
+	return mends
+}
+
+// follows is step 7: all that the app keeps by the path of the folder goes to the new one. The
+// caller holds what closesFor holds, or is the start of the app.
+func (a *App) follows() error {
+	m := &a.moves
+	x, _ := m.get()
+	if err := a.works.rebase(x.at); err != nil {
+		return err
+	}
+	if err := m.after("works"); err != nil {
+		return err
+	}
+	f := &a.files
+	a.readWritten()
+	if now := rebase(x.From, x.To, tied{Files: f.written}).Files; now != nil {
+		b, err := json.Marshal(now)
+		if err == nil {
+			err = store.WriteFile(a.writtenFile(), b)
+		}
+		if err != nil {
+			return err
+		}
+		f.written, f.drafts = now, nil
+		f.waiting.Store(0)
+	}
+	if err := m.after("files"); err != nil {
+		return err
+	}
+	if err := a.offerFollows(x); err != nil {
+		return err
+	}
+	if err := m.after("offer"); err != nil {
+		return err
+	}
+	old := a.Config().Folders
+	ends := func(on bool) {
+		m.mu.Lock()
+		m.ends = on
+		m.mu.Unlock()
+	}
+	ends(true)
+	if err := a.keep(func(c *Config) {
+		// If this was done before, only the rules for the new place are left.
+		c.Folders = x.without(c.Folders)
+		*c = rebaseConfig(x.From, x.To, *c)
+	}); err != nil {
+		ends(false)
+		return err
+	}
+	if err := m.after("setup"); err != nil {
+		return err
+	}
+	if err := m.note(func(x *shift) { x.There = true }); err != nil {
+		return err // ends stays, because the old rules are gone; the next try does all of it once more
+	}
+	if err := m.after("there"); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.last, m.why = append(m.last, x), "It waits for the server."
+	m.mu.Unlock()
+	a.forgets(x)
+	a.enforce(old, a.Config().Folders)
+	return nil
+}
+
+// rebase gives what is known of all sessions other places, on the disk first.
+func (w *works) rebase(at func(string) string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	all := make(map[string]*work, len(w.all))
+	for id, x := range w.all {
+		all[id] = x.rebased(at)
+	}
+	b, err := json.Marshal(all)
+	if err == nil {
+		err = store.WriteFile(w.path, b)
+	}
+	if err == nil {
+		w.all = all
+	}
+	return err
+}
+
+// offerFollows does it for an update that was put ready in the folder. It is read as it is: one
+// that is not proved stays that at its new place.
+func (a *App) offerFollows(x shift) error {
+	b, err := os.ReadFile(ready.Path(a.opt.Dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var o ready.Offer
+	if json.Unmarshal(b, &o) != nil {
+		return nil // nobody can use it
+	}
+	now := rebase(x.From, x.To, tied{Offer: &o}).Offer
+	was, _ := json.Marshal(o)
+	if b, _ := json.Marshal(now); string(b) == string(was) {
+		return nil
+	}
+	if err := now.Write(a.opt.Dir); err != nil {
+		return err
+	}
+	a.update.offers.mu.Lock()
+	a.update.offers.mark = ""
+	a.update.offers.mu.Unlock()
+	return nil
+}
+
+// forgets drops what is only in memory about the old place. It is made anew when needed.
+func (a *App) forgets(x shift) {
+	a.repos.mu.Lock()
+	for dir := range a.repos.all {
+		if rights.Within(x.From, dir) {
+			delete(a.repos.all, dir)
+		}
+	}
+	a.repos.mu.Unlock()
+	s := &a.sends
+	s.mu.Lock()
+	for path := range s.all {
+		if rights.Within(x.From, path) {
+			delete(s.all, path)
+			delete(s.inner, path)
+			delete(s.was, path)
+			delete(s.late, path)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// takesBack leaves nothing of a move while the folder is at its old place. The caller holds what
+// closesFor holds, or is the start of the app.
+func (a *App) takesBack() error {
+	m := &a.moves
+	x, is := m.get()
+	if !is {
+		return nil
+	}
+	m.mu.Lock()
+	m.ends = true
+	m.mu.Unlock()
+	list := a.Config().Folders
+	if now := x.without(list); x.Marked && len(now) != len(list) {
+		if err := a.keep(func(c *Config) { c.Folders = x.without(c.Folders) }); err != nil {
+			return err
+		}
+	}
+	if x.Marked { // without the mark nobody could tell where it is
+		if err := m.note(func(x *shift) { x.Marked = false }); err != nil {
+			return err
+		}
+	}
+	dropMark(x.From, x)
+	return m.gone()
+}
+
+// gone is the end of it.
+func (m *shifts) gone() error {
+	if err := os.Remove(m.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	syncFolder(filepath.Dir(m.path))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.now, m.ends, m.said, m.why = nil, false, false, ""
+	return nil
+}
+
+// finishes is step 8 and 9: the server changes its part, and then nothing is left to do. If the
+// server cannot be reached, the folder stays held on both sides, and the app tries it again.
+func (a *App) finishes(ctx context.Context) error {
+	m := &a.moves
+	if err := a.tellsMoved(ctx); err != nil {
+		if !errors.Is(err, errMoveCut) {
+			err = errors.New("It waits for the server: " + err.Error())
+			m.waitsFor(err.Error())
+		}
+		return err
+	}
+	if err := m.after("server"); err != nil {
+		return err
+	}
+	x, _ := m.get()
+	dropMark(x.To, x)
+	if err := m.after("mark gone"); err != nil {
+		return err
+	}
+	if err := m.gone(); err != nil {
+		m.waitsFor(err.Error())
+		return err
+	}
+	a.missing.mu.Lock()
+	a.missing.gone.known, a.missing.left.known = false, false
+	a.missing.mu.Unlock()
+	go a.tellMissing(context.Background(), false)
+	return nil
+}
+
+func (a *App) tellsMoved(ctx context.Context) error {
+	m := &a.moves
+	a.telling.Lock() // so that no older list of folders comes after it
+	defer a.telling.Unlock()
+	x, _ := m.get()
+	says := func(id string) (int, error) {
+		folders := a.Config().Folders
+		if folders == nil {
+			folders = []wire.Folder{}
+		}
+		out, code, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveDone, ID: id, Folders: folders, Missing: a.notFound(), Left: a.leftOwn()})
+		if err == nil && !out.Done {
+			err = errors.New("it did not say that it is done")
+		}
+		return code, err
+	}
+	code, err := says(x.ID)
+	if code == http.StatusConflict {
+		// It does not know this one, such as after an older copy of its data was put back. It
+		// still has all under the old name, so it holds that once more.
+		id := store.NewID()
+		out, _, err2 := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: id, From: x.From, To: x.To})
+		if err2 != nil {
+			return errors.Join(err, err2)
+		} else if list := hurdlesOf(out.InWay); len(list) > 0 {
+			return errors.New(list[0].Text)
+		}
+		if err := m.note(func(x *shift) { x.ID = id }); err != nil {
+			return err
+		}
+		_, err = says(id)
+	}
+	if err == nil {
+		m.mu.Lock()
+		m.said = true
+		m.mu.Unlock()
+	}
+	return err
+}
+
+// ---- Going on with one that stopped ----
+
+// resumes looks at what an app before this one was doing, before anything else begins. It takes
+// it back, or brings the app in line with the disk. The server hears it with the connection.
+func (a *App) resumes() {
+	x, is := a.moves.get()
+	if !is || x.There {
+		if is {
+			a.moves.waitsFor("It waits for the server.")
+		}
+		return
+	}
+	a.settlesMove(context.Background())
+}
+
+// settlesMove does that. The caller holds what closesFor holds, or is the start of the app.
+func (a *App) settlesMove(ctx context.Context) {
+	m := &a.moves
+	x, _ := m.get()
+	there, err := whereIs(x)
+	if err == nil && !there {
+		if err = a.takesBack(); err == nil {
+			a.journal.write("a folder keeps its name, because Workmate stopped just before it got another one: " + x.From)
+			m.mu.Lock()
+			m.frees = true
+			m.mu.Unlock()
+			return
+		}
+	} else if err == nil {
+		if err = git.Moving(func() error { a.tellsGit(ctx, x); return nil }); err != nil {
+			log.Printf("git did not hear of the new place of a folder: %v", err) // it does before the next turn
+		}
+		if err = a.follows(); err == nil {
+			a.journal.write("a folder got another name, and Workmate finished that now: " + x.To)
+			return
+		}
+	}
+	if !errors.Is(err, errMoveCut) {
+		m.waitsFor(err.Error())
+	}
+}
+
+// goesOn tries to finish what waits, and to say what the server did not hear. The caller has the
+// turn.
+func (a *App) goesOn(ctx context.Context) {
+	m := &a.moves
+	x, is := m.get()
+	if is && !x.There {
+		open, list := a.closesFor(ctx, x)
+		if len(list) > 0 {
+			return
+		}
+		a.settlesMove(context.WithoutCancel(ctx))
+		open()
+		if x, is = m.get(); is && x.There {
+			a.startRepos()
+		}
+	}
+	if is && x.There {
+		a.finishes(ctx)
+	}
+	a.freesAll(ctx)
+}
+
+// settlesFirst does it before the app connects, so that the server has the folder at its new
+// place before it hears of the folders here.
+func (a *App) settlesFirst(ctx context.Context) {
+	m := &a.moves
+	if !m.turn.TryLock() {
+		return
+	}
+	defer m.turn.Unlock()
+	if x, is := m.get(); m.isCut() || is && !x.There {
+		return // the disk says more later; that can take long
+	}
+	a.goesOn(ctx)
+}
+
+func (a *App) watchMove(ctx context.Context) {
+	m := &a.moves
+	for ctx.Err() == nil {
+		pause(ctx, shiftAgain)
+		linked := a.LinkState() == Linked
+		m.mu.Lock()
+		waits := !m.cut && (m.now != nil && (!m.now.There || linked) || m.now == nil && m.frees && linked)
+		m.mu.Unlock()
+		if waits && ctx.Err() == nil && m.turn.TryLock() {
+			a.goesOn(ctx)
+			m.turn.Unlock()
+		}
+	}
+}
+
+// ---- The mark ----
+
+// markIn opens the folder of Workmate in a folder, and not what a link in its place leads to.
+func markIn(folder string, made bool) (*os.Root, error) {
+	outer, err := os.OpenRoot(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer outer.Close()
+	return openReal(outer, git.Dir, made)
+}
+
+// putMark writes the ID of a move in the folder, and waits until the disk has it.
+func putMark(folder, id string) error {
+	in, err := markIn(folder, true)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := in.Remove(moveMark); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := in.OpenFile(moveMark, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(id)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	syncFolder(filepath.Join(folder, git.Dir))
+	syncFolder(folder)
+	return nil
+}
+
+// dropMark takes the mark away. If that cannot be, it stays: it says nothing without move.json.
+func dropMark(folder string, x shift) {
+	in, err := markIn(folder, false)
+	if err != nil {
+		return
+	}
+	err = in.Remove(moveMark)
+	in.Close()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("the mark of a folder that got another name stays: %v", err)
+	}
+	if x.Made {
+		os.Remove(filepath.Join(folder, git.Dir)) // only if nothing is in it
+	}
+}
+
+// marked reports whether a folder has the mark of a move. An error says that nobody can tell.
+func marked(folder, id string) (bool, error) {
+	if st, err := os.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	} else if !st.IsDir() {
+		return false, nil
+	}
+	in, err := markIn(folder, false)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errAway) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	st, err := in.Lstat(moveMark)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && (!st.Mode().IsRegular() || st.Size() > 100) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	b, err := in.ReadFile(moveMark)
+	return string(b) == id, err
+}
+
+// whereIs tells whether a folder that was on its way is at its new place. An error says that
+// this is not known now, such as when its disk is away.
+func whereIs(x shift) (there bool, err error) {
+	if !x.Marked {
+		return false, nil // nothing was renamed before that was written down
+	}
+	type answer struct {
+		there bool
+		err   error
+	}
+	got := make(chan answer, 1)
+	go func() { // a disk can be silent for as long as it likes
+		there, err := x.where()
+		got <- answer{there, err}
+	}()
+	select {
+	case x := <-got:
+		return x.there, x.err
+	case <-time.After(shiftWait):
+		return false, errDisk
+	}
+}
+
+func (x shift) where() (there bool, err error) {
+	old, err := marked(x.From, x.ID)
+	now, err2 := marked(x.To, x.ID)
+	if err := errors.Join(err, err2); err != nil {
+		return false, errors.New("Workmate cannot see where it is: " + err.Error())
+	}
+	if old && now {
+		a, err := os.Lstat(x.From)
+		b, err2 := os.Lstat(x.To)
+		if err != nil || err2 != nil || !os.SameFile(a, b) {
+			return false, errors.New("There are two folders that say they are it, at the old and at the new place. Put one of them somewhere else.")
+		}
+		// Only other capitals, and both names lead to it. The list has the name that it has.
+		list, err := os.ReadDir(filepath.Dir(x.To))
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list, func(e fs.DirEntry) bool { return e.Name() == filepath.Base(x.To) }), nil
+	}
+	if !old && !now {
+		return false, errors.New("It is not at its old place and not at its new one. If its disk is not connected, connect it. If it is there, put a file named " + moveMark + " in its folder " + git.Dir + " that only says " + x.ID)
+	}
+	return now, nil
+}
+
+// syncFolder has the disk keep the names in a folder, where a system can do that.
+func syncFolder(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+}

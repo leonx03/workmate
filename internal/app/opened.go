@@ -134,7 +134,7 @@ func (a *App) settled(ctx context.Context, now []wire.Folder, at []string) (out 
 	was := now
 	for _, path := range open {
 		f := rights.Find(now, path)
-		if f == nil || !rights.IsOnly(f) {
+		if f == nil || !rights.IsOnly(f) || a.moves.heldAt(path) != nil { // it closes with its new name
 			continue
 		}
 		up, only := rights.Outer(now, path), f.OnlyFor

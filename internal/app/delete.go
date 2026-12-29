@@ -62,6 +62,8 @@ type Unsafe struct {
 func (a *App) deletable(path string) error {
 	if err := a.workable(path); err != nil {
 		return err
+	} else if err := a.moves.around(path); err != nil {
+		return err
 	}
 	list := a.Config().Folders
 	if slices.ContainsFunc(list, func(f wire.Folder) bool { return f.Root && within(path, f.Path) }) {
@@ -343,6 +345,8 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	x, err := a.deleted(id)
 	if err != nil {
 		return x, err
+	} else if err := errors.Join(a.moves.around(x.Path), a.moves.around(x.Dir)); err != nil {
+		return x, err
 	}
 	if _, err := os.Lstat(x.Path); err == nil {
 		return x, errors.New("there is something else at " + x.Path + " now; rename that first")
@@ -404,6 +408,8 @@ func (a *App) RemoveDeleted(id string) error {
 	defer a.setup.Unlock()
 	x, err := a.deleted(id)
 	if err != nil {
+		return err
+	} else if err := a.moves.around(x.Dir); err != nil {
 		return err
 	}
 	// Not in git.Moving: what is still there of a copy waits, and what is gone may be forgotten.

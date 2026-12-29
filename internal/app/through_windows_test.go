@@ -564,3 +564,13 @@ func TestUpdatesInTheHolder(t *testing.T) {
 		"an app that is alone and its replacer": TestAnAppAloneIsReplaced,
 	})
 }
+
+// An agent that lives outside the app counts as well: at work it keeps its folder, and without
+// work it goes before the folder does.
+func TestAMoveWithTheHolder(t *testing.T) {
+	inTheHolder(t, map[string]func(*testing.T){
+		"at work":      TestWhatIsAtWorkKeepsAFolder,
+		"a question":   TestAQuestionKeepsAFolder,
+		"without work": TestAMessageInAMove,
+	})
+}
