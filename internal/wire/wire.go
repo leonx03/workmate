@@ -1803,9 +1803,10 @@ type Peer struct {
 
 // ---- Changing a key ----
 
-// KeyChanges is the door of all of this: as long as it says no, the tool is not offered and
-// the app and the server refuse each request about it.
-const KeyChanges = false
+// KeyChanges is the door of all of this: if it says no, the tool is not offered and the app and
+// the server refuse each request about it. Now it says yes, and still nothing of it shows for a
+// computer without a keeper or without a vault: see hasKeys in internal/app.
+const KeyChanges = true
 
 var keyChangesInTest atomic.Bool
 
@@ -1876,6 +1877,11 @@ type KeyChange struct {
 	Name  string      `json:"name,omitempty"`  // its name there and in the vault, while something may be left
 	Loses string      `json:"loses,omitempty"` // what is lost if a person throws the new key away, or ends the keeper
 
+	// Rolled says that the service gave the old key another value instead of making a second
+	// key. So the value from before may not work any more, and the new one can be the only one
+	// that does. Once it is over, Why says that.
+	Rolled bool `json:"rolled,omitempty"`
+
 	// Shuts says, while the new key is not safe yet, that agents wait for that. It is empty where
 	// none may work directly.
 	Shuts string `json:"shuts,omitempty"`
@@ -1945,7 +1951,7 @@ type KeyState struct {
 	Vaults   []KeyVault   `json:"vaults"`
 	Services []KeyService `json:"services"`
 	Problem  string       `json:"problem,omitempty"` // why the last start of a person, that no thread asked for, did not begin
-	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, and goes on trying
+	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, or read what there is, and goes on trying
 }
 
 type KeyVault struct {

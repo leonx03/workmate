@@ -149,6 +149,11 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 /* Stripes: only the coordinator said it. */
 .track .said{background-image:repeating-linear-gradient(135deg,var(--line) 0 2px,#0000 2px 7px)}.track .said:is(.go,.you){background-image:repeating-linear-gradient(135deg,#0002 0 2px,#0000 2px 7px)}
 .runs{display:flex;gap:1ch;padding:0 var(--edge) 3px;font-size:13px;color:var(--dim)}.runs .st{flex:none}.runs .st::before{margin:0}.runs>:not(:last-child){flex:none}.runs>:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.runs>.pr{white-space:normal}
+/* A key change: its question, its steps, and what stays of it. */
+.key .ask input:not([type=checkbox]),.key .ask select{background:var(--bg);color:var(--ink);border-color:var(--on)}.key .ask .lb{color:inherit}.key :is(.ask,.step)>:is(p,label,dl,details,.said,.may){margin-top:10px}.key :is(.ask,.step)>b{display:block;font-size:15px;outline:0;overflow-wrap:anywhere}.key p,.key dd{overflow-wrap:anywhere}.key label>.sm{display:block;margin-top:4px}.key .step.no{border-color:var(--hott)}.key .step.you{border-color:var(--hot)}.key p+.said{margin-top:6px}.key .step.no>p:first-child{margin-top:0}
+.key dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 2ch}.key dt{font-size:13px;line-height:23px}.key dd{margin:0}.key .said{border-left:3px solid;padding-left:12px;white-space:pre-wrap;overflow-wrap:anywhere}.key .step .b,.key .ask .b{max-width:100%}.key .ask .opt{background:var(--bg);color:var(--ink);border-color:var(--on)}.key .ask .opt[aria-pressed=true]{background:var(--z);color:var(--on)}.key .opt b{overflow-wrap:anywhere}
+.key .ask ol{margin:10px 0 0;padding-left:3ch}.key .ask ol li+li{margin-top:4px}.key .ask details{border-color:var(--on)}.key .in ul{margin:0;padding-left:var(--in);font-size:13px;overflow-wrap:anywhere}.key .in li+li{margin-top:4px}.key .in>p{font-size:13px}.key .tick input{flex:none;width:20px;height:20px;min-height:0;margin:1px 0 0;accent-color:var(--on)}.key .wrong{font-weight:650}.key .step .wrong{color:var(--hott)}
+.stps{list-style:none;margin:0;padding:0}.stps li{padding:4px 0 4px 2.4ch;text-indent:-2.4ch;color:var(--dim)}.stps li::before{display:inline-block;width:2.4ch;text-indent:0;content:"·"}.stps .ok{color:var(--ink)}.stps .ok::before{content:"✓"}.stps :is(.on,.you){color:var(--ink);font-weight:650}.stps .on::before{content:"▸"}.stps .you::before{content:"!"}.vh{position:absolute;clip-path:inset(50%)}
 /* What is in a folder stands a step in under it. */
 .fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 /* A folder with a coordinator is heavier, and does not open like the others. */
@@ -343,7 +348,7 @@ async function callOnce(method, path, body) {
   const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
   if (once && r.status < 500) once.known();
   if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status, arrival: r.headers.get('X-Workmate-Arrival')});
-  return r.status === 204 ? null : r.json();
+  return r.status === 204 || r.status === 202 ? null : r.json(); // 202 is passed on, and says no more
 }
 // lostWay says of a message that did not go what is known of it. Without a clear answer of the
 // server it can be there all the same; then the same one is only taken once.
@@ -866,6 +871,7 @@ const openPlace = ({c, path}) => { const coordinator = coordinatorOf(c.id, path)
 function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
+  const change = keyRow(); if (change) out.push(change.row);
   if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'undone', 'data-k': 'undone'}, ...todo)) } // else the page beside the list has them
   if (!state.sessions.some(inSight) && !comings().length) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   if (all.sites.length === 1) out.push(awayNote(all.sites[0].c)); // else the line under its name says it
@@ -895,11 +901,12 @@ function marked(all, open) {
 // The same rows in a strip: two letters for a folder, four for a computer.
 function folderMarks(all, open) {
   const letters = name => { const w = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase() }, {now, mine} = marked(all, open);
-  return all.rows.filter(e => !e.says).map(e => {
+  const change = keyRow();
+  return [change ? el('button', {class: 'mk', 'data-k': 'keys', title: 'Key change', 'aria-label': 'Key change' + (change.n ? ', waiting for human' : ''), onclick: () => change.row.click()}, 'KEY', change.n ? asksYou(change.n) : '') : '', ...all.rows.filter(e => !e.says).map(e => {
     const {c, f, bare} = e, n = needing(e.all), name = f ? (f.coordinator ? 'Coordinator of ' : '') + f.name : bare ? NOFOLDER : `${c.name}, ${howIs(c)}`;
     return el('button', {class: 'mk' + (f ? f.coordinator ? ' sup' : '' : bare ? '' : ' dev') + (mine === e ? ' in' : '') + ((f?.c || c).online ? '' : ' gone'), 'data-k': f ? 'folder/' + f.key : 'on/' + c.id, title: f && all.sites.length > 1 ? `${name} on ${f.c.name}` : name, 'aria-label': name + (n ? `, ${n} waiting for human` : ''),
       'aria-current': String(now === e && isOpen('b')), onclick: () => f ? openPlace(f) : choose(inFolder(c.id))}, f || bare ? letters(f ? f.name : name) : c.name.slice(0, 4), n ? el('span', {class: 'st asking'}, String(n)) : '');
-  });
+  })];
 }
 const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = list => [...list].sort((a, b) => ORDER[group(a)] - ORDER[group(b)] || b.updated - a.updated);
 // making is the new folder that somebody gives a name, in the folder that is open: one
@@ -4341,13 +4348,13 @@ function throughSwitch() {
 }
 // vaultPart is about the password managers for new keys. An app that has no program for them
 // yet says nothing of them, so then nothing shows. What was typed is only in the fields: it
-// stays there if it went wrong, and is never kept.
+// stays there if it went wrong, but for a token and a password, and is never kept.
 let vaultOpen = ''; // the form that is unfolded: new, or the vault that asks its password
 function vaultPart() {
   const v = app.vaults; if (!v) return [];
   const field = (label, placeholder, secret) => el('input', {'aria-label': label, placeholder, type: secret ? 'password' : 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false'});
   const dim = t => el('div', {class: 'dim sm'}, t), fold = to => () => { vaultOpen = to; redraw() }, doing = {fetching: 'The program that uses the vault is being fetched', trying: 'A made-up value goes in, comes back and is removed'}[v.busy];
-  const go = (path, body, fields) => e => attempt(async () => { try { await call('POST', path, body()) } finally { await askApp() } fields.forEach(f => { f.value = '' }); vaultOpen = ''; redraw() }, e.currentTarget);
+  const go = (path, body, fields) => e => attempt(async () => { try { await call('POST', path, body()) } finally { fields.forEach(f => { if (f.type === 'password') f.value = '' }); await askApp() } fields.forEach(f => { f.value = '' }); vaultOpen = ''; redraw(); readKeys() }, e.currentTarget);
   const row = x => {
     const word = field('Password of ' + x.name, 'Password of this sign-in', true), asks = vaultOpen === x.id, path = '/app/vaults/' + x.id, send = go(path + '/try', () => ({password: word.value}), [word]);
     return el('div', {class: 'it'}, el('div', {}, el('b', {}, `1Password, “${x.name}”`), dim(`Workmate may read and write in this vault${x.reads ? `, and only reads in “${x.reads}”` : ''}. Your own sign-in is not used.`),
@@ -4361,9 +4368,277 @@ function vaultPart() {
   const form = () => el('div', {class: 'step gh'}, name, reads, token, dim('Make a new vault at 1Password, and a service account that reaches only that one. With a second vault to read, it may reach that one too. A token that reaches more is refused.'),
     ...v.word ? [word, dim('Agents may work directly on this computer, with your rights. So this is shielded and not private. The password makes the sign-in harder to get at: you type it each time, and meanwhile no agent works directly here.')] : [],
     el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !!v.busy, onclick: go('/app/vaults', () => ({name: name.value, reads: reads.value, token: token.value, password: v.word ? word.value : ''}), [name, reads, token, word])}, 'Add and try'), el('button', {class: 'b', onclick: fold('')}, 'Cancel')));
-  return [...v.list.map(row), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Vaults for new keys'), dim('Workmate cannot change keys yet. You can already add the vault to which they will go, and try it.'), !v.has ? dim('This version of Workmate has no program that uses vaults.') : '', doing ? el('div', {class: 'spin sm', role: 'status'}, doing) : ''),
+  // Each program that has a sign-in or a key now, also one from before Workmate started again.
+  const run = r => el('div', {class: 'it'}, el('div', {}, el('b', {}, `A program uses “${r.vault}”`), dim(`Since ${dayTime(r.at)}. Until it ends, no agent works directly on this computer. It ends by itself once it is done, or once you answered what it asks at Key changes.`)),
+    el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-label': `End the program that uses ${r.vault}`, onclick: e => confirm(`End this program?\n\n${r.loses}`) && act('/app/keepers/' + r.id + '/end')(e)}, 'End it')));
+  return [...(v.runs || []).map(run), ...v.list.map(row), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Vaults for new keys'), dim('A key change puts the new key in one of these. ' + (v.list.length ? 'It begins at Key changes, above.' : 'Add one first.')), !v.has ? dim('This version of Workmate has no program that uses vaults.') : '', doing ? el('div', {class: 'spin sm', role: 'status'}, doing) : ''),
     v.has && vaultOpen !== 'new' ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: fold('new')}, 'Add a vault')) : '', v.has && vaultOpen === 'new' ? form() : '')];
 }
+// ---- Key changes ----
+// A key of a service gives way to a new one. A program on the computer with the vault does the
+// steps, and this page shows how far it is and passes on what a person says. What is here has
+// names of keys in it, so it is only in memory. It goes when a key change is over, when this
+// device may not see it any more, and while a session uses the desktop of this computer.
+// Names and hints are not to be trusted: they only go in as text, see theirs.
+let keys = {}, keysHere = false, keysWhy = ''; // by computer; whether anybody looked; why this device may not see them
+let keyForm = null; // what a person fills in now: {of, fields, wrong, ...}. What was typed is only in its fields
+let keySaid = null; // the last word that went out: {on, id, n, at, problem}
+let keyAsked = 0, keyNewest = 0;
+const keysMay = () => APP ? !!app?.vaults?.has && !deskHeld() : !!me.mayApprove && !me.waiting;
+async function readKeys() {
+  const n = ++keyAsked; let got = {}, why = '';
+  if (keysMay()) try { const x = await call('GET', APP ? '/app/keychanges' : '/api/keychanges'); got = APP ? {[me.id]: x} : x.computers || {} }
+  catch (e) { if (!e.status || e.status > 499) return; if (e.status === 403) why = e.message } // without an answer all stays as it was
+  if (n < keyNewest) return;
+  keyNewest = n; if (!keysMay()) got = {}; // that changed meanwhile
+  const old = JSON.stringify([keys, keysHere, keysWhy]), had = keySpots().join(); keys = got; keysHere = true; keysWhy = why;
+  if (old === JSON.stringify([keys, keysHere, keysWhy])) return;
+  drawList(); if (keyPage()) showKeys(); else if (view === 'settings' && !typing()) { if (APP) await askApp(); if (had !== keySpots().join()) again() }
+}
+// hideKeys takes all of it away at once, without asking anybody.
+function hideKeys() { if (!keySpots().length && !keysWhy && !keyPage()) return; keyNewest = ++keyAsked; keys = {}; keysWhy = ''; leaveKeys(); drawList(); if (keyPage()) showKeys() }
+// Nobody tells the window of a computer that something changed, so that one looks.
+if (APP) setInterval(() => { if (!document.hidden && app?.vaults?.has) readKeys() }, 2000);
+const keyPage = () => /^k(eys$|\/)/.test(view || ''), keyHere = id => APP && id === me.id, keyAt = v => { const [, id, change] = v.split('/').map(decodeURIComponent); return {id, change} };
+const keyWay = (id, change) => `k/${encodeURIComponent(id)}/${change}`, keyDo = (id, change) => () => go(keyWay(id, change));
+// Only a computer with a program for it and a vault has any of this.
+const keySpots = () => Object.keys(keys).filter(id => keys[id].vaults?.length || keys[id].changes?.length);
+const keyAll = () => keySpots().flatMap(id => (keys[id].changes || []).map(c => ({...c, on: id})));
+const keyMine = c => ['asked', 'waits', 'holds', 'revokes'].includes(c.state) || c.state === 'clears' && !!c.needs?.length;
+const keyCard = c => (keys[c.on]?.services || []).find(s => s.card === c.card);
+const keyTitle = c => !c.card ? 'Key change' : 'Key for ' + (keyCard(c)?.name || c.card);
+// keyCut keeps both ends of a name that is too long, because two can differ only there.
+const keyCut = (t, most = 120) => { const l = [...t]; return l.length > most ? l.slice(0, most - 40).join('') + ' … ' + l.slice(-37).join('') : t };
+const theirs = (t, most) => el('bdi', {}, ...honest(keyCut(String(t || ''), most)));
+const keyDay = t => { if (!t) return ''; const d = new Date(t), whole = /^\d{4}-\d\d-\d\d$/.test(t); return isNaN(d) ? theirs(t, 60) : d.toLocaleString('en-GB', {dateStyle: 'medium', ...(!whole && {timeStyle: 'short'}), ...(whole && {timeZone: 'UTC'})}) };
+const KEYWORD = {asked: ['asking', 'asks you'], work: ['running', 'working'], waits: ['asking', 'asks you'], holds: ['asking', 'asks you'], alone: ['off', 'waits'], revokes: ['asking', 'asks you']};
+const keyReady = c => [2, 3, 4, 11].includes(c.end);
+const keyStatus = c => { const [k, t] = c.state === 'over' ? !c.end ? ['failed', 'look at it'] : c.end === 1 ? ['off', 'did not start'] : keyReady(c) && !c.left && c.end !== 11 ? ['idle', 'done'] : ['failed', keyReady(c) ? 'look at it' : 'did not work'] : c.state === 'clears' ? c.needs?.length ? ['asking', 'asks you'] : ['running', 'clears up'] : KEYWORD[c.state] || ['off', c.state]; return el('span', {class: 'st ' + k}, t) };
+// What the program saw happen to the old key. Any other reason says nothing of how that is.
+const ROLLED = 'the service gave the old key another value, so the value from before may not work any more';
+const KEYSEEN = {[ROLLED]: 'and the service gave the old one another value', 'the service does not have the old key any more': 'and the service does not have the old one any more', 'the service shows the old key as switched off': 'and the service shows the old one as switched off'};
+// keyOld says how the old key is, and is empty if nobody saw that.
+const keyOld = c => { const t = c.rolled ? ROLLED : KEYSEEN[c.why] ? c.why : c.end === 3 ? 'the old key is revoked' : [2, 7, 8, 9, 10, 11].includes(c.end) ? 'the old key still worked when Workmate looked' : ''; return t && sentence(t) };
+const KEYENDS = {1: 'It did not start', 2: 'The new key is ready, and Workmate left the old one as it is', 3: 'The new key is ready, and the old one is revoked', 4: 'The new key is ready. Nobody saw how it is with the old one', 11: 'The new key is ready, but the old one was not revoked', 12: 'It did not work, and nobody saw how it is with the old key'};
+const keyEnd = c => c.unread && !c.end ? 'Workmate could not read this key change' : [4, 12].includes(c.end) && KEYSEEN[c.why] ? `${c.end === 4 ? 'The new key is ready' : 'It did not work'}, ${c.end === 4 ? KEYSEEN[c.why] : KEYSEEN[c.why].replace('old one', 'old key')}` : KEYENDS[c.end] || 'It did not work. Workmate left the old key as it is';
+// keyLine is in one line how it is.
+const keyLine = c => ({asked: 'A session asks for a new key', work: keyStep(c), waits: keyGoing(c) ? 'Now revoke the old key' : 'It waits for an answer', holds: 'The new key is not surely in the vault', alone: 'It is still busy from before Workmate started again', clears: 'Not all is cleared up yet', revokes: 'May the old key go?', over: keyEnd(c)})[c.state] || '';
+const KEYSTEPS = ['Try the vault with a made-up value', 'Find the old key at the service', 'Make a second key with the same rights', 'Put the new key in the vault', 'Read it back from the vault', 'Try it at the service', 'Clear up', 'Revoke the old key'];
+// keyGoing: the old key was seen to work, and now a person revokes it at the service.
+const keyGoing = c => c.state === 'waits' && c.step === 8;
+const keyStep = c => c.step === 8 && keyCard(c)?.hand ? 'Look whether the old key is gone' : KEYSTEPS[c.step - 1] || 'It begins';
+// keyWhy says what a person can do about a reason. Any other reason stands as it is.
+const KEYWHY = {
+  'more than one key fits': 'No key is made before you choose.',
+  'no key fits': 'Choose the old key here if it is in the list. Else make sure that the service and the key that may make keys are right, and try it again.',
+  'the service cannot be reached': 'Look whether that computer has a connection, and try it again.',
+  'the service refuses access': 'Look at the service whether the key that may make keys is of the right account and still on, and try it again.',
+  'the service allows no more keys': 'Workmate removes none by itself. Remove one there that nothing uses, and try it again.',
+  'the service wants a step that is not laid down': 'It can want a code or a confirmation. Do that at the service, and try it again.',
+  'the new key does not work': 'Look at the service whether the new key needs something, such as an address that is allowed, and try it again.',
+  'the vault cannot be reached': 'Look whether that computer has a connection, and try it again.',
+  'the vault refuses': 'Look at 1Password whether the service account still may read and write there, and try it again.',
+  'the key that may make keys is needed': 'Without it Workmate cannot remove at the service what it made there.',
+};
+// The same for a reason why the old key was not revoked, or why nobody saw it go.
+const KEYNOTGONE = {
+  'the service refuses access': 'The key that may make keys may not be allowed to revoke one. Look at the service.',
+  'the old key is still there': 'The service still had it in its list, and that list can be behind.',
+  'the old key is the one that is used to revoke it': 'Revoke it at the service yourself.',
+  'the old key is not the one that the person saw': 'Its name or its date changed at the service. Look there.',
+  'what was given as the old key cannot be it, or did not work, so nobody saw that key go': 'Give it while it still works. If it is revoked already, Workmate cannot see that any more.',
+};
+const KEYWORKS = '“Works” means one thing: the service took the new key for one harmless request. Workmate does not know which places use the key, and does not look there.';
+// keyRow stands in the first column as long as something goes on, or ended while nobody looked.
+const keyLast = () => Math.max(0, ...keyAll().filter(c => c.state === 'over').map(c => c.since));
+function keyRow() {
+  const all = keyAll(), on = all.filter(c => c.state !== 'over'), mine = on.filter(keyMine), over = on.length ? [] : all.filter(c => c.state === 'over' && c.since > load('keysSeen', 0)), c = mine[0] || on[0] || over.at(-1);
+  if (!c) return null;
+  const more = (on.length || over.length) - 1;
+  return {n: mine.length, row: el('button', {class: 'row', 'data-k': 'keys', 'aria-current': String(keyPage()), onclick: () => { const c = keyRow()?.c; go(c ? keyWay(c.on, c.id) : 'keys') }}, el('b', {}, keyTitle(c)), keyStatus(c), el('small', {}, keyLine(c) + (more > 0 ? `, and ${more} more` : ''))), c};
+}
+
+// What was typed goes when the page is left, and after each word.
+const keyEmpty = () => { for (const f of keyForm?.fields.values() || []) if (f.type === 'password') { f.value = ''; filled.delete(f) } };
+function leaveKeys() { keyEmpty(); for (const f of keyForm?.fields.values() || []) { f.value = ''; filled.delete(f) } keyForm = null }
+addEventListener('pagehide', () => { leaveKeys(); if (keyPage()) showKeys() });
+// A field stays the same one while the page is drawn again, so that typing goes on.
+function keyField(name, about, secret) {
+  let f = keyForm.fields.get(name);
+  if (!f) { f = el('input', {'aria-label': name, 'data-k': 'field/' + name, type: secret ? 'password' : 'text', autocomplete: secret ? 'new-password' : 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', 'data-1p-ignore': '', 'data-lpignore': 'true'}); keyForm.fields.set(name, f) }
+  return el('label', {}, el('span', {class: 'lb'}, name), f, about ? el('span', {class: 'sm'}, about) : '');
+}
+const typed = name => keyForm.fields.get(name)?.value.trim() || '';
+const PASSWORD = 'Password of this sign-in', MAKER = 'Key that may make keys', MADE = 'The new key', OLD = 'The old key', LINK = 'Link of its item in 1Password', WHICH = 'Name of the old key, if you know it';
+// keyBusy says that a word is on its way, so that it cannot go twice.
+const keyBusy = c => !!keySaid && keySaid.id === (c.id || '') && keySaid.on === c.on && keySaid.n === (c.n || 0) && Date.now() - keySaid.at < 15000 && (!c.problem || c.problem === keySaid.problem);
+async function keySay(c, word, secrets = {}) {
+  if (keyBusy(c)) return;
+  const form = keyForm, mine = keySaid = {on: c.on, id: c.id || '', n: c.n || 0, at: Date.now(), problem: c.problem || ''}, what = {...(c.id && {id: c.id, n: c.n}), ...word};
+  form.wrong = ''; let went = false;
+  const body = keyHere(c.on) ? {...what, ...Object.fromEntries(Object.entries(secrets).filter(([, v]) => v))} : {computer: c.on, ...what};
+  keyEmpty(); showKeys();
+  try { await call('POST', keyHere(c.on) ? '/app/keychanges' : '/api/keychanges', body); went = true; form.sent = true; setTimeout(() => { if (keyPage()) showKeys() }, 15100) } catch (e) { form.wrong = sentence(e.message); if (keySaid === mine) keySaid = null }
+  for (const k of Object.keys(body)) delete body[k];
+  await readKeys(); if (keyPage()) showKeys();
+  return went;
+}
+const ofComputer = id => lone() ? 'that computer' : computer(id).name;
+const onlyThere = id => el('p', {}, el('b', {}, `Go to the Workmate window of ${ofComputer(id)} for this.`), ' It needs a key or a password, and those are only typed there, because from here they would pass through the server.');
+const maker = (id, may) => [keyField(MAKER, may ? 'You can leave this empty. It is only needed if the new key has to go again.' : 'You typed it the last time, and Workmate did not keep it.', true)];
+// keyNeeds are the fields that the next yes needs, and what they give.
+function keyNeeds(c) {
+  const needs = c.needs || [], may = c.may || [], here = keyHere(c.on), some = needs.filter(n => n !== 'vault');
+  if (needs.includes('vault')) return {no: true, kids: [el('p', {}, el('b', {}, 'The vault '), theirs(c.vault), el('b', {}, ' was removed.'), ' Add it again under the same name, in Settings in the Workmate window of ' + ofComputer(c.on) + '.')]};
+  if (!here) return some.length ? {no: true, kids: [onlyThere(c.on)]} : {kids: []};
+  const all = [[some.includes('password'), PASSWORD, 'password'], [some.includes('manager'), MAKER, 'manager'], [some.includes('made'), MADE, 'made']];
+  return {kids: [...some.includes('made') ? [keyField(MADE, 'You gave it before, and Workmate did not keep it.', true)] : [], ...some.includes('manager') || may.includes('manager') ? maker(c.on, !some.includes('manager')) : [], ...some.includes('password') ? [keyField(PASSWORD, 'Agents may work directly on this computer, so it is asked each time.', true)] : []],
+    lacks: () => all.find(([on, name]) => on && !typed(name))?.[1], gives: () => ({password: typed(PASSWORD), manager: typed(MAKER), made: typed(MADE)})};
+}
+// keyYes is a button that sends a word with what was typed.
+const keyYes = (c, needs, text, word, more) => el('button', {class: 'b' + (more?.main ? ' main' : ''), 'data-k': 'do/' + text, disabled: keyBusy(c) || !!more?.off, onclick: () => {
+  const lacks = more?.lacks?.() || needs?.lacks?.(); if (lacks) { keyForm.wrong = `Fill in “${lacks}” first.`; showKeys(); keyForm.fields.get(lacks)?.focus(); return }
+  keySay(c, typeof word === 'function' ? word() : word, needs?.gives?.());
+}}, text);
+const keySet = more => { Object.assign(keyForm, more); showKeys() };
+// keyThrow asks once more before the only copy of a new key can get lost.
+const keyThrow = (c, text) => keyForm.sure ? [el('p', {'data-k': 'loses'}, el('b', {}, 'Are you sure? '), c.loses || ''), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'not', onclick: () => keySet({sure: false})}, 'No, go back'), keyYes(c, null, text, {do: 'drop'}))]
+  : [el('div', {class: 'ops'}, c.state === 'holds' ? keyYes(c, null, 'Try the vault again', {do: 'again'}, {main: true}) : '', el('button', {class: 'b', 'data-k': 'sure', disabled: keyBusy(c), onclick: () => keySet({sure: true})}, text + '…'))];
+const keyHint = c => c.hint ? [el('p', {}, el('b', {}, 'The session that asked says'), ', and nobody checked it:'), el('div', {class: 'said'}, theirs(c.hint, 1000))] : [];
+const keyUntil = c => c.until ? el('p', {class: 'sm'}, `Without an answer it stops by itself ${atTime(c.until)}.${c.rolled ? '' : ' Nothing is done with the old key then.'}`) : '';
+const keyRolled = c => c.rolled ? el('p', {}, el('b', {}, sentence(ROLLED)), ' So the new value can be the only one that works.') : '';
+const keyBox = (kind, title, ...kids) => el('div', {class: kind, role: 'group', 'aria-label': title}, el('b', {tabindex: '-1', 'data-k': 'ask'}, title), ...kids.flat()), keyAsk = (...x) => keyBox('ask', ...x);
+
+// The question to begin: from a session, or c without an ID if a person begins.
+function keyStart(c) {
+  const x = keys[c.on], here = keyHere(c.on), form = keyForm, services = x.services || [], vaults = x.vaults || [], s = services.find(s => s.card === form.card), v = vaults.length === 1 ? vaults[0] : vaults.find(v => v.id === form.vault);
+  const pick = (name, k, list) => { const e = el('select', {'aria-label': name, 'data-k': 'pick/' + k, onchange: () => keySet({[k]: e.value, wrong: ''})}, el('option', {value: ''}, 'Choose…'), ...list.map(([id, n]) => el('option', {value: id}, keyCut(n, 60)))); e.value = form[k] || ''; return el('label', {}, el('span', {class: 'lb'}, name), e) };
+  const no = c.id ? keyYes(c, null, 'Refuse', {do: 'refuse'}) : el('button', {class: 'b', 'data-k': 'cancel', onclick: () => go('keys')}, 'Cancel');
+  if (!vaults.length) return [el('p', {}, `There is no vault on ${ofComputer(c.on)} for the new key. Add one in Settings, in its Workmate window.`), el('div', {class: 'ops'}, no)];
+  const there = s && !here && (s.hand || v?.word), types = here && form.from === 'typed', reads = v && [v.name, v.reads].filter(Boolean).map(n => `“${keyCut(n, 60)}”`).join(' or ');
+  const maker = !s || there ? [] : s.hand ? [el('p', {}, `At ${s.name} only a person can make a key. Make a second one there with the rights of the old one, and leave the old one as it is.`), keyField(MADE, 'It goes from this field to the program that puts it in the vault, and nowhere else.', true)]
+    : [el('p', {}, `Workmate signs in at ${s.name} with a key that may make keys. `, el('span', {class: 'sm'}, sentence(plainKey(s.manager)))),
+      here ? el('div', {class: 'ops'}, ...[['item', 'It is in the vault'], ['typed', 'I type it here']].map(([k, t]) => el('button', {class: 'b', 'data-k': 'from/' + k, 'aria-pressed': String((form.from || 'item') === k), onclick: () => keySet({from: k, wrong: ''})}, t))) : '',
+      types ? keyField(MAKER, 'Workmate does not keep it, so it can ask for it again.', true) : keyField(LINK, `The link, and never the key itself. The item has to be in ${reads || 'the vault'}.`)];
+  const gives = () => ({password: typed(PASSWORD), ...(s?.hand ? {made: typed(MADE)} : types && {manager: typed(MAKER)})});
+  const lacks = () => !s ? 'Service' : !v ? 'Vault for the new key' : s.hand ? !typed(MADE) && MADE : types ? !typed(MAKER) && MAKER : !typed(LINK) && LINK, all = () => lacks() || here && v?.word && !typed(PASSWORD) && PASSWORD;
+  return [pick('Service', 'card', services.map(s => [s.card, s.name])), vaults.length > 1 ? pick('Vault for the new key', 'vault', vaults.map(v => [v.id, v.name])) : el('p', {}, 'The new key goes to the vault ', theirs(v.name), '.'), ...maker,
+    there ? onlyThere(c.on) : '', s && !s.hand && !there ? keyField(WHICH, 'Else Workmate shows you the names, and you choose.') : '',
+    here && v?.word ? [keyField(PASSWORD, '', true), el('p', {class: 'sm'}, 'Agents may work directly on this computer, with your rights. So this is shielded, and that is not a wall. The password makes it harder to get at the vault, and no agent works directly here while the program for it runs.')] : [],
+    s ? keyDoes(s) : '',
+    el('div', {class: 'ops'}, there ? '' : keyYes(c, {lacks: all, gives}, 'Start', () => ({do: 'start', card: s.card, vault: v.id, ...(!s.hand && !types && {item: typed(LINK)}), ...(!s.hand && typed(WHICH) && {which: typed(WHICH)})}), {main: true}), no)].flat();
+}
+// The texts of a service call that key by another name.
+const plainKey = t => (t || '').replace(/\b(a|the) manager key\b/gi, (_, a) => a + ' key that may make keys').replace(/\bmanager key\b/gi, 'key that may make keys');
+const KEYREQUEST = {list: 'Lists the keys', rights: 'Reads the rights of the old key', make: 'Makes the new key', try: 'Tries a key', revoke: 'Revokes a key'};
+const keyFold = (k, title, ...kids) => { const d = el('details', {'data-k': k, ontoggle: () => { d.open ? unfolded.add(k) : unfolded.delete(k) }}, el('summary', {'data-k': 'sum/' + k}, el('b', {}, title)), el('div', {class: 'in'}, ...kids)); d.open = unfolded.has(k); return d };
+const keyDoes = s => keyFold('keydoes', `What Workmate does at ${s.name}`, el('p', {}, `It reaches ${s.site.replace('https://', '')} and your vault, and no other site. It only ever makes these requests:`), el('ul', {}, ...(s.requests || []).map(r => el('li', {}, KEYREQUEST[r.does] || r.does, ': ', el('code', {}, `${r.method} ${r.path}`)))),
+  s.cannot?.length ? el('p', {}, el('b', {}, 'What it cannot do there:')) : '', el('ul', {}, ...(s.cannot || []).map(t => el('li', {}, plainKey(t)))));
+
+// ---- The questions on the way ----
+function keyWaits(c) {
+  if (keyGoing(c)) return keyAsk(`Now revoke the old key at ${keyCard(c)?.name || 'the service'}`, el('p', {}, 'Workmate tried the old key, and the service still took it. If nothing uses it any more, revoke it there yourself. Revoking cannot be undone.'), el('p', {}, 'Then let Workmate look whether it is gone. If you did that already, it can take a moment, or it was another key.'),
+    el('p', {class: 'sm'}, 'Without an answer Workmate looks once more by itself. If the service still takes it then, this begins again with giving the old key.'), el('div', {class: 'ops'}, keyYes(c, null, 'It is revoked, look now', {do: 'again'}, {main: true}), keyYes(c, null, 'Not now', {do: 'stop'})));
+  const list = c.keys || [], needs = keyNeeds(c), chosen = list.find(k => k.number === keyForm.number && !k.own), again = !list.length || c.why === 'no key fits';
+  const said = KEYWHY[c.why], title = keyAsks(c);
+  return keyAsk(title, said ? el('p', {}, said) : '', keyRolled(c), ...keyHint(c),
+    list.length ? el('div', {class: 'may', role: 'group', 'aria-label': 'Keys at the service'}, ...list.map((k, i) => el('button', {class: 'opt', 'data-k': 'key/' + i, disabled: !!k.own || keyBusy(c), 'aria-pressed': String(k === chosen), onclick: () => keySet({number: k.number, wrong: ''})}, el('i', {'aria-hidden': 'true'}, k === chosen ? '✓' : ''), el('b', {}, theirs(k.name || 'without a name')),
+      el('small', {}, ...k.own ? ['This is the key that makes the others, so it cannot be replaced here.'] : [k.made ? 'Made ' : 'Not known when it was made', k.made ? keyDay(k.made) : '', k.used ? ', last used ' : ', not known when it was last used', k.used ? keyDay(k.used) : '', k.off ? ', switched off' : ''], ', number ', theirs(k.number, 80))))) : '',
+    ...needs.kids, keyUntil(c), el('div', {class: 'ops'}, list.length && !needs.no ? keyYes(c, needs, 'Replace this key', () => ({do: 'pick', number: chosen.number}), {main: true, off: !chosen}) : '', again && !needs.no ? keyYes(c, needs, 'Try again', {do: 'again'}, {main: !list.length}) : '', keyYes(c, null, 'Stop', {do: 'stop'})));
+}
+const KEYASKS = ['', 'More than one key fits. Which one is meant?', 'No key fits. Is it the right service?', 'The service refuses access. Is this the right account?', 'The service allows no more keys. Can another one go?', 'The new key does not work. Is something still needed at the service?', 'The vault cannot be reached', 'The vault refuses', 'The service wants a step that is not laid down'];
+const keyAsks = c => KEYASKS[c.ask] || sentence(c.why) || 'It needs an answer';
+const keyHolds = c => keyAsk('The new key is not surely in the vault', el('p', {}, keyCard(c)?.hand ? 'Workmate has the new key that you gave only in the memory of a program. If that computer restarts, it is gone there.' : 'Workmate has the only copy, in the memory of a program. If that computer restarts, the new key is gone.', c.rolled ? '' : ' Workmate did nothing with the old key.'), keyRolled(c),
+  c.why ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '', c.shuts ? el('p', {}, c.shuts) : '', ...keyThrow(c, 'Throw the new key away'));
+const keyAlone = c => el('div', {class: 'step', role: 'group', 'aria-label': 'A program from before'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'A program from before is still busy with this'), el('p', {}, 'Workmate started again meanwhile and cannot talk with it any more. It ends by itself once it is done. No other key change can begin before that.'), keyRolled(c), c.shuts ? el('p', {}, c.shuts) : '', ...keyThrow(c, 'End that program'));
+const KEYONLY = 'Do not remove what is under that name in the vault as long as something uses this key.';
+function keyClears(c) {
+  const needs = keyNeeds(c), must = !!c.needs?.length, title = must ? 'Clearing up needs you' : 'Not all is cleared up yet', kids = [el('p', {}, 'Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. ', c.rolled ? '' : keyOld(c)), keyRolled(c), c.why && !KEYSEEN[c.why] ? el('p', {}, sentence(c.why), ' ', KEYWHY[c.why] || '') : '',
+    must ? '' : el('p', {}, 'Workmate tries it again by itself.'), ...needs.kids, el('p', {class: 'sm'}, c.rolled ? KEYONLY : 'If you leave it, look yourself for that name at the service and in the vault, and remove it there.'), el('div', {class: 'ops'}, needs.no ? '' : keyYes(c, needs, 'Clear up now', {do: 'clear'}, {main: true}), keyYes(c, null, 'Leave it', {do: 'leave'}))];
+  return must ? keyAsk(title, ...kids) : el('div', {class: 'step', role: 'group', 'aria-label': title}, el('b', {tabindex: '-1', 'data-k': 'ask'}, title), ...kids);
+}
+// The question about revoking. Nothing is chosen in it, and a tick comes before the button.
+function keyRevokes(c) {
+  const s = keyCard(c), hand = !!s?.hand, here = keyHere(c.on), old = c.old, needs = keyNeeds(c), tick = el('input', {type: 'checkbox', 'data-k': 'tick', disabled: keyBusy(c), onchange: () => keySet({ticked: tick.checked})}); tick.checked = !!keyForm.ticked;
+  const tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)], keeps = text => keyYes(c, null, text, {do: 'keep'}), sure = text => el('label', {class: 'tick'}, tick, el('span', {}, text));
+  // After a try it says first what came of that. Only an end that was seen says how the old key is.
+  const stays = c.end === 11, tried = stays || c.end === 4 && c.step === 8, why = c.why && !KEYSEEN[c.why] && !(stays && c.why === 'the old key is still there') ? `${sentence(c.why)} ${KEYNOTGONE[c.why] || KEYWHY[c.why] || ''} ` : '';
+  const last = tried ? el('p', {'data-k': 'last'}, el('b', {}, stays ? 'The old key was not revoked. ' : 'Nobody saw whether the old key is revoked. '), why, keyOld(c), stays ? '' : ' It can be gone already: look at the service.') : '';
+  const first = el('p', {}, 'The new key is in the vault ', theirs(c.vault), ', and it worked when Workmate tried it. ', tried ? '' : (keyOld(c) || (hand && !c.why ? 'Workmate did nothing with the old key.' : `Nobody saw how it is with the old key${c.why ? ': ' + c.why : ''}.`)) + ' ', 'You can leave this open until you are ready.'), places = 'First change every place that uses the old key. Workmate does not know them all.';
+  // Only a key that was seen to work can be seen to go. So the old one is given before it is revoked.
+  if (hand) return keyAsk('The old key, step by step', last, first, el('ol', {}, ...[places, `Give the old key ${here ? 'here' : 'in the Workmate window of ' + ofComputer(c.on)}, and do not revoke it yet. Workmate looks whether ${s.name} takes it.`, `This page then says when to revoke it. You do that at ${s.name} yourself: Workmate cannot do it there.`, 'Workmate looks whether it is gone.'].map(t => el('li', {}, t))),
+    ...needs.no ? needs.kids : here ? [keyField(OLD, 'Workmate only tries it, and does not keep it.', true), ...needs.kids, el('div', {class: 'ops'}, keyYes(c, {lacks: () => !typed(OLD) && OLD || needs.lacks?.(), gives: () => ({...needs.gives?.(), old: typed(OLD)})}, 'Try the old key', {do: 'revoke'}, {main: true}))] : [onlyThere(c.on)],
+    el('p', {class: 'sm'}, stays ? 'You can also leave it as it is.' : 'You can also end it here, for example if the old key is revoked already. Then it says that nobody checked the old key.'), el('div', {class: 'ops'}, keeps(stays ? 'Keep the old key' : 'End without a look')));
+  return keyAsk('Revoke the old key?', last, first, old ? el('dl', {}, ...tell('Old key', el('b', {}, theirs(old.name || 'without a name'))), ...tell('Number', theirs(old.number, 80)), ...tell('Made', keyDay(old.made) || 'The service does not say'), ...tell('Last used', old.used ? el('b', {}, keyDay(old.used)) : 'The service does not say, so something can still use it'), ...(old.off ? tell('Now', 'switched off') : [])) : '',
+    el('p', {}, places + ' Revoking cannot be undone.'), ...needs.kids, needs.no || !old ? '' : sure('Nothing uses the old key any more'), el('div', {class: 'ops'}, needs.no || !old ? '' : keyYes(c, needs, 'Revoke the old key', () => ({do: 'revoke', yes: old}), {off: !keyForm.ticked}), keeps('Keep the old key')));
+}
+// keyOver is what stays: no name of a key, only how it went and what a person has to know.
+function keyOver(c) {
+  const ready = keyReady(c), hand = !!keyCard(c)?.hand, last = c.step === 8, step = c.end === 11 ? 8 : c.end > 4 && c.end < 11 ? c.end - 4 : 0, tell = (name, text) => [el('dt', {}, name), el('dd', {}, text)];
+  const rows = !c.end ? [] : c.end === 1 ? tell('Keys', 'none was made or changed') : [...tell('New key', ready ? 'in the vault, and it worked when Workmate tried it' : c.left ? 'not ready, and it may still be there' : last && c.why === 'the new key is not in the vault' ? 'not in the vault any more' : last && c.why === 'the new key does not work' ? 'in the vault, but the service did not take it any more' : hand ? 'not in the vault. Revoke it at the service yourself' : step && step < 3 ? 'was not made' : 'not ready, and nothing of it is left'), ...(c.new && (ready || c.left) ? tell('Its number', theirs(c.new, 80)) : []),
+    ...tell('Old key', c.end === 3 ? 'revoked, and the service has it no more' : KEYSEEN[c.why] ? sentence(c.why) : [4, 12].includes(c.end) ? 'not checked: ' + (last ? 'it can be revoked already, so look at the service' : 'look at it at the service') : step && step < 3 ? 'Workmate did nothing with it' : 'still worked when Workmate looked'), ...(step ? tell('Stopped at', KEYSTEPS[step - 1]) : []), ...(c.why && !KEYSEEN[c.why] ? tell('Why', sentence(c.why)) : [])];
+  return [el('div', {class: 'step', role: 'group', 'aria-label': 'How it ended'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, keyEnd(c)), rows.length ? el('dl', {}, ...rows) : '', c.unread ? el('p', {}, c.unread) : '',
+    c.left && !c.unread ? el('p', {class: 'bad'}, 'Something can still be at the service or in the vault', ...(c.name ? [', under the name ', el('b', {}, theirs(c.name))] : []), '. ', c.why === ROLLED ? KEYONLY : 'Look there, and remove it.') : '', ready ? el('p', {}, (c.why === ROLLED ? 'Every place that uses the key needs the new value from the vault. ' : c.end === 3 || c.why === 'the service does not have the old key any more' ? '' : 'If the old key has to go, revoke it at the service. ') + KEYWORKS) : '',
+    el('div', {class: 'ops'}, keyYes(c, null, 'Remove this line', {do: 'forget'}))), c.end > 1 ? keyFold('keycleared', 'What was cleared up, and what was not', el('ul', {}, ...['The program that had the keys has ended. It wrote no key to the disk. Its memory could have been in the page file or the sleep file of the computer, and Workmate cannot clear those.', 'Its connections are closed. What the service and the password manager keep in their own logs stays there.',
+      'The sign-in to the vault stays, locked, for the next time. Remove takes it away, in Settings.', 'Names, dates and numbers of keys went out of Workmate, all but the number of the new one. A page without a connection clears them when it is back, and a picture of the screen stays.', 'The session that asked only got fixed words: how it is with the new and the old key, and at which step it stopped.'].map(t => el('li', {}, t)))) : ''];
+}
+function keySteps(c) {
+  const hand = !!keyCard(c)?.hand, at = c.state === 'revokes' ? 8 : c.step || 1, how = c.state === 'work' ? 'on' : 'you';
+  return el('ol', {class: 'stps', 'aria-label': 'Steps'}, ...KEYSTEPS.map((t, i) => [i + 1, i !== 7 ? t : hand ? 'Look whether the old key is gone' : t + ', only after your yes']).filter(([i]) => !hand || i !== 2 && i !== 3).map(([i, t]) => { const is = i < at ? 'ok' : i === at ? how : ''; return el('li', {class: is, ...(i === at && {'aria-current': 'step'})}, t, is === 'ok' ? el('span', {class: 'vh'}, ', done') : '') }));
+}
+// showKeys draws the page of all of them or of one. It is only drawn again if something in it
+// changed, so that who reads or types there is left alone.
+let keyShown = '';
+function showKeys(changed) {
+  const old = $('main').querySelector('.pg.key'), {id, change} = view === 'keys' ? {} : keyAt(view), c = change && change !== 'new' && keyAll().find(c => c.on === id && c.id === change), x = keys[id];
+  const of = [view, c?.n, c?.state].join(), first = keyForm?.of !== of; if (first) { leaveKeys(); keyForm = {of, fields: new Map, had: new Set(keyAll().map(c => c.id))} }
+  // What a person began themselves opens once it is there.
+  if (change === 'new' && keyForm.sent) { const made = keyAll().find(c => c.on === id && !c.session && !keyForm.had.has(c.id)); if (made) return go(keyWay(id, made.id), true) }
+  if (!change || c?.state === 'over') { const last = keyLast(); if (last > load('keysSeen', 0)) { keep('keysSeen', last); drawList() } }
+  const {fields, had, ...now} = keyForm, busy = keyBusy(c || {on: id}), says = JSON.stringify([view, now, busy, keysHere, keysWhy, deskHeld(), view === 'keys' ? keys : [c, x], sites().map(c => [c.id, c.name, c.online]), c?.session && rowOf(c.session)?.title]);
+  if (!changed && old && says === keyShown) return;
+  keyShown = says;
+  // Before anything is drawn: a field goes along to the new page, and loses the focus with that.
+  const on = document.activeElement, inside = old?.contains(on), k = inside && on.dataset.k, caret = inside && on.matches('input') && on.type !== 'checkbox' ? [on.selectionStart, on.selectionEnd] : null, top = !changed && old ? old.scrollTop : 0;
+  const held = APP && deskHeld(), empty = (t, ...more) => [el('p', {role: 'status'}, t), ...more], here = c?.on ?? id; let title = 'Key changes', kids;
+  if (held) kids = empty('A session uses the desktop of this computer now, and could read or press this. It shows again after that, or look at it on a phone.');
+  else if (keysWhy) kids = empty(sentence(keysWhy));
+  else if (!keysHere && (APP || me.mayApprove)) kids = empty('Looking…');
+  else if (!APP && !me.mayApprove) kids = empty('This device cannot see key changes. Use a phone, or the Workmate window of the computer with the vault.');
+  else if (view === 'keys') kids = keyList();
+  else if (change === 'new' && x?.vaults?.length) { title = 'Change a key'; kids = [el('div', {class: 'step', role: 'group', 'aria-label': 'Change a key'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'Which key gives way to a new one?'), ...keyAbout(), ...keyStart({on: id}), ...keyWrong(keyForm.sent && x.problem), busy ? keyGoes() : ''), keyLate(x)] }
+  else if (c) { title = keyTitle(c); kids = keyOne(c, busy) }
+  else kids = empty(computer(id).online === false && computer(id).id ? awaySays(id, 'Its key changes show') : 'This key change is not there any more.', el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'all', onclick: () => go('keys')}, 'All key changes')));
+  const pg = el('div', {class: 'pg key'}, ...kids.flat(9).filter(Boolean));
+  $('main').replaceChildren(el('div', {class: 'head'}, view === 'keys' ? back() : el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('keys')}, '←'), el('h2', {}, title)), pg); pg.scrollTop = top;
+  if (inside && !(first && !changed)) { const to = pg.querySelector(`[data-k="${CSS.escape(k || '')}"]:not(:disabled)`) || pg.querySelector('[data-k="ask"]'); to?.focus({preventScroll: true}); if (caret && to === on) on.setSelectionRange(...caret) }
+  else if (inside) pg.querySelector('[data-k="ask"]')?.focus({preventScroll: true});
+  // A screen reader hears what it is now, once.
+  if (first && !changed && c) $('told').textContent = `${keyTitle(c)}: ${keyLine(c)}`;
+}
+const keyLate = x => x?.late ? el('p', {class: 'bad', role: 'alert'}, x.late) : '';
+const keyWrong = also => [keyForm.wrong, also && sentence(also)].filter(Boolean).map(t => el('p', {class: 'wrong', role: 'alert'}, t));
+const keyGoes = () => el('p', {class: 'spin sm', role: 'status'}, 'Passed on. This page shows how it goes on.');
+const keyAbout = () => [el('p', {}, 'Workmate makes a second key at the service, puts it in your vault, reads it back and tries it. It does nothing with the old key before you say, at the end, that it may go.')];
+function keyOne(c, busy) {
+  const s = c.session && rowOf(c.session), over = c.state === 'over', card = {asked: () => keyBox('step you', 'Change a key?', ...keyAbout(), el('p', {}, 'The session never gets a key, or the name of one. It only hears whether it worked, and it can help with at most two questions.'), ...keyStart(c), keyUntil(c)),
+    waits: () => keyWaits(c), holds: () => keyHolds(c), alone: () => keyAlone(c), clears: () => keyClears(c), revokes: () => keyRevokes(c), over: () => keyOver(c),
+    work: () => el('div', {class: 'step', role: 'group', 'aria-label': 'At work'}, el('b', {tabindex: '-1', 'data-k': 'ask', class: 'spin'}, 'At work: ' + keyStep(c)), el('p', {}, c.step > 7 ? keyCard(c)?.hand ? 'Workmate tries the new key and the old one.' : 'Workmate looks once more whether it is the key that you saw, and then revokes it.' : 'You can leave this page. It shows in the list when it needs you.'), c.step > 6 ? '' : el('div', {class: 'ops'}, keyYes(c, null, 'Stop', {do: 'stop'})))}[c.state];
+  return [keyLate(keys[c.on]), el('div', {}, el('p', {class: 'dim sm'}, keyStatus(c), ` · began ${atTime(c.at)}${lone() ? '' : ' on ' + computer(c.on).name}`, ...(c.vault ? [' · vault ', theirs(c.vault, 60)] : [])),
+    ...[c.about ? [el('p', {class: 'dim sm'}, 'A session asks for it, and nobody checked what it wrote:'), el('div', {class: 'said'}, theirs(c.about, 1000))] : '', s ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'who', onclick: () => go('s/' + s.id)}, el('span', {class: 'cutoff'}, 'Open the session “' + called(s) + '”'))) : ''].flat()),
+    ...[card ? card() : el('p', {}, 'This page is older than Workmate on that computer. Reload it.')].flat(), keyForm.wrong || c.problem && !busy ? el('div', {class: 'step no'}, ...keyWrong(c.problem !== keyForm.wrong && c.problem)) : '', busy ? keyGoes() : '', over || c.state === 'asked' ? '' : keySteps(c)];
+}
+// keyList has all of them, for each computer, with the button to begin one.
+function keyList() {
+  const spots = keySpots();
+  if (!spots.length) return [el('p', {}, 'There are none. For a new key Workmate needs a vault: add one in Settings, in the Workmate window of a computer.')];
+  return [...keyAbout().map(p => { p.className = 'dim sm'; return p }), ...spots.flatMap(id => { const x = keys[id], list = [...(x.changes || [])].reverse().map(c => ({...c, on: id})); return [spots.length > 1 ? el('h1', {}, computer(id).name) : '', keyLate(x),
+    el('div', {class: 'notes'}, ...list.map(c => el('button', {class: 'row', 'data-k': 'one/' + c.id, onclick: keyDo(id, c.id)}, el('b', {}, keyTitle(c)), keyStatus(c), el('small', {}, `${keyLine(c)} · ${dayTime(c.since)}`)))),
+    list.length ? '' : el('p', {class: 'dim sm'}, 'No key was changed yet.'), x.vaults?.length ? el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'new/' + id, 'aria-label': spots.length > 1 ? 'Change a key on ' + computer(id).name : 'Change a key', onclick: keyDo(id, 'new')}, 'Change a key')) : el('p', {class: 'dim sm'}, 'There is no vault any more. Add one in Settings to change a key.')] })];
+}
+// keysPart is the way there from Settings, where a key can be changed.
+const keysPart = () => !keySpots().length ? '' : el('div', {class: 'it', 'data-k': 'keyspart'}, el('div', {}, el('b', {}, 'Key changes'), el('div', {class: 'dim sm'}, 'A new key at a service in the place of an old one, straight into your vault. No session sees it.')), el('button', {class: 'b', 'aria-label': 'Open key changes', onclick: () => go('keys')}, 'Open'));
+
 // ---- Sessions without a folder, on this computer ----
 // Only this window switches them on, for the accounts that a person ticks. What is
 // ticked stays while the choice is open, also when the page is drawn again.
@@ -4819,6 +5094,7 @@ function openSettings() {
   if (APP && app?.mode) pg.append(...modeCard());
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Archived sessions'), el('div', {class: 'dim sm', id: 'pasts'}, pastSays())), el('button', {class: 'b', onclick: () => { past.most = 50; past.top = 0; go('archived') }}, 'Open')));
+  pg.append(keysPart());
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard());
@@ -5153,7 +5429,7 @@ function draw() {
   if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
   view = v; if (changed) { hub = wentTo = null; known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
-  if (changed) arrive();
+  if (changed) { arrive(); leaveKeys() }
   if ((returns || !begun) && !SUBS.test(v)) unstamp();
   begun = true;
   document.body.classList.toggle('desk', over === 'desk' && v.startsWith('s/') && DESK.includes(deskOf(v.slice(2))?.state));
@@ -5175,6 +5451,7 @@ function draw() {
   else if (v.startsWith('note/')) { if (changed) { $('main').replaceChildren(); openNote(v) } }
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
   else if (v.startsWith('m/')) { if (changed) openKept(v.slice(2), false, back); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openKept(v.slice(2), true) } }
+  else if (keyPage()) showKeys(changed);
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
   else if (APP && app && !app.folders?.some(f => f.root)) $('main').replaceChildren(el('div', {class: 'pg'}, firstFolder(path => e => attempt(async () => { await call('POST', path); await askApp(); view = null; draw() }, e.currentTarget))));
@@ -5238,7 +5515,7 @@ function needs(rows, all) {
   for (const s of [...rows, ...stuck]) {
     // A desktop can wait more than once in one step. An older server does not number that.
     const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
-    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!((ses?.id === s.id || view === s.id) && atHand())) fresh.push(s.need.kind) }
+    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
     // Of a session at work the last step can still turn out to need somebody.
     else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0});
   }
@@ -5410,12 +5687,13 @@ const on = {
     drawList(); drawHead(); if (view === 'archived') openPast(); keep('state', state);
   },
   update(u) { update = u; drawUpdate() },
+  keys() { readKeys() },
   desk(m) {
     state.desktops ||= {};
     const was = state.desktops[m.session];
     if (m.desk.state) state.desktops[m.session] = m.desk; else delete state.desktops[m.session];
     if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
-    if (was?.state !== m.desk.state) redrawAsks();
+    if (was?.state !== m.desk.state) { redrawAsks(); if (APP) deskHeld() ? hideKeys() : readKeys() }
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
@@ -5488,7 +5766,7 @@ async function whoami() {
   if (/^new/.test(view || '')) showRuns();
   if ((setting() || view === 'notes' || mayHere() || alone()) && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { update = null; state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
-  redrawAsks(); drawUpdate();
+  redrawAsks(); drawUpdate(); keysMay() ? readKeys() : hideKeys();
   showLink();
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.
@@ -5497,7 +5775,7 @@ let appAsked = 0, appNewest = 0;
 // are not in there, and drawing again would lose what somebody typed.
 // The usage has its own place on the page, so new numbers do not draw it again.
 const appSays = () => JSON.stringify({...app, problem: null, working: null, accounts: app?.accounts?.map(a => a.signedIn && !a.runs ? {...a, limits: null, checked: null, problem: null, plan: null} : a)});
-async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page) } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
+async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page); if (!keysHere) readKeys() } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
 // whyNot is why there is no connection, once that lasts. In an app alone the window still reaches
 // what it keeps while a full disk stops the work.
 const whyNot = () => app?.problem && (!online || alone()) && Date.now() - app.problem.since > 15000 ? app.problem.text : '';

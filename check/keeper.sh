@@ -23,4 +23,7 @@ for system; do
   size=$(wc -c < "$file")
   echo "$file: $((size)) bytes, and the limit is $limit"
   [ "$size" -lt "$limit" ] || { echo "$file is too large" >&2; exit 1; }
+  # What TestKeyChange adds to one of its own, see check/keeper. That it finds this name there
+  # shows that this is the right one to look for.
+  ! grep -aqF vault.example "$file" || { echo "$file has the made-up vault of the checks in it" >&2; exit 1; }
 done

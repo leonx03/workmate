@@ -1,0 +1,8 @@
+{
+  "name": "workmate-check",
+  "private": true,
+  "description": "The browser of TestKeyChange. package-lock.json has the hash of all that npm ci fetches.",
+  "devDependencies": {
+    "playwright": "1.61.0"
+  }
+}
