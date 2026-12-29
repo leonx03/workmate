@@ -40,7 +40,7 @@ func someSteps(from, n int) (evs []wire.Event) {
 
 func openPrivate(t *testing.T, dir string) *Private {
 	t.Helper()
-	p, err := OpenPrivate(dir)
+	p, err := OpenPrivate(dir, filepath.Join(dir, "keys"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func partsOf(t *testing.T, text string) (parts []string) {
 func refuses(t *testing.T, what string, files map[string]string, id PrivateID, want error) {
 	t.Helper()
 	dir := putDown(t, files)
-	p, err := OpenPrivate(dir)
+	p, err := OpenPrivate(dir, filepath.Join(dir, "keys"))
 	if err != nil {
 		t.Errorf("%s: %v", what, err)
 		return
@@ -1209,7 +1209,7 @@ func TestDeletingPrivateThatGoesWrong(t *testing.T) {
 func TestOneProgramHasThePrivateFolder(t *testing.T) {
 	dir := t.TempDir()
 	p := openPrivate(t, dir)
-	if _, err := OpenPrivate(dir); !errors.Is(err, ErrTaken) {
+	if _, err := OpenPrivate(dir, filepath.Join(dir, "keys")); !errors.Is(err, ErrTaken) {
 		t.Errorf("a second one: %v", err)
 	}
 	p.Close()
@@ -1334,4 +1334,214 @@ func TestAPrivatePartOfANewerVersion(t *testing.T) {
 	}
 	p.Close()
 	refuses(t, "a newer version", onDisk(t, dir), id, ErrPrivate)
+}
+
+// The keys can be in a folder of their own. PrivateThere sees what is in these without opening them.
+func TestTheKeysCanBeElsewhere(t *testing.T) {
+	dir, keys := filepath.Join(t.TempDir(), "private"), filepath.Join(t.TempDir(), "a", "keys")
+	if PrivateThere(dir, keys) {
+		t.Error("there is something before anything was made")
+	}
+	p, err := OpenPrivate(dir, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PrivateThere(dir, keys) || !p.Empty() {
+		t.Error("an empty store has something")
+	}
+	id := addPrivate(t, p)
+	p.Close()
+	for name := range onDisk(t, dir) {
+		if strings.Contains(name, "keys") || strings.HasSuffix(name, nowExt) {
+			t.Errorf("%s is with the text", name)
+		}
+	}
+	if !PrivateThere(dir, keys) || !PrivateThere(dir, t.TempDir()) || !PrivateThere(t.TempDir(), keys) {
+		t.Error("a thread, or half of one, is not seen")
+	}
+	if p, err = OpenPrivate(dir, keys); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(5)) {
+		t.Errorf("it has %q", got)
+	}
+	if err := p.Delete(id); err != nil || PrivateThere(dir, keys) || !p.Empty() {
+		t.Errorf("after deleting something is there: %v", err)
+	}
+}
+
+func TestARefusedOrHalfDeletedThreadIsSomething(t *testing.T) {
+	dir, id := onePrivate(t)
+	text := filepath.Join(dir, "threads", id.String())
+	b, _ := os.ReadFile(text)
+	os.WriteFile(text, b[:len(b)-1], 0o600)
+	p := openPrivate(t, dir)
+	if _, refused := p.List(); len(refused) != 1 || p.Empty() {
+		t.Errorf("refused are %v, and it says that it is empty: %v", refused, p.Empty())
+	}
+	failing(t, 2, true, syscall.EACCES, func() {
+		if err := p.Delete(id); !errors.Is(err, ErrRest) || p.Empty() {
+			t.Errorf("with a rest: %v, empty %v", err, p.Empty())
+		}
+	})
+	if p.Sweep() != 0 || !p.Empty() {
+		t.Error("something stays")
+	}
+}
+
+// What the disk refused once is tried again, and what is damaged is not.
+func TestARefusedPrivateThreadComesBack(t *testing.T) {
+	dir, id := onePrivate(t)
+	text := filepath.Join(dir, "threads", id.String())
+	if err := errors.Join(os.Rename(text, text+"-aside"), os.Mkdir(text, 0o700)); err != nil { // that cannot be read
+		t.Fatal(err)
+	}
+	was := maxPatient
+	maxPatient = 0
+	defer func() { maxPatient = was }()
+	p := openPrivate(t, dir)
+	_, err := p.Thread(id)
+	if err == nil || errors.Is(err, ErrUnknown) {
+		t.Fatalf("it opens a folder: %v", err)
+	}
+	quietError(t, err)
+	if err := errors.Join(os.Remove(text), os.Rename(text+"-aside", text)); err != nil {
+		t.Fatal(err)
+	}
+	if !passes(err) {
+		t.Skip("this system says the same of a folder as of a damaged file")
+	}
+	if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(5)) {
+		t.Errorf("it has %q", got)
+	}
+	if _, refused := p.List(); len(refused) != 0 {
+		t.Errorf("still refused: %v", refused)
+	}
+}
+
+// While the disk is busy with one thread the others go on, and Close waits for it. After that each
+// call hears that the store is closed, and never that a thread is not there.
+func TestASlowDiskAndClosing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	p := openPrivate(t, dir)
+	slow, other := addPrivate(t, p), addPrivate(t, p)
+	was, began, goOn := privateDisk, make(chan struct{}), make(chan struct{})
+	defer func() { privateDisk = was }()
+	var once sync.Once
+	privateDisk.write = func(path string, at int64, b []byte) error {
+		if filepath.Base(path) == slow.String() {
+			once.Do(func() { close(began); <-goOn })
+		}
+		return was.write(path, at, b)
+	}
+	deleted, closed, looked := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	go func() { deleted <- p.Delete(slow) }()
+	<-began
+	if _, err := p.Append(other, someSteps(6, 1)...); err != nil {
+		t.Error(err)
+	}
+	if list, _ := p.List(); len(list) != 1 || p.Empty() {
+		t.Errorf("%d in the list", len(list))
+	}
+	if _, _, err := p.Create(aboutOne); err != nil {
+		t.Error(err)
+	}
+	go func() { _, err := p.Thread(slow); looked <- err }()
+	go func() { p.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Error("it closed while the disk was busy")
+	default:
+	}
+	close(goOn)
+	if err := <-deleted; err != nil {
+		t.Error(err)
+	}
+	if err := <-looked; !errors.Is(err, ErrUnknown) && !errors.Is(err, os.ErrClosed) {
+		t.Errorf("who waited for the end of it hears %v", err)
+	}
+	<-closed
+	_, err1 := p.Thread(other)
+	_, err2 := p.Append(other, someSteps(7, 1)...)
+	_, _, err3 := p.Create(aboutOne)
+	_, err4 := p.Events(other, 0, 0, 1)
+	for i, err := range []error{err1, err2, err3, err4, p.Delete(other), p.Change(other, func(*PrivateAbout) {})} {
+		if !errors.Is(err, os.ErrClosed) {
+			t.Errorf("call %d after it closed: %v", i+1, err)
+		}
+	}
+}
+
+func TestPrivateIsNoJSONByAccident(t *testing.T) {
+	p := openPrivate(t, t.TempDir())
+	id := addPrivate(t, p)
+	x, err := p.Thread(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := p.Events(id, 0, 0, 100)
+	for _, v := range []any{x, id, x.PrivateAbout, evs, map[string]any{"thread": x}, struct{ Thread PrivateThread }{x}} {
+		if b, err := json.Marshal(v); err == nil {
+			t.Errorf("%T becomes %d bytes", v, len(b))
+		}
+	}
+	b, err := PrivateJSON(x, evs)
+	for _, want := range []string{id.String(), "zebratitle", "zebrasecond", "zebratext 5", `"last":5`} {
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("the page does not get %q: %v", want, err)
+		}
+	}
+}
+
+func TestTheBookOfPrivateThreads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.json")
+	put := func(b *PrivateBook, id PrivateID, word string) {
+		t.Helper()
+		if err := b.Put(id, word); err != nil {
+			t.Error(err)
+		}
+	}
+	one, two := PrivateID{NewID()}, PrivateID{NewID()}
+	b := OpenPrivateBook(path)
+	put(b, one, "over")
+	put(b, two, "gone")
+	put(b, one, "over")
+	b = OpenPrivateBook(path)
+	if b.Is(one) != "over" || b.Is(two) != "gone" || !slices.Equal(b.Of("over"), []PrivateID{one}) || len(b.Of()) != 2 || b.Err() != nil {
+		t.Errorf("after a start it has %d", len(b.Of()))
+	}
+	text, _ := os.ReadFile(path)
+	if want := fmt.Sprintf(`{"gone":["%s"],"over":["%s"]}`, two, one); string(text) != want {
+		t.Errorf("the file is %s", text)
+	}
+
+	// What the disk does not take is known all the same, and is written later.
+	failing(t, 1, true, syscall.ENOSPC, func() {
+		if err := b.Put(two, "over"); !Full(err) || b.Is(two) != "over" || b.Save() == nil {
+			t.Errorf("with a full disk: %v", err)
+		}
+	})
+	if err := b.Save(); err != nil || OpenPrivateBook(path).Is(two) != "over" {
+		t.Errorf("once there is room: %v", err)
+	}
+	put(b, one, "")
+	put(b, two, "")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an empty book has a file: %v", err)
+	}
+
+	// A damaged one is left alone, and works again once it is there again.
+	os.WriteFile(path, text[:9], 0o600)
+	b = OpenPrivateBook(path)
+	if b.Err() == nil || b.Put(one, "gone") == nil {
+		t.Error("it writes over a damaged file")
+	}
+	if now, _ := os.ReadFile(path); string(now) != string(text[:9]) {
+		t.Errorf("the file is %s", now)
+	}
+	os.WriteFile(path, text, 0o600)
+	if put(b, one, "gone"); b.Is(two) != "gone" {
+		t.Error("it lost what was in there")
+	}
 }
