@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -195,10 +196,31 @@ func (m *moves) deaf(computer, folder string) error {
 	defer m.mu.Unlock()
 	for _, x := range m.holds() {
 		if !x.Knows && x.Computer == computer && (rights.Within(x.From, folder) || x.reaches(folder)) {
-			return errMoving
+			return x.tooOld()
 		}
 	}
 	return nil
+}
+
+// deafTo is deaf for what goes out: each change goes by the name of a folder to all computers that have
+// it, and one choice can be about folders in the one that a person chose.
+//
+// What another computer narrowed itself is not asked here. That counts there already, so a no would only
+// bring it later to the one that holds the folder.
+func (m *moves) deafTo(list []cut) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.holds() {
+		if !x.Knows && slices.ContainsFunc(list, func(c cut) bool { return c.goesTo(x.Computer) && (isIn(x.Name, c.Folder) || isIn(x.As, c.Folder)) }) {
+			return x.tooOld()
+		}
+	}
+	return nil
+}
+
+// tooOld is what a person reads then.
+func (x move) tooOld() error {
+	return refusal{http.StatusConflict, fmt.Sprintf("Nothing was changed: a folder gets another name on %s now. Try it again in a moment. If that does not help, update Workmate on %s.", x.By, x.By)}
 }
 
 func (x move) reaches(folder string) bool {
