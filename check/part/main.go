@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,7 +59,10 @@ func run(args []string) error {
 		os.Stdout.Write(out)
 		return fmt.Errorf("listing the tests: %w", err)
 	}
-	all := listed(string(out))
+	all, err := listed(string(out))
+	if err != nil {
+		return err
+	}
 	mine := pick(all, part, of)
 	if len(mine) == 0 {
 		return errors.New("there are no tests in this part")
@@ -68,7 +72,7 @@ func run(args []string) error {
 		names = append(names, regexp.QuoteMeta(t.name))
 	}
 	slices.Sort(names)
-	c := exec.Command("go", "test", with, "-json", "-count=1", "-timeout", "20m", "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
+	c := exec.Command("go", "test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
 	c.Stderr = os.Stderr
 	pipe, err := c.StdoutPipe()
 	if err != nil {
@@ -85,9 +89,19 @@ func run(args []string) error {
 	return same(mine, ran)
 }
 
+// limit is how long the tests of one package may take in one part. Windows starts
+// programs much slower. The others keep the limit that Go has by itself.
+func limit(system string) string {
+	if system == "windows" {
+		return "20m"
+	}
+	return "10m"
+}
+
 // listed reads what go test -list says: the tests of a package, and then its
-// name. It also names benchmarks, which only run when somebody asks for them.
-func listed(out string) (all []test) {
+// name. It also names benchmarks, which only run when somebody asks for them. A test
+// without a package after it would be in no part, so that is an error.
+func listed(out string) (all []test, err error) {
 	names := []string{}
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
@@ -101,7 +115,10 @@ func listed(out string) (all []test) {
 			names = nil
 		}
 	}
-	return all
+	if len(names) > 0 {
+		return nil, fmt.Errorf("the list names no package for %s", strings.Join(names, ", "))
+	}
+	return all, nil
 }
 
 // pick gives the tests of one part. All names are dealt out in turn, like cards.
