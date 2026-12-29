@@ -190,6 +190,29 @@ const answersBelow = async (page, must, shot, where) => {
   must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
   must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
 };
+// repliesBelow lets a person write to a thread from the conversation of its coordinator. The thread gets
+// it as it was typed, once, and the coordinator hears at the end what was written and what came of it.
+const repliesBelow = async (page, must, shot, where) => {
+  const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), text = `does the door close, asks the ${where}`, sent = [];
+  const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) }, line = page.locator('#log > .told', {hasText: text});
+  page.on('request', listen);
+  await page.getByRole('button', {name: 'Reply to the thread The hall', exact: true}).last().click();
+  const box = page.getByRole('textbox', {name: 'Message to the thread The hall', exact: true});
+  await box.fill(text);
+  await shot(page, `reply-${where}`);
+  await page.getByRole('button', {name: 'Send to this thread', exact: true}).click();
+  await line.waitFor(); await box.waitFor({state: 'detached'});
+  must(await page.evaluate(() => ses.id) === boss, `a reply to a thread goes from the conversation of its coordinator, on the ${where}`);
+  await page.waitForFunction(async ([thread, boss, text]) => {
+    const of = async id => (await call('GET', `/api/sessions/${id}/events`)).events, all = await of(thread), it = all.filter(e => e.kind === 'user' && e.text === text), rest = all.filter(e => e.seq > it[0]?.seq), up = await of(boss);
+    return it.length === 1 && rest.some(e => e.kind === 'text' && e.text.includes(text)) && rest.some(e => e.kind === 'done') && up.some(e => e.told?.seq === it[0].seq && e.told.how === 'done') && up.some(e => e.kind === 'user' && e.from === thread && e.text.split(text).length > 2);
+  }, [thread, boss, text], {polling: 500});
+  page.off('request', listen);
+  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
+  await page.reload();
+  await line.waitFor();
+  must(await line.count() === 1 && await line.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -597,6 +620,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await itsTurn.locator(':scope > button').click();
   await made.waitFor({state: 'hidden'});
   await answersBelow(p, must, shot, 'phone');
+  await repliesBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
   await p.getByRole('button', {name: 'Coordinator of client'}).click();
@@ -670,6 +694,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.goto(windowURL + '/#s/' + await w.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent));
   await farBack(w, named(w));
   await answersBelow(w, must, shot, 'window');
+  await repliesBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
