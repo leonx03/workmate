@@ -1945,7 +1945,7 @@ type KeyState struct {
 	Vaults   []KeyVault   `json:"vaults"`
 	Services []KeyService `json:"services"`
 	Problem  string       `json:"problem,omitempty"` // why the last start of a person, that no thread asked for, did not begin
-	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, and goes on trying
+	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, or read what there is, and goes on trying
 }
 
 type KeyVault struct {

@@ -1889,3 +1889,40 @@ func TestADamagedListIsNotForgotten(t *testing.T) {
 		t.Errorf("the next app has %+v", all)
 	}
 }
+
+// Another program has the list for a while, such as a scanner. That is no damaged list: nothing
+// begins until it can be read, and then all goes on as it was.
+func TestAListThatIsLockedForAMoment(t *testing.T) {
+	k := newKeyTest(t, false)
+	k.plays(plays{speak.Change: {goodChange()}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyRevokes)
+	was := k.now()
+	file := filepath.Join(k.a.opt.Dir, keyChangesFile)
+	k.restart(func() { // a folder cannot be read as a file either
+		ok(t, os.Rename(file, file+"-held"))
+		ok(t, os.Mkdir(file, 0o700))
+	})
+	time.Sleep(100 * time.Millisecond)
+	if x := k.state(); len(x.Changes) > 0 || x.Late != keyShutList {
+		t.Errorf("the person sees %+v", x)
+	}
+	start := k.starting()
+	start["id"], start["n"] = "", 0
+	if code, text := k.says(wire.KeyStart, start); code != http.StatusBadRequest || text != errKeyShutList.Error() {
+		t.Errorf("another one begins: %d %s", code, text)
+	}
+	if err := k.a.keys.change(func(all []keyChange) ([]keyChange, error) { return all, nil }); err != errKeyShutList {
+		t.Errorf("it is written over: %v", err)
+	}
+	ok(t, os.Remove(file))
+	ok(t, os.Rename(file+"-held", file))
+	k.until(wire.KeyRevokes)
+	if c := k.now(); c.ID != was.ID || c.Old == nil || *c.Old != oldKey || k.state().Late != "" {
+		t.Errorf("after it could be read: %+v", c)
+	}
+	if kept, _ := filepath.Glob(file + ".unreadable-*"); len(kept) > 0 {
+		t.Errorf("the good one was put away: %q", kept)
+	}
+}
