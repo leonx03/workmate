@@ -47,6 +47,9 @@ func TestMain(m *testing.M) {
 	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "docker" || name == "wsl" {
 		os.Exit(actsAsDocker(name, filepath.Dir(os.Args[0]), os.Args[1:]))
 	}
+	if name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"); name == "workmate-update" {
+		os.Exit(actsAsUpdate(os.Args[1:]))
+	}
 	if name := filepath.Base(os.Args[0]); strings.HasPrefix(name, keeperName) {
 		os.Exit(actsAsVaultKeeper())
 	}

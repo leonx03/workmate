@@ -157,6 +157,9 @@ func (a *App) Window(d Desktop) http.Handler {
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		out["ticks"] = a.privateState()
 		a.homeState(out)
+		if x := a.releaseState(); x != nil {
+			out["releases"] = x
+		}
 		json.NewEncoder(w).Encode(out)
 	})
 	if a.opt.Ask { // else nobody can choose, and all is as before there was a choice
@@ -268,6 +271,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		resp.Body.Close()
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /app/releases", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.SetUpdates(q.On))
+	})
+	mux.HandleFunc("POST /app/releases/look", func(w http.ResponseWriter, r *http.Request) { fail(w, a.LookNow()) })
 	mux.HandleFunc("POST /app/login", func(w http.ResponseWriter, r *http.Request) { d.OpenLogin(); w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /app/pr", func(w http.ResponseWriter, r *http.Request) {
 		var q wire.PR

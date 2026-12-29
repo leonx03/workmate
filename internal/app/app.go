@@ -70,6 +70,10 @@ type Config struct {
 	Went     []Went          `json:"went,omitempty"`    // folders that got another name here, the last one last; an older version drops this
 	Hold     *Hold           `json:"hold,omitempty"`    // a folder that the server was asked to hold, until it is sure what was taken away there
 
+	// Updates is whether the app looks for a release: see updatesOff. An older version drops
+	// it, and then the app looks.
+	Updates string `json:"updates,omitempty"`
+
 	// Local models that may work privately. An older version drops them, and then all are off. See privatesAfter.
 	Privates privateModels `json:"privates,omitempty"`
 }
@@ -154,6 +158,7 @@ type App struct {
 	patience patience
 	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 	admins   admins
+	releases releases
 }
 
 // States of the connection.
@@ -188,6 +193,7 @@ func Open(opt Options) (*App, error) {
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	a.update.open()
+	a.releases.open()
 	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
 	a.desks.waits, a.desks.views, a.desks.quit = map[string]*waiter{}, map[string]*view{}, make(chan struct{})
@@ -471,6 +477,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
+	wg.Go(func() { a.watchReleases(ctx) })
 	wg.Go(func() { a.watchAdmin(ctx) })
 	if wire.KeyChangesOpen() && a.hasKeeper() {
 		wg.Go(func() { a.watchKeys(ctx) })

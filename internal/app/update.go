@@ -52,6 +52,7 @@ var (
 	errUpdates  = errors.New("an update goes on already")
 	errStarting = errors.New("an update is being started already")
 	errOver     = errors.New("this update is over already")
+	errPutting  = errors.New("another version is being put ready, or this one is taken away; look once more in a moment")
 	errNoOffer  = errors.New("this version is not ready any more, or another one was put ready since; look once more")
 )
 
@@ -79,6 +80,7 @@ type updating struct {
 	begun  time.Time                             // when a person pressed the button, until the update goes on
 	wants  bool                                  // and that it is at once
 	which  string                                // the ID of that version
+	puts   bool                                  // a release is being put ready or taken away, so none can begin
 	start  func(x ready.Offer, dir string) error // the program that updates
 }
 
@@ -876,6 +878,30 @@ func (u *updating) starting(dir string) bool {
 	return !u.begun.IsZero()
 }
 
+// quiet reports whether no update is busy or stopped halfway. The caller holds the lock.
+func (u *updating) quiet(dir string) bool {
+	x := ready.Last(dir)
+	return u.now == nil && !u.starting(dir) && x.Left == "" && (x.Began == 0 || x.Step == ready.Over)
+}
+
+// atRest does something with what is ready, and lets no person begin an update meanwhile.
+// It reports false, and does nothing, if one goes on or stopped halfway.
+func (u *updating) atRest(dir string, do func()) bool {
+	u.mu.Lock()
+	ok := !u.puts && u.quiet(dir)
+	u.puts = u.puts || ok
+	u.mu.Unlock()
+	if ok {
+		defer func() {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			u.puts = false
+		}()
+		do()
+	}
+	return ok
+}
+
 // beginUpdate does what a person pressed in the window: begin with the version that
 // they saw, or, with id, no longer wait for the update that goes on, whoever began it.
 func (a *App) beginUpdate(atOnce bool, id, which string) error {
@@ -903,6 +929,9 @@ func (a *App) beginUpdate(atOnce bool, id, which string) error {
 		}
 		u.wants = true
 		return nil
+	case u.puts:
+		u.mu.Unlock()
+		return errPutting
 	}
 	u.begun, u.wants, u.which = time.Now(), atOnce, which
 	u.mu.Unlock()
