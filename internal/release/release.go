@@ -89,7 +89,22 @@ var (
 	commitForm  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	sumForm     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	fileName    = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,99}$`)
+	// device is what Windows takes for a device, whatever comes behind the first dot.
+	device = regexp.MustCompile(`^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
 )
+
+// Signed is the name of the file with the list, and Seen that of the one with the highest
+// number that was ever proved. Both are in the folder for releases in the settings, as is
+// a folder with the name of the version.
+const (
+	Signed = "release.signed"
+	Seen   = "seen.json"
+)
+
+// taken are names that no file of a release can have.
+func taken(low string) bool {
+	return device.MatchString(low) || low == Signed || low == Seen || versionForm.MatchString(low)
+}
 
 // Number makes a number of the name of a release: 2026122801 for 2026.12.28, and
 // 2026122802 for 2026.12.28.2. A later release always has a higher one.
@@ -133,7 +148,7 @@ func (l *List) right() error {
 	for _, f := range l.Files {
 		// Windows takes capitals for the same, and leaves out a dot at the end.
 		low := strings.ToLower(f.Name)
-		if !fileName.MatchString(f.Name) || strings.HasSuffix(f.Name, ".") || seen[low] {
+		if !fileName.MatchString(f.Name) || strings.HasSuffix(f.Name, ".") || taken(low) || seen[low] {
 			return wrong(fmt.Sprintf("the file name %q", f.Name))
 		}
 		seen[low] = true
@@ -201,6 +216,16 @@ func Open(b []byte, keys Keys) (*List, error) {
 	return &l, nil
 }
 
+// Packed is the packed file for this use, such as app or update, on this system.
+func (l *List) Packed(use, system string) (File, error) {
+	for _, f := range l.Files {
+		if f.For == use && f.System == system && f.Unpacked != nil {
+			return f, nil
+		}
+	}
+	return File{}, fmt.Errorf("the release has no packed %s for %s", use, system)
+}
+
 // Build is what a release is compared with.
 type Build struct {
 	Number int64     // of its release, or 0 for an own build
@@ -208,7 +233,9 @@ type Build struct {
 }
 
 // Of tells which build it is, from the name of its release and what Go wrote in the
-// program, as debug.ReadBuildInfo and buildinfo.ReadFile give it.
+// program, as debug.ReadBuildInfo and buildinfo.ReadFile give it. That has only the time:
+// with -trimpath Go does not write down the name, so the app that runs has to give it.
+// Without a name a release counts as an own build, and its time decides.
 func Of(name string, info *debug.BuildInfo) (b Build) {
 	b.Number, _ = Number(name)
 	if info != nil {

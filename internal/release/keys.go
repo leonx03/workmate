@@ -1,10 +1,13 @@
 package release
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -34,10 +37,29 @@ func parse(list string) (Keys, error) {
 	for _, one := range strings.Split(list, ",") {
 		name, text, _ := strings.Cut(one, ":")
 		pub, err := base64.StdEncoding.DecodeString(text)
-		if err != nil || len(pub) != ed25519.PublicKeySize || !keyName.MatchString(name) || k[name] != nil {
+		if err != nil || len(pub) != ed25519.PublicKeySize || weak(pub) || !keyName.MatchString(name) || k[name] != nil {
 			return nil, errors.New("the keys in this build are not right")
 		}
 		k[name] = pub
 	}
 	return k, nil
+}
+
+// small are the points of small order, without the bit for their sign. With one of those
+// as the public key, anybody can make a signature that counts. 32 zero bytes are one.
+var small = [...]string{
+	"0000000000000000000000000000000000000000000000000000000000000000",
+	"0100000000000000000000000000000000000000000000000000000000000000",
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	// The first two once more, in another way to write them.
+	"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+}
+
+func weak(pub []byte) bool {
+	b := bytes.Clone(pub)
+	b[len(b)-1] &= 0x7f
+	return slices.Contains(small[:], hex.EncodeToString(b))
 }

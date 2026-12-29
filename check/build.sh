@@ -2,8 +2,8 @@
 # Builds what people get, and looks whether it is right and below the limits of the plan.
 # The checks and the releases both use this, so a release is built as what was tested:
 #
-#	sh check/build.sh windows         the app and workmate-update, on Windows
-#	sh check/build.sh linux           these two and the server, on Linux
+#	sh check/build.sh windows         the app, workmate-update and workmate-release, on Windows
+#	sh check/build.sh linux           these three and the server, on Linux
 #	sh check/build.sh image           the image of the server, with Docker
 #	sh check/build.sh packages MORE   on Ubuntu: what the app for Linux needs, and MORE
 #
@@ -24,11 +24,16 @@ below() { # FILE LIMIT
   [ "$size" -lt "$2" ] || { echo "$1 is too large" >&2; exit 1; }
 }
 
-right_app() { # FILE
+right_app() { # FILE, and workmate-release
   below "$1" 40000000
   [ "$(go version -m "$1" | sed -n 's/.*-tags=//p' | tr -d '\r')" = "$(tr -d '\r' < cmd/workmate/tags)" ] ||
     { echo "$1 is not built with the list in cmd/workmate/tags" >&2; exit 1; }
   go run ./internal/release/make holds "$release" "$1"
+  # The app has the same package in it, but nothing with which the owner releases. That it
+  # is in the other program shows that this looks for the right name.
+  inside='internal/release.(*Owner).Run'
+  grep -aqF "$inside" "$2" || { echo "$2 has no $inside" >&2; exit 1; }
+  ! grep -aqF "$inside" "$1" || { echo "$1 has $inside in it, which is for the owner only" >&2; exit 1; }
 }
 
 right_server() { # FILE
@@ -55,7 +60,8 @@ windows)
   CGO_ENABLED=0 go build -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
-  right_app "$out/workmate.exe"
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
+  right_app "$out/workmate.exe" "$out/workmate-release.exe"
   ;;
 linux)
   mkdir -p "$out"
@@ -64,7 +70,8 @@ linux)
   CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
   go build -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w$name" -o "$out/workmate" ./cmd/workmate
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update" ./cmd/workmate-update
-  right_app "$out/workmate"
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release" ./cmd/workmate-release
+  right_app "$out/workmate" "$out/workmate-release"
   right_server "$out/workmate-server"
   right_server "$out/workmate-server-arm64"
   ;;

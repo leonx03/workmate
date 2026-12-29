@@ -1,6 +1,7 @@
 package replace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,7 +30,7 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 	if err != nil {
 		return nil, err
 	}
-	x := &ready.Offer{ID: store.NewID(), At: time.Now().UnixMilli(), App: ready.File{Path: o.app}, Version: ready.Version(o.fresh, commit),
+	x := &ready.Offer{ID: store.NewID(), At: time.Now().UnixMilli(), App: ready.File{Path: o.app},
 		Reach: reach, Replace: renew, Back: back, Computer: o.computer}
 	if _, err := os.Stat(o.app); err != nil {
 		return nil, fmt.Errorf("the app is not there: %w", err)
@@ -37,11 +38,14 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 	if x.Dir, err = os.Getwd(); err != nil {
 		return nil, err
 	}
-	if x.New, err = ready.Of(o.fresh); err != nil {
-		return nil, fmt.Errorf("the new app: %w", err)
-	}
-	if x.Program, err = ready.Of(self); err != nil {
-		return nil, err
+	if o.release == "" { // else both come out of the release; see takes
+		x.Version = ready.Version(o.fresh, commit)
+		if x.New, err = ready.Of(o.fresh); err != nil {
+			return nil, fmt.Errorf("the new app: %w", err)
+		}
+		if x.Program, err = ready.Of(self); err != nil {
+			return nil, err
+		}
 	}
 	// The files that a command names, such as a script, may not change either. A
 	// program without a path is not one of those: it is where the system has it.
@@ -68,7 +72,17 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 // that an update cannot begin with these words. Then the window would have a button that
 // only fails. What was put ready before stays in that case.
 func (o options) putReady(out io.Writer, t times) int {
-	x := o.ready
+	x, what := o.ready, ""
+	if o.release != "" {
+		if err := o.takes(x); errors.Is(err, errStays) {
+			fmt.Fprintln(out, "What was put ready before is newer than this release, so that stays.")
+			return exitDone
+		} else if err != nil {
+			fmt.Fprintf(out, "Nothing was put ready: %v.\n", err)
+			return exitCannot
+		}
+		what = "Workmate " + x.List.Version
+	}
 	now, err := sumOf(o.app)
 	there := err == nil && now == x.New.Sum
 	if !there || len(o.renew) > 0 { // else there is nothing to ask for
@@ -96,7 +110,10 @@ func (o options) putReady(out io.Writer, t times) int {
 		fmt.Fprintln(out, err)
 		return exitCannot
 	}
-	fmt.Fprintf(out, "%s is ready. The window of Workmate on this computer has a button for it now.\n", x.New.Path)
+	if x.List != nil {
+		o.onlyThis(x.List.Version)
+	}
+	fmt.Fprintf(out, "%s is ready. The window of Workmate on this computer has a button for it now.\n", cmp.Or(what, x.New.Path))
 	return exitDone
 }
 

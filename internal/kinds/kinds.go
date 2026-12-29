@@ -889,9 +889,10 @@ const space = `(?:[ \t,]|[\\^` + "`" + `]\r?\n)+`
 // Serves reports whether a command looks as if it links or removes a device at
 // the server of Workmate, or updates that. Only a person does so. An agent that
 // wants to can hide it. OnlyLooks tells which of these just read. The program that
-// replaces a version of Workmate counts in the same way.
+// replaces a version of Workmate counts in the same way, and so does the one with
+// which the owner releases.
 func Serves(command string, power bool) bool {
-	found := func(s string) bool { return serves.MatchString(s) || startsUpdater(s) }
+	found := func(s string) bool { return serves.MatchString(s) || startsUpdater(s) || namesReleaser(s) }
 	return found(command) && found(Unsaid(command, Where{Power: power}))
 }
 
@@ -910,6 +911,23 @@ func startsUpdater(command string) bool {
 	return slices.ContainsFunc(replacer.FindAllStringSubmatchIndex(command, -1), func(m []int) bool {
 		before := command[:m[2]]
 		return m[4] >= 0 || !itsSource.MatchString(before) || goesRun.MatchString(before)
+	})
+}
+
+// releaser is the program that signs a release. It needs no words to begin, so each place
+// that names it counts, also the folder with its keys. What stands behind the name is
+// looked at apart, so that the next name is not missed.
+var (
+	releaser = regexp.MustCompile(`(?i)(?:^|[^\w.-])(workmate-release)(\.exe)?`)
+	goesOn   = regexp.MustCompile(`^(?:[\w-]|\.\w)`)
+)
+
+// namesReleaser reports whether a command names it. Its folder with the source has the
+// same name, as with startsUpdater.
+func namesReleaser(command string) bool {
+	return slices.ContainsFunc(releaser.FindAllStringSubmatchIndex(command, -1), func(m []int) bool {
+		before := command[:m[2]]
+		return !goesOn.MatchString(command[m[1]:]) && (m[4] >= 0 || !itsSource.MatchString(before) || goesRun.MatchString(before))
 	})
 }
 

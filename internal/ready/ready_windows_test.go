@@ -55,3 +55,31 @@ func TestItIsReadPastAFileInUse(t *testing.T) {
 		}
 	}
 }
+
+// While the program of a release is looked at and started, nobody can put another there.
+func TestNobodyChangesAProgramThatIsHeld(t *testing.T) {
+	dir := t.TempDir()
+	at, other := filepath.Join(dir, "program"), filepath.Join(dir, "other")
+	for _, p := range []string{at, other} {
+		if err := os.WriteFile(p, []byte("program"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	free, err := hold(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sum(at); err != nil {
+		t.Errorf("it cannot be read: %v", err)
+	}
+	for what, change := range map[string]func() error{"written": func() error { return os.WriteFile(at, []byte("other"), 0o700) },
+		"replaced": func() error { return os.Rename(other, at) }, "removed": func() error { return os.Remove(at) }} {
+		if change() == nil {
+			t.Errorf("it was %s", what)
+		}
+	}
+	free()
+	if err := os.Rename(other, at); err != nil {
+		t.Errorf("it is still held: %v", err)
+	}
+}

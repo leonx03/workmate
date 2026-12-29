@@ -244,7 +244,8 @@ func TestRebase(t *testing.T) {
 				},
 				Files: map[string]map[string]string{at(shop): {"memory/shop.md": "1"}, at("work/shopping"): {"instructions.md": "2"}},
 				Offer: &ready.Offer{ID: "o", App: ready.File{Path: at("programs/workmate")}, New: ready.File{Path: at(shop + "/bin/workmate"), Sum: "1"},
-					Program: ready.File{Path: at(shop + "/bin/update")}, Dir: at(shop), Files: []ready.File{{Path: at(shop + "/compose.yaml")}, {Path: at("work/shopping/x")}}},
+					Program: ready.File{Path: at(shop + "/bin/update")}, Dir: at(shop), Files: []ready.File{{Path: at(shop + "/compose.yaml")}, {Path: at("work/shopping/x")}},
+					Release: &ready.File{Path: at(shop + "/release.signed"), Sum: "2"}},
 			}
 		}
 		was, before := with("work/shop"), asJSON(t, with("work/shop"))

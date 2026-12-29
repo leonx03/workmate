@@ -474,6 +474,7 @@ const madeUp = `#!/bin/sh
 what="$1 $2" filter=. method=GET
 if [ "$1" = release ]; then
   echo "$*" >> "$FAKE/done"
+  if [ -e "$FAKE/then" ]; then cp "$FAKE/then" "$FAKE/releases"; fi
   [ ! -e "$FAKE/fails" ]
   exit
 fi
@@ -574,8 +575,11 @@ func TestOnlyIfMainIsGreen(t *testing.T) {
 			t.Errorf("%s: got %q, %v", x.what, got, err)
 		}
 	}
-	if got, _, err := script(t, "look", "Is main green", nil, "GITHUB_EVENT_NAME=schedule"); err == nil || got != "" {
-		t.Errorf("no answer of GitHub: got %q, %v", got, err)
+	// No answer to one of the questions is not "no draft yet".
+	for _, answers := range []map[string]string{nil, {builds: green}, {builds: green, runs: two, "actions-runs-7-jobs": skipped}} {
+		if got, _, err := script(t, "look", "Is main green", answers, "GITHUB_EVENT_NAME=schedule", "NO=502"); err == nil || got != "" {
+			t.Errorf("no answer of GitHub, but to %d questions: got %q, %v", len(answers), got, err)
+		}
 	}
 }
 
@@ -583,11 +587,15 @@ func TestOnlyAnEarlierDraftIsReplaced(t *testing.T) {
 	const bot, person = `"author": {"login": "github-actions[bot]"}`, `"author": {"login": "example"}`
 	all := `[{"id": 1, "draft": true, "tag_name": "2026.12.27", ` + bot + `}, {"id": 2, "draft": false, "tag_name": "2026.12.26", ` + bot + `},
 		{"id": 3, "draft": true, "tag_name": "2026.12.25", ` + person + `}, {"id": 4, "draft": true, "tag_name": "mine", ` + bot + `},
-		{"id": 5, "draft": true, "tag_name": "2026.12.28.2", ` + bot + `}, {"id": 6, "draft": true, "tag_name": "2026.12.24", ` + bot + `}]`
-	// The last one became a release between the two looks, and is gone from the drafts.
-	answers := map[string]string{"releases": all, "releases-6": `{"draft": false}`}
+		{"id": 5, "draft": true, "tag_name": "2026.12.28.2", ` + bot + `}, {"id": 6, "draft": true, "tag_name": "2026.12.24", ` + bot + `},
+		{"id": 7, "draft": true, "tag_name": "2026.12.23", ` + bot + `}, {"id": 8, "draft": true, "tag_name": "2026.12.22", ` + bot + `}]`
+	const files, signed = `"assets": [{"name": "workmate.exe"}, {"name": "release.json"}]`, `"assets": [{"name": "workmate.exe"}, {"name": "release.signed"}]`
+	// Of the last three, one became a release between the two looks, one was signed, and
+	// one is both. None of them may go.
+	answers := map[string]string{"releases": all, "releases-6": `{"draft": false, ` + files + `}`,
+		"releases-7": `{"draft": true, ` + signed + `}`, "releases-8": `{"draft": false, ` + signed + `}`}
 	for _, id := range []string{"1", "2", "3", "4", "5"} { // also those that it may not even look at
-		answers["releases-"+id] = `{"draft": true}`
+		answers["releases-"+id] = `{"draft": true, ` + files + `}`
 	}
 	const step = "Replace the draft"
 	create := "release create 2026.12.28 files/one --repo example/workmate --draft --target " + commit + " --title 2026.12.28 --notes-file start/notes.md\n"
@@ -606,5 +614,11 @@ func TestOnlyAnEarlierDraftIsReplaced(t *testing.T) {
 	answers["fails"] = ""
 	if did, _, err := script(t, "draft", step, answers); err == nil || did != create {
 		t.Errorf("no new draft, so the old one stays: %q, %v", did, err)
+	}
+	// What an upload that broke off leaves is no draft that somebody could sign.
+	answers["then"] = strings.TrimSuffix(all, "]") + `, {"id": 12, "draft": true, "tag_name": "2026.12.28", ` + bot + `}]`
+	answers["releases-12"] = `{"draft": true, "assets": [{"name": "workmate.exe"}]}`
+	if did, _, err := script(t, "draft", step, answers); err == nil || did != create+"DELETE api repos/example/workmate/releases/12\n" {
+		t.Errorf("a half draft: %q, %v", did, err)
 	}
 }
