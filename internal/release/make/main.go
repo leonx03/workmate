@@ -49,6 +49,7 @@ var programs = []struct{ built, name, use, system string }{
 	{"workmate", "workmate-linux.zst", "app", "linux/amd64"},
 	{"workmate-update.exe", "workmate-update-windows.zst", "update", "windows/amd64"},
 	{"workmate-update", "workmate-update-linux.zst", "update", "linux/amd64"},
+	{"workmate-admin.exe", "workmate-admin-windows.zst", "admin", "windows/amd64"},
 	{"workmate-server.tar", "workmate-server.tar.zst", "server", "linux/amd64"},
 }
 
@@ -355,7 +356,7 @@ func list(args []string) error {
 			return fmt.Errorf("%s is empty", p.built)
 		}
 		plain := content(b)
-		if p.use == "app" { // people download it as it is, for their first time
+		if p.use == "app" || p.use == "admin" { // people download it as it is, for their first time
 			first = append(first, release.File{Name: p.built, For: p.use, System: p.system, Content: plain})
 			if err := os.WriteFile(filepath.Join(*dir, p.built), b, 0o755); err != nil {
 				return err

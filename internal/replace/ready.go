@@ -47,9 +47,13 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 			return nil, err
 		}
 	}
-	// The helper beside the new app comes along. The files that a command names, such as a script, may not change either. A
-	// program without a path is not one of those: it is where the system has it.
-	for _, w := range slices.Concat([]string{helperOf(o.fresh)}, o.reach, o.renew, o.back) {
+	// The files that a command names, such as a script, may not change either. A program
+	// without a path is not one of those: it is where the system has it.
+	files := slices.Concat(o.reach, o.renew, o.back)
+	if o.release == "" {
+		files = append(files, helperOf(o.fresh)) // it comes along
+	}
+	for _, w := range files {
 		if !filepath.IsAbs(w) {
 			w = filepath.Join(x.Dir, w)
 		}

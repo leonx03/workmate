@@ -35,10 +35,20 @@ func (r *runner) layHelper() error {
 	}
 	r.st.Helper = sum
 	// Windows will ask a person to trust it, so it has to be what a person put ready.
-	if r.o.offer != nil && !slices.ContainsFunc(r.o.offer.Files, func(f ready.File) bool { return f.Sum == sum }) {
+	if r.o.offer != nil && !r.o.names(sum) {
 		return fmt.Errorf("%s: %w", helperName, ready.ErrChanged)
 	}
 	return nil
+}
+
+// names reports whether what was put ready has this helper: for a release its signed list
+// says so.
+func (o *options) names(sum string) bool {
+	if l := o.offer.List; l != nil {
+		f, err := l.Packed(ready.ForAdmin, ready.System)
+		return err == nil && f.Unpacked.Sum == sum
+	}
+	return slices.ContainsFunc(o.offer.Files, func(f ready.File) bool { return f.Sum == sum })
 }
 
 // putHelper puts it in place, only once the new app works. Then nothing has to go back,

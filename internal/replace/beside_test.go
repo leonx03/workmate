@@ -2,9 +2,13 @@ package replace
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/leonx03/workmate/internal/ready"
 )
 
 func (p *place) helper(app, text string) {
@@ -93,5 +97,67 @@ func TestAHelperThatChangedIsNotPutThere(t *testing.T) {
 		if roleOf(p.app) != "old" {
 			t.Errorf("the app in %s was replaced", filepath.Base(p.app))
 		}
+	}
+}
+
+// A release brings the helper too, and only the one that its signed list names.
+func TestTheHelperOfARelease(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		has    bool
+		tamper func(p *place, x ready.Offer, own string) // own is the helper of the release
+		want   string
+	}{
+		"comes along": {true, nil, "helper 2"},
+		"has none":    {false, nil, "helper 1"},
+		"changed":     {true, func(p *place, x ready.Offer, own string) { os.WriteFile(own, []byte("something else"), 0o700) }, ""},
+		"another one, also in the offer": {true, func(p *place, x ready.Offer, own string) {
+			os.WriteFile(own, []byte("something else"), 0o700)
+			x.Files = append(slices.DeleteFunc(x.Files, func(f ready.File) bool { return f.Path == own }), ready.File{Path: own, Sum: hashOf([]byte("something else"))})
+			x.Write(p.set)
+		}, ""},
+		"one laid beside a release without": {false, func(p *place, x ready.Offer, own string) {
+			os.WriteFile(own, []byte("something else"), 0o700)
+			x.Files = append(slices.DeleteFunc(x.Files, func(f ready.File) bool { return f.Path == own }), ready.File{Path: own, Sum: hashOf([]byte("something else"))})
+			x.Write(p.set)
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newPlace(t, "new")
+			p.open()
+			p.helper(p.app, "helper 1")
+			d := newDraft(t, filepath.Join(p.dir, "a release"), "2026.12.28", dayOf, programOf(t, "new"), programOf(t, "updater"))
+			if c.has {
+				d.adds(ready.ForAdmin, []byte("helper 2"))
+			}
+			p.takes(exitDone, "Workmate 2026.12.28 is ready", d.signs())
+			x := p.offer()
+			own := slices.IndexFunc(x.Files, func(f ready.File) bool { return f.Path == helperOf(x.New.Path) })
+			if c.has != (own >= 0) {
+				t.Fatalf("ready are also %+v", x.Files)
+			}
+			if c.tamper != nil {
+				c.tamper(p, x, helperOf(x.New.Path))
+			}
+			cmd := exec.Command(x.Program.Path, "-go", x.ID, "-settings", p.set, "-apart")
+			cmd.Env = p.env()
+			out, err := cmd.CombinedOutput()
+			if c.want == "" {
+				if err == nil {
+					p.ends(outcomeNothing)
+				}
+				p.helps("helper 1")
+				if roleOf(p.app) != "old" {
+					t.Errorf("the app was replaced: %s", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			p.ends(outcomeNew)
+			p.helps(c.want)
+		})
 	}
 }
