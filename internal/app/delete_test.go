@@ -493,3 +493,71 @@ func TestAFolderMovesWhileGitForgets(t *testing.T) {
 		})
 	}
 }
+
+// Git can be at work on a copy for minutes. Who deletes a folder or puts one back then hears that
+// soon, and nothing changed. Meanwhile a right can still be taken away.
+func TestAFolderDoesNotWaitForGitWithoutEnd(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	group, notes, old := folder(t, home, "group"), folder(t, home, "notes"), folder(t, home, "old")
+	for _, dir := range []string{group, notes, old} {
+		ok(t, a.LinkFolder(dir))
+	}
+	let(t, a, link(group, "me/shop", wire.Yes), wire.Change{Folder: group, What: wire.Direct, To: wire.Yes})
+	let(t, a, all(notes, "o")...)
+	a.getRepos(t.Context())
+	write(t, "here", notes, "a.txt")
+	ok(t, a.DeleteFolder(t.Context(), old, nil))
+	bin := a.DeletedFolders()[0]
+	clone := filepath.Join(group, "shop")
+	asks, goes, slow := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := git.Worktree(t.Context(), clone, filepath.Join(group, git.Dir, "slow"), "workmate/slow", func() git.Known { close(asks); <-goes; return a.copiesOf(clone)() })
+		slow <- err
+	}()
+	<-asks
+	soon := func(what string, f func() error) {
+		t.Helper()
+		was, done := asText(a.Config().Folders, ""), make(chan error, 1)
+		go func() { done <- f() }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "try it again") {
+				t.Errorf("%s: %v", what, err)
+			}
+			if now := asText(a.Config().Folders, ""); now != was || !there(filepath.Join(notes, "a.txt")) || len(a.Config().Deleted) != 1 || there(old) {
+				t.Errorf("%s: something changed:\n%s\nwas\n%s", what, now, was)
+			}
+		case <-time.After(20 * time.Second):
+			t.Errorf("%s waits without an end", what)
+		}
+	}
+	soon("deleting", func() error { return a.DeleteFolder(context.Background(), notes, nil) })
+	soon("putting back", func() error { _, err := a.PutBack(bin.ID); return err })
+	if left, _ := filepath.Glob(filepath.Join(home, git.Dir+"-deleted", "*")); len(left) != 1 {
+		t.Errorf("a place for the folder stays: %q", left)
+	}
+	// One that tries holds the setup for some seconds, and then the right goes.
+	tries, narrows := make(chan error, 1), make(chan error, 1)
+	go func() { tries <- a.DeleteFolder(context.Background(), notes, nil) }()
+	go func() {
+		narrows <- a.ChangeHere(wire.Change{Folder: notes, Account: "o", What: wire.Push, To: wire.No})
+	}()
+	select {
+	case err := <-narrows:
+		ok(t, err)
+	case <-time.After(20 * time.Second):
+		t.Error("a right that is taken away waits without an end")
+	}
+	close(goes)
+	ok(t, <-slow)
+	<-tries
+	if there(notes) {
+		ok(t, a.DeleteFolder(t.Context(), notes, nil))
+	}
+	_, err := a.PutBack(bin.ID)
+	ok(t, err)
+	if there(notes) || !there(old) {
+		t.Error("after it, it is not as usual")
+	}
+}

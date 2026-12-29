@@ -253,7 +253,7 @@ func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known
 			return "", err
 		}
 		// Forget a copy that somebody deleted by hand.
-		if err := prune(ctx, folder, path, known); err != nil {
+		if err := prune(ctx, folder, path, branch, known); err != nil {
 			return "", err
 		}
 		begun, err := has(ctx, folder, "refs/heads/"+branch)
@@ -322,7 +322,7 @@ func Remove(ctx context.Context, folder, path, branch string, known func() Known
 		if err := takeAway(ctx, folder, path); err != nil {
 			return err
 		}
-	} else if err := prune(ctx, folder, path, known); err != nil {
+	} else if err := prune(ctx, folder, path, branch, known); err != nil {
 		return err
 	}
 	if known, err := has(ctx, folder, "refs/heads/"+branch); err != nil || !known {
