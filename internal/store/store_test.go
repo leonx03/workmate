@@ -1861,3 +1861,33 @@ func TestNoWorkInAShutFolder(t *testing.T) {
 		t.Error(left, err)
 	}
 }
+
+// An outside model hears what a question was about when its turn goes on, and a supervisor
+// what was left out. Neither gets the name of a private file or session.
+func TestAStepNamesNothingPrivate(t *testing.T) {
+	const other = "Send a message to the session \"SECRET\""
+	for _, x := range []struct {
+		tool, text, want string
+	}{
+		{wire.PrivateFile, "SECRET.txt", "Private file: a file from a private session"},
+		{wire.PrivateFile, wire.PrivateText("one"), "Private file: a file from a private session, private-one"},
+		{"Sessions", other, "Sessions: a message to another session, and which one stays private"},
+		{"Sessions", "Send a message to the session named \"the shop\"", "Sessions: Send a message to the session named \"the shop\""},
+	} {
+		ask := wire.Event{Kind: wire.Ask, ID: "q", Tool: x.tool, Text: x.text, Detail: "file: SECRET.txt"}
+		s := open(t, t.TempDir())
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a"}, "one", "me")
+		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, ask, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+		s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
+		if got, err := s.GoOnParked(id); err != nil || len(got) != 1 || !strings.Contains(got[0].Text, "\n- "+x.want) || strings.Contains(got[0].Text, "SECRET") {
+			t.Errorf("%s, a turn that goes on: %+v %v", x.want, got, err)
+		}
+		_, id, s = parked(t, "", ask, wire.Event{Kind: wire.Answer, ID: "q", Nobody: true})
+		if got, _ := s.LeftOut(id, 0); len(got) != 1 || got[0].Step != x.want {
+			t.Errorf("%s, left out: %+v", x.want, got)
+		}
+	}
+	if got := stepOf(wire.Event{Tool: "Sessions", Text: other}, true); !strings.Contains(got, "SECRET") {
+		t.Errorf("an own model: %q", got)
+	}
+}

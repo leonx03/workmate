@@ -792,7 +792,7 @@ Each folder where sessions work has a place for loose files, for you and for tho
 - A session shares a copy of a file it can read, and takes a copy of a shared one. What it gets from another computer arrives there too.
 - It reaches the shared files of its own folder and of the folders in it, where its model may work without a question. It does not see those of the folder around it or beside it. The server checks that.
 - It can replace only a file that it made itself. Deleting is for people, on a device that may approve.
-- A file from a private session goes to an outside model only after a yes.
+- A file from a private session goes to an outside model only after a yes. Its name stays private too: a session with an outside model gets a made-up one in the list, in the question that it can look back at, and for its copy. You see the real name everywhere, also in the question. Who may read that session gets the real name.
 - You find them under **Settings, Shared files**, and can add some there. What a session shares also shows in its conversation.
 - At most 100 MB for one file and 10 GB together.
 
@@ -1083,7 +1083,7 @@ For an own model, Claude Code gives all its tools from the start. Otherwise it l
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
-**Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. Still to do: a separate store for private sessions, which other models cannot read.
+**Private.** A session with an own model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. Still to do: a separate store for private sessions, which other models cannot read.
 
 **Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
 
@@ -1244,7 +1244,7 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 
 - It says of each step who it is from. Only what you wrote stands there as yours. What comes from a session or from Workmate has a sign before each line, so it cannot pass for a message of yours. A question that nobody answered is not told as a no.
 - A message that its agent may not have yet says so, because it still comes by itself. Else it would be done twice.
-- An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge.
+- An outside model gets no title of a private session, and no report from the time that the coordinator had an own model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge. Of a question about a message to another session it hears no name of a private one, whenever that was asked, also when a turn goes on and in a report.
 
 No other session has this: not a lead, and nobody reads the conversation of another one this way.
 
@@ -1451,7 +1451,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 39.7 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.9 MB | 40 MB |
+| App on Windows | 32.8 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 25.9 MB on Windows and 25.5 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -1464,6 +1464,8 @@ Agents come on top, see [Memory](#memory). The server gets at most 256 MB from D
 The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
 `check/build.sh` also packs the page in the app, which saves 0.4 MB. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.
+
+On Windows that script also leaves out one lookup of Wails, which saves 6.9 MB. Wails asks by reflection for the methods of each service that an app hands it. Workmate hands it none, but because of that one lookup the linker keeps every exported method of every type in the app. The script builds with the files of Wails as they are, but for that line; nothing of it is unpacked or slower at the start. Whoever hands Wails a service gets an error at the start of the app, and has to take `drop_methods` out of the script. The script stops if Wails changed that line, or if something else in the app looks up methods like this. On Linux it saves nothing, as the library for D-Bus has the same lookup.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |

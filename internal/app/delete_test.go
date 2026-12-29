@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -9,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
@@ -375,5 +379,117 @@ func TestTheWindowDeletesAFolder(t *testing.T) {
 	call("DELETE", "/app/deleted/"+list[0].ID, "")
 	if call("GET", "/app/deleted", "") != "[]\n" {
 		t.Error("it is still listed")
+	}
+}
+
+// Git is asked in steps where the copies are and to forget those that are gone. A person can
+// delete a folder or put it back just between those. Here that begins each time right after the
+// answer, and git goes on once the folder went, or has to wait.
+func TestAFolderMovesWhileGitForgets(t *testing.T) {
+	const branch = "workmate/deep-one"
+	for _, c := range []struct {
+		name string
+		back bool // the folder is put back then, and else it is deleted
+		do   func(ctx context.Context, clone, dir, gone string, known func() git.Known) error
+	}{
+		{"deleted, and another session gets a copy", false, func(ctx context.Context, clone, dir, gone string, known func() git.Known) error {
+			_, err := git.Worktree(ctx, clone, filepath.Join(filepath.Dir(clone), git.Dir, "next", filepath.Base(clone)), "workmate/next", known)
+			return err
+		}},
+		{"deleted, and the copy of another session goes", false, func(ctx context.Context, clone, dir, gone string, known func() git.Known) error {
+			return git.Remove(ctx, clone, gone, "workmate/gone-one", known)
+		}},
+		{"put back, and its session wants its copy", true, func(ctx context.Context, clone, dir, gone string, known func() git.Known) error {
+			if _, err := git.Worktree(ctx, clone, dir, branch, known); err == nil {
+				return errors.New("it got a new copy")
+			}
+			return nil
+		}},
+		{"put back, and its session goes", true, func(ctx context.Context, clone, dir, gone string, known func() git.Known) error {
+			if err := git.Remove(ctx, clone, dir, branch, known); err == nil {
+				return errors.New("the copy is removed")
+			}
+			return nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, home := newApp(t)
+			repos := []string{"me/shop", "me/site"} // both have a copy in the folder
+			withGitHub(t, a, home, repos...)
+			group := folder(t, home, "group")
+			deep := folder(t, group, "deep")
+			ok(t, a.LinkFolder(group))
+			let(t, a, link(group, repos[0], wire.Yes), link(group, repos[1], wire.Yes), wire.Change{Folder: group, What: wire.Direct, To: wire.Yes})
+			a.getRepos(t.Context())
+			place := func(session, folder string) string {
+				t.Helper()
+				a.works.change(session, func(w *work) { w.Folder, w.Account, w.Place = folder, "o", wire.Direct })
+				dir, err := a.place(t.Context(), wire.Command{Session: session, Folder: folder, Account: "o", Place: wire.Direct})
+				ok(t, err)
+				return dir
+			}
+			top, gone := place("deep-one1", deep), place("gone-one1", group)
+			ok(t, os.RemoveAll(gone)) // by hand
+			holds := func(dir string) string {
+				t.Helper()
+				out := gitIn(t, dir, "log", "--format=%H %s") + "\n" + gitIn(t, dir, "status", "--porcelain", "--branch") + "\n" + gitIn(t, dir, "ls-files", "--stage")
+				for _, name := range []string{"is.txt", "commit.txt", "staged.txt", "new.txt"} {
+					b, err := os.ReadFile(filepath.Join(dir, name))
+					ok(t, err)
+					out += "\n" + name + ": " + string(b)
+				}
+				return out
+			}
+			was := map[string]string{}
+			for _, name := range []string{"shop", "site"} {
+				dir := filepath.Join(top, name)
+				write(t, "in a commit", dir, "commit.txt")
+				gitIn(t, dir, "add", ".")
+				gitIn(t, dir, "commit", "-q", "-m", "only here")
+				write(t, "staged", dir, "staged.txt")
+				gitIn(t, dir, "add", ".")
+				write(t, "changed", dir, "is.txt")
+				write(t, "new", dir, "new.txt")
+				was[dir] = holds(dir)
+			}
+			putBack := func() error { _, err := a.PutBack(a.DeletedFolders()[0].ID); return err }
+			moves := func() error { return a.DeleteFolder(context.Background(), deep, nil) } // the test can end first
+			for _, name := range []string{"shop", "site"} {
+				if c.back {
+					ok(t, a.DeleteFolder(t.Context(), deep, nil))
+					moves = putBack
+				}
+				clone, done := filepath.Join(group, name), make(chan error, 1)
+				var once sync.Once
+				known := func() git.Known {
+					out := a.copiesOf(clone)()
+					once.Do(func() {
+						go func() { done <- moves() }()
+						for until := time.Now().Add(time.Second); there(deep) != c.back && time.Now().Before(until); {
+							time.Sleep(5 * time.Millisecond)
+						}
+					})
+					return out
+				}
+				if err := c.do(t.Context(), clone, filepath.Join(top, name), filepath.Join(gone, name), known); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+				select {
+				case err := <-done:
+					ok(t, err)
+				case <-time.After(30 * time.Second):
+					t.Fatal("the folder never moves")
+				}
+				if !c.back {
+					place("other-"+name, group) // one more that lets git clean up
+					ok(t, putBack())
+				}
+			}
+			for dir, was := range was {
+				if now := holds(dir); now != was {
+					t.Errorf("%s holds\n%s\nand it was\n%s", filepath.Base(dir), now, was)
+				}
+			}
+		})
 	}
 }

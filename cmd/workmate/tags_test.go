@@ -20,10 +20,10 @@ import (
 func TestOneListOfTags(t *testing.T) {
 	const use, server = `$(cat cmd/workmate/tags)"`, `WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh`
 	app := regexp.MustCompile("(?m)(CGO_ENABLED=0;? )?go build ([^`\n]*) \\./cmd/workmate(?:$|[\\s`])")
-	// Where it goes, the name of a release and the packed page, which an ordinary build does
-	// not have.
-	const packs = ` -overlay "$page/overlay.json"`
-	out := regexp.MustCompile(` -o \S+|\$name|` + regexp.QuoteMeta(packs))
+	// Where it goes, the name of a release, the packed page and, on Windows, Wails without its
+	// lookup of methods. An ordinary build does not have these.
+	const packs, drops = ` -overlay "$page/overlay.json"`, ` -modfile "$page/go.mod"`
+	out := regexp.MustCompile(` -o \S+|\$name|` + regexp.QuoteMeta(packs) + `|` + regexp.QuoteMeta(drops))
 	const script = "check/build.sh"
 	builds, without := map[string][]string{}, 0
 	for _, name := range []string{".github/workflows/build.yml", ".github/workflows/release.yml", script, "README.md"} {
@@ -37,6 +37,9 @@ func TestOneListOfTags(t *testing.T) {
 			}
 			if name == script && !strings.Contains(" "+m[2], packs) {
 				t.Errorf("%s builds an app without the packed page: %s", name, m[0])
+			}
+			if name == script && strings.Contains(m[2], "windowsgui") != strings.Contains(" "+m[2], drops) {
+				t.Errorf("%s has to leave out the lookup of methods on Windows, and only there: %s", name, m[0])
 			}
 			builds[name] = append(builds[name], fmt.Sprintf("without C: %v, %s", m[1] != "", out.ReplaceAllString(" "+m[2], "")))
 		}

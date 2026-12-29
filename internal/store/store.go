@@ -425,7 +425,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.pending = append(s.pending, ev)
 			}
 			if ev.Nobody && !ev.OK {
-				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask), Seq: ev.Seq, At: ev.At, asked: ask.Seq, same: sameStep(ask)})
+				s.left = append(s.left, LeftOut{Own: s.sum.Own, ID: ev.ID, Step: stepOf(ask, s.sum.Own), Seq: ev.Seq, At: ev.At, asked: ask.Seq, same: sameStep(ask)})
 			} else if !ev.Unanswered() {
 				s.anew = ev.Seq
 			}
