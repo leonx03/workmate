@@ -275,6 +275,18 @@ func (d *desktops) list() map[string]wire.Desktop {
 	return out
 }
 
+// usedOn reports whether a session uses the desktop of a computer now.
+func (d *desktops) usedOn(computer string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, x := range d.all {
+		if x.by.id == computer && slices.Contains(using, x.State) {
+			return true
+		}
+	}
+	return false
+}
+
 // waits gives the desktops that wait for a person.
 func (d *desktops) waits() map[string]waited {
 	d.mu.Lock()

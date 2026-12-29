@@ -97,3 +97,39 @@ func TestWhoLetsAPrivateSessionGoOutside(t *testing.T) {
 		}
 	}
 }
+
+// The window is on the desktop that a session uses, so the server takes no such yes from it
+// then, whatever its app says. Another device still gives it.
+func TestTheServerTakesNoYesFromADesktopInUse(t *testing.T) {
+	n, pc := supervisorNet(t)
+	other := n.begin(pc, "/w/a", "c", "big", "")
+	id := n.begin(pc, "/w/a", "o", "qwen", "")
+	n.finish(id, "done")
+	desk := func(state string) {
+		if code := n.do("pc", "key", "POST", "/api/app/sessions/"+other+"/desk", wire.Desktop{State: state}); code != http.StatusOK {
+			t.Fatal(state, code)
+		}
+	}
+	say := func(peer, key, account, model string) int {
+		return n.do(peer, key, "POST", "/api/sessions/"+id+"/messages", map[string]any{"text": "go on", "account": account, "model": model, "share": true})
+	}
+	for _, state := range using {
+		desk(state)
+		if code := say("pc", "key", "c", "big"); code != http.StatusForbidden || !n.session(id).Own {
+			t.Errorf("%s: %d %+v", state, code, n.session(id))
+		}
+	}
+	if code := say("pc", "key", "o", "qwen"); code != http.StatusNoContent {
+		t.Errorf("with its own model: %d", code)
+	}
+	n.finish(id, "done")
+	if code := say("phone", "", "c", "big"); code != http.StatusNoContent || n.session(id).Own {
+		t.Errorf("a phone: %d", code)
+	}
+	id = n.begin(pc, "/w/a", "o", "qwen", "")
+	n.finish(id, "done")
+	desk(wire.DeskOver)
+	if code := say("pc", "key", "c", "big"); code != http.StatusNoContent || n.session(id).Own {
+		t.Errorf("once it is over: %d", code)
+	}
+}
