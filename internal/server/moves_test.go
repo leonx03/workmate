@@ -996,6 +996,33 @@ func TestWhoLosesWhatGoesAlong(t *testing.T) {
 	}
 }
 
+// A person also sees what counts for the folder once it has its new name.
+func TestWhatIsUnderTheNewName(t *testing.T) {
+	m := newMoving(t)
+	m.write(200, wire.Note{Kind: wire.Skill, Folder: "w/store", Name: "pack", About: "how", Text: "with care"})
+	m.write(200, wire.Note{Kind: wire.MemoryNote, Folder: "w/store/deep", Name: "size", About: "the size", Text: "small"})
+	m.share(wire.File{Folder: "w/store", Name: "d.txt"})
+	if err := m.srv.devices.linked(m.laptop, []string{`D:\W`, `D:\W\Store`}); err != nil {
+		t.Fatal(err)
+	}
+	x := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: shopNow})
+	if want := (wire.Along{Skills: 1, Memory: 1, Files: 1}); x.Joins != want {
+		t.Errorf("%+v", x.Joins)
+	}
+	if want := []wire.HasToo{{Computer: m.laptop, Path: `D:\W\Store`, Sure: true, Off: true}, {Computer: m.old, Path: shopNow, Off: true}}; !sameOthers(x.JoinedBy, want) {
+		t.Errorf("%+v", x.JoinedBy)
+	}
+	if want := (wire.Along{Instructions: 1, Skills: 1, Memory: 1, Files: 2, Starts: 1}); x.Along != want {
+		t.Errorf("%+v", x.Along)
+	}
+	if want := []wire.HasToo{{Computer: m.laptop, Path: `D:\W\shop`, Off: true}, {Computer: m.old, Path: shop, Off: true}}; !sameOthers(x.Others, want) {
+		t.Errorf("%+v", x.Others)
+	}
+	if x := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: "/w/free"}); x.Joins != (wire.Along{}) || len(x.JoinedBy) != 2 {
+		t.Errorf("%+v", x) // whoever has the folder around it can have that one too
+	}
+}
+
 // The state has the last ones, and those that are held go by no number.
 func TestTheLastMoves(t *testing.T) {
 	m, err := openMoves(filepath.Join(t.TempDir(), "moves.json"))

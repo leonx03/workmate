@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -106,9 +107,14 @@ func Snapshot(ctx context.Context, folder, to string, skip func(path string) boo
 }
 
 func ignoredOf(ctx context.Context, folder string, at []string, list []byte) (map[string]bool, error) {
+	return askIgnored(ctx, folder, at, list, "--no-index")
+}
+
+func askIgnored(ctx context.Context, folder string, at []string, list []byte, more ...string) (map[string]bool, error) {
 	out := map[string]bool{}
 	var b bytes.Buffer
-	err := feedWith(ctx, nil, folder, bytes.NewReader(list), &b, append(at, "check-ignore", "--no-index", "--stdin", "-z")...)
+	args := append(append(slices.Clone(at), "check-ignore", "--stdin", "-z"), more...)
+	err := feedWith(ctx, nil, folder, bytes.NewReader(list), &b, args...)
 	for _, f := range strings.Split(b.String(), "\x00") {
 		out[f] = true
 	}

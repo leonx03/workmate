@@ -1697,6 +1697,11 @@ type Moving struct {
 	Done  bool    `json:"done,omitempty"`  // it happened, now or before
 	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
 	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
+
+	// Of a look: what there is already under the new name, and who has that name. All of it
+	// counts here too after that.
+	Joins    Along    `json:"joins,omitzero"`
+	JoinedBy []HasToo `json:"joinedBy,omitempty"`
 }
 
 // NoteFile is a text file beside a skill.
