@@ -121,6 +121,7 @@ type App struct {
 	packs   sync.Map   // the sessions that count as summarised, while nobody knows whether that works
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
+	choice  []wire.Cut // of a choice of models from elsewhere, as long as not all of it came; only for who reads the connection
 	telling sync.Mutex // held while the server hears of folders or accounts
 	missing missing
 	fars    fars
@@ -559,6 +560,7 @@ func (a *App) connect(life, ctx context.Context) error {
 			a.ping(ctx)
 		}
 	}()
+	a.choice = nil // the server tells all of that one again
 	lines := bufio.NewReaderSize(on, 64<<10)
 	for {
 		line, err := lines.ReadBytes('\n')
