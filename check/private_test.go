@@ -133,6 +133,24 @@ func (a *alone) says(text string) string {
 	return out
 }
 
+// events starts to write down all that Docker notes of itself. What it gives ends that and hands
+// it over.
+func (r *room) events() func() string {
+	var all bytes.Buffer
+	c := exec.Command("docker", "events", "--since", fmt.Sprint(time.Now().Unix()), "--format", "{{json .}}")
+	c.Stdout = &all
+	if err := c.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	end := sync.OnceFunc(func() { c.Process.Kill(); c.Wait() })
+	r.t.Cleanup(end)
+	return func() string {
+		time.Sleep(2 * time.Second) // it writes each one a moment later
+		end()
+		return all.String()
+	}
+}
+
 // tick switches a local model on or off for private work, as a person does at the window, who
 // first looks what it is.
 func (r *room) tick(model string, on bool) bool {
@@ -169,6 +187,7 @@ const (
 	inFile = "quince-in-the-file"
 	inName = "quince-in-the-name"
 	inTalk = "quince-in-the-talk"
+	inPath = "quince-in-the-path" // of a file that the agent makes
 )
 
 // strictly asks at the gate with the secret of the agent itself, as somebody who has got hold
@@ -211,6 +230,7 @@ func TestPrivateThread(t *testing.T) {
 	model := &asked{cut: make(chan struct{}, 9), hung: make(chan struct{}, 9)}
 	r := newRoom(t, model.before(t))
 	home := filepath.Dir(filepath.Dir(r.folder))
+	noted, start := r.events(), time.Now().Unix()
 	r.set("own", wire.Net, wire.Yes) // for ordinary sessions, and so not for these
 
 	tick := func(on bool) func() bool { return func() bool { return r.tick("own-model", on) } }
@@ -285,6 +305,9 @@ func TestPrivateThread(t *testing.T) {
 	}
 	if out := a.says("read: " + box.Files + "/1/" + inName + ".txt"); !strings.Contains(out, inFile) {
 		t.Errorf("the agent reads %q", out)
+	}
+	if out := a.says("write: /work/thread/" + inPath + ".txt"); strings.Contains(out, "did not run") || !strings.Contains(a.says("run: ls /work/thread"), inPath) {
+		t.Errorf("the agent cannot write in its own folder: %s", out)
 	}
 	t.Log("✓ a private thread answers, and has the file that a person chose")
 
@@ -471,5 +494,24 @@ func TestPrivateThread(t *testing.T) {
 	if now := there(); strings.Contains(now, id.String()) {
 		t.Errorf("after deleting there is %s", now)
 	}
-	t.Log("✓ after deleting nothing of it is left")
+	nothing("after deleting")
+	left := r.docker("ps", "--all", "--no-trunc") + r.docker("volume", "ls")
+	if out, err := exec.Command("ps", "-eww", "-o", "args").Output(); err == nil {
+		left += string(out)
+	}
+	if strings.Contains(left, "quince") {
+		t.Errorf("after deleting shows %s", left)
+	}
+	// What Docker still tells of the time before, and all that it told meanwhile, as it only
+	// keeps the last ones.
+	all := noted() + r.docker("events", "--since", fmt.Sprint(start), "--until", fmt.Sprint(time.Now().Unix()+1), "--format", "{{json .}}")
+	if !strings.Contains(all, "exec_create") || !strings.Contains(all, name) {
+		t.Errorf("Docker told nothing, so this tests nothing: %.2000s", all)
+	}
+	for line := range strings.Lines(all) {
+		if strings.Contains(line, "quince") {
+			t.Errorf("Docker noted %.1000s", line)
+		}
+	}
+	t.Log("✓ after deleting nothing of it is left, also not in what Docker noted")
 }
