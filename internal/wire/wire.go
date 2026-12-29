@@ -1882,6 +1882,12 @@ type KeyChange struct {
 	// of that computer takes.
 	Needs   []string `json:"needs,omitempty"`
 	Problem string   `json:"problem,omitempty"` // why the last word of a person was not done
+	// May is what that yes can take too, and what can stay empty: NeedsManager. Without it
+	// clearing up can come to where it needs it, and then it asks once more.
+	May []string `json:"may,omitempty"`
+	// Unread says that the app could not read what it kept of this one, or of all of them, and
+	// what a person has to look at now. Of all of them there is no End.
+	Unread string `json:"unread,omitempty"`
 
 	End  laid.End `json:"end,omitempty"`
 	Says string   `json:"says,omitempty"` // End in words
@@ -1937,6 +1943,7 @@ type KeyState struct {
 	Vaults   []KeyVault   `json:"vaults"`
 	Services []KeyService `json:"services"`
 	Problem  string       `json:"problem,omitempty"` // why the last start of a person, that no thread asked for, did not begin
+	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, and goes on trying
 }
 
 type KeyVault struct {

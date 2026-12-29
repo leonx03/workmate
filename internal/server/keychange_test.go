@@ -289,7 +289,8 @@ func TestWhatAThreadHearsOfAKeyChange(t *testing.T) {
 	tell(400, wire.KeyTell{N: 1, Ask: laid.NoVault}) // only for a person
 	tell(400, wire.KeyTell{N: 1, Ask: 99})
 	tell(400, wire.KeyTell{End: 99})
-	tell(410, wire.KeyTell{N: 2, Ask: laid.WhichKey})
+	tell(410, wire.KeyTell{N: 0, Ask: laid.WhichKey})
+	tell(410, wire.KeyTell{N: 1 << 40, Ask: laid.WhichKey})
 	tell(204, wire.KeyTell{N: 1, Ask: laid.WhichKey})
 	if s := heard(); !strings.Contains(s, laid.WhichKey.String()) {
 		t.Errorf("%q", s)
@@ -321,5 +322,52 @@ func TestWhatAThreadCanAsk(t *testing.T) {
 	plain := k.begin(k.pc, "/w", "c", "big", "")
 	if _, err := k.ask(wire.SupervisorAsk{Session: plain, Do: wire.AskKey, Text: "a key"}); err == "" {
 		t.Error("a session that leads no others asked for one")
+	}
+}
+
+// A server that started again after the first question takes the second one, and still no third.
+func TestTheSecondQuestionAfterAStart(t *testing.T) {
+	k := newKeyNet(t, true)
+	k.finish(k.boss, "I wait")
+	for _, x := range []struct {
+		n    int
+		code int
+	}{{2, 204}, {2, 204}, {1, 410}, {3, 410}} {
+		was := k.session(k.boss).Last
+		if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", wire.KeyTell{ID: "one", Session: k.boss, N: x.n, Ask: laid.NewKeyFails}); code != x.code {
+			t.Errorf("number %d: %d %s", x.n, code, text)
+		}
+		if x.code != 204 && k.session(k.boss).Last != was {
+			t.Errorf("number %d was refused, and the thread has it", x.n)
+		}
+	}
+	heard := 0
+	evs, _ := k.srv.store.Events(k.boss, 0, 0, 2000)
+	for _, ev := range evs {
+		heard += strings.Count(ev.Text, laid.NewKeyFails.String())
+	}
+	if heard != 1 {
+		t.Errorf("it heard the question %d times", heard)
+	}
+}
+
+// Without a person sessions do not keep each other going, but the end of a key change is not lost
+// by that: the app tries it again, and it comes once a person wrote something.
+func TestAThreadThatIsLongAloneHearsItLater(t *testing.T) {
+	k := newKeyNet(t, true)
+	k.finish(k.boss, "I wait")
+	for range maxAlone {
+		k.srv.store.Append(k.boss, wire.Event{Kind: wire.User, Text: "x", From: "someone", Account: "c", Model: "big"}, wire.Event{Kind: wire.Done})
+	}
+	end := wire.KeyTell{ID: "one", Session: k.boss, End: laid.StillWorks}
+	was := k.session(k.boss).Last
+	if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", end); code != http.StatusConflict || k.session(k.boss).Last != was {
+		t.Errorf("%d %s", code, text)
+	}
+	if code := k.do("phone", "", "POST", "/api/sessions/"+k.boss+"/messages", map[string]string{"id": "by-a-person", "text": "go on"}); code != 204 {
+		t.Fatal(code)
+	}
+	if code, text := k.said("pc", "key", "POST", "/api/app/keychanges/tell", end); code != 204 {
+		t.Errorf("after a person wrote: %d %s", code, text)
 	}
 }

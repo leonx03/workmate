@@ -30,7 +30,7 @@ type keyBook struct {
 // toldKey is what a thread heard of one, so that it never gets more than was laid down.
 type toldKey struct {
 	began, over bool
-	asks        []laid.Ask
+	asks        []laid.Ask // by number. A server that started again has 0 for one before it
 }
 
 var (
@@ -264,15 +264,22 @@ func keyText(q wire.KeyTell) string {
 	return ""
 }
 
+const mostKept = 9 // more than there are ever asked
+
 // may says whether a thread may still hear this, and whether it did already. The caller
 // holds the lock.
 func (x *toldKey) may(q wire.KeyTell) (may, did bool) {
 	switch {
 	case q.Ask != 0:
-		if q.N >= 1 && q.N <= len(x.asks) {
+		if q.N < 1 {
+			return false, false
+		}
+		if q.N <= len(x.asks) {
 			return false, x.asks[q.N-1] == q.Ask
 		}
-		return !x.over && q.N == len(x.asks)+1 && laid.MayAsk(x.asks, q.Ask) == nil, false
+		// The app counts them, also those that a person answered before they came here. So each
+		// one before this number counts as asked.
+		return !x.over && laid.MayAsk(make([]laid.Ask, min(q.N-1, mostKept)), q.Ask) == nil, false
 	case q.End == laid.AtWork:
 		return !x.over && !x.began, x.began
 	}
@@ -296,8 +303,12 @@ func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
 	defer s.reports.Unlock()
 	defer s.pushHeard()
 	me, err := s.store.Session(q.Session)
-	if err != nil || me.Computer != c.id || me.Role == "" || me.Archived || me.Halter == wire.Coordinator || me.Alone >= maxAlone {
+	if err != nil || me.Computer != c.id || me.Role == "" || me.Archived || me.Halter == wire.Coordinator {
 		never()
+		return
+	}
+	if me.Alone >= maxAlone { // it hears it once a person wrote something there
+		http.Error(w, "this session does not hear it before the user writes in it", http.StatusConflict)
 		return
 	}
 	s.keys.mu.Lock()
@@ -333,7 +344,7 @@ func (s *Server) tellKey(w http.ResponseWriter, r *http.Request, c caller) {
 	s.keys.mu.Lock() // reports was held, so nothing came in between
 	switch {
 	case q.Ask != 0:
-		x.asks = append(x.asks, q.Ask)
+		x.asks = append(append(x.asks, make([]laid.Ask, q.N-1-len(x.asks))...), q.Ask)
 	case q.End == laid.AtWork:
 		x.began = true
 	default:

@@ -783,6 +783,8 @@ If the vault does not answer within the time of a step, that counts as "not sure
 
 **One keeper at a time.** The app writes down which keeper it started, in `keepers.json` and not with the vault, before that one gets its task. As long as it runs, no other is started for whatever vault or key, also not by the next app, or after the vault was removed and added again. A keeper that has the only copy of a new key does not end by itself. If it can never finish, a person can end it in the window, and first reads what is lost with it.
 
+If `keepers.json` is there and cannot be read, the app looks which programs run from the folder of the keeper. Each of those counts as one that may have the only copy of a new key: no other keeper starts, nobody works directly beside it, and a person can end it. As long as the app cannot look, it is the same as if one runs.
+
 **After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left, once the keeper of the last one ended.
 
 **A new version of the keeper** comes with a version of Workmate: the owner releases it, and then its version, sizes and hashes go in `internal/app/vault.go`. An app never takes another one by itself.
@@ -802,7 +804,11 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 | `alone` | The app started again, and a keeper of before is still busy. Agents that work directly there wait for it | `drop`, which ends it |
 | `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless something has to be typed: then it waits, and `needs` says what | `clear`, `leave` |
 | `revokes` | The new key is ready and both work. This waits for days if need be | `revoke` with the old key exactly as it was shown, or `keep` |
-| `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps the last 200 | `forget` |
+| `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps 200. The first to go are those that did not start, because a session can make those by itself. One that says that something may be left goes only by a person | `forget` |
+
+**At step 8** only a refusal of the service means that the new key does not work. If the service is busy or away, the end says that it could not be seen, and the question about revoking stays.
+
+**How many can wait for a yes:** 5 of the sessions in one folder, and 20 on a computer.
 
 **Who gets what.** Nobody gets a key.
 
@@ -817,7 +823,7 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 
 **What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it.
 
-**What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it.
+**What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it. `needs` says what the next yes needs. `may` says what it can take too: at clearing up that is the key that may make keys, if it was typed, because it is needed only if the new key has to go.
 
 **Where agents may work directly** no keeper starts without the password, and no agent works directly as long as one lives. One yes can take two keepers, the first to clear up and the next to do the task, and the password that came with it counts for both.
 
@@ -825,7 +831,15 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 - **A keeper with the only copy stays, and agents wait as long as it does.** A person sees that in `shuts`, with `holds` and `alone`, and can act: try again, or end it after reading what is lost.
 - **What the app has:** it forgets the sign-in and what was typed when the last keeper of that yes has them. The keeper holds on to the key that may make keys, because without it the new key cannot be revoked if it has to go.
 
-**After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It starts like any other: where agents may work directly, not by itself but after the password. It never revokes the old key: that takes a new yes. An update waits as long as a keeper is at work.
+**After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It starts like any other: where agents may work directly, not by itself but after the password. It never revokes the old key: that takes a new yes.
+
+**An update** waits as long as a keeper is there, also while that one waits for a person. It holds no agent for that, and says that it waits for a key change, but not how far that is.
+
+**What the thread hears** can come later. If the server cannot give it now, or the session went on for too long without a person, the app tries it again for a day. A question that was sent once keeps its number, so there are never more than two, also if the server started again.
+
+**If the app cannot write its file**, what a keeper said still counts: a person sees that it holds the only copy, and can answer. `late` says that it is not written down, and the app tries that again by itself. A note is written before the keeper does what is in it, or it does not do that, and a word of a person that cannot be written down is refused.
+
+**If the app cannot read its file**, it keeps that beside the new one, under a name with `unreadable`, and a line says so until a person takes it away. If only the locked names of one key change do not open, that one ends as it surely is: a new key that was ready is still called that. `unread` says what a person has to look at.
 
 ## Shared files
 

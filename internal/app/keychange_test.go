@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1164,7 +1165,7 @@ func TestAnUpdateAndAKeyChange(t *testing.T) {
 	k.a.update.reopen()
 	waits := func() (n int) {
 		for _, x := range k.a.waitsFor() {
-			if x.Text == "change a key" && x.Session == "" {
+			if x.Text == keyStepText && x.Session == "" {
 				n++
 			}
 		}
@@ -1522,5 +1523,346 @@ func TestWhatIsLostWithAKeyMadeByHand(t *testing.T) {
 		}
 		k.must(wire.KeyDrop, nil)
 		k.until(wire.KeyOver)
+	}
+}
+
+// fullDisk lets the list of key changes be written or not.
+func (k *keyTest) fullDisk(full bool) {
+	k.a.keys.mu.Lock()
+	defer k.a.keys.mu.Unlock()
+	if k.a.keys.path = filepath.Join(k.a.opt.Dir, keyChangesFile); full {
+		k.a.keys.path = filepath.Join(k.a.opt.Dir, "not-there", keyChangesFile)
+	}
+}
+
+// The file cannot be written while a keeper says something. What it said is so all the same: a
+// person hears that it holds the only copy and can answer, and its end counts.
+func TestAFileThatCannotBeWritten(t *testing.T) {
+	k := newKeyTest(t, false)
+	asks := asksAt(1, laiddown.NoVault, speak.VaultAway)
+	k.plays(plays{speak.Change: {{aboutAt(1), asks, stepAt(5), holding(), stepAt(6), endsAt(laiddown.StillWorks, "", 7)}}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyWaits)
+	if x := k.state(); x.Late != "" {
+		t.Errorf("it says %q", x.Late)
+	}
+	k.fullDisk(true)
+	k.must(wire.KeyAgain, nil)
+	if c := k.until(wire.KeyHolds); c.Loses != keeperLoses || k.state().Late != keyLate {
+		t.Errorf("%+v, %q", c, k.state().Late)
+	}
+	k.must(wire.KeyAgain, nil)
+	k.until(wire.KeyRevokes)
+	if code, text := k.says(wire.KeyKeep, nil); code != http.StatusBadRequest || text != errKeyWrite.Error() || k.now().State != wire.KeyRevokes {
+		t.Errorf("the word of a person that cannot be written down: %d %s, %+v", code, text, k.now())
+	}
+	k.fullDisk(false)
+	eventually(t, "it is written after all", func() bool { return k.state().Late == "" })
+	k.restart()
+	if c := k.now(); c.State != wire.KeyRevokes || c.End != laiddown.StillWorks || c.Old == nil {
+		t.Errorf("after a restart: %+v", c)
+	}
+	k.must(wire.KeyKeep, nil)
+
+	// A note comes before what it is about: without that the keeper stops.
+	at1, _ := laiddown.StoppedAt(1)
+	k.plays(plays{speak.Change: {{asks, aboutAt(1), stepAt(2)}}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyWaits)
+	k.fullDisk(true)
+	k.must(wire.KeyAgain, nil)
+	if c := k.until(wire.KeyOver); c.End != at1 || !strings.Contains(k.said(), "stop") {
+		t.Errorf("%+v\n%s", c, k.said())
+	}
+	k.fullDisk(false)
+}
+
+// A list that cannot be read is no empty list: it is kept, and a line says so until a person
+// takes it away.
+func TestAListThatCannotBeRead(t *testing.T) {
+	k := newKeyTest(t, false)
+	k.plays(plays{speak.Change: {goodChange()}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyRevokes)
+	file := filepath.Join(k.a.opt.Dir, keyChangesFile)
+	broken := `[{"id":"one","sta`
+	k.restart(func() { ok(t, os.WriteFile(file, []byte(broken), 0o600)) })
+	for range 2 { // also after one more start
+		if all := k.state().Changes; len(all) != 1 || all[0].State != wire.KeyOver || !all[0].Left || all[0].Unread != listUnread || all[0].Says != "" {
+			t.Fatalf("the person sees %+v", all)
+		}
+		k.restart()
+	}
+	kept, _ := filepath.Glob(file + ".unreadable-*")
+	if len(kept) != 1 {
+		t.Fatalf("kept are %q", kept)
+	}
+	if b, _ := os.ReadFile(kept[0]); string(b) != broken {
+		t.Errorf("it kept %q", b)
+	}
+	k.must(wire.KeyForget, nil)
+	k.restart()
+	if all := k.state().Changes; len(all) > 0 {
+		t.Errorf("after a person took it away: %+v", all)
+	}
+
+	// As long as it cannot be put aside, nothing is written over it.
+	x := keychanges{path: file, bad: true, life: t.Context()}
+	ok(t, os.Remove(file))
+	ok(t, os.Mkdir(file, 0o700))
+	ok(t, os.WriteFile(filepath.Join(file, "in use"), nil, 0o600))
+	held, err := os.Open(filepath.Join(file, "in use"))
+	ok(t, err)
+	defer held.Close()
+	if err := x.saveLocked(nil); err == nil || !x.bad {
+		t.Errorf("it is written: %v", err)
+	}
+}
+
+// What is locked does not open any more. Then it ends as it surely is, and not as a new key that
+// is not ready.
+func TestNamesThatDoNotOpen(t *testing.T) {
+	k := newKeyTest(t, false)
+	now := time.Now().UnixMilli()
+	at4, _ := laiddown.StoppedAt(4)
+	for _, x := range []struct {
+		what   string
+		c      keyChange
+		end    laiddown.End
+		left   bool
+		unread string
+	}{
+		{"ready, and it waits for revoking", keyChange{State: wire.KeyRevokes, Do: speak.Change, End: laiddown.StillWorks, Seen: true}, laiddown.StillWorks, false, readyUnread},
+		{"the same, with something left", keyChange{State: wire.KeyRevokes, Do: speak.Change, End: laiddown.StillWorks, Seen: true, Left: true}, laiddown.StillWorks, true, leftUnread},
+		{"while it revokes", keyChange{State: wire.KeyAtWork, Do: speak.Revoke, Live: true, End: laiddown.StillWorks, Seen: true}, laiddown.NotChecked, false, readyUnread},
+		{"while it makes one", keyChange{State: wire.KeyAtWork, Do: speak.Change, Live: true}, laiddown.NotReady, true, leftUnread},
+		{"while it clears up", keyChange{State: wire.KeyClears, Do: speak.Mend, End: at4, Seen: true, Left: true}, at4, true, leftUnread},
+		{"nobody said yes yet", keyChange{State: wire.KeyAsked}, laiddown.DidNotStart, false, ""},
+	} {
+		x.c.ID, x.c.N, x.c.At, x.c.Since, x.c.Session, x.c.Locked = "one", 1, now, now, "boss", []byte("not a lock")
+		k.restart(func() {
+			b, err := json.Marshal([]keyChange{x.c})
+			ok(t, err)
+			ok(t, os.WriteFile(filepath.Join(k.a.opt.Dir, keyChangesFile), b, 0o600))
+		})
+		c := k.now()
+		if c.State != wire.KeyOver || c.End != x.end || c.Left != x.left || c.Unread != x.unread {
+			t.Errorf("%s: %+v", x.what, c)
+		}
+		if got := k.hears(); !slices.Equal(got, []string{x.end.String()}) {
+			t.Errorf("%s: the thread hears %q", x.what, got)
+		}
+	}
+}
+
+// Where a password is needed anyway, the window can take the manager key at the first time too.
+func TestClearingUpTakesTheManagerKeyAtOnce(t *testing.T) {
+	k := newKeyTest(t, true)
+	k.plays(plays{speak.Change: {append(goodChange()[:4], act{Crash: true})}, speak.Mend: {{endsAt(laiddown.NotReady, speak.KeyLost, 4)}, {withLeft(endsAt(laiddown.NotReady, speak.NoManager, 4))}}})
+	for _, given := range []bool{true, false} {
+		body := k.starting()
+		body["id"], body["n"], body["manager"] = "", 0, managerKey
+		delete(body, "item")
+		k.must(wire.KeyStart, body)
+		c := k.until(wire.KeyClears)
+		if !slices.Equal(c.Needs, []string{wire.NeedsPassword}) || !slices.Equal(c.May, []string{wire.NeedsManager}) {
+			t.Errorf("it needs %q, and may have %q", c.Needs, c.May)
+		}
+		if yes := map[string]any{"password": vaultWord}; given {
+			yes["manager"] = managerKey
+			k.must(wire.KeyClear, yes)
+			if k.until(wire.KeyOver); !strings.Contains(k.said(), "task mend card=cloudflare item= typed=true") {
+				t.Errorf("the keeper: %s", k.said())
+			}
+		} else {
+			k.must(wire.KeyClear, yes)
+			eventually(t, "then it is needed", func() bool {
+				c := k.now()
+				return slices.Equal(c.Needs, []string{wire.NeedsPassword, wire.NeedsManager}) && len(c.May) == 0
+			})
+		}
+	}
+	k.nowhere()
+}
+
+// An update sees a key change before it holds anybody, and holds nobody for it.
+func TestAnUpdateHoldsNobodyForAKeyChange(t *testing.T) {
+	k := newKeyTest(t, false)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("{}")) }))
+	defer hs.Close()
+	k.a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") })
+	k.a.setLink(Linked)
+	k.a.update.times = quick
+	k.plays(plays{speak.Change: {append(goodChange()[:4], holding(), endsAt(laiddown.StillWorks, "", 7))}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyHolds)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		k.a.update.mu.Lock()
+		end := k.a.update.end
+		k.a.update.mu.Unlock()
+		if end != nil {
+			end()
+		}
+	})
+	k.a.pausing(ctx, wire.Pause{Do: wire.PauseGather, ID: "new"})
+	now := func() wire.Paused { k.a.update.mu.Lock(); defer k.a.update.mu.Unlock(); return *k.a.update.now0() }
+	eventually(t, "the page says what it waits for", func() bool {
+		x := now()
+		return x.Phase == wire.UpdateGathering && len(x.Steps) == 1 && x.Steps[0].Text == keyStepText && x.Steps[0].Session == ""
+	})
+	for range 30 {
+		if x := now(); k.a.update.held() || x.Phase != wire.UpdateGathering || x.Tries > 0 {
+			t.Fatalf("it holds the agents: %+v", x)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	k.must(wire.KeyAgain, nil)
+	k.until(wire.KeyRevokes)
+	eventually(t, "the update goes on", func() bool { return now().Phase == wire.UpdateParked })
+}
+
+// A server that does not know key changes hears of them once for each line, and one that knows
+// them each time that something changed.
+func TestAServerThatDoesNotKnowKeyChanges(t *testing.T) {
+	k := newKeyTest(t, false)
+	var came, code atomic.Int64
+	code.Store(http.StatusNotFound)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/app/keychanges") {
+			came.Add(1)
+		}
+		w.WriteHeader(int(code.Load()))
+	}))
+	defer hs.Close()
+	k.a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") })
+	k.a.setLink(Linked)
+	for line := range int64(2) {
+		eventually(t, "it is told", func() bool { return came.Load() == line+1 })
+		k.asked("the key of the shop")
+		time.Sleep(200 * time.Millisecond)
+		if n := came.Load(); n != line+1 {
+			t.Errorf("line %d: told %d times", line+1, n)
+		}
+		k.a.keys.anew.Store(true) // as at a new line
+	}
+	eventually(t, "it is told", func() bool { return came.Load() == 3 })
+	code.Store(http.StatusNoContent)
+	k.a.keys.anew.Store(true)
+	eventually(t, "now it knows them", func() bool { return came.Load() == 4 })
+	k.asked("another one")
+	eventually(t, "and hears what changed", func() bool { return came.Load() == 5 })
+}
+
+// A question that was sent once keeps its number, also if a person answered it meanwhile. And
+// what the server does not take now is tried again, but not at each look.
+func TestTheNumberOfAQuestion(t *testing.T) {
+	k := newKeyTest(t, false)
+	var mu sync.Mutex
+	var got []wire.KeyTell
+	busy := true
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/app/keychanges/tell" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		var q wire.KeyTell
+		json.NewDecoder(r.Body).Decode(&q)
+		if got = append(got, q); busy && q.Ask != 0 {
+			w.WriteHeader(http.StatusConflict)
+		}
+	}))
+	defer hs.Close()
+	asks := func() (out []wire.KeyTell) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, q := range got {
+			if q.Ask != 0 {
+				out = append(out, q)
+			}
+		}
+		return out
+	}
+	k.a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") })
+	k.a.setLink(Linked)
+	k.plays(plays{speak.Change: {{aboutAt(1), asksAt(2, laiddown.WhichKey, speak.WhichKey, oldKey), stepAt(5), asksAt(6, laiddown.NewKeyFails, speak.NewKeyFails), endsAt(laiddown.StillWorks, "", 7)}}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyWaits)
+	eventually(t, "the first question is sent", func() bool { return len(asks()) > 0 })
+	time.Sleep(200 * time.Millisecond) // twenty looks
+	if n := len(asks()); n > 1 {
+		t.Errorf("it is sent %d times", n)
+	}
+	k.must(wire.KeyPick, map[string]any{"number": oldNumber})
+	eventually(t, "the second question", func() bool { return k.now().Ask == laiddown.NewKeyFails })
+	mu.Lock()
+	busy = false
+	mu.Unlock()
+	eventually(t, "that one is sent", func() bool { all := asks(); return all[len(all)-1].Ask == laiddown.NewKeyFails })
+	for _, q := range asks() {
+		if want := map[laiddown.Ask]int{laiddown.WhichKey: 1, laiddown.NewKeyFails: 2}[q.Ask]; q.N != want {
+			t.Errorf("%+v, and its number should be %d", q, want)
+		}
+	}
+}
+
+// What a session can make without a person pushes out no line of a key change that did begin.
+func TestLinesThatDidNotStartGoFirst(t *testing.T) {
+	k := newKeyTest(t, false)
+	ok(t, k.a.keys.change(func(all []keyChange) ([]keyChange, error) {
+		all = append(all, keyChange{ID: "left", State: wire.KeyOver, End: laiddown.NotReady, Left: true}, keyChange{ID: "old", State: wire.KeyOver, End: laiddown.Revoked})
+		for i := range mostKeyLines + 3 {
+			all = append(all, keyChange{ID: fmt.Sprint(i), State: wire.KeyOver, End: laiddown.DidNotStart})
+		}
+		return all, nil
+	}))
+	if all := k.a.keys.list(); len(all) != mostKeyLines || all[0].ID != "left" || all[1].ID != "old" || all[2].ID != "5" {
+		t.Errorf("%d lines, from %s", len(all), all[0].ID)
+	}
+	ok(t, k.a.keys.change(func(all []keyChange) ([]keyChange, error) {
+		all = all[:2]
+		for i := range mostKeyLines + 3 {
+			all = append(all, keyChange{ID: fmt.Sprint(i), State: wire.KeyOver, End: laiddown.Revoked})
+		}
+		return all, nil
+	}))
+	if all := k.a.keys.list(); len(all) != mostKeyLines || all[0].ID != "left" || all[1].ID == "old" {
+		t.Errorf("%d lines, from %s and %s", len(all), all[0].ID, all[1].ID)
+	}
+}
+
+// The sessions of one folder cannot take all the room to ask.
+func TestRoomToAskForEachFolder(t *testing.T) {
+	k := newKeyTest(t, false)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("{}")) }))
+	defer hs.Close()
+	k.a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") })
+	asks := func(folder string, i int) bool {
+		id := fmt.Sprint(folder, "-", i)
+		k.a.works.change(id, func(w *work) { w.Folder = folder })
+		_, good := k.a.threadKey(id, []byte(`{"do":"ask","text":"the key of the shop"}`))
+		return good
+	}
+	n := 0
+	for f := range mostAllAsks/mostKeyAsks + 1 {
+		for i := range mostKeyAsks + 1 {
+			good := asks(fmt.Sprint("folder-", f), i)
+			if want := i < mostKeyAsks && n < mostAllAsks; good != want {
+				t.Errorf("folder %d, session %d: %v", f, i, good)
+			}
+			if good {
+				n++
+			}
+		}
+	}
+	if n != mostAllAsks {
+		t.Errorf("%d wait", n)
 	}
 }
