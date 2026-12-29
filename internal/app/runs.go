@@ -28,16 +28,21 @@ import (
 // stops, because loading a large model takes minutes.
 type runs struct {
 	busy sync.Mutex // held while one starts or stops
-	mu   sync.Mutex
-	path string
-	all  map[string]proc // by account
-	now  map[string]string
-	bad  map[string]string // why one is not on
+	// using is held for reading from the look whether a model is on until its message is among those
+	// that are made ready. So none is stopped in between for the end of a private thread.
+	using sync.RWMutex
+	mu    sync.Mutex
+	path  string
+	all   map[string]proc // by account
+	now   map[string]string
+	bad   map[string]string // why one is not on
 }
 
 type proc struct {
 	PID  int   `json:"pid"`
 	Born int64 `json:"born"`
+
+	Private bool `json:"private,omitempty"` // a private thread used it, so its end can stop it
 }
 
 func (p proc) alive() bool { return p.PID > 0 && p.Born != 0 && born(p.PID) == p.Born }
@@ -60,11 +65,40 @@ func (r *runs) keep(id string, p proc) error {
 	} else {
 		r.all[id] = p
 	}
+	return r.save()
+}
+
+func (r *runs) save() error {
 	b, err := json.Marshal(r.all)
 	if err != nil {
 		return err
 	}
 	return store.WriteFile(r.path, b)
+}
+
+// private notes that a private thread uses a server that Workmate started, or that it does not go
+// off for that any more. If the disk does not take it, a crash can leave that server on.
+func (r *runs) private(id string, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, there := r.all[id]; there && p.Private != on {
+		p.Private = on
+		r.all[id] = p
+		r.save()
+	}
+}
+
+// privates are the accounts whose server can go off after a private thread.
+func (r *runs) privates() (list []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, p := range r.all {
+		if p.Private {
+			list = append(list, id)
+		}
+	}
+	slices.Sort(list)
+	return list
 }
 
 func (r *runs) get(id string) proc {

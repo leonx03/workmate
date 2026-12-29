@@ -1180,6 +1180,11 @@ func (h *Host) Has(session, account string) bool {
 	return r != nil && r.account.ID == account
 }
 
+// Uses reports whether an agent of this account is there, at work or not.
+func (h *Host) Uses(account string) bool {
+	return slices.ContainsFunc(h.runs(), func(r *run) bool { return r.account.ID == account })
+}
+
 // Leave ends the agent of a session, unless it is at work, and waits until it is
 // gone: until then, what it left running still goes by the rights of the
 // session. It reports whether no agent is left.
