@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +21,8 @@ import (
 type starts struct {
 	path string
 	mu   sync.Mutex
-	all  map[string]wire.Start // by the name of the folder, as in rights.Name
+	all  map[string]wire.Start     // by the name of the folder, as in rights.Name
+	may  func(folder string) error // says why nothing changes in a folder now; nil if there is nobody to ask
 }
 
 const maxStarts = 1000
@@ -83,12 +85,22 @@ var errManyStarts = errors.New("too many folders have a start of their own")
 func (s *starts) set(folder string, to *wire.Start) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.may != nil {
+		if err := s.may(folder); err != nil {
+			return err
+		}
+	}
 	all := maps.Clone(s.all)
 	if to == nil {
 		delete(all, folder)
 	} else if all[folder] = *to; len(all) > maxStarts {
 		return errManyStarts
 	}
+	return s.keep(all)
+}
+
+// keep writes them down. The caller holds the lock.
+func (s *starts) keep(all map[string]wire.Start) error {
 	b, err := json.Marshal(all)
 	if err == nil {
 		err = store.WriteFile(s.path, b)
@@ -97,6 +109,40 @@ func (s *starts) set(folder string, to *wire.Start) error {
 		s.all = all
 	}
 	return err
+}
+
+// clash lists the folders where new sessions begin with something else under the new name
+// than under the old one.
+func (s *starts) clash(from, to string) (out []wire.InWay) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, name := range slices.Sorted(maps.Keys(s.all)) {
+		if rest, in := inName(from, name); in {
+			if x, there := s.all[to+rest]; there && !reflect.DeepEqual(x, s.all[name]) {
+				out = append(out, wire.InWay{What: wire.WayStart, Folder: to + rest})
+			}
+		}
+	}
+	return out
+}
+
+// move gives what a folder begins with another name, with that of the folders in it.
+func (s *starts) move(from, to string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all, moved := map[string]wire.Start{}, map[string]wire.Start{}
+	for name, x := range s.all {
+		if rest, in := inName(from, name); in {
+			moved[to+rest] = x
+		} else {
+			all[name] = x
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	maps.Copy(all, moved)
+	return s.keep(all)
 }
 
 func (s *Server) setStart(w http.ResponseWriter, r *http.Request, c caller) {

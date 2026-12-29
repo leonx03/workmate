@@ -83,6 +83,45 @@ func (c *cuts) add(list []cut) error {
 	return nil
 }
 
+// forFolder lists what a computer got after a number about a folder that has another name
+// now, under that name and for that computer alone. Else it could come there too late to
+// find the folder.
+func (c *cuts) forFolder(x wire.Move, after int64) (out []cut) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, y := range c.all {
+		rest, in := inName(x.Name, y.Folder)
+		if !in || y.N <= after || !y.goesTo(x.Computer) {
+			continue
+		}
+		if y.Folder, y.Only, y.More = x.As+rest, x.Computer, 0; y.Path != "" {
+			y.Path = rights.Rebase(x.From, x.To, y.Path)
+		}
+		y.From = ""
+		out = append(out, y)
+	}
+	return out
+}
+
+// goesTo reports whether a computer has to carry it out.
+func (x cut) goesTo(computer string) bool {
+	return x.From != computer && (x.Only == "" || x.Only == computer)
+}
+
+// lastFor is the last number that a computer gets, or 0. By then it is on its way there.
+func (c *cuts) lastFor(computer string) (n int64) {
+	c.sending.Lock()
+	defer c.sending.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, x := range c.all {
+		if x.goesTo(computer) {
+			n = x.N
+		}
+	}
+	return n
+}
+
 func (c *cuts) lastLocked() int64 {
 	if len(c.all) == 0 {
 		return 0
@@ -100,7 +139,7 @@ func (c *cuts) after(computer string, n *int64) []wire.Cut {
 	}
 	out := []wire.Cut{}
 	for _, x := range c.all {
-		if x.N > *n && x.From != computer && (x.Only == "" || x.Only == computer) {
+		if x.N > *n && x.goesTo(computer) {
 			out = append(out, x.Cut)
 		}
 	}
@@ -212,6 +251,10 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.What == wire.Link {
 		x.Path = q.Folder
 	}
+	if err := errors.Join(s.moves.at(q.Computer, q.Folder), s.moves.named(x.Folder)); err != nil {
+		refuse(w, err)
+		return
+	}
 	if err := s.cut(x); err != nil {
 		fail(w, err)
 		return
@@ -288,6 +331,10 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 		one, err := cutFor(c.name, folders, accounts, x)
 		if err != nil { // it would stay as it is, and nobody would hear that
 			http.Error(w, "the accounts on that computer are just changing; try it again in a moment", http.StatusConflict)
+			return
+		}
+		if err := errors.Join(s.moves.at(q.Computer, x.Folder), s.moves.named(one.Folder)); err != nil {
+			refuse(w, err)
 			return
 		}
 		one.More = len(changes) - 1 - i
@@ -444,6 +491,9 @@ var (
 // directly on the computer. What the folder does not have is refused, and the
 // other place never comes instead of it.
 func (s *Server) place(l *link, folder, want string) (string, error) {
+	if err := s.moves.at(l.id, folder); err != nil {
+		return "", err
+	}
 	if s.ofApart(l, folder) {
 		return "", errors.New("this folder belongs to a session without a linked folder")
 	}

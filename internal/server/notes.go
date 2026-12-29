@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +27,7 @@ type noteBook struct {
 	path string
 	mu   sync.Mutex
 	all  []wire.Note
+	may  func(folder string) error // says why nothing changes in a folder now; nil if there is nobody to ask
 }
 
 func openNotes(path string) (*noteBook, error) {
@@ -87,8 +89,10 @@ func (b *noteBook) last(n int) []wire.Note {
 }
 
 // since gives the last version of every note, also of those that were removed,
-// unless there is nothing newer than a version.
-func (b *noteBook) since(known string) wire.AllNotes {
+// unless there is nothing newer than a version. An app that does not know what went along
+// with a folder would remove its file for it. It gets no trace of those, and then it takes
+// its file for the last one that is left.
+func (b *noteBook) since(known string, moved bool) wire.AllNotes {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := wire.AllNotes{Notes: []wire.Note{}}
@@ -97,6 +101,9 @@ func (b *noteBook) since(known string) wire.AllNotes {
 	}
 	if known != fmt.Sprint(out.N) {
 		out.Notes, out.New = b.lastOfEach(), true
+		if !moved {
+			out.Notes = slices.DeleteFunc(out.Notes, func(n wire.Note) bool { return n.Moved != "" })
+		}
 	}
 	return out
 }
@@ -106,6 +113,11 @@ var errOtherNote = errors.New("this was changed meanwhile; look at it again")
 func (b *noteBook) add(c wire.NoteChange) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.may != nil {
+		if err := b.may(c.Folder); err != nil {
+			return err
+		}
+	}
 	list := slices.DeleteFunc(b.lastOfEach(), func(n wire.Note) bool { return n.Gone })
 	was := notes.Find(list, c.Note)
 	if was.N != c.Was || c.Gone && was.N == 0 {
@@ -116,25 +128,84 @@ func (b *noteBook) add(c wire.NoteChange) error {
 			return err
 		}
 	}
-	c.N = 1
+	return b.keep([]wire.Note{c.Note})
+}
+
+// keep numbers versions and writes them down, all or none. The caller holds the lock.
+func (b *noteBook) keep(list []wire.Note) error {
+	last, lines := int64(0), []byte{}
 	if len(b.all) > 0 {
-		c.N = b.all[len(b.all)-1].N + 1
+		last = b.all[len(b.all)-1].N
 	}
-	line, err := json.Marshal(c.Note)
-	if err != nil {
-		return err
+	for i := range list {
+		last++
+		list[i].N = last
+		line, err := json.Marshal(list[i])
+		if err != nil {
+			return err
+		}
+		// A line end in front, so that a line that was cut off spoils only itself.
+		lines = append(append(append(lines, '\n'), line...), '\n')
 	}
 	f, err := os.OpenFile(b.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return errors.Join(errStorage, err)
 	}
-	// A line end in front, so that a line that was cut off spoils only itself.
-	_, err = f.Write(append(append([]byte{'\n'}, line...), '\n'))
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-		return errors.Join(errStorage, err)
+	was, err := f.Stat()
+	if err != nil {
+		return errors.Join(errStorage, err, f.Close())
 	}
-	b.all = append(b.all, c.Note)
+	_, err = f.Write(lines)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return errors.Join(errStorage, err, os.Truncate(b.path, was.Size()))
+	}
+	b.all = append(b.all, list...)
 	return nil
+}
+
+// inName gives the rest of a name behind that of a folder which it is, or is in. It goes by
+// whole parts: "work/shop" is not in "work/sh".
+func inName(folder, name string) (rest string, is bool) {
+	rest, is = strings.CutPrefix(name, folder)
+	return rest, is && (rest == "" || rest[0] == '/')
+}
+
+// clash lists what has another text under the new name than under the old one.
+func (b *noteBook) clash(from, to string) (out []wire.InWay) {
+	list := b.now()
+	for _, n := range list {
+		if rest, in := inName(from, n.Folder); in {
+			n.Folder = to + rest
+			if there := notes.Find(list, n); there.N != 0 && !notes.Equal(there, n) {
+				out = append(out, wire.InWay{What: wire.WayNote, Kind: n.Kind, Name: n.Name, Folder: n.Folder})
+			}
+		}
+	}
+	return out
+}
+
+// move gives all notes of a folder, and of those in it, another name. Under the old one
+// comes a version that says so. If it stopped halfway, the same once more does the rest.
+func (b *noteBook) move(from, to, by string, at int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := slices.DeleteFunc(b.lastOfEach(), func(n wire.Note) bool { return n.Gone })
+	list := []wire.Note{}
+	for _, n := range now {
+		rest, in := inName(from, n.Folder)
+		if !in {
+			continue
+		}
+		old := n
+		if n.Folder = to + rest; notes.Find(now, n).N == 0 { // else it is there with the same text
+			list = append(list, n)
+		}
+		list = append(list, wire.Note{Kind: old.Kind, Folder: old.Folder, Name: old.Name, Gone: true, Moved: n.Folder, At: at, By: by})
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return b.keep(list)
 }
 
 var errStorage = errors.New("storage")
@@ -147,7 +218,7 @@ func (s *Server) readNotes(w http.ResponseWriter, r *http.Request, _ caller) {
 // not know the version it names.
 func (s *Server) appNotes(w http.ResponseWriter, r *http.Request, _ caller) {
 	if q := r.URL.Query(); q.Has("since") {
-		reply(w, s.notes.since(q.Get("since")))
+		reply(w, s.notes.since(q.Get("since"), q.Get("moved") != ""))
 		return
 	}
 	reply(w, notes.For(s.notes.now(), r.URL.Query().Get("folder")))
@@ -171,7 +242,7 @@ func (s *Server) writeNote(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	n.At, n.By = time.Now().UnixMilli(), c.name
+	n.At, n.By, n.Moved = time.Now().UnixMilli(), c.name, "" // only the server says that it went along
 	switch err := s.notes.add(wire.NoteChange{Note: n, Was: q.Was}); {
 	case errors.Is(err, errStorage):
 		fail(w, err)

@@ -329,6 +329,9 @@ func (s *Server) chooses(c caller, x *arrival, q pressed) error {
 	if up == nil {
 		return bad("this folder is not in one that Workmate may work in")
 	}
+	if err := s.moves.at(l.id, q.Folder); err != nil {
+		return err
+	}
 	if err := s.ruled(l, q.Folder, q.Folder == x.Folder); err != nil {
 		return err
 	}
