@@ -125,6 +125,65 @@ func TestACopyIsMendedBeforeATurn(t *testing.T) {
 	whole("cloned-two", filepath.Join(a.works.get("cloned-two").Dir, "shop"))
 }
 
+// A folder that a person deleted waits until they put it back. A copy in it can be of a
+// repository outside it, and git finds that nowhere meanwhile. Nobody makes git forget it.
+func TestACopyInADeletedFolderStaysWhole(t *testing.T) {
+	for name, also := range map[string]func(a *App){
+		"its session stays": func(a *App) {},
+		"its session is deleted too": func(a *App) {
+			a.forget(context.Background(), wire.Command{ID: "f1", Session: "deep-one1"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, home := newApp(t)
+			withGitHub(t, a, home, "me/shop")
+			group := folder(t, home, "group")
+			deep := folder(t, group, "deep")
+			ok(t, a.LinkFolder(group))
+			let(t, a, link(group, "me/shop", wire.Yes), wire.Change{Folder: group, What: wire.Direct, To: wire.Yes})
+			a.getRepos(t.Context())
+			place := func(session, folder string) string {
+				t.Helper()
+				a.works.change(session, func(w *work) { w.Folder, w.Account, w.Place = folder, "o", wire.Direct })
+				dir, err := a.place(t.Context(), wire.Command{Session: session, Folder: folder, Account: "o", Place: wire.Direct})
+				ok(t, err)
+				return filepath.Join(dir, "shop")
+			}
+			dir := place("deep-one1", deep)
+			holds := func() string {
+				t.Helper()
+				out := gitIn(t, dir, "log", "--format=%H %s") + "\n" + gitIn(t, dir, "status", "--porcelain", "--branch") + "\n" + gitIn(t, dir, "ls-files", "--stage")
+				for _, name := range []string{"is.txt", "commit.txt", "staged.txt", "new.txt"} {
+					b, err := os.ReadFile(filepath.Join(dir, name))
+					ok(t, err)
+					out += "\n" + name + ": " + string(b)
+				}
+				return out
+			}
+			write(t, "in a commit", dir, "commit.txt")
+			gitIn(t, dir, "add", ".")
+			gitIn(t, dir, "commit", "-q", "-m", "only here")
+			write(t, "staged", dir, "staged.txt")
+			gitIn(t, dir, "add", ".")
+			write(t, "changed", dir, "is.txt")
+			write(t, "new", dir, "new.txt")
+			was := holds()
+
+			ok(t, a.DeleteFolder(t.Context(), deep, nil))
+			if there(dir) {
+				t.Fatal("the folder is still there")
+			}
+			also(a)
+			place("other-one", group) // this one lets git clean up
+			_, err := a.PutBack(a.DeletedFolders()[0].ID)
+			ok(t, err)
+			if now := holds(); now != was {
+				t.Errorf("the copy holds\n%s\nand it was\n%s", now, was)
+			}
+		})
+	}
+}
+
 func TestPullRequestsMadeWithGh(t *testing.T) {
 	a, err := Open(Options{Dir: t.TempDir(), Agent: &agent.Host{}})
 	if err != nil {

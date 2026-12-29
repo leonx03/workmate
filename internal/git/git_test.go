@@ -167,7 +167,7 @@ func TestNoProgramInTheSettingsRuns(t *testing.T) {
 		{"reading the log", func() error { _, err := Worked(ctx, dir); return err }},
 		{"making a branch", func() error { return Start(ctx, r, "workmate/y", at) }},
 		{"changing a name", func() error { return changeRefs(ctx, r, origins, nil, map[string]string{"main": at}) }},
-		{"removing a copy", func() error { return Remove(ctx, r, dir, "workmate/x") }},
+		{"removing a copy", func() error { return Remove(ctx, r, dir, "workmate/x", nil) }},
 	} {
 		if err := x.do(); err != nil {
 			t.Errorf("%s: %v", x.name, err)
@@ -627,7 +627,7 @@ func TestRemoveLosesNoWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.work(t, r, dir)
-			err := Remove(ctx, r, dir, branch)
+			err := Remove(ctx, r, dir, branch, nil)
 			if c.goes && err != nil || !c.goes && err != ErrWork {
 				t.Error(err)
 			}
@@ -649,7 +649,7 @@ func TestRemoveLosesNoWork(t *testing.T) {
 	Worktree(ctx, r, dir, branch, nil)
 	in(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
 	in(t, dir, "checkout", "-q", "-b", "other", "main")
-	if err := Remove(ctx, r, dir, branch); err != ErrWork {
+	if err := Remove(ctx, r, dir, branch, nil); err != ErrWork {
 		t.Error(err)
 	}
 	if known, _ := has(ctx, r, "refs/heads/"+branch); !known {
@@ -669,7 +669,7 @@ func TestRemoveKeepsTheOrderOfThePerson(t *testing.T) {
 			}
 			for _, f := range shows {
 				put(t, dir, map[string]string{f: "work"})
-				if err := Remove(ctx, r, dir, branch); err != ErrWork {
+				if err := Remove(ctx, r, dir, branch, nil); err != ErrWork {
 					t.Errorf("%s: %v", f, err)
 				}
 				if b, err := os.ReadFile(filepath.Join(dir, f)); string(b) != "work" {
@@ -677,7 +677,7 @@ func TestRemoveKeepsTheOrderOfThePerson(t *testing.T) {
 				}
 				os.Remove(filepath.Join(dir, f))
 			}
-			if err := Remove(ctx, r, dir, branch); err != nil {
+			if err := Remove(ctx, r, dir, branch, nil); err != nil {
 				t.Errorf("without work: %v", err)
 			}
 		})
@@ -738,7 +738,7 @@ func TestRemoveGoesByTheLookAlone(t *testing.T) {
 			}
 			x.do(t, r, dir)
 			ran()
-			err := Remove(ctx, r, dir, branch)
+			err := Remove(ctx, r, dir, branch, nil)
 			if x.goes != (err == nil) || x.work != (err == ErrWork) {
 				t.Error(err)
 			}
