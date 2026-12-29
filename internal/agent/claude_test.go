@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 
@@ -113,6 +116,26 @@ func TestHowABrokenTurnIsTold(t *testing.T) {
 		}
 		if n != 1 {
 			t.Errorf("%s: told %d times", name, n)
+		}
+	}
+}
+
+// Of a private thread those notes are not in the log either. A reason still comes with it.
+func TestABrokenTurnOfAPrivateThread(t *testing.T) {
+	const line = `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] a-secret-note","No conversation found"]}`
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	for _, private := range []bool{false, true} {
+		logged.Reset()
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.r.host.Private = private
+		x.says(line)
+		if strings.Contains(logged.String(), "a-secret-note") == private {
+			t.Errorf("private %v: the log says %q", private, &logged)
+		}
+		if ev := x.events[len(x.events)-1]; ev.Kind != wire.Done || ev.Text != "No conversation found" {
+			t.Errorf("private %v: %+v", private, ev)
 		}
 	}
 }

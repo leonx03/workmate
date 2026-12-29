@@ -1047,6 +1047,9 @@ var tools = []agent.Tool{
 }
 
 func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
+	if a.threads.has(session) { // it has tools of its own, see PrivateStart
+		return agent.Reply{Text: noTool(tool)}
+	}
 	w := a.works.get(session)
 	if err := may(a.rules(w), w); err != nil {
 		return agent.Reply{Text: err.Error()}

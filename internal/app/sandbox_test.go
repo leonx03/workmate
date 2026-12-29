@@ -30,6 +30,11 @@ func actsAsDocker(name, here string, args []string) int {
 		fmt.Fprintf(f, "%s %s\n", name, strings.ReplaceAll(strings.Join(args, " "), "\n", " "))
 		f.Close()
 	}
+	if name == "docker" && !there("off") {
+		if code, did := actsForPrivate(here, args); did {
+			return code
+		}
+	}
 	all := strings.Join(args, " ")
 	starts := func(s string) bool { return strings.HasPrefix(all, s) }
 	switch {

@@ -47,13 +47,17 @@ type room struct {
 	hub    *github.Client
 }
 
-func newRoom(t *testing.T) *room {
+// newRoom makes one. With before, what that gives is the address of the model instead.
+func newRoom(t *testing.T, before ...func(model string) string) *room {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
 	r := &room{t: t, folder: filepath.Join(home, "code", "shop"), model: fakeModel(t, "/work/shop")}
+	for _, f := range before {
+		r.model = f(r.model)
+	}
 	r.docker = func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()
 		if err != nil {
