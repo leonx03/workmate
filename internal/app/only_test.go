@@ -684,3 +684,43 @@ func TestAnAgentOfBeforeDoesNotStayInAKeptFolder(t *testing.T) {
 		}
 	}
 }
+
+// Who is refused because of a copy hears what helps. A model that asks first is no model
+// with a yes, and where the whole account never may, no other model of it helps.
+func TestARefusalOfACopySaysWhatHelps(t *testing.T) {
+	dir := t.TempDir()
+	shop := filepath.Join(dir, "shop")
+	kept := func(models map[string]string) wire.Folder {
+		return wire.Folder{Path: shop, Who: map[string]wire.Rule{"c": {Use: wire.No}}, Models: map[string]map[string]string{"c": models}, Set: map[string][]string{"": {wire.Others}}}
+	}
+	never := kept(nil)
+	never.Set = nil
+	for name, x := range map[string]struct {
+		clone     wire.Folder
+		has, lack []string
+	}{
+		"asks first, and nobody has a yes": {kept(map[string]string{"big-1": wire.Asks}), []string{"big-1 asks first", "yes in the Workmate window of that computer"}, []string{"only these", "Choose a model", "with a yes there:"}},
+		"asks first, beside one that may":  {kept(map[string]string{"big-1": wire.Asks, "small-1": wire.Yes}), []string{"big-1 asks first", "yes in the Workmate window of that computer", "Models with a yes there: small-1"}, []string{"only these"}},
+		"no tick, beside one that asks":    {kept(map[string]string{"other-1": wire.Asks, "small-1": wire.Yes}), []string{"only these models may: small-1."}, []string{"other-1"}},
+		"no tick, and all others ask":      {kept(map[string]string{"other-1": wire.Asks}), []string{"no model of this account has a yes there"}, []string{"other-1", "only these"}},
+		"the whole account never may":      {never, []string{"this account may not work there"}, []string{"this model", "only these", "Choose a model"}},
+	} {
+		list := []wire.Folder{{Path: dir, Who: map[string]wire.Rule{"c": {Use: wire.Yes}}}, x.clone}
+		w := work{Folder: dir, Account: "c", Real: "big-1", Copies: []repoCopy{{Repo: "me/shop", Clone: shop}}}
+		err := keepsCopies(list, w)
+		if err == nil {
+			t.Errorf("%s: it goes on", name)
+			continue
+		}
+		for _, want := range append(x.has, "a copy of me/shop", "The copy stays as it is") {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: it does not say %q: %s", name, want, err)
+			}
+		}
+		for _, not := range x.lack {
+			if strings.Contains(err.Error(), not) {
+				t.Errorf("%s: it says %q: %s", name, not, err)
+			}
+		}
+	}
+}

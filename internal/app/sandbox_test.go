@@ -483,6 +483,68 @@ func TestTheCommitsAreOutBeforeTheSandboxCloses(t *testing.T) {
 	}
 }
 
+// An agent of before its folder was kept for some models goes at once, and its sandbox
+// with it. If the commits of its turn were not out by then, the conversation says so.
+func TestCommitsThatStayInTheSandboxAreTold(t *testing.T) {
+	d := newDockerTest(t)
+	d.put("agent")
+	id := d.cfg.Accounts[1].ID
+	d.keep(func(c *Config) { c.Folders[0].Who[id] = wire.Rule{Write: wire.Yes} })
+	d.mu.Lock()
+	d.usage[id] = wire.Account{ID: id, SignedIn: true, Models: []wire.Model{{ID: "big", Real: "big-1"}}}
+	d.mu.Unlock()
+	work, session := d.cfg.Folders[0].Path, "commits001"
+	gitIn(t, work, "init", "-q", "-b", "main")
+	gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "first")
+	copied := filepath.Join(t.TempDir(), "copy")
+	gitIn(t, work, "clone", "-q", work, copied)
+	gitIn(t, copied, "commit", "-q", "--allow-empty", "-m", "second")
+	gitIn(t, copied, "bundle", "create", "-q", filepath.Join(d.here, "commits"), "HEAD")
+	_, branch := ownBranch(session)
+	told := func() (n int) {
+		for _, ev := range d.events(session) {
+			if ev.Kind == wire.Result && !ev.OK && strings.Contains(ev.Text, "closed before Workmate could look for new commits") {
+				n++
+			}
+		}
+		return n
+	}
+	out := func() string {
+		return gitIn(t, work, "for-each-ref", "--format=%(subject)", "refs/heads/"+branch)
+	}
+	turn := func(n int) {
+		t.Helper()
+		d.prepare(t.Context(), wire.Command{Session: session, Folder: work, Account: id, Model: "big", Place: wire.Sandbox, Text: "hello"},
+			agent.Job{Session: session, Folder: work, Account: d.cfg.Accounts[1], Model: "big"})
+		d.until("the turn ends", func() bool {
+			done := 0
+			for _, ev := range d.events(session) {
+				if ev.Kind == wire.Done {
+					done++
+				}
+			}
+			return done == n
+		})
+	}
+
+	turn(1)
+	onlyModels(t, d.App, map[string]any{"folder": work, "picks": map[string][]string{id: {"big-1"}}})
+	d.until("its sandbox closes", func() bool { return d.boxOf(session) == nil })
+	d.lookAtPRs(t.Context())
+	if out() == "second" {
+		t.Fatal("the commits were out before the sandbox closed, so this proves nothing")
+	}
+	if told() != 1 {
+		t.Errorf("told %d times that commits can still be in the sandbox, want once: %+v", told(), d.events(session))
+	}
+	d.lookAtBranches(t.Context(), session) // for GitHub, without a turn in between
+	turn(2)
+	d.lookAtPRs(t.Context())
+	if out() != "second" || told() != 1 {
+		t.Errorf("after the next turn: %q is out, told %d times", out(), told())
+	}
+}
+
 // An account that did not sign in there hears that, and nothing is made for it.
 func TestNoSandboxForAnAccountThatCannotUseIt(t *testing.T) {
 	d := newDockerTest(t)

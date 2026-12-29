@@ -419,13 +419,29 @@ func (a *App) bringOne(ctx context.Context, b *box.Box, repo, name, base, branch
 	return git.Commit(ctx, repo, "refs/heads/"+branch)
 }
 
-// bringAndTell does the same after a turn, and shows it if that fails.
+// bringAndTell does the same after a turn, and shows it if that fails. The sandbox can
+// also be gone by then, because its agent had to go at once. What was made in it is still
+// there, but nobody would hear why the branch does not have it.
 func (a *App) bringAndTell(ctx context.Context, session string) {
-	if err := a.bring(ctx, session); err != nil && ctx.Err() == nil && a.boxOf(session) != nil {
-		id, now := store.NewID(), time.Now().UnixMilli()
-		a.record(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "take the commits out of the sandbox", At: now})
-		a.record(session, wire.Event{Kind: wire.Result, ID: id, Text: err.Error() + "\n\nThe work is still in the sandbox. Workmate tries again after the next turn.", At: now})
+	a.works.mu.Lock()
+	waits := a.works.bring[session]
+	a.works.mu.Unlock()
+	was := a.boxOf(session) != nil
+	err := a.bring(ctx, session)
+	closed, text := a.boxOf(session) == nil, ""
+	switch {
+	case ctx.Err() != nil:
+		return
+	case err != nil && !closed:
+		text = err.Error() + "\n\nThe work is still in the sandbox. Workmate tries again after the next turn."
+	case waits && closed && (err != nil || !was):
+		text = "The sandbox closed before Workmate could look for new commits in it. If this session made any, they are still there, and not on its branch yet. Workmate looks again after the next turn."
+	default:
+		return
 	}
+	id, now := store.NewID(), time.Now().UnixMilli()
+	a.record(session, wire.Event{Kind: wire.Tool, ID: id, Tool: wire.Self, Text: "take the commits out of the sandbox", At: now})
+	a.record(session, wire.Event{Kind: wire.Result, ID: id, Text: text, At: now})
 }
 
 // mayPush says whether a session may send its work out, as the folder says now.
