@@ -998,7 +998,7 @@ func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 	case "propose_note":
 		return said(a.proposeNote(session, w, input))
 	}
-	return said(a.lead(session, tool, input))
+	return said(a.supervise(session, tool, input))
 }
 
 // said is an answer without a picture.

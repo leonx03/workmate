@@ -61,7 +61,7 @@ func (s *session) ranAfterAll(ev wire.Event) {
 // vain reports whether a new question does not have to wait: the same one, or enough
 // others, had no answer in this work. It is about a session that is led.
 func (s *session) vain(ask wire.Event) bool {
-	if ask.Kind != wire.Ask || s.once[ask.ID] || ask.Src != "" && ask.N <= s.seen[ask.Src] || !s.sum.Led() {
+	if ask.Kind != wire.Ask || s.once[ask.ID] || ask.Src != "" && ask.N <= s.seen[ask.Src] || !s.sum.Supervised() {
 		return false
 	}
 	others, same := map[string]bool{}, sameStep(ask)

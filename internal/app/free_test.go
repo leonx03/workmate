@@ -207,7 +207,7 @@ func TestMergingWithAllCommands(t *testing.T) {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/app/lead":
-			json.NewEncoder(w).Encode(wire.Led{Folder: where})
+			json.NewEncoder(w).Encode(wire.SupervisorAnswer{Folder: where})
 		case r.Method == http.MethodPut && r.URL.Path == "/repos/me/shop/pulls/7/merge":
 			merged++
 			io.WriteString(w, `{"merged":true}`)

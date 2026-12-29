@@ -87,9 +87,9 @@ func (q *quiet) rows(id string) (list []wire.Session) {
 
 func TestNobodyAnswersALedSession(t *testing.T) {
 	for _, x := range []struct {
-		what  string
-		begin func(q *quiet) string
-		led   bool
+		what       string
+		begin      func(q *quiet) string
+		supervised bool
 	}{
 		{"of a coordinator", func(q *quiet) string { return q.begin(q.boss, "", "/w", "c") }, true},
 		{"a manager of a coordinator", func(q *quiet) string { return q.begin(q.boss, wire.Manager, "/w", "c") }, true},
@@ -112,13 +112,13 @@ func TestNobodyAnswersALedSession(t *testing.T) {
 		q.rows(id)
 		ask := q.asks(id, "make it")
 		rows := q.rows(id)
-		if last := rows[len(rows)-1]; last.Need == nil || last.Need.Kind != wire.NeedAsk || (last.Until[ask] == q.at.Add(tenMinutes).UnixMilli()) != x.led || (len(last.Until) > 0) != x.led {
+		if last := rows[len(rows)-1]; last.Need == nil || last.Need.Kind != wire.NeedAsk || (last.Until[ask] == q.at.Add(tenMinutes).UnixMilli()) != x.supervised || (len(last.Until) > 0) != x.supervised {
 			t.Errorf("%s: the page has %+v", x.what, last)
 		}
 		answers(q.l)
 		q.later(tenMinutes - time.Second)
 		q.left(x.what+", just before", id, ask, false)
-		if !x.led {
+		if !x.supervised {
 			q.later(24 * time.Hour)
 			q.left(x.what+", after a day", id, ask, false)
 			continue

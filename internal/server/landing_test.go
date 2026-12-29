@@ -459,7 +459,7 @@ func TestACoordinatorStopsAManagerThatWaits(t *testing.T) {
 	x := p.waits(man, 3)
 	p.ends(man)
 	p.sent("")
-	if out, err := p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "stop", To: man}); err != nil || strings.Contains(out.Text, "not at work") {
+	if out, err := p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "stop", To: man}); err != nil || strings.Contains(out.Text, "not at work") {
 		t.Errorf("%+v %v", out, err)
 	}
 	if sent := p.sent(wire.Landing); len(sent) != 1 {
@@ -719,7 +719,7 @@ func TestANoInTheSameBatchEndsAWait(t *testing.T) {
 	p.says("it began after the no, which came twice", p.may(y, boss, y.ID), wire.LandGo, "")
 }
 
-// What an app says of a wait has to make sense, and be about one that leads. The page
+// What an app says of a wait has to make sense, and be about a supervisor. The page
 // gets the row and not the step.
 func TestAnAppSaysWhatWaits(t *testing.T) {
 	p := newPier(t)
@@ -979,7 +979,7 @@ func TestAManagerThatWaitsHasWorkOut(t *testing.T) {
 		}, false},
 		{"its coordinator stops it", func(p *pier, man string, x wire.Land) {
 			boss := p.session(p.session(man).Parent)
-			if _, err := p.s.led(boss, p.l, wire.Lead{Session: boss.ID, Do: "stop", To: man}); err != nil {
+			if _, err := p.s.supervised(boss, p.l, wire.SupervisorAsk{Session: boss.ID, Do: "stop", To: man}); err != nil {
 				p.t.Error(err)
 			}
 		}, false},
@@ -1033,7 +1033,7 @@ func TestASessionSeesWhatWaits(t *testing.T) {
 	p := newPier(t)
 	boss, kid, x := p.waiting()
 	want := "me/shop#3 at commit c1, into main"
-	out, err := p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "look"})
+	out, err := p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "look"})
 	if err != nil || !strings.Contains(out.Text, want) {
 		t.Errorf("show_sessions: %s %v", out.Text, err)
 	}
@@ -1042,7 +1042,7 @@ func TestASessionSeesWhatWaits(t *testing.T) {
 		t.Errorf("a new conversation: %s", got.text)
 	}
 	p.over(boss, x, wire.LandMerged, "")
-	if out, _ = p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "look"}); strings.Contains(out.Text, want) {
+	if out, _ = p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "look"}); strings.Contains(out.Text, want) {
 		t.Errorf("it still waits: %s", out.Text)
 	}
 	lands, _ := p.told(boss)

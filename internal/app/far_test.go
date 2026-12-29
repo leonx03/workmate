@@ -780,9 +780,9 @@ func TestOneQuestionToLeave(t *testing.T) {
 		case "read_outside":
 			return use(a, s, "read_outside", map[string]any{"path": outside(a, "b.txt"), "reason": "you asked"})
 		}
-		out := make(chan result, 1) // the server says that this one asks; see TestALeadThatLeavesTheSandbox
+		out := make(chan result, 1) // the server says that this one asks; see TestASupervisorThatLeavesTheSandbox
 		go func() {
-			err := a.letGive(s, map[string]string{"start_session": "start", "message_session": "send"}[step], wire.Led{Ask: "Start a session\n\nThe message:\nx", Leaves: true})
+			err := a.letGive(s, map[string]string{"start_session": "start", "message_session": "send"}[step], wire.SupervisorAnswer{Ask: "Start a session\n\nThe message:\nx", Leaves: true})
 			out <- result{"plum", err == nil}
 		}()
 		return out
@@ -965,7 +965,7 @@ func TestOutsideUnderEachChoice(t *testing.T) {
 				c = run("here", "true || git push origin workmate/x")
 			case "start a session":
 				c = make(chan result, 1)
-				c <- result{ok: here.letGive(s, "start", wire.Led{Ask: "x", Leaves: true}) == nil}
+				c <- result{ok: here.letGive(s, "start", wire.SupervisorAnswer{Ask: "x", Leaves: true}) == nil}
 			default:
 				c = run(strings.TrimPrefix(x.what, "run "), "true")
 			}
