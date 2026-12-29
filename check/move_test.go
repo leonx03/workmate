@@ -104,6 +104,10 @@ func TestMove(t *testing.T) {
 	}
 	before := map[string]map[string]int{own.Dir: files(own.Dir), gpt.Dir: files(gpt.Dir)}
 
+	// On Linux Codex keeps an empty .git in the temporary folder while its sandbox runs, and
+	// one that was stopped, as in the tests before this one, leaves it there. The app takes it
+	// for a repository around the folder. This only removes an empty one.
+	os.Remove(filepath.Join(filepath.Dir(home), ".git"))
 	body, _ := json.Marshal(map[string]string{"path": from, "name": filepath.Base(to)})
 	rec, began := httptest.NewRecorder(), time.Now()
 	r.window.ServeHTTP(rec, httptest.NewRequest("POST", "/app/folder/move", bytes.NewReader(body)))
