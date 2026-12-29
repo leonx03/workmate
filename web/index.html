@@ -1886,13 +1886,23 @@ const tellDesk = (id, what) => e => attempt(() => call('POST', APP && what === '
 // deskAsks says that its desktop waits for a person. That is as good as a question.
 const deskAsks = s => s.state === 'running' && computer(s.computer).online && ['paused', 'stuck', 'review'].includes(deskOf(s.id)?.state);
 const deskFull = () => document.body.classList.contains('desk');
-// The browser says only later that it left the whole screen. By then a person can have opened
-// it again, and what the page left itself may not close that.
-let leavesFull = false;
-function leaveFull() { if (document.fullscreenElement) { leavesFull = true; document.exitFullscreen().catch(() => { leavesFull = false }) } }
+// A phone gives the whole screen, if its browser can. The app fills its window.
+// The browser takes a moment to leave it, and by then a person can have opened something again.
+// So the page asks only after that. screenFor is what has to have the screen, and hasScreen says
+// that it got it: only then the end of it means that the person left.
+let screenFor = null, hasScreen = false, leavingIt = null;
+async function fillScreen(box) {
+  if (APP) return;
+  screenFor = box; if (leavingIt) await leavingIt; if (screenFor !== box) return;
+  try { await box.requestFullscreen() } catch { return }
+  if (screenFor === box) hasScreen = true; else if (!screenFor) leaveFull();
+}
+function leaveFull() {
+  screenFor = null; hasScreen = false;
+  if (document.fullscreenElement && !leavingIt) leavingIt = document.exitFullscreen().catch(() => {}).then(() => { leavingIt = null });
+}
 function fullDesk(on) {
-  if (on && !APP) $('main').requestFullscreen?.().catch(() => {}); // a phone gives the whole screen, if its browser can
-  if (!on) leaveFull();
+  if (on) fillScreen($('main')); else leaveFull();
   if (on) go(view + '?desk'); else go(view, true);
 }
 // deskBar stays in sight, wherever a person is in the conversation.
@@ -4182,9 +4192,7 @@ let shown = null; // {at, full, folder, name, id}
 const pageAt = (f, full) => `${view}?${full ? 'full' : 'page'}/${encodeURIComponent(f.folder)}/${encodeURIComponent(f.name)}`;
 const showPage = f => go(pageAt(f, false)), closePage = () => go(view, true);
 function fullPage(full) {
-  // A phone gives the whole screen, if its browser can. The app fills its window.
-  if (!APP && full) $('pre').requestFullscreen?.().catch(() => {});
-  if (!full) leaveFull();
+  if (full) fillScreen($('pre')); else leaveFull();
   go(pageAt(shown, full), true);
 }
 const leavePage = () => shown.full ? fullPage(false) : closePage();
@@ -4217,7 +4225,8 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented
 // A page can say this too without a key. All it does is close that page.
 addEventListener('message', e => { const f = $('pre').querySelector('iframe'); if (shown && f && e.source === f.contentWindow && e.data === 'workmate:escape') leavePage() });
 document.addEventListener('fullscreenchange', () => {
-  const own = leavesFull; leavesFull = false; if (own || document.fullscreenElement) return;
+  if (document.fullscreenElement || !hasScreen) return;
+  screenFor = null; hasScreen = false;
   if (deskFull()) go(view, true); else if (shown?.full) go(pageAt(shown, false), true);
 });
 // The shared files of the folders with sessions: for people here, for sessions through

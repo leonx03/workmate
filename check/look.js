@@ -4010,11 +4010,11 @@ const states = {
   'desk-live-far': {at: 's/s7', on: 'window', data: using('live', {}, 's7'), talk: deskTalk, act: async p => { await p.getByText('only shows on a device that may approve').waitFor(); if (await p.locator('.desk img').isVisible() || await p.getByRole('button', {name: 'Full screen'}).count()) throw new Error('a computer that runs agents shows the screen of another') }},
   'desk-live-long': {at: 's/s3', data: using('live', {now: long + ' ' + long, program: 'A program with a really long name for a title of a window'}), talk: deskTalk},
   'desk-full': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => { await inFull(p); await onlyScreen(p); await press('Back')(p); await p.locator('.cmp').waitFor(); await inFull(p); await p.keyboard.press('Escape'); await p.locator('.cmp').waitFor(); await inFull(p); await p.goBack(); await p.locator('.cmp').waitFor(); await inFull(p) }},
-  // Leaving full screen takes the browser a moment. The word of that comes after somebody opened it again, and may not close it.
+  // Leaving full screen takes the browser a moment. Who opens it again within that has it, and has the whole screen.
   'desk-full-again': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => {
     await inFull(p); await p.waitForFunction(() => document.fullscreenElement);
-    await p.evaluate(() => { window.left = new Promise(r => document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) setTimeout(r) })); fullDesk(false); fullDesk(true) });
-    await p.evaluate(() => window.left); if (!await p.evaluate(() => document.body.classList.contains('desk'))) throw new Error('it closed again'); await onlyScreen(p);
+    await p.evaluate(() => { window.went = []; document.addEventListener('fullscreenchange', () => window.went.push(!!document.fullscreenElement)); fullDesk(false); fullDesk(true) });
+    await p.waitForFunction(() => window.went.includes(false) && window.went.at(-1)); if (!await p.evaluate(() => document.body.classList.contains('desk'))) throw new Error('it closed again'); await onlyScreen(p);
     await press('Back')(p); await p.locator('.cmp').waitFor();
     // Who leaves it with a key or a gesture of the browser itself does close it.
     await inFull(p); await p.waitForFunction(() => document.fullscreenElement); await p.evaluate(() => document.exitFullscreen()); await p.locator('.cmp').waitFor();
