@@ -286,6 +286,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "this folder is not linked", http.StatusBadRequest)
 		return
 	}
+	if err := s.moves.at(l.id, path); err != nil { // before the whole file is sent
+		fail(w, err)
+		return
+	}
 	x, err := s.files.put(wire.File{Folder: rights.Name(list, path), Name: r.URL.Query().Get("name"), By: c.name}, true, r.Body)
 	s.kept(w, x, err)
 }
@@ -293,6 +297,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, c caller) {
 	if !c.mayApprove {
 		http.Error(w, "a computer that runs agents cannot delete shared files; use a phone", http.StatusForbidden)
+		return
+	}
+	if x, ok := s.files.get(r.PathValue("id")); ok && s.moves.named(x.Folder) != nil {
+		fail(w, errMoving)
 		return
 	}
 	if _, err := s.files.remove(r.PathValue("id")); err != nil {

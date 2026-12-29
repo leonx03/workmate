@@ -397,7 +397,7 @@ func (s *Server) chooseAfterLimit(id string) (evs []wire.Event, err error) {
 		return nil, err
 	}
 	l, now, was := s.linkOf(x.Computer), s.now(), *x.Limit
-	if l == nil || s.heldFor(x.Computer) { // it is looked at once that is over, because this can change meanwhile
+	if l == nil || s.heldFor(x.Computer) || s.moves.at(x.Computer, x.Folder) != nil { // it is looked at once that is over, because this can change meanwhile
 		return nil, nil
 	}
 	if was.Kind == "" { // the computer was gone just then

@@ -1007,6 +1007,9 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 		if x, err = s.store.Session(x.ID); err != nil {
 			return nil, none, errNoSuch
 		}
+		if err := s.moves.at(x.Computer, x.Folder); err != nil {
+			return nil, none, err
+		}
 		if busy(x) {
 			return nil, none, errAtWork
 		} else if x.Limit != nil {
@@ -1795,6 +1798,9 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 		return nil, nil
 	}
 	if me.Limit != nil { // this would push away what goes on there
+		return nil, errSpent
+	}
+	if s.moves.at(me.Computer, me.Folder) != nil { // it waits in the same way: tellHeld comes after the move
 		return nil, errSpent
 	}
 	acc, err := s.next(l, me, true)
