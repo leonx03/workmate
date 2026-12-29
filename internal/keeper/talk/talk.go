@@ -66,7 +66,7 @@ type Order struct {
 const (
 	Try    = "try"    // only step 1: does the vault work?
 	Change = "change" // steps 1 to 7. It cannot revoke the old key
-	Mend   = "mend"   // after a keeper that did not say End, or said that something is Left
+	Mend   = "mend"   // after a keeper that did not say End, or said that something is Left, and only once that one ended
 	Revoke = "revoke" // step 8, after the yes of a person. Also if one before it did not say End
 )
 
@@ -107,6 +107,9 @@ type Key struct {
 	Name   string `json:"name,omitempty"`
 	Made   string `json:"made,omitempty"`
 	Used   string `json:"used,omitempty"`
+
+	Off bool `json:"off,omitempty"` // the service does not show it as switched on
+	Own bool `json:"own,omitempty"` // it is the manager key itself, so it cannot be picked
 }
 
 // A Note is what may be there after a crash. The app writes it down before it says Go, and
@@ -122,6 +125,10 @@ type Note struct {
 	// The service gave the old key another value, instead of making a second key. Then the item
 	// of this task has the only value that can still work, and nothing takes it away.
 	Rolled bool `json:"rolled,omitempty"`
+
+	// The new key has to go: a person threw it away, or it did not work. Mending only takes it
+	// back, also if it works by then.
+	Back bool `json:"back,omitempty"`
 }
 
 // What the keeper can say.
@@ -162,7 +169,9 @@ const (
 	OtherRights    Reason = "nobody saw that the new key has exactly the rights of the old one"
 	OldKeyChanged  Reason = "the service gave the old key another value, so the value from before may not work any more"
 	OldKeyGone     Reason = "the service does not have the old key any more"
+	OldKeyOff      Reason = "the service shows the old key as switched off"
 	OldKeyStays    Reason = "the old key is still there"
+	OldKeyMakes    Reason = "the old key is the one that is used to revoke it"
 	OldKeyUnknown  Reason = "what was given as the old key cannot be it, or did not work, so nobody saw that key go"
 	OldKeyDiffers  Reason = "the old key is not the one that the person saw"
 	NoManager      Reason = "the key that may make keys is needed"

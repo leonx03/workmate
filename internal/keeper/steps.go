@@ -39,6 +39,36 @@ func stoppedAt(step int, why talk.Reason) (laid.End, talk.Reason) {
 	return end, why
 }
 
+// notReady gives the end if there is no new key that is ready. Up to step 2 nothing was asked
+// of the service that can change a key. After that it looks: that the old key still works is
+// only said if that was seen.
+func (k *keeper) notReady(step int, why talk.Reason) (laid.End, talk.Reason) {
+	if step > 2 {
+		if works, old := k.oldWorks(); !works {
+			return laid.NotReady, worst(why, old)
+		}
+	}
+	return stoppedAt(step, why)
+}
+
+// notRevoked gives the end if step 8 stops while the new key is ready.
+func (k *keeper) notRevoked(why talk.Reason) (laid.End, talk.Reason) {
+	if works, old := k.oldWorks(); !works {
+		return laid.NotChecked, worst(why, old)
+	}
+	return stoppedAt(8, why)
+}
+
+// worst gives why it stopped, unless something happened to the old key: a person has to hear
+// that first.
+func worst(why, old talk.Reason) talk.Reason {
+	switch old {
+	case talk.OldKeyChanged, talk.OldKeyGone, talk.OldKeyOff:
+		return old
+	}
+	return why
+}
+
 // change does steps 1 to 7, or only the first.
 func (k *keeper) change() (laid.End, talk.Reason) {
 	if why := k.tryVault(); why != "" {
@@ -54,7 +84,7 @@ func (k *keeper) change() (laid.End, talk.Reason) {
 			return stoppedAt(2, why)
 		}
 		if why := k.makeNew(); why != "" {
-			return stoppedAt(3, why)
+			return k.notReady(3, why)
 		}
 	}
 	if step, why := k.save(); why != "" {
@@ -68,30 +98,43 @@ func (k *keeper) change() (laid.End, talk.Reason) {
 	return k.lookAtOld()
 }
 
-// lookAtOld gives the end if the new key is in the vault and works. That the old one still
-// works is only said if the service still has it now.
+// lookAtOld gives the end if the new key is in the vault and works.
 func (k *keeper) lookAtOld() (laid.End, talk.Reason) {
+	if works, why := k.oldWorks(); !works {
+		return laid.NotChecked, why
+	}
+	return laid.StillWorks, ""
+}
+
+// oldWorks says whether the service has the old key now, and shows it as switched on. If not,
+// it gives why nobody can say that it works.
+func (k *keeper) oldWorks() (bool, talk.Reason) {
 	switch {
 	case k.note.Rolled:
-		return laid.NotChecked, talk.OldKeyChanged
+		return false, talk.OldKeyChanged
 	case cards[k.task.Card].Hand:
-		return laid.NotChecked, "" // nobody gave the old key, and there is no list
+		return false, "" // nobody gave the old key, and there is no list
 	case k.manager.IsZero():
-		return laid.NotChecked, talk.NoManager
+		return false, talk.NoManager
 	}
-	var err error
+	var why talk.Reason
 	for i := range tries {
 		if i > 0 {
 			time.Sleep(pause)
 		}
-		if err = k.list(); err == nil && slices.ContainsFunc(k.keys, func(key talk.Key) bool { return key.Number == k.note.Old.Number }) {
-			return laid.StillWorks, ""
+		if err := k.list(); err != nil {
+			why = serviceReason(err)
+			continue
+		}
+		why = talk.OldKeyGone
+		if at := slices.IndexFunc(k.keys, func(key talk.Key) bool { return key.Number == k.note.Old.Number }); at >= 0 {
+			if !k.keys[at].Off {
+				return true, ""
+			}
+			why = talk.OldKeyOff
 		}
 	}
-	if err != nil {
-		return laid.NotChecked, serviceReason(err)
-	}
-	return laid.NotChecked, talk.OldKeyGone
+	return false, why
 }
 
 // Step 1. It leaves nothing in the vault.
@@ -226,10 +269,13 @@ func (k *keeper) findOld() talk.Reason {
 	}
 	which := k.task.Which
 	picks := func(o talk.Order) bool {
-		return o.Do == talk.Pick && slices.ContainsFunc(k.keys, func(key talk.Key) bool { return key.Number == o.Number })
+		return o.Do == talk.Pick && slices.ContainsFunc(k.keys, func(key talk.Key) bool { return key.Number == o.Number && !key.Own })
 	}
 	for {
 		err := k.list()
+		if err == nil {
+			err = k.findOwn()
+		}
 		if err != nil {
 			if why := k.again(2, serviceReason(err)); why != "" {
 				return why
@@ -261,11 +307,30 @@ func (k *keeper) findOld() talk.Reason {
 	}
 }
 
-// matching gives the key with this number, or else all with this name. Of a service whose
-// numbers do not leave the keeper it can also be the one that the service itself shows.
+// findOwn looks which key of the list is the manager key itself. That one is never replaced:
+// revoking it would leave nobody who can, and nobody who can look whether it is gone.
+func (k *keeper) findOwn() error {
+	manager := k.manager
+	own, err := get(func(ctx context.Context) (string, error) { return k.service.Own(ctx, manager) })
+	if err != nil {
+		return err
+	}
+	k.own = own
+	for i, key := range k.keys {
+		k.keys[i].Own = key.Number == own
+	}
+	return nil
+}
+
+// matching gives the key with this number, or else all with this name, and never the manager
+// key itself. Of a service whose numbers do not leave the keeper it can also be the one that
+// the service itself shows.
 func matching(keys []talk.Key, which string) []talk.Key {
 	var named []talk.Key
 	for _, key := range keys {
+		if key.Own {
+			continue
+		}
 		if key.Number == which || key.Number == stand(which) {
 			return []talk.Key{key}
 		}
@@ -293,7 +358,7 @@ func (k *keeper) list() error {
 			return errShape
 		}
 		seen[number] = true
-		clean = append(clean, talk.Key{Number: number, Name: k.clean(key.Name), Made: k.clean(key.Made), Used: k.clean(key.Used)})
+		clean = append(clean, talk.Key{Number: number, Name: k.clean(key.Name), Made: k.clean(key.Made), Used: k.clean(key.Used), Off: key.Off})
 	}
 	if len(clean) == 0 {
 		return errShape // at least the old key or the new one is there
@@ -344,6 +409,7 @@ func (k *keeper) makeNew() talk.Reason {
 		case there || k.made != "":
 			// Nobody can get to know it any more, or nobody may, so it goes. The old one was not
 			// touched.
+			k.note.Back = true
 			if k.revokeNew() != nil {
 				k.left = true
 			}
@@ -519,16 +585,18 @@ func (k *keeper) works(key talk.Secret) error {
 // undo takes the new key back: first at the service, and only then in the vault, so that no
 // key that still works is out of sight. The old one is not touched. If the new value is one of
 // the old key, there is nothing to take back: that would lose the only value that can work.
+// The note says that it goes, so that mending does not take it for a good one.
 func (k *keeper) undo(step int, why talk.Reason) (laid.End, talk.Reason) {
 	if k.note.Rolled {
 		k.left = true
-		return stoppedAt(step, talk.OldKeyChanged)
+		return k.notReady(step, talk.OldKeyChanged)
 	}
+	k.note.Back = true
 	k.about(step) // also without Go, because an earlier note names the same key and item
 	if !cards[k.task.Card].Hand && k.revokeNew() != nil || k.archive("") != nil {
 		k.left = true
 	}
-	return stoppedAt(step, why)
+	return k.notReady(step, why)
 }
 
 // archive puts away the items of this task, all but one.
@@ -545,14 +613,18 @@ func (k *keeper) archive(keep string) error {
 }
 
 // mend goes on after a keeper that did not come to its end. If the new key is in the vault
-// and works, it is ready after all. If it was lost, it is revoked. It never makes one, and
-// asks nothing: if something is in the way, it is Left for another time.
+// and works, it is ready after all, unless it was going already. If it was lost, it is
+// revoked. It never makes one, and asks nothing: if something is in the way, it is Left for
+// another time. After step 8 no key goes any more: the old one may be gone.
 func (k *keeper) mend() (laid.End, talk.Reason) {
 	step := k.note.Step
 	hand := cards[k.task.Card].Hand
 	leave := func(why talk.Reason) (laid.End, talk.Reason) {
 		k.left = true
-		return stoppedAt(step, why)
+		if step == 8 {
+			return k.notRevoked(why)
+		}
+		return k.notReady(step, why)
 	}
 	if err := k.removeTrial(); err != nil {
 		return leave(vaultReason(err))
@@ -571,7 +643,14 @@ func (k *keeper) mend() (laid.End, talk.Reason) {
 	if err := k.findSaved(); err != nil {
 		return leave(vaultReason(err))
 	}
-	if k.has() {
+	switch {
+	case !k.note.Back:
+	case step == 6:
+		why = talk.NewKeyFails
+	case step > 3:
+		why = talk.Dropped // the only way back from there
+	}
+	if k.has() && !k.note.Back {
 		k.step(6)
 		err := k.works(k.value)
 		if err == nil {
@@ -582,12 +661,23 @@ func (k *keeper) mend() (laid.End, talk.Reason) {
 				k.lookForNew() // for its number, if that was not known yet
 			}
 			k.step(7)
-			return k.lookAtOld()
+			end, why := k.lookAtOld()
+			if step == 8 && why == talk.OldKeyGone && slices.ContainsFunc(k.keys, k.isNew) {
+				return laid.Revoked, "" // there is only a note of step 8 after the yes of a person
+			}
+			return end, why
 		}
-		if !errors.Is(err, ErrRefuses) {
-			return leave(serviceReason(err)) // it may work
+		if !errors.Is(err, ErrRefuses) { // it may work
+			step = min(step, 6)
+			return leave(serviceReason(err))
+		}
+		if step == 8 {
+			return k.notReady(6, talk.NewKeyFails)
 		}
 		step, why = 6, talk.NewKeyFails
+	}
+	if step == 8 {
+		return k.notReady(5, talk.NotInVault)
 	}
 	if !hand && !k.note.Rolled && k.manager.IsZero() {
 		return leave(talk.NoManager)
@@ -627,30 +717,43 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 	yes := *k.task.Yes
 	var err error
 	if k.manager, err = k.from(k.task.Manager); err != nil {
-		return stoppedAt(8, vaultReason(err))
+		k.manager = talk.Secret{}
+		return k.notRevoked(vaultReason(err))
 	}
 	if err := k.findSaved(); err != nil {
-		return stoppedAt(8, vaultReason(err))
+		return k.notRevoked(vaultReason(err))
 	}
+	// Without a new key that is ready the end names the step of the change that does not hold
+	// any more: reading it back, or trying it.
 	if !k.has() {
-		return stoppedAt(8, talk.NotInVault)
+		return k.notReady(5, talk.NotInVault)
+	}
+	if k.note.Rolled && k.works(k.value) == nil {
+		return k.notRevoked(talk.OldKeyChanged) // the new key has the number of the old one
 	}
 	there, err := k.lookForNew()
 	if err != nil {
-		return stoppedAt(8, serviceReason(err))
+		return k.notRevoked(serviceReason(err))
 	}
 	isOld := func(key talk.Key) bool { return key.Number == yes.Number }
 	at := slices.IndexFunc(k.keys, isOld)
 	switch {
 	case !there || k.works(k.value) != nil:
-		return stoppedAt(8, talk.NewKeyFails)
+		return k.notReady(6, talk.NewKeyFails)
 	case at < 0:
 		return laid.Revoked, "" // one before this one did it, or a person
 	case k.keys[at].Name != yes.Name || k.keys[at].Made != yes.Made:
-		return stoppedAt(8, talk.OldKeyDiffers)
+		return k.notRevoked(talk.OldKeyDiffers)
+	}
+	// It can be another manager key than at the change.
+	if err := k.findOwn(); err != nil {
+		return k.notRevoked(serviceReason(err))
+	}
+	if k.own == yes.Number {
+		return k.notRevoked(talk.OldKeyMakes)
 	}
 	if why := k.about(8); why != "" {
-		return stoppedAt(8, why)
+		return k.notRevoked(why)
 	}
 	done := safely(func(ctx context.Context) error { return k.service.Revoke(ctx, k.manager, yes.Number) })
 	for i := range tries {
@@ -666,7 +769,7 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 		}
 		if !slices.ContainsFunc(k.keys, isOld) {
 			if k.works(k.value) != nil {
-				return laid.NotChecked, talk.NewKeyFails // Revoked would say that the new key is ready
+				return laid.NotReady, talk.NewKeyFails // Revoked would say that the new key is ready
 			}
 			return laid.Revoked, ""
 		}
@@ -676,7 +779,7 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 	case !errors.Is(err, errStays):
 		return laid.NotChecked, serviceReason(err)
 	case errors.Is(done, ErrRefuses): // then it surely did nothing
-		return stoppedAt(8, serviceReason(done))
+		return k.notRevoked(serviceReason(done))
 	case done != nil:
 		return laid.NotChecked, serviceReason(done)
 	}
@@ -688,13 +791,13 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 	k.step(8)
 	if err := k.findSaved(); err != nil {
-		return stoppedAt(8, vaultReason(err))
+		return k.notRevoked(vaultReason(err))
 	}
 	if !k.has() {
-		return stoppedAt(8, talk.NotInVault)
+		return k.notReady(5, talk.NotInVault)
 	}
 	if k.works(k.value) != nil {
-		return stoppedAt(8, talk.NewKeyFails)
+		return k.notReady(6, talk.NewKeyFails)
 	}
 	if k.task.Old.IsZero() {
 		return laid.NotChecked, ""
@@ -721,12 +824,12 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 			// The person may have revoked the wrong one, or the service refuses all for a
 			// moment. So the new one has to work, and after that the old one is tried again.
 			if k.works(k.value) != nil {
-				return laid.NotChecked, talk.NewKeyFails
+				return laid.NotReady, talk.NewKeyFails
 			}
 			err = safely(try)
 		}
 		if err == nil && why != "" {
-			return stoppedAt(8, talk.OldKeyStays)
+			return stoppedAt(8, talk.OldKeyStays) // it was just seen to work
 		}
 	}
 	if errors.Is(err, ErrRefuses) {
@@ -835,7 +938,7 @@ func newName() string {
 var ownName = regexp.MustCompile(`^` + prefix + `[a-z2-7]{26}$`)
 
 // rightNote refuses a note with a name that newName did not make: what has that name can be
-// revoked.
+// revoked. A new key never goes after step 8, or if it is another value of the old one.
 func rightNote(n *talk.Note) bool {
-	return n != nil && n.Step >= 1 && n.Step <= 8 && ownName.MatchString(n.Name) && (n.New == "" || n.New != n.Old.Number)
+	return n != nil && n.Step >= 1 && n.Step <= 8 && ownName.MatchString(n.Name) && (n.New == "" || n.New != n.Old.Number) && !(n.Back && (n.Step == 8 || n.Rolled))
 }

@@ -183,6 +183,11 @@ func (s service) Revoke(ctx context.Context, m talk.Secret, number string) error
 	return err
 }
 
+func (s service) Own(ctx context.Context, m talk.Secret) (string, error) {
+	got, err := s.call(ctx, "own", message{Key: m.Reveal()})
+	return got.Number, err
+}
+
 type vault struct {
 	caller
 	token talk.Secret
@@ -264,6 +269,7 @@ type world struct {
 	stuck     bool // the list still has the keys that were revoked
 	revoked   []string
 	ops       []string
+	shown     []talk.Key                   // the last list that came to the keeper after something was changed
 	fault     func(i int, op string) fault // i counts the requests of one keeper
 	kill      func()
 }
@@ -317,6 +323,9 @@ func (w *world) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	if f == other && op == "store" {
 		m.Value = "cut o" // the vault keeps something else
 	}
+	if op == "make" || op == "revoke" {
+		w.shown = nil
+	}
 	if f == rolls {
 		w.keys[0].value = newKey
 		json.NewEncoder(out).Encode(message{Number: w.keys[0].Number, Value: newKey})
@@ -355,12 +364,15 @@ func (w *world) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	if op == "make" && answer.Value != "" {
 		w.delivered = true
 	}
+	if op == "list" {
+		w.shown = answer.Keys
+	}
 	json.NewEncoder(out).Encode(answer)
 }
 
 func (w *world) do(op string, m message) (int, message) {
 	wants := vaultToken
-	if slices.Contains([]string{"list", "make", "revoke"}, op) {
+	if slices.Contains([]string{"list", "make", "revoke", "own"}, op) {
 		wants = managerKey
 	}
 	if op != "try" && m.Key != wants {
@@ -373,6 +385,12 @@ func (w *world) do(op string, m message) (int, message) {
 		for _, k := range w.keys {
 			if (!k.dead || w.stuck) && !(w.late && k.value == newKey) {
 				got.Keys = append(got.Keys, k.Key)
+			}
+		}
+	case "own":
+		for _, k := range w.keys {
+			if k.value == m.Key {
+				got.Number = k.Number
 			}
 		}
 	case "make":
@@ -496,7 +514,7 @@ func (w *world) start(env ...string) (*run, *bufio.Reader, *bytes.Buffer) {
 		w.t.Fatal(err)
 	}
 	w.mu.Lock()
-	w.ops, w.kill = nil, func() { r.killed = true; r.cmd.Process.Kill() }
+	w.ops, w.shown, w.kill = nil, nil, func() { r.killed = true; r.cmd.Process.Kill() }
 	w.mu.Unlock()
 	w.t.Cleanup(func() { r.cmd.Process.Kill() })
 	return r, bufio.NewReader(out), stderr
@@ -539,6 +557,13 @@ func (w *world) keep(task talk.Task, app func(*run, talk.Say), env ...string) *r
 	}
 	if files, _ := os.ReadDir(r.cmd.Dir); len(files) > 0 {
 		w.t.Errorf("it left files: %v", files)
+	}
+	// Before step 3 nothing was asked of the service that can change a key. After that it has to
+	// have looked.
+	if before, _ := laid.StoppedAt(2); task.Card == "made-up" && r.end != nil && r.end.End != before && r.end.Note.Step >= 3 && strings.Contains(r.end.End.String(), "old key: still works") {
+		if !slices.ContainsFunc(w.shown, func(k talk.Key) bool { return k.Number == r.end.Note.Old.Number && !k.Off }) {
+			w.t.Errorf("it says that the old key still works, and did not look: %v\n%s", w.ops, r.raw.String())
+		}
 	}
 	return r
 }
@@ -701,7 +726,7 @@ func TestEachRequestFailsOnce(t *testing.T) {
 // The code of a card or a vault never comes back from a request, and does not look at the
 // time. The keeper gives up waiting, and does not know what was done.
 func TestCodeThatNeverComesBack(t *testing.T) {
-	for _, at := range []string{"find:1", "store:1", "read:1", "remove:1", "read:2", "list:1", "make:1", "find:2", "store:2", "read:3", "try:1"} {
+	for _, at := range []string{"find:1", "store:1", "read:1", "remove:1", "read:2", "list:1", "own:1", "make:1", "find:2", "store:2", "read:3", "try:1"} {
 		beside(t, at, func(t *testing.T) {
 			w := newWorld(t)
 			r := w.keep(change(), obey, "KEEPER_DEAF="+at)
@@ -734,7 +759,7 @@ func TestARequestKeepsFailing(t *testing.T) {
 	t.Parallel()
 	for _, f := range []fault{refuses, many, broken, lost, panics, empty} {
 		t.Run(string(f), func(t *testing.T) {
-			for _, op := range []string{"find", "store", "read", "archive", "remove", "list", "make", "try", "revoke"} {
+			for _, op := range []string{"find", "store", "read", "archive", "remove", "list", "own", "make", "try", "revoke"} {
 				for _, step := range []int{1, 3} {
 					what := fmt.Sprintf("%s at each %s, from step %d on", f, op, step)
 					beside(t, what, func(t *testing.T) {
@@ -1256,11 +1281,13 @@ func TestNoRevokingWithoutAPerson(t *testing.T) {
 		w.keys[i].dead = w.keys[i].Number == "n1"
 	}
 	w.mu.Unlock()
-	still("the new key is gone", w.keep(revoke(note), obey), stopped, talk.NewKeyFails)
+	fails, _ := laid.StoppedAt(6) // the step in which a new key is tried
+	still("the new key is gone", w.keep(revoke(note), obey), fails, talk.NewKeyFails)
 	w.mu.Lock()
 	w.items = w.items[:2]
 	w.mu.Unlock()
-	still("not in the vault", w.keep(revoke(note), obey), stopped, talk.NotInVault)
+	missing, _ := laid.StoppedAt(5) // the step in which it is read back
+	still("not in the vault", w.keep(revoke(note), obey), missing, talk.NotInVault)
 }
 
 // The old key is gone, and only then the new one does not work. That is not "revoked",
@@ -1277,7 +1304,7 @@ func TestTheNewKeyFailsAfterRevoking(t *testing.T) {
 		return fine
 	}
 	r := w.keep(revoke(note), obey)
-	if r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || !slices.Equal(w.revoked, []string{"k1"}) {
+	if r.end == nil || r.end.End != laid.NotReady || r.end.Why != talk.NewKeyFails || !slices.Equal(w.revoked, []string{"k1"}) {
 		t.Errorf("%+v, revoked %v", r.end, w.revoked)
 	}
 }
@@ -1357,7 +1384,7 @@ func TestAKeyMadeByHand(t *testing.T) {
 		w.keys[len(w.keys)-1].dead = dead
 	}
 	r = w.keep(gone(note, typed), after(func(int) bool { dies(true); pastedDies(true); return true }))
-	if r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || waits != 1 {
+	if r.end.End != laid.NotReady || r.end.Why != talk.NewKeyFails || waits != 1 {
 		t.Errorf("no key works any more: %+v after %d", r.end, waits)
 	}
 	dies(false)
@@ -1378,7 +1405,7 @@ func TestAKeyMadeByHand(t *testing.T) {
 		}))
 		w.heal()
 		if most == 1000 {
-			if r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || waits != 1 {
+			if r.end.End != laid.NotReady || r.end.Why != talk.NewKeyFails || waits != 1 {
 				t.Errorf("it refuses all: %+v after %d", r.end, waits)
 			}
 		} else if r.end.End != stopped || r.end.Why != talk.OldKeyStays || waits != 2 {
@@ -1404,7 +1431,7 @@ func TestAKeyMadeByHand(t *testing.T) {
 	task := pasted(w)
 	w.keys[len(w.keys)-1].dead = true
 	r = w.keep(task, obey)
-	if want, _ := laid.StoppedAt(6); r.end.End != want || w.saved() || len(w.revoked) > 0 {
+	if r.end.End != laid.NotReady || r.end.Why != talk.Stopped || w.saved() || len(w.revoked) > 0 { // nobody can look at the old one
 		t.Errorf("one that does not work: %+v", r.end)
 	}
 	for _, f := range []fault{killFirst, killAfter} {
@@ -1455,16 +1482,18 @@ func TestTheOldKeyGotAnotherValue(t *testing.T) {
 		}
 		saved(t, w, "it works")
 		w.heal()
-		w.keep(revoke(r.note), obey) // also not after a yes
+		r = w.keep(revoke(r.note), obey) // also not after a yes
+		if r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyChanged {
+			t.Errorf("after a yes: %+v", r.end)
+		}
 		saved(t, w, "after a yes")
 	})
 	beside(t, "it does not work", func(t *testing.T) {
 		w := newWorld(t)
 		w.fault = failing(map[string]fault{"make": rolls, "try": refuses})
-		want, _ := laid.StoppedAt(6)
 		r := w.keep(change(), obey)
 		for _, env := range [][]string{nil, {"KEEPER_LATER=1"}} {
-			if r.end == nil || r.end.End != want || r.end.Why != talk.OldKeyChanged || !r.end.Left || r.note == nil || !r.note.Rolled {
+			if r.end == nil || r.end.End != laid.NotReady || r.end.Why != talk.OldKeyChanged || !r.end.Left || r.note == nil || !r.note.Rolled {
 				t.Errorf("%v: %+v", env, r.end)
 			}
 			saved(t, w, "it does not work")
@@ -1493,7 +1522,7 @@ func TestTheOldKeyGotAnotherValue(t *testing.T) {
 			}
 			obey(r, s)
 		})
-		if r.end == nil || r.end.Why != talk.OldKeyChanged || !r.end.Left {
+		if r.end == nil || r.end.End != laid.NotReady || r.end.Why != talk.OldKeyChanged || !r.end.Left {
 			t.Errorf("%+v", r.end)
 		}
 		saved(t, w, "dropped")
@@ -1535,6 +1564,54 @@ func TestALookAtTheOldKey(t *testing.T) {
 		task := mend(w.keep(change(), obey).note)
 		task.Manager = talk.Source{}
 		ends(t, w.keep(task, obey), laid.NotChecked, talk.NoManager)
+	})
+	beside(t, "the service ended it, and the new one does not work", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = failing(map[string]fault{"make": replaces, "try": refuses})
+		r := w.keep(change(), obey)
+		ends(t, r, laid.NotReady, talk.OldKeyGone)
+		if r.end.Left || w.works(newKey) {
+			t.Errorf("the new key still has to go: %+v", r.end)
+		}
+	})
+	beside(t, "no list after the new key failed", func(t *testing.T) {
+		w := newWorld(t)
+		tried := false
+		w.fault = func(_ int, op string) fault {
+			tried = tried || op == "try"
+			switch {
+			case op == "try":
+				return refuses
+			case tried && op == "list":
+				return broken
+			}
+			return fine
+		}
+		r := w.keep(change(), obey)
+		ends(t, r, laid.NotReady, talk.Stopped) // at the question that comes then
+		w.settle("no list", r)
+	})
+	beside(t, "the vault is away while it mends", func(t *testing.T) {
+		w := newWorld(t)
+		note := w.keep(change(), obey).note
+		w.fault = failing(map[string]fault{"find": lost})
+		ends(t, w.keep(mend(note), obey), laid.NotReady, talk.VaultAway)
+	})
+	for op, why := range map[string]talk.Reason{"read": talk.VaultAway, "list": talk.ServiceAway} {
+		beside(t, "step 8, and no answer to "+op, func(t *testing.T) {
+			w := newWorld(t)
+			note := w.keep(change(), obey).note
+			w.fault = failing(map[string]fault{op: lost})
+			ends(t, w.keep(revoke(note), obey), laid.NotChecked, why)
+		})
+	}
+	beside(t, "it is switched off", func(t *testing.T) {
+		w := newWorld(t)
+		w.keys[0].Off = true
+		note := w.keep(change(), obey).note
+		ends(t, w.keep(mend(note), obey), laid.NotChecked, talk.OldKeyOff)
+		w.fault = failing(map[string]fault{"try": refuses})
+		ends(t, w.keep(mend(note), obey), laid.NotReady, talk.OldKeyOff)
 	})
 	stopped, _ := laid.StoppedAt(8)
 	for _, x := range []struct {
@@ -1743,7 +1820,11 @@ func TestOrdersThatDoNotFit(t *testing.T) {
 		"mending without a note":    with(mend(nil), func(*talk.Task) {}),
 		"mending another name":      with(mend(note()), func(t *talk.Task) { t.Note.Name = "shop" }),
 		"mending a longer name":     with(mend(note()), func(t *talk.Task) { t.Note.Name += "\nshop" }),
-		"mending step 8":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 8 }),
+		"mending step 7":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 7 }),
+		"mending step 9":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 9 }),
+		"taking back after step 8":  with(mend(note()), func(t *talk.Task) { t.Note.Step, t.Note.Back = 8, true }),
+		"taking back the old key":   with(mend(note()), func(t *talk.Task) { t.Note.Rolled, t.Note.Back = true, true }),
+		"revoking, but it must go":  with(revoke(note()), func(t *talk.Task) { t.Note.Back = true }),
 		"mending without a time":    with(mend(note()), func(t *talk.Task) { t.Note.Asked = time.Time{} }),
 		"mending the old key":       with(mend(note()), func(t *talk.Task) { t.Note.New = "k1" }),
 		"revoking without a yes":    with(revoke(note()), func(t *talk.Task) { t.Yes = nil }),
@@ -1847,11 +1928,14 @@ func TestItDoesNotStart(t *testing.T) {
 		"an argument":           func(c *exec.Cmd) { c.Args = append(c.Args, oldKey) },
 		"a memory dump":         func(c *exec.Cmd) { c.Env = append(c.Env, "GOTRACEBACK=crash") },
 		"a library that prints": func(c *exec.Cmd) { c.Env = append(c.Env, "EXTISM_ENABLE_WASI_OUTPUT=1") },
-		"nothing to do":         func(*exec.Cmd) {},
+		"other certificates":    func(c *exec.Cmd) { c.Env = append(c.Env, "SSL_CERT_FILE=made-up.pem") },
+		"a folder of them":      func(c *exec.Cmd) { c.Env = append(c.Env, "SSL_CERT_DIR=made-up") },
+		"nothing to do":         func(c *exec.Cmd) { c.Stdin = nil },
 		"a stop as first ":      func(c *exec.Cmd) { c.Stdin = strings.NewReader(`{"do":"stop"}`) },
 	} {
 		c := exec.Command(os.Args[0])
 		c.Env = []string{"KEEPER_SITE=" + w.site, "KEEPER_ROOT=" + w.root}
+		c.Stdin = strings.NewReader("{}\n") // one that did start would refuse this
 		set(c)
 		out, err := c.CombinedOutput()
 		if err == nil || len(out) > 0 {
@@ -2101,5 +2185,220 @@ func TestUnfit(t *testing.T) {
 	}
 	if bad := unfit("reach.go", "import \"crypto/tls\"\nhttp.Client{Transport: &http.Transport{}}; net.Dialer{}"); len(bad) > 0 {
 		t.Errorf("reach.go may not have %q", bad)
+	}
+}
+
+// The new key had to go, and that did not work. When the app mends, that key is in the vault
+// and works, and still it goes.
+func TestMendingTakesBack(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		what   string
+		faults map[string]fault // from the moment that there is a new key
+	}{
+		{"it does not work", map[string]fault{"try": refuses, "revoke": broken}},
+		{"a crash while it goes", map[string]fault{"try": refuses, "revoke": killFirst}},
+		{"a person throws it away", map[string]fault{"read": broken, "revoke": broken}},
+	} {
+		beside(t, x.what, func(t *testing.T) {
+			w := newWorld(t)
+			made := false
+			w.fault = func(_ int, op string) fault {
+				made = made || op == "make"
+				if made {
+					return x.faults[op]
+				}
+				return fine
+			}
+			r := w.keep(change(), func(r *run, s talk.Say) {
+				if s.Holds {
+					r.send(talk.Order{Do: talk.Drop, To: s.N})
+					return
+				}
+				obey(r, s)
+			})
+			w.sound(x.what, r)
+			if !r.killed && (r.end == nil || !r.end.Left) || r.note == nil || !r.note.Back || !w.works(newKey) || !w.saved() {
+				t.Fatalf("%+v, and the note is %+v", r.end, r.note)
+			}
+			w.heal()
+			m := w.keep(mend(r.note), obey)
+			w.sound(x.what+", and then mended", m)
+			if m.end == nil || m.end.Left || strings.Contains(m.end.End.String(), "ready: yes") || w.works(newKey) || w.saved() {
+				t.Errorf("%+v, the new key works %v, and is in the vault %v", m.end, w.works(newKey), w.saved())
+			}
+		})
+	}
+}
+
+// Something of the change was left in the vault, and then came step 8. That can still go, and
+// no key goes with it.
+func TestMendingAfterStep8(t *testing.T) {
+	t.Parallel()
+	after := func(t *testing.T, app func(*run, talk.Say), faults map[string]fault) (*world, *talk.Note) {
+		w := newWorld(t)
+		note := w.keep(change(), obey).note
+		w.items = append(w.items, item{number: "t1", name: note.Name + "-try", value: "made up"}, item{number: "t2", name: note.Name, value: newKey})
+		w.fault = failing(faults)
+		note = w.keep(revoke(note), app).note
+		w.heal()
+		if note.Step != 8 {
+			t.Fatalf("the note is %+v", note)
+		}
+		return w, note
+	}
+	mended := func(t *testing.T, w *world, note *talk.Note, end laid.End, why talk.Reason, revoked ...string) {
+		t.Helper()
+		r := w.keep(mend(note), obey)
+		if r.end == nil || r.end.End != end || r.end.Why != why || r.end.Left {
+			t.Errorf("%+v\n%s", r.end, r.raw.String())
+		}
+		if !w.saved() || !slices.Equal(w.revoked, revoked) {
+			t.Errorf("the new key is in the vault %v, and revoked were %v", w.saved(), w.revoked)
+		}
+		if slices.ContainsFunc(w.items, func(i item) bool { return strings.HasSuffix(i.name, "-try") }) {
+			t.Error("the made-up value is still in the vault")
+		}
+	}
+	beside(t, "the old key is gone", func(t *testing.T) {
+		w, note := after(t, obey, nil)
+		mended(t, w, note, laid.Revoked, "", "k1")
+		left := 0
+		for _, i := range w.items {
+			if i.value == newKey && !i.archived {
+				left++
+			}
+		}
+		if left != 1 {
+			t.Errorf("the new key is in the vault %d times", left)
+		}
+	})
+	beside(t, "a crash just before", func(t *testing.T) {
+		w, note := after(t, obey, map[string]fault{"revoke": killFirst})
+		mended(t, w, note, laid.StillWorks, "")
+	})
+	beside(t, "nobody can try the new key", func(t *testing.T) {
+		w, note := after(t, obey, nil)
+		w.fault = failing(map[string]fault{"try": lost})
+		if r := w.keep(mend(note), obey); r.end == nil || r.end.End != laid.NotReady || !r.end.Left || !w.saved() {
+			t.Errorf("%+v", r.end)
+		}
+	})
+	beside(t, "the new key does not work any more", func(t *testing.T) {
+		w, note := after(t, obey, nil)
+		for i := range w.keys {
+			w.keys[i].dead = w.keys[i].dead || w.keys[i].Number == "n1"
+		}
+		mended(t, w, note, laid.NotReady, talk.OldKeyGone, "k1")
+	})
+}
+
+// One order that is too long is refused as a whole, and the app is still there.
+func TestALongOrder(t *testing.T) {
+	t.Parallel()
+	pad := func(n int) string { return `{"do":"stop"` + strings.Repeat(" ", n-len(`{"do":"stop"}`)) + "}" }
+	var got []string
+	for o := range orders(strings.NewReader(pad(mostOrder) + "\n" + pad(mostOrder+1) + "\n" + pad(5*mostOrder) + "\n" + `{"do":"go"}` + "\n\n" + `{"do":"pick"}`)) {
+		got = append(got, o.Do)
+	}
+	if !slices.Equal(got, []string{talk.Stop, "", "", talk.Go, "", talk.Pick}) {
+		t.Errorf("the orders are %q", got)
+	}
+
+	// Also while it has the only copy.
+	w := newWorld(t)
+	made, long := false, 0
+	w.fault = func(_ int, op string) fault {
+		made = made || op == "make"
+		if made && op == "store" {
+			return broken
+		}
+		return fine
+	}
+	var holds talk.Say
+	r := w.keep(change(), func(r *run, s talk.Say) {
+		switch {
+		case s.Say == talk.Refused:
+			long++
+			if holds.Holds {
+				obey(r, holds)
+			}
+		case s.Holds:
+			holds = s
+			fmt.Fprintln(r.in, pad(3*mostOrder))
+		default:
+			obey(r, s)
+		}
+	})
+	w.sound("a long order", r)
+	if long != 1 || r.end == nil || r.end.End != laid.StillWorks {
+		t.Errorf("refused %d times, and then %+v", long, r.end)
+	}
+}
+
+// The key that makes keys can be in the list too. It is never the one to replace, and it never
+// revokes itself.
+func TestTheManagerKeyItself(t *testing.T) {
+	t.Parallel()
+	with := func(t *testing.T) *world {
+		w := newWorld(t)
+		w.keys = append(w.keys, held{Key: talk.Key{Number: "k5", Name: "maker"}, value: managerKey})
+		return w
+	}
+	beside(t, "a person picks it", func(t *testing.T) {
+		w, refused := with(t), 0
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			switch s.Say {
+			case talk.Keys:
+				for _, k := range s.Keys {
+					if k.Own != (k.Number == "k5") {
+						t.Errorf("it shows %+v", k)
+					}
+				}
+				r.send(talk.Order{Do: talk.Pick, To: s.N, Number: "k5"})
+			case talk.Refused:
+				refused++
+			}
+			obey(r, s)
+		})
+		w.sound("picked", r)
+		if refused != 1 || r.end == nil || r.end.End != laid.StillWorks || r.note.Old.Number != "k1" {
+			t.Errorf("refused %d times, and then %+v", refused, r.end)
+		}
+	})
+	for _, which := range []string{"k5", "maker"} {
+		beside(t, "a hint names "+which, func(t *testing.T) {
+			w, task := with(t), change()
+			task.Which = which
+			r := w.keep(task, obey)
+			if want, _ := laid.StoppedAt(2); r.end == nil || r.end.End != want || w.makes > 0 {
+				t.Errorf("%d keys, %+v", w.makes, r.end)
+			}
+			if !slices.ContainsFunc(r.says, func(s talk.Say) bool { return s.Ask == laid.NoKeyFits }) {
+				t.Errorf("it said %s", r.raw.String())
+			}
+		})
+	}
+	// Another manager key at step 8 than at the change: the one that is to go.
+	for f, want := range map[fault]struct {
+		why talk.Reason
+	}{fine: {talk.OldKeyMakes}, lost: {talk.ServiceAway}} {
+		beside(t, "step 8, "+string(f), func(t *testing.T) {
+			w := with(t)
+			w.keys[0].value = managerKey
+			w.keys = w.keys[:4]
+			w.fault = failing(map[string]fault{"own": broken}) // the change itself does not go on
+			if r := w.keep(change(), obey); w.makes > 0 || r.end == nil {
+				t.Fatalf("nobody knows which one it is, and a key was made: %+v", r.end)
+			}
+			name := newName()
+			w.keys = append(w.keys, held{Key: talk.Key{Number: "n1", Name: name}, value: newKey})
+			w.items = append(w.items, item{number: "i9", name: name, value: newKey})
+			w.fault = failing(map[string]fault{"own": f})
+			r := w.keep(revoke(&talk.Note{Step: 4, Name: name, Old: w.keys[0].Key, New: "n1", Asked: time.Now()}), obey)
+			if stopped, _ := laid.StoppedAt(8); r.end == nil || r.end.End != stopped || r.end.Why != want.why || len(w.revoked) > 0 {
+				t.Errorf("%+v, revoked %v", r.end, w.revoked)
+			}
+		})
 	}
 }

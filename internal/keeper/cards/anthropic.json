@@ -8,9 +8,9 @@
     "https://platform.claude.com/docs/en/api/errors"
   ],
   "read": "2026-12-29",
-  "manager": "None: only a person can make a key, in the Claude Console, and revoke one there",
+  "manager": "None: a person makes a key in the Claude Console, because the Admin API cannot make one. That API can switch a key off, but Workmate uses no key for it. So it leaves revoking to a person too",
   "cannot": [
-    "Make or revoke a key, or see which rights one has: the person gives the new key the right scope",
+    "Make a key, and without a key for the Admin API also not switch one off or see its scope: the person gives the new key the right scope",
     "Try a key that is for the whole organization: that one needs the number of a workspace with each request. A key for one workspace works",
     "Tell a key that was switched off from one that was deleted",
     "Say that a key is gone if Anthropic refuses it for another reason, such as an address that is not allowed or a limit on spending"
