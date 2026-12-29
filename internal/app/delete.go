@@ -214,6 +214,15 @@ func move(from, to string) error {
 	return err
 }
 
+// moving is git.Moving, with an error that says what to do.
+func moving(f func() error) error {
+	err := git.Moving(f)
+	if errors.Is(err, git.ErrBusy) {
+		return errors.New("nothing changed: Workmate is still at work on a copy of a repository. That can take some minutes; try it again after that")
+	}
+	return err
+}
+
 // DeleteFolder takes a folder away, after a person at this computer saw what is
 // in it. The sessions are those that the window archives with it.
 func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) error {
@@ -268,7 +277,7 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 	}
 	// Known first, so that the new place is closed from the beginning, and git forgets no copy
 	// that is in it.
-	if err := git.Moving(func() error {
+	if err := moving(func() error {
 		if err := a.keep(func(c *Config) { c.Deleted = append(slices.Clone(c.Deleted), x) }); err != nil {
 			os.Remove(x.Dir)
 			return err
@@ -279,6 +288,8 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 		}
 		return nil
 	}); err != nil {
+		os.Remove(x.Dir) // only if nothing is in it
+		os.Remove(filepath.Dir(x.Dir))
 		return err
 	}
 	// An agent that runs was told which places are closed before this one was.
@@ -340,8 +351,13 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	if err != nil || up != filepath.Dir(x.Path) {
 		return x, errors.New("the folder it was in is not there any more: " + filepath.Dir(x.Path))
 	}
-	if err := git.Moving(func() error { return move(filepath.Join(x.Dir, filepath.Base(x.Path)), x.Path) }); err != nil {
-		return x, errors.New("it could not be moved back: " + err.Error())
+	if err := moving(func() error {
+		if err := move(filepath.Join(x.Dir, filepath.Base(x.Path)), x.Path); err != nil {
+			return errors.New("it could not be moved back: " + err.Error())
+		}
+		return nil
+	}); err != nil {
+		return x, err
 	}
 	if err := a.letGo(x); err != nil {
 		return x, err

@@ -220,6 +220,10 @@ func (b *noteBook) clash(from, to string) (out []wire.InWay) {
 
 // move gives all notes of a folder, and of those in it, another name. Under the old one
 // comes a version that says so. If it stopped halfway, the same once more does the rest.
+//
+// A folder is only held if no text differs. But an earlier server that ran in between has
+// each note under both names, and somebody can have changed one there. Then both stay as
+// they are: no text goes without a person who saw it.
 func (b *noteBook) move(from, to, by string, at int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -232,7 +236,10 @@ func (b *noteBook) move(from, to, by string, at int64) error {
 		}
 		old := n
 		n.Folder = to + rest
-		if there := notes.Find(now, n); there.N != 0 { // with the same text
+		if there := notes.Find(now, n); there.N != 0 {
+			if !notes.Equal(there, n) {
+				continue
+			}
 			n = there
 		}
 		list = append(list, n, wire.Note{Kind: old.Kind, Folder: old.Folder, Name: old.Name, Gone: true, Moved: n.Folder, At: at, By: by})

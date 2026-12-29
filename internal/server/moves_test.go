@@ -1171,3 +1171,73 @@ func TestACommandFromAnotherComputer(t *testing.T) {
 		t.Errorf("after it: %d %s", code, text)
 	}
 }
+
+// The server stops right after a computer was removed, before it let go what that held. The
+// next one does it: nobody else would, and the name is held for every computer.
+func TestAHoldOfARemovedComputerEndsAtTheStart(t *testing.T) {
+	m := newMoving(t)
+	m.hold(id1, shop, shopNow)
+	m.restart()
+	if st := m.srv.state(); len(st.Moves) != 1 || !st.Moves[0].Held {
+		t.Fatalf("a computer that is linked lost its hold: %+v", st.Moves)
+	}
+	if err := m.srv.devices.remove(m.pc); err != nil { // the first step of Remove
+		t.Fatal(err)
+	}
+	m.restart()
+	if st := m.srv.state(); len(st.Moves) > 0 {
+		t.Errorf("it is still held: %+v", st.Moves)
+	}
+	m.write(200, wire.Note{Kind: wire.Instructions, Folder: "w/shop", Text: "from another computer"})
+	m.restart()
+	if st := m.srv.state(); len(st.Moves) > 0 {
+		t.Errorf("it came back: %+v", st.Moves)
+	}
+}
+
+// A move stops halfway, and an earlier server is put back. That has the notes under both names,
+// and somebody changes one under the old name. When the move is finished later, both stay.
+func TestAMoveThatIsFinishedLaterKeepsWhatWasWritten(t *testing.T) {
+	m := newMoving(t)
+	m.hold(id1, shop, shopNow)
+	m.srv.moves.step = func(step string) error { return errors.New("the disk is full") }
+	if code, _, _ := m.says("pc", "key", done(id1, shopNow)); code != 500 {
+		t.Fatal(code)
+	}
+	// The earlier server skips the lines that say that a note went along, and writes its own
+	// behind them.
+	path := filepath.Join(m.srv.opt.Dir, "notes.jsonl")
+	all, _ := notesBefore(t, path)
+	last := int64(0)
+	for _, n := range all {
+		last = max(last, n.N)
+	}
+	line, _ := json.Marshal(wire.Note{Kind: wire.Instructions, Folder: "w/shop", Text: "written meanwhile", N: last + 1, By: "phone"})
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n" + string(line) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	for range 2 { // and once more changes nothing
+		m.restart()
+		if st := m.srv.state(); len(st.Moves) != 1 || st.Moves[0].Held {
+			t.Errorf("it is not finished: %+v", st.Moves)
+		}
+		got := []string{}
+		for _, n := range m.srv.notes.now() {
+			if n.Kind == wire.Instructions && (isIn("w/shop", n.Folder) || isIn("w/store", n.Folder)) || isIn("w/shop", n.Folder) {
+				got = append(got, n.Folder+": "+n.Text)
+			}
+		}
+		slices.Sort(got)
+		if want := []string{"w/shop: written meanwhile", "w/store: be kind"}; !slices.Equal(got, want) {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	if x := m.session(m.in); x.Folder != shopNow {
+		t.Errorf("%+v", x)
+	}
+}

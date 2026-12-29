@@ -548,14 +548,20 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 	return nil
 }
 
+// mendTime is how long git may take to mend the copies of a session. A test makes it shorter.
+var mendTime = copyTime
+
 // placeRepos is place for a folder with linked repositories: each has its own
 // copy beside the others, in one folder of the session.
 func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 	name, branch := ownBranch(c.Session)
 	top := filepath.Join(c.Folder, git.Dir, name)
+	// As in place, this has a limit: a folder that gets another place waits for it.
+	short, cancel := context.WithTimeout(ctx, mendTime)
 	for _, x := range a.works.get(c.Session).Copies {
-		a.mend(ctx, x.Clone, x.Dir)
+		a.mend(short, x.Clone, x.Dir)
 	}
+	cancel()
 	err := a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
 		at, err := git.Newest(ctx, clone)
 		if err != nil {

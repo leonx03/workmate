@@ -215,6 +215,7 @@ func New(opt Options) (_ *Server, err error) {
 		s.nobody.times = usualWaits
 	}
 	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
+	s.freeMoves()
 	s.finishMoves("")
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start

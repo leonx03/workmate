@@ -601,6 +601,18 @@ func (s *Server) endMoves(computer string) {
 	s.finishMoves(computer)
 }
 
+// freeMoves is endMoves at the start, for what is only held by a computer that is not linked any
+// more. The server before this one stopped just after that was removed.
+func (s *Server) freeMoves() {
+	for _, x := range s.moves.shown() {
+		if x.Held && !s.devices.has(x.Computer) {
+			if err := s.moves.letGo(x.Computer, ""); err != nil {
+				log.Printf("storage: %v", err)
+			}
+		}
+	}
+}
+
 // finishMoves does what was begun: at the start by a server before this one, or for one
 // computer. If that fails, the folder stays held, and the app says once more that it is done,
 // or the next start does it.

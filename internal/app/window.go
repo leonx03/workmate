@@ -440,6 +440,15 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		json.NewEncoder(w).Encode(x)
 	})
+	mux.HandleFunc("GET /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
+		// It changes nothing, and still it is only for who sits here: see below.
+		if a.guarded() {
+			http.Error(w, a.guardedText("stop it first"), http.StatusForbidden)
+			return
+		}
+		q := r.URL.Query()
+		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
+	})
 	mux.HandleFunc("GET /app/folder/contents", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(a.Contents(r.Context(), r.URL.Query().Get("path")))
 	})
