@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -86,6 +87,12 @@ func (w *work) rebased(at func(path string) string) *work {
 	}
 	x := *w
 	x.Folder, x.Dir = at(x.Folder), at(x.Dir)
+	if x.Folder != w.Folder && w.Place != wire.Sandbox { // there it sees nothing of this
+		x.Was = cmp.Or(w.Was, w.Folder)
+	}
+	if x.Was == x.Folder { // it is back
+		x.Was = ""
+	}
 	x.Reads, x.Places = each(x.Reads, at), each(x.Places, at)
 	x.Copies = each(x.Copies, func(c repoCopy) repoCopy {
 		if c.Clone = at(c.Clone); w.Place != wire.Sandbox { // there it is a place in the sandbox

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -238,6 +239,7 @@ func (b *noteBook) move(from, to, by string, at int64) error {
 		n.Folder = to + rest
 		if there := notes.Find(now, n); there.N != 0 {
 			if !notes.Equal(there, n) {
+				log.Printf("a folder got the name %s, and a %s there has another text than the one that was in %s. Both stay, each under its own name. The one of %s counts in the folder now", to, n.Kind, from, to)
 				continue
 			}
 			n = there

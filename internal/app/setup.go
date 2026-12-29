@@ -95,6 +95,9 @@ func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string)
 
 // plannedFrom is that from the folders in a configuration, which need not be those of now.
 func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held func(path string) (to string, yes bool), wide func(path string) bool) (now []wire.Folder, text []string, wider bool, err error) {
+	if changes, err = a.moves.changes(cfg.Folders, changes); err != nil {
+		return nil, nil, false, err
+	}
 	s := a.setting()
 	s.Wide = wide
 	now = cfg.Folders
@@ -168,13 +171,18 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 	}
 	now = a.shutClones(cfg.Folders, now, s)
 	wider = wider || rights.Wider(cfg.Folders, now)
-	text = rights.Describe(cfg.Folders, now, a.accountName)
-	for _, f := range now {
+	text = a.describes(cfg.Folders, now)
+	for _, f := range a.moves.here(now) {
 		if was := rights.Find(cfg.Folders, f.Path); wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
 			text = append(text, f.Path+": holds sign-ins and keys. Those stay closed for the reading tools of an agent, but a command that you approve directly on the computer can reach them")
 		}
 	}
 	return now, text, wider, nil
+}
+
+// describes says in words what changes. A folder that gets another name is in it once.
+func (a *App) describes(old, now []wire.Folder) []string {
+	return rights.Describe(a.moves.here(old), a.moves.here(now), a.accountName)
 }
 
 // once remembers what a look at a folder found, for as long as one change takes.
@@ -261,6 +269,8 @@ func (a *App) SetRoot(path string) error {
 	path, err := a.linkable(path)
 	if err != nil {
 		return err
+	} else if err := a.moves.around(path); err != nil {
+		return err
 	}
 	cfg := a.Config()
 	now := rights.Clone(cfg.Folders)
@@ -306,6 +316,10 @@ func (a *App) Change(by string, here, spread bool, changes ...wire.Change) error
 
 // changeLocked is Change for who holds a.setup already.
 func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change) error {
+	changes, err := a.moves.changes(a.Config().Folders, changes)
+	if err != nil {
+		return err
+	}
 	now, text, wider, err := a.planned(changes, here)
 	if err != nil {
 		return err
@@ -336,9 +350,9 @@ func unsets(c wire.Change) bool { return c.To == "" && c.Model == "" }
 // lessen carries out the narrowings of one choice from elsewhere as one change. Each is
 // looked at by itself, as if it came alone: what would give more here is passed over, and
 // the rest counts.
+//
+// The caller holds a.setup.
 func (a *App) lessen(by string, changes []wire.Change) error {
-	a.setup.Lock()
-	defer a.setup.Unlock()
 	cfg, wide := a.Config(), once(a.wide)
 	old := cfg.Folders
 	for _, c := range changes {
@@ -346,7 +360,7 @@ func (a *App) lessen(by string, changes []wire.Change) error {
 			cfg.Folders = next
 		}
 	}
-	return a.replace(by, "", cfg.Folders, rights.Describe(old, cfg.Folders, a.accountName))
+	return a.replace(by, "", cfg.Folders, a.describes(old, cfg.Folders))
 }
 
 // ModelChoice says which models may work in a folder.
@@ -365,6 +379,7 @@ func (a *App) ChooseModels(q ModelChoice) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
 	cfg := a.Config()
+	q.Folder = a.moves.ruled(cfg.Folders, q.Folder)
 	if q.Every {
 		if len(q.Picks) > 0 {
 			return errors.New("choose some models or every model, not both")
@@ -415,6 +430,10 @@ func (a *App) ChooseModels(q ModelChoice) error {
 // with the same folder. Without a connection it waits.
 func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 	cfg := a.Config()
+	changes, err := a.moves.changes(list, changes)
+	if err != nil {
+		return
+	}
 	cuts := []wire.Cut{}
 	for _, c := range changes {
 		next, wider, err := rights.Apply(list, c)
@@ -455,6 +474,9 @@ func (a *App) sendCuts(ctx context.Context) {
 func (a *App) Restore(at int64) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
+	if err := a.moves.waits(); err != nil { // an earlier setup only knows one of its names
+		return err
+	}
 	for _, c := range a.History(1000) {
 		if c.At != at {
 			continue
@@ -528,6 +550,7 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
 	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
+	now = a.moves.beside(old.Folders, now)
 	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
@@ -693,7 +716,7 @@ func keepOut(list []wire.Folder, accounts []agent.Account) {
 func (a *App) tellFolders(ctx context.Context) {
 	a.telling.Lock()
 	defer a.telling.Unlock()
-	if b, err := json.Marshal(a.Config().Folders); err == nil && a.LinkState() == Linked && a.post(ctx, "/api/app/folders", b) != nil {
+	if b, err := json.Marshal(a.moves.told(a.Config().Folders)); err == nil && a.LinkState() == Linked && a.post(ctx, "/api/app/folders", b) != nil {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.relink()
@@ -733,17 +756,31 @@ func (a *App) narrow(c wire.Cut) {
 }
 
 // carryCuts does that with one narrowing, or with those of one choice.
+//
+// It finds the folders and changes them in one go. Else a folder could get another name in
+// between, and what is taken away would be about a place that is not there any more.
 func (a *App) carryCuts(list []wire.Cut) {
+	a.setup.Lock()
+	defer a.setup.Unlock()
 	cfg, changes := a.Config(), []wire.Change{}
 	for _, c := range list {
-		changes = append(changes, changesOf(cfg, c)...)
+		// The server calls a folder by its old name until it heard that all is done.
+		theirs := cfg
+		theirs.Folders = a.moves.told(cfg.Folders)
+		mine := []wire.Change{}
+		for _, x := range append(changesOf(cfg, c), changesOf(theirs, c)...) {
+			if x.Folder = a.moves.ruled(cfg.Folders, x.Folder); !slices.Contains(mine, x) {
+				mine = append(mine, x)
+			}
+		}
+		changes = append(changes, mine...)
 	}
 	last := list[len(list)-1]
 	if len(list) > 1 {
 		a.lessen(last.By, changes)
 	} else {
 		for _, c := range changes {
-			a.Change(last.By, false, false, c)
+			a.changeLocked(last.By, false, false, c)
 		}
 	}
 	a.followed(cfg.Home, last.N)
@@ -1047,7 +1084,8 @@ func (a *App) showSetup(w work) string {
 		Accounts []string `json:"accounts"`
 		You      string   `json:"yourAccount"`
 	}{You: a.accountName(w.Account)}
-	here := rights.Around(cfg.Folders, w.Folder)
+	cfg.Folders = a.moves.here(cfg.Folders) // one that gets another name is in it once
+	here := rights.Around(cfg.Folders, a.moves.ruled(cfg.Folders, w.Folder))
 	if w.Apart {
 		here = nil
 	}

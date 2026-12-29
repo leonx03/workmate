@@ -1053,8 +1053,8 @@ const startedBy = s => state.sessions.filter(x => x.parent === s.id), threadsOf 
 const above = s => state.sessions.find(x => x.id === s.parent && ROLES[x.role]);
 const supervisorOf = s => !s ? null : ROLES[s.role] ? s : above(s);
 // called is the name of a session wherever its coordinator shows. secret says of which one that
-// is only that it is private: it has an own model, and the coordinator above it an outside one.
-const PRIVATE = 'A private session';
+// is only that it is on a local model, because the coordinator above it is on an outside one.
+const PRIVATE = 'A session on a local model';
 const bossOf = s => { for (let n = 0; s && n < 20; n++) if ((s = above(s))?.role === 'coordinator') return s; return null };
 const secret = s => { const boss = s?.own && bossOf(s); return !!boss && !boss.own };
 const called = s => secret(s) ? PRIVATE : s.title;
@@ -1632,6 +1632,7 @@ const plainly = t => t.replace(/^mcp__(.+?)__/, '$1: ').replaceAll('_', ' ');
 function said(e) {
   const m = /^mcp__(.+?)__(.+)$/.exec(e.tool), up = t => t[0].toUpperCase() + t.slice(1), text = e.text || '';
   if (/(^|__)use_desktop$/.test(e.tool)) return ['Desktop', text];
+  if (e.tool === 'Private file') return ['Shared file', text]; // an older app and server have this code
   if (m) return [up(plainly(m[1])), plainly(m[2]) + (text ? ': ' + text : '')];
   // The agent says in a few words what a command is for. The command is under it.
   const why = /^(Bash|PowerShell)$/.test(e.tool) && /\ndescription: (.+)$/m.exec(e.detail || '')?.[1];
@@ -1677,7 +1678,7 @@ function question(d, sid, e, out) {
     const now = JSON.stringify([there, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(sid), who]); if (now === drawn) return;
     // An older app gives a few words instead of a sentence.
     const because = w => /^[a-z]/.test(w) ? 'Why it asks: ' + w : /[.…]$/.test(w) ? w : w + '.';
-    drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(sid)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a (lead|manager) /.test(e.text) ? 'May I start a lead?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', out ? '' : line, el('pre', {class: e.tool === 'Leave' ? 'first' : '', ...(out && {tabindex: '0'})}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
+    drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(sid)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a (lead|manager) /.test(e.text) ? 'May I start a lead?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : e.tool === 'Private file' ? 'May an outside model read this file?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', out ? '' : line, el('pre', {class: e.tool === 'Leave' ? 'first' : '', ...(out && {tabindex: '0'})}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
       desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions, until this turn ends or the time is over. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
       held && !elsewhere ? el('div', {}, el('p', {}, 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Approve it on your phone.')), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse'))) :
       only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on ' + (out ? there : 'that computer') + '.') : '',
@@ -1748,7 +1749,7 @@ function step(e) {
     d.close = a => {
       if (a.nobody) {
         const why = a.at - e.at < 5000 ? 'Refused at once, because nobody answered before' : 'Nobody answered in 10 minutes';
-        d.className = 'ln given left'; d.replaceChildren(...folded('Left out', el('span', {}, (e.computer ? `${where = computer(e.computer).name}: ` : '') + (other ? text : `${e.tool}: ${e.text || brief(e.detail || '')}`), el('small', {}, why)), '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || ''))));
+        d.className = 'ln given left'; d.replaceChildren(...folded('Left out', el('span', {}, (e.computer ? `${where = computer(e.computer).name}: ` : '') + (other ? text : `${e.tool === 'Private file' ? name : e.tool}: ${e.text || brief(e.detail || '')}`), el('small', {}, why)), '', ...honest((e.why ? 'Why it asked: ' + e.why + '\n\n' : '') + (e.detail || e.text || ''))));
         return;
       }
       const word = a.ok ? rest ? 'Approved' : {session: 'Approved for this session', always: 'Approved for good'}[a.keep] || 'Approved' : a.by === 'cancelled' ? 'Not needed' : 'Refused';
@@ -2165,7 +2166,7 @@ function overBelow({a, over, unused}) {
   const e = a.event, how = over.mine ? over.ok ? 'approved' : 'refused' : BECAME[over.how] ? over.how : 'gone', [mine, others] = BECAME[how];
   const words = !others || over.mine || over.by && over.by === me.name ? mine : others + (over.by ? ' on ' + brief(over.by) : '');
   // The server keeps the step as "tool: text".
-  const [, tool, text] = /^([\w.-]+)(?:: ([^]*))?$/.exec(over.text || '') || [], what = e.tool ? said(e).filter(Boolean).join(': ') : tool ? said({tool, text}).filter(Boolean).join(': ') : over.text || '';
+  const [, tool, text] = /^(Private file|[\w.-]+)(?:: ([^]*))?$/.exec(over.text || '') || [], what = e.tool ? said(e).filter(Boolean).join(': ') : tool ? said({tool, text}).filter(Boolean).join(': ') : over.text || '';
   return [...saysOver(el('span', {}, ...honest(words)), what && ' · ', what && el('span', {class: 'of-ask', title: what}, ...honest(brief(what))), (over.mine && over.ok && e.tool === 'Desk' ? ', 10 minutes' : '') + ' · ' + seenAt({seen: over.at})), unused && !over.mine ? el('p', {class: 'unused sm'}, 'Your answer was not used.') : ''];
 }
 // askBox is one of them: whose it is, and under that the question. The same in the conversation and in the tray.
@@ -2690,7 +2691,7 @@ async function openSession(id, back, from) {
   const gives = async (text, how) => {
     const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own', big = fit(now, to, text);
     if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return false;
-    if (out && !confirm('This session was private until now. May all of it go to an outside model?')) return false;
+    if (out && !confirm('This session was on a local model until now. May all of it go to an outside model?')) return false;
     await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to, share: out}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true}) }))
       .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
     keepPick(to); who.touched = false;
@@ -4351,7 +4352,7 @@ function vpnCard(act) {
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'VPN'),
     v.problem ? el('div', {class: 'bad sm'}, v.problem) : el('div', {class: 'dim sm'}, `${v.name} · ${v.busy ? 'connecting' : v.ready ? 'connected' : 'connects when it is needed'}`), only,
     el('div', {class: 'dim sm'}, 'Through the VPN: what commands in the sandbox do on the internet. If the VPN is down, they have no internet.'),
-    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your own models, pushing and GitHub.`)),
+    el('div', {class: 'dim sm'}, `${v.all ? 'Also through it: the talk with Claude and ChatGPT. They see changing, shared addresses.' : 'Not through it: the talk with Claude and ChatGPT.'} Never through it: your local models, pushing and GitHub.`)),
     el('div', {class: 'ops'}, all, v.problem ? el('button', {class: 'b', onclick: act('/app/vpn/connect')}, 'Try again') : '', pick('Another file'), el('button', {class: 'b', onclick: e => confirm('Remove the VPN? Sandboxes then use your ordinary connection.') && act('/app/vpn', null, 'DELETE')(e)}, 'Remove')));
 }
 // withGitHub says what a folder is linked to at GitHub, with only what is
@@ -4673,7 +4674,7 @@ function aimPart() {
     !clicked?.length || clicked === 'bad' ? '' : clearSure ? el('div', {class: 'sure'}, el('b', {}, 'Clear all of it?'), el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: e => attempt(async () => { await call('DELETE', '/app/desk/clicks'); clearSure = false; await askClicks() }, e.currentTarget)}, 'Clear'), el('button', {class: 'b', onclick: () => { clearSure = false; redraw() }}, 'Cancel')))
       : el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { clearSure = true; redraw() }}, 'Clear')));
   d.open = unfolded.has(key);
-  return el('div', {class: 'step'}, aims.length ? el('b', {}, 'How well your own models point') : '', aims.length ? el('ul', {class: 'aims'}, ...aims.map(line)) : '', d);
+  return el('div', {class: 'step'}, aims.length ? el('b', {}, 'How well your local models point') : '', aims.length ? el('ul', {class: 'aims'}, ...aims.map(line)) : '', d);
 }
 // deskSwitch is the switch of this computer. It is on after a second press.
 let deskSure = false;
@@ -5316,7 +5317,7 @@ document.addEventListener('fullscreenchange', () => {
 function sharedFiles() {
   const list = [...state.files || []].sort((a, b) => a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : b.at - a.at), out = [];
   const spots = state.computers.filter(c => c.online).flatMap(c => [...new Set([...(c.rights || []).map(f => f.path), ...state.sessions.filter(s => s.computer === c.id && !s.archived && !s.apart).map(s => s.folder)])].map(p => [c, p]));
-  for (const f of list) out.push(el('div', {class: 'it'}, el('div', {}, el('b', {}, f.name), el('div', {class: 'dim sm'}, `${f.folder} · ${sizeOf(f.size)} · ${ago(f.at)} · ${f.by}${f.own ? ' · private' : ''}`)),
+  for (const f of list) out.push(el('div', {class: 'it'}, el('div', {}, el('b', {}, f.name), el('div', {class: 'dim sm'}, `${f.folder} · ${sizeOf(f.size)} · ${ago(f.at)} · ${f.by}${f.own ? ' · from a local model' : ''}`)),
     el('div', {class: 'ops'}, ...fileOps(f),
       mayWipe() ? el('button', {class: 'b', onclick: e => confirm(`Delete ${f.name}? This cannot be undone.`) && attempt(() => call('DELETE', '/api/files/' + f.id), e.currentTarget)}, 'Delete') : null)));
   if (!list.length) out.push(el('p', {class: 'dim sm'}, 'Nothing yet.'));
@@ -5463,7 +5464,7 @@ function openSettings() {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
     const extra = field('Name of the account', 'Name, such as Seat 2'), url = field('Address', 'Address, such as localhost:8080'), key = field('Key', 'Key, if the server wants one', 'password');
-    const kind = el('select', {'aria-label': 'Kind of account'}, ...[['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Own models']].map(([v, n]) => el('option', {value: v}, n)));
+    const kind = el('select', {'aria-label': 'Kind of account'}, ...[['claude', 'Claude'], ['openai', 'ChatGPT'], ['own', 'Local models']].map(([v, n]) => el('option', {value: v}, n)));
     const about = el('div', {class: 'dim sm'}), use = el('button', {class: 'b', onclick: act('/app/accounts', () => ({kind: 'claude', name: extra.value, pick: true}))}, 'Use its folder'), file = el('button', {class: 'b main', onclick: act('/app/accounts', () => ({kind: 'own', name: extra.value, url: url.value, key: key.value, pick: true}))}, 'Choose start file'), add = el('button', {class: 'b main', onclick: act('/app/accounts', () => ({kind: kind.value, name: extra.value, url: url.value, key: key.value}))});
     kind.value = adding; kind.onchange = () => {
       adding = kind.value; const own = adding === 'own';
@@ -5711,7 +5712,7 @@ const FIRST = {
     };
     const done = () => { keep('first', ''); intro = {}; view = null; go('', true) };
     return [step1(3), 'Who does the work?', one('claude', 'Claude', 'With your Claude subscription, through Claude Code.', 'claude', 'Claude Code'), one('openai', 'ChatGPT', 'With your ChatGPT subscription, through Codex.', 'codex', 'Codex'),
-      todoRow('A model of your own', 'With the address of its server. Settings asks the rest.', firstKey('own', 'Fill in', () => { done(); adding = 'own'; go('settings'); $('main').querySelector('[aria-label="Kind of account"]')?.closest('.it').scrollIntoView({block: 'center'}) })),
+      todoRow('A local model', 'With the address of its server. Settings asks the rest.', firstKey('own', 'Fill in', () => { done(); adding = 'own'; go('settings'); $('main').querySelector('[aria-label="Kind of account"]')?.closest('.it').scrollIntoView({block: 'center'}) })),
       el('div', {class: 'ops'}, firstKey('done', any ? 'Done' : 'Later, in Settings', done, any), lacks.length ? firstKey('look', 'Look again', tries('look', async () => { await askApp(); return app.lacks?.length ? 'still' : '' })) : ''),
       intro.wrong?.look && lacks.length ? el('p', {class: 'dim sm', role: 'status'}, `${lacks.map(x => ({claude: 'Claude Code', codex: 'Codex'}[x])).join(' and ')} ${lacks.length > 1 ? 'are' : 'is'} not found yet. If you installed ${lacks.length > 1 ? 'them' : 'it'} just now, quit Workmate in its tray and open it again.`) : ''];
   },

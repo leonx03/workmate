@@ -146,6 +146,17 @@ func (u *updating) enter(ctx context.Context, session string) error {
 	}
 }
 
+// passes is enter for something that does not wait: with an update it does not begin at all.
+func (u *updating) passes(dir, step string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.now != nil || u.shut != nil || u.starting(dir) {
+		return false
+	}
+	u.inside[step]++
+	return true
+}
+
 // leave says that it is done, or that it waits for something else.
 func (u *updating) leave(session string) {
 	u.mu.Lock()
@@ -497,6 +508,9 @@ func (a *App) waitsFor() []wire.Step {
 	if u.inside[keyStep] > 0 {
 		out = append(out, wire.Step{ID: keyStepID, Kind: wire.StepTidying, Text: keyStepText, Since: time.Now().UnixMilli()})
 	}
+	if u.inside[moveStep] > 0 { // soon done, but nothing may close the app in the middle of it
+		out = append(out, wire.Step{ID: wire.StepTidying + "-move", Kind: wire.StepTidying, Text: "give a folder another name", Since: time.Now().UnixMilli()})
+	}
 	if u.shut == nil {
 		return out // what is made ready now can still begin
 	}
@@ -504,7 +518,7 @@ func (a *App) waitsFor() []wire.Step {
 		out = append(out, wire.Step{ID: wire.StepTidying + "-" + id + "-" + session, Session: session, Kind: wire.StepTidying, Text: text, Since: time.Now().UnixMilli()})
 	}
 	for session := range u.inside {
-		if session == keyStep {
+		if session == keyStep || session == moveStep {
 			continue
 		}
 		tidies("ready", session, "make a message ready for its agent")

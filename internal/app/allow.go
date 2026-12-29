@@ -183,7 +183,7 @@ const (
 	whyUnclear = "Workmate cannot tell what this reaches"
 	whyRights  = "Rights only change after a person approves it"
 	whyNotes   = "What later sessions are told only changes after a person approves it"
-	whyPrivate = "This session is private, and an outside model would hear of it"
+	whyPrivate = "This session is on a local model, and an outside model would hear of it"
 	whyDesk    = "Each task on the desktop asks, also where agents go on by themselves"
 	whyData    = "This names the folder where Workmate keeps the conversations and notes of this computer"
 	whyServer  = "This gives a command to the Workmate server, which only a person does"
