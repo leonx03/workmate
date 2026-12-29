@@ -1393,8 +1393,8 @@ func TestARefusedOrHalfDeletedThreadIsSomething(t *testing.T) {
 // What the disk refused once is tried again, and what is damaged is not.
 func TestARefusedPrivateThreadComesBack(t *testing.T) {
 	dir, id := onePrivate(t)
-	text := filepath.Join(dir, "threads", id.String())
-	if err := errors.Join(os.Rename(text, text+"-aside"), os.Mkdir(text, 0o700)); err != nil { // that cannot be read
+	key := filepath.Join(dir, "keys", id.String())
+	if err := errors.Join(os.Rename(key, key+"-aside"), os.Mkdir(key, 0o700)); err != nil { // that cannot be read
 		t.Fatal(err)
 	}
 	was := maxPatient
@@ -1406,11 +1406,8 @@ func TestARefusedPrivateThreadComesBack(t *testing.T) {
 		t.Fatalf("it opens a folder: %v", err)
 	}
 	quietError(t, err)
-	if err := errors.Join(os.Remove(text), os.Rename(text+"-aside", text)); err != nil {
+	if err := errors.Join(os.Remove(key), os.Rename(key+"-aside", key)); err != nil {
 		t.Fatal(err)
-	}
-	if !passes(err) {
-		t.Skip("this system says the same of a folder as of a damaged file")
 	}
 	if got := textsOf(t, p, id); !slices.Equal(got, wantTexts(5)) {
 		t.Errorf("it has %q", got)
