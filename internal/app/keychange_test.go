@@ -1589,6 +1589,39 @@ func TestWhatIsLostWithAKeyMadeByHand(t *testing.T) {
 	}
 }
 
+// A service can give the old key another value instead of making a second key. Then the keeper
+// has the only value that can still work, and a person hears that before they end it.
+func TestAKeyWithAnotherValue(t *testing.T) {
+	k := newKeyTest(t, false)
+	rolled := func(x act) act {
+		n := *x.Say.Note
+		n.Rolled, x.Say.Note = true, &n
+		return x
+	}
+	k.plays(plays{speak.Change: {{aboutAt(1), aboutAt(3), rolled(aboutAt(4)), holding(), withLeft(rolled(endsAt(laiddown.NotReady, speak.OldKeyChanged, 4)))}},
+		speak.Mend: {{withLeft(rolled(endsAt(laiddown.NotReady, speak.OldKeyChanged, 4)))}}})
+	k.must(wire.KeyStart, k.starting())
+	if c := k.until(wire.KeyHolds); !c.Rolled || c.Loses != rolledLoses {
+		t.Errorf("%+v", c)
+	}
+	if x := vaultsIn(t, k.a); len(x.Runs) != 1 || x.Runs[0].Loses != rolledLoses {
+		t.Errorf("the window shows %+v", x.Runs)
+	}
+	k.must(wire.KeyAgain, nil)
+	if c := k.until(wire.KeyClears); !c.Rolled || c.Why != speak.OldKeyChanged {
+		t.Errorf("%+v", c)
+	}
+}
+
+// Nobody looked at the old key when a person reads what they lose, so it does not say how that is.
+func TestWhatIsLostSaysNothingOfTheOldKey(t *testing.T) {
+	for _, text := range []string{keeperLoses, someLoses, handLoses, trialLoses, rolledLoses} {
+		if strings.Contains(text, "still works") {
+			t.Errorf("nobody saw that: %s", text)
+		}
+	}
+}
+
 // fullDisk lets the list of key changes be written or not.
 func (k *keyTest) fullDisk(full bool) {
 	k.a.keys.mu.Lock()

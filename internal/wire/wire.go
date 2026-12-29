@@ -1877,6 +1877,11 @@ type KeyChange struct {
 	Name  string      `json:"name,omitempty"`  // its name there and in the vault, while something may be left
 	Loses string      `json:"loses,omitempty"` // what is lost if a person throws the new key away, or ends the keeper
 
+	// Rolled says that the service gave the old key another value instead of making a second
+	// key. So the value from before may not work any more, and the new one can be the only one
+	// that does. Once it is over, Why says that.
+	Rolled bool `json:"rolled,omitempty"`
+
 	// Shuts says, while the new key is not safe yet, that agents wait for that. It is empty where
 	// none may work directly.
 	Shuts string `json:"shuts,omitempty"`

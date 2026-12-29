@@ -157,7 +157,7 @@ var (
 )
 
 // handLoses is keeperLoses for a key that a person made.
-const handLoses = "This program has the new key that you gave. If you end it, that key does not get in the vault, and Workmate cannot revoke it: do that at the service. The old key still works."
+const handLoses = "This program has the new key that you gave. If you end it, that key does not get in the vault, and Workmate cannot revoke it: do that at the service. Workmate does nothing with the old key."
 
 // keyShuts is what a person hears of it on a computer where agents may work directly.
 const keyShuts = "Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this."
@@ -608,6 +608,9 @@ func keyMay(c keyChange) []string {
 // keeper that goes on needs no more than its note.
 func (c keyChange) tried() bool { return c.names.Note != nil && c.names.Note.Step >= 4 }
 
+// rolled says that the service gave the old key another value, as far as a keeper told.
+func (c keyChange) rolled() bool { return c.names.Note != nil && c.names.Note.Rolled }
+
 func (a *App) keyVault(c keyChange) (Vault, bool) {
 	if v, ok := a.vault(c.VaultID); ok {
 		return v, true
@@ -621,7 +624,7 @@ func (a *App) keyVault(c keyChange) (Vault, bool) {
 
 func (a *App) showKey(c keyChange) wire.KeyChange {
 	x := wire.KeyChange{ID: c.ID, N: c.N, State: c.State, At: c.At, Since: c.Since, Session: c.Session, About: c.names.About, Hint: c.names.Hint,
-		Card: c.Card, Vault: c.Vault, Step: c.Step, Ask: c.Ask, Why: c.Why, Keys: c.names.Keys, New: c.names.New, Needs: a.keyNeeds(c), May: keyMay(c), Problem: c.problem, Left: c.Left}
+		Card: c.Card, Vault: c.Vault, Step: c.Step, Ask: c.Ask, Why: c.Why, Keys: c.names.Keys, New: c.names.New, Needs: a.keyNeeds(c), May: keyMay(c), Problem: c.problem, Left: c.Left, Rolled: c.rolled()}
 	if c.State == wire.KeyAsked || c.State == wire.KeyWaits {
 		x.Until = c.Since + a.keys.times.Answer.Milliseconds()
 	}
@@ -643,6 +646,8 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 			x.Loses = someLoses
 		case byHand(c.Card):
 			x.Loses = handLoses
+		case c.rolled():
+			x.Loses = rolledLoses
 		}
 		if a.Config().worksHere() {
 			x.Shuts = keyShuts
