@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -583,16 +584,27 @@ func TestWhatWasEndedForAnUpdate(t *testing.T) {
 	}
 }
 
-// What a manager was told by its own sessions is work for who started it, and
+// A session from before the role was called lead has the word manager in its file.
+func TestAStoredLead(t *testing.T) {
+	dir, id := t.TempDir(), NewID()
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(`{"seq":1,"at":1,"kind":"created","text":"T","computer":"pc","folder":"/x","role":"manager","from":"boss"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := open(t, dir).Session(id); err != nil || x.Role != wire.Lead || x.Parent != "boss" {
+		t.Errorf("%+v %v", x, err)
+	}
+}
+
+// What a lead was told by its own sessions is work for who started it, and
 // after a new start of the server too.
-func TestWhoHearsOfAManager(t *testing.T) {
+func TestWhoHearsOfALead(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	under, _, _ := s.Create(wire.Session{Role: wire.Manager, Parent: "boss"}, "go", "")
-	alone, _, _ := s.Create(wire.Session{Role: wire.Manager}, "go", "me")
+	under, _, _ := s.Create(wire.Session{Role: wire.Lead, Parent: "boss"}, "go", "")
+	alone, _, _ := s.Create(wire.Session{Role: wire.Lead}, "go", "me")
 	plain, _, _ := s.Create(wire.Session{Parent: "boss"}, "go", "")
 	for i, x := range []struct {
 		ev                  wire.Event
@@ -717,8 +729,8 @@ func TestNobodyAnswered(t *testing.T) {
 		return out
 	}
 	row := func(id string) wire.Session { sum, _ := s.Session(id); return sum }
-	lead, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
-	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: lead}, "one", "me")
+	supervisor, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: supervisor}, "one", "me")
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
 	put := func(id string, ev wire.Event, refused bool) {
 		t.Helper()
@@ -736,7 +748,7 @@ func TestNobodyAnswered(t *testing.T) {
 
 	// The same question is refused at once, and so is each one after three others.
 	put(id, ask("a", "make a"), false)
-	if sum := row(id); !sum.Led() || sum.State != wire.Asking || len(s.Asks(id)) != 1 {
+	if sum := row(id); !sum.Supervised() || sum.State != wire.Asking || len(s.Asks(id)) != 1 {
 		t.Fatalf("%+v", sum)
 	}
 	leave(id, "a", true)
@@ -783,7 +795,7 @@ func TestNobodyAnswered(t *testing.T) {
 	// that this session gets is no work.
 	leave(id, "a4", true)
 	first := row(id).Last
-	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.User, ID: "m2", From: lead, Text: "two"})
+	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.User, ID: "m2", From: supervisor, Text: "two"})
 	put(id, ask("g", "make a"), false) // new work
 	leave(id, "g", true)
 	if list, since := s.LeftOut(id, 0); len(list) != 8 || since == 0 {
@@ -799,13 +811,13 @@ func TestNobodyAnswered(t *testing.T) {
 	s.AppendAsk(id, ask("h", "make h"), false)
 	s.Append(id, wire.Event{Kind: wire.User, ID: "m4", Text: "I am here", By: "me"})
 	leave(id, "h", false)
-	if sum := row(id); sum.LeftOut != 0 || sum.Led() || s.Asked(id, "h").ID == "" {
+	if sum := row(id); sum.LeftOut != 0 || sum.Supervised() || s.Asked(id, "h").ID == "" {
 		t.Errorf("%+v", sum)
 	}
 	put(id, ask("a5", "make a"), false)
 
 	// What is put away does not show it any more.
-	s.Append(id, wire.Event{Kind: wire.User, ID: "m5", From: lead, Text: "go on"})
+	s.Append(id, wire.Event{Kind: wire.User, ID: "m5", From: supervisor, Text: "go on"})
 	leave(id, "h", true)
 	if n := row(id).LeftOut; n != 1 {
 		t.Errorf("%d left out", n)
@@ -816,7 +828,7 @@ func TestNobodyAnswered(t *testing.T) {
 	}
 
 	// Stopped for an update: nobody answered, and that is what the agent hears then.
-	id, evs, _ = s.Create(wire.Session{Title: "P", Computer: "pc", Folder: "/x", Account: "a", Parent: lead}, "one", "me")
+	id, evs, _ = s.Create(wire.Session{Title: "P", Computer: "pc", Folder: "/x", Account: "a", Parent: supervisor}, "one", "me")
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
 	for _, x := range []string{"p1", "p2", "p3"} {
 		s.AppendAsk(id, wire.Event{Kind: wire.Ask, ID: x, Tool: "Bash", Text: "make " + x}, true)
@@ -923,9 +935,32 @@ func TestAPageBetweenManySubagents(t *testing.T) {
 		evs = append(evs, wire.Event{Kind: wire.Text, Text: string(rune('0' + i))})
 	}
 	s.Append(id, evs...)
-	start := time.Now()
-	own, first, last, err := s.Part(id, "", 0, 60)
-	if took := time.Since(start); took > 100*time.Millisecond {
+	// Without the older steps of the subagent a page is the same, so none of them is read.
+	ses, _ := s.get(id)
+	f, err := os.OpenFile(ses.path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range ses.parts.inner {
+		if from, to := ses.starts[seq-1], ses.starts[seq]; seq < 2900 {
+			if _, err := f.WriteAt(bytes.Repeat([]byte("\n"), int(to-from)), from); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Anything else on the computer can hold up one look. A slow page is slow each time.
+	var own []wire.Event
+	var first, last int64
+	took := time.Hour
+	for range 5 {
+		start := time.Now()
+		own, first, last, err = s.Part(id, "", 0, 60)
+		took = min(took, time.Since(start))
+	}
+	if took > 100*time.Millisecond {
 		t.Errorf("it took %v", took)
 	}
 	if err != nil || len(own) != 13 || first != 1 || last != 3013 || own[12].Text != "9" || own[3].Text != "0" {
@@ -1683,7 +1718,7 @@ func TestTheAgentWorksWhileItsTurnWaits(t *testing.T) {
 // What Workmate sends after a limit is no new work.
 func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
 	s := open(t, t.TempDir())
-	boss, _, _ := s.Create(wire.Session{Title: "B", Computer: "pc", Folder: "/x", Role: wire.Manager}, "lead", "me")
+	boss, _, _ := s.Create(wire.Session{Title: "B", Computer: "pc", Folder: "/x", Role: wire.Lead}, "lead", "me")
 	for _, wrote := range []bool{false, true} {
 		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m", Parent: boss}, "one", "me")
 		s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
@@ -1699,7 +1734,7 @@ func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum, _ = s.Session(id)
-		if sum.Led() != was.Led() || sum.Wrote != wrote || sum.Asker != was.Asker || sum.Alone != was.Alone || sum.LeftOut != was.LeftOut {
+		if sum.Supervised() != was.Supervised() || sum.Wrote != wrote || sum.Asker != was.Asker || sum.Alone != was.Alone || sum.LeftOut != was.LeftOut {
 			t.Errorf("%+v\n%+v", was, sum)
 		}
 		// Three went by without an answer, so a next one does not wait, as before the limit.

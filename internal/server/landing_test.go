@@ -249,11 +249,11 @@ func (p *pier) sent(kind string) (list []string) {
 func TestWhoMayWaitForAMerge(t *testing.T) {
 	p := newPier(t)
 	boss := p.begin("", wire.Coordinator, "/w", "c", 1)
-	man := p.begin(boss, wire.Manager, "/w", "d", 2)
+	man := p.begin(boss, wire.Lead, "/w", "d", 2)
 	own := p.begin(man, "", "/w", "d", 3, 4, 5)
 	closed := p.begin(man, "", "/w/closed", "d", 6)
 	beside := p.begin(boss, "", "/w", "c", 4, 7)
-	second := p.begin(boss, wire.Manager, "/w", "d")
+	second := p.begin(boss, wire.Lead, "/w", "d")
 	third := p.begin(second, "", "/w", "d", 8)
 	person := p.begin("", "", "/w", "c", 5, 9)
 	other := p.begin("", "", "/other", "c", 12)
@@ -265,17 +265,17 @@ func TestWhoMayWaitForAMerge(t *testing.T) {
 		number   int
 		with     string // empty if it may not
 	}{
-		{"a manager, of its own session", man, 3, own},
-		{"a manager, of its coordinator", man, 1, ""},
-		{"a manager, of itself alone", man, 2, ""},
-		{"a manager, that a session beside it works on too", man, 4, ""},
-		{"a manager, that a session of a person works on too", man, 5, ""},
-		{"a manager, where its coordinator may not work", man, 6, ""},
-		{"a manager, of a session beside it", man, 7, ""},
-		{"a manager, of another manager", man, 8, ""},
-		{"a manager, of a person", man, 9, ""},
-		{"a manager, of nobody", man, 99, ""},
-		{"a coordinator, under its manager", boss, 3, own},
+		{"a lead, of its own session", man, 3, own},
+		{"a lead, of its coordinator", man, 1, ""},
+		{"a lead, of itself alone", man, 2, ""},
+		{"a lead, that a session beside it works on too", man, 4, ""},
+		{"a lead, that a session of a person works on too", man, 5, ""},
+		{"a lead, where its coordinator may not work", man, 6, ""},
+		{"a lead, of a session beside it", man, 7, ""},
+		{"a lead, of another lead", man, 8, ""},
+		{"a lead, of a person", man, 9, ""},
+		{"a lead, of nobody", man, 99, ""},
+		{"a coordinator, under its lead", boss, 3, own},
 		{"a coordinator, of a person", boss, 9, person},
 		{"a coordinator, of itself", boss, 1, ""},
 		{"a coordinator, where it may not work", boss, 6, ""},
@@ -291,7 +291,7 @@ func TestWhoMayWaitForAMerge(t *testing.T) {
 		}
 	}
 	p.ends(man)
-	p.says("a manager that is not at work", p.may(landing(3), man, ""), wire.LandOver, "not at work")
+	p.says("a lead that is not at work", p.may(landing(3), man, ""), wire.LandOver, "not at work")
 	for _, q := range []wire.MayLand{{Session: boss, Repo: "me/shop", Number: 3, Base: "main"}, {Session: boss, Repo: "me/shop", Number: 3, Commit: "c1"}, {Session: boss, Number: 3, Commit: "c1", Base: "main"}} {
 		if code, _ := p.do("pc", "POST", "/api/app/landing", q); code != http.StatusBadRequest {
 			t.Errorf("%+v: %d", q, code)
@@ -377,7 +377,7 @@ func TestAPersonStopsAMergeThatWaits(t *testing.T) {
 	for _, off := range []bool{false, true} {
 		p := newPier(t)
 		boss := p.begin("", wire.Coordinator, "/w", "c")
-		man := p.begin(boss, wire.Manager, "/w", "d")
+		man := p.begin(boss, wire.Lead, "/w", "d")
 		p.ends(p.begin(man, "", "/w", "d", 3, 4))
 		one, two, stays := p.waits(boss, 3), p.waits(man, 3), p.waits(boss, 4)
 		p.ends(boss)
@@ -408,7 +408,7 @@ func TestAPersonStopsAMergeThatWaits(t *testing.T) {
 				p.again()
 			}
 			p.says(when, p.may(one, boss, one.ID), wire.LandOver, "the user stopped it")
-			p.says(when+", of the manager", p.may(two, man, two.ID), wire.LandOver, "the user stopped it")
+			p.says(when+", of the lead", p.may(two, man, two.ID), wire.LandOver, "the user stopped it")
 			if list := p.session(boss).Landings; len(list) != 1 || list[0].ID != stays.ID {
 				t.Errorf("%s: %+v", when, list)
 			}
@@ -450,16 +450,16 @@ func TestNoMergeForASessionThatWasStopped(t *testing.T) {
 	}
 }
 
-// A coordinator stops a manager that only waits for checks.
-func TestACoordinatorStopsAManagerThatWaits(t *testing.T) {
+// A coordinator stops a lead that only waits for checks.
+func TestACoordinatorStopsALeadThatWaits(t *testing.T) {
 	p := newPier(t)
 	boss := p.begin("", wire.Coordinator, "/w", "c")
-	man := p.begin(boss, wire.Manager, "/w", "d")
+	man := p.begin(boss, wire.Lead, "/w", "d")
 	p.ends(p.begin(man, "", "/w", "d", 3))
 	x := p.waits(man, 3)
 	p.ends(man)
 	p.sent("")
-	if out, err := p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "stop", To: man}); err != nil || strings.Contains(out.Text, "not at work") {
+	if out, err := p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "stop", To: man}); err != nil || strings.Contains(out.Text, "not at work") {
 		t.Errorf("%+v %v", out, err)
 	}
 	if sent := p.sent(wire.Landing); len(sent) != 1 {
@@ -500,7 +500,7 @@ func TestANoEndsWhatWaits(t *testing.T) {
 	} {
 		p := newPier(t)
 		boss := p.begin("", wire.Coordinator, "/w", "c")
-		man := p.begin(boss, wire.Manager, "/w", "d")
+		man := p.begin(boss, wire.Lead, "/w", "d")
 		p.ends(p.begin(man, "", "/w", "d", 3))
 		one, two := p.waits(boss, 3), p.waits(man, 3)
 		p.happen(boss, x.ask)
@@ -543,7 +543,7 @@ func TestAStopCountsForAWaitOnItsWay(t *testing.T) {
 					what := fmt.Sprintf("%s, same session %v, another waits %v, new start %v", how, same, first, again)
 					p := newPier(t)
 					boss := p.begin("", wire.Coordinator, "/w", "c")
-					man := p.begin(boss, wire.Manager, "/w", "d")
+					man := p.begin(boss, wire.Lead, "/w", "d")
 					p.ends(p.begin(man, "", "/w", "d", 3))
 					who := man
 					if same {
@@ -632,7 +632,7 @@ func TestABeginningThatNeverWaits(t *testing.T) {
 	for _, no := range []bool{false, true} {
 		p := newPier(t)
 		boss := p.begin("", wire.Coordinator, "/w", "c")
-		man := p.begin(boss, wire.Manager, "/w", "d")
+		man := p.begin(boss, wire.Lead, "/w", "d")
 		p.ends(boss)
 		p.ends(p.begin(man, "", "/w", "d", 3))
 		for range wire.MaxLands + 1 {
@@ -719,7 +719,7 @@ func TestANoInTheSameBatchEndsAWait(t *testing.T) {
 	p.says("it began after the no, which came twice", p.may(y, boss, y.ID), wire.LandGo, "")
 }
 
-// What an app says of a wait has to make sense, and be about one that leads. The page
+// What an app says of a wait has to make sense, and be about a supervisor. The page
 // gets the row and not the step.
 func TestAnAppSaysWhatWaits(t *testing.T) {
 	p := newPier(t)
@@ -952,9 +952,9 @@ func TestAStoppedSessionIsNotWoken(t *testing.T) {
 	}
 }
 
-// A manager that waits has work out, so its coordinator does not hear that it ended,
+// A lead that waits has work out, so its coordinator does not hear that it ended,
 // and hears it once the wait is over and told. If it cannot hear that, it hears at once.
-func TestAManagerThatWaitsHasWorkOut(t *testing.T) {
+func TestALeadThatWaitsHasWorkOut(t *testing.T) {
 	reports := func(p *pier, boss, man string) (n int) {
 		_, others := p.told(boss)
 		for _, ev := range others {
@@ -973,20 +973,20 @@ func TestAManagerThatWaitsHasWorkOut(t *testing.T) {
 		{"a person stops the merge", func(p *pier, man string, x wire.Land) {
 			p.must("phone", "POST", "/api/landings/stop", map[string]any{"repo": "me/shop", "number": 3})
 		}, true},
-		{"a person stops the manager", func(p *pier, man string, x wire.Land) { p.must("phone", "POST", "/api/sessions/"+man+"/stop", nil) }, false},
+		{"a person stops the lead", func(p *pier, man string, x wire.Land) { p.must("phone", "POST", "/api/sessions/"+man+"/stop", nil) }, false},
 		{"a person puts it away", func(p *pier, man string, x wire.Land) {
 			p.must("phone", "POST", "/api/sessions/"+man+"/archive", map[string]bool{"ok": true})
 		}, false},
 		{"its coordinator stops it", func(p *pier, man string, x wire.Land) {
 			boss := p.session(p.session(man).Parent)
-			if _, err := p.s.led(boss, p.l, wire.Lead{Session: boss.ID, Do: "stop", To: man}); err != nil {
+			if _, err := p.s.supervised(boss, p.l, wire.SupervisorAsk{Session: boss.ID, Do: "stop", To: man}); err != nil {
 				p.t.Error(err)
 			}
 		}, false},
 	} {
 		p := newPier(t)
 		boss := p.begin("", wire.Coordinator, "/w", "c")
-		man := p.begin(boss, wire.Manager, "/w", "d")
+		man := p.begin(boss, wire.Lead, "/w", "d")
 		p.ends(boss)
 		p.ends(p.begin(man, "", "/w", "d", 3))
 		land := p.waits(man, 3)
@@ -1033,7 +1033,7 @@ func TestASessionSeesWhatWaits(t *testing.T) {
 	p := newPier(t)
 	boss, kid, x := p.waiting()
 	want := "me/shop#3 at commit c1, into main"
-	out, err := p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "look"})
+	out, err := p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "look"})
 	if err != nil || !strings.Contains(out.Text, want) {
 		t.Errorf("show_sessions: %s %v", out.Text, err)
 	}
@@ -1042,7 +1042,7 @@ func TestASessionSeesWhatWaits(t *testing.T) {
 		t.Errorf("a new conversation: %s", got.text)
 	}
 	p.over(boss, x, wire.LandMerged, "")
-	if out, _ = p.s.led(p.session(boss), p.l, wire.Lead{Session: boss, Do: "look"}); strings.Contains(out.Text, want) {
+	if out, _ = p.s.supervised(p.session(boss), p.l, wire.SupervisorAsk{Session: boss, Do: "look"}); strings.Contains(out.Text, want) {
 		t.Errorf("it still waits: %s", out.Text)
 	}
 	lands, _ := p.told(boss)

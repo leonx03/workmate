@@ -81,16 +81,21 @@ func (a *App) plan(changes []wire.Change) (now []wire.Folder, text []string, wid
 // planned does that. From elsewhere a no does not let commands go on that asked,
 // so it never counts as more and always arrives.
 func (a *App) planned(changes []wire.Change, here bool) (now []wire.Folder, text []string, wider bool, err error) {
-	return a.plannedBy(changes, here, func(string) (string, bool) { return "", false })
+	return a.plannedBy(changes, here, notHeld)
 }
+
+func notHeld(string) (string, bool) { return "", false }
 
 // plannedBy is planned. What held gives another name is a folder that is not opened
 // now, so that is only looked at when the change is made.
 func (a *App) plannedBy(changes []wire.Change, here bool, held func(path string) (to string, yes bool)) (now []wire.Folder, text []string, wider bool, err error) {
-	cfg := a.Config()
-	s := a.setting()
 	// Each change fills in all folders again, so the disk is only asked once for each.
-	wide := once(a.wide)
+	return a.plannedFrom(a.Config(), changes, here, held, once(a.wide))
+}
+
+// plannedFrom is that from the folders in a configuration, which need not be those of now.
+func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held func(path string) (to string, yes bool), wide func(path string) bool) (now []wire.Folder, text []string, wider bool, err error) {
+	s := a.setting()
 	s.Wide = wide
 	now = cfg.Folders
 	for _, c := range changes {
@@ -219,8 +224,9 @@ func (a *App) begin(list []wire.Folder, path string) {
 	others := slices.DeleteFunc(rights.Clone(list), func(x wire.Folder) bool { return x.Path == path })
 	if up := rights.Around(others, path); up != nil {
 		like(f, up)
-		f.Set = nil   // so it follows
-		f.Repos = nil // those stay with the folder around it, which this one may use
+		f.LocalAround = up.Local && up.OnlyFor == "" // nobody unlinked this one by itself
+		f.Set = nil                                  // so it follows
+		f.Repos = nil                                // those stay with the folder around it, which this one may use
 		f.Always = maps.Clone(f.Always)
 		delete(f.Always, "") // that counts in every folder already
 		return
@@ -239,11 +245,12 @@ func (a *App) begin(list []wire.Folder, path string) {
 	a.know(f, true)
 }
 
-// like gives a folder all rights of another one.
+// like gives a folder all rights of another one. If that is unlinked, this one is so by
+// itself.
 func like(f, from *wire.Folder) {
 	path, root := f.Path, f.Root
 	*f = *from // with the one repository that it is open for, if it is; see SetRoot
-	f.Path, f.Root = path, root
+	f.Path, f.Root, f.LocalAround = path, root, false
 }
 
 // SetRoot makes a folder the work folder: the one that holds all work. A person
@@ -303,8 +310,7 @@ func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change)
 	if err != nil {
 		return err
 	}
-	// Only a person here takes a rule away, also if there is none.
-	if !here && (wider || slices.ContainsFunc(changes, func(c wire.Change) bool { return c.To == "" && c.Model == "" })) {
+	if !here && (wider || slices.ContainsFunc(changes, unsets)) {
 		return errWider
 	}
 	old := a.Config().Folders
@@ -321,6 +327,26 @@ func (a *App) changeLocked(by string, here, spread bool, changes ...wire.Change)
 		a.spread(old, changes)
 	}
 	return nil
+}
+
+// unsets reports whether a change takes a rule away. Only a person here does that, also if
+// there is none.
+func unsets(c wire.Change) bool { return c.To == "" && c.Model == "" }
+
+// lessen carries out the narrowings of one choice from elsewhere as one change. Each is
+// looked at by itself, as if it came alone: what would give more here is passed over, and
+// the rest counts.
+func (a *App) lessen(by string, changes []wire.Change) error {
+	a.setup.Lock()
+	defer a.setup.Unlock()
+	cfg, wide := a.Config(), once(a.wide)
+	old := cfg.Folders
+	for _, c := range changes {
+		if next, _, wider, err := a.plannedFrom(cfg, []wire.Change{c}, false, notHeld, wide); err == nil && !wider && !unsets(c) {
+			cfg.Folders = next
+		}
+	}
+	return a.replace(by, "", cfg.Folders, rights.Describe(old, cfg.Folders, a.accountName))
 }
 
 // ModelChoice says which models may work in a folder.
@@ -501,7 +527,8 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
-	old, now := a.Config(), next.Folders
+	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
+	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
@@ -511,10 +538,11 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if session != "" {
 		who = "" // a person approved it there; by is not a name then
 	}
-	now = rights.Clone(now) // it can be the list that others read now
 	rights.Mark(old.Folders, now, who, at)
-	if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
-		return err
+	if !same || !rights.OnlyWho(old.Folders, now) { // else there is nothing to tell, or to put back
+		if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
+			return err
+		}
 	}
 	if err := a.keep(func(c *Config) {
 		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)
@@ -592,6 +620,8 @@ func (a *App) enforce(old, now []wire.Folder) {
 			a.opt.Agent.Renew(id, news)
 		} else if w.Place == wire.Direct && stays(old, w) != stays(now, w) {
 			a.opt.Agent.Renew(id, "whether this folder works with GitHub changed; your next message goes on with that")
+		} else {
+			a.binds(id, now, w)
 		}
 	}
 }
@@ -604,10 +634,8 @@ func allowed(list []wire.Folder, folder, account, model, place string) error {
 		return errors.New("this folder is not linked on this computer any more")
 	}
 	if rights.Level(f, account, model) == wire.No {
-		if may, _ := rights.Only(list, f); len(may) > 0 {
-			names := slices.Concat(slices.Collect(maps.Values(may))...)
-			slices.Sort(names)
-			return errors.New("this account may not work in this folder with this model; only these models may work here: " + strings.Join(slices.Compact(names), ", "))
+		if names := ticked(list, f); names != "" {
+			return errors.New("this account may not work in this folder with this model; only these models may work here: " + names)
 		}
 		return errors.New("this account may not work in this folder")
 	}
@@ -618,6 +646,14 @@ func allowed(list []wire.Folder, folder, account, model, place string) error {
 		return errors.New("this folder only allows work in the sandbox; this session can go on once direct work is allowed again")
 	}
 	return nil
+}
+
+// ticked names the models that may work in a folder that is kept for some, or none.
+func ticked(list []wire.Folder, f *wire.Folder) string {
+	may, _ := rights.Only(list, f)
+	names := slices.Concat(slices.Collect(maps.Values(may))...)
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", ")
 }
 
 // keepOut makes a no of what is not set. That is what it meant before there
@@ -650,26 +686,70 @@ func (a *App) tellFolders(ctx context.Context) {
 
 // narrow carries out what was taken away on another device. It goes by name,
 // but unlinking by path, and never gives anything.
+//
+// A choice of models comes as many of these, which say how many still follow. Those are
+// one change, so the first ones wait for the last. If that does not come, the server tells
+// all of them again with the next connection, because none was carried out. Whatever else
+// comes in between, they count before that.
 func (a *App) narrow(c wire.Cut) {
-	cfg := a.Config()
-	if cfg.Cut != nil && c.N <= *cfg.Cut {
+	if cut := a.Config().Cut; cut != nil && c.N <= *cut {
 		return
 	}
+	part := c.Path == "" && (c.What == wire.Who || c.What == wire.Others) // else it is of no choice of models
+	if n := len(a.choice); n > 0 {
+		last := a.choice[n-1]
+		if c.N <= last.N {
+			return // it came twice
+		}
+		if !part || c.By != last.By || c.More != last.More-1 {
+			a.carryCuts(a.choice)
+			a.choice = nil
+		}
+	}
+	if !part {
+		a.carryCuts([]wire.Cut{c})
+		return
+	}
+	if a.choice = append(a.choice, c); c.More <= 0 {
+		a.carryCuts(a.choice)
+		a.choice = nil
+	}
+}
+
+// carryCuts does that with one narrowing, or with those of one choice.
+func (a *App) carryCuts(list []wire.Cut) {
+	cfg, changes := a.Config(), []wire.Change{}
+	for _, c := range list {
+		changes = append(changes, changesOf(cfg, c)...)
+	}
+	last := list[len(list)-1]
+	if len(list) > 1 {
+		a.lessen(last.By, changes)
+	} else {
+		for _, c := range changes {
+			a.Change(last.By, false, false, c)
+		}
+	}
+	a.followed(cfg.Home, last.N)
+}
+
+// changesOf gives what a narrowing changes on this computer.
+func changesOf(cfg Config, c wire.Cut) (out []wire.Change) {
 	for _, f := range cfg.Folders {
 		if rights.Name(cfg.Folders, f.Path) != c.Folder || c.Path != "" && c.Path != f.Path {
 			continue
 		}
 		if c.Account == "" {
-			a.Change(c.By, false, false, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo, Allow: c.Allow})
+			out = append(out, wire.Change{Folder: f.Path, What: c.What, To: c.To, Repo: c.Repo, Allow: c.Allow})
 			continue
 		}
 		for _, x := range cfg.Accounts {
 			if x.Kind == c.Kind && strings.EqualFold(x.Name, c.Account) {
-				a.Change(c.By, false, false, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, Allow: c.Allow, What: c.What, To: c.To})
+				out = append(out, wire.Change{Folder: f.Path, Account: x.ID, Model: c.Model, Allow: c.Allow, What: c.What, To: c.To})
 			}
 		}
 	}
-	a.followed(cfg.Home, c.N)
+	return out
 }
 
 // followed writes down up to which narrowing this computer went along with its server.
@@ -922,7 +1002,7 @@ func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
 	case "propose_note":
 		return said(a.proposeNote(session, w, input))
 	}
-	return said(a.lead(session, tool, input))
+	return said(a.supervise(session, tool, input))
 }
 
 // said is an answer without a picture.

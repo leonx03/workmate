@@ -18,6 +18,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -106,7 +107,7 @@ const mostVain = 3
 func (u *updating) open() {
 	u.times, u.run = usualTimes, store.NewID()
 	u.inside, u.again = map[string]int{}, make(chan struct{}, 1)
-	u.start = ready.Offer.Begin
+	u.start = func(x ready.Offer, dir string) error { return x.Begin(dir, server.Release) }
 }
 
 // id is the update that goes on, or nothing.
@@ -581,8 +582,8 @@ func (a *App) lookAt(ctx context.Context, wg *sync.WaitGroup, began time.Time, s
 	}
 }
 
-// judge asks the session that started this long work about it, then the one that
-// leads that session, and else leaves it to a person.
+// judge asks the session that started this long work about it, then the supervisor
+// of that session, and else leaves it to a person.
 func (a *App) judge(ctx context.Context, session string, steps []wire.Step) {
 	ask := func(of string, answer func(ctx context.Context, question string) (string, error)) []agent.Judged {
 		ids := []string{}
@@ -620,13 +621,13 @@ func (a *App) judge(ctx context.Context, session string, steps []wire.Step) {
 	if len(steps) == 0 || ctx.Err() != nil {
 		return
 	}
-	lead, err := a.leadOf(ctx, session)
-	if err != nil || lead == nil {
+	supervisor, err := a.supervisorOf(ctx, session)
+	if err != nil || supervisor == nil {
 		a.forPerson(steps)
 		return
 	}
-	found = ask(lead.Text, func(ctx context.Context, q string) (string, error) { return a.askLeading(ctx, *lead, q) })
-	open(lead.Session, "the session that gave you this work", found, true)
+	found = ask(supervisor.Text, func(ctx context.Context, q string) (string, error) { return a.askSupervisor(ctx, *supervisor, q) })
+	open(supervisor.Session, "the session that gave you this work", found, true)
 }
 
 // decided does what a session decided about one piece of long work, and only that.
@@ -730,9 +731,9 @@ func (a *App) tellNow(ctx context.Context) error {
 	return err
 }
 
-// leadOf asks the server who leads a session, or gets nothing if there is nobody
+// supervisorOf asks the server who leads a session, or gets nothing if there is nobody
 // that may know of its work.
-func (a *App) leadOf(ctx context.Context, session string) (*wire.Command, error) {
+func (a *App) supervisorOf(ctx context.Context, session string) (*wire.Command, error) {
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
 	u := &a.update
@@ -746,14 +747,16 @@ func (a *App) leadOf(ctx context.Context, session string) (*wire.Command, error)
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var got struct{ Lead *wire.Command }
+	var got struct {
+		Supervisor *wire.Command `json:"lead"`
+	}
 	err = json.NewDecoder(resp.Body).Decode(&got)
-	return got.Lead, err
+	return got.Supervisor, err
 }
 
-// askLeading asks a leading session something beside its work. If that rests, its
+// askSupervisor asks a supervisor something beside its work. If that rests, its
 // agent starts for it in the usual way.
-func (a *App) askLeading(ctx context.Context, c wire.Command, question string) (string, error) {
+func (a *App) askSupervisor(ctx context.Context, c wire.Command, question string) (string, error) {
 	if !a.opt.Agent.Has(c.Session, c.Account) {
 		if err := a.wake(ctx, c); err != nil {
 			return "", err
@@ -765,7 +768,7 @@ func (a *App) askLeading(ctx context.Context, c wire.Command, question string) (
 // wake starts the agent of a session without a message. Nothing of it is in the
 // session, and nobody is asked anything: what may not start by itself does not.
 func (a *App) wake(ctx context.Context, c wire.Command) error {
-	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, Since: time.Now(), Tools: leadTools(c.Role)}
+	job := agent.Job{Session: c.Session, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, Since: time.Now(), Tools: roleTools(c.Role)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -931,6 +934,10 @@ func (a *App) offered() *ready.Offer {
 	}
 	last := ready.Last(a.opt.Dir)
 	half := last.Offer == x.ID && last.Left != ""
+	if !half && x.Newer(a.opt.Dir, server.Build()) != nil {
+		o.mark, o.now = "", nil
+		return nil // a release that is not newer than this app, or than one that was proved here
+	}
 	mark := fmt.Sprint(x.ID, " ", half)
 	for _, f := range append(x.All(), x.App) {
 		if i, err := os.Stat(f.Path); err == nil {

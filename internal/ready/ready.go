@@ -1,6 +1,7 @@
-// Package ready is the new version that a person put ready on this computer. The
-// program workmate-update writes it down, and the app shows a button for it. Nothing
-// is fetched, and nothing in it ever comes from a page or a server.
+// Package ready is the new version that was put ready on this computer. The program
+// workmate-update writes it down, and the app shows a button for it. Nothing is
+// fetched, and nothing in it ever comes from a page or a server. It is what a person
+// built, or a release; then the list that the owner signed is proved at each look.
 //
 // Whoever can write in the settings can change it, as they can change the app itself.
 // So this is no wall against a session that works directly on the computer.
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
 )
 
@@ -41,6 +43,12 @@ type Offer struct {
 	Files   []File `json:"files,omitempty"`
 
 	Computer string `json:"computer,omitempty"` // by its name or ID, if the person gave that
+
+	// Release is where the release.signed of it is, and nothing for what a person built.
+	// Its version and what is new are only in List, which Read fills in once it is proved:
+	// a copy of them here would be text that nobody signed.
+	Release *File         `json:"release,omitempty"`
+	List    *release.List `json:"-"`
 }
 
 // File is one with the hash that it has to have.
@@ -55,8 +63,20 @@ var ErrChanged = errors.New("it changed after it was put ready, so nothing of it
 // Path is where it is in the settings.
 func Path(dir string) string { return filepath.Join(dir, "offer.json") }
 
-// Read gives nothing if no version was put ready.
+// Read gives nothing if no version was put ready, and an error if it is a release that
+// is not proved.
 func Read(dir string) (*Offer, error) {
+	x, err := read(dir)
+	if err == nil && x != nil && x.Release != nil {
+		err = x.prove()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+func read(dir string) (*Offer, error) {
 	b, err := readFile(Path(dir))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -67,7 +87,8 @@ func Read(dir string) (*Offer, error) {
 	if err := json.Unmarshal(b, &x); err != nil {
 		return nil, err
 	}
-	if x.ID == "" || x.App.Path == "" || x.New.Path == "" || x.New.Sum == "" || x.Program.Path == "" || x.Program.Sum == "" {
+	if x.ID == "" || x.App.Path == "" || x.New.Path == "" || x.New.Sum == "" || x.Program.Path == "" || x.Program.Sum == "" ||
+		x.Release != nil && (x.Release.Path == "" || x.Release.Sum == "") {
 		return nil, errors.New("offer.json is not whole")
 	}
 	return &x, nil
@@ -108,10 +129,15 @@ func patient(f func() error) error {
 
 // Drop takes away what was put ready, if which says that it is that one.
 func Drop(dir string, which func(Offer) bool) error {
-	if x, err := Read(dir); err != nil || x == nil || !which(*x) {
+	if x, err := read(dir); err != nil || x == nil || !which(*x) { // also one that is refused
 		return err
 	}
 	return patient(func() error { return os.Remove(Path(dir)) })
+}
+
+func sumOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Sum is the hash of a file.

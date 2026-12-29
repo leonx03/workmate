@@ -203,6 +203,81 @@ func TestABrowserBesideAnAgentCannotApprove(t *testing.T) {
 	}
 }
 
+// A person answers in the conversation of a coordinator what its threads ask. That goes
+// to the thread itself, so the same limits hold, and the coordinator gets nothing of it.
+func TestWhoMayAnswerUnderACoordinator(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.join("browser-on-pc", "")
+	cmds, _ := n.connect("pc", "key", wire.Hello{Live: []string{}, Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}, Addrs: []string{"addr-of-browser-on-pc"}})
+	begin := func(role, parent string) string {
+		id, _, err := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/x", Account: "a", Role: role, Parent: parent}, "go", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	boss := begin(wire.Coordinator, "")
+	man := begin(wire.Lead, boss)
+	near, deep := begin("", boss), begin("", man)
+	n.finish(boss, "They are at work.")
+	kept := func() string {
+		evs, err := n.srv.store.Events(boss, 0, 0, 100)
+		b, _ := json.Marshal(evs)
+		if err != nil || len(evs) == 0 {
+			t.Fatal(evs, err)
+		}
+		return string(b)
+	}
+	before := kept()
+	open := func() (count int) {
+		code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/waiting", nil)
+		var got struct{ Asks []waitingAsk }
+		if code != 200 || json.Unmarshal([]byte(raw), &got) != nil {
+			t.Fatal(code, raw)
+		}
+		return len(got.Asks)
+	}
+	press := func(peer, id, ask string, ok bool, want int) {
+		t.Helper()
+		if code := n.do(peer, "", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": ask, "ok": ok}); code != want {
+			t.Errorf("%s says %v to %s: %d, not %d", peer, ok, ask, code, want)
+		}
+	}
+	for _, id := range []string{near, deep} {
+		n.happen(id, wire.Event{Kind: wire.Ask, ID: "yes", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Ask, ID: "no", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Ask, ID: "right", Tool: "Bash", Text: "x", Here: true})
+		if got := open(); got != 3 {
+			t.Fatalf("%d wait", got)
+		}
+		for _, ask := range []string{"yes", "no", "right"} { // an agent could press there
+			press("browser-on-pc", id, ask, true, 403)
+			press("browser-on-pc", id, ask, false, 403)
+		}
+		press("phone", id, "right", true, 403)
+		if got := open(); got != 3 {
+			t.Fatalf("%d wait after what may not", got)
+		}
+		press("phone", boss, "yes", true, 409) // it is not a question of the coordinator
+		for _, x := range []struct {
+			ask string
+			ok  bool
+		}{{"yes", true}, {"no", false}, {"right", false}} {
+			press("phone", id, x.ask, x.ok, 204)
+			if c := command(t, cmds); c.Type != wire.Answer || c.Session != id || c.ID != x.ask || c.OK != x.ok || c.Keep != "" {
+				t.Fatalf("%+v", c)
+			}
+			press("phone", id, x.ask, true, 409)
+		}
+		if got := open(); got != 0 {
+			t.Fatalf("%d wait after the answers", got)
+		}
+	}
+	if after := kept(); after != before {
+		t.Errorf("the coordinator got\n%s\nafter\n%s", after, before)
+	}
+}
+
 func TestAComputerCannotTouchSessionsOfAnother(t *testing.T) {
 	n := newNet(t)
 	a := n.join("a", "ka")

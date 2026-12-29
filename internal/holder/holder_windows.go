@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -575,6 +576,9 @@ func confine(pid uint32, sessions windows.Handle, memory uint64) (job windows.Ha
 		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		limit.JobMemoryLimit = uintptr(memory)
 	}
+	var pin runtime.Pinner // as in looksLocked
+	pin.Pin(&limit)
+	defer pin.Unpin()
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
 		return 0, err
 	}
@@ -749,13 +753,19 @@ func (a *agent) looksLocked() (l looks) {
 		all, here uint32
 		ids       [4096]uintptr
 	}
+	var m struct{ now, peak uint64 }
+	// Go does not see that Windows gets these addresses. On a stack that moves during the
+	// call, Windows would write to the old place and all of it stay 0.
+	var pin runtime.Pinner
+	pin.Pin(&list)
+	pin.Pin(&m)
+	defer pin.Unpin()
 	if windows.QueryInformationJobObject(a.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil) == nil {
 		l.Programs = []int{}
 		for _, id := range list.ids[:min(int(list.here), len(list.ids))] {
 			l.Programs = append(l.Programs, int(id))
 		}
 	}
-	var m struct{ now, peak uint64 }
 	const usage = 28 // JobObjectMemoryUsageInformation
 	if windows.QueryInformationJobObject(a.job, usage, uintptr(unsafe.Pointer(&m)), uint32(unsafe.Sizeof(m)), nil) == nil {
 		l.Memory = m.now

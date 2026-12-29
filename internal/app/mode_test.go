@@ -487,7 +487,7 @@ func TestTheMainBranch(t *testing.T) {
 	check("with origin/HEAD", map[string]string{"git push origin main": wire.Yes, "git push origin develop": wire.Asks, "git push": wire.Yes})
 	gitIn(t, dir, "config", "push.default", "upstream")
 	gitIn(t, dir, "branch", "-q", "--set-upstream-to=origin/develop", "workmate/abc")
-	check("a branch that pushes to it", map[string]string{"git push": wire.Asks, "git push origin workmate/abc": wire.Yes, "git push origin HEAD": wire.Yes, `git push -u origin "$(git branch --show-current)"`: wire.Yes})
+	check("a branch that pushes to it", map[string]string{"git push": wire.Asks, "git push origin workmate/abc": wire.Asks, "git push origin HEAD": wire.Yes, `git push -u origin "$(git branch --show-current)"`: wire.Asks})
 }
 
 // What git does not say asks: a push may reach the main branch, or be of a tag.
@@ -763,7 +763,7 @@ func TestTheMergeToolGoesByTheProject(t *testing.T) {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/app/lead":
-			json.NewEncoder(w).Encode(wire.Led{Folder: where})
+			json.NewEncoder(w).Encode(wire.SupervisorAnswer{Folder: where})
 		case r.Method == http.MethodPut:
 			merged++
 			io.WriteString(w, `{"merged":true}`)

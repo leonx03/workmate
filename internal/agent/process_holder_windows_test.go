@@ -232,22 +232,26 @@ func limitInTheHolder(t *testing.T) {
 	c := exec.Command(os.Args[0], "-test.run", "^TestWindowsHoldsTheLimit$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_GREEDY=1")
 	p := made(c)
+	getsLittle(t, p.(*housed).own)
 	if err := p.start(); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := p.(*housed).process.(*remote); !ok {
+		t.Fatal("it does not run in the holder")
 	}
 	p.started()
 	defer func() { p.kill(); p.wait() }()
 	p.Write([]byte("\n"))
 	n := uint64(0)
 	fmt.Fscan(bufio.NewReader(p), &n)
-	got := n * (256 << 20)
+	got := n * greedyChunk
 	use, _ := p.memory()
 	m, err := memory.Now()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limit := mostMemory(); got == 0 || got > limit || got < min(limit, m.Free)/2 || use < got {
-		t.Errorf("it got %d MB, counts as %d MB, and the limit is %d MB", got>>20, use>>20, limit>>20)
+	if got == 0 || got > greedyLimit || got < min(greedyLimit, m.Free)/2 || use < got {
+		t.Errorf("it got %d MB, counts as %d MB, and the limit is %d MB", got>>20, use>>20, greedyLimit>>20)
 	}
 }
 

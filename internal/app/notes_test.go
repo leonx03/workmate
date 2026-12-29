@@ -177,8 +177,8 @@ func TestACoordinatorKnowsItsRole(t *testing.T) {
 	if text != "go" || !strings.HasPrefix(brief, role) || strings.Count(brief, role) != 1 {
 		t.Errorf("without notes: %q\n%s", text, brief)
 	}
-	for x, says := range map[string]string{"": "", wire.Manager: "You are a manager in Workmate"} {
-		if text, brief := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "manager") {
+	for x, says := range map[string]string{"": "", wire.Lead: "You are a lead in Workmate"} {
+		if text, brief := give(wire.Command{Session: "x" + x, Role: x, Text: "go"}); text != "go" || !strings.HasPrefix(brief, says) || strings.Contains(brief, role) || (x == "") != !strings.Contains(brief, "lead") {
 			t.Errorf("a session with the role %q: %q\n%s", x, text, brief)
 		}
 	}
@@ -229,7 +229,7 @@ func TestANewConversationOfACoordinator(t *testing.T) {
 		{"the message begins with it", wire.Coordinator, "/coordinator go", "", []wire.Note{skill}, 1, 1},
 		{"a skill for another model", wire.Coordinator, "go", "", []wire.Note{only}, 0, 1},
 		{"it goes on", wire.Coordinator, "go", "talk", []wire.Note{skill}, 0, 1},
-		{"a manager", wire.Manager, "go", "", []wire.Note{skill}, 0, 1},
+		{"a lead", wire.Lead, "go", "", []wire.Note{skill}, 0, 1},
 	} {
 		list = append([]wire.Note{}, x.list...)
 		job := agent.Job{Account: a.Config().Accounts[0], History: kept}
@@ -247,10 +247,10 @@ func TestANewConversationOfACoordinator(t *testing.T) {
 }
 
 // The text on a role names only tools that come with it. The model of a coordinator
-// sees what each of those is for from the start, and that of a manager its list.
+// sees what each of those is for from the start, and that of a lead its list.
 func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 	has := map[string]bool{}
-	for _, x := range leadTools(wire.Coordinator) {
+	for _, x := range roleTools(wire.Coordinator) {
 		if has[x.Name] = true; !x.Always {
 			t.Errorf("%s does not always show", x.Name)
 		}
@@ -268,30 +268,30 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		t.Error("a coordinator cannot say where work stands, or does not hear of it")
 	}
 	clear(has)
-	for _, x := range append(leadTools(wire.Manager), tools...) {
+	for _, x := range append(roleTools(wire.Lead), tools...) {
 		if has[x.Name] = true; x.Always != (x.Name == keeping.Name) {
-			t.Errorf("%s of a manager always shows: %v", x.Name, x.Always)
+			t.Errorf("%s of a lead always shows: %v", x.Name, x.Always)
 		}
 	}
-	names(roleNote(wire.Manager))
+	names(roleNote(wire.Lead))
 	if has["tell_step"] {
-		t.Error("a manager has the tool for where work stands")
+		t.Error("a lead has the tool for where work stands")
 	}
 }
 
-// Only a coordinator can start a manager, and its tool says what does not make one:
+// Only a coordinator can start a lead, and its tool says what does not make one:
 // a model that only names one in the task gets an ordinary session.
 func TestOnlyACoordinatorHasTheRole(t *testing.T) {
-	for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
-		for _, x := range leadTools(role) {
+	for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false} {
+		for _, x := range roleTools(role) {
 			if x.Name != "start_session" {
 				continue
 			}
 			field, has := x.Input["properties"].(map[string]any)["role"].(map[string]any)
-			if has != want || strings.Contains(x.Description, "Only role makes a manager") != want {
+			if has != want || strings.Contains(x.Description, "Only role makes a lead") != want {
 				t.Errorf("%s: %+v", role, x)
 			}
-			if want && !slices.Equal(field["enum"].([]string), []string{wire.Manager}) {
+			if want && !slices.Equal(field["enum"].([]string), []string{"lead"}) {
 				t.Errorf("the choices: %v", field)
 			}
 		}
@@ -316,20 +316,20 @@ func TestTheQuestionShowsAll(t *testing.T) {
 func TestSayingWhereWorkStands(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, `{"text":"Kept."}`
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
 	const in = `{"session":"x","step":"review","with":["y"]}`
-	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); !ok || text != "Kept." || asked.Do != "step" || asked.To != "x" || asked.Step != wire.WorkReview || !slices.Equal(asked.With, []string{"y"}) {
+	if text, ok := a.supervise("s", "tell_step", json.RawMessage(in)); !ok || text != "Kept." || asked.Do != "step" || asked.To != "x" || asked.Step != wire.WorkReview || !slices.Equal(asked.With, []string{"y"}) {
 		t.Errorf("%v %q %+v", ok, text, asked)
 	}
 	// An older server knows nothing of it, and the work goes on without.
 	code, says = http.StatusBadRequest, "unknown request\n"
-	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
+	if text, ok := a.supervise("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
 		t.Errorf("%v %q", ok, text)
 	}
 }
@@ -338,32 +338,32 @@ func TestSayingWhereWorkStands(t *testing.T) {
 func TestACoordinatorKeeps(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, `{"text":"Kept."}`
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
 	for _, x := range []struct {
 		tool, in string
-		want     wire.Lead
+		want     wire.SupervisorAsk
 	}{
-		{"keep_state", `{"state":" at work:\n- the shop"}`, wire.Lead{Do: "state", Text: " at work:\n- the shop"}},
-		{"keep_decision", `{"about":"the colour","words":"call it \"plum\"\n"}`, wire.Lead{Do: "decide", About: "the colour", Words: "call it \"plum\"\n"}},
-		{"keep_decision", `{"done":"d3","why":"it is merged"}`, wire.Lead{Do: "decide", Done: "d3", Why: "it is merged"}},
+		{"keep_state", `{"state":" at work:\n- the shop"}`, wire.SupervisorAsk{Do: "state", Text: " at work:\n- the shop"}},
+		{"keep_decision", `{"about":"the colour","words":"call it \"plum\"\n"}`, wire.SupervisorAsk{Do: "decide", About: "the colour", Words: "call it \"plum\"\n"}},
+		{"keep_decision", `{"done":"d3","why":"it is merged"}`, wire.SupervisorAsk{Do: "decide", Done: "d3", Why: "it is merged"}},
 	} {
 		x.want.Session = "s"
 		code, says = http.StatusOK, `{"text":"Kept."}`
-		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); !ok || text != "Kept." || !reflect.DeepEqual(asked, x.want) {
+		if text, ok := a.supervise("s", x.tool, json.RawMessage(x.in)); !ok || text != "Kept." || !reflect.DeepEqual(asked, x.want) {
 			t.Errorf("%s: %v %q %+v", x.tool, ok, text, asked)
 		}
 		code, says = http.StatusBadRequest, "there is no such session under this one\n"
-		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+		if text, ok := a.supervise("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
 			t.Errorf("%s: %v %q", x.tool, ok, text)
 		}
-		for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
-			has := slices.ContainsFunc(leadTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
+		for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false} {
+			has := slices.ContainsFunc(roleTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
 			if has != want || strings.Contains(roleNote(role), x.tool) != want {
 				t.Errorf("%s with the role %s: %v", x.tool, role, has)
 			}
@@ -374,29 +374,29 @@ func TestACoordinatorKeeps(t *testing.T) {
 func TestACoordinatorLooksBack(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, `{"text":"#7, the user: plum"}`
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
-	if a.lead("s", "look_back", json.RawMessage(`{"open":true,"from":3}`)); !asked.Open || asked.From != 3 || asked.Find != "" {
+	if a.supervise("s", "look_back", json.RawMessage(`{"open":true,"from":3}`)); !asked.Open || asked.From != 3 || asked.Find != "" {
 		t.Errorf("%+v", asked)
 	}
 	const in = `{"find":"plum","from":7,"skip":12}`
-	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
+	if text, ok := a.supervise("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
 		t.Errorf("%v %q %+v", ok, text, asked)
 	}
 	// An older server looks for a session, and the work goes on without.
 	code, says = http.StatusBadRequest, "there is no such session under this one\n"
-	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and cannot look back yet. Go on without it." {
+	if text, ok := a.supervise("s", "look_back", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and cannot look back yet. Go on without it." {
 		t.Errorf("%v %q", ok, text)
 	}
 	has := func(role string) bool {
-		return slices.ContainsFunc(leadTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
+		return slices.ContainsFunc(roleTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
 	}
-	if !has(wire.Coordinator) || has(wire.Manager) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Manager), "look_back") {
+	if !has(wire.Coordinator) || has(wire.Lead) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Lead), "look_back") {
 		t.Error("the tool, or the line about it, is not only with a coordinator")
 	}
 }

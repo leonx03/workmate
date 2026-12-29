@@ -345,7 +345,7 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	local := rights.Local(now, x.Path) // unlinked in the meantime, so what is in it too
 	for _, f := range rights.Clone(x.Rules) {
 		if rights.Find(now, f.Path) == nil {
-			f.Root, f.Local = false, f.Local || local || f.OnlyFor != ""
+			f.Root, f.Local, f.LocalAround = false, f.Local || local || f.OnlyFor != "", false
 			a.known(&f)
 			now = append(now, f)
 		}

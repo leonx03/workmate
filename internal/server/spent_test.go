@@ -34,7 +34,7 @@ func (n *net) look(pc, id string, change func(*wire.Account)) {
 // spentNet has two accounts that may work in a folder, the first with the most
 // left, and a session on Automatic that begins there.
 func spentNet(t *testing.T, role string) (n *net, pc, id string) {
-	n, pc = leadNet(t)
+	n, pc = supervisorNet(t)
 	n.look(pc, "c", func(a *wire.Account) { a.Sandbox, a.Limits = true, hours(1, 2*time.Hour) })
 	n.look(pc, "d", func(a *wire.Account) {
 		a.Sandbox, a.Limits = true, append(hours(5, 3*time.Hour), wire.Limit{Name: "seven_day", Used: 50, Resets: in(90 * time.Hour)})
@@ -315,11 +315,11 @@ func TestInWords(t *testing.T) {
 	}
 }
 
-// ledNet has a session that leads, on Automatic, and one that it gave work. The
-// one that leads is ready.
-func ledNet(t *testing.T, role string) (n *net, pc, boss, kid string) {
+// supervisedNet has a supervisor, on Automatic, and one that it gave work. The
+// supervisor is ready.
+func supervisedNet(t *testing.T, role string) (n *net, pc, boss, kid string) {
 	n, pc, boss = spentNet(t, role)
-	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Folder: "/w/a", Text: "work"}); err != "" {
+	if _, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "start", Folder: "/w/a", Text: "work"}); err != "" {
 		t.Fatal(err)
 	}
 	n.end(boss, "")
@@ -392,9 +392,9 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 			}
 		}, 0},
 	} {
-		for _, role := range []string{wire.Manager, wire.Coordinator} {
+		for _, role := range []string{wire.Lead, wire.Coordinator} {
 			t.Run(role+" "+what, func(t *testing.T) {
-				n, pc, boss, kid := ledNet(t, role)
+				n, pc, boss, kid := supervisedNet(t, role)
 				if what == "private" {
 					n.end(kid, "")
 					if _, err := n.srv.store.Append(kid, wire.Event{Kind: wire.User, ID: "private1", Text: "x", From: boss, Account: "o", Model: "qwen", Own: true}); err != nil {
@@ -425,7 +425,7 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 				if strings.Contains(text, "the result") == (what == "private") || strings.Contains(text, "only for the person") {
 					t.Errorf("it heard: %s", text)
 				}
-				if strings.Contains(text, "on the way") != (role == wire.Manager && what != "private") {
+				if strings.Contains(text, "on the way") != (role == wire.Lead && what != "private") {
 					t.Errorf("what a %s heard of the way there: %s", role, text)
 				}
 			})
@@ -434,7 +434,7 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 }
 
 func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.used(pc, "c")
 	n.end(kid, "a turn that failed")
 	if got := n.session(boss); got.Account != "d" || !got.Auto || n.reports(boss) != 1 {
@@ -443,7 +443,7 @@ func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
 }
 
 func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
-	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.used(pc, "c", "d")
 	n.end(kid, "a turn that failed")
 	news := func() { n.news(pc) }
@@ -464,14 +464,14 @@ func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 // A report to a session at work waits there for its turn, with the same account. If that is
 // used up, the report comes after it, and once.
 func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
-	n, _, boss, kid := ledNet(t, wire.Manager)
+	n, _, boss, kid := supervisedNet(t, wire.Lead)
 	n.say(boss, "auto:claude", "big")
 	n.end(kid, "a turn that failed")
 	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 1 {
 		t.Errorf("with room: %s, %d reports", got.Account, n.reports(boss))
 	}
 
-	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.say(boss, "auto:claude", "big")
 	n.used(pc, "c", "d")
 	n.end(kid, "a turn that failed")
@@ -488,9 +488,9 @@ func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
 }
 
 func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	send := func() string {
-		_, err := n.ask(wire.Lead{Session: boss, Do: "send", To: kid, Text: "again"})
+		_, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "send", To: kid, Text: "again"})
 		return err
 	}
 	// It stays while something is left, however little.
@@ -538,7 +538,7 @@ func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
 	if err := send(); !strings.Contains(err, "used up") || n.session(kid).Last != last {
 		t.Errorf("all used up: %q", err)
 	}
-	if _, err := n.ask(wire.Lead{Session: boss, Do: "start", Text: "more"}); !strings.Contains(err, "room again in") || strings.Contains(err, "choose") {
+	if _, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "start", Text: "more"}); !strings.Contains(err, "room again in") || strings.Contains(err, "choose") {
 		t.Errorf("a new one with all used up: %q", err)
 	}
 	// An account that did not sign in for the sandbox is no way out here either.

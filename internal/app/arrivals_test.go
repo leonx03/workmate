@@ -123,7 +123,8 @@ func (x *comer) waits(id string) arrival {
 		select {
 		case <-r.done:
 		case <-time.After(30 * time.Second):
-			x.t.Fatal("it does not end")
+			all := make([]byte, 1<<20)
+			x.t.Fatalf("it does not end, and is at %+v\n%s", x.a.comes.get(id), all[:runtime.Stack(all, true)])
 		}
 	}
 	return x.a.comes.get(id)

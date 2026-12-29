@@ -429,6 +429,31 @@ func lets(list []wire.Folder, f *wire.Folder, w work) bool {
 	return level == wire.Yes || level == wire.Asks && f == rights.Around(list, w.Folder)
 }
 
+// keepsCopies says why a session may not go on with the copies that it has, if it may
+// not: its model never may work in one of those clones, or in the folder that it is
+// linked to. If that is kept for some models, one that asks first there may not either,
+// because nobody is asked about a copy.
+//
+// Leaving out only that copy would be no wall: a command reaches it, and a sandbox holds
+// it. It can also have work that is nowhere else. So it stays as it is, and the session
+// goes on once a model does that may.
+func keepsCopies(list []wire.Folder, w work) error {
+	for _, x := range w.Copies {
+		for _, at := range []string{x.Clone, filepath.Dir(x.Clone)} {
+			f := rights.Around(list, at)
+			if f == nil || rights.Reach(f, w.Account, w.Real) != wire.No && (!rights.Strict(f, w.Account) || lets(list, f, w)) {
+				continue
+			}
+			why := "this session has a copy of " + x.Repo + ", and this model may not work there"
+			if names := ticked(list, f); names != "" {
+				why += "; only these models may: " + names
+			}
+			return errors.New(why + ". The copy stays as it is. Choose a model that may, or begin a new session")
+		}
+	}
+	return nil
+}
+
 // withRepos reports whether a session works in copies of linked repositories.
 // A folder that is a repository or in one does not need those.
 func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
@@ -448,6 +473,9 @@ func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name string) string, there func(dir string) bool, copy func(clone, dir string) (string, error)) error {
 	w := a.works.get(c.Session)
 	list := a.rules(w)
+	if err := keepsCopies(list, w); err != nil { // the rules can have changed since the message was let in
+		return err
+	}
 	known := w.Copies
 	want := slices.Clone(known)
 	if f := reposFor(list, w); f != nil {
@@ -513,12 +541,15 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 	name, branch := ownBranch(c.Session)
 	top := filepath.Join(c.Folder, git.Dir, name)
+	for _, x := range a.works.get(c.Session).Copies {
+		a.mend(ctx, x.Clone, x.Dir)
+	}
 	err := a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
 		at, err := git.Newest(ctx, clone)
 		if err != nil {
 			return "", err
 		}
-		if _, err := git.WorktreeFrom(ctx, clone, dir, branch, at); err != nil {
+		if _, err := git.WorktreeFrom(ctx, clone, dir, branch, at, a.copiesOf(clone)); err != nil {
 			return "", err
 		}
 		return git.Commit(ctx, dir, "HEAD")
@@ -713,7 +744,7 @@ func (a *App) forgetCopies(ctx context.Context, session string, w work) error {
 	}
 	problems := []error{}
 	for _, x := range w.Copies {
-		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch))
+		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch, a.copiesOf(x.Clone)...))
 	}
 	os.Remove(filepath.Join(w.Folder, git.Dir, name)) // only if nothing is left in it
 	return errors.Join(problems...)

@@ -40,7 +40,7 @@ const (
 // session. docs/plan.md says why.
 var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[run](): {
-		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored,
+		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored, "leaves": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
 		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
@@ -526,6 +526,12 @@ func (x *tape) says(s string) int64 {
 	return int64(len(x.said))
 }
 
+func (x *tape) part(from, to int64) []byte {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return bytes.Clone(x.said[from:to])
+}
+
 func (x *tape) ends() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -537,6 +543,19 @@ type view struct {
 	*tape
 	at     int64
 	closed bool
+	lines  int // how many its app handles before it waits for the next app, or 0
+}
+
+// handled hears of each line that it was. The app has no lock then, so a swap can come.
+func (v *view) handled(int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.lines == 0 {
+		return
+	}
+	for v.lines--; v.lines == 0 && !v.closed; {
+		v.more.Wait()
+	}
 }
 
 func (v *view) Read(b []byte) (int, error) {
@@ -588,8 +607,9 @@ type player struct {
 	back   []string
 	why    map[string]int // how often it could not be replaced, and because of what
 	swaps  int
-	ahead  int  // of those, how often something was read and not handled
+	ahead  int  // of those, how often whole lines were read and not handled
 	moves  bool // the agent goes on meanwhile, so the state before a swap is not known
+	lines  int  // of each app after a swap: see view
 
 	mu     sync.Mutex
 	names  map[string]string
@@ -841,10 +861,10 @@ func (p *player) swap() bool {
 		return false
 	}
 	p.swaps++
-	if p.view.leave() > parcel.read {
+	if at := p.view.leave(); at > parcel.read && bytes.Contains(p.tape.part(parcel.read, at), []byte("\n")) {
 		p.ahead++
 	}
-	p.view = &view{tape: p.tape, at: parcel.read}
+	p.view = &view{tape: p.tape, at: parcel.read, lines: p.lines}
 	h := p.app()
 	n, err := h.unpack(parcel, mine, nil, p.view)
 	if err != nil {
@@ -1042,14 +1062,27 @@ func TestWhatWasReadAheadIsNotLost(t *testing.T) {
 		fmt.Fprintf(&b, `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%d "}}}`+"\n", i)
 	}
 	b.WriteString(`{"type":"stream_event","event":{"type":"content_block_del`) // half a line
+	// A fast app would be ready with all of it before the first swap. So each one waits after
+	// some lines. It reads hundreds of them at once, so then it has read far ahead.
+	p.lines = 100
+	p.tape.mu.Lock()
+	p.view.lines = p.lines
+	p.tape.mu.Unlock()
 	p.tape.says(b.String())
 	p.moves = true
-	for {
+	for last := int64(-1); ; {
 		r := p.run()
 		r.work.Lock()
 		heard := r.heard
 		r.work.Unlock()
-		if p.swap(); heard >= int64(strings.LastIndex(b.String(), "\n")) {
+		if heard == last { // each app handles something, or on a slow computer there is no end to them
+			time.Sleep(20 * time.Microsecond)
+			continue
+		}
+		if last = heard; !p.swap() {
+			last = -1
+		}
+		if heard >= int64(strings.LastIndex(b.String(), "\n")) {
 			break
 		}
 	}
@@ -1064,8 +1097,9 @@ func TestWhatWasReadAheadIsNotLost(t *testing.T) {
 			t.Fatalf("event %d is %s", i, events[i])
 		}
 	}
+	t.Logf("%d swaps, %d of those with lines read ahead", p.swaps, p.ahead)
 	if p.swaps < 5 || p.ahead < 5 {
-		t.Errorf("%d swaps, %d of those with something read ahead: that shows nothing", p.swaps, p.ahead)
+		t.Errorf("%d swaps, %d of those with lines read ahead: that shows nothing", p.swaps, p.ahead)
 	}
 }
 

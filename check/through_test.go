@@ -299,8 +299,14 @@ var codexParts = map[string]part{
 		x.wait(wire.Done)
 	},
 	"behind": func(x *through, _ func() time.Duration) {
-		x.say("behind: sleep 14; echo late") // Codex itself waits up to ten seconds for it
+		// Codex itself waits up to ten seconds for it, and then says that it is done. How long
+		// that takes differs, so the command ends after that, and not after some time.
+		x.say("behind: while (!(Test-Path go.txt)) { sleep 1 }; echo late")
 		x.wait(wire.Done)
+		time.Sleep(3 * time.Second) // it runs on while the agent is quiet, and apps change
+		if err := os.WriteFile(filepath.Join(x.job.Folder, "go.txt"), nil, 0o600); err != nil {
+			x.t.Error(err)
+		}
 		// No turn begins for it. A command that was stopped earlier can end just before it.
 		for !strings.Contains(x.wait(wire.Result).Text, "late") {
 		}

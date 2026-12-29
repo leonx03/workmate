@@ -261,7 +261,7 @@ func TestWhyNoSessionStartsWithoutAFolder(t *testing.T) {
 			"a folder":                {good, ask{"folder": "/home/me"}, 400, "works directly on the computer", false},
 			"its own folder":          {good, ask{"folder": apartIn + "/abcdefgh", "id": "abcdefgh12345678"}, 400, "works directly on the computer", false},
 			"a coordinator":           {good, ask{"role": wire.Coordinator}, 400, "leads no others", false},
-			"a manager":               {good, ask{"role": wire.Manager}, 400, "leads no others", false},
+			"a lead":                  {good, ask{"role": wire.Lead}, 400, "leads no others", false},
 			"the sandbox":             {good, ask{"place": wire.Sandbox}, 400, "works directly on the computer", false},
 			"no message":              {good, ask{"text": " "}, 400, "the message is empty", false},
 			"a computer that is off":  {nil, nil, 409, "NAME is not reachable", true},
@@ -409,7 +409,7 @@ func TestASessionWithoutAFolderStaysOne(t *testing.T) {
 // has to hold too with the home folder linked, because its folder is in there.
 func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 	for _, linked := range []string{"/home/me", "/work"} {
-		for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for _, role := range []string{wire.Coordinator, wire.Lead} {
 			t.Run(linked+" "+role, func(t *testing.T) {
 				d := newDoor(t)
 				h := allows()
@@ -427,12 +427,12 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 				}
 				d.rests("friend12345")
 				l.got()
-				lead := func(q wire.Lead) (int, string) {
+				supervise := func(q wire.SupervisorAsk) (int, string) {
 					q.Session = "leadleadlead"
 					return d.call("pc", "POST", "/api/app/lead", q)
 				}
 				before := len(d.srv.store.List())
-				for _, q := range []wire.Lead{
+				for _, q := range []wire.SupervisorAsk{
 					{Do: "start", Folder: x.Folder, Text: "x"}, {Do: "start", Folder: x.Folder + "/deeper", Text: "x"}, {Do: "start", Folder: strings.ToUpper(x.Folder), Text: "x"},
 					{Do: "manage", Folder: x.Folder, Text: "x"}, {Do: "folders", Folder: x.Folder},
 					{Do: "send", To: x.ID, Text: "x"}, {Do: "read", To: x.ID}, {Do: "stop", To: x.ID}, {Do: "archive", To: x.ID},
@@ -440,12 +440,12 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 					if strings.HasPrefix(q.Folder, "/HOME") && linked == "/home/me" && !rights.Within(x.Folder, q.Folder) {
 						continue // another folder on this system
 					}
-					if code, text := lead(q); code != 400 {
+					if code, text := supervise(q); code != 400 {
 						t.Errorf("%s %s%s: %d %s", q.Do, q.Folder, q.To, code, text)
 					}
 				}
 				for _, do := range []string{"look", "archived"} {
-					if code, text := lead(wire.Lead{Do: do}); code != 200 || strings.Contains(text, x.ID) || strings.Contains(text, "SECRET") || strings.Contains(text, "abcdefgh") {
+					if code, text := supervise(wire.SupervisorAsk{Do: do}); code != 200 || strings.Contains(text, x.ID) || strings.Contains(text, "SECRET") || strings.Contains(text, "abcdefgh") {
 						t.Errorf("%s: %d %s", do, code, text)
 					}
 				}
@@ -453,10 +453,10 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 					t.Errorf("the computer gets %+v", got)
 				}
 				// It does reach what is beside it, or this proves nothing.
-				if code, text := lead(wire.Lead{Do: "send", To: "friend12345", Text: "x"}); code != 200 {
+				if code, text := supervise(wire.SupervisorAsk{Do: "send", To: "friend12345", Text: "x"}); code != 200 {
 					t.Errorf("a session beside it: %d %s", code, text)
 				}
-				if code, text := lead(wire.Lead{Do: "start", Folder: linked, Text: "x"}); code != 200 && role != wire.Manager {
+				if code, text := supervise(wire.SupervisorAsk{Do: "start", Folder: linked, Text: "x"}); code != 200 && role != wire.Lead {
 					t.Errorf("a new one in its folder: %d %s", code, text)
 				}
 			})

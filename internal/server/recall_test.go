@@ -138,8 +138,8 @@ func TestNoDecisionGetsLost(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	p.ask(wire.Lead{Do: "decide", Done: "d2", Why: "the key is new"})
-	p.ask(wire.Lead{Do: "state", Text: "At work: STATE-1"})
+	p.ask(wire.SupervisorAsk{Do: "decide", Done: "d2", Why: "the key is new"})
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "At work: STATE-1"})
 	p.app(wire.Event{Kind: wire.Done})
 	for i := range 10 {
 		for j := range 4 {
@@ -168,7 +168,7 @@ func TestNoDecisionGetsLost(t *testing.T) {
 			}
 		}
 		p.turn(c, fmt.Sprint("t", i+1))
-		p.ask(wire.Lead{Do: "state", Text: fmt.Sprintf("At work: STATE-%d", i+1)})
+		p.ask(wire.SupervisorAsk{Do: "state", Text: fmt.Sprintf("At work: STATE-%d", i+1)})
 		if i == 5 {
 			p.app(wire.Event{Kind: wire.Done})
 			p.turn(p.send(at(account, "big", later)), "t6")
@@ -179,7 +179,7 @@ func TestNoDecisionGetsLost(t *testing.T) {
 	if n := len(p.rows()); n != 10 {
 		t.Errorf("%d rows", n)
 	}
-	if got := p.back(wire.Lead{Find: "the key is new"}); !strings.Contains(got, gone) {
+	if got := p.back(wire.SupervisorAsk{Find: "the key is new"}); !strings.Contains(got, gone) {
 		t.Errorf("what was put away cannot be found: %s", got)
 	}
 }
@@ -206,7 +206,7 @@ func TestWhatTheModelForgets(t *testing.T) {
 	p.turn(c, "t1")
 	p.decide("the colour", "Call it plum")
 	p.decide("red or blue", "1a")
-	p.ask(wire.Lead{Do: "decide", Done: "d2", Why: "it is so"})
+	p.ask(wire.SupervisorAsk{Do: "decide", Done: "d2", Why: "it is so"})
 	p.app(wire.Event{Kind: wire.Done})
 	for range 8 {
 		p.app(said(strings.Repeat("filler ", 3000)))
@@ -290,7 +290,7 @@ func TestANoToAMergeGoesOnceItIsMerged(t *testing.T) {
 		me, _ := p.srv.store.Session(p.id)
 		for where, text := range map[string]string{
 			"a new conversation": p.srv.recall(p.srv.linkOf("pc"), me, wire.Event{Seq: me.Last + 1, Account: "d", Model: "big"}).text + "\n",
-			"what is kept":       p.back(wire.Lead{}) + "\n",
+			"what is kept":       p.back(wire.SupervisorAsk{}) + "\n",
 		} {
 			with(t, state+", "+where, text, others...)
 			if strings.Contains(text, no) == merged {
@@ -308,7 +308,7 @@ func TestWhatIsKeptComesAlongWithoutTheDisk(t *testing.T) {
 	p := newMover(t)
 	p.turn(p.send(at("c", "big", "Do NOT merge it.")), "t0")
 	p.decide("the merge", "merge it")
-	p.ask(wire.Lead{Do: "state", Text: "At work: the shop"})
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "At work: the shop"})
 	p.app(wire.Event{Kind: wire.Done})
 	p.session(wire.Session{Title: "paint the shop", Account: "c", Parent: p.id}, "x")
 	evs, err := p.srv.store.Append(p.id, at("d", "big", "go on"))
@@ -575,15 +575,15 @@ func TestNothingIsDoneTwice(t *testing.T) {
 }
 
 // A report can move a coordinator, while the server holds the lock on reports. It comes
-// once, and the server does not stand still, also with a manager among its sessions.
+// once, and the server does not stand still, also with a lead among its sessions.
 func TestAReportThatMovesACoordinator(t *testing.T) {
 	p := newMover(t)
-	lead := func(ev wire.Event) wire.Event {
+	gives := func(ev wire.Event) wire.Event {
 		ev.Kind, ev.By, ev.From, ev.Account, ev.Model = wire.User, wire.Coordinator, p.id, "c", "big"
 		return ev
 	}
 	kid := p.session(wire.Session{Title: "paint", Account: "c", Model: "big", Parent: p.id}, "paint it")
-	boss := p.session(wire.Session{Title: "the goal", Account: "c", Model: "big", Role: wire.Manager, Parent: p.id}, "lead it")
+	boss := p.session(wire.Session{Title: "the goal", Account: "c", Model: "big", Role: wire.Lead, Parent: p.id}, "lead it")
 	p.session(wire.Session{Title: "of the goal", Account: "c", Model: "big", Parent: boss}, "work")
 	end := func(id string, evs ...wire.Event) {
 		for _, ev := range p.srv.store.Pending(id) {
@@ -631,7 +631,7 @@ func TestAReportThatMovesACoordinator(t *testing.T) {
 		p.turn(c, "t2", wire.Event{Kind: wire.Done})
 	}
 
-	p.srv.store.Append(kid, lead(wire.Event{ID: "more", Text: "more"}))
+	p.srv.store.Append(kid, gives(wire.Event{ID: "more", Text: "more"}))
 	end(kid)
 	during("a second report", func() { p.srv.report(kid) })
 	p.got()
@@ -696,7 +696,7 @@ func TestWhatFitsInAWindow(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	p.ask(wire.Lead{Do: "state", Text: "STATE " + strings.Repeat("s", maxState-10) + "END"})
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "STATE " + strings.Repeat("s", maxState-10) + "END"})
 	p.app(wire.Event{Kind: wire.Done})
 	for model, size := range map[string]int{"big": store.MaxHistory, "mid": 39000, "small": 4 << 10} {
 		c := p.send(at("c", model, "x"))
@@ -825,9 +825,9 @@ func TestTheRowOfANewConversation(t *testing.T) {
 	}
 }
 
-// A manager and an ordinary session get what they got, and no row.
+// A lead and an ordinary session get what they got, and no row.
 func TestOnlyACoordinatorBeginsThisWay(t *testing.T) {
-	for _, role := range []string{wire.Manager, ""} {
+	for _, role := range []string{wire.Lead, ""} {
 		p := newMover(t)
 		p.id = p.session(wire.Session{Title: "goal", Role: role, Account: "c", Model: "big"}, "THE GOAL")
 		p.got()
@@ -910,14 +910,14 @@ func TestLookingBackAtWhatIsKept(t *testing.T) {
 	p.add(user("Use blue. "))
 	p.got()
 	p.decide("the colour", "Use blue")
-	p.ask(wire.Lead{Do: "state", Text: "At rest."})
-	got := p.back(wire.Lead{})
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "At rest."})
+	got := p.back(wire.SupervisorAsk{})
 	with(t, "kept", got, "about the colour:\nUse blue.\n\n", "At rest.", "open 59 ", "older messages of the user from which nothing was kept are not here")
 	lacks(t, "kept", got, "[d1]")
 	if len(got) > maxKept {
 		t.Errorf("%d bytes", len(got))
 	}
-	all, q := "", wire.Lead{Open: true}
+	all, q := "", wire.SupervisorAsk{Open: true}
 	texts := map[string]string{}
 	for range 50 {
 		page := p.back(q)
@@ -959,13 +959,13 @@ func TestLookingBackAtWhatIsKept(t *testing.T) {
 			}
 		}
 	}
-	if got := p.ask(wire.Lead{Do: "back", Open: true, Find: "x"}); !strings.HasPrefix(got, "no: open goes alone") {
+	if got := p.ask(wire.SupervisorAsk{Do: "back", Open: true, Find: "x"}); !strings.HasPrefix(got, "no: open goes alone") {
 		t.Error(got)
 	}
 	p = newMover(t)
 	p.got()
 	p.decide("x", "the first message")
-	if got := p.back(wire.Lead{Open: true}); got != "There is nothing of the user from which nothing was kept." {
+	if got := p.back(wire.SupervisorAsk{Open: true}); got != "There is nothing of the user from which nothing was kept." {
 		t.Error(got)
 	}
 }

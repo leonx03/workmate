@@ -216,7 +216,7 @@ func (y *yard) again(meanwhile func(dir string)) {
 func TestAStartWaitsForItsFolder(t *testing.T) {
 	y := newYard(t)
 	_, file := y.bring("phone", "", "i.png", strings.NewReader(png))
-	f := y.form(fields{"files": []string{file.ID}, "effort": "high", "role": wire.Manager})
+	f := y.form(fields{"files": []string{file.ID}, "effort": "high", "role": wire.Lead})
 	id := f["id"].(string)
 	if code, _, why := y.press("phone", "", f); code != 200 {
 		t.Fatal(code, why)
@@ -237,7 +237,7 @@ func TestAStartWaitsForItsFolder(t *testing.T) {
 	}
 	for _, who := range []string{"phone", "tablet", "browser"} {
 		x, _, code := y.sees(who, id)
-		if code != 200 || x.Text != "build a shop\nwith a secret door" || len(x.Files) != 1 || x.Files[0] != file || x.Account != "a" || x.Model != "m" || x.Effort != "high" || x.Role != wire.Manager || x.Place != wire.Direct || x.By != "phone" || x.At == 0 || !slices.Equal(x.Ways, []string{wire.WayStop}) {
+		if code != 200 || x.Text != "build a shop\nwith a secret door" || len(x.Files) != 1 || x.Files[0] != file || x.Account != "a" || x.Model != "m" || x.Effort != "high" || x.Role != wire.Lead || x.Place != wire.Direct || x.By != "phone" || x.At == 0 || !slices.Equal(x.Ways, []string{wire.WayStop}) {
 			t.Errorf("%s: %d %+v", who, code, x)
 		}
 		if code, text := y.text(who, "GET", "/api/sessions/"+id+"/files/"+file.ID, nil); code != 200 || text != png {
@@ -265,7 +265,7 @@ func TestAStartWaitsForItsFolder(t *testing.T) {
 
 	y.tells(wire.Arrived{ID: id, N: 1, Made: wire.Made{Folder: true, Linked: true}, There: true})
 	c := y.begun(id, "build a shop\nwith a secret door")
-	if c.Folder != "/w/shop" || c.Account != "a" || c.Model != "m" || c.Effort != "high" || c.Role != wire.Manager || len(c.Files) != 1 || c.Files[0] != file {
+	if c.Folder != "/w/shop" || c.Account != "a" || c.Model != "m" || c.Effort != "high" || c.Role != wire.Lead || len(c.Files) != 1 || c.Files[0] != file {
 		t.Errorf("%+v", c)
 	}
 	if got, _ := y.srv.added.get(file.ID); got.Session != id {

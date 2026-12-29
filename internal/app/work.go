@@ -53,7 +53,7 @@ type work struct {
 	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
 	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
-	Role   string            `json:"role,omitempty"` // of a session that leads others
+	Role   string            `json:"role,omitempty"` // of a supervisor
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash; empty if that is not sure
@@ -556,6 +556,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 					err = give(job, c.Text)
 				}
 			}
+			if w := then(); !only { // the folder can have become kept since the last look, before there was an agent to end
+				a.binds(c.Session, a.rules(w), w)
+			}
 		}
 		if err != nil && ctx.Err() != nil {
 			halted()
@@ -692,13 +695,13 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			if len(w.Copies) > 0 {
 				clean(a.forgetCopies(short, c.Session, w))
 			} else if w.Dir == dir {
-				clean(git.Remove(short, w.Folder, dir, branch))
+				clean(git.Remove(short, w.Folder, dir, branch, a.copiesOf(w.Folder)...))
 			} else if w.Box != "" {
 				err := a.emptyBox(short, c.Session, w)
 				if err == nil && w.Put != "" {
 					err = os.RemoveAll(a.looseAt(c.Session))
 				} else if err == nil {
-					err = git.Remove(short, w.Folder, dir, branch)
+					err = git.Remove(short, w.Folder, dir, branch, a.copiesOf(w.Folder)...)
 				}
 				clean(err)
 			}
@@ -757,13 +760,46 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	if c.Branch == "" && !git.HasBranch(ctx, c.Folder, branch) {
 		from = git.At(ctx, c.Folder)
 	}
-	now, err := git.Worktree(ctx, c.Folder, dir, branch, marker) // hidden, for folders that were linked before 0.3
+	a.mend(ctx, c.Folder, dir)
+	now, err := git.Worktree(ctx, c.Folder, dir, branch, a.copiesOf(c.Folder), marker) // hidden, for folders that were linked before 0.3
 	if err != nil {
 		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
 	}
 	a.works.change(c.Session, func(w *work) { w.Dir = dir })
 	a.onBranch(c.Session, now, c.Branch, dir, c.Dir, from)
 	return dir, nil
+}
+
+// copiesOf lists the copies on this computer that sessions have of a repository, also of
+// those that are archived.
+func (a *App) copiesOf(repo string) []string {
+	a.works.mu.Lock()
+	defer a.works.mu.Unlock()
+	is := func(path string) bool { return path != "" && within(repo, path) && within(path, repo) }
+	out := []string{}
+	for _, w := range a.works.all {
+		if w.Place == wire.Sandbox {
+			continue // git here knows nothing of those
+		}
+		if w.Dir != "" && len(w.Copies) == 0 && is(w.Folder) {
+			out = append(out, w.Dir)
+		}
+		for _, x := range w.Copies {
+			if is(x.Clone) {
+				out = append(out, x.Dir)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// mend makes a copy whole again that is broken because it or its repository got another
+// place. If git cannot do that, the turn goes on as it is, and the next one tries it again.
+func (a *App) mend(ctx context.Context, repo, dir string) {
+	if err := git.Mend(ctx, repo, dir); err != nil {
+		log.Printf("the copy of a session is broken: %v", err)
+	}
 }
 
 // onBranch tells the server on which branch a session is, and where its copy is,

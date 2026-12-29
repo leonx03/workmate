@@ -28,7 +28,7 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
-	Tasks   = "tasks"   // the task list of a manager, all of it each time
+	Tasks   = "tasks"   // the task list of a lead, all of it each time
 	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
@@ -197,7 +197,7 @@ type Event struct {
 	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
 	Minutes  int      `json:"minutes,omitempty"` // of an Answer about the desktop: how long
-	Role     string   `json:"role,omitempty"`    // of a session that leads others
+	Role     string   `json:"role,omitempty"`    // of a supervisor
 	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
 	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
@@ -226,7 +226,7 @@ type Event struct {
 	N   int64  `json:"n,omitempty"`
 }
 
-// ByWorkmate reports whether a message tells a session that leads others of something
+// ByWorkmate reports whether a message tells a supervisor of something
 // that happened. It is no work.
 func (ev Event) ByWorkmate() bool {
 	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
@@ -295,7 +295,7 @@ type Session struct {
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event
-	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
+	Role       string   `json:"role,omitempty"`   // Coordinator or Lead, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
 	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
@@ -317,9 +317,9 @@ type Session struct {
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
 
-	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
-	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
-	Wrote  bool   `json:"-"` // a person wrote in it, and the one that leads gave it no work since
+	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Lead
+	Aside  bool   `json:"-"` // the last message in this Lead came from a person, and is no part of that work
+	Wrote  bool   `json:"-"` // a person wrote in it, and the supervisor gave it no work since
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
@@ -333,7 +333,7 @@ type Undone struct {
 	End  int64  `json:"end"`            // of the step that ended it, which says why
 	Sent bool   `json:"sent,omitempty"` // an agent can have seen it, so part of the work can be done
 	Did  bool   `json:"did,omitempty"`  // an agent did something with it
-	By   string `json:"by,omitempty"`   // who stopped it: a device, or the role of the session that leads; empty if nobody did
+	By   string `json:"by,omitempty"`   // who stopped it: a device, or the role of the supervisor; empty if nobody did
 }
 
 // MostUndone is how many of them a session keeps.
@@ -364,10 +364,10 @@ func Problem(text string) string {
 	return cmp.Or(strings.TrimSpace(strings.Join(said, "\n")), BrokeOff)
 }
 
-// Led reports whether a session does work that another session gave it, and no person
+// Supervised reports whether a session does work that another session gave it, and no person
 // wrote in it since. Only then its questions do not wait without end. That is not what
 // Aside says: a report of a session of its own ends that, and is no new work.
-func (x Session) Led() bool { return x.Parent != "" && x.Asker != "" && !x.Wrote }
+func (x Session) Supervised() bool { return x.Parent != "" && x.Asker != "" && !x.Wrote }
 
 // Need says that a session needs a person.
 type Need struct {
@@ -382,7 +382,7 @@ type Need struct {
 	// life since then. In Unix milliseconds.
 	Since int64 `json:"since,omitempty"`
 
-	// Held is for one that leads: reports for it wait until its account has room, and that
+	// Held is for a supervisor: reports for it wait until its account has room, and that
 	// takes long or nobody knows how long. It says how, as for a turn that waits.
 	Held *AtLimit `json:"held,omitempty"`
 }
@@ -394,14 +394,26 @@ const (
 	NeedReady = "ready" // it has finished
 )
 
-// Roles of a session that leads others. It can start and follow sessions in its
-// own folder and the folders in it.
+// Roles of a session that leads others, a supervisor. It can start and follow sessions
+// in its own folder and the folders in it.
+//
+// A Lead was called manager before. That word stays in what is kept and in what goes
+// between app, server and page: an older one of those refuses a role that it does not
+// know. Nobody sees it; RoleName gives the word to show.
 const (
 	Coordinator = "coordinator" // for all work in a folder
-	Manager     = "manager"     // for one goal, step by step, with a list of tasks
+	Lead        = "manager"     // for one goal, step by step, with a list of tasks
 )
 
-// Task is one step to the goal of a manager.
+// RoleName is the word for a role that people and agents read.
+func RoleName(role string) string {
+	if role == Lead {
+		return "lead"
+	}
+	return role
+}
+
+// Task is one step to the goal of a lead.
 type Task struct {
 	Text  string `json:"text"`
 	Done  string `json:"done,omitempty"` // how to see that it is finished
@@ -442,10 +454,10 @@ const (
 // WorkSteps are all of them.
 var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 
-// Lead is what the agent of a leading session asks of the server.
-type Lead struct {
+// SupervisorAsk is what the agent of a supervisor asks of the server.
+type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state or decide
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -476,26 +488,26 @@ type Lead struct {
 	From int64  `json:"from,omitempty"` // the Seq to read on from; with Find, the one to look before
 	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already
 
-	OK bool `json:"ok,omitempty"` // a person approved what Led.Ask said
+	OK bool `json:"ok,omitempty"` // a person approved what SupervisorAnswer.Ask said
 }
 
-// Led is the answer. With Ask nothing happened yet: a person has to approve.
-type Led struct {
+// SupervisorAnswer is the answer. With Ask nothing happened yet: a person has to approve.
+type SupervisorAnswer struct {
 	Text   string `json:"text"`
 	Ask    string `json:"ask,omitempty"`
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
 
-	// What Ask is about: the work leaves the sandbox of the session that leads, or
+	// What Ask is about: the work leaves the sandbox of the supervisor, or
 	// a private session tells an outside model something. An older server says
 	// neither.
 	Leaves bool `json:"leaves,omitempty"`
 	Tells  bool `json:"tells,omitempty"`
 
-	// Leads says that Ask is about a Manager. That alone asks nothing where agents
+	// StartsLead says that Ask is about a Lead. That alone asks nothing where agents
 	// go on by themselves.
-	Leads bool `json:"leads,omitempty"`
+	StartsLead bool `json:"leads,omitempty"`
 
-	// Over is the Coordinator that started the Manager that wants to merge. The app
+	// Over is the Coordinator that started the Lead that wants to merge. The app
 	// goes by the rights of both.
 	Over string `json:"over,omitempty"`
 }
@@ -584,7 +596,7 @@ type Landable struct {
 	Since  int64  `json:"since,omitempty"`  // of that Land, by the clock of the server
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
 	With   string `json:"with,omitempty"`   // that session
-	Over   string `json:"over,omitempty"`   // as in Led
+	Over   string `json:"over,omitempty"`   // as in SupervisorAnswer
 }
 
 // What a Landable says.
@@ -753,7 +765,7 @@ type Room struct {
 // something else. What is empty goes as usual. It gives no rights.
 type Start struct {
 	Place   string `json:"place,omitempty"`   // Sandbox or Direct
-	Role    string `json:"role,omitempty"`    // Coordinator or Manager
+	Role    string `json:"role,omitempty"`    // Coordinator or Lead
 	Kind    string `json:"kind,omitempty"`    // of the account that has the model
 	Account string `json:"account,omitempty"` // only of an own model: its server, by name
 	Model   string `json:"model,omitempty"`
@@ -1375,6 +1387,10 @@ type Folder struct {
 	// owner/name; empty is any. With Local it is the one that this folder was open for.
 	OnlyFor string `json:"onlyFor,omitempty"`
 
+	// With Local: only the folder around it was unlinked, and nobody did that to this one.
+	// It takes and gives no rights. Where it is not known, it is not said.
+	LocalAround bool `json:"localAround,omitempty"`
+
 	// Per account, by the full name of a model: where one differs from its
 	// account, and which ones there were when the account got its yes.
 	Models map[string]map[string]string `json:"models,omitempty"`
@@ -1477,6 +1493,7 @@ type Cut struct {
 	Allow   string `json:"allow,omitempty"`
 	What    string `json:"what"`
 	To      string `json:"to"`
+	More    int    `json:"more,omitempty"` // so many of the same choice of models still follow, and an app does them as one change; an older one does each alone
 }
 
 // Self is the Tool of a step that Workmate does itself, not an agent.

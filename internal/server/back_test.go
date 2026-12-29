@@ -77,7 +77,7 @@ func (p *past) add(evs ...wire.Event) int64 {
 	return out[len(out)-1].Seq
 }
 
-func (p *past) back(q wire.Lead) string {
+func (p *past) back(q wire.SupervisorAsk) string {
 	p.t.Helper()
 	if !p.waits {
 		for _, ev := range p.srv.store.Pending(p.id) {
@@ -89,7 +89,7 @@ func (p *past) back(q wire.Lead) string {
 		p.t.Fatal(err)
 	}
 	q.Session, q.Do = p.id, "back"
-	got, err := p.srv.led(me, p.srv.linkOf("pc"), q)
+	got, err := p.srv.supervised(me, p.srv.linkOf("pc"), q)
 	if err != nil {
 		p.t.Fatalf("%+v: %v", q, err)
 	}
@@ -106,7 +106,7 @@ var (
 func (p *past) all() (texts map[int64]string, order []int64, raw string) {
 	p.t.Helper()
 	texts = map[int64]string{}
-	q := wire.Lead{From: 1}
+	q := wire.SupervisorAsk{From: 1}
 	for range 500 {
 		page := p.back(q)
 		if len(page) > maxRead {
@@ -171,7 +171,7 @@ func TestLookingBackFindsTheFirstMessage(t *testing.T) {
 		took, got := time.Hour, ""
 		for range 3 {
 			began := time.Now()
-			got = p.back(wire.Lead{Find: "Plum", From: before})
+			got = p.back(wire.SupervisorAsk{Find: "Plum", From: before})
 			took = min(took, time.Since(began))
 		}
 		if took > 100*time.Millisecond {
@@ -192,14 +192,14 @@ func TestLookingBackFindsTheFirstMessage(t *testing.T) {
 	if before != first || !slices.IsSortedFunc(seen, func(a, b int64) int { return int(b - a) }) || len(slices.Compact(slices.Clone(seen))) != 51 {
 		t.Errorf("not the newest first, each once, up to %d: %v", first, seen)
 	}
-	got := p.back(wire.Lead{Find: "MERGE  colour"})
+	got := p.back(wire.SupervisorAsk{Find: "MERGE  colour"})
 	if !strings.Contains(got, fmt.Sprintf("#%d, ", first)) || !strings.Contains(got, ", the user: Call the new colour PLUM. And do not merge it.") {
 		t.Errorf("not with words that stand apart:\n%s", got)
 	}
-	if got := p.back(wire.Lead{Find: "plum nowhere"}); !strings.HasPrefix(got, "Nothing in this conversation has all") {
+	if got := p.back(wire.SupervisorAsk{Find: "plum nowhere"}); !strings.HasPrefix(got, "Nothing in this conversation has all") {
 		t.Error(got)
 	}
-	if got := p.back(wire.Lead{Find: "plum", From: first}); !strings.HasPrefix(got, "Nothing before") {
+	if got := p.back(wire.SupervisorAsk{Find: "plum", From: first}); !strings.HasPrefix(got, "Nothing before") {
 		t.Error(got)
 	}
 }
@@ -210,7 +210,7 @@ func TestLookingBackShowsThePlace(t *testing.T) {
 	p := newPast(t, false)
 	long := strings.Repeat("İé ", 10_000) + "here is the Plum. " + strings.Repeat("after ", 10_000)
 	seq := p.add(user(long))
-	got := p.back(wire.Lead{Find: "the plum"})
+	got := p.back(wire.SupervisorAsk{Find: "the plum"})
 	m := regexp.MustCompile(`\(a long one: skip (\d+) reads from here\): (….*here is the Plum\. .*…)\n`).FindStringSubmatch(got)
 	if m == nil {
 		t.Fatal(got)
@@ -219,7 +219,7 @@ func TestLookingBackShowsThePlace(t *testing.T) {
 		t.Errorf("%d characters", n)
 	}
 	skip, _ := strconv.Atoi(m[1])
-	if got := p.back(wire.Lead{From: seq, Skip: skip}); !strings.Contains(got[:600], "here is the Plum") {
+	if got := p.back(wire.SupervisorAsk{From: seq, Skip: skip}); !strings.Contains(got[:600], "here is the Plum") {
 		t.Errorf("skip leads somewhere else: %q", got[:600])
 	}
 	if at := found("ab", []string{"ab"}); at != 0 {
@@ -320,7 +320,7 @@ func TestLookingBackLeavesOutALimit(t *testing.T) {
 		"at the end":       {do: func(p *past) { p.add(said(hitLimit), wire.Event{Kind: wire.Done}) }, want: 1},
 	} {
 		p := newPast(t, false)
-		p.back(wire.Lead{From: 1})
+		p.back(wire.SupervisorAsk{From: 1})
 		p.add(said("the walls stand"))
 		x.do(p)
 		p.waits = true
@@ -328,7 +328,7 @@ func TestLookingBackLeavesOutALimit(t *testing.T) {
 		if n := strings.Count(raw, hitLimit); n != x.want || !strings.Contains(raw, "the first message") || !strings.Contains(raw, "the walls stand") {
 			t.Errorf("%s: %d times in %s", name, n, raw)
 		}
-		if found := p.back(wire.Lead{Find: "5-hour limit"}); strings.Contains(found, hitLimit) != (x.want > 0) {
+		if found := p.back(wire.SupervisorAsk{Find: "5-hour limit"}); strings.Contains(found, hitLimit) != (x.want > 0) {
 			t.Errorf("%s: a search gives %s", name, found)
 		}
 	}
@@ -343,14 +343,14 @@ func TestLookingBackNumbers(t *testing.T) {
 		{int(seq), 3 * maxRead}: "(from byte " + strconv.Itoa(len(text)) + " on)",
 		{int(seq) + 1, 0}:       fmt.Sprintf("There is nothing from number %d on. The last one is %d.", seq+1, seq),
 	} {
-		if got := p.back(wire.Lead{From: int64(q[0]), Skip: q[1]}); !strings.Contains(got, says) {
+		if got := p.back(wire.SupervisorAsk{From: int64(q[0]), Skip: q[1]}); !strings.Contains(got, says) {
 			t.Errorf("%v: %.200q", q, got)
 		}
 	}
 	me, _ := p.srv.store.Session(p.id)
-	for _, q := range []wire.Lead{{From: -1}, {From: 1, Skip: -1}, {Skip: 4}, {Find: " \n"}} {
+	for _, q := range []wire.SupervisorAsk{{From: -1}, {From: 1, Skip: -1}, {Skip: 4}, {Find: " \n"}} {
 		q.Do = "back"
-		if got, err := p.srv.led(me, p.srv.linkOf("pc"), q); err == nil || !strings.Contains(err.Error(), "1 is the beginning") {
+		if got, err := p.srv.supervised(me, p.srv.linkOf("pc"), q); err == nil || !strings.Contains(err.Error(), "1 is the beginning") {
 			t.Errorf("%+v: %v %v", q, got, err)
 		}
 	}
@@ -374,7 +374,7 @@ func TestLookingBackAtQuestions(t *testing.T) {
 	} {
 		x.ev.Kind, x.ev.ID = wire.Answer, fmt.Sprint("a", i)
 		p.add(wire.Event{Kind: wire.Ask, ID: x.ev.ID, Tool: "Merge", Text: fmt.Sprintf("o/r#%d", i)}, x.ev)
-		if got := p.back(wire.Lead{From: 1}); !strings.Contains(got, x.says) {
+		if got := p.back(wire.SupervisorAsk{From: 1}); !strings.Contains(got, x.says) {
 			t.Errorf("without %q:\n%s", x.says, got)
 		}
 	}
@@ -389,16 +389,16 @@ func TestLookingBackAtWhatWaits(t *testing.T) {
 	msg := user("do it")
 	msg.ID = "m"
 	p.add(msg)
-	if got := p.back(wire.Lead{Find: "do it"}); !strings.Contains(got, "the user "+waits+": do it") {
+	if got := p.back(wire.SupervisorAsk{Find: "do it"}); !strings.Contains(got, "the user "+waits+": do it") {
 		t.Error(got)
 	}
 	p.add(wire.Event{Kind: wire.Got, ID: store.CommandID(msg), OK: true})
-	if got := p.back(wire.Lead{Find: "do it"}); strings.Contains(got, waits) || !strings.Contains(got, "the user: do it") {
+	if got := p.back(wire.SupervisorAsk{Find: "do it"}); strings.Contains(got, waits) || !strings.Contains(got, "the user: do it") {
 		t.Error(got)
 	}
 	msg = wire.Event{Kind: wire.Compact, ID: "c", Text: "keep the colour", By: "phone"}
 	p.add(msg, wire.Event{Kind: wire.Compact, ID: "d", By: "phone"})
-	if got := p.back(wire.Lead{From: 3}); !strings.Contains(got, "the user, who asked for a summary "+waits+":\nkeep the colour\n") || strings.Count(got, "asked for a summary") != 1 {
+	if got := p.back(wire.SupervisorAsk{From: 3}); !strings.Contains(got, "the user, who asked for a summary "+waits+":\nkeep the colour\n") || strings.Count(got, "asked for a summary") != 1 {
 		t.Error(got)
 	}
 }
@@ -407,19 +407,19 @@ func TestLookingBackAtWhatWaits(t *testing.T) {
 // it is not told, and never as one that the agent has to do something with.
 func TestLookingBackLeavesOutWhatCameMeanwhile(t *testing.T) {
 	p := newPast(t, false)
-	p.back(wire.Lead{From: 1})
+	p.back(wire.SupervisorAsk{From: 1})
 	me, _ := p.srv.store.Session(p.id)
 	msg := user("merge number 12")
 	msg.ID = "late"
 	p.add(msg, wire.Event{Kind: wire.Got, ID: store.CommandID(msg), OK: true})
-	for _, q := range []wire.Lead{{From: 1}, {Find: "merge"}} {
+	for _, q := range []wire.SupervisorAsk{{From: 1}, {Find: "merge"}} {
 		q.Do = "back"
-		got, err := p.srv.led(me, p.srv.linkOf("pc"), q)
+		got, err := p.srv.supervised(me, p.srv.linkOf("pc"), q)
 		if err != nil || strings.Contains(got.Text, "number 12") {
 			t.Errorf("%+v: %v %s", q, err, got.Text)
 		}
 	}
-	if got := p.back(wire.Lead{Find: "merge"}); !strings.Contains(got, "the user: merge number 12") {
+	if got := p.back(wire.SupervisorAsk{Find: "merge"}); !strings.Contains(got, "the user: merge number 12") {
 		t.Error(got)
 	}
 }
@@ -441,14 +441,14 @@ func TestLookingBackAtWhatWasStopped(t *testing.T) {
 		"the one after it, not this": {[]wire.Event{{Kind: wire.Got, ID: "user:m", OK: true}, {Kind: wire.Done}, {Kind: wire.User, ID: "n", Text: "later", By: "phone", Account: "c"}, {Kind: wire.Halt, By: "phone"}}, "the user: "},
 	} {
 		p := newPast(t, false)
-		p.back(wire.Lead{From: 1})
+		p.back(wire.SupervisorAsk{From: 1})
 		p.waits = true
 		p.add(wire.Event{Kind: wire.Done})
 		msg := user("merge number 12")
 		msg.ID = "m"
 		p.add(append([]wire.Event{msg}, x.after...)...)
 		for _, when := range []string{"now", "after the server started again"} {
-			if got := p.back(wire.Lead{Find: "merge"}); !strings.Contains(got, ", "+x.says+"merge number 12") {
+			if got := p.back(wire.SupervisorAsk{Find: "merge"}); !strings.Contains(got, ", "+x.says+"merge number 12") {
 				t.Errorf("%s, %s:\n%s", what, when, got)
 			}
 			p.open()
@@ -472,7 +472,7 @@ func TestLookingBackSaysWho(t *testing.T) {
 	if err := p.srv.store.Delete(gone); err != nil {
 		t.Fatal(err)
 	}
-	got := p.back(wire.Lead{From: 1})
+	got := p.back(wire.SupervisorAsk{From: 1})
 	for _, want := range []string{", the session " + home + " (private):\n> (private) ended\n", ", a session that is gone:\n> old ended\n", ", Workmate:\n> Checks failed\n", ", Workmate:\n> Go on\n",
 		", Workmate:\nby itself\n", ", Workmate: make the sandbox\n"} {
 		if !strings.Contains(got, want) {
@@ -486,15 +486,15 @@ func TestLookingBackSaysWho(t *testing.T) {
 	// What it heard while it had an own model names that session. Its next model may be
 	// an outside one.
 	p.add(own(user("now at home")), own(report(home, "SECRET ended")), wire.Event{Kind: wire.Tool, Tool: "start_session", Detail: "SECRET"})
-	if got := p.back(wire.Lead{From: 1}); strings.Count(got, "SECRET") != 4 { // in two names, in the report and in the tool
+	if got := p.back(wire.SupervisorAsk{From: 1}); strings.Count(got, "SECRET") != 4 { // in two names, in the report and in the tool
 		t.Errorf("an own model may know it: %d\n%s", strings.Count(got, "SECRET"), got)
 	}
 	p.add(user("and outside again"))
-	got = p.back(wire.Lead{From: 1})
+	got = p.back(wire.SupervisorAsk{From: 1})
 	if strings.Contains(got, "SECRET") || !strings.Contains(got, "now at home") || !strings.Contains(got, "written for an own model") || !strings.Contains(got, "you used start_session: \n") {
 		t.Errorf("after it moved to an outside model:\n%s", got)
 	}
-	if got := p.back(wire.Lead{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
+	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
 		t.Errorf("it can be searched for:\n%s", got)
 	}
 }
@@ -503,23 +503,23 @@ func TestLookingBackSaysWho(t *testing.T) {
 func TestWhoMayLookBack(t *testing.T) {
 	p := newPast(t, false)
 	p.srv.computers["other"] = &link{id: "other", out: make(chan wire.Command, 256), stop: make(chan struct{})}
-	manager := p.session(wire.Session{Title: "goal", Role: wire.Manager, Account: "c"}, "THE GOAL")
+	lead := p.session(wire.Session{Title: "goal", Role: wire.Lead, Account: "c"}, "THE GOAL")
 	plain := p.session(wire.Session{Title: "plain", Account: "c"}, "A PLAIN ONE")
-	ask := func(pc string, q wire.Lead) (int, string) {
+	ask := func(pc string, q wire.SupervisorAsk) (int, string) {
 		q.Do, q.From = "back", 1
 		body, _ := json.Marshal(q)
 		w := httptest.NewRecorder()
-		p.srv.lead(w, httptest.NewRequest("POST", "/api/app/lead", strings.NewReader(string(body))), caller{id: pc, isComputer: true})
+		p.srv.supervise(w, httptest.NewRequest("POST", "/api/app/lead", strings.NewReader(string(body))), caller{id: pc, isComputer: true})
 		return w.Code, w.Body.String()
 	}
-	if code, got := ask("pc", wire.Lead{Session: p.id, To: plain}); code != 200 || !strings.Contains(got, "the first message") || strings.Contains(got, "A PLAIN ONE") {
+	if code, got := ask("pc", wire.SupervisorAsk{Session: p.id, To: plain}); code != 200 || !strings.Contains(got, "the first message") || strings.Contains(got, "A PLAIN ONE") {
 		t.Errorf("its own: %d %s", code, got)
 	}
 	for what, x := range map[string]struct {
 		pc, id string
 		code   int
-	}{"a manager": {"pc", manager, 400}, "an ordinary session": {"pc", plain, 403}, "another computer": {"other", p.id, 403}} {
-		if code, got := ask(x.pc, wire.Lead{Session: x.id}); code != x.code || strings.Contains(got, "message") || strings.Contains(got, "GOAL") || strings.Contains(got, "PLAIN") {
+	}{"a lead": {"pc", lead, 400}, "an ordinary session": {"pc", plain, 403}, "another computer": {"other", p.id, 403}} {
+		if code, got := ask(x.pc, wire.SupervisorAsk{Session: x.id}); code != x.code || strings.Contains(got, "message") || strings.Contains(got, "GOAL") || strings.Contains(got, "PLAIN") {
 			t.Errorf("%s: %d %s", what, code, got)
 		}
 	}

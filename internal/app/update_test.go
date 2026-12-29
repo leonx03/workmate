@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -42,10 +44,10 @@ import (
 //	write a         thinks until "go-a" and then says it
 //	give do: run a  gives that to a new session, with the tool of a coordinator
 //
-// A question beside its work gets what is in the file "look-own", or in "look-lead"
+// A question beside its work gets what is in the file "look-own", or in "look-supervisor"
 // if it is about work of another session. Without that file there is no answer. A line
 // "a: stuck" in it is about what is called a, whatever its number is, and "1: stuck"
-// about the first in the question. With a file "pair" the answers to "look-lead" wait
+// about the first in the question. With a file "pair" the answers to "look-supervisor" wait
 // for a second question, and if that file says "crossed", each goes to the other one.
 // With a file "deaf" nothing can be ended.
 //
@@ -127,7 +129,7 @@ var asksOf = regexp.MustCompile(`(?m)^(\d+)\. A \w+: (.+)$`)
 func (w *worker) judges(id, question string) {
 	name := "own"
 	if strings.Contains(question, "to which you gave work") {
-		name = "lead"
+		name = "supervisor"
 	}
 	w.note("asked-"+name, question)
 	if b, err := os.ReadFile(filepath.Join(w.dir, "look-"+name)); err == nil {
@@ -137,7 +139,7 @@ func (w *worker) judges(id, question string) {
 		}
 		text := regexp.MustCompile(`(?m)^[^:\n]+`).ReplaceAllStringFunc(string(b), func(x string) string { return cmp.Or(numbers[x], x) })
 		answers := []string{id, text}
-		if how, err := os.ReadFile(filepath.Join(w.dir, "pair")); err == nil && name == "lead" {
+		if how, err := os.ReadFile(filepath.Join(w.dir, "pair")); err == nil && name == "supervisor" {
 			w.mu.Lock()
 			first := w.pair
 			if w.pair = answers; first != nil {
@@ -759,10 +761,10 @@ func TestAStuckCommandThatOutlastsHolding(t *testing.T) {
 	}
 }
 
-// If a session cannot tell, the one that leads it is asked, also if that rests. If
+// If a session cannot tell, its supervisor is asked, also if that rests. If
 // that cannot tell either, it is for a person, and nothing ends.
-func TestTheOneThatLeadsLooks(t *testing.T) {
-	for _, x := range []struct{ own, lead string }{
+func TestTheSupervisorLooks(t *testing.T) {
+	for _, x := range []struct{ own, supervisor string }{
 		{"1: unsure - I cannot see it", "1: stuck - it only takes a minute"},
 		{"1: keep - the state is lost", "1: works - that is right"},
 		{"I will look at it. It may be stuck.", "1: keep - do not end it"},
@@ -773,12 +775,12 @@ func TestTheOneThatLeadsLooks(t *testing.T) {
 			app.Answer = 200 * time.Millisecond
 		}
 		u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
-		boss := u.leads()
+		boss := u.supervisor()
 		if x.own != "" {
 			u.answers("own", x.own)
-			u.answers("lead", x.lead)
+			u.answers("supervisor", x.supervisor)
 		}
-		got, ok := u.app.lead(boss, "start_session", json.RawMessage(`{"title":"The shop","task":"do: helper a; run quick b"}`))
+		got, ok := u.app.supervise(boss, "start_session", json.RawMessage(`{"title":"The shop","task":"do: helper a; run quick b"}`))
 		if !ok {
 			t.Fatal(got)
 		}
@@ -786,12 +788,12 @@ func TestTheOneThatLeadsLooks(t *testing.T) {
 		u.lets("boss")
 		u.idle(boss)
 		if !u.app.opt.Agent.Leave(t.Context(), boss) {
-			t.Fatal("the one that leads does not rest")
+			t.Fatal("the supervisor does not rest")
 		}
 		events := len(u.events(u.phone, boss))
 		u.prepare()
-		u.until("asked-lead", "The shop")
-		switch x.lead {
+		u.until("asked-supervisor", "The shop")
+		switch x.supervisor {
 		case "1: stuck - it only takes a minute":
 			u.replace()
 			u.until("heard", "- A helper: a (ended by the session that gave you this work: it was stuck, it only takes a minute)")
@@ -811,9 +813,9 @@ func TestTheOneThatLeadsLooks(t *testing.T) {
 				t.Errorf("something ended: %+v", s)
 			}
 		}
-		if x.lead != "1: stuck - it only takes a minute" { // else it heard the end of the work
+		if x.supervisor != "1: stuck - it only takes a minute" { // else it heard the end of the work
 			if n := len(u.events(u.phone, boss)); n != events {
-				t.Errorf("the session of the one that leads shows it: %d events, was %d", n, events)
+				t.Errorf("the session of the supervisor shows it: %d events, was %d", n, events)
 			}
 			u.lets("a")
 			u.replace()
@@ -852,21 +854,21 @@ func TestWorkThatCannotBeEnded(t *testing.T) {
 	u.once("a", "quick b")
 }
 
-// The one that leads can be asked about two sessions at once. An answer only counts for
+// The supervisor can be asked about two sessions at once. An answer only counts for
 // the work that it is about, also if it comes to the wrong question.
-func TestTwoQuestionsToTheOneThatLeads(t *testing.T) {
+func TestTwoQuestionsToTheSupervisor(t *testing.T) {
 	for _, how := range []string{"straight", "crossed"} {
 		app := looking()
 		app.Again = time.Hour
 		u := newUpdater(t, app, server.UpdateTimes{Long: time.Millisecond})
-		boss := u.leads()
+		boss := u.supervisor()
 		u.answers("own", "1: unsure")
-		u.answers("lead", "a: stuck - it gets nowhere\nb: works - nearly there")
+		u.answers("supervisor", "a: stuck - it gets nowhere\nb: works - nearly there")
 		if err := os.WriteFile(filepath.Join(u.work, "pair"), []byte(how), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, x := range []string{"a", "b"} {
-			if got, ok := u.app.lead(boss, "start_session", json.RawMessage(fmt.Sprintf(`{"title":"The %s","task":"do: helper %[1]s; run quick %[1]s"}`, x))); !ok {
+			if got, ok := u.app.supervise(boss, "start_session", json.RawMessage(fmt.Sprintf(`{"title":"The %s","task":"do: helper %[1]s; run quick %[1]s"}`, x))); !ok {
 				t.Fatal(got)
 			}
 			u.until("ran", x)
@@ -896,7 +898,7 @@ func TestTwoQuestionsToTheOneThatLeads(t *testing.T) {
 	}
 }
 
-// An earlier message of the one that leads can wait for long, for memory for example.
+// An earlier message of the supervisor can wait for long, for memory for example.
 // The question does not wait for that, so an update can still be called off.
 func TestWakingDoesNotWaitForEver(t *testing.T) {
 	u := newUpdater(t, looking(), server.UpdateTimes{})
@@ -968,8 +970,8 @@ func TestTheServerHearsOfItBeforeAnythingEnds(t *testing.T) {
 	}
 }
 
-// leads starts a coordinator that is at work until "go-boss".
-func (u *updater) leads() string {
+// supervisor starts a coordinator that is at work until "go-boss".
+func (u *updater) supervisor() string {
 	u.t.Helper()
 	pc := ""
 	for _, d := range u.srv.Devices() {
@@ -1693,6 +1695,134 @@ func TestTheWindowKnowsWhatIsReady(t *testing.T) {
 	}
 }
 
+// The app proves a release itself, at each look. One that is not proved, or not newer,
+// gives no button, and nothing of what it says is shown. An own build needs no key.
+func TestTheWindowShowsOnlyAReleaseThatIsProved(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noKey atomic.Bool
+	keys, running := ready.Keys, server.Release
+	t.Cleanup(func() { ready.Keys, server.Release = keys, running }) // once the app is closed
+	ready.Keys = func() (release.Keys, error) {
+		if noKey.Load() {
+			return nil, release.ErrNoKey
+		}
+		return release.Keys{"test": pub}, nil
+	}
+	server.Release = "2026.12.27"
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	told := func() *wire.Offer {
+		var s wire.State
+		u.hears("state", &s)
+		return s.Computers[0].Offer
+	}
+	const text = "A line that the owner signed"
+	signs := func(version string, key ed25519.PrivateKey) []byte {
+		t.Helper()
+		n, err := release.Number(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := ready.Sum(filepath.Join(u.work, "a new version"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		is := release.Content{Size: 3, Sum: sum}
+		l := release.List{Repo: release.Repo, Version: version, Number: n, Commit: strings.Repeat("c", 40), Time: time.Now(), News: []release.News{{Version: version, New: []string{text}}}}
+		for _, use := range []string{ready.ForApp, ready.ForUpdate} {
+			l.Files = append(l.Files, release.File{Name: use + ".zst", For: use, System: ready.System, Content: is, Unpacked: &is})
+		}
+		b, err := release.Sign(l, "test", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	at := filepath.Join(u.work, release.Signed)
+	// puts makes a release ready, with the hash that its list has now.
+	puts := func(list []byte) ready.Offer {
+		t.Helper()
+		x := u.puts()
+		if err := os.WriteFile(at, list, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := ready.Of(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.Release = &f
+		if err := x.Write(u.app.opt.Dir); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	shown := func(what string, x ready.Offer) {
+		t.Helper()
+		if got := u.shows().Offer; got == nil || got.ID != x.ID {
+			t.Errorf("%s: there is no button: %+v", what, got)
+		}
+	}
+	hidden := func(what string, x ready.Offer) {
+		t.Helper()
+		b, err := json.Marshal(u.app.updateHere())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{x.ID, x.Version, text, "2026.12"} {
+			if strings.Contains(string(b), s) {
+				t.Errorf("%s: the window shows %q: %s", what, s, b)
+			}
+		}
+		u.presses(409, wire.UpdateNow, "", x.ID)
+	}
+
+	u.puts() // the programs, of which each list has the hash
+	good := signs("2026.12.28", key)
+	x := puts(good)
+	shown("a release that is newer", x)
+	eventually(t, "the phone hears of it", func() bool { o := told(); return o != nil && o.ID == x.ID })
+
+	changed := bytes.Clone(good)
+	changed[len(changed)-3] ^= 1
+	if err := os.WriteFile(at, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hidden("its list changed", x)
+	eventually(t, "the phone hears that it is gone", func() bool { return told() == nil })
+	hidden("its list changed, and the hash with it", puts(changed))
+	hidden("another key", puts(signs("2026.12.28", other)))
+	hidden("the release that runs", puts(signs("2026.12.27", key)))
+	hidden("older than the one that runs", puts(signs("2026.12.26", key)))
+
+	if err := os.MkdirAll(ready.Releases(u.app.opt.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	x = puts(good)
+	for _, seen := range []struct {
+		number int64
+		shown  bool
+	}{{2026122801, true}, {2026122802, false}} { // the highest that was proved may come again
+		if err := ready.Saw(u.app.opt.Dir, seen.number); err != nil {
+			t.Fatal(err)
+		}
+		if what := fmt.Sprint(seen.number, " was proved"); seen.shown {
+			shown(what, x)
+		} else {
+			hidden(what, x)
+		}
+	}
+
+	noKey.Store(true)
+	hidden("a build without a key", puts(signs("2026.12.29", key)))
+	shown("an own build, in a build without a key", u.puts())
+}
+
 func TestAPersonBeginsAnUpdate(t *testing.T) {
 	u := newUpdater(t, quick, server.UpdateTimes{})
 	id := u.starts("run slow a; run quick b")
@@ -1917,15 +2047,15 @@ func TestTheAppStaysLinkedWhileAMessageWaits(t *testing.T) {
 
 // An update is called off during a turn that the agent began by itself, while a message
 // waits. The end of that turn is not the end of the message: the session stays at work, and
-// the one that leads hears of it once, after the message.
+// the supervisor hears of it once, after the message.
 func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 	u := newUpdater(t, quick, server.UpdateTimes{})
 	other := u.starts("run slow z") // keeps the update from being ready
 	u.until("ran", "slow z")
-	boss := u.leads()
+	boss := u.supervisor()
 	started := make(chan string, 1)
 	go func() {
-		got, ok := u.app.lead(boss, "start_session", json.RawMessage(`{"title":"The shop","role":"manager","task":"do: behind a; run slow c"}`))
+		got, ok := u.app.supervise(boss, "start_session", json.RawMessage(`{"title":"The shop","role":"lead","task":"do: behind a; run slow c"}`))
 		if ok {
 			got = ""
 		}
@@ -1936,9 +2066,9 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 		t.Fatal(why)
 	}
 	u.until("ran", "slow c")
-	i := slices.IndexFunc(u.list(), func(x wire.Session) bool { return x.Role == wire.Manager })
+	i := slices.IndexFunc(u.list(), func(x wire.Session) bool { return x.Role == wire.Lead })
 	if i < 0 {
-		t.Fatal("there is no manager")
+		t.Fatal("there is no lead")
 	}
 	id := u.list()[i].ID
 	u.lets("boss") // at rest it hears of an end at once
@@ -1946,7 +2076,7 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 	u.lets("a") // the agent answers that by itself after this turn
 	u.until("done", "a")
 	u.id = id
-	u.say("do: run slow m") // a manager still reports then
+	u.say("do: run slow m") // a lead still reports then
 	eventually(t, "the app has it", func() bool {
 		u.app.held.mu.Lock()
 		defer u.app.held.mu.Unlock()
@@ -1967,7 +2097,7 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 			t.Errorf("%s the session is %s", when, s)
 		}
 		if n := reports(); n != before {
-			t.Errorf("%s the one that leads got %d reports", when, n-before)
+			t.Errorf("%s the supervisor got %d reports", when, n-before)
 		}
 	}
 	works("while its own turn is held")
@@ -1981,7 +2111,7 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 	u.lets("m")
 	u.idle(id)
 	u.once("slow c", "quick after-a", "slow m")
-	eventually(t, "the one that leads hears of it", func() bool { return reports() == before+1 })
+	eventually(t, "the supervisor hears of it", func() bool { return reports() == before+1 })
 	u.lets("z")
 	u.idle(other)
 }

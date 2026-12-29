@@ -16,9 +16,9 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// A manager merges with the limits of a coordinator, and one that a coordinator
+// A lead merges with the limits of a coordinator, and one that a coordinator
 // started also with those of that one. Nobody is there to answer a question here.
-func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
+func TestALeadMergesWithTheLimitsOfACoordinator(t *testing.T) {
 	a, dir := hasAll(t)
 	inner := folder(t, dir, "inner")
 	a.LinkFolder(inner)
@@ -33,17 +33,17 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
 	a.works.change("boss", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Direct, Role: wire.Coordinator} })
 
-	var asked []wire.Lead
-	var led wire.Led
+	var asked []wire.SupervisorAsk
+	var found wire.SupervisorAnswer
 	refuses, merged := "", 0
 	answer := trip(func(r *http.Request) (*http.Response, error) {
 		code, says := http.StatusOK, `{}`
 		switch {
 		case r.URL.Path == "/api/app/lead":
-			var q wire.Lead
+			var q wire.SupervisorAsk
 			json.NewDecoder(r.Body).Decode(&q)
 			asked = append(asked, q)
-			b, _ := json.Marshal(led)
+			b, _ := json.Marshal(found)
 			if says = string(b); refuses != "" {
 				code, says = http.StatusBadRequest, refuses+"\n"
 			}
@@ -63,7 +63,7 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 	a.opt.GitHub = &github.Client{URL: "http://github.test", Token: func(context.Context) (string, error) { return "x", nil }}
 
 	const asks, never = "did not approve", "this account may not push"
-	both, manager := []string{wire.Coordinator, wire.Manager}, []string{wire.Manager}
+	both, lead := []string{wire.Coordinator, wire.Lead}, []string{wire.Lead}
 	for _, x := range []struct {
 		what    string
 		roles   []string
@@ -82,13 +82,13 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 		{what: "a folder that stays on this computer", roles: both, change: []wire.Change{{Folder: dir, What: wire.Local, To: wire.Yes}}, says: never},
 		{what: "what the server refuses", roles: both, refuses: "no session under this one has that pull request", says: "no session under this one"},
 
-		{what: "under a coordinator", roles: manager, over: "boss", says: "Merged"},
-		{what: "its coordinator has to ask", roles: manager, change: []wire.Change{push(dir, "c", wire.Asks)}, over: "boss", says: asks},
-		{what: "its coordinator may never", roles: manager, change: []wire.Change{push(dir, "c", wire.No)}, over: "boss", says: "the coordinator that started this session may not push"},
-		{what: "its coordinator has to ask in a deeper folder", roles: manager, change: []wire.Change{push(inner, "c", wire.Asks)}, over: "boss", in: inner, says: asks},
-		{what: "a coordinator that this computer does not know", roles: manager, over: "nobody", says: "the coordinator that started this session may not push"},
-		{what: "an older server", roles: manager, refuses: "there is no such session under this one", says: "server is older"},
-		{what: "an ordinary session", roles: []string{""}, says: "only a coordinator or a manager"},
+		{what: "under a coordinator", roles: lead, over: "boss", says: "Merged"},
+		{what: "its coordinator has to ask", roles: lead, change: []wire.Change{push(dir, "c", wire.Asks)}, over: "boss", says: asks},
+		{what: "its coordinator may never", roles: lead, change: []wire.Change{push(dir, "c", wire.No)}, over: "boss", says: "the coordinator that started this session may not push"},
+		{what: "its coordinator has to ask in a deeper folder", roles: lead, change: []wire.Change{push(inner, "c", wire.Asks)}, over: "boss", in: inner, says: asks},
+		{what: "a coordinator that this computer does not know", roles: lead, over: "nobody", says: "the coordinator that started this session may not push"},
+		{what: "an older server", roles: lead, refuses: "there is no such session under this one", says: "server is older"},
+		{what: "an ordinary session", roles: []string{""}, says: "only a coordinator or a lead"},
 	} {
 		for _, role := range x.roles {
 			a.keep(func(c *Config) {
@@ -99,26 +99,26 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 				let(t, a, x.change...)
 			}
 			a.works.change("s", func(w *work) { w.Role = role })
-			asked, merged, refuses, led = nil, 0, x.refuses, wire.Led{Folder: dir, Over: x.over}
+			asked, merged, refuses, found = nil, 0, x.refuses, wire.SupervisorAnswer{Folder: dir, Over: x.over}
 			if x.in != "" {
-				led.Folder = x.in
+				found.Folder = x.in
 			}
-			text, ok := a.lead("s", "merge_pull_request", json.RawMessage(`{"repo":"me/shop","number":7}`))
+			text, ok := a.supervise("s", "merge_pull_request", json.RawMessage(`{"repo":"me/shop","number":7}`))
 			if goes := x.says == "Merged"; !strings.Contains(text, x.says) || ok != goes || (merged == 1) != goes {
 				t.Errorf("%s, a session with the role %q: %s, merged %d", x.what, role, text, merged)
 			}
-			want := map[string]string{wire.Coordinator: "pr", wire.Manager: "merge"}[role]
-			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.Lead) bool { return q.Do != want || q.Session != "s" || q.Commit != "abc" }) {
+			want := map[string]string{wire.Coordinator: "pr", wire.Lead: "merge"}[role]
+			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.SupervisorAsk) bool { return q.Do != want || q.Session != "s" || q.Commit != "abc" }) {
 				t.Errorf("%s, a session with the role %q asked the server %+v", x.what, role, asked)
 			}
 		}
 	}
 }
 
-// Without the word of the user in its task a manager merges nothing, and it hears that.
-func TestAManagerHearsWhenItMayMerge(t *testing.T) {
-	for role, says := range map[string]string{wire.Coordinator: "when the user asks for it", wire.Manager: "when your task, or the user, says that you may merge"} {
-		list := leadTools(role)
+// Without the word of the user in its task a lead merges nothing, and it hears that.
+func TestALeadHearsWhenItMayMerge(t *testing.T) {
+	for role, says := range map[string]string{wire.Coordinator: "when the user asks for it", wire.Lead: "when your task, or the user, says that you may merge"} {
+		list := roleTools(role)
 		i := slices.IndexFunc(list, func(x agent.Tool) bool { return x.Name == "merge_pull_request" })
 		if i < 0 {
 			t.Errorf("a %s has no tool to merge", role)
@@ -126,7 +126,7 @@ func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 			t.Errorf("the tool of a %s: %s", role, list[i].Description)
 		}
 	}
-	if !strings.Contains(roleNote(wire.Manager), "only when your task says that you may merge") {
+	if !strings.Contains(roleNote(wire.Lead), "only when your task says that you may merge") {
 		t.Error("the text on the role does not say it")
 	}
 	if !strings.Contains(roleNote(wire.Coordinator), "Say in its task that it may merge only if the user said so") {
@@ -137,8 +137,8 @@ func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 // A model that waits for checks itself is woken for each of them, so it hears when to let
 // Workmate wait, and that it hears the end.
 func TestTheToolSaysWhenToLetItWait(t *testing.T) {
-	for _, role := range []string{wire.Coordinator, wire.Manager} {
-		list := leadTools(role)
+	for _, role := range []string{wire.Coordinator, wire.Lead} {
+		list := roleTools(role)
 		x := list[slices.IndexFunc(list, func(x agent.Tool) bool { return x.Name == "merge_pull_request" })]
 		for _, says := range []string{"While its checks still run, use when green and then end your turn", "you get a message", "If they passed already, use now"} {
 			if !strings.Contains(x.Description, says) {
@@ -153,8 +153,8 @@ func TestTheToolSaysWhenToLetItWait(t *testing.T) {
 			t.Errorf("a %s has to say when", role)
 		}
 	}
-	if !strings.Contains(roleNote(wire.Manager), "While its checks still run, merge with when green and end your turn: you get a message when it was merged, or why not.") {
-		t.Error("the text on the role of a manager does not say it")
+	if !strings.Contains(roleNote(wire.Lead), "While its checks still run, merge with when green and end your turn: you get a message when it was merged, or why not.") {
+		t.Error("the text on the role of a lead does not say it")
 	}
 }
 
@@ -167,7 +167,7 @@ func TestTheRoleStaysWithTheSession(t *testing.T) {
 	let(t, a, wire.Change{Folder: dir, Account: "c", What: wire.Who, To: wire.Yes}) // or it waits for a person
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	for _, role := range []string{wire.Manager, wire.Coordinator, ""} {
+	for _, role := range []string{wire.Lead, wire.Coordinator, ""} {
 		c := wire.Command{Session: "s" + role, Role: role, Folder: dir, Account: "c", Place: wire.Direct}
 		a.prepare(ctx, c, agent.Job{Session: c.Session})
 		a.works.pending.Wait()

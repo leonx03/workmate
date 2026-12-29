@@ -284,7 +284,7 @@ func stillOnly(old, now []wire.Folder, s rights.Setting) []wire.Folder {
 	now = rights.Clone(now)
 	for i := range now {
 		if f := &now[i]; f.OnlyFor != "" && rights.Find(old, f.Path) == nil {
-			f.Local = true // that yes was used up
+			f.Local, f.LocalAround = true, false // that yes was used up
 		}
 	}
 	for _, was := range rights.Clone(old) {
@@ -388,6 +388,30 @@ var (
 	ghHost  = regexp.MustCompile(`(?i)^(?:https?://)?github\.com/`)
 )
 
+// remotesOf gives the remotes that a push can go to: the one that it names, or else
+// what git uses for the branch that the command goes to, and for the one before,
+// because a step to a branch can fail. It is nothing if git does not say it.
+func remotesOf(ctx context.Context, dir string, g kinds.Landing) []string {
+	if g.Remote != "" {
+		return []string{g.Remote}
+	}
+	p, err := git.PushesOf(ctx, dir)
+	if err != nil {
+		return nil
+	}
+	out := p.To("").Remotes
+	for _, s := range g.On {
+		next, went, err := p.After(ctx, s)
+		if err != nil {
+			return nil
+		} else if went {
+			p, out = next, append(out, next.To("").Remotes...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // strays reports whether a command that pushes, merges or uses gh leaves the one repository
 // that its folder is open for: the one of the session, or the one where it goes to. If it
 // does not say where it goes, it counts as that. A command can hide this; there is no wall.
@@ -442,10 +466,12 @@ func (a *App) strays(w work, act agent.Action, dirs []string, lands []kinds.Land
 		case strings.ContainsAny(g.Remote, `/\:$`):
 			to = append(to, git.RepoAt(g.Remote, a.opt.GitHub.Web))
 		case look != "":
-			if g.Remote == "" { // it stays so if git does not say it, and then it leads nowhere
-				g.Remote, _, _ = git.PushOf(ctx, look)
-			}
-			if repo, err := git.Leads(ctx, look, g.Remote, a.opt.GitHub.Web); err == nil {
+			for _, r := range remotesOf(ctx, look, g) {
+				repo, err := git.Leads(ctx, look, r, a.opt.GitHub.Web)
+				if err != nil {
+					to = nil
+					break
+				}
 				to = append(to, repo)
 			}
 		}

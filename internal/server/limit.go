@@ -336,7 +336,7 @@ func (s *Server) full(x wire.Session, ev wire.Event) []wire.AtLimit {
 }
 
 // lookHeld is for turns that began to wait without an end: what can go on does that at
-// once, and of the others the one that leads hears if it takes long.
+// once, and of the others the supervisor hears if it takes long.
 func (s *Server) lookHeld(computer string) {
 	s.lookLimits(computer)
 	for _, x := range s.store.List() {
@@ -356,14 +356,14 @@ func (s *Server) lookLimits(computer string) {
 		s.watchLimits(false)
 	}
 	slices.SortStableFunc(list, func(a, b wire.Session) int { return int(a.Limit.At - b.Limit.At) })
-	lead := map[string]bool{}
+	computers := map[string]bool{}
 	for _, x := range list {
 		if s.lookLimit(x.ID) && x.Role != "" {
-			lead[x.Computer] = true
+			computers[x.Computer] = true
 		}
 	}
-	for id := range lead { // after all of them, so that none hears of a wait that ends just now
-		s.tellHeld(id)
+	for computer := range computers { // after all of them, so that none hears of a wait that ends just now
+		s.tellHeld(computer)
 	}
 }
 
@@ -524,7 +524,7 @@ func (s *Server) goOnNow(id, account string, c caller) (x wire.Session, evs []wi
 // goesIn says in words when a turn goes on that waits for a limit.
 func (s *Server) goesIn(x *wire.AtLimit) string { return inWords(time.UnixMilli(x.Goes).Sub(s.now())) }
 
-// limitSays tells a session that leads how it is with one that waits for a limit.
+// limitSays tells a supervisor how it is with one that waits for a limit.
 func (s *Server) limitSays(x *wire.AtLimit) string {
 	says := "reached the usage limit of its account"
 	switch x.Why {
@@ -540,12 +540,12 @@ func (s *Server) limitSays(x *wire.AtLimit) string {
 	return says + ", and no account may do this work there now; the user has to look"
 }
 
-// waitsForLimit refuses a message of a session that leads.
+// waitsForLimit refuses a message of a supervisor.
 func (s *Server) waitsForLimit(x wire.Session) error {
 	return errors.New("this session " + s.limitSays(x.Limit) + ". A new message would push away the work that was cut off, so nothing was sent. To give it other work, stop it first; you can also give the work to a new session with another model")
 }
 
-// waitOf tells a session that leads that work it gave out waits for long. That is no end.
+// waitOf tells a supervisor that work it gave out waits for long. That is no end.
 func (s *Server) waitOf(me, x wire.Session) wire.Event {
 	text := "A session that you gave work has not ended it, but waits:\n" + s.row(me, x) + "\n\n"
 	if x.Limit.ByItself() {
@@ -556,7 +556,7 @@ func (s *Server) waitOf(me, x wire.Session) wire.Event {
 		text += "It does not go on before the user lets it. After that you get a message when it has really ended. "
 	}
 	text += "If that takes too long, stop it and give the work to another model."
-	if me.Role == wire.Manager {
+	if me.Role == wire.Lead {
 		text += "\n\n" + taskList(me.Tasks)
 	}
 	return wire.Event{Text: text, From: x.ID, Waits: x.Limit.Seq}
