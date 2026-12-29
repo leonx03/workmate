@@ -748,6 +748,168 @@ func TestAChoiceOfModelsLooksOncePerFolder(t *testing.T) {
 	}
 }
 
+// Of a folder that is unlinked it is known whether a person did that to this one, or only
+// to the one around it. That changes nothing in what is unlinked.
+func TestWhoUnlinkedIt(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	root := folder(t, home, "work")
+	paper, notes, late, plain := folder(t, root, "paper"), folder(t, root, "notes"), folder(t, root, "late"), folder(t, root, "plain")
+	ok(t, a.SetRoot(root))
+	let(t, a, link(root, "me/shop", wire.Yes), wire.Change{Folder: paper, What: wire.Link, To: wire.Yes}, wire.Change{Folder: notes, What: wire.Link, To: wire.Yes})
+	a.getRepos(t.Context())
+	shop := filepath.Join(root, "shop")
+	local := func(path, to string) wire.Change { return wire.Change{Folder: path, What: wire.Local, To: to} }
+	is := func(when, path string, around bool) {
+		t.Helper()
+		if f := rights.Find(a.Config().Folders, path); f == nil || !f.Local || f.LocalAround != around {
+			t.Errorf("%s, %s: %+v, want only around it %v", when, filepath.Base(path), f, around)
+		}
+	}
+	restart := func(change func(text string) string) {
+		t.Helper()
+		a.repos.pending.Wait()
+		file := filepath.Join(a.opt.Dir, "config.json")
+		b, err := os.ReadFile(file)
+		ok(t, err)
+		ok(t, os.WriteFile(file, []byte(change(string(b))), 0o600))
+		b2, err := Open(Options{Dir: a.opt.Dir, Client: &http.Client{}, Agent: &agent.Host{}, GitHub: a.opt.GitHub})
+		ok(t, err)
+		t.Cleanup(func() { b2.repos.pending.Wait(); b2.outbox.file.Close() })
+		a = b2
+	}
+
+	let(t, a, link(root, "me/shop", wire.No)) // its clone stays, and is unlinked by that
+	is("the repository was unlinked", shop, false)
+	let(t, a, local(root, wire.Yes))
+	ok(t, a.ChangeHere(wire.Change{Folder: late, What: wire.Link, To: wire.Yes})) // gets rules of its own now
+	ok(t, a.ChangeHere(local(plain, wire.Yes)))                                   // the same, but a person unlinks it
+	check := func(when string) {
+		t.Helper()
+		is(when, root, false)
+		is(when, shop, false)
+		is(when, paper, true)
+		is(when, notes, true)
+		is(when, late, true)
+		is(when, plain, false)
+	}
+	check("unlinked")
+	restart(func(text string) string { return text })
+	check("after a new start")
+
+	// From elsewhere nobody says that it was only the one around it.
+	was := a.Config().Folders
+	var cut wire.Cut
+	ok(t, json.Unmarshal([]byte(`{"n":5,"folder":"work/plain","what":"localAround","to":"yes","localAround":true}`), &cut))
+	a.narrow(cut)
+	cut.N, cut.What = 6, wire.Local
+	a.narrow(cut)
+	for _, what := range []string{"localAround", wire.Local} {
+		input, _ := json.Marshal(map[string]any{"reason": "x", "changes": []any{map[string]any{"folder": plain, "what": what, "to": wire.Yes, "localAround": true}}})
+		a.propose("s", work{Folder: root, Account: "c"}, input)
+	}
+	if now := a.Config().Folders; !rights.Same(was, now) {
+		t.Errorf("something changed:\n%+v\n%+v", was, now)
+	}
+
+	// Unlinked by itself, in one that was already: nothing else changes, so nothing is told.
+	lines := len(a.History(1000))
+	ok(t, a.Change("phone", false, false, local(notes, wire.Yes)))
+	is("a phone unlinked it", notes, false)
+	if n := len(a.History(1000)); n != lines || !rights.Alike(was, a.Config().Folders) {
+		t.Errorf("%d lines more in the history", n-lines)
+	}
+	// An earlier setup does not take that back.
+	let(t, a, wire.Change{Folder: root, Account: "o", What: wire.Net, To: wire.Yes})
+	ok(t, a.Restore(a.History(1)[0].At))
+	is("an earlier setup", notes, false)
+	is("an earlier setup", paper, true)
+
+	ok(t, a.DeleteFolder(t.Context(), paper, nil))
+	_, err := a.PutBack(a.DeletedFolders()[0].ID)
+	ok(t, err)
+	is("deleted and put back", paper, false)
+
+	// A setup of a version that did not know it.
+	is("until then", late, true)
+	restart(func(text string) string { return strings.ReplaceAll(text, `"localAround": true`, `"other": true`) })
+	is("nobody knows", late, false)
+
+	// The one around it is linked again, and unlinked once more.
+	let(t, a, wire.Change{Folder: late, What: wire.Link, To: wire.No})
+	ok(t, a.ChangeHere(wire.Change{Folder: late, What: wire.Link, To: wire.Yes}))
+	is("rules of its own again", late, true)
+	let(t, a, local(root, wire.No))
+	is("linked around it", late, false)
+	if rights.Local(a.Config().Folders, root) {
+		t.Error("the outer one is still unlinked")
+	}
+	let(t, a, local(root, wire.Yes))
+	is("and unlinked once more", late, false)
+
+	// Another work folder takes the rules along, and nothing around that one was unlinked.
+	other := folder(t, home, "other")
+	ok(t, a.SetRoot(other))
+	is("another work folder", other, false)
+}
+
+// A person approves what the question says. That a folder is not unlinked by itself any
+// more is not in it, so no proposal does that.
+func TestAProposalKeepsWhoUnlinkedIt(t *testing.T) {
+	m := newMemoryTest(t, 16<<30)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	ok(t, err)
+	root, other := folder(t, home, "work"), folder(t, home, "other")
+	plain, paper := folder(t, root, "plain"), folder(t, root, "paper")
+	change := func(path, what, to string) wire.Change { return wire.Change{Folder: path, What: what, To: to} }
+	for _, p := range []string{other, root, plain, paper} {
+		ok(t, m.LinkFolder(p))
+	}
+	let(t, m.App, change(other, wire.Direct, wire.Yes), wire.Change{Folder: other, Account: "default", What: wire.Who, To: wire.Yes})
+	ok(t, m.ChangeHere(change(plain, wire.Local, wire.Yes)))
+	ok(t, m.ChangeHere(change(root, wire.Local, wire.Yes)))
+	m.prepare(t.Context(), wire.Command{Session: "asker", Folder: other, Account: "default", Place: wire.Direct, Text: "think"}, agent.Job{Session: "asker", Folder: other, Account: m.Config().Accounts[0]})
+	m.until("the asker is at work", func() bool { return slices.Contains(m.opt.Agent.Live(), "asker") })
+
+	answered := map[string]bool{}
+	approve := func(what string, changes ...wire.Change) {
+		t.Helper()
+		// Something that the question does show, and that is new each time.
+		vpn := wire.No
+		if rights.Find(m.Config().Folders, other).NoVPN {
+			vpn = wire.Yes
+		}
+		input, _ := json.Marshal(map[string]any{"reason": "x", "changes": append(changes, change(other, wire.VPN, vpn))})
+		out := make(chan string, 1)
+		go func() { text, _ := m.propose("asker", m.works.get("asker"), input); out <- text }()
+		var ask wire.Event
+		m.until("the question", func() bool {
+			for _, ev := range m.events("asker") {
+				if ev.Kind == wire.Ask && !answered[ev.ID] {
+					ask = ev
+				}
+			}
+			return ask.ID != ""
+		})
+		answered[ask.ID] = true
+		m.opt.Agent.Answer("asker", ask.ID, true, true)
+		if text := <-out; !strings.HasPrefix(text, "Approved") {
+			t.Fatalf("%s: %s", what, text)
+		}
+		for path, around := range map[string]bool{root: false, plain: false, paper: true} {
+			if f := rights.Find(m.Config().Folders, path); f == nil || !f.Local || f.LocalAround != around {
+				t.Errorf("%s, %s: %+v, want only around it %v; the question was\n%s", what, filepath.Base(path), f, around, ask.Detail)
+			}
+		}
+	}
+	approve("nothing else")
+	approve("out of the list and in it again", change(plain, wire.Link, wire.No), change(plain, wire.Link, wire.Yes))
+	ok(t, m.ChangeHere(change(plain, wire.Local, wire.Yes))) // each case begins the same
+	approve("linked, and unlinked with the one around it", change(plain, wire.Local, wire.No), change(root, wire.Local, wire.Yes))
+	ok(t, m.ChangeHere(change(plain, wire.Local, wire.Yes)))
+	approve("the one around it, unlinked anew", change(plain, wire.Link, wire.No), change(root, wire.Local, wire.No), change(root, wire.Local, wire.Yes), change(plain, wire.Link, wire.Yes), change(paper, wire.Link, wire.No), change(paper, wire.Link, wire.Yes))
+}
+
 // fromPhone gives a choice of models as the server sends it: one narrowing for each step,
 // and each says how many still follow. An older server does not say that.
 func fromPhone(t *testing.T, a *App, first int64, folder string, ids []string, picks map[string][]string) (list []wire.Cut) {

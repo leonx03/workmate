@@ -261,7 +261,7 @@ func TestWhyNoSessionStartsWithoutAFolder(t *testing.T) {
 			"a folder":                {good, ask{"folder": "/home/me"}, 400, "works directly on the computer", false},
 			"its own folder":          {good, ask{"folder": apartIn + "/abcdefgh", "id": "abcdefgh12345678"}, 400, "works directly on the computer", false},
 			"a coordinator":           {good, ask{"role": wire.Coordinator}, 400, "leads no others", false},
-			"a manager":               {good, ask{"role": wire.Manager}, 400, "leads no others", false},
+			"a lead":                  {good, ask{"role": wire.Lead}, 400, "leads no others", false},
 			"the sandbox":             {good, ask{"place": wire.Sandbox}, 400, "works directly on the computer", false},
 			"no message":              {good, ask{"text": " "}, 400, "the message is empty", false},
 			"a computer that is off":  {nil, nil, 409, "NAME is not reachable", true},
@@ -409,7 +409,7 @@ func TestASessionWithoutAFolderStaysOne(t *testing.T) {
 // has to hold too with the home folder linked, because its folder is in there.
 func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 	for _, linked := range []string{"/home/me", "/work"} {
-		for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for _, role := range []string{wire.Coordinator, wire.Lead} {
 			t.Run(linked+" "+role, func(t *testing.T) {
 				d := newDoor(t)
 				h := allows()
@@ -456,7 +456,7 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 				if code, text := supervise(wire.SupervisorAsk{Do: "send", To: "friend12345", Text: "x"}); code != 200 {
 					t.Errorf("a session beside it: %d %s", code, text)
 				}
-				if code, text := supervise(wire.SupervisorAsk{Do: "start", Folder: linked, Text: "x"}); code != 200 && role != wire.Manager {
+				if code, text := supervise(wire.SupervisorAsk{Do: "start", Folder: linked, Text: "x"}); code != 200 && role != wire.Lead {
 					t.Errorf("a new one in its folder: %d %s", code, text)
 				}
 			})

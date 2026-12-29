@@ -12,14 +12,30 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// The limit is small in a test: what is only reserved counts as in use for the whole
+// computer too. A greedy program asks for this much at a time, and in the end for twice the limit.
+const greedyChunk, greedyLimit = 16 << 20, 512 << 20
+
+// getsLittle gives an agent that small limit, and looks which one it had.
+func getsLittle(t *testing.T, g *group) {
+	t.Helper()
+	m, err := memory.Now()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := max(m.Total/2, 4<<30); g.most != want {
+		t.Errorf("an agent may use %d MB, and not %d", g.most>>20, want>>20)
+	}
+	g.most = greedyLimit
+}
+
 // Windows itself refuses an agent more memory than its limit.
 func TestWindowsHoldsTheLimit(t *testing.T) {
-	const chunk = 256 << 20
 	if os.Getenv("WORKMATE_TEST_GREEDY") != "" {
 		bufio.NewReader(os.Stdin).ReadString('\n')
 		n := 0
-		for n < 1024 { // only reserved and never used, so this costs the computer little
-			if _, err := windows.VirtualAlloc(0, chunk, windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE); err != nil {
+		for n < 2*greedyLimit/greedyChunk { // so it takes little, also if nothing holds it back
+			if _, err := windows.VirtualAlloc(0, greedyChunk, windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE); err != nil {
 				break
 			}
 			n++
@@ -32,12 +48,12 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := max(m.Total/2, 4<<30)
 	c := exec.Command(os.Args[0], "-test.run", "^TestWindowsHoldsTheLimit$")
 	c.Env = append(os.Environ(), "WORKMATE_TEST_GREEDY=1")
 	in, _ := c.StdinPipe()
 	out, _ := c.StdoutPipe()
 	g := newGroup(c, "")
+	getsLittle(t, g)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -46,10 +62,10 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 	fmt.Fprintln(in)
 	n := 0
 	fmt.Fscan(bufio.NewReader(out), &n)
-	got := uint64(n) * chunk
+	got := uint64(n) * greedyChunk
 	use := used(map[string]*group{"s": g})["s"]
-	t.Logf("limit %d MB, got %d MB, use %d MB, free %d MB", limit>>20, got>>20, use>>20, m.Free>>20)
-	if got == 0 || got > limit || got < min(limit, m.Free)/2 {
+	t.Logf("limit %d MB, got %d MB, use %d MB, free %d MB", greedyLimit>>20, got>>20, use>>20, m.Free>>20)
+	if got == 0 || got > greedyLimit || got < min(greedyLimit, m.Free)/2 {
 		t.Errorf("it got %d MB", got>>20)
 	}
 	if use < got {

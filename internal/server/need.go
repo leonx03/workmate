@@ -15,8 +15,8 @@ import (
 //
 // screen is the step at which its desktop began to wait for a person, or 0, and
 // quiet is about an agent that gives no sign of life. Untold says that no session
-// hears how its work ended, although one gave it that, and leads that work which it
-// gave out itself is still going on, or that it still has to hear how that ended.
+// hears how its work ended, although one gave it that, and supervises that work
+// which it gave out itself is still going on, or that it still has to hear how that ended.
 func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wire.Need {
 	if x.Archived || x.Parked && x.State != wire.Asking {
 		return nil
@@ -221,7 +221,7 @@ func (s *Server) heard(x wire.Session, ok bool) {
 }
 
 // heardAbove is for work of which the one that gave it could not hear the end, while
-// the supervisor that hears of it. That stays so for this end. It needs reports.
+// the supervisor of that one hears of it. That stays so for this end. It needs reports.
 func (s *Server) heardAbove(x wire.Session) {
 	s.mu.Lock()
 	at, is := s.untold[x.ID]

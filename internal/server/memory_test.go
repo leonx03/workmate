@@ -442,10 +442,10 @@ func TestWhoSeesAndMakesWhatIsKept(t *testing.T) {
 		t.Errorf("%d %+v", w.Code, now)
 	}
 
-	manager, _ := p.srv.store.Session(p.session(wire.Session{Title: "goal", Role: wire.Manager, Account: "c"}, "the first message"))
+	lead, _ := p.srv.store.Session(p.session(wire.Session{Title: "goal", Role: wire.Lead, Account: "c"}, "the first message"))
 	for _, q := range []wire.SupervisorAsk{{Do: "state", Text: "x"}, {Do: "decide", About: "x", Words: "the first message"}} {
-		if got, err := p.srv.supervised(manager, p.srv.linkOf("pc"), q); err == nil {
-			t.Errorf("a manager keeps something: %+v", got)
+		if got, err := p.srv.supervised(lead, p.srv.linkOf("pc"), q); err == nil {
+			t.Errorf("a lead keeps something: %+v", got)
 		}
 	}
 }
@@ -481,7 +481,7 @@ func TestAPersonReadsWhatIsKept(t *testing.T) {
 	if _, code, _ := get("phone", "none"); code != 404 {
 		t.Errorf("a session that is not there: %d", code)
 	}
-	for _, role := range []string{wire.Manager, ""} {
+	for _, role := range []string{wire.Lead, ""} {
 		if _, code, _ := get("phone", p.session(wire.Session{Title: "x", Role: role, Account: "c"}, "x")); code != 404 {
 			t.Errorf("a session with role %q: %d", role, code)
 		}

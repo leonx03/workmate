@@ -62,7 +62,7 @@ func TestEachCopyIsItsOwn(t *testing.T) {
 	ctx, r := t.Context(), repo(t)
 	one, two := filepath.Join(r, Dir, "one"), filepath.Join(r, Dir, "two")
 	for dir, branch := range map[string]string{one: "workmate/one", two: "workmate/two"} {
-		if got, err := Worktree(ctx, r, dir, branch, ".marker"); err != nil || got != branch {
+		if got, err := Worktree(ctx, r, dir, branch, nil, ".marker"); err != nil || got != branch {
 			t.Fatal(got, err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestEachCopyIsItsOwn(t *testing.T) {
 	}
 
 	// Going on later finds the work as it was.
-	if _, err := Worktree(ctx, r, one, "workmate/one"); err != nil {
+	if _, err := Worktree(ctx, r, one, "workmate/one", nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(one, "a.txt")); string(b) != "changed by one" {
@@ -87,7 +87,7 @@ func TestEachCopyIsItsOwn(t *testing.T) {
 	// A copy that was deleted comes back with what was committed.
 	in(t, one, "commit", "-q", "-a", "-m", "work")
 	os.RemoveAll(one)
-	if _, err := Worktree(ctx, r, one, "workmate/one"); err != nil {
+	if _, err := Worktree(ctx, r, one, "workmate/one", nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(one, "a.txt")); string(b) != "changed by one" {
@@ -104,7 +104,7 @@ func TestHooksDoNotRun(t *testing.T) {
 		t.Skip("hooks do not run here at all")
 	}
 	os.Remove(proof)
-	if _, err := Worktree(t.Context(), r, filepath.Join(r, Dir, "x"), "workmate/x"); err != nil {
+	if _, err := Worktree(t.Context(), r, filepath.Join(r, Dir, "x"), "workmate/x", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(proof); err == nil {
@@ -163,7 +163,7 @@ func TestNoProgramInTheSettingsRuns(t *testing.T) {
 		name string
 		do   func() error
 	}{
-		{"making a copy", func() error { _, err := Worktree(ctx, r, dir, "workmate/x"); return err }},
+		{"making a copy", func() error { _, err := Worktree(ctx, r, dir, "workmate/x", nil); return err }},
 		{"reading the log", func() error { _, err := Worked(ctx, dir); return err }},
 		{"making a branch", func() error { return Start(ctx, r, "workmate/y", at) }},
 		{"changing a name", func() error { return changeRefs(ctx, r, origins, nil, map[string]string{"main": at}) }},
@@ -214,7 +214,7 @@ func TestWorked(t *testing.T) {
 	ctx, r := t.Context(), repo(t)
 	in(t, r, "branch", "looked-at")
 	dir := filepath.Join(r, Dir, "x")
-	if _, err := Worktree(ctx, r, dir, "workmate/x"); err != nil {
+	if _, err := Worktree(ctx, r, dir, "workmate/x", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := Worked(ctx, dir); err != nil || len(got) != 0 {
@@ -258,7 +258,7 @@ func TestAMergeIsWork(t *testing.T) {
 	in(t, r, "checkout", "-q", "main")
 	commit(r, "newer")
 	dir := filepath.Join(r, Dir, "x")
-	if _, err := Worktree(ctx, r, dir, "workmate/x"); err != nil {
+	if _, err := Worktree(ctx, r, dir, "workmate/x", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, x := range []struct {
@@ -623,7 +623,7 @@ func TestRemoveLosesNoWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, r := t.Context(), repo(t)
 			dir := filepath.Join(r, Dir, "x")
-			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+			if _, err := Worktree(ctx, r, dir, branch, nil); err != nil {
 				t.Fatal(err)
 			}
 			c.work(t, r, dir)
@@ -646,7 +646,7 @@ func TestRemoveLosesNoWork(t *testing.T) {
 	// Work on the first branch, while the copy is on another one.
 	ctx, r := t.Context(), repo(t)
 	dir := filepath.Join(r, Dir, "x")
-	Worktree(ctx, r, dir, branch)
+	Worktree(ctx, r, dir, branch, nil)
 	in(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
 	in(t, dir, "checkout", "-q", "-b", "other", "main")
 	if err := Remove(ctx, r, dir, branch); err != ErrWork {
@@ -664,7 +664,7 @@ func TestRemoveKeepsTheOrderOfThePerson(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, shows := ordered(t, name)
 			ctx, dir := t.Context(), filepath.Join(r, Dir, "x")
-			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+			if _, err := Worktree(ctx, r, dir, branch, nil); err != nil {
 				t.Fatal(err)
 			}
 			for _, f := range shows {
@@ -733,7 +733,7 @@ func TestRemoveGoesByTheLookAlone(t *testing.T) {
 			command, ran := leaves(t)
 			ctx, r := t.Context(), x.folder(t, command)
 			dir := filepath.Join(r, Dir, "x")
-			if _, err := Worktree(ctx, r, dir, branch); err != nil {
+			if _, err := Worktree(ctx, r, dir, branch, nil); err != nil {
 				t.Fatal(err)
 			}
 			x.do(t, r, dir)
@@ -843,7 +843,7 @@ func TestTakeGoesByNothingInTheFolder(t *testing.T) {
 
 	// A branch on which somebody works does not move, also while that is halfway.
 	copied := filepath.Join(r, Dir, "x")
-	if _, err := Worktree(ctx, r, copied, branch); err != nil {
+	if _, err := Worktree(ctx, r, copied, branch, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := take(r, whole); err == nil || at() != was {
@@ -865,7 +865,7 @@ func TestCopiesAtOnce(t *testing.T) {
 		for i := range 8 {
 			all.Go(func() {
 				name := fmt.Sprint("s", i)
-				if _, err := Worktree(t.Context(), dir, filepath.Join(dir, Dir, name), "workmate/"+name); err != nil {
+				if _, err := Worktree(t.Context(), dir, filepath.Join(dir, Dir, name), "workmate/"+name, nil); err != nil {
 					t.Errorf("copy %d: %v", i, err)
 				}
 			})

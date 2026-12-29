@@ -392,7 +392,7 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 			}
 		}, 0},
 	} {
-		for _, role := range []string{wire.Manager, wire.Coordinator} {
+		for _, role := range []string{wire.Lead, wire.Coordinator} {
 			t.Run(role+" "+what, func(t *testing.T) {
 				n, pc, boss, kid := supervisedNet(t, role)
 				if what == "private" {
@@ -425,7 +425,7 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 				if strings.Contains(text, "the result") == (what == "private") || strings.Contains(text, "only for the person") {
 					t.Errorf("it heard: %s", text)
 				}
-				if strings.Contains(text, "on the way") != (role == wire.Manager && what != "private") {
+				if strings.Contains(text, "on the way") != (role == wire.Lead && what != "private") {
 					t.Errorf("what a %s heard of the way there: %s", role, text)
 				}
 			})
@@ -434,7 +434,7 @@ func TestAReportThatWaitsIsNotLost(t *testing.T) {
 }
 
 func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, pc, boss, kid := supervisedNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.used(pc, "c")
 	n.end(kid, "a turn that failed")
 	if got := n.session(boss); got.Account != "d" || !got.Auto || n.reports(boss) != 1 {
@@ -443,7 +443,7 @@ func TestAReportLeavesAnAccountThatIsUsedUp(t *testing.T) {
 }
 
 func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
-	n, pc, boss, kid := supervisedNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.used(pc, "c", "d")
 	n.end(kid, "a turn that failed")
 	news := func() { n.news(pc) }
@@ -464,14 +464,14 @@ func TestAReportWaitsUntilAnAccountHasRoom(t *testing.T) {
 // A report to a session at work waits there for its turn, with the same account. If that is
 // used up, the report comes after it, and once.
 func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
-	n, _, boss, kid := supervisedNet(t, wire.Manager)
+	n, _, boss, kid := supervisedNet(t, wire.Lead)
 	n.say(boss, "auto:claude", "big")
 	n.end(kid, "a turn that failed")
 	if got := n.session(boss); got.Account != "c" || n.reports(boss) != 1 {
 		t.Errorf("with room: %s, %d reports", got.Account, n.reports(boss))
 	}
 
-	n, pc, boss, kid := supervisedNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	n.say(boss, "auto:claude", "big")
 	n.used(pc, "c", "d")
 	n.end(kid, "a turn that failed")
@@ -488,7 +488,7 @@ func TestAReportDoesNotMoveASessionAtWork(t *testing.T) {
 }
 
 func TestAMessageOfASessionLeavesAnAccountThatIsUsedUp(t *testing.T) {
-	n, pc, boss, kid := supervisedNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Lead)
 	send := func() string {
 		_, err := n.ask(wire.SupervisorAsk{Session: boss, Do: "send", To: kid, Text: "again"})
 		return err

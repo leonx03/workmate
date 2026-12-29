@@ -671,7 +671,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	case strings.TrimSpace(q.Text) == "" && len(q.Files) == 0:
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
-	case !slices.Contains([]string{"", wire.Coordinator, wire.Manager}, q.Role):
+	case !slices.Contains([]string{"", wire.Coordinator, wire.Lead}, q.Role):
 		http.Error(w, "unknown role", http.StatusBadRequest)
 		return
 	case l == nil:

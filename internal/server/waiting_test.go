@@ -55,7 +55,7 @@ func TestWhatWaitsUnderACoordinator(t *testing.T) {
 	}
 	is("nothing asks")
 
-	one, man := n.thread(pc, boss, "", "c", "big"), n.thread(pc, boss, wire.Manager, "c", "big")
+	one, man := n.thread(pc, boss, "", "c", "big"), n.thread(pc, boss, wire.Lead, "c", "big")
 	deep, theirs := n.thread(pc, man, "", "c", "big"), n.thread(pc, other, "", "c", "big")
 	alone := n.begin(pc, "/w/a", "c", "big", "")
 	n.happen(boss, question("own", "ls"))
@@ -89,7 +89,7 @@ func TestWhatWaitsUnderACoordinator(t *testing.T) {
 	}
 	is("one is answered", second, third)
 
-	// A manager at rest that is put away takes what is under it out of sight, as in the column. What
+	// A lead at rest that is put away takes what is under it out of sight, as in the column. What
 	// asks is never put away while its computer is there.
 	n.finish(man, "they are at it")
 	for _, x := range []struct {
@@ -128,7 +128,7 @@ func TestAWayThatGoesRound(t *testing.T) {
 func TestWhoSeesWhatWaits(t *testing.T) {
 	n, pc := supervisorNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	man, plain := n.thread(pc, boss, wire.Manager, "c", "big"), n.thread(pc, boss, "", "c", "big")
+	man, plain := n.thread(pc, boss, wire.Lead, "c", "big"), n.thread(pc, boss, "", "c", "big")
 	for _, id := range []string{man, plain, "nothing"} {
 		if got := n.do("phone", "", "GET", "/api/sessions/"+id+"/waiting", nil); got != http.StatusNotFound {
 			t.Errorf("%s: %d", id, got)

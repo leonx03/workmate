@@ -568,12 +568,15 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 	name, branch := ownBranch(c.Session)
 	top := filepath.Join(c.Folder, git.Dir, name)
+	for _, x := range a.works.get(c.Session).Copies {
+		a.mend(ctx, x.Clone, x.Dir)
+	}
 	err := a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
 		at, err := git.Newest(ctx, clone)
 		if err != nil {
 			return "", err
 		}
-		if _, err := git.WorktreeFrom(ctx, clone, dir, branch, at); err != nil {
+		if _, err := git.WorktreeFrom(ctx, clone, dir, branch, at, a.copiesOf(clone)); err != nil {
 			return "", err
 		}
 		return git.Commit(ctx, dir, "HEAD")
@@ -768,7 +771,7 @@ func (a *App) forgetCopies(ctx context.Context, session string, w work) error {
 	}
 	problems := []error{}
 	for _, x := range w.Copies {
-		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch))
+		problems = append(problems, git.Remove(ctx, x.Clone, filepath.Join(w.Folder, git.Dir, name, filepath.Base(x.Clone)), branch, a.copiesOf(x.Clone)...))
 	}
 	os.Remove(filepath.Join(w.Folder, git.Dir, name)) // only if nothing is left in it
 	return errors.Join(problems...)

@@ -1925,7 +1925,7 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 	boss := u.supervisor()
 	started := make(chan string, 1)
 	go func() {
-		got, ok := u.app.supervise(boss, "start_session", json.RawMessage(`{"title":"The shop","role":"manager","task":"do: behind a; run slow c"}`))
+		got, ok := u.app.supervise(boss, "start_session", json.RawMessage(`{"title":"The shop","role":"lead","task":"do: behind a; run slow c"}`))
 		if ok {
 			got = ""
 		}
@@ -1936,9 +1936,9 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 		t.Fatal(why)
 	}
 	u.until("ran", "slow c")
-	i := slices.IndexFunc(u.list(), func(x wire.Session) bool { return x.Role == wire.Manager })
+	i := slices.IndexFunc(u.list(), func(x wire.Session) bool { return x.Role == wire.Lead })
 	if i < 0 {
-		t.Fatal("there is no manager")
+		t.Fatal("there is no lead")
 	}
 	id := u.list()[i].ID
 	u.lets("boss") // at rest it hears of an end at once
@@ -1946,7 +1946,7 @@ func TestTheUpdateIsCalledOffInATurnOfTheAgent(t *testing.T) {
 	u.lets("a") // the agent answers that by itself after this turn
 	u.until("done", "a")
 	u.id = id
-	u.say("do: run slow m") // a manager still reports then
+	u.say("do: run slow m") // a lead still reports then
 	eventually(t, "the app has it", func() bool {
 		u.app.held.mu.Lock()
 		defer u.app.held.mu.Unlock()

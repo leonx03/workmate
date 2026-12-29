@@ -318,6 +318,9 @@ func tie(c *exec.Cmd) (free func(), err error) {
 	}
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	var pin runtime.Pinner // Go does not see that Windows gets this address
+	pin.Pin(&limit)
+	defer pin.Unpin()
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit)))
 	var p windows.Handle
 	if err == nil {

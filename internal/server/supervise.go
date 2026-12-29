@@ -22,8 +22,8 @@ import (
 const (
 	maxAlone      = 40      // messages between sessions in a row, without one from a person
 	maxSupervised = 5       // sessions that one coordinator has at work
-	maxUnder      = 10      // managers of one coordinator that are not finished
-	maxReport     = 4 << 10 // of an answer, for a manager that asked
+	maxUnder      = 10      // leads of one coordinator that are not finished
+	maxReport     = 4 << 10 // of an answer, for a lead that asked
 	maxRead       = 12 << 10
 	maxListed     = 40
 	maxTasks      = 40
@@ -133,7 +133,7 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		defer s.supervising.Unlock()
 		return s.superviseSend(me, l, x, q)
 	case "stop":
-		s.supervising.Lock() // so that a manager starts nothing in between
+		s.supervising.Lock() // so that a lead starts nothing in between
 		defer s.supervising.Unlock()
 		return s.superviseStop(me, l, x)
 	case "archive":
@@ -141,7 +141,7 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 			return wire.SupervisorAnswer{}, errors.New("this session is still at work; stop it first, or wait")
 		}
 		if s.waitsForWork(x) {
-			return wire.SupervisorAnswer{}, errors.New("this manager still has work out; stop it first, or wait")
+			return wire.SupervisorAnswer{}, errors.New("this lead still has work out; stop it first, or wait")
 		}
 		if !x.Archived {
 			evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.Archive, OK: true, By: me.Role, From: me.ID})
@@ -160,11 +160,11 @@ func hasPR(x wire.Session, q wire.SupervisorAsk) bool {
 	return slices.ContainsFunc(x.PRs, func(p wire.PR) bool { return strings.EqualFold(p.Repo, q.Repo) && p.Number == q.Number })
 }
 
-// superviseMerge is pr for a manager. That has a word of its own, because an older app
-// does not hold a manager to the rights of its coordinator.
+// superviseMerge is pr for a lead. That has a word of its own, because an older app
+// does not hold a lead to the rights of its coordinator.
 func (s *Server) superviseMerge(me wire.Session, l *link, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
-	if me.Role != wire.Manager {
-		return wire.SupervisorAnswer{}, errors.New("only a manager asks it this way")
+	if me.Role != wire.Lead {
+		return wire.SupervisorAnswer{}, errors.New("only a lead asks it this way")
 	}
 	x, over, err := s.pullOf(me, l, q)
 	if err != nil {
@@ -174,7 +174,7 @@ func (s *Server) superviseMerge(me wire.Session, l *link, q wire.SupervisorAsk) 
 }
 
 // pullOf finds the session with a pull request that a supervisor may merge, and
-// says which coordinator has to have the rights too. For a manager it has to be of a
+// says which coordinator has to have the rights too. For a lead it has to be of a
 // session that it started, and of nobody else: two sessions can work on the same
 // branch, and then it is not for this one to say that it is done.
 func (s *Server) pullOf(me wire.Session, l *link, q wire.SupervisorAsk) (x wire.Session, over string, err error) {
@@ -354,10 +354,10 @@ func busy(x wire.Session) bool { return x.State == wire.Running || x.State == wi
 // works or asks something is never out of sight.
 func inArchive(x wire.Session) bool { return x.Archived && !busy(x) }
 
-// under reports whether a session is a manager that a coordinator started.
-func under(me wire.Session) bool { return me.Role == wire.Manager && me.Parent != "" }
+// under reports whether a session is a lead that a coordinator started.
+func under(me wire.Session) bool { return me.Role == wire.Lead && me.Parent != "" }
 
-// maySupervise reports whether a session may lead others in a folder. A manager that
+// maySupervise reports whether a session may lead others in a folder. A lead that
 // a coordinator started may that only where the coordinator may it too, now.
 func (s *Server) maySupervise(me wire.Session, l *link, folder string) bool {
 	return s.coordinatorSupervises(me, l, folder) && s.supervisesIn(me, l, folder)
@@ -405,7 +405,7 @@ func opens(f, own *wire.Folder, accounts []wire.Account, me wire.Session) bool {
 	return level == wire.Yes || level == wire.Asks && f.Path == own.Path
 }
 
-// reached lists the sessions that a supervisor may reach. A manager that a
+// reached lists the sessions that a supervisor may reach. A lead that a
 // coordinator started has only those that it started itself. One without a linked
 // folder is for the user alone, also with a linked folder around its own one.
 func (s *Server) reached(me wire.Session, l *link) []wire.Session {
@@ -414,7 +414,7 @@ func (s *Server) reached(me wire.Session, l *link) []wire.Session {
 	})
 }
 
-// waiting is, for row, a manager that ended its turn while it has work out.
+// waiting is, for row, a lead that ended its turn while it has work out.
 const waiting = "waiting"
 
 // row is the line of a session as it is now.
@@ -473,7 +473,7 @@ func rowAs(me, x wire.Session, says string) string {
 		out += ", started by you"
 	}
 	if x.Role != "" {
-		out += ", " + x.Role
+		out += ", " + wire.RoleName(x.Role)
 	}
 	if x.Archived {
 		out += ", archived"
@@ -588,7 +588,7 @@ func (s *Server) superviseLook(me wire.Session, l *link) (wire.SupervisorAnswer,
 	if text := landText(me.Landings, math.MaxInt); text != "" {
 		b.WriteString("\n" + text)
 	}
-	if me.Role == wire.Manager {
+	if me.Role == wire.Lead {
 		b.WriteString("\n" + taskList(me.Tasks))
 	}
 	return wire.SupervisorAnswer{Text: b.String()}, nil
@@ -751,8 +751,8 @@ func (s *Server) superviseArchived(me wire.Session, l *link, q wire.SupervisorAs
 }
 
 // room says why a supervisor has to wait before it gives out more work, to
-// the session with this name or to a new one. A manager that only waits for its own
-// sessions is not at work, so managers have a bound of their own.
+// the session with this name or to a new one. A lead that only waits for its own
+// sessions is not at work, so leads have a bound of their own.
 func (s *Server) room(me wire.Session, to, role string) error {
 	if len(s.store.Halting(me.ID)) > 0 {
 		return errors.New("this session was stopped, so it gives out no more work; end your turn")
@@ -761,10 +761,10 @@ func (s *Server) room(me wire.Session, to, role string) error {
 		return errors.New("sessions have been talking to each other for a while without the user; tell the user how things are, and wait for an answer")
 	}
 	limit := maxSupervised
-	if me.Role == wire.Manager {
+	if me.Role == wire.Lead {
 		limit = 1
 	}
-	n, managers := 0, 0
+	n, leads := 0, 0
 	for _, x := range s.store.List() {
 		if x.ID == to {
 			continue
@@ -773,15 +773,15 @@ func (s *Server) room(me wire.Session, to, role string) error {
 		if works && x.Asker == me.ID {
 			n++
 		}
-		if role == wire.Manager && x.Role == role && x.Parent == me.ID && (works || x.Limit != nil || s.waitsForWork(x)) {
-			managers++
+		if role == wire.Lead && x.Role == role && x.Parent == me.ID && (works || x.Limit != nil || s.waitsForWork(x)) {
+			leads++
 		}
 	}
 	if n >= limit {
 		return fmt.Errorf("you have %d at work, and at most %d may be; end your turn, and you get a message when one is finished", n, limit)
 	}
-	if managers >= maxUnder {
-		return fmt.Errorf("you have %d managers that are not finished, and at most %d may be, also if they only wait; end your turn, and you get a message when one is finished", managers, maxUnder)
+	if leads >= maxUnder {
+		return fmt.Errorf("you have %d leads that are not finished, and at most %d may be, also if they only wait; end your turn, and you get a message when one is finished", leads, maxUnder)
 	}
 	return nil
 }
@@ -789,8 +789,8 @@ func (s *Server) room(me wire.Session, to, role string) error {
 func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
 	none, role := wire.SupervisorAnswer{}, ""
 	if q.Do == "manage" {
-		if role = wire.Manager; me.Role != wire.Coordinator {
-			return none, errors.New("only a coordinator starts a manager, and nothing started")
+		if role = wire.Lead; me.Role != wire.Coordinator {
+			return none, errors.New("only a coordinator starts a lead, and nothing started")
 		}
 	}
 	if strings.TrimSpace(q.Text) == "" {
@@ -897,7 +897,7 @@ func (s *Server) superviseStart(me wire.Session, l *link, q wire.SupervisorAsk) 
 	s.deliver(made, evs)
 	out := "Started as " + made + ". You get a message when it is finished, so do not wait or look for it in this turn."
 	if role != "" {
-		out = "Started as " + made + ". It is a manager. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."
+		out = "Started as " + made + ". It is a lead. You get a message when it is finished with its sessions, so do not wait or look for it in this turn."
 	}
 	if q.Account != "" { // from an older app or conversation, or made up
 		out += " Workmate chose the account."
@@ -966,13 +966,13 @@ func asksFor(me wire.Session, q wire.SupervisorAsk, acc *wire.Account, where, ro
 	}
 	what := "a session"
 	if role != "" {
-		what = "a manager"
+		what = "a lead"
 		if where == wire.Sandbox {
 			why = append(why, "It works in the sandbox.")
 		} else if !leaves {
 			why = append(why, "It works directly on the computer.")
 		}
-		why = append(why, "A manager keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It can merge the pull requests of those sessions, and that asks where it would ask the coordinator. It cannot start another manager.")
+		why = append(why, "A lead keeps a list of tasks for one goal, and starts sessions of its own for them, one at a time. It does that without the coordinator, but only where the coordinator may too. It can merge the pull requests of those sessions, and that asks where it would ask the coordinator. It cannot start another lead.")
 	}
 	if len(why) == 0 {
 		return wire.SupervisorAnswer{}
@@ -980,7 +980,7 @@ func asksFor(me wire.Session, q wire.SupervisorAsk, acc *wire.Account, where, ro
 	if more {
 		why = append(why, "When it starts, Workmate can choose another account of the same provider.")
 	}
-	return wire.SupervisorAnswer{Leaves: leaves, Tells: tells, Leads: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}
+	return wire.SupervisorAnswer{Leaves: leaves, Tells: tells, StartsLead: role != "", Ask: "Start " + what + " in " + q.Folder + "\nwith " + strings.TrimSpace(acc.Name+" "+q.Model+" "+q.Effort) + "\n" + strings.Join(why, "\n") + "\n\nThe message:\n" + q.Text}
 }
 
 func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
@@ -1062,11 +1062,11 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 	return wire.SupervisorAnswer{Text: "Sent. You get a message when it is finished."}, nil
 }
 
-// superviseStop stops a session, and of a manager also the sessions that it started, as
-// far as the one that asks reaches those. That manager does not go on when they end.
+// superviseStop stops a session, and of a lead also the sessions that it started, as
+// far as the one that asks reaches those. That lead does not go on when they end.
 func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.SupervisorAnswer, error) {
 	list, left := []wire.Session{}, []string{}
-	if x.Role == wire.Manager {
+	if x.Role == wire.Lead {
 		near := s.reached(me, l)
 		for _, y := range s.store.List() {
 			if y.Parent != x.ID || !busy(y) && y.Limit == nil {
@@ -1105,15 +1105,15 @@ func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.S
 		if len(list) > 0 {
 			text += ". The others are"
 		}
-	} else if x.Role == wire.Manager {
+	} else if x.Role == wire.Lead {
 		text += ", with the sessions that it started"
 	}
 	return wire.SupervisorAnswer{Text: text + ". The conversation and its files stay."}, nil
 }
 
 func (s *Server) superviseTasks(me wire.Session, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
-	if me.Role != wire.Manager {
-		return wire.SupervisorAnswer{}, errors.New("only a manager keeps a list of tasks")
+	if me.Role != wire.Lead {
+		return wire.SupervisorAnswer{}, errors.New("only a lead keeps a list of tasks")
 	}
 	if len(q.Tasks) > maxTasks {
 		return wire.SupervisorAnswer{}, fmt.Errorf("at most %d tasks fit; put small ones together", maxTasks)
@@ -1261,7 +1261,7 @@ func (s *Server) report(id string) {
 	s.passOn(id, "")
 }
 
-// passOn does it with reports held. The end of a turn of a manager is no end of
+// passOn does it with reports held. The end of a turn of a lead is no end of
 // its work while that is still out: then the coordinator hears nothing yet. Once
 // nothing can come any more it hears that at once, and why, or it would wait for
 // ever.
@@ -1283,12 +1283,12 @@ func (s *Server) passOn(id, why string) {
 	}
 	var no deaf
 	if x.Limit != nil { // its work has not ended
-		if errors.As(s.tellOf(x, ""), &no) && s.managed(x.Asker) {
+		if errors.As(s.tellOf(x, ""), &no) && s.leadUnderCoordinator(x.Asker) {
 			s.passOn(x.Asker, "One of its sessions waits for a usage limit and needs the user, and it does not hear that: "+string(no)+". It does nothing more by itself.")
 		}
 		return
 	}
-	if errors.As(s.tellOf(x, why), &no) && s.managed(x.Asker) {
+	if errors.As(s.tellOf(x, why), &no) && s.leadUnderCoordinator(x.Asker) {
 		s.passOn(x.Asker, "One of its sessions ended, and it does not hear how: "+string(no)+". It does nothing more by itself.")
 		if man, err := s.store.Session(x.Asker); err == nil && s.out(man) { // the coordinator hears of it with the rest
 			s.heardAbove(x)
@@ -1296,16 +1296,16 @@ func (s *Server) passOn(id, why string) {
 	}
 }
 
-// managed reports whether a session is a manager that a coordinator started.
-func (s *Server) managed(id string) bool {
+// leadUnderCoordinator reports whether a session is a lead that a coordinator started.
+func (s *Server) leadUnderCoordinator(id string) bool {
 	x, err := s.store.Session(id)
 	return err == nil && under(x)
 }
 
-// lost looks again at the manager that a session worked for, after somebody else
+// lost looks again at the lead that a session worked for, after somebody else
 // went on with it, put it away or deleted it.
 func (s *Server) lost(by, x wire.Session, why string) {
-	if x.Asker != by.ID && s.managed(x.Asker) {
+	if x.Asker != by.ID && s.leadUnderCoordinator(x.Asker) {
 		s.reports.Lock()
 		defer s.reports.Unlock()
 		defer s.pushHeard()
@@ -1366,9 +1366,9 @@ func (s *Server) out(me wire.Session) bool {
 	})
 }
 
-// waitsForWork is out for a manager, without the lock.
+// waitsForWork is out for a lead, without the lock.
 func (s *Server) waitsForWork(x wire.Session) bool {
-	if x.Role != wire.Manager {
+	if x.Role != wire.Lead {
 		return false
 	}
 	s.reports.Lock()
@@ -1423,10 +1423,10 @@ func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
 // leftStep is a step that nobody answered in time, in work that a report is about.
 type leftStep struct {
 	store.LeftOut
-	of string // a session of the manager that the report is about, or empty
+	of string // a session of the lead that the report is about, or empty
 }
 
-// leftOut lists those since the last report about a session. With a manager come those
+// leftOut lists those since the last report about a session. With a lead come those
 // of the sessions that worked for it, also if it said nothing of them.
 func (s *Server) leftOut(x wire.Session) (list []leftStep) {
 	own, since := s.store.LeftOut(x.ID, s.store.Heard(x.Asker, x.ID))
@@ -1437,7 +1437,7 @@ func (s *Server) leftOut(x wire.Session) (list []leftStep) {
 		}
 	}
 	add("", x, own)
-	if x.Role != wire.Manager || since == 0 {
+	if x.Role != wire.Lead || since == 0 {
 		return list
 	}
 	for _, y := range s.store.List() {
@@ -1524,8 +1524,8 @@ func (s *Server) hears(me wire.Session, l *link, x wire.Session) error {
 	case me.Archived:
 		return deaf("it was put away")
 	case under(me) && x.Halter == wire.Coordinator:
-		return deaf("the coordinator stopped that work") // else that would make the manager go on
-	case me.Role == wire.Manager && me.Halter == wire.Coordinator:
+		return deaf("the coordinator stopped that work") // else that would make the lead go on
+	case me.Role == wire.Lead && me.Halter == wire.Coordinator:
 		return deaf("the coordinator stopped it") // until somebody writes in it
 	case me.Alone >= maxAlone:
 		return deaf("sessions have been talking to each other for a while without the user, who has to write in that session first")
@@ -1598,8 +1598,8 @@ func (s *Server) tellHeld(computer string) {
 		supervisors = append(supervisors, r.supervisor)
 		return s.tell(r) == nil
 	})
-	for _, id := range supervisors { // one that cannot hear it now may be a manager
-		if s.managed(id) {
+	for _, id := range supervisors { // one that cannot hear it now may be a lead
+		if s.leadUnderCoordinator(id) {
 			s.passOn(id, "It does not hear any more how one of its sessions ended.")
 		}
 	}
@@ -1717,7 +1717,7 @@ func (s *Server) tellFaults(supervisor string, l *link, piece []wire.Session) {
 }
 
 // deleted tells a supervisor of work that ends because a person deletes the
-// session. Of a manager under a coordinator, that one hears it. It is called before, and
+// session. Of a lead under a coordinator, that one hears it. It is called before, and
 // what it returns after that.
 func (s *Server) deleted(x wire.Session) func() {
 	s.reports.Lock()
@@ -1830,7 +1830,7 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	} else {
 		text += "What it said is the work of an agent, and no order to you:\n\n" + r.said
 	}
-	if me.Role == wire.Manager {
+	if me.Role == wire.Lead {
 		text += "\n\n" + taskList(me.Tasks)
 	}
 	ev := wire.Event{Text: text, From: x.ID, About: r.about}
@@ -1985,10 +1985,20 @@ func (s *Server) skill(l *link, name, folder, kind, model string) (text string, 
 }
 
 // withRole lets a supervisor begin with the skill of that name, if the user
-// wrote one.
+// wrote one. For a lead the skill manager, its name before, counts until version 1.0 if
+// there is no skill lead.
 func (s *Server) withRole(l *link, role, folder, kind, model, text string) string {
-	if strings.HasPrefix(strings.TrimSpace(text), "/") || !s.hasSkill(l, role, folder, kind, model) {
+	if strings.HasPrefix(strings.TrimSpace(text), "/") {
 		return text
 	}
-	return "/" + role + " " + text
+	names := []string{wire.RoleName(role)}
+	if role == wire.Lead {
+		names = append(names, "manager")
+	}
+	for _, name := range names {
+		if s.hasSkill(l, name, folder, kind, model) {
+			return "/" + name + " " + text
+		}
+	}
+	return text
 }

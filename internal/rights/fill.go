@@ -263,6 +263,7 @@ func (s Setting) place(list []wire.Folder, f *wire.Folder) (sandbox, direct, aro
 // switch of its own, so that always follows.
 func Fill(list []wire.Folder, s Setting) []wire.Folder {
 	list = Clone(list)
+	settleWho(list)
 	ids := slices.Sorted(maps.Keys(s.Accounts))
 	for _, f := range inward(list) {
 		if Marked(f, "", wire.Place) {

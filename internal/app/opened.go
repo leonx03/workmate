@@ -284,7 +284,7 @@ func stillOnly(old, now []wire.Folder, s rights.Setting) []wire.Folder {
 	now = rights.Clone(now)
 	for i := range now {
 		if f := &now[i]; f.OnlyFor != "" && rights.Find(old, f.Path) == nil {
-			f.Local = true // that yes was used up
+			f.Local, f.LocalAround = true, false // that yes was used up
 		}
 	}
 	for _, was := range rights.Clone(old) {

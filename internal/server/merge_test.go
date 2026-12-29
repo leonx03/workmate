@@ -9,9 +9,9 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// A manager gets to the pull requests of the sessions that it started itself, and
+// A lead gets to the pull requests of the sessions that it started itself, and
 // to no other, also where a coordinator does.
-func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
+func TestALeadMergesOnlyOfItsOwnSessions(t *testing.T) {
 	s, err := New(Options{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -38,15 +38,15 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 		return id
 	}
 	boss := begin("", wire.Coordinator, "/w", "c", 1)
-	man := begin(boss, wire.Manager, "/w", "d", 2)
+	man := begin(boss, wire.Lead, "/w", "d", 2)
 	begin(man, "", "/w", "d", 3, 4, 5)
 	begin(man, "", "/w", "d", 3)
 	begin(man, "", "/w/closed", "d", 6)
 	begin(boss, "", "/w", "c", 4, 7)
-	second := begin(boss, wire.Manager, "/w", "d")
+	second := begin(boss, wire.Lead, "/w", "d")
 	begin(second, "", "/w", "d", 8)
 	begin("", "", "/w", "c", 5, 9)
-	alone := begin("", wire.Manager, "/w", "c")
+	alone := begin("", wire.Lead, "/w", "c")
 	begin(alone, "", "/w", "c", 10)
 	begin(alone, "", "/other", "c", 11)
 
@@ -69,12 +69,12 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 		{"that a session of a person works on too", man, 5, false},
 		{"where its coordinator may not work", man, 6, false},
 		{"of a session beside it", man, 7, false},
-		{"of another manager", man, 8, false},
+		{"of another lead", man, 8, false},
 		{"of a person", man, 9, false},
 		{"of nobody", man, 99, false},
 		{"of its own, without a coordinator", alone, 10, true},
 		{"in another folder", alone, 11, false},
-		{"of a manager, without a coordinator", alone, 3, false},
+		{"of a lead, without a coordinator", alone, 3, false},
 		{"of a coordinator, without one", alone, 1, false},
 		{"of a session of a person, without a coordinator", alone, 9, false},
 	} {
@@ -93,13 +93,13 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 		t.Error("the same number in another repository")
 	}
 
-	// A coordinator keeps what it had, also under its managers, and only that.
+	// A coordinator keeps what it had, also under its leads, and only that.
 	for number, goes := range map[int]bool{1: false, 2: true, 3: true, 4: true, 6: false, 7: true, 8: true, 9: true, 10: true, 11: false, 99: false} {
 		if got, err := ask(boss, "pr", "me/shop", number); (err == nil) != goes || got.Over != "" {
 			t.Errorf("a coordinator and %d: %+v %v", number, got, err)
 		}
 		if got, err := ask(boss, "merge", "me/shop", number); err == nil {
-			t.Errorf("a coordinator asks like a manager: %+v", got)
+			t.Errorf("a coordinator asks like a lead: %+v", got)
 		}
 	}
 
@@ -114,7 +114,7 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 // What a session still commits would not be in the merge, so that waits until it is
 // done, whoever gave it that work.
 func TestNoMergeWhileASessionWorksOnIt(t *testing.T) {
-	m := newManaged(t)
+	m := newWithLead(t)
 	kid := m.kid()
 	m.finish(m.man, "I wait")
 	m.finish(kid, "ready")
@@ -176,7 +176,7 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	}
 	result := func(id string) wire.Event { return wire.Event{Kind: wire.Result, ID: id, OK: true} }
 
-	man := begin("", wire.Manager, "pc")
+	man := begin("", wire.Lead, "pc")
 	told(begin(man, "", "pc"), at("new"), done)
 	merges := func(when, commit string, goes bool) {
 		t.Helper()

@@ -390,7 +390,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       one('3, without a word', fail, 'stopped, you: ' + none);
       one('3, after it', {...fail, ...said('building')}, 'stopped, you: build!* review PR checks merge');
       one('3, no sign of life', {...run, ...said('building'), need: {kind: 'stuck', seq: 1, since: 60}}, 'no sign, you: build!* review PR checks merge');
-      is('3, no sign of life of the thread of a manager', [s('m', {role: 'manager'}), s('x', {...run, ...ofM, need: {kind: 'stuck', seq: 1, since: 60}})], 'M (m) no sign, you: ' + none);
+      is('3, no sign of life of the thread of a lead', [s('m', {role: 'manager'}), s('x', {...run, ...ofM, need: {kind: 'stuck', seq: 1, since: 60}})], 'M (m) no sign, you: ' + none);
       one('4, building', {...run, ...said('building')}, 'building, go: build!* review PR checks merge');
       one('4, fixing', {...run, ...said('fixing')}, 'fixing, go: build+* review!* PR checks merge');
       one('4, fixing checks', {...run, ...said('fixing'), ...pr('review', {checks: 'failed'})}, 'fixing, go: build+* review- PR+ checks!* merge');
@@ -399,7 +399,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       is('5, not the reviewer', [s('a', {...run, ...said('review', ['r', 'review'])}), s('r')], 'A (a,r) working, go: build+* review!* PR checks merge');
       is('5, only the reviewer', [s('a', said('building', ['r', 'review'])), s('r', run)], 'A (a,r) working, go: build!* review PR checks merge');
       one('5', run, 'working, go: ' + none);
-      is('5, a manager with work out', [s('m', {role: 'manager'}), s('x', {...run, ...ofM})], 'M (m) working, go: ' + none);
+      is('5, a lead with work out', [s('m', {role: 'manager'}), s('x', {...run, ...ofM})], 'M (m) working, go: ' + none);
       one('6', pr('review', {checks: 'failed', merge: 'conflicts'}), 'conflicts, you: build? review? PR+ checks merge!');
       is('6, the coordinator is at work', [atWork, s('a', pr('review', {merge: 'conflicts'}))], 'A (a) conflicts, go: build? review? PR+ checks? merge!');
       is('7', [atWork, s('a', pr('changes', {checks: 'failed'}))], 'A (a) changes requested, you: build? review! PR checks merge');
@@ -409,7 +409,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       is('8b', [{coordinator: lands}, s('a', pr('review', {checks: 'running'}))], 'A (a) ' + green);
       is('8b, after its checks passed', [{coordinator: lands}, s('a', pr('review', {checks: 'passed', merge: 'ready'}))], 'A (a) ' + green);
       is('8b, its computer is off', [{coordinator: {...lands, computer: 'off'}}, s('a', pr('review', {checks: 'running'}))], 'A (a) ' + green);
-      is('8b, a manager asked for it', [s('m', {role: 'manager', ...lands}), s('x', {...pr('review', {checks: 'running'}), ...ofM})], 'M (m) ' + green);
+      is('8b, a lead asked for it', [s('m', {role: 'manager', ...lands}), s('x', {...pr('review', {checks: 'running'}), ...ofM})], 'M (m) ' + green);
       is('8b, but its checks failed', [{coordinator: lands}, s('a', pr('review', {checks: 'failed'}))], 'A (a) checks failed, you: build? review? PR+ checks! merge');
       is('8b, but somebody works on it', [{coordinator: lands}, s('a', {...run, ...pr('review', {checks: 'running'})})], 'A (a) working, go: build? review? PR+ checks! merge');
       is('8b, but it is merged', [{coordinator: lands}, s('a', pr('merged'))], 'A (a) merged, done: build? review? PR+ checks? merge+');
@@ -444,16 +444,16 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       one('its folder is not linked any more', {...gone, ...said('ready'), ...pr('review')}, 'ready for review, rest: build+* review!* PR checks merge');
       one('its folder is not linked, and it stopped', {...gone, ...fail}, 'stopped, you: ' + none);
       is('its folder is not linked, and it is put away', [s('a', {...gone, archived: true, ...fail})]);
-      is('a thread of a manager of which the folder is not linked', [s('m', {role: 'manager', ...gone}), s('x', {...ofM, ...gone, ...pr('changes')})], 'M (m) changes requested, you: build? review! PR checks merge');
+      is('a thread of a lead of which the folder is not linked', [s('m', {role: 'manager', ...gone}), s('x', {...ofM, ...gone, ...pr('changes')})], 'M (m) changes requested, you: build? review! PR checks merge');
       is('put away, and at work after all', [s('a', {archived: true, ...run})], 'A (a) working, go: ' + none);
       is('a helper in two pieces', [s('a', said('review', ['h', 'review', 40])), s('b', {...said('review', ['h', 'review', 45]), updated: 40}), s('h', run)], 'A (a) ready, rest: build+* review!* PR checks merge', 'B (b,h) in review, go: build+* review!* PR checks merge');
       is('a helper of a helper', [s('a', said('review', ['b', 'review'])), s('b', said('review', ['h', 'review'])), s('h', {...asks, updated: 40})], 'A (a,b) ready, rest: build+* review!* PR checks merge', 'H (h) asks you, you: ' + none);
       is('two that help each other', [s('a', {...run, ...said('review', ['b', 'review'])}), s('b', {...run, ...said('review', ['a', 'review']), updated: 40})], 'A (a) working, go: build+* review!* PR checks merge', 'B (b) working, go: build+* review!* PR checks merge');
       is('a helper of another coordinator', [s('a', said('review', ['h', 'review'])), s('h', {...run, parent: 'z'})], 'A (a) ready, rest: build+* review!* PR checks merge');
-      is('a manager as a piece', [s('m', {role: 'manager'}), s('x', {...asks, ...ofM})], 'M (m) asks you, you: ' + none);
-      is('a manager with a pull request of its thread', [s('m', {role: 'manager'}), s('x', {...pr('review', {checks: 'running'}), ...ofM})], 'M (m) checks running, go: build? review? PR+ checks! merge');
-      is('a manager goes on after a thread that stopped', [s('m', {role: 'manager', ...run}), s('x', {...fail, ...ofM})], 'M (m) working, go: ' + none);
-      is('a manager at rest does not', [s('m', {role: 'manager'}), s('x', {...fail, ...ofM})], 'M (m) stopped, you: ' + none);
+      is('a lead as a piece', [s('m', {role: 'manager'}), s('x', {...asks, ...ofM})], 'M (m) asks you, you: ' + none);
+      is('a lead with a pull request of its thread', [s('m', {role: 'manager'}), s('x', {...pr('review', {checks: 'running'}), ...ofM})], 'M (m) checks running, go: build? review? PR+ checks! merge');
+      is('a lead goes on after a thread that stopped', [s('m', {role: 'manager', ...run}), s('x', {...fail, ...ofM})], 'M (m) working, go: ' + none);
+      is('a lead at rest does not', [s('m', {role: 'manager'}), s('x', {...fail, ...ofM})], 'M (m) stopped, you: ' + none);
     } finally { state = was }
     return wrong;
   });
@@ -531,11 +531,13 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(!await itsName.count() && await newOne().evaluate(e => e === document.activeElement), 'Escape closes it');
 
   await shelf();
+  must(/\blead\b/.test(await inIt(p, 'keep_tasks').innerText()), 'a session with the stored word for a lead shows as one');
   await inIt(p, 'keep_tasks').click();
   await p.locator('.tasks summary').click();
-  must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a manager shows');
+  must(await p.getByText('Tasks 1/3').isVisible() && await p.locator('.tasks').getByText('It is clean.').isVisible(), 'the list of tasks of a lead shows');
   must(!await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'and fits');
-  await shot(p, 'manager');
+  must(!/manager/i.test(await p.locator('body').innerText()), 'and no text says manager');
+  await shot(p, 'lead');
   await p.locator('.tasks summary').click();
   await p.getByRole('button', {name: 'Back to the list'}).click();
   must(!await p.locator('#in .row', {has: p.getByText('The hall', {exact: true})}).count(), 'a thread is not between the other sessions of the folder');
@@ -566,6 +568,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await client().click();
   await p.getByRole('button', {name: 'New session in client'}).click();
   must(await p.getByRole('combobox', {name: 'Kind of session'}).inputValue() === 'manager', 'a new session begins with what was chosen for the folder around it');
+  must(await p.getByRole('combobox', {name: 'Kind of session'}).locator('option:checked').textContent() === 'Lead', 'and shows the stored word as Lead');
   await shelf();
   await p.getByRole('button', {name: /^Settings of /}).click();
   await p.getByRole('button', {name: 'Back to usual'}).click();

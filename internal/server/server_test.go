@@ -219,7 +219,7 @@ func TestWhoMayAnswerUnderACoordinator(t *testing.T) {
 		return id
 	}
 	boss := begin(wire.Coordinator, "")
-	man := begin(wire.Manager, boss)
+	man := begin(wire.Lead, boss)
 	near, deep := begin("", boss), begin("", man)
 	n.finish(boss, "They are at work.")
 	kept := func() string {
