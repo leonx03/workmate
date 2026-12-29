@@ -146,7 +146,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "admin": a.AdminState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
-			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
+			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		out["ticks"] = a.privateState()
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)

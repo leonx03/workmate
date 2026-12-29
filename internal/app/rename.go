@@ -200,6 +200,26 @@ func (m *shifts) whyLocked() error {
 	return errors.New(text)
 }
 
+// Underway is a folder that gets another name and is not finished, as the page shows it.
+type Underway struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	There bool   `json:"there"` // it has its new name, and only the server still has to know it
+	Stays bool   `json:"stays"` // it keeps its name, and nothing begins in it until the app knows what was taken away meanwhile
+	Why   string `json:"why"`   // what it waits for; empty while it just goes on
+}
+
+func (m *shifts) underway() *Underway {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now != nil {
+		return &Underway{From: m.now.From, To: m.now.To, There: m.now.There, Why: m.why}
+	} else if m.bars != nil {
+		return &Underway{From: m.bars.From, To: m.bars.To, Stays: true, Why: m.asks}
+	}
+	return nil
+}
+
 func (m *shifts) waitsFor(why string) {
 	m.mu.Lock()
 	m.why = why
