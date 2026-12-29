@@ -406,28 +406,14 @@ func (a *App) withGit() []string {
 	return out
 }
 
-// reposFor returns the folder whose repositories a session gets: its own one,
-// or else the nearest one around it that has any. A session only gets those of
-// a folder in which it may work.
+// reposFor returns the folder whose repositories a session gets.
 func reposFor(list []wire.Folder, w work) *wire.Folder {
-	var found *wire.Folder
-	for i, f := range list {
-		if len(f.Repos) > 0 && within(f.Path, w.Folder) && (found == nil || within(found.Path, f.Path)) {
-			found = &list[i]
-		}
-	}
-	if found == nil || !lets(list, found, w) {
-		return nil
-	}
-	return found
+	return rights.ReposFor(list, w.Folder, w.Account, w.Real)
 }
 
-// lets reports whether a session may use what is in a linked folder. The one
-// that has the rules for the session asks before it starts, if it has to ask.
-// There is no such question for another one, so that has to say yes.
+// lets reports whether a session may use what is in a linked folder.
 func lets(list []wire.Folder, f *wire.Folder, w work) bool {
-	level := rights.Level(f, w.Account, w.Real)
-	return level == wire.Yes || level == wire.Asks && f == rights.Around(list, w.Folder)
+	return rights.Lets(list, f, w.Folder, w.Account, w.Real)
 }
 
 // keepsCopies says why a session may not go on with the copies that it has, if it may
@@ -508,8 +494,7 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 	if f := reposFor(list, w); f != nil {
 		for _, r := range f.Repos {
 			clone := clonePath(f.Path, r)
-			// A clone can be a linked folder too, with rules of its own.
-			if in := rights.Find(list, clone); in != nil && !lets(list, in, w) {
+			if !rights.LetsClone(list, clone, w.Folder, w.Account, w.Real) {
 				continue
 			}
 			if !slices.ContainsFunc(want, func(x repoCopy) bool { return x.Clone == clone }) {
