@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -37,6 +39,7 @@ type PrivateModel struct {
 	Device  string `json:"device,omitempty"`  // its lasting ID there, as box.Near gives them; only for this file
 	On      bool   `json:"on"`
 	Why     string `json:"why,omitempty"` // why it went off by itself
+	Yes     string `json:"yes,omitempty"` // of its own for each time that a person switched it on
 }
 
 // Why one went off. It stays off, also if that changes back.
@@ -164,6 +167,7 @@ func (a *App) lookAtPrivate(account, model string) (p PrivateModel, off bool, er
 			}
 		}
 	})
+	a.yeses.end(p) // also if that could not be written down
 	return p, true, errors.Join(errPrivateOff, err)
 }
 
@@ -181,8 +185,48 @@ func (a *App) mayPrivately(account, model string) error {
 	return err
 }
 
+// yeses are those that a way goes by. The channel of one is closed when it is gone.
+type yeses struct {
+	mu  sync.Mutex
+	all map[PrivateModel]chan struct{}
+}
+
+func (y *yeses) of(p PrivateModel) <-chan struct{} {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	if y.all[p] == nil {
+		if y.all == nil {
+			y.all = map[PrivateModel]chan struct{}{}
+		}
+		y.all[p] = make(chan struct{})
+	}
+	return y.all[p]
+}
+
+func (y *yeses) end(p PrivateModel) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	if gone := y.all[p]; gone != nil {
+		close(gone)
+		delete(y.all, p)
+	}
+}
+
+// only ends all but these.
+func (y *yeses) only(list privateModels) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	for p, gone := range y.all {
+		if !slices.Contains(list, p) {
+			close(gone)
+			delete(y.all, p)
+		}
+	}
+}
+
 // privateWay is the only way to the server of a model for private work, for box.Gate.OwnWay.
-// It looks again at each request, and ends when the tick is not the same any more. With it
+// It looks again at each request. When the yes that it goes by is gone, the answer that is
+// under way is cut off, and the way never works again: a new yes has another number. With it
 // comes the name of the other computer, if it is not this one: whoever starts something has to
 // name that.
 func (a *App) privateWay(account, model string) (way *box.Way, on string, err error) {
@@ -192,6 +236,10 @@ func (a *App) privateWay(account, model string) (way *box.Way, on string, err er
 	}
 	if way, err = a.wayOf(p); err != nil {
 		return nil, "", err
+	}
+	way.Over = a.yeses.of(p)
+	if now, _ := a.Config().Privates.of(account, model); now != p { // it went before Over was there
+		return nil, "", errPrivateAnew
 	}
 	way.May = func() error {
 		if now, err := a.private(account, model); err != nil {
@@ -324,7 +372,7 @@ func (a *App) SetPrivate(ctx context.Context, account, model string, on, mine bo
 	case about.On != "" && !mine:
 		return errPrivateMine
 	}
-	p := PrivateModel{Account: x.ID, Model: model, URL: x.URL, Start: x.Start, Args: x.Args, Sum: x.Sum, Mine: about.On != "", Network: about.network, Device: about.device, On: true}
+	p := PrivateModel{Account: x.ID, Model: model, URL: x.URL, Start: x.Start, Args: x.Args, Sum: x.Sum, Mine: about.On != "", Network: about.network, Device: about.device, On: true, Yes: store.NewID()}
 	if err := a.keep(func(c *Config) { c.Privates = append(c.Privates.without(account, model), p) }); err != nil {
 		return err
 	}
