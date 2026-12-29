@@ -1183,6 +1183,25 @@ func TestNoRevokingWithoutAPerson(t *testing.T) {
 	still("not in the vault", w.keep(revoke(note), obey), stopped, talk.NotInVault)
 }
 
+// The old key is gone, and only then the new one does not work. That is not "revoked",
+// because that end also says that the new key is ready.
+func TestTheNewKeyFailsAfterRevoking(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	note := w.keep(change(), obey).note
+	gone := false
+	w.fault = func(_ int, op string) fault {
+		if gone = gone || op == "revoke"; gone && op == "try" {
+			return refuses
+		}
+		return fine
+	}
+	r := w.keep(revoke(note), obey)
+	if r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || !slices.Equal(w.revoked, []string{"k1"}) {
+		t.Errorf("%+v, revoked %v", r.end, w.revoked)
+	}
+}
+
 // A person made the key, and pastes it. The keeper revokes nothing there.
 func TestAKeyMadeByHand(t *testing.T) {
 	t.Parallel()
@@ -1244,6 +1263,49 @@ func TestAKeyMadeByHand(t *testing.T) {
 			dies(false)
 		}
 	}
+	// The new key given as the old one: nobody is asked to revoke that.
+	for _, says := range []bool{true, false} {
+		r = w.keep(gone(note, talk.Source{Typed: talk.NewSecret(newKey)}), after(func(int) bool { return says && waits < 3 }))
+		if r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown || waits != 0 {
+			t.Errorf("the new key as the old one: %+v after %d", r.end, waits)
+		}
+	}
+	// The person revoked the new key too, or by mistake first.
+	pastedDies := func(dead bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.keys[len(w.keys)-1].dead = dead
+	}
+	r = w.keep(gone(note, typed), after(func(int) bool { dies(true); pastedDies(true); return true }))
+	if r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || waits != 1 {
+		t.Errorf("no key works any more: %+v after %d", r.end, waits)
+	}
+	dies(false)
+	pastedDies(false)
+	// After the wait the service refuses every key, for ever or only for the first tries.
+	for _, most := range []int{1, 2, 3, 1000} {
+		r = w.keep(gone(note, typed), after(func(n int) bool {
+			tried := 0
+			if n == 1 {
+				w.set(func(_ int, op string) fault {
+					if tried++; op == "try" && tried <= most {
+						return refuses
+					}
+					return fine
+				})
+			}
+			return n == 1
+		}))
+		w.heal()
+		if most == 1000 {
+			if r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || waits != 1 {
+				t.Errorf("it refuses all: %+v after %d", r.end, waits)
+			}
+		} else if r.end.End != stopped || r.end.Why != talk.OldKeyStays || waits != 2 {
+			t.Errorf("it refuses %d times: %+v after %d", most, r.end, waits)
+		}
+	}
+
 	// A value that never worked says nothing about the old key.
 	wrong := talk.Source{Typed: talk.NewSecret(oldKey[1:])}
 	if r = w.keep(gone(note, wrong), obey); r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown || !w.works(oldKey) {

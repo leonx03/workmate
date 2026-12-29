@@ -613,7 +613,7 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 		}
 		if !slices.ContainsFunc(k.keys, isOld) {
 			if k.works(k.value) != nil {
-				return laid.Revoked, talk.NewKeyFails
+				return laid.NotChecked, talk.NewKeyFails // Revoked would say that the new key is ready
 			}
 			return laid.Revoked, ""
 		}
@@ -648,6 +648,9 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 	if err != nil {
 		return laid.NotChecked, vaultReason(err)
 	}
+	if old.Is(k.value) {
+		return laid.NotChecked, talk.OldKeyUnknown // the person may not be asked to revoke this one
+	}
 	// Only a value that was seen to work can be seen to go. One that is refused at once can
 	// be a wrong one, while the old key still works.
 	try := func(ctx context.Context) error { return k.service.Try(ctx, old) }
@@ -659,7 +662,15 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 		n := k.say(talk.Say{Say: talk.Ask, Step: 8, Why: talk.OldKeyStays})
 		_, why := k.wait(n, patience, isAgain)
 		// Also without an answer: the person may have revoked it meanwhile.
-		if err = safely(try); err == nil && why != "" {
+		if err = safely(try); errors.Is(err, ErrRefuses) {
+			// The person may have revoked the wrong one, or the service refuses all for a
+			// moment. So the new one has to work, and after that the old one is tried again.
+			if k.works(k.value) != nil {
+				return laid.NotChecked, talk.NewKeyFails
+			}
+			err = safely(try)
+		}
+		if err == nil && why != "" {
 			return stoppedAt(8, talk.OldKeyStays)
 		}
 	}

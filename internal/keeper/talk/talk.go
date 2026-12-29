@@ -154,7 +154,7 @@ const (
 	KeyLost        Reason = "the new key was made, but it did not arrive"
 	NewKeyFails    Reason = "the new key does not work"
 	OldKeyStays    Reason = "the old key is still there"
-	OldKeyUnknown  Reason = "what was given as the old key does not work, so nobody saw that key go"
+	OldKeyUnknown  Reason = "what was given as the old key cannot be it, or did not work, so nobody saw that key go"
 	OldKeyDiffers  Reason = "the old key is not the one that the person saw"
 	NoManager      Reason = "the key that may make keys is needed"
 	VaultAway      Reason = "the vault cannot be reached"
