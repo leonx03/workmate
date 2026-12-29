@@ -158,6 +158,26 @@ func run(c *exec.Cmd, err error) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// Docker carries out one command of the Docker that is found for the sandbox. It gives how
+// that ended, or -1 if it did not begin or was ended. Nobody hears what it says if out is
+// nil. It is for workmate-update, which replaces the server in Docker.
+func (e *Engine) Docker(ctx context.Context, in io.Reader, out io.Writer, args ...string) (code int, err error) {
+	c, err := e.command(ctx, args...)
+	if err != nil {
+		return -1, err
+	}
+	c.Stdin, c.Stdout = in, out
+	_, err = run(c, nil)
+	var ended *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &ended):
+		return ended.ExitCode(), err
+	}
+	return -1, err
+}
+
 // pack packs the files of the image, and names them by what is in them.
 func pack() ([]byte, string) {
 	var b bytes.Buffer

@@ -94,6 +94,7 @@ func TestMain(m *testing.M) {
 		inSession = func() bool { return false }
 	}
 	trustsTheTest()
+	theDocker = func() docker { return madeUp{os.Getenv(dockerAt)} } // never the real one
 	switch role := roleOf(self); {
 	case os.Getenv(triesTo) != "":
 		tries(os.Getenv(triesTo))
@@ -198,11 +199,11 @@ func linked(dir string) string {
 }
 
 func reaches(dir string, args []string) (code int) {
-	change(dir, func(f *fake) { code = f.answers(dir, args) })
+	change(dir, func(f *fake) { code = f.answers(dir, args, os.Stdout) })
 	return code
 }
 
-func (f *fake) answers(dir string, args []string) int {
+func (f *fake) answers(dir string, args []string, out io.Writer) int {
 	if f.Silent {
 		fmt.Fprintln(os.Stderr, "no such container")
 		return 1
@@ -238,13 +239,13 @@ func (f *fake) answers(dir string, args []string) int {
 		}
 		switch active := f.Phase == wire.UpdateReady || f.Phase == wire.UpdateGathering; {
 		case len(on) == 0:
-			fmt.Println("no such computer is linked now")
+			fmt.Fprintln(out, "no such computer is linked now")
 			return 2
 		case len(on) > 1:
-			fmt.Println("more than one computer is linked; say which one")
+			fmt.Fprintln(out, "more than one computer is linked; say which one")
 			return 2
 		case active && f.Whose != on[0].ID:
-			fmt.Println("an update of another computer goes on; call that off first")
+			fmt.Fprintln(out, "an update of another computer goes on; call that off first")
 			return 2
 		}
 		f.Phase, f.Whose, f.Run = wire.UpdateReady, on[0].ID, on[0].Run
@@ -268,15 +269,15 @@ func (f *fake) answers(dir string, args []string) int {
 			x.Code = server.UpdateOffNow
 		}
 		if args[1] == "wait" {
-			fmt.Print(x.Text())
+			fmt.Fprint(out, x.Text())
 		} else {
-			fmt.Println("a word of the program in between")
-			json.NewEncoder(os.Stdout).Encode(x)
+			fmt.Fprintln(out, "a word of the program in between")
+			json.NewEncoder(out).Encode(x)
 		}
 		return x.Code
 	case "stop":
 		if len(args) < 3 || args[2] != "long1" {
-			fmt.Println("nothing that an update waits for has this ID")
+			fmt.Fprintln(out, "nothing that an update waits for has this ID")
 			return 2
 		}
 		f.Phase = wire.UpdateReady
@@ -365,7 +366,7 @@ func standIn(role string) int {
 }
 
 // mySettings are those of the old app. What a person switches off is not in the file any more.
-const mySettings = `{"name":"pc","home":"server","far":true,"desk":true,"made":"mine"}`
+const mySettings = `{"name":"pc","home":"server","key":"a-made-up-key","far":true,"desk":true,"made":"mine"}`
 
 // newer are the files that never go back.
 var newer = []string{"work.json", "outbox.jsonl", "servers.json", "files.json", filepath.Join("server", "sessions", "a.jsonl")}

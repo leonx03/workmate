@@ -87,6 +87,15 @@ func (o *options) takes(x *ready.Offer) error {
 	if o.ownIsNewer(l) {
 		return errStays
 	}
+	var image release.File
+	if o.docker { // nothing is written for a server that cannot be replaced
+		if o.dock, err = o.inDocker(); err != nil {
+			return err
+		}
+		if image, err = l.Packed(ready.ForServer, o.dock.system); err != nil {
+			return err
+		}
+	}
 	to := filepath.Join(ready.Releases(o.settings), l.Version)
 	app, update := names()
 	for _, one := range []struct {
@@ -117,6 +126,24 @@ func (o *options) takes(x *ready.Offer) error {
 		}
 		x.Files = append(x.Files, laid)
 	}
+	if o.docker {
+		pack, err := packedAt(filepath.Join(filepath.Dir(o.release), image.Name), image)
+		if err != nil {
+			return err
+		}
+		file, err := opened(image.Name, pack, image)
+		if err != nil {
+			return err
+		}
+		if _, err := means(file, o.dock.Image+":"+l.Version); err != nil {
+			return err
+		}
+		laid, err := lays(filepath.Join(to, imageName), pack) // packed, as Docker keeps it unpacked
+		if err != nil {
+			return err
+		}
+		x.Files = append(x.Files, laid)
+	}
 	list, err := lays(filepath.Join(to, release.Signed), b)
 	if err != nil {
 		return err
@@ -125,9 +152,17 @@ func (o *options) takes(x *ready.Offer) error {
 	return ready.Saw(o.settings, l.Number)
 }
 
-// unpacked gives the program in a packed file of a list that was proved. Neither the file
-// nor what comes out of it can be larger than the list says.
+// unpacked gives what is in a packed file of a list that was proved. Neither the file nor
+// what comes out of it can be larger than the list says.
 func unpacked(path string, f release.File) ([]byte, error) {
+	b, err := packedAt(path, f)
+	if err != nil {
+		return nil, err
+	}
+	return opened(path, b, f)
+}
+
+func packedAt(path string, f release.File) ([]byte, error) {
 	b, err := ready.ReadMost(path, f.Size)
 	if err != nil {
 		return nil, err
@@ -135,7 +170,12 @@ func unpacked(path string, f release.File) ([]byte, error) {
 	if !isThat(b, f.Content) {
 		return nil, fmt.Errorf("%s is not the file of the release", path)
 	}
-	if b, err = packed.OpenTo(b, f.Unpacked.Size); err != nil || !isThat(b, *f.Unpacked) {
+	return b, nil
+}
+
+func opened(path string, pack []byte, f release.File) ([]byte, error) {
+	b, err := packed.OpenTo(pack, f.Unpacked.Size)
+	if err != nil || !isThat(b, *f.Unpacked) {
 		return nil, fmt.Errorf("what is in %s is not what the release says", path)
 	}
 	return b, nil
@@ -185,7 +225,7 @@ func (o *options) onlyThis(version string) {
 		}
 		dir := filepath.Join(ready.Releases(o.settings), d.Name())
 		left, _ := filepath.Glob(filepath.Join(dir, ".new-*")) // of a write that was cut off
-		for _, name := range append(left, filepath.Join(dir, app), filepath.Join(dir, update), filepath.Join(dir, helperName), filepath.Join(dir, release.Signed)) {
+		for _, name := range append(left, filepath.Join(dir, app), filepath.Join(dir, update), filepath.Join(dir, helperName), filepath.Join(dir, imageName), filepath.Join(dir, release.Signed)) {
 			os.Remove(name)
 		}
 		os.Remove(dir)
