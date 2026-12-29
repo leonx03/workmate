@@ -1429,6 +1429,7 @@ The app is built without the parts of Tailscale's library that it cannot reach. 
 | `serve`, `drive`, `appconnectors` | Serve and Funnel, shared folders, and being a connector for others. Each needs a setting on this computer that Workmate never makes, and the network cannot switch it on |
 | `netlog` | Logs of connections for Tailscale. Workmate always has all logs to Tailscale switched off |
 | `debugeventbus`, `hujsonconf` | A debug page, and comments in a settings file. Only Tailscale's own service uses them |
+| `exitnodehealth` | Warnings about an exit node that somebody chose and that does not work. Workmate never chooses one and never reads these warnings. They change nothing of a connection; health itself stays |
 | `routecheck` | Which of several routers answers. Without a part that Workmate never had, the answer is the same |
 
 Kept on purpose: all that makes or guards a connection, such as Tailnet Lock, certificates, ways through a router, proxies, DNS and health. Also signing in with a key from the environment (`oauthkey`), because the library reads that by itself. Using exit nodes and routes of others stays too: Workmate does not set them, and leaving them out was not needed. After an update of the library, look again if this still holds.
