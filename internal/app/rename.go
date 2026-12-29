@@ -1702,6 +1702,11 @@ func (a *App) looksForPhone(ctx context.Context, c wire.Command) {
 	out, err := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}, error(nil)
 	x := shownLook{id: store.NewID(), path: c.Folder, name: c.Rename.Name, back: c.Rename.Back}
 	path, name := x.path, x.name
+	// The server says that one is done a moment before this app put all away. Who looks then does not
+	// have to hear of that.
+	soon, cancel := context.WithTimeout(ctx, 3*time.Second)
+	a.waits(soon, func() bool { return a.moves.heldAt(x.path) == nil })
+	cancel()
 	if x.back != "" {
 		if path, name, err = a.goesBack(x.back); err == nil && path != x.path {
 			err = errNamedSince
