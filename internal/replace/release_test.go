@@ -1,11 +1,14 @@
 package replace
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -395,6 +398,34 @@ func (o *office) putsReady(list, server string) *ready.Offer {
 	return x
 }
 
+// told waits until the server heard of a version that was put ready. The app links anew to
+// tell that, and no update can begin just then. The button waits for it by itself.
+func (o *office) told(id string) {
+	o.Helper()
+	o.soon("the server hears of the version", func() bool {
+		ctx, cancel := context.WithTimeout(o.Context(), 5*time.Second)
+		defer cancel()
+		r, err := http.NewRequestWithContext(ctx, "GET", "http://workmate/api/live", nil)
+		if err != nil {
+			o.Fatal(err)
+		}
+		resp, err := (&http.Client{Transport: peer{"phone", o.far}}).Do(r)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		in := bufio.NewScanner(resp.Body)
+		in.Buffer(nil, 1<<20)
+		for in.Scan() {
+			var s wire.State
+			if v, ok := strings.CutPrefix(in.Text(), "data: "); ok && json.Unmarshal([]byte(v), &s) == nil && len(s.Computers) > 0 {
+				return slices.ContainsFunc(s.Computers, func(c wire.Computer) bool { return c.Offer != nil && c.Offer.ID == id })
+			}
+		}
+		return false
+	})
+}
+
 // The app shows a release, a person presses the button, and the program of the release
 // itself does the rest. The app says which release it is: its file has no time here.
 func TestRealRelease(t *testing.T) {
@@ -442,6 +473,7 @@ func TestRealReleaseCutOff(t *testing.T) {
 			o := newOffice(t, "old", "new")
 			o.works()
 			offer := o.putsReady(o.release("new"), "")
+			o.told(offer.ID)
 			goes := []string{"update", "-go", offer.ID, "-settings", o.set, "-running", "2026.12.01"}
 			off := filepath.Join(o.far, "power off")
 			os.WriteFile(off, nil, 0o600)
