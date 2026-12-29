@@ -85,6 +85,8 @@ type listing struct {
 	Used   string `json:"used"`
 	Total  string `json:"total"` // of a list in pages: how many keys there are
 
+	Want map[string]string `json:"want"` // what a key has that is switched on, if the list says it
+
 	// The number can be a part of the key itself. Then it stays in the keeper, and stand takes
 	// its place.
 	InKey bool `json:"inKey"`
@@ -107,8 +109,9 @@ type making struct {
 
 type trying struct {
 	question
-	At   string            `json:"at"`
-	Want map[string]string `json:"want"`
+	At     string            `json:"at"`
+	Number string            `json:"number"` // of the key that was tried. So the manager key is known in the list
+	Want   map[string]string `json:"want"`
 }
 
 var errCard = errors.New("this card is not right")
@@ -182,6 +185,14 @@ func (f cardFile) check() error {
 		parts = []part{{&f.List.question, page}, {&f.Rights.question, "{number}"}, {&f.Make.question, ""}, {f.Revoke, "{number}"}}
 		if f.List.Number == "" || f.List.Name == "" || f.Rights.Number == "" || len(f.Rights.At) == 0 || f.Make.Name == "" || f.Make.Number == "" || f.Make.Value == "" {
 			return errors.New("it does not say where something stands")
+		}
+		if !f.List.InKey && f.Try.Number == "" {
+			return errors.New("it does not say which key in the list is the manager key")
+		}
+		for where, want := range f.List.Want {
+			if where == "" || want == "" {
+				return errors.New("it does not say when a key is switched on")
+			}
 		}
 		shape, _ := f.Rights.Shape.(map[string]any)
 		if right, err := checkShape(shape); err != nil || !right || shape[f.Make.Name] != leave {
@@ -333,8 +344,8 @@ func (q question) of(number string) string { return strings.Replace(q.Path, "{nu
 
 const mostPages = 100
 
-// List passes on the number, the name and the dates of a key, and nothing else that the
-// service says of it: that can be a part of the key.
+// List passes on the number, the name and the dates of a key, and whether it is switched off,
+// and nothing else that the service says of it: that can be a part of the key.
 func (c *carded) List(ctx context.Context, manager talk.Secret) ([]talk.Key, error) {
 	l := c.file.List
 	var keys []talk.Key
@@ -355,7 +366,11 @@ func (c *carded) List(ctx context.Context, manager talk.Secret) ([]talk.Key, err
 			if !numbers.MatchString(number) || !named || err1 != nil || err2 != nil {
 				return nil, errShape
 			}
-			keys = append(keys, talk.Key{Number: c.show(number), Name: name, Made: made, Used: used})
+			off := false
+			for where, want := range l.Want {
+				off = off || textAt(one, where) != want
+			}
+			keys = append(keys, talk.Key{Number: c.show(number), Name: name, Made: made, Used: used, Off: off})
 		}
 		if l.Total == "" || len(list) == 0 {
 			return keys, nil
@@ -627,4 +642,31 @@ func (c *carded) Revoke(ctx context.Context, manager talk.Secret, number string)
 	}
 	_, err = c.ask(ctx, http.MethodDelete, *c.file.Revoke, c.file.Revoke.of(number), manager, nil)
 	return err
+}
+
+// Own finds the manager key in the list. At a service where the number is a part of the key it
+// is the one with that part, and at another the service says it when the key is tried. SendGrid
+// only shows that part in its examples. So if no key in the list has it, nobody can tell.
+func (c *carded) Own(ctx context.Context, manager talk.Secret) (string, error) {
+	if c.file.List.InKey {
+		parts := strings.Split(manager.Reveal(), ".")
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for shown, number := range c.numbers {
+			if slices.Contains(parts, number) {
+				return shown, nil
+			}
+		}
+		return "", errShape
+	}
+	t := c.file.Try
+	answer, err := c.ask(ctx, http.MethodGet, t.question, t.Path, manager, nil)
+	if err != nil {
+		return "", err
+	}
+	number := textAt(at(answer, t.At), t.Number)
+	if !numbers.MatchString(number) {
+		return "", errShape
+	}
+	return number, nil
 }

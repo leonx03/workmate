@@ -47,6 +47,7 @@ type shop struct {
 
 	mu      sync.Mutex
 	manager string
+	self    *issued // the manager key, as the list has it
 	keys    []*issued
 	asked   []string
 	version []string
@@ -241,6 +242,9 @@ func (s *shop) cloudflare(out http.ResponseWriter, r *http.Request, key string) 
 	path := r.URL.Path
 	if path == "/client/v4/user/tokens/verify" && r.Method == "GET" {
 		k := s.find(func(k *issued) bool { return k.value == key })
+		if s.self != nil && key == s.manager {
+			k = s.self
+		}
 		if k == nil {
 			bad(401, 1000)
 			return
@@ -264,6 +268,9 @@ func (s *shop) cloudflare(out http.ResponseWriter, r *http.Request, key string) 
 			if !k.dead && k.status != "expired" && !s.hides(k) {
 				all = append(all, show(k))
 			}
+		}
+		if s.self != nil {
+			all = append(all, show(s.self))
 		}
 		total := len(all)
 		all = all[min(total, (n-1)*per):min(total, n*per)]
@@ -317,6 +324,9 @@ func (s *shop) sendgrid(out http.ResponseWriter, r *http.Request, key string) {
 			if !k.dead && !s.hides(k) {
 				all = append(all, map[string]any{"name": k.name, "api_key_id": k.id})
 			}
+		}
+		if s.self != nil {
+			all = append(all, map[string]any{"name": s.self.name, "api_key_id": s.self.id})
 		}
 		reply(out, 200, map[string]any{"result": all})
 	case path == "/v3/api_keys" && r.Method == "POST":
@@ -378,6 +388,8 @@ func (s *shop) anthropic(out http.ResponseWriter, r *http.Request, key string) {
 // The keys at the start, with rights in all the shapes that the documentation has.
 func (s *shop) stock(card string) *shop {
 	if card == "sendgrid" {
+		s.manager = "SG.makerMadeUpId-9.made-up-and-makes-keys"
+		s.self = &issued{id: "makerMadeUpId-9", name: "maker"}
 		s.keys = []*issued{
 			{id: "oldMadeUpId-1", name: "shop", value: "SG.oldMadeUpId-1.made-up-and-old", status: "active", rights: map[string]any{"scopes": []any{"mail.send", "alerts.read", "2fa_required"}}},
 			{id: "oldMadeUpId-2", name: "other", value: "SG.oldMadeUpId-2.made-up-other", status: "active", rights: map[string]any{"scopes": []any{"alerts.read"}}},
@@ -387,6 +399,7 @@ func (s *shop) stock(card string) *shop {
 	policy := func(group string, resources any) any {
 		return map[string]any{"effect": "allow", "permission_groups": []any{map[string]any{"id": group}, map[string]any{"id": "group-2"}}, "resources": resources}
 	}
+	s.self = &issued{id: "cf-id-9", name: "maker", value: "cfut-made-up", status: "active", rights: map[string]any{"policies": []any{policy("group-9", map[string]any{"com.cloudflare.api.user.made-up": "*"})}}}
 	s.keys = []*issued{
 		{id: "cf-id-1", name: "shop", value: "cfut-made-up-token-that-is-old-1", status: "active", rights: map[string]any{
 			"policies": []any{
@@ -498,6 +511,8 @@ func TestCardsThatAreRefused(t *testing.T) {
 		"an empty shape":                           set("rights.shape", map[string]any{}),
 		"the name as a right":                      set("rights.shape.name", "copy"),
 		"pages without a total":                    set("list.total", nil),
+		"no way to know the manager key":           set("try.number", nil),
+		"nothing that a key in the list has to be": set("list.want", map[string]string{"": "active"}),
 	}
 	for what, do := range bad {
 		if _, err := readCard(with(b, do)); !errors.Is(err, errCard) {
@@ -741,7 +756,7 @@ func TestStrangeNames(t *testing.T) {
 				}
 				picks("shop", &saw)(r, say)
 			})
-			if r.end == nil || r.end.End != laid.StillWorks || len(shown) != len(names)+2 {
+			if r.end == nil || r.end.End != laid.StillWorks || len(shown) != len(names)+3 { // and the manager key
 				t.Fatalf("%+v, and it shows %+v", r.end, shown)
 			}
 			for i, name := range names {
@@ -823,6 +838,7 @@ func TestMakingFails(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d with %d keys", x.status, x.keys), func(t *testing.T) {
 			s := newShop(t).stock("sendgrid")
+			s.self = nil
 			for len(s.keys) < x.keys {
 				k := *s.keys[1]
 				k.id = fmt.Sprintf("more-%d", len(s.keys))
@@ -878,6 +894,7 @@ func TestNobodySawTheRights(t *testing.T) {
 
 func TestPages(t *testing.T) {
 	s := newShop(t).stock("cloudflare")
+	s.self = nil
 	for len(s.keys) < 120 {
 		k := *s.keys[1]
 		k.id = fmt.Sprintf("more-%d", len(s.keys))
@@ -957,5 +974,73 @@ func TestNumbersThatStayInside(t *testing.T) {
 	}
 	if err := service.Revoke(t.Context(), s.key(), keys[1].Number); err != nil || !s.keys[1].dead || s.keys[0].dead {
 		t.Errorf("%v, %q", err, s.asked)
+	}
+}
+
+// The list of a service has the manager key too. The card knows which one that is, and if it
+// does not, no key is made.
+func TestTheManagerKeyInAList(t *testing.T) {
+	t.Parallel()
+	for _, card := range []string{"cloudflare", "sendgrid"} {
+		beside(t, card, func(t *testing.T) {
+			s, refused := newShop(t).stock(card), 0
+			var saw talk.Key
+			r := s.keep(s.task(card), func(r *run, say talk.Say) {
+				if say.Say == talk.Refused {
+					refused++
+				}
+				if say.Say == talk.Keys {
+					for _, k := range say.Keys {
+						if k.Own != (k.Name == "maker") {
+							t.Errorf("it shows %+v", k)
+						}
+						if k.Own {
+							r.send(talk.Order{Do: talk.Pick, To: say.N, Number: k.Number})
+						}
+					}
+				}
+				picks("shop", &saw)(r, say)
+			})
+			if refused != 1 || r.end == nil || r.end.End != laid.StillWorks || r.note.Old.Name != "shop" {
+				t.Errorf("refused %d times, and then %+v", refused, r.end)
+			}
+		})
+		beside(t, card+", and it is not clear which one", func(t *testing.T) {
+			s := newShop(t).stock(card)
+			s.self = nil
+			var saw talk.Key
+			r := s.keep(s.task(card), picks("shop", &saw))
+			if want, _ := laid.StoppedAt(2); r.end == nil || r.end.End != want || len(s.keys) != 2 {
+				t.Errorf("%d keys, and then %+v", len(s.keys), r.end)
+			}
+		})
+	}
+}
+
+// Cloudflare keeps a token in its list that was switched off. That one does not work.
+func TestAKeyThatIsSwitchedOff(t *testing.T) {
+	t.Parallel()
+	s := newShop(t).stock("cloudflare")
+	var saw talk.Key
+	r := s.keep(s.task("cloudflare"), picks("shop", &saw))
+	if r.end == nil || r.end.End != laid.StillWorks || saw.Off {
+		t.Fatalf("%+v, and it shows %+v", r.end, saw)
+	}
+	task := s.task("cloudflare")
+	task.Do, task.Note = talk.Mend, r.note
+	for _, status := range []string{"disabled", "something new", ""} {
+		s.keys[0].status = status
+		if r = s.keep(task, obey); r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyOff {
+			t.Errorf("%q: %+v", status, r.end)
+		}
+	}
+}
+
+// What the card of Anthropic says is what a person reads. The Admin API can switch a key off.
+func TestWhatTheCardOfAnthropicSays(t *testing.T) {
+	b, _ := cardFiles.ReadFile("cards/anthropic.json")
+	var f cardFile
+	if err := json.Unmarshal(b, &f); err != nil || !strings.Contains(f.Manager, "Admin API") || strings.Contains(f.Manager, "only a person") {
+		t.Errorf("%q, %v", f.Manager, err)
 	}
 }

@@ -17,6 +17,7 @@
     "The Global API Key and Origin CA keys, which are not API tokens",
     "A token that is switched off or expired, that another service made, or of which Cloudflare says something that this card does not know",
     "See whether a limit on addresses lets the new token through: the request that tries it does not look at that limit",
+    "Replace the manager key itself",
     "Keep the Access Key ID of a token for R2: that is the number of the token, so a new token has another one"
   ],
   "site": "https://api.cloudflare.com",
@@ -31,7 +32,8 @@
     "name": "name",
     "made": "issued_on",
     "used": "last_used_on",
-    "total": "result_info.total_count"
+    "total": "result_info.total_count",
+    "want": {"status": "active"}
   },
   "rights": {
     "path": "/client/v4/user/tokens/{number}",
@@ -73,6 +75,7 @@
     "path": "/client/v4/user/tokens/verify",
     "status": 200,
     "at": "result",
+    "number": "id",
     "want": {"status": "active"}
   },
   "revoke": {
