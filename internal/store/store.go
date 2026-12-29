@@ -32,6 +32,7 @@ var ErrUnknown = errors.New("unknown session")
 var goodID = regexp.MustCompile(`^[a-z0-9]{10,40}$`)
 
 type session struct {
+	passing sync.Mutex // see Passing; taken before mu
 	mu      sync.Mutex
 	in      *Store
 	path    string
@@ -81,18 +82,19 @@ type session struct {
 	told   map[wire.Fault]bool
 	parts  parts // which steps are of a subagent
 	kept   Kept
-	left   []LeftOut       // the steps that nobody answered in time
-	anew   int64           // place since which those count for vain
-	looked int64           // place since which those count in the row
-	begins []place         // of the messages with which something begins, also of reports
-	lands  []landed        // in the order in which they came
-	still  bool            // a person stopped it or put it away, and nobody wrote to it since
-	gave   map[string]bool // of pending, the messages that may have left the server: true if the app did not tell of it yet
-	had    map[string]bool // of pending, the messages that this app told of; it also says so when no turn begins
-	bare   bool            // the last end was of nothing: the app has no work here
-	back   []givenBack     // messages that no turn began with, and of which the end did not come yet
-	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
-	marks  []wire.AskMark  // of a coordinator; see Marks. Replaced, never changed
+	left   []LeftOut        // the steps that nobody answered in time
+	anew   int64            // place since which those count for vain
+	looked int64            // place since which those count in the row
+	begins []place          // of the messages with which something begins, also of reports
+	lands  []landed         // in the order in which they came
+	still  bool             // a person stopped it or put it away, and nobody wrote to it since
+	gave   map[string]bool  // of pending, the messages that may have left the server: true if the app did not tell of it yet
+	had    map[string]bool  // of pending, the messages that this app told of; it also says so when no turn begins
+	reach  map[string]reach // of pending, how far the messages are that the app told more of
+	bare   bool             // the last end was of nothing: the app has no work here
+	back   []givenBack      // messages that no turn began with, and of which the end did not come yet
+	ends   *begun           // the turn that waited for a usage limit until a person stopped that just now
+	marks  []wire.AskMark   // of a coordinator; see Marks. Replaced, never changed
 
 	choices []Choice // of a coordinator; see Choices. Replaced, never changed
 
@@ -476,9 +478,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 					s.had = map[string]bool{}
 				}
 				s.had[id] = true
+				s.reaches(id, reach{given: s.reach[id].given, cuts: ev.Cuts, why: ev.Why})
 			}
 			break
 		}
+		sent := s.reach[ev.ID].given
+		delete(s.reach, ev.ID)
 		// Only an app that tells of a message before its turn also says when none begins.
 		knows := s.there[ev.ID] || s.had[ev.ID] || ev.Src == ""
 		delete(s.there, ev.ID)
@@ -490,13 +495,17 @@ func (s *session) apply(ev wire.Event, size int64) {
 				keep = append(keep, p)
 			} else if ForAgent(p.Kind) {
 				if knows && !ev.OK {
-					s.back = append(s.back, givenBack{p, s.halts[ev.ID]})
+					s.back = append(s.back, givenBack{p, s.halts[ev.ID], sent})
 				}
 				s.begin(p, ev.OK)
 				s.turns++
 			}
 		}
 		s.pending = keep
+	case wire.Given:
+		s.isGiven(ev)
+	case wire.Read:
+		s.isRead(ev)
 	case wire.Agent:
 		if ev.ID != s.agent {
 			s.agentIs.was, s.agentIs.src, s.agentIs.n = s.agent, ev.Src, ev.N
@@ -594,6 +603,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if ev.Kind == wire.Stopped {
 			s.turns = 0
 			clear(s.there) // if the app stopped, it does not have them any more
+			for name := range s.reach {
+				s.lets(name)
+			}
 			if ev.Cut != wire.CutUpdate {
 				clear(s.had) // and the next one can be older
 			}
@@ -615,8 +627,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
 		}
-		if undone != nil {
-			s.sum.Undone = append(slices.Clone(s.sum.Undone), *undone)
+		if len(undone) > 0 {
+			s.sum.Undone = append(slices.Clone(s.sum.Undone), undone...)
 			if n := len(s.sum.Undone) - wire.MostUndone; n > 0 {
 				s.sum.Undone = s.sum.Undone[n:]
 			}
@@ -638,6 +650,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.keepUndone(func(x wire.Undone) bool { return !x.Sent }) // that turn goes on, or has a button for it
 	}
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
+	s.sum.Unread = s.unread()
 	s.keepNow(ev)
 }
 
@@ -1485,7 +1498,7 @@ type replyKey struct {
 // usage limit, or for an update, goes on later.
 func (s *session) goesOnWith(seq int64) bool {
 	in := func(b *begun) bool {
-		return b != nil && (b.seq == seq || slices.ContainsFunc(b.prior, func(p *begun) bool { return p.seq == seq }))
+		return b != nil && (b.holds(seq) || slices.ContainsFunc(b.prior, func(p *begun) bool { return p.holds(seq) }))
 	}
 	return slices.ContainsFunc(s.pending, func(p wire.Event) bool { return p.Kind == wire.User && p.Seq == seq }) ||
 		in(s.now) || in(s.cut) && (s.sum.Parked || s.wait != nil || s.atWork())
@@ -1494,9 +1507,9 @@ func (s *session) goesOnWith(seq int64) bool {
 // endsReplies keeps with which step the turn of a reply ended. It comes before end, which
 // forgets the turn, and what it returns after that. A turn that goes on after this gets a
 // later end, so an end only counts once goesOnWith says no.
-func (s *session) endsReplies(ev wire.Event) func(*wire.Undone) {
+func (s *session) endsReplies(ev wire.Event) func([]wire.Undone) {
 	if len(s.replies) == 0 {
-		return func(*wire.Undone) {}
+		return func([]wire.Undone) {}
 	}
 	b, was := s.now, s.ends
 	if s.sum.Parked {
@@ -1505,34 +1518,44 @@ func (s *session) endsReplies(ev wire.Event) func(*wire.Undone) {
 		b = was
 	}
 	wrong := ev.Kind == wire.Stopped || ev.Text != ""
-	how, seqs := wire.ReplyDone, []int64{}
+	how, ends := wire.ReplyDone, map[int64]string{}
 	if b != nil {
-		seqs = append(seqs, b.seq)
-		if b.msg.Cut != "" { // it finished these too
-			for _, p := range b.prior {
-				seqs = append(seqs, p.seq)
-			}
-		}
 		halt := b.halt || b == was || s.sum.Parked || s.turned != nil && s.turned.Halted
-		switch {
-		case !b.said && (halt || ev.Kind == wire.Stopped && ev.Cut == ""):
-			how = wire.ReplyUndone
-		case halt:
-			how = wire.ReplyStopped
-		case wrong:
-			how = wire.ReplyFailed
+		of := func(said bool) string {
+			switch {
+			case !said && (halt || ev.Kind == wire.Stopped && ev.Cut == ""):
+				return wire.ReplyUndone
+			case halt:
+				return wire.ReplyStopped
+			case wrong:
+				return wire.ReplyFailed
+			}
+			return wire.ReplyDone
+		}
+		how = of(b.said)
+		all := []*begun{b}
+		if b.msg.Cut != "" { // it finished these too
+			all = append(all, b.prior...)
+		}
+		for _, p := range all {
+			ends[p.seq] = how
+			for _, j := range p.joined {
+				ends[j.msg.Seq] = of(b.said && !j.fresh)
+			}
 		}
 	} else if wrong {
 		how = wire.ReplyFailed
 	}
-	return func(back *wire.Undone) {
+	return func(back []wire.Undone) {
 		for _, r := range s.replies {
-			if back != nil && !back.Sent && back.Seq == r.Seq { // no agent got it; another turn can go on
+			if slices.ContainsFunc(back, func(x wire.Undone) bool { return !x.Sent && x.Seq == r.Seq }) { // no agent got it; another turn can go on
 				r.End, r.How = ev.Seq, wire.ReplyUndone
 				continue
 			}
 			// An older app takes more messages in one turn, and that has the name of the first.
-			if slices.Contains(seqs, r.Seq) || r.End == 0 && !s.goesOnWith(r.Seq) {
+			if is, in := ends[r.Seq]; in {
+				r.End, r.How = ev.Seq, is
+			} else if r.End == 0 && !s.goesOnWith(r.Seq) {
 				r.End, r.How = ev.Seq, how
 			}
 		}
@@ -1759,7 +1782,11 @@ func (s *Store) Pending(id string) []wire.Event {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	out := append([]wire.Event(nil), ses.pending...)
+	return ses.inOrder()
+}
+
+func (s *session) inOrder() []wire.Event {
+	out := append([]wire.Event(nil), s.pending...)
 	place := func(ev wire.Event) int {
 		switch {
 		case ev.Kind == wire.Answer:

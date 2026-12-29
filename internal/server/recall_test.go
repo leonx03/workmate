@@ -53,20 +53,29 @@ func (p *past) send(ev wire.Event) wire.Command {
 	return p.deliver(evs)
 }
 
+// deliver passes new messages on, and gives how the last of them comes to the computer.
 func (p *past) deliver(evs []wire.Event) wire.Command {
 	p.t.Helper()
-	l := p.srv.linkOf("pc")
-	for len(l.out) > 0 {
-		<-l.out
+	return p.gets(evs, func() { p.srv.deliver(p.id, evs) })
+}
+
+// again is a computer that links again and did not confirm these messages.
+func (p *past) again(evs []wire.Event) wire.Command {
+	p.t.Helper()
+	return p.gets(evs, func() { p.srv.deliverAgain(p.id) })
+}
+
+func (p *past) gets(evs []wire.Event, pass func()) wire.Command {
+	p.t.Helper()
+	l, last := p.srv.linkOf("pc"), evs[len(evs)-1]
+	drain(l)
+	pass()
+	got := drain(l)
+	i := slices.IndexFunc(got, func(c wire.Command) bool { return c.Type == last.Kind && c.ID == last.ID })
+	if i < 0 {
+		p.t.Fatalf("the computer does not get %q, but %d others", last.Text, len(got))
 	}
-	p.srv.deliver(p.id, evs)
-	select {
-	case c := <-l.out:
-		return c
-	default:
-		p.t.Fatal("the computer gets nothing")
-		return wire.Command{}
-	}
+	return got[i]
 }
 
 // app tells the server steps, as the app of the computer does.
@@ -334,7 +343,7 @@ func TestWhatIsKeptComesAlongWithoutTheDisk(t *testing.T) {
 	lacks(t, "the row", row, "came along")
 
 	// Once the disk is back so is all the rest.
-	with(t, "later", p.deliver(evs).History, recallHead, "Do NOT merge it.", "The last messages")
+	with(t, "later", p.again(evs).History, recallHead, "Do NOT merge it.", "The last messages")
 }
 
 // A signal that is no letter still says something.
@@ -529,11 +538,11 @@ func TestNothingIsDoneTwice(t *testing.T) {
 		lacks(t, when, h, "THIS WAITS", "THE NEW ONE", "INNER", "SEARCH", "an older step", "put away", "somebody else")
 	}
 	check("a limit", c.History)
-	if first := p.deliver(waits); strings.Contains(first.History, "THIS WAITS") || strings.Contains(first.History, "THE NEW ONE") || first.Text != "THIS WAITS" {
+	if first := p.again(waits); strings.Contains(first.History, "THIS WAITS") || strings.Contains(first.History, "THE NEW ONE") || first.Text != "THIS WAITS" {
 		t.Errorf("the one that waits: %+v", first)
 	}
 	p.reopen()
-	again := p.deliver(p.srv.store.Pending(p.id)[1:]) // the one before it waits
+	again := p.again(p.srv.store.Pending(p.id)[1:]) // the one before it waits
 	if again.Text != "THE NEW ONE" || again.History != c.History {
 		t.Errorf("after a restart it gets something else:\n%s\n\nand not\n\n%s", again.History, c.History)
 	}
@@ -715,7 +724,7 @@ func TestWhatFitsInAWindow(t *testing.T) {
 	if err := p.srv.notes.add(wire.NoteChange{Note: wire.Note{Kind: wire.Skill, Name: wire.Coordinator, About: "x", Text: strings.Repeat("skill ", 1000)}}); err != nil {
 		t.Fatal(err)
 	}
-	if less := p.srv.historyFor(p.srv.linkOf("pc"), "c", "mid", 0) - 6000; len(p.deliver(p.srv.store.Pending(p.id)).History) > less || len(c.History) <= less {
+	if less := p.srv.historyFor(p.srv.linkOf("pc"), "c", "mid", 0) - 6000; len(p.again(p.srv.store.Pending(p.id)).History) > less || len(c.History) <= less {
 		t.Errorf("a skill takes no room: %d", len(c.History))
 	}
 }
@@ -990,5 +999,5 @@ func TestWhatStaysPrivateInANewConversation(t *testing.T) {
 	c = p.send(own(at("o", "big", "home again")))
 	with(t, "at home", c.History, "Message SECRET", "SECRET ended", "\"SECRET\"")
 	// The one before it is still for the outside model.
-	lacks(t, "outside, once more", p.deliver(outside).History, "SECRET")
+	lacks(t, "outside, once more", p.again(outside).History, "SECRET")
 }
