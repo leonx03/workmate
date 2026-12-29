@@ -33,6 +33,9 @@ func (a *App) workable(path string) error {
 	if f == nil {
 		return errors.New("this folder is not in one that Workmate may work in")
 	}
+	if err := a.moves.heldAt(path); err != nil {
+		return err
+	}
 	real, err := a.linkable(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return errors.New("this folder was not found on this computer: " + path + ". If its disk is not connected, connect it and try again")

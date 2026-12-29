@@ -349,7 +349,7 @@ var errNoName = errors.New("that folder has rules for single models of your acco
 
 var errAtWork = errors.New("this session is still at work; wait until it is finished, or stop it first")
 
-var errPrivate = errors.New("this session is with an own model, so what is in it does not go to an outside model; the user can look at it")
+var errPrivate = errors.New("this session is on a local model, so what is in it does not go to an outside model; the user can look at it")
 
 // private reports whether what is in a session may not go to the supervisor.
 func private(me, x wire.Session) bool { return x.Own && !me.Own }
@@ -469,7 +469,7 @@ func row(me, x wire.Session) string { return rowAs(me, x, "") }
 func rowAs(me, x wire.Session, says string) string {
 	title := x.Title
 	if private(me, x) {
-		title = "(private)"
+		title = "(on a local model)"
 	}
 	state := map[string]string{wire.Idle: "finished", wire.Running: "at work", wire.Asking: "waits for an answer of the user", wire.Failed: "stopped with an error",
 		waiting: "waits for its own sessions"}[x.State]
@@ -752,7 +752,7 @@ func olderOf(list []wire.Model) string {
 }
 
 // superviseArchived lists what superviseLook leaves out, with Text only those that have it in
-// their title. That finds no private one, because a hit would tell what is in it.
+// their title. That finds none on a local model, because a hit would tell what is in it.
 func (s *Server) superviseArchived(me wire.Session, l *link, q wire.SupervisorAsk) wire.SupervisorAnswer {
 	search := strings.TrimSpace(q.Text)
 	list := slices.DeleteFunc(s.reached(me, l), func(x wire.Session) bool {
@@ -963,7 +963,7 @@ func (s *Server) forStarted(me wire.Session, l *link, folder, where, kind, model
 
 // waitsForYes reports whether a person still has to approve what a session gives
 // out. Between the question and the yes it can change where that goes. A yes that
-// did not say that an outside model hears something private is none to that. It
+// did not say that an outside model hears of a local one is none to that. It
 // needs supervising.
 func (s *Server) waitsForYes(me wire.Session, ask wire.SupervisorAnswer, ok bool) (bool, error) {
 	switch {
@@ -990,7 +990,7 @@ func asksFor(me wire.Session, q wire.SupervisorAsk, acc *wire.Account, where, ro
 		why = append(why, "It works directly on the computer, without the wall of the sandbox that this session has.")
 	}
 	if tells {
-		why = append(why, "This session is private, and the message goes to an outside model.")
+		why = append(why, "This session is on a local model, and the message goes to an outside model.")
 	}
 	what := "a session"
 	if role != "" {
@@ -1063,13 +1063,13 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 			why += "\nThat session works directly on the computer, without the wall of the sandbox that this session has."
 		}
 		if ask.Tells {
-			why += "\nThis session is private, and the message goes to an outside model."
+			why += "\nThis session is on a local model, and the message goes to an outside model."
 		}
 		if why != "" {
-			// It says "named", so that Event.Unnamed knows that this one is not private.
+			// It says "named", so that Event.Unnamed knows that this one is not on a local model.
 			name := "named \"" + x.Title + "\""
 			if private(me, x) { // the question stays in the conversation of the one that asks
-				name = x.ID + " (private), in " + x.Folder
+				name = x.ID + " (on a local model), in " + x.Folder
 			}
 			ask.Ask = "Send a message to the session " + name + why + "\n\nThe message:\n" + q.Text
 		}
@@ -1484,7 +1484,7 @@ func (s *Server) leftOut(x wire.Session) (list []leftStep) {
 	return list
 }
 
-// leftText says it to the supervisor. What is private to it, it only gets as a
+// leftText says it to the supervisor. What is not for it, it only gets as a
 // number.
 func leftText(me wire.Session, list []leftStep) string {
 	hidden, lines := 0, []string{}
@@ -1511,7 +1511,7 @@ func leftText(me wire.Session, list []leftStep) string {
 		}
 	}
 	if hidden > 0 {
-		out = strings.TrimSpace(fmt.Sprintf("%s\nLeft out in private work, because nobody answered in 10 minutes: %d. Which steps those are stays private.", out, hidden))
+		out = strings.TrimSpace(fmt.Sprintf("%s\nLeft out in work on a local model, because nobody answered in 10 minutes: %d. Which steps those are does not go to an outside model.", out, hidden))
 	}
 	return out + "\n\nDo not do these yourself. Tell the user.\n\n"
 }
@@ -1871,7 +1871,7 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	}
 	text += leftText(me, r.left)
 	if private(me, x) {
-		text += "What it said stays private: " + errPrivate.Error() + "."
+		text += "What it said does not come here: " + errPrivate.Error() + "."
 	} else {
 		if r.turns != nil {
 			said, wrote := turnsText(me, r.turns)

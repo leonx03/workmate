@@ -271,6 +271,50 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 			x.in, x.name = folder(x.t, x.root, "clients"), ""
 			return []string{"link " + x.symlink(filepath.Join("..", "beside.txt"), x.shop, "short")}
 		}, "leads to something else"},
+		{"a link that installing the packages makes again", func(x *toMove) []string {
+			gitIn(x.t, x.shop, "init", "-q")
+			write(x.t, "node_modules/\n", x.shop, ".gitignore")
+			x.link(folder(x.t, x.shop, "packages", "one"), folder(x.t, x.shop, "node_modules"), "one")
+			return nil
+		}, ""},
+		{"such a link that is not ignored", func(x *toMove) []string {
+			gitIn(x.t, x.shop, "init", "-q")
+			return []string{"link " + x.link(folder(x.t, x.shop, "packages", "one"), folder(x.t, x.shop, "node_modules"), "one")}
+		}, "leads to something else"},
+		{"such a link without git", func(x *toMove) []string {
+			write(x.t, "node_modules/\n", x.shop, ".gitignore")
+			return []string{"link " + x.link(folder(x.t, x.shop, "packages", "one"), folder(x.t, x.shop, "node_modules"), "one")}
+		}, "leads to something else"},
+		{"an ignored link by a link out of the folder", func(x *toMove) []string {
+			gitIn(x.t, x.shop, "init", "-q")
+			write(x.t, "node_modules/\n", x.shop, ".gitignore")
+			out := x.link(folder(x.t, x.home, "elsewhere"), x.shop, "out")
+			folder(x.t, x.home, "elsewhere", "in")
+			return []string{"link " + x.link(filepath.Join(out, "in"), folder(x.t, x.shop, "node_modules"), "one")}
+		}, "leads to something else"},
+		{"a link in the folder of Workmate itself", func(x *toMove) []string {
+			gitIn(x.t, x.shop, "init", "-q")
+			write(x.t, ".workmate/\n", x.shop, ".gitignore")
+			return []string{"link " + x.link(folder(x.t, x.shop, "deep"), folder(x.t, x.shop, git.Dir, "loose"), "one")}
+		}, "leads to something else"},
+		{"a repository that borrows from another one in it", func(x *toMove) []string {
+			lends, borrows := folder(x.t, x.shop, "lends"), folder(x.t, x.shop, "borrows")
+			gitIn(x.t, lends, "init", "-q")
+			gitIn(x.t, borrows, "init", "-q")
+			write(x.t, filepath.ToSlash(filepath.Join(lends, ".git", "objects"))+"\n", borrows, ".git", "objects", "info", "alternates")
+			return []string{"repository " + borrows}
+		}, "whole path"},
+		{"a repository whose git is elsewhere in it", func(x *toMove) []string {
+			at := folder(x.t, x.shop, "site")
+			gitIn(x.t, x.shop, "init", "-q", "--separate-git-dir", filepath.Join(x.shop, "store"), at)
+			return []string{"repository " + at}
+		}, "whole path"},
+		{"a part of a repository in a linked folder that is not in it", func(x *toMove) []string {
+			outer := folder(x.t, x.home, "outside") // git begins around each linked folder
+			gitIn(x.t, outer, "init", "-q")
+			x.path = x.links(folder(x.t, outer, "part"))
+			return []string{"repository " + outer}
+		}, "so that it is in a commit"},
 		{"a part of a repository", func(x *toMove) []string {
 			gitIn(x.t, x.shop, "init", "-q")
 			x.path = folder(x.t, x.shop, "deep", "part")
@@ -745,6 +789,26 @@ func TestWhichCommandsNameAFolder(t *testing.T) {
 	}
 }
 
+// Links that installing the packages makes again are counted, and the first place is told.
+func TestLinksThatAreMadeAgain(t *testing.T) {
+	x := newToMove(t)
+	gitIn(t, x.shop, "init", "-q")
+	write(t, "node_modules/\n", x.shop, ".gitignore")
+	gitIn(t, x.shop, "add", ".")
+	gitIn(t, x.shop, "commit", "-qm", "one")
+	copied := filepath.Join(x.shop, git.Dir, "one")
+	gitIn(t, x.shop, "worktree", "add", "-q", copied)
+	for _, top := range []string{x.shop, copied} {
+		one := folder(t, top, "packages", "one")
+		x.link(one, folder(t, top, "node_modules"), "one")
+		x.link(one, folder(t, top, "node_modules", "deep"), "one")
+	}
+	got := x.look()
+	if got.Again != 4 || !strings.Contains(got.Where, "node_modules") || !slices.Equal(rows(got), []string{"server"}) {
+		t.Errorf("%d links have to be made again, the first in %q, and in the way is %q", got.Again, got.Where, rows(got))
+	}
+}
+
 // Files that some programs on Windows cannot open any more are counted, and are not in the way.
 func TestLongPathsOfAMove(t *testing.T) {
 	x := newToMove(t)
@@ -849,6 +913,9 @@ func TestTheServerLooksAtAMove(t *testing.T) {
 	if want := []string{"note", "note ship"}; !slices.Equal(rows(got), want) || !strings.Contains(got.InWay[0].Text, "other instructions for work/store") || !strings.Contains(got.InWay[1].Text, "another skill ship") {
 		t.Errorf("%+v", got.InWay)
 	}
+	if want := (wire.Along{Instructions: 1, Skills: 1, Memory: 1}); got.Joins != want || len(got.Joined) != 1 || got.Joined[0].Sure {
+		t.Errorf("under the new name are %+v, of %+v", got.Joins, got.Joined)
+	}
 	x.drafts(x.pc, 0) // its files are written
 }
 
@@ -946,6 +1013,9 @@ func TestALookAtAMoveEnds(t *testing.T) {
 			got := x.look()
 			took := time.Since(began)
 			close(held)
+			if c.unseen == seenPlace && !slices.Equal(got.Unseen, []string{seenFiles, seenOpen, seenPlace, seenServer, seenSessions, seenOffer}) {
+				t.Errorf("all that it could not see is %q", got.Unseen)
+			}
 			if took > 5*time.Second || !slices.Contains(got.Unseen, c.unseen) || !slices.Equal(rows(got), c.rows) {
 				t.Errorf("after %s: unseen %q, in the way %q", took, got.Unseen, rows(got))
 			}
@@ -955,8 +1025,8 @@ func TestALookAtAMoveEnds(t *testing.T) {
 	x := newToMove(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if n, _, all := filesIn(ctx, x.shop, x.shop+"x"); n != 0 || all {
-		t.Errorf("a look at the files that was stopped says that it saw all: %d %v", n, all)
+	if got := filesIn(ctx, x.shop, x.shop+"x"); got.long != 0 || got.all || got.done {
+		t.Errorf("a look at the files that was stopped says that it saw all: %+v", got)
 	}
 }
 

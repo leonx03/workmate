@@ -925,3 +925,109 @@ func TestACopyOfAPersonOnTheBranchOfASession(t *testing.T) {
 		t.Errorf("the copy holds\n%s\nand it was\n%s", got, x.was)
 	}
 }
+
+// A copy in the middle of a rebase is on a branch that git keeps in another file. If that copy
+// is gone, its session gets the branch back all the same, also if git was stopped while it made
+// the copy.
+func TestACopyThatIsGoneInTheMiddleOfSomething(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		do   func(t *testing.T, x *shifted, entry string)
+		stay bool // it is not forgotten
+	}{
+		{"a rebase", func(t *testing.T, x *shifted, entry string) {
+			write(t, filepath.Join(entry, "HEAD"), in(t, x.top, "rev-parse", "HEAD"))
+			ok(t, os.MkdirAll(filepath.Join(entry, "rebase-merge"), 0o755))
+			write(t, filepath.Join(entry, "rebase-merge", "head-name"), "refs/heads/workmate/one\n")
+		}, false},
+		{"a rebase with patches", func(t *testing.T, x *shifted, entry string) {
+			write(t, filepath.Join(entry, "HEAD"), in(t, x.top, "rev-parse", "HEAD"))
+			ok(t, os.MkdirAll(filepath.Join(entry, "rebase-apply"), 0o755))
+			write(t, filepath.Join(entry, "rebase-apply", "head-name"), "refs/heads/workmate/one\n")
+		}, false},
+		{"making it", func(t *testing.T, x *shifted, entry string) { write(t, filepath.Join(entry, "locked"), "initializing") }, false},
+		{"a lock of a person", func(t *testing.T, x *shifted, entry string) {
+			write(t, filepath.Join(entry, "locked"), "on a stick")
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newShifted(t)
+			broken := filepath.Join(x.top, Dir, "two")
+			x.copy(broken, "workmate/two", x.own)
+			ok(t, os.RemoveAll(x.own))
+			c.do(t, x, filepath.Join(x.top, ".git", "worktrees", "one"))
+			now := filepath.Join(x.home, "store")
+			shift(t, x.top, now) // by hand, so git has all copies at the old place
+			x.top = now
+			write(t, filepath.Join(now, Dir, "two", ".git"), "gitdir: "+filepath.Join(x.home, "nowhere")) // and this one stays broken
+			at := filepath.Join(now, Dir, "one")
+			got, err := Worktree(t.Context(), now, at, "workmate/one", knows(at, filepath.Join(now, Dir, "two")))
+			if c.stay != (err != nil) || !c.stay && got != "workmate/one" {
+				t.Errorf("%q %v", got, err)
+			}
+		})
+	}
+}
+
+// A copy of which git was stopped halfway is made anew, and what is in its folder stays.
+func TestHalfACopyIsNotTakenForOne(t *testing.T) {
+	x := newShifted(t)
+	entry := filepath.Join(x.top, ".git", "worktrees", "one")
+	write(t, filepath.Join(entry, "locked"), "initializing")
+	ok(t, os.Remove(filepath.Join(entry, "index")))
+	ok(t, os.Remove(filepath.Join(x.own, "a.txt")))
+	x.copy(x.own, "workmate/one", x.own)
+	if got := in(t, x.own, "status", "--porcelain"); got != "" {
+		t.Errorf("the new copy is not whole: %q", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(x.own+".half", "d.txt")); err != nil || string(b) != "new" {
+		t.Errorf("what was in it is gone: %q %v", b, err)
+	}
+	if got := x.places(); !slices.Equal(got, []string{"shop/.workmate/one workmate/one"}) {
+		t.Errorf("git knows %q", got)
+	}
+	was := holding(t, x.own)
+	x.copy(x.own, "workmate/one", x.own)
+	if holding(t, x.own) != was {
+		t.Error("a whole copy changed")
+	}
+}
+
+// Another repository took the old place, and has an entry of the same name of which the copy
+// is gone. That says nothing of whose this copy is.
+func TestAnEntryWithoutACopyIsNoProof(t *testing.T) {
+	x := newShifted(t)
+	now := filepath.Join(x.home, "store")
+	shift(t, x.top, now)
+	begin(t, x.top)
+	other := filepath.Join(x.home, "elsewhere", "one")
+	in(t, x.top, "worktree", "add", "-q", "-b", "theirs", other)
+	ok(t, os.RemoveAll(other))
+	at := filepath.Join(now, Dir, "one")
+	ok(t, Mend(t.Context(), now, knows(at), at))
+	if got := holding(t, at); got != x.was {
+		t.Errorf("the work changed:\n%s\nwas\n%s", got, x.was)
+	}
+}
+
+// A repository without files of its own beside it can have copies too.
+func TestMovedForARepositoryWithoutFiles(t *testing.T) {
+	x := newShifted(t)
+	bare, copy := filepath.Join(x.home, "all", "shop.git"), filepath.Join(x.home, "all", "main")
+	in(t, x.home, "clone", "-q", "--bare", x.top, bare)
+	in(t, bare, "worktree", "add", "-q", copy, "main")
+	was := busy(t, copy, "main")
+	from, to := filepath.Join(x.home, "all"), filepath.Join(x.home, "every")
+	shift(t, from, to)
+	ok(t, Moving(func() error { return Moved(t.Context(), filepath.Join(to, "shop.git"), from, to, nil) }))
+	if got := holding(t, filepath.Join(to, "main")); got != was {
+		t.Errorf("the work changed:\n%s\nwas\n%s", got, was)
+	}
+}
+
+func ok(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

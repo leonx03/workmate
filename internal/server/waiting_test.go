@@ -919,7 +919,7 @@ func TestAReplyStaysPrivate(t *testing.T) {
 		})
 		return list
 	}
-	if list := reports(); len(list) != 1 || !strings.Contains(list[0], "stays private") {
+	if list := reports(); len(list) != 1 || !strings.Contains(list[0], "does not go to an outside model") {
 		t.Errorf("%q", list)
 	}
 	if raw := page(); !strings.Contains(raw, `"private":true`) {
@@ -941,7 +941,7 @@ func TestAReplyStaysPrivate(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("%q", list)
 	}
-	inOrder(t, "the report", list[1], "stays private.)", "stays private.)", wroteThere+"now it is open", "it is open")
+	inOrder(t, "the report", list[1], "(A turn on a local model is left out here.", "(A turn on a local model is left out here.", wroteThere+"now it is open", "it is open")
 	lacks(t, "the report", list[1], "SECRET")
 	lacks(t, "the page", page(), "SECRET")
 	if me.Own {

@@ -33,6 +33,7 @@ type told struct {
 // only looks: a disk that is not connected looks the same as a folder that went.
 func (a *App) notFound() []string {
 	cfg := a.Config()
+	cfg.Folders = a.moves.here(cfg.Folders)
 	look, own := []string{}, map[string]bool{}
 	for _, f := range cfg.Folders {
 		look = append(look, f.Path)

@@ -232,6 +232,31 @@ type hearing struct {
 // so also after a crash, nobody knows what the agent has, and then it gets all of its notes.
 // Each account has a conversation of its own, so this only goes by what that one got.
 func (a *App) news(t telling, first *string) string {
+	news, w := a.noteNews(t, first), a.works.get(t.session)
+	x, is := a.hears.Load(t.session)
+	if w.Was == "" || !is {
+		return news
+	}
+	turn := x.(hearing)
+	heard := turn.heard
+	turn.heard = func() {
+		if heard != nil {
+			heard()
+		}
+		a.works.change(t.session, func(x *work) {
+			if x.Was == w.Was && x.Folder == w.Folder {
+				x.Was = ""
+			}
+		})
+	}
+	a.hears.Store(t.session, turn)
+	if news == "" {
+		news = "---\n\nThe message:\n\n" // as notes.News ends
+	}
+	return "The user gave the folder of this session another name. It was " + w.Was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news
+}
+
+func (a *App) noteNews(t telling, first *string) string {
 	session, account, text := t.session, t.account, t.notes()
 	now, w := hashOf(text), a.works.get(session)
 	if first != nil { // a new conversation got these as its instructions
@@ -456,10 +481,10 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	}
 	title, detail := noteQuestion(was, n)
 	if a.kindOf(w.Account) == wire.Own && !n.Gone {
-		detail += "\n\nThis comes from a private session. Outside models that work there will read it too."
+		detail += "\n\nThis comes from a session on a local model. Outside models that work there will read it too."
 	}
 	// In auto mode a session can remember things by itself. Skills and
-	// instructions tell others what to do, and a private session tells outside
+	// instructions tell others what to do, and one on a local model tells outside
 	// models something, so those ask.
 	free := n.Kind == wire.MemoryNote && (was.N == 0 || was.Kind == wire.MemoryNote) && a.kindOf(w.Account) != wire.Own && a.auto(w)
 	if !free {

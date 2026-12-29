@@ -985,7 +985,7 @@ func TestWhatStaysPrivateInANewConversation(t *testing.T) {
 	p.add(wire.Event{Kind: wire.Agent, ID: "t1", Account: "x"}, wire.Event{Kind: wire.Done})
 	c := p.send(at("d", "big", "go on"))
 	lacks(t, "outside", c.History, "SECRET")
-	with(t, "outside", c.History, "now at home", "refused by the user: Merge shop#12", "refused by the user: Sessions (for what stays private", "\"(private)\"")
+	with(t, "outside", c.History, "now at home", "refused by the user: Merge shop#12", "refused by the user: Sessions (not told for what", "\"(on a local model)\"")
 	outside := p.srv.store.Pending(p.id)
 	c = p.send(own(at("o", "big", "home again")))
 	with(t, "at home", c.History, "Message SECRET", "SECRET ended", "\"SECRET\"")

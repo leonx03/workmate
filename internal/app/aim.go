@@ -58,7 +58,7 @@ const (
 
 var aimTime = 3 * time.Minute // for one question; a model may think first
 
-var errNoAim = errors.New("only an own model that reads images can be tested")
+var errNoAim = errors.New("only a local model that reads images can be tested")
 
 // aims keeps the tests that run. What they found is with the account.
 type aims struct {

@@ -64,6 +64,7 @@ type work struct {
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
 	Apart  bool              `json:"apart,omitempty"`  // it has no linked folder; Folder is one of its own
+	Was    string            `json:"was,omitempty"`    // where that was as its conversation knows it, until that heard of the new place
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
 	Outside bool `json:"outside,omitempty"` // its conversation surely never had an own model; not known of one from before this was kept
@@ -333,6 +334,12 @@ func (a *App) prepare(life context.Context, c wire.Command, job agent.Job) {
 // prepareFor is prepare. With woke there is no message: the agent only has to be
 // there, woke hears once whether it is, and the session shows nothing of it.
 func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, woke func(error)) {
+	a.prepareSince(life, c, job, woke, a.moves.finished(), false)
+}
+
+// prepareSince is that for a message that came when so many folders had got another name. With
+// later nobody looked yet whether it may start in its folder.
+func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, woke func(error), since int, later bool) {
 	ctx, cancel := context.WithCancel(life)
 	mine := &halting{c.Session, job.Message, c.Folder, c.Apart, cancel}
 	a.works.mu.Lock()
@@ -367,6 +374,18 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 		if a.update.enter(ctx, c.Session) != nil {
 			halted()
 			return
+		}
+		if a.passes(ctx, since, &c, &job, mine) != nil {
+			halted()
+			return
+		} else if err := a.moves.heldAt(c.Folder); err != nil && !c.Apart {
+			refuse(err.Error())
+			return
+		} else if later || a.moves.finished() > since {
+			if err := a.startable(c); err != nil {
+				refuse(err.Error())
+				return
+			}
 		}
 		if c.Place == wire.Direct {
 			if a.passGate(ctx, c.Session, woke != nil) != nil {
@@ -997,6 +1016,8 @@ func (a *App) refsOf(id string) []github.Ref {
 
 // lookAtBranches reads what a session did in its copy.
 func (a *App) lookAtBranches(ctx context.Context, id string) {
+	a.moves.looks.RLock() // not while the folder goes to another place
+	defer a.moves.looks.RUnlock()
 	a.bringAndTell(ctx, id)
 	x := a.works.get(id)
 	if len(x.Copies) > 0 {

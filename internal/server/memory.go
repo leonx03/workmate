@@ -538,6 +538,7 @@ func allAsked(ask wire.Event) string {
 	if ask.Text == "" && ask.Detail == "" {
 		return ""
 	}
+	ask = ask.Reworded()
 	ask.ID, ask.Seq, ask.At, ask.Src, ask.N, ask.Parent = "", 0, 0, "", 0, ""
 	b, err := json.Marshal(ask)
 	if err != nil {

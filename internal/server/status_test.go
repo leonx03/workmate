@@ -44,8 +44,8 @@ func TestTheStatusKeepsPrivateSessionsPrivate(t *testing.T) {
 	got := srv.UpdateState(false)
 	want := []UpdateStep{
 		{Step: steps[0], Title: "The shop"},
-		{Step: wire.Step{ID: "b", Session: own, Kind: wire.StepBackground, Text: "at work", Since: 2, Sign: 3, Asked: own, Said: wire.LookWorks, Person: true}, Title: "A private session", Long: true},
-		{Step: wire.Step{ID: "c", Session: own, Kind: wire.StepQuestion, Text: "waits for an answer", Since: 4}, Title: "A private session"},
+		{Step: wire.Step{ID: "b", Session: own, Kind: wire.StepBackground, Text: "at work", Since: 2, Sign: 3, Asked: own, Said: wire.LookWorks, Person: true}, Title: "A session on a local model", Long: true},
+		{Step: wire.Step{ID: "c", Session: own, Kind: wire.StepQuestion, Text: "waits for an answer", Since: 4}, Title: "A session on a local model"},
 		{Step: wire.Step{ID: "d", Session: open, Kind: wire.StepHelper, Text: "look", Since: 5, Asked: own, Said: wire.LookStuck}, Title: "The shop"},
 		{Step: steps[4], Title: "The shop"},
 		{Step: wire.Step{ID: "f", Session: "gone", Kind: wire.StepRuns, Text: "at work"}},
@@ -66,8 +66,8 @@ func TestTheStatusKeepsPrivateSessionsPrivate(t *testing.T) {
 	// Afterwards it says how they went on.
 	n.sets(update{ID: "u", Computer: "pc", Phase: wire.UpdateDone, Since: 1, Steps: []wire.Step{}, Went: []went{{Session: open}, {Session: own}, {Session: stopped}}})
 	got = srv.UpdateState(false)
-	if len(got.Went) != 3 || got.Went[0] != (UpdateWent{open, "The shop", "waiting", ""}) || got.Went[1] != (UpdateWent{own, "A private session", "waiting", ""}) ||
-		got.Went[2] != (UpdateWent{stopped, "A private session", "not", "the page says why"}) {
+	if len(got.Went) != 3 || got.Went[0] != (UpdateWent{open, "The shop", "waiting", ""}) || got.Went[1] != (UpdateWent{own, "A session on a local model", "waiting", ""}) ||
+		got.Went[2] != (UpdateWent{stopped, "A session on a local model", "not", "the page says why"}) {
 		t.Errorf("%+v", got.Went)
 	}
 	after, _ := json.Marshal(got)

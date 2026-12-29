@@ -570,7 +570,7 @@ type SupervisorAnswer struct {
 	Folder string `json:"folder,omitempty"` // of the session with the pull request
 
 	// What Ask is about: the work leaves the sandbox of the supervisor, or
-	// a private session tells an outside model something. An older server says
+	// a session on a local model tells an outside model something. An older server says
 	// neither.
 	Leaves bool `json:"leaves,omitempty"`
 	Tells  bool `json:"tells,omitempty"`
@@ -1122,15 +1122,15 @@ type File struct {
 	Session string `json:"session,omitempty"` // that made it, or that has the message
 	Type    string `json:"type,omitempty"`    // of an image in a message, such as image/png
 	Device  string `json:"device,omitempty"`  // that brought it, while there is no message yet
-	Own     bool   `json:"own,omitempty"`     // that session was private
+	Own     bool   `json:"own,omitempty"`     // that session was on a local model
 }
 
 // PrivateFile is the Tool of the question whether an outside model may read a file that a
-// private session shared. The question stays in the conversation of the one that asks, so
+// session on a local model shared. The question stays in the conversation of the one that asks, so
 // only its Detail, which is for the person, has the name of the file.
 const (
 	PrivateFile = "Private file"
-	privateText = "a file from a private session, "
+	privateText = "a file from a session on a local model, "
 )
 
 // PrivateName stands in the place of the name of such a file.
@@ -1139,14 +1139,35 @@ func PrivateName(id string) string { return "private-" + id }
 // PrivateText is the Text of that question.
 func PrivateText(id string) string { return privateText + PrivateName(id) }
 
-// Unnamed gives a question as an outside model hears it: without the name of a private
-// file, and without that of another session if it does not say whether that one is private.
+// olderWords are those of a question from when a session on a local model was still called private.
+// Kept conversations have them, and an older app still asks with them.
+var olderWords = strings.NewReplacer(
+	"a file from a private session, ", privateText,
+	"This file comes from a private session with an own model.", "This file comes from a session on a local model.",
+	"This file comes from a private session", "This file comes from a session on a local model",
+	"This session is private, and ", "This session is on a local model, and ",
+	"This comes from a private session.", "This comes from a session on a local model.",
+	" (private), in ", " (on a local model), in ",
+)
+
+// Reworded gives a question in the words of now, to compare it: the same question is then
+// the same, whatever version asked it.
+func (e Event) Reworded() Event {
+	e.Text, e.Detail, e.Why = olderWords.Replace(e.Text), olderWords.Replace(e.Detail), olderWords.Replace(e.Why)
+	return e
+}
+
+// Unnamed gives a question as an outside model hears it: without the name of a file from a
+// session on a local model, and without that of another session if it does not say whether that
+// one is on a local model.
 func (e Event) Unnamed() Event {
 	switch {
-	case e.Tool == PrivateFile && !strings.HasPrefix(e.Text, privateText):
-		e.Text = "a file from a private session"
+	case e.Tool == PrivateFile:
+		if e.Text = olderWords.Replace(e.Text); !strings.HasPrefix(e.Text, privateText) {
+			e.Text = "a file from a session on a local model"
+		}
 	case e.Tool == "Sessions" && strings.HasPrefix(e.Text, "Send a message to the session \""):
-		e.Text = "a message to another session, and which one stays private"
+		e.Text = "a message to another session, and which one is not told"
 	}
 	return e
 }
@@ -1712,7 +1733,7 @@ const (
 )
 
 // InWay is one thing in the way. Of a session it has no title, so that it tells nothing of
-// a private one.
+// one on a local model.
 type InWay struct {
 	What   string `json:"what"`
 	ID     string `json:"id,omitempty"`     // of the session or arrival, or of the session that a far is for
@@ -1727,6 +1748,11 @@ type Moving struct {
 	Done  bool    `json:"done,omitempty"`  // it happened, now or before
 	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
 	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
+
+	// Of a look: what there is already under the new name, and who has that name. All of it
+	// counts here too after that.
+	Joins    Along    `json:"joins,omitzero"`
+	JoinedBy []HasToo `json:"joinedBy,omitempty"`
 }
 
 // NoteFile is a text file beside a skill.

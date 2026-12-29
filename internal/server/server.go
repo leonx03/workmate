@@ -82,7 +82,7 @@ type Server struct {
 	hushed    map[string]*hush // sessions whose agent gives no sign of life
 
 	supervising sync.Mutex        // held while a session gives work to another
-	unsaid      map[string]bool   // private sessions whose last question did not say that an outside model hears it; needs supervising
+	unsaid      map[string]bool   // sessions on a local model whose last question did not say that an outside model hears it; needs supervising
 	reports     sync.Mutex        // held while one hears that work has ended
 	picking     sync.Mutex        // held while a device keeps a folder for some models
 	picked      map[string]picked // the last of those choices, by computer; needs picking
@@ -853,7 +853,7 @@ func (s *Server) forNext(l *link, x wire.Session, account, model string, share b
 	case acc.ID != x.Account && busy(x):
 		return nil, false, refusal{http.StatusConflict, "wait until this answer is finished, then switch"}
 	case x.Own && acc.Kind != wire.Own && !share:
-		return nil, false, refusal{http.StatusConflict, "this session was private until now; confirm that it may go to an outside model"}
+		return nil, false, refusal{http.StatusConflict, "this session was on a local model until now; confirm that it may go to an outside model"}
 	}
 	return acc, auto, nil
 }
@@ -911,12 +911,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	if same {
 		q.Account, q.Model, q.Effort = sum.Account, sum.Model, sum.Effort
 	}
-	// That a private session goes to an outside model is a yes like any other. A window gives
+	// That a session on a local model goes to an outside model is a yes like any other. A window gives
 	// none while a session uses the desktop that it is on.
 	forNext := func() (*wire.Account, bool, error) {
 		acc, auto, err := s.forNext(l, sum, q.Account, q.Model, q.Share)
 		if err == nil && sum.Own && acc.Kind != wire.Own && !c.mayApprove && (!c.isComputer || c.id != sum.Computer) {
-			return nil, false, refusal{http.StatusForbidden, "a computer that runs agents cannot let a private session go to an outside model; use a phone or that computer's Workmate window"}
+			return nil, false, refusal{http.StatusForbidden, "a computer that runs agents cannot let a session on a local model go to an outside model; use a phone or that computer's Workmate window"}
 		}
 		if err == nil && sum.Own && acc.Kind != wire.Own && c.isComputer && s.desks.usedOn(c.id) {
 			return nil, false, refusal{http.StatusForbidden, "a session uses this computer now and could press this itself; confirm it on another device"}

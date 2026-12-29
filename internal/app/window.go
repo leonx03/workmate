@@ -119,7 +119,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			return
 		}
-		// That a private session may go to an outside model is a yes too.
+		// That a session on a local model may go to an outside model is a yes too.
 		if messagePath.MatchString(r.URL.Path) && r.Method == http.MethodPost && a.guarded() {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
 			var q struct{ Share bool }
@@ -145,7 +145,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": cfg.Folders, "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
+		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)
@@ -448,6 +448,22 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		q := r.URL.Query()
 		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
+	})
+	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Path, In, Name string }
+		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Path == "" || q.Name == "" {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		x, err := a.MoveFolder(r.Context(), q.Path, q.In, q.Name)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if w.Header().Set("Content-Type", "application/json"); x.ID == "" || len(x.InWay) > 0 { // nothing changed
+			w.WriteHeader(http.StatusConflict)
+		}
+		json.NewEncoder(w).Encode(x)
 	})
 	mux.HandleFunc("GET /app/folder/contents", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(a.Contents(r.Context(), r.URL.Query().Get("path")))
