@@ -223,6 +223,26 @@ const repliesBelow = async (page, must, shot, where) => {
   await line.waitFor();
   must(await line.count() === 1 && await line.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
 };
+// renames gives a folder another name in the window, while another page has its old address open with a
+// text that was not sent, and puts it back. talks is what a session there does before and after it.
+const renames = async (w, other, folder, shot, talks) => {
+  const path = require('path'), was = path.join(folder, 'orchard'), now = path.join(folder, 'kitchen garden');
+  const is = (kind, at) => page => page.waitForFunction(([kind, at]) => { const x = whereIn(view); return view.startsWith(kind + '/') && plain(x.path) === plain(at) }, [kind, at], {timeout: 30000});
+  await w.evaluate(async ([folder, was]) => { await call('POST', '/api/folders/new', {computer: me.id, folder, name: 'orchard'}); await call('POST', '/api/notes', {kind: 'instructions', folder: folderName(computer(me.id), was), name: '', was: 0, text: 'Count the apples.', files: []}) }, [folder, was]);
+  fs.writeFileSync(path.join(was, 'apples.txt'), 'nine'); const talk = await talks?.(was);
+  const open = (page, kind, at) => page.evaluate(([kind, at]) => go(spotAt(kind, state.computers.find(c => c.online).id, at)), [kind, at]);
+  await open(other, 'c', was); await other.getByRole('textbox', {name: 'Message'}).fill('Pick the apples');
+  await open(w, 'f', was); await w.getByRole('button', {name: 'Rename', exact: true}).click(); await w.getByRole('textbox', {name: 'Name', exact: true}).fill('kitchen garden');
+  const yes = w.locator('main [data-k=ok]:enabled'); await yes.waitFor({timeout: 30000});
+  must(/Instructions\s*1/.test(await w.locator('main').innerText()), 'the window says what goes along with a folder'); await shot(w, 'window-rename');
+  await yes.click(); await w.getByText('orchard is now called kitchen garden.').waitFor({timeout: 30000}); await is('f', now)(w); await shot(w, 'window-renamed');
+  must(!fs.existsSync(was) && fs.readFileSync(path.join(now, 'apples.txt'), 'utf8') === 'nine', 'the window gives a folder another name, on the disk too');
+  await is('c', now)(other); must(await other.getByRole('textbox', {name: 'Message'}).inputValue() === 'Pick the apples', 'a page that had it open goes along, with the text that was not sent');
+  await open(other, 'f', was); await is('f', now)(other); must(true, 'and the old address finds the new place'); await talk?.(now);
+  await open(w, 'f', now); await w.getByRole('button', {name: 'Put it back', exact: true}).click(); await w.getByText('gets its old name back').waitFor(); await yes.waitFor({timeout: 30000}); await yes.click();
+  await is('f', was)(w); await is('f', was)(other); await until(w, 'the instructions under the old name', () => state.notes.some(n => /(^|\/)orchard$/.test(n.folder)) && !state.notes.some(n => /kitchen garden$/.test(n.folder)));
+  must(!fs.existsSync(now) && fs.readFileSync(path.join(was, 'apples.txt'), 'utf8') === 'nine', 'and puts it back, with its instructions'); await shot(w, 'window-put-back');
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -895,5 +915,17 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('button', {name: 'Link this one and start'}).click(); await w.waitForFunction(() => location.hash.startsWith('#s/'), null, {timeout: 60000});
   await w.getByText('You said: hello from the open one', {exact: true}).waitFor();
   must(await w.evaluate(at => { const f = p => rightsOf(computer(me.id), p); return f(at).local && f(at + '/open-one').onlyFor === 'someone/open-one' && !f(at + '/open-one').local }, apart), 'after it only the new folder is linked, and to that repository alone');
+  // A folder with a session in it gets another name, while the phone has it open.
+  const q = await phone.newPage(); await q.goto(phoneURL); await q.waitForFunction(() => loaded && state.computers.some(c => c.online));
+  await renames(w, q, linked, shot, async at => {
+    const id = await w.evaluate(async folder => { const c = computer(me.id), a = allowedIn(c, folder).accounts[0]; return (await call('POST', '/api/sessions', {computer: c.id, folder, account: a.id, model: a.models[0].id, place: 'direct', text: 'hello from the orchard'})).id }, at);
+    const ends = () => w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000});
+    await w.evaluate(id => go('s/' + id), id); await w.getByText('You said: hello from the orchard', {exact: true}).waitFor(); await ends();
+    return async now => {
+      await w.evaluate(id => go('s/' + id), id); await w.getByRole('textbox', {name: 'Message'}).fill('hello from the kitchen garden'); await w.getByRole('button', {name: 'Send', exact: true}).click();
+      await w.getByText('You said: hello from the kitchen garden', {exact: true}).waitFor({timeout: 60000}); await ends();
+      must(await w.evaluate(([id, now]) => plain(state.sessions.find(s => s.id === id).folder) === plain(now), [id, now]), 'a session in it goes on at the new place');
+    };
+  });
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });
