@@ -3488,6 +3488,14 @@ const states = {
     await p.evaluate(() => { setFocus(false); setFocus(true) }); if (!(await where()).includes('true,5,12,')) throw new Error('Focus took the focus of the box'); await inSight(p, 'the box', rbx(p));
     await p.evaluate(() => { const all = structuredClone(state); all.sessions = all.sessions.filter(s => s.id !== 's3'); on.state(all) }); await calm(p); if (await rtext(p).inputValue() !== 'Does the old address go there?') throw new Error('with the thread its text went'); await boxIs(p, 'To the thread A deleted thread', 'Send to this thread', 'Close');
   }},
+  // Also if it is the last thing in the conversation, where the page else goes along with what comes.
+  'reply-still-last': {at: 's/s0', data: replying(d => { lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }), talk: [...much.slice(0, 60), ...replyTalk, toldTo('s3', 12, 'Is it done?', 60)], act: async p => {
+    await opensReply(p, PAGE3); if (!await p.locator('#log > .told .rbx').count()) throw new Error('the box is not in the last line'); await rtext(p).fill('And the other one?'); await calm(p); let n = 0;
+    const top = () => rbx(p).evaluate(e => Math.round(e.getBoundingClientRect().top)), was = await top(), still = async what => { await calm(p); const is = await top(); if (is !== was) throw new Error(`${what} moved the box from ${was} to ${is}`) };
+    for (const [k, more] of [...tool('n1', 'Read', 'a.md', true), ['text', {text: tall('It looks', 20)}]]) await comes(p, [++n, k, {...more, ...ago1(30)}]); await still('A step');
+    await p.evaluate(() => on.delta({session: 's0', text: 'It writes a long line of an answer. '.repeat(40)})); await still('What it writes'); await p.evaluate(() => on.state(structuredClone(state))); await still('News of the sessions'); await comes(p, [++n, ...toldEnd('s3', 12, 'done', 20)], [++n, 'done', {ms: 4e4, ...ago1(20)}]); await still('The end');
+    await rbx(p).getByRole('button', {name: 'Close'}).click(); if (await rbx(p).count()) throw new Error('it does not close');
+  }},
   // With a mouse Enter sends, and on a phone it is a new line. Escape closes the box and nothing else.
   'reply-keys': {at: 's/s0', data: replying(), talk: replyTalk, act: async (p, on) => {
     await opensReply(p, PAGE3); await rtext(p).press('Enter'); if (on === 'phone') await rtext(p).fill(''); await wroteTo(p); await rtext(p).pressSequentially('One'); await rtext(p).press('Shift+Enter'); await rtext(p).pressSequentially('two'); if (await rtext(p).inputValue() !== 'One\ntwo') throw new Error('Shift with Enter is no new line');
