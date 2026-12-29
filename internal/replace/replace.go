@@ -841,6 +841,10 @@ func (r *runner) begin(ctx context.Context) error {
 		r.tidy()
 		return fmt.Errorf("the new app: %w", ready.ErrChanged)
 	}
+	if err := r.layHelper(); err != nil {
+		r.tidy()
+		return err
+	}
 	return r.save()
 }
 
@@ -1242,6 +1246,7 @@ func (r *runner) nothing(code int, err error) int {
 func (r *runner) over(code int, outcome, why string) int {
 	r.st.Step, r.st.Outcome, r.st.Why, r.st.Ended, r.st.Code = stepOver, outcome, why, time.Now().UnixMilli(), code
 	if outcome == outcomeNew {
+		r.putHelper()
 		// One that a person put ready meanwhile stays: that is another version.
 		if err := ready.Drop(r.dir, func(x ready.Offer) bool {
 			if r.st.Offer != "" {

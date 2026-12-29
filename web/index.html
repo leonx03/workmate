@@ -180,6 +180,12 @@ dialog .seats{flex-direction:column}dialog .seats .b{justify-content:space-betwe
 details{border-bottom:1px solid var(--line)}.pg details{border:0;border-top:1.5px solid var(--line)}.pg details{margin-bottom:0}.pg details+.it{margin-top:0}.pg details>.in{margin:0 0 14px var(--in)}.pg .in>*{margin-bottom:14px}.pg .in>.dim{margin-bottom:10px}.pg .in>.both .b{flex:1 1 auto;justify-content:center}.pg .in>.who1{border-top:1px solid var(--line);padding-top:14px}.nm{align-items:center;margin:0 0 6px}.nm>b{flex:1}.nm>select{width:auto}.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}details details{border:0;margin-left:var(--in)}
 .m{display:flex;align-items:center;justify-content:space-between;gap:10px;width:calc(100% - var(--in));min-height:48px;margin-left:var(--in);padding:0 10px 0 2ch;font-weight:600}.m:hover{background:var(--up)}dialog>.shut{margin-top:14px;width:100%;justify-content:center;position:sticky;bottom:0;background:var(--bg);box-shadow:0 14px var(--bg),0 -8px var(--bg)}.who .pick{flex:0 1 auto}.who .mdl{font-size:14px}.who select{width:auto;min-height:44px;padding-block:0;border:1.5px solid var(--line);font-size:14px}.who>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* How full the conversation is: a bar with a notch where it is compacted. */
+/* Admin stands on the line of the model, so with it that is one line on a phone too. */
+.admin{flex:none;margin-left:auto}.admin[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.adm{color:var(--hott);font-weight:650}.who.one{flex-wrap:nowrap}.who.one .fill{flex:0 1 250px}
+@media(max-width:700px){.who.one{gap:6px}.who.one .wide{display:none}.who.one .b{padding:0 8px;font-size:13px}.who.one .fill{flex:1 1 68px;padding:4px 8px;gap:6px;font-size:13px}.who.one .fill .mt{flex:1 1 14px}.who.one>.dim{flex:none;font-size:12px}}
+.turnon{margin:0 var(--edge) 10px;padding:12px 14px;border:1.5px solid var(--ink);max-height:60vh;overflow-y:auto;flex:none}.turnon p{margin-top:8px}.it .turnon{margin:10px 0 0;flex:1 0 100%}.it>:is(.repo,details){flex:1 0 100%}.turnon [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.heeds{border-left:3px solid var(--hott);padding-left:10px}
+#adm{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;padding:6px var(--edge);border-bottom:1px solid var(--line);font-size:13px}#adm>div{flex:1 1 14ch}#side.thin #adm{justify-content:center;padding:6px 0;font-size:12px}#side.thin #adm>div{flex:none}#side.thin #adm :is(span,.b){display:none}
+.ran{list-style:none;margin:0;padding:0;font-size:13px;overflow-wrap:anywhere;max-height:50vh;overflow-y:auto}.ran li{padding:6px 0;border-top:1px solid var(--line)}.ran div{white-space:pre-wrap}
 .who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
 .mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
 .c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
@@ -216,7 +222,7 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 .it{border-top:1.5px solid var(--line);padding:14px 0 0;display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
 .aims{list-style:none;padding:0;margin:10px 0 14px}.aims li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0}.aims li>div:first-child{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}.num{text-align:right;font-variant-numeric:tabular-nums}.step details>.aims{margin-top:0}.step details>p+div{margin-top:12px!important}@media(max-width:700px){.aims li:has(.num){display:block}.num{text-align:left;margin-top:4px}}
 /* A step that is still to do: it gets the whole width, under what it belongs to. */
-.step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops,.it .ops.low{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
+.step{flex:1 0 100%;background:var(--side);border-left:3px solid var(--line);padding:12px 14px;font-size:14px}.it .step .ops,.it .ops.low,.it .turnon .ops{margin-top:10px}.it .step input{flex:1 1 220px;margin:0;width:auto}.step .b{min-height:48px;background:var(--bg)}.step .b.main{background:var(--ink)}.step .code{display:block;font-size:22px;letter-spacing:.08em;margin-top:6px}.it input,.add select,.add .sm{margin-top:8px}.it .ops{margin:0}.it:has(>div>input){align-items:flex-end}.it:has(>div>input)>.b{min-height:48px}.it.add{display:block}.add .ops{margin-top:12px}.it>div:first-child{flex:1 1 220px;overflow-wrap:anywhere}
 /* Measurements: a name, how large a share, and the number. */
 .tm{display:grid;grid-template-columns:16ch 11ch 8ch 1fr;gap:0 1ch;font-size:13px}@media(max-width:700px){.tm .more{grid-column:2/-1}}.tm.two{grid-template-columns:16ch 1fr}.tm>:first-child{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm.bad>*{color:var(--hott)}
 .diag .in>div>h2{margin-bottom:4px}.diag>div>h2{margin-bottom:4px}.diag summary{padding:8px 0}.diag summary .sm{flex:none}.diag .ops{margin-top:0}.one{border-top:1.5px solid var(--line);padding-top:14px}
@@ -272,9 +278,9 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 @media(max-width:700px){main{container:page/size;overflow-y:auto}
 #head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
 body:not(.desk) #head:has(>.uses){min-height:118px}body:not(.desk) #head>.uses{position:sticky;bottom:0}
-main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>#fill{max-height:none}
+main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.turnon){min-height:44px;overflow-y:auto}main:has(>div>.turnon) #log{flex-shrink:50}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>:is(#fill,.turnon){max-height:none}
 #head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
-.who:has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
+.who:not(.one):has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who:not(.one)>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
 .cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
 @container page (max-width:350px){.who>.fill .mt{display:none}}
 @container page (max-height:700px){.who>.fill~span{display:none}}
@@ -302,7 +308,7 @@ function scheme(pick) {
 <div id="newer" role="status" hidden><span></span><button class="b">Reload</button></div>
 <section id="upd" aria-label="Update of Workmate" hidden><button aria-expanded="false" aria-controls="updin"></button><div id="updin" hidden><p></p><div id="updwho"></div><div class="ops"></div></div></section>
 <div id="body">
-<nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="list"></div><div class="foot"><button class="b" id="up" hidden><i aria-hidden="true">↑</i><span></span></button><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
+<nav id="side" aria-label="Folders"><div class="head"><h2>Folders</h2><button class="i fold" id="folda" aria-controls="side"></button></div><div id="adm" role="status" hidden></div><div id="list"></div><div class="foot"><button class="b" id="up" hidden><i aria-hidden="true">↑</i><span></span></button><button class="b main" id="new" aria-label="New session"><i aria-hidden="true">+</i><span>New session</span></button><button class="b" id="set" aria-label="Settings"><i aria-hidden="true">⚙&#xFE0E;</i><span>Settings</span></button></div></nav>
 <nav id="sub" aria-label="Sessions and folders" hidden><div class="head loc"></div><div id="in"><div></div><section class="part" aria-label="Sessions"></section><section class="part dirs" aria-label="Folders"></section></div><button class="spine" id="spine" aria-controls="sub" aria-expanded="false" hidden></button></nav>
 <main id="main"></main>
 <section id="pre" aria-label="Preview" hidden></section>
@@ -667,7 +673,7 @@ const standing = s => { const g = s.state === 'idle' && !reportsWait(s) && group
 const agoOf = s => { const c = computer(s.computer), was = !c.online && howItWas(c); return was ? [was] : [!c.online && s.state === 'asking' && awayWord(c), ago(s.updated)] };
 // sessionRow is one session in a list, with some words about it.
 const sessionRow = (s, ...says) => el('button', {class: computer(s.computer).online ? 'row' : 'row gone', 'data-k': s.id, 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
-  el('b', {}, s.title), standing(s), el('small', {}, [...says, ...agoOf(s)].filter(Boolean).join(' · '), fullness(s)), leftOut(s), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
+  el('b', {}, s.title), standing(s), el('small', {}, [...says, ...agoOf(s)].filter(Boolean).join(' · '), adminOf(s) ? el('span', {class: 'adm'}, ' · admin') : '', fullness(s)), leftOut(s), el('div', {class: 'prs'}, ...prs(s).map(prRow)));
 function fold(key, open, cls, head, ...kids) {
   const d = el('details', {class: cls}, el('summary', {'data-k': 'fold/' + key, onclick: () => keep('fold/' + key, !d.open)}, ...head), ...kids);
   d.open = load('fold/' + key, open);
@@ -847,6 +853,7 @@ function drawList() {
     el('p', {}, `This device is "${me.name}". Link it once:`),
     el('p', {}, 'On a phone that is linked already: Settings, Link.'),
     el('p', {}, 'Is this the first one? Then run on the server: workmate-server approve'))) }
+  adminStrip();
   const rank = s => asking(s) ? 0 : 1;
   state.sessions.sort((a, b) => rank(a) - rank(b) || b.updated - a.updated);
   const all = rowsOf(folders()), open = view?.startsWith('g/') ? comings().filter(x => x.id === view.slice(2)).map(asRow)[0] : view?.startsWith('s/') && state.sessions.find(s => s.id === idIn(view)), had = document.activeElement?.closest('#side, #sub, #threads');
@@ -2714,7 +2721,7 @@ async function openSession(id, back, from) {
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
-  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, heard, tray, bar, ses.now, ses.gauge = gauge(id), el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
+  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, heard, tray, bar, ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, files.row, files.input, plus(files), input, button));
   grow(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -2816,7 +2823,9 @@ function drawHead() {
   // The choice for the next message; a list that is open stays as it is.
   if (!ses.who.contains(document.activeElement)) ses.who.fill(mayGoOn(c, s), ses.who.touched ? ses.who.now() : s);
   const next = accounts(c).find(a => a.id === (ses.who.now().account.startsWith('auto:') ? s.account : ses.who.now().account));
-  ses.known.replaceChildren((next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`).join(' · '));
+  const limits = (next?.limits || []).filter(l => period[l.name]).map(l => `${limitName(l.name)} ${Math.round(l.used)}%`);
+  ses.known.replaceChildren(...limits.length > 1 ? [el('span', {class: 'wide'}, limits.slice(0, -1).join(' · ') + ' · '), limits.at(-1)] : limits);
+  drawAdmin(s);
   const key = isOff(next) && runKey(next, true, ' model'); ses.start.hidden = !key; ses.start.replaceChildren(key || '');
   ses.gauge.fill(s); ses.showFit(); showNow(); drawUp(s);
   mend(h, [el('div', {class: 'head'}, back(), el('h2', {}, s.title), status(s),
@@ -2825,6 +2834,103 @@ function drawHead() {
     supervisorTabs(s), el('div', {class: 'seg'}, el('span', c.online ? {} : {class: 'off'}, (c.online ? '● ' : '○ ') + (s.apart ? nameOf(c) : c.name)), el('span', {}, whereOf(s)), el('span', {}, chosen(s) || 'no model'), memory(c)[s.id] ? el('span', {title: 'Memory in use, with all that the agent started'}, gb(memory(c)[s.id])) : null),
     whereabouts(s), el('div', {class: 'prs'}, ...prs(s).sort((a, b) => !!landSays(b) - !!landSays(a)).map(p => withStop(p, prLink(p))), ...aloneIn(s).map(p => withStop(p, el('span', {class: 'pr'}, el('span', {}, `${p.repo} #${p.number} ${landSays(p)}`))))), awayNote(c), bareNote(s), tasks(s), deskBar(s), unheard(s)]);
   drawDesk(); drawBelow(); showNow(); fill(); // what waits on the desktop is known only now
+}
+// ---- Administrator rights ----
+// A computer with Windows says how it is there: Computer.admin. A person switches it
+// for one session or for all, here or, once the helper is set up, from a phone.
+const ADMIN = [[0, 'Until I switch it off'], [60, '1 hour'], [240, '4 hours'], [480, '8 hours']];
+const lives = x => !!x && !x.off && (!x.until || x.until > Date.now());
+function adminOf(s) {
+  const a = computer(s.computer).admin, own = a?.sessions?.[s.id];
+  return !a || own?.off ? null : lives(own) ? own : lives(a.all) ? a.all : null;
+}
+const clockOf = at => new Date(at).toLocaleString([], {...(new Date(at).toDateString() === new Date().toDateString() ? {} : {weekday: 'short'}), hour: '2-digit', minute: '2-digit'});
+const untilOf = x => x.until ? 'until ' + clockOf(x.until) : 'until somebody switches it off';
+const hereIs = c => APP && c.id === me.id;
+const tellAdmin = (c, q) => call('POST', hereIs(c) ? '/app/admin' : `/api/computers/${c.id}/admin`, q);
+let turnon = null; // what a person is switching on: a computer, a session or nothing for all, for how long, and whether that is on its way
+const redoAdmin = () => { if (ses) drawAdmin(rowOf(ses.id)); if (view === 'settings') redraw() };
+const isTurning = (c, id) => turnon?.c === c.id && turnon.id === id;
+function pressAdmin(c, id, on) {
+  return e => {
+    if (on) { turnon = null; return attempt(() => tellAdmin(c, {do: 'off', session: id}), e.currentTarget) }
+    turnon = isTurning(c, id) ? null : {c: c.id, id, minutes: 0};
+    redoAdmin();
+  };
+}
+// turnOnCard asks for how long, and says what it means.
+function turnOnCard(c, s) {
+  const id = s?.id || '', a = c.admin;
+  if (!a || !isTurning(c, id)) return '';
+  if (turnon.sent && !a.busy && (s ? adminOf(s) : lives(a.all))) { turnon = null; return '' }
+  const shut = el('button', {class: 'b', 'data-k': 'shut', onclick: () => { turnon = null; redoAdmin() }}, 'Close');
+  const no = a.never || !hereIs(c) && (!me.mayApprove ? `Switch it on from a phone, or in the Workmate window on ${c.name}. A computer with agents cannot do it from here.` : !a.ready && !a.busy && `Windows asks once for permission, and that is only possible on ${c.name} itself. Switch Admin on there once, in the Workmate window. After that it also works from here.`);
+  if (no) return el('div', {class: 'turnon', role: 'group', 'aria-label': 'Admin'}, el('b', {}, a.never ? 'Admin cannot be on here' : me.mayApprove ? 'The first time is at the computer' : 'Not from this computer'), el('p', {class: 'sm'}, a.never ? a.never[0].toUpperCase() + a.never.slice(1) + '.' : no), el('div', {class: 'ops'}, shut));
+  const busy = !!(a.busy || turnon.sent && !a.problem && !turnon.wrong), wrong = !busy && turnon.sent && (turnon.wrong || a.problem), card = turnon;
+  return el('div', {class: 'turnon', role: 'group', 'aria-label': 'Admin'}, el('b', {}, s ? 'Admin for this session?' : `Admin for all sessions on ${c.name}?`),
+    el('p', {class: 'sm'}, (s ? 'It' : 'Every session there, also a new one,') + ' can then change and delete everything on this computer, without a question.'),
+    !s || s.place === 'sandbox' ? el('p', {class: 'sm heeds'}, (s ? 'This session works in the sandbox. ' : 'Also those in the sandbox. ') + 'A command as administrator runs outside it, so the sandbox does not protect the computer then.') : '',
+    el('p', {class: 'sm'}, 'For how long?'), el('div', {class: 'ops', role: 'group', 'aria-label': 'For how long'}, ...ADMIN.map(([m, name]) => el('button', {class: 'b', 'data-k': 'm' + m, 'aria-pressed': String(card.minutes === m), disabled: busy, onclick: () => { card.minutes = m; redoAdmin() }}, name))),
+    wrong ? el('p', {class: 'bad sm', role: 'alert'}, 'It is not on: ' + wrong.replace(/\.?$/, '.')) : '',
+    busy ? el('p', {class: 'spin sm', role: 'status'}, a.ready ? 'It is being switched on' : 'Choose Yes in the window of Windows') : a.ready ? '' : el('p', {class: 'dim sm'}, 'This is the first time, so Windows asks once for permission.'),
+    el('div', {class: 'ops'}, busy ? '' : el('button', {class: 'b main', 'data-k': 'on', onclick: async () => {
+      card.sent = true; card.wrong = ''; a.problem = ''; redoAdmin();
+      try { await tellAdmin(c, {do: 'on', session: id, minutes: card.minutes}) } catch (e) { card.wrong = e.message; redoAdmin() }
+    }}, wrong ? 'Try again' : 'Switch on'), busy ? shut : el('button', {class: 'b', 'data-k': 'shut', onclick: () => { turnon = null; redoAdmin() }}, 'Cancel')));
+}
+function drawAdmin(s) {
+  if (!ses?.admin || !s) return;
+  const c = computer(s.computer), a = c.online && !ses.of && c.admin, on = a && adminOf(s), b = ses.admin;
+  b.hidden = !a; ses.line.classList.toggle('one', !!a);
+  if (a) {
+    b.setAttribute('aria-pressed', String(!!on)); b.setAttribute('aria-expanded', String(isTurning(c, s.id)));
+    b.setAttribute('aria-label', on ? `Admin is on ${untilOf(on)}. Switch it off` : 'Admin is off. Switch it on');
+    b.title = on ? `On ${untilOf(on)}` + (on === a.all ? ', for all sessions' : '') : 'Commands with administrator rights';
+    b.replaceChildren(...on ? ['Admin ✓', on.until ? el('span', {class: 'wide'}, '\u00a0' + untilOf(on)) : ''] : ['Admin']);
+    b.onclick = pressAdmin(c, s.id, on);
+  }
+  // Drawn again only if something in it changed, so that the focus stays.
+  const had = ses.turnon.contains(document.activeElement) && document.activeElement.dataset.k, card = a ? turnOnCard(c, s) : '', now = card ? card.outerHTML : '';
+  if (ses.turnon.was !== now) { ses.turnon.was = now; ses.turnon.replaceChildren(card); if (had) ses.turnon.querySelector(`[data-k="${had}"]`)?.focus() }
+}
+// adminStrip says on every page with the folders where it is on for all.
+function adminStrip() {
+  const list = state.computers.filter(c => c.online && lives(c.admin?.all)), box = $('adm');
+  box.hidden = !list.length;
+  swap(box, list.flatMap(c => [el('div', {'data-k': c.id, title: `Admin is on for all on ${c.name} ${untilOf(c.admin.all)}`}, el('b', {class: 'bad'}, 'Admin'), el('span', {}, el('b', {class: 'bad'}, ' is on for all'), ` ${lone() ? '' : 'on ' + c.name + ' '}${untilOf(c.admin.all)}`)), el('button', {class: 'b', 'data-k': 'off/' + c.id, 'aria-label': 'Admin off everywhere on ' + c.name, onclick: e => attempt(() => tellAdmin(c, {do: 'none'}), e.currentTarget)}, 'All off')]));
+}
+let ranList = null; // the log, once a person asked for it
+const ranLine = x => el('li', {}, el('span', {class: 'dim'}, `${new Date(x.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})} · ${x.what}`), x.text ? el('div', {}, x.text) : '', x.bad ? el('div', {class: 'bad'}, x.bad) : '');
+function ranCard() {
+  const name = id => id ? state.sessions.find(s => s.id === id)?.title || 'a session that is gone' : 'all sessions';
+  const d = el('details', {ontoggle: async () => {
+    if (!d.open) return unfolded.delete('ran');
+    if (unfolded.has('ran')) return;
+    unfolded.add('ran'); ranList = null;
+    try { ranList = await call('GET', '/app/admin/log') } catch (e) { ranList = {wrong: e.message} }
+    redraw();
+  }}, el('summary', {}, el('b', {}, 'What ran as administrator')));
+  const said = {on: 'switched on', off: 'switched off', none: 'all switched off', drop: 'put away or deleted'};
+  const all = ranList && !ranList.wrong ? [...(ranList.ran || []).map(x => ({at: Date.parse(x.at), what: name(x.session), text: x.command, bad: x.running ? 'It has not ended, or was cut off.' : x.problem})),
+    ...(ranList.switched || []).map(x => ({at: x.at, what: `${name(x.session)}: ${said[x.do] || x.do}${x.by ? ' by ' + x.by : ''}${x.minutes ? `, for ${x.minutes / 60} hour${x.minutes > 60 ? 's' : ''}` : ''}`}))].sort((a, b) => b.at - a.at) : [];
+  d.append(!ranList ? el('p', {class: 'spin sm'}, 'Loading…') : ranList.wrong ? el('p', {class: 'bad sm'}, ranList.wrong) : all.length ? el('ul', {class: 'ran'}, ...all.map(ranLine)) : el('p', {class: 'dim sm'}, 'Nothing yet. Every command with administrator rights shows here, and who switched Admin on or off.'));
+  d.open = unfolded.has('ran');
+  return d;
+}
+// adminCard is Admin in Settings, for this computer or another one.
+function adminCard(c) {
+  const a = c.online && c.admin;
+  if (!a) return '';
+  const all = lives(a.all) && a.all, here = hereIs(c), own = Object.keys(a.sessions || {}).map(rowOf).filter(Boolean);
+  return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Admin for all sessions'),
+      el('div', {class: 'dim sm'}, all ? `On ${untilOf(all)}. Every session on this computer can run commands with administrator rights, also a new one.` : a.never ? a.never[0].toUpperCase() + a.never.slice(1) + '.' : 'Off. In a session you switch it on for that one, in the bar above the message box. Commands then run with administrator rights, without the prompt of Windows.'),
+      here && a.ready ? el('div', {class: 'dim sm'}, 'The helper is set up. It only runs while Admin is on somewhere.') : ''),
+    el('div', {class: 'ops'}, el('button', {class: 'b', 'aria-pressed': String(!!all), 'aria-label': 'Admin for all sessions on ' + c.name, disabled: !!a.never && !all, onclick: pressAdmin(c, '', all)}, all ? 'On' : 'Off')),
+    turnOnCard(c),
+    ...own.map(s => el('div', {class: 'repo'}, el('div', {}, el('b', {}, s.title), el('div', {class: 'dim sm'}, adminOf(s) ? 'On ' + untilOf(adminOf(s)) : 'Off, while it is on for all')),
+      adminOf(s) ? el('button', {class: 'b', 'aria-label': 'Admin off for ' + s.title, onclick: pressAdmin(c, s.id, true)}, 'Switch off') : '')),
+    here && a.ready ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: e => confirm('Take the helper for Admin off this computer?\n\nAdmin goes off for all sessions, and the log goes too. Windows asks for permission. The next time that you switch Admin on, it asks again.') && act('/app/admin/remove')(e)}, 'Remove the helper')) : '',
+    here ? ranCard() : '');
 }
 // bareNote says why a session without a folder cannot go on, and what to do.
 function bareNote(s) {
@@ -2945,7 +3051,7 @@ function gauge(id) {
     const busy = atWork(s) || s.compacting, can = kind && computer(s.computer).online && !busy;
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-label', s.compacting ? 'Context: compacting' : `Context: ${K(c.used)}${c.size ? ' of ' + K(c.size) : ''}`);
-    button.replaceChildren(...(s.compacting ? [el('span', {class: 'spin'}, 'compacting…')] : c.size ? [bar(r), `${K(c.used)} of ${K(c.size)}`] : [`${K(c.used)} used, size unknown`]));
+    button.replaceChildren(...(s.compacting ? [el('span', {class: 'spin'}, 'compacting…')] : c.size ? [bar(r), el('span', {}, K(c.used), el('span', {class: 'wide'}, ` of ${K(c.size)}`))] : [`${K(c.used)} used, size unknown`]));
     warn.hidden = open || !manual || !near || busy;
     if (!warn.hidden) warn.replaceChildren(el('b', {}, `Room for ${K(Math.max(0, limit - c.used))} more.`), el('p', {}, codex ? 'After that Codex compacts by itself.' : 'After that the conversation stops until you compact it.'),
       el('div', {class: 'ops'}, el('button', {class: 'b main', disabled: !can, onclick: now()}, 'Compact now'), el('button', {class: 'b', disabled: !kind, onclick: () => set({manual: false})}, 'Set to automatic')));
@@ -5387,6 +5493,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       apartSwitch(),
       deskSwitch(),
       throughSwitch(),
+      adminCard(computer(me.id)),
       ...vaultPart(),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       alone() ? el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Where your work is kept'), el('div', {class: 'dim sm'}, 'On this computer. There is no copy anywhere else.'), el('div', {class: 'dim sm path'}, app.data)), app.again ? el('button', {class: 'b', onclick: () => introduce({naming: true})}, 'Use my server instead') : '')
@@ -5400,6 +5507,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
   for (const c of state.computers) if (!APP || c.id !== me.id) {
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f), false, c)));
+    if (c.online && c.admin) pg.append(el('h1', {}, 'Administrator rights on ' + c.name), adminCard(c));
     if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')));
   }
   pg.append(...sharedFiles());

@@ -21,10 +21,12 @@ var Keys = release.Trusted
 // System is this one, as the list of a release calls it.
 const System = runtime.GOOS + "/" + runtime.GOARCH
 
-// What the list of a release calls the two programs that an offer has.
+// What the list of a release calls the two programs that an offer has, and the helper for
+// Admin on Windows.
 const (
 	ForApp    = "app"
 	ForUpdate = "update"
+	ForAdmin  = "admin"
 )
 
 // Releases is the folder for them in the settings.

@@ -690,6 +690,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 	a.works.inOrder(c.Session, func() {
 		defer a.works.leaves(c.Session, false)
 		a.endDesk(c.Session, "", closedNow)
+		a.SetAdmin(wire.AdminWord{Session: c.Session, Do: wire.AdminDrop}, "", false)
 		a.opt.Agent.Stop(c.Session)
 		a.sweepAdded()
 		w := a.works.get(c.Session)
@@ -885,6 +886,7 @@ func (a *App) notice(session string, ev wire.Event) {
 	case wire.Done, wire.Stopped:
 		if ev.Cut == wire.CutUpdate { // that turn goes on
 			a.deskTurn(session, false)
+			a.admins.stop(session)
 			return
 		}
 		w.mu.Lock()
@@ -894,6 +896,7 @@ func (a *App) notice(session string, ev wire.Event) {
 		}
 		w.mu.Unlock()
 		a.deskTurn(session, false)
+		a.admins.stop(session)
 		select {
 		case w.wake <- struct{}{}:
 		default:

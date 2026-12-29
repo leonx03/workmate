@@ -81,6 +81,7 @@ type Options struct {
 	GitHub  *github.Client              // empty means: with the sign-in on this computer
 	Memory  func() (memory.Room, error) // of this computer, for tests
 	Desk    Desk                        // the same
+	Admin   Admin                       // the same
 	Ask     bool                        // this program can ask a person where the work has to be; without it a new computer uses a server
 	Close   func()                      // ends the program as a person does, so that it can be replaced
 	Holder  func() []byte               // the program that holds agents, packed; nothing if this build has none
@@ -143,6 +144,7 @@ type App struct {
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
+	admins   admins
 }
 
 // States of the connection.
@@ -171,6 +173,9 @@ func Open(opt Options) (*App, error) {
 	}
 	if opt.Desk == nil {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
+	}
+	if opt.Admin == nil {
+		opt.Admin = realAdmin{}
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
 	a.update.open()
@@ -263,6 +268,10 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	if err := a.comes.open(filepath.Join(opt.Dir, "arrivals.json")); err != nil {
+		a.outbox.file.Close()
+		return nil, err
+	}
+	if err := a.admins.open(filepath.Join(opt.Dir, "admin.json")); err != nil {
 		a.outbox.file.Close()
 		return nil, err
 	}
@@ -444,6 +453,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.getRepos(ctx) })
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
+	wg.Go(func() { a.watchAdmin(ctx) })
 	if wire.KeyChangesOpen() && a.hasKeeper() {
 		wg.Go(func() { a.watchKeys(ctx) })
 	}
@@ -469,8 +479,10 @@ func (a *App) Run(ctx context.Context) {
 	a.Quit()
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
+	a.closeAdmin()
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
+	a.closeAdmin()
 	wg.Wait()
 	a.endClones()
 	a.dropVPN()
@@ -543,6 +555,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets = true
+	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
@@ -579,6 +592,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	go a.sendCuts(life)
 	go a.tellMissing(life, true)
 	a.deskBack()
+	if a.opt.Admin.Here() {
+		a.tellAdmin() // it can have changed while it connected
+	}
 
 	go func() {
 		for ctx.Err() == nil {
@@ -657,6 +673,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.ID != "" {
 			a.confirm(c.Session, wire.UseDesk+":"+c.ID, false)
 		}
+		return
+	}
+	if c.Type == wire.UseAdmin {
+		rest := a.takeAdmin(wire.AdminWord{Session: c.Session, Do: c.Text, Minutes: c.Minutes}, c.By, false)
+		go func() {
+			if err := rest(); err != nil {
+				a.adminFailed(err)
+			}
+		}()
 		return
 	}
 	if c.Type == wire.Serve {

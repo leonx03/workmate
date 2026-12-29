@@ -156,6 +156,7 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 			}
 			s.pushEvents(x.ID, evs)
 			s.lost(me, x, "One of its sessions was put away before it heard how that ended.")
+			s.adminDrop(s.linkOf(x.Computer), x.ID)
 		}
 		return wire.SupervisorAnswer{Text: "Archived. The user can take it back."}, nil
 	}
