@@ -669,12 +669,15 @@ function settle(v) {
 // it is from before that. What is there under the old name since then is another folder.
 const renames = (id, at = 0) => (state.moves || []).filter(m => !m.held && (!id || m.computer === id) && m.at >= at).sort((a, b) => a.at - b.at);
 const shifted = (m, path) => holds(m.from, path) ? m.to + path.slice(m.from.length) : path;
-const nameNow = (name, at) => renames('', at).reduce((n, m) => n === m.name || n.startsWith(m.name + '/') ? m.as + n.slice(m.name.length) : n, name);
+const isNamed = (m, name) => name === m.name || name.startsWith(m.name + '/'), renamed = (list, name) => list.reduce((n, m) => isNamed(m, n) ? m.as + n.slice(m.name.length) : n, name);
+// Without a time it goes by the last folder that had this name, and what happened with that one after it.
+const fromLast = (list, is) => { const i = list.findLastIndex(is); return i < 0 ? [] : list.slice(i) };
+const nameNow = (name, at) => at ? renamed(renames('', at), name) : renamed(fromLast(renames(), m => isNamed(m, name)), name);
 const seeking = new Set;
 // pathNow is where the folder of an address is now. A folder that is at the old place itself keeps its
 // address. If nobody looked on that disk yet, that happens first.
 function pathNow(id, path) {
-  const list = path ? renames(id) : [], m = list.find(m => holds(m.from, path)), now = m ? list.reduce((p, m) => shifted(m, p), path) : path;
+  const list = path ? fromLast(renames(id), m => holds(m.from, path)) : [], m = list[0], now = list.reduce((p, m) => shifted(m, p), path);
   if (plain(now) === plain(path)) return now;
   const all = folders(), up = aroundOf(m.from), c = computer(id), key = spot(c, up);
   if (nodeAt(all, id, path) || nodeAt(all, id, m.from)) return path;
@@ -692,16 +695,23 @@ function noteNow(v) {
 // follow brings along what this page and this device keep by path, once for each folder. It is
 // called before the page is drawn. The texts are shared by all pages of this device.
 let followed = null;
+const joinDraft = (k, to) => { const text = [load(to, ''), load(k, '')].filter(Boolean).join('\n\n'); if (text) keep(to, text); localStorage.removeItem(k) };
 function follow() {
   const all = renames(), done = load('moved', []), first = !followed, late = all.filter(m => !followed?.has(m.id)); followed = new Set(all.map(m => m.id));
   const place = (m, k, from) => { const x = whereIn(k.slice(from)), to = x.id === m.computer && x.path ? shifted(m, x.path) : ''; return to && to !== x.path ? k.slice(0, from) + spotAt('c', x.id, to) : '' };
-  for (const m of all.filter(m => !done.includes(m.id))) for (const k of Object.keys(localStorage)) {
-    const to = k.startsWith('draft/c/') && place(m, k, 6); if (!to) continue;
-    keep(to, [load(to, ''), load(k, '')].filter(Boolean).join('\n\n')); localStorage.removeItem(k);
-  }
-  if (all.some(m => !done.includes(m.id))) keep('moved', all.map(m => m.id));
+  const moved = (list, x) => x?.c ? {...x, ...Object.fromEntries(['f', 'toIn'].filter(k => x[k]).map(k => [k, list.filter(m => m.computer === x.c).reduce((p, m) => shifted(m, p), x[k])]))} : x;
+  const todo = all.filter(m => !done.includes(m.id)), was = load('meant', null); if (todo.length && was) keep('meant', moved(todo, was));
+  for (const m of todo) for (const k of Object.keys(localStorage)) { const to = k.startsWith('draft/c/') && place(m, k, 6); if (to) joinDraft(k, to) }
+  if (todo.length) keep('moved', all.map(m => m.id));
   if (first || !late.length) return;
-  if (fresh.share) fresh.share = whereNow(fresh.share);
+  // What is open goes along with what happened now, whatever had that name before.
+  const over = location.hash.split('?')[1], put = v => history.replaceState({...history.state, ...isForm(v) && {fresh}}, '', '#' + v + (over ? '?' + over : '')), old = JSON.stringify(fresh), x = whereIn(view), kind = (view || '').split('/')[0];
+  const mine = late.filter(m => m.computer === x.id), path = /^(l|new|c|f|rn|pb)$/.test(kind) && x.path ? mine.reduce((p, m) => shifted(m, p), x.path) : x.path;
+  fresh = {...moved(late, fresh), ...fresh.share && {share: moved(late, fresh.share)}};
+  if (path !== x.path) { const v = spotAt(/^(rn|pb)$/.test(kind) ? 'f' : kind, x.id, path); if (isForm(v)) view = v; put(v) }
+  if (isForm(view) && (path !== x.path || old !== JSON.stringify(fresh))) { hold(); if (aim) aim.why = null } // so it is drawn again
+  const note = noting?.at === view && noting.goes(late); if (note) { view = noting.at = note; put(note) }
+  if (SUBS.test(at)) { const x = whereIn(at); at = spotAt('l', x.id, late.filter(m => m.computer === x.id).reduce((p, m) => shifted(m, p), x.path)); keep('at', at) }
   for (const m of late) {
     for (const [k, l] of [...bags]) { const to = k.startsWith('c/') && place(m, k, 0); if (to) { bags.delete(k); bags.set(to, l) } }
     for (const [k, d] of [...disk]) {
@@ -3571,7 +3581,7 @@ const hold = () => { const s = history.state; if (isForm(view) && JSON.stringify
 // older step in the history has that too. A form that is opened anew only takes it if that was without a
 // folder. So what was meant for that never goes to a folder by itself.
 const whereNow = x => x?.c ? {...x, ...x.f && {f: pathNow(x.c, x.f)}, ...x.toIn && {toIn: pathNow(x.c, x.toIn)}} : x;
-const meant = () => (load('draft/new', '') || bags.get('new')?.length) && whereNow(load('meant', null)) || {};
+const meant = () => (load('draft/new', '') || bags.get('new')?.length) && load('meant', null) || {};
 const freshIn = v => { const x = {...whereNow(history.state?.fresh)}, m = x.c && v.startsWith('new') ? meant() : {}; return m.c && (m.c !== x.c || m.f !== x.f) ? {...x, ...m, to: undefined, toIn: undefined} : x };
 // cannot says why nothing can begin in a folder now, or nothing: its computer is not
 // reachable, or it is not linked any more, or not on the disk. The page then stays
@@ -4193,12 +4203,13 @@ function openNotes() {
     ...names.flatMap(f => { const mine = list.filter(n => n.folder === f); return mine.length ? [el('h1', {}, f || 'Every folder'), el('div', {class: 'notes'}, ...Object.keys(KINDS).flatMap(k => mine.filter(n => n.kind === k)).map(noteRow))] : [] }),
     list.length ? '' : el('p', {class: 'dim'}, 'Nothing yet. Agents start without anything from you.')));
 }
+let noting = null; // the note that is open: goes brings it along when its folder gets another name, with what is typed
 async function openNote(v) {
-  const [, kind, folder, name] = v.split('/').map(decodeURIComponent), fresh = kind === 'new', shown = view, up = notesUp;
+  noting = null; let [, kind, folder, name] = v.split('/').map(decodeURIComponent); const fresh = kind === 'new', shown = view, up = notesUp;
   const all = fresh ? {notes: [], versions: []} : await attempt(() => call('GET', '/api/notes'));
   if (view !== shown || !all) return;
   const same = n => n.kind === kind && n.folder === folder && (n.name || '') === name;
-  const old = all.notes.find(same), past = all.versions.filter(n => (same(n) || same({...n, folder: nameNow(n.folder, n.at)})) && !n.gone && n.n !== old?.n);
+  let old = all.notes.find(same); const past = all.versions.filter(n => (same(n) || same({...n, folder: nameNow(n.folder, n.at)})) && !n.gone && n.n !== old?.n);
   const from = old || past[0] || {kind: fresh ? 'instructions' : kind, folder: folder || '', name, text: ''};
   const select = (label, options, value) => { const s = el('select', {'aria-label': label, disabled: !fresh}, ...options.map(([v, n]) => el('option', {value: v}, n))); s.value = value; return s };
   const field = (label, placeholder, value) => { const i = el('input', {'aria-label': label, placeholder, autocapitalize: 'none', autocomplete: 'off'}); i.value = value || ''; return i };
@@ -4208,6 +4219,14 @@ async function openNote(v) {
   let files = from.files || [];
   const beside = el('div'), showFiles = () => beside.replaceChildren(...files.map(f => el('details', {}, el('summary', {}, el('b', {}, f.path)), el('pre', {class: 'in sm'}, f.text)))); showFiles();
   title.readOnly = !fresh;
+  noting = {at: v, goes: late => {
+    const here = folderNames(), now = renamed(late, folder || ''), its = n => n.kind === kind && (n.name || '') === name, went = !fresh && state.notes?.find(n => its(n) && n.folder === now);
+    const along = !fresh && now !== folder && !state.notes?.some(n => its(n) && n.folder === folder) && (went || !here.includes(folder));
+    for (const o of where.options) { const to = renamed(late, o.value); if (to !== o.value && (along && o.value === folder || !here.includes(o.value))) { const on = o.selected; o.value = to; o.textContent = forWhom(to); if (on) where.value = to } }
+    if (!along) return '';
+    if (old && went && went.at === old.at) old = {...old, n: went.n}; // the same text, with a number of its own there
+    folder = now; return noteKey({kind, folder, name});
+  }};
   const lab = (n, i) => el('label', {}, el('span', {class: 'lb'}, n), i), named = [lab('Name', title), lab('When is this useful?', about)], models = lab('Only for', only), hint = el('div', {class: 'dim sm'});
   what.onchange = () => {
     named.forEach(x => x.hidden = what.value === 'instructions'); models.hidden = what.value !== 'skill';
@@ -5666,7 +5685,7 @@ const sizeOf = n => n < 1000 ? n + ' bytes' : n < 1e6 ? Math.round(n / 1000) + '
 // ---- Pages that a session made ----
 const isPage = f => /\.html?$/i.test(f.name), fileIn = (folder, name) => (state.files || []).find(f => f.folder === folder && f.name.toLowerCase() === name.toLowerCase());
 // fileAt finds it too after its folder got another name. A card knows when that was, and which file.
-const fileAt = (folder, name, at, id) => id && (state.files || []).find(f => f.id === id) || at && fileIn(nameNow(folder, at), name) || fileIn(folder, name) || fileIn(nameNow(folder), name);
+const fileAt = (folder, name, at, id) => id && (state.files || []).find(f => f.id === id) || (at ? fileIn(nameNow(folder, at), name) : fileIn(folder, name) || fileIn(nameNow(folder), name));
 const fileOps = f => [isPage(f) ? el('button', {class: 'b', onclick: () => showPage(f)}, 'Open') : null,
   APP ? el('button', {class: 'b', onclick: e => attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {id: f.id, name: f.name})).path), e.currentTarget)}, 'Save')
     : el('a', {class: 'b', href: '/api/files/' + f.id, download: f.name}, 'Save')];
@@ -6200,6 +6219,7 @@ addEventListener('popstate', () => { returns = true; draw() });
 function draw() {
   if (drawFirst()) return;
   const [asked, over] = location.hash.slice(1).split('?'), v = settle(asked), changed = v !== view, was = ses, page = view;
+  if (v !== asked && /^c\/.*\//.test(asked) && /^c\//.test(v)) joinDraft('draft/' + asked, 'draft/' + v);
   if (v !== asked) history.replaceState(history.state, '', '#' + v + (over ? '?' + over : '')); // an older address, without the computer
   // On a wide screen the second sidebar stands beside the page.
   // A session that was open on a phone gives way, as the address does.

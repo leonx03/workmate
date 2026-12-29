@@ -1190,6 +1190,8 @@ const gotName = (d, from, to, more) => {
   const up = from.replace(/\\[^\\]+$/, ''); d.inIt[up] = d.inIt[up].map(n => up + '\\' + n === from ? to.split('\\').at(-1) : n);
   d.state.moves = [...d.state.moves || [], {id: 'v1', computer: 'c1', from, to, name: name(from), as: name(to), at: NOW - 5 * MIN, along: {}, ...more}];
 };
+// getsName is that while a page is open.
+const getsName = async (p, from, to, more = () => {}) => { const d = clone(full); d.state = await p.evaluate(() => state); gotName(d, from, to, {at: NOW}); more(d.state); await p.evaluate(s => { window.stateNow = s; on.state(s) }, d.state); await calm(p) };
 const isNamed = (more, entry) => d => { gotName(d, shop, front, more); d.app.renamed = [{id: 'v1', path: front, name: 'webshop', at: NOW - 5 * MIN, ...entry}] };
 const underWay = (moving, more, ...also) => d => { d.app.moving = {from: shop, to: front, there: false, stays: false, why: '', ...moving}; d.state.moves = [{id: 'v1', computer: 'c1', from: shop, to: front, name: 'work/clients/webshop', as: 'work/clients/shop-front', at: NOW, held: true, along: {}, ...more}]; for (const f of also) f(d) };
 const looksLike = (look, does) => d => { d.move = {look, does} };
@@ -1292,6 +1294,23 @@ const renaming = {
   'rename-old-address': {at: at(shop), data: isNamed(), act: async p => { await p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(front)); await reads(['Settings of shop-front'])(p) }},
   'rename-old-place-taken': {at: at(shop), data: d => { isNamed()(d); d.inIt[root + '\\clients'].push('webshop') }, act: async p => { await p.waitForFunction(() => disk.size > 0); await calm(p); if (await p.evaluate(() => whereIn(view).path) !== shop) throw new Error('the new folder there cannot be opened') }},
   'rename-old-card': {at: 's/s2', talk: [['user', {text: 'Show the prices'}], ['shared', {id: 'f0', text: 'prices.html', folder: 'work/clients/webshop', at: NOW - 60 * MIN}], ['text', {text: 'Here they are.'}], ['done', {ms: 4000}]], data: d => { isNamed()(d); d.state.files = [{id: 'f1', name: 'prices.html', folder: 'work/clients/shop-front', size: 81234, at: NOW - 60 * MIN, by: 'desktop', session: 's2'}] }, act: async p => { await p.locator('#log .file').getByRole('button', {name: 'Open'}).waitFor() }},
+  // The file of an old card was deleted, and a new folder with the old name has another one with that name.
+  'rename-old-card-other': {at: 's/s2', talk: [['user', {text: 'Show the prices'}], ['shared', {id: 'f0', text: 'prices.html', folder: 'work/clients/webshop', at: NOW - 60 * MIN}], ['text', {text: 'Here they are.'}], ['done', {ms: 4000}]], data: d => { isNamed()(d); d.state.files = [{id: 'f9', name: 'prices.html', folder: 'work/clients/webshop', size: 5, at: NOW, by: 'desktop', session: 's2'}] }, act: p => p.locator('#log .file').getByText('This file was deleted.').waitFor()},
+  // The name was used twice: the old address is that of the last folder that had it.
+  'rename-twice-used': {at: at(shop), data: d => { gotName(d, shop, front, {id: 'v0', to: bare('first'), as: 'work/clients/first', at: NOW - 60 * MIN}); d.state.moves.push({...d.state.moves[0], id: 'v1', to: front, as: 'work/clients/shop-front', at: NOW - 5 * MIN}) }, act: p => p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(front))},
+  // A note is open with a text that was not saved, and its folder gets another name.
+  'rename-note': {at: 'note/instructions/' + encodeURIComponent('work/clients/webshop') + '/', data: d => { d.state.notes = [{n: 7, kind: 'instructions', folder: 'work/clients/webshop', name: '', about: '', text: 'Old words.', by: 'phone', at: NOW}] }, act: async p => {
+    const text = p.getByRole('textbox', {name: 'Text', exact: true}); await text.fill('New words.');
+    await getsName(p, shop, front, s => { s.notes = [{n: 12, kind: 'instructions', folder: 'work/clients/shop-front', name: '', about: '', by: 'phone', at: NOW}] });
+    if (await text.inputValue() !== 'New words.') throw new Error('the text is lost'); await p.waitForFunction(() => decodeURIComponent(location.hash) === '#note/instructions/work/clients/shop-front/');
+    const q = await posts(p, '/api/notes', () => p.getByRole('button', {name: 'Save', exact: true}).click()); if (q.folder !== 'work/clients/shop-front' || q.was !== 12 || q.text !== 'New words.') throw new Error('sent: ' + JSON.stringify(q));
+  }},
+  // The same for a new session, with the folder chosen in its list, while another folder has had that name before.
+  'rename-new-session': {at: 'new', data: d => { d.state.moves = [{id: 'v0', computer: 'c1', from: shop, to: notes, name: 'work/clients/webshop', as: 'work/private/notes', at: NOW - 60 * MIN, along: {}}] }, act: async p => {
+    const list = p.getByRole('combobox', {name: 'Folder', exact: true}), text = p.getByRole('textbox', {name: 'Message', exact: true}); await list.selectOption({label: await list.locator('option', {hasText: 'webshop'}).first().innerText()}); await text.fill('Show the prices of spring');
+    await getsName(p, shop, front); await p.waitForFunction(() => document.querySelector('select[aria-label=Folder]')?.selectedOptions[0].textContent.includes('shop-front'));
+    if (await text.inputValue() !== 'Show the prices of spring') throw new Error('the text is lost'); if (await p.evaluate(() => load('meant', {}).f) !== front) throw new Error('the text is meant for another folder');
+  }},
   // Somebody writes to a coordinator that did not begin yet, and the folder gets another name on its computer.
   'rename-draft': {at: addr('c', root + '\\school'), act: async p => {
     const box = p.getByLabel('Message', {exact: true}); await box.fill('Look at the lessons of spring'); const to = root + '\\lessons';
