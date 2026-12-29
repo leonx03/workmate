@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -119,14 +120,14 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 		turn(&w)
 		list := a.rules(w)
 		if err := may(list, w); err != nil {
-			return "", err
+			return "", agent.Refused{Why: err}
 		} else if strict(list, w) && !w.only {
 			return "", errAnew
 		}
 	}
 	if still != nil {
 		if err := still(first); err != nil {
-			return "", err
+			return "", agent.Refused{Why: err}
 		}
 	}
 	if a.held.anew(session, id) { // an answer was for the turn before
@@ -162,10 +163,11 @@ func (a *App) settle(session, id string) {
 	}
 }
 
-// refuse ends a message that no agent gets. A turn before it goes on.
+// refuse ends a message that no agent gets. A turn before it goes on, and so does what runs in
+// the background: with a Stopped the server would count that as gone.
 func (a *App) refuse(session, id, why string) {
 	end := wire.Event{Kind: wire.Stopped, Text: why, At: time.Now().UnixMilli()}
-	if slices.Contains(a.opt.Agent.Live(), session) {
+	if slices.Contains(append(a.opt.Agent.Live(), a.opt.Agent.AtWork()...), session) {
 		end.Kind = wire.Done
 	}
 	a.settle(session, id)

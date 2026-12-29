@@ -659,6 +659,15 @@ func (r *run) measure(t turn) {
 // notBegun says that a turn may not begin. Another agent would not help.
 type notBegun struct{ error }
 
+func (e notBegun) Unwrap() error { return e.error }
+
+// Refused is what Begin gives if only this message may not begin. The agent stays then, with
+// all that it still runs.
+type Refused struct{ Why error }
+
+func (e Refused) Error() string { return e.Why.Error() }
+func (e Refused) Unwrap() error { return e.Why }
+
 // has reports whether the agent has these notes.
 func (r *run) has(notes string) bool {
 	r.mu.Lock()
@@ -1178,6 +1187,18 @@ var ErrOther = errors.New("the other account is still busy with this session")
 func (h *Host) Has(session, account string) bool {
 	r := h.get(session)
 	return r != nil && r.account.ID == account
+}
+
+// Beside tells whether a session has an agent of another account, and whether that is at work,
+// so that Leave would not let it go.
+func (h *Host) Beside(session, account string) (is, busy bool) {
+	r := h.locked(session)
+	if r == nil {
+		return false, false
+	}
+	defer r.mu.Unlock()
+	rests := r.turns == 0 || r.turns == 1 && r.begun && r.now.own
+	return r.account.ID != account, r.held > 0 || !rests
 }
 
 // Leave ends the agent of a session, unless it is at work, and waits until it is

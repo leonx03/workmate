@@ -73,11 +73,29 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got a
 		delete(a.asks, ev.ID)
 		a.mu.Unlock()
 	}()
-	select {
-	case got, answered = <-q.done:
+	look := time.NewTicker(50 * time.Millisecond)
+	defer look.Stop()
+	for {
+		select {
+		case got, answered = <-q.done:
+			return got, answered
+		case <-ctx.Done():
+			return got, false
+		case <-look.C:
+		}
+		if !a.opt.Agent.Working(session) {
+			continue
+		}
+		// The agent of before began a turn by itself. The end of that closes this question too, so
+		// after it this is asked once more, unless there is an answer already.
+		a.mu.Lock()
+		delete(a.asks, ev.ID)
+		a.mu.Unlock()
+		select {
+		case got, answered = <-q.done:
+		default:
+		}
 		return got, answered
-	case <-ctx.Done():
-		return got, false
 	}
 }
 
