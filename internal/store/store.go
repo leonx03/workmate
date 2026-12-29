@@ -95,6 +95,11 @@ type session struct {
 
 	replies []*Reply            // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
+	whose   map[int64][]Writer  // by a message of Workmate: who gave the work that it goes on with
+	wrote   []Writer            // everybody who gave work here
+	ran     []Writer            // who began what may still run in the background
+	gaveOut map[string]*given   // by the session that got it, or by the wait for a merge
+	opens   map[string]bool     // the steps that start a session now
 	tells   map[replyKey]string // of a coordinator: how each of those ended, as its conversation says
 }
 
@@ -384,6 +389,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.onward[ev.Seq] = list
 			}
 		}
+		s.goesBack(ev)
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
 		}
@@ -547,6 +553,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.PRs = fitting(ev.PRs)
 	case wire.Landing:
 		if ev.Landing != nil {
+			s.asksToMerge(ev.Landing.ID)
 			s.land(*ev.Landing)
 		}
 	case wire.Turned:
@@ -1538,6 +1545,17 @@ func (s *Store) Onward(id string) map[int64][]int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return maps.Clone(ses.onward)
+}
+
+// Whose gives, for each message of Workmate itself, who gave the work that it goes on with.
+func (s *Store) Whose(id string) map[int64][]Writer {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return maps.Clone(ses.whose)
 }
 
 func (s *session) repliesNow() (list []Reply) {

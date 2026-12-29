@@ -21,16 +21,19 @@ type begun struct {
 	// turns are the messages with which it really began: its own first, and then those of the turns
 	// that it finishes too. A note of Workmate goes on with none, so it begins a turn of its own.
 	turns []int64
-	own   bool   // a person asked it, and no other session or Workmate
-	said  bool   // the agent did something since
-	did   bool   // the same, but not counting what it did before a cut
-	last  *begun // what was cut off before this one, to go back to if no agent gets this
-	sure  bool   // each step of it was kept before it happened
-	open  map[string]string
-	note  string // what the agent has to hear after an update; it did once it does something
-	halt  bool   // a person stopped it
-	desk  bool   // it used the desktop
-	told  []told // the answers to its questions; after an update only to those that stayed open
+	// whose is who gave the work that this is, or that it goes on with; ended is who began what the
+	// note says of what has ended. See whose.go.
+	whose, ended []Writer
+	own          bool   // a person asked it, and no other session or Workmate
+	said         bool   // the agent did something since
+	did          bool   // the same, but not counting what it did before a cut
+	last         *begun // what was cut off before this one, to go back to if no agent gets this
+	sure         bool   // each step of it was kept before it happened
+	open         map[string]string
+	note         string // what the agent has to hear after an update; it did once it does something
+	halt         bool   // a person stopped it
+	desk         bool   // it used the desktop
+	told         []told // the answers to its questions; after an update only to those that stayed open
 
 	// The rest is for a turn that ended on the usage limit of its account.
 	prior   []*begun      // turns that ended on it while this one waited behind them, the oldest first
@@ -65,12 +68,18 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	delete(s.halts, CommandID(msg))
 	if s.turns > 0 { // from an older app: which step belongs to which message is not known
 		s.now.sure = false
+		s.now.whose = both(s.now.whose, s.whoseIs(msg))
 		return
 	}
 	was := s.cut
 	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
 	if s.now.turns = s.onward[msg.Seq]; s.now.turns == nil {
 		s.now.turns = []int64{msg.Seq}
+	}
+	s.now.whose = s.whoseIs(msg)
+	if msg.Cut != "" && s.last != nil && s.onward[msg.Seq] == nil { // what it did since then can be what it goes on with
+		s.now.whose = both(s.now.whose, s.last.whose)
+		s.whose[msg.Seq] = s.now.whose
 	}
 	s.wait = nil
 	if was != nil && (was.limited || msg.Cut != "") {
@@ -88,7 +97,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 		s.now.idle = msg.By == wire.Self && (msg.Cut == wire.CutLimit || was.idle && !was.did)
 		if !was.did {
 			s.now.tells = was.tells
-			s.now.note = was.heard()
+			s.now.note, s.now.ended = was.heard(), was.ended
 		}
 	}
 	if msg.Kind == wire.User {
@@ -130,6 +139,7 @@ func (s *session) follow(ev wire.Event) {
 	if ev.Tool == wire.Self {
 		return
 	}
+	s.givesOut(ev)
 	b := s.now
 	if b == nil {
 		if s.alone == nil && s.last != nil && ev.Kind != wire.Result {
@@ -193,7 +203,7 @@ func (s *session) end(ev wire.Event) {
 			// before can still go on, once that is allowed again.
 			s.cut = s.now.last
 		}
-		s.now, s.behind = nil, false // with the agent went what it began
+		s.now, s.behind, s.ran = nil, false, nil // with the agent went what it began
 	} else if s.turns > 1 {
 		s.now.sure, s.now.halt = false, false
 	} else {
@@ -225,7 +235,7 @@ func (b *begun) tell(note string) *begun {
 	own := *b
 	own.said, own.did, own.tells, own.note = true, false, true, note
 	own.told, own.prior, own.held, own.halt, own.idle = nil, nil, false, false, false
-	own.turns = nil
+	own.turns, own.whose = nil, both(b.everyone(), b.ended)
 	return &own
 }
 
@@ -297,7 +307,8 @@ func (s *session) park(note string, asks []string) bool {
 	b.idle, b.prior = b.idle && !b.did, b.earlier()
 	b.told = slices.DeleteFunc(slices.Clone(b.told), func(x told) bool { return !slices.Contains(asks, x.id) })
 	b.note, b.did, b.last = note, false, nil
-	s.cut, s.wait, s.now, s.behind, s.sum.Parked = b, nil, nil, false, true
+	b.ended = both(b.ended, s.ran)
+	s.cut, s.wait, s.now, s.behind, s.ran, s.sum.Parked = b, nil, nil, false, nil, true
 	return true
 }
 

@@ -3349,7 +3349,25 @@ func TestAReportOnATurnThatWentOn(t *testing.T) {
 	}
 	red := func(q *quiet, id string) { q.replies(q.boss, id, "make it red") }
 	is := func(q *quiet, id string) { q.takes(id); q.speaks(id, "it is red") }
-	const left = "The user wrote in this session in the meantime"
+	note := func(q *quiet, id string) {
+		if evs, err := q.s.store.AfterUpdate(id, "This was ended for the update."); err != nil || len(evs) != 1 {
+			q.t.Fatal(evs, err)
+		}
+	}
+	noted := func(q *quiet, id, text string) { note(q, id); q.takes(id); q.speaks(id, text) }
+	serves := func(q *quiet, id string) {
+		q.happen(id, wire.Event{Kind: wire.Tool, ID: "serves", Tool: "Bash", Text: "npm run dev", Behind: true}, wire.Event{Kind: wire.Result, ID: "serves", OK: true, Behind: true})
+	}
+	answered := func(q *quiet, id string) { q.speaks(id, "the work is done"); typed(q, id); q.takes(id) }
+	another := func(q *quiet, id string) {
+		other := q.begin("", wire.Coordinator, "/w", "c")
+		if code, why := q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: other, Do: "send", To: id, Text: "SECRETWORK"}); code != http.StatusOK {
+			q.t.Fatal(code, why)
+		}
+		q.ends(other)
+		q.takes(id)
+	}
+	const left, theirs = "The user wrote in this session in the meantime", "Another session gave work here in the meantime"
 	for _, x := range []struct {
 		what  string
 		do    func(q *quiet, id string)
@@ -3508,6 +3526,66 @@ func TestAReportOnATurnThatWentOn(t *testing.T) {
 			q.takes(id)
 			q.speaks(id, "NOTED")
 		}, 2, []string{"in it: 1,", wroteThere + "make it red", "it is red", "After that it heard something from Workmate, and said:", "NOTED"}, []string{left}},
+		{"a note after what was typed there, and then a reply", func(q *quiet, id string) {
+			answered(q, id)
+			q.speaks(id, "SECRETANSWER")
+			noted(q, id, "SECRETGOESON")
+			red(q, id)
+			is(q, id)
+		}, 2, []string{left, "in it: 1,", wroteThere + "make it red", "it is red"}, []string{"SECRET", theirs}},
+		{"the same, with work of another coordinator", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			another(q, id)
+			q.speaks(id, "SECRETANSWER")
+			noted(q, id, "SECRETGOESON")
+			red(q, id)
+			is(q, id)
+		}, 2, []string{theirs, "in it: 1,", wroteThere + "make it red", "it is red"}, []string{"SECRET", left}},
+		{"two notes after what was typed there, with a new start before each", func(q *quiet, id string) {
+			answered(q, id)
+			q.speaks(id, "SECRETANSWER")
+			for range 2 {
+				q.again()
+				noted(q, id, "SECRETGOESON")
+			}
+			red(q, id)
+			is(q, id)
+		}, 2, []string{left, wroteThere + "make it red", "it is red"}, []string{"SECRET"}},
+		{"two notes at once, and the agent has the second after the first", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			typed(q, id)
+			q.speaks(id, "it is red")
+			q.takes(id)
+			q.speaks(id, "SECRETANSWER")
+			note(q, id)
+			note(q, id)
+			q.takes(id)
+			q.speaks(id, "SECRETGOESON")
+			q.takes(id)
+			q.speaks(id, "SECRETAGAIN")
+			q.replies(q.boss, id, "and the door?")
+			q.takes(id)
+			q.speaks(id, "the door too")
+		}, 2, []string{left, "in it: 2,", "it is red", "and the door?", "the door too"}, []string{"SECRET"}},
+		{"a note about what the typed work left running, after a reply", func(q *quiet, id string) {
+			answered(q, id)
+			serves(q, id)
+			q.speaks(id, "SECRETANSWER")
+			red(q, id)
+			is(q, id)
+			noted(q, id, "SECRETGOESON")
+		}, 3, []string{left, "in it: 0.", "(Nothing of it is told here.)"}, []string{"SECRET", "it is red"}},
+		{"a note about what the reply left running", func(q *quiet, id string) {
+			answered(q, id)
+			q.speaks(id, "SECRETANSWER")
+			red(q, id)
+			q.takes(id)
+			serves(q, id)
+			q.speaks(id, "it is red")
+			noted(q, id, "NOTED")
+		}, 3, []string{"in it: 0.", "NOTED"}, []string{"SECRET", left}},
 	} {
 		for _, restart := range []bool{false, true} {
 			q := newQuiet(t)
@@ -3530,6 +3608,93 @@ func TestAReportOnATurnThatWentOn(t *testing.T) {
 			inOrder(t, x.what, list[x.n-1], x.has...)
 			lacks(t, x.what, list[x.n-1], x.lacks...)
 		}
+	}
+}
+
+// What a lead says to a message of Workmate goes on with the work of who had it start that session, or
+// ask for that merge. If no step says who that was, it can be anybody who gave the lead work.
+func TestWhoseWorkALeadGoesOnWith(t *testing.T) {
+	const left = "The user wrote in this session in the meantime"
+	for _, x := range []struct {
+		what         string
+		typed, steps bool   // the user had it do that in the lead itself; its steps say so
+		how          string // report, sent, wait or merge
+		told         bool
+	}{
+		{"a report on a session that the coordinator had it start", false, true, "report", true},
+		{"a report on a session that the user had it start there", true, true, "report", false},
+		{"a report on one that it wrote to for the coordinator", false, true, "sent", true},
+		{"a report on one that it wrote to for the user", true, true, "sent", false},
+		{"a wait of a session that the coordinator had it start", false, true, "wait", true},
+		{"a wait of a session that the user had it start there", true, true, "wait", false},
+		{"a merge that the coordinator had it ask for", false, true, "merge", true},
+		{"a merge that the user had it ask for", true, true, "merge", false},
+		{"a report, and no step says who had it start that", false, false, "report", false},
+	} {
+		t.Run(x.what, func(t *testing.T) {
+			q := newQuiet(t)
+			lead := q.begin(q.boss, wire.Lead, "/w", "c")
+			keep := func(ev wire.Event) {
+				ev.Account, ev.Model = "c", "m"
+				if _, err := q.s.store.Append(lead, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			typed := func() {
+				q.must("phone", "POST", "/api/sessions/"+lead+"/messages", map[string]string{"text": "SECRETWORDS"})
+				q.takes(lead)
+			}
+			gives := func() {
+				if !x.steps {
+					return
+				}
+				switch x.how {
+				case "merge":
+					keep(wire.Event{Kind: wire.Landing, Landing: &wire.Land{ID: "land", State: wire.LandAsked}})
+				case "sent":
+					q.happen(lead, wire.Event{Kind: wire.Tool, ID: "gives", Tool: "mcp__workmate__message_session", Detail: "session: deep\ntext: go on"}, wire.Event{Kind: wire.Result, ID: "gives", OK: true, Text: "Sent."})
+				default:
+					q.happen(lead, wire.Event{Kind: wire.Tool, ID: "gives", Tool: "mcp__workmate__start_session", Detail: "task: go on"}, wire.Event{Kind: wire.Result, ID: "gives", OK: true, Text: "Started as deep. You get a message when it is finished."})
+				}
+			}
+			if !x.typed {
+				gives()
+			}
+			q.speaks(lead, "I wait")
+			typed()
+			if x.typed {
+				gives()
+			}
+			q.speaks(lead, "SECRETANSWER")
+			q.replies(q.boss, lead, "how far is it?")
+			q.takes(lead)
+			if x.how == "merge" { // the server tells it that once this turn ends
+				keep(wire.Event{Kind: wire.Landing, Landing: &wire.Land{ID: "land", State: wire.LandMerged}})
+			}
+			q.speaks(lead, "half way")
+			ev := wire.Event{Kind: wire.User, ID: store.NewID(), From: "deep", By: "Workmate", Text: "This comes from Workmate.", Threads: []string{"deep"}}
+			switch x.how {
+			case "wait":
+				ev.Waits = 5
+				keep(ev)
+			case "report", "sent":
+				ev.About = 2
+				keep(ev)
+			}
+			if list := q.s.store.Pending(lead); len(list) != 1 || !list[0].ByWorkmate() {
+				t.Fatalf("it hears %+v", list)
+			}
+			q.takes(lead)
+			q.speaks(lead, "WHATCAMEOFIT")
+			list := q.reports(q.boss, lead)
+			all := list[len(list)-1]
+			if strings.Contains(all, "WHATCAMEOFIT") != x.told || strings.Contains(all, "SECRET") {
+				t.Errorf("told %v: %s", !x.told, all)
+			}
+			if !x.told {
+				with(t, "the last report", all, left)
+			}
+		})
 	}
 }
 

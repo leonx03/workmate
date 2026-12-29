@@ -1876,6 +1876,7 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	} else {
 		if r.turns != nil {
 			said, wrote := turnsText(me, r.turns)
+			said = cmp.Or(said, "(Nothing of it is told here.)")
 			each := ", each after a line that says so"
 			if wrote == 0 {
 				each = ""
@@ -2041,7 +2042,7 @@ type turnSaid struct {
 // the report about it came in between, it is here with what it said after that. Left says of
 // what else was said there that it is left out.
 func (s *Server) turnsOf(x wire.Session) (list []turnSaid, left string) {
-	since, onward := s.store.Heard(x.Asker, x.ID), s.store.Onward(x.ID)
+	since, onward, whose := s.store.Heard(x.Asker, x.ID), s.store.Onward(x.ID), s.store.Whose(x.ID)
 	undone, replied := map[int64]bool{}, false
 	leads := map[string]bool{x.Asker: true, x.Parent: true}
 	// The words of a reply are for who is between this session and the coordinator where they were typed.
@@ -2059,8 +2060,18 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, left string) {
 		if t.reply {
 			t.wrote = ev.Text
 		}
-		t.typed = ev.From == "" && !t.reply && !t.self
-		t.other = !t.typed && !t.reply && !t.self && !leads[ev.From]
+		by := []store.Writer{{From: ev.From, Via: ev.Via}}
+		if t.self { // it is of who gave the work that this goes on with
+			by = whose[ev.Seq]
+			t.other = len(by) == 0 // nobody knows
+		}
+		for _, w := range by {
+			if w.From != "" {
+				t.other = t.other || !leads[w.From]
+			} else if w.Via == "" || !hears(w.Via) {
+				t.typed = true
+			}
+		}
 		return t
 	}
 	var all, sent []*turnSaid
@@ -2123,6 +2134,7 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, left string) {
 		}
 		after = evs[len(evs)-1].Seq
 	}
+	list = []turnSaid{} // also if all of it is left out: who asks may not take the last text then
 	typed, other := false, false
 	for _, t := range append(all, slices.DeleteFunc(sent, func(t *turnSaid) bool { return t.got })...) {
 		if t.typed || t.other {

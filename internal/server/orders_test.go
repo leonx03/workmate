@@ -27,6 +27,10 @@ type played struct {
 	limited          []*playedTurn // they ended on a usage limit, and nobody finished them yet
 	steps            []string
 	said             []playedText
+	behind           []*playedTurn // they began something that goes on in the background
+	owed             []*playedTurn // they were cut off for an update, or had something behind, and the agent did not hear of that yet
+	noted            []*playedTurn // the same, for a note that comes by itself
+	hears            bool          // the turn of now began with that
 }
 
 type playedTurn struct {
@@ -34,6 +38,30 @@ type playedTurn struct {
 	words  string
 	with   bool // a later one finished it too
 	capped bool // it ended on a usage limit once
+	begun  bool
+	goes   []*playedTurn // of a note: the turns that it can go on with; of another: those that it finishes too
+}
+
+// aside says whose work this goes on with, if that is not for the coordinator: typed or other.
+func (t *playedTurn) aside() string {
+	if t.kind == "typed" || t.kind == "other" {
+		return t.kind
+	}
+	for _, of := range t.goes {
+		if kind := of.aside(); kind != "" {
+			return kind
+		}
+	}
+	return ""
+}
+
+// leftOut says that nothing of this may be told. A turn that the coordinator or a reply began is told,
+// also if it finishes one that is not for the coordinator.
+func (t *playedTurn) leftOut() string {
+	if t.kind == "work" || t.kind == "reply" {
+		return ""
+	}
+	return t.aside()
 }
 
 type playedText struct {
@@ -77,7 +105,8 @@ func (p *played) look() {
 		default:
 			t := &playedTurn{kind: "work", words: ev.Text}
 			if ev.Cut != "" {
-				t.kind = "note"
+				t.kind, t.goes = "note", append(slices.Concat(p.owed, p.noted, p.behind), p.last)
+				p.owed, p.noted, p.behind = nil, nil, nil
 			} else if ev.Reply() {
 				t.kind = "reply"
 			} else if ev.From == "" {
@@ -104,6 +133,9 @@ func (p *played) sends(from, text string) bool {
 }
 
 func (p *played) speak(alone bool) {
+	if p.hears {
+		p.owed = nil
+	}
 	w := playedText{p.now, p.word("SAID"), len(p.reports(p.boss, p.kid)), alone}
 	if alone {
 		w.of = p.last
@@ -119,15 +151,19 @@ func (p *played) take() bool {
 	}
 	ev := p.s.store.Pending(p.kid)[i]
 	p.now = p.bySeq[ev.Seq][0]
-	p.last = p.now
+	if p.now.kind == "note" && !p.now.begun { // or it goes on with what came just before it
+		p.now.goes = append(p.now.goes, p.last)
+	}
+	p.now.begun, p.last, p.hears = true, p.now, ev.Cut != ""
 	on := p.bySeq[ev.Seq][1:]
 	for _, t := range on {
 		t.with = true
+		p.now.goes = append(p.now.goes, t)
 	}
 	if ev.Cut == "" && p.cut != nil && p.cut.capped { // that goes on after this one
 		p.limited, p.cut = append(p.limited, p.cut), nil
 	}
-	if len(on) > 0 || ev.Cut == wire.CutLimit || p.cut != nil {
+	if len(on) > 0 || ev.Cut != "" || p.cut != nil {
 		p.limited, p.cut = nil, nil
 	}
 	p.happen(p.kid, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
@@ -157,8 +193,12 @@ func (p *played) update(ended, meanwhile bool) {
 	}
 	p.updating(what)
 	if p.now != nil {
+		p.owed, p.behind = slices.Concat(p.owed, p.behind, []*playedTurn{p.now}), nil
 		p.cut, p.now, p.parked = p.now, nil, true
 		p.happen(p.kid, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	}
+	if ended && !p.parked { // the note can come later, if there is no room for it now
+		p.noted, p.behind = slices.Concat(p.noted, p.behind, []*playedTurn{p.last}), nil
 	}
 	if meanwhile && p.replies2() {
 		p.steps = append(p.steps, "and a reply during it")
@@ -182,7 +222,7 @@ func (p *played) replies2() bool {
 // step plays one of what can happen now, and reports whether there was anything to it.
 func (p *played) step(replies bool) bool {
 	what, did := "", false
-	switch r := p.rnd.IntN(27); {
+	switch r := p.rnd.IntN(29); {
 	case r < 2:
 		what, did = "work", p.message(func() bool { return p.sends(p.boss, p.word("WORK")) })
 	case r < 5 && replies:
@@ -198,11 +238,14 @@ func (p *played) step(replies bool) bool {
 		p.speak(false)
 	case r < 17 && p.now != nil:
 		what, did = "done", true
+		if p.hears {
+			p.owed = nil
+		}
 		p.now = nil
 		p.happen(p.kid, wire.Event{Kind: wire.Done})
 	case r < 18 && p.now != nil:
 		what, did = "cut", true
-		p.cut, p.now = p.now, nil
+		p.cut, p.now, p.behind = p.now, nil, nil // the agent is gone, with all that it began
 		p.happen(p.kid, wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen, Text: cutShort})
 	case r < 19:
 		code, _ := p.do("phone", "POST", "/api/sessions/"+p.kid+"/go-on", nil)
@@ -222,7 +265,13 @@ func (p *played) step(replies bool) bool {
 	case r < 24:
 		what, did = "new start", true
 		p.again()
-	case r >= 24 && busy(p.session(p.kid)):
+	case r < 26 && p.now != nil:
+		what, did = "background", true
+		if p.behind = append(p.behind, p.now); p.hears {
+			p.owed = nil
+		}
+		p.happen(p.kid, wire.Event{Kind: wire.Tool, ID: p.word("step"), Tool: "Bash", Text: "serve", Behind: true})
+	case r >= 26 && busy(p.session(p.kid)):
 		what, did = "all of it ends", true
 		p.finish()
 	}
@@ -326,13 +375,13 @@ func (p *played) judge(replies bool, count map[string]int) {
 				bad("%s is in report %d, not in %d", s.word, i+1, s.report+1)
 			} else if at >= 0 && inTurns(text) {
 				h, first := head(text, at), strings.Contains(text, wroteThere+s.of.words)
-				switch s.of.kind {
-				case "reply":
+				switch kind := s.of.kind; {
+				case kind == "reply":
 					if first && !strings.HasPrefix(h, wroteThere+s.of.words) || !first && !strings.HasPrefix(h, wentOnWith) {
 						bad("%s, an answer to %s, stands under %q", s.word, s.of.words, h)
 					}
-				case "typed", "other":
-					bad("%s was no answer to the coordinator", s.word)
+				case s.of.leftOut() != "":
+					bad("%s, said to a %s, goes on with what was %s there", s.word, kind, s.of.leftOut())
 				default:
 					if strings.HasPrefix(h, wroteThere) || strings.HasPrefix(h, wentOnWith) {
 						bad("%s stands under a message of the user: %q", s.word, h)
@@ -349,10 +398,10 @@ func (p *played) judge(replies bool, count map[string]int) {
 		}
 		noted := false // what it said to a note of Workmate goes on with the work before it
 		for turn := range lasts {
-			noted = noted || turn.kind == "note"
+			noted = noted || turn.kind == "note" && turn.leftOut() == ""
 		}
 		for turn, word := range lasts {
-			if strings.Contains(text, word) || turn.kind == "typed" && (!inTurns(text) || strings.Contains(text, "The user wrote in this session")) || turn.kind == "other" && (!inTurns(text) || strings.Contains(text, "Another session gave work")) {
+			if strings.Contains(text, word) || turn.leftOut() == "typed" && (!inTurns(text) || strings.Contains(text, "The user wrote in this session")) || turn.leftOut() == "other" && (!inTurns(text) || strings.Contains(text, "Another session gave work")) {
 				continue
 			}
 			if turn.kind == "reply" && !inTurns(text) {
