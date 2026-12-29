@@ -89,12 +89,11 @@ func (a *App) Drafts(ctx context.Context) ([]Draft, error) {
 // kept: its file goes back to what was approved.
 func (a *App) compare(ctx context.Context, put string) ([]Draft, error) {
 	f := &a.files
-	if f.written == nil {
-		f.written = map[string]map[string]string{}
-		if b, err := os.ReadFile(a.writtenFile()); err == nil {
-			json.Unmarshal(b, &f.written)
-		}
-	}
+	a.readWritten()
+	// A folder that gets another name waits until the server has that too, or each of its files
+	// would look like a change. That is looked at first, as it can end while the notes come.
+	moves, waits := a.moves.get()
+	held := func(path string) bool { return waits && moves.has(path) }
 	if err := a.fetchNotes(ctx); err != nil {
 		return nil, err
 	}
@@ -103,13 +102,15 @@ func (a *App) compare(ctx context.Context, put string) ([]Draft, error) {
 	folders := a.Config().Folders
 	paths := map[string]bool{}
 	for _, l := range folders {
-		paths[l.Path] = true
+		if paths[l.Path] = true; held(l.Path) {
+			continue
+		}
 		mine := slices.DeleteFunc(slices.Clone(f.list), func(n wire.Note) bool { return n.Folder != rights.Name(folders, l.Path) })
 		if err := a.compareIn(ctx, l.Path, rights.Name(folders, l.Path), mine, put); err != nil {
 			f.drafts = append(f.drafts, Draft{Folder: l.Path, Path: filepath.Join(l.Path, git.Dir), Title: "These files cannot be read or written", Broken: err.Error()})
 		}
 	}
-	maps.DeleteFunc(f.written, func(path string, _ map[string]string) bool { return !paths[path] })
+	maps.DeleteFunc(f.written, func(path string, _ map[string]string) bool { return !paths[path] && !held(path) })
 	if now, err := json.Marshal(f.written); err == nil && string(now) != string(old) {
 		if err := store.WriteFile(a.writtenFile(), now); err != nil {
 			return nil, err
@@ -117,6 +118,16 @@ func (a *App) compare(ctx context.Context, put string) ([]Draft, error) {
 	}
 	f.waiting.Store(int64(len(f.drafts)))
 	return slices.Clone(f.drafts), nil
+}
+
+// readWritten reads what an app before this one saw. The caller holds the files.
+func (a *App) readWritten() {
+	if f := &a.files; f.written == nil {
+		f.written = map[string]map[string]string{}
+		if b, err := os.ReadFile(a.writtenFile()); err == nil {
+			json.Unmarshal(b, &f.written)
+		}
+	}
 }
 
 func (a *App) fetchNotes(ctx context.Context) error {

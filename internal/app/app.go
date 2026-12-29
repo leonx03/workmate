@@ -143,6 +143,7 @@ type App struct {
 	through through
 	vaults  vaults
 	keys    keychanges
+	moves   shifts
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
@@ -303,6 +304,11 @@ func Open(opt Options) (*App, error) {
 			a.lookAtUsage()
 		}
 	}
+	if err := a.moves.open(filepath.Join(opt.Dir, "move.json")); err != nil {
+		a.outbox.file.Close()
+		return nil, err
+	}
+	a.resumes() // first, because all else goes by where the folders are
 	a.openThrough()
 	a.settleFirst()
 	return a, nil
@@ -346,6 +352,7 @@ func (a *App) keep(f func(*Config)) error {
 	old := a.cfg
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
+	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders)
 	a.cfg.Vaults = vaultsAfter(old, a.cfg)
 	a.cfg.Privates = privatesAfter(a.cfg)
 	if err := a.save(); err != nil {
@@ -432,6 +439,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.watchLandings(ctx) })
 	wg.Go(func() { a.watchFiles(ctx) })
 	wg.Go(func() { a.watchMissing(ctx) })
+	wg.Go(func() { a.watchMove(ctx) })
 	wg.Go(func() { a.watchRuns(ctx) })
 	wg.Go(func() { a.watchClicks(ctx) })
 	wg.Go(func() { a.opt.Agent.TryNowAndThen(ctx, a.mayTry, a.tries.add) })
@@ -536,11 +544,12 @@ func (a *App) connect(life, ctx context.Context) error {
 	// here, or the server takes it for one that was cut off and lets it go on.
 	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
+	a.settlesFirst(ctx)
 	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
-	hello.Rights, hello.Cut, hello.Looks, hello.Files = cfg.Folders, cfg.Cut, true, true
+	hello.Rights, hello.Cut, hello.Looks, hello.Files = a.moves.told(cfg.Folders), cfg.Cut, true, true
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
@@ -550,7 +559,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	if hello.Rights == nil {
 		hello.Rights = []wire.Folder{}
 	}
-	for _, f := range cfg.Folders {
+	for _, f := range hello.Rights {
 		hello.Folders = append(hello.Folders, f.Path)
 	}
 	b, err := json.Marshal(hello)
@@ -576,7 +585,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.setLink(Linked)
 	a.keys.anew.Store(true)
 	a.keys.ring()
-	if !rights.Same(cfg.Folders, a.Config().Folders) { // changed while it connected
+	if !rights.Same(hello.Rights, a.moves.told(a.Config().Folders)) { // changed while it connected
 		go a.tellFolders(life)
 	}
 	go a.sendCuts(life)
@@ -740,17 +749,23 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if a.desks.of(c.Session) == nil {
 			a.showDesk(c.Session, wire.Desktop{}, nil) // how the last task ended is no news any more
 		}
-		// The rules of this computer decide, whatever the server says.
+		// The rules of this computer decide, whatever the server says. If its folder gets
+		// another name just now, that is looked at once it is there.
 		var err error
+		since := a.moves.finished()
+		later := a.moves.goes(since, c.Folder)
 		if i < 0 {
 			err = errors.New("this account is not on this computer any more")
 		} else if err == nil {
-			if err = a.startable(c); err == nil {
+			if !later {
+				err = a.startable(c)
+			}
+			if err == nil {
 				err = a.answers(job.Account)
 			}
 		}
 		if err == nil {
-			a.prepare(ctx, c, job)
+			a.prepareSince(ctx, c, job, nil, since, later)
 		} else {
 			go a.tellMissing(ctx, false)
 			a.refuse(c.Session, id, err.Error())

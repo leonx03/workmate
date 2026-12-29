@@ -273,7 +273,7 @@ func (a *App) linkedStill(folder, repo string) error {
 	if f := rights.Find(a.Config().Folders, folder); f == nil || !hasRepo(f, repo) {
 		return errors.New(repo + " is not linked any more")
 	}
-	return nil
+	return a.moves.heldAt(folder)
 }
 
 // holdClone waits until nobody else works on a clone. The function lets go of it.

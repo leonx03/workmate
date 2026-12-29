@@ -126,6 +126,9 @@ func (a *App) isSending(path string) bool {
 
 // claim makes sure that there is one at a time.
 func (a *App) claim(path string, s sending) error {
+	if err := a.moves.heldAt(path); err != nil {
+		return err
+	}
 	a.sends.mu.Lock()
 	defer a.sends.mu.Unlock()
 	for p, x := range a.sends.all {
@@ -377,7 +380,7 @@ func (a *App) openFor(path, repo, text string, may ...func() error) error {
 		now, err = a.onlyTo(now, path, repo)
 	}
 	if err == nil {
-		err = a.replace(cfg.Name, "", now, append([]string{text}, rights.Describe(cfg.Folders, now, a.accountName)...))
+		err = a.replace(cfg.Name, "", now, append([]string{text}, a.describes(cfg.Folders, now)...))
 	}
 	if err == nil {
 		a.sends.mu.Lock()
