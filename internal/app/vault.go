@@ -106,7 +106,9 @@ func (a *App) vaultState() any {
 		loses := r.loses()
 		if r.Change != "" && !a.keys.goesOn(r.Change) {
 			loses = someLoses // nothing revokes a lost key any more
-		} else if c, ok := a.keys.get(r.Change); ok && c.rolled() {
+		} else if c, ok := a.keys.get(r.Change); ok && c.safe() {
+			loses = readyLoses
+		} else if ok && c.Rolled {
 			loses = rolledLoses
 		}
 		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": loses})

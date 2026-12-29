@@ -550,6 +550,10 @@ func TestACrashAtEachStep(t *testing.T) {
 			if strings.Contains(k.said(), "task mend") {
 				t.Errorf("step 8, before %d: it mends", i)
 			}
+			// The page says that this try did not begin, and not that the old key can be gone.
+			if c := k.now(); !c.Unbegun || c.Step != 7 || c.End != laiddown.StillWorks {
+				t.Errorf("step 8, before %d: %+v", i, c)
+			}
 			k.must(wire.KeyRevoke, map[string]any{"yes": k.now().Old})
 		}
 		if c := k.until(wire.KeyOver); c.End != laiddown.Revoked {
@@ -1613,9 +1617,90 @@ func TestAKeyWithAnotherValue(t *testing.T) {
 	}
 }
 
+// A person leaves it while clearing up waits for the password. The note of the keeper goes then,
+// and that the old key got another value may not go with it: else the page tells them to remove
+// the only value that works.
+func TestAnotherValueIsStillSaidOnceItIsOver(t *testing.T) {
+	k := newKeyTest(t, true)
+	n := *noteAt(4)
+	n.Rolled = true
+	k.plays(plays{speak.Change: {{aboutAt(1), aboutAt(3), {Say: speak.Say{Say: speak.About, Step: 4, Note: &n}}, {Crash: true}}}})
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyClears)
+	k.must(wire.KeyLeave, nil)
+	if c := k.until(wire.KeyOver); !c.Rolled || !c.Left || c.Why != "" {
+		t.Errorf("%+v", c)
+	}
+	k.restart()
+	if c := k.now(); !c.Rolled {
+		t.Errorf("after a restart: %+v", c)
+	}
+	k.nowhere()
+}
+
+// Workmate starts again while the old key is being revoked. What clears up then is at step 6 or 7,
+// and the page still has to know that revoking was tried, also once it is over.
+func TestThatRevokingWasTriedStays(t *testing.T) {
+	k := newKeyTest(t, false)
+	fails := endsAt(laiddown.NotReady, speak.NewKeyFails, 8)
+	mends := [][]act{{stepAt(6), stepAt(7), endsAt(laiddown.NotChecked, speak.OldKeyStays, 8)}, {stepAt(6), fails}}
+	for i, mend := range mends {
+		k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {append(goodRevoke()[:2:2], act{Crash: true})}, speak.Mend: {mend}})
+		body := k.starting()
+		body["id"], body["n"] = "", 0
+		k.must(wire.KeyStart, body)
+		k.must(wire.KeyRevoke, map[string]any{"yes": k.until(wire.KeyRevokes).Old})
+		want := []string{wire.KeyRevokes, wire.KeyOver}[i]
+		eventually(t, "it mended", func() bool { return strings.Contains(k.said(), "task mend") && k.now().State == want })
+		if c := k.now(); c.Step != 8 || c.Left {
+			t.Errorf("%d: %+v", i, c)
+		}
+		if want == wire.KeyRevokes {
+			k.must(wire.KeyKeep, nil)
+			if c := k.until(wire.KeyOver); c.Step != 8 {
+				t.Errorf("%d, once it is over: %+v", i, c)
+			}
+		}
+	}
+}
+
+// From step 7 on the new key is in the vault and stays, so nobody hears that it is lost, or that
+// they have to revoke it.
+func TestWhatIsLostOnceTheNewKeyIsInTheVault(t *testing.T) {
+	stays := holding()
+	stays.Say.Step = 8
+	for _, card := range []string{"anthropic", "cloudflare"} {
+		k := newKeyTest(t, false)
+		k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {{stepAt(8), aboutAt(8), stays}}})
+		hold := filepath.Join(k.dir, holdFile)
+		ok(t, os.WriteFile(hold, nil, 0o600))
+		body := k.starting()
+		if card == "anthropic" {
+			delete(body, "item")
+			body["made"] = madeKey
+		}
+		body["card"] = card
+		k.must(wire.KeyStart, body)
+		word := map[string]any{"yes": k.until(wire.KeyRevokes).Old}
+		if card == "anthropic" {
+			word = map[string]any{"old": oldSecret}
+		}
+		k.must(wire.KeyRevoke, word)
+		k.until(wire.KeyHolds)
+		k.restart()
+		if c := k.until(wire.KeyAlone); c.Loses != readyLoses {
+			t.Errorf("%s: %+v", card, c)
+		}
+		if x := vaultsIn(t, k.a); len(x.Runs) != 1 || x.Runs[0].Loses != readyLoses {
+			t.Errorf("%s: the window shows %+v", card, x.Runs)
+		}
+		ok(t, os.Remove(hold))
+	}
+}
+
 // Nobody looked at the old key when a person reads what they lose, so it does not say how that is.
 func TestWhatIsLostSaysNothingOfTheOldKey(t *testing.T) {
-	for _, text := range []string{keeperLoses, someLoses, handLoses, trialLoses, rolledLoses} {
+	for _, text := range []string{keeperLoses, someLoses, handLoses, trialLoses, rolledLoses, readyLoses} {
 		if strings.Contains(text, "still works") {
 			t.Errorf("nobody saw that: %s", text)
 		}
@@ -1735,6 +1820,7 @@ func TestNamesThatDoNotOpen(t *testing.T) {
 		{"the same, with something left", keyChange{State: wire.KeyRevokes, Do: speak.Change, End: laiddown.StillWorks, Seen: true, Left: true}, laiddown.StillWorks, true, leftUnread},
 		{"while it revokes", keyChange{State: wire.KeyAtWork, Do: speak.Revoke, Live: true, End: laiddown.StillWorks, Seen: true}, laiddown.NotChecked, false, readyUnread},
 		{"while it makes one", keyChange{State: wire.KeyAtWork, Do: speak.Change, Live: true}, laiddown.NotReady, true, leftUnread},
+		{"with another value for the old key", keyChange{State: wire.KeyClears, Do: speak.Change, End: laiddown.NotChecked, Seen: true, Left: true, Rolled: true}, laiddown.NotChecked, true, rolledUnread},
 		{"while it clears up", keyChange{State: wire.KeyClears, Do: speak.Mend, End: at4, Seen: true, Left: true}, at4, true, leftUnread},
 		{"nobody said yes yet", keyChange{State: wire.KeyAsked}, laiddown.DidNotStart, false, ""},
 	} {

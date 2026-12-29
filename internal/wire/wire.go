@@ -1867,7 +1867,12 @@ type KeyChange struct {
 
 	Card  string `json:"card,omitempty"`
 	Vault string `json:"vault,omitempty"` // its name
-	Step  int    `json:"step,omitempty"`  // 1 to 8
+	// Step is 1 to 8. In KeyRevokes and KeyOver it is the furthest that something was done at, also
+	// if a keeper was at an earlier one after that, to clear up.
+	Step int `json:"step,omitempty"`
+	// Unbegun says in KeyRevokes that the last try to revoke the old key stopped before anything
+	// was asked of the service. Why is of the try before it.
+	Unbegun bool `json:"unbegun,omitempty"`
 
 	Ask   laid.Ask    `json:"ask,omitempty"` // which of the eight questions it is, if it is one
 	Why   talk.Reason `json:"why,omitempty"`
@@ -1879,7 +1884,7 @@ type KeyChange struct {
 
 	// Rolled says that the service gave the old key another value instead of making a second
 	// key. So the value from before may not work any more, and the new one can be the only one
-	// that does. Once it is over, Why says that.
+	// that does. That stays so once it is over, when Why can be empty.
 	Rolled bool `json:"rolled,omitempty"`
 
 	// Shuts says, while the new key is not safe yet, that agents wait for that. It is empty where

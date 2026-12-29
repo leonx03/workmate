@@ -834,8 +834,9 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | Settings of the window, under the vaults | Which program uses a vault now, and the button to end it |
 
 - **Typing a key or a password** is only possible in the window of that computer. A phone says so, and shows no field for it. The browser does not keep these fields or fill them in, and they are empty after sending, after an error and when the page is left.
-- **The question about revoking** shows the name and number of the old key, and when it was made and last used, or that the service does not say. Nothing is chosen in it: a tick comes before the button, and a word goes out once. If a try failed, or nobody saw what came of it, the question comes back and first says that, with the reason.
-- **Of the old key** the page says only what was seen, and when nobody looked it says that. If the service gave the old key another value instead of making a second key, each text warns that the new value can be the only one that works.
+- **The question about revoking** shows the name and number of the old key, and when it was made and last used, or that the service does not say. Nothing is chosen in it: a tick comes before the button, and a word goes out once. If a try failed, or nobody saw what came of it, the question comes back and first says that, with the reason. That holds after a restart too. If the program for the try stopped before it asked anything of the service, the question says that the try did not begin.
+- **Of the old key** the page says only what was seen, and when nobody looked it says that. If the service gave the old key another value instead of making a second key, each text warns that the new value can be the only one that works, also once it is over.
+- **Before a person ends a program** they read what is lost. Once the new key was seen in the vault and seen to work, that is nothing: it stays there.
 - **Which key it is** always shows with its number, because names can look the same.
 - **Names from a service and what a session wrote** are shown as text, cut if they are long, and with a mark for characters that do not show.
 - **Names of keys leave the page** when the change is over, when the device may not see it any more, and in the window while a session uses the desktop.
