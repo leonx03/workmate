@@ -1015,7 +1015,7 @@ const called = s => secret(s) ? PRIVATE : s.title;
 // A lead can be a thread too, with threads of its own.
 const supervisorIn = s => { const supervisor = above(s); return supervisor && group(supervisor) !== 'archived' ? supervisor : null };
 const topOf = s => { for (let up; up = supervisorIn(s);) s = up; return s };
-// supervisorRow is the row of a session, and of a supervisor also how those are.
+// supervisorRow is the row of a session, and of a supervisor also how its threads are.
 function supervisorRow(s, says, ...after) {
   if (s.coming) return el('button', {class: computer(s.computer).online ? 'row' : 'row gone', 'data-k': 'g/' + s.id, 'aria-current': String(view === 'g/' + s.id), onclick: () => go('g/' + s.id)}, el('b', {}, s.title), s.coming.problem ? el('span', {class: 'st mine'}, 'waiting for you') : status(s), el('small', {}, s.coming.title));
   const {all, you: n, busy} = ROLES[s.role] ? tally(s) : {};

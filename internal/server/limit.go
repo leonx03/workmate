@@ -356,14 +356,14 @@ func (s *Server) lookLimits(computer string) {
 		s.watchLimits(false)
 	}
 	slices.SortStableFunc(list, func(a, b wire.Session) int { return int(a.Limit.At - b.Limit.At) })
-	supervisors := map[string]bool{}
+	computers := map[string]bool{}
 	for _, x := range list {
 		if s.lookLimit(x.ID) && x.Role != "" {
-			supervisors[x.Computer] = true
+			computers[x.Computer] = true
 		}
 	}
-	for id := range supervisors { // after all of them, so that none hears of a wait that ends just now
-		s.tellHeld(id)
+	for computer := range computers { // after all of them, so that none hears of a wait that ends just now
+		s.tellHeld(computer)
 	}
 }
 
