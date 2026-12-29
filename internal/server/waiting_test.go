@@ -158,7 +158,7 @@ func TestWhatWaitsInAPrivateSession(t *testing.T) {
 	hidden := n.thread(pc, outside, "", "o", "qwen")
 	n.happen(hidden, ask)
 	_, raw := n.under(outside)
-	if want := `{"asks":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true,"event":{"kind":"ask","id":"q"}}]}`; strings.TrimSpace(raw) != want {
+	if want := `{"asks":[{"session":"` + hidden + `","way":["` + hidden + `"],"private":true,"event":{"kind":"ask","id":"q"}}],"replies":true}`; strings.TrimSpace(raw) != want {
 		t.Errorf("%s\nnot\n%s", raw, want)
 	}
 
@@ -577,6 +577,9 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 				between := wire.Event{Kind: wire.Measured}
 				if n++; marks {
 					between = wire.Event{Kind: wire.Asked, Asked: &wire.AskMark{Session: kid, ID: "SECRETASK", Seq: 3, How: []string{"", wire.AskApproved, wire.AskLeft}[n%3], By: "SECRETPHONE"}}
+					if n%2 == 0 {
+						between = wire.Event{Kind: wire.Told, Text: "SECRETASK", Told: &wire.ReplyMark{Session: kid, Seq: 2, End: 4, How: []string{"", wire.ReplyDone, wire.ReplyUndone}[n%3]}}
+					}
 				}
 				p.add(ev, between)
 			}
@@ -613,4 +616,342 @@ func TestTheModelNeverSeesAMark(t *testing.T) {
 			t.Errorf("%s: with marks\n%s\nand without\n%s", name, a, b)
 		}
 	}
+}
+
+// toldOf gives what the conversation of a coordinator says of the replies from there, as a page gets
+// it: the thread, how it ended, and the words.
+func (p *pier) toldOf(boss string) (out []string) {
+	p.t.Helper()
+	code, raw := p.do("phone", "GET", "/api/sessions/"+boss+"/events?own=1", nil)
+	var got struct{ Events []wire.Event }
+	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil {
+		p.t.Fatal(code, raw)
+	}
+	for _, ev := range got.Events {
+		if m := ev.Told; ev.Kind == wire.Told && m != nil {
+			name := "deleted"
+			if x, err := p.s.store.Session(m.Session); err == nil {
+				name = x.Title
+			}
+			out = append(out, strings.TrimRight(strings.Join([]string{name, m.How, ev.Text}, "|"), "|"))
+		}
+	}
+	return out
+}
+
+func (q *quiet) tells(what string, want ...string) {
+	q.t.Helper()
+	if got := q.toldOf(q.boss); !slices.Equal(got, want) {
+		q.t.Errorf("%s: %q, not %q", what, got, want)
+	}
+}
+
+// A reply stays in the conversation of the coordinator: a mark when it was sent, and one when its
+// turn ended.
+func TestTheMarkOfAReply(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.thread(q.boss, wire.Lead, "lead")
+	one, deep := q.thread(q.boss, "", "one"), q.thread(lead, "", "deep")
+	q.takes(one)
+	q.takes(deep)
+	want := []string{}
+	step := func(what string, more ...string) {
+		t.Helper()
+		want = append(want, more...)
+		q.tells(what, want...)
+	}
+	q.replies(q.boss, one, "make  it\nred")
+	step("sent", "one||make it red")
+	q.replies(q.boss, deep, strings.Repeat("é", 201))
+	step("another one, and a long one", "deep||"+strings.Repeat("é", 200)+"…")
+	q.speaks(one, "the work is done")
+	step("the turn before it ended")
+	q.takes(one)
+	step("it began")
+	q.speaks(one, "it is red")
+	step("it ended", "one|done")
+
+	q.replies(q.boss, one, "two")
+	q.takes(one)
+	q.happen(one, wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Done, Text: "it broke"})
+	step("it went wrong", "one||two", "one|failed")
+	q.replies(q.boss, one, "three")
+	q.takes(one)
+	q.happen(one, wire.Event{Kind: wire.Text, Text: "x"})
+	q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
+	q.happen(one, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+	step("it was stopped", "one||three", "one|stopped")
+	q.replies(q.boss, one, "four")
+	id := store.CommandID(q.s.store.Pending(one)[0])
+	q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
+	if len(q.s.store.Pending(one)) > 0 { // else it never left the server, and ended there
+		q.happen(one, wire.Event{Kind: wire.Got, ID: id}, wire.Event{Kind: wire.Done})
+	}
+	step("no agent got it", "one||four", "one|undone")
+
+	// Send again is a reply too, and takes its text from the one before.
+	at := q.s.store.Replies(one)[3].Seq
+	q.must("phone", "POST", "/api/sessions/"+one+"/messages", map[string]any{"again": at, "via": q.boss})
+	step("sent again", "one||four")
+	q.takes(one)
+	q.speaks(one, "it is there")
+	step("and ended", "one|done")
+
+	// The row of the coordinator stays as it was, but for the number of its last step.
+	was := q.session(q.boss)
+	time.Sleep(3 * time.Millisecond)
+	q.replies(q.boss, lead, "how far?")
+	step("a lead", "lead||how far?")
+	now := q.session(q.boss)
+	if now.Last != was.Last+1 {
+		t.Errorf("%d steps more", now.Last-was.Last)
+	}
+	if now.Last = was.Last; !reflect.DeepEqual(now, was) {
+		t.Errorf("%+v\nnot\n%+v", now, was)
+	}
+
+	// No words are kept there, and a deleted thread leaves none behind.
+	kept, err := os.ReadFile(filepath.Join(q.s.opt.Dir, "sessions", q.boss+".jsonl"))
+	if err != nil || strings.Contains(string(kept), "éé") {
+		t.Errorf("%v %s", err, kept)
+	}
+	q.off()
+	q.must("phone", "DELETE", "/api/sessions/"+deep, nil)
+	if got := q.toldOf(q.boss); got[1] != "deleted" || got[len(got)-1] != "deleted|stopped" || len(got) != len(want)+1 {
+		t.Errorf("deleted: %q", got)
+	}
+
+	// No app can write one.
+	is := q.toldOf(q.boss)
+	for _, how := range []string{"", wire.ReplyDone} {
+		q.happen(q.boss, wire.Event{Kind: wire.Told, Text: "false", Told: &wire.ReplyMark{Session: one, Seq: 2, How: how}})
+	}
+	if got := q.toldOf(q.boss); !slices.Equal(got, is) {
+		t.Errorf("an app wrote a mark: %q", got)
+	}
+}
+
+// The server can stop after it kept a reply and before it wrote the mark. A start finds that.
+func TestTheMarkOfAReplyAfterANewStart(t *testing.T) {
+	p := newPast(t, false)
+	thread := p.session(wire.Session{Title: "one", Account: "c", Parent: p.id}, "do it")
+	step := func(evs ...wire.Event) {
+		t.Helper()
+		if _, err := p.srv.store.Append(thread, evs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked := func(what string, want ...string) {
+		t.Helper()
+		for range 2 {
+			p.open()
+			var got []string
+			p.srv.store.Walk(p.id, func(ev wire.Event) {
+				if ev.Kind == wire.Told {
+					got = append(got, strings.TrimSpace(fmt.Sprint(ev.Told.Seq, " ", ev.Told.How)))
+				}
+			})
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: %q, not %q", what, got, want)
+			}
+		}
+	}
+	for _, ev := range p.srv.store.Pending(thread) {
+		step(wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true}, wire.Event{Kind: wire.Done})
+	}
+	reply := func(id string) { step(wire.Event{Kind: wire.User, ID: id, Text: id, By: "phone", Via: p.id}) }
+	got := func(id string) wire.Event { return wire.Event{Kind: wire.Got, ID: "user:" + id, OK: true} }
+	reply("a")
+	marked("sent", "5")
+	step(got("a"), wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Done})
+	reply("b")
+	marked("one ended and another one came", "5", "5 done", "9")
+	step(got("b"), wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Done, Text: "no"})
+	reply("c")
+	step(got("c"), wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Done})
+	marked("one came and went", "5", "5 done", "9", "9 failed", "13", "13 done")
+}
+
+// The name of the coordinator only ever refuses more, and what is refused leaves nothing.
+func TestWhichReplyIsRefused(t *testing.T) {
+	n, pc := supervisorNet(t)
+	n.join("stranger", "")
+	boss, other, away := n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w", "c", "big", wire.Coordinator)
+	lead, gone := n.thread(pc, boss, wire.Lead, "c", "big"), n.thread(pc, boss, wire.Lead, "c", "big")
+	one, deep, under, hidden, theirs := n.thread(pc, boss, "", "c", "big"), n.thread(pc, lead, "", "c", "big"), n.thread(pc, gone, "", "c", "big"), n.thread(pc, boss, "", "o", "qwen"), n.thread(pc, away, "", "c", "big")
+	alone := n.begin(pc, "/w/a", "c", "big", "")
+	for _, id := range []string{away, gone} {
+		n.finish(id, "done")
+		if got := n.do("phone", "", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true}); got != 204 {
+			t.Fatal(got)
+		}
+	}
+	for what, x := range map[string]struct {
+		via, to string
+		want    int
+	}{
+		"no such session":               {"nothing", one, 409},
+		"a lead":                        {lead, deep, 409},
+		"a thread":                      {one, one, 409},
+		"a coordinator put away":        {away, theirs, 409},
+		"a thread of another one":       {other, one, 409},
+		"a session of the user":         {boss, alone, 409},
+		"the coordinator itself":        {boss, boss, 409},
+		"under a lead that is put away": {boss, under, 409},
+		"a private thread":              {boss, hidden, 409},
+		"no such thread":                {boss, "nothing", 404},
+		"its thread":                    {boss, one, 204},
+		"its lead":                      {boss, lead, 204},
+		"one two levels down":           {boss, deep, 204},
+	} {
+		last := func() (all []int64) {
+			for _, id := range []string{x.to, boss, other} {
+				y, _ := n.srv.store.Session(id)
+				all = append(all, y.Last)
+			}
+			return all
+		}
+		was := last()
+		code, why := n.text("phone", "POST", "/api/sessions/"+x.to+"/messages", map[string]string{"text": "SECRET", "via": x.via})
+		if code != x.want {
+			t.Errorf("%s: %d %s", what, code, why)
+		}
+		if now := last(); code != 204 && !slices.Equal(now, was) {
+			t.Errorf("%s: it left something", what)
+		}
+		if code != 204 {
+			lacks(t, what, why, "SECRET", "Plum cart")
+		}
+	}
+	// The same message in the session itself is as it was.
+	if got := n.do("phone", "", "POST", "/api/sessions/"+hidden+"/messages", map[string]string{"text": "x"}); got != 204 {
+		t.Errorf("a private one itself: %d", got)
+	}
+	code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/waiting", nil)
+	if code != 200 || !strings.Contains(raw, `"replies":true`) {
+		t.Errorf("the page does not hear that it can: %d %s", code, raw)
+	}
+}
+
+// What a model asks through its app has no such field, so nothing goes in the name of the user.
+func TestNoAgentReplies(t *testing.T) {
+	q := newQuiet(t)
+	id := q.thread(q.boss, "", "one")
+	q.takes(id)
+	q.speaks(id, "done")
+	send := map[string]any{"session": q.boss, "do": "send", "to": id, "text": "make it red", "via": q.boss}
+	if code, why := q.do("pc", "POST", "/api/app/lead", send); code != http.StatusOK {
+		t.Fatal(code, why)
+	}
+	var last wire.Event
+	q.s.store.Walk(id, func(ev wire.Event) {
+		if ev.Kind == wire.User {
+			last = ev
+		}
+	})
+	if last.Text != "make it red" || last.Via != "" || last.From != q.boss || last.By != wire.Coordinator {
+		t.Errorf("%+v", last)
+	}
+	q.happen(id, wire.Event{Kind: wire.User, ID: "m", Text: "make it blue", By: "phone", Via: q.boss})
+	if n := len(q.s.store.Replies(id)); n != 0 || len(q.toldOf(q.boss)) != 0 {
+		t.Errorf("%d replies of an agent", n)
+	}
+}
+
+// What a person replied to a thread that is private, or became so, reaches no outside model.
+func TestAReplyStaysPrivate(t *testing.T) {
+	n, pc := supervisorNet(t)
+	// Both are at home, and then the coordinator goes outside while the thread is at work.
+	boss := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
+	kid := n.thread(pc, boss, "", "o", "qwen")
+	n.finish(boss, "I wait")
+	say := func(id string, body map[string]any) {
+		t.Helper()
+		if code, why := n.text("phone", "POST", "/api/sessions/"+id+"/messages", body); code != 204 {
+			t.Fatal(code, why)
+		}
+	}
+	turn := func(id, text string) {
+		t.Helper()
+		n.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(n.srv.store.Pending(id)[0]), OK: true}, wire.Event{Kind: wire.Text, Text: text}, wire.Event{Kind: wire.Done})
+	}
+	say(kid, map[string]any{"text": "SECRETREPLY", "via": boss})
+	page := func() string {
+		t.Helper()
+		code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/events", nil)
+		if code != 200 {
+			t.Fatal(code, raw)
+		}
+		return raw
+	}
+	if !strings.Contains(page(), "SECRETREPLY") {
+		t.Error("a coordinator at home does not show it")
+	}
+	say(boss, map[string]any{"text": "go on", "account": "c", "model": "big", "share": true})
+	reaches := func(what string) {
+		t.Helper()
+		me := n.session(boss)
+		if me.Own {
+			t.Fatal("it is at home")
+		}
+		all := ""
+		for _, q := range []wire.SupervisorAsk{{Do: "look"}, {Do: "read", To: kid}, {Do: "back", From: 1}, {Do: "back", Find: "SECRET"}} {
+			got, err := n.srv.supervised(me, n.srv.linkOf(pc), q)
+			if text := fmt.Sprint(got.Text, err); !strings.HasPrefix(text, "Nothing in this conversation") {
+				all += text
+			}
+		}
+		n.srv.store.Walk(boss, func(ev wire.Event) { all += fmt.Sprintf("%+v %+v\n", ev, ev.Told) })
+		all += n.srv.recall(n.srv.linkOf(pc), me, wire.Event{Seq: me.Last + 1, Kind: wire.User, Account: "c", Model: "big"}).text
+		all += n.srv.store.History(boss, me.Last+1, store.MaxHistory)
+		all += page()
+		lacks(t, what, all, "SECRET")
+	}
+	reaches("at work")
+	turn(kid, "SECRETWORK")
+	turn(kid, "SECRETANSWER")
+	reaches("ended")
+	reports := func() (list []string) {
+		n.srv.store.Walk(boss, func(ev wire.Event) {
+			if ev.About > 0 && ev.From == kid {
+				list = append(list, ev.Text)
+			}
+		})
+		return list
+	}
+	if list := reports(); len(list) != 1 || !strings.Contains(list[0], "stays private") {
+		t.Errorf("%q", list)
+	}
+	if raw := page(); !strings.Contains(raw, `"private":true`) {
+		t.Errorf("the mark says nothing of it: %s", raw)
+	}
+
+	// The thread goes outside too. What was said at home before that, and was not told, stays there.
+	own := func(ev wire.Event) wire.Event { ev.Account, ev.Model, ev.Own = "o", "qwen", true; return ev }
+	if _, err := n.srv.store.Append(kid, own(wire.Event{Kind: wire.User, ID: "home", Text: "SECRETHOME", By: "phone", Via: boss}), wire.Event{Kind: wire.Got, ID: "user:home", OK: true}, wire.Event{Kind: wire.Text, Text: "SECRETSAID"}, wire.Event{Kind: wire.Done},
+		own(wire.Event{Kind: wire.User, ID: "work", Text: "SECRETORDER", From: boss, By: wire.Coordinator}), wire.Event{Kind: wire.Got, ID: "user:work", OK: true}, wire.Event{Kind: wire.Text, Text: "SECRETPART"}, wire.Event{Kind: wire.Done}); err != nil {
+		t.Fatal(err)
+	}
+	say(kid, map[string]any{"text": "SECRETTYPED", "account": "c", "model": "big", "share": true})
+	say(kid, map[string]any{"text": "now it is open", "via": boss})
+	turn(kid, "SECRETANSWER to what was typed there")
+	turn(kid, "it is open")
+	me := n.session(boss)
+	list := reports()
+	if len(list) != 2 {
+		t.Fatalf("%q", list)
+	}
+	inOrder(t, "the report", list[1], "stays private.)", "stays private.)", wroteThere+"now it is open", "it is open")
+	lacks(t, "the report", list[1], "SECRET")
+	lacks(t, "the page", page(), "SECRET")
+	if me.Own {
+		t.Error("it went home")
+	}
+
+	// A reply that itself takes the thread home.
+	kid = n.thread(pc, boss, "", "c", "big")
+	turn(kid, "done")
+	say(kid, map[string]any{"text": "SECRETREPLY", "via": boss, "account": "o", "model": "qwen"})
+	turn(kid, "SECRETANSWER")
+	reaches("a thread that goes home")
 }

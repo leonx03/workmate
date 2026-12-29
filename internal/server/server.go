@@ -848,6 +848,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Share                            bool     // what an own model saw may go to an outside one
 		Files                            []string // that the device brought
 		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
+		Via                              string   // the coordinator from whose conversation a person wrote this; it only ever refuses more
 	}
 	if !read(w, r, maxMessage, &q) {
 		return
@@ -911,6 +912,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		refuse(w, err)
 		return
 	}
+	if err := s.mayReply(q.Via, id); err != nil {
+		refuse(w, err)
+		return
+	}
 	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
 	if !ok || !s.giveFiles(w, id, files) {
 		return
@@ -939,7 +944,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		if err != nil {
 			return nil, err
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again})
+		if err := s.mayReply(q.Via, id); err != nil {
+			return nil, err
+		}
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via})
 	}()
 	if err != nil {
 		s.dropFiles(files)
@@ -951,7 +959,9 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
-	s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
+	if q.Via == "" { // else that session stays with who leads it
+		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1676,7 +1686,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told}
 )
 
 // newer reports whether this server does not know a kind of step.

@@ -560,6 +560,17 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 		t.Fatalf("it is answered: %v", ok)
 	default:
 	}
+	// A message approves nothing, so the window sends one as it does in the thread itself.
+	for _, via := range []string{"", boss} {
+		if code := atHandler(c.win, "POST", "/api/sessions/"+thread+"/messages", map[string]any{"text": "yes, do that", "via": via}); code != 204 {
+			t.Errorf("a message by way of %q: %d", via, code)
+		}
+	}
+	select {
+	case ok := <-out:
+		t.Fatalf("a message answered it: %v", ok)
+	default:
+	}
 	if code := press(id, false); code != 204 || <-out {
 		t.Errorf("a refusal in the window: %d", code)
 	}

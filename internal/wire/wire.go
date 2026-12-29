@@ -165,6 +165,28 @@ const (
 	AskGone     = "gone" // it is not open any more, and nobody answered it
 )
 
+// Told says in the conversation of a coordinator that a person wrote to a session under it
+// from there, and a later one how that ended: Event.Told. Like Asked, only the server makes
+// these steps, they are only for a page, and they change nothing of the session.
+const Told = "told"
+
+// ReplyMark says which message that is. Its words stay in the session that got it.
+type ReplyMark struct {
+	Session string `json:"session"`           // that got it
+	Seq     int64  `json:"seq"`               // of the message in that session
+	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
+	How     string `json:"how,omitempty"`     // it ended; empty until then
+	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
+}
+
+// How the turn of a reply ended, for ReplyMark.How.
+const (
+	ReplyDone    = "done"
+	ReplyFailed  = "failed"  // it went wrong, or was cut off
+	ReplyStopped = "stopped" // somebody stopped it halfway, or the session is gone
+	ReplyUndone  = "undone"  // it ended before an agent did anything with it
+)
+
 // What a Coordinator keeps outside its conversation. Only the server makes these steps.
 const (
 	KeptState = "state"   // where it is, in Text, all of it each time
@@ -252,11 +274,13 @@ type Event struct {
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
 	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
+	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
 
-	Limited  *AtLimit  `json:"limited,omitempty"`
-	Landing  *Land     `json:"landing,omitempty"`
-	Decision *Decision `json:"decision,omitempty"`
-	Asked    *AskMark  `json:"asked,omitempty"`
+	Limited  *AtLimit   `json:"limited,omitempty"`
+	Landing  *Land      `json:"landing,omitempty"`
+	Decision *Decision  `json:"decision,omitempty"`
+	Asked    *AskMark   `json:"asked,omitempty"`
+	Told     *ReplyMark `json:"told,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -271,6 +295,12 @@ type Event struct {
 // that happened. It is no work.
 func (ev Event) ByWorkmate() bool {
 	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
+}
+
+// Reply reports whether a person wrote this message from the conversation of the coordinator
+// that the session is under. Then the session stays with who leads it.
+func (ev Event) Reply() bool {
+	return ev.Kind == User && ev.Via != "" && ev.From == "" && ev.Cut == ""
 }
 
 // Unanswered reports whether an Answer is none of a person: nobody was there in time,

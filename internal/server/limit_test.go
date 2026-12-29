@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -1754,5 +1755,88 @@ func TestLeadsAtALimitHaveABound(t *testing.T) {
 	}
 	if err := p.s.room(p.session(boss), "", ""); err != nil {
 		t.Errorf("an ordinary session: %v", err)
+	}
+}
+
+// A reply to a thread that waits for a limit makes it try at once. If no account has room it is
+// refused, and the wait stays.
+func TestAReplyAtALimit(t *testing.T) {
+	p, boss, kid := newSupervised(t, wire.Coordinator)
+	p.limit(kid)
+	p.got()
+	p.spends("d")
+	last := p.session(boss).Last
+	if code, why := p.do("phone", "POST", "/api/sessions/"+kid+"/messages", map[string]string{"text": "make it red", "via": boss, "account": auto + wire.Claude, "model": "m"}); code != http.StatusConflict {
+		t.Errorf("while every account is used up: %d %s", code, why)
+	}
+	p.waits("refused", kid, twoHours, "")
+	if len(p.s.store.Replies(kid)) != 0 || p.session(kid).Asker != boss || p.session(boss).Last != last {
+		t.Errorf("a refused reply left something: %+v", p.s.store.Replies(kid))
+	}
+
+	p, boss, kid = newSupervised(t, wire.Coordinator)
+	p.limit(kid)
+	p.got()
+	if code, why := p.do("phone", "POST", "/api/sessions/"+kid+"/messages", map[string]string{"text": "make it red", "via": boss, "account": "d", "model": "m"}); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	p.to("another account", "d")
+	if x := p.session(kid); x.Limit != nil || x.Asker != boss || !x.Supervised() {
+		t.Errorf("%+v", x)
+	}
+	p.takes(kid)
+	p.happen(kid, wire.Event{Kind: wire.Text, Text: "it is red"}, wire.Event{Kind: wire.Done})
+	ends, _ := p.hears("after the answer", boss, 1, 0)
+	inOrder(t, "the report", ends[0], "said before it", "It stopped: "+hitLimit, wroteThere+"make it red", "it is red")
+	p.restart()
+	p.links()
+	p.hears("after a new start", boss, 1, 0)
+
+	// The turn of a reply that ends on a limit did not end yet.
+	p, boss, kid = newSupervised(t, wire.Coordinator)
+	p.replies(boss, kid, "make it red")
+	p.happen(kid, wire.Event{Kind: wire.Text, Text: "the work is done"}, wire.Event{Kind: wire.Done})
+	p.limit(kid)
+	p.hears("the reply waits", boss, 0, 0)
+	if r := p.s.store.Replies(kid)[0]; r.How != "" {
+		t.Errorf("%+v", r)
+	}
+	p.later(twoHours + time.Minute)
+	p.takes(kid)
+	p.happen(kid, wire.Event{Kind: wire.Text, Text: "it is red"}, wire.Event{Kind: wire.Done})
+	ends, _ = p.hears("once it went on", boss, 1, 0)
+	inOrder(t, "the report", ends[0], "the work is done", wroteThere+"make it red", "it is red")
+	lacks(t, "the report", ends[0], "It stopped")
+	if r := p.s.store.Replies(kid)[0]; r.How != wire.ReplyDone {
+		t.Errorf("%+v", r)
+	}
+}
+
+// While a report waits for an account, a reply follows. One report comes then, with all of it.
+func TestAReplyWhileAReportWaits(t *testing.T) {
+	p, boss, kid := newSupervised(t, wire.Coordinator)
+	p.spends("d")
+	p.spends("c")
+	p.happen(kid, wire.Event{Kind: wire.Text, Text: "the work is done"}, wire.Event{Kind: wire.Done})
+	p.hears("no account has room", boss, 0, 0)
+	if len(p.s.held) != 1 {
+		t.Fatalf("%+v", p.s.held)
+	}
+	ev := wire.Event{Kind: wire.User, ID: store.NewID(), Text: "make it red", By: "phone", Via: boss, Account: "c", Model: "m"}
+	if _, err := p.s.store.Append(kid, ev); err != nil {
+		t.Fatal(err)
+	}
+	p.takes(kid)
+	p.happen(kid, wire.Event{Kind: wire.Text, Text: "it is red"}, wire.Event{Kind: wire.Done})
+	if len(p.s.held) != 1 {
+		t.Errorf("%d reports wait", len(p.s.held))
+	}
+	p.later(4 * time.Hour)
+	p.used("c", "five_hour", 1, 5*time.Hour)
+	p.used("d", "five_hour", 1, 5*time.Hour)
+	p.news()
+	ends, _ := p.hears("once there is room", boss, 1, 0)
+	if len(ends) == 1 {
+		inOrder(t, "the report", ends[0], "the work is done", wroteThere+"make it red", "it is red")
 	}
 }
