@@ -893,6 +893,45 @@ func TestASessionHearsThatNobodyKnows(t *testing.T) {
 	}
 }
 
+// A message about merges names each session with one of those pull requests, once. Without
+// such a session there is none to name. The text says nothing of that.
+func TestAMergeNamesItsThreads(t *testing.T) {
+	const from = "This comes from Workmate, not from the user. The user does not see this message. You wanted this merged once its checks were green, and that does not wait any more:\n"
+	p := newPier(t)
+	boss := p.begin("", wire.Coordinator, "/w", "c")
+	kids := []string{p.begin(boss, "", "/w", "c", 3), p.begin(boss, "", "/w", "c", 3, 4), p.begin(boss, "", "/w", "c", 4)}
+	p.begin(boss, "", "/w", "c", 5) // that is about something else
+	for _, x := range p.s.store.List() {
+		if x.ID != boss {
+			p.ends(x.ID)
+		}
+	}
+	one, two := p.waits(boss, 3), p.waits(boss, 4)
+	p.ends(boss)
+	one.State, two.State = wire.LandMerged, wire.LandMerged
+	p.happen(boss, wire.Event{Kind: wire.Landing, Landing: &one}, wire.Event{Kind: wire.Landing, Landing: &two})
+	p.hears(boss, "both", 1)
+	lands, _ := p.told(boss)
+	got := slices.Sorted(slices.Values(lands[0].Threads))
+	if slices.Sort(kids); !slices.Equal(got, kids) || !slices.Contains(kids, lands[0].From) {
+		t.Errorf("it names %q, not %q, and is from %s", got, kids, lands[0].From)
+	}
+	if want := from + "- me/shop#3 was merged, at commit c1\n- me/shop#4 was merged, at commit c1\n"; lands[0].Text != want {
+		t.Errorf("the text:\n%s\nnot\n%s", lands[0].Text, want)
+	}
+
+	// The session with it was deleted before the merge ended.
+	p = newPier(t)
+	boss, kid, x := p.waiting()
+	p.must("phone", "DELETE", "/api/sessions/"+kid, nil)
+	p.over(boss, x, wire.LandMerged, "")
+	p.hears(boss, "without a session", 1)
+	lands, _ = p.told(boss)
+	if ev := lands[0]; len(ev.Threads) != 0 || ev.From != boss || ev.Text != from+"- me/shop#3 was merged, at commit c1\n" {
+		t.Errorf("without a session: %+v", ev)
+	}
+}
+
 // Of red checks a coordinator hears once: not as a fault as well, whichever comes first.
 func TestRedChecksAreOneMessage(t *testing.T) {
 	for _, first := range []string{"the wait", "the checks"} {

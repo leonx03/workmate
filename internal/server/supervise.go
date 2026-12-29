@@ -1712,11 +1712,12 @@ func (s *Server) tellFaults(supervisor string, l *link, piece []wire.Session) {
 		return
 	}
 	evs, err := s.write(me.ID, l, func(me wire.Session) wire.Event {
-		rows := "" // for the model that it has now: another one may not read all of it
+		rows, threads := "", []string{} // for the model that it has now: another one may not read all of it
 		for _, x := range about {
 			rows += row(me, x) + "\n"
+			threads = append(threads, x.ID)
 		}
-		return wire.Event{From: about[0].ID, Faults: faults, Text: "Checks failed, or there are conflicts, in work that you gave out:\n" + rows +
+		return wire.Event{From: about[0].ID, Threads: threads, Faults: faults, Text: "Checks failed, or there are conflicts, in work that you gave out:\n" + rows +
 			"\nThis is new: " + strings.Join(where, ", ") + ". Start a repair, or tell the user why not."}
 	})
 	if err != nil {
@@ -1846,7 +1847,7 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	if me.Role == wire.Lead {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	ev := wire.Event{Text: text, From: x.ID, About: r.about}
+	ev := wire.Event{Text: text, From: x.ID, Threads: []string{x.ID}, About: r.about}
 	for _, p := range x.PRs { // the row says these
 		if f, is := p.Fault(); is {
 			ev.Faults = append(ev.Faults, f)

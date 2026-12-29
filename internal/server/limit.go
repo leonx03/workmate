@@ -559,7 +559,7 @@ func (s *Server) waitOf(me, x wire.Session) wire.Event {
 	if me.Role == wire.Lead {
 		text += "\n\n" + taskList(me.Tasks)
 	}
-	return wire.Event{Text: text, From: x.ID, Waits: x.Limit.Seq}
+	return wire.Event{Text: text, From: x.ID, Threads: []string{x.ID}, Waits: x.Limit.Seq}
 }
 
 // stillWaits adds to a refusal that what was cut off goes on by itself.
