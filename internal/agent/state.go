@@ -69,6 +69,8 @@ type state struct {
 	Under           []lineState
 	Beside          int64 // of the host
 
+	Joined []waitingState `json:",omitempty"` // only what the agent has: the server sends the others again
+
 	Pause  pauseState
 	Gauge  gaugeState
 	Claude *claudeState // only the one of its kind is there
@@ -80,6 +82,14 @@ type turnState struct {
 	Room                    wire.Room
 	Compact, Own            bool
 	Since, Said             time.Time
+	With                    []string `json:",omitempty"`
+}
+
+type waitingState struct {
+	Turn       turnState
+	Images     []string `json:",omitempty"`
+	Name, Call string
+	Now, Stop  bool
 }
 
 type askState struct {
@@ -94,6 +104,7 @@ type askState struct {
 	Ev         wire.Event
 	Step, Text string
 	At         time.Time
+	Helper     bool `json:",omitempty"`
 }
 
 type lineState struct {
@@ -119,6 +130,8 @@ type stepState struct {
 	Parent, Helper, Outer string
 	Left                  *leftState
 	Output                outputState
+	Ran                   time.Time `json:",omitzero"`
+	Moved                 bool      `json:",omitempty"`
 }
 
 type taskState struct {
@@ -173,6 +186,8 @@ type claudeState struct {
 	Behind                             bool
 	Sent                               string
 	Tells, Began, First                bool
+	Older, Now, Over                   bool   `json:",omitempty"`
+	Problem                            string `json:",omitempty"`
 }
 
 // codexState has nothing of the job. Its key and its files were only for the start, and
@@ -190,6 +205,8 @@ type codexState struct {
 	Woken        bool
 	Own          string
 	Asides       []asideState // that have their answer
+	Open         string       `json:",omitempty"`
+	Cutting      int          `json:",omitempty"`
 }
 
 type asideState struct {
@@ -213,6 +230,7 @@ const (
 	notSummary = "a summary is being made"
 	notBeside  = "something is asked beside the work"
 	notWithin  = "a question is open in the middle of a step"
+	notBack    = "a message is being taken back"
 	notNamed   = "a message waits that nobody could send again"
 	notAlike   = "more than one tool of Workmate waits, and it is not known which one asks"
 	notWords   = "after a no to a tool of Workmate, that has more to do than say so"
@@ -251,6 +269,8 @@ func (r *run) quiet() string {
 		return notBeside
 	case slices.ContainsFunc(r.queue, func(t turn) bool { return t.id == "" && !t.own }):
 		return notNamed
+	case r.waiter(func(x *waiting) bool { return len(x.back) > 0 }) != nil:
+		return notBack
 	}
 	asking, words, free := 0, true, []request{} // free: they began here, or do that without an answer
 	for id, q := range r.asks {
@@ -332,7 +352,7 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 			r.idle.Stop()
 		}
 		delete(h.all, r.session)
-		r.under = nil // the next app has those, so nothing of them is told here
+		r.under, r.joined = nil, nil // the next app has those, so nothing of them is told here
 		r.dropAsks()
 	}
 	r.mu.Unlock()
@@ -358,6 +378,13 @@ func (r *run) pack() (p parcel, back []string, err error) {
 	for _, t := range r.tools {
 		s.Tools = append(s.Tools, t.Name)
 	}
+	for _, x := range r.joined {
+		if x.has {
+			s.Joined = append(s.Joined, waitingState{packTurn(x.turn), x.images, x.name, x.call, x.now, x.stop})
+		} else {
+			back = append(back, x.id)
+		}
+	}
 	for _, t := range r.queue {
 		if t.own {
 			s.Queue = append(s.Queue, packTurn(t))
@@ -371,7 +398,7 @@ func (r *run) pack() (p parcel, back []string, err error) {
 	}
 	for id, q := range r.asks {
 		// Tool also if that one did not begin here, because it still waits for this answer.
-		s.Asks[id] = askState{Rest: q.rest, Here: q.here, Tool: q.done != nil || q.alone, Raw: q.raw, Kinds: q.kinds, Act: q.act, Hash: q.hash, Name: q.name, No: q.no, Got: q.got, Ev: q.ev, Step: q.step, Text: q.text, At: q.at}
+		s.Asks[id] = askState{Rest: q.rest, Here: q.here, Tool: q.done != nil || q.alone, Raw: q.raw, Kinds: q.kinds, Act: q.act, Hash: q.hash, Name: q.name, No: q.no, Got: q.got, Ev: q.ev, Step: q.step, Text: q.text, At: q.at, Helper: q.helper}
 	}
 	// Which tool asks what is only known if they are all the same, and then it does not
 	// matter; see quiet. What waits for something else asks nothing.
@@ -386,10 +413,11 @@ func (r *run) pack() (p parcel, back []string, err error) {
 	switch c := r.p.(type) {
 	case *claude:
 		s.Claude = &claudeState{Model: c.model, Effort: c.effort, Conversation: c.conversation, Brief: c.brief, Used: c.used, Each: c.each, Greeted: c.greeted, Manual: c.manual, Unsized: c.unsized,
-			Asked: c.asked, At: c.at, Shown: c.shown, Shells: c.shells, Behind: c.behind, Sent: c.sent, Tells: c.tells, Began: c.began, First: c.first}
+			Asked: c.asked, At: c.at, Shown: c.shown, Shells: c.shells, Behind: c.behind, Sent: c.sent, Tells: c.tells, Began: c.began, First: c.first,
+			Older: c.older, Now: c.now, Over: c.over, Problem: c.problem}
 	case *codex:
 		s.Codex = &codexState{N: c.n, Calls: c.calls, Thread: c.thread, Turn: c.turn, Edits: c.edits, Paths: c.paths, Totals: c.totals, Last: c.last, Prefix: c.prefix,
-			Shown: c.shown, Ends: c.ends, Woken: c.woken, Own: c.own}
+			Shown: c.shown, Ends: c.ends, Woken: c.woken, Own: c.own, Open: c.open, Cutting: c.cutting}
 		for _, x := range c.asides {
 			s.Codex.Asides = append(s.Codex.Asides, asideState{x.id, x.question, x.call, x.thread, x.turn, x.text, x.over})
 		}
@@ -399,11 +427,11 @@ func (r *run) pack() (p parcel, back []string, err error) {
 }
 
 func packTurn(t turn) turnState {
-	return turnState{ID: t.id, Text: t.text, Model: t.model, Effort: t.effort, Room: t.room, Compact: t.compact, Own: t.own, Since: t.since, Said: t.said}
+	return turnState{ID: t.id, Text: t.text, Model: t.model, Effort: t.effort, Room: t.room, Compact: t.compact, Own: t.own, Since: t.since, Said: t.said, With: t.with}
 }
 
 func (t turnState) turn() turn {
-	return turn{id: t.ID, text: t.Text, model: t.Model, effort: t.Effort, room: t.Room, compact: t.Compact, own: t.Own, since: t.Since, said: t.Said}
+	return turn{id: t.ID, text: t.Text, model: t.Model, effort: t.Effort, room: t.Room, compact: t.Compact, own: t.Own, since: t.Since, said: t.Said, with: t.With}
 }
 
 func packOutput(o output) outputState {
@@ -434,7 +462,7 @@ func (p *pausing) pack() pauseState {
 		s.Steps = map[string]stepState{}
 	}
 	for id, x := range p.steps {
-		s.Steps[id] = stepState{x.tool, x.text, x.since, x.state, x.parent, x.helper, x.outer, x.left.pack(), packOutput(x.output)}
+		s.Steps[id] = stepState{x.tool, x.text, x.since, x.state, x.parent, x.helper, x.outer, x.left.pack(), packOutput(x.output), x.ran, x.moved}
 	}
 	if p.tasks != nil {
 		s.Tasks = map[string]taskState{}
@@ -455,7 +483,7 @@ func (s pauseState) pausing() pausing {
 		p.steps = map[string]*step{}
 	}
 	for id, x := range s.Steps {
-		p.steps[id] = &step{id, x.Tool, x.Text, x.Since, x.State, x.Parent, x.Helper, x.Outer, x.Left.remains(), x.Output.output()}
+		p.steps[id] = &step{id, x.Tool, x.Text, x.Since, x.State, x.Parent, x.Helper, x.Outer, x.Left.remains(), x.Ran, x.Moved, x.Output.output()}
 	}
 	if s.Tasks != nil {
 		p.tasks = map[string]*task{}
@@ -588,11 +616,12 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 	r.gauge.unpack(s.Gauge)
 	if c := s.Claude; c != nil {
 		r.p = &claude{r: r, model: c.Model, effort: c.Effort, conversation: c.Conversation, brief: c.Brief, used: c.Used, each: c.Each, greeted: c.Greeted, manual: c.Manual, unsized: c.Unsized,
-			asked: c.Asked, at: c.At, shown: c.Shown, shells: c.Shells, behind: c.Behind, sent: c.Sent, tells: c.Tells, began: c.Began, first: c.First}
+			asked: c.Asked, at: c.At, shown: c.Shown, shells: c.Shells, behind: c.Behind, sent: c.Sent, tells: c.Tells, began: c.Began, first: c.First,
+			older: c.Older, now: c.Now, over: c.Over, problem: c.Problem}
 	} else {
 		c := s.Codex
 		x := &codex{r: r, n: c.N, calls: c.Calls, thread: c.Thread, turn: c.Turn, edits: c.Edits, paths: c.Paths, totals: c.Totals, last: c.Last, prefix: c.Prefix,
-			shown: c.Shown, ends: c.Ends, woken: c.Woken, own: c.Own}
+			shown: c.Shown, ends: c.Ends, woken: c.Woken, own: c.Own, open: c.Open, cutting: c.Cutting}
 		for _, a := range c.Asides {
 			x.asides = append(x.asides, &aside{a.ID, a.Question, a.Call, a.Thread, a.Turn, a.Text, a.Over})
 		}
@@ -606,6 +635,11 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 		}
 		r.tools = append(r.tools, t)
 	}
+	for _, x := range s.Joined {
+		t := x.Turn.turn()
+		t.images, t.joins = x.Images, true
+		r.joined = append(r.joined, &waiting{turn: t, name: x.Name, has: true, now: x.Now, stop: x.Stop, call: x.Call})
+	}
 	for _, t := range s.Queue {
 		r.queue = append(r.queue, t.turn())
 	}
@@ -613,7 +647,7 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 		r.under = append(r.under, request{later: later{x.ID, x.Line}, ask: x.Ask})
 	}
 	for id, a := range s.Asks {
-		q := question{rest: a.Rest, raw: a.Raw, kinds: a.Kinds, here: a.Here, alone: a.Tool, act: a.Act, hash: a.Hash, no: a.No, got: a.Got, ev: a.Ev, name: a.Name, step: a.Step, text: a.Text, at: a.At}
+		q := question{rest: a.Rest, raw: a.Raw, kinds: a.Kinds, here: a.Here, alone: a.Tool, act: a.Act, hash: a.Hash, no: a.No, got: a.Got, ev: a.Ev, name: a.Name, step: a.Step, text: a.Text, at: a.At, helper: a.Helper}
 		if a.Act != nil {
 			if q.after, q.act = r.after(*a.Act); q.after == nil {
 				// Something had to be looked at after a yes. If that cannot be done any
