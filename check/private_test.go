@@ -475,7 +475,8 @@ func TestPrivateThread(t *testing.T) {
 		t.Error("a new yes counts for a thread from before")
 	}
 	nothing("at the end")
-	disk(t, os.TempDir(), func(path string, b []byte) {
+	// Of all programs, also those that do not know the folder of these tests; see filetest.Own.
+	disk(t, filepath.Dir(os.TempDir()), func(path string, b []byte) {
 		if path != file && (bytes.Contains(b, []byte(inFile)) || bytes.Contains(b, []byte(inTalk))) {
 			t.Errorf("something of it is in the temporary file %s", path)
 		}

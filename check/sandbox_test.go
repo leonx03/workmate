@@ -167,7 +167,13 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.core.Run(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		if err := r.core.LetGo(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	do(phone, "GET", "/api/me", nil, nil)
 	r.until("both can be linked", func() bool {
