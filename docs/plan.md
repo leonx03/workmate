@@ -1374,13 +1374,17 @@ An agent of a newer version can send a field that is not in the list. Then the t
 
 **Files that a person chose** go through a pipe into the sandbox, up to 20 of at most 100 MB each, without a copy on the computer. Workmate keeps a fingerprint of what the person chose and compares it while the file goes in. A link, a folder, or a file that changed since is refused, and then nothing of the thread stays. An error says which file by its number, never its name.
 
-**What can be seen outside it** is what Docker shows: a container and two volumes with the random ID of the thread in their name. The name of the model stands in the arguments of the agent, as in each sandbox. The text of a command that the agent gives stands in the list of processes as long as it runs, for who may see all processes of the computer. Names of files, messages and answers are in no name, label, environment, log or temporary file of Docker or the app.
+**What can be seen outside it** is what Docker shows: a container and two volumes with the random ID of the thread in their name. Docker also notes the arguments of each call, and tells them after the thread is deleted too. So one place in the code builds every call about a private thread (`private` in `internal/box/box.go`), and it refuses an argument that is not a fixed word, a name with that ID, the image, or a random name that Workmate made. No other call can name something of a private thread. All else goes over standard input: the chosen files with their names, each path that the agent wants to read or write, and what the agent starts with, such as its model and the name of its conversation. That start waits in a file in its own volume that no command can read, and is removed before the agent begins.
+
+The list of processes of the computer shows what runs in the sandbox as long as it runs, for who may see all processes: the name of the model and that of the conversation in the arguments of the agent, and the text of a command that the agent gives. Names of files, messages and answers are in no name, label, environment, event or log of Docker, and in no log or file of the app.
+
+**The name of a conversation** comes from the agent. Workmate takes it only in the form of a UUID, and does not pass on or use another one.
 
 **When something breaks off.** A new thread gets a mark in its own volume once all of it is there. Without that mark it never goes on, and a new thread never takes what is there under its ID. If the start fails, all of it is removed. After a crash, `PrivatesLeft` names each thread of which Docker still has something, and `DropPrivate` removes it: the container and both volumes. `PrivatePlaces` names all that belongs to one thread. A sandbox that a crash left running is taken away before its thread goes on. Without Docker each of these is an error, never "there is nothing".
 
 **It ends** when it is closed, when the app stops, and when the yes to its model goes. It is never handed on to another app, as a session is at an update. Its volumes stay until it is deleted. Workmate does not start the server of a model for it.
 
-`go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate.
+`go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate. It also looks in the events of Docker for made-up words from the name of a file and a path, during the work and after the deleting.
 
 ### Where private threads are kept
 
