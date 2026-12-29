@@ -706,6 +706,12 @@ func (a *App) runAsAdmin(session string, input json.RawMessage) (string, bool) {
 		}
 		leave()
 	}()
+	x.mu.Lock()
+	on := x.on(session)
+	x.mu.Unlock()
+	if !on { // its time ended meanwhile, and nobody looked yet
+		return errAdminOver.Error(), false
+	}
 	if err := a.mayAdmin(a.judging(session), q.Command, q.Folder); err != nil {
 		return err.Error(), false
 	}

@@ -598,7 +598,21 @@ func TestAdminAndAVaultKeepApart(t *testing.T) {
 	if ran, _, _ := m.counts(); ran != 0 {
 		t.Errorf("%d ran", ran)
 	}
+	// Its time ended while it waited, and nobody looked at the clock yet.
 	id := a.Config().Vaults[0].ID
+	free, err := a.aside(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxed = ask("boxed")
+	timesOver(a)
+	free()
+	if r := <-boxed; r.OK || r.Text != errAdminOver.Error() {
+		t.Errorf("after its time: %+v", r)
+	}
+	if err := a.SetAdmin(turn("on", "boxed"), "pc", true); err != nil {
+		t.Fatal(err)
+	}
 	if r := asAdmin(a, "boxed", "echo x"); !r.OK {
 		t.Errorf("%+v", r)
 	}
