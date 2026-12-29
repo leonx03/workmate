@@ -685,7 +685,7 @@ function pathNow(id, path) {
   return now;
 }
 function noteNow(v) {
-  const [, kind, folder, name] = v.split('/'), f = decodeURIComponent(folder || '');
+  const [, kind, folder, name] = v.split('/'); let f = ''; try { f = decodeURIComponent(folder || '') } catch {}
   if (!f || (state.notes || []).some(n => n.folder === f) || folderNames().includes(f)) return v;
   return ['note', kind, encodeURIComponent(nameNow(f)), name].join('/');
 }
@@ -5514,17 +5514,18 @@ function underway(id, path) {
   const name = c.folders ? folderName(c, path) : '', far = all.find(m => m.computer !== id && [m.name, m.as].some(n => name === n || name.startsWith(n + '/'))), pc = far && computer(far.computer);
   return far ? box(`${base(far.from)} on ${pc.name} gets the name ${base(far.to)} now`, 'This folder has the same name, and shares its instructions, skills, memory and files with that one. Until it is done those cannot change, and this folder cannot get another name.', pc.online ? '' : `${pc.name} is ${notThere(pc)}.`, gone(pc)) : [];
 }
-let went = null; // the last one from this page: {id, again, where, mends}
+let went = null; // the last one from this page: {id, was, to, again, where, mends}
 const canBack = path => app?.renamed?.find(e => plain(e.path) === plain(path));
 const packagesIn = where => (where || '').replace(/[\\/]node_modules([\\/].*)?$/i, '');
 const andSo = list => list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list.at(-1) : list[0] || '';
 // renamedBox stands on the page of a folder until a person leaves its new name.
 function renamedBox(id, path) {
-  const e = inWindow(computer(id)) && canBack(path), w = e && went?.id === e.id && went; if (!e) return '';
-  return el('div', {class: 'step', role: 'status', 'data-k': 'renamed'}, el('b', {}, `${e.name} is now called ${base(e.path)}.`),
+  const e = inWindow(computer(id)) && canBack(path), w = e ? went?.id === e.id && went : went?.to && plain(went.to) === plain(path) && (went.again || went.mends?.length) && went;
+  if (!e && !w) return ''; // one that was put back has no way back, but it can ask for something too
+  return el('div', {class: 'step', role: 'status', 'data-k': 'renamed'}, el('b', {}, `${e ? e.name : w.was} is now called ${base(path)}.`),
     w?.again ? el('div', {}, `Install the packages in ${packagesIn(w.where)} again. They were linked by the old path.`) : '',
     w?.mends?.length ? el('div', {}, `Git does not know every copy of ${andSo(w.mends.map(base))} at its new place yet. Workmate tries that again before a session goes on there.`) : '',
-    el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'putback', onclick: () => go(spotAt('pb', id, path))}, 'Put it back'),
+    !e ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'shutwent', onclick: () => { went = null; redraw() }}, 'Close')) : el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'putback', onclick: () => go(spotAt('pb', id, path))}, 'Put it back'),
       el('button', {class: 'b', 'data-k': 'leave', onclick: act('/app/folder/move/leave', () => ({id: e.id}))}, 'Leave it here')));
 }
 function mayName(id, path) {
@@ -5578,14 +5579,14 @@ function openName() {
       if (said && typeof said === 'object') { n.got = said; n.of = id0; n.sees = states(); wrong = said.inWay?.length ? '' : sentence(said.waits || 'Nothing changed. Try it again in a moment.') }
       else wrong = e.status ? sentence(e.message) : 'Workmate gave no answer, so it is not known whether this was done. Look at the folder first.';
     }
-    if (x) went = {...x, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
+    if (x) went = {...x, was, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
     await askApp(); n.busy = false; n.wrong = wrong;
     if (!x) return mine() ? n.fill() : note(`${was} did not get another name. ${wrong || sentence(n.got?.inWay?.[0]?.text)}`);
     const at = whereIn(view), there = x.to || path; // the address follows once the server says so
     if (view === n.at) go(up, true); else if (view.startsWith('f/') && at.id === id && plain(at.path) === plain(there)) redraw(); else note(x.waits ? `${was} gets the name ${to}. That is not finished yet.` : `${was} is now called ${to}.`);
   };
   const ok = el('button', {class: 'b main', 'data-k': 'ok', onclick: press}), no = el('button', {class: 'b', 'data-k': 'no', onclick: () => go(up)}, 'Cancel');
-  const button = (k, text, f) => el('button', {class: 'b', 'data-k': k, onclick: f}, text), again = button('again', 'Look again', () => { n.wrong = ''; lookNow() });
+  const button = (k, text, f) => el('button', {class: 'b', 'data-k': k, onclick: f}, text), again = () => button('again', 'Look again', () => { n.wrong = ''; lookNow() });
   // Each thing in the way has its way out.
   const wayOut = (h, i) => {
     const s = h.id && rowOf(h.id), key = i + '/' + h.what, open = s ? button('open/' + key, 'Open it', () => go('s/' + h.id)) : '';
@@ -5604,7 +5605,7 @@ function openName() {
     return [];
   };
   const MOST = 8, inWay = list => !list.length ? '' : el('div', {role: 'alert', 'data-k': 'ways'}, ...list.slice(0, MOST).map((h, i, some) => {
-    const s = h.id && rowOf(h.id), last = i === some.length - 1, out = [...wayOut(h, i), last && !onlyOpen() && again].filter(Boolean);
+    const s = h.id && rowOf(h.id), last = i === some.length - 1, out = [...wayOut(h, i), last && !onlyOpen() && again()].filter(Boolean);
     return el('div', {class: 'lost'}, i ? '' : el('b', {class: 'bad'}, list.length > 1 ? 'These are in the way' : 'This is in the way'), el('div', {}, s ? el('b', {}, called(s)) : '', s ? el('br') : '', h.text, h.path && !h.text.includes(h.path) ? el('div', {class: 'dim sm'}, h.path) : ''),
       last && list.length > MOST ? el('div', {}, `And ${list.length - MOST} more.`) : '', out.length ? el('div', {class: 'ops'}, ...out) : '');
   }));
@@ -5615,12 +5616,12 @@ function openName() {
   const loses = x => {
     const what = alongSays(x.along || {}), who = o => o.computer === id ? o.path : computer(o.computer).name, kinds = [x.others?.filter(o => o.sure), x.others?.filter(o => !o.sure && o.off), x.others?.filter(o => !o.sure && !o.off)].map(l => [...new Set((l || []).map(who))]), [sure, off, may] = kinds;
     if (!x.others?.length) return '';
-    const names = andSo([...sure, ...off, ...may]), one = sure.length === 1;
-    return el('div', {class: 'step', 'data-k': 'others'}, sure.length ? el('b', {}, `${andSo(sure)} ${one ? 'has' : 'have'} this folder too${what ? `, and ${one ? 'loses' : 'lose'} this:` : '.'}`) : '',
+    const names = andSo([...sure, ...off, ...may]), one = sure.length === 1, here = x.others.every(o => o.computer === id), too = here ? 'the same name' : 'this folder too';
+    return el('div', {class: 'step', 'data-k': 'others'}, sure.length ? el('b', {}, `${andSo(sure)} ${one ? 'has' : 'have'} ${too}${what ? `, and ${one ? 'loses' : 'lose'} this:` : '.'}`) : '',
       sure.length && what ? el('div', {}, what[0].toUpperCase() + what.slice(1) + '.') : '',
       off.length ? el('div', {}, `${andSo(off)} can have this folder too. ${off.length > 1 ? 'They are' : 'It is'} not reachable now, so Workmate cannot look.`) : '', may.length ? el('div', {}, `${andSo(may)} can have this folder too. Workmate did not find it there.`) : '',
       !sure.length && what ? el('div', {}, `If so, this goes away there: ${what}.`) : '',
-      el('div', {}, `No file on ${names} is touched or deleted.${what ? ' Sessions there go on without these.' : ''} What you forbid here later does not count there any more, and the other way round.${back ? '' : ' “Put it back” gives it back.'}`));
+      el('div', {}, `No file ${here ? 'in' : 'on'} ${names} is touched or deleted.${what ? ' Sessions there go on without these.' : ''} What you forbid here later does not count there any more, and the other way round.${back ? '' : ' “Put it back” gives it back.'}`));
   };
   const joins = x => {
     const who = [...new Set((x.joined || []).map(o => o.computer === id ? o.path : computer(o.computer).name))], what = alongSays(x.joins || {}); if (!who.length && !what) return '';
@@ -5643,6 +5644,7 @@ function openName() {
   n.fill = () => {
     if (!mine()) return;
     const e = back && entry(), x = now(), all = ways(), to = back ? e?.name : typed(), wrong = bad(), under = h => /^(new|kept|name|note|start)$/.test(h.what);
+    no.textContent = back && app && !e && !n.busy ? 'Close' : 'Cancel';
     if (back && app && !e && !n.busy) return swap(pg, [p('path', path, true), app.moving ? p('gone', 'This folder gets another name now. That has to be finished first.') : p('gone', 'This name cannot be put back any more. The folder got another name since then, or somebody left it. Rename it yourself if you want the old name.'), el('div', {class: 'ops', 'data-k': 'ops'}, no)]);
     // After a session stopped or went on it looks again.
     if (x && !n.looking && !n.busy && n.sees !== states()) { n.sees = states(); lookSoon(600) }
@@ -5650,9 +5652,9 @@ function openName() {
     field.readOnly = n.busy; ok.disabled = !ready(); ok.textContent = n.busy ? 'Renaming…' : onlyOpen() ? 'Try again' : back ? 'Put it back' : 'Rename'; ok.classList.toggle('spin', n.busy); no.disabled = n.busy;
     const will = wrong ? '' : p('will', back ? `${was} gets its old name back: ${join(aroundOf(path), to)}` : typed() === was || !typed() ? `Now ${path}. The folder really gets the new name on ${nameOf(c)}.` : `Will be ${join(aroundOf(path), to)}. The folder really gets this name on ${nameOf(c)}.`, true);
     swap(pg, [back ? '' : [inWay(all.filter(h => !under(h))), named], wrong ? el('p', {class: 'bad', role: 'alert', 'data-k': 'badname'}, wrong) : will,
-      n.wrong ? el('div', {class: 'lost', role: 'alert', 'data-k': 'wrong'}, el('div', {}, n.wrong), el('div', {class: 'ops'}, again)) : '',
+      n.wrong ? el('div', {class: 'lost', role: 'alert', 'data-k': 'wrong'}, el('div', {}, n.wrong), el('div', {class: 'ops'}, again())) : '',
       back ? inWay(all) : inWay(all.filter(under)),
-      blind() ? el('div', {class: 'lost', role: 'alert', 'data-k': 'blind'}, el('div', {}, 'Workmate could not look everywhere in time, so it does not know yet what is in the way.'), el('div', {class: 'ops'}, again)) : '',
+      blind() ? el('div', {class: 'lost', role: 'alert', 'data-k': 'blind'}, el('div', {}, 'Workmate could not look everywhere in time, so it does not know yet what is in the way.'), el('div', {class: 'ops'}, again())) : '',
       n.looking && !n.busy ? el('p', {class: 'spin dim sm', role: 'status', 'data-k': 'looks'}, 'Looking what goes along and what is in the way…') : '',
       n.got && !wrong ? tells(n.got) : '', el('div', {class: 'ops', 'data-k': 'ops'}, ok, no)].flat(9));
   };
