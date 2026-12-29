@@ -23,6 +23,10 @@ const silent = ".silent"
 
 // asAgent does what a process of these tests has to do; TestMain calls it.
 func asAgent() {
+	if how := os.Getenv(isLookedAt); how != "" {
+		lookedAt(how)
+		os.Exit(0)
+	}
 	if len(os.Args) > 2 && os.Args[1] == "look" {
 		os.Exit(looks(os.Args[2], os.Args[3:]))
 	}

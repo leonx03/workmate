@@ -1,11 +1,21 @@
 package agent
 
 import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -117,5 +127,85 @@ func TestWhichOwnModelsSeeImages(t *testing.T) {
 	_, list, err := ownModels(t.Context(), Account{URL: s.URL})
 	if err != nil || len(list) != 3 || list[0].Images != wire.Yes || list[1].Images != wire.No || list[2].Images != "" {
 		t.Errorf("%+v %v", list, err)
+	}
+}
+
+// With this set, the test program is a Codex that is asked how an account is doing. It first
+// starts a program that goes on by itself, as the real one does to get its plugins. That
+// connects to the address in here. After a word more it never answers.
+const isLookedAt = "WORKMATE_TEST_LOOK"
+
+func lookedAt(how string) {
+	at, silent, _ := strings.Cut(how, " ")
+	if os.Args[1] != "app-server" {
+		if c, err := net.Dial("tcp", at); err == nil {
+			fmt.Println("connected")
+			io.Copy(io.Discard, c) // until the test ends
+		}
+		return
+	}
+	c := exec.Command(os.Args[0], "goes on")
+	c.Stderr = os.Stdout // so that has the output of this one open too
+	said, err := c.StdoutPipe()
+	if err != nil || c.Start() != nil {
+		return
+	}
+	bufio.NewReader(said).ReadString('\n')
+	if silent == "" {
+		fmt.Println(`{"id":"account","result":{"account":{"planType":"plus"}}}`)
+		fmt.Println(`{"id":"models","result":{"data":[]}}`)
+		fmt.Println(`{"id":"limits","result":{}}`)
+	}
+	time.Sleep(time.Minute)
+}
+
+// What an agent started while Workmate looked at its account ends with that look. It would
+// keep the home of the account in use.
+func TestNothingGoesOnAfterALook(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, how := range map[string]string{"it answers": "", "it is cut off": " silent"} {
+		t.Run(name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			ctx, cut := context.WithCancel(t.Context())
+			defer cut()
+			h := &Host{Codex: self, Mark: "test", Env: []string{isLookedAt + "=" + l.Addr().String() + how}}
+			type answer struct {
+				account wire.Account
+				err     error
+			}
+			over, a := make(chan answer, 1), Account{Kind: wire.OpenAI, Dir: t.TempDir()}
+			go func() {
+				got, err := h.Look(ctx, a)
+				over <- answer{got, err}
+				l.Close() // for a look that never came to the program below
+			}()
+			c, err := l.Accept()
+			if err != nil {
+				t.Fatalf("nothing was started: %+v", <-over)
+			}
+			defer c.Close() // this ends it if the look did not
+			if how != "" {
+				cut()
+			}
+			select {
+			case got := <-over:
+				if how == "" && (got.err != nil || got.account.Plan != "plus") || how != "" && got.err == nil {
+					t.Errorf("%+v", got)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the look goes on after it was cut off")
+			}
+			c.SetReadDeadline(time.Now().Add(10 * time.Second))
+			if _, err := c.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Error("what the agent started goes on after the look")
+			}
+		})
 	}
 }
