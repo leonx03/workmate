@@ -5213,6 +5213,45 @@ const states = {
     if (key && await row.getByRole('button', {name: THROUGH}).getAttribute('aria-pressed') !== String(through.on)) throw new Error('the switch says something else');
     await row.evaluate(e => e.scrollIntoView({block: 'center'}));
   }}]))),
+  // Whether this computer looks for a new version, and what it found. Each in light and dark, in
+  // the window and as narrow as a phone.
+  ...Object.fromEntries(Object.entries({
+    newest: [{found: 'newest', at: NOW - 55 * MIN}, ['On. This is the newest version. Looked today at 11:05.'], 'Look now,On'],
+    first: [{}, ['On. It did not look yet since Workmate started.'], 'Look now,On'],
+    looks: [{found: 'newest', at: NOW - 55 * MIN, busy: true}, ['This is the newest version.'], 'Looks…,On'],
+    fetch: [{found: 'fetch', version: '2026.12.28', busy: true, got: 12.2e6, all: 29.4e6, at: NOW}, ['Version 2026.12.28 is being downloaded: 12 of 29 MB.'], 'On'],
+    puts: [{found: 'fetch', version: '2026.12.28', busy: true, got: 29.4e6, all: 29.4e6, at: NOW}, ['Version 2026.12.28 is downloaded and is being put ready.'], 'On'],
+    ready: [{found: 'ready', version: '2026.12.28', at: NOW}, ['On. Version 2026.12.28 is ready. Press Update to install it.'], 'Look now,On'],
+    stays: [{found: 'stays', version: '2026.12.28', at: NOW}, ['What you put ready yourself is newer, so that stays.'], 'Look now,On'],
+    away: [{found: 'away', at: NOW - 21 * 24 * 60 * MIN}, ['On. GitHub cannot be reached now', 'It could look last on 24 December.'], 'Look now,On'],
+    'away-first': [{found: 'away'}, ['On. GitHub cannot be reached now'], 'Look now,On', 'could look last'],
+    disk: [{found: 'disk', version: '2026.12.28', why: 'the disk is full', at: NOW}, ['could not be kept on this computer: the disk is full. Workmate tries again by itself.'], 'Look now,On'],
+    refused: [{found: 'refused', version: '2026.12.28', why: 'it is not proved to come from Workmate', at: NOW}, ['Version 2026.12.28 was refused: it is not proved to come from Workmate. Nothing of it was started, and it was thrown away.', 'You do not have to do anything.'], 'Look now,On'],
+    'refused-list': [{found: 'refused', why: 'it is not proved to come from Workmate', at: NOW}, ['A new version was refused: it is not proved'], 'Look now,On', 'undefined'],
+    unfit: [{found: 'unfit', version: '2026.12.28', why: 'Nothing was put ready: the server of Workmate is not in this app, and Docker does not answer on this computer.', at: NOW}, ['Workmate cannot put it ready here.', 'Docker does not answer on this computer.', 'update this computer by hand'], 'Look now,On'],
+    'unfit-long': [{found: 'unfit', version: '2026.12.28.12', why: 'Nothing was put ready: C:\\Users\\me\\AppData\\Roaming\\workmate\\releases\\2026.12.28.12\\a-file-with-a-name-that-is-really-too-long-for-a-phone.zst is not the file of the release.', at: NOW}, ['is not the file of the release.'], 'Look now,On'],
+    busy: [{found: 'busy', at: NOW}, ['On. An update is not over yet.'], 'Look now,On'],
+    own: [{found: 'own', version: '2026.12.28', own: NOW - 18 * 24 * 60 * MIN, at: NOW}, ['On. This is a build of your own, of 27 December. You hear of a release once there is one that is newer.'], 'Look now,On'],
+    'own-notime': [{found: 'notime'}, ['a build of your own that does not say from when it is'], 'On', 'GitHub sees'],
+    off: [{on: false}, ['Off. Workmate asks GitHub nothing, and you do not hear of a new version.'], 'Off', 'GitHub sees'],
+  }).map(([name, [x, words, keys, not]]) => ['settings-updates-' + name, {at: 'settings', app: true, both: true, data: d => { d.app.releases = {on: true, busy: false, ...x} }, act: async p => {
+    const row = p.locator('.it', {has: p.locator('b', {hasText: /^Updates$/})}), text = (await row.innerText()).replace(/\s+/g, ' '), now = await row.getByRole('button').allInnerTexts();
+    for (const t of words) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`);
+    if (not && text.includes(not)) throw new Error(`it says: ${not}: ${text}`);
+    if (now.join() !== keys) throw new Error('its buttons are ' + now);
+    if (await row.getByRole('button', {name: 'Updates'}).getAttribute('aria-pressed') !== String(x.on !== false)) throw new Error('the switch says something else');
+    if (x.busy && keys.startsWith('Looks') && await row.getByRole('button', {name: 'Looks…'}).isEnabled()) throw new Error('it can be asked twice');
+    await row.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }}])),
+  'settings-updates-press': {at: 'settings', on: 'window', data: d => { d.app.releases = {on: true, busy: false, found: 'newest', at: NOW} }, act: async p => {
+    await p.evaluate(() => { const real = fetch; window.pressed = []; window.fetch = (url, o) => { if (url.startsWith('/app/releases')) { pressed.push(url + (o.body || '')); app.releases = url.endsWith('look') ? {...app.releases, busy: true} : {...app.releases, ...JSON.parse(o.body)}; return Promise.resolve(new Response(null, {status: 204})) } return url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) } });
+    await p.getByRole('button', {name: 'Look now'}).click(); await p.getByRole('button', {name: 'Looks…'}).waitFor();
+    const key = p.getByRole('button', {name: 'Updates', exact: true}); await key.click(); await p.getByText('Off. Workmate asks GitHub nothing').waitFor(); await key.click(); await p.getByText('On. This is the newest version.').waitFor();
+    const all = await p.evaluate(() => pressed.join(' ')); if (all !== '/app/releases/look /app/releases{"on":false} /app/releases{"on":true}') throw new Error('it asked for ' + all);
+    await key.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-updates-none': {at: 'settings', app: true, act: async p => { if (await p.locator('.it b', {hasText: /^Updates$/}).count()) throw new Error('a build that does not look has a row for it') }},
+  'settings-updates-phone': {at: 'settings', on: 'phone', data: d => { d.app.releases = {on: true, found: 'newest'} }, act: async p => { if (await p.locator('.it b', {hasText: /^Updates$/}).count()) throw new Error('a phone shows the switch of another computer') }},
   'settings-through-press': {at: 'settings', on: 'window', data: d => { d.app.through = {has: true, on: false} }, act: async p => {
     await p.evaluate(() => { const real = fetch; window.fetch = (url, o) => url === '/app/through' ? (app.through = {...app.through, ...JSON.parse(o.body)}, Promise.resolve(new Response(null, {status: 204}))) : url === '/app/status' ? Promise.resolve(new Response(JSON.stringify(app))) : real(url, o) });
     const key = p.getByRole('button', {name: THROUGH}), is = on => p.waitForFunction(([name, on]) => document.querySelector(`#main [aria-label="${name}"], main [aria-label="${name}"]`)?.getAttribute('aria-pressed') === on, [THROUGH, String(on)]);
