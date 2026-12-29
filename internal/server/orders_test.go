@@ -13,113 +13,198 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// played is one made-up order of what can happen to a thread, and what a person would expect of it.
+// secret marks what a coordinator may never hear in a report on a reply: what is typed in the thread
+// itself or comes from another session, and what the made-up agent says because of that.
+const secret = "SECRET"
+
+// played is one made-up order of what can happen to a thread. The agent in it knows only what a real one
+// does: the messages that it got, what it did, and what it was cut off from. It says that secret whenever
+// it can be about something secret. Nothing here asks the server whose a turn is.
 type played struct {
 	*tide
 	rnd              *rand.Rand
 	boss, other, kid string
 	n                int // for words that nothing else has
-	seen             int64
-	turns            []*playedTurn
-	bySeq            map[int64][]*playedTurn // with which message which turn began or went on, and those that it finishes too
-	now, last, cut   *playedTurn
-	parked           bool          // an update stopped a turn, and that goes on after it
-	limited          []*playedTurn // they ended on a usage limit, and nobody finished them yet
-	steps            []string
+	lead             bool
+	from             map[int64]*playedTurn // by the message
+	now              *playedPart
+	open             []*playedPart // it was cut off from these, the last one last
+	knows            bool          // it once got something secret, so what it does by itself can be about that
+	lives            bool          // the agent is there, and can begin something by itself
+	replied          int           // how many reports there were at the first reply, or -1
 	said             []playedText
-	behind           []*playedTurn // they began something that goes on in the background
-	owed             []*playedTurn // they were cut off for an update, or had something behind, and the agent did not hear of that yet
-	noted            []*playedTurn // the same, for a note that comes by itself
-	hears            bool          // the turn of now began with that
+	steps            []string
 }
 
 type playedTurn struct {
-	kind   string // work, reply, typed, other or note
-	words  string
-	with   bool // a later one finished it too
-	capped bool // it ended on a usage limit once
-	begun  bool
-	goes   []*playedTurn // of a note: the turns that it can go on with; of another: those that it finishes too
+	kind  string // work, reply, typed, other, or by Workmate: note, report or itself
+	words string
 }
 
-// aside says whose work this goes on with, if that is not for the coordinator: typed or other.
-func (t *playedTurn) aside() string {
-	if t.kind == "typed" || t.kind == "other" {
-		return t.kind
-	}
-	for _, of := range t.goes {
-		if kind := of.aside(); kind != "" {
-			return kind
-		}
-	}
-	return ""
-}
+// certain says that the coordinator has to hear of it.
+func (t *playedTurn) certain() bool { return t.kind == "work" || t.kind == "reply" }
 
-// leftOut says that nothing of this may be told. A turn that the coordinator or a reply began is told,
-// also if it finishes one that is not for the coordinator.
-func (t *playedTurn) leftOut() string {
-	if t.kind == "work" || t.kind == "reply" {
-		return ""
-	}
-	return t.aside()
+// playedPart is a part of a turn, until it ends or is cut off.
+type playedPart struct {
+	*playedTurn
+	secret bool // what it says now is
+	mixed  bool // it did something secret before it had the message, and can go on with that
+	doubt  bool // it did something by itself in it, or went on with that
+	near   bool // another message was refused while it went on, so nobody knows which of the two a cut is of
 }
 
 type playedText struct {
-	of     *playedTurn
+	*playedPart
 	word   string
+	secret bool
 	report int  // how many the coordinator had when it was said, so it belongs in the next one
-	alone  bool // the agent said it by itself
+	step   bool // a step that nobody answered
 }
 
 const cutShort = "the computer stopped"
+const stillRan = "npm run dev" // in the background, when an update ended it
 
 func newPlayed(t *testing.T, seed uint64) *played {
-	p, boss, kid := newSupervised(t, wire.Coordinator)
-	x := &played{tide: p, rnd: rand.New(rand.NewPCG(seed, 425)), boss: boss, kid: kid, bySeq: map[int64][]*playedTurn{}}
+	p := newTide(t)
+	x := &played{tide: p, rnd: rand.New(rand.NewPCG(seed, 425)), lead: seed%3 == 1, from: map[int64]*playedTurn{}, lives: true, replied: -1}
+	role := ""
+	if x.lead {
+		role = wire.Lead
+	}
+	x.boss = p.gives("", wire.Coordinator, "d")
+	x.kid = p.gives(x.boss, role, "c")
+	p.ends(x.boss)
 	x.other = p.gives("", wire.Coordinator, "d")
-	x.now = &playedTurn{kind: "work"}
-	x.last, x.turns = x.now, []*playedTurn{x.now}
-	x.said = []playedText{{of: x.now, word: "said before it"}}
-	x.look()
+	x.now = &playedPart{playedTurn: &playedTurn{kind: "work", words: "go"}}
 	return x
 }
 
 func (p *played) word(what string) string { p.n++; return fmt.Sprintf("%s-%d.", what, p.n) }
 
-// look takes in the messages that came since: who sent them, and which turn goes on with them.
-func (p *played) look() {
-	p.s.store.Walk(p.kid, func(ev wire.Event) {
-		if ev.Seq <= p.seen {
-			return
-		}
-		p.seen = ev.Seq
-		if ev.Kind != wire.User || ev.Seq == 1 {
-			return
-		}
+func (p *played) says(what string, hidden bool) string {
+	if hidden {
+		what = secret + "-" + what
+	}
+	return p.word(what)
+}
+
+// turn is what a message begins, by who sent it.
+func (p *played) turn(ev wire.Event) *playedTurn {
+	t := p.from[ev.Seq]
+	if t == nil {
+		t = &playedTurn{kind: "work", words: ev.Text}
 		switch {
-		case ev.Cut == wire.CutLimit && len(p.limited) > 0:
-			n := len(p.limited) - 1
-			p.bySeq[ev.Seq] = append([]*playedTurn{p.limited[n]}, p.limited[:n]...)
-		case ev.Cut != "" && p.cut != nil && (ev.Cut != wire.CutUpdate || p.parked): // else it is a note
-			p.bySeq[ev.Seq] = append([]*playedTurn{p.cut}, p.limited...)
-		default:
-			t := &playedTurn{kind: "work", words: ev.Text}
-			if ev.Cut != "" {
-				t.kind, t.goes = "note", append(slices.Concat(p.owed, p.noted, p.behind), p.last)
-				p.owed, p.noted, p.behind = nil, nil, nil
-			} else if ev.Reply() {
-				t.kind = "reply"
-			} else if ev.From == "" {
-				t.kind = "typed"
-			} else if ev.From == p.other {
-				t.kind = "other"
+		case ev.Cut != "":
+			t.kind = "note"
+		case ev.About+ev.Waits > 0:
+			t.kind = "report"
+		case ev.Reply():
+			t.kind = "reply"
+		case ev.From == "":
+			t.kind = "typed"
+		case ev.From != p.boss:
+			t.kind = "other"
+		}
+		p.from[ev.Seq] = t
+	}
+	return t
+}
+
+func (p *played) keeps(word string, hidden, step bool) {
+	p.said = append(p.said, playedText{p.now, word, hidden, len(p.reports(p.boss, p.kid)), step})
+}
+
+func (p *played) speak() {
+	w := p.says("SAID", p.now.secret)
+	p.keeps(w, p.now.secret, false)
+	p.happen(p.kid, wire.Event{Kind: wire.Text, Text: w})
+}
+
+// waits gives the messages that the app still has to do something with.
+func (p *played) waits() []wire.Event {
+	stops := p.s.store.Stops(p.kid)
+	return slices.DeleteFunc(p.s.store.Pending(p.kid), func(ev wire.Event) bool { return !store.ForAgent(ev.Kind) || stops[ev.Seq] })
+}
+
+// take begins the turn of the message that waits longest, as the agent understands it.
+func (p *played) take() bool {
+	list := p.waits()
+	if p.now != nil || len(list) == 0 {
+		return false
+	}
+	ev := list[0]
+	name := store.CommandID(ev)
+	if p.rnd.IntN(2) == 0 {
+		p.happen(p.kid, wire.Event{Kind: wire.Got, ID: wire.Has + name})
+	}
+	p.happen(p.kid, wire.Event{Kind: wire.Got, ID: name, OK: true})
+	p.lives = true
+	if ev.Kind == wire.Compact {
+		p.happen(p.kid, wire.Event{Kind: wire.Compacted}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done})
+		return true
+	}
+	x := &playedPart{playedTurn: p.turn(ev)}
+	n := len(p.open)
+	switch {
+	case ev.Cut != "" && strings.Contains(ev.Text, "Go on where you were") && n > 0:
+		*x = *p.open[n-1]
+		x.secret, x.mixed = x.secret || x.mixed, false
+		if n > 1 && slices.ContainsFunc(p.open, func(y *playedPart) bool { return !y.certain() }) { // it can be with each of these
+			x.doubt = true
+			for _, y := range p.open {
+				y.doubt = true
 			}
-			p.turns, p.bySeq[ev.Seq] = append(p.turns, t), []*playedTurn{t}
 		}
-		if ev.Cut != "" {
-			p.cut = nil
+		p.open = p.open[:n-1]
+		if strings.Contains(ev.Text, "Before the last message another turn was cut off") {
+			for _, y := range p.open {
+				x.secret, x.doubt = x.secret || y.secret || y.mixed, x.doubt || y.doubt || !y.certain() || !x.certain()
+			}
+			p.open = nil
 		}
-	})
+		if strings.Contains(ev.Text, stillRan) {
+			x.secret, x.doubt = x.secret || p.knows, true
+		}
+	case ev.Cut != "" || x.kind == "report":
+		x.secret = p.knows
+	default:
+		x.secret = !x.certain()
+	}
+	x.secret = x.secret || strings.Contains(ev.Text, secret)
+	p.now, p.knows = x, p.knows || x.secret
+	p.uncertain()
+	if p.rnd.IntN(8) == 0 { // it was just busy with something of its own
+		x.mixed, x.doubt = p.knows, true
+		p.uncertain()
+		w := p.says("SAID", p.knows)
+		p.keeps(w, p.knows, false)
+		p.happen(p.kid, wire.Event{Kind: wire.Text, Text: w, Alone: true})
+		if p.rnd.IntN(2) == 0 {
+			p.asks(p.knows, true)
+		}
+	}
+	return true
+}
+
+// uncertain takes that nobody has to hear of what goes on after something else that is not certain.
+func (p *played) uncertain() {
+	if p.now.secret || p.now.doubt || !p.now.certain() {
+		for _, y := range p.open {
+			y.doubt = true
+		}
+	}
+}
+
+// message can take the place of what was cut off and waited.
+func (p *played) message(f func() bool) bool {
+	x := p.session(p.kid)
+	if !f() {
+		return false
+	}
+	if !x.Parked && (x.Limit != nil || p.now == nil && !busy(x)) {
+		p.open = nil
+	}
+	return true
 }
 
 // sends is a message of a supervisor that is at work, if the thread is free.
@@ -132,165 +217,200 @@ func (p *played) sends(from, text string) bool {
 	return code == http.StatusOK
 }
 
-func (p *played) speak(alone bool) {
-	if p.hears {
-		p.owed = nil
-	}
-	w := playedText{p.now, p.word("SAID"), len(p.reports(p.boss, p.kid)), alone}
-	if alone {
-		w.of = p.last
-	}
-	p.said = append(p.said, w)
-	p.happen(p.kid, wire.Event{Kind: wire.Text, Text: w.word})
+func (p *played) replies() bool {
+	return p.message(func() bool {
+		n := len(p.reports(p.boss, p.kid))
+		code, _ := p.reply(p.boss, p.kid, p.word("REPLY"))
+		if code == http.StatusNoContent && p.replied < 0 {
+			p.replied = n
+		}
+		return code == http.StatusNoContent
+	})
 }
 
-func (p *played) take() bool {
-	i := slices.IndexFunc(p.s.store.Pending(p.kid), func(ev wire.Event) bool { return ev.Kind == wire.User })
-	if p.now != nil || i < 0 {
-		return false
-	}
-	ev := p.s.store.Pending(p.kid)[i]
-	p.now = p.bySeq[ev.Seq][0]
-	if p.now.kind == "note" && !p.now.begun { // or it goes on with what came just before it
-		p.now.goes = append(p.now.goes, p.last)
-	}
-	p.now.begun, p.last, p.hears = true, p.now, ev.Cut != ""
-	on := p.bySeq[ev.Seq][1:]
-	for _, t := range on {
-		t.with = true
-		p.now.goes = append(p.now.goes, t)
-	}
-	if ev.Cut == "" && p.cut != nil && p.cut.capped { // that goes on after this one
-		p.limited, p.cut = append(p.limited, p.cut), nil
-	}
-	if len(on) > 0 || ev.Cut != "" || p.cut != nil {
-		p.limited, p.cut = nil, nil
-	}
-	p.happen(p.kid, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
-	return true
-}
-
-// message is what every message does that is none of Workmate: what waited or was cut off is over.
-func (p *played) message(f func() bool) bool {
+// hears is a message of Workmate to a lead: a session of its own has ended, or waits.
+func (p *played) hears() bool {
 	x := p.session(p.kid)
-	if !f() {
+	if !p.lead || x.Limit != nil || x.Parked {
 		return false
 	}
-	if x.Limit != nil {
-		p.limited = nil
+	ev := wire.Event{Kind: wire.User, ID: store.NewID(), By: "Workmate", From: "deep", Threads: []string{"deep"}, Text: p.word("REPORT"), Account: x.Account, Model: "m"}
+	if ev.About = int64(p.n); p.rnd.IntN(3) == 0 {
+		ev.About, ev.Waits = 0, ev.About
 	}
-	if !x.Parked && p.cut != nil {
-		p.cut, p.limited = nil, nil
-	}
-	return true
+	return p.message(func() bool {
+		_, err := p.s.store.Append(p.kid, ev)
+		return err == nil
+	})
+}
+
+// interrupted ends what the agent does now, so that it can go on with it.
+func (p *played) interrupted(lives bool, evs ...wire.Event) {
+	p.now.doubt = p.now.doubt || p.now.near
+	p.open, p.now, p.lives = append(p.open, p.now), nil, lives
+	p.happen(p.kid, evs...)
 }
 
 // update stops what is at work, and lets it go on after it. Between the two a person can write.
 func (p *played) update(ended, meanwhile bool) {
 	what := map[string][]string{}
 	if ended {
-		what[p.kid] = []string{"npm run dev"}
+		what[p.kid] = []string{stillRan}
 	}
 	p.updating(what)
 	if p.now != nil {
-		p.owed, p.behind = slices.Concat(p.owed, p.behind, []*playedTurn{p.now}), nil
-		p.cut, p.now, p.parked = p.now, nil, true
-		p.happen(p.kid, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+		p.interrupted(false, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
 	}
-	if ended && !p.parked { // the note can come later, if there is no room for it now
-		p.noted, p.behind = slices.Concat(p.noted, p.behind, []*playedTurn{p.last}), nil
-	}
-	if meanwhile && p.replies2() {
+	p.lives = false
+	if meanwhile && p.replies() {
 		p.steps = append(p.steps, "and a reply during it")
 	}
 	p.updated()
-	p.look()
-	if p.parked && p.cut != nil { // its account is used up, so it waits for that now
-		p.cut.capped = true
-		p.limited, p.cut = append(p.limited, p.cut), nil
-	}
-	p.parked = false
 }
 
-func (p *played) replies2() bool {
-	return p.message(func() bool {
-		code, _ := p.reply(p.boss, p.kid, p.word("REPLY"))
-		return code == http.StatusNoContent
-	})
+// refused is a message that no agent gets. What goes on then goes on.
+func (p *played) refused() bool {
+	list := p.waits()
+	if len(list) == 0 || list[0].Kind != wire.User {
+		return false
+	}
+	name, end := store.CommandID(list[0]), wire.Event{Kind: wire.Done, Text: "this may not be done here"}
+	if p.now != nil || p.rnd.IntN(4) > 0 { // else it is an older app, that does not say when it has one
+		p.happen(p.kid, wire.Event{Kind: wire.Got, ID: wire.Has + name})
+	}
+	if p.now == nil && !p.lives {
+		end.Kind = wire.Stopped
+	}
+	if p.now != nil {
+		p.now.near = true
+	}
+	p.happen(p.kid, wire.Event{Kind: wire.Got, ID: name}, end)
+	return true
+}
+
+// stops is a person who stops it. What did not begin yet never does.
+func (p *played) stops() bool {
+	if code, _ := p.do("phone", "POST", "/api/sessions/"+p.kid+"/stop", nil); code != http.StatusNoContent {
+		return false
+	}
+	p.stopped()
+	return true
+}
+
+func (p *played) stopped() {
+	if p.now != nil {
+		p.now = nil
+		p.happen(p.kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+	}
+	stops := p.s.store.Stops(p.kid)
+	for _, ev := range p.s.store.Pending(p.kid) {
+		if store.ForAgent(ev.Kind) && stops[ev.Seq] {
+			p.happen(p.kid, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
+		}
+	}
+}
+
+// asks is a question that nobody answers, if the thread is led, or else a person.
+func (p *played) asks(hidden, alone bool) {
+	id, w := p.word("ask"), p.says("STEP", hidden)
+	p.happen(p.kid, wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: w, Alone: alone})
+	_, open, _, err := p.s.store.AnswerAsk(p.kid, store.Nobody(id))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if open {
+		p.keeps(w, hidden, true)
+	} else {
+		p.must("phone", "POST", "/api/sessions/"+p.kid+"/answer", map[string]any{"id": id, "ok": true})
+	}
 }
 
 // step plays one of what can happen now, and reports whether there was anything to it.
 func (p *played) step(replies bool) bool {
 	what, did := "", false
-	switch r := p.rnd.IntN(29); {
-	case r < 2:
+	switch r := p.rnd.IntN(44); {
+	case r < 3:
 		what, did = "work", p.message(func() bool { return p.sends(p.boss, p.word("WORK")) })
-	case r < 5 && replies:
-		what, did = "reply", p.replies2()
-	case r < 6:
-		what, did = "typed", p.message(func() bool { p.write(p.kid, p.word("TYPED")); return true })
-	case r < 7:
-		what, did = "other", p.message(func() bool { return p.sends(p.other, p.word("OTHER")) })
-	case r < 11:
+	case r < 7 && replies:
+		what, did = "reply", p.replies()
+	case r < 9:
+		what, did = "typed", p.message(func() bool { p.write(p.kid, p.says("TYPED", true)); return true })
+	case r < 10:
+		what, did = "other", p.message(func() bool { return p.sends(p.other, p.says("OTHER", true)) })
+	case r < 12:
+		what, did = "report", p.hears()
+	case r < 17:
 		what, did = "take", p.take()
-	case r < 14 && p.now != nil:
+	case r < 20 && p.now != nil:
 		what, did = "text", true
-		p.speak(false)
-	case r < 17 && p.now != nil:
+		p.speak()
+	case r < 23 && p.now != nil:
 		what, did = "done", true
-		if p.hears {
-			p.owed = nil
-		}
 		p.now = nil
-		p.happen(p.kid, wire.Event{Kind: wire.Done})
-	case r < 18 && p.now != nil:
+		p.happen(p.kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done})
+	case r < 24 && p.now != nil:
+		what, did = "goes wrong", true
+		w := p.says("WRONG", p.now.secret)
+		p.keeps(w, p.now.secret, false)
+		p.now = nil
+		p.happen(p.kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done, Text: w})
+	case r < 25 && p.now != nil:
 		what, did = "cut", true
-		p.cut, p.now, p.behind = p.now, nil, nil // the agent is gone, with all that it began
-		p.happen(p.kid, wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen, Text: cutShort})
-	case r < 19:
+		p.interrupted(false, wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen, Text: cutShort})
+	case r < 27:
 		code, _ := p.do("phone", "POST", "/api/sessions/"+p.kid+"/go-on", nil)
 		what, did = "go on", code == http.StatusNoContent
-	case r < 21:
+	case r < 29:
 		ended, meanwhile := p.rnd.IntN(2) == 0, replies && p.rnd.IntN(3) == 0
 		what, did = fmt.Sprintf("update, ended %v", ended), true
 		p.update(ended, meanwhile)
-	case r < 22 && p.now != nil:
+	case r < 31 && p.now != nil:
 		what, did = "limit", true
-		p.now.capped = true
-		p.limited, p.now = append(p.limited, p.now), nil
-		p.happen(p.kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: hitLimit})
-	case r < 23:
+		p.interrupted(true, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: hitLimit})
+	case r < 32:
 		what, did = "later", true
 		p.later(twoHours + time.Minute)
-	case r < 24:
+	case r < 33:
 		what, did = "new start", true
 		p.again()
-	case r < 26 && p.now != nil:
+	case r < 34 && p.now != nil:
 		what, did = "background", true
-		if p.behind = append(p.behind, p.now); p.hears {
-			p.owed = nil
-		}
-		p.happen(p.kid, wire.Event{Kind: wire.Tool, ID: p.word("step"), Tool: "Bash", Text: "serve", Behind: true})
-	case r >= 26 && busy(p.session(p.kid)):
+		id := p.word("step")
+		p.happen(p.kid, wire.Event{Kind: wire.Tool, ID: id, Tool: "Bash", Text: "serve", Behind: true}, wire.Event{Kind: wire.Result, ID: id, OK: true, Behind: true})
+	case r < 38 && p.now == nil && p.lives && !p.session(p.kid).Parked:
+		what, did = "by itself", true
+		p.now = &playedPart{playedTurn: &playedTurn{kind: "itself"}, secret: p.knows}
+		p.uncertain()
+		p.speak()
+	case r < 39:
+		what, did = "refused", p.refused()
+	case r < 40:
+		what, did = "stop", p.stops()
+	case r < 41 && p.now != nil:
+		what, did = "ask", true
+		p.asks(p.now.secret, false)
+	case r < 42 && p.now == nil && len(p.waits()) == 0:
+		code, _ := p.do("phone", "POST", "/api/sessions/"+p.kid+"/compact", map[string]string{})
+		what, did = "compact", code == http.StatusNoContent && p.take()
+	case r >= 42 && busy(p.session(p.kid)):
 		what, did = "all of it ends", true
 		p.finish()
 	}
-	p.look()
 	if did {
 		p.steps = append(p.steps, fmt.Sprintf("%s %d", what, p.n))
 	}
 	return did
 }
 
-// ends lets everything come to its end.
+// finish lets everything come to its end.
 func (p *played) finish() {
-	for range 60 {
+	for range 80 {
 		x := p.session(p.kid)
 		switch {
 		case p.now != nil:
-			p.speak(false)
+			p.speak()
 			p.now = nil
-			p.happen(p.kid, wire.Event{Kind: wire.Done})
+			p.happen(p.kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done})
 		case p.take():
 		case x.Limit != nil:
 			p.later(6 * time.Hour)
@@ -302,14 +422,28 @@ func (p *played) finish() {
 		default:
 			return
 		}
-		p.look()
 	}
 	p.t.Fatalf("it does not end: %+v %q", p.session(p.kid), p.steps)
 }
 
-// Whatever comes in whatever order: what a turn of the coordinator or of a reply said is told once and
-// under the right message, or the report says that it is left out. The words of the user are told once,
-// and to nobody else. Without a reply the report is the last text, as it always was.
+// playOrder plays the order of a seed. Of every fourth nobody replies, and of every fifth the server
+// starts anew after each step.
+func playOrder(t *testing.T, seed uint64) (p *played, replies bool) {
+	p, replies = newPlayed(t, seed), seed%4 != 0
+	for n := 0; n < 26; {
+		if p.step(replies) {
+			if n++; seed%5 == 0 {
+				p.again()
+			}
+		}
+	}
+	p.finish()
+	return p, replies
+}
+
+// Whatever comes in whatever order: no report on a reply has anything secret, and it says so if something
+// is left out. What a turn of the coordinator or of a reply said is told once and under the right message.
+// The words of the user are told once, and to nobody else. Without a reply no report speaks of one.
 func TestReportsInManyOrders(t *testing.T) {
 	const parts, runs = 8, 6
 	for part := range uint64(parts) {
@@ -317,15 +451,9 @@ func TestReportsInManyOrders(t *testing.T) {
 			t.Parallel()
 			count := map[string]int{}
 			for seed := part * runs; seed < (part+1)*runs; seed++ {
-				p, replies := newPlayed(t, seed), seed%4 != 0
-				for n := 0; n < 24; {
-					if p.step(replies) {
-						n++
-					}
-				}
-				p.finish()
-				if p.judge(replies, count); t.Failed() {
-					t.Fatalf("seed %d: %s", seed, strings.Join(p.steps, " | "))
+				p, replies := playOrder(t, seed)
+				for _, x := range p.judge(replies, count) {
+					t.Errorf("seed %d: %s\n%s", seed, x, strings.Join(p.steps, " | "))
 				}
 			}
 			t.Log(count)
@@ -333,101 +461,113 @@ func TestReportsInManyOrders(t *testing.T) {
 	}
 }
 
-func (p *played) judge(replies bool, count map[string]int) {
-	t, list := p.t, p.reports(p.boss, p.kid)
-	count["reports"] += len(list)
-	all := strings.Join(list, "\n=====\n")
-	bad := func(what string, a ...any) { t.Helper(); t.Errorf(what+"\n%s", append(a, all)...) }
-	heads := []string{wroteThere, wentOnWith, "After that it heard something from Workmate, and said:", "After that it went on with other work, and said:"}
-	// head gives the last of those before this place, and what is under it.
-	head := func(text string, at int) string {
-		best := -1
-		for _, h := range heads {
-			best = max(best, strings.LastIndex(text[:at], h))
-		}
-		if best < 0 {
-			return ""
-		}
-		return text[best:at]
-	}
-	inTurns := func(text string) bool { return strings.Contains(text, "Messages of the user in it: ") }
+const byItself, fromWorkmate, otherWork = "After that it went on by itself, and said:", "After that it heard something from Workmate, and said:", "After that it went on with other work, and said:"
 
-	for _, turn := range p.turns {
-		n := strings.Count(all, turn.words)
-		switch {
-		case turn.words == "":
-		case turn.kind == "reply" && n > 1:
-			bad("%s is told %d times", turn.words, n)
-		case turn.kind == "reply":
-			count["replies told"] += n
-		case turn.kind == "typed" && n > 0, turn.kind == "other" && n > 0:
-			bad("%s is told", turn.words)
-		}
+// judge says what is wrong with the reports.
+func (p *played) judge(replies bool, count map[string]int) (wrong []string) {
+	list := p.reports(p.boss, p.kid)
+	count["reports"] += len(list)
+	bad := func(i int, what string, a ...any) {
+		wrong = append(wrong, fmt.Sprintf("report %d: %s\n%s", i+1, fmt.Sprintf(what, a...), list[i]))
 	}
+	saysSo := func(text string) bool {
+		return strings.Contains(text, strings.TrimSpace(userWrote)) || strings.Contains(text, "and what came of that is left out.") || strings.Contains(text, "A part of what it said is left out")
+	}
+	told := map[*playedTurn]int{}
 	for i, text := range list {
-		if !replies && (inTurns(text) || strings.Contains(text, "The user wrote") || strings.Contains(text, "Another session gave work")) {
-			bad("report %d speaks of a reply", i+1)
+		turns := strings.Contains(text, "Messages of the user in it: ")
+		if after := p.replied >= 0 && i >= p.replied; turns != after {
+			bad(i, "with a reply before it: %v", after)
 		}
-		lasts, kinds := map[*playedTurn]string{}, map[bool]int{}
+		if !turns {
+			continue
+		}
+		if strings.Contains(text, secret) {
+			bad(i, "it has something secret")
+		}
+		for _, t := range p.from {
+			if t.kind == "reply" && strings.Contains(text, wroteThere+t.words) {
+				told[t]++
+				count["replies told"]++
+			}
+		}
+		// under gives the line before a text that says to what it was said.
+		under := func(at int) string {
+			best := 0
+			for _, h := range []string{wroteThere, wentOnWith, byItself, fromWorkmate, otherWork} {
+				best = max(best, strings.LastIndex(text[:at], h))
+			}
+			return text[best:at]
+		}
+		last, worked := map[*playedTurn]playedText{}, 0
 		for _, s := range p.said {
-			// Before the first reply a report has the last text of the work, also if that is told already.
-			if at := strings.Index(text, s.word); at >= 0 && s.report != i && (inTurns(text) || s.report > i) {
-				bad("%s is in report %d, not in %d", s.word, i+1, s.report+1)
-			} else if at >= 0 && inTurns(text) {
-				h, first := head(text, at), strings.Contains(text, wroteThere+s.of.words)
-				switch kind := s.of.kind; {
-				case kind == "reply":
-					if first && !strings.HasPrefix(h, wroteThere+s.of.words) || !first && !strings.HasPrefix(h, wentOnWith) {
-						bad("%s, an answer to %s, stands under %q", s.word, s.of.words, h)
-					}
-				case s.of.leftOut() != "":
-					bad("%s, said to a %s, goes on with what was %s there", s.word, kind, s.of.leftOut())
-				default:
-					if strings.HasPrefix(h, wroteThere) || strings.HasPrefix(h, wentOnWith) {
-						bad("%s stands under a message of the user: %q", s.word, h)
-					}
-				}
-				count["texts told"]++
+			at := strings.Index(text, s.word)
+			if at >= 0 && s.report != i {
+				bad(i, "%s belongs in report %d", s.word, s.report+1)
 			}
-			if s.report == i && !s.alone {
-				if lasts[s.of] == "" {
-					kinds[s.of.kind == "reply"]++
-				}
-				lasts[s.of] = s.word
-			}
-		}
-		noted := false // what it said to a note of Workmate goes on with the work before it
-		for turn := range lasts {
-			noted = noted || turn.kind == "note" && turn.leftOut() == ""
-		}
-		for turn, word := range lasts {
-			if strings.Contains(text, word) || turn.leftOut() == "typed" && (!inTurns(text) || strings.Contains(text, "The user wrote in this session")) || turn.leftOut() == "other" && (!inTurns(text) || strings.Contains(text, "Another session gave work")) {
+			if s.report != i {
 				continue
 			}
-			if turn.kind == "reply" && !inTurns(text) {
-				bad("report %d has nothing of the reply %s", i+1, turn.words)
+			if s.step {
+				if s.secret && !saysSo(text) && !strings.Contains(text, "in work that may not be from this conversation") || !s.secret && !s.doubt && s.certain() && at < 0 && !strings.Contains(text, "which the user sees in the session") {
+					bad(i, "nothing of the step %s", s.word)
+				}
+				continue
 			}
-			if turn.kind == "reply" && !strings.Contains(text, turn.words) && strings.Contains(text, " times more.)") {
-				continue // it has the last ones
+			if s.secret && !saysSo(text) {
+				bad(i, "it does not say that %s is left out", s.word)
 			}
-			// Of many it has the last ones, and what Workmate told goes on with the work. Before the
-			// first reply a report has the last text only.
-			few := kinds[turn.kind == "reply"] <= maxReplies && turn.kind != "note" && !(turn.kind == "work" && noted)
-			if inTurns(text) && (few || !strings.Contains(text, theRest)) {
-				bad("report %d does not have %s of %s %s", i+1, word, turn.kind, turn.words)
+			if at >= 0 && !s.secret {
+				count["texts told"]++
+				h := under(at)
+				ofUser := strings.HasPrefix(h, wroteThere) || strings.HasPrefix(h, wentOnWith)
+				if s.kind == "reply" && !s.doubt && !strings.HasPrefix(h, wentOnWith) && !strings.HasPrefix(h, wroteThere+s.words) || s.kind != "reply" && ofUser && !s.doubt {
+					bad(i, "%s, said to %s %s, stands under %q", s.word, s.kind, s.words, h)
+				}
+				if strings.Count(text, s.word) > 1 {
+					bad(i, "%s is told twice", s.word)
+				}
+			}
+			if !s.secret {
+				last[s.playedTurn] = s
+			}
+		}
+		for t := range last {
+			if t.kind != "reply" {
+				worked++
+			}
+		}
+		for t, s := range last {
+			// Of many it has the last ones, and what Workmate told goes on with the work before it.
+			many := strings.Contains(text, theRest) && (t.kind == "reply" && strings.Count(text, wroteThere) == maxReplies || t.kind != "reply" && (worked > 1 || strings.Contains(text, hitLimit)))
+			if !strings.Contains(text, s.word) && !many && !s.doubt && (t.certain() || !saysSo(text)) {
+				bad(i, "nothing of %s, said to %s %s", s.word, t.kind, t.words)
 			}
 		}
 	}
-	theirs := strings.Join(p.reports(p.other, p.kid), "\n")
+	if x := p.session(p.kid); x.Asker == p.boss && !x.Aside {
+		for _, s := range p.said {
+			if s.certain() && !s.secret && s.report >= len(list) {
+				wrong = append(wrong, "no report came after "+s.word)
+			}
+		}
+	}
+	for t, n := range told {
+		if n > 1 {
+			wrong = append(wrong, fmt.Sprintf("%s is told %d times", t.words, n))
+		}
+	}
 	count["reports to the other one"] += len(p.reports(p.other, p.kid))
+	theirs := strings.Join(p.reports(p.other, p.kid), "\n")
 	for _, s := range p.said {
-		if s.of.kind == "reply" && strings.Contains(theirs, s.word) {
-			t.Errorf("the other one hears %s, an answer to %s: %s", s.word, s.of.words, theirs)
+		if s.kind == "reply" && !s.doubt && strings.Contains(theirs, s.word) {
+			wrong = append(wrong, fmt.Sprintf("the other one hears %s, an answer to %s: %s", s.word, s.words, theirs))
 		}
 	}
 	p.s.store.Walk(p.other, func(ev wire.Event) {
 		if strings.Contains(ev.Text, "REPLY-") {
-			t.Errorf("the other one has words of the user: %s", ev.Text)
+			wrong = append(wrong, "the other one has words of the user: "+ev.Text)
 		}
 	})
+	return wrong
 }

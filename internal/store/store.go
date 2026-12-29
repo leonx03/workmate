@@ -75,6 +75,7 @@ type session struct {
 	said   []string         // the names of the last messages
 	asked  int64            // place of the last message
 	heard  map[string]int64 // which message the last report was about, by the session that it came from
+	upto   map[string]int64 // the last step that can be in it, if it says so
 	waited map[string]int64 // of which wait for a usage limit it heard last, by the session that waits
 	under  map[string]int64 // which end of a turn a report was for too, by the session that ended; see wire.Event.Under
 	told   map[wire.Fault]bool
@@ -95,11 +96,7 @@ type session struct {
 
 	replies []*Reply            // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
-	whose   map[int64][]Writer  // by a message of Workmate: who gave the work that it goes on with
-	wrote   []Writer            // everybody who gave work here
-	ran     []Writer            // who began what may still run in the background
-	gaveOut map[string]*given   // by the session that got it, or by the wait for a merge
-	opens   map[string]bool     // the steps that start a session now
+	wrote   []Writer            // everybody who gave work here, each with the first message
 	tells   map[replyKey]string // of a coordinator: how each of those ended, as its conversation says
 }
 
@@ -313,6 +310,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			if s.anew = ev.Seq; ev.From == "" {
 				s.looked = ev.Seq
 			}
+			if !slices.ContainsFunc(s.wrote, func(w Writer) bool { return w.From == ev.From && w.Via == ev.Via }) {
+				s.wrote = append(s.wrote, Writer{ev.From, ev.Via, ev.Seq})
+			}
 		}
 		if ev.Cut == "" {
 			s.begins = append(s.begins, place{ev.Seq, ev.At})
@@ -322,9 +322,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		if ev.About > 0 {
 			if s.heard == nil {
-				s.heard = map[string]int64{}
+				s.heard, s.upto = map[string]int64{}, map[string]int64{}
 			}
-			s.heard[ev.From] = ev.About
+			s.heard[ev.From], s.upto[ev.From] = ev.About, ev.Upto
 		}
 		if ev.Waits > 0 {
 			if s.waited == nil {
@@ -382,14 +382,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 		// It goes on with what was cut off. After an update only a parked turn goes on, and else
 		// this is a note about what has ended.
 		if on := ev.Cut != "" && (ev.Cut != wire.CutUpdate || s.sum.Parked); on && s.cut != nil {
-			if list := s.cut.goesOn(); len(list) > 0 {
-				if s.onward == nil {
-					s.onward = map[int64][]int64{}
-				}
-				s.onward[ev.Seq] = list
+			if s.onward == nil {
+				s.onward = map[int64][]int64{}
 			}
+			s.onward[ev.Seq] = s.cut.goesOn()
 		}
-		s.goesBack(ev)
 		if ev.Cut == wire.CutUpdate {
 			s.sum.Parked = false
 		}
@@ -553,7 +550,6 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.PRs = fitting(ev.PRs)
 	case wire.Landing:
 		if ev.Landing != nil {
-			s.asksToMerge(ev.Landing.ID)
 			s.land(*ev.Landing)
 		}
 	case wire.Turned:
@@ -882,6 +878,18 @@ func (s *Store) Heard(supervisor, id string) int64 {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.heard[id]
+}
+
+// HeardUpto returns the last step of a session that can be in the last report on it, or 0 if that
+// does not say so, because it is from an older server.
+func (s *Store) HeardUpto(supervisor, id string) int64 {
+	ses, err := s.get(supervisor)
+	if err != nil {
+		return 0
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.upto[id]
 }
 
 // HeardWait returns the last wait for a usage limit of a session of which the supervisor
@@ -1535,8 +1543,8 @@ func (s *Store) Replies(id string) []Reply {
 }
 
 // Onward gives, for each message with which a turn went on after it was cut off, the place of
-// the message that the turn first began with, and then of those that it finishes too. A message
-// of Workmate that is not in it begins a turn of its own.
+// the message that the turn first began with, and then of those that it finishes too. A 0 is what
+// no message began. A message of Workmate that is not in it begins a turn of its own.
 func (s *Store) Onward(id string) map[int64][]int64 {
 	ses, err := s.get(id)
 	if err != nil {
@@ -1547,15 +1555,22 @@ func (s *Store) Onward(id string) map[int64][]int64 {
 	return maps.Clone(ses.onward)
 }
 
-// Whose gives, for each message of Workmate itself, who gave the work that it goes on with.
-func (s *Store) Whose(id string) map[int64][]Writer {
+// Writer is who gave work to a session: the session From, a person from the conversation of the
+// coordinator Via, or with neither a person in the session itself. First is their first message.
+type Writer struct {
+	From, Via string
+	First     int64
+}
+
+// Wrote gives everybody who ever gave work to a session, also with a message that no agent got.
+func (s *Store) Wrote(id string) []Writer {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	return maps.Clone(ses.whose)
+	return slices.Clone(ses.wrote)
 }
 
 func (s *session) repliesNow() (list []Reply) {

@@ -261,9 +261,11 @@ type Event struct {
 	Role     string   `json:"role,omitempty"`    // of a supervisor
 	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
+	Upto     int64    `json:"upto,omitempty"`    // of a report: the Seq of the last event in From that can be in it
 	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
+	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
