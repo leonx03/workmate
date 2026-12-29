@@ -148,9 +148,10 @@ func (p *privateThreads) uses(account string) bool {
 	return slices.ContainsFunc(p.list(), func(t *PrivateThread) bool { return t.account.ID == account })
 }
 
+// close is for when the app stops. One that is at work then stays written down as that.
 func (p *privateThreads) close() {
 	for _, t := range p.list() {
-		t.Close()
+		t.close(true)
 	}
 }
 
@@ -405,9 +406,11 @@ func (t *PrivateThread) Talk() string {
 	return t.talk
 }
 
-// Close ends its agent and its sandbox. What is in there stays, until DropPrivate. If it was at
-// work, or not all is told, that comes at the next start of the app.
-func (t *PrivateThread) Close() {
+// Close ends its agent and its sandbox. What is in there stays, until DropPrivate. If it was at work,
+// its answer breaks off, and it rests once the server has all of it.
+func (t *PrivateThread) Close() { t.close(false) }
+
+func (t *PrivateThread) close(stops bool) {
 	t.once.Do(func() {
 		close(t.done)
 		t.shuts(false)
@@ -422,6 +425,9 @@ func (t *PrivateThread) Close() {
 		t.app.threads.mu.Lock()
 		delete(t.app.threads.all, t.id)
 		t.app.threads.mu.Unlock()
+		if !stops {
+			t.app.lookPrivates(t.app.ends.now()) // so that it rests at once if all is told
+		}
 		t.app.ends.rings() // the server of its model can still have to go off for an end before this
 	})
 }

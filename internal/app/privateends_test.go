@@ -592,6 +592,10 @@ func TestAClosedPrivateThreadStaysAtRest(t *testing.T) {
 	p := readyForPrivate(t)
 	late := wire.Event{Kind: wire.Text, Text: "a-secret-answer"}
 
+	w := p.starts()
+	if w.Close(); p.word(w.ID) != privateRests {
+		t.Errorf("all is told and it was closed, and it is called %q", p.word(w.ID))
+	}
 	x := p.starts()
 	p.until("it rests", func() bool { p.lookPrivates(p.ends.now()); return p.word(x.ID) == privateRests })
 	leave, err := p.enters(x.ID) // a message looked whether it is closed
