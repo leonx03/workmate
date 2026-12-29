@@ -220,6 +220,11 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Lock()
 	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
+	// First of all: by the new name of a folder on its way nothing is linked yet.
+	if err := s.moves.at(q.Computer, q.Folder); err != nil {
+		refuse(w, err)
+		return
+	}
 	next, wider, err := rights.Apply(folders, q.Change)
 	switch {
 	case err != nil:
@@ -314,6 +319,10 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 	s.mu.Lock()
 	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
+	if err := s.moves.at(q.Computer, q.Folder); err != nil { // as in narrow
+		refuse(w, err)
+		return
+	}
 	changes, err := fewerModels(folders, accounts, q.Folder, q.Picks, q.Inside)
 	if err != nil {
 		refuse(w, err)

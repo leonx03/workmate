@@ -60,9 +60,9 @@ type Unsafe struct {
 
 // deletable says why a folder cannot be deleted, if it cannot.
 func (a *App) deletable(path string) error {
-	if err := a.workable(path); err != nil {
+	if err := a.moves.around(path); err != nil {
 		return err
-	} else if err := a.moves.around(path); err != nil {
+	} else if err := a.workable(path); err != nil {
 		return err
 	}
 	list := a.Config().Folders
@@ -486,6 +486,7 @@ func (a *App) BeginGit(ctx context.Context, path string) error {
 // folder around it first gets the same rules of its own.
 func (a *App) ChangeHere(c wire.Change) error {
 	list := a.Config().Folders
+	c.Folder = a.moves.ruled(list, c.Folder)
 	changes := []wire.Change{c}
 	if (c.What == wire.Local || c.What == wire.Repo) && rights.Find(list, c.Folder) == nil && rights.Around(list, c.Folder) != nil {
 		if err := a.workable(c.Folder); err != nil {

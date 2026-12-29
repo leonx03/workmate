@@ -69,7 +69,8 @@ var (
 )
 
 const (
-	moveMark = "move" // the file in the folder of Workmate
+	moveMark = "move"     // the file in the folder of Workmate
+	moveSure = "move.new" // a second one for a moment, see sureOf
 	moveStep = "-move-"
 )
 
@@ -187,11 +188,61 @@ func (m *shifts) beside(old, now []wire.Folder) []wire.Folder {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	x := m.now
-	if x == nil || !x.Marked || x.There || m.ends || x.sameName() || !x.rules(old) {
+	if x == nil || !x.Marked || x.There || m.ends || x.sameName() || !x.rules(old) && !x.rules(now) {
 		return now
 	}
 	mine := slices.DeleteFunc(rights.Clone(now), func(f wire.Folder) bool { return !rights.Within(x.From, f.Path) })
-	return append(x.without(now), rights.Rename(mine, x.From, x.To)...)
+	others := slices.DeleteFunc(slices.Clone(now), func(f wire.Folder) bool { return rights.Within(x.To, f.Path) }) // also if the old ones are gone just now
+	return append(others, rights.Rename(mine, x.From, x.To)...)
+}
+
+// ruled gives the path by which the rules of a folder are kept now, whichever of its two names
+// it is called by. As long as nobody knows where a folder on its way is, those at its old place
+// count and the ones at the new place are made from them, so a change of only the new ones
+// would be lost. The caller holds a.setup.
+func (m *shifts) ruled(list []wire.Folder, path string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x := m.now
+	if x == nil {
+		return path
+	}
+	has := func(top string) bool {
+		return slices.ContainsFunc(list, func(f wire.Folder) bool {
+			// By the letter: the two can differ in capitals only.
+			return f.Path == top || strings.HasPrefix(f.Path, strings.TrimRight(top, `/\`)+string(filepath.Separator))
+		})
+	}
+	if x.There || !has(x.From) && has(x.To) {
+		return rights.Rebase(x.From, x.To, path)
+	}
+	return rights.Rebase(x.To, x.From, path)
+}
+
+// changes gives changes of the rules with those paths. Nothing new is linked in or around a
+// folder on its way: the server would take that for the folder that moves.
+func (m *shifts) changes(list []wire.Folder, changes []wire.Change) ([]wire.Change, error) {
+	changes = slices.Clone(changes)
+	for i := range changes {
+		c := &changes[i]
+		if c.What == wire.Link && c.To == wire.Yes {
+			if err := m.around(c.Folder); err != nil {
+				return nil, err
+			}
+		}
+		c.Folder = m.ruled(list, c.Folder)
+	}
+	return changes, nil
+}
+
+// waits says no to what is about all folders at once and cannot tell the two names apart.
+func (m *shifts) waits() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now == nil {
+		return nil
+	}
+	return m.whyLocked()
 }
 
 // rules reports whether there are any for the old place.
@@ -657,7 +708,9 @@ func (a *App) goesOver(ctx context.Context, x shift) (mends []string, err error)
 		if errors.Is(err, errMoveCut) {
 			return nil, err
 		}
-		if bad := a.takesBack(); bad != nil {
+		if bad := a.takesBack(); errors.Is(bad, errMoveCut) {
+			return nil, bad
+		} else if bad != nil {
 			return nil, errors.New("Workmate could not take all of it back, and tries that again: " + bad.Error())
 		}
 		return nil, err
@@ -682,7 +735,7 @@ func (a *App) goesOver(ctx context.Context, x shift) (mends []string, err error)
 	if err := m.after("noted"); err != nil {
 		return nil, err
 	}
-	if err := putMark(x.From, x.ID); err != nil {
+	if err := m.putMark(x); err != nil {
 		return back(err)
 	}
 	if err := m.after("mark"); err != nil {
@@ -711,10 +764,11 @@ func (a *App) goesOver(ctx context.Context, x shift) (mends []string, err error)
 		if err := m.after("renamed"); err != nil {
 			return err
 		}
-		if err := putMark(x.To, x.ID); err != nil { // the old one went along
-			log.Printf("the mark of a folder that got another name: %v", err)
+		if err := m.sureOf(x); errors.Is(err, errMoveCut) { // the mark went along
+			return err
+		} else if err != nil {
+			log.Printf("the disk may not know the new name of a folder for sure yet: %v", err)
 		}
-		syncFolder(filepath.Dir(x.To))
 		if err := m.after("renamed for sure"); err != nil {
 			return err
 		}
@@ -937,7 +991,13 @@ func (a *App) takesBack() error {
 			return err
 		}
 	}
+	if err := m.after("no mark counts"); err != nil {
+		return err
+	}
 	dropMark(x.From, x)
+	if err := m.after("mark taken back"); err != nil {
+		return err
+	}
 	return m.gone()
 }
 
@@ -947,6 +1007,9 @@ func (m *shifts) gone() error {
 		return err
 	}
 	syncFolder(filepath.Dir(m.path))
+	if err := m.after("forgotten"); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.now, m.ends, m.said, m.why = nil, false, false, ""
@@ -973,7 +1036,9 @@ func (a *App) finishes(ctx context.Context) error {
 		return err
 	}
 	if err := m.gone(); err != nil {
-		m.waitsFor(err.Error())
+		if !errors.Is(err, errMoveCut) {
+			m.waitsFor(err.Error())
+		}
 		return err
 	}
 	a.missing.mu.Lock()
@@ -1052,6 +1117,11 @@ func (a *App) settlesMove(ctx context.Context) {
 			return
 		}
 	} else if err == nil {
+		if bad := m.sureOf(x); errors.Is(bad, errMoveCut) {
+			return
+		} else if bad != nil {
+			log.Printf("the disk may not know the new name of a folder for sure yet: %v", bad)
+		}
 		if err = git.Moving(func() error { a.tellsGit(ctx, x); return nil }); err != nil {
 			log.Printf("git did not hear of the new place of a folder: %v", err) // it does before the next turn
 		}
@@ -1128,9 +1198,12 @@ func markIn(folder string, made bool) (*os.Root, error) {
 	return openReal(outer, git.Dir, made)
 }
 
-// putMark writes the ID of a move in the folder, and waits until the disk has it.
-func putMark(folder, id string) error {
-	in, err := markIn(folder, true)
+// putMark puts the mark in the folder, and waits until the disk has it. That is only done as long
+// as move.json says that nothing has a mark: from then on nobody writes or removes it until all
+// is done, because it is the only thing that says where the folder is. What is there before is
+// of another move, which left it.
+func (m *shifts) putMark(x shift) error {
+	in, err := markIn(x.From, true)
 	if err != nil {
 		return err
 	}
@@ -1138,17 +1211,47 @@ func putMark(folder, id string) error {
 	if err := in.Remove(moveMark); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := in.OpenFile(moveMark, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err := m.writes(in, moveMark, x.ID, "mark begun"); err != nil {
+		return err
+	}
+	syncFolder(filepath.Join(x.From, git.Dir))
+	syncFolder(x.From)
+	return nil
+}
+
+// sureOf waits until the disk has the new name of the folder. Not every system can ask that of a
+// folder. But a disk that keeps a list of what it does writes that in order, so a file that is
+// made in the folder after it and is there for sure says it too. That is a second file, and the
+// mark stays as it is.
+func (m *shifts) sureOf(x shift) error {
+	defer syncFolder(filepath.Dir(x.To))
+	in, err := markIn(x.To, false)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(id)
-	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+	defer in.Close()
+	if err := in.Remove(moveSure); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	syncFolder(filepath.Join(folder, git.Dir))
-	syncFolder(folder)
-	return nil
+	if err := m.writes(in, moveSure, x.ID, "sure begun"); err != nil {
+		return err
+	}
+	return in.Remove(moveSure)
+}
+
+// writes makes a new file with this in it, and waits until the disk has it. A test can stop it
+// while the file is empty.
+func (m *shifts) writes(in *os.Root, name, text, step string) error {
+	f, err := in.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := m.after(step); err != nil {
+		f.Close()
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Sync(), f.Close())
 }
 
 // dropMark takes the mark away. If that cannot be, it stays: it says nothing without move.json.
@@ -1157,6 +1260,7 @@ func dropMark(folder string, x shift) {
 	if err != nil {
 		return
 	}
+	in.Remove(moveSure) // of one that stopped
 	err = in.Remove(moveMark)
 	in.Close()
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

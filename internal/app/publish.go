@@ -380,7 +380,7 @@ func (a *App) openFor(path, repo, text string, may ...func() error) error {
 		now, err = a.onlyTo(now, path, repo)
 	}
 	if err == nil {
-		err = a.replace(cfg.Name, "", now, append([]string{text}, rights.Describe(cfg.Folders, now, a.accountName)...))
+		err = a.replace(cfg.Name, "", now, append([]string{text}, a.describes(cfg.Folders, now)...))
 	}
 	if err == nil {
 		a.sends.mu.Lock()
