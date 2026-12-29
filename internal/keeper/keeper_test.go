@@ -229,6 +229,8 @@ const (
 	empty     fault = "empty answer" // it was done, and the answer has nothing in it
 	other     fault = "other value"  // another value comes back
 	theirs    fault = "their number" // a key is made, and the answer has the number of another one
+	rolls     fault = "rolls"        // no key is made: the old one gets another value
+	replaces  fault = "replaces"     // a key is made, and the old one ends
 )
 
 type held struct {
@@ -253,6 +255,7 @@ type world struct {
 	makes     int  // keys that were made
 	delivered bool // the new key got to the keeper
 	late      bool // a new key is not in the list yet
+	stuck     bool // the list still has the keys that were revoked
 	revoked   []string
 	ops       []string
 	fault     func(i int, op string) fault // i counts the requests of one keeper
@@ -308,8 +311,15 @@ func (w *world) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	if f == other && op == "store" {
 		m.Value = "cut o" // the vault keeps something else
 	}
+	if f == rolls {
+		w.keys[0].value = newKey
+		json.NewEncoder(out).Encode(message{Number: w.keys[0].Number, Value: newKey})
+		return
+	}
 	status, answer := w.do(op, m)
 	switch f {
+	case replaces:
+		w.keys[0].dead = true
 	case lost:
 		c, _, err := out.(http.Hijacker).Hijack()
 		if err == nil {
@@ -355,7 +365,7 @@ func (w *world) do(op string, m message) (int, message) {
 	switch op {
 	case "list":
 		for _, k := range w.keys {
-			if !k.dead && !(w.late && k.value == newKey) {
+			if (!k.dead || w.stuck) && !(w.late && k.value == newKey) {
 				got.Keys = append(got.Keys, k.Key)
 			}
 		}
@@ -1283,7 +1293,7 @@ func TestAKeyMadeByHand(t *testing.T) {
 	w := newWorld(t)
 	r := w.keep(pasted(w), obey)
 	w.sound("pasted", r)
-	if r.end.End != laid.StillWorks || slices.Contains(w.ops, "list") || slices.Contains(w.ops, "make") {
+	if r.end.End != laid.NotChecked || r.end.Why != "" || slices.Contains(w.ops, "list") || slices.Contains(w.ops, "make") {
 		t.Fatalf("%+v after %v", r.end, w.ops)
 	}
 	note := r.note
@@ -1408,10 +1418,240 @@ func TestAKeyMadeByHand(t *testing.T) {
 			}
 			m := mend(r.note)
 			m.Card, m.Manager = "by-hand", talk.Source{}
-			if e := w.keep(m, obey).end; e == nil || e.Left || (e.End == laid.StillWorks) != w.saved() || len(w.revoked) > 0 {
+			if e := w.keep(m, obey).end; e == nil || e.Left || (e.End == laid.NotChecked) != w.saved() || len(w.revoked) > 0 {
 				t.Errorf("%s at %d: %+v", f, i+1, e)
 			}
 		}
+	}
+}
+
+// failing gives a fault for each request of one kind.
+func failing(faults map[string]fault) func(int, string) fault {
+	return func(_ int, op string) fault { return faults[op] }
+}
+
+// The service gave the old key another value. That one is never thrown away, also not much
+// later, and the person hears what happened.
+func TestTheOldKeyGotAnotherValue(t *testing.T) {
+	t.Parallel()
+	saved := func(t *testing.T, w *world, what string) {
+		t.Helper()
+		if !w.saved() || len(w.revoked) > 0 {
+			t.Errorf("%s: the only value that can work is gone, or revoked were %v", what, w.revoked)
+		}
+	}
+	beside(t, "it works", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = failing(map[string]fault{"make": rolls})
+		r := w.keep(change(), obey)
+		if r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyChanged {
+			t.Errorf("%+v", r.end)
+		}
+		saved(t, w, "it works")
+		w.heal()
+		w.keep(revoke(r.note), obey) // also not after a yes
+		saved(t, w, "after a yes")
+	})
+	beside(t, "it does not work", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = failing(map[string]fault{"make": rolls, "try": refuses})
+		want, _ := laid.StoppedAt(6)
+		r := w.keep(change(), obey)
+		for _, env := range [][]string{nil, {"KEEPER_LATER=1"}} {
+			if r.end == nil || r.end.End != want || r.end.Why != talk.OldKeyChanged || !r.end.Left || r.note == nil || !r.note.Rolled {
+				t.Errorf("%v: %+v", env, r.end)
+			}
+			saved(t, w, "it does not work")
+			r = w.keep(mend(r.note), obey, env...)
+		}
+		saved(t, w, "after mending")
+	})
+	beside(t, "a person throws it away", func(t *testing.T) {
+		w := newWorld(t)
+		made := false
+		w.fault = func(_ int, op string) fault {
+			if op == "make" {
+				made = true
+				return rolls
+			}
+			if made && op == "read" {
+				return broken
+			}
+			return fine
+		}
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			if s.Holds {
+				w.heal()
+				r.send(talk.Order{Do: talk.Drop, To: s.N})
+				return
+			}
+			obey(r, s)
+		})
+		if r.end == nil || r.end.Why != talk.OldKeyChanged || !r.end.Left {
+			t.Errorf("%+v", r.end)
+		}
+		saved(t, w, "dropped")
+	})
+}
+
+// "Old key: still works" is only said after a look, and "revoked" as well.
+func TestALookAtTheOldKey(t *testing.T) {
+	t.Parallel()
+	ends := func(t *testing.T, r *run, end laid.End, why talk.Reason) {
+		t.Helper()
+		if r.end == nil || r.end.End != end || r.end.Why != why {
+			t.Errorf("it ended with %+v", r.end)
+		}
+	}
+	beside(t, "the service ended it", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = failing(map[string]fault{"make": replaces})
+		ends(t, w.keep(change(), obey), laid.NotChecked, talk.OldKeyGone)
+		if !w.works(newKey) || !w.saved() {
+			t.Error("the new key is gone")
+		}
+	})
+	beside(t, "no list after the new key was tried", func(t *testing.T) {
+		w := newWorld(t)
+		tried := false
+		w.fault = func(_ int, op string) fault {
+			if tried = tried || op == "try"; tried && op == "list" {
+				return broken
+			}
+			return fine
+		}
+		r := w.keep(change(), obey)
+		ends(t, r, laid.NotChecked, talk.OtherStep)
+		w.sound("no list", r)
+	})
+	beside(t, "mended without the manager key", func(t *testing.T) {
+		w := newWorld(t)
+		task := mend(w.keep(change(), obey).note)
+		task.Manager = talk.Source{}
+		ends(t, w.keep(task, obey), laid.NotChecked, talk.NoManager)
+	})
+	stopped, _ := laid.StoppedAt(8)
+	for _, x := range []struct {
+		what string
+		f    fault
+		end  laid.End
+		why  talk.Reason
+	}{
+		{"revoked, and the list is behind", fine, laid.NotChecked, talk.OldKeyStays},
+		{"no answer to revoking", lost, laid.NotChecked, talk.ServiceAway},
+		{"revoking is refused", refuses, stopped, talk.ServiceRefuses},
+	} {
+		beside(t, x.what, func(t *testing.T) {
+			w := newWorld(t)
+			note := w.keep(change(), obey).note
+			w.stuck, w.fault = true, failing(map[string]fault{"revoke": x.f})
+			ends(t, w.keep(revoke(note), obey), x.end, x.why)
+		})
+	}
+}
+
+// The new key was seen once, revoking it gives an error, and after that the list is behind.
+// So nobody knows that it is gone.
+func TestAnErrorOfRevokingTheNewKey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.fault = func(_ int, op string) fault {
+		switch op {
+		case "try":
+			return refuses
+		case "revoke":
+			w.late = true
+			return broken
+		}
+		return fine
+	}
+	r := w.keep(change(), obey)
+	w.sound("an error of revoking", r)
+	if r.end == nil || !r.end.Left || !w.works(newKey) || !w.saved() {
+		t.Errorf("%+v", r.end)
+	}
+	w.late = false
+	w.settle("an error of revoking", r)
+}
+
+// A person pastes a key with something around it that does not show.
+func TestKeysAreTrimmed(t *testing.T) {
+	t.Parallel()
+	around := func(key string) talk.Secret { return talk.NewSecret(" \u200b\t" + key + " \r\n\ufeff") }
+	beside(t, "the manager key", func(t *testing.T) {
+		for _, from := range []talk.Source{{Typed: around(managerKey)}, {Item: "manager"}} {
+			w, task := newWorld(t), change()
+			w.items[0].value = around(managerKey).Reveal()
+			task.Manager = from
+			if r := w.keep(task, obey); r.end == nil || r.end.End != laid.StillWorks {
+				t.Errorf("%+v", r.end)
+			}
+		}
+	})
+	beside(t, "the new key, also as the old one", func(t *testing.T) {
+		w := newWorld(t)
+		w.keys = append(w.keys, held{Key: talk.Key{Number: "p1", Name: "pasted"}, value: newKey})
+		task := change()
+		task.Card, task.Manager, task.Made = "by-hand", talk.Source{}, around(newKey)
+		r := w.keep(task, obey)
+		if r.end == nil || r.end.End != laid.NotChecked || !w.saved() {
+			t.Fatalf("%+v", r.end)
+		}
+		w.items = append(w.items, item{number: "pasted", name: "pasted", value: around(newKey).Reveal()})
+		task.Do, task.Made, task.Note = talk.Revoke, talk.Secret{}, r.note
+		for _, old := range []talk.Source{{Typed: around(newKey)}, {Item: "pasted"}} {
+			task.Old = old
+			r = w.keep(task, func(r *run, s talk.Say) {
+				if s.Say == talk.Ask {
+					t.Errorf("it asks to revoke the new key: %+v", s)
+				}
+				obey(r, s)
+			})
+			if r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown {
+				t.Errorf("%+v", r.end)
+			}
+		}
+	})
+	beside(t, "only spaces", func(t *testing.T) {
+		w, task := newWorld(t), change()
+		task.Manager = talk.Source{Typed: around("")}
+		r, out, _ := w.start()
+		r.send(talk.Order{Do: talk.Start, Task: &task})
+		if line, err := out.ReadBytes('\n'); err != nil || !bytes.Contains(line, []byte(talk.Refused)) {
+			t.Errorf("%q, %v", line, err)
+		}
+	})
+}
+
+// A key is found in a text in other forms and in parts, and an ordinary text stays as it is.
+func TestClean(t *testing.T) {
+	const key = "Made-Up_7f3A9c.kQ2zX8wL5"
+	k := &keeper{}
+	k.hide(talk.NewSecret(key), talk.NewSecret("--//--"), talk.Secret{})
+	base := base64.StdEncoding.EncodeToString
+	for _, text := range []string{
+		key, "copy of " + key + " here", strings.ToUpper(key), strings.ToLower(key), key[:12], key[len(key)-9:], key[5:16], "x" + key[3:14] + "x",
+		"M a d e U p 7 f 3 A 9 c", "7f3A-9ckQ-2zX8", "a --//-- b",
+		base([]byte(key)), base([]byte("x" + key)), base([]byte("xy" + key + "z")), base64.RawURLEncoding.EncodeToString([]byte("Bearer " + key)), base([]byte(key))[4:18],
+		fmt.Sprintf("%x", key), fmt.Sprintf("%X", key), fmt.Sprintf("% x", key), fmt.Sprintf("%x", key[4:12]),
+		"%4d%61%64%65%2D%55%70%5F%37%66%33%41%39%63", "Made%2dUp%5F7f3A9c", "100% " + strings.ReplaceAll(key, ".", "%2E"),
+	} {
+		if got := k.clean(text); got != "" {
+			t.Errorf("%q still has %q", text, got)
+		}
+	}
+	for _, text := range []string{"", "shop", "Made-Up", "made up shop 7f3a", "2026-12-29T10:11:12Z", "ed17574386854bf78a67040be0a770b0", "ключ 鍵 100%", newName(), "--"} {
+		if got := k.clean(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	if got := k.clean(strings.Repeat("é", mostText+50)); got != strings.Repeat("é", mostText) {
+		t.Errorf("a long text became %d long", len(got))
+	}
+	k = &keeper{}
+	k.hide(talk.NewSecret("ab-1"))
+	if k.clean("x AB1 x") != "" || k.clean("ab 2") != "ab 2" {
+		t.Error("a short key")
 	}
 }
 

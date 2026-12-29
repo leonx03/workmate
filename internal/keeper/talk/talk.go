@@ -118,6 +118,10 @@ type Note struct {
 	New  string `json:"new,omitempty"` // the number of the new key, once it is known
 
 	Asked time.Time `json:"asked,omitzero"` // when step 3 began. A list of the service can be behind
+
+	// The service gave the old key another value, instead of making a second key. Then the item
+	// of this task has the only value that can still work, and nothing takes it away.
+	Rolled bool `json:"rolled,omitempty"`
 }
 
 // What the keeper can say.
@@ -155,6 +159,8 @@ const (
 	NoKeyFits      Reason = "no key fits"
 	KeyLost        Reason = "the new key was made, but it did not arrive"
 	NewKeyFails    Reason = "the new key does not work"
+	OldKeyChanged  Reason = "the service gave the old key another value, so the value from before may not work any more"
+	OldKeyGone     Reason = "the service does not have the old key any more"
 	OldKeyStays    Reason = "the old key is still there"
 	OldKeyUnknown  Reason = "what was given as the old key cannot be it, or did not work, so nobody saw that key go"
 	OldKeyDiffers  Reason = "the old key is not the one that the person saw"

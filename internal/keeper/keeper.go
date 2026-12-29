@@ -13,6 +13,8 @@ package keeper
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,9 +22,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
@@ -124,6 +129,7 @@ type keeper struct {
 	vault   Vault
 	service Service
 	secrets []talk.Secret // all that it had, to look for in what it says
+	forms   []string      // the same, as they can also be written
 
 	manager talk.Secret
 	keys    []talk.Key // the last list
@@ -131,7 +137,6 @@ type keeper struct {
 	item    string // where value surely is
 	made    string // the number of the key that this very keeper made
 	seen    bool   // a list had the new key
-	rolled  bool   // the service gave the old key another value, instead of making one
 	note    talk.Note
 	left    bool
 }
@@ -152,6 +157,9 @@ func (k *keeper) begin() bool {
 
 // take looks whether a task is complete and has nothing that does not belong in it.
 func (k *keeper) take(t talk.Task) bool {
+	// What a person pasted can have a space or a line end around it. Then it would not be found
+	// in a text, and the new key could pass as the old one.
+	t.Manager.Typed, t.Made, t.Old.Typed = trim(t.Manager.Typed), trim(t.Made), trim(t.Old.Typed)
 	card, known := cards[t.Card]
 	one := func(s talk.Source) bool { return (s.Item == "") != s.Typed.IsZero() }
 	manager := one(t.Manager) && !card.Hand || t.Manager.IsZero() && card.Hand
@@ -206,24 +214,75 @@ func (k *keeper) hide(secrets ...talk.Secret) {
 	for _, s := range secrets {
 		if !s.IsZero() {
 			k.secrets = append(k.secrets, s)
+			k.forms = append(k.forms, forms(s.Reveal())...)
 		}
 	}
 }
 
-const mostText = 200
+// trim takes away what does not show around a key. A key itself has nothing of that.
+func trim(s talk.Secret) talk.Secret {
+	return talk.NewSecret(strings.TrimFunc(s.Reveal(), func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsGraphic(r) }))
+}
+
+const (
+	mostText = 200
+	piece    = 8 // this many letters and digits of a key after each other are a part of it
+)
 
 // clean is for a text of a service: a name, a date or a number. It is empty if there is a
-// key in it, and never long.
+// key in it or a part of one, also in other capitals, with other marks in between, or in
+// base64, hex or the form of an address. It is never long.
 func (k *keeper) clean(text string) string {
+	if r := []rune(text); len(r) > mostText {
+		text = string(r[:mostText])
+	}
 	for _, s := range k.secrets {
 		if strings.Contains(text, s.Reveal()) {
 			return ""
 		}
 	}
-	if r := []rune(text); len(r) > mostText {
-		return string(r[:mostText])
+	for _, look := range []string{bare(text), bare(unescape(text))} {
+		for _, form := range k.forms {
+			if len(form) < piece && strings.Contains(look, form) {
+				return ""
+			}
+			for i := piece; i <= len(look); i++ {
+				if strings.Contains(form, look[i-piece:i]) {
+					return ""
+				}
+			}
+		}
 	}
 	return text
+}
+
+// forms gives how a key can also be written, each as bare gives it. In base64 it looks
+// different for each of the three places where it can begin.
+func forms(key string) (all []string) {
+	all = append(all, bare(key), hex.EncodeToString([]byte(key)))
+	for from := range min(3, len(key)) {
+		all = append(all, bare(base64.RawStdEncoding.EncodeToString([]byte(key[from:]))))
+	}
+	return slices.DeleteFunc(all, func(form string) bool { return form == "" }) // of a key with only marks
+}
+
+// bare leaves only the letters and digits, without capitals.
+func bare(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, text)
+}
+
+var escaped = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+func unescape(text string) string {
+	return escaped.ReplaceAllStringFunc(text, func(s string) string {
+		b, _ := hex.DecodeString(s[1:])
+		return string(b)
+	})
 }
 
 // say tells the app something. If the app is gone it says nothing: what nobody reads would
