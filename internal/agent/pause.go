@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -821,7 +822,10 @@ func (r *run) next() {
 		return
 	}
 	next := r.queue[0]
-	if err := r.begin(&next); err != nil {
+	if err := r.begin(&next); errors.As(err, &Refused{}) {
+		r.givesBack()
+		return
+	} else if err != nil {
 		go r.stop(err.Error())
 		return
 	}
@@ -833,6 +837,26 @@ func (r *run) next() {
 	r.measure(r.now)
 	r.p.begin(r.now) // if this fails, the agent is gone and read says so
 	r.now.images = nil
+}
+
+// givesBack gives back all that waits, because the first of it may not begin. It comes again in
+// the same order, and then who sent the first one hears why. The agent rests meanwhile. The
+// caller holds the lock, and no turn is at work.
+func (r *run) givesBack() {
+	back := []string{}
+	for _, t := range r.queue {
+		if t.id != "" {
+			back = append(back, t.id)
+		}
+	}
+	r.queue, r.turns = nil, 0
+	r.restLater()
+	go func() {
+		if r.host.Dropped != nil && !r.host.closing.Load() {
+			r.host.Dropped(r.session, back)
+		}
+		r.host.Trim(mostIdle)
+	}()
 }
 
 // itself is told that the agent begins to answer. Without a message that is a

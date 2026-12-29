@@ -558,11 +558,15 @@ func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 	top := filepath.Join(c.Folder, git.Dir, name)
 	// As in place, this has a limit: a folder that gets another place waits for it.
 	short, cancel := context.WithTimeout(ctx, mendTime)
+	var err error
 	for _, x := range a.works.get(c.Session).Copies {
-		a.mend(short, x.Clone, x.Dir)
+		err = errors.Join(err, a.mend(short, x.Clone, x.Dir))
 	}
 	cancel()
-	err := a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	err = a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
 		at, err := git.Newest(ctx, clone)
 		if err != nil {
 			return "", err

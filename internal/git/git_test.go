@@ -724,6 +724,15 @@ func TestRemoveGoesByTheLookAlone(t *testing.T) {
 			in(t, dir, "submodule", "deinit", "-q", "-f", "--all")
 		}, false, false},
 		"one never filled": {withSub, func(t *testing.T, r, dir string) {}, true, false},
+		"work in one never filled": {withSub, func(t *testing.T, r, dir string) {
+			in(t, r, "config", "submodule.lib/sub.ignore", "all")
+			put(t, dir, map[string]string{"lib/sub/deep/new": "n"})
+		}, false, true},
+		"an empty folder in one never filled": {withSub, func(t *testing.T, r, dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, "lib", "sub", "deep"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, true, false},
 		"no index": {shop, func(t *testing.T, r, dir string) {
 			write(t, in(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "index"), "broken")
 		}, false, false},

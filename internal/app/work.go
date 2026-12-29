@@ -449,12 +449,23 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			a.works.change(c.Session, turn)
 			return true
 		}
-		if !a.opt.Agent.Has(c.Session, c.Account) && !change() {
-			if ctx.Err() != nil {
+		begins := func() bool {
+			if change() {
+				return true
+			} else if ctx.Err() != nil {
 				halted()
 			} else {
 				refuse(agent.ErrOther.Error())
 			}
+			return false
+		}
+		// The agent of another account can rest while something of it still runs. So that one
+		// only goes once it is clear that this account may work here.
+		other, busy := a.opt.Agent.Beside(c.Session, c.Account)
+		if other && busy {
+			refuse(agent.ErrOther.Error())
+			return
+		} else if !other && !a.opt.Agent.Has(c.Session, c.Account) && !begins() {
 			return
 		}
 		letIn := a.letIn
@@ -466,6 +477,9 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			return
 		} else if err != nil {
 			refuse(err.Error())
+			return
+		}
+		if other && !begins() {
 			return
 		}
 		if a.mayDesk(then()) == nil {
@@ -790,7 +804,9 @@ func (a *App) place(ctx context.Context, c wire.Command) (string, error) {
 	if c.Branch == "" && !git.HasBranch(ctx, c.Folder, branch) {
 		from = git.At(ctx, c.Folder)
 	}
-	a.mend(ctx, c.Folder, dir)
+	if err := a.mend(ctx, c.Folder, dir); err != nil {
+		return "", err
+	}
 	now, err := git.Worktree(ctx, c.Folder, dir, branch, a.copiesOf(c.Folder), marker) // hidden, for folders that were linked before 0.3
 	if err != nil {
 		return "", errors.New("this session could not get its own copy of the folder. " + err.Error())
@@ -829,11 +845,18 @@ func (a *App) copiesOf(repo string) func() git.Known {
 }
 
 // mend makes a copy whole again that is broken because it or its repository got another
-// place. If git cannot do that, the turn goes on as it is, and the next one tries it again.
-func (a *App) mend(ctx context.Context, repo, dir string) {
-	if err := git.Mend(ctx, repo, a.copiesOf(repo), dir); err != nil {
-		log.Printf("the copy of a session is broken: %v", err)
+// place. If git cannot do that, the turn goes on as it is, and the next one tries it again. Only
+// if git takes the copy for that of another session, no turn may begin in it: that is the error.
+func (a *App) mend(ctx context.Context, repo, dir string) error {
+	err := git.Mend(ctx, repo, a.copiesOf(repo), dir)
+	if err == nil {
+		return nil
 	}
+	log.Printf("the copy of a session is broken: %v", err)
+	if git.Mistaken(dir) {
+		return errors.New("git takes the copy of this session for that of another one, so its commits would land on the branch of that one. Nothing in it was changed: its files are still in " + dir + ". Go on in a new session, and let it take over from there what you need")
+	}
+	return nil
 }
 
 // onBranch tells the server on which branch a session is, and where its copy is,

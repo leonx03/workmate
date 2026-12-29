@@ -38,13 +38,21 @@ func (a *App) ask(ctx context.Context, session string, ev wire.Event) agent.Said
 	return agent.Said{}
 }
 
-func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got agent.Said, answered bool) {
+// rests waits until no turn of a session is at work, and says no if ctx ended before that.
+func (a *App) rests(ctx context.Context, session string) bool {
 	for a.opt.Agent.Working(session) {
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():
-			return got, false
+			return false
 		}
+	}
+	return true
+}
+
+func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got agent.Said, answered bool) {
+	if !a.rests(ctx, session) {
+		return got, false
 	}
 	ev.Kind, ev.ID, ev.At = wire.Ask, "workmate-"+store.NewID(), time.Now().UnixMilli()
 	q := question{session, agent.Same("before a turn", ev.Tool, ev.Text, ev.Detail, ev.Why), make(chan agent.Said, 1)}
@@ -73,11 +81,33 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got a
 		delete(a.asks, ev.ID)
 		a.mu.Unlock()
 	}()
-	select {
-	case got, answered = <-q.done:
+	look := time.NewTicker(50 * time.Millisecond)
+	defer look.Stop()
+	for turned := false; ; {
+		select {
+		case got, answered = <-q.done:
+			// What follows can need that the agent rests, and it can have begun a turn by itself.
+			return got, answered && a.rests(ctx, session)
+		case <-ctx.Done():
+			return got, false
+		case <-look.C:
+		}
+		if a.opt.Agent.Working(session) {
+			turned = true
+			continue // an answer still counts
+		} else if !turned {
+			continue
+		}
+		// The agent of before began a turn by itself. The end of that closed this question at the
+		// server, so it is asked once more, unless there is an answer already.
+		a.mu.Lock()
+		delete(a.asks, ev.ID)
+		a.mu.Unlock()
+		select {
+		case got, answered = <-q.done:
+		default:
+		}
 		return got, answered
-	case <-ctx.Done():
-		return got, false
 	}
 }
 

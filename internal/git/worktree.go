@@ -320,6 +320,19 @@ func Mend(ctx context.Context, folder string, known func() Known, at ...string) 
 	return mend(ctx, folder, asked(known), at)
 }
 
+// Mistaken reports whether git takes a copy for another one that is there, for one that
+// could not be mended. A commit there lands on the branch of that one, and what is staged in one
+// changes the other.
+func Mistaken(path string) bool {
+	link := filepath.Join(path, ".git")
+	entry, err := pointer(link)
+	if err != nil {
+		return false
+	}
+	of, err := pointer(filepath.Join(entry, "gitdir"))
+	return err == nil && !sameFile(of, link) && claims(filepath.Dir(of), entry)
+}
+
 // wrong gives the copies that are there and not in order.
 func wrong(at []string) (out []string) {
 	for _, path := range at {

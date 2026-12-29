@@ -331,28 +331,17 @@ func having[V any](list map[string]V, key string, value V) map[string]V {
 
 // keepsNews follows what becomes of the news in a conversation. A summary takes its
 // place, and leaves only what the agent got at its start. That counts from when it
-// begins, as the app can stop before it hears the end.
+// begins, and also if it failed: the app or the agent can stop before it tells that it
+// was made. Then the conversation only hears once more what it may still have.
 func (a *App) keepsNews(session string, ev wire.Event) {
 	switch ev.Kind {
 	case wire.Compacting, wire.Compacted:
 		w := a.works.get(session)
 		first := w.First[w.Account]
-		packed := func(is bool) {
-			a.works.change(session, func(x *work) { x.Packed = having(x.Packed, w.Account, is) })
-		}
-		if ev.Kind == wire.Compacting || ev.OK {
-			if !w.Packed[w.Account] && (first == "" || w.Told[w.Account] != first) {
-				packed(true)
-				a.packs.Store(session, true)
-			}
-			if ev.OK {
-				a.packs.Delete(session)
-			}
-		} else if _, undo := a.packs.LoadAndDelete(session); undo {
-			packed(false)
+		if (ev.Kind == wire.Compacting || ev.OK) && !w.Packed[w.Account] && (first == "" || w.Told[w.Account] != first) {
+			a.works.change(session, func(x *work) { x.Packed = having(x.Packed, w.Account, true) })
 		}
 	case wire.Done, wire.Stopped:
-		a.packs.Delete(session)
 		if x, is := a.hears.LoadAndDelete(session); is && x.(hearing).heard != nil && ev.Kind == wire.Done && ev.Text == "" {
 			x.(hearing).heard()
 		}
