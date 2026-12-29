@@ -78,15 +78,18 @@ func TestAlone(t *testing.T) {
 		return made.ID
 	}
 	// approves gives a yes to all that a session asks, until its turn is over. What an
-	// updater does on its phone goes to the window here.
+	// updater does on its phone goes to the window here. The window takes an answer before
+	// its server has it, so until the answer shows, the question still looks open.
 	approves := func(id string) (asked []string) {
 		t.Helper()
 		eventually(t, "the turn ends", func() bool {
 			evs := u.events(u.phone, id)
 			for _, q := range evs {
-				if q.Kind == wire.Ask && !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Answer && ev.ID == q.ID }) {
+				answered := func(ev wire.Event) bool { return ev.Kind == wire.Answer && ev.ID == q.ID }
+				if q.Kind == wire.Ask && !slices.ContainsFunc(evs, answered) {
 					asked = append(asked, q.Text)
 					u.replies("phone", id, q.ID, true)
+					eventually(t, "the answer shows", func() bool { return slices.ContainsFunc(u.events(u.phone, id), answered) })
 				}
 			}
 			return u.is(id).State == wire.Idle
