@@ -58,6 +58,10 @@ type state struct {
 	History int64             `json:"history,omitempty"` // the size of setup.jsonl then
 	Failed  map[string]string `json:"failed,omitempty"`
 	Judged  bool              `json:"judged,omitempty"` // whether they may go back was looked at
+
+	// Docker is the server in Docker that this program replaces by itself, and nothing if a
+	// command of a person does it. With it a next start needs no words for the server.
+	Docker *dock `json:"docker,omitempty"`
 }
 
 // Written is what is in replace.json, for who has to know all paths that are kept.
@@ -144,7 +148,13 @@ func (r *runner) load() error {
 	} else if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &r.st)
+	if err := json.Unmarshal(b, &r.st); err != nil {
+		return err
+	}
+	if r.st.Docker != nil {
+		r.st.Docker.docker = theDocker()
+	}
+	return nil
 }
 
 // passed is for tests, which cut it off at each of these points.

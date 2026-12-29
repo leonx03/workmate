@@ -1185,6 +1185,18 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
 
+### A message while the agent works
+
+**The server can take that the model reads a message in the turn that runs.** That is only so with an app that says `joins` when it links. No app does that yet ([#211](https://github.com/leonx03/workmate/issues/211)), so for now each message still waits for a turn of its own, and nothing of this shows.
+
+- **Who may join.** The server says `joins` with a message if a person sent it and it is no `/` command. Only the server knows who sent it, so no step of an app and no tool of an agent can say it. The app lets it join only a turn with the same account, model and effort. All else waits for a turn of its own, as does what comes after it, because the order stays.
+- **How far it is** the app tells in steps, each with the name of the message. `given` comes before the agent gets it, and says whether it can still be taken back and whether the agent can let go of its step for it. `read` is where the model read it, and that is its place in the conversation. The server cuts all else off these steps.
+- **One end.** A message that was read belongs to the turn that runs. The session is at rest after the one end of that turn, however many joined it. If a message is read in what the agent does by itself, that becomes its turn.
+- **Until `read`** or the begin of its own turn the server keeps the message. What happens if something stops in between stands under [Never lose anything](#never-lose-anything).
+- **What waits** is in the row of the session as `unread`: of each message of a person its name, why it waits for the end of the turn if it does, whether it can be taken back, and whether Send now can. The first message of a session at rest does not wait: its turn begins. With an older app the reason is `older`, and it can do neither. What the app said last also holds while it is away.
+- **A page** gets the step `read` with the name of the message, and `given` not.
+- **The order.** Messages go to the app in the order of the log, also if two devices send at the same moment. A new link first gets what was cut off and what waited, and then what is new.
+
 ### A message that was not carried out
 
 **Under it stands in plain words what happened, with Send again and Edit.** Only the last messages of a person have this, not a task of another session.
@@ -1211,7 +1223,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 **When the app, the server or the computer stops, no message, step or report is lost, and none comes twice.**
 
 - **Steps.** The app writes each finished step to its disk before it counts, and sends it until the server has it. A tool is written down before Workmate lets it do anything. If the disk is full, the session stops, because nobody would know later what its agent did. Only pieces of an answer that is not finished can get lost.
-- **Messages.** A message stays with the server until its turn begins. That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time. If an agent ends before it got all of a message, it did nothing with it, so a new agent gets it. In a sandbox, or if what holds for the session changed meanwhile, the turn is cut off then. The page gives each message a name; sent again because the reply got lost, it is there once.
+- **Messages.** A message stays with the server until its turn begins, or until it was read in [the turn of another one](#a-message-while-the-agent-works). That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time without a word about it. One that was given to an agent and that nobody saw it read, goes once more with a line for the model that it may have read it already. One that was read just before a cut goes along with the turn that goes on. If an agent ends before it got all of a message, it did nothing with it, so a new agent gets it. In a sandbox, or if what holds for the session changed meanwhile, the turn is cut off then. The page gives each message a name; sent again because the reply got lost, it is there once.
 - **Reports.** After each link the server looks whether a supervisor still has to hear that work has ended. That is not about archived sessions, nor about work that had ended before the server had this version. Whoever goes back to the version before this one and forward again can get the reports from in between twice.
 - **A turn that was cut off** by a restart, other than for [an update](#with-sessions-at-work), goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or the turn used the [desktop](#the-desktop), or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
 - **A turn that Workmate would let go on** while its account is used up waits as one that ended on that limit: after an update, a restart of the app, or the last answer to a question.
@@ -1593,6 +1605,7 @@ An ordinary session works for you alone. Two kinds lead other sessions: a coordi
 **How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A lead gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the column shows how each thread is, and the answer to a report names its thread. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on. If you write to it [from the conversation of its coordinator](#coordinator-and-lead), it is: the thread stays with who leads it, in each state, and one report comes, with its work and your messages, each on its own line as yours with what the session answered. Of more than three it has the last three, at most 1,000 bytes of each. A turn that was cut off, or that waited for an update or a usage limit, and then went on is told with the last thing it said. If a report came in between, the next one says that it went on, and does not repeat your words. Such a report tells a turn only if it is certain that it belongs to who leads the thread. That is a short list, and all else is left out:
 - the server knows with which message the turn began, and that message, and each other one that the turn finishes, is work of who leads the thread or a reply from there;
 - it is that same turn, going on after a cut, and nothing that is not certain went on in between;
+- no message of a person [joined it](#a-message-while-the-agent-works), also no reply: what the agent says after that can be about either of the two, and what it said before it is told;
 - a message of Workmate itself (a note about what ended for an update, or with a lead a report or a merge that ended), or something that the agent began by itself, only if nobody else ever gave work in that thread before: you in the thread itself, or a session that does not lead it.
 
 So once you typed in a lead yourself, its coordinator still hears the answers to its own work and to your replies, but not what the lead says to later reports of its own sessions. The report says that something is left out, and of a step that nobody answered in such work only the number. A coordinator on an outside model hears nothing of a message or an answer on a local model.
@@ -2028,11 +2041,11 @@ The app from before this version cannot do this, so that one is replaced once wi
 
 **`workmate-update` does those three steps**, on the computer with the app, and puts the old version back if the new one does not work. The [README](../README.md#update-it-while-sessions-are-at-work) says how to use it.
 
-- **The app, the server or both.** What is left out is neither replaced nor put back. For the server it carries out the commands that the person gave, so it knows nothing of Docker. No command comes from the page or the server.
+- **The app, the server or both.** What is left out is neither replaced nor put back. For the server it carries out the commands that the person gave, and does nothing in Docker by itself, but for [a release](#a-release-and-the-server-in-docker). No command comes from the page or the server.
 - **It works when** the new server answers and the app links to it within 2 minutes, and when the new app links and stays for 5 seconds. A new app that ends or does not link in that time does not work.
 - **Never without an app.** The new one and a copy of the old one are laid beside its place before anything is touched, so a full disk shows then. Each comes in place in one step of the file system. Once the new one works, the old one is kept beside it as `.before`, and a person can give that file as the new version. Until then what was kept earlier is only read, so an update that is called off or fails takes nothing away.
 - **Only its own computer.** More than one can be linked to the server, and the server leads one update at a time. The program takes the name of this computer from the settings of the app, and only an update of that one counts for it. As long as another computer is being updated, it does not begin, and it never ends or calls off something there.
-- **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command and no output of one is in it. Only one runs at a time.
+- **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command that a person gave and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
 - **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along.
 - **A version can be put ready** with `-ready`. That replaces nothing, and is what [the button](#the-update-button) starts with `-go`.
@@ -2189,8 +2202,46 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **An own build that is ready stays** if its commit is later than that of the release. Else the release takes its place. A person can always put an own build in the place of a release.
 - **An app from before this** also shows the button, because it knows the hashes and not the list. The `workmate-update` of the release, which it starts, proves the list.
 - **Names in a list**: those that Windows keeps for devices are refused, such as `NUL`, and those that Workmate uses in `releases/`: `release.signed`, `seen.json` and the name of a version.
-- **A server in Docker** is not replaced by a release yet. There nothing is put ready without `-server`. With it only the app is replaced, and the server only by own commands in `-replace` and `-back`.
+- **A server in Docker** on the same computer is replaced too, see [below](#a-release-and-the-server-in-docker). With `-server` only the app is replaced, and the server only by own commands in `-replace` and `-back`.
 - **What remains unprotected.** On Windows nobody can change the `workmate-update` of a release between the look at its hash and its start. On Linux a program with the rights of the same person can, in that instant, and on both systems it can change the app between putting it in place and starting it. Such a program can also write an offer without a list, take away `seen.json`, or replace the app itself. So the signature keeps out what comes from elsewhere, and is no wall against what already runs as that person.
+
+#### A release and the server in Docker
+
+**Tried with a real Docker on Linux only, at GitHub.** The job `linux-install` does so with both ways in which Docker keeps images, and also cuts it off there; see `check/release_test.go`. Docker Desktop and Docker in WSL were not tried. Where the work is on a server, `workmate-update -ready -release` finds that server in Docker on the same computer and puts it ready with the app. Nobody writes a command for it. The code is in `internal/replace/docker.go`.
+
+**Which container.** Docker is found in the way of the [sandbox](#sandbox), so also in WSL. All of this has to be true, or nothing is put ready and one sentence says what does not fit. The way with own commands works then too:
+
+- The `docker` command leads to this computer itself, through a socket or a pipe, and has Docker Compose.
+- Docker Compose made the container for the project `workmate` and the service `server`. There is one, and it runs.
+- The server in it knows this computer by its key. That is looked up in its `devices.json`, which has only the hash of the key. The app also has to be linked to it.
+- It was made from a folder with `compose.yaml`, and Docker Compose can still read that. Other files that were given beside it, and those with settings, are used again.
+- `docker compose config` gives the same name on the network, volume, network of Docker and limits as the container has. The limits are the memory, and also whether it is read-only, has rights of the system, or publishes a port.
+- The image has the name that Compose gives it, `workmate-server`.
+- Compose would make this same container again. For that the label `com.docker.compose.config-hash` of the container is compared with `docker compose config --hash server`. That hash is of all that is in the service, such as a mount, a user, a device, a command or a value out of `.env`. If a file changed since the server was made, that could give it rights that nobody saw, or take a working server away.
+
+**What that hash does not tell**, by the source of Compose, is looked at by itself. It leaves out `build`, `pull_policy`, the number of containers, `depends_on` and `profiles`. Of volumes, networks, secrets, configs and models it has only the name. So `pull_policy` may not fetch an image, there is one server, a volume and a network have to be the ones that the container has, and a server with secrets, configs, models or `volumes_from` is not replaced. `build` and `depends_on` do nothing here. Another service in the file is not compared, so it is not started either.
+
+**When the hash differs and nothing is wrong**, making the server again once by hand solves it: `docker compose up -d`. It can happen with another version of Compose. With one from before 2.24 it happens at each update after the first, because `--no-build` counts in the hash there. Many versions of Compose cannot compare a server with `env_file` or with a variable without a value, so that is not replaced; `compose.yaml` of Workmate has neither.
+
+**Which image.** It is a file of the release, for the system that Docker says it has. `releases/` in the settings keeps it packed.
+
+- Its size and hash are looked at when it is put ready, by the app at each look, and against the signed list just before it is loaded.
+- A name says nothing of what is in an image, so its ID counts, which is a hash of all of it. Docker has two kinds, by the way it keeps images. Both are worked out from the file itself. What Docker has after loading has to have one of them, and from there on only the ID is used. The file may hold this one image under the name of its version, and no other.
+
+**What it does**, after the sessions came to rest and all of the above was looked at once more:
+
+1. The image is loaded before that already. So a full disk of Docker shows when nothing was touched.
+2. The old image is also called `workmate-server:before`.
+3. The new one gets the name `workmate-server`.
+4. `docker compose up -d --no-build --no-deps server`. Then the container has to have the new image, the server has to answer, and the app has to link to it.
+
+**Back** is step 3 and 4 with the old image. If the new server does not work, only that goes back; if the new app does not work, both do. What it needs for that is in `replace.json` before step 2, also the ID of the old image. So after a cut any next start repairs it, whatever version is ready by then. Before the old server comes back, what Compose would make has to be the same as when the update began, or as the container that is there now. If a file changed meanwhile, it stops there and says so: put the file back or make the server by hand, and start it again.
+
+- **It never touches a volume**, and there is no command for that in it.
+- **Once the new version works**, images are taken away whose name is that of an earlier release. One that a person built or named stays, and so does the one from before this update.
+- **Called off after the server was replaced?** Then the new server stays, with the app from before. The next try replaces only the app, and keeps `workmate-server:before` as it is.
+- **An app that is its own server** has nothing in Docker, and Docker is not asked.
+- **A server on another computer** is not replaced. Then nothing is put ready, and it is done by hand.
 
 **What goes back, and what never does.** Conversations never go back, so nothing that was said or done after the update is lost. Of the settings only `config.json` goes back, and only while it is sure that the new app never linked and that no right was taken away since. So it stays as it is if there is a new line in the history of the setup, or if anything differs but the name of the computer and the image of the sandbox. Not each switch is in that history, such as **Use from sessions** and **Use the desktop**, and one that a newer version adds can be a right too. A right that was given meanwhile stays given in the same way. That is no loss: an older version opens the newer settings. `vpn.conf` never goes back, because it is the way out of the sandboxes. `work.json` never goes back: an answer is taken off it when it is used, so an older copy would let a yes count twice, and forget copies, commits and questions of later. The other files hold steps that still have to be sent, or what is so at this moment.
 

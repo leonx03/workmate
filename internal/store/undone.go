@@ -16,14 +16,15 @@ import (
 type givenBack struct {
 	msg  wire.Event
 	halt bool // a person stopped it
+	sent bool // an agent had it and never said that it read it
 }
 
 // ErrWentOn says that a message is not to be sent again.
 var ErrWentOn = errors.New("this was sent again already, or the conversation went on")
 
-// undoes says which message of a person ends with this step without being carried out. It
-// comes before end, which forgets the turn.
-func (s *session) undoes(ev wire.Event) *wire.Undone {
+// undoes says which messages of a person end with this step without being carried out: more
+// than one if they joined a turn. It comes before end, which forgets the turn.
+func (s *session) undoes(ev wire.Event) (list []wire.Undone) {
 	by := func(halt bool) string {
 		if halt {
 			return s.sum.Halter
@@ -39,7 +40,7 @@ func (s *session) undoes(ev wire.Event) *wire.Undone {
 			if !fromPerson(b.msg) {
 				return nil
 			}
-			return &wire.Undone{Seq: b.msg.Seq, End: ev.Seq, By: by(b.halt)}
+			return []wire.Undone{{Seq: b.msg.Seq, End: ev.Seq, Sent: b.sent, By: by(b.halt)}}
 		}
 	}
 	if ev.Kind == wire.Stopped {
@@ -51,14 +52,22 @@ func (s *session) undoes(ev wire.Event) *wire.Undone {
 	} else if b == nil {
 		b = was
 	}
-	if b == nil || !b.own {
+	if b == nil {
 		return nil
 	}
 	halt := b.halt || b == was || s.sum.Parked || s.turned != nil && s.turned.Halted
 	if !halt && (ev.Cut != "" || ev.Kind == wire.Done && ev.Text == "") {
 		return nil // it can go on, or it ended well
 	}
-	return &wire.Undone{Seq: b.seq, End: ev.Seq, Sent: true, Did: b.said, By: by(halt)}
+	if b.own {
+		list = append(list, wire.Undone{Seq: b.seq, End: ev.Seq, Sent: true, Did: b.said, By: by(halt)})
+	}
+	for _, j := range b.joined {
+		if fromPerson(j.msg) {
+			list = append(list, wire.Undone{Seq: j.msg.Seq, End: ev.Seq, Sent: true, Did: !j.fresh, By: by(halt)})
+		}
+	}
+	return list
 }
 
 // fromPerson reports whether a person wrote a message.

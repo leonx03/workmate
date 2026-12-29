@@ -321,6 +321,14 @@ func TestWhatAlwaysShows(t *testing.T) {
 			c.write(c.boss, "wait")
 			c.finishes()
 		},
+		"3 a message of a person joined it": func(c *calm) {
+			c.happen(c.kid, well("I painted it.")...)
+			c.takes(c.boss)
+			c.write(c.boss, "and the door?")
+			name := store.CommandID(c.s.store.Pending(c.boss)[0])
+			c.happen(c.boss, wire.Event{Kind: wire.Given, ID: name}, wire.Event{Kind: wire.Read, ID: name})
+			c.finishes()
+		},
 		"3 a message of a person waits": func(c *calm) {
 			c.happen(c.kid, well("I painted it.")...)
 			c.write(c.boss, "wait")

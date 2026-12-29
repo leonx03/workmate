@@ -52,6 +52,11 @@ func (d *diagnosis) add(ev wire.Event) {
 		d.open = append(d.open, x)
 	case wire.Got:
 		d.took[ev.ID] = true
+	case wire.Read: // it joined the turn that goes on, and has no end of its own
+		if i := slices.IndexFunc(d.open, func(x *wire.Diagnosis) bool { return d.ids[x] == ev.ID }); i > 0 {
+			delete(d.ids, d.open[i])
+			d.open = slices.Delete(d.open, i, i+1)
+		}
 	case wire.Tool:
 		d.names[ev.ID] = ev.Tool
 	case wire.Result:

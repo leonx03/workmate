@@ -110,6 +110,9 @@ func TestAReleaseIsProvedAtEachLook(t *testing.T) {
 	list.Sum = ""
 	write(x)
 	refused("a list without a hash", "not whole")
+	x.Release, x.Docker = nil, true // the image of a server that nobody signed
+	write(x)
+	refused("a server in Docker without a release", "not whole")
 }
 
 func TestTheHighestThatWasProved(t *testing.T) {

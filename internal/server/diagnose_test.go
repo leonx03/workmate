@@ -56,6 +56,18 @@ func TestDiagnosis(t *testing.T) {
 	}
 }
 
+// Messages that joined a turn are a part of that, and what comes after it has its own.
+func TestDiagnosisOfWhatJoined(t *testing.T) {
+	user := func(id string) wire.Event { return wire.Event{Kind: wire.User, ID: id, Account: "a", Model: "m"} }
+	got := func(id string) wire.Event { return wire.Event{Kind: wire.Got, ID: "user:" + id, OK: true} }
+	read := func(id string) wire.Event { return wire.Event{Kind: wire.Read, ID: "user:" + id} }
+	list := diagnose(user("1"), got("1"), user("2"), user("3"), user("4"), read("2"), read("3"), read("3"), wire.Event{Kind: wire.Done, MS: 7},
+		got("4"), wire.Event{Kind: wire.Done, Text: "exit status 1"})
+	if len(list) != 2 || list[0].Seq != 1 || list[0].End != wire.EndOK || list[0].MS != 7 || list[1].Seq != 5 || list[1].End != wire.EndBad {
+		t.Errorf("%+v", list)
+	}
+}
+
 func TestTheLongestSilence(t *testing.T) {
 	var all wire.Turn
 	for _, ms := range []int64{8000, 64000, 16000} {

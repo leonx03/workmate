@@ -226,15 +226,49 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
         with: {name: look-alone, path: look/, if-no-files-found: ignore}
+  linux-install:
+    needs: green
+    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # workmate-update replaces a server in the real Docker, with a project, volume and images
+    # with names of their own. That may only happen on a computer that is thrown away. Docker
+    # keeps images in two ways, and gives them another kind of ID in each.
+    name: linux-install (${{ matrix.images }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {images: classic, containerd: false}
+          - {images: containerd, containerd: true}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod}
+      - name: How Docker keeps its images
+        run: |
+          sudo mkdir -p /etc/docker
+          test -s /etc/docker/daemon.json || echo '{}' | sudo tee /etc/docker/daemon.json
+          jq '.features["containerd-snapshotter"] = ${{ matrix.containerd }}' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
+          sudo cp "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{.ServerVersion}} {{.Driver}} {{.DriverStatus}}' | tee images.txt
+          test "$(grep -c io.containerd.snapshotter images.txt)" = ${{ matrix.containerd && 1 || 0 }}
+      - name: A release replaces the server in Docker
+        run: |
+          go test -count=1 -timeout 25m -tags "check,$(cat cmd/workmate/tags)" -run '^TestInstall$' -v ./check 2>&1 | grep --line-buffered -vE '^20' | tee install.txt
+          grep -q -- '--- PASS: TestInstall ' install.txt
+        env: {WORKMATE_TEST_INSTALL: 1}
+        shell: bash
   # Green only when all parts are. On main, parts may be left out if the job green says so,
   # and then all of them but the build.
   linux:
-    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-image, linux-release]
+    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-image, linux-release, linux-install]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success' || 'success skipped skipped skipped skipped skipped' }}"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }} ${{ needs.linux-install.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success success' || 'success skipped skipped skipped skipped skipped skipped' }}"
       # For the job green, once this is on main. The files in a commit have one name, which
       # GitHub knows of each commit, so the name of the commit is enough.
       - run: echo "$GITHUB_SHA" > tested.txt
