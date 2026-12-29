@@ -58,6 +58,7 @@ pack_page() {
 # the module as they are, but for one line. With that a service would be an error at the
 # start. Not on Linux, where the library for D-Bus has such a lookup too.
 drop_methods() {
+  go mod download github.com/wailsapp/wails/v3 # it may not be here yet, and this holds it to go.sum
   from=$(go list -m -f '{{.Dir}}' github.com/wailsapp/wails/v3 | tr '\\' /)
   file=pkg/application/bindings.go
   lookup='getMethods(service.Instance())'
