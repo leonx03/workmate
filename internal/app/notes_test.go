@@ -486,6 +486,7 @@ type noted struct {
 	kind string // of the account c; the other one is o
 	who  string // the account that gets the messages
 	talk string // as the server knows the conversation
+	room *wire.Room
 	mu   sync.Mutex
 	list []wire.Note
 	away bool // the notes cannot be read
@@ -596,7 +597,7 @@ func (n *noted) heard() (list []string) {
 }
 
 func (n *noted) command(kind, id, text string) wire.Command {
-	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Text: text}
+	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Room: n.room, Text: text}
 }
 
 // gives hands a message to the app, until the agent has it or it waits in line.
@@ -706,7 +707,21 @@ func TestNoNewsOfNotesGetsLost(t *testing.T) {
 			os.WriteFile(n.file()+".fails", nil, 0o600)
 			n.summary()
 			n.says("c (ends)")
-			n.got("c", noNews)
+			n.got("c", "one>two") // once more, because nobody knows what is left of it
+			n.says("d (ends)")
+			n.got("d", noNews)
+		},
+		"a summary whose agent ends before it tells of it": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			os.WriteFile(n.file()+".ends", nil, 0o600)
+			n.room = &wire.Room{Limit: 1000} // so Workmate itself wants one after this turn
+			n.says("b (fills)")
+			eventually(n.t, "the agent is gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+			n.says("c (ends)")
+			n.got("c", "one>two")
+			n.says("d (ends)")
+			n.got("d", noNews)
 		},
 		"a change after a summary": func(n *noted) { // the summary can still tell of the rule that went
 			n.says("a (ends)")

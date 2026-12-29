@@ -358,7 +358,7 @@ func TestAnEarlierSetupAfterTheListIsLost(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 		x.drafts(a, 0)
 		var out Moved
-		if code, text := inWindow(a, "POST", "/app/folder/move", map[string]string{"path": at(from), "name": to}, &out); code != 200 || !out.Done {
+		if code, text := looksAndMoves(t, a, at(from), to, &out); code != 200 || !out.Done {
 			t.Fatal(code, text)
 		}
 	}

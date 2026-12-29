@@ -44,12 +44,51 @@ type ToMove struct {
 	Others []wire.HasToo `json:"others,omitempty"` // each loses what is in wire.Along
 	Joins  wire.Along    `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
 	Joined []wire.HasToo `json:"joined,omitempty"` // who has that name
+	Stays  []wire.Stays  `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
 	Closes []string      `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
 	Long   int           `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
 	Again  int           `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
 	Where  string        `json:"where,omitempty"`  // the folder of the first of those
 	InWay  []Hurdle      `json:"inWay,omitempty"`
 	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
+}
+
+// holds takes in what the server says once it holds the folder. It does not ask the others again then,
+// so of a folder that one of them found just before, that stays.
+func (x *ToMove) holds(held wire.Moving) {
+	sure := func(now, before []wire.HasToo) []wire.HasToo {
+		for i, o := range now {
+			now[i].Sure = o.Sure || slices.ContainsFunc(before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path && b.Sure })
+		}
+		return now
+	}
+	x.Along.Along, x.Others = held.Along, sure(held.Others, x.Others)
+	if len(held.JoinedBy) > 0 { // an older server does not say these of a hold
+		x.Joined = sure(held.JoinedBy, x.Joined)
+	}
+	if held.Joins != (wire.Along{}) {
+		x.Joins = held.Joins
+	}
+	if len(held.Stays) > 0 {
+		x.Stays = held.Stays
+	}
+}
+
+// losesMore reports whether somebody loses something, or gets something that counts, that an earlier
+// look did not say. Less than that is no reason to ask a person again.
+func (x ToMove) losesMore(saw ToMove) bool {
+	who := func(now, before []wire.HasToo) bool {
+		return slices.ContainsFunc(now, func(o wire.HasToo) bool {
+			return !slices.ContainsFunc(before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path && (b.Sure || !o.Sure) })
+		})
+	}
+	what := func(now, before wire.Along) bool {
+		return now.Instructions > before.Instructions || now.Skills > before.Skills || now.Memory > before.Memory || now.Files > before.Files || now.Starts > before.Starts
+	}
+	return who(x.Others, saw.Others) || len(x.Others) > 0 && what(x.Along.Along, saw.Along.Along) ||
+		who(x.Joined, saw.Joined) || what(x.Joins, saw.Joins) ||
+		slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return !slices.Contains(saw.Stays, s) }) ||
+		slices.ContainsFunc(x.Closes, func(path string) bool { return !slices.Contains(saw.Closes, path) })
 }
 
 // GoesAlong is how much of what Workmate keeps goes along.
@@ -215,7 +254,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 			look(seenServer, func() func() {
 				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
-					out.Along.Along, out.Others, out.Joins, out.Joined = x.Along, x.Others, x.Joins, x.JoinedBy
+					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}
@@ -316,6 +355,9 @@ func (a *App) staysPut(path string) (out []Hurdle) {
 	}
 	if folder, repo := a.placeFor(path); repo != "" {
 		add(wayFetched, folder, "It has the name of its repository, and "+folder+" gives it to its sessions. Unlink it there first.")
+	}
+	if _, err := a.names(); err != nil { // else that shows once the folder has its new name
+		add(wayPlace, a.namesFile(), err.Error()+". Nothing changed. Put an earlier copy of that file in its place, or move it somewhere else, and try again.")
 	}
 	return out
 }

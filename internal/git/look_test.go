@@ -803,6 +803,27 @@ func TestALookInSubmodules(t *testing.T) {
 	}
 }
 
+// Git says nothing of files in the folder of a submodule that is not filled. A copy of a
+// session never has them filled, and what an agent writes there is nowhere else.
+func TestALookInASubmoduleThatIsNotFilled(t *testing.T) {
+	own(t, "")
+	leavesNothing(t)
+	dir := nested(t)
+	in(t, dir, "submodule", "deinit", "-q", "-f", "--all")
+	put(t, dir, map[string]string{"lib/sub/deep/new": "n"})
+	if want := plainly(t, dir); len(want) != 0 {
+		t.Fatalf("the test proves nothing, git says %q", want)
+	}
+	for ignore, n := range map[string]int{"none": 1, "untracked": 0, "dirty": 0, "all": 0} { // as for a new file in a filled one
+		in(t, dir, "config", "submodule.lib/sub.ignore", ignore)
+		for full, n := range map[bool]int{false: n, true: 1} {
+			if got, err := look(t.Context(), dir, full); err != nil || len(got.changes) != n || got.filled {
+				t.Errorf("%s, in full %v: %q %v, want %d", ignore, full, linesOf(got.changes), err, n)
+			}
+		}
+	}
+}
+
 // What a submodule names in its settings is not started either.
 func TestALookStartsNothingOfASubmodule(t *testing.T) {
 	own(t, "")
