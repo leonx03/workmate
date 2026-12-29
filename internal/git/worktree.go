@@ -187,7 +187,7 @@ var ErrBusy = errors.New("git is still at work on a copy of a repository")
 func Moved(ctx context.Context, folder, from, to string, known func() Known) error {
 	k := asked(known)
 	all := k.waits(folder)
-	if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil || errors.Is(err, os.ErrNotExist) && isBare(folder) {
+	if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil || errors.Is(err, os.ErrNotExist) && Bare(folder) {
 		all = append([]string{folder}, all...)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -204,9 +204,9 @@ func Moved(ctx context.Context, folder, from, to string, known func() Known) err
 	return errors.Join(problems...)
 }
 
-// isBare reports whether a folder is what git keeps of a repository itself, without files of
+// Bare reports whether a folder is what git keeps of a repository itself, without files of
 // it beside that. It can have copies too.
-func isBare(folder string) bool {
+func Bare(folder string) bool {
 	head, err := os.Lstat(filepath.Join(folder, "HEAD"))
 	objects, err2 := os.Lstat(filepath.Join(folder, "objects"))
 	return err == nil && err2 == nil && head.Mode().IsRegular() && objects.IsDir()

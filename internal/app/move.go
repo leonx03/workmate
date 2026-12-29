@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -41,8 +42,12 @@ type ToMove struct {
 	To     string        `json:"to,omitempty"` // empty if it cannot be there
 	Along  GoesAlong     `json:"along"`
 	Others []wire.HasToo `json:"others,omitempty"` // each loses what is in wire.Along
+	Joins  wire.Along    `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
+	Joined []wire.HasToo `json:"joined,omitempty"` // who has that name
 	Closes []string      `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
 	Long   int           `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
+	Again  int           `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
+	Where  string        `json:"where,omitempty"`  // the folder of the first of those
 	InWay  []Hurdle      `json:"inWay,omitempty"`
 	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
 }
@@ -100,12 +105,18 @@ const (
 // LookAtMove looks at what it means to give a folder another name, or a place in another folder:
 // without in it stays in the one that it is in, and without name it keeps its name.
 func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
-	ctx, cancel := context.WithTimeout(ctx, moveTime)
+	out, _ := a.looksAtMove(ctx, moveTime, path, in, name)
+	return out
+}
+
+// looksAtMove is that with another time, and gives what is in the folder too.
+func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, name string) (ToMove, inFolder) {
+	ctx, cancel := context.WithTimeout(ctx, most)
 	defer cancel()
 	// Each part ends a bit earlier, so that what it did find still counts.
-	soon, end := context.WithTimeout(ctx, moveTime*19/20)
+	soon, end := context.WithTimeout(ctx, most*19/20)
 	defer end()
-	out := ToMove{Path: path}
+	out, holds := ToMove{Path: path}, inFolder{}
 	type part struct {
 		name string
 		adds func()
@@ -143,8 +154,9 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 		}
 		return func() { out.To = to; add(list)() }
 	})
-	wait()
-	if len(open) == 0 && !slices.ContainsFunc(out.InWay, func(x Hurdle) bool { return x.What == wayPlace }) {
+	if wait(); len(open) > 0 { // that disk is silent, and all the rest goes by what it says
+		open = append(open, seenSessions, seenFiles, seenOpen, seenServer, seenOffer)
+	} else if !slices.ContainsFunc(out.InWay, func(x Hurdle) bool { return x.What == wayPlace }) {
 		to := out.To
 		look(seenSessions, func() func() {
 			along, closes, list := a.tiedTo(path, to)
@@ -172,7 +184,7 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 			}
 			return func() {
 				if held {
-					out.InWay = append(out.InWay, hurdle(wayOpen, "Another program has a file open in it. Nothing changed. Close that program, often an editor or a terminal, and try again."))
+					out.InWay = append(out.InWay, hurdle(wayOpen, openText))
 				} else if !sure {
 					out.Unseen = append(out.Unseen, seenOpen)
 				}
@@ -181,10 +193,12 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 		if to != "" {
 			look(seenFiles, func() func() {
 				<-free
-				n, links, all := filesIn(soon, path, to)
+				x := filesIn(soon, path, to)
+				repos, odd := a.gitsIn(x.repos, path)
+				x.repos, x.links = repos, append(x.links, odd...)
 				return func() {
-					add(links)()
-					if out.Long = n; !all {
+					add(x.links)()
+					if holds, out.Long, out.Again, out.Where = x, x.long, x.again, x.where; !x.all {
 						out.Unseen = append(out.Unseen, seenFiles)
 					}
 				}
@@ -192,7 +206,7 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 			look(seenServer, func() func() {
 				x, list, seen := a.serverLooks(soon, path, to)
 				return func() {
-					out.Along.Along, out.Others = x.Along, x.Others
+					out.Along.Along, out.Others, out.Joins, out.Joined = x.Along, x.Others, x.Joins, x.JoinedBy
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}
@@ -210,7 +224,7 @@ func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
 	out.InWay = slices.CompactFunc(out.InWay, func(x, y Hurdle) bool {
 		return x.InWay == y.InWay && x.Path == y.Path && (x.ID != "" || x.Text == y.Text)
 	})
-	return out
+	return out, holds
 }
 
 func hurdle(what, text string) Hurdle { return Hurdle{InWay: wire.InWay{What: what}, Text: text} }
@@ -550,30 +564,55 @@ func leadsSame(link, says, from, to string) (same, sure bool) {
 
 // ---- What is in it ----
 
-// filesIn counts the files whose path gets too long for some programs, by the units in which
-// Windows counts, and says so if a link leads to something else after that, or if nobody can tell.
-// all says that it saw every file.
-func filesIn(ctx context.Context, from, to string) (n int, links []Hurdle, all bool) {
+// inFolder is what there is in a folder that matters to a move of it.
+type inFolder struct {
+	long  int      // files whose path gets too long for some programs, by the units in which Windows counts
+	links []Hurdle // that lead to something else after that, or of which nobody can tell
+	again int      // links that installing the packages makes again
+	where string   // the folder of the first of those
+	repos []string // each place where git begins: a repository, one without files, or a copy
+	all   bool     // it saw every file
+	done  bool     // it had the time to look at all, also if something in it cannot be read
+}
+
+const gitDir = string(filepath.Separator) + ".git" + string(filepath.Separator)
+
+// filesIn looks at all that is in a folder that goes to another place.
+func filesIn(ctx context.Context, from, to string) (out inFolder) {
 	said := map[string]bool{}
 	says := func(at, text string) { // the first one is enough: it can be one of thousands
 		if !said[text] {
 			said[text] = true
-			links = append(links, Hurdle{InWay: wire.InWay{What: wayLink}, Path: at, Text: text})
+			out.links = append(out.links, Hurdle{InWay: wire.InWay{What: wayLink}, Path: at, Text: text})
 		}
 	}
 	size := func(s string) int { return len(utf16.Encode([]rune(s))) }
 	more := size(to) - size(from)
-	all = true
+	out.all = true
+	inside := []string{} // links that lead to something in the folder by its old place
 	filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
-			all = false
+			out.all = false
 			return filepath.SkipAll
 		}
 		if err != nil {
-			all = false
+			out.all = false
 			return nil
 		}
-		if linked(d.Type()) && !d.IsDir() && p != from {
+		if d.Name() == ".git" || d.IsDir() && !strings.Contains(p, gitDir) && git.Bare(p) {
+			if d.Name() == ".git" {
+				p = filepath.Dir(p)
+			}
+			if !slices.Contains(out.repos, p) {
+				out.repos = append(out.repos, p)
+			}
+		}
+		special := linked(d.Type()) && !d.IsDir() && p != from
+		if special {
+			is, sure := isLink(p)
+			special = is || !sure
+		}
+		if special {
 			target, err := os.Readlink(p)
 			same, sure := false, false
 			if err == nil {
@@ -581,16 +620,155 @@ func filesIn(ctx context.Context, from, to string) (n int, links []Hurdle, all b
 			}
 			if !sure {
 				says(p, "This is a link, and Workmate cannot tell whether it leads to the same after that. There can be more of them. Remove it first, and make it again after that.")
+			} else if !same && leadsInside(target, from) {
+				inside = append(inside, p)
 			} else if !same {
-				says(p, "This link leads to something else after that, or nowhere. There can be more of them, such as in node_modules. Remove it first, and make it again after that.")
+				says(p, elsewhereText)
 			}
 		}
 		if was := size(p); !d.IsDir() && was <= longPath && was+more > longPath {
-			n++
+			out.long++
 		}
 		return nil
 	})
-	return n, links, all
+	out.done = ctx.Err() == nil
+	made := installed(ctx, from, inside)
+	for _, p := range inside {
+		if !made[p] {
+			says(p, elsewhereText)
+		} else if out.again++; out.where == "" {
+			out.where = filepath.Dir(p)
+		}
+	}
+	return out
+}
+
+const (
+	openText = "Another program has a file open in it. Nothing changed. Close that program, often an editor or a terminal, and try again."
+
+	elsewhereText = "This link leads to something else after that, or nowhere. There can be more of them. Remove it first, and make it again after that."
+)
+
+// gitsIn gives the repositories that belong to these places, as git finds them there: each where
+// it belongs itself, also if it waits in a deleted folder, or if only a copy of it is in the
+// folder. Something of git that names a whole path in the folder would be lost after a move, and
+// git has no way to be told, so that is in the way.
+func (a *App) gitsIn(places []string, from string) (repos []string, odd []Hurdle) {
+	deleted := a.Config().Deleted
+	belongs := func(p string) string {
+		for range deleted { // one can wait in another one
+			for _, d := range deleted {
+				if at := filepath.Join(d.Dir, filepath.Base(d.Path)); within(at, p) {
+					p = rights.Rebase(at, d.Path, p)
+				}
+			}
+		}
+		return p
+	}
+	add := func(p string) {
+		if !slices.Contains(repos, p) {
+			repos = append(repos, p)
+		}
+	}
+	says := func(at string) {
+		odd = append(odd, Hurdle{InWay: wire.InWay{What: wayRepo}, Path: at, Text: "This repository finds a part of itself by a whole path in this folder, and that would be another one then. Put that right with git first."})
+	}
+	for _, p := range places {
+		link, common := filepath.Join(p, ".git"), filepath.Join(p, ".git")
+		st, err := os.Lstat(link)
+		if err != nil { // one without files
+			common = p
+		}
+		if err != nil || st.IsDir() {
+			add(belongs(p))
+			b, _ := os.ReadFile(filepath.Join(common, "objects", "info", "alternates"))
+			for other := range strings.Lines(string(b)) {
+				if other = filepath.FromSlash(strings.TrimSpace(other)); filepath.IsAbs(other) && within(from, filepath.Clean(other)) {
+					says(p)
+					break
+				}
+			}
+			continue
+		}
+		b, _ := os.ReadFile(link)
+		to, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+		if !ok {
+			continue
+		}
+		to = filepath.FromSlash(strings.TrimSpace(to))
+		whole := filepath.IsAbs(to)
+		if !whole {
+			to = filepath.Join(p, to)
+		}
+		if up := filepath.Dir(filepath.Clean(to)); filepath.Base(up) == "worktrees" {
+			if common = filepath.Dir(up); filepath.Base(common) == ".git" {
+				common = filepath.Dir(common)
+			}
+			if _, err := os.Lstat(common); err == nil || within(from, common) {
+				add(belongs(common))
+			}
+		} else if whole && within(from, filepath.Clean(to)) {
+			says(p)
+		}
+	}
+	return repos, odd
+}
+
+// leadsInside reports whether a link with a whole path leads to something in a folder, and by no
+// other link out of it.
+func leadsInside(says, folder string) bool {
+	if !filepath.IsAbs(says) || !within(folder, filepath.Clean(says)) {
+		return false
+	}
+	return !slices.ContainsFunc(everyName(filepath.Clean(says)), func(p string) bool { return !within(folder, p) })
+}
+
+// installed tells which of these links are in a folder that git ignores, such as node_modules, and
+// are not kept by git themselves. What is there comes from installing something, and that makes
+// them again. What is in the folder of Workmate itself is no such thing, but a copy in it can have
+// some. Of what git cannot tell it says nothing.
+func installed(ctx context.Context, from string, links []string) map[string]bool {
+	of, tops := map[string][]string{}, map[string]string{}
+	var topOf func(dir string) string
+	topOf = func(dir string) string {
+		if top, known := tops[dir]; known {
+			return top
+		}
+		if hasGit(dir) {
+			tops[dir] = dir
+		} else if dir != from && within(from, dir) {
+			tops[dir] = topOf(filepath.Dir(dir))
+		}
+		return tops[dir]
+	}
+	for _, p := range links {
+		if top := topOf(filepath.Dir(p)); top != "" {
+			of[top] = append(of[top], p)
+		}
+	}
+	out := map[string]bool{}
+	for top, list := range of {
+		asks, rel := []string{}, func(p string) string {
+			r, _ := filepath.Rel(top, p)
+			return filepath.ToSlash(r)
+		}
+		for _, p := range list {
+			if dir := rel(filepath.Dir(p)); dir != "." && !slices.Contains(strings.Split(dir, "/"), git.Dir) {
+				asks = append(asks, dir, rel(p))
+			}
+		}
+		if len(asks) == 0 {
+			continue
+		}
+		is, err := git.Ignores(ctx, top, asks)
+		if err != nil {
+			continue
+		}
+		for _, p := range list {
+			out[p] = is[rel(filepath.Dir(p))] && is[rel(p)]
+		}
+	}
+	return out
 }
 
 // sessionsAt is sessionsIn, also for one that has a place in the folder by another name, such as
@@ -877,7 +1055,12 @@ func (a *App) serverLooks(ctx context.Context, path, to string) (out wire.Moving
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return wire.Moving{}, needs("Its answer did not come through. Try it again."), false
 	}
-	for _, x := range out.InWay {
+	return out, hurdlesOf(out.InWay), true
+}
+
+// hurdlesOf gives what the server says in words.
+func hurdlesOf(in []wire.InWay) (list []Hurdle) {
+	for _, x := range in {
 		h := Hurdle{InWay: x}
 		switch x.What {
 		case wire.WaySession:
@@ -900,5 +1083,5 @@ func (a *App) serverLooks(ctx context.Context, path, to string) (out wire.Moving
 		}
 		list = append(list, h)
 	}
-	return out, list, true
+	return list
 }
