@@ -77,27 +77,30 @@ func (k *keyNet) said(peer, key, method, path string, body any) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-func TestTheDoorOfKeyChangesIsShut(t *testing.T) {
-	k := newKeyNet(t, false)
-	if wire.KeyChanges || wire.KeyChangesOpen() {
-		t.Fatal("the door is open: take this test away with the page")
-	}
-	for _, x := range []struct {
-		peer, key, method, path string
-		body                    any
-	}{
-		{"phone", "", "GET", "/api/keychanges", nil},
-		{"phone", "", "POST", "/api/keychanges", wire.KeyWord{Computer: k.pc, Do: wire.KeyStart}},
-		{"pc", "key", "POST", "/api/app/keychanges", wire.KeyState{}},
-		{"pc", "key", "POST", "/api/app/keychanges/tell", wire.KeyTell{ID: "x", Session: k.boss, End: laid.Revoked}},
-	} {
-		if code, text := k.said(x.peer, x.key, x.method, x.path, x.body); code != 403 || !strings.Contains(text, errKeysShut.Error()) {
-			t.Errorf("%s %s: %d %s", x.method, x.path, code, text)
+// The door is open, and a page gets nothing of a computer that has no vault, or whose app is
+// older and so never tells anything.
+func TestNoVaultNoKeyChange(t *testing.T) {
+	k := newKeyNet(t, false) // an older app
+	computers := func() int {
+		var got struct{ Computers map[string]wire.KeyState }
+		if code, text := k.said("phone", "", "GET", "/api/keychanges", nil); code != 200 || json.Unmarshal([]byte(text), &got) != nil {
+			t.Fatal(code, text)
 		}
+		return len(got.Computers)
 	}
-	for _, do := range []string{wire.AskKey, wire.HintKey, wire.StopKey} {
-		if _, err := k.ask(wire.SupervisorAsk{Session: k.boss, Do: do, Text: "the key of the shop"}); err != errNoSuch.Error() { // as an older server
-			t.Errorf("%s: %q", do, err)
+	if n := computers(); n != 0 {
+		t.Errorf("an older app: the phone gets %d computers", n)
+	}
+	services := []wire.KeyService{{Card: "cloudflare", Name: "Cloudflare"}}
+	for _, x := range []struct {
+		vaults []wire.KeyVault
+		want   int
+	}{{nil, 0}, {[]wire.KeyVault{{ID: "v", Name: "Example keys"}}, 1}, {nil, 0}} {
+		if code := k.do("pc", "key", "POST", "/api/app/keychanges", wire.KeyState{Vaults: x.vaults, Services: services}); code != 204 {
+			t.Fatal(code)
+		}
+		if n := computers(); n != x.want {
+			t.Errorf("with %d vaults: the phone gets %d computers", len(x.vaults), n)
 		}
 	}
 }

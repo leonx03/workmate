@@ -799,7 +799,7 @@ What it does not stop is under [Safety](#safety).
 
 ## Vaults
 
-**Half built.** The parts are there, but no release has the keeper yet, so the window shows nothing of this and the app refuses it. [Changing a key](#changing-a-key) is behind a door that is shut: for now a vault can only be added and tried.
+**Not released yet.** All of it is built, but no release has the keeper. So the window shows nothing of this, and the app refuses it, until there is one: see "A new version of the keeper" below.
 
 A vault is a password manager to which Workmate brings a new key, so that nobody has to copy it. The first kind is 1Password.
 
@@ -826,7 +826,7 @@ A vault is a password manager to which Workmate brings a new key, so that nobody
 
 If the vault does not answer within the time of a step, that counts as "not sure", also if its library never comes back.
 
-**One keeper at a time.** The app writes down which keeper it started, in `keepers.json` and not with the vault, before that one gets its task. As long as it runs, no other is started for whatever vault or key, also not by the next app, or after the vault was removed and added again. A keeper that has the only copy of a new key does not end by itself. If it can never finish, a person can end it in the window, and first reads what is lost with it.
+**One keeper at a time.** The app writes down which keeper it started, in `keepers.json` and not with the vault, before that one gets its task. As long as it runs, no other is started for whatever vault or key, also not by the next app, or after the vault was removed and added again. A keeper that has the only copy of a new key does not end by itself. If it can never finish, a person can end it: at its key change, or under the vaults in Settings of the window. They first read what is lost with it.
 
 If `keepers.json` is there and cannot be read, the app looks which programs run from the folder of the keeper. Each of those counts as one that may have the only copy of a new key: no other keeper starts, nobody works directly beside it, and a person can end it. As long as the app cannot look, it is the same as if one runs.
 
@@ -836,19 +836,50 @@ If `keepers.json` is there and cannot be read, the app looks which programs run 
 
 ### Changing a key
 
-**Shut.** All of this is built, without a page, and stands behind the constant `KeyChanges` in `internal/wire/wire.go`, which says no. So no session is offered the tool, and the app and the server refuse every request about it. Only a test can open it, and a test looks that no program does.
+**Where it is.** Only for a computer that has the keeper and a vault. Elsewhere no session is offered the tool, the page shows nothing of it, and the app refuses it. That also holds with an older app or an older server. The constant `KeyChanges` in `internal/wire/wire.go` can shut all of it at once.
 
-A coordinator or lead asks for a new key in the place of one that is in use, or a person begins it. Workmate makes the key, puts it in the vault, tries it, and asks a person whether the old one is revoked. No session, model, server, page or log ever has a key.
+A coordinator or lead asks for a new key in the place of one that is in use, or a person begins it. Workmate makes the key, puts it in the vault, tries it, and asks a person whether the old one is revoked. No session, model, server or log ever has a key. The page only has what a person types in the window, until it is sent.
+
+**The steps.** The keeper holds the order, and nobody can change it.
+
+| | Step | If it fails |
+| --- | --- | --- |
+| 1 | Put a made-up value in the vault, read it back, remove it | Stop. Nothing was made |
+| 2 | List the keys at the service, and find the one to replace | Ask which one, or stop |
+| 3 | Make a second key with the same rights, under a name that only this task has | Stop. If it is not sure whether it was made, look for that name, and never make a second one |
+| 4 | Store it as a new item in the vault. Nothing is written over | Hold it and ask the person |
+| 5 | Read it back and compare it | Hold it and ask the person |
+| 6 | Try it at the service, with a request that changes nothing | Try three times. Then revoke the new key, archive its item, look how it is with the old one, and stop |
+| 7 | Clear up. Both keys work, and the question about the old one stays | See "Clearing up" below |
+| 8 | After the yes of a person: revoke the old key by its number, and see that the service no longer has it | Look how it is with the old key, and say only that |
+
+Where only a person can make keys, steps 2 and 3 are not there, and at step 8 the person revokes the old key. The keeper can only see that key go if it saw it work before. So the order is fixed, and the page gives it: the person gives the old key, the keeper sees it work, the page says to revoke it at the service, and the keeper looks whether it is gone. Who does not give it, or revoked it before, ends it without a look: then the end is "not checked".
+
+**What a person sees**
+
+| Where | What |
+| --- | --- |
+| The first column | A row as long as one goes on, with a mark if it waits for a person. One that ended stays there until somebody looked. It gives the sound of a question |
+| Key changes, under Settings | All of them, for each computer with a vault, and the button to begin one |
+| The page of one | How far it is, one question at a time, and at the end what was cleared up and what was not |
+| Settings of the window, under the vaults | Which program uses a vault now, and the button to end it |
+
+- **Typing a key or a password** is only possible in the window of that computer. A phone says so, and shows no field for it. The browser does not keep these fields or fill them in, and they are empty after sending, after an error and when the page is left.
+- **The question about revoking** shows the name and number of the old key, and when it was made and last used, or that the service does not say. Nothing is chosen in it: a tick comes before the button, and a word goes out once. If a try failed, or nobody saw what came of it, the question comes back and first says that, with the reason.
+- **Of the old key** the page says only what was seen, and when nobody looked it says that. If the service gave the old key another value instead of making a second key, each text warns that the new value can be the only one that works.
+- **Which key it is** always shows with its number, because names can look the same.
+- **Names from a service and what a session wrote** are shown as text, cut if they are long, and with a mark for characters that do not show.
+- **Names of keys leave the page** when the change is over, when the device may not see it any more, and in the window while a session uses the desktop.
 
 | State | What goes on | What a person can say |
 | --- | --- | --- |
 | `asked` | A session asked. After an hour without an answer it did not start | `start` with the service, the vault and the key that may make keys, or `refuse` |
 | `work` | The keeper is at one of the 8 steps | `stop` |
-| `waits` | A question, for at most an hour: which key it is, or whether to try again | `pick`, `again`, `stop` |
+| `waits` | A question, for at most an hour: which key it is, or whether to try again. At step 8 it waits for the person to revoke the old key at the service | `pick`, `again`, `stop` |
 | `holds` | The keeper has the only copy of the new key. It waits without end, and agents that work directly there wait for it | `again`, or `drop` after reading what is lost |
 | `alone` | The app started again, and a keeper of before is still busy. Agents that work directly there wait for it | `drop`, which ends it |
 | `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless something has to be typed: then it waits, and `needs` says what | `clear`, `leave` |
-| `revokes` | The new key is ready and both work. This waits for days if need be | `revoke` with the old key exactly as it was shown, or `keep` |
+| `revokes` | The new key is ready, and the old one was not seen to go. This waits for days if need be | `revoke` with the old key exactly as it was shown, or where a person revokes it with the old key itself, or `keep` |
 | `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps 200. The first to go are those that did not start, because a session can make those by itself. One that says that something may be left goes only by a person | `forget` |
 
 **At step 8** only a refusal of the service means that the new key does not work. If the service is busy or away, the end says that it could not be seen, and the question about revoking stays.
@@ -876,6 +907,24 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 - **A keeper with the only copy stays, and agents wait as long as it does.** A person sees that in `shuts`, with `holds` and `alone`, and can act: try again, or end it after reading what is lost.
 - **What the app has:** it forgets the sign-in and what was typed when the last keeper of that yes has them. The keeper holds on to the key that may make keys, because without it the new key cannot be revoked if it has to go.
 
+**Clearing up**, at each end:
+
+| Place | What Workmate removes | What it cannot |
+| --- | --- | --- |
+| The keeper with the keys in its memory | It ends after each task, and writes no key to the disk | Its memory could have been in the page file or the sleep file of Windows |
+| Pages that are open | The names go when they hear of the end | A page without a connection clears them when it is back. A picture of the screen stays |
+| The new key | Never while it is not surely in the vault. If it does not work it is revoked, and its item archived | If the computer restarts while the keeper has the only copy, that key is lost. Then it is revoked at the service, and nothing is done with the old one |
+| The sign-in to the vault | Nothing: it stays locked for the next time, and **Remove** takes it away | - |
+| Connections | They are closed | What the service and the password manager log themselves |
+| What the session heard | Nothing | It stays in its conversation: fixed words only |
+
+**What it does not promise**, and the page says so where it matters:
+
+- "Works" means that the service took the new key for one harmless request. Workmate does not know which places use the key.
+- Where agents work directly they have the rights of the person. A password and the pause of all direct work make it harder to get at the keeper. That is a shield and not a wall.
+
+**The proof.** `TestKeyChange` in `check/keychange_test.go` does all of this once, on Windows: a real browser for the person, the real server, app and Claude Code, and the real keeper, fetched as from a release. Only the model, the service and the vault are made up. Another one is at a service where a person makes and revokes the key, up to "revoked". The last one breaks the vault while the keeper has the only copy, and starts the app again beside it. After that it looks for every key, the password and the sign-in in each answer, page, request to the model, log and file. The made-up service and vault are in `check/keeper`, which only that test can build into a keeper. On GitHub it has a job of its own, which hands nothing on to the build. The version and the hash of its browser package are in `check/package-lock.json`. `check/keeper.sh` looks that it is in none that is handed on.
+
 **After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It starts like any other: where agents may work directly, not by itself but after the password. It never revokes the old key: that takes a new yes.
 
 **An update** waits as long as a keeper is there, also while that one waits for a person. It holds no agent for that, and says that it waits for a key change, but not how far that is.
@@ -884,7 +933,7 @@ A coordinator or lead asks for a new key in the place of one that is in use, or 
 
 **If the app cannot write its file**, what a keeper said still counts: a person sees that it holds the only copy, and can answer. `late` says that it is not written down, and the app tries that again by itself. A note is written before the keeper does what is in it, or it does not do that, and a word of a person that cannot be written down is refused.
 
-**If the app cannot read its file**, it keeps that beside the new one, under a name with `unreadable`, and a line says so until a person takes it away. If only the locked names of one key change do not open, that one ends as it surely is: a new key that was ready is still called that. `unread` says what a person has to look at.
+**If the app cannot read its file**, it keeps that beside the new one, as `keychanges.json.unreadable-` and a part of its hash, and a line says so until a person takes it away. That holds however often it starts again. If the file is only in use by another program for a moment, the app waits for it: nothing begins meanwhile, and `late` says why. A keeper that still lives keeps its state `alone`, also if what was written of its change cannot be read, because it may have the only copy. If only the locked names of one key change do not open, that one ends as it surely is: a new key that was ready is still called that. `unread` says what a person has to look at.
 
 ## Shared files
 
@@ -1980,7 +2029,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 - The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
 - Admin with a real model, in a session in the sandbox, and switched on from a phone. The setup, the start without a prompt, the rights of a command and the removal were tried on a real computer.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
-- A vault at the real 1Password. The keeper was tried on made-up vaults, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
+- A vault at the real 1Password. The keeper was tried on made-up vaults, also together with the whole of Workmate, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.

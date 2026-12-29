@@ -18,6 +18,7 @@ import (
 
 	speak "github.com/leonx03/workmate/internal/keeper/talk"
 	laiddown "github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/seal"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -328,16 +329,78 @@ func (k *keyTest) nowhere() {
 	nowhere(k.t, k.home, managerKey, madeKey, oldSecret, oldName, otherName, oldNumber, newNumber, newKeyName, goodToken, vaultWord)
 }
 
-func TestTheDoorOfKeyChangesIsShutHere(t *testing.T) {
-	if wire.KeyChangesOpen() {
-		t.Fatal("the door is open: take this test away with the page")
+// knowing is an app with a line to this made-up server, which answers each request about key
+// changes with took. It gives how often it was told of them.
+func knowing(t *testing.T, a *App, took int) (told *atomic.Int64) {
+	t.Helper()
+	told = &atomic.Int64{}
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/app/keychanges") {
+			told.Add(1)
+			w.WriteHeader(took)
+		}
+	}))
+	t.Cleanup(hs.Close)
+	ok(t, a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") }))
+	a.setLink(Linked)
+	a.keys.anew.Store(true)
+	return told
+}
+
+// The door is open, and still nothing of a key change is there without a keeper, without a
+// vault, or with a server that does not know of it.
+func TestWhereAKeyCanBeChanged(t *testing.T) {
+	offered := func(a *App) int { return len(a.keyTools(wire.Lead)) + len(a.keyTools(wire.Coordinator)) }
+	for _, c := range []struct {
+		name   string
+		vault  bool
+		server int
+		tools  int
+	}{
+		{"with a vault", true, http.StatusNoContent, 2},
+		{"without a vault", false, http.StatusNoContent, 0},
+		{"with a server that has no such request", true, http.StatusNotFound, 0},
+		{"with a server whose door is shut", true, http.StatusForbidden, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k := newKeyTest(t, false)
+			if !c.vault {
+				ok(t, k.a.RemoveVault(k.a.Config().Vaults[0].ID))
+			}
+			told := knowing(t, k.a, c.server)
+			eventually(t, "the server is told", func() bool { return told.Load() > 0 })
+			if c.tools > 0 {
+				eventually(t, "the tool is offered", func() bool { return offered(k.a) == c.tools })
+			}
+			time.Sleep(5 * quickKeys.Look)
+			if n := offered(k.a); n != c.tools || len(k.a.keyTools("")) > 0 {
+				t.Errorf("%d are offered the tool", n)
+			}
+			if text, good := k.a.threadKey("boss", []byte(`{"do":"stop"}`)); c.vault != (text != "unknown tool") || good && !c.vault {
+				t.Errorf("by hand: %v %s", good, text)
+			}
+			if x := k.state(); len(x.Vaults) > 0 != c.vault || len(x.Changes) > 0 {
+				t.Errorf("the window gets %+v", x)
+			}
+			if !c.vault {
+				if code, _ := press(k.a, http.MethodPost, "/app/keychanges", map[string]any{"do": wire.KeyStart, "card": "cloudflare", "item": managerAt}); code == http.StatusNoContent || len(k.a.keys.list()) > 0 {
+					t.Errorf("one begins: %d", code)
+				}
+			}
+			k.a.setLink(Connecting)
+			eventually(t, "the tool goes with the line", func() bool { return offered(k.a) == 0 })
+		})
 	}
+}
+
+// Without a keeper all is as before there were key changes, also with a vault in the settings.
+func TestNoKeeperNoKeyChange(t *testing.T) {
 	a, home := newApp(t)
-	withVaults(t, a)
-	mode(t, a, wire.ModeSandbox)
-	if code, text := addVault(a, goodToken, ""); code != http.StatusNoContent {
-		t.Fatalf("%d %s", code, text)
+	if a.hasKeeper() {
+		t.Fatal("this build has a keeper: take this test away")
 	}
+	ok(t, a.keep(func(c *Config) { c.Vaults = []Vault{{ID: "v", Kind: "1password", Name: "Example keys"}} }))
+	a.keys.knows.Store(true)
 	for _, x := range []struct{ method, path string }{{"GET", "/app/keychanges"}, {"POST", "/app/keychanges"}, {"GET", "/api/keychanges"}, {"POST", "/api/keychanges"}} {
 		if code, text := press(a, x.method, x.path, map[string]any{"do": wire.KeyStart}); code != http.StatusForbidden {
 			t.Errorf("%s %s: %d %s", x.method, x.path, code, text)
@@ -351,7 +414,7 @@ func TestTheDoorOfKeyChangesIsShutHere(t *testing.T) {
 	if text, good := a.supervise("s", keyTool.Name, []byte(`{"do":"ask","text":"x"}`)); good || text != "unknown tool" {
 		t.Errorf("by hand: %v %s", good, text)
 	}
-	if a.hasKeys() || a.keyWord(wire.KeyWord{Do: wire.KeyStart}, keyTyped{here: true}) != errKeysShut {
+	if a.keyWord(wire.KeyWord{Do: wire.KeyStart}, keyTyped{here: true}) != errNoKeeper {
 		t.Error("a word gets through")
 	}
 	a.do(t.Context(), wire.Command{Type: wire.ChangeKey, Key: &wire.KeyWord{Do: wire.KeyStart}})
@@ -1526,6 +1589,39 @@ func TestWhatIsLostWithAKeyMadeByHand(t *testing.T) {
 	}
 }
 
+// A service can give the old key another value instead of making a second key. Then the keeper
+// has the only value that can still work, and a person hears that before they end it.
+func TestAKeyWithAnotherValue(t *testing.T) {
+	k := newKeyTest(t, false)
+	rolled := func(x act) act {
+		n := *x.Say.Note
+		n.Rolled, x.Say.Note = true, &n
+		return x
+	}
+	k.plays(plays{speak.Change: {{aboutAt(1), aboutAt(3), rolled(aboutAt(4)), holding(), withLeft(rolled(endsAt(laiddown.NotReady, speak.OldKeyChanged, 4)))}},
+		speak.Mend: {{withLeft(rolled(endsAt(laiddown.NotReady, speak.OldKeyChanged, 4)))}}})
+	k.must(wire.KeyStart, k.starting())
+	if c := k.until(wire.KeyHolds); !c.Rolled || c.Loses != rolledLoses {
+		t.Errorf("%+v", c)
+	}
+	if x := vaultsIn(t, k.a); len(x.Runs) != 1 || x.Runs[0].Loses != rolledLoses {
+		t.Errorf("the window shows %+v", x.Runs)
+	}
+	k.must(wire.KeyAgain, nil)
+	if c := k.until(wire.KeyClears); !c.Rolled || c.Why != speak.OldKeyChanged {
+		t.Errorf("%+v", c)
+	}
+}
+
+// Nobody looked at the old key when a person reads what they lose, so it does not say how that is.
+func TestWhatIsLostSaysNothingOfTheOldKey(t *testing.T) {
+	for _, text := range []string{keeperLoses, someLoses, handLoses, trialLoses, rolledLoses} {
+		if strings.Contains(text, "still works") {
+			t.Errorf("nobody saw that: %s", text)
+		}
+	}
+}
+
 // fullDisk lets the list of key changes be written or not.
 func (k *keyTest) fullDisk(full bool) {
 	k.a.keys.mu.Lock()
@@ -1610,14 +1706,14 @@ func TestAListThatCannotBeRead(t *testing.T) {
 	}
 
 	// As long as it cannot be put aside, nothing is written over it.
-	x := keychanges{path: file, bad: true, life: t.Context()}
+	x := keychanges{path: file, damaged: []byte(broken), life: t.Context()}
 	ok(t, os.Remove(file))
 	ok(t, os.Mkdir(file, 0o700))
 	ok(t, os.WriteFile(filepath.Join(file, "in use"), nil, 0o600))
 	held, err := os.Open(filepath.Join(file, "in use"))
 	ok(t, err)
 	defer held.Close()
-	if err := x.saveLocked(nil); err == nil || !x.bad {
+	if err := x.saveLocked(nil); err == nil || x.damaged == nil {
 		t.Errorf("it is written: %v", err)
 	}
 }
@@ -1864,5 +1960,114 @@ func TestRoomToAskForEachFolder(t *testing.T) {
 	}
 	if n != mostAllAsks {
 		t.Errorf("%d wait", n)
+	}
+}
+
+// What makes no sense is only replaced once the line that says so is written. If the app ends in
+// between, the next one still finds it.
+func TestADamagedListIsNotForgotten(t *testing.T) {
+	if !seal.Can {
+		t.Skip("this system cannot lock names yet")
+	}
+	file, broken := filepath.Join(t.TempDir(), keyChangesFile), `[{"id":"one","sta`
+	ok(t, os.WriteFile(file, []byte(broken), 0o600))
+	x := keychanges{path: file, damaged: []byte(broken)}
+	for range 2 { // and it is kept once, however often that happens
+		ok(t, x.putAside())
+	}
+	if kept, _ := filepath.Glob(file + ".unreadable-*"); len(kept) != 1 {
+		t.Errorf("kept are %q", kept)
+	}
+	var next keychanges
+	next.open(file, nil)
+	if all := next.list(); len(all) != 1 || all[0].Lost != lostList {
+		t.Errorf("the next app has %+v", all)
+	}
+}
+
+// Another program has the list for a while, such as a scanner. That is no damaged list: nothing
+// begins until it can be read, and then all goes on as it was.
+func TestAListThatIsLockedForAMoment(t *testing.T) {
+	k := newKeyTest(t, false)
+	k.plays(plays{speak.Change: {goodChange()}})
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyRevokes)
+	was := k.now()
+	file := filepath.Join(k.a.opt.Dir, keyChangesFile)
+	k.restart(func() { // a folder cannot be read as a file either
+		ok(t, os.Rename(file, file+"-held"))
+		ok(t, os.Mkdir(file, 0o700))
+	})
+	time.Sleep(100 * time.Millisecond)
+	if x := k.state(); len(x.Changes) > 0 || x.Late != keyShutList {
+		t.Errorf("the person sees %+v", x)
+	}
+	start := k.starting()
+	start["id"], start["n"] = "", 0
+	if code, text := k.says(wire.KeyStart, start); code != http.StatusBadRequest || text != errKeyShutList.Error() {
+		t.Errorf("another one begins: %d %s", code, text)
+	}
+	if err := k.a.keys.change(func(all []keyChange) ([]keyChange, error) { return all, nil }); err != errKeyShutList {
+		t.Errorf("it is written over: %v", err)
+	}
+	ok(t, os.Remove(file))
+	ok(t, os.Rename(file+"-held", file))
+	k.until(wire.KeyRevokes)
+	if c := k.now(); c.ID != was.ID || c.Old == nil || *c.Old != oldKey || k.state().Late != "" {
+		t.Errorf("after it could be read: %+v", c)
+	}
+	if kept, _ := filepath.Glob(file + ".unreadable-*"); len(kept) > 0 {
+		t.Errorf("the good one was put away: %q", kept)
+	}
+}
+
+// What the app kept of a key change is gone, but its keeper lives and has the only copy. A person
+// sees that agents wait for it, and can end it.
+func TestAKeeperOfAKeyChangeThatCannotBeRead(t *testing.T) {
+	for _, what := range []string{"its names", "the list", "the list, and which keeper runs"} {
+		k := newKeyTest(t, true)
+		k.inPlace()
+		k.plays(plays{speak.Change: {append(goodChange()[:4], holding())}})
+		hold, file := filepath.Join(k.dir, holdFile), filepath.Join(k.a.opt.Dir, keyChangesFile)
+		ok(t, os.WriteFile(hold, nil, 0o600))
+		k.asked("the key of the shop")
+		k.must(wire.KeyStart, k.starting())
+		k.until(wire.KeyHolds)
+		k.restart(func() {
+			if what != "its names" {
+				ok(t, os.WriteFile(file, []byte("[{"), 0o600))
+				if what != "the list" {
+					ok(t, os.WriteFile(filepath.Join(k.a.opt.Dir, keepersFile), []byte("[{"), 0o600))
+				}
+				return
+			}
+			var all []keyChange
+			b, err := os.ReadFile(file)
+			ok(t, err)
+			ok(t, json.Unmarshal(b, &all))
+			all[0].Locked = []byte("not a lock")
+			b, err = json.Marshal(all)
+			ok(t, err)
+			ok(t, os.WriteFile(file, b, 0o600))
+		})
+		for range 2 { // also after one more start
+			if c := k.until(wire.KeyAlone); c.Loses != someLoses || c.Shuts != keyShuts || c.Unread != "" {
+				t.Fatalf("%s: the person sees %+v", what, c)
+			}
+			if runs := vaultsIn(t, k.a).Runs; len(runs) != 1 || runs[0].Loses != someLoses {
+				t.Errorf("%s: the window shows %+v", what, runs)
+			}
+			if k.directly() {
+				t.Errorf("%s: an agent works directly beside the only copy", what)
+			}
+			k.restart()
+		}
+		k.until(wire.KeyAlone)
+		k.must(wire.KeyDrop, nil)
+		if c := k.until(wire.KeyOver); !c.Left || c.Unread != leftUnread || strings.Contains(c.Says, "ready: yes") {
+			t.Errorf("%s: after a person ended it: %+v", what, c)
+		}
+		eventually(t, "agents go on", k.directly)
 	}
 }

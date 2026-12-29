@@ -445,7 +445,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
 	wg.Go(func() { a.watchAdmin(ctx) })
-	if wire.KeyChangesOpen() {
+	if wire.KeyChangesOpen() && a.hasKeeper() {
 		wg.Go(func() { a.watchKeys(ctx) })
 	}
 	for ctx.Err() == nil {
@@ -543,7 +543,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Far, hello.Doing, hello.VPN = cfg.Far, a.fars.doing(), cfg.VPN != nil
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
-	hello.Presses, hello.Keys = true, a.hasKeys()
+	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets = true
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
@@ -702,11 +702,11 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.halt(c.Session, c.Only...)
 		return
 	}
-	id := c.Type + ":" + c.ID
+	id, keys := c.Type+":"+c.ID, a.keyTools(c.Role)
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), a.keyTools(c.Role))}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys)}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}

@@ -2121,6 +2121,84 @@ func TestApart(t *testing.T) {
 	}
 }
 
+// The checks run the whole of it with a made-up service and vault in the keeper itself, see
+// check/keeper. Only those checks can put that in one, and let an app take it.
+func TestTheMadeUpPartIsInNoKeeper(t *testing.T) {
+	root := filepath.Join("..", "..")
+	// This test has the names too. The third is the site of the made-up vault, which
+	// check/keeper.sh looks for in what it built.
+	const here = "internal/keeper/keeper_test.go"
+	may := map[string][]string{
+		"madeupkeeper":  {here, "check/keeper/madeup.go", "check/keychange_test.go"},
+		"TakeKeeper":    {here, "internal/app/keeper_check.go", "check/keychange_test.go"},
+		"vault.example": {here, "check/keeper/madeup.go", "check/keychange_test.go", "check/keeper.sh"},
+	}
+	looked := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != root && (strings.HasPrefix(name, ".") && name != ".github" || name == "node_modules" || name == "bin" || name == "look") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !slices.Contains([]string{".go", ".sh", ".yml", ".yaml", ".json", ""}, filepath.Ext(name)) {
+			return nil
+		}
+		looked++
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for text, files := range may {
+			if bytes.Contains(b, []byte(text)) && !slices.Contains(files, filepath.ToSlash(rel)) {
+				t.Errorf("%s has %s", rel, text)
+			}
+		}
+		return nil
+	})
+	if err != nil || looked < 200 {
+		t.Fatalf("%d files, %v", looked, err)
+	}
+
+	read := func(path string) string {
+		b, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+	if !strings.HasPrefix(read("internal/app/keeper_check.go"), "//go:build check\n") || !strings.HasPrefix(read("check/keeper/madeup.go"), "//go:build madeupkeeper\n") {
+		t.Error("a build without the tag of the checks has one of them")
+	}
+	tags := strings.TrimSpace(read("cmd/workmate/tags"))
+	if slices.Contains(strings.Split(tags, ","), "check") {
+		t.Error("the app is built with the tag of the checks")
+	}
+	if text := read("check/keeper.sh"); strings.Contains(text, "-overlay") || strings.Contains(text, "-tags") || !strings.Contains(text, "vault.example") {
+		t.Error("check/keeper.sh builds it in another way, or does not look for the made-up vault")
+	}
+	files := func(of, tags string) string {
+		c := exec.Command("go", "list", "-tags", tags, "-f", "{{.GoFiles}}", of)
+		c.Dir = root
+		out, err := c.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if with, without := files("./internal/keeper", "madeupkeeper"), files("./internal/keeper", ""); with != without || !strings.Contains(with, "reach.go") {
+		t.Errorf("the tag alone changes the keeper: %s and %s", with, without)
+	}
+	if text := files("./internal/app", tags); strings.Contains(text, "keeper_check.go") || !strings.Contains(text, "vault.go") {
+		t.Errorf("the app is built with %s", text)
+	}
+}
+
 // What each file of the keeper may use of these packages. It has nothing with which it could
 // write a file, start a program or print, and only reach.go can make a connection.
 var may = map[string]string{
