@@ -184,7 +184,8 @@ func TestForm(t *testing.T) {
 		"a name twice":            func(l *List) { l.Files[1].Name = "Workmate.EXE" },
 	}
 	for _, name := range []string{"", ".", "..", "../workmate.exe", `..\workmate.exe`, "a/b", `a\b`, "/workmate", `C:\workmate.exe`,
-		"C:workmate.exe", "workmate.exe:x", ".hidden", "-ready", "workmate.exe.", "workmate.exe ", "work\nmate", "work\x00mate", "wörkmate", strings.Repeat("a", 101)} {
+		"C:workmate.exe", "workmate.exe:x", ".hidden", "-ready", "workmate.exe.", "workmate.exe ", "work\nmate", "work\x00mate", "wörkmate", strings.Repeat("a", 101),
+		"NUL", "con.exe", "Aux.tar.zst", "COM1", "lpt9.zst", "seen.json", "Seen.JSON", "release.signed", "RELEASE.signed", "2026.12.28", "2026.12.28.2"} {
 		bad[fmt.Sprintf("the file name %q", name)] = func(l *List) { l.Files[0].Name = name }
 	}
 	for what, change := range bad {
@@ -195,6 +196,13 @@ func TestForm(t *testing.T) {
 			t.Errorf("%s: it was signed", what)
 		}
 	}
+	for _, name := range []string{"console.exe", "com.zst", "com10", "nul-1", "seen.json.zst", "2026.12.28.exe"} {
+		l := example()
+		l.Files[0].Name = name
+		if _, err := Open(byHand(raw(t, l), "main", priv), keys); err != nil {
+			t.Errorf("the file name %q: %v", name, err)
+		}
+	}
 	for _, name := range []string{"", "a b", "a\nb"} {
 		if _, err := Sign(example(), name, priv); err == nil {
 			t.Errorf("a key with the name %q signed", name)
@@ -202,6 +210,19 @@ func TestForm(t *testing.T) {
 	}
 	if _, err := Sign(example(), "main", nil); err == nil {
 		t.Error("signed without a key")
+	}
+}
+
+// The file for who installs it for the first time comes before the packed one.
+func TestPacked(t *testing.T) {
+	l := example()
+	if f, err := l.Packed("app", "windows/amd64"); err != nil || f.Name != "workmate-windows.zst" {
+		t.Errorf("got %+v, %v", f, err)
+	}
+	for _, x := range [][2]string{{"update", "windows/amd64"}, {"app", "linux/amd64"}, {"", ""}} {
+		if f, err := l.Packed(x[0], x[1]); err == nil {
+			t.Errorf("%q: got %+v", x, f)
+		}
 	}
 }
 
