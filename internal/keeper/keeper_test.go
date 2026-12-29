@@ -1,0 +1,1725 @@
+package keeper
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/keeper/talk"
+	"github.com/leonx03/workmate/internal/laid"
+)
+
+// All of these are made up. The service puts them in every error.
+const (
+	managerKey = "mgr-made-up-7f3a9c"
+	oldKey     = "old-made-up-51be02"
+	newKey     = "new-made-up-c04d88"
+	vaultToken = "tok-made-up-e6612d"
+)
+
+var allSecrets = []string{managerKey, oldKey, newKey, vaultToken}
+
+// TestMain makes this test program a keeper, with a made-up card and vault, if a test
+// starts it as one. So the tests can really kill it, and see all that it leaves.
+func TestMain(m *testing.M) {
+	site := os.Getenv("KEEPER_SITE")
+	if site == "" {
+		os.Exit(m.Run())
+	}
+	block, _ := base64.StdEncoding.DecodeString(os.Getenv("KEEPER_ROOT"))
+	cert, err := x509.ParseCertificate(block)
+	if err != nil {
+		os.Exit(9)
+	}
+	trust(cert)
+	pause, retry, patience, writing = 5*time.Millisecond, 30*time.Millisecond, 20*time.Second, 20*time.Second
+	if os.Getenv("KEEPER_LATER") != "" {
+		behind = 0
+	}
+	if os.Getenv("KEEPER_HURRY") != "" {
+		patience, writing = 150*time.Millisecond, 150*time.Millisecond
+	}
+	open := func(c *http.Client) Service { return service{caller{c, site}} }
+	cards["made-up"] = Card{Site: site, Open: open}
+	cards["by-hand"] = Card{Site: site, Open: open, Hand: true}
+	vaults["made-up"] = func(_ context.Context, _ string, token talk.Secret) (Vault, error) {
+		c, err := reach(site)
+		return vault{caller{c, site}, token}, err
+	}
+	os.Exit(Main(os.Args[1:], os.Stdin, os.Stdout))
+}
+
+func trust(cert *x509.Certificate) {
+	roots = x509.NewCertPool()
+	roots.AddCert(cert)
+	mayReach = netip.Addr.IsLoopback
+}
+
+// The made-up card and vault, in the keeper.
+
+type message struct {
+	Key    string     `json:"key,omitempty"`
+	Name   string     `json:"name,omitempty"`
+	Number string     `json:"number,omitempty"`
+	Value  string     `json:"value,omitempty"`
+	Items  []string   `json:"items,omitempty"`
+	Keys   []talk.Key `json:"keys,omitempty"`
+}
+
+type caller struct {
+	client *http.Client
+	site   string
+}
+
+func (c caller) call(ctx context.Context, op string, m message) (got message, err error) {
+	b, _ := json.Marshal(m)
+	r, err := http.NewRequestWithContext(ctx, "POST", c.site+"/"+op, bytes.NewReader(b))
+	if err != nil {
+		return got, err
+	}
+	answer, err := c.client.Do(r)
+	if err != nil {
+		return got, err
+	}
+	defer answer.Body.Close()
+	body, err := io.ReadAll(answer.Body)
+	if err != nil {
+		return got, err
+	}
+	switch answer.StatusCode {
+	case 200:
+		return got, json.Unmarshal(body, &got)
+	case 403:
+		return got, fmt.Errorf("%s: %w", body, ErrRefuses)
+	case 429:
+		return got, fmt.Errorf("%s: %w", body, ErrTooMany)
+	case 598:
+		done := make(chan bool)
+		go func() { panic(string(body)) }() // nobody can catch this one
+		<-done
+	case 599:
+		panic(string(body))
+	}
+	return got, errors.New(string(body))
+}
+
+type service struct{ caller }
+
+func (s service) List(ctx context.Context, m talk.Secret) ([]talk.Key, error) {
+	got, err := s.call(ctx, "list", message{Key: m.Reveal()})
+	return got.Keys, err
+}
+
+func (s service) Make(ctx context.Context, m talk.Secret, name string, old talk.Key) (string, talk.Secret, error) {
+	got, err := s.call(ctx, "make", message{Key: m.Reveal(), Name: name, Number: old.Number})
+	return got.Number, talk.NewSecret(got.Value), err
+}
+
+func (s service) Try(ctx context.Context, key talk.Secret) error {
+	_, err := s.call(ctx, "try", message{Key: key.Reveal()})
+	return err
+}
+
+func (s service) Revoke(ctx context.Context, m talk.Secret, number string) error {
+	_, err := s.call(ctx, "revoke", message{Key: m.Reveal(), Number: number})
+	return err
+}
+
+type vault struct {
+	caller
+	token talk.Secret
+}
+
+func (v vault) do(ctx context.Context, op string, m message) (message, error) {
+	m.Key = v.token.Reveal()
+	return v.call(ctx, op, m)
+}
+
+func (v vault) Store(ctx context.Context, name string, value talk.Secret) (string, error) {
+	got, err := v.do(ctx, "store", message{Name: name, Value: value.Reveal()})
+	return got.Number, err
+}
+
+func (v vault) Find(ctx context.Context, name string) ([]string, error) {
+	got, err := v.do(ctx, "find", message{Name: name})
+	return got.Items, err
+}
+
+func (v vault) Read(ctx context.Context, item string) (talk.Secret, error) {
+	got, err := v.do(ctx, "read", message{Number: item})
+	return talk.NewSecret(got.Value), err
+}
+
+func (v vault) Archive(ctx context.Context, item string) error {
+	_, err := v.do(ctx, "archive", message{Number: item})
+	return err
+}
+
+func (v vault) Remove(ctx context.Context, item string) error {
+	_, err := v.do(ctx, "remove", message{Number: item})
+	return err
+}
+
+// The made-up service and vault themselves, in the test.
+
+type fault string
+
+const (
+	fine      fault = ""
+	refuses   fault = "refuses"      // 403, and nothing was done
+	many      fault = "too many"     // 429, and nothing was done
+	broken    fault = "broken"       // 500, and nothing was done
+	lost      fault = "lost answer"  // it was done, and the connection breaks
+	panics    fault = "panic"        // it was done, and the code in the keeper fails
+	dies      fault = "deep panic"   // the same, where nothing can catch it
+	killFirst fault = "crash before" // the keeper is gone before it was done
+	killAfter fault = "crash after"  // and after
+	empty     fault = "empty answer" // it was done, and the answer has nothing in it
+	other     fault = "other value"  // another value comes back
+	theirs    fault = "their number" // a key is made, and the answer has the number of another one
+)
+
+type held struct {
+	talk.Key
+	value string
+	dead  bool
+}
+
+type item struct {
+	number, name, value string
+	archived            bool
+}
+
+type world struct {
+	t    *testing.T
+	site string
+	root string
+
+	mu        sync.Mutex
+	keys      []held
+	items     []item
+	makes     int  // keys that were made
+	delivered bool // the new key got to the keeper
+	late      bool // a new key is not in the list yet
+	revoked   []string
+	ops       []string
+	fault     func(i int, op string) fault // i counts the requests of one keeper
+	kill      func()
+}
+
+func newWorld(t *testing.T) *world {
+	w := &world{t: t}
+	w.keys = []held{
+		{Key: talk.Key{Number: "k1", Name: "shop", Made: "2026-01-02", Used: "2026-12-01"}, value: oldKey},
+		{Key: talk.Key{Number: "k2", Name: "copy of " + managerKey, Made: "2026-01-03"}, value: "x2-made-up"},
+		{Key: talk.Key{Number: "k3", Name: "twin"}, value: "x3-made-up"},
+		{Key: talk.Key{Number: "k4", Name: "twin"}, value: "x4-made-up"},
+	}
+	w.items = []item{{number: "manager", name: "the manager key", value: managerKey}, {number: "old", name: "shop", value: oldKey}}
+	s := httptest.NewUnstartedServer(w)
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	w.site, w.root = s.URL, base64.StdEncoding.EncodeToString(s.Certificate().Raw)
+	return w
+}
+
+func (w *world) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var m message
+	json.NewDecoder(r.Body).Decode(&m)
+	op := strings.TrimPrefix(r.URL.Path, "/")
+	f := fine
+	if w.fault != nil {
+		f = w.fault(len(w.ops), op)
+	}
+	w.ops = append(w.ops, op)
+	fail := func(status int) {
+		out.WriteHeader(status)
+		fmt.Fprintf(out, "it failed for %s", strings.Join(allSecrets, " and "))
+	}
+	switch f {
+	case refuses:
+		fail(403)
+		return
+	case many:
+		fail(429)
+		return
+	case broken:
+		fail(500)
+		return
+	case killFirst:
+		w.kill()
+		return
+	}
+	if f == other && op == "store" {
+		m.Value = "cut o" // the vault keeps something else
+	}
+	status, answer := w.do(op, m)
+	switch f {
+	case lost:
+		c, _, err := out.(http.Hijacker).Hijack()
+		if err == nil {
+			c.Close()
+		}
+		return
+	case killAfter:
+		w.kill()
+		return
+	case panics:
+		fail(599)
+		return
+	case dies:
+		fail(598)
+		return
+	case empty:
+		answer = message{}
+	case other:
+		answer.Value = "another"
+	case theirs:
+		answer.Number = "k2"
+	}
+	if status != 200 {
+		fail(status)
+		return
+	}
+	if op == "make" && answer.Value != "" {
+		w.delivered = true
+	}
+	json.NewEncoder(out).Encode(answer)
+}
+
+func (w *world) do(op string, m message) (int, message) {
+	wants := vaultToken
+	if slices.Contains([]string{"list", "make", "revoke"}, op) {
+		wants = managerKey
+	}
+	if op != "try" && m.Key != wants {
+		return 403, message{}
+	}
+	at := slices.IndexFunc(w.items, func(i item) bool { return i.number == m.Number })
+	var got message
+	switch op {
+	case "list":
+		for _, k := range w.keys {
+			if !k.dead && !(w.late && k.value == newKey) {
+				got.Keys = append(got.Keys, k.Key)
+			}
+		}
+	case "make":
+		w.makes++
+		got = message{Number: fmt.Sprintf("n%d", w.makes), Value: newKey}
+		w.keys = append(w.keys, held{Key: talk.Key{Number: got.Number, Name: m.Name, Made: "2026-12-28"}, value: got.Value})
+	case "try":
+		if !slices.ContainsFunc(w.keys, func(k held) bool { return k.value == m.Key && !k.dead }) {
+			return 403, got
+		}
+	case "revoke":
+		w.revoked = append(w.revoked, m.Number)
+		for i := range w.keys {
+			if w.keys[i].Number == m.Number {
+				w.keys[i].dead = true
+			}
+		}
+	case "store":
+		got.Number = fmt.Sprintf("i%d", len(w.items))
+		w.items = append(w.items, item{number: got.Number, name: m.Name, value: m.Value})
+	case "find":
+		for _, i := range w.items {
+			if i.name == m.Name && !i.archived {
+				got.Items = append(got.Items, i.number)
+			}
+		}
+	case "read":
+		if at < 0 {
+			return 404, got
+		}
+		got.Value = w.items[at].value
+	case "archive", "remove":
+		if at < 0 {
+			return 404, got
+		}
+		if op == "archive" {
+			w.items[at].archived = true
+		} else {
+			w.items = slices.Delete(w.items, at, at+1)
+		}
+	default:
+		return 404, got
+	}
+	return 200, got
+}
+
+// works says whether a key works, and saved whether the vault has it.
+func (w *world) works(value string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.ContainsFunc(w.keys, func(k held) bool { return k.value == value && !k.dead })
+}
+
+func (w *world) saved() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.ContainsFunc(w.items, func(i item) bool { return i.value == newKey && !i.archived })
+}
+
+func (w *world) heal() { w.set(nil) }
+
+func (w *world) set(f func(int, string) fault) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.fault = f
+}
+
+// beside runs one case beside the others, in this one test program.
+func beside(t *testing.T, what string, do func(*testing.T)) {
+	t.Run(what, func(t *testing.T) { t.Parallel(); do(t) })
+}
+
+// A run is one keeper, from its start to its end.
+type run struct {
+	w      *world
+	cmd    *exec.Cmd
+	out    io.Closer
+	in     io.WriteCloser
+	says   []talk.Say
+	raw    bytes.Buffer
+	note   *talk.Note
+	end    *talk.Say
+	killed bool
+	gone   bool // the app
+	code   int
+}
+
+func (r *run) send(o talk.Order) {
+	b, _ := json.Marshal(o)
+	r.in.Write(append(b, '\n'))
+}
+
+// obey is an app that does what is usual: it writes down, picks the old key, tries again
+// after a hold, and has no answer to a question.
+func obey(r *run, s talk.Say) {
+	switch {
+	case s.Say == talk.About:
+		r.send(talk.Order{Do: talk.Go, To: s.N})
+	case s.Say == talk.Keys:
+		r.send(talk.Order{Do: talk.Pick, To: s.N, Number: "k1"})
+	case s.Say == talk.Ask && s.Holds:
+		r.w.heal()
+		r.send(talk.Order{Do: talk.Again, To: s.N})
+	case s.Say == talk.Ask:
+		r.send(talk.Order{Do: talk.Stop})
+	}
+}
+
+func (w *world) start(env ...string) (*run, *bufio.Reader, *bytes.Buffer) {
+	w.t.Helper()
+	dir := w.t.TempDir()
+	r := &run{w: w, cmd: exec.Command(os.Args[0])}
+	r.cmd.Dir = dir
+	r.cmd.Env = append([]string{"KEEPER_SITE=" + w.site, "KEEPER_ROOT=" + w.root, "TMP=" + dir, "TEMP=" + dir, "TMPDIR=" + dir, "HOME=" + dir}, env...)
+	stderr := &bytes.Buffer{}
+	r.cmd.Stderr = stderr
+	r.in, _ = r.cmd.StdinPipe()
+	out, _ := r.cmd.StdoutPipe()
+	r.out = out
+	if err := r.cmd.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.ops, w.kill = nil, func() { r.killed = true; r.cmd.Process.Kill() }
+	w.mu.Unlock()
+	w.t.Cleanup(func() { r.cmd.Process.Kill() })
+	return r, bufio.NewReader(out), stderr
+}
+
+// keep runs one keeper, and looks at all that it left behind.
+func (w *world) keep(task talk.Task, app func(*run, talk.Say), env ...string) *run {
+	w.t.Helper()
+	r, out, stderr := w.start(env...)
+	late := time.AfterFunc(40*time.Second, func() { r.cmd.Process.Kill() })
+	defer late.Stop()
+	r.send(talk.Order{Do: talk.Start, Task: &task})
+	lines := bufio.NewScanner(io.TeeReader(out, &r.raw))
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		var s talk.Say
+		if err := json.Unmarshal(lines.Bytes(), &s); err != nil {
+			w.t.Fatalf("it said %q", lines.Text())
+		}
+		r.says = append(r.says, s)
+		if s.Note != nil {
+			r.note = s.Note
+		}
+		if s.Say == talk.End {
+			r.end = &s
+		}
+		app(r, s)
+	}
+	r.cmd.Wait()
+	r.code = r.cmd.ProcessState.ExitCode()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if stderr.Len() > 0 {
+		w.t.Errorf("it wrote an error: %q", stderr)
+	}
+	for _, s := range allSecrets {
+		if strings.Contains(r.raw.String(), s) {
+			w.t.Errorf("a key is in what it said: %s", r.raw.String())
+		}
+	}
+	if files, _ := os.ReadDir(r.cmd.Dir); len(files) > 0 {
+		w.t.Errorf("it left files: %v", files)
+	}
+	return r
+}
+
+func change() talk.Task {
+	return talk.Task{Do: talk.Change, Vault: talk.Vault{Kind: "made-up", Token: talk.NewSecret(vaultToken)},
+		Card: "made-up", Manager: talk.Source{Item: "manager"}}
+}
+
+func mend(note *talk.Note) talk.Task {
+	t := change()
+	t.Do, t.Note = talk.Mend, note
+	return t
+}
+
+func revoke(note *talk.Note) talk.Task {
+	t := change()
+	t.Do, t.Note, t.Yes = talk.Revoke, note, &talk.Key{Number: "k1", Name: "shop", Made: "2026-01-02"}
+	return t
+}
+
+// sound is what always has to be true after a change, however it went.
+func (w *world) sound(what string, r *run) {
+	w.t.Helper()
+	bad := func(f string, a ...any) {
+		w.t.Helper()
+		w.t.Errorf("%s: %s\nrequests: %v\nit said: %s", what, fmt.Sprintf(f, a...), w.ops, r.raw.String())
+	}
+	if !w.works(oldKey) || slices.Contains(w.revoked, "k1") {
+		bad("the old key was revoked")
+	}
+	if w.makes > 1 {
+		bad("%d keys were made", w.makes)
+	}
+	if r.killed {
+		return
+	}
+	if w.delivered && w.works(newKey) && !w.saved() {
+		bad("it ended with the only copy of the new key")
+	}
+	if r.gone && r.end == nil {
+		return
+	}
+	if r.end == nil {
+		bad("it ended without saying so, with code %d", r.code)
+		return
+	}
+	works, saved, copies := w.works(newKey), w.saved(), 0
+	for _, i := range w.items {
+		if i.value == newKey {
+			copies++
+		}
+	}
+	switch ready := strings.HasPrefix(r.end.End.String(), "new key ready: yes"); {
+	case ready && !(works && saved):
+		bad("it says that the new key is ready: works %v, in the vault %v", works, saved)
+	case ready && copies != 1:
+		bad("the new key is in the vault %d times, with the archive", copies)
+	case !ready && !r.end.Left && (works || saved):
+		bad("it says that nothing is left: works %v, in the vault %v", works, saved)
+	case !r.end.Left && slices.ContainsFunc(w.items, func(i item) bool { return strings.HasSuffix(i.name, "-try") }):
+		bad("the made-up value is still in the vault")
+	}
+}
+
+// settle does what the app does after a crash or with something left, until all is clear.
+func (w *world) settle(what string, r *run) {
+	w.t.Helper()
+	w.heal()
+	if !r.killed && !r.gone && (r.end == nil || !r.end.Left) {
+		return
+	}
+	if r.note == nil {
+		if w.makes > 0 || len(w.items) > 2 {
+			w.t.Errorf("%s: something was made before it was written down", what)
+		}
+		return
+	}
+	m := w.keep(mend(r.note), obey)
+	w.sound(what+", and then mended", m)
+	if m.end != nil && m.end.Left {
+		// It did not see the new key. Long after step 3 that is enough.
+		m = w.keep(mend(m.note), obey, "KEEPER_LATER=1")
+		w.sound(what+", and then mended later", m)
+	}
+	if m.end != nil && m.end.Left {
+		w.t.Errorf("%s: after mending something is left: %s", what, m.raw.String())
+	}
+}
+
+func TestAChange(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	r := w.keep(change(), obey)
+	w.sound("a change", r)
+	if r.end == nil || r.end.End != laid.StillWorks || r.end.Why != "" || r.end.Left || r.code != 0 {
+		t.Fatalf("it ended with %+v", r.end)
+	}
+	var steps, about []int
+	for _, s := range r.says {
+		if s.Say == talk.About {
+			about = append(about, s.Step)
+		}
+		if s.Step > 0 && !slices.Contains(steps, s.Step) {
+			steps = append(steps, s.Step)
+		}
+		if s.Say == talk.Keys && (len(s.Keys) != 4 || s.Keys[0].Name != "shop" || s.Keys[1].Name != "") {
+			t.Errorf("it shows %+v: all keys, and no name with a key in it", s.Keys)
+		}
+	}
+	if !slices.Equal(steps, []int{1, 2, 3, 4, 5, 6, 7}) || !slices.Equal(about, []int{1, 3, 4}) {
+		t.Errorf("the steps were %v, and before %v it asked to write down", steps, about)
+	}
+	if n := r.end.Note; n.New != "n1" || n.Old.Number != "k1" {
+		t.Errorf("the note is %+v", n)
+	}
+
+	w.ops = nil
+	r = w.keep(revoke(r.note), obey)
+	if r.end == nil || r.end.End != laid.Revoked || r.end.Why != "" || w.works(oldKey) || !w.works(newKey) || !w.saved() {
+		t.Fatalf("revoking ended with %+v", r.end)
+	}
+	if !slices.Equal(w.revoked, []string{"k1"}) {
+		t.Errorf("it revoked %v", w.revoked)
+	}
+}
+
+// Every request of a change goes wrong once, in every way.
+func TestEachRequestFailsOnce(t *testing.T) {
+	t.Parallel()
+	first := newWorld(t)
+	first.keep(change(), obey)
+	ops := slices.Clone(first.ops)
+	if len(ops) < 10 {
+		t.Fatalf("only %v", ops)
+	}
+	for _, f := range []fault{refuses, many, broken, lost, panics, killFirst, killAfter, empty, other} {
+		t.Run(string(f), func(t *testing.T) {
+			for i, op := range ops {
+				what := fmt.Sprintf("%s at request %d, %s", f, i+1, op)
+				beside(t, what, func(t *testing.T) {
+					w := newWorld(t)
+					w.fault = func(n int, _ string) fault {
+						if n == i {
+							return f
+						}
+						return fine
+					}
+					r := w.keep(change(), obey)
+					w.sound(what, r)
+					w.settle(what, r)
+				})
+			}
+		})
+	}
+}
+
+// One kind of request goes wrong from some moment on, and does not get better before the
+// keeper holds or ends.
+func TestARequestKeepsFailing(t *testing.T) {
+	t.Parallel()
+	for _, f := range []fault{refuses, many, broken, lost, panics, empty} {
+		t.Run(string(f), func(t *testing.T) {
+			for _, op := range []string{"find", "store", "read", "archive", "remove", "list", "make", "try", "revoke"} {
+				for _, step := range []int{1, 3} {
+					what := fmt.Sprintf("%s at each %s, from step %d on", f, op, step)
+					beside(t, what, func(t *testing.T) {
+						w := newWorld(t)
+						after := false
+						w.fault = func(_ int, now string) fault {
+							after = after || step == 1 || now == "make"
+							if after && now == op {
+								return f
+							}
+							return fine
+						}
+						r := w.keep(change(), obey)
+						w.sound(what, r)
+						w.settle(what, r)
+					})
+				}
+			}
+		})
+	}
+}
+
+// The answer to making a key is lost, and the key is not in the list yet. Whatever the app
+// says, no second one is made, and the late one is taken back later.
+func TestALateKeyIsNotMadeTwice(t *testing.T) {
+	t.Parallel()
+	for _, f := range []fault{lost, broken, panics, empty} {
+		beside(t, string(f), func(t *testing.T) {
+			w := newWorld(t)
+			w.late = true
+			w.fault = func(_ int, op string) fault {
+				if op == "make" {
+					return f
+				}
+				return fine
+			}
+			r := w.keep(change(), func(r *run, s talk.Say) {
+				if s.Say == talk.Ask {
+					r.send(talk.Order{Do: talk.Again, To: s.N})
+					return
+				}
+				obey(r, s)
+			})
+			if n := strings.Count(strings.Join(w.ops, " "), "make"); n != 1 || r.end == nil || !r.end.Left {
+				t.Errorf("it asked for a key %d times, and ended with %+v", n, r.end)
+			}
+			w.sound("late", r)
+			w.heal()
+			w.stillLate("late", r)
+			w.late = false
+			w.settle("late", r)
+			if w.works(newKey) {
+				t.Error("the late key still works")
+			}
+		})
+	}
+}
+
+// stillLate mends while the list does not have the new key yet: that says nothing.
+func (w *world) stillLate(what string, r *run) {
+	w.t.Helper()
+	m := w.keep(mend(r.note), obey)
+	w.sound(what+", mended too early", m)
+	if m.end == nil || !m.end.Left {
+		w.t.Errorf("%s: a list that is behind counts as proof: %+v", what, m.end)
+	}
+}
+
+func TestAListThatIsBehind(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{false, true} {
+		beside(t, fmt.Sprintf("the new key fails, app gone %v", gone), func(t *testing.T) {
+			w := newWorld(t)
+			w.late = true
+			w.fault = func(_ int, op string) fault {
+				if op == "try" {
+					return refuses
+				}
+				return fine
+			}
+			r := w.keep(change(), func(r *run, s talk.Say) {
+				if r.gone = r.gone || gone && s.Say == talk.Ask; r.gone {
+					r.in.Close()
+					return
+				}
+				obey(r, s)
+			})
+			w.sound("behind", r)
+			if w.works(newKey) || slices.ContainsFunc(w.revoked, func(n string) bool { return n != "n1" }) {
+				t.Errorf("the new key works %v, and revoked were %v", w.works(newKey), w.revoked)
+			}
+			if !gone && (r.end == nil || !r.end.Left) {
+				t.Errorf("nobody saw that it is gone: %+v", r.end)
+			}
+			w.heal()
+			w.stillLate("behind", r)
+			w.settle("behind", r)
+			if w.saved() {
+				t.Error("the item is still there")
+			}
+		})
+	}
+	for _, f := range []fault{killAfter, lost} {
+		beside(t, "step 3, "+string(f), func(t *testing.T) {
+			w := newWorld(t)
+			w.late = true
+			w.fault = func(_ int, op string) fault {
+				if op == "make" {
+					return f
+				}
+				return fine
+			}
+			r := w.keep(change(), obey)
+			w.sound("behind", r)
+			w.heal()
+			w.stillLate("behind", r)
+			w.late = false
+			m := w.keep(mend(r.note), obey)
+			w.sound("behind", m)
+			if m.end == nil || m.end.Left || m.end.Why != talk.KeyLost || w.works(newKey) {
+				t.Errorf("once it is in the list it goes: %+v", m.end)
+			}
+		})
+	}
+}
+
+// A service that answers with the number of a key that was there before does not get that
+// one revoked.
+func TestANumberOfAnotherKey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.fault = func(_ int, op string) fault {
+		switch op {
+		case "make":
+			return theirs
+		case "try":
+			return refuses
+		}
+		return fine
+	}
+	r := w.keep(change(), obey)
+	w.sound("their number", r)
+	if slices.Contains(w.revoked, "k2") || w.works(newKey) {
+		t.Errorf("revoked were %v: %+v", w.revoked, r.end)
+	}
+}
+
+// The person stops it, or the app is gone, at everything that it says.
+func TestAStopAtEachMoment(t *testing.T) {
+	t.Parallel()
+	first := newWorld(t)
+	says := len(first.keep(change(), obey).says)
+	for _, gone := range []bool{false, true} {
+		for i := range says - 1 {
+			what := fmt.Sprintf("app gone %v, at %d", gone, i+1)
+			beside(t, what, func(t *testing.T) {
+				w := newWorld(t)
+				n := 0
+				r := w.keep(change(), func(r *run, s talk.Say) {
+					if n++; n == i+1 {
+						if gone {
+							r.gone = true
+							r.in.Close()
+							return
+						}
+						r.send(talk.Order{Do: talk.Stop})
+					}
+					obey(r, s)
+				})
+				w.sound(what, r)
+				if w.makes == 0 && r.end != nil && r.end.End == laid.StillWorks {
+					t.Errorf("%s: it says that there is a new key", what)
+				}
+				w.settle(what, r)
+			})
+		}
+	}
+}
+
+func TestNothingIsMadeBeforeItIsWrittenDown(t *testing.T) {
+	t.Parallel()
+	for _, step := range []int{1, 3} {
+		w := newWorld(t)
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			if s.Say != talk.About || s.Step != step {
+				obey(r, s)
+			}
+		}, "KEEPER_HURRY=1")
+		w.sound("without go", r)
+		if want, _ := laid.StoppedAt(step); r.end == nil || r.end.End != want || r.end.Why != talk.NoAnswer {
+			t.Errorf("step %d: %+v", step, r.end)
+		}
+		if w.makes > 0 || step == 1 && slices.Contains(w.ops, "store") {
+			t.Errorf("step %d: it did %v", step, w.ops)
+		}
+	}
+}
+
+// With the only copy of a new key it waits: not for a stop, not for a time, and not for an
+// app that is still there.
+func TestItHoldsTheOnlyCopy(t *testing.T) {
+	t.Parallel()
+	storeFails := func(f fault) func(int, string) fault {
+		made := false
+		return func(_ int, op string) fault {
+			made = made || op == "make"
+			if made && (op == "store" || op == "find") {
+				return f
+			}
+			return fine
+		}
+	}
+	t.Run("a person throws it away", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = storeFails(refuses)
+		holds := 0
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			if !s.Holds {
+				obey(r, s)
+				return
+			}
+			if holds++; holds < 4 {
+				r.send(talk.Order{Do: talk.Stop})
+				r.send(talk.Order{Do: talk.Drop, To: s.N - 1}) // an answer to something else
+				r.send(talk.Order{Do: talk.Again, To: s.N})
+				return
+			}
+			w.heal()
+			r.send(talk.Order{Do: talk.Drop, To: s.N})
+		}, "KEEPER_HURRY=1")
+		w.sound("dropped", r)
+		if want, _ := laid.StoppedAt(4); r.end == nil || r.end.End != want || r.end.Why != talk.Dropped || holds != 4 {
+			t.Errorf("%d times, and then %+v", holds, r.end)
+		}
+		asks := 0
+		for _, s := range r.says {
+			if s.Ask != 0 {
+				asks++
+			}
+		}
+		if asks != 2 {
+			t.Errorf("it asked %d of the eight questions", asks)
+		}
+	})
+	t.Run("time and a stop change nothing", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = storeFails(broken)
+		var since time.Time
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			if !s.Holds {
+				obey(r, s)
+				return
+			}
+			since = time.Now()
+			r.send(talk.Order{Do: talk.Stop})
+			time.AfterFunc(time.Second, func() { obey(r, s) })
+		}, "KEEPER_HURRY=1")
+		w.sound("waited", r)
+		if r.end == nil || r.end.End != laid.StillWorks || time.Since(since) < time.Second {
+			t.Errorf("%+v after %v", r.end, time.Since(since))
+		}
+	})
+	t.Run("the app is gone", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = storeFails(lost)
+		r, out, _ := w.start()
+		task := change()
+		r.send(talk.Order{Do: talk.Start, Task: &task})
+		for {
+			line, err := out.ReadBytes('\n')
+			var s talk.Say
+			if err != nil || json.Unmarshal(line, &s) != nil {
+				t.Fatalf("%q, %v", line, err)
+			}
+			if s.Holds {
+				break
+			}
+			obey(r, s)
+		}
+		// Both ways are gone, as after a crash of the app.
+		r.in.Close()
+		r.out.Close()
+		done := make(chan error, 1)
+		go func() { done <- r.cmd.Wait() }()
+		select {
+		case <-done:
+			t.Fatal("it ended with the only copy of the new key")
+		case <-time.After(time.Second):
+		}
+		if !w.works(newKey) || !w.works(oldKey) {
+			t.Error("a key was revoked")
+		}
+		w.heal()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("it did not end after the vault came back")
+		}
+		if !w.works(newKey) || !w.works(oldKey) || !w.saved() || w.makes != 1 {
+			t.Errorf("after the vault came back: %+v", w)
+		}
+	})
+}
+
+func TestQuestions(t *testing.T) {
+	t.Parallel()
+	ends := func(t *testing.T, r *run, step int, why talk.Reason) {
+		t.Helper()
+		if want, _ := laid.StoppedAt(step); r.end == nil || r.end.End != want || r.end.Why != why {
+			t.Errorf("it ended with %+v\n%s", r.end, r.raw.String())
+		}
+	}
+	// asked gives the questions, and answers each with one order.
+	asked := func(answer talk.Order) (*[]laid.Ask, func(*run, talk.Say)) {
+		var asks []laid.Ask
+		return &asks, func(r *run, s talk.Say) {
+			if s.Say != talk.Ask {
+				obey(r, s)
+				return
+			}
+			asks = append(asks, s.Ask)
+			o := answer
+			if o.To = s.N; o.Do == talk.Stop {
+				o.To = 0
+			}
+			r.send(o)
+		}
+	}
+	fails := func(op string, f fault) func(int, string) fault {
+		return func(_ int, now string) fault {
+			if now == op {
+				return f
+			}
+			return fine
+		}
+	}
+	t.Run("which key", func(t *testing.T) {
+		w, task := newWorld(t), change()
+		task.Which = "twin"
+		asks, app := asked(talk.Order{Do: talk.Pick, Number: "k4"})
+		r := w.keep(task, app)
+		w.sound("twin", r)
+		if !slices.Equal(*asks, []laid.Ask{laid.WhichKey}) || r.note.Old.Number != "k4" || r.end.End != laid.StillWorks {
+			t.Errorf("%v, %+v", *asks, r.note)
+		}
+	})
+	t.Run("a key that is not in the list", func(t *testing.T) {
+		w, task := newWorld(t), change()
+		task.Which = "twin"
+		_, app := asked(talk.Order{Do: talk.Pick, Number: "k9"})
+		r := w.keep(task, app, "KEEPER_HURRY=1")
+		w.sound("k9", r)
+		ends(t, r, 2, talk.NoAnswer)
+	})
+	t.Run("no key fits, at most twice", func(t *testing.T) {
+		w, task := newWorld(t), change()
+		task.Which = "nothing"
+		asks, app := asked(talk.Order{Do: talk.Again})
+		r := w.keep(task, app)
+		w.sound("nothing", r)
+		ends(t, r, 2, talk.NoKeyFits)
+		if !slices.Equal(*asks, []laid.Ask{laid.NoKeyFits, laid.NoKeyFits}) {
+			t.Errorf("it asked %v", *asks)
+		}
+	})
+	for _, c := range []struct {
+		op   string
+		f    fault
+		ask  laid.Ask
+		step int
+		why  talk.Reason
+	}{
+		{"store", refuses, laid.VaultRefuses, 1, talk.VaultRefuses},
+		{"store", lost, laid.NoVault, 1, talk.VaultAway},
+		{"list", refuses, laid.ServiceRefuses, 2, talk.ServiceRefuses},
+		{"list", broken, laid.OtherStep, 2, talk.OtherStep},
+		{"make", many, laid.TooManyKeys, 3, talk.TooManyKeys},
+		{"make", refuses, laid.ServiceRefuses, 3, talk.ServiceRefuses},
+		{"try", refuses, laid.NewKeyFails, 6, talk.NewKeyFails},
+	} {
+		t.Run(c.op+" "+string(c.f), func(t *testing.T) {
+			w := newWorld(t)
+			w.fault = fails(c.op, c.f)
+			asks, app := asked(talk.Order{Do: talk.Again})
+			r := w.keep(change(), app)
+			w.sound("asked", r)
+			ends(t, r, c.step, c.why)
+			if !slices.Equal(*asks, []laid.Ask{c.ask, c.ask}) {
+				t.Errorf("it asked %v", *asks)
+			}
+			if c.op == "try" && (strings.Count(strings.Join(w.ops, " "), "try") != 9 || !slices.Equal(w.revoked, []string{"n1"})) {
+				t.Errorf("three tries each time, and then only the new key goes: %v, %v", w.ops, w.revoked)
+			}
+		})
+	}
+	t.Run("another key went", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = fails("make", many)
+		r := w.keep(change(), func(r *run, s talk.Say) {
+			if s.Say == talk.Ask {
+				w.heal()
+				r.send(talk.Order{Do: talk.Again, To: s.N})
+				return
+			}
+			obey(r, s)
+		})
+		w.sound("another key went", r)
+		if r.end.End != laid.StillWorks {
+			t.Errorf("%+v", r.end)
+		}
+	})
+	t.Run("the service has no question for being away", func(t *testing.T) {
+		w := newWorld(t)
+		w.fault = fails("list", lost)
+		asks, app := asked(talk.Order{Do: talk.Again})
+		r := w.keep(change(), app)
+		w.sound("away", r)
+		ends(t, r, 2, talk.ServiceAway)
+		if len(*asks) > 0 {
+			t.Errorf("it asked %v", *asks)
+		}
+	})
+}
+
+// Revoking goes wrong at every request. The old key only goes after a yes and a Go, and
+// what it says of that key is true.
+func TestEachRequestOfRevokingFails(t *testing.T) {
+	t.Parallel()
+	first := newWorld(t)
+	note := first.keep(change(), obey).note
+	first.ops = nil
+	first.keep(revoke(note), obey)
+	ops := slices.Clone(first.ops)
+	for _, f := range []fault{refuses, broken, lost, panics, killFirst, killAfter, empty} {
+		t.Run(string(f), func(t *testing.T) {
+			for i, op := range ops {
+				for _, once := range []bool{true, false} {
+					if !once && (f == killFirst || f == killAfter) {
+						continue
+					}
+					what := fmt.Sprintf("%s at request %d, %s, once %v", f, i+1, op, once)
+					beside(t, what, func(t *testing.T) {
+						w := newWorld(t)
+						note := w.keep(change(), obey).note
+						w.fault = func(n int, _ string) fault {
+							if n == i || n > i && !once {
+								return f
+							}
+							return fine
+						}
+						r := w.keep(revoke(note), obey)
+						if !w.works(newKey) || !w.saved() || len(w.revoked) > 0 && w.revoked[0] != "k1" {
+							t.Errorf("%s: the new key is gone, or revoked were %v", what, w.revoked)
+						}
+						if !r.killed {
+							switch end := r.end.End.String(); {
+							case strings.Contains(end, "old key: revoked") && w.works(oldKey):
+								t.Errorf("%s: it says that the old key is gone", what)
+							case strings.Contains(end, "old key: still works") && !w.works(oldKey):
+								t.Errorf("%s: it says that the old key still works", what)
+							}
+						}
+						w.heal()
+						r = w.keep(revoke(note), obey)
+						if r.end == nil || r.end.End != laid.Revoked || w.works(oldKey) || !w.works(newKey) || !w.saved() {
+							t.Errorf("%s, and then again: %+v", what, r.end)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestNoRevokingWithoutAPerson(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	note := w.keep(change(), obey).note
+	still := func(what string, r *run, end laid.End, why talk.Reason) {
+		t.Helper()
+		if !w.works(oldKey) || len(w.revoked) > 0 {
+			t.Fatalf("%s: revoked %v", what, w.revoked)
+		}
+		if r.end == nil || r.end.End != end || r.end.Why != why {
+			t.Errorf("%s: %+v", what, r.end)
+		}
+	}
+	stopped, _ := laid.StoppedAt(8)
+
+	r := w.keep(revoke(note), func(r *run, s talk.Say) {
+		if s.Say == talk.About {
+			r.send(talk.Order{Do: talk.Stop})
+			r.send(talk.Order{Do: talk.Go, To: s.N})
+		}
+	})
+	still("a stop just before", r, stopped, talk.Stopped)
+	r = w.keep(revoke(note), func(r *run, s talk.Say) {
+		if s.Say == talk.About {
+			r.in.Close()
+		}
+	})
+	if len(w.revoked) > 0 || r.end != nil {
+		t.Fatalf("the app is gone just before: revoked %v, %+v", w.revoked, r.end)
+	}
+	r = w.keep(revoke(note), func(*run, talk.Say) {}, "KEEPER_HURRY=1")
+	still("no answer", r, stopped, talk.NoAnswer)
+
+	for what, yes := range map[string]talk.Key{
+		"another name": {Number: "k1", Name: "shop 2", Made: "2026-01-02"},
+		"another date": {Number: "k1", Name: "shop", Made: "2026-01-09"},
+	} {
+		task := revoke(note)
+		task.Yes = &yes
+		still(what, w.keep(task, obey), stopped, talk.OldKeyDiffers)
+	}
+
+	w.mu.Lock()
+	for i := range w.keys {
+		w.keys[i].dead = w.keys[i].Number == "n1"
+	}
+	w.mu.Unlock()
+	still("the new key is gone", w.keep(revoke(note), obey), stopped, talk.NewKeyFails)
+	w.mu.Lock()
+	w.items = w.items[:2]
+	w.mu.Unlock()
+	still("not in the vault", w.keep(revoke(note), obey), stopped, talk.NotInVault)
+}
+
+// The old key is gone, and only then the new one does not work. That is not "revoked",
+// because that end also says that the new key is ready.
+func TestTheNewKeyFailsAfterRevoking(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	note := w.keep(change(), obey).note
+	gone := false
+	w.fault = func(_ int, op string) fault {
+		if gone = gone || op == "revoke"; gone && op == "try" {
+			return refuses
+		}
+		return fine
+	}
+	r := w.keep(revoke(note), obey)
+	if r.end == nil || r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || !slices.Equal(w.revoked, []string{"k1"}) {
+		t.Errorf("%+v, revoked %v", r.end, w.revoked)
+	}
+}
+
+// A person made the key, and pastes it. The keeper revokes nothing there.
+func TestAKeyMadeByHand(t *testing.T) {
+	t.Parallel()
+	pasted := func(w *world) talk.Task {
+		w.keys = append(w.keys, held{Key: talk.Key{Number: "p1", Name: "pasted"}, value: newKey})
+		task := change()
+		task.Card, task.Manager, task.Made = "by-hand", talk.Source{}, talk.NewSecret(newKey)
+		return task
+	}
+	gone := func(note *talk.Note, old talk.Source) talk.Task {
+		task := change()
+		task.Do, task.Card, task.Manager, task.Note, task.Old = talk.Revoke, "by-hand", talk.Source{}, note, old
+		return task
+	}
+	w := newWorld(t)
+	r := w.keep(pasted(w), obey)
+	w.sound("pasted", r)
+	if r.end.End != laid.StillWorks || slices.Contains(w.ops, "list") || slices.Contains(w.ops, "make") {
+		t.Fatalf("%+v after %v", r.end, w.ops)
+	}
+	note := r.note
+	typed := talk.Source{Typed: talk.NewSecret(oldKey)}
+	stopped, _ := laid.StoppedAt(8)
+	if r = w.keep(gone(note, talk.Source{}), obey); r.end.End != laid.NotChecked {
+		t.Errorf("without the old key: %+v", r.end)
+	}
+	// The person hears that the old key still works, does something, and says again.
+	waits := 0
+	after := func(do func(n int) bool) func(*run, talk.Say) {
+		waits = 0
+		return func(r *run, s talk.Say) {
+			if s.Say != talk.Ask {
+				obey(r, s)
+				return
+			}
+			if s.Why != talk.OldKeyStays || s.Ask != 0 || s.Holds {
+				t.Errorf("it asks %+v", s)
+			}
+			o := talk.Order{Do: talk.Stop}
+			if waits++; do(waits) {
+				o = talk.Order{Do: talk.Again, To: s.N}
+			}
+			r.send(o)
+		}
+	}
+	dies := func(dead bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.keys[0].dead = dead
+	}
+	if r = w.keep(gone(note, typed), after(func(n int) bool { return n < 4 })); r.end.End != stopped || waits != 4 {
+		t.Errorf("the person never revoked it: %+v after %d", r.end, waits)
+	}
+	for _, old := range []talk.Source{typed, {Item: "old"}} {
+		for _, says := range []bool{true, false} { // or stops, after it was revoked
+			if r = w.keep(gone(note, old), after(func(int) bool { dies(true); return says })); r.end.End != laid.Revoked || waits != 1 {
+				t.Errorf("seen to work, and then gone: %+v after %d", r.end, waits)
+			}
+			dies(false)
+		}
+	}
+	// The new key given as the old one: nobody is asked to revoke that.
+	for _, says := range []bool{true, false} {
+		r = w.keep(gone(note, talk.Source{Typed: talk.NewSecret(newKey)}), after(func(int) bool { return says && waits < 3 }))
+		if r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown || waits != 0 {
+			t.Errorf("the new key as the old one: %+v after %d", r.end, waits)
+		}
+	}
+	// The person revoked the new key too, or by mistake first.
+	pastedDies := func(dead bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.keys[len(w.keys)-1].dead = dead
+	}
+	r = w.keep(gone(note, typed), after(func(int) bool { dies(true); pastedDies(true); return true }))
+	if r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || waits != 1 {
+		t.Errorf("no key works any more: %+v after %d", r.end, waits)
+	}
+	dies(false)
+	pastedDies(false)
+	// After the wait the service refuses every key, for ever or only for the first tries.
+	for _, most := range []int{1, 2, 3, 1000} {
+		r = w.keep(gone(note, typed), after(func(n int) bool {
+			tried := 0
+			if n == 1 {
+				w.set(func(_ int, op string) fault {
+					if tried++; op == "try" && tried <= most {
+						return refuses
+					}
+					return fine
+				})
+			}
+			return n == 1
+		}))
+		w.heal()
+		if most == 1000 {
+			if r.end.End != laid.NotChecked || r.end.Why != talk.NewKeyFails || waits != 1 {
+				t.Errorf("it refuses all: %+v after %d", r.end, waits)
+			}
+		} else if r.end.End != stopped || r.end.Why != talk.OldKeyStays || waits != 2 {
+			t.Errorf("it refuses %d times: %+v after %d", most, r.end, waits)
+		}
+	}
+
+	// A value that never worked says nothing about the old key.
+	wrong := talk.Source{Typed: talk.NewSecret(oldKey[1:])}
+	if r = w.keep(gone(note, wrong), obey); r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown || !w.works(oldKey) {
+		t.Errorf("a wrong old key: %+v", r.end)
+	}
+	dies(true)
+	if r = w.keep(gone(note, typed), obey); r.end.End != laid.NotChecked || r.end.Why != talk.OldKeyUnknown {
+		t.Errorf("gone before the keeper saw it: %+v", r.end)
+	}
+	if len(w.revoked) > 0 {
+		t.Errorf("it revoked %v", w.revoked)
+	}
+
+	// If it does not work, its item goes, and the person has to revoke it there.
+	w = newWorld(t)
+	task := pasted(w)
+	w.keys[len(w.keys)-1].dead = true
+	r = w.keep(task, obey)
+	if want, _ := laid.StoppedAt(6); r.end.End != want || w.saved() || len(w.revoked) > 0 {
+		t.Errorf("one that does not work: %+v", r.end)
+	}
+	for _, f := range []fault{killFirst, killAfter} {
+		for i := range 14 {
+			w := newWorld(t)
+			task := pasted(w)
+			w.fault = func(n int, _ string) fault {
+				if n == i {
+					return f
+				}
+				return fine
+			}
+			r := w.keep(task, obey)
+			w.heal()
+			if !r.killed || r.note == nil {
+				continue
+			}
+			m := mend(r.note)
+			m.Card, m.Manager = "by-hand", talk.Source{}
+			if e := w.keep(m, obey).end; e == nil || e.Left || (e.End == laid.StillWorks) != w.saved() || len(w.revoked) > 0 {
+				t.Errorf("%s at %d: %+v", f, i+1, e)
+			}
+		}
+	}
+}
+
+func TestTryingAVault(t *testing.T) {
+	t.Parallel()
+	try := talk.Task{Do: talk.Try, Vault: change().Vault}
+	w := newWorld(t)
+	r := w.keep(try, obey)
+	if r.end == nil || r.end.End != laid.AtWork || r.end.Why != "" || len(w.items) != 2 {
+		t.Errorf("%+v", r.end)
+	}
+	w.fault = func(_ int, op string) fault {
+		if op == "remove" {
+			return refuses
+		}
+		return fine
+	}
+	r = w.keep(try, obey)
+	if want, _ := laid.StoppedAt(1); r.end == nil || r.end.End != want || r.end.Why != talk.Stopped || !r.end.Left {
+		t.Errorf("%+v", r.end)
+	}
+	w.heal()
+	m := talk.Task{Do: talk.Mend, Vault: try.Vault, Note: r.note}
+	if r = w.keep(m, obey); r.end == nil || r.end.Left || len(w.items) != 2 {
+		t.Errorf("%+v, %+v", r.end, w.items)
+	}
+}
+
+func TestMendingWithoutTheManagerKey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.fault = func(_ int, op string) fault {
+		if op == "make" {
+			return killAfter
+		}
+		return fine
+	}
+	r := w.keep(change(), obey)
+	w.heal()
+	task := mend(r.note)
+	task.Manager = talk.Source{}
+	r = w.keep(task, obey)
+	if r.end == nil || !r.end.Left || r.end.Why != talk.NoManager || !w.works(newKey) {
+		t.Errorf("%+v", r.end)
+	}
+	w.settle("without the manager key", r)
+}
+
+// A note is not enough to revoke a key that has another name.
+func TestMendingLeavesOtherKeysAlone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	note := &talk.Note{Step: 3, Name: newName(), Old: talk.Key{Number: "k1"}, New: "k2", Asked: time.Now()}
+	r := w.keep(mend(note), obey)
+	if len(w.revoked) > 0 || r.end == nil || !r.end.Left {
+		t.Errorf("revoked %v: %+v", w.revoked, r.end)
+	}
+}
+
+func TestOrdersThatDoNotFit(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	name := newName()
+	note := func() *talk.Note {
+		return &talk.Note{Step: 4, Name: name, Old: talk.Key{Number: "k1", Name: "shop", Made: "2026-01-02"}, New: "n1", Asked: time.Now()}
+	}
+	with := func(t talk.Task, f func(*talk.Task)) *talk.Task { f(&t); return &t }
+	typed := talk.NewSecret(oldKey)
+	tasks := map[string]*talk.Task{
+		"nothing":                   {},
+		"an unknown task":           with(change(), func(t *talk.Task) { t.Do = "show" }),
+		"an unknown vault":          with(change(), func(t *talk.Task) { t.Vault.Kind = "other" }),
+		"no sign-in":                with(change(), func(t *talk.Task) { t.Vault.Token = talk.Secret{} }),
+		"an unknown card":           with(change(), func(t *talk.Task) { t.Card = "other" }),
+		"no manager key":            with(change(), func(t *talk.Task) { t.Manager = talk.Source{} }),
+		"two manager keys":          with(change(), func(t *talk.Task) { t.Manager.Typed = typed }),
+		"a change with a yes":       with(change(), func(t *talk.Task) { t.Yes = &talk.Key{Number: "k1"} }),
+		"a change with a note":      with(change(), func(t *talk.Task) { t.Note = note() }),
+		"a pasted key":              with(change(), func(t *talk.Task) { t.Made = typed }),
+		"by hand without a key":     with(change(), func(t *talk.Task) { t.Card, t.Manager = "by-hand", talk.Source{} }),
+		"by hand with a manager":    with(change(), func(t *talk.Task) { t.Card, t.Made = "by-hand", typed }),
+		"by hand with two":          with(change(), func(t *talk.Task) { t.Card, t.Made, t.Manager.Typed = "by-hand", typed, typed }),
+		"mending without a note":    with(mend(nil), func(*talk.Task) {}),
+		"mending another name":      with(mend(note()), func(t *talk.Task) { t.Note.Name = "shop" }),
+		"mending a longer name":     with(mend(note()), func(t *talk.Task) { t.Note.Name += "\nshop" }),
+		"mending step 8":            with(mend(note()), func(t *talk.Task) { t.Note.Step = 8 }),
+		"mending without a time":    with(mend(note()), func(t *talk.Task) { t.Note.Asked = time.Time{} }),
+		"mending the old key":       with(mend(note()), func(t *talk.Task) { t.Note.New = "k1" }),
+		"revoking without a yes":    with(revoke(note()), func(t *talk.Task) { t.Yes = nil }),
+		"revoking with an empty":    with(revoke(note()), func(t *talk.Task) { t.Yes, t.Note.Old = &talk.Key{}, talk.Key{} }),
+		"revoking another key":      with(revoke(note()), func(t *talk.Task) { t.Yes.Number = "k2" }),
+		"revoking the new key":      with(revoke(note()), func(t *talk.Task) { t.Yes.Number, t.Note.Old.Number = "n1", "n1" }),
+		"revoking without a note":   with(revoke(nil), func(*talk.Task) {}),
+		"revoking, with an old key": with(revoke(note()), func(t *talk.Task) { t.Old.Typed = typed }),
+	}
+	r, out, stderr := w.start()
+	hear := func() (s talk.Say) {
+		t.Helper()
+		line, err := out.ReadBytes('\n')
+		if err != nil || json.Unmarshal(line, &s) != nil {
+			t.Fatalf("%q, %v", line, err)
+		}
+		for _, secret := range allSecrets {
+			if bytes.Contains(line, []byte(secret)) {
+				t.Errorf("a key is in %q", line)
+			}
+		}
+		return s
+	}
+	for what, task := range tasks {
+		r.send(talk.Order{Do: talk.Start, Task: task})
+		if s := hear(); s.Say != talk.Refused {
+			t.Errorf("%s: %+v", what, s)
+		}
+	}
+	for _, line := range []string{oldKey, `{"do":"start","task":{"vault":{"token":["` + oldKey + `"]}}}`, `{"do":"go","to":1}`, `{"do":"again"}`, ``} {
+		fmt.Fprintln(r.in, line)
+		if s := hear(); s.Say != talk.Refused {
+			t.Errorf("%q: %+v", line, s)
+		}
+	}
+	if len(w.ops) > 0 {
+		t.Fatalf("it did %v", w.ops)
+	}
+
+	// Now a good one. No order gets it past a step, or back to one.
+	task := change()
+	r.send(talk.Order{Do: talk.Start, Task: &task})
+	for {
+		s := hear()
+		if s.Say == talk.End {
+			break
+		}
+		if s.Say != talk.About && s.Say != talk.Keys {
+			continue
+		}
+		before := len(w.ops)
+		wrong := []talk.Order{{Do: talk.Start, Task: &task}, {Do: talk.Again, To: s.N}, {Do: talk.Drop, To: s.N},
+			{Do: talk.Go, To: s.N - 1}, {Do: talk.Go, To: s.N + 1}, {Do: talk.Go}, {Do: talk.Pick, To: s.N, Number: "k9"}, {Do: "revoke", To: s.N, Number: "k1"}}
+		if s.Say == talk.Keys {
+			wrong = append(wrong, talk.Order{Do: talk.Go, To: s.N})
+		} else {
+			wrong = append(wrong, talk.Order{Do: talk.Pick, To: s.N, Number: "k1"})
+		}
+		for _, o := range wrong {
+			r.send(o)
+			if got := hear(); got.Say != talk.Refused {
+				t.Errorf("%+v after %+v: %+v", o, s, got)
+			}
+		}
+		if len(w.ops) != before {
+			t.Errorf("after orders that do not fit it did %v", w.ops[before:])
+		}
+		obey(r, s)
+	}
+	r.cmd.Wait()
+	if w.makes != 1 || !w.works(oldKey) || stderr.Len() > 0 {
+		t.Errorf("%d keys were made; %s", w.makes, stderr)
+	}
+}
+
+// A crash that nothing can catch, with all keys in its text, says nothing.
+func TestACrashShowsNothing(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"store", "list", "make", "try"} {
+		w := newWorld(t)
+		w.fault = func(_ int, now string) fault {
+			if now == op {
+				return dies
+			}
+			return fine
+		}
+		r := w.keep(change(), obey) // looks at its output, its errors and its files
+		if r.end != nil || r.code != 2 {
+			t.Errorf("%s: it did not crash: code %d, %s", op, r.code, r.raw.String())
+		}
+		r.killed = true
+		w.sound("a crash at "+op, r)
+		w.settle("a crash at "+op, r)
+	}
+}
+
+func TestItDoesNotStart(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for what, set := range map[string]func(*exec.Cmd){
+		"an argument":      func(c *exec.Cmd) { c.Args = append(c.Args, oldKey) },
+		"a memory dump":    func(c *exec.Cmd) { c.Env = append(c.Env, "GOTRACEBACK=crash") },
+		"nothing to do":    func(*exec.Cmd) {},
+		"a stop as first ": func(c *exec.Cmd) { c.Stdin = strings.NewReader(`{"do":"stop"}`) },
+	} {
+		c := exec.Command(os.Args[0])
+		c.Env = []string{"KEEPER_SITE=" + w.site, "KEEPER_ROOT=" + w.root}
+		set(c)
+		out, err := c.CombinedOutput()
+		if err == nil || len(out) > 0 {
+			t.Errorf("%s: %v, %q", what, err, out)
+		}
+	}
+}
+
+func TestASecretDoesNotShow(t *testing.T) {
+	s := talk.NewSecret(oldKey)
+	in := struct {
+		Open   talk.Secret
+		closed talk.Secret
+		in     *talk.Secret
+	}{s, s, &s}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
+		for _, v := range []any{s, &s, in, []talk.Secret{s}, change(), talk.Order{Task: &talk.Task{Made: s}}, errors.Join(fmt.Errorf("%v", s))} {
+			got := fmt.Sprintf(verb, v)
+			for _, secret := range append(slices.Clone(allSecrets), fmt.Sprintf("%x", oldKey), fmt.Sprintf("%X", oldKey)) {
+				if strings.Contains(got, secret) {
+					t.Errorf("%s of %T shows it", verb, v)
+				}
+			}
+		}
+	}
+}
+
+func TestReach(t *testing.T) {
+	was, wasRoots := mayReach, roots
+	defer func() { mayReach, roots = was, wasRoots }()
+	elsewhere := 0
+	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere++ }))
+	defer target.Close()
+	hits := 0
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		case "/self":
+			http.Redirect(w, r, "/", http.StatusFound)
+		case "/large":
+			io.CopyN(w, zeros{}, mostAnswer+1)
+		}
+	}))
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.StartTLS()
+	defer s.Close()
+	get := func(site, url string) error {
+		t.Helper()
+		c, err := reach(site)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := c.Get(url)
+		if err != nil {
+			return err
+		}
+		defer answer.Body.Close()
+		_, err = io.Copy(io.Discard, answer.Body)
+		return err
+	}
+
+	mayReach = netip.Addr.IsLoopback
+	var unknown x509.UnknownAuthorityError
+	if err := get(s.URL, s.URL); !errors.As(err, &unknown) || hits > 0 {
+		t.Errorf("a certificate that nobody knows: %v", err)
+	}
+	trust(s.Certificate())
+	port := s.URL[strings.LastIndex(s.URL, ":"):]
+	var wrong x509.HostnameError
+	if err := get("https://localhost"+port, "https://localhost"+port); !errors.As(err, &wrong) || hits > 0 {
+		t.Errorf("a certificate of another name: %v", err)
+	}
+	if err := get(s.URL, s.URL); err != nil || hits != 1 {
+		t.Fatalf("the site itself: %v", err)
+	}
+	for _, path := range []string{"/away", "/self"} {
+		if err := get(s.URL, s.URL+path); !errors.Is(err, errRedirect) {
+			t.Errorf("a redirect, %s: %v", path, err)
+		}
+	}
+	if err := get(s.URL, s.URL+"/large"); !errors.Is(err, errLarge) {
+		t.Errorf("a large answer: %v", err)
+	}
+	for _, url := range []string{target.URL, "http" + strings.TrimPrefix(s.URL, "https"), "https://localhost" + port} {
+		if err := get(s.URL, url); !errors.Is(err, errElsewhere) {
+			t.Errorf("%s: %v", url, err)
+		}
+	}
+	c, _ := reach(s.URL)
+	r, _ := http.NewRequest("GET", s.URL, nil)
+	r.Host = "other.example"
+	if _, err := c.Do(r); !errors.Is(err, errElsewhere) {
+		t.Errorf("another name in the request: %v", err)
+	}
+	if elsewhere > 0 {
+		t.Error("it went somewhere else")
+	}
+
+	// As it is for people: nothing on this computer, whatever its name is.
+	mayReach, hits = public, 0
+	for _, site := range []string{s.URL, "https://localhost" + port} {
+		if err := get(site, site); !errors.Is(err, errInside) || hits > 0 {
+			t.Errorf("%s: %v", site, err)
+		}
+	}
+	for _, site := range []string{"", "api.example.com", "http://api.example.com", "https://", "https://:443", "https://api.example.com/", "https://api.example.com/v1", "https://me@api.example.com", "https://api.example.com?a", "https://api.example.com#a", "HTTPS://api.example.com"} {
+		if _, err := reach(site); err == nil {
+			t.Errorf("%q is taken as a site", site)
+		}
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) { return len(b), nil }
+
+func TestPublic(t *testing.T) {
+	for _, a := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.100.100.100", "0.0.0.0", "0.1.2.3", "224.0.0.1", "255.255.255.255", "240.0.0.1", "198.18.0.1", "192.0.0.1",
+		"::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::127.0.0.1", "fe80::1", "fc00::1", "fd7a:115c:a1e0::1", "ff02::1", "64:ff9b::7f00:1", "2002:7f00:1::", "2001::1"} {
+		if public(netip.MustParseAddr(a)) {
+			t.Errorf("%s counts as the internet", a)
+		}
+	}
+	for _, a := range []string{"1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "::ffff:1.1.1.1"} {
+		if !public(netip.MustParseAddr(a)) {
+			t.Errorf("%s does not count as the internet", a)
+		}
+	}
+}
+
+// Nothing starts the keeper yet, and the app may only ever take in how to talk with it. And
+// the keeper itself has nothing with which it could write a file, start a program or print.
+func TestApart(t *testing.T) {
+	const own = `"github.com/leonx03/workmate/internal/keeper"`
+	root := filepath.Join("..", "..")
+	looked := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		looked++
+		b, err := os.ReadFile(path)
+		if bytes.Contains(b, []byte(own)) && filepath.Base(filepath.Dir(path)) != "workmate-keeper" {
+			t.Errorf("%s takes in the keeper", path)
+		}
+		return err
+	})
+	if err != nil || looked < 50 {
+		t.Fatalf("%d files, %v", looked, err)
+	}
+	may := []string{"os.Args", "os.DevNull", "os.Exit", "os.Getenv", "os.Interrupt", "os.O_WRONLY", "os.OpenFile", "os.Stderr", "os.Stdin", "os.Stdout"}
+	for _, pattern := range []string{"*.go", "talk/*.go", "../../cmd/workmate-keeper/*.go"} {
+		files, _ := filepath.Glob(pattern)
+		if len(files) == 0 {
+			t.Errorf("no files %s", pattern)
+		}
+		for _, file := range files {
+			b, _ := os.ReadFile(file)
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			for _, name := range regexp.MustCompile(`\bos\.[A-Z]\w*`).FindAllString(string(b), -1) {
+				if !slices.Contains(may, name) {
+					t.Errorf("%s uses %s", file, name)
+				}
+			}
+			for _, bad := range []string{`"os/exec"`, "fmt.Print", "fmt.Fprint", "log.Print", "println("} {
+				if bytes.Contains(b, []byte(bad)) {
+					t.Errorf("%s uses %s", file, bad)
+				}
+			}
+		}
+	}
+}
