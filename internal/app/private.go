@@ -61,6 +61,7 @@ var (
 	errPrivateOver  = errors.New("this thread is closed")
 	errPrivateBegin = errors.New("this is not how such a thread begins")
 	errPrivateTook  = errors.New("the sandbox of this thread does not end")
+	errPrivateModel = errors.New("the server of its model stopped by itself. Start its file by hand once to see why")
 
 	errNoFile      = errors.New("this is not a file that can be read")
 	errLinkedFile  = errors.New("this is a link and not a file; choose the file itself")
@@ -96,6 +97,7 @@ type PrivateThread struct {
 	says, signs       atomic.Int64 // how many messages it got, and how much happened in it
 	silent, unsent    time.Duration
 	sawSigns, sawSent int64 // for lookPrivates, with the lock of privateEnds
+	shut              bool  // with that lock: it was closed, and nothing that still comes of it counts
 
 	saying sync.Mutex // held while a message is on its way
 	mu     sync.Mutex
@@ -155,8 +157,9 @@ func (p *privateThreads) close() {
 // StartPrivate opens a private thread, in a sandbox that shares nothing with another one. It
 // refuses a model that no person switched on, a computer without Docker, and a server that does not
 // know private threads. It waits until what an earlier run of the app left was cleared up, as far as
-// that can be done now. If a new one fails halfway, it is over and all of it goes; before that point
-// nothing is here, and who made it at the server tries again or calls DropPrivate.
+// that can be done now. One that goes on starts the server of its model if Workmate can and that is
+// off, and waits until it answers. If a new one fails halfway, it is over and all of it goes; before
+// that point nothing is here, and who made it at the server tries again or calls DropPrivate.
 func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread, error) {
 	if s.ID.String() == "" || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
 		return nil, errPrivateBegin
@@ -175,6 +178,8 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 	}
 	if a.threads.has(s.ID.String()) {
 		return nil, errPrivateHere
+	} else if err := a.privateBook(); err != nil {
+		return nil, err
 	} else if err := beginAgain(a.ends.book.Is(s.ID), s.Again); err != nil {
 		return nil, err
 	}
@@ -207,7 +212,6 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 		leave()
 		return nil, errPrivateHere
 	}
-	a.runs.private(s.Account, true)
 	halfway, err := t.begin(ctx, s)
 	leave()
 	if err != nil {
@@ -217,7 +221,6 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 			defer cancel()
 			err = errors.Join(err, a.DropPrivate(short, s.ID))
 		}
-		a.ends.rings() // its model can go off
 		return nil, err
 	}
 	a.ends.mu.Lock()
@@ -250,16 +253,22 @@ func (t *PrivateThread) begin(ctx context.Context, s PrivateStart) (halfway bool
 	if why := a.noRoom(ctx, true); why != "" {
 		return false, errors.New(why)
 	}
+	if s.Again {
+		if err := t.wakes(ctx); err != nil {
+			return false, err
+		}
+	}
+	a.runs.private(t.account.ID, true)
 	ctx, cancel := context.WithTimeout(ctx, copyTime)
 	defer cancel()
 	if s.Again {
 		return false, t.open(ctx)
 	}
-	if err := a.privateBegins(s.ID); err != nil { // before anything is there, or a crash would leave what nobody knows
+	if err := t.begins(); err != nil { // before anything is there, or a crash would leave what nobody knows
 		return false, err
 	}
 	if err := a.opt.Sandbox.MakePrivate(ctx, t.id); errors.Is(err, box.ErrTaken) {
-		a.ends.book.Put(s.ID, "") // what is there under its ID is of another one, and stays
+		a.neverHere(s.ID) // what is there under its ID is of another one, and stays
 		return false, err
 	} else if err != nil {
 		return true, err
@@ -359,7 +368,7 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 	}
 	defer leave()
 	t.says.Add(1)
-	if err := t.app.privateBegins(t.ID); err != nil { // after a crash nobody would know that its answer is not whole
+	if err := t.begins(); err != nil { // after a crash nobody would know that its answer is not whole
 		return err
 	}
 	t.app.runs.private(t.account.ID, true)
@@ -401,14 +410,62 @@ func (t *PrivateThread) Talk() string {
 func (t *PrivateThread) Close() {
 	t.once.Do(func() {
 		close(t.done)
+		t.shuts(false)
 		t.host.Close()
 		short, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		t.end(short)
+		for t.host.Has(t.id, t.account.ID) && short.Err() == nil { // it can still say something
+			pause(short, 5*time.Millisecond)
+		}
+		t.shuts(true)
 		t.app.threads.mu.Lock()
-		defer t.app.threads.mu.Unlock()
 		delete(t.app.threads.all, t.id)
+		t.app.threads.mu.Unlock()
+		t.app.ends.rings() // the server of its model can still have to go off for an end before this
 	})
+}
+
+// shuts lets nothing more in of a closed thread: at once if it was at rest, and else once its agent
+// is gone. So what comes late does not put it back at work, where nobody would look at it any more.
+func (t *PrivateThread) shuts(gone bool) {
+	e := &t.app.ends
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if gone || e.book.Is(t.ID) == privateRests {
+		t.shut = true
+	}
+}
+
+// wakes starts the server of its model if that is off and Workmate can, and waits until it answers.
+// It went off if another private thread ended while this one was closed.
+func (t *PrivateThread) wakes(ctx context.Context) error {
+	a := t.app
+	x, err := a.accountOf(t.account.ID)
+	if err != nil || x.Start == "" {
+		return err
+	}
+	a.runs.busy.Lock() // so also after one that stops it just now
+	off := answering(ctx, x.URL) == ""
+	if off {
+		err = a.startServer(x)
+	}
+	a.runs.busy.Unlock()
+	if off {
+		go a.tellAccounts(context.Background())
+	}
+	for err == nil && answering(ctx, x.URL) != wire.RunsOn {
+		switch {
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case t.closed() || t.unticked():
+			err = errPrivateOver
+		case !a.runs.ours(x.ID) && answering(ctx, x.URL) == "":
+			err = errPrivateModel
+		}
+		pause(ctx, 200*time.Millisecond)
+	}
+	return err
 }
 
 func (t *PrivateThread) heard(_ string, ev wire.Event) {
@@ -427,7 +484,7 @@ func (t *PrivateThread) heard(_ string, ev wire.Event) {
 	e := &t.app.ends
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if ev.Kind == wire.Delta || e.over(t.ID) {
+	if ev.Kind == wire.Delta || t.shut || e.over(t.ID) {
 		return
 	}
 	if e.book.Is(t.ID) == privateRests {
@@ -487,9 +544,12 @@ func (a *App) PrivatePlaces(id store.PrivateID) (sandbox string, volumes []strin
 
 // PrivatesLeft gives the private threads of which something is on this computer, also of those
 // that a crash left halfway and of those that rest. It names no thread that is open, and none that
-// is not in the book of this app: another one can use the same Docker. Without Docker it is an
-// error, and nobody knows.
+// is not in the book of this app: another one can use the same Docker. Without Docker, or if that
+// book cannot be read, it is an error, and nobody knows.
 func (a *App) PrivatesLeft(ctx context.Context) (list []store.PrivateID, err error) {
+	if err := a.privateBook(); err != nil {
+		return nil, err
+	}
 	all, err := a.opt.Sandbox.Privates(ctx)
 	for _, s := range all {
 		if id, ok := store.ReadPrivateID(s); ok && a.ends.book.Is(id) != "" && !a.threads.has(s) {

@@ -285,7 +285,7 @@ func (a *App) choose(to, name string) error {
 
 // noPrivates says whether this app has no private thread, also none that still has to be cleared up:
 // that needs the server that has its conversation.
-func (a *App) noPrivates() bool { return a.ends.book.Err() == nil && len(a.ends.book.Of()) == 0 }
+func (a *App) noPrivates() bool { return a.privateBook() == nil && len(a.ends.book.Of()) == 0 }
 
 // wasLinked reports whether this computer was ever let in by its server. Then there can
 // be work of it.
@@ -323,6 +323,9 @@ func (a *App) leaveHere() error {
 	x := h.get()
 	if x == nil { // nobody can tell what is in it
 		return errNotOpen
+	}
+	if err := a.privateBook(); err != nil {
+		return err // else nobody would know why it stays
 	}
 	empty := func() bool { return x.Empty() && a.outbox.told() && a.noPrivates() }
 	if !empty() {

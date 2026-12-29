@@ -133,6 +133,7 @@ type privateTest struct {
 	asks   []string // the requests about private threads, in order
 	refuse string   // and the ones with this in it fail
 	uses   bool     // an ordinary session uses the server of the model
+	asked  string   // the last question about that
 	ended  []error  // why threads ended
 }
 
@@ -222,6 +223,9 @@ func (p *privateTest) serve() {
 			return nil, errors.New("no line")
 		}
 		w := httptest.NewRecorder()
+		if what == "uses" {
+			p.set(func() { p.asked = string(b) })
+		}
 		if what == "uses" && uses {
 			io.WriteString(w, `{"used":true}`)
 			return w.Result(), nil
@@ -346,9 +350,16 @@ func (p *privateTest) nowhere(when string, ids ...store.PrivateID) {
 	}
 	look("the log", p.logs.String())
 	look("Docker", p.left())
-	if !p.srv.Empty() || !p.noPrivates() || p.PrivatesToClear() != 0 {
-		p.t.Errorf("%s: at the server is something: %v; to clear up are %d", when, !p.srv.Empty(), p.PrivatesToClear())
+	if !p.srv.Empty() || !p.noPrivates() || p.toClear() != 0 {
+		p.t.Errorf("%s: at the server is something: %v; to clear up are %d", when, !p.srv.Empty(), p.toClear())
 	}
+}
+
+func (p *privateTest) toClear() int {
+	p.t.Helper()
+	n, err := p.PrivatesToClear()
+	ok(p.t, err)
+	return n
 }
 
 func (p *privateTest) heard(ev wire.Event) {

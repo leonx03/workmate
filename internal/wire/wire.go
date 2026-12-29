@@ -1917,6 +1917,10 @@ type Account struct {
 	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
 
+	// Here says of an own server that it is on the computer of this app itself. Without it nobody
+	// knows, also not from an older app.
+	Here bool `json:"here,omitempty"`
+
 	Private []Privately `json:"private,omitempty"` // the local models that may work privately; only the window of that computer changes it
 }
 
@@ -2078,9 +2082,10 @@ type PrivateHere struct {
 	Threads []string `json:"threads"`
 }
 
-// PrivateUses asks whether an ordinary session on that computer uses an account, or is about to.
+// PrivateUses asks whether an ordinary session uses the server of a model, or is about to: one on that
+// computer with one of these accounts, or one on another computer whose model can be there.
 type PrivateUses struct {
-	Account string `json:"account"`
+	Accounts []string `json:"accounts"` // all of that computer that have this server
 }
 
 // PrivateUsed is the answer to that.

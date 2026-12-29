@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -203,8 +209,8 @@ func TestClearingUpThatBreaksOff(t *testing.T) {
 			x.Close()
 			writeAt(t, filepath.Join(p.here, "boxes", name), "") // it did not end by itself
 			err := p.DropPrivate(t.Context(), x.ID)
-			if done := at == "the last word"; done != (err == nil) || done != (p.PrivatesToClear() == 0) {
-				t.Errorf("%s: it says %v, and to clear up are %d", at, err, p.PrivatesToClear())
+			if done := at == "the last word"; done != (err == nil) || done != (p.toClear() == 0) {
+				t.Errorf("%s: it says %v, and to clear up are %d", at, err, p.toClear())
 			}
 			if err != nil && strings.Contains(err.Error(), "a-secret-question") {
 				t.Errorf("%s: it says %v", at, err)
@@ -234,7 +240,7 @@ func TestAPrivateThreadThatEndsDuringAMessage(t *testing.T) {
 	leave, err := p.enters(x.ID) // the message is on its way
 	ok(t, err)
 	p.privateOver(x.ID)
-	if err := p.privateBegins(x.ID); !errors.Is(err, errPrivateOver) || p.word(x.ID) != privateOver {
+	if err := x.begins(); !errors.Is(err, errPrivateOver) || p.word(x.ID) != privateOver {
 		t.Errorf("it is called %q: %v", p.word(x.ID), err)
 	}
 	leave()
@@ -300,7 +306,7 @@ func TestAnUpdateAndAPrivateThread(t *testing.T) {
 	if len(p.waitsFor()) != 0 || !p.clearPrivates(t.Context()) || p.left() == "" {
 		t.Errorf("clearing up began during an update, or that waits for it: %+v", p.waitsFor())
 	}
-	if err := p.DropPrivate(t.Context(), x.ID); !errors.Is(err, errPrivateUpdate) || p.PrivatesToClear() != 1 {
+	if err := p.DropPrivate(t.Context(), x.ID); !errors.Is(err, errPrivateUpdate) || p.toClear() != 1 {
 		t.Errorf("deleting during an update: %v", err)
 	}
 	p.again(false) // the program that takes over
@@ -407,6 +413,43 @@ func TestTheServerOfAPrivateModel(t *testing.T) {
 		t.Error("it stopped without an end")
 	}
 
+	// Another account with the same address has the same server. One with another port, or on another
+	// computer, has not.
+	x1, _ := p.accountOf("o")
+	u, err := url.Parse(x1.URL)
+	ok(t, err)
+	p.lookUp = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if at, err := netip.ParseAddr(host); err == nil {
+			return []netip.Addr{at}, nil
+		} else if host == "localhost" {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return nil, errors.New("no such name")
+	}
+	ok(t, p.keep(func(c *Config) {
+		for id, address := range map[string]string{"same": "http://localhost:" + u.Port(), "port": "http://127.0.0.1:1", "far": "http://192.0.2.7:" + u.Port(), "unknown": "http://nobody.example:" + u.Port()} {
+			c.Accounts = append(slices.Clone(c.Accounts), agent.Account{ID: id, Name: id, Kind: wire.Own, URL: address})
+		}
+	}))
+	same := agent.Account{ID: "same", Name: "same", Kind: wire.Own, URL: x1.URL}
+	ends()
+	ok(t, p.opt.Agent.Send(agent.Job{Session: "s", Folder: t.TempDir(), Account: same}, "think"))
+	if p.clears("an agent of another account has it"); !first.alive() {
+		t.Error("it stopped while an agent of another account with the same address is there")
+	}
+	var q wire.PrivateUses
+	ok(t, json.Unmarshal([]byte(p.asked), &q))
+	if slices.Sort(q.Accounts); !slices.Equal(q.Accounts, []string{"o", "same", "unknown"}) {
+		t.Errorf("the server is asked about %q", q.Accounts)
+	}
+	for _, x := range p.accounts() {
+		if x.Here != (x.ID == "o" || x.ID == "same" || x.ID == "port") {
+			t.Errorf("of account %s it tells that its model is here: %v", x.ID, x.Here)
+		}
+	}
+	p.opt.Agent.End("s", "the end")
+	p.until("that agent is gone", func() bool { return !p.opt.Agent.Uses("same") })
+
 	ends()
 	p.set(func() { p.refuse = "uses" })
 	if !p.clearPrivates(t.Context()) || !first.alive() {
@@ -420,6 +463,28 @@ func TestTheServerOfAPrivateModel(t *testing.T) {
 	}
 	close(goes)
 	p.works.pending.Wait()
+
+	// A message holds on to that lock from the look whether the model is on, so that none comes between
+	// the look who uses its server and the stop.
+	p.runs.mu.Lock() // so the message stands still within its look
+	came := make(chan struct{})
+	go func() {
+		defer close(came)
+		p.do(t.Context(), wire.Command{Type: wire.User, Session: "late", ID: "late", Folder: p.cfg.Folders[0].Path, Account: "o", Place: wire.Direct, Text: "hello"})
+	}()
+	eventually(t, "a message holds the lock while it looks", func() bool {
+		free := p.runs.using.TryLock()
+		if free {
+			p.runs.using.Unlock()
+		}
+		return !free
+	})
+	p.runs.mu.Unlock()
+	<-came
+	p.works.pending.Wait()
+	p.opt.Agent.End("late", "the end")
+	p.until("no agent has it", func() bool { return !p.opt.Agent.Uses("o") })
+
 	p.again(true) // it is known after a crash too
 	p.clears("nobody uses it")
 	p.until("it stopped", func() bool { return !first.alive() })
@@ -427,9 +492,189 @@ func TestTheServerOfAPrivateModel(t *testing.T) {
 		t.Errorf("it is called %s", state)
 	}
 	p.nowhere("at the end")
-	if p.calling("uses") == 0 {
-		t.Error("the server was not asked who uses it")
+}
+
+// The server of a model goes off at an end also while another private thread rests that is not open,
+// and starts again when that one goes on.
+func TestARestingThreadDoesNotUseItsModel(t *testing.T) {
+	p := readyForPrivate(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	ok(t, err)
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	l.Close()
+	t.Setenv("WORKMATE_TEST_SERVER", port)
+	t.Setenv(saysServer, filepath.Join(t.TempDir(), "says.txt"))
+	dir := t.TempDir()
+	ok(t, os.MkdirAll(filepath.Join(dir, "secrets"), 0o700))
+	setLocal(t, p.App, func(x *agent.Account) { x.URL = "http://127.0.0.1:" + port })
+	ok(t, p.SetStart("o", script(t, dir, port), ""))
+	mustTick(t, p.App, local, false)
+	t.Cleanup(func() { p.RunServer("o", false) })
+
+	rests, ends := p.starts(), p.starts()
+	rests.Close()
+	ends.Close()
+	again := p.with(rests.ID)
+	again.Again = true
+	goesOn := func() *PrivateThread {
+		x, err := p.StartPrivate(t.Context(), again)
+		ok(t, err)
+		if !p.runs.ours("o") || answering(t.Context(), "http://127.0.0.1:"+port) != wire.RunsOn {
+			t.Error("it goes on, and the server of its model is not there")
+		}
+		return x
 	}
+	goesOn().Close()
+	if p.clears("it was closed"); !p.runs.ours("o") {
+		t.Error("the server stopped without an end")
+	}
+	ok(t, p.DropPrivate(t.Context(), ends.ID))
+	if p.clears("another one ended"); p.runs.ours("o") || p.word(rests.ID) != privateRests {
+		t.Errorf("the server is on: %v, and the thread that rests is called %q", p.runs.ours("o"), p.word(rests.ID))
+	}
+	goesOn()
+	ok(t, p.DropPrivate(t.Context(), rests.ID))
+	if p.clears("the last one ended"); p.runs.ours("o") {
+		t.Error("the server stays on")
+	}
+}
+
+// One that the server made and that did not begin here goes too, whatever is away just then.
+func TestDeletingAPrivateThreadThatDidNotBegin(t *testing.T) {
+	p := readyForPrivate(t)
+	engine := p.opt.Sandbox
+	fails := func() store.PrivateID {
+		t.Helper()
+		p.put("off")
+		p.opt.Sandbox, p.boxes.ready = &box.Engine{}, false
+		id := p.fresh()
+		if _, err := p.StartPrivate(t.Context(), p.with(id)); err == nil {
+			t.Fatal("it began without Docker")
+		}
+		return id
+	}
+	id := fails()
+	ok(t, p.DropPrivate(t.Context(), id)) // nothing was made, so Docker is not needed
+	if !p.srv.Empty() || p.word(id) != "" {
+		t.Errorf("Docker is off: the conversation is gone: %v, and it is called %q", p.srv.Empty(), p.word(id))
+	}
+	for _, crash := range []bool{false, true} {
+		id := fails()
+		p.away.Store(true)
+		if err := p.DropPrivate(t.Context(), id); err == nil || p.toClear() != 1 {
+			t.Errorf("the server is away: %v, and to clear up are %d", err, p.toClear())
+		}
+		if crash {
+			p.again(true)
+		}
+		p.away.Store(false)
+		p.clears("the server is there again")
+		if !p.srv.Empty() || p.word(id) != "" {
+			t.Errorf("crash %v: the conversation is gone: %v, and it is called %q", crash, p.srv.Empty(), p.word(id))
+		}
+	}
+	p.take("off")
+	p.opt.Sandbox = engine
+
+	// The server does not know it, so what Docker has under this ID is of another app.
+	id = newID(t)
+	other, _ := p.PrivatePlaces(id)
+	ok(t, os.MkdirAll(filepath.Join(p.here, "volumes", other+"-work"), 0o700))
+	ok(t, p.DropPrivate(t.Context(), id))
+	if p.word(id) != "" || p.left() != other+"-work" {
+		t.Errorf("it is called %q, and there is %q", p.word(id), p.left())
+	}
+}
+
+// What comes for a thread after it was closed does not put it back at work: then an update would wait
+// for it, and the next start would delete it.
+func TestAClosedPrivateThreadStaysAtRest(t *testing.T) {
+	p := readyForPrivate(t)
+	late := wire.Event{Kind: wire.Text, Text: "a-secret-answer"}
+
+	x := p.starts()
+	p.until("it rests", func() bool { p.lookPrivates(p.ends.now()); return p.word(x.ID) == privateRests })
+	leave, err := p.enters(x.ID) // a message looked whether it is closed
+	ok(t, err)
+	x.Close()
+	if err := x.begins(); !errors.Is(err, errPrivateOver) {
+		t.Errorf("a message goes on: %v", err)
+	}
+	leave()
+	if x.heard("", late); p.word(x.ID) != privateRests {
+		t.Errorf("after a late word it is called %q", p.word(x.ID))
+	}
+
+	// A word that comes while it is being closed at rest does not count either.
+	closing := func(x *PrivateThread) { // as far as Close is before its agent ends
+		x.once.Do(func() { close(x.done); x.shuts(false) })
+	}
+	gone := func(x *PrivateThread) { // and the rest of it
+		x.host.Close()
+		ok(t, x.end(t.Context()))
+		p.until("its agent is gone", func() bool { return !x.host.Has(x.id, "o") })
+		x.shuts(true)
+		p.threads.mu.Lock()
+		delete(p.threads.all, x.id)
+		p.threads.mu.Unlock()
+	}
+	z := p.starts()
+	p.until("it rests", func() bool { p.lookPrivates(p.ends.now()); return p.word(z.ID) == privateRests })
+	closing(z)
+	if z.heard("", late); p.word(z.ID) != privateRests {
+		t.Errorf("a late word while it is closed at rest: it is called %q", p.word(z.ID))
+	}
+	gone(z)
+
+	// It is closed at work: it rests once its agent is gone and the server has all of it.
+	y := p.busy()
+	p.until("all is told", func() bool { w, _ := p.ends.unsent.waits(y.id); return !w })
+	closing(y)
+	if p.lookPrivates(p.ends.now()); p.word(y.ID) != privateWorks {
+		t.Errorf("its agent is there, and it is called %q", p.word(y.ID))
+	}
+	y.heard("", late)
+	gone(y)
+	y.heard("", late)
+	p.until("it rests", func() bool { p.lookPrivates(p.ends.now()); return p.word(y.ID) == privateRests })
+	if n := p.ends.many(); n != 0 || p.privateAtWork() {
+		t.Errorf("an update waits for a closed one, or %d are looked at", n)
+	}
+
+	p.again(false)
+	if p.word(x.ID) != privateRests || p.word(y.ID) != privateRests {
+		t.Errorf("after a start they are %q and %q", p.word(x.ID), p.word(y.ID))
+	}
+}
+
+// If the book cannot be read, that is what everybody hears, and not that nothing is left.
+func TestADamagedListOfPrivateThreads(t *testing.T) {
+	p := readyForPrivate(t)
+	x := p.busy()
+	path := filepath.Join(p.opt.Dir, privateBookFile)
+	was, err := os.ReadFile(path)
+	ok(t, err)
+	p.again(true)
+	writeAt(t, path, "{damaged")
+	p.openPrivates(path)
+	p.sends()
+	_, left := p.PrivatesLeft(t.Context())
+	_, many := p.PrivatesToClear()
+	_, starts := p.StartPrivate(t.Context(), p.with(newID(t)))
+	for what, err := range map[string]error{"what is left": left, "how many": many, "a new one": starts, "deleting": p.DropPrivate(t.Context(), x.ID)} {
+		if !errors.Is(err, errPrivateBook) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if !p.clearPrivates(t.Context()) || !strings.Contains(p.logs.String(), errPrivateBook.Error()) {
+		t.Error("it does not try again, or says nothing in the log")
+	}
+	writeAt(t, path, string(was)) // it can be read again
+	if p.toClear() != 1 || p.word(x.ID) != privateOver {
+		t.Errorf("what was at work is called %q", p.word(x.ID))
+	}
+	p.clears("it can be read again")
+	p.nowhere("it can be read again", x.ID)
 }
 
 func TestAPrivateThreadThatNobodyCanWriteDown(t *testing.T) {
@@ -463,7 +708,7 @@ func TestAPrivateThreadCountsAsWork(t *testing.T) {
 	ok(t, a.openHome())
 	t.Cleanup(a.closeHome)
 	id := newID(t)
-	for _, word := range []string{privateRests, privateOver, ""} {
+	for _, word := range []string{privateRests, privateOver, privateNever, ""} {
 		ok(t, a.ends.book.Put(id, word))
 		if a.canChoose() != (word == "") {
 			t.Errorf("with a thread that %q the choice can change: %v", word, a.canChoose())

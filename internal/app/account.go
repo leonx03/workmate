@@ -128,7 +128,7 @@ func (a *App) accounts() []wire.Account {
 				u.Runs = state
 			}
 		}
-		u.Private = a.cfg.Privates.privately(x.ID)
+		u.Private, u.Here = a.cfg.Privates.privately(x.ID), x.Kind == wire.Own && atHome(x.URL)
 		out = append(out, u)
 	}
 	return out

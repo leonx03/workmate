@@ -10,14 +10,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-var withPrivates = wire.Hello{Run: "r1", Pauses: true, Private: true, Accounts: []wire.Account{{ID: "a", Name: "a", Kind: "own", Private: []wire.Privately{{Model: "zebramodel"}}}, {ID: "b", Name: "b", Kind: "own"}}}
+var withPrivates = wire.Hello{Run: "r1", Pauses: true, Private: true, Accounts: []wire.Account{{ID: "a", Name: "a", Kind: "own", Here: true, Private: []wire.Privately{{Model: "zebramodel"}}}, {ID: "b", Name: "b", Kind: "own", Here: true}}}
 
 // privateNet has a computer "pc" with a private thread, and an ordinary session on it.
 func privateNet(t *testing.T) (n *net, pc string, id store.PrivateID, line *bufio.Reader) {
@@ -134,6 +136,175 @@ func TestOnlyItsComputerTellsOfAPrivateThread(t *testing.T) {
 		if code, _ := n.tells("pc", "key", "steps", q); code != http.StatusNoContent || len(n.privateSteps(id)) != 2 {
 			t.Errorf("a step %q: %d, and there are %d", kind, code, len(n.privateSteps(id)))
 		}
+	}
+}
+
+// reads opens the store anew, as a start does, after something happened to its folder.
+func (n *net) reads(change func(dir string)) {
+	n.t.Helper()
+	p := &n.srv.privates
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.st != nil {
+		p.st.Close()
+	}
+	p.st, p.whose = nil, nil
+	change(p.dir)
+}
+
+// Another computer never hears that a thread is there or was: not after its end, not while the disk
+// holds on to it, and not if nobody can open it.
+func TestAnotherComputerHearsNothingOfAPrivateThread(t *testing.T) {
+	n, pc, id, _ := privateNet(t)
+	n.join("other", "key2")
+	n.connect("other", "key2", withPrivates)
+	other := func(raw string) (all string) {
+		t.Helper()
+		for _, q := range []struct {
+			what string
+			body any
+		}{{"steps", saidThere(raw, 1)}, {"over", wire.PrivateOver{Thread: raw, Last: true}}, {"here", wire.PrivateHere{Threads: []string{raw}}}, {"over", wire.PrivateOver{Thread: raw}}} {
+			code, got := n.tells("other", "key2", q.what, q.body)
+			all += fmt.Sprintln(q.what, code, strings.ReplaceAll(got, raw, "ID"))
+		}
+		return all
+	}
+	same := func(when string) {
+		t.Helper()
+		if got, never := other(id.String()), other(store.NewID()); got != never {
+			t.Errorf("%s: another computer hears\n%s\nand of an ID that was never given\n%s", when, got, never)
+		}
+	}
+	key := func(dir string) string { return filepath.Join(dir, privateKeys, id.String()) }
+	must := func(errs ...error) {
+		t.Helper()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same("while it is there")
+
+	// The disk gives an error, since the start: its own computer has to wait, and nothing goes.
+	n.reads(func(dir string) {
+		must(os.Rename(key(dir), key(dir)+"-aside"), os.MkdirAll(filepath.Join(key(dir), "x"), 0o700))
+	})
+	same("the disk holds on to it")
+	if code, _ := n.tells("pc", "key", "steps", saidThere(id.String(), 1)); code != http.StatusServiceUnavailable {
+		t.Errorf("its own computer, while the disk holds on to it: %d", code)
+	}
+	n.reads(func(dir string) { must(os.RemoveAll(key(dir)), os.Rename(key(dir)+"-aside", key(dir))) })
+	if code, _ := n.tells("pc", "key", "steps", saidThere(id.String(), 1)); code != http.StatusNoContent {
+		t.Errorf("after that: %d", code)
+	}
+
+	n.tells("pc", "key", "over", wire.PrivateOver{Thread: id.String()})
+	same("after its end")
+	if _, got := n.tells("pc", "key", "here", wire.PrivateHere{Threads: []string{id.String()}}); !strings.Contains(got, id.String()) {
+		t.Errorf("its own computer does not hear of the end any more: %s", got)
+	}
+	n.tells("pc", "key", "over", wire.PrivateOver{Thread: id.String(), Last: true})
+	if len(n.srv.privates.book.Of()) != 0 {
+		t.Error("its own computer cannot take it out of the book")
+	}
+
+	// One that is damaged says of no computer that it is there, and its ID is enough to delete it.
+	id = n.private(pc)
+	n.reads(func(dir string) { must(os.WriteFile(key(dir), []byte("zebra"), 0o600)) })
+	if code, _ := n.tells("other", "key2", "steps", saidThere(id.String(), 1)); code != http.StatusNotFound {
+		t.Errorf("a step for one that is damaged: %d", code)
+	}
+	if _, got := n.tells("pc", "key", "over", wire.PrivateOver{Thread: id.String()}); got != `{"done":true}` {
+		t.Errorf("one that is damaged is not deleted: %s", got)
+	}
+	same("after it was damaged and deleted")
+}
+
+// As long as the book cannot be read, nothing is deleted and nobody is told anything.
+func TestADamagedBookOfPrivateThreads(t *testing.T) {
+	n, _, id, _ := privateNet(t)
+	path := filepath.Join(n.srv.opt.Dir, privateBookFile)
+	if err := os.WriteFile(path, []byte("{damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.srv.privates.book = store.OpenPrivateBook(path)
+	for what, q := range map[string]any{"steps": saidThere(id.String(), 1), "over": wire.PrivateOver{Thread: id.String()}, "here": wire.PrivateHere{Threads: []string{id.String()}}} {
+		if code, got := n.tells("pc", "key", what, q); code != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d %s", what, code, got)
+		}
+	}
+	if len(n.privateSteps(id)) != 0 || n.srv.EndPrivate(id) == nil {
+		t.Error("something happened to it")
+	}
+	os.Remove(path) // a person put it aside
+	if code, got := n.tells("pc", "key", "over", wire.PrivateOver{Thread: id.String()}); code != 200 || got != `{"done":true}` {
+		t.Errorf("after that: %d %s", code, got)
+	}
+}
+
+// The conversations of a computer go also if they could not be read when it was removed, and after a
+// new start. A list of devices that is lost ends nothing.
+func TestTheThreadsOfARemovedComputerGoLater(t *testing.T) {
+	was := clearAgain
+	clearAgain = 5 * time.Millisecond
+	defer func() { clearAgain = was }()
+	n, pc, id, _ := privateNet(t)
+	aside := filepath.Join(t.TempDir(), "keys")
+	n.reads(func(dir string) {
+		if err := errors.Join(os.Rename(filepath.Join(dir, privateKeys), aside), os.WriteFile(filepath.Join(dir, privateKeys), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := n.srv.Remove(pc); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4 * clearAgain)
+	if n.srv.privates.book.Is(id) != "" {
+		t.Error("it is over, and nobody could look whose it is")
+	}
+	n.reads(func(dir string) {
+		if err := errors.Join(os.Remove(filepath.Join(dir, privateKeys)), os.Rename(aside, filepath.Join(dir, privateKeys))); err != nil {
+			t.Fatal(err)
+		}
+	})
+	n.until("it goes once it can be read", func() bool { return n.srv.privates.book.Is(id) == privateGone })
+
+	dir := t.TempDir()
+	start := func(devices string) *Server {
+		if devices != "" {
+			if err := os.WriteFile(filepath.Join(dir, "devices.json"), []byte(devices), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s, err := New(Options{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := start("")
+	st, err := s.privates.open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _, err := st.Create(store.PrivateAbout{Computer: "removed"})
+	y, _, err2 := st.Create(store.PrivateAbout{Computer: "linked"})
+	if err := errors.Join(err, err2); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s = start("") // nothing is linked
+	n = &net{t: t, srv: s}
+	n.until("it looked", func() bool { s.privates.mu.Lock(); defer s.privates.mu.Unlock(); return !s.privates.clearing })
+	if len(s.privates.book.Of()) != 0 {
+		t.Error("without a list of devices a thread ends")
+	}
+	s.Close()
+	s = start(`[{"id":"linked","computer":true}]`)
+	defer s.Close()
+	n = &net{t: t, srv: s}
+	n.until("it goes at the next start", func() bool { return s.privates.book.Is(x.ID) == privateGone })
+	if s.privates.book.Is(y.ID) != "" {
+		t.Error("that of a computer that is linked went too")
 	}
 }
 
@@ -307,7 +478,7 @@ func TestWhoUsesAModelServer(t *testing.T) {
 	n, pc, _, _ := privateNet(t)
 	uses := func(peer, key, account string, want bool) {
 		t.Helper()
-		if _, got := n.tells(peer, key, "uses", wire.PrivateUses{Account: account}); got != fmt.Sprintf(`{"used":%v}`, want) {
+		if _, got := n.tells(peer, key, "uses", wire.PrivateUses{Accounts: strings.Fields(account)}); got != fmt.Sprintf(`{"used":%v}`, want) {
 			t.Errorf("%s, account %s: %s", peer, account, got)
 		}
 	}
@@ -318,10 +489,37 @@ func TestWhoUsesAModelServer(t *testing.T) {
 	}
 	uses("pc", "key", "a", true) // its message waits
 	uses("pc", "key", "b", false)
-	n.join("other", "key2")
-	uses("other", "key2", "a", false)
+	uses("pc", "key", "b a", true) // another account with the same server
+	other := n.join("other", "key2")
+	uses("other", "key2", "a", false) // its model is surely at its own computer
 	n.finish(x, "done")
 	n.until("it rests", func() bool { return !busy(n.session(x)) && len(n.srv.store.Pending(x)) == 0 })
+	uses("pc", "key", "a", false)
+
+	// A session on another computer can have its model on this one, also while that computer is off.
+	elsewhere, _, err := n.srv.store.Create(wire.Session{Title: "x", Computer: other, Folder: "f", Account: "a"}, "do", "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses("pc", "key", "a", true) // that one did not say yet where its models are
+	hello := withPrivates
+	hello.Accounts = []wire.Account{{ID: "a", Kind: "own"}, {ID: "c", Kind: "claude"}}
+	n.connect("other", "key2", hello)
+	n.until("it is on", func() bool { return n.srv.linkOf(other) != nil })
+	uses("pc", "key", "a", true)
+	if n.srv.devices.reaches(other, "c") || n.srv.devices.reaches(pc, "a") {
+		t.Error("an account counts that cannot have its model there")
+	}
+	n.do("other", "key2", "POST", "/api/app/accounts", withPrivates.Accounts)
+	uses("pc", "key", "a", false) // it is at that other computer itself
+	n.do("other", "key2", "POST", "/api/app/accounts", hello.Accounts)
+	list := []wire.Posted{{Session: elsewhere, Event: wire.Event{Kind: wire.Done, Src: "other", N: 100}}}
+	for _, p := range n.srv.store.Pending(elsewhere) {
+		list = append(list, wire.Posted{Session: elsewhere, Event: wire.Event{Kind: wire.Got, ID: p.Kind + ":" + p.ID, Src: "other", N: int64(len(list))}})
+	}
+	slices.Reverse(list)
+	n.do("other", "key2", "POST", "/api/app/events", list)
+	n.until("it rests", func() bool { return !busy(n.session(elsewhere)) && len(n.srv.store.Pending(elsewhere)) == 0 })
 	uses("pc", "key", "a", false)
 }
 

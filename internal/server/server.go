@@ -243,7 +243,7 @@ func New(opt Options) (_ *Server, err error) {
 	if x := last.get(); x.active() {
 		s.beside(func() { s.watchUpdate(x.ID) })
 	}
-	s.goOnClearing() // what a stop left halfway
+	s.endRemoved() // and what a stop left halfway
 	return s, nil
 }
 
@@ -1365,7 +1365,7 @@ func (s *Server) Remove(id string) error {
 	if err := s.devices.remove(id); err != nil {
 		return err
 	}
-	s.endPrivates(func(x store.PrivateThread) bool { return x.Computer == id })
+	s.endRemoved()
 	if err := s.arrivals.cleaned("", id); err != nil { // it never comes back to say so
 		log.Printf("storage: %v", err)
 	}
@@ -1560,7 +1560,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
-	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders)); err != nil {
+	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders), s.devices.afar(c.id, hello.Accounts)); err != nil {
 		fail(w, err)
 		return
 	}
@@ -1707,6 +1707,9 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 		l.hello.Accounts = list
 	}
 	s.mu.Unlock()
+	if err := s.devices.afar(c.id, list); err != nil {
+		log.Printf("storage: %v", err)
+	}
 	s.pushState()
 	s.lookLimits(c.id)
 	s.tellHeld(c.id)

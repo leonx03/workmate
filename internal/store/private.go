@@ -705,8 +705,10 @@ func (p *Private) get(id PrivateID) (*private, error) {
 	}
 }
 
-// passes says of an error with which a thread was refused whether it can be over by itself: the
+// PrivatePasses says of an error with which a thread was refused whether it can be over by itself: the
 // disk gave one, or another program had a file. What is damaged or not there stays so until a start.
+func PrivatePasses(err error) bool { return passes(err) }
+
 func passes(err error) bool {
 	return err != nil && !slices.ContainsFunc([]error{ErrPrivate, ErrNoKey, seal.ErrOther, seal.ErrShown, seal.ErrNoFile}, func(x error) bool { return errors.Is(err, x) })
 }

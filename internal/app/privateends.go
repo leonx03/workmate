@@ -2,17 +2,23 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -29,6 +35,7 @@ const (
 	privateWorks = "works" // it is at work, or not all is told. After a crash it is over
 	privateOver  = "over"  // all of it has to go
 	privateLast  = "last"  // all of it is gone, and only the server still has to hear that
+	privateNever = "never" // it is over and never began here, so only the server can have something of it
 )
 
 const (
@@ -50,6 +57,7 @@ var (
 	errPrivateLine   = errors.New("the server could not be reached for an hour, or longer than the memory can hold what waits")
 	errPrivateEnded  = errors.New("the server does not have this thread any more")
 	errPrivateHalt   = errors.New("a person stopped it")
+	errPrivateBook   = errors.New("Workmate cannot read its list of these threads on this computer, so it does not know what is left of them")
 	errPrivateRest   = errors.New("not all of this thread is gone yet; Workmate goes on with it")
 )
 
@@ -72,21 +80,39 @@ type privateEnds struct {
 	known map[string]*PrivateThread
 	busy  map[string]int  // what is under way in a sandbox, by thread; clearing up waits for that
 	here  map[string]bool // over, and nothing is left on this computer
+	read  bool            // the book was read since this start
 	looks time.Time
 }
 
 func (a *App) openPrivates(path string) {
 	e := &a.ends
-	e.book, e.now = store.OpenPrivateBook(path), time.Now
+	e.book, e.now, e.read = store.OpenPrivateBook(path), time.Now, false
 	e.unsent.open()
 	e.ring, e.first = make(chan struct{}, 1), make(chan struct{})
 	e.known, e.busy, e.here = map[string]*PrivateThread{}, map[string]int{}, map[string]bool{}
+	if a.privateBook() != nil {
+		log.Print(errPrivateBook)
+	} else if len(e.book.Of(privateOver, privateLast, privateNever)) == 0 && len(a.runs.ended()) == 0 {
+		e.once.Do(func() { close(e.first) })
+	}
+}
+
+// privateBook gives an error as long as the book cannot be read: then nobody knows which threads
+// there are. Once it can, those that were at work before this start are over.
+func (a *App) privateBook() error {
+	e := &a.ends
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.read {
+		return nil
+	} else if e.book.Ready() != nil {
+		return errPrivateBook
+	}
+	e.read = true // nothing began before this
 	for _, id := range e.book.Of(privateWorks) {
 		e.book.Put(id, privateOver)
 	}
-	if len(e.book.Of(privateOver, privateLast)) == 0 && len(a.runs.privates()) == 0 {
-		e.once.Do(func() { close(e.first) })
-	}
+	return nil
 }
 
 func (e *privateEnds) rings() {
@@ -98,7 +124,7 @@ func (e *privateEnds) rings() {
 
 func (e *privateEnds) over(id store.PrivateID) bool {
 	word := e.book.Is(id)
-	return word == privateOver || word == privateLast
+	return word == privateOver || word == privateLast || word == privateNever
 }
 
 // isPrivate says whether this is a private thread of this app, open or not. What is for ordinary
@@ -131,20 +157,32 @@ func (a *App) enters(id store.PrivateID) (leave func(), err error) {
 	}, nil
 }
 
-// privateBegins writes down that a thread is at work. If the disk does not take that, it is as it was.
-// One that ended just now stays over.
-func (a *App) privateBegins(id store.PrivateID) error {
-	e := &a.ends
+// begins writes down that a thread is at work. If the disk does not take that, it is as it was. One
+// that ended or was closed just now stays as it is.
+func (t *PrivateThread) begins() error {
+	e := &t.app.ends
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	was := e.book.Is(id)
-	if e.over(id) {
+	was := e.book.Is(t.ID)
+	if e.over(t.ID) || t.closed() {
 		return errPrivateOver
-	} else if e.book.Put(id, privateWorks) != nil {
-		e.book.Put(id, was)
+	} else if e.book.Put(t.ID, privateWorks) != nil {
+		e.book.Put(t.ID, was)
 		return errPrivateNote
 	}
 	return nil
+}
+
+// neverHere is after Docker had something of another one under the ID of a new thread.
+func (a *App) neverHere(id store.PrivateID) {
+	e := &a.ends
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	word := ""
+	if e.over(id) {
+		word = privateNever
+	}
+	e.book.Put(id, word)
 }
 
 // ---- What the server is told ----
@@ -283,9 +321,12 @@ func (a *App) lookPrivates(now time.Time) {
 	e.mu.Unlock()
 	for _, t := range all {
 		says := t.says.Load()
-		live := !t.closed() && len(t.host.Live()) > 0 // not with the lock of e: heard can have that of the agent
+		live := len(t.host.Live()) > 0 // not with the lock of e: heard can have that of the agent
 		waits, sent := e.unsent.waits(t.id)
 		e.mu.Lock()
+		if t.closed() {
+			live = !t.shut // its agent can still say something
+		}
 		if signs := t.signs.Load() + says; !live || signs != t.sawSigns {
 			t.silent, t.sawSigns = 0, signs
 		} else {
@@ -349,8 +390,11 @@ func (a *App) privateOver(id store.PrivateID) {
 	e := &a.ends
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.over(id) {
+	switch e.book.Is(id) {
+	case privateRests, privateWorks:
 		e.book.Put(id, privateOver)
+	case "": // before something is made here, that is in the book
+		e.book.Put(id, privateNever)
 	}
 	e.unsent.drop(id.String())
 	delete(e.known, id.String())
@@ -375,8 +419,13 @@ func (a *App) stopPrivates(why error) {
 func (a *App) privateAtWork() bool { return len(a.ends.book.Of(privateWorks)) > 0 }
 
 // PrivatesToClear says of how many private threads something still has to go: Docker is off, for
-// example, or the server is away.
-func (a *App) PrivatesToClear() int { return len(a.ends.book.Of(privateOver)) }
+// example, or the server is away. An error says that nobody knows.
+func (a *App) PrivatesToClear() (int, error) {
+	if err := a.privateBook(); err != nil {
+		return 0, err
+	}
+	return len(a.ends.book.Of(privateOver, privateNever)), nil
+}
 
 // clearsPrivates clears up what is over, until ctx ends: at once what an earlier run of the app
 // left, then each time that a thread ends or the server is there again, and else ever less often.
@@ -405,18 +454,21 @@ func (a *App) clearPrivates(ctx context.Context) (left bool) {
 	e := &a.ends
 	e.clearing.Lock()
 	defer e.clearing.Unlock()
+	if a.privateBook() != nil {
+		return true
+	}
 	a.askPrivates(ctx)
 	e.mu.Lock()
 	asks := e.asks && e.to != privateHome{}
 	e.mu.Unlock()
-	if len(e.book.Of(privateOver, privateLast)) == 0 && len(a.runs.privates()) == 0 {
+	if len(e.book.Of(privateOver, privateLast, privateNever)) == 0 && len(a.runs.ended()) == 0 {
 		return asks
 	}
 	if !a.update.passes(a.opt.Dir, privateStep) {
 		return true
 	}
 	defer a.update.leave(privateStep)
-	for _, id := range e.book.Of(privateOver, privateLast) {
+	for _, id := range e.book.Of(privateOver, privateLast, privateNever) {
 		if a.clearPrivate(ctx, id) != nil {
 			left = true
 		}
@@ -428,7 +480,24 @@ func (a *App) clearPrivates(ctx context.Context) (left bool) {
 // when all of them worked is the ID written down as gone. The caller has the lock.
 func (a *App) clearPrivate(ctx context.Context, id store.PrivateID) error {
 	e, s := &a.ends, id.String()
-	if e.book.Is(id) == privateOver {
+	switch e.book.Is(id) {
+	case privateNever:
+		done := wire.PrivateDone{}
+		code, err := a.tellPrivate(ctx, a.privateServer(), "over", wire.PrivateOver{Thread: s}, &done)
+		if code == http.StatusNotFound { // and so that server never had it, or it is gone
+			return e.book.Put(id, "")
+		} else if err == nil && !done.Done {
+			err = errPrivateRest
+		}
+		if err != nil {
+			return err
+		}
+		// What Docker has under this ID would be of another app, so it is left alone.
+		if err := e.book.Put(id, privateLast); err != nil {
+			return err
+		}
+	case privateOver:
+		a.runs.ends()
 		if t := a.threads.get(s); t != nil {
 			if t.unticked() { // it says so itself, and closes then
 				select {
@@ -536,14 +605,16 @@ func (a *App) looksPrivate() {
 // DropPrivate ends a private thread and removes its conversation at the server and all that
 // PrivatePlaces names. Without an error all of that is gone, and the server of its model goes off
 // right after, if that can. After an error Workmate goes on with it by itself, also after a new
-// start, and PrivatesToClear counts it.
+// start, and PrivatesToClear counts it. That goes too for one that the server made and that did not
+// begin here. Only if the book cannot be read, nothing happens.
 func (a *App) DropPrivate(ctx context.Context, id store.PrivateID) error {
 	e := &a.ends
-	t := a.threads.get(id.String())
-	if t == nil && e.book.Is(id) == "" {
-		return a.dropUnknown(ctx, id)
+	if id.String() == "" {
+		return errPrivateBegin
+	} else if err := a.privateBook(); err != nil {
+		return err
 	}
-	if t != nil {
+	if t := a.threads.get(id.String()); t != nil {
 		t.over(errPrivateHalt)
 	}
 	a.privateOver(id)
@@ -560,36 +631,15 @@ func (a *App) DropPrivate(ctx context.Context, id store.PrivateID) error {
 	return a.clearPrivate(ctx, id)
 }
 
-// dropUnknown is for an ID that is not in the book: it was cleared up before, or never began here.
-// Nothing of that is written down, or it would stay there for good.
-func (a *App) dropUnknown(ctx context.Context, id store.PrivateID) error {
-	if err := a.opt.Sandbox.ForgetPrivate(ctx, id.String()); err != nil {
-		return err
-	}
-	done, to := wire.PrivateDone{}, a.privateServer()
-	code, err := a.tellPrivate(ctx, to, "over", wire.PrivateOver{Thread: id.String()}, &done)
-	if code == http.StatusNotFound {
-		return nil
-	} else if err != nil {
-		return err
-	} else if !done.Done {
-		return errPrivateRest
-	}
-	a.tellPrivate(ctx, to, "over", wire.PrivateOver{Thread: id.String(), Last: true}, nil)
-	return nil
-}
-
 // ---- The server of a model ----
 
-// stopModels stops each model server that Workmate started and a private thread used, if no thread
-// or session uses it or is about to. So its memory goes too. It says whether it has to look again.
+// stopModels stops, after the end of a private thread, each model server that Workmate started and
+// that one used, if no open thread and no session uses it or is about to. So its memory goes too. A
+// thread that rests and is not open does not use it: see wakes. It says whether it has to look again.
 func (a *App) stopModels(ctx context.Context) (later bool) {
-	if slices.ContainsFunc(a.ends.book.Of(privateRests), func(id store.PrivateID) bool { return !a.threads.has(id.String()) }) {
-		return false // it can go on, and it does not say with which model. Its end comes back here
-	}
-	for _, account := range a.runs.privates() {
+	for _, account := range a.runs.ended() {
 		if a.threads.uses(account) {
-			continue // the end of that one comes back here
+			continue // once that one is closed this looks again
 		}
 		if !a.stopModel(ctx, account) {
 			later = true
@@ -598,24 +648,85 @@ func (a *App) stopModels(ctx context.Context) (later bool) {
 	return later
 }
 
+// sharing gives all accounts of this computer that have the same server as this one, and that one
+// itself. If nobody knows on which computer the other is, it counts.
+func (a *App) sharing(ctx context.Context, x agent.Account) (list []string) {
+	port := func(address string) string {
+		u, err := url.Parse(address)
+		if err != nil {
+			return ""
+		}
+		return cmp.Or(u.Port(), map[string]string{"http": "80", "https": "443"}[strings.ToLower(u.Scheme)])
+	}
+	for _, y := range a.Config().Accounts {
+		if y.ID != x.ID {
+			if y.Kind != wire.Own || port(y.URL) != port(x.URL) {
+				continue
+			}
+			short, cancel := context.WithTimeout(ctx, privateLook)
+			away := a.elsewhere(short, y.URL)
+			if cancel(); away {
+				continue
+			}
+		}
+		list = append(list, y.ID)
+	}
+	return list
+}
+
+// elsewhere says that an address is surely not on this computer.
+func (a *App) elsewhere(ctx context.Context, address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	if a.opt.Near != nil {
+		if _, _, err := a.opt.Near.Device(ctx, u.Hostname()); err == nil { // that only knows others
+			return true
+		}
+	}
+	look := a.lookUp
+	if look == nil {
+		look = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	at, err := look(ctx, u.Hostname()) // an address is its own name
+	own := a.addrs()
+	return err == nil && len(at) > 0 && !slices.ContainsFunc(at, func(x netip.Addr) bool {
+		x = x.Unmap()
+		return x.IsLoopback() || x.IsUnspecified() || slices.Contains(own, x.WithZone("").String())
+	})
+}
+
+// atHome says that a model is on this computer, without looking up a name.
+func atHome(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	return err == nil && ip.Unmap().IsLoopback() || strings.EqualFold(u.Hostname(), "localhost")
+}
+
 func (a *App) stopModel(ctx context.Context, account string) (sure bool) {
 	x, err := a.accountOf(account)
 	if err != nil || !a.runs.ours(account) {
 		a.runs.private(account, false) // it stopped already, or the account is gone
 		return true
 	}
-	used := wire.PrivateUsed{}
-	if _, err := a.tellPrivate(ctx, a.privateServer(), "uses", wire.PrivateUses{Account: account}, &used); err != nil {
+	used, all := wire.PrivateUsed{}, a.sharing(ctx, x)
+	if _, err := a.tellPrivate(ctx, a.privateServer(), "uses", wire.PrivateUses{Accounts: all}, &used); err != nil {
 		return false // nobody knows, so it stays on
 	}
 	a.runs.busy.Lock()
 	defer a.runs.busy.Unlock()
 	a.runs.using.Lock() // from here on no message gets by answers
-	if used.Used || a.opt.Agent.Uses(account) {
+	if used.Used || slices.ContainsFunc(all, a.opt.Agent.Uses) {
 		a.runs.using.Unlock()
 		a.runs.private(account, false) // it is of that session now
 		return true
-	} else if len(a.preparing()) > 0 || a.threads.uses(account) {
+	} else if len(a.preparing()) > 0 || slices.ContainsFunc(all, a.threads.uses) {
 		a.runs.using.Unlock()
 		return false
 	}
@@ -639,7 +750,7 @@ func privatePath(p string) bool {
 // beginAgain gives the error of a thread that cannot go on, or that is there already.
 func beginAgain(word string, again bool) error {
 	switch {
-	case word == privateOver || word == privateLast:
+	case word == privateOver || word == privateLast || word == privateNever:
 		return errPrivateOver
 	case again && word == "":
 		return box.ErrNotWhole

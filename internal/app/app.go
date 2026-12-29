@@ -503,6 +503,7 @@ func (a *App) Run(ctx context.Context) {
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.closeAdmin()
 	a.threads.close()
+	a.lookPrivates(a.ends.now()) // one of which all is told rests, and the next start does not end it
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	a.closeAdmin()

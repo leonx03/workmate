@@ -42,7 +42,8 @@ type proc struct {
 	PID  int   `json:"pid"`
 	Born int64 `json:"born"`
 
-	Private bool `json:"private,omitempty"` // a private thread used it, so its end can stop it
+	Private bool `json:"private,omitempty"` // a private thread used it, so the end of one can stop it
+	Ended   bool `json:"ended,omitempty"`   // since then one ended
 }
 
 func (p proc) alive() bool { return p.PID > 0 && p.Born != 0 && born(p.PID) == p.Born }
@@ -82,18 +83,34 @@ func (r *runs) private(id string, on bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p, there := r.all[id]; there && p.Private != on {
-		p.Private = on
+		p.Private, p.Ended = on, false
 		r.all[id] = p
 		r.save()
 	}
 }
 
-// privates are the accounts whose server can go off after a private thread.
-func (r *runs) privates() (list []string) {
+// ends notes that a private thread ended. It does not say which model that had, and it can be any.
+func (r *runs) ends() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	news := false
+	for id, p := range r.all {
+		if p.Private && !p.Ended {
+			p.Ended, news = true, true
+			r.all[id] = p
+		}
+	}
+	if news {
+		r.save()
+	}
+}
+
+// ended are the accounts whose server can go off now, after the end of a private thread.
+func (r *runs) ended() (list []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, p := range r.all {
-		if p.Private {
+		if p.Ended {
 			list = append(list, id)
 		}
 	}

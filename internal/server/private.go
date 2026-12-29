@@ -42,13 +42,17 @@ type privateShelf struct {
 	mu       sync.Mutex
 	st       *store.Private // nothing as long as there is no folder, or it could not be opened
 	closed   bool
-	clearing bool // a goroutine is at it
+	clearing bool                       // a goroutine is at it
+	behind   bool                       // threads of computers that were removed can still be there
+	whose    map[store.PrivateID]string // the computers of threads, as far as those could be read since the start
 }
 
 var (
 	errNoPrivate   = errors.New("there is no such thread")
 	errPrivateGone = errors.New("this thread is over")
 	errPrivateWait = errors.New("the server cannot store or read this now")
+	errPrivateHeld = errors.New("this thread cannot be opened now")
+	errPrivateLost = errors.New("this thread is damaged, and nobody knows where it was")
 	errPrivateApp  = errors.New("Workmate on that computer is off or older, and cannot have a private thread")
 	errPrivateNo   = errors.New("a person did not switch this model on for private work")
 )
@@ -70,8 +74,38 @@ func (p *privateShelf) open(make bool) (*store.Private, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.st = st
+	p.st, p.whose = st, map[store.PrivateID]string{}
+	list, _ := st.List()
+	for _, x := range list {
+		p.whose[x.ID] = x.Computer
+	}
 	return st, nil
+}
+
+// thread reads one, and gives its computer also if it cannot be read now but could be before.
+func (p *privateShelf) thread(st *store.Private, id store.PrivateID) (x store.PrivateThread, computer string, err error) {
+	x, err = st.Thread(id)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		p.whose[id] = x.Computer
+	}
+	return x, p.whose[id], err
+}
+
+// not is what somebody hears who asks for a thread that is not there or not theirs. As long as one
+// cannot be read now and nobody knows whose it is, each of them has to wait: else that one would be
+// the only one for which the answer is another.
+func (p *privateShelf) not(st *store.Private) error {
+	_, refused := st.List()
+	for _, x := range refused {
+		if !store.PrivatePasses(x.Err) {
+			continue
+		} else if _, computer, err := p.thread(st, x.ID); computer == "" && store.PrivatePasses(err) {
+			return errPrivateWait
+		}
+	}
+	return errNoPrivate
 }
 
 func (p *privateShelf) close() {
@@ -157,7 +191,7 @@ func (s *Server) NewPrivate(about store.PrivateAbout) (store.PrivateThread, erro
 	if !may {
 		return store.PrivateThread{}, errPrivateNo
 	}
-	if err := s.privates.book.Err(); err != nil { // else nothing could be written down at its end
+	if err := s.privates.book.Ready(); err != nil { // else nothing could be written down at its end
 		return store.PrivateThread{}, err
 	}
 	st, err := s.privates.open(true)
@@ -165,6 +199,9 @@ func (s *Server) NewPrivate(about store.PrivateAbout) (store.PrivateThread, erro
 		return store.PrivateThread{}, err
 	}
 	x, _, err := st.Create(about)
+	if err == nil {
+		s.privates.thread(st, x.ID)
+	}
 	return x, err
 }
 
@@ -190,32 +227,43 @@ func readPrivate(w http.ResponseWriter, r *http.Request, c caller, limit int64, 
 	return true
 }
 
-// privateOf looks up a thread for the computer that it runs on. Without an error it is there.
-func (s *Server) privateOf(raw string, c caller) (store.PrivateID, *store.Private, error) {
+// privateOf looks up a thread for the computer that it runs on. Without an error it is there. Each
+// other computer gets the same error as for an ID that was never given, whatever became of the thread.
+// Only of one that is damaged since the start nobody knows the computer: errPrivateLost.
+func (s *Server) privateOf(raw string, c caller) (id store.PrivateID, st *store.Private, err error) {
+	p := &s.privates
 	id, ok := store.ReadPrivateID(raw)
-	if !ok {
-		return id, nil, errNoPrivate
+	if p.book.Ready() != nil {
+		return id, nil, errPrivateWait
 	}
-	if s.privates.book.Is(id) != "" {
+	word, computer := p.book.Whose(id)
+	if ok && word != "" && (computer == c.id || computer == "") {
 		return id, nil, errPrivateGone
 	}
-	st, err := s.privates.open(false)
-	if err != nil {
+	if st, err = p.open(false); err != nil {
 		return id, nil, errPrivateWait
 	} else if st == nil {
 		return id, nil, errNoPrivate
 	}
-	x, err := st.Thread(id)
-	if errors.Is(err, store.ErrUnknown) || err == nil && x.Computer != c.id {
-		return id, nil, errNoPrivate
+	if ok && word == "" {
+		_, computer, err = p.thread(st, id)
+		switch known := computer == c.id && c.id != ""; {
+		case errors.Is(err, store.ErrUnknown):
+		case known && err != nil:
+			return id, nil, errPrivateHeld
+		case known:
+			return id, st, nil
+		case err != nil && computer == "" && !store.PrivatePasses(err):
+			return id, nil, errPrivateLost
+		}
 	}
-	return id, st, err
+	return id, nil, p.not(st)
 }
 
 // refusePrivate answers in fixed words. Nothing about it goes in the log.
 func refusePrivate(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errNoPrivate):
+	case errors.Is(err, errNoPrivate), errors.Is(err, errPrivateLost):
 		http.Error(w, errNoPrivate.Error(), http.StatusNotFound)
 	case errors.Is(err, errPrivateGone):
 		http.Error(w, errPrivateGone.Error(), http.StatusGone)
@@ -263,20 +311,23 @@ func (s *Server) privateSteps(w http.ResponseWriter, r *http.Request, c caller) 
 }
 
 // privateOver is the end of a thread at the app. The conversation goes, and the answer says whether
-// all of it did. A thread that cannot be opened does not say on which computer it runs. Then its
-// random ID is enough to delete it, and for nothing else: only its own computer ever had that.
+// all of it did. One that is damaged does not say on which computer it runs. Then its random ID is
+// enough to delete it, and for nothing else: only its own computer ever had that.
 func (s *Server) privateOver(w http.ResponseWriter, r *http.Request, c caller) {
 	var q wire.PrivateOver
 	if !readPrivate(w, r, c, 4<<10, &q) {
 		return
 	}
-	id, st, err := s.privateOf(q.Thread, c)
+	id, _, err := s.privateOf(q.Thread, c)
 	if q.Last {
-		if s.privates.book.Is(id) == privateGone {
-			if err := s.privates.book.Put(id, ""); err != nil {
-				refusePrivate(w, err)
-				return
-			}
+		if errors.Is(err, errPrivateGone) && s.privates.book.Is(id) == privateGone {
+			err = s.privates.book.Put(id, "")
+		} else if !errors.Is(err, errPrivateWait) {
+			err = nil // there is nothing to forget, and nobody hears which of the reasons that has
+		}
+		if err != nil {
+			refusePrivate(w, err)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -285,8 +336,8 @@ func (s *Server) privateOver(w http.ResponseWriter, r *http.Request, c caller) {
 		refusePrivate(w, err)
 		return
 	}
-	if st != nil || !errors.Is(err, errPrivateGone) {
-		s.privates.book.Put(id, privateGoes) // also if the disk does not take that, it goes now
+	if !errors.Is(err, errPrivateGone) {
+		s.privates.book.PutOf(id, privateGoes, c.id) // also if the disk does not take that, it goes now
 	}
 	done := s.privates.clear(id)
 	if !done {
@@ -302,26 +353,39 @@ func (s *Server) privateHere(w http.ResponseWriter, r *http.Request, c caller) {
 	if !readPrivate(w, r, c, 1<<20, &q) {
 		return
 	}
+	if s.privates.book.Ready() != nil {
+		refusePrivate(w, errPrivateWait)
+		return
+	}
 	out := wire.PrivateHere{Threads: []string{}}
 	for _, raw := range q.Threads {
-		if id, ok := store.ReadPrivateID(raw); ok && s.privates.book.Is(id) != "" {
+		id, ok := store.ReadPrivateID(raw)
+		if word, computer := s.privates.book.Whose(id); ok && word != "" && (computer == c.id || computer == "") {
 			out.Threads = append(out.Threads, raw)
 		}
 	}
 	reply(w, out)
 }
 
-// privateUses says whether an ordinary session of that computer is at work with an account, or has
-// something to do for which it needs that: a message that waits, for whatever reason.
+// privateUses says whether an ordinary session is at work with the server of a model on that computer,
+// or has something to do for which it needs that: a message that waits, for whatever reason. A session
+// on another computer counts unless its model is surely not there.
 func (s *Server) privateUses(w http.ResponseWriter, r *http.Request, c caller) {
 	var q wire.PrivateUses
 	if !readPrivate(w, r, c, 4<<10, &q) {
 		return
 	}
+	there := func(computer, account string) bool {
+		if computer == c.id {
+			return slices.Contains(q.Accounts, account)
+		}
+		return s.devices.reaches(computer, account)
+	}
 	used := slices.ContainsFunc(s.store.List(), func(x wire.Session) bool {
-		return x.Computer == c.id && (busy(x) || x.Parked || x.Queued || x.Cut || x.Limit != nil || len(s.store.Pending(x.ID)) > 0) &&
-			(x.Account == q.Account || slices.ContainsFunc(s.store.Pending(x.ID), func(ev wire.Event) bool { return ev.Account == q.Account }))
-	}) || slices.ContainsFunc(s.arrivals.list(), func(x arrival) bool { return x.Computer == c.id && x.Account == q.Account })
+		waits := s.store.Pending(x.ID)
+		return (busy(x) || x.Parked || x.Queued || x.Cut || x.Limit != nil || len(waits) > 0) &&
+			(there(x.Computer, x.Account) || slices.ContainsFunc(waits, func(ev wire.Event) bool { return ev.Account != "" && there(x.Computer, ev.Account) }))
+	}) || slices.ContainsFunc(s.arrivals.list(), func(x arrival) bool { return there(x.Computer, x.Account) })
 	reply(w, wire.PrivateUsed{Used: used})
 }
 
@@ -342,25 +406,37 @@ func (p *privateShelf) clear(id store.PrivateID) bool {
 			return false
 		}
 	}
+	p.mu.Lock()
+	delete(p.whose, id)
+	p.mu.Unlock()
 	return p.book.Put(id, privateGone) == nil
 }
 
-// goOnClearing deletes what still has to go, until all of it went.
+// goOnClearing ends and deletes what still has to go, until all of it went.
 func (s *Server) goOnClearing() {
 	p := &s.privates
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.clearing || len(p.book.Of(privateGoes)) == 0 {
+	if p.clearing || !p.behind && len(p.book.Of(privateGoes)) == 0 {
 		return
 	}
 	p.clearing = true
 	s.beside(func() {
 		for first := true; first || s.rests(clearAgain); first = false {
+			p.mu.Lock()
+			behind := p.behind
+			p.behind = false // before it looks: another computer can go meanwhile
+			p.mu.Unlock()
+			if behind && s.endPrivates(func(x store.PrivateThread) bool { return !s.devices.has(x.Computer) }) != nil {
+				p.mu.Lock()
+				p.behind = true
+				p.mu.Unlock()
+			}
 			for _, id := range p.book.Of(privateGoes) {
 				p.clear(id)
 			}
 			p.mu.Lock()
-			if p.clearing = len(p.book.Of(privateGoes)) > 0; !p.clearing {
+			if p.clearing = p.behind || len(p.book.Of(privateGoes)) > 0; !p.clearing {
 				p.mu.Unlock()
 				return
 			}
@@ -369,27 +445,45 @@ func (s *Server) goOnClearing() {
 	})
 }
 
+// endRemoved ends the threads of all computers that are not linked any more, and tries that again for
+// as long as they cannot be read. Without any linked device it does nothing: then the list of those
+// can be lost, and a computer that is let in again gets its old ID and its threads.
+func (s *Server) endRemoved() {
+	if s.devices.any() {
+		s.privates.mu.Lock()
+		s.privates.behind = true
+		s.privates.mu.Unlock()
+	}
+	s.goOnClearing()
+}
+
 // endPrivates ends the threads for which this holds, because what they need is gone, and lets their
-// computers clear up. One that cannot be opened now does not say of which computer it is, so it stays
-// until a person deletes it.
-func (s *Server) endPrivates(is func(store.PrivateThread) bool) {
+// computers clear up. An error says that not all could be looked at now. One that is damaged does not
+// say of which computer it is, so it stays until a person deletes it.
+func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
 	st, err := s.privates.open(false)
 	if err != nil || st == nil {
-		return
+		return err
 	}
 	list, refused := st.List()
 	for _, x := range refused { // it can open by now
-		if y, err := st.Thread(x.ID); err == nil {
+		if y, _, no := s.privates.thread(st, x.ID); no == nil {
 			list = append(list, y)
+		} else if store.PrivatePasses(no) {
+			err = no
 		}
 	}
 	for _, x := range list {
 		if s.privates.book.Is(x.ID) == "" && is(x) {
-			s.privates.book.Put(x.ID, privateGoes)
+			if no := s.privates.book.PutOf(x.ID, privateGoes, x.Computer); no != nil && s.privates.book.Err() != nil {
+				err = no
+				continue
+			}
 			s.lookPrivate(x.Computer)
 		}
 	}
 	s.goOnClearing()
+	return err
 }
 
 // EndPrivate ends one thread because a person deletes it, also one that cannot be opened. All of it
@@ -404,15 +498,15 @@ func (s *Server) EndPrivate(id store.PrivateID) error {
 	} else if st == nil {
 		return store.ErrUnknown
 	}
-	x, err := st.Thread(id)
+	_, computer, err := s.privates.thread(st, id)
 	if errors.Is(err, store.ErrUnknown) {
 		return err
 	}
-	if err := s.privates.book.Put(id, privateGoes); err != nil {
+	if err := s.privates.book.PutOf(id, privateGoes, computer); err != nil {
 		return err // else a crash would forget that it has to go
 	}
-	if x.Computer != "" {
-		s.lookPrivate(x.Computer)
+	if computer != "" {
+		s.lookPrivate(computer)
 	} else { // it does not say where it is
 		for _, d := range s.devices.list() {
 			s.lookPrivate(d.ID)

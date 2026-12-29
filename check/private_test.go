@@ -305,7 +305,10 @@ func TestPrivateThread(t *testing.T) {
 	}
 	nowhere := func(when string, id store.PrivateID) { // is even its ID
 		t.Helper()
-		r.until(when+" all is cleared up", func() bool { return r.core.PrivatesToClear() == 0 && !strings.Contains(there(), id.String()) })
+		r.until(when+" all is cleared up", func() bool {
+			n, err := r.core.PrivatesToClear()
+			return n == 0 && err == nil && !strings.Contains(there(), id.String())
+		})
 		for _, dir := range []string{filepath.Join(home, "app"), r.data} {
 			r.until(when+" its ID is forgotten", func() bool {
 				found := false

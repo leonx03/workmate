@@ -1523,6 +1523,13 @@ func TestTheBookOfPrivateThreads(t *testing.T) {
 		t.Errorf("once there is room: %v", err)
 	}
 	put(b, one, "")
+	if err := b.PutOf(two, "over", "pc"); err != nil {
+		t.Error(err)
+	}
+	put(b, two, "gone") // the computer stays with it
+	if word, computer := OpenPrivateBook(path).Whose(two); word != "gone" || computer != "pc" || len(b.Of("gone")) != 1 {
+		t.Errorf("it is %q of %q", word, computer)
+	}
 	put(b, two, "")
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an empty book has a file: %v", err)
