@@ -5620,7 +5620,8 @@ function openName() {
     }
     if (x) lastName = {...x, was, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
     await askApp(); n.busy = false; n.wrong = wrong;
-    if (!x) return mine() ? n.fill() : note(`${was} did not get another name. ${wrong || sentence(n.got?.inWay?.[0]?.text)}`);
+    if (!x && mine()) { n.fill(); return pg.querySelector('[data-k=wrong], [data-k=ways]')?.scrollIntoView({block: 'nearest'}) } // the button can be far below it
+    if (!x) return note(`${was} did not get another name. ${wrong || sentence(n.got?.inWay?.[0]?.text)}`);
     const at = whereIn(view), there = x.to || path; // the address follows once the server says so
     if (view === n.at) go(up, true); else if (view.startsWith('f/') && at.id === id && plain(at.path) === plain(there)) redraw(); else note(x.waits ? `${was} gets the name ${to}. That is not finished yet.` : `${was} is now called ${to}.`);
   };
