@@ -461,10 +461,14 @@ func TestTheWindowApprovesNothingDuringATask(t *testing.T) {
 	}
 	right := wire.Change{Folder: c.dir, Account: "c", What: wire.Run, To: wire.Yes}
 	for path, body := range map[string]any{"/app/folder/change": right, "/app/desk": map[string]bool{"on": true}, "/app/far": map[string]bool{"on": true}, "/app/accounts/o/sees": map[string]any{"model": "m", "on": true},
+		"/app/vaults": map[string]string{"name": "keys", "token": "ops_x"}, "/app/vaults/x/try": map[string]string{},
 		"/app/setup/restore": map[string]int{"at": 1}, "/app/notes/x": map[string]bool{"keep": true}, "/app/server": map[string]string{"name": "evil"}} {
 		if code := at("POST", path, body); code != 403 {
 			t.Errorf("%s during a task: %d", path, code)
 		}
+	}
+	if code := at("DELETE", "/app/vaults/x", nil); code != 403 {
+		t.Errorf("a vault removed: %d", code)
 	}
 	if code := at("DELETE", "/app/accounts/o", nil); code != 403 {
 		t.Errorf("an account removed: %d", code)

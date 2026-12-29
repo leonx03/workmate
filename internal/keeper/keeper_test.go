@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,9 +63,25 @@ func TestMain(m *testing.M) {
 	open := func(c *http.Client) Service { return service{caller{c, site}} }
 	cards["made-up"] = Card{Site: site, Open: open}
 	cards["by-hand"] = Card{Site: site, Open: open, Hand: true}
-	vaults["made-up"] = func(_ context.Context, _ string, token talk.Secret) (Vault, error) {
-		c, err := reach(site)
-		return vault{caller{c, site}, token}, err
+	kinds["made-up"] = Kind{
+		Site: func(talk.Secret) (string, error) { return site, nil },
+		Open: func(_ context.Context, c *http.Client, v talk.Vault) (Vault, error) {
+			if reaches := os.Getenv("KEEPER_VAULTS"); reaches != "" {
+				var all []named
+				for i, name := range strings.Split(reaches, ",") {
+					all = append(all, named{fmt.Sprint("v", i), name})
+				}
+				if _, _, err := pick(all, v); err != nil {
+					return nil, err
+				}
+			}
+			return vault{caller{c, site}, v.Token}, nil
+		},
+	}
+	if op, n, ok := strings.Cut(os.Getenv("KEEPER_DEAF"), ":"); ok {
+		limit = 2 * time.Second
+		fmt.Sscan(n, &deaf.at)
+		deaf.op = op
 	}
 	os.Exit(Main(os.Args[1:], os.Stdin, os.Stdout))
 }
@@ -91,7 +108,22 @@ type caller struct {
 	site   string
 }
 
+// deaf is the one request whose code never comes back and never looks at its context.
+var deaf struct {
+	op string
+	at int32
+	n  atomic.Int32
+}
+
 func (c caller) call(ctx context.Context, op string, m message) (got message, err error) {
+	if op == deaf.op && deaf.n.Add(1) == deaf.at {
+		c.once(context.Background(), op, m)
+		<-make(chan bool)
+	}
+	return c.once(ctx, op, m)
+}
+
+func (c caller) once(ctx context.Context, op string, m message) (got message, err error) {
 	b, _ := json.Marshal(m)
 	r, err := http.NewRequestWithContext(ctx, "POST", c.site+"/"+op, bytes.NewReader(b))
 	if err != nil {
@@ -650,6 +682,38 @@ func TestEachRequestFailsOnce(t *testing.T) {
 
 // One kind of request goes wrong from some moment on, and does not get better before the
 // keeper holds or ends.
+// The code of a card or a vault never comes back from a request, and does not look at the
+// time. The keeper gives up waiting, and does not know what was done.
+func TestCodeThatNeverComesBack(t *testing.T) {
+	for _, at := range []string{"find:1", "store:1", "read:1", "remove:1", "read:2", "list:1", "make:1", "find:2", "store:2", "read:3", "try:1"} {
+		beside(t, at, func(t *testing.T) {
+			w := newWorld(t)
+			r := w.keep(change(), obey, "KEEPER_DEAF="+at)
+			w.sound(at, r)
+			held := slices.ContainsFunc(r.says, func(s talk.Say) bool { return s.Holds && s.Why == talk.VaultAway })
+			switch at {
+			case "find:2", "store:2", "read:3": // it has the only copy
+				if !held || r.end == nil || r.end.End != laid.StillWorks {
+					t.Errorf("held %v, and it ended with %+v", held, r.end)
+				}
+			case "make:1":
+				if want, _ := laid.StoppedAt(3); r.end == nil || r.end.End != want || w.makes != 1 {
+					t.Errorf("%d keys, and it ended with %+v", w.makes, r.end)
+				}
+			case "try:1": // the second try is right
+				if r.end == nil || r.end.End != laid.StillWorks {
+					t.Errorf("it ended with %+v", r.end)
+				}
+			default:
+				if last := r.says[len(r.says)-2]; w.makes > 0 || r.end == nil || r.end.Why != talk.ServiceAway && last.Why != talk.VaultAway {
+					t.Errorf("%d keys, and it ended with %+v after %+v", w.makes, r.end, last)
+				}
+			}
+			w.settle(at, r)
+		})
+	}
+}
+
 func TestARequestKeepsFailing(t *testing.T) {
 	t.Parallel()
 	for _, f := range []fault{refuses, many, broken, lost, panics, empty} {
@@ -1534,10 +1598,11 @@ func TestItDoesNotStart(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	for what, set := range map[string]func(*exec.Cmd){
-		"an argument":      func(c *exec.Cmd) { c.Args = append(c.Args, oldKey) },
-		"a memory dump":    func(c *exec.Cmd) { c.Env = append(c.Env, "GOTRACEBACK=crash") },
-		"nothing to do":    func(*exec.Cmd) {},
-		"a stop as first ": func(c *exec.Cmd) { c.Stdin = strings.NewReader(`{"do":"stop"}`) },
+		"an argument":           func(c *exec.Cmd) { c.Args = append(c.Args, oldKey) },
+		"a memory dump":         func(c *exec.Cmd) { c.Env = append(c.Env, "GOTRACEBACK=crash") },
+		"a library that prints": func(c *exec.Cmd) { c.Env = append(c.Env, "EXTISM_ENABLE_WASI_OUTPUT=1") },
+		"nothing to do":         func(*exec.Cmd) {},
+		"a stop as first ":      func(c *exec.Cmd) { c.Stdin = strings.NewReader(`{"do":"stop"}`) },
 	} {
 		c := exec.Command(os.Args[0])
 		c.Env = []string{"KEEPER_SITE=" + w.site, "KEEPER_ROOT=" + w.root}
@@ -1673,53 +1738,122 @@ func TestPublic(t *testing.T) {
 	}
 }
 
-// Nothing starts the keeper yet, and the app may only ever take in how to talk with it. And
-// the keeper itself has nothing with which it could write a file, start a program or print.
+// The app starts the keeper as a program, and may only take in how to talk with it. The
+// library of a vault is only in the keeper.
 func TestApart(t *testing.T) {
-	const own = `"github.com/leonx03/workmate/internal/keeper"`
+	const own, library = `"github.com/leonx03/workmate/internal/keeper"`, `"github.com/1password/`
 	root := filepath.Join("..", "..")
 	looked := 0
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	each := func(from string, do func(path string, text []byte)) {
+		t.Helper()
+		err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && path != from && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			looked++
+			b, err := os.ReadFile(path)
+			do(path, b)
 			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
-			return filepath.SkipDir
-		}
-		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		looked++
-		b, err := os.ReadFile(path)
+	}
+	each(root, func(path string, b []byte) {
 		if bytes.Contains(b, []byte(own)) && filepath.Base(filepath.Dir(path)) != "workmate-keeper" {
 			t.Errorf("%s takes in the keeper", path)
 		}
-		return err
+		if bytes.Contains(b, []byte(library)) && filepath.ToSlash(path) != "../../internal/keeper/onepassword.go" {
+			t.Errorf("%s takes in the library of a vault", path)
+		}
 	})
-	if err != nil || looked < 50 {
-		t.Fatalf("%d files, %v", looked, err)
+	if looked < 50 {
+		t.Fatalf("only %d files", looked)
 	}
-	may := []string{"os.Args", "os.DevNull", "os.Exit", "os.Getenv", "os.Interrupt", "os.O_WRONLY", "os.OpenFile", "os.Stderr", "os.Stdin", "os.Stdout"}
-	for _, pattern := range []string{"*.go", "talk/*.go", "../../cmd/workmate-keeper/*.go"} {
-		files, _ := filepath.Glob(pattern)
-		if len(files) == 0 {
-			t.Errorf("no files %s", pattern)
+	looked = 0
+	for _, folder := range []string{".", "../../cmd/workmate-keeper"} { // with all folders in it
+		each(folder, func(path string, b []byte) {
+			for _, bad := range unfit(filepath.ToSlash(path), string(b)) {
+				t.Errorf("%s has %s", path, bad)
+			}
+		})
+	}
+	if files, _ := filepath.Glob("*.go"); looked < len(files)-1 { // two of these are tests, and there are two more folders
+		t.Errorf("only %d files of the keeper", looked)
+	}
+}
+
+// What each file of the keeper may use of these packages. It has nothing with which it could
+// write a file, start a program or print, and only reach.go can make a connection.
+var may = map[string]string{
+	"os":   "Args DevNull Exit Getenv Interrupt O_WRONLY OpenFile Stderr Stdin Stdout",
+	"http": "Client Header Request Response RoundTripper NewRequestWithContext NoBody",
+	"net":  "Error",
+	"log":  "SetOutput",
+}
+
+var (
+	imported = regexp.MustCompile("(?m)^(?:import)?[ \t]*([\\w.]*)[ \t]*[\"`]([\\w./-]+)[\"`][ \t]*(?://.*)?$")
+	used     = regexp.MustCompile(`(\S?)\b(os|http|net|log)\.([A-Z]\w*)(\{?)`)
+	ofMethod = regexp.MustCompile(`^(Method|Status)[A-Z]`)
+	outside  = []string{"net/http/httputil", "net/http/httptest", "net/rpc", "net/smtp", "net/textproto", "crypto/tls", "os/exec", "plugin", "syscall", "unsafe"}
+)
+
+// unfit says what a file has that it may not have.
+func unfit(file, text string) (bad []string) {
+	reaches := file == "reach.go"
+	for _, m := range imported.FindAllStringSubmatch(text, -1) {
+		name, path := m[1], m[2]
+		if _, watched := may[path[strings.LastIndex(path, "/")+1:]]; name != "" && watched {
+			bad = append(bad, "another name for "+path)
 		}
-		for _, file := range files {
-			b, _ := os.ReadFile(file)
-			if strings.HasSuffix(file, "_test.go") {
-				continue
-			}
-			for _, name := range regexp.MustCompile(`\bos\.[A-Z]\w*`).FindAllString(string(b), -1) {
-				if !slices.Contains(may, name) {
-					t.Errorf("%s uses %s", file, name)
-				}
-			}
-			for _, bad := range []string{`"os/exec"`, "fmt.Print", "fmt.Fprint", "log.Print", "println("} {
-				if bytes.Contains(b, []byte(bad)) {
-					t.Errorf("%s uses %s", file, bad)
-				}
+		if slices.Contains(outside, path) && !reaches && !(path == "syscall" && file == "keeper.go") {
+			bad = append(bad, path)
+		}
+	}
+	for _, m := range used.FindAllStringSubmatch(text, -1) {
+		before, pack, name, open := m[1], m[2], m[3], m[4]
+		ok := slices.Contains(strings.Fields(may[pack]), name) || pack == "http" && ofMethod.MatchString(name)
+		if pack == "http" && name == "Client" { // one that somebody else made
+			ok = before == "*" && open == ""
+		}
+		if !ok && !(reaches && (pack == "http" || pack == "net")) {
+			bad = append(bad, pack+"."+name)
+		}
+	}
+	for _, no := range []string{"fmt.Print", "fmt.Fprint", "println(", "print("} {
+		if strings.Contains(text, no) {
+			bad = append(bad, no)
+		}
+	}
+	return bad
+}
+
+// The look of TestApart finds what it has to find.
+func TestUnfit(t *testing.T) {
+	for _, text := range []string{
+		"c := http.Client{}", "c := &http.Client{Timeout: limit}", "var c http.Client", "c := new(http.Client)", "http.DefaultClient.Do(r)", "t := http.DefaultTransport", "http.Get(site)", "http.Post(site)", "&http.Transport{}", "http.ListenAndServe()",
+		"net.Dial(a, b)", "net.Dialer{}", "(&net.Dialer{}).DialContext", "net.Listen(a)", "net.LookupHost(a)", "import \"crypto/tls\"", "import (\n\t\"crypto/tls\"\n)", "import web \"net/http\"", "import (\n\t. \"net\"\n)", "import `os/exec`",
+		"os.WriteFile(a)", "os.Create(a)", "log.Print(a)", "fmt.Println(a)", "fmt.Fprint(w)", "import \"syscall\"",
+	} {
+		for _, file := range []string{"steps.go", "cards/some.go", "cards/reach.go", "../../cmd/workmate-keeper/main.go"} {
+			if len(unfit(file, text)) == 0 {
+				t.Errorf("%s may have %s", file, text)
 			}
 		}
+	}
+	for _, text := range []string{"func Open(c *http.Client) Service", "http.NewRequestWithContext(ctx, http.MethodGet, site, nil)", "http.StatusOK", "import (\n\t\"net/http\"\n)", "var e net.Error"} {
+		if bad := unfit("cards/some.go", text); len(bad) > 0 {
+			t.Errorf("%s: %q", text, bad)
+		}
+	}
+	if bad := unfit("reach.go", "import \"crypto/tls\"\nhttp.Client{Transport: &http.Transport{}}; net.Dialer{}"); len(bad) > 0 {
+		t.Errorf("reach.go may not have %q", bad)
 	}
 }

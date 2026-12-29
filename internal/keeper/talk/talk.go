@@ -84,10 +84,12 @@ type Task struct {
 	Yes  *Key  `json:"yes,omitempty"`  // Revoke: the old key, exactly as the person saw it who said yes
 }
 
-// A Vault is a password manager and the sign-in to it.
+// A Vault is a password manager and the sign-in to it. That may reach the vaults that are
+// named here and no other.
 type Vault struct {
 	Kind  string `json:"kind"`
-	Name  string `json:"name,omitempty"`
+	Name  string `json:"name,omitempty"`  // where the new keys go
+	Reads string `json:"reads,omitempty"` // a second one, if there is one: from there keys are only read
 	Token Secret `json:"token"`
 }
 
@@ -159,6 +161,8 @@ const (
 	NoManager      Reason = "the key that may make keys is needed"
 	VaultAway      Reason = "the vault cannot be reached"
 	VaultRefuses   Reason = "the vault refuses"
+	VaultUnknown   Reason = "the sign-in does not reach the vault that was named"
+	VaultTooWide   Reason = "the sign-in reaches another vault than was named"
 	NotInVault     Reason = "the new key is not in the vault"
 	Dropped        Reason = "a person threw the new key away"
 	Stopped        Reason = "it was stopped"

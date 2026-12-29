@@ -796,6 +796,11 @@ func (a *App) farRun(ctx context.Context, x *far) (string, error) {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return "", errors.New("there is no folder " + dir + " on that computer")
 	}
+	leave, err := a.vaults.enter(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer leave()
 	return carry(ctx, x.Do, x.Command, dir)
 }
 

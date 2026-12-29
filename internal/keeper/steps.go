@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"regexp"
@@ -96,17 +97,17 @@ func (k *keeper) tryVaultOnce() error {
 	if err := k.removeTrial(); err != nil {
 		return err
 	}
-	madeUp := talk.NewSecret("made-up value " + newName())
-	return k.inVault(func(ctx context.Context) error {
-		item, err := k.vault.Store(ctx, k.trial(), madeUp)
+	trial, madeUp := k.trial(), talk.NewSecret("made-up value "+newName())
+	return k.inVault(func(ctx context.Context, v Vault) error {
+		item, err := v.Store(ctx, trial, madeUp)
 		if err != nil {
 			return err
 		}
-		back, err := k.vault.Read(ctx, item)
+		back, err := v.Read(ctx, item)
 		if err != nil {
 			return err
 		}
-		if err := k.vault.Remove(ctx, item); err != nil {
+		if err := v.Remove(ctx, item); err != nil {
 			return err
 		}
 		if !back.Is(madeUp) {
@@ -119,9 +120,8 @@ func (k *keeper) tryVaultOnce() error {
 func (k *keeper) trial() string { return k.note.Name + "-try" }
 
 func (k *keeper) removeTrial() error {
-	return k.inVault(func(ctx context.Context) error {
-		return k.each(ctx, k.trial(), k.vault.Remove)
-	})
+	trial := k.trial()
+	return k.inVault(func(ctx context.Context, v Vault) error { return each(ctx, v, trial, v.Remove) })
 }
 
 // clearTrial tries to leave no made-up value behind, and remembers if one may be there.
@@ -135,31 +135,38 @@ func (k *keeper) openVault() error {
 	if k.vault != nil {
 		return nil
 	}
-	v := k.task.Vault
-	return safely(func(ctx context.Context) error {
-		opened, err := vaults[v.Kind](ctx, v.Name, v.Token)
-		if err == nil {
-			k.vault = opened
-		}
-		return err
-	})
+	opened, err := get(k.open)
+	if err == nil {
+		k.vault = opened
+	}
+	return err
 }
 
 // inVault does something in the vault, and gives any error as one of the vault.
-func (k *keeper) inVault(do func(context.Context) error) error {
-	if err := k.openVault(); err != nil {
-		return err
-	}
-	return safely(do)
+func (k *keeper) inVault(do func(context.Context, Vault) error) error {
+	_, err := fromVault(k, func(ctx context.Context, v Vault) (none, error) { return none{}, do(ctx, v) })
+	return err
 }
 
-// each does something with every item of one name.
-func (k *keeper) each(ctx context.Context, name string, do func(context.Context, string) error) error {
-	items, err := k.vault.Find(ctx, name)
+func fromVault[T any](k *keeper, do func(context.Context, Vault) (T, error)) (T, error) {
+	if err := k.openVault(); err != nil {
+		var nothing T
+		return nothing, err
+	}
+	v := k.vault
+	return get(func(ctx context.Context) (T, error) { return do(ctx, v) })
+}
+
+// each does something with every item of one name, as long as somebody waits for it.
+func each(ctx context.Context, v Vault, name string, do func(context.Context, string) error) error {
+	items, err := v.Find(ctx, name)
 	if err != nil {
 		return err
 	}
 	for _, item := range items {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err := do(ctx, item); err != nil {
 			return err
 		}
@@ -172,11 +179,12 @@ func (k *keeper) from(s talk.Source) (key talk.Secret, err error) {
 	if !s.Typed.IsZero() {
 		return s.Typed, nil
 	}
-	err = k.inVault(func(ctx context.Context) (err error) {
-		if key, err = k.vault.Read(ctx, s.Item); err == nil && key.IsZero() {
+	key, err = fromVault(k, func(ctx context.Context, v Vault) (talk.Secret, error) {
+		key, err := v.Read(ctx, s.Item)
+		if err == nil && key.IsZero() {
 			err = ErrRefuses
 		}
-		return err
+		return key, err
 	})
 	k.hide(key)
 	return key, err
@@ -250,11 +258,8 @@ func matching(keys []talk.Key, which string) []talk.Key {
 // list that cannot be right is an error: later steps believe that a key is gone if it is not
 // in here.
 func (k *keeper) list() error {
-	var keys []talk.Key
-	err := safely(func(ctx context.Context) (err error) {
-		keys, err = k.service.List(ctx, k.manager)
-		return err
-	})
+	manager := k.manager
+	keys, err := get(func(ctx context.Context) ([]talk.Key, error) { return k.service.List(ctx, manager) })
 	if err != nil {
 		return err
 	}
@@ -283,12 +288,16 @@ func (k *keeper) makeNew() talk.Reason {
 		if why := k.about(3); why != "" {
 			return why
 		}
-		var number string
-		var value talk.Secret
-		err := safely(func(ctx context.Context) (err error) {
-			number, value, err = k.service.Make(ctx, k.manager, k.note.Name, k.note.Old)
-			return err
+		type key struct {
+			number string
+			value  talk.Secret
+		}
+		manager, name, old := k.manager, k.note.Name, k.note.Old
+		got, err := get(func(ctx context.Context) (key, error) {
+			number, value, err := k.service.Make(ctx, manager, name, old)
+			return key{number, value}, err
 		})
+		number, value := got.number, got.value
 		k.hide(value)
 		k.value = value
 		k.rolled = number != "" && number == k.note.Old.Number
@@ -360,6 +369,7 @@ func (k *keeper) isMine(key talk.Key) bool {
 // without the new key only counts if an earlier one had it, or long after step 3. A number
 // that this very keeper got is revoked, also if no list has it yet.
 func (k *keeper) revokeNew() error {
+	manager := k.manager
 	_, err := k.lookForNew() // before it goes: only then can it be seen to go
 	for i := range tries + 1 {
 		if i > 1 {
@@ -375,7 +385,7 @@ func (k *keeper) revokeNew() error {
 			}
 		}
 		for number := range numbers {
-			safely(func(ctx context.Context) error { return k.service.Revoke(ctx, k.manager, number) })
+			safely(func(ctx context.Context) error { return k.service.Revoke(ctx, manager, number) })
 		}
 		if err = k.list(); err != nil {
 			continue
@@ -407,36 +417,34 @@ func (k *keeper) save() (int, talk.Reason) {
 func (k *keeper) saveOnce() (step int, err error) {
 	k.about(4) // it goes on without Go: this is the only copy
 	// An answer can have been lost, so first it looks what is there from the last time.
-	item := ""
-	err = k.inVault(func(ctx context.Context) error {
-		return k.each(ctx, k.note.Name, func(ctx context.Context, old string) error {
-			back, err := k.vault.Read(ctx, old)
+	name, value := k.note.Name, k.value
+	item, err := fromVault(k, func(ctx context.Context, v Vault) (item string, err error) {
+		err = each(ctx, v, name, func(ctx context.Context, old string) error {
+			back, err := v.Read(ctx, old)
 			if err != nil {
 				return err
 			}
-			if item == "" && back.Is(k.value) {
+			if item == "" && back.Is(value) {
 				item = old
 				return nil
 			}
-			return k.vault.Archive(ctx, old)
+			return v.Archive(ctx, old)
 		})
+		return item, err
 	})
 	if err != nil {
 		return 4, err
 	}
 	if item == "" {
-		err = k.inVault(func(ctx context.Context) (err error) {
-			item, err = k.vault.Store(ctx, k.note.Name, k.value)
-			return err
-		})
+		item, err = fromVault(k, func(ctx context.Context, v Vault) (string, error) { return v.Store(ctx, name, value) })
 		if err != nil {
 			return 4, err
 		}
 	}
 	k.step(5)
-	err = k.inVault(func(ctx context.Context) error {
-		back, err := k.vault.Read(ctx, item)
-		if err == nil && !back.Is(k.value) {
+	err = k.inVault(func(ctx context.Context, v Vault) error {
+		back, err := v.Read(ctx, item)
+		if err == nil && !back.Is(value) {
 			err = errDiffers
 		}
 		return err
@@ -490,12 +498,13 @@ func (k *keeper) undo(step int) {
 
 // archive puts away the items of this task, all but one.
 func (k *keeper) archive(keep string) error {
-	return k.inVault(func(ctx context.Context) error {
-		return k.each(ctx, k.note.Name, func(ctx context.Context, item string) error {
+	name := k.note.Name
+	return k.inVault(func(ctx context.Context, v Vault) error {
+		return each(ctx, v, name, func(ctx context.Context, item string) error {
 			if item == keep {
 				return nil
 			}
-			return k.vault.Archive(ctx, item)
+			return v.Archive(ctx, item)
 		})
 	})
 }
@@ -554,15 +563,25 @@ func (k *keeper) mend() (laid.End, talk.Reason) {
 
 // findSaved gets the new key back from the vault, if it is there.
 func (k *keeper) findSaved() error {
-	err := k.inVault(func(ctx context.Context) error {
-		return k.each(ctx, k.note.Name, func(ctx context.Context, item string) error {
-			value, err := k.vault.Read(ctx, item)
-			if err == nil && k.item == "" && !value.IsZero() {
-				k.value, k.item = value, item
+	type saved struct {
+		value talk.Secret
+		item  string
+	}
+	name, before := k.note.Name, saved{k.value, k.item}
+	got, err := fromVault(k, func(ctx context.Context, v Vault) (saved, error) {
+		found := before
+		err := each(ctx, v, name, func(ctx context.Context, item string) error {
+			value, err := v.Read(ctx, item)
+			if err == nil && found.item == "" && !value.IsZero() {
+				found = saved{value, item}
 			}
 			return err
 		})
+		return found, err
 	})
+	if got.item != "" {
+		k.value, k.item = got.value, got.item
+	}
 	k.hide(k.value)
 	return err
 }
@@ -686,19 +705,51 @@ var (
 	errStays   = errors.New("it is still there")
 	errBehind  = errors.New("nobody saw it yet, so nobody knows that it is gone")
 	errPanic   = errors.New("a card or a vault failed")
+	errSlow    = fmt.Errorf("%w: there was no answer in time, so nobody knows what was done", ErrAway)
 )
+
+type none struct{}
 
 // safely does one thing at a service or a vault. If their code fails, that is an error as
 // any other: the keeper may have the only copy of a key.
-func safely(do func(context.Context) error) (err error) {
+func safely(do func(context.Context) error) error {
+	_, err := get(func(ctx context.Context) (none, error) { return none{}, do(ctx) })
+	return err
+}
+
+// get is safely for something that gives an answer. It waits no longer than the limit, also
+// if their code does not look at its context. That code can then still go on, so do may only
+// use what does not change meanwhile, and gives all that it finds as its answer: one that
+// comes too late is thrown away.
+func get[T any](do func(context.Context) (T, error)) (T, error) {
+	type answer struct {
+		got T
+		err error
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	defer func() {
-		if recover() != nil {
-			err = errPanic
-		}
+	c := make(chan answer, 1)
+	go func() {
+		a := answer{err: errPanic}
+		defer func() {
+			recover()
+			c <- a
+		}()
+		got, err := do(ctx)
+		a = answer{got, err}
 	}()
-	return do(ctx)
+	select {
+	case a := <-c:
+		return a.got, a.err
+	case <-ctx.Done():
+	}
+	select {
+	case a := <-c: // just in time
+		return a.got, a.err
+	default:
+		var nothing T
+		return nothing, errSlow
+	}
 }
 
 func away(err error) bool {
@@ -722,7 +773,12 @@ func serviceReason(err error) talk.Reason {
 }
 
 func vaultReason(err error) talk.Reason {
-	if !errors.Is(err, ErrRefuses) && away(err) {
+	switch {
+	case errors.Is(err, errUnknown):
+		return talk.VaultUnknown
+	case errors.Is(err, errTooWide):
+		return talk.VaultTooWide
+	case !errors.Is(err, ErrRefuses) && away(err):
 		return talk.VaultAway
 	}
 	return talk.VaultRefuses
