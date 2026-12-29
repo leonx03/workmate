@@ -498,7 +498,24 @@ func TestAMoveThatStoppedInTheNotes(t *testing.T) {
 // Nothing new begins there, whoever asks, and all else goes on.
 func TestNothingBeginsInAHeldFolder(t *testing.T) {
 	m := newMoving(t)
+	m.hello.Gets = true
+	cmds, _ := m.connect("pc", "key", m.hello)
+	go func() { // it makes each folder that it is asked for
+		for {
+			l, err := cmds.ReadString('\n')
+			if err != nil {
+				return
+			}
+			var c wire.Command
+			if v, ok := strings.CutPrefix(l, "data: "); ok && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.Make {
+				m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID})
+			}
+		}
+	}()
 	file := m.srv.files.all()[0]
+	arrives := func(folder string) any {
+		return map[string]any{"id": store.NewID(), "computer": m.pc, "folder": folder, "account": "c", "model": "big", "place": wire.Direct, "text": "go", "get": wire.Get{Repo: "me/site"}}
+	}
 	start := func(folder string) any {
 		return map[string]string{"computer": m.pc, "folder": folder, "account": "c", "model": "big", "place": wire.Direct, "text": "go"}
 	}
@@ -521,6 +538,12 @@ func TestNothingBeginsInAHeldFolder(t *testing.T) {
 			{"a shared file", "POST", "/api/files?computer=" + m.pc + "&folder=" + shop + "&name=x.txt", "text"},
 			{"deleting a file", "DELETE", "/api/files/" + file.ID, nil},
 			{"a folder", "POST", "/api/folders/new", map[string]string{"computer": m.pc, "folder": shop, "name": "x"}},
+			{"a folder at the new place", "POST", "/api/folders/new", map[string]string{"computer": m.pc, "folder": "/w", "name": "store"}},
+			{"the same in other capitals", "POST", "/api/folders/new", map[string]string{"computer": m.pc, "folder": "/w/", "name": "Store"}},
+			{"a session there in other capitals", "POST", "/api/sessions", start("/w/STORE")},
+			{"a start from GitHub", "POST", "/api/arrivals", arrives(shop + "/site")},
+			{"one at the new place", "POST", "/api/arrivals", arrives(shopNow)},
+			{"one there in other capitals", "POST", "/api/arrivals", arrives("/w/Store")},
 			{"a narrowing", "POST", "/api/folders", map[string]string{"computer": m.pc, "folder": shop, "what": wire.Local, "to": wire.Yes}},
 			{"a choice of models", "POST", "/api/folders/models", map[string]any{"computer": m.pc, "folder": shop, "picks": map[string][]string{"c": {"big"}}}},
 		}
@@ -548,13 +571,17 @@ func TestNothingBeginsInAHeldFolder(t *testing.T) {
 	if _, err := m.srv.superviseStart(m.session(m.coordinator), l, wire.SupervisorAsk{Text: "more"}); !errors.Is(err, errMoving) {
 		t.Error("a coordinator started a session", err)
 	}
-	if m.all() != before {
+	if m.all() != before || len(m.srv.arrivals.list()) > 0 {
 		t.Error("something changed")
+	}
+	if err := errors.Join(m.srv.moves.at(m.pc, "/w/stores"), m.srv.moves.at(m.pc, "/w"), m.srv.moves.at(m.old, shopNow)); err != nil {
+		t.Error("too much is held", err)
 	}
 	// Beside it all goes on, and a computer that only has the same path is another one.
 	for _, x := range []try{
 		{"a session beside it", "POST", "/api/sessions", start("/w/shopping")},
 		{"a session around it", "POST", "/api/sessions", start("/w")},
+		{"a folder beside it", "POST", "/api/folders/new", map[string]string{"computer": m.pc, "folder": "/w", "name": "stores"}},
 		{"a message beside it", "POST", "/api/sessions/" + m.beside + "/messages", map[string]string{"text": "more"}},
 		{"a note beside it", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.MemoryNote, Folder: "w/shopping", Name: "x", About: "y", Text: "z"}}},
 	} {
@@ -1006,5 +1033,141 @@ func TestARemovedComputerHoldsNothing(t *testing.T) {
 	}
 	if _, err := m.srv.store.Session(m.in); errors.Is(err, store.ErrUnknown) {
 		t.Error("its sessions are gone")
+	}
+}
+
+// The computer goes away for good while its folder is held. Nobody knows whether the folder
+// got there, so all that the server has stays under the old name.
+func TestARemovedComputerLeavesTheNames(t *testing.T) {
+	m := newMoving(t)
+	before := m.all()
+	m.hold(id1, shop, shopNow)
+	m.restart()
+	// The pages can say whose it is, also while that computer is off.
+	st := m.srv.state()
+	if len(st.Moves) != 1 || !st.Moves[0].Held || st.Moves[0].Computer != m.pc || !slices.ContainsFunc(st.Devices, func(d wire.Device) bool { return d.ID == m.pc && d.Name == "pc" }) {
+		t.Fatalf("%+v, %+v", st.Moves, st.Devices)
+	}
+	if err := m.srv.Remove(m.pc); err != nil {
+		t.Fatal(err)
+	}
+	var now, was map[string]any
+	json.Unmarshal([]byte(m.all()), &now)
+	json.Unmarshal([]byte(before), &was)
+	noPC := func(rows any) (out []any) { // the linked folders of a computer go with it
+		for _, x := range rows.([]any) {
+			if !strings.HasPrefix(x.(string), m.pc+"[") {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	now["rows"], was["rows"] = noPC(now["rows"]), noPC(was["rows"])
+	if !reflect.DeepEqual(now, was) {
+		t.Errorf("%v\nwant\n%v", now, was)
+	}
+	m.write(200, wire.Note{Kind: wire.Instructions, Folder: "w/shop", Text: "from another computer"})
+
+	// A word that was on its way while the computer was removed holds nothing.
+	var no refusal
+	if _, err := m.srv.moveWord(caller{id: m.pc, name: "pc", isComputer: true}, wire.MoveAsk{Do: wire.MoveHold, ID: id2, From: shop, To: shopNow}); !errors.As(err, &no) || no.code != 403 || len(m.srv.state().Moves) > 0 {
+		t.Error(err)
+	}
+}
+
+// The folder is at its new place, and the server could not finish. Whose app never comes
+// back is no reason to wait: it is finished when that computer is removed.
+func TestARemovedComputerEndsWhatWasGoing(t *testing.T) {
+	for _, at := range steps[:len(steps)-1] {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			m := newMoving(t)
+			m.hold(id1, shop, shopNow)
+			m.srv.moves.step = func(step string) error {
+				if step == at {
+					return errors.New("the disk is full")
+				}
+				return nil
+			}
+			if code, _, _ := m.says("pc", "key", done(id1, shopNow)); code != 500 {
+				t.Fatal(code)
+			}
+			if st := m.srv.state(); len(st.Moves) != 1 || !st.Moves[0].Held || st.Moves[0].Computer != m.pc {
+				t.Errorf("%+v", st.Moves)
+			}
+			m.srv.moves.step = nil
+			if err := m.srv.Remove(m.pc); err != nil {
+				t.Fatal(err)
+			}
+			if st := m.srv.state(); len(st.Moves) != 1 || st.Moves[0].Held || m.srv.moves.named("w/shop") != nil {
+				t.Errorf("it is still held: %+v", st.Moves)
+			}
+			if x := m.session(m.in); x.Folder != shopNow || x.Dir != shopNow+"/.workmate/c" {
+				t.Errorf("%+v", x)
+			}
+			for _, x := range m.srv.notes.now() {
+				if isIn("w/shop", x.Folder) {
+					t.Errorf("%+v", x)
+				}
+			}
+			for _, x := range m.srv.files.all() {
+				if isIn("w/shop", x.Folder) {
+					t.Errorf("%+v", x)
+				}
+			}
+		})
+	}
+}
+
+// A session on another computer runs something on this one. Where that reaches nobody
+// knows, so it is in the way of each folder there, and none begins while one is held.
+func TestACommandFromAnotherComputer(t *testing.T) {
+	m := newMoving(t)
+	m.hello.Far = true
+	m.link()
+	m.connect("old", "ko", wire.Hello{Live: []string{m.elsewhere}, Far: true, Folders: []string{"/w"}, Rights: []wire.Folder{{Path: "/w", Direct: true}}})
+	if _, err := m.srv.store.Append(m.elsewhere, wire.Event{Kind: wire.User, ID: "m", Text: "more", Account: "c"}, wire.Event{Kind: wire.Got, ID: "user:m", OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	far := func(do, to string) (code int, id, text string) {
+		t.Helper()
+		resp := m.request(t.Context(), "old", "ko", "POST", "/api/app/far", wire.Far{Session: m.elsewhere, To: to, Do: do, Path: "/w/shopping", Command: "make"})
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		var out struct{ ID string }
+		json.Unmarshal(b, &out)
+		return resp.StatusCode, out.ID, strings.TrimSpace(string(b))
+	}
+	code, id, text := far(wire.FarRun, "pc")
+	if code != 200 {
+		t.Fatal(code, text)
+	}
+	want := []wire.InWay{{What: wire.WayFar, ID: m.elsewhere}}
+	if x := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: shopNow}); !reflect.DeepEqual(x.InWay, want) {
+		t.Errorf("a look: %+v", x.InWay)
+	}
+	if x := m.hold(id1, shop, shopNow); !reflect.DeepEqual(x.InWay, want) || x.Held {
+		t.Errorf("%+v", x)
+	}
+	if got := m.do("pc", "key", "POST", "/api/app/far/"+id+"/step", wire.FarStep{Do: "done", Text: "made", OK: true}); got != 204 {
+		t.Fatal(got)
+	}
+	if x := m.hold(id1, shop, shopNow); !x.Held {
+		t.Fatalf("%+v", x)
+	}
+	for _, do := range []string{wire.FarRun, wire.FarStart, wire.FarGet, wire.FarLook} {
+		if code, _, text := far(do, "pc"); code != 409 || text != errMovingThere.why {
+			t.Errorf("%s: %d %s", do, code, text)
+		}
+	}
+	if len(m.srv.farsOn(m.pc)) > 0 {
+		t.Error("one waits there")
+	}
+	if code, _, text := far(wire.FarRun, "old"); code != 200 {
+		t.Errorf("on a computer that holds nothing: %d %s", code, text)
+	}
+	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: id1})
+	if code, _, text := far(wire.FarRun, "pc"); code != 200 {
+		t.Errorf("after it: %d %s", code, text)
 	}
 }

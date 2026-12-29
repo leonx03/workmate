@@ -30,6 +30,13 @@ type noteBook struct {
 	may  func(folder string) error // says why nothing changes in a folder now; nil if there is nobody to ask
 }
 
+// goneAlong is the line of a note that went along with its folder: what stands under the old
+// name. It is not a note at the top, so an earlier server, which would take it for one that
+// was removed, skips it and still has the note under both names.
+type goneAlong struct {
+	Went *wire.Note `json:"went,omitempty"`
+}
+
 func openNotes(path string) (*noteBook, error) {
 	b := &noteBook{path: path}
 	data, err := os.ReadFile(path)
@@ -41,12 +48,29 @@ func openNotes(path string) (*noteBook, error) {
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
-		var n wire.Note
-		if json.Unmarshal(sc.Bytes(), &n) == nil && n.N > 0 {
-			b.all = append(b.all, n)
+		var x struct {
+			wire.Note
+			goneAlong
+		}
+		if json.Unmarshal(sc.Bytes(), &x) != nil {
+			continue
+		}
+		if x.Went != nil {
+			x.Note = *x.Went
+		}
+		if x.N > 0 {
+			b.all = append(b.all, x.Note)
 		}
 	}
 	return b, sc.Err()
+}
+
+// newest is the highest number of a version, or 0. The caller holds the lock.
+func (b *noteBook) newest() (n int64) {
+	for _, x := range b.all {
+		n = max(n, x.N)
+	}
+	return n
 }
 
 // now lists the notes as they are, in the order in which they were first made.
@@ -92,18 +116,20 @@ func (b *noteBook) last(n int) []wire.Note {
 // unless there is nothing newer than a version. An app that does not know what went along
 // with a folder would remove its file for it. It gets no trace of those, and then it takes
 // its file for the last one that is left.
-func (b *noteBook) since(known string, moved bool) wire.AllNotes {
+//
+// Went is how many of those an app has that does know them, or nothing if it did not say.
+// After an earlier server, which skips them, it can have the last number without them.
+func (b *noteBook) since(known string, moved bool, went string) wire.AllNotes {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := wire.AllNotes{Notes: []wire.Note{}}
-	if len(b.all) > 0 {
-		out.N = b.all[len(b.all)-1].N
+	out := wire.AllNotes{N: b.newest(), Notes: []wire.Note{}}
+	list := b.lastOfEach()
+	left := slices.DeleteFunc(slices.Clone(list), func(n wire.Note) bool { return n.Moved != "" })
+	if !moved {
+		list = left
 	}
-	if known != fmt.Sprint(out.N) {
-		out.Notes, out.New = b.lastOfEach(), true
-		if !moved {
-			out.Notes = slices.DeleteFunc(out.Notes, func(n wire.Note) bool { return n.Moved != "" })
-		}
+	if known != fmt.Sprint(out.N) || moved && went != "" && went != fmt.Sprint(len(list)-len(left)) {
+		out.Notes, out.New = list, true
 	}
 	return out
 }
@@ -132,15 +158,23 @@ func (b *noteBook) add(c wire.NoteChange) error {
 }
 
 // keep numbers versions and writes them down, all or none. The caller holds the lock.
+//
+// What says that a note went along comes right behind its version under the new name, and has
+// the lower number of the two. An earlier server goes on from the last number that it sees,
+// so it gives none of these away again.
 func (b *noteBook) keep(list []wire.Note) error {
-	last, lines := int64(0), []byte{}
-	if len(b.all) > 0 {
-		last = b.all[len(b.all)-1].N
+	last, lines := b.newest(), []byte{}
+	for i := range list {
+		if list[i].N = last + int64(i) + 1; list[i].Moved != "" {
+			list[i].N, list[i-1].N = list[i-1].N, list[i].N
+		}
 	}
 	for i := range list {
-		last++
-		list[i].N = last
-		line, err := json.Marshal(list[i])
+		var row any = list[i]
+		if list[i].Moved != "" {
+			row = goneAlong{&list[i]}
+		}
+		line, err := json.Marshal(row)
 		if err != nil {
 			return err
 		}
@@ -197,10 +231,11 @@ func (b *noteBook) move(from, to, by string, at int64) error {
 			continue
 		}
 		old := n
-		if n.Folder = to + rest; notes.Find(now, n).N == 0 { // else it is there with the same text
-			list = append(list, n)
+		n.Folder = to + rest
+		if there := notes.Find(now, n); there.N != 0 { // with the same text
+			n = there
 		}
-		list = append(list, wire.Note{Kind: old.Kind, Folder: old.Folder, Name: old.Name, Gone: true, Moved: n.Folder, At: at, By: by})
+		list = append(list, n, wire.Note{Kind: old.Kind, Folder: old.Folder, Name: old.Name, Gone: true, Moved: n.Folder, At: at, By: by})
 	}
 	if len(list) == 0 {
 		return nil
@@ -218,7 +253,7 @@ func (s *Server) readNotes(w http.ResponseWriter, r *http.Request, _ caller) {
 // not know the version it names.
 func (s *Server) appNotes(w http.ResponseWriter, r *http.Request, _ caller) {
 	if q := r.URL.Query(); q.Has("since") {
-		reply(w, s.notes.since(q.Get("since"), q.Get("moved") != ""))
+		reply(w, s.notes.since(q.Get("since"), q.Get("moved") != "", q.Get("went")))
 		return
 	}
 	reply(w, notes.For(s.notes.now(), r.URL.Query().Get("folder")))

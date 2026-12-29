@@ -49,7 +49,10 @@ type move struct {
 	Left    []string `json:"left,omitzero"`
 }
 
-var errMoving = refusal{http.StatusConflict, "This folder gets another place now"}
+var (
+	errMoving      = refusal{http.StatusConflict, "This folder gets another place now"}
+	errMovingThere = refusal{http.StatusConflict, "a folder on that computer gets another place now; try it again in a moment"}
+)
 
 // askTime is how long the other computers may take to look whether they have a folder.
 var askTime = 8 * time.Second
@@ -148,13 +151,29 @@ func (m *moves) holds() []move {
 }
 
 // at says no while a folder on a computer is in one that is held, at its old or new place.
+// Nobody may take the new place, and on some systems that is the same one in other capitals.
 func (m *moves) at(computer, folder string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, x := range m.holds() {
-		if x.Computer == computer && (rights.Within(x.From, folder) || rights.Within(x.To, folder)) {
+		if x.Computer == computer && (rights.Within(x.From, folder) || x.reaches(folder)) {
 			return errMoving
 		}
+	}
+	return nil
+}
+
+func (x move) reaches(folder string) bool {
+	return rights.Within(strings.ToLower(x.To), strings.ToLower(folder))
+}
+
+// anyOn says no while a computer holds a folder. A command that comes from elsewhere can be
+// about each folder there, whatever place it names.
+func (m *moves) anyOn(computer string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.ContainsFunc(m.holds(), func(x move) bool { return x.Computer == computer }) {
+		return errMovingThere
 	}
 	return nil
 }
@@ -248,13 +267,13 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 	s.moves.turn.Lock()
 	out, err := s.moveWord(c, q)
 	s.moves.turn.Unlock()
+	if err != nil || !out.Held { // what waited can go on, also while a hold that is refused was looked at
+		s.lookLimits(c.id)
+		s.tellHeld(c.id)
+	}
 	if err != nil {
 		refuse(w, err)
 		return
-	}
-	if q.Do != wire.MoveHold { // what waited can go on
-		s.lookLimits(c.id)
-		s.tellHeld(c.id)
 	}
 	reply(w, out)
 }
@@ -262,6 +281,9 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 // moveWord does it, with the turn held.
 func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 	none := wire.Moving{}
+	if !s.devices.has(c.id) { // it was removed just now, and nobody would let go what it holds
+		return none, refusal{http.StatusForbidden, "this computer is not linked any more"}
+	}
 	x, known := s.moves.get(q.ID)
 	if known && x.Computer != c.id {
 		return none, refusal{http.StatusForbidden, "this folder is of another computer"}
@@ -454,11 +476,14 @@ func (s *Server) inWay(x move) (out []wire.InWay) {
 	}
 	s.arrivals.turn.Lock() // one that is being stored now has to be in the list
 	for _, y := range s.arrivals.list() {
-		if y.Computer == x.Computer && (rights.Within(x.From, y.Folder) || rights.Within(x.To, y.Folder)) {
+		if y.Computer == x.Computer && (rights.Within(x.From, y.Folder) || x.reaches(y.Folder)) {
 			out = append(out, wire.InWay{What: wire.WayArrival, ID: y.ID})
 		}
 	}
 	s.arrivals.turn.Unlock()
+	for _, id := range s.farsOn(x.Computer) {
+		out = append(out, wire.InWay{What: wire.WayFar, ID: id})
+	}
 	switch {
 	case !x.renames():
 	case isIn(x.Name, x.As) || isIn(x.As, x.Name): // what follows could not be told from what was there
@@ -564,11 +589,27 @@ func (s *Server) moveSessions(x move) error {
 	return nil
 }
 
-// finishMoves does at the start what a server before this one began. If that fails, the
-// folder stays held, and the app says once more that it is done.
-func (s *Server) finishMoves() {
-	for _, x := range s.moves.all {
-		if x.Going {
+// endMoves is for a computer that is removed, so that nobody waits for its app. A folder that
+// is at its new place is finished. For one that was only held nobody knows whether it got
+// there: all that the server has stays under the old name, where it was.
+func (s *Server) endMoves(computer string) {
+	s.moves.turn.Lock()
+	defer s.moves.turn.Unlock()
+	if err := s.moves.letGo(computer, ""); err != nil {
+		log.Printf("storage: %v", err)
+	}
+	s.finishMoves(computer)
+}
+
+// finishMoves does what was begun: at the start by a server before this one, or for one
+// computer. If that fails, the folder stays held, and the app says once more that it is done,
+// or the next start does it.
+func (s *Server) finishMoves(computer string) {
+	s.moves.mu.Lock()
+	all := slices.Clone(s.moves.all)
+	s.moves.mu.Unlock()
+	for _, x := range all {
+		if x.Going && (computer == "" || x.Computer == computer) {
 			if _, err := s.carry(x, nil); err != nil {
 				log.Printf("a folder that got another place waits: %v", err)
 			}

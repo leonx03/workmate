@@ -126,7 +126,13 @@ func (a *App) fetchNotes(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
-	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?moved=1&since="+f.n, nil)
+	went := 0
+	for _, n := range f.list {
+		if n.Moved != "" {
+			went++
+		}
+	}
+	r, err := a.request(ctx, http.MethodGet, fmt.Sprintf("/api/app/notes?moved=1&went=%d&since=%s", went, f.n), nil)
 	if err != nil {
 		return err
 	}
