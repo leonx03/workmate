@@ -70,6 +70,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 			return wire.SupervisorAnswer{}, errNoSupervisor
 		}
 	}
+	if wire.KeyChangesOpen() && slices.Contains([]string{wire.AskKey, wire.HintKey, wire.StopKey}, q.Do) {
+		return wire.SupervisorAnswer{}, fitsKey(q)
+	}
 	switch q.Do {
 	case "look":
 		return s.superviseLook(me, l)

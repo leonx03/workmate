@@ -279,6 +279,9 @@ func (s *Server) fleet(w http.ResponseWriter, r *http.Request, _ caller) {
 	})
 	// Only how many: a start that waits for its folder is no session yet.
 	w.Header().Set("X-Workmate-Arrivals", strconv.Itoa(len(s.arrivals.list())))
+	if n := s.keys.atWork(); n > 0 { // and never more of a key change than this
+		w.Header().Set("X-Workmate-Key-Changes", strconv.Itoa(n))
+	}
 	reply(w, out)
 }
 
