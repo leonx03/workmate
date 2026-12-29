@@ -52,7 +52,7 @@ type madeKey struct {
 	rights          map[string]any
 }
 
-// shop is Cloudflare, SendGrid and a vault in one, on this computer. It knows the few requests
+// shop is Cloudflare, SendGrid, Anthropic and a vault in one, on this computer. It knows the few requests
 // of the cards, and gives each key back in its errors, as a careless service could.
 type shop struct {
 	t    *testing.T
@@ -72,6 +72,7 @@ type shop struct {
 
 const (
 	cloudflare, sendgrid = "api.cloudflare.com", "api.sendgrid.com"
+	anthropic            = "api.anthropic.com" // only a person makes and revokes keys there
 	theVault             = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 	managers             = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
 	managerItem          = "cccccccccccccccccccccccccc"
@@ -89,7 +90,7 @@ func newShop(t *testing.T) *shop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	form := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{cloudflare, sendgrid, "vault.example"}, NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	form := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{cloudflare, sendgrid, anthropic, "vault.example"}, NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
 	s := &shop{t: t, items: map[string][2]string{}, token: "ops_" + random()}
 	if s.root, err = x509.CreateCertificate(rand.Reader, form, form, &key.PublicKey, key); err != nil {
 		t.Fatal(err)
@@ -132,6 +133,8 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.vault(w, r, key)
 	case cloudflare, sendgrid:
 		s.service(w, r, key)
+	case anthropic:
+		s.byPersons(w, r, key)
 	default:
 		s.t.Errorf("the keeper asks for %s", r.Host)
 	}
@@ -287,6 +290,22 @@ func (s *shop) service(w http.ResponseWriter, r *http.Request, key string) {
 		w.WriteHeader(204)
 	default:
 		bad(405)
+	}
+}
+
+// byPersons is a service that can only try a key.
+func (s *shop) byPersons(w http.ResponseWriter, r *http.Request, key string) {
+	bad := func(status int, kind string) {
+		answer(w, status, map[string]any{"type": "error", "error": map[string]any{"type": kind, "message": "no, " + key}})
+	}
+	switch {
+	case r.Method != "GET" || r.URL.RequestURI() != "/v1/models?limit=1" || r.Header.Get("anthropic-version") == "":
+		s.t.Errorf("a request that is not on the card: %s %s", r.Method, r.URL)
+		bad(404, "not_found_error")
+	case s.find(anthropic, func(k *madeKey) bool { return k.value == key }) == nil:
+		bad(401, "authentication_error")
+	default:
+		answer(w, 200, map[string]any{"data": []any{map[string]any{"id": "made-up", "type": "model"}}, "has_more": true})
 	}
 }
 
@@ -731,6 +750,7 @@ func TestKeyChange(t *testing.T) {
 	do(k.atPC, "GET", "/app/status", nil, nil)
 	k.nowhere(names...)
 
+	k.handmade()
 	k.holds()
 	k.stop()
 	k.nowhere(names...)
@@ -779,14 +799,22 @@ func (k *keyWorld) looksRight(site string, revoked bool) {
 // person does the first one, in a browser.
 func (k *keyWorld) person(id string) {
 	k.t.Helper()
+	if !k.page("asked", "", k.word) {
+		k.byHand(id)
+	}
+}
+
+// page does one of the parts of keychange.js, with what a person types there. It says whether
+// there is a browser for that.
+func (k *keyWorld) page(part, console string, types ...string) bool {
+	k.t.Helper()
 	if exec.Command("node", "-e", "require('playwright')").Run() != nil {
 		cannot(k.t, "Playwright is not installed, so nobody looked at the page")
-		k.byHand(id)
-		return
+		return false
 	}
-	c := exec.Command("node", "keychange.js", k.hs.URL, k.win.URL, k.pc, id)
+	c := exec.Command("node", "keychange.js", part, k.hs.URL, k.win.URL, console)
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
-	c.Stdin = strings.NewReader(k.word + "\n") // others can see arguments
+	c.Stdin = strings.NewReader(strings.Join(types, "\n") + "\n") // others can see arguments
 	out, err := c.Output()
 	pages, said, _ := bytes.Cut(out, []byte("\n--\n"))
 	k.heard.Write("the pages", pages)
@@ -797,6 +825,41 @@ func (k *keyWorld) person(id string) {
 		}
 		k.t.Fatal("the page: ", err)
 	}
+	return true
+}
+
+// handmade is one at a service where only a person can make and revoke a key. The keeper has to
+// see the old key work, then the person revokes it, and then the keeper sees that it is gone.
+func (k *keyWorld) handmade() {
+	k.t.Helper()
+	old, made := &madeKey{id: "old", value: "made-up-old-" + random()}, &madeKey{id: "new", value: "made-up-new-" + random()}
+	k.mu.Lock()
+	k.keys[anthropic] = []*madeKey{old, made}
+	k.mu.Unlock()
+	// The console of that service, where the person revokes the old one.
+	console := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		old.dead = true
+	}))
+	defer console.Close()
+	if !k.page("hand", console.URL, k.word, made.value, old.value) {
+		k.window("/app/keychanges", map[string]any{"do": wire.KeyStart, "card": "anthropic", "vault": k.vaultID(), "made": made.value, "password": k.word})
+		c := k.comes(wire.KeyRevokes)
+		k.window("/app/keychanges", map[string]any{"id": c.ID, "n": c.N, "do": wire.KeyRevoke, "old": old.value, "password": k.word})
+		if c = k.comes(wire.KeyWaits); c.Step != 8 {
+			k.t.Errorf("%+v", c)
+		}
+		http.Post(console.URL, "", nil)
+		if code, why := do(k.client, "POST", "/api/keychanges", map[string]any{"computer": k.pc, "id": c.ID, "n": c.N, "do": wire.KeyAgain}, nil); code != 202 {
+			k.t.Fatalf("looking again, from the phone: %d %s", code, why)
+		}
+	}
+	if c := k.comes(wire.KeyOver); c.Card != "anthropic" || c.End != laid.Revoked || c.Left {
+		k.t.Errorf("%+v", c)
+	}
+	k.looksRight(anthropic, true)
+	k.step("a key that a person made is in the vault, and the old one was seen to work and then to be gone")
 }
 
 // byHand does the same without a page.
