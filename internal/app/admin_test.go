@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -646,5 +647,37 @@ func TestAdminAndAVaultKeepApart(t *testing.T) {
 	<-end
 	if err := a.TryVault(id, vaultWord); err != errAtWork {
 		t.Errorf("just after a stop, when the helper can still be ending it: %v", err)
+	}
+}
+
+// Nobody knows which folders a command as administrator reaches, so no folder gets another
+// name while one runs, whatever folder its session works in.
+func TestNoFolderMovesWhileACommandRunsAsAdministrator(t *testing.T) {
+	a, m := withAdmin(t)
+	home, _ := os.UserHomeDir()
+	other := folder(t, home, "other")
+	if err := a.LinkFolder(other); err != nil {
+		t.Fatal(err)
+	}
+	inWay := func() bool {
+		return slices.ContainsFunc(a.LookAtMove(t.Context(), other, "", "new").InWay, func(h Hurdle) bool { return h.What == wire.WayFar && h.ID == "boxed" })
+	}
+	if err := a.SetAdmin(turn("on", "boxed"), "pc", true); err != nil {
+		t.Fatal(err)
+	}
+	if inWay() {
+		t.Error("it is in the way before a command runs")
+	}
+	m.waits = true
+	end := make(chan agent.Reply, 1)
+	go func() { end <- asAdmin(a, "boxed", "echo x") }()
+	eventually(t, "it runs", func() bool { ran, _, _ := m.counts(); return ran == 1 })
+	if !inWay() {
+		t.Error("a command runs and is not in the way")
+	}
+	a.interrupt("boxed")
+	<-end
+	if inWay() {
+		t.Error("it is still in the way after its end")
 	}
 }

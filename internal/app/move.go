@@ -927,6 +927,13 @@ func (a *App) tiedTo(path, to string) (out GoesAlong, closes []string, list []Hu
 		list = append(list, concerns(wire.WayFar, x.Session, farText))
 	}
 	a.fars.mu.Unlock()
+	a.admins.mu.Lock() // a command as administrator is the same, also of a session in the sandbox
+	for id := range a.admins.runs {
+		if !slices.Contains(in, id) {
+			list = append(list, concerns(wire.WayFar, id, farText))
+		}
+	}
+	a.admins.mu.Unlock()
 	return out, closes, list
 }
 
