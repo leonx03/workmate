@@ -128,12 +128,11 @@ jobs:
         env:
           WORKMATE_TEST_FILTERS: 1
         shell: bash
-      - name: The network of the server
-        # The server goes to people with all parts of the network library, and all other tests
-        # here run without some. So its connection, port 443 and certificates are tested as it
-        # is. It is short, so it needs no job of its own, and once is enough.
+      # The server goes to people with all parts of the network library, and all other tests
+      # here run without some. So its connection, port 443 and certificates are tested as it is.
+      # That is short, so it needs no job of its own, and once is enough.
+      - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
         if: ${{ !cancelled() && strategy.job-index == 1 }}
-        run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
   linux-image:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
