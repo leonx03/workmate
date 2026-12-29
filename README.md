@@ -26,7 +26,7 @@ Start a session with Claude, ChatGPT or a model you run yourself, in the folders
 You need the app, and [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
 1. **Where.** Start `workmate` and choose **Work here**. Your sessions, notes and shared files stay on this computer.
-2. **Folder.** Choose one folder for all your work.
+2. **Folder.** Choose one folder for all your work. A folder in it gets another name behind its gear, with **Rename**: its sessions and notes go along, and you can put it back.
 3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with local models.
 
 There is no copy of your sessions anywhere else. **Settings** says where they are, under **Where your work is kept**.

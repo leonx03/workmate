@@ -42,6 +42,7 @@ type shift struct {
 	Marked bool     `json:"marked,omitempty"` // the mark is in it; before that nothing moved
 	There  bool     `json:"there,omitempty"`  // it is at the new place, and all here follows that; only the server still has to
 	Back   string   `json:"back,omitempty"`   // the earlier one that it puts back
+	Anew   bool     `json:"anew,omitempty"`   // the server lost it: a hold by this ID has to be asked, or was, and this app does not know yet what was taken away until then
 }
 
 // shifts is the one that goes on, if there is one.
@@ -95,6 +96,7 @@ var (
 type Moved struct {
 	ToMove
 	ID    string   `json:"id,omitempty"`
+	More  bool     `json:"more,omitempty"`  // nothing changed, because more is lost now than the person saw
 	Done  bool     `json:"done"`            // it has its new name
 	Waits string   `json:"waits,omitempty"` // that is not finished: what for
 	Mends []string `json:"mends,omitempty"` // repositories of which git does not know all copies at their new place; that is tried again before a turn there
@@ -198,6 +200,26 @@ func (m *shifts) whyLocked() error {
 		text += ". " + m.why
 	}
 	return errors.New(text)
+}
+
+// Underway is a folder that gets another name and is not finished, as the page shows it.
+type Underway struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	There bool   `json:"there"` // it has its new name, and only the server still has to know it
+	Stays bool   `json:"stays"` // it keeps its name, and nothing begins in it until the app knows what was taken away meanwhile
+	Why   string `json:"why"`   // what it waits for; empty while it just goes on
+}
+
+func (m *shifts) underway() *Underway {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.now != nil {
+		return &Underway{From: m.now.From, To: m.now.To, There: m.now.There, Why: m.why}
+	} else if m.bars != nil {
+		return &Underway{From: m.bars.From, To: m.bars.To, Stays: true, Why: m.asks}
+	}
+	return nil
 }
 
 func (m *shifts) waitsFor(why string) {
@@ -393,23 +415,23 @@ func (m *shifts) isCut() bool {
 }
 
 // MoveFolder gives a folder another name in the folder that it is in. A person asked for it in
-// the window of this computer. If something is in the way, nothing changed. An error says that
-// it could not even look.
-func (a *App) MoveFolder(ctx context.Context, path, in, name string) (Moved, error) {
+// the window of this computer, after the look that saw is. If something is in the way, or more is lost
+// than that look said, nothing changed. An error says that it could not even look.
+func (a *App) MoveFolder(ctx context.Context, path, in, name string, saw ToMove) (Moved, error) {
 	if in != "" && filepath.Clean(in) != filepath.Dir(path) {
 		return Moved{}, errOnlyName
 	}
-	return a.moveFolder(ctx, path, name, "")
+	return a.moveFolder(ctx, path, name, "", saw)
 }
 
 // PutNameBack gives a folder the name that it had before one of these. It is the same the other
 // way round, with all that is looked at and all that can be in the way.
-func (a *App) PutNameBack(ctx context.Context, id string) (Moved, error) {
-	return a.moveFolder(ctx, "", "", id)
+func (a *App) PutNameBack(ctx context.Context, id string, saw ToMove) (Moved, error) {
+	return a.moveFolder(ctx, "", "", id, saw)
 }
 
 // moveFolder does either: with back the folder and the name follow from the one that is put back.
-func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, error) {
+func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMove) (Moved, error) {
 	m := &a.moves
 	if !m.turn.TryLock() {
 		return Moved{}, errMoves
@@ -464,6 +486,9 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 	if out.To == "" || !holds.done || slices.ContainsFunc(out.Unseen, func(s string) bool { return s != seenOpen && s != seenFiles && s != seenOffer }) {
 		return stops(hurdle(wayPlace, "Workmate could not look everywhere in time, so nothing changed. Try it again."))
 	}
+	if out.More = out.losesMore(saw); out.More {
+		return out, nil
+	}
 	if !a.update.passes(a.opt.Dir, moveStep) {
 		return stops(hurdle(wire.WayUpdate, updatingText))
 	}
@@ -478,16 +503,24 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 
 	// 1. The server holds the folder. First it hears all that it did not hear yet.
 	x := shift{ID: store.NewID(), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back}
-	cut, list := a.holdsMove(life, x)
+	held, list := a.holdsMove(life, x)
 	if len(list) > 0 {
 		return stops(list...)
 	}
+	cut := held.Cut
 	if err := m.after("held"); err != nil {
 		return out, err
 	}
 	free := func(list ...Hurdle) (Moved, error) {
 		a.letMoveGo(life, x)
 		return stops(list...)
+	}
+	// Another computer can have got such a folder since the look. While this one is held no text changes.
+	if out.holds(held); out.losesMore(saw) {
+		a.letMoveGo(life, x)
+		out.More = true
+		out.ToMove, _ = a.looksAtMove(life, moveTime, path, "", name, back) // that one asks the others too
+		return stops()
 	}
 	if !a.waits(life, func() bool { return a.knowsCut(cut) }) {
 		return free(hurdle(wayServer, "A change of rights from another device did not come through yet, so nothing changed. Try it again."))
@@ -596,11 +629,11 @@ func (a *App) moveSays(ctx context.Context, q wire.MoveAsk) (out wire.Moving, co
 	return out, code, err
 }
 
-// holdsMove has the server hold the folder, and gives the last narrowing that this app has to know
-// before it goes on.
-func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle) {
-	not := func(why string) (int64, []Hurdle) {
-		return 0, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
+// holdsMove has the server hold the folder, and gives what it says then. In it is the last narrowing
+// that this app has to know before it goes on.
+func (a *App) holdsMove(ctx context.Context, x shift) (held wire.Moving, list []Hurdle) {
+	not := func(why string) (wire.Moving, []Hurdle) {
+		return wire.Moving{}, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
 	}
 	if err := a.freesAll(ctx, ctx); errors.Is(err, errUnheard) || errors.Is(err, errOlder) {
 		return not("It waits for the server: " + err.Error() + ".")
@@ -615,7 +648,7 @@ func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle)
 	own := a.comes.own
 	a.comes.mu.Unlock()
 	if err := a.keep(func(c *Config) { c.Hold = &Hold{ID: x.ID, From: x.From, To: x.To, As: own} }); err != nil {
-		return 0, []Hurdle{hurdle(wayPlace, "Workmate could not write down what it does, so nothing changed: "+err.Error())}
+		return wire.Moving{}, []Hurdle{hurdle(wayPlace, "Workmate could not write down what it does, so nothing changed: "+err.Error())}
 	}
 	out, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To, Back: x.Back})
 	if list = hurdlesOf(out.InWay); err != nil { // it can have heard that all the same
@@ -626,7 +659,7 @@ func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle)
 	if len(list) > 0 {
 		a.letMoveGo(ctx, x)
 	}
-	return out.Cut, list
+	return out, list
 }
 
 // Hold is a folder that this app asked a server to hold. It is written down before that, and goes
@@ -1257,44 +1290,85 @@ func (a *App) tellsMoved(ctx context.Context) (last *int64, err error) {
 		last = out.Last
 		return code, err
 	}
-	code, err := says(x.ID)
-	if code == http.StatusConflict {
-		// It does not know this one, such as after an older copy of its data was put back. It
-		// still has all under the old name, so it holds that once more.
-		id := store.NewID()
-		out, code, err2 := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: id, From: x.From, To: x.To, Back: x.Back})
-		if x.Back != "" && code == http.StatusConflict { // nor that one; the folder is there, so then all goes along
-			out, _, err2 = a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: id, From: x.From, To: x.To})
+	if !x.Anew {
+		code, err := says(x.ID)
+		if code != http.StatusConflict {
+			if err == nil {
+				m.hasSaid()
+			}
+			return last, err
 		}
-		if err2 != nil {
-			return nil, errors.Join(err, err2)
-		} else if list := hurdlesOf(out.InWay); len(list) > 0 {
-			return nil, errors.New(list[0].Text)
-		} else if err := a.knowsLast(ctx, out.Last); err != nil { // by the old name, that it only goes by before "done"
-			a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLetGo, ID: id})
+		// It does not know this one, such as after an older copy of its data was put back. It still has
+		// all under the old name, so it holds that once more. The new ID is written down before that:
+		// else a hold of which the answer got lost, or at which this app closes, would stay for good.
+		if err := m.anew(); err != nil {
 			return nil, err
 		}
-		if err := m.note(func(x *shift) { x.ID = id }); err != nil {
-			return nil, err
-		}
-		if err := a.keep(func(c *Config) { // else the server would not know which one is put back
-			c.Went = each(c.Went, func(w Went) Went {
-				if w.At == x.At {
-					w.ID = id
-				}
-				return w
-			})
-		}); err != nil {
-			return nil, err
-		}
-		_, err = says(id)
 	}
-	if err == nil {
-		m.mu.Lock()
-		m.said = true
-		m.mu.Unlock()
+	if err := a.holdsAnew(ctx); err != nil {
+		return nil, err
+	}
+	x, _ = m.get()
+	if _, err = says(x.ID); err == nil {
+		m.hasSaid()
 	}
 	return last, err
+}
+
+func (m *shifts) hasSaid() {
+	m.mu.Lock()
+	m.said = true
+	m.mu.Unlock()
+}
+
+// anew gives the move another ID, for a hold that is still to be asked.
+func (m *shifts) anew() error {
+	return m.note(func(x *shift) { x.ID, x.Anew = store.NewID(), true })
+}
+
+// holdsAnew has a server that lost the move hold the folder once more, until this app knows what was taken
+// away by the old name: it only goes by that before "done". Each try is about the same ID, and the server
+// answers the same as before if it holds that already. Nothing lets go in between: the folder is at its
+// new place, so the only way is on.
+func (a *App) holdsAnew(ctx context.Context) error {
+	m := &a.moves
+	x, _ := m.get()
+	hold := func(back string) (wire.Moving, int, error) {
+		return a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To, Back: back})
+	}
+	out, code, err := hold(x.Back)
+	if code == http.StatusConflict {
+		// It can hold this folder by an ID that nobody here knows, as an older copy of its data can. Or it let
+		// this ID go when the computer was removed. No other folder is on its way here, so all of them can go.
+		if _, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLetGo}); err != nil {
+			return err
+		}
+		if err := m.anew(); err != nil {
+			return err
+		}
+		x, _ = m.get()
+		if out, code, err = hold(x.Back); x.Back != "" && code == http.StatusConflict { // it does not know that one either; the folder is there, so then all goes along
+			out, _, err = hold("")
+		}
+	}
+	if err != nil {
+		return err
+	} else if list := hurdlesOf(out.InWay); len(list) > 0 {
+		return errors.New(list[0].Text)
+	} else if err := a.knowsLast(ctx, out.Last); err != nil {
+		return err
+	}
+	if err := a.keep(func(c *Config) { // else the server would not know which one is put back
+		c.Went = each(c.Went, func(w Went) Went {
+			if w.At == x.At {
+				w.ID = x.ID
+			}
+			return w
+		})
+	}); err != nil {
+		return err
+	}
+	return m.note(func(x *shift) { x.Anew = false })
 }
 
 // ---- Going on with one that stopped ----

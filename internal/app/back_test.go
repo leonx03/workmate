@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +31,7 @@ func goesBack(t *testing.T, a *App, id string) (code int, out Moved, text string
 	t.Helper()
 	var look ToMove
 	seen, why := inWindow(a, "GET", "/app/folder/move?back="+id, nil, &look)
-	code, text = inWindow(a, "POST", "/app/folder/move", map[string]string{"back": id}, &out)
+	code, text = inWindow(a, "POST", "/app/folder/move", map[string]any{"back": id, "saw": look}, &out)
 	if seen == 200 && !slices.Equal(rows(look), rows(out.ToMove)) || seen != 200 && (seen != code || why != text) {
 		t.Errorf("the look says %d %q, and then it is %d %q", seen, rows(look), code, rows(out.ToMove))
 	}
@@ -205,7 +206,7 @@ func TestPuttingBackInAFolderThatMoved(t *testing.T) {
 		t.Helper()
 		x.drafts(a, 0) // it follows what was written
 		var out Moved
-		if code, text := inWindow(a, "POST", "/app/folder/move", map[string]string{"path": path, "name": name}, &out); code != 200 || !out.Done {
+		if code, text := looksAndMoves(t, a, path, name, &out); code != 200 || !out.Done {
 			t.Fatal(code, text)
 		}
 		return out.ID
@@ -278,7 +279,7 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 				x.stop()
 			}
 			var out Moved
-			if code, text := inWindow(x.pc, "POST", "/app/folder/move", map[string]string{"path": shop, "name": "store"}, &out); code != 200 || !out.Done {
+			if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done {
 				t.Fatal(code, text)
 			}
 			x.drafts(x.pc, 0)
@@ -287,6 +288,13 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 				if !c.both { // else its store has the files of both now
 					x.same("in between", x.there, before)
 				}
+			}
+			var look ToMove
+			if code, text := inWindow(x.pc, "GET", "/app/folder/move?back="+out.ID, nil, &look); code != 200 {
+				t.Fatal(code, text)
+			}
+			if stays := []wire.Stays{{Kind: wire.MemoryNote, Name: "size", Folder: "work/store"}}; c.both != slices.Equal(look.Stays, stays) || !c.both && len(look.Stays) > 0 {
+				t.Errorf("the look says that %+v stays", look.Stays)
 			}
 			if code, out, text := goesBack(t, x.pc, out.ID); code != 200 || !out.Done || out.Along.Instructions != map[bool]int{false: 1, true: 0}[c.both] {
 				t.Fatal(code, text)
@@ -334,7 +342,7 @@ func TestAnEarlierSetupFollowsTheNames(t *testing.T) {
 		time.Sleep(2 * time.Millisecond) // no two changes at the same moment
 		x.drafts(a, 0)
 		var out Moved
-		if code, text := inWindow(a, "POST", "/app/folder/move", map[string]string{"path": path, "name": name}, &out); code != 200 || !out.Done {
+		if code, text := looksAndMoves(t, a, path, name, &out); code != 200 || !out.Done {
 			t.Fatal(code, text)
 		}
 	}
@@ -512,7 +520,7 @@ func TestADeletedFolderComesBackInOneThatGotAnotherName(t *testing.T) {
 func TestWhoMayPutBack(t *testing.T) {
 	x := newTwoApps(t)
 	var out Moved
-	inWindow(x.pc, "POST", "/app/folder/move", map[string]string{"path": filepath.Join(x.home, "shop"), "name": "store"}, &out)
+	looksAndMoves(t, x.pc, filepath.Join(x.home, "shop"), "store", &out)
 	if !out.Done {
 		t.Fatalf("%+v", out)
 	}
@@ -788,4 +796,33 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 			x.app.works.pending.Wait()
 		}
 	}
+}
+
+// The list with the times of the new names cannot be read. That shows before anything is held, and not
+// once the folder has its new name.
+func TestAListOfNamesThatCannotBeRead(t *testing.T) {
+	x := newRenaming(t)
+	x.app.moves.step = func(at string) error { t.Errorf("it came to %q", at); return nil }
+	for _, bad := range []string{"\x00\x00\x00\x00", "", `[1,`} {
+		ok(t, os.WriteFile(x.app.namesFile(), []byte(bad), 0o600))
+		var look ToMove
+		if code, text := inWindow(x.app, "GET", "/app/folder/move?name=job&path="+url.QueryEscape(x.from), nil, &look); code != 200 {
+			t.Fatal(code, text)
+		}
+		code, out := x.moves()
+		if code != 409 || out.Done || out.Waits != "" || !there(x.from) || there(x.to) || x.app.Config().Hold != nil {
+			t.Fatalf("%q: %d %+v", bad, code, out)
+		}
+		for _, list := range [][]Hurdle{look.InWay, out.InWay} {
+			if len(list) != 1 || list[0].Path != x.app.namesFile() || !strings.Contains(list[0].Text, "earlier copy of that file in its place") || !strings.Contains(list[0].Text, "somewhere else") {
+				t.Errorf("%q: it says %+v", bad, list)
+			}
+		}
+	}
+	x.app.moves.step = nil
+	ok(t, os.Remove(x.app.namesFile()))
+	if code, out := x.moves(); code != 200 || !out.Done {
+		t.Fatalf("%d %+v", code, out)
+	}
+	x.is(x.to, x.from)
 }
