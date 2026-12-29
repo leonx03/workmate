@@ -2,7 +2,13 @@
 
 package app
 
-import "path/filepath"
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+)
 
 // names are those of a place that stays closed. EvalSymlinks follows every link
 // here, so the real one is enough: a path is compared by that too.
@@ -29,3 +35,16 @@ func elsewhere(path string) (to string, yes bool) { return path, false }
 func saidName(path string) string { return "" }
 
 func samePlace(a, b string) bool { return a == b }
+
+// diskAt gives the disk that a path is on, also if that has its place in a folder.
+func diskAt(path string) (string, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	x, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", errors.New("this system does not say on which disk a folder is")
+	}
+	return fmt.Sprint(x.Dev), nil
+}

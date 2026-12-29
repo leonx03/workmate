@@ -425,3 +425,16 @@ var nameOf = func(path string) string {
 	}
 	return name // a volume without a letter
 }
+
+// diskAt gives the disk that a path is on, also if that has its place in a folder.
+func diskAt(path string) (string, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	b := make([]uint16, max(len(path)+1, windows.MAX_PATH))
+	if err := windows.GetVolumePathName(p, &b[0], uint32(len(b))); err != nil {
+		return "", err
+	}
+	return strings.ToLower(windows.UTF16ToString(b)), nil
+}
