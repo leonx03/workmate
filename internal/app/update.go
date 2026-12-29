@@ -18,6 +18,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -106,7 +107,7 @@ const mostVain = 3
 func (u *updating) open() {
 	u.times, u.run = usualTimes, store.NewID()
 	u.inside, u.again = map[string]int{}, make(chan struct{}, 1)
-	u.start = ready.Offer.Begin
+	u.start = func(x ready.Offer, dir string) error { return x.Begin(dir, server.Release) }
 }
 
 // id is the update that goes on, or nothing.
@@ -931,6 +932,10 @@ func (a *App) offered() *ready.Offer {
 	}
 	last := ready.Last(a.opt.Dir)
 	half := last.Offer == x.ID && last.Left != ""
+	if !half && x.Newer(a.opt.Dir, server.Build()) != nil {
+		o.mark, o.now = "", nil
+		return nil // a release that is not newer than this app, or than one that was proved here
+	}
 	mark := fmt.Sprint(x.ID, " ", half)
 	for _, f := range append(x.All(), x.App) {
 		if i, err := os.Stat(f.Path); err == nil {

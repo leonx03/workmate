@@ -30,6 +30,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -50,6 +51,10 @@ new version does not work. Start it in a window of your own, never from a sessio
   -ready          replace nothing yet, but put this version ready. The window of
                   Workmate then has a button for it. Your own build script can do this
   -commit NAME    with -ready: the commit of the new version, if the app does not say so
+  -release FILE   with -ready, and instead of -new: the release.signed of a release.
+                  Its files are beside it. It is proved before anything of it is used
+  -running NAME   the release that the app in use is. The app itself says this. Without
+                  it, the time of the commit in the file of the app decides what is newer
   -go ID          replace with what was put ready under this ID. The button does this
 
 Give -app and -new, or -replace and -back, or all four. What you leave out stays as
@@ -106,6 +111,8 @@ type options struct {
 	computer           string // by its name or ID, if the person gave that
 	name               string // of this computer, as its app calls it
 	apart              bool
+	release            string       // the release.signed to put ready
+	running            string       // the release that the app in use is, if that is known
 	ready              *ready.Offer // only write this down
 	offer              *ready.Offer // do what this says
 }
@@ -208,6 +215,8 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	f.BoolVar(&puts, "ready", false, "")
 	f.StringVar(&commit, "commit", "", "")
 	f.StringVar(&goes, "go", "", "")
+	f.StringVar(&o.release, "release", "", "")
+	f.StringVar(&o.running, "running", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(out, usage)
 		return o, err
@@ -219,7 +228,9 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	}
 	if goes != "" {
 		given := false
-		f.Visit(func(x *flag.Flag) { given = given || !slices.Contains([]string{"go", "settings", "apart"}, x.Name) })
+		f.Visit(func(x *flag.Flag) {
+			given = given || !slices.Contains([]string{"go", "settings", "apart", "running"}, x.Name)
+		})
 		if given {
 			return o, errors.New("with -go all the rest was said when the version was put ready")
 		}
@@ -241,7 +252,11 @@ func parse(args []string, out io.Writer) (o options, err error) {
 		return o, errors.New("-ready needs -app and -new, and only writes them down")
 	case commit != "" && !puts:
 		return o, errors.New("-commit belongs to -ready")
-	case (o.app == "") != (o.fresh == ""):
+	case o.release != "" && (!puts || o.fresh != "" || commit != ""):
+		return o, errors.New("-release belongs to -ready, and takes the place of -new and -commit")
+	case o.running != "" && o.release == "" && goes == "":
+		return o, errors.New("-running belongs to -release")
+	case o.release == "" && (o.app == "") != (o.fresh == ""):
 		return o, errors.New("-app and -new belong together")
 	case (renew == "") != (back == ""):
 		return o, errors.New("-replace and -back belong together")
@@ -264,13 +279,16 @@ func parse(args []string, out io.Writer) (o options, err error) {
 			return o, fmt.Errorf("%s: that program is not there: %w", c.name, err)
 		}
 	}
+	if _, err := release.Number(o.running); o.running != "" && err != nil {
+		return o, fmt.Errorf("-running: %w", err)
+	}
 	var cfg struct{ Name string }
 	if b, err := os.ReadFile(filepath.Join(o.settings, "config.json")); err != nil {
 		return o, fmt.Errorf("no app has its settings there: %w", err)
 	} else if json.Unmarshal(b, &cfg) == nil {
 		o.name = cfg.Name // else whose says so; what was cut off can still be repaired
 	}
-	for _, p := range []*string{&o.app, &o.fresh} {
+	for _, p := range []*string{&o.app, &o.fresh, &o.release} {
 		if *p == "" {
 			continue
 		}
@@ -799,6 +817,9 @@ func (r *runner) begin(ctx context.Context) error {
 	}
 	if r.o.app == "" {
 		return r.save()
+	}
+	if err := r.o.newer(); err != nil {
+		return err
 	}
 	r.st.Place = r.o.app
 	if now, err := sumOf(r.o.app); err != nil {

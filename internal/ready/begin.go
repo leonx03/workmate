@@ -13,14 +13,27 @@ import (
 // Begin starts the program that does it, for a person who pressed a button. That
 // one goes on without whoever started it, also once the app is closed for it. It looks
 // anew whether a session started it, so this is no way around that. Begin returns once
-// the program said that it goes on, or why not.
-func (x Offer) Begin(dir string) error {
+// the program said that it goes on, or why not. Running is the name of the release that
+// this app is, or nothing: its file does not say that.
+func (x Offer) Begin(dir, running string) error {
+	args := []string{"-go", x.ID, "-settings", dir, "-apart"}
+	if x.List != nil {
+		// Nobody can change the program between the look at its hash and its start.
+		var free func()
+		if err := patient(func() (err error) { free, err = hold(x.Program.Path); return err }); err != nil {
+			return err
+		}
+		defer free()
+		if running != "" { // the program of an own build can be too old to know this
+			args = append(args, "-running", running)
+		}
+	}
 	if err := Same(x.Program); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	c := exec.CommandContext(ctx, x.Program.Path, "-go", x.ID, "-settings", dir, "-apart")
+	c := exec.CommandContext(ctx, x.Program.Path, args...)
 	c.Dir, c.WaitDelay = filepath.Dir(x.Program.Path), 5*time.Second
 	quiet(c)
 	out, err := c.Output()
