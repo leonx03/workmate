@@ -50,7 +50,7 @@ func OnlyLooks(command string, power bool) (ok bool) {
 		}
 	}()
 	found, ok := onlyLooks(command, power, 0)
-	return found && ok && !startsUpdater(command)
+	return found && ok && !startsUpdater(command) && !namesReleaser(command)
 }
 
 // onlyLooks also tells whether there is such a reading in it.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,6 +299,43 @@ func TestKeys(t *testing.T) {
 	for _, s := range []string{"main", line, ":" + line, "main:", "main:" + line[4:], "main:" + line + ",", "main:" + line + ",main:" + line, "ma in:" + line} {
 		if k, err := parse(s); k != nil || err == nil || errors.Is(err, ErrNoKey) {
 			t.Errorf("%q: got %v, %v", s, k, err)
+		}
+	}
+}
+
+// For each of these keys somebody without the private one can make a signature.
+func TestWeakKeys(t *testing.T) {
+	var points [][]byte
+	for _, s := range small {
+		for _, sign := range []byte{0, 0x80} {
+			b, err := hex.DecodeString(s)
+			if err != nil || len(b) != ed25519.PublicKeySize {
+				t.Fatalf("%s: %v", s, err)
+			}
+			b[31] |= sign
+			points = append(points, b)
+		}
+	}
+	forged := 0
+	for _, pub := range points {
+		if k, err := parse("main:" + base64.StdEncoding.EncodeToString(pub)); k != nil || err == nil || errors.Is(err, ErrNoKey) {
+			t.Errorf("%x: got %v, %v", pub, k, err)
+		}
+		for i := range 64 * len(points) {
+			sig := append(bytes.Clone(points[i%len(points)]), make([]byte, 32)...)
+			if ed25519.Verify(pub, fmt.Append(nil, i), sig) {
+				forged++
+				break
+			}
+		}
+	}
+	// Two ways to write a sign that is not there are no point for some versions of Go.
+	if forged < len(small) {
+		t.Errorf("only %d of %d keys took a made-up signature, so the list is not of weak ones", forged, len(points))
+	}
+	for range 100 {
+		if pub, _ := pair(t); weak(pub) {
+			t.Errorf("refuses the good key %x", pub)
 		}
 	}
 }

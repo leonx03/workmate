@@ -1,5 +1,7 @@
 # The server only: one file on an empty image, without a shell.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+# By its hash, because this makes a file of a release: a tag can get another image. For a
+# newer Go: docker buildx imagetools inspect golang:1.27-alpine
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download

@@ -40,7 +40,9 @@ jobs:
           done
           # With the button a person asks for it, also if there is a draft already.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            for run in $(gh api "$runs/release.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].id'); do
+            # Not in the line of the loop: there a failure would count as "no draft yet".
+            before=$(gh api "$runs/release.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')
+            for run in $before; do
               made=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.name == "draft" and .conclusion == "success") | .id')
               if [ -n "$made" ]; then
                 echo "::notice::There is a draft of this commit already"
@@ -171,13 +173,25 @@ jobs:
             exit 1
           fi
           grep -q 'HTTP 404' error.txt || { cat error.txt; exit 1; }
-          # Only drafts that this workflow made. The new one comes first, so that a failure
-          # leaves the old one.
-          old=$(gh api "$all?per_page=100" --paginate --jq '.[] | select(.draft and .author.login == "github-actions[bot]" and (.tag_name | test("^20[0-9]{2}([.][0-9]{2}){2}([.][0-9]+)?$"))) | .id')
-          gh release create "$VERSION" files/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file start/notes.md
-          for id in $old; do
-            # Looked at once more just before, because a draft can have become a release.
-            if [ "$(gh api "$all/$id" --jq .draft)" = true ]; then
-              gh api "$all/$id" --method DELETE
+          # Only drafts that this workflow made.
+          drafts() {
+            gh api "$all?per_page=100" --paginate --jq '.[] | select(.draft and .author.login == "github-actions[bot]" and (.tag_name | test("^20[0-9]{2}([.][0-9]{2}){2}([.][0-9]+)?$"))) | .id'
+          }
+          # Looked at once more just before, because a draft can have become a release. One
+          # with release.signed is the owner's: that one is about to be released.
+          remove() {
+            if [ "$(gh api "$all/$1" --jq '.draft and all(.assets[]; .name != "release.signed")')" = true ]; then
+              gh api "$all/$1" --method DELETE
             fi
-          done
+          }
+          # The new one comes first, so that a failure leaves the old one. What a failure
+          # leaves of the new one goes away again.
+          old=$(drafts)
+          if ! gh release create "$VERSION" files/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file start/notes.md; then
+            half=$(drafts)
+            for id in $half; do
+              case " $(echo $old) " in *" $id "*) ;; *) remove "$id" ;; esac
+            done
+            exit 1
+          fi
+          for id in $old; do remove "$id"; done
