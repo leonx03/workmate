@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed image
@@ -273,20 +274,26 @@ type Box struct {
 // Start starts a sandbox for a session, with the sign-in of an account. Both
 // keep their files from one time to the next.
 func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate) (*Box, error) {
+	volumes := []string{"--volume", e.name() + "-login-" + account + ":" + Login}
+	if session != "" {
+		volumes = append(volumes, "--volume", e.volume(session)+":"+Work)
+	}
+	return e.start(ctx, e.name()+"-"+strings.ToLower(rand.Text()[:12]), volumes, gate)
+}
+
+// start starts a sandbox with this name. With more come its volumes.
+func (e *Engine) start(ctx context.Context, name string, more []string, gate *Gate) (*Box, error) {
 	if err := e.Prepare(ctx, nil); err != nil {
 		return nil, err
 	}
 	_, image := e.known()
-	b := &Box{engine: e, name: e.name() + "-" + strings.ToLower(rand.Text()[:12]), over: make(chan struct{}), secret: rand.Text()}
+	b := &Box{engine: e, name: name, over: make(chan struct{}), secret: rand.Text()}
 	gate.Secret = b.secret
 	args := []string{"run", "--rm", "--interactive", "--name", b.name, "--pull", "never", "--log-driver", "none",
 		"--network", "none", "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
 		"--security-opt", "no-new-privileges", "--pids-limit", processes, "--memory", memory, "--memory-swap", memory,
-		"--read-only", "--tmpfs", "/tmp:exec,mode=1777,size=2g",
-		"--volume", e.name() + "-login-" + account + ":" + Login}
-	if session != "" {
-		args = append(args, "--volume", e.volume(session)+":"+Work)
-	}
+		"--read-only", "--tmpfs", "/tmp:exec,mode=1777,size=2g"}
+	args = append(args, more...)
 	// Not with ctx: the sandbox lives as long as its agent.
 	c, err := e.command(context.WithoutCancel(ctx), append(args, image)...)
 	if err != nil {
@@ -312,7 +319,11 @@ func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate)
 		c.Wait()
 		close(b.over)
 	}()
-	go (&http.Server{Handler: gate, ReadHeaderTimeout: time.Minute}).Serve(m)
+	s := &http.Server{Handler: gate, ReadHeaderTimeout: time.Minute}
+	if gate.Private != nil {
+		s.ErrorLog = silent
+	}
+	go s.Serve(m)
 	select {
 	case <-m.hello:
 		return b, nil
@@ -336,6 +347,226 @@ func (e *Engine) Start(ctx context.Context, session, account string, gate *Gate)
 }
 
 func (e *Engine) volume(session string) string { return e.name() + "-session-" + session }
+
+// ---- Private threads ----
+
+// The sandbox of a private thread shares nothing with another one. All that Docker has of it
+// carries its ID and nothing else that says something about it, and the names of ordinary
+// sandboxes never look like these. Docker makes a volume that is missing by itself, so whether
+// a thread is whole is looked at first.
+
+var (
+	// ErrTaken says that Docker already has something under the ID of a new private thread.
+	ErrTaken = errors.New("there is something of a private thread with this ID already")
+	// ErrNotWhole says that something of a private thread is gone, or that it never began.
+	ErrNotWhole = errors.New("the sandbox of this private thread is not whole, so it does not go on")
+	// ErrNotIn says that the chosen files are not in the sandbox. It never says which or why.
+	ErrNotIn = errors.New("the chosen files did not get into the sandbox")
+	// ErrOpen says that a gate has no mark of a private thread.
+	ErrOpen = errors.New("the way out of this sandbox is not closed")
+)
+
+const privateMark = "-private-"
+
+// PrivateNames names all that Docker can have of a private thread, whether it is there or not:
+// the sandbox while it runs, and what stays of it.
+func (e *Engine) PrivateNames(id string) (sandbox string, volumes []string) {
+	sandbox = e.name() + privateMark + id
+	return sandbox, []string{sandbox + "-work", sandbox + "-login"}
+}
+
+// privates lists what Docker has of private threads, by ID.
+func (e *Engine) privates(ctx context.Context) (map[string][]string, error) {
+	all, before := map[string][]string{}, e.name()+privateMark
+	for _, ask := range [][]string{
+		{"ps", "--all", "--filter", "name=" + before, "--format", "{{.Names}}"},
+		{"volume", "ls", "--filter", "name=" + before, "--format", "{{.Name}}"},
+	} {
+		out, err := run(e.command(ctx, ask...))
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range strings.Fields(string(out)) {
+			if rest, ok := strings.CutPrefix(name, before); ok { // Docker also finds it in the middle
+				id, _, _ := strings.Cut(rest, "-")
+				all[id] = append(all[id], name)
+			}
+		}
+	}
+	return all, nil
+}
+
+// Privates gives the IDs of all private threads of which Docker still has something, also of
+// those that a crash left halfway.
+func (e *Engine) Privates(ctx context.Context) ([]string, error) {
+	all, err := e.privates(ctx)
+	return slices.Sorted(maps.Keys(all)), err
+}
+
+// MakePrivate makes the volumes of a new private thread. If something is there under its ID,
+// that stays as it is, and nothing is made.
+func (e *Engine) MakePrivate(ctx context.Context, id string) error {
+	all, err := e.privates(ctx)
+	if err != nil {
+		return err
+	} else if len(all[id]) > 0 {
+		return ErrTaken
+	}
+	_, volumes := e.PrivateNames(id)
+	for _, v := range volumes {
+		if _, err := run(e.command(ctx, "volume", "create", v)); err != nil {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			return errors.Join(err, e.ForgetPrivate(ctx, id))
+		}
+	}
+	return nil
+}
+
+// StartPrivate starts the sandbox of a private thread, with only its own volumes. What a crash
+// left running of it ends first.
+func (e *Engine) StartPrivate(ctx context.Context, id string, gate *Gate) (*Box, error) {
+	if gate == nil || gate.Private == nil {
+		return nil, ErrOpen
+	}
+	all, err := e.privates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name, volumes := e.PrivateNames(id)
+	if slices.ContainsFunc(volumes, func(v string) bool { return !slices.Contains(all[id], v) }) {
+		return nil, ErrNotWhole
+	}
+	if slices.Contains(all[id], name) {
+		if _, err := run(e.command(ctx, "rm", "--force", name)); err != nil {
+			return nil, err
+		}
+	}
+	more := []string{"--volume", volumes[1] + ":" + Login, "--volume", volumes[0] + ":" + Work}
+	// Docker can be set up to give each container the proxy of this computer.
+	for _, v := range []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		more = append(more, "--env", v+"=", "--env", strings.ToLower(v)+"=")
+	}
+	return e.start(ctx, name, more, gate)
+}
+
+// ForgetPrivate removes all that Docker has of a private thread, also what a crash left. An
+// error means that something can still be there; then it can be done again.
+func (e *Engine) ForgetPrivate(ctx context.Context, id string) error {
+	all, err := e.privates(ctx)
+	if err != nil {
+		return err
+	}
+	name, volumes := e.PrivateNames(id)
+	if slices.Contains(all[id], name) {
+		if _, err := run(e.command(ctx, "rm", "--force", name)); err != nil {
+			return err
+		}
+	}
+	var bad error
+	for _, v := range volumes {
+		if slices.Contains(all[id], v) {
+			_, err := run(e.command(ctx, "volume", "rm", "--force", v))
+			bad = errors.Join(bad, err)
+		}
+	}
+	if bad != nil {
+		return bad
+	}
+	if all, err = e.privates(ctx); err == nil && len(all[id]) > 0 {
+		err = errors.New("something of a private thread is still there")
+	}
+	return err
+}
+
+// Chosen is a file that a person chose for a private thread. Open gives what is in it, and an
+// error in the place of its end if that is not what the person chose.
+type Chosen struct {
+	Name string
+	Size int64
+	Open func() (io.ReadCloser, error)
+}
+
+const (
+	Files     = Work + "/files" // each chosen file is in a folder there with its number
+	MaxChosen = 100 << 20       // bytes in one of them
+	mostFiles = 20
+)
+
+// takeFiles puts the files in their place as a whole, or not at all.
+const takeFiles = `set -e; umask 022; cd /work; [ ! -e files ]; rm -rf .files; mkdir .files
+tar --extract --no-same-owner --directory .files; [ "$(ls -A .files | wc -l)" = "$1" ]; mv -T .files files`
+
+// Fill puts the files of a private thread in its sandbox. They go there from where they are,
+// without a copy on this computer, and their names are only in what goes through that pipe.
+func (b *Box) Fill(ctx context.Context, list []Chosen) error {
+	if len(list) > mostFiles {
+		return fmt.Errorf("%w: there are more than %d", ErrNotIn, mostFiles)
+	}
+	for i, f := range list {
+		if f.Name == "" || f.Name == "." || f.Name == ".." || len(f.Name) > 255 || strings.ContainsAny(f.Name, "/\x00") || !utf8.ValidString(f.Name) {
+			return fmt.Errorf("%w: file %d has a name that cannot be used there", ErrNotIn, i+1)
+		} else if f.Size < 0 || f.Size > MaxChosen {
+			return fmt.Errorf("%w: file %d is larger than %d MB", ErrNotIn, i+1, MaxChosen>>20)
+		}
+	}
+	c, err := b.Command(ctx, "/", "/bin/bash", "-c", takeFiles, "take", fmt.Sprint(len(list)))
+	if err != nil {
+		return err
+	}
+	r, w := io.Pipe()
+	c.Stdin = r
+	var bad error
+	packed := make(chan struct{})
+	go func() { bad = packChosen(w, list); w.CloseWithError(bad); close(packed) }()
+	_, err = run(c, nil)
+	r.Close()
+	<-packed
+	if bad != nil && !errors.Is(bad, io.ErrClosedPipe) {
+		return bad
+	} else if err != nil { // what tar says can have a name in it
+		return ErrNotIn
+	}
+	return nil
+}
+
+func packChosen(w io.Writer, list []Chosen) error {
+	t := tar.NewWriter(w)
+	for i, f := range list {
+		if err := t.WriteHeader(&tar.Header{Name: fmt.Sprintf("%d/%s", i+1, f.Name), Mode: 0o644, Size: f.Size}); err != nil {
+			return io.ErrClosedPipe
+		}
+		in, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("%w: file %d: %w", ErrNotIn, i+1, err)
+		}
+		n, err := io.Copy(t, in)
+		in.Close()
+		if errors.Is(err, io.ErrClosedPipe) {
+			return err
+		} else if err == nil && n != f.Size {
+			err = errors.New("it is not whole")
+		}
+		if err != nil {
+			return fmt.Errorf("%w: file %d: %w", ErrNotIn, i+1, err)
+		}
+	}
+	return t.Close()
+}
+
+const begun = Login + "/.workmate-begun" // no command of the agent can write there
+
+// Begun notes that a private thread has all that it begins with. Without that it never goes on.
+func (b *Box) Begun(ctx context.Context) error {
+	_, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/touch", begun))
+	return err
+}
+
+// HasBegun reports whether that was noted.
+func (b *Box) HasBegun(ctx context.Context) bool {
+	_, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/test", "-f", begun))
+	return err == nil
+}
 
 // Over reports whether the sandbox ended.
 func (b *Box) Over() bool {
