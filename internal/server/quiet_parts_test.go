@@ -14,7 +14,7 @@ import (
 
 func goodTurn() store.Ended {
 	msg := wire.Event{Seq: 3, Kind: wire.User, ID: "m", From: "k", By: "Workmate", Fine: true, About: 5, Threads: []string{"k"}}
-	return store.Ended{Msg: msg, Shown: 2, Rested: true, Steps: []wire.Event{
+	return store.Ended{Msg: msg, Steps: []wire.Event{
 		{Seq: 4, Kind: wire.Got, ID: "user:3", OK: true},
 		{Seq: 5, Kind: wire.Text, Text: "I look."},
 		{Seq: 6, Kind: wire.Tool, ID: "a", Tool: own + "read_session"},
@@ -110,6 +110,8 @@ func TestEachPartOfTheRuleOnAReport(t *testing.T) {
 		"cut off":                       func(x *wire.Session) { x.Cut = true },
 		"it waits for an update":        func(x *wire.Session) { x.Parked = true },
 		"it makes a summary":            func(x *wire.Session) { x.Compacting = true },
+		"a lead":                        func(x *wire.Session) { x.Role = wire.Lead },
+		"put away":                      func(x *wire.Session) { x.Archived = true },
 		"stopped":                       func(x *wire.Session) { x.Halter = "phone" },
 		"a message that was not done":   func(x *wire.Session) { x.Undone = []wire.Undone{{}} },
 		"a task that is stuck":          func(x *wire.Session) { x.Tasks[0].State = "stuck" },
@@ -129,6 +131,7 @@ func TestEachPartOfTheRuleOnAReport(t *testing.T) {
 	}
 	for name, change := range map[string]func(*ending, *wire.Session, *wire.Event){
 		"to no coordinator":        func(_ *ending, me *wire.Session, _ *wire.Event) { me.Role = wire.Lead },
+		"of a lead":                func(r *ending, _ *wire.Session, _ *wire.Event) { r.work.Role = wire.Lead },
 		"it waits":                 func(r *ending, _ *wire.Session, _ *wire.Event) { r.wait = 3 },
 		"about nothing":            func(r *ending, _ *wire.Session, _ *wire.Event) { r.about = 0 },
 		"deleted":                  func(r *ending, _ *wire.Session, _ *wire.Event) { r.gone = true },
@@ -147,56 +150,82 @@ func TestEachPartOfTheRuleOnAReport(t *testing.T) {
 }
 
 func TestEachPartOfTheRuleOnAStepOfWork(t *testing.T) {
-	me, plain, lead := wire.Session{ID: "b", Role: wire.Coordinator}, wire.Session{ID: "k"}, wire.Session{ID: "k", Role: wire.Lead}
+	me := wire.Session{ID: "b", Role: wire.Coordinator}
 	task := wire.Event{Kind: wire.User, From: "b", Text: "Go on?"}
 	with := func(ev wire.Event, change func(*wire.Event)) wire.Event { change(&ev); return ev }
+	prs := func(list ...wire.PR) wire.Event { return wire.Event{Kind: wire.PRs, PRs: list} }
 	land := func(x wire.Land) wire.Event { return wire.Event{Kind: wire.Landing, Landing: &x} }
 	for name, c := range map[string]struct {
-		x    wire.Session
 		ev   wire.Event
 		want bool
 	}{
-		"its task":                       {plain, task, true},
-		"a task of another session":      {plain, with(task, func(ev *wire.Event) { ev.From = "z" }), false},
-		"a message of a person":          {plain, with(task, func(ev *wire.Event) { ev.From = "" }), false},
-		"a report to a lead":             {lead, wire.Event{Kind: wire.User, From: "z", By: "Workmate", About: 5}, true},
-		"a report to who leads nobody":   {plain, wire.Event{Kind: wire.User, From: "z", By: "Workmate", About: 5}, false},
-		"a person at a lead":             {lead, wire.Event{Kind: wire.User, By: "phone"}, false},
-		"what goes on after a cut":       {plain, with(task, func(ev *wire.Event) { ev.Cut = "limit" }), false},
-		"a reply":                        {plain, with(task, func(ev *wire.Event) { ev.Via = "b" }), false},
-		"an answer to a choice":          {plain, with(task, func(ev *wire.Event) { ev.Answers = &wire.AnswerTo{ID: "c1"} }), false},
-		"a private message":              {plain, with(task, func(ev *wire.Event) { ev.Own = true }), false},
-		"it begins":                      {plain, wire.Event{Kind: wire.Got, ID: "user:3", OK: true}, true},
-		"it waits on the computer":       {plain, wire.Event{Kind: wire.Got, ID: wire.Has + "user:3"}, true},
-		"a message that did not arrive":  {plain, wire.Event{Kind: wire.Got, ID: "user:3"}, false},
-		"a text":                         {plain, wire.Event{Kind: wire.Text, Text: "Done."}, true},
-		"a text that asks":               {plain, wire.Event{Kind: wire.Text, Text: "Which one？"}, false},
-		"a yes":                          {plain, wire.Event{Kind: wire.Answer, OK: true}, true},
-		"a no":                           {plain, wire.Event{Kind: wire.Answer}, false},
-		"an end":                         {plain, wire.Event{Kind: wire.Done, MS: 3}, true},
-		"an end with an error":           {plain, wire.Event{Kind: wire.Done, Text: "It broke"}, false},
-		"an end at a limit":              {plain, wire.Event{Kind: wire.Done, Cut: "limit"}, false},
-		"what it took":                   {plain, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, true},
-		"nothing of what it took":        {plain, wire.Event{Kind: wire.Turned}, false},
-		"what it took until a stop":      {plain, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, false},
-		"another model":                  {plain, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Others: []string{"x"}}}, false},
-		"a summary":                      {plain, wire.Event{Kind: wire.Compacted, OK: true}, true},
-		"a summary that failed":          {plain, wire.Event{Kind: wire.Compacted}, false},
-		"a merge that waits":             {plain, land(wire.Land{State: wire.LandWaits}), true},
-		"a merge":                        {plain, land(wire.Land{State: wire.LandMerged}), true},
-		"a merge with a word":            {plain, land(wire.Land{State: wire.LandMerged, Why: "x"}), false},
-		"a merge that nobody is sure of": {plain, land(wire.Land{State: wire.LandMerged, Unsure: true}), false},
-		"a merge with a fault":           {plain, land(wire.Land{State: wire.LandWaits, Fault: true}), false},
-		"a merge that did not happen":    {plain, land(wire.Land{State: wire.LandEnded}), false},
-		"a merge that was called off":    {plain, land(wire.Land{State: wire.LandCancelled}), false},
-		"no merge":                       {plain, wire.Event{Kind: wire.Landing}, false},
-		"a tool":                         {plain, wire.Event{Kind: wire.Tool}, true},
-		"what nobody can read":           {plain, wire.Event{Kind: wire.Tool, Raw: []byte("{}")}, false},
-		"a stop":                         {plain, wire.Event{Kind: wire.Stopped}, false},
-		"a file":                         {plain, wire.Event{Kind: wire.Shared}, false},
-		"a kind that is not known":       {plain, wire.Event{Kind: "later"}, false},
+		"its task":                       {task, true},
+		"a task of another session":      {with(task, func(ev *wire.Event) { ev.From = "z" }), false},
+		"a message of a person":          {with(task, func(ev *wire.Event) { ev.From = "" }), false},
+		"a report of another session":    {wire.Event{Kind: wire.User, From: "z", By: "Workmate", About: 5}, false},
+		"what goes on after a cut":       {with(task, func(ev *wire.Event) { ev.Cut = "limit" }), false},
+		"a reply":                        {with(task, func(ev *wire.Event) { ev.Via = "b" }), false},
+		"an answer to a choice":          {with(task, func(ev *wire.Event) { ev.Answers = &wire.AnswerTo{ID: "c1"} }), false},
+		"a private message":              {with(task, func(ev *wire.Event) { ev.Own = true }), false},
+		"it begins":                      {wire.Event{Kind: wire.Got, ID: "user:3", OK: true}, true},
+		"it waits on the computer":       {wire.Event{Kind: wire.Got, ID: wire.Has + "user:3"}, true},
+		"a message that did not arrive":  {wire.Event{Kind: wire.Got, ID: "user:3"}, false},
+		"a text":                         {wire.Event{Kind: wire.Text, Text: "Done."}, true},
+		"a text that asks":               {wire.Event{Kind: wire.Text, Text: "Which one？"}, false},
+		"a yes":                          {wire.Event{Kind: wire.Answer, OK: true}, true},
+		"a no":                           {wire.Event{Kind: wire.Answer}, false},
+		"an end":                         {wire.Event{Kind: wire.Done, MS: 3}, true},
+		"an end with an error":           {wire.Event{Kind: wire.Done, Text: "It broke"}, false},
+		"an end at a limit":              {wire.Event{Kind: wire.Done, Cut: "limit"}, false},
+		"what it took":                   {wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, true},
+		"nothing of what it took":        {wire.Event{Kind: wire.Turned}, false},
+		"what it took until a stop":      {wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, false},
+		"another model":                  {wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Others: []string{"x"}}}, false},
+		"a summary":                      {wire.Event{Kind: wire.Compacted, OK: true}, true},
+		"a summary that failed":          {wire.Event{Kind: wire.Compacted}, false},
+		"a merge that waits":             {land(wire.Land{State: wire.LandWaits}), true},
+		"a merge":                        {land(wire.Land{State: wire.LandMerged}), true},
+		"a merge with a word":            {land(wire.Land{State: wire.LandMerged, Why: "x"}), false},
+		"a merge that nobody is sure of": {land(wire.Land{State: wire.LandMerged, Unsure: true}), false},
+		"a merge with a fault":           {land(wire.Land{State: wire.LandWaits, Fault: true}), false},
+		"a merge that did not happen":    {land(wire.Land{State: wire.LandEnded}), false},
+		"a merge that was called off":    {land(wire.Land{State: wire.LandCancelled}), false},
+		"no merge":                       {wire.Event{Kind: wire.Landing}, false},
+		"a tool":                         {wire.Event{Kind: wire.Tool}, true},
+		"a pull request":                 {prs(wire.PR{State: wire.Review, Checks: wire.ChecksRunning}), true},
+		"no pull request any more":       {prs(), true},
+		"checks that failed":             {prs(wire.PR{State: wire.Merged}, wire.PR{State: wire.Review, Checks: wire.ChecksFailed}), false},
+		"a conflict":                     {prs(wire.PR{State: wire.Review, Merge: wire.MergeConflicts}), false},
+		"a closed pull request":          {prs(wire.PR{State: wire.Closed}), false},
+		"what nobody can read":           {wire.Event{Kind: wire.Tool, Raw: []byte("{}")}, false},
+		"a stop":                         {wire.Event{Kind: wire.Stopped}, false},
+		"a file":                         {wire.Event{Kind: wire.Shared}, false},
+		"a kind that is not known":       {wire.Event{Kind: "later"}, false},
 	} {
-		if got := stepFine(me, c.x, c.ev); got != c.want {
+		if got := stepFine(me, c.ev); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+
+	// All of them together: what was asked got a yes, and what Workmate was asked to do happened.
+	ask, yes := wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"}, wire.Event{Kind: wire.Answer, ID: "q", OK: true}
+	tool := func(name string, ok bool) []wire.Event {
+		return []wire.Event{{Kind: wire.Tool, ID: "t", Tool: name}, {Kind: wire.Result, ID: "t", OK: ok}}
+	}
+	for name, c := range map[string]struct {
+		evs  []wire.Event
+		want bool
+	}{
+		"a yes":                                {[]wire.Event{ask, yes}, true},
+		"no answer":                            {[]wire.Event{ask}, false},
+		"the answer to another question":       {[]wire.Event{ask, {Kind: wire.Answer, ID: "p", OK: true}}, false},
+		"one of two":                           {[]wire.Event{ask, {Kind: wire.Ask, ID: "p"}, yes}, false},
+		"a command that failed":                {tool("Bash", false), true}, // a test that fails before it is repaired is ordinary work
+		"a tool of Workmate":                   {tool(own+"push", true), true},
+		"a tool of Workmate that is refused":   {tool(own+"push", false), false},
+		"the same with an agent that is Codex": {tool("workmate", false), false},
+	} {
+		if got := stepsFine(me, c.evs); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
@@ -230,40 +259,27 @@ func TestEachPartOfTheRuleOnMerges(t *testing.T) {
 	}
 }
 
-// What the server knows beside the steps: of which turn the coordinator said it, about whom it is, and
-// whether the end before it needed a person.
+// What the server knows beside the steps: of which turn the coordinator said it, and about whom it is.
 func TestEachPartOfTheRuleOfTheServer(t *testing.T) {
 	c := newCalm(t)
-	turn := func(change func(*store.Ended, *proposal, *readyAt)) *wire.Event {
-		e, said, seen := goodTurn(), proposal{turn: 4}, readyAt{end: 2}
-		e.Msg.From, e.Msg.Threads = c.kid, []string{c.kid}
-		if change != nil {
-			change(&e, &said, &seen)
-		}
-		c.s.mu.Lock()
-		c.s.nothing, c.s.ready = map[string]proposal{c.boss: said}, map[string]readyAt{c.boss: seen}
-		c.s.mu.Unlock()
-		return c.s.hides(c.session(c.boss))(e)
-	}
 	for name, x := range map[string]struct {
-		change func(*store.Ended, *proposal, *readyAt)
+		change func(*store.Ended, *proposal)
 		shows  bool
-		ready  bool
 	}{
-		"a good one":                                         {},
-		"it said that of another turn":                       {func(_ *store.Ended, p *proposal, _ *readyAt) { p.turn = 3 }, true, false},
-		"it said that of no turn":                            {func(_ *store.Ended, p *proposal, _ *readyAt) { p.turn = 0 }, true, false},
-		"it asks something in why":                           {func(_ *store.Ended, p *proposal, _ *readyAt) { p.asks = true }, true, false},
-		"from a session that is not there":                   {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Msg.From = "x" }, true, false},
-		"about a session that is not there":                  {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Msg.Threads = append(e.Msg.Threads, "x") }, true, false},
-		"the end before it needed a person":                  {func(_ *store.Ended, _ *proposal, r *readyAt) { r.ready = true }, false, true},
-		"nobody could see the end before it":                 {func(e *store.Ended, _ *proposal, _ *readyAt) { e.Rested = false }, false, true},
-		"it is not known what the end before was":            {func(_ *store.Ended, _ *proposal, r *readyAt) { r.end = 1 }, true, false},
-		"nor if the one that does not show says that it did": {func(e *store.Ended, _ *proposal, r *readyAt) { r.end, e.Hidden, e.Ready = 1, true, true }, true, false},
-		"and it says too that nobody was needed":             {func(e *store.Ended, _ *proposal, r *readyAt) { r.end, r.ready, e.Hidden = 1, true, true }, false, false},
+		"a good one":                        {func(*store.Ended, *proposal) {}, false},
+		"it said that of another turn":      {func(_ *store.Ended, p *proposal) { p.turn = 3 }, true},
+		"it said that of no turn":           {func(_ *store.Ended, p *proposal) { p.turn = 0 }, true},
+		"it asks something in why":          {func(_ *store.Ended, p *proposal) { p.asks = true }, true},
+		"from a session that is not there":  {func(e *store.Ended, _ *proposal) { e.Msg.From = "x" }, true},
+		"about a session that is not there": {func(e *store.Ended, _ *proposal) { e.Msg.Threads = append(e.Msg.Threads, "x") }, true},
 	} {
-		ev := turn(x.change)
-		if (ev == nil) != x.shows || ev != nil && (ev.Quiet.Ready != x.ready || ev.Quiet.First != 4 || ev.Quiet.Last != 12) {
+		e, said := goodTurn(), proposal{turn: 4}
+		e.Msg.From, e.Msg.Threads = c.kid, []string{c.kid}
+		x.change(&e, &said)
+		c.s.mu.Lock()
+		c.s.nothing = map[string]proposal{c.boss: said}
+		c.s.mu.Unlock()
+		if ev := c.s.hides(c.session(c.boss))(e); (ev == nil) != x.shows || ev != nil && *ev.Quiet != (wire.QuietTurn{First: 4, Last: 12}) {
 			t.Errorf("%s: %+v", name, ev)
 		}
 	}
@@ -363,7 +379,7 @@ func TestWhatAReportIsAbout(t *testing.T) {
 
 // Only a coordinator that nobody leads, and that waits for no work, can be ready at an end before the last.
 func TestReadyAtTheEndThatShows(t *testing.T) {
-	x := wire.Session{ID: "b", Role: wire.Coordinator, State: wire.Idle, Ended: 9, Shown: 5, Ready: true}
+	x := wire.Session{ID: "b", Role: wire.Coordinator, State: wire.Idle, Ended: 9, Shown: 5}
 	if n := need(x, 0, hush{}, false, false); n == nil || *n != (wire.Need{Kind: wire.NeedReady, Seq: 5}) {
 		t.Errorf("%+v", n)
 	}
@@ -375,34 +391,7 @@ func TestReadyAtTheEndThatShows(t *testing.T) {
 	if n := need(led, 0, hush{}, false, false); n != nil {
 		t.Errorf("somebody leads it: %+v", n)
 	}
-	if x.Ready = false; need(x, 0, hush{}, false, false) != nil {
-		t.Error("nobody needed to look before it")
-	}
-}
-
-// Once an end needed a person, the server keeps that until the next end that shows.
-func TestThatAnEndNeededSomebodyStays(t *testing.T) {
-	c := newCalm(t)
-	saw := func(x wire.Session) readyAt {
-		c.s.mu.Lock()
-		defer c.s.mu.Unlock()
-		c.s.sawReady(x)
-		return c.s.ready["x"]
-	}
-	x := wire.Session{ID: "x", Role: wire.Coordinator, State: wire.Idle, Ended: 5}
-	if got := saw(x); got != (readyAt{end: 5}) {
-		t.Errorf("%+v", got)
-	}
-	x.Need = &wire.Need{Kind: wire.NeedReady, Seq: 5}
-	if got := saw(x); got != (readyAt{5, true}) {
-		t.Errorf("%+v", got)
-	}
-	x.Need = nil // it waits for work now
-	if got := saw(x); got != (readyAt{5, true}) {
-		t.Errorf("%+v", got)
-	}
-	x.Ended = 9
-	if got := saw(x); got != (readyAt{end: 9}) {
-		t.Errorf("%+v", got)
+	if x.Halter = "phone"; need(x, 0, hush{}, false, false) != nil {
+		t.Error("a person stopped it")
 	}
 }

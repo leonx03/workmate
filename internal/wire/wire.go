@@ -249,9 +249,8 @@ const Quiet = "quiet"
 
 // QuietTurn says which turn that is.
 type QuietTurn struct {
-	First int64 `json:"first"`           // the Got with which it began
-	Last  int64 `json:"last"`            // its Done
-	Ready bool  `json:"ready,omitempty"` // the end of the turn before it that shows still needs a person to look, as it did
+	First int64 `json:"first"` // the Got with which it began
+	Last  int64 `json:"last"`  // its Done
 }
 
 // Decision is what a person decided, in their own words.
@@ -473,7 +472,6 @@ type Session struct {
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
 	Chosen int64  `json:"-"` // Seq of its newest open Choice, or 0
-	Ready  bool   `json:"-"` // of Shown: see QuietTurn.Ready
 }
 
 // Undone is a message that ended before it was carried out, and that a person can send

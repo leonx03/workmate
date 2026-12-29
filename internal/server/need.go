@@ -44,12 +44,10 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 		return nil
 	case x.State == wire.Failed && (!supervised || untold):
 		return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
-	case x.Shown > 0 && x.State == wire.Idle: // the last turn does not show, so it asks for nobody, and takes nothing away
-		if !x.Ready || supervised || supervises {
-			return nil
-		}
-		return &wire.Need{Kind: wire.NeedReady, Seq: x.Shown}
 	case x.State == wire.Idle && !supervised && !supervises:
+		if x.Shown > 0 { // what came after that does not show, so it asks for nobody, and takes nothing away
+			return &wire.Need{Kind: wire.NeedReady, Seq: x.Shown}
+		}
 		return &wire.Need{Kind: wire.NeedReady, Seq: x.Ended}
 	}
 	return nil
@@ -82,7 +80,6 @@ func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
 					x.Need = n
 				}
 			}
-			s.sawReady(*x)
 		}
 	}
 }

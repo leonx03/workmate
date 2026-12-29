@@ -22,7 +22,7 @@ func (w *work) hiding(hides bool, evs ...wire.Event) *Ended {
 		if got = &e; !hides {
 			return nil
 		}
-		return &wire.Event{At: w.at + 5, Kind: wire.Quiet, Threads: []string{"k"}, Quiet: &wire.QuietTurn{First: e.Steps[0].Seq, Last: e.Steps[len(e.Steps)-1].Seq, Ready: true}}
+		return &wire.Event{At: w.at + 5, Kind: wire.Quiet, Threads: []string{"k"}, Quiet: &wire.QuietTurn{First: e.Steps[0].Seq, Last: e.Steps[len(e.Steps)-1].Seq}}
 	}, evs...); err != nil {
 		w.Fatal(err)
 	}
@@ -57,11 +57,11 @@ func TestAHiddenTurnComesBack(t *testing.T) {
 	w.step(wire.Event{Kind: wire.Measured})
 	before := w.sum()
 	e := w.hiding(true, theEnd()...)
-	if e == nil || len(e.Steps) != 5 || e.Steps[0].Kind != wire.Got || e.Steps[4].Kind != wire.Done || !e.Msg.Fine || e.Shown != 6 || e.Hidden || !e.Rested {
+	if e == nil || len(e.Steps) != 5 || e.Steps[0].Kind != wire.Got || e.Steps[4].Kind != wire.Done || !e.Msg.Fine {
 		t.Fatalf("%+v", e)
 	}
 	x := w.sum()
-	if x.State != wire.Idle || x.Shown != 6 || !x.Ready || x.Ended != 12 || w.now().Text != "It is at work." {
+	if x.State != wire.Idle || x.Shown != 6 || x.Ended != 12 || w.now().Text != "It is at work." {
 		t.Errorf("%+v %+v", x, w.now())
 	}
 	if x.Updated != w.at || x.Updated <= before.Updated { // the mark itself is no news
@@ -79,15 +79,19 @@ func TestAHiddenTurnComesBack(t *testing.T) {
 		t.Errorf("after a restart it is %+v, not %+v", again, evs)
 	}
 	last := evs[len(evs)-1]
-	if last.Kind != wire.Quiet || !slices.Equal(last.Threads, []string{"k"}) || last.Quiet == nil || *last.Quiet != (wire.QuietTurn{First: 8, Last: 12, Ready: true}) || !evs[6].Fine {
+	if last.Kind != wire.Quiet || !slices.Equal(last.Threads, []string{"k"}) || last.Quiet == nil || *last.Quiet != (wire.QuietTurn{First: 8, Last: 12}) || !evs[6].Fine {
 		t.Errorf("%+v %+v", last, evs[6])
 	}
 	// A second one still counts from the last that shows.
 	w.next(wire.Event{From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true})
-	if e := w.hiding(false, theEnd()...); e == nil || e.Shown != 6 || !e.Hidden || !e.Ready {
-		t.Errorf("%+v", e)
+	if e := w.hiding(true, theEnd()...); e == nil || w.sum().Shown != 6 || w.now().Text != "It is at work." {
+		t.Errorf("%+v %+v", e, w.sum())
 	}
-	if x := w.sum(); x.Shown != 0 || x.Ready || w.now().Text != "Nothing." {
+	w.next(wire.Event{From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true})
+	if e := w.hiding(false, theEnd()...); e == nil {
+		t.Error("the store does not tell of it")
+	}
+	if x := w.sum(); x.Shown != 0 || w.now().Text != "Nothing." {
 		t.Errorf("after one that shows: %+v", x)
 	}
 }

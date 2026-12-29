@@ -118,7 +118,7 @@ func TestATurnThatBringsNothing(t *testing.T) {
 		t.Fatal("it shows")
 	}
 	last := c.steps(c.boss)
-	if ev := last[len(last)-1]; !slices.Equal(ev.Threads, []string{c.kid}) || ev.Quiet.Ready {
+	if ev := last[len(last)-1]; !slices.Equal(ev.Threads, []string{c.kid}) {
 		t.Errorf("%+v %+v", ev, ev.Quiet)
 	}
 	x := c.session(c.boss)
@@ -230,6 +230,25 @@ func TestWhatAlwaysShows(t *testing.T) {
 		"2 a conflict":                      fault(wire.PR{State: wire.Review, Commit: "c1", Merge: wire.MergeConflicts}),
 		"2 a reviewer wants changes":        fault(wire.PR{State: wire.Changes}),
 		"2 closed without a merge":          fault(wire.PR{State: wire.Closed}),
+		"2 the checks failed, and passed after that": func(c *calm) {
+			c.checks(c.kid, wire.ChecksFailed)
+			c.checks(c.kid, wire.ChecksPassed)
+			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+		},
+		"2 the checks failed, and that pull request is not in the list any more": func(c *calm) {
+			c.checks(c.kid, wire.ChecksFailed)
+			c.happen(c.kid, wire.Event{Kind: wire.PRs})
+			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+		},
+		"2 a question that was taken back": did(wire.Event{Kind: wire.Ask, ID: "a", Tool: "Bash", Text: "rm"}, wire.Event{Kind: wire.Answer, ID: "a", By: "cancelled"}),
+		"2 a push that a rule refused":     did(wire.Event{Kind: wire.Tool, ID: "p", Tool: own + "push"}, wire.Event{Kind: wire.Result, ID: "p", Text: "no"}),
+		"2 any report of a lead": func(c *calm) {
+			c.kid = c.begin(c.boss, wire.Lead, "/w", "c")
+			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+		},
 		"2 a step was left out": func(c *calm) {
 			ask := c.asks(c.kid, "rm x")
 			c.later(tenMinutes)
@@ -520,6 +539,55 @@ func report(change func(*wire.Event)) func(*calm) {
 	}
 }
 
+// What went wrong in a session under a lead is not in the steps of that lead. The turn on its report shows.
+func TestWhatWentWrongUnderALeadShows(t *testing.T) {
+	turned := wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}
+	pr := func(p wire.PR) func(*calm, string) {
+		return func(c *calm, id string) {
+			p.Repo, p.Number, p.Title, p.Commit = "me/shop", 4, "x", "c1"
+			c.happen(id, append([]wire.Event{{Kind: wire.PRs, PRs: []wire.PR{p}}}, well("I did it.")...)...)
+		}
+	}
+	for name, play := range map[string]func(c *calm, id string){
+		"nothing":      func(c *calm, id string) { c.happen(id, well("I did it.")...) },
+		"it broke":     func(c *calm, id string) { c.happen(id, turned, wire.Event{Kind: wire.Done, Text: "it broke"}) },
+		"it went away": func(c *calm, id string) { c.happen(id, wire.Event{Kind: wire.Stopped, Text: "the agent went away"}) },
+		"a person stopped it": func(c *calm, id string) {
+			c.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+			c.happen(id, turned, wire.Event{Kind: wire.Done})
+		},
+		"a person refused a step": func(c *calm, id string) {
+			c.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": c.asks(id, "rm x"), "ok": false})
+			c.happen(id, well("I did the rest.")...)
+		},
+		"it asked something":     func(c *calm, id string) { c.happen(id, well("Shall I throw the old data away?")...) },
+		"its checks failed":      pr(wire.PR{State: wire.Review, Checks: wire.ChecksFailed}),
+		"it has a conflict":      pr(wire.PR{State: wire.Review, Merge: wire.MergeConflicts}),
+		"its request was closed": pr(wire.PR{State: wire.Closed}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newCalm(t)
+			lead := c.begin(c.boss, wire.Lead, "/w", "c")
+			under := c.begin(lead, "", "/w", "c")
+			c.happen(lead, well("I started it.")...)
+			play(c, under)
+			for range 5 { // it hears that, and maybe of the pull request too
+				if len(c.s.store.Pending(lead)) > 0 {
+					c.takes(lead)
+					c.happen(lead, well("All steps are over.")...)
+				}
+			}
+			if busy(c.session(lead)) || busy(c.session(under)) || len(c.s.store.Pending(c.boss)) != 1 {
+				t.Fatalf("the coordinator got %+v", c.s.store.Pending(c.boss))
+			}
+			if c.finds(); c.hidden() {
+				t.Error("it is hidden")
+			}
+		})
+	}
+}
+
 // What the tests above change does nothing by itself: without the one thing that they break, it is hidden.
 func TestWhatBreaksNothing(t *testing.T) {
 	for name, play := range map[string]func(*calm){
@@ -544,11 +612,6 @@ func TestWhatBreaksNothing(t *testing.T) {
 			}
 			c.takes(c.kid)
 			c.happen(c.kid, well("I went on.")...)
-			c.finds()
-		},
-		"a lead": func(c *calm) {
-			c.kid = c.begin(c.boss, wire.Lead, "/w", "c")
-			c.happen(c.kid, well("I painted it.")...)
 			c.finds()
 		},
 		"more behind the end, in one go": func(c *calm) {
@@ -579,7 +642,7 @@ func TestWhatBreaksNothing(t *testing.T) {
 // starts is a new start of the server. What it only knew is gone.
 func (c *calm) starts() {
 	c.s.mu.Lock()
-	c.s.nothing, c.s.ready = nil, nil
+	c.s.nothing = nil
 	c.s.mu.Unlock()
 	c.again()
 }
@@ -673,17 +736,24 @@ func (c *calm) expects(what string, want ...string) {
 }
 
 func TestWhatDoesNotShowNeedsNobody(t *testing.T) {
-	// The answer to the user ended while work was out, so that never asked for anybody.
+	// The answer to the user ended while work was out. Once that is over, the answer is ready, and not the
+	// turn that does not show. It stays so after a second one, and after a new start of the server.
 	c := newCalm(t)
+	two := c.begin(c.boss, "", "/w", "c")
 	c.expects("with work out", "")
-	c.happen(c.kid, well("I painted it.")...)
-	c.finds()
-	if !c.hidden() {
-		t.Fatal("it shows")
+	at := fmt.Sprintf("ready %d", c.session(c.boss).Ended)
+	for _, x := range []struct{ kid, needs string }{{c.kid, ""}, {two, at}} {
+		c.happen(x.kid, well("I painted it.")...)
+		if c.finds(); !c.hidden() {
+			t.Fatal("it shows")
+		}
+		if got := c.needsNow(); got != x.needs {
+			t.Errorf("after a hidden turn it needs %q, not %q", got, x.needs)
+		}
 	}
-	c.expects("the last work ended, and that does not show", "")
+	c.expects("the last work ended", "", at)
 	c.starts()
-	if got := c.needsNow(); got != "" {
+	if got := c.needsNow(); got != at {
 		t.Errorf("after a new start of the server: %q", got)
 	}
 
@@ -702,14 +772,19 @@ func TestWhatDoesNotShowNeedsNobody(t *testing.T) {
 	c.happen(c.kid, well("I painted it.")...)
 	c.needs()
 	c.happen(c.boss, well("It goes well.")...)
-	at := c.session(c.boss).Last
-	c.finds()
-	if !c.hidden() {
-		t.Fatal("it shows")
+	at = fmt.Sprintf("ready %d", c.session(c.boss).Last)
+	two = c.begin(c.boss, "", "/w", "c")
+	for _, kid := range []string{"", two} { // the second hidden turn takes nothing away
+		if kid != "" {
+			c.happen(kid, well("I did it.")...)
+		}
+		if c.finds(); !c.hidden() {
+			t.Fatal("it shows")
+		}
 	}
-	c.expects("an answer before it", "", fmt.Sprintf("ready %d", at))
+	c.expects("an answer before it", "", at)
 	c.starts()
-	if got := c.needsNow(); got != fmt.Sprintf("ready %d", at) {
+	if got := c.needsNow(); got != at {
 		t.Errorf("after a new start of the server: %q", got)
 	}
 }
@@ -726,32 +801,23 @@ func TestANeedStaysThroughAHiddenTurn(t *testing.T) {
 		}
 		c.l.hello.Rights[0].Who["c"] = r
 	}
-	for _, again := range []bool{false, true} {
-		c := newCalm(t)
-		deaf(c, true)
-		c.happen(c.kid, well("I painted it.")...)
-		c.s.pushRow(c.boss)
-		want := fmt.Sprintf("ready %d", c.session(c.boss).Ended)
-		if got := c.needsNow(); got != want {
-			t.Fatalf("before: %q", got)
-		}
-		deaf(c, false)
-		c.s.report(c.kid)
-		if again {
-			c.s.mu.Lock()
-			c.s.ready = nil
-			c.s.mu.Unlock()
-		}
-		c.finds()
-		if got := c.needsNow(); !again && (!c.hidden() || got != want) {
-			t.Errorf("hidden %v, and it needs %q, not %q", c.hidden(), got, want)
-		} else if again && c.hidden() {
-			t.Error("it is not known what it needed, and it does not show")
-		}
+	c := newCalm(t)
+	deaf(c, true)
+	c.happen(c.kid, well("I painted it.")...)
+	c.s.pushRow(c.boss)
+	want := fmt.Sprintf("ready %d", c.session(c.boss).Ended)
+	if got := c.needsNow(); got != want {
+		t.Fatalf("before: %q", got)
+	}
+	deaf(c, false)
+	c.s.report(c.kid)
+	c.finds()
+	if got := c.needsNow(); !c.hidden() || got != want {
+		t.Errorf("hidden %v, and it needs %q, not %q", c.hidden(), got, want)
 	}
 
 	// A choice that waits.
-	c := newCalm(t)
+	c = newCalm(t)
 	c.takes(c.boss)
 	c.write(c.boss, "x")
 	c.takes(c.boss)
@@ -776,7 +842,7 @@ func TestNobodyElseHidesATurn(t *testing.T) {
 	c := newCalm(t)
 	c.write(c.boss, "how is it")
 	c.takes(c.boss)
-	q := &wire.QuietTurn{First: 1, Last: c.session(c.boss).Last + 1, Ready: true}
+	q := &wire.QuietTurn{First: 1, Last: c.session(c.boss).Last + 1}
 	c.happen(c.boss, wire.Event{Kind: wire.Text, Text: "badly", Fine: true, Quiet: q}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Fine: true, Quiet: q},
 		wire.Event{Kind: wire.Quiet, Quiet: q}, wire.Event{Kind: wire.User, Text: "x", From: c.kid, Fine: true})
 	for _, ev := range c.steps(c.boss) {

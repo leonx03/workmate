@@ -81,7 +81,6 @@ type Server struct {
 	untold    map[string]int64    // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
 	hushed    map[string]*hush    // sessions whose agent gives no sign of life
 	nothing   map[string]proposal // coordinators that find that the turn that goes on has nothing for the user
-	ready     map[string]readyAt  // coordinators, by whether the last end that shows needed a person
 
 	supervising sync.Mutex        // held while a session gives work to another
 	unsaid      map[string]bool   // sessions on a local model whose last question did not say that an outside model hears it; needs supervising

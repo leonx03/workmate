@@ -628,7 +628,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Ended = ev.Seq
 		}
 		s.showed, s.shows = s.shows, lastShown{end: ev.Seq, well: s.well.at == ev.Seq && !halted}
-		s.sum.Shown, s.sum.Ready = 0, false
+		s.sum.Shown = 0
 		if undone != nil {
 			s.sum.Undone = append(slices.Clone(s.sum.Undone), *undone)
 			if n := len(s.sum.Undone) - wire.MostUndone; n > 0 {
@@ -636,7 +636,6 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 		}
 	}
-	s.shows.rested = s.shows.rested || s.sum.State == wire.Idle
 	if s.sum.State != state || s.sum.At == 0 {
 		s.sum.At = ev.At
 	}

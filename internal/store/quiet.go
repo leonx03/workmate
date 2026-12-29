@@ -21,19 +21,13 @@ type Ended struct {
 	Msg   wire.Event   // the message that began it
 	Steps []wire.Event // all of them, from its Got up to its Done
 
-	Shown  int64 // the end of the last turn before it that shows
-	Hidden bool  // one after that did not show, and Ready is what that said of it: see QuietTurn.Ready
-	Ready  bool
-	Rested bool // the session was at rest since then
-
 	first, last int64 // its Got and its Done
 }
 
 // lastShown is the last turn that shows.
 type lastShown struct {
-	end    int64
-	well   bool // it ended well, and nobody stopped it
-	rested bool // the session was at rest after it
+	end  int64
+	well bool // it ended well, and nobody stopped it
 }
 
 // endsForSure gives the turn that ends with this step. It comes before all that forgets the turn.
@@ -55,7 +49,7 @@ func (s *session) endsForSure(ev wire.Event) *Ended {
 	if slices.ContainsFunc(s.pending, func(p wire.Event) bool { return fromPerson(p) || !ForAgent(p.Kind) || p.Kind == wire.Compact }) {
 		return nil
 	}
-	return &Ended{Msg: b.msg, Shown: s.shows.end, Hidden: s.sum.Shown != 0, Ready: s.sum.Ready, Rested: s.shows.rested, first: b.got, last: ev.Seq}
+	return &Ended{Msg: b.msg, first: b.got, last: ev.Seq}
 }
 
 // hide takes that the turn that ended just before this step does not show.
@@ -64,7 +58,7 @@ func (s *session) hide(ev wire.Event) {
 		return
 	}
 	s.shows = s.showed
-	s.sum.Shown, s.sum.Ready = s.shows.end, ev.Quiet.Ready
+	s.sum.Shown = s.shows.end
 }
 
 // AppendHiding is Append for steps of an app of which only the last one can end a turn. It asks

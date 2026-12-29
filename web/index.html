@@ -6546,7 +6546,7 @@ const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question an
 const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
-const knew = new Map; // the last need of each session: its step, and which wait of its desktop
+const knew = new Map; // the last need of each session: its step, which wait of its desktop, and the step of the last ready
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows, all) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= !!all;
@@ -6555,9 +6555,11 @@ function needs(rows, all) {
   for (const s of [...rows, ...stuck]) {
     // A desktop can wait more than once in one step. An older server does not number that.
     const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
-    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
+    // An answer from before a turn with nothing for the user can be ready only now, while that turn needed somebody itself.
+    const late = was && s.need?.kind === 'ready' && seq === s.shown && seq < was.seq && seq > was.ready;
+    if (s.need && (!was || late || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq: late ? was.seq : seq, wait: late ? was.wait : wait, ready: s.need.kind === 'ready' ? seq : was ? was.ready : old ? s.last : 0}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
     // Of a session at work the last step can still turn out to need somebody.
-    else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0});
+    else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0, ready: s.last - (s.state === 'running')});
   }
   const {on, ready} = sound(), kind = ['ask', 'stuck', ready && 'ready'].find(k => fresh.includes(k));
   if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000 && !(soft && kind !== 'ready')) return;

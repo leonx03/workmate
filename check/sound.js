@@ -133,7 +133,18 @@ const cases = {
     const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(need && {need: {kind: 'ready', seq: need}})});
     await t.row(boss('running', 9)); await t.row(boss('idle', 12, 12)); await t.later(20 * SECOND);
     await t.row(boss('running', 15)); await t.row(boss('idle', 20, 12)); await t.later(20 * SECOND); await t.list(); await t.p.evaluate(() => gone()); await t.later(5 * SECOND); await t.back();
-    await t.row({...session('f', 'running', 5), role: 'coordinator'}); await t.row({...session('f', 'idle', 9), role: 'coordinator'}); // nobody needed to look before it
+    await t.row({...session('f', 'running', 5), role: 'coordinator'}); await t.row({...session('f', 'idle', 9), role: 'coordinator'}); // its other work is still out
+  }, {sound: {...ON, ready: true}}],
+  // Its answer ended while work was out, so that is ready only once that work ended, behind a turn that does not show.
+  'an answer from before a turn with nothing for the user': [['ready'], async t => {
+    const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(last > 12 && state === 'idle' && {shown: 12}), ...(need && {need: {kind: 'ready', seq: need}})});
+    await t.row(boss('running', 9)); await t.row(boss('idle', 12)); await t.later(20 * SECOND); if ((await t.kinds()).length) throw new Error('it sounds while work is out');
+    await t.row(boss('running', 15)); await t.row(boss('idle', 20, 12)); await t.later(20 * SECOND); await t.row(boss('running', 23)); await t.row(boss('idle', 28, 12)); await t.later(20 * SECOND); await t.list();
+  }, {sound: {...ON, ready: true}}],
+  'the same, and that turn gave no sign of life for a while': [['stuck', 'ready'], async t => {
+    const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(last > 12 && state === 'idle' && {shown: 12}), ...(need && {need})}), ready = {kind: 'ready', seq: 12};
+    await t.row(boss('running', 9)); await t.row(boss('idle', 12)); await t.row(boss('running', 15, {kind: 'stuck', seq: 15, since: NOW - 10 * MINUTE})); await t.later(20 * SECOND);
+    await t.row(boss('running', 18)); await t.row(boss('idle', 20, ready)); await t.later(20 * SECOND); await t.list(); await t.row(boss('running', 23)); await t.row(boss('idle', 28, ready)); await t.later(20 * SECOND);
   }, {sound: {...ON, ready: true}}],
   'the setting off': [[], t => t.row(session('a', 'asking', 11, 'ask'), session('b', 'failed', 11, 'stuck')), {sound: {...ON, on: false}}],
   'never chosen': [[], t => t.row(session('a', 'asking', 11, 'ask')), {sound: null}],

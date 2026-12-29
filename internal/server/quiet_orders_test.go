@@ -27,10 +27,9 @@ type calmPlay struct {
 	from  map[string]bool // by the ID of a message: whoever reads what it brings has to see it
 	of    map[string]*playedKid
 	now   *bossTurn
-	cut   bool   // the last turn was cut off, and can go on
-	bad   bool   // the last turn that shows did not end well
-	seen  bool   // the coordinator was at rest since that one
-	asked string // what it needed then
+	cut   bool // the last turn was cut off, and can go on
+	bad   bool // the last turn that shows did not end well
+	other twin
 	n     int
 	steps []string
 }
@@ -39,7 +38,7 @@ type playedKid struct {
 	id     string
 	works  bool
 	bad    bool // the next report has something that a person has to see
-	always bool // each report has: a person replied in it, or it is on a local model
+	always bool // each report has: it is a lead, or a person replied in it
 }
 
 type bossTurn struct {
@@ -49,12 +48,12 @@ type bossTurn struct {
 }
 
 func newCalmPlay(t *testing.T, seed uint64) *calmPlay {
-	p := &calmPlay{calm: newCalm(t), rnd: rand.New(rand.NewPCG(seed, 340)), from: map[string]bool{}, of: map[string]*playedKid{}, seen: true}
+	p := &calmPlay{calm: newCalm(t), rnd: rand.New(rand.NewPCG(seed, 340)), from: map[string]bool{}, of: map[string]*playedKid{}}
 	p.kids = []*playedKid{{id: p.kid, works: true}}
 	for range 2 {
-		p.kids = append(p.kids, &playedKid{id: p.begin(p.boss, []string{"", wire.Lead}[p.rnd.IntN(2)], "/w", "c"), works: true})
+		role := []string{"", "", "", wire.Lead}[p.rnd.IntN(4)]
+		p.kids = append(p.kids, &playedKid{id: p.begin(p.boss, role, "/w", "c"), works: true, always: role != ""})
 	}
-	p.asked = p.needsNow()
 	return p
 }
 
@@ -152,6 +151,9 @@ func (p *calmPlay) kidStep(k *playedKid) (what string, did bool) {
 	case r < 17:
 		k.bad = true
 		p.happen(k.id, wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 4, State: wire.Review, Commit: p.word(false), Checks: wire.ChecksFailed}}})
+		if p.rnd.IntN(2) == 0 { // and then it is not in the list any more
+			p.happen(k.id, wire.Event{Kind: wire.PRs})
+		}
 		p.ended(k, well("I did it.")...)
 		p.happen(k.id, wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 4, State: wire.Review, Commit: "ok", Checks: wire.ChecksPassed}}})
 		p.learns(nil)
@@ -176,33 +178,97 @@ func (p *calmPlay) kidStep(k *playedKid) (what string, did bool) {
 	return "", false
 }
 
-// rests keeps what the coordinator needs while it is at rest.
+// twin is the conversation of the coordinator as it would be without its hidden turns: a store of its own
+// gets all other steps, and says how the row would be.
+type twin struct {
+	last int64 // up to which step
+	row  wire.Session
+	was  []int64 // of each step in it, which one that was
+}
+
+// without plays the order again without the hidden turns and the messages that began them, and gives what
+// the coordinator would need then. Its threads are as they are, and the rule for a need is the one of the server.
+func (p *calmPlay) without() string {
+	p.t.Helper()
+	evs := p.steps0()
+	if !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Quiet }) {
+		return p.needsNow() // it is the same conversation
+	}
+	if p.other.last != int64(len(evs)) {
+		out, began := map[int64]bool{}, map[string]bool{}
+		for _, ev := range evs {
+			if ev.Kind != wire.Quiet {
+				continue
+			}
+			out[ev.Seq], began[evs[ev.Quiet.First-1].ID] = true, true
+			for _, x := range evs[ev.Quiet.First-1 : ev.Quiet.Last] {
+				out[x.Seq] = x.Kind != wire.User && !strings.HasPrefix(x.ID, wire.Has) // of a message that came in the middle, and waited
+			}
+		}
+		p.other = twin{last: int64(len(evs))}
+		var keep []wire.Event
+		for _, ev := range evs {
+			if !out[ev.Seq] && !(ev.Kind == wire.User && began[store.CommandID(ev)]) {
+				p.other.was, keep = append(p.other.was, ev.Seq), append(keep, ev)
+			}
+		}
+		st, err := store.Open(p.t.TempDir())
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		id, first, err := st.Create(p.session(p.boss), keep[1].Text, keep[1].By)
+		if err != nil || len(first) != 2 {
+			p.t.Fatal(first, err)
+		}
+		// The same message, so that the step with which it began is about it.
+		for i := range keep {
+			if keep[i].Kind == wire.Got {
+				keep[i].ID = strings.ReplaceAll(keep[i].ID, keep[1].ID, first[1].ID)
+			}
+		}
+		if got, err := st.Append(id, keep[2:]...); err != nil || len(got) != len(keep)-2 {
+			p.t.Fatalf("%d of %d steps: %v", len(got), len(keep)-2, err)
+		}
+		if p.other.row, err = st.Session(id); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+	x := p.other.row
+	if x.ID, x.Computer = p.boss, p.pc; busy(x) {
+		p.t.Errorf("without its hidden turns it is at work: %q", p.steps)
+	}
+	works := p.s.landsOut(x) || slices.ContainsFunc(p.s.store.List(), func(y wire.Session) bool { return y.Asker == p.boss && p.s.comes(y) })
+	list := []wire.Session{x}
+	p.s.withNeeds(list, map[string]bool{x.ID: works})
+	if n := list[0].Need; n != nil {
+		return fmt.Sprintf("%s %d", n.Kind, p.other.was[n.Seq-1])
+	}
+	return ""
+}
+
+// rests holds what the coordinator needs at rest to what it would need if its hidden turns had never been
+// there. A page makes a sound once for each step at which it is ready, so the sound is the same too.
 func (p *calmPlay) rests() {
-	if !busy(p.session(p.boss)) {
-		p.asked, p.seen = p.needsNow(), true
+	p.t.Helper()
+	if busy(p.session(p.boss)) {
+		return
+	}
+	if now, want := p.needsNow(), p.without(); now != want {
+		p.t.Errorf("it needs %q, and without its hidden turns %q: %q", now, want, p.steps)
 	}
 }
 
-// over takes that a turn ended, and holds what the coordinator needs to what it needed before.
+// over takes that a turn ended.
 func (p *calmPlay) over(must bool) {
 	p.t.Helper()
-	x, hidden := p.session(p.boss), p.hidden()
-	if must && hidden {
+	if must && p.hidden() {
 		p.t.Errorf("a turn that has to be seen is hidden: %q", p.steps)
-	}
-	if !hidden {
-		p.seen = false
-	}
-	working := slices.ContainsFunc(p.s.store.List(), func(y wire.Session) bool { return y.Asker == p.boss && busy(y) })
-	if now := p.needsNow(); !busy(x) && hidden && p.seen && !working && now != p.asked && !strings.HasPrefix(p.asked, wire.NeedStuck) {
-		p.t.Errorf("it needed %q before a hidden turn, and %q after it: %q", p.asked, now, p.steps)
 	}
 	p.now = nil
 }
 
 func (p *calmPlay) step() (did bool) {
 	what := ""
-	p.rests()
 	turned := wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}
 	switch r := p.rnd.IntN(40); {
 	case r < 9:
@@ -288,7 +354,7 @@ func (p *calmPlay) step() (did bool) {
 				p.happen(p.boss, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
 			}
 		}
-		p.now, p.seen = nil, false
+		p.now = nil
 	case r < 38 && p.now == nil && len(p.s.store.Pending(p.boss)) == 0:
 		what, did = "begins by itself", true
 		p.now = &bossTurn{must: true, itself: true}
@@ -304,6 +370,7 @@ func (p *calmPlay) step() (did bool) {
 	}
 	if did {
 		p.steps = append(p.steps, fmt.Sprintf("%s %d", what, p.n))
+		p.rests()
 	}
 	return did
 }
@@ -311,7 +378,7 @@ func (p *calmPlay) step() (did bool) {
 // playCalm plays the order of a seed, and gives how many turns do not show.
 func playCalm(t *testing.T, seed uint64) (hidden int) {
 	p := newCalmPlay(t, seed)
-	for n := 0; n < 40 && !t.Failed(); {
+	for n := 0; n < 50 && !t.Failed(); {
 		if p.step() {
 			n++
 		}

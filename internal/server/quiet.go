@@ -71,35 +71,11 @@ func (s *Server) superviseNothing(me wire.Session, q wire.SupervisorAsk) (wire.S
 	return wire.SupervisorAnswer{Text: "Noted. Workmate decides whether this turn shows. End it now, unless there is more to do."}, nil
 }
 
-// readyAt is whether a coordinator at rest needed a person to look at the end of a turn.
-type readyAt struct {
-	end   int64
-	ready bool // once it did, that stays so for this end
-}
-
-// sawReady keeps that of a row that goes to a page. It needs mu.
-func (s *Server) sawReady(x wire.Session) {
-	if x.Role != wire.Coordinator || x.State != wire.Idle {
-		return
-	}
-	now := readyAt{end: x.Ended}
-	if x.Shown > 0 {
-		now.end = x.Shown
-	}
-	was := s.ready[x.ID]
-	now.ready = x.Need != nil && x.Need.Kind == wire.NeedReady && x.Need.Seq == now.end || was.end == now.end && was.ready
-	if s.ready == nil {
-		s.ready = map[string]readyAt{}
-	}
-	s.ready[x.ID] = now
-}
-
 // hides gives the rule for the turn of a coordinator that ends next. The store asks it while nobody else
 // can see that end, so all that it needs of other sessions is read before.
 func (s *Server) hides(me wire.Session) func(store.Ended) *wire.Event {
 	s.mu.Lock()
 	said, is := s.nothing[me.ID]
-	seen := s.ready[me.ID]
 	s.mu.Unlock()
 	if me.Role != wire.Coordinator || !is {
 		return func(store.Ended) *wire.Event { return nil }
@@ -117,13 +93,7 @@ func (s *Server) hides(me wire.Session) func(store.Ended) *wire.Event {
 				return nil
 			}
 		}
-		// The end before it still needs a person if it did just now, or if nobody could see it yet. After a
-		// new start of the server it is only known if the turn before this one says that it did not.
-		if t.Rested && seen.end != t.Shown && (!t.Hidden || t.Ready) {
-			return nil
-		}
-		ready := !t.Rested || seen.end == t.Shown && seen.ready
-		return &wire.Event{Kind: wire.Quiet, Threads: t.Msg.Threads, Quiet: &wire.QuietTurn{First: t.Steps[0].Seq, Last: t.Steps[len(t.Steps)-1].Seq, Ready: ready}}
+		return &wire.Event{Kind: wire.Quiet, Threads: t.Msg.Threads, Quiet: &wire.QuietTurn{First: t.Steps[0].Seq, Last: t.Steps[len(t.Steps)-1].Seq}}
 	}
 }
 
@@ -200,7 +170,8 @@ func calmTool(ev wire.Event) string {
 }
 
 // reportFine says whether all that a report tells went well, and nothing is left out of it. Ev is the
-// report as it is written now. A report on work with a reply in it never is.
+// report as it is written now. A report on work with a reply in it never is, and neither is one of a lead:
+// what happened in the sessions under that one is not in its own steps.
 func (s *Server) reportFine(me wire.Session, r ending, ev wire.Event) bool {
 	if !saysFine(me, r, ev) {
 		return false
@@ -221,19 +192,19 @@ func (s *Server) reportFine(me wire.Session, r ending, ev wire.Event) bool {
 	if err != nil || len(evs) == 0 || evs[0].Seq != since+1 || evs[len(evs)-1].Seq < x.Last {
 		return false
 	}
-	return !slices.ContainsFunc(evs, func(ev wire.Event) bool { return !stepFine(me, x, ev) })
+	return stepsFine(me, evs)
 }
 
 const maxFineSteps = 2000
 
 // saysFine looks at the report itself.
 func saysFine(me wire.Session, r ending, ev wire.Event) bool {
-	return me.Role == wire.Coordinator && r.work.Ended != 0 && r.wait == 0 && r.about != 0 && !r.gone && r.why == "" && r.turns == nil && len(r.left)+len(ev.Under)+len(ev.Faults) == 0
+	return me.Role == wire.Coordinator && r.work.Role == "" && r.work.Ended != 0 && r.wait == 0 && r.about != 0 && !r.gone && r.why == "" && r.turns == nil && len(r.left)+len(ev.Under)+len(ev.Faults) == 0
 }
 
 // threadFine looks at how the work stands that it is about.
 func threadFine(me, x wire.Session) bool {
-	if private(me, x) || x.State != wire.Idle || x.Ended == 0 || x.Asker != me.ID || x.Aside || x.Wrote ||
+	if private(me, x) || x.Role != "" || x.Archived || x.State != wire.Idle || x.Ended == 0 || x.Asker != me.ID || x.Aside || x.Wrote ||
 		x.Limit != nil || x.Cut || x.Parked || x.Compacting || x.Halter != "" || len(x.Undone) > 0 {
 		return false
 	}
@@ -242,20 +213,46 @@ func threadFine(me, x wire.Session) bool {
 			return false
 		}
 	}
-	for _, p := range x.PRs {
-		if !slices.Contains([]string{wire.Draft, wire.Review, wire.Approved, wire.Merged}, p.State) || !slices.Contains([]string{"", wire.ChecksRunning, wire.ChecksPassed}, p.Checks) || !slices.Contains([]string{"", wire.MergeReady}, p.Merge) {
-			return false
-		}
-	}
-	return true
+	return prsFine(x.PRs)
 }
 
-// stepFine looks at one step of work that a report tells of.
-func stepFine(me, x wire.Session, ev wire.Event) bool {
+func prsFine(list []wire.PR) bool {
+	return !slices.ContainsFunc(list, func(p wire.PR) bool {
+		return !slices.Contains([]string{wire.Draft, wire.Review, wire.Approved, wire.Merged}, p.State) || !slices.Contains([]string{"", wire.ChecksRunning, wire.ChecksPassed}, p.Checks) || !slices.Contains([]string{"", wire.MergeReady}, p.Merge)
+	})
+}
+
+// stepsFine looks at all steps of work that a report tells of. Each question in it got a yes, and each
+// tool of Workmate did what it was asked: that one also fails if a person or a rule refuses it.
+func stepsFine(me wire.Session, evs []wire.Event) bool {
+	asked, ours := map[string]bool{}, map[string]bool{}
+	for _, ev := range evs {
+		if !stepFine(me, ev) {
+			return false
+		}
+		switch ev.Kind {
+		case wire.Ask:
+			asked[ev.ID] = true
+		case wire.Answer:
+			delete(asked, ev.ID)
+		case wire.Tool:
+			if ev.Tool == "workmate" || strings.HasPrefix(ev.Tool, "mcp__workmate__") {
+				ours[ev.ID] = true
+			}
+		case wire.Result:
+			if ours[ev.ID] && !ev.OK {
+				return false
+			}
+		}
+	}
+	return len(asked) == 0
+}
+
+// stepFine looks at one of them.
+func stepFine(me wire.Session, ev wire.Event) bool {
 	switch ev.Kind {
 	case wire.User:
-		ours := ev.From == me.ID || x.Role == wire.Lead && ev.From != "" && ev.ByWorkmate() // a lead hears of its own sessions
-		return ours && ev.Cut == "" && ev.Via == "" && ev.Answers == nil && (me.Own || !ev.Own)
+		return ev.From == me.ID && ev.Cut == "" && ev.Via == "" && ev.Answers == nil && (me.Own || !ev.Own)
 	case wire.Got:
 		return ev.OK || strings.HasPrefix(ev.ID, wire.Has) || !strings.HasPrefix(ev.ID, wire.User+":")
 	case wire.Text:
@@ -271,7 +268,9 @@ func stepFine(me, x wire.Session, ev wire.Event) bool {
 	case wire.Landing:
 		x := ev.Landing
 		return x != nil && !x.Unsure && !x.Fault && (x.State == wire.LandAsked || x.State == wire.LandWaits || x.State == wire.LandMerged && x.Why == "")
-	case wire.Created, wire.Tool, wire.Result, wire.Ask, wire.Agent, wire.Branch, wire.PRs, wire.Measured, wire.Compacting, wire.Tasks, wire.Stands:
+	case wire.PRs: // also if it is repaired by now, or not in the list any more
+		return ev.Raw == nil && prsFine(ev.PRs)
+	case wire.Created, wire.Tool, wire.Result, wire.Ask, wire.Agent, wire.Branch, wire.Measured, wire.Compacting, wire.Tasks, wire.Stands:
 		return ev.Raw == nil
 	}
 	return false
