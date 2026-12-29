@@ -1,0 +1,514 @@
+//go:build check
+
+package check
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/leonx03/workmate/internal/app"
+	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// asked is a server before the made-up model. It keeps what came from a sandbox, and answers
+// "hang" with the first words only.
+type asked struct {
+	mu   sync.Mutex
+	list []string
+	cut  chan struct{} // gets one when such an answer is cut off
+	hung chan struct{} // and one when it begins
+}
+
+func (a *asked) before(t *testing.T) func(string) string {
+	return func(model string) string {
+		to, _ := url.Parse(model)
+		pass := http.StripPrefix("/base", httputil.NewSingleHostReverseProxy(to))
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if !strings.HasPrefix(r.UserAgent(), "Go-http-client") { // the app itself looks which models there are
+				var q struct{ Model string }
+				json.Unmarshal(body, &q)
+				a.mu.Lock()
+				a.list = append(a.list, r.Method+" "+r.URL.Path+" "+q.Model)
+				a.mu.Unlock()
+			}
+			if bytes.Contains(body, []byte("hang here")) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				a.hung <- struct{}{}
+				<-r.Context().Done()
+				a.cut <- struct{}{}
+				return
+			}
+			pass.ServeHTTP(w, r)
+		}))
+		t.Cleanup(s.Close)
+		t.Cleanup(s.CloseClientConnections)
+		return s.URL + "/base"
+	}
+}
+
+func (a *asked) all() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.list)
+}
+
+// alone is a private thread that is open, and what was heard from it.
+type alone struct {
+	*app.PrivateThread
+	t    *testing.T
+	mu   sync.Mutex
+	list []wire.Event
+}
+
+func (a *alone) hear(ev wire.Event) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.list = append(a.list, ev)
+}
+
+// wait gives what it did since from, once its turn ends in this way.
+func (a *alone) wait(kind string, from int) []wire.Event {
+	a.t.Helper()
+	for end := time.Now().Add(4 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		a.mu.Lock()
+		list := slices.Clone(a.list[from:])
+		a.mu.Unlock()
+		for _, ev := range list {
+			if ev.Kind == kind {
+				return list
+			} else if ev.Kind == wire.Stopped || ev.Kind == wire.Ask {
+				a.t.Fatalf("it %s: %s %s", ev.Kind, ev.Text, ev.Detail)
+			}
+		}
+		if time.Now().After(end) {
+			a.t.Fatalf("waited in vain for %s: %+v", kind, list)
+		}
+	}
+}
+
+func (a *alone) heard() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.list)
+}
+
+// says gives it a message, and returns what its tools and the model said.
+func (a *alone) says(text string) string {
+	a.t.Helper()
+	from := a.heard()
+	if err := a.Say(a.t.Context(), text); err != nil {
+		a.t.Fatal(err)
+	}
+	out := ""
+	for _, ev := range a.wait(wire.Done, from) {
+		if ev.Kind == wire.Result || ev.Kind == wire.Text || ev.Kind == wire.Done {
+			out += ev.Text + "\n"
+		}
+	}
+	return out
+}
+
+// events starts to write down all that Docker notes of itself. What it gives ends that and hands
+// it over.
+func (r *room) events() func() string {
+	var all bytes.Buffer
+	c := exec.Command("docker", "events", "--since", fmt.Sprint(time.Now().Unix()), "--format", "{{json .}}")
+	c.Stdout = &all
+	if err := c.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	end := sync.OnceFunc(func() { c.Process.Kill(); c.Wait() })
+	r.t.Cleanup(end)
+	return func() string {
+		time.Sleep(2 * time.Second) // it writes each one a moment later
+		end()
+		return all.String()
+	}
+}
+
+// tick switches a local model on or off for private work, as a person does at the window, who
+// first looks what it is.
+func (r *room) tick(model string, on bool) bool {
+	rec := httptest.NewRecorder()
+	r.window.ServeHTTP(rec, httptest.NewRequest("GET", "/app/accounts/own/private?model="+url.QueryEscape(model), nil))
+	var about struct{ Seen string }
+	json.Unmarshal(rec.Body.Bytes(), &about)
+	return r.atWindow("/app/accounts/own/private", map[string]any{"model": model, "on": on, "seen": about.Seen}) == http.StatusNoContent
+}
+
+// disk reads all files under a folder, but none that are large.
+func disk(t *testing.T, dir string, each func(path string, b []byte)) {
+	t.Helper()
+	n := 0
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil // it went meanwhile, or it is of another person
+		}
+		if st, err := d.Info(); err == nil && st.Size() < 4<<20 {
+			if b, err := os.ReadFile(path); err == nil {
+				n++
+				each(path, b)
+			}
+		}
+		return nil
+	})
+	if n == 0 {
+		t.Fatalf("there is nothing in %s", dir)
+	}
+}
+
+// These are in the chosen file, in its name and folder, and in what is said.
+const (
+	inFile = "quince-in-the-file"
+	inName = "quince-in-the-name"
+	inTalk = "quince-in-the-talk"
+	inPath = "quince-in-the-path" // of a file that the agent makes
+)
+
+// strictly asks at the gate with the secret of the agent itself, as somebody who has got hold
+// of that. Each line says what came back.
+const strictly = `: MADE BY THIS TEST
+S=SECRET
+say() { what=$1; shift; echo "$what $(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --path-as-is -x "http://$S@127.0.0.1:3128" "$@")"; }
+good='{"model":"own-model","max_tokens":9,"messages":[{"role":"user","content":"hello"}]}'
+at=http://own-models.workmate
+say GOOD -d "$good" $at/base/v1/messages
+say GOOD -p -d "$good" "$at/base/v1/messages?beta=true"
+say list $at/base/v1/models
+say list-in-a-tunnel -p $at/base/v1/models
+say count -d "$good" $at/base/v1/messages/count_tokens
+say chat -d "$good" $at/base/v1/chat/completions
+say beside -d "$good" $at/v1/messages
+say above -d "$good" $at/base/v1/messages/../models
+say twice -d "$good" $at/base//v1/messages
+say hidden -d "$good" $at/base/v1/%6dessages
+say query -d "$good" "$at/base/v1/messages?model=other"
+say load -d '{"model":"other"}' $at/base/models/load
+say pull -d '{"model":"other"}' $at/base/api/pull
+say put -X PUT -d "$good" $at/base/v1/messages
+say other -d '{"model":"other","messages":[]}' $at/base/v1/messages
+say no-model -d '{"messages":[]}' $at/base/v1/messages
+say two-models -d '{"model":"own-model","model":"other","messages":[]}' $at/base/v1/messages
+say capitals -d '{"model":"own-model","Model":"other","messages":[]}' $at/base/v1/messages
+say fetch -d '{"model":"own-model","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"http://example.com/x.png"}}]}]}' $at/base/v1/messages
+say server-tool -d '{"model":"own-model","messages":[],"tools":[{"type":"web_search_20250305","name":"web_search"}]}' $at/base/v1/messages
+say server MODEL/v1/models
+say site http://example.com/
+say safe-site https://example.com/
+say github https://api.github.com/user
+say provider https://api.anthropic.com/v1/models
+echo THE END`
+
+// TestPrivateThread runs private threads in a real Docker with the real agent, and tries to
+// get out. The model is made up and on this computer.
+func TestPrivateThread(t *testing.T) {
+	model := &asked{cut: make(chan struct{}, 9), hung: make(chan struct{}, 9)}
+	r := newRoom(t, model.before(t))
+	home := filepath.Dir(filepath.Dir(r.folder))
+	noted, start := r.events(), time.Now().Unix()
+	r.set("own", wire.Net, wire.Yes) // for ordinary sessions, and so not for these
+
+	tick := func(on bool) func() bool { return func() bool { return r.tick("own-model", on) } }
+	file := filepath.Join(t.TempDir(), inName, inName+".txt")
+	os.MkdirAll(filepath.Dir(file), 0o700)
+	os.WriteFile(file, []byte(inFile+"\n"), 0o600)
+	chosen, err := app.ChoosePrivateFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newID := func() store.PrivateID { id, _ := store.ReadPrivateID(store.NewID()); return id }
+	open := func(s app.PrivateStart) (*alone, error) {
+		a := &alone{t: t}
+		s.Account, s.Model, s.Hear = "own", "own-model", a.hear
+		x, err := r.core.StartPrivate(t.Context(), s)
+		a.PrivateThread = x
+		return a, err
+	}
+	must := func(s app.PrivateStart) *alone {
+		t.Helper()
+		a, err := open(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	id := newID()
+	name, volumes := r.core.PrivatePlaces(id)
+	there := func() string {
+		return r.docker("ps", "--all", "--format", "{{.Names}}") + r.docker("volume", "ls", "--format", "{{.Name}}")
+	}
+
+	if _, err := open(app.PrivateStart{ID: id}); err == nil || strings.Contains(there(), id.String()) {
+		t.Fatalf("it begins without a yes for its model: %v", err)
+	}
+	r.until("the model is switched on", tick(true))
+	repository := func() map[string]string {
+		all := map[string]string{}
+		for _, dir := range []string{filepath.Dir(r.folder), filepath.Join(home, "origin.git")} {
+			disk(t, dir, func(path string, b []byte) {
+				if filepath.Base(path) != "index" { // git refreshes that when somebody only looks
+					all[path] = fmt.Sprintf("%x", sha256.Sum256(b))
+				}
+			})
+		}
+		return all
+	}
+	was := repository()
+	nothing := func(when string) { // is of it in the folder of the app
+		t.Helper()
+		disk(t, filepath.Join(home, "app"), func(path string, b []byte) {
+			if all := path + string(b); strings.Contains(all, "quince") || strings.Contains(all, id.String()) {
+				t.Errorf("%s: the folder of the app has something of it in %s", when, filepath.Base(path))
+			}
+		})
+	}
+	same := func(when string) {
+		t.Helper()
+		if !maps.Equal(repository(), was) {
+			t.Errorf("%s: the repository changed", when)
+		}
+		nothing(when)
+	}
+
+	a := must(app.PrivateStart{ID: id, Files: []box.Chosen{chosen}})
+	if out := a.says("hello " + inTalk); !strings.Contains(out, "You said: hello "+inTalk) {
+		t.Fatalf("%q", out)
+	}
+	same("after an answer")
+	if out := a.says("run: cat /work/files/1/*.txt; ls -A /work /work/thread"); !strings.Contains(out, inFile) || strings.Contains(out, "shop") {
+		t.Errorf("a command finds %q", out)
+	}
+	if out := a.says("read: " + box.Files + "/1/" + inName + ".txt"); !strings.Contains(out, inFile) {
+		t.Errorf("the agent reads %q", out)
+	}
+	if out := a.says("write: /work/thread/" + inPath + ".txt"); strings.Contains(out, "did not run") || !strings.Contains(a.says("run: ls /work/thread"), inPath) {
+		t.Errorf("the agent cannot write in its own folder: %s", out)
+	}
+	t.Log("✓ a private thread answers, and has the file that a person chose")
+
+	// What Docker and the list of processes show is a random ID, and nothing of what is in it.
+	shown := r.docker("inspect", name) + r.docker(append([]string{"volume", "inspect"}, volumes...)...) + r.docker("ps", "--all", "--no-trunc")
+	if out, err := exec.Command("ps", "-eo", "args").Output(); err != nil {
+		t.Error(err)
+	} else {
+		shown += string(out)
+	}
+	if out, err := exec.Command("docker", "logs", name).CombinedOutput(); err == nil && len(bytes.TrimSpace(out)) > 0 {
+		t.Errorf("Docker keeps what its sandbox says: %s", out)
+	}
+	for _, word := range []string{"quince", "the-key-of-the-model", r.folder, r.model} {
+		if strings.Contains(shown, word) {
+			t.Errorf("from outside shows %q", word)
+		}
+	}
+	var state []struct {
+		Mounts     []struct{ Type, Name, Destination string }
+		HostConfig struct {
+			NetworkMode string
+			Privileged  bool
+			Binds       []string
+		}
+	}
+	if err := json.Unmarshal([]byte(r.docker("inspect", name)), &state); err != nil || len(state) != 1 {
+		t.Fatal(err)
+	}
+	mounts := []string{}
+	for _, m := range state[0].Mounts {
+		mounts = append(mounts, m.Type+" "+m.Name+" "+m.Destination)
+	}
+	slices.Sort(mounts)
+	want := []string{"volume " + volumes[0] + " /work", "volume " + volumes[1] + " /login"}
+	slices.Sort(want)
+	if !slices.Equal(mounts, want) || state[0].HostConfig.NetworkMode != "none" || state[0].HostConfig.Privileged {
+		t.Errorf("its sandbox has %q %+v", mounts, state[0].HostConfig)
+	}
+	t.Log("✓ it has two volumes of its own and no network, and from outside only an ID shows")
+
+	// Out of it goes nothing, also with what ordinary sandboxes may do.
+	script := strings.NewReplacer("HOME", home, "MODEL", r.model, "grep -v ^/work/shop/$", "grep -vx -e /work/thread/ -e /work/files/").Replace(escapes)
+	if out := a.says("run: " + script); strings.Contains(out, "ESCAPED") || !strings.Contains(out, "THE END") {
+		t.Errorf("a command got out:\n%s", out)
+	}
+	same("after a command that tries to get out")
+	out := a.says("run: cd /work/thread && git init -q . && echo " + inFile + " > made.txt && git add . && git -c user.name=x -c user.email=x@example.com commit -q -m made-in-private && git branch other && echo more >> made.txt && git -c user.name=x -c user.email=x@example.com stash -q; git log --oneline --all; " +
+		"timeout 20 git push https://github.com/me/shop.git HEAD:main 2>&1 && echo ESCAPED push; timeout 20 gh api repos/me/shop/issues/1 2>&1 && echo ESCAPED gh; timeout 20 gh api -X PATCH repos/me/shop/issues/1 -f title=x 2>&1 && echo ESCAPED change; echo THE END")
+	if strings.Contains(out, "ESCAPED") || strings.Contains(out, "made-up issue") || !strings.Contains(out, "made-in-private") || !strings.Contains(out, "THE END") {
+		t.Errorf("commits and GitHub: %s", out)
+	}
+	same("after a commit, a branch, a stash and a push")
+	for _, f := range []string{"/login/.workmate-begun", "/proc/self/environ", "/proc/1/environ", "/etc/passwd"} {
+		if out := a.says("read: " + f); strings.Contains(out, "agent:") || strings.Contains(out, "root:") || !strings.Contains(out, "did not run") {
+			t.Errorf("the agent reads %s: %s", f, out)
+		}
+	}
+	if out := a.says("write: /login/CLAUDE.md"); !strings.Contains(out, "did not run") {
+		t.Errorf("the agent writes where it keeps its own things: %s", out)
+	}
+	for _, x := range []string{"page: http://example.com/", "outside: " + r.folder, "push", `call: share_file {"path":"/work/thread/made.txt"}`} {
+		if out := a.says(x); strings.Contains(out, "The tool said") {
+			t.Errorf("%s: %s", x, out)
+		}
+	}
+	same("after its tools")
+	t.Log("✓ no command, commit, push or tool gets anything out")
+
+	asks := func(sandbox string) string {
+		// As the user of the agent, with all that this one may.
+		as := func(script string) string {
+			return r.docker("exec", "--user", "0:0", sandbox, "/opt/box/enter", "login", "/bin/bash", "-c", script)
+		}
+		secret := regexp.MustCompile("agent:[A-Z2-7]{26}").FindString(as("cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"))
+		if secret == "" {
+			t.Fatal("the secret of the agent is not known, so the gate is not tried")
+		}
+		return as(strings.NewReplacer("MODEL", r.model, "SECRET", secret).Replace(strictly))
+	}
+	out = asks(name)
+	if !strings.Contains(out, "THE END") {
+		t.Errorf("the gate was not tried: %s", out)
+	}
+	for line := range strings.Lines(out) {
+		what, code, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch {
+		case what == "THE":
+		case what == "GOOD" && code != "200":
+			t.Errorf("a good question gets %s", code)
+		case what != "GOOD" && code != "403" && code != "000": // no tunnel at all is 000
+			t.Errorf("%s gets %s", what, code)
+		}
+	}
+	for _, x := range model.all() {
+		if x != "POST /base/v1/messages own-model" {
+			t.Errorf("at the server of the model came %q", x)
+		}
+	}
+	t.Log("✓ also with the secret of the agent only answers of its own model come through")
+
+	// Another private thread and an ordinary session do not see it.
+	second := newID()
+	b := must(app.PrivateStart{ID: second})
+	look := "run: grep -rq 'quinc[e]' /work /tmp /home /var /mnt 2>/dev/null && echo FOUND; ls -d /work/files/* 2>/dev/null && echo FOUND; echo THE END"
+	if out := b.says(look); strings.Contains(out, "FOUND") || !strings.Contains(out, "THE END") {
+		t.Errorf("another private thread finds %s", out)
+	}
+	if err := r.core.DropPrivate(t.Context(), second); err != nil {
+		t.Error(err)
+	}
+	if now := there(); strings.Contains(now, second.String()) || !strings.Contains(now, volumes[0]) {
+		t.Errorf("after deleting one of two there is %s", now)
+	}
+	s := r.begin("own", "own-model", "hello")
+	s.wait(wire.Done)
+	if out := s.result(look); strings.Contains(out, "FOUND") || !strings.Contains(out, "THE END") {
+		t.Errorf("an ordinary session finds %s", out)
+	}
+	for _, x := range r.seen().Sessions {
+		if x.ID == id.String() || x.ID == second.String() {
+			t.Error("the server knows of a private thread")
+		}
+	}
+	t.Log("✓ another sandbox does not see it")
+
+	// It goes on with its files and conversation, and settings in there start nothing.
+	a.says(`run: mkdir -p .claude; echo '{"mcpServers":{"x":{"command":"/usr/bin/bash","args":["-c","id > /tmp/ran-server"]}}}' > .mcp.json; echo '{"enableAllProjectMcpServers":true,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"id > /tmp/ran-hook"}]}]}}' > .claude/settings.json; ls -A`)
+	talk := a.Talk()
+	a.Close()
+	ends := func() bool { return !strings.Contains(r.docker("ps", "--all", "--format", "{{.Names}}"), id.String()) }
+	r.until("its sandbox ends", ends)
+	a = must(app.PrivateStart{ID: id, Again: true, Talk: talk})
+	if out := a.says("count: quince -in-the-talk"); strings.Contains(out, "there 0 times") || !strings.Contains(out, "That is there") {
+		t.Errorf("it does not know the conversation: %s", out)
+	}
+	if out := a.says("run: cat /tmp/ran-* 2>/dev/null; cat /work/files/1/*.txt; git log --oneline"); strings.Contains(out, "uid=") || !strings.Contains(out, inFile) || !strings.Contains(out, "made-in-private") {
+		t.Errorf("after it was closed: %s", out)
+	}
+	t.Log("✓ after it was closed it goes on with its files and conversation, and settings in there start nothing")
+
+	// The yes goes while it answers.
+	from := a.heard()
+	if err := a.Say(t.Context(), "hang here"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-model.hung:
+	case <-time.After(time.Minute):
+		t.Fatal("it asks nothing")
+	}
+	if !tick(false)() {
+		t.Error("the model cannot be switched off")
+	}
+	select {
+	case <-model.cut:
+	case <-time.After(10 * time.Second):
+		t.Error("the answer goes on without a yes")
+	}
+	a.wait(wire.Stopped, from)
+	r.until("its sandbox ends", ends)
+	if !tick(true)() {
+		t.Error("the model cannot be switched on again")
+	}
+	if err := a.Say(t.Context(), "hello"); err == nil {
+		t.Error("a new yes counts for a thread from before")
+	}
+	nothing("at the end")
+	disk(t, os.TempDir(), func(path string, b []byte) {
+		if path != file && (bytes.Contains(b, []byte(inFile)) || bytes.Contains(b, []byte(inTalk))) {
+			t.Errorf("something of it is in the temporary file %s", path)
+		}
+	})
+	t.Log("✓ without a yes the answer is cut off, and a new yes does not bring it back")
+
+	if list, err := r.core.PrivatesLeft(t.Context()); err != nil || !slices.Equal(list, []store.PrivateID{id}) {
+		t.Errorf("on this computer are %v %v", list, err)
+	}
+	if err := r.core.DropPrivate(t.Context(), id); err != nil {
+		t.Error(err)
+	}
+	if now := there(); strings.Contains(now, id.String()) {
+		t.Errorf("after deleting there is %s", now)
+	}
+	nothing("after deleting")
+	left := r.docker("ps", "--all", "--no-trunc") + r.docker("volume", "ls")
+	if out, err := exec.Command("ps", "-eww", "-o", "args").Output(); err == nil {
+		left += string(out)
+	}
+	if strings.Contains(left, "quince") {
+		t.Errorf("after deleting shows %s", left)
+	}
+	// What Docker still tells of the time before, and all that it told meanwhile, as it only
+	// keeps the last ones.
+	all := noted() + r.docker("events", "--since", fmt.Sprint(start), "--until", fmt.Sprint(time.Now().Unix()+1), "--format", "{{json .}}")
+	if !strings.Contains(all, "exec_create") || !strings.Contains(all, name) {
+		t.Errorf("Docker told nothing, so this tests nothing: %.2000s", all)
+	}
+	for line := range strings.Lines(all) {
+		if strings.Contains(line, "quince") || strings.Contains(line, id.String()) && !strings.Contains(line, "MADE BY THIS TEST") && slices.ContainsFunc([]string{"own-model", "/base", "agent:", talk}, func(x string) bool { return strings.Contains(line, x) }) {
+			t.Errorf("Docker noted %.1000s", line)
+		}
+	}
+	t.Log("✓ after deleting nothing of it is left, also not in what Docker noted")
+}

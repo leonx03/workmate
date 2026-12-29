@@ -111,14 +111,19 @@ func (a *App) haveImage(ctx context.Context) error {
 	}
 }
 
-// startBox starts a sandbox, once image says that its image is there. Somebody can
-// have taken that away since, and then it is made again.
+// startBox starts the sandbox of an ordinary session.
 func (a *App) startBox(ctx context.Context, session, account string, g *box.Gate, image func(context.Context) error) (*box.Box, error) {
+	return a.withImage(ctx, image, func() (*box.Box, error) { return a.opt.Sandbox.Start(ctx, session, account, g) })
+}
+
+// withImage starts a sandbox, once image says that its image is there. Somebody can
+// have taken that away since, and then it is made again.
+func (a *App) withImage(ctx context.Context, image func(context.Context) error, start func() (*box.Box, error)) (*box.Box, error) {
 	for again := false; ; again = true {
 		if err := image(ctx); err != nil {
 			return nil, err
 		}
-		b, err := a.opt.Sandbox.Start(ctx, session, account, g)
+		b, err := start()
 		if !errors.Is(err, box.ErrGone) {
 			return b, err
 		}
