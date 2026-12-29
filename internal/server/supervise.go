@@ -117,6 +117,10 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		s.supervising.Lock()
 		defer s.supervising.Unlock()
 		return s.superviseDecide(me, q)
+	case "choice":
+		s.supervising.Lock()
+		defer s.supervising.Unlock()
+		return s.superviseChoice(me, l, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)
