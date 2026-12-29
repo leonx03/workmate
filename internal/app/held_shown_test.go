@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/wire"
@@ -28,7 +29,8 @@ func TestThePageHearsOfAMove(t *testing.T) {
 	if m := shownMove(t, x.app); m != nil {
 		t.Errorf("without one it is %+v", m)
 	}
-	f := &flaky{}
+	f, wait := &flaky{}, shiftWait
+	t.Cleanup(func() { shiftWait = wait })
 	lost := func(word string) {
 		x.by(f, func(do string, came bool) error {
 			if do == word {
@@ -51,6 +53,7 @@ func TestThePageHearsOfAMove(t *testing.T) {
 	// It stays, and the server does not hear that.
 	x.turnsRound()
 	lost(wire.MoveLetGo)
+	shiftWait = 500 * time.Millisecond // it tries that for so long
 	x.app.moves.step = func(at string) error {
 		if at == "rules" {
 			folder(t, x.to)
