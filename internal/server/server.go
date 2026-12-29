@@ -1436,12 +1436,18 @@ func (l *link) send(c wire.Command) {
 // sent again when it reconnects.
 //
 // Two devices can write at the same moment, and the one whose message is second in the log can
-// be the first to come here. So the messages come from the log and not from evs: whoever is
-// first takes all that did not go yet, in their order, and who is later finds nothing.
+// be the first to come here. So with a message goes all that is before it and did not go yet,
+// in the order of the log, and who is later finds nothing. An answer takes no message along.
 func (s *Server) deliver(id string, evs []wire.Event) {
 	s.pass(id, func() []wire.Event {
+		list, upTo := s.store.Unsent(id), 0
+		for i, p := range list {
+			if slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == p.Kind && ev.ID == p.ID }) {
+				upTo = i + 1
+			}
+		}
 		answers := slices.DeleteFunc(slices.Clone(evs), func(ev wire.Event) bool { return ev.Kind != wire.Answer })
-		return append(answers, s.store.Unsent(id)...)
+		return append(answers, list[:upTo]...)
 	})
 }
 

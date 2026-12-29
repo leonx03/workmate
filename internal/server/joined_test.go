@@ -242,6 +242,25 @@ func TestTheOrderOfTheLogIsTheOrderOfDelivery(t *testing.T) {
 	}
 }
 
+// What did not go yet waits for its own turn to go: an answer takes no message along.
+func TestAnAnswerTakesNoMessageAlong(t *testing.T) {
+	p := newTide(t)
+	id := p.works("c", false)
+	evs, err := p.s.store.Say(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: "later", By: "phone", Account: "c", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"})
+	p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q", "ok": true})
+	if got := drain(p.l); len(got) != 1 || got[0].Type != wire.Answer {
+		t.Errorf("with an answer goes %+v", got)
+	}
+	p.s.deliver(id, evs)
+	if got := p.got(); len(got) != 1 || got[0].Text != "later" {
+		t.Errorf("and then %+v", got)
+	}
+}
+
 // An app from before this gets what it always got, and each message has a turn and an end of its own.
 func TestAnAppThatDoesNotJoin(t *testing.T) {
 	r := newRider(t, false)
