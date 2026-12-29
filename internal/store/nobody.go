@@ -17,7 +17,7 @@ type LeftOut struct {
 	Step string // what it was about, in one line
 	Seq  int64  // of the answer that nobody gave
 	At   int64
-	Own  bool // it was with an own model, so what it is about stays private
+	Own  bool // it was on a local model, so an outside model does not hear what it is about
 
 	asked int64  // the step with the question
 	same  string // equal for the same tool with the same text
@@ -30,7 +30,10 @@ type place struct{ seq, at int64 }
 // After that each next one is refused at once.
 const mostWaits = 3
 
-func sameStep(ask wire.Event) string { return ask.Tool + "\x00" + cmp.Or(ask.Text, ask.Detail) }
+func sameStep(ask wire.Event) string {
+	ask = ask.Reworded()
+	return ask.Tool + "\x00" + cmp.Or(ask.Text, ask.Detail)
+}
 
 // leftSince gives what was left out after a place. The caller holds the lock.
 func (s *session) leftSince(seq int64) []LeftOut {

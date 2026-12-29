@@ -98,7 +98,7 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 		}
 		var b strings.Builder
 		if slices.ContainsFunc(list, nameless) {
-			b.WriteString("Of a file from a private session you see no name. Take it with the one that stands here: the user is asked first, and sees which file it is.\n")
+			b.WriteString("Of a file from a session on a local model you see no name. Take it with the one that stands here: the user is asked first, and sees which file it is.\n")
 		}
 		for _, x := range list {
 			fmt.Fprintf(&b, "%s (%d bytes, %s", x.Name, x.Size, time.UnixMilli(x.At).Format("2006-01-02 15:04"))
@@ -136,8 +136,8 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 		if ext := filepath.Ext(real); nameless(x) && plainExt.MatchString(ext) {
 			x.Name += ext
 		}
-		if _, no := a.asksOr(session, wire.Event{Tool: wire.PrivateFile, Text: wire.PrivateText(x.ID), At: time.Now().UnixMilli(), Why: "This file comes from a private session",
-			Detail: "file: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."},
+		if _, no := a.asksOr(session, wire.Event{Tool: wire.PrivateFile, Text: wire.PrivateText(x.ID), At: time.Now().UnixMilli(), Why: "This file comes from a session on a local model",
+			Detail: "file: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a session on a local model. After a yes, an outside model can read it."},
 			"The user did not allow this. Do not ask it again unless they say so."); no != "" {
 			return "", errors.New(no)
 		}
@@ -167,7 +167,7 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 	return "It is in " + filepath.Join(dir, x.Name), nil
 }
 
-// nameless reports whether the server gave no name of a file, because it is private.
+// nameless reports whether the server gave no name of a file, because it is from a session on a local model.
 func nameless(x wire.File) bool { return x.Name == wire.PrivateName(x.ID) }
 
 // plainExt is what may stay behind such a name, so that programs know what it is.

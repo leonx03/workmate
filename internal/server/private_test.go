@@ -32,7 +32,7 @@ func TestAQuestionDoesNotNameAPrivateSession(t *testing.T) {
 		if strings.Contains(got.Ask, "Plum cart") != x.named {
 			t.Errorf("%s: %s", x.what, got.Ask)
 		}
-		if first, _, _ := strings.Cut(got.Ask, "\n"); !x.named && first != "Send a message to the session "+id+" (private), in /w/a" {
+		if first, _, _ := strings.Cut(got.Ask, "\n"); !x.named && first != "Send a message to the session "+id+" (on a local model), in /w/a" {
 			t.Errorf("a person cannot tell which one it is: %s", first)
 		}
 	}
@@ -55,7 +55,7 @@ func TestLookingBackKeepsQuestionsPrivate(t *testing.T) {
 	ask("d", "Sessions", "Message the shop", true)
 	got := p.back(wire.SupervisorAsk{From: 1})
 	lacks(t, "for an outside model", got, "SECRET")
-	with(t, "for an outside model", got, "yes to Sessions (for what stays private", "no to Sessions (for what stays private", "yes to Merge: shop#12", "yes to Sessions: Message the shop")
+	with(t, "for an outside model", got, "yes to Sessions (not told for what", "no to Sessions (not told for what", "yes to Merge: shop#12", "yes to Sessions: Message the shop")
 	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
 		t.Errorf("it can be searched for:\n%s", got)
 	}
@@ -201,7 +201,7 @@ func TestLookingBackKeepsOlderQuestionsPrivate(t *testing.T) {
 	p.got()
 	got := p.back(wire.SupervisorAsk{From: 1})
 	lacks(t, "looking back", got, "SECRET")
-	with(t, "looking back", got, "yes to Sessions: a message to another session", "no to Sessions: a message to another session", `session named "the shop"`, "no to Private file: a file from a private session", "private-f1")
+	with(t, "looking back", got, "yes to Sessions: a message to another session", "no to Sessions: a message to another session", `session named "the shop"`, "no to Private file: a file from a session on a local model", "private-f1")
 	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
 		t.Errorf("it can be searched for:\n%s", got)
 	}
@@ -215,4 +215,28 @@ func TestLookingBackKeepsOlderQuestionsPrivate(t *testing.T) {
 	w := httptest.NewRecorder()
 	p.srv.remembers(w, r, caller{})
 	with(t, "for a person", w.Body.String(), "SECRET too", "PLUM.txt")
+}
+
+// A session on a local model was called private once. A yes in the words of now takes back a
+// refusal in those of then, as it did.
+func TestAYesCountsForAQuestionInOlderWords(t *testing.T) {
+	for what, x := range map[string][2]wire.Event{
+		"a file": {{Tool: wire.PrivateFile, Text: "a file from a private session, private-f1", Why: "This file comes from a private session",
+			Detail: "file: a.txt\nsession: Seat in /w\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."},
+			{Tool: wire.PrivateFile, Text: wire.PrivateText("f1"), Why: "This file comes from a session on a local model",
+				Detail: "file: a.txt\nsession: Seat in /w\n\nThis file comes from a session on a local model. After a yes, an outside model can read it."}},
+		"a message": {{Tool: "Sessions", Text: "Send a message to the session s1 (private), in /w", Why: "This session is private, and an outside model would hear of it",
+			Detail: "This session is private, and the message goes to an outside model.\n\nThe message:\ngo on"},
+			{Tool: "Sessions", Text: "Send a message to the session s1 (on a local model), in /w", Why: "This session is on a local model, and an outside model would hear of it",
+				Detail: "This session is on a local model, and the message goes to an outside model.\n\nThe message:\ngo on"}},
+		"a note": {{Tool: "Notes", Text: "Remember", Detail: "x\n\nThis comes from a private session. Outside models that work there will read it too."},
+			{Tool: "Notes", Text: "Remember", Detail: "x\n\nThis comes from a session on a local model. Outside models that work there will read it too."}},
+	} {
+		if allAsked(x[0]) != allAsked(x[1]) {
+			t.Errorf("%s: the yes is about something else", what)
+		}
+		if x[1].Text += "2"; allAsked(x[0]) == allAsked(x[1]) {
+			t.Errorf("%s: another question is the same", what)
+		}
+	}
 }

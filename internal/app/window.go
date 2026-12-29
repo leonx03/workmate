@@ -119,7 +119,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			return
 		}
-		// That a private session may go to an outside model is a yes too.
+		// That a session on a local model may go to an outside model is a yes too.
 		if messagePath.MatchString(r.URL.Path) && r.Method == http.MethodPost && a.guarded() {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
 			var q struct{ Share bool }

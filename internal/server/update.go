@@ -412,7 +412,7 @@ const (
 
 // UpdateState tells how the last update is doing. Whoever asks is there, so it is
 // not called off. With on, a person looked and wants to wait on. An agent with an
-// outside model can read this too, so of a private session it only says that there
+// outside model can read this too, so of a session on a local model it only says that there
 // is one. The page is for people, and shows all of it; see updateShown.
 func (s *Server) UpdateState(on bool) UpdateState {
 	u := s.updates
@@ -439,7 +439,7 @@ func (s *Server) UpdateState(on bool) UpdateState {
 	title, open := titles(list), map[string]bool{}
 	for _, sum := range list {
 		if open[sum.ID] = !sum.Own; sum.Own {
-			title[sum.ID] = "A private session"
+			title[sum.ID] = "A session on a local model"
 		}
 	}
 	for _, y := range x.Steps {

@@ -4,7 +4,7 @@ One place for your AI sessions, on every device and with every model.
 
 Start a session with Claude, ChatGPT or a model you run yourself, in the folders of your computer. With a server of your own you follow it on your phone and go on with it on another computer. You run Workmate yourself: your sessions stay on your own computer or server.
 
-**Status: early version, for testing.** Claude, ChatGPT or your own model in the folders you link, directly on the computer or, if you choose that for a session, in a sandbox, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
+**Status: early version, for testing.** Claude, ChatGPT or a local model in the folders you link, directly on the computer or, if you choose that for a session, in a sandbox, followed and answered from a phone. Read [Safety](docs/plan.md#safety) before you use it for real work.
 
 ## What it is built around
 
@@ -27,7 +27,7 @@ You need the app, and [Claude Code](https://code.claude.com/docs), [Codex](https
 
 1. **Where.** Start `workmate` and choose **Work here**. Your sessions, notes and shared files stay on this computer.
 2. **Folder.** Choose one folder for all your work.
-3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with own models.
+3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with local models.
 
 There is no copy of your sessions anywhere else. **Settings** says where they are, under **Where your work is kept**.
 
@@ -39,7 +39,7 @@ For a phone, or for more than one computer. You need [Tailscale](https://tailsca
 2. **Phone.** Switch Tailscale on and open the address from the log, such as `http://workmate.example.ts.net/`. The page says that it waits. Add it to your home screen, so you type this only once. The short `http://workmate/` works on most computers, but not on every phone. As an app, without an address bar: see [Install it on a phone](#install-it-on-a-phone).
 3. **Approve the phone.** `docker compose exec server workmate-server approve`
 4. **App.** Start `workmate` on the computer and sign in once in the browser that opens. On the phone, choose **Link**.
-5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with own models.
+5. **Accounts.** In the app: **Settings**. Add the accounts of Claude and ChatGPT that you want to use, or the address of a server with local models.
 6. **Folder.** In the same place, choose a folder and who may work in it. Sessions work directly on that computer. Until you choose otherwise on top of **Settings**, each command there asks you first, except for an account for which you turn on auto mode in a folder. Behind the gear of the folder you can link it to a repository on GitHub, or make a new one from it. With **From GitHub**, on New session, you begin in a repository that is not on the computer yet, or in a new one, also from a phone. All of that uses the sign-in of `gh` on that computer.
 7. **Sandbox**, only if you want it. It is an option for a session, or for all new sessions in a folder. It needs Docker on that computer, and once per account a second sign-in: in **Settings**, under **Sandbox**, choose **Sign in for the sandbox**. Making it takes some minutes, the first time that you use it.
 

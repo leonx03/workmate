@@ -159,7 +159,7 @@ func triesText(all map[triesOf]triesRow) string {
 	return b.String()
 }
 
-// mayTry reports whether a session may be in that count. Private ones are not, not even as a
+// mayTry reports whether a session may be in that count. Some are not, not even as a
 // number: those with an own model, now or earlier, those whose work stays on this computer,
 // and those in a folder called private. What is not sure does not count.
 func (a *App) mayTry(session string) bool {
