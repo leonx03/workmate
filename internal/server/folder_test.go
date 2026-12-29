@@ -528,7 +528,9 @@ func TestTwoChoicesOfModelsAtOnce(t *testing.T) {
 		t.Errorf("it did not arrive: %d", got)
 	}
 	n.srv.picking.Lock()
-	n.srv.picked.at = n.srv.picked.at.Add(-underway)
+	late := n.srv.picked[pc]
+	late.at = late.at.Add(-underway)
+	n.srv.picked[pc] = late
 	n.srv.picking.Unlock()
 	if got := pick("phone", won); got != 204 {
 		t.Errorf("much later: %d", got)
@@ -618,5 +620,78 @@ func TestNarrowingsArriveInOrder(t *testing.T) {
 	<-l.out
 	if n.srv.cut(cut{}); len(l.out) != 1 {
 		t.Error("one arrives in front of the one that was missed")
+	}
+}
+
+// Each step of a choice says how many still follow, so that an app does them as one change.
+// Of what another computer sends, that is not taken over.
+func TestAChoiceOfModelsSaysHowMuchFollows(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	zero := int64(0)
+	n.connect("pc", "key", forModels(&zero, wire.ModeAsk))
+	if got := n.do("phone", "", "POST", "/api/folders/models", map[string]any{"computer": pc, "folder": "/w", "picks": picks{"a": {"big-1"}}, "inside": true}); got != 204 {
+		t.Fatal(got)
+	}
+	list := cutsOf(n.srv)
+	for i, c := range list {
+		if c.More != len(list)-1-i {
+			t.Errorf("%d of %d: %d follow", i, len(list), c.More)
+		}
+	}
+	if got := n.do("pc", "key", "POST", "/api/app/cuts", []wire.Cut{{Folder: "w", What: wire.Direct, To: wire.No, More: 3}}); got != 204 {
+		t.Fatal(got)
+	}
+	if now := cutsOf(n.srv); len(now) != len(list)+1 || now[len(list)].More != 0 {
+		t.Errorf("%+v", now[len(list):])
+	}
+}
+
+// A choice for one computer does not hold up one for another, and is not forgotten by it,
+// also not if its computer drops away meanwhile.
+func TestAChoiceOfModelsForEachComputer(t *testing.T) {
+	n := newNet(t)
+	n.join("phone", "")
+	zero := int64(0)
+	h := forModels(&zero, wire.ModeAsk)
+	one, two := n.join("one", "key1"), n.join("two", "key2")
+	_, cut := n.connect("one", "key1", h)
+	n.connect("two", "key2", h)
+	pick := func(pc string) int {
+		return n.do("phone", "", "POST", "/api/folders/models", map[string]any{"computer": pc, "folder": "/w", "picks": picks{"a": {"big-1"}}})
+	}
+	if got := pick(one); got != 204 {
+		t.Fatal(got)
+	}
+	if got := pick(two); got != 204 {
+		t.Errorf("a second computer: %d", got)
+	}
+	for name, pc := range map[string]string{"the first": one, "the second": two} {
+		if got := pick(pc); got != 409 {
+			t.Errorf("%s forgot what is on its way: %d", name, got)
+		}
+	}
+	cut()
+	for until := time.Now().Add(5 * time.Second); n.srv.linkOf(one) != nil && time.Now().Before(until); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := pick(two); got != 409 {
+		t.Errorf("the second, without the first: %d", got)
+	}
+	n.connect("one", "key1", h)
+	if got := pick(one); got != 409 {
+		t.Errorf("the first is back, and what was on its way is forgotten: %d", got)
+	}
+
+	// What is long over does not stay in memory.
+	n.srv.picking.Lock()
+	for pc, p := range n.srv.picked {
+		p.at = p.at.Add(-underway)
+		n.srv.picked[pc] = p
+	}
+	n.srv.picking.Unlock()
+	if got := pick(one); got != 204 || len(n.srv.picked) != 1 {
+		t.Errorf("much later: %d, %d are remembered", got, len(n.srv.picked))
 	}
 }

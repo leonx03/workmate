@@ -556,6 +556,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 					err = give(job, c.Text)
 				}
 			}
+			if w := then(); !only { // the folder can have become kept since the last look, before there was an agent to end
+				a.binds(c.Session, a.rules(w), w)
+			}
 		}
 		if err != nil && ctx.Err() != nil {
 			halted()

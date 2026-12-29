@@ -389,19 +389,20 @@ func (a *App) mergesIn(session, folder, over, repo string) (free bool, land []st
 	if err := a.settleOpened(context.Background(), folder, w.Folder, a.works.get(over).Folder); err != nil {
 		return false, nil, "", err
 	}
-	list := a.rules(w)
-	if !mayMerge(list, w, folder, repo, wire.Asks) {
+	// Each of the two goes by its own rules: a short name of a model opens less.
+	if !mayMerge(a.rules(w), w, folder, repo, wire.Asks) {
 		return false, nil, "", errors.New("this account may not push in that folder, so it may not merge there either")
 	}
 	who := []work{w}
 	if over != "" {
 		over := a.works.get(over)
-		if !mayMerge(list, over, folder, repo, wire.Asks) {
+		if !mayMerge(a.rules(over), over, folder, repo, wire.Asks) {
 			return false, nil, "", errors.New("the coordinator that started this session may not push in that folder, so you may not merge there either")
 		}
 		who = append(who, over)
 	}
 	for _, w := range who {
+		list := a.rules(w)
 		f := rights.Around(list, folder)
 		pushes := a.mayPush(w) == wire.Yes
 		if a.hasAll(w) && pushes && f != nil && rights.Free(f, w.Account) && mayMerge(list, w, folder, repo, wire.Yes) {

@@ -398,3 +398,82 @@ func TestAStateFromBeforeOnlyOneModel(t *testing.T) {
 		t.Error("the old agent goes on")
 	}
 }
+
+const anew = "its folder is kept for some models now"
+
+// An agent that is not held to one model goes once its folder is kept for some. One at rest
+// goes at once: what it left in the background can end, and then it begins a turn by itself.
+func TestAnAgentThatIsNotHeldGoesAtRest(t *testing.T) {
+	for _, kind := range []string{wire.Claude, wire.Own} {
+		s := newStage(t)
+		s.send(kind, "1", "big-1", false)
+		s.says(`{"type":"system","subtype":"init","session_id":"talk"}`, answer("big-1"), serves, turned)
+		s.over(1)
+		first := s.last()
+		s.h.Bind("s", anew)
+		if _, ended := first.heard(); !ended {
+			t.Fatalf("%s: it is still there", kind)
+		}
+		s.until("it says what ended with it", func() bool {
+			return slices.Contains(s.seen(wire.Result), anew) && strings.Contains(strings.Join(s.seen(wire.Tool), " "), "serve")
+		})
+		if got := s.seen(wire.Stopped); len(got) > 0 {
+			t.Errorf("%s: no turn ended: %q", kind, got)
+		}
+		s.send(kind, "2", "big-1", true)
+		if s.last() == first {
+			t.Fatalf("%s: the old one got the message", kind)
+		}
+		if r := s.h.get("s"); r.anew || !r.only {
+			t.Errorf("%s: another conversation: %v, held: %v", kind, r.anew, r.only)
+		}
+		s.says(answer("big-1"), turned)
+		s.over(2)
+		s.h.Bind("s", anew)
+		if _, ended := s.last().heard(); ended {
+			t.Errorf("%s: one that is held went", kind)
+		}
+	}
+}
+
+// One that is made ready for a message is at rest too.
+func TestAnAgentThatIsNotHeldGoesWhileFilesComeIn(t *testing.T) {
+	s := newStage(t)
+	s.send(wire.Claude, "1", "big-1", false)
+	s.says(answer("big-1"), turned)
+	s.over(1)
+	defer s.h.Hold("s")()
+	s.h.Bind("s", anew)
+	if _, ended := s.last().heard(); !ended {
+		t.Error("it is still there")
+	}
+}
+
+// One at work goes as soon as its turn has ended, also if it began that by itself, and also
+// if another app went on with it meanwhile.
+func TestAnAgentThatIsNotHeldGoesAfterItsTurn(t *testing.T) {
+	for _, itself := range []bool{false, true} {
+		s := newStage(t)
+		s.send(wire.Claude, "1", "big-1", false)
+		n := 1
+		if itself {
+			s.says(`{"type":"system","subtype":"init","session_id":"talk"}`, answer("big-1"), serves, turned)
+			s.over(n)
+			s.says(`{"type":"system","subtype":"init","session_id":"talk"}`)
+			s.until("it began a turn", func() bool { return s.h.Working("s") })
+			n++
+		}
+		s.h.Bind("s", anew)
+		s.says(answer("big-1"))
+		s.until("it goes on", func() bool { return len(s.seen(wire.Text)) == n })
+		if _, ended := s.last().heard(); ended {
+			t.Fatalf("by itself %v: the turn was cut off", itself)
+		}
+		s.says(turned)
+		s.over(n)
+		s.until("it is gone", func() bool { return s.h.get("s") == nil })
+		if got := s.seen(wire.Stopped); len(got) > 0 {
+			t.Errorf("by itself %v: %q", itself, got)
+		}
+	}
+}

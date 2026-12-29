@@ -56,6 +56,7 @@ type state struct {
 	Size            int
 	Asks            map[string]askState
 	Stale           bool
+	Leaves          string `json:",omitempty"`
 	Turns           int
 	Begun           bool
 	Queue           []turnState // only summaries that Workmate wants itself: messages come from the server again
@@ -351,7 +352,7 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 func (r *run) pack() (p parcel, back []string, err error) {
 	sent, _ := r.feed.rests()
 	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
-		Model: r.model, Only: r.only, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Begun: r.begun, Now: packTurn(r.now),
+		Model: r.model, Only: r.only, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Leaves: r.leaves, Begun: r.begun, Now: packTurn(r.now),
 		Context: r.context, Told: r.told, Low: r.low, Over: r.over, Began: r.began, Halts: r.halts, Beside: r.host.beside.Load()}
 	for _, t := range r.tools {
 		s.Tools = append(s.Tools, t.Name)
@@ -579,7 +580,7 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 		return nil, errors.New("the account of this session is gone")
 	}
 	r := &run{host: h, session: s.Session, folder: s.Folder, account: accounts[at], notes: s.Notes, anew: s.Anew, model: s.Model, only: s.Only, size: s.Size, group: agent,
-		asks: map[string]question{}, stale: s.Stale, turns: s.Turns, begun: s.Begun, now: s.Now.turn(), context: s.Context, told: s.Told, low: s.Low, over: s.Over,
+		asks: map[string]question{}, stale: s.Stale, leaves: s.Leaves, turns: s.Turns, begun: s.Begun, now: s.Now.turn(), context: s.Context, told: s.Told, low: s.Low, over: s.Over,
 		began: s.Began, halts: s.Halts, heard: s.Read, pause: s.Pause.pausing(), gone: make(chan struct{})}
 	r.feed = &feed{to: agent, in: s.Sent, out: s.Sent}
 	r.stdin = r.feed
