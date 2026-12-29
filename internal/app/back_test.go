@@ -731,6 +731,8 @@ func TestAnEmptyGitAroundIt(t *testing.T) {
 // A right that a phone takes away counts before anything begins in the folder again, also if this app
 // is slow to hear of it.
 func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
+	wait := shiftWait
+	t.Cleanup(func() { shiftWait = wait })
 	for _, lets := range []bool{false, true} {
 		x := newRenaming(t)
 		x.less = true
@@ -746,10 +748,13 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 			}
 			x.app.setup.Lock() // so that it does not get to it yet
+			if lets {
+				shiftWait = time.Second // it takes longer than one wait
+			}
 			if code, text := x.do(x.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": x.from, "account": "c", "what": wire.Net, "to": wire.No}, nil); code != 204 {
 				t.Errorf("the phone hears %d %s", code, text)
 			}
-			time.AfterFunc(400*time.Millisecond, func() {
+			time.AfterFunc(map[bool]time.Duration{false: 400 * time.Millisecond, true: 1500 * time.Millisecond}[lets], func() {
 				if x.times("answer late") > 0 {
 					t.Error("work began before what was taken away counts")
 				}

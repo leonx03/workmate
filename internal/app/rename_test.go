@@ -341,6 +341,17 @@ func TestAFolderGetsAnotherName(t *testing.T) {
 				return err
 			}
 			rel, _ := filepath.Rel(top, p)
+			if top == x.app.opt.Dir && rel == "config.json" { // only its list of new names has it, to put one back
+				var cfg map[string]json.RawMessage
+				ok(t, json.Unmarshal(b, &cfg))
+				if !strings.Contains(string(cfg["went"]), was[1]) {
+					t.Errorf("the list of new names is %s", cfg["went"])
+				}
+				delete(cfg, "went")
+				if b, err = json.Marshal(cfg); err != nil {
+					return err
+				}
+			}
 			first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
 			for _, name := range was {
 				for rest := string(b); ; {

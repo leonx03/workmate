@@ -477,6 +477,7 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 
 	// 3 to 7.
 	out.ID = x.ID
+	quits := life
 	life = context.WithoutCancel(life) // from here on it goes to its end, or back
 	mends, err := a.goesOver(life, x)
 	open()
@@ -484,7 +485,7 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 		return out, err
 	}
 	if _, is := m.get(); !is { // it is where it was, and all is taken back
-		a.letMoveGo(life, x.ID)
+		a.letMoveGo(quits, x.ID)
 		var h hurdleError
 		if errors.As(err, &h) {
 			return stops(Hurdle(h))
@@ -578,7 +579,10 @@ func (a *App) letMoveGo(ctx context.Context, id string) {
 		a.moves.mu.Unlock()
 		return
 	}
-	a.hearsCuts(ctx, out.Cut)
+	// However long that takes: a message that waits would begin with a right that is gone. It comes
+	// over the same connection, in front of all that is new.
+	for ctx.Err() == nil && !a.hearsCuts(ctx, out.Cut) {
+	}
 }
 
 // hearsCuts waits until this app knows what other devices took away while a folder was held, so
