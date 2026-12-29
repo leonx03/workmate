@@ -53,7 +53,7 @@ type work struct {
 	Active   int64     `json:"active,omitempty"`   // Unix milliseconds
 	Added    []string  `json:"addedIDs,omitempty"` // of the files that people added; each names a folder
 
-	Role   string            `json:"role,omitempty"` // of a session that leads others
+	Role   string            `json:"role,omitempty"` // of a supervisor
 	Model  string            `json:"model,omitempty"`
 	Seen   map[string]string `json:"seen,omitempty"`   // files of such a folder that somebody else changed, as a hash
 	Told   map[string]string `json:"told,omitempty"`   // the notes that the conversation of each account has, as a hash; empty if that is not sure
@@ -556,6 +556,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 					err = give(job, c.Text)
 				}
 			}
+			if w := then(); !only { // the folder can have become kept since the last look, before there was an agent to end
+				a.binds(c.Session, a.rules(w), w)
+			}
 		}
 		if err != nil && ctx.Err() != nil {
 			halted()
@@ -591,9 +594,10 @@ func (a *App) halt(session string, only ...string) {
 		}
 	}
 	a.mu.Unlock()
+	has := a.has(session, only...) // before they are taken back
 	a.takeBack(session, only...)
 	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
-	a.interrupt(session, only...)
+	a.interruptIf(session, has, only...)
 	for _, id := range gone {
 		a.confirm(session, id, false)
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})

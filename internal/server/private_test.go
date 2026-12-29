@@ -11,7 +11,7 @@ import (
 // The question about a message to a private session names it as the list of sessions
 // does: the one that asks can read it.
 func TestAQuestionDoesNotNameAPrivateSession(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	for _, x := range []struct {
 		what, account, model string
 		named                bool
@@ -23,7 +23,7 @@ func TestAQuestionDoesNotNameAPrivateSession(t *testing.T) {
 			t.Fatal(code, text)
 		}
 		n.finish(id, "done")
-		got, why := n.ask(wire.Lead{Session: boss, Do: "send", To: id, Text: "go on with it"})
+		got, why := n.ask(wire.SupervisorAsk{Session: boss, Do: "send", To: id, Text: "go on with it"})
 		if why != "" || !got.Leaves || !strings.Contains(got.Ask, "go on with it") {
 			t.Fatalf("%s: %+v %s", x.what, got, why)
 		}
@@ -48,13 +48,13 @@ func TestLookingBackKeepsQuestionsPrivate(t *testing.T) {
 	ask("a", "Sessions", "Message SECRET", true)
 	ask("b", "Sessions", "Message SECRET too", false)
 	ask("c", "Merge", "shop#12", true)
-	with(t, "for an own model", p.back(wire.Lead{From: 1}), "yes to Sessions: Message SECRET", "no to Sessions: Message SECRET too", "yes to Merge: shop#12")
+	with(t, "for an own model", p.back(wire.SupervisorAsk{From: 1}), "yes to Sessions: Message SECRET", "no to Sessions: Message SECRET too", "yes to Merge: shop#12")
 	p.add(user("and outside again"))
 	ask("d", "Sessions", "Message the shop", true)
-	got := p.back(wire.Lead{From: 1})
+	got := p.back(wire.SupervisorAsk{From: 1})
 	lacks(t, "for an outside model", got, "SECRET")
 	with(t, "for an outside model", got, "yes to Sessions (for what stays private", "no to Sessions (for what stays private", "yes to Merge: shop#12", "yes to Sessions: Message the shop")
-	if got := p.back(wire.Lead{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
+	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
 		t.Errorf("it can be searched for:\n%s", got)
 	}
 }
@@ -62,7 +62,7 @@ func TestLookingBackKeepsQuestionsPrivate(t *testing.T) {
 // That a private session may go to an outside model is a yes like any other: it is for a
 // device that may approve, or the window of the computer where the session works.
 func TestWhoLetsAPrivateSessionGoOutside(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	n.join("browser", "")
 	n.join("pc2", "key2")
 	n.connect("pc2", "key2", wire.Hello{})

@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 	"github.com/leonx03/workmate/web"
@@ -74,18 +75,18 @@ type Server struct {
 	partial   map[string]string    // unfinished answers, by session
 	looking   map[string]chan wire.Looked
 	spent     map[seat][]hit   // limits that a turn ended on
-	untold    map[string]int64 // sessions that ended without one that leads and hears it, with Ended; below 0 if the one above that hears it
+	untold    map[string]int64 // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
 	hushed    map[string]*hush // sessions whose agent gives no sign of life
 
-	leads    sync.Mutex        // held while a session gives work to another
-	unsaid   map[string]bool   // private sessions whose last question did not say that an outside model hears it; needs leads
-	reports  sync.Mutex        // held while one hears that work has ended
-	picking  sync.Mutex        // held while a device keeps a folder for some models
-	picked   picked            // the last of those choices; needs picking
-	choosing sync.Mutex        // held from the choice of an account until the store has the message; taken after leads and reports, never before
-	held     []ending          // that wait until an account has room; needs reports
-	stalled  map[string]*stall // the sessions that lead for which something waits like that; needs mu
-	again    []string          // sessions whose row goes to the pages once more; needs reports
+	supervising sync.Mutex        // held while a session gives work to another
+	unsaid      map[string]bool   // private sessions whose last question did not say that an outside model hears it; needs supervising
+	reports     sync.Mutex        // held while one hears that work has ended
+	picking     sync.Mutex        // held while a device keeps a folder for some models
+	picked      map[string]picked // the last of those choices, by computer; needs picking
+	choosing    sync.Mutex        // held from the choice of an account until the store has the message; taken after supervising and reports, never before
+	held        []ending          // that wait until an account has room; needs reports
+	stalled     map[string]*stall // the supervisors for which something waits like that; needs mu
+	again       []string          // sessions whose row goes to the pages once more; needs reports
 }
 
 // watcher is one open page.
@@ -198,6 +199,9 @@ func New(opt Options) (_ *Server, err error) {
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
+	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
+		return nil, unreadable("stops.json", err)
+	}
 	s.nobody.times, s.nobody.now, s.nobody.all = opt.Nobody, time.Now, map[string]map[string]wait{}
 	if opt.Nobody == (NobodyTimes{}) {
 		s.nobody.times = usualWaits
@@ -218,6 +222,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/live", s.viewer(s.live))
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.viewer(s.events))
+	s.mux.HandleFunc("GET /api/sessions/{id}/waiting", s.viewer(s.waitsUnder))
 	s.mux.HandleFunc("GET /api/sessions/{id}/diagnostics", s.viewer(s.diagnostics))
 	s.mux.HandleFunc("GET /api/sessions/{id}/memory", s.viewer(s.remembers))
 	s.mux.HandleFunc("POST /api/added", s.viewer(s.addFile))
@@ -255,7 +260,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/notes", s.viewer(s.readNotes))
 	s.mux.HandleFunc("POST /api/notes", s.viewer(s.writeNote))
 	s.mux.HandleFunc("GET /api/app/notes", s.computer(s.appNotes))
-	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.lead))
+	s.mux.HandleFunc("POST /api/app/lead", s.computer(s.supervise))
 	s.mux.HandleFunc("POST /api/app/landing", s.computer(s.mayLand))
 	s.mux.HandleFunc("POST /api/landings/stop", s.viewer(s.stopLanding))
 	s.mux.HandleFunc("GET /api/app/link", s.computer(s.link))
@@ -300,6 +305,16 @@ func Version() string {
 		}
 	}
 	return "dev"
+}
+
+// Release is the name of the release that this is, such as 2026.12.28, and empty in an
+// own build: -ldflags "-X github.com/leonx03/workmate/internal/server.Release=..."
+var Release string
+
+// Build is what a newer release is compared with.
+func Build() release.Build {
+	info, _ := debug.ReadBuildInfo()
+	return release.Of(Release, info)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -480,7 +495,7 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	if len(evs) == 0 {
 		return
 	}
-	s.noLead(id, evs)
+	s.noSupervisor(id, evs)
 	s.push(sse("steps", stepMsg{id, visible(evs)}))
 	s.pushRow(id)
 	s.updateMoved(evs)
@@ -1254,6 +1269,7 @@ func (s *Server) Remove(id string) error {
 		}
 	}
 	s.mu.Unlock()
+	s.desks.gone(id)
 	s.pushState()
 	return nil
 }
@@ -1501,7 +1517,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		s.deliver(sum.ID, s.store.Pending(sum.ID))
 	}
 	s.lookLimits(c.id)
-	// After all of them, because this gives work to a session that leads, and
+	// After all of them, because this gives work to a supervisor, and
 	// that may have to go on first with a turn of its own. It is also about what
 	// ended while the server or the connection stopped just before the report,
 	// but not about what was put away or ended before reports were kept.

@@ -46,19 +46,19 @@ func (t told) head(more string) string {
 	return fmt.Sprintf("#%d, %s, %s%s%s", t.seq, time.UnixMilli(t.at).UTC().Format("2006-01-02 15:04"), t.who, more, end)
 }
 
-// leadBack lets a coordinator read its own conversation, and no other one. It goes
+// superviseBack lets a coordinator read its own conversation, and no other one. It goes
 // by the steps on disk, so it does not matter what its agent still has of them.
-func (s *Server) leadBack(me wire.Session, q wire.Lead) (wire.Led, error) {
+func (s *Server) superviseBack(me wire.Session, q wire.SupervisorAsk) (wire.SupervisorAnswer, error) {
 	words := strings.Fields(strings.ToLower(q.Find))
 	switch {
 	case me.Role == wire.Coordinator && q.Open && q.Find == "" && q.From >= 0 && q.Skip >= 0 && (q.From > 0 || q.Skip == 0):
 		return s.backOpen(me, q.From, q.Skip)
 	case me.Role == wire.Coordinator && q.Open:
-		return wire.Led{}, errors.New("open goes alone, or with from and skip to read on; without open, find searches all of the conversation")
+		return wire.SupervisorAnswer{}, errors.New("open goes alone, or with from and skip to read on; without open, find searches all of the conversation")
 	case me.Role != wire.Coordinator:
-		return wire.Led{}, errors.New("only a coordinator looks back this way")
+		return wire.SupervisorAnswer{}, errors.New("only a coordinator looks back this way")
 	case q.From < 0 || q.Skip < 0 || q.From == 0 && (q.Skip > 0 || q.Find != "" && len(words) == 0):
-		return wire.Led{}, errors.New("give words to find, or from: the number to read on from, where 1 is the beginning; or nothing at all, for what is kept")
+		return wire.SupervisorAnswer{}, errors.New("give words to find, or from: the number to read on from, where 1 is the beginning; or nothing at all, for what is kept")
 	case len(words) > 0:
 		return s.backFind(me, words, q.From)
 	case q.From == 0:
@@ -69,7 +69,7 @@ func (s *Server) leadBack(me wire.Session, q wire.Lead) (wire.Led, error) {
 
 // backFind gives the last places with all of these words, before a number if there
 // is one.
-func (s *Server) backFind(me wire.Session, words []string, before int64) (wire.Led, error) {
+func (s *Server) backFind(me wire.Session, words []string, before int64) (wire.SupervisorAnswer, error) {
 	list, older := []string{}, 0
 	seqs := []int64{}
 	err := s.back(me, func(t told) {
@@ -92,14 +92,14 @@ func (s *Server) backFind(me wire.Session, words []string, before int64) (wire.L
 		}
 	})
 	if err != nil {
-		return wire.Led{}, errNotRead
+		return wire.SupervisorAnswer{}, errNotRead
 	}
 	if len(list) == 0 {
 		where := "in this conversation"
 		if before > 0 {
 			where = fmt.Sprintf("before number %d", before)
 		}
-		return wire.Led{Text: "Nothing " + where + " has all of these words. Try fewer or other words, or read it with from."}, nil
+		return wire.SupervisorAnswer{Text: "Nothing " + where + " has all of these words. Try fewer or other words, or read it with from."}, nil
 	}
 	var b strings.Builder
 	b.WriteString("The newest first, with times in UTC. With from and one of these numbers you read all of it.\n\n")
@@ -111,18 +111,18 @@ func (s *Server) backFind(me wire.Session, words []string, before int64) (wire.L
 	} else {
 		b.WriteString("There are no more before these.")
 	}
-	return wire.Led{Text: b.String()}, nil
+	return wire.SupervisorAnswer{Text: b.String()}, nil
 }
 
 // backRead gives what was said from a number on, as much as fits. What does not fit
 // comes next, whole. Only what is too long for any answer is cut: skip says how many
 // bytes of the first one were given already.
-func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.Led, error) {
+func (s *Server) backRead(me wire.Session, from int64, skip int) (wire.SupervisorAnswer, error) {
 	return backPage("", from, skip, func(each func(told)) error { return s.back(me, each) })
 }
 
 // backPage gives a page of steps. With is what to give besides the number, to go on.
-func backPage(with string, from int64, skip int, steps func(each func(told)) error) (wire.Led, error) {
+func backPage(with string, from int64, skip int, steps func(each func(told)) error) (wire.SupervisorAnswer, error) {
 	var b strings.Builder
 	last, end := int64(0), ""
 	err := steps(func(t told) {
@@ -150,15 +150,15 @@ func backPage(with string, from int64, skip int, steps func(each func(told)) err
 		b.WriteString(head + text + "\n\n")
 	})
 	if err != nil {
-		return wire.Led{}, errNotRead
+		return wire.SupervisorAnswer{}, errNotRead
 	}
 	if b.Len() == 0 {
-		return wire.Led{Text: fmt.Sprintf("There is nothing from number %d on. The last one is %d.", from, last)}, nil
+		return wire.SupervisorAnswer{Text: fmt.Sprintf("There is nothing from number %d on. The last one is %d.", from, last)}, nil
 	}
 	if end == "" {
 		end = "That is the end."
 	}
-	return wire.Led{Text: "Times are in UTC.\n\n" + b.String() + end}, nil
+	return wire.SupervisorAnswer{Text: "Times are in UTC.\n\n" + b.String() + end}, nil
 }
 
 // back goes through a conversation from its first step: messages, answers, reports,

@@ -32,21 +32,23 @@ type pressing struct {
 	pc  string
 	id  string
 	n   int64 // events that the app told
+	opt Options
 }
 
 func newPressing(t *testing.T) *pressing {
 	was := hearsIn
 	hearsIn = 20 * time.Millisecond
 	t.Cleanup(func() { hearsIn = was })
-	srv, err := New(Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+	opt := Options{Dir: t.TempDir(), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
 		id := r.Header.Get("X-Peer")
 		return wire.Peer{ID: id, Name: id, Addr: "addr-of-" + id}, nil
-	}})
+	}}
+	srv, err := New(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(srv.Close)
-	p := &pressing{t: t, srv: srv}
+	p := &pressing{t: t, srv: srv, opt: opt}
+	t.Cleanup(func() { p.srv.Close() })
 	p.do("pc", "GET", "/api/me", nil)
 	p.do("phone", "GET", "/api/me", nil)
 	for _, d := range srv.Devices() {
@@ -370,6 +372,90 @@ func TestAStopForTheDesktopIsLateUntilTheAppHasIt(t *testing.T) {
 	if p.row().Unheard || p.unheard() != "" {
 		t.Error("the page still says it")
 	}
+}
+
+// again starts the server again, with what it has on disk.
+func (p *pressing) again() {
+	p.t.Helper()
+	p.srv.Close()
+	srv, err := New(p.opt)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.srv = srv
+}
+
+// TestAStopForTheDesktopOutlivesTheServer: after a new start the page says at once that it
+// did not arrive, and it goes over the next line, until the app has it.
+func TestAStopForTheDesktopOutlivesTheServer(t *testing.T) {
+	pressed := func(t *testing.T, word string) (*pressing, wire.Command) {
+		p := newPressing(t)
+		next := p.line(wire.Hello{Presses: true})
+		next()
+		p.shows(wire.Desktop{State: wire.DeskPaused, Run: 5, Wait: 6})
+		p.press(word)
+		return p, next()
+	}
+	t.Run("until the app has it", func(t *testing.T) {
+		p, c := pressed(t, wire.DeskStop)
+		p.again()
+		if !p.row().Unheard {
+			t.Error("the page does not say it")
+		}
+		next := p.line(wire.Hello{Presses: true})
+		if got := next(); got.Type != wire.UseDesk || got.Text != wire.DeskStop || got.ID != c.ID || got.About != 5 || got.Session != p.id {
+			t.Fatalf("%+v, and before %+v", got, c)
+		}
+		p.shows(wire.Desktop{State: wire.DeskPaused, Run: 5, Wait: 6})
+		if p.unheard() != wire.DeskStop {
+			t.Error("the line with Stop does not say it")
+		}
+		p.confirms(c, 1)
+		if p.row().Unheard || p.unheard() != "" {
+			t.Error("the page still says it")
+		}
+		p.again()
+		if p.row().Unheard {
+			t.Error("it came back")
+		}
+		if m := p.line(wire.Hello{Presses: true})(); m.Type != wire.Mark {
+			t.Errorf("it goes on trying: %+v", m)
+		}
+	})
+	for name, gone := range map[string]func(*pressing){
+		"the session is deleted": func(p *pressing) {
+			p.posts(wire.Event{Kind: wire.Got, ID: store.CommandID(p.srv.store.Pending(p.id)[0]), OK: true})
+			p.posts(wire.Event{Kind: wire.Done})
+			if got := p.do("phone", "POST", "/api/sessions/"+p.id+"/archive", map[string]bool{"archived": true}); got != 204 {
+				p.t.Fatal(got)
+			}
+			if got := p.do("phone", "DELETE", "/api/sessions/"+p.id, nil); got != 204 {
+				p.t.Fatal(got)
+			}
+		},
+		"the computer is removed": func(p *pressing) {
+			if err := p.srv.Remove(p.pc); err != nil {
+				p.t.Fatal(err)
+			}
+		},
+		"an older app comes": func(p *pressing) { p.line(wire.Hello{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := pressed(t, wire.DeskStop)
+			if gone(p); len(p.srv.desks.kept) > 0 {
+				t.Errorf("on disk: %+v", p.srv.desks.kept)
+			}
+			if p.again(); len(p.srv.desks.pressed) > 0 {
+				t.Errorf("after a new start: %+v", p.srv.desks.pressed)
+			}
+		})
+	}
+	t.Run("a Go on is not kept", func(t *testing.T) {
+		p, _ := pressed(t, wire.DeskResume)
+		if p.again(); len(p.srv.desks.pressed) > 0 {
+			t.Errorf("%+v", p.srv.desks.pressed)
+		}
+	})
 }
 
 // TestMarksLeaveRoomOnTheLine: something big can keep a line busy for long, while the app

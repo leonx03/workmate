@@ -84,7 +84,7 @@ func (n *net) takes(id string) {
 }
 
 func alone(t *testing.T) (p open, id string) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	id = n.begin(pc, "/w", "c", "big", "")
 	n.takes(id)
 	p = n.open()
@@ -264,7 +264,7 @@ func TestADesktopThatWaits(t *testing.T) {
 // wait, so that a second one in the same step of the session is new, and the same one is
 // not, also when the connection broke.
 func TestAPausedDesktopAsksIfNobodyIsThere(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	id := n.begin(pc, "/w", "c", "big", "")
 	n.takes(id)
 	hello := n.srv.linkOf(pc).hello
@@ -342,12 +342,12 @@ func TestAPausedDesktopAsksIfNobodyIsThere(t *testing.T) {
 	quiet()
 }
 
-// The one that leads hears how work ended, so nobody else has to. Only a person
+// The supervisor hears how work ended, so nobody else has to. Only a person
 // can answer a question.
-func TestWorkThatIsLed(t *testing.T) {
+func TestWorkThatIsSupervised(t *testing.T) {
 	for _, role := range []string{wire.Coordinator, wire.Manager} {
 		t.Run(role, func(t *testing.T) {
-			n, _, boss, kid := ledNet(t, role)
+			n, _, boss, kid := supervisedNet(t, role)
 			p := n.open()
 			n.takes(kid)
 			n.happen(kid, wire.Event{Kind: wire.Ask, ID: "one", Tool: "Bash"})
@@ -368,7 +368,7 @@ func TestWorkThatIsLed(t *testing.T) {
 			n.putAway(kid, true) // and what is later does not change what was heard
 			n.putAway(kid, false)
 			p.says(kid, "", 0)
-			// If the one that leads stops too, that one needs a person.
+			// If the supervisor stops too, that one needs a person.
 			n.end(boss, "an error")
 			p.says(boss, wire.NeedStuck, n.session(boss).Last)
 			if n.now(kid) != nil || end == 0 {
@@ -379,7 +379,7 @@ func TestWorkThatIsLed(t *testing.T) {
 }
 
 func TestWorkOfAnOwnModel(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	p := n.open()
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
 	kid, evs, err := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/w", Account: "o", Model: "qwen", Own: true, Parent: boss, Asker: boss, Place: wire.Sandbox}, "work", "Workmate")
@@ -414,7 +414,7 @@ func TestWorkOfOneThatCannotHear(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			n, pc, boss, kid := ledNet(t, wire.Coordinator)
+			n, pc, boss, kid := supervisedNet(t, wire.Coordinator)
 			n.takes(kid)
 			deafen(n, pc, boss)
 			p := n.open()
@@ -426,7 +426,7 @@ func TestWorkOfOneThatCannotHear(t *testing.T) {
 
 // What an account had no room for is told later. Then it needs nobody any more.
 func TestWorkThatIsToldLater(t *testing.T) {
-	n, pc, boss, kid := ledNet(t, wire.Manager)
+	n, pc, boss, kid := supervisedNet(t, wire.Manager)
 	n.used(pc, "c", "d")
 	n.end(kid, "an error")
 	if x := n.now(kid); x == nil || x.Kind != wire.NeedStuck {
@@ -445,11 +445,11 @@ func TestWorkThatIsToldLater(t *testing.T) {
 	}
 }
 
-func TestAStopByTheOneThatLeads(t *testing.T) {
-	n, _, boss, kid := ledNet(t, wire.Coordinator)
+func TestAStopByTheSupervisor(t *testing.T) {
+	n, _, boss, kid := supervisedNet(t, wire.Coordinator)
 	n.takes(kid)
 	n.write(boss, "stop it")
-	if _, why := n.ask(wire.Lead{Session: boss, Do: "stop", To: kid}); why != "" {
+	if _, why := n.ask(wire.SupervisorAsk{Session: boss, Do: "stop", To: kid}); why != "" {
 		t.Fatal(why)
 	}
 	n.putAway(boss, false)
@@ -473,7 +473,7 @@ func TestAManagerThatCannotHear(t *testing.T) {
 }
 
 // What a person said to a manager in between is no work of its coordinator.
-func TestAPersonInAManagerThatIsLed(t *testing.T) {
+func TestAPersonInAManagerThatIsSupervised(t *testing.T) {
 	m := newManaged(t)
 	m.finish(m.man, "done")
 	m.heard(1)
@@ -485,7 +485,7 @@ func TestAPersonInAManagerThatIsLed(t *testing.T) {
 
 // The same wait of a desktop does not begin anew with the next connection.
 func TestADesktopThatWaitsOverABrokenConnection(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	id := n.begin(pc, "/w", "c", "big", "")
 	n.takes(id)
 	hello := n.srv.linkOf(pc).hello
@@ -593,9 +593,9 @@ func TestWhatTheCoordinatorHeardStaysHeardAfterARestart(t *testing.T) {
 	}
 }
 
-// One that leads is not ready while it still has to hear how work ended.
+// A supervisor is not ready while it still has to hear how work ended.
 func TestAnEndThatWaitsIsWorkThatIsOut(t *testing.T) {
-	n, pc, boss, kid := ledNet(t, wire.Coordinator)
+	n, pc, boss, kid := supervisedNet(t, wire.Coordinator)
 	n.takes(kid)
 	n.used(pc, "c", "d")
 	p := n.open()
@@ -619,7 +619,7 @@ func TestAnEndThatWaitsIsWorkThatIsOut(t *testing.T) {
 }
 
 func TestAnEndThatNeverComesIsNoWorkThatIsOut(t *testing.T) {
-	n, _, boss, kid := ledNet(t, wire.Coordinator)
+	n, _, boss, kid := supervisedNet(t, wire.Coordinator)
 	n.takes(kid)
 	for range maxAlone {
 		n.srv.store.Append(boss, wire.Event{Kind: wire.User, Text: "x", From: "someone", About: 1, Account: "c", Model: "big"})
@@ -734,7 +734,7 @@ func TestASilenceThatNeedsNobody(t *testing.T) {
 
 // A computer can only speak of its own sessions, and once it is off nobody knows.
 func TestASilenceAndItsComputer(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	id := n.begin(pc, "/w", "c", "big", "")
 	n.takes(id)
 	n.srv.silent("other", map[string]int64{id: 5000})

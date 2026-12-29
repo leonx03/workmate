@@ -25,13 +25,13 @@ func (p *past) got() {
 }
 
 // ask asks the server for something, and gives the answer or what is wrong.
-func (p *past) ask(q wire.Lead) string {
+func (p *past) ask(q wire.SupervisorAsk) string {
 	p.t.Helper()
 	me, err := p.srv.store.Session(p.id)
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	got, err := p.srv.led(me, p.srv.linkOf("pc"), q)
+	got, err := p.srv.supervised(me, p.srv.linkOf("pc"), q)
 	if err != nil {
 		return "no: " + err.Error()
 	}
@@ -40,7 +40,7 @@ func (p *past) ask(q wire.Lead) string {
 
 func (p *past) decide(about, words string) string {
 	p.t.Helper()
-	return p.ask(wire.Lead{Do: "decide", About: about, Words: words})
+	return p.ask(wire.SupervisorAsk{Do: "decide", About: about, Words: words})
 }
 
 func (p *past) kept() []wire.Decision { return p.srv.store.Kept(p.id).Decisions }
@@ -217,7 +217,7 @@ func TestAPartOfADecisionSaysSo(t *testing.T) {
 		p.srv.remembers(view, r, caller{})
 		c := p.send(at("d", "big", "go on"))
 		p.turn(c, "t1")
-		for where, text := range map[string]string{"the answer of the tool": said, "a new conversation": c.History, "the row": p.rows()[0].Text, "what is kept": p.back(wire.Lead{}), "looking back": p.back(wire.Lead{Find: x.words})} {
+		for where, text := range map[string]string{"the answer of the tool": said, "a new conversation": c.History, "the row": p.rows()[0].Text, "what is kept": p.back(wire.SupervisorAsk{}), "looking back": p.back(wire.SupervisorAsk{Find: x.words})} {
 			if strings.Contains(text, "only a part") != x.part {
 				t.Errorf("%s, %s:\n%.900s", name, where, text)
 			}
@@ -258,7 +258,7 @@ func TestADecisionSaysThatTheMessageSaysMore(t *testing.T) {
 		p.srv.remembers(view, r, caller{})
 		c := p.send(at("d", "big", "go on"))
 		p.turn(c, "t1")
-		for where, text := range map[string]string{"the answer of the tool": said, "a new conversation": c.History, "the row": p.rows()[0].Text, "what is kept": p.back(wire.Lead{}), "looking back": p.back(wire.Lead{Find: x.words})} {
+		for where, text := range map[string]string{"the answer of the tool": said, "a new conversation": c.History, "the row": p.rows()[0].Text, "what is kept": p.back(wire.SupervisorAsk{}), "looking back": p.back(wire.SupervisorAsk{Find: x.words})} {
 			if strings.Contains(text, "wrote more in that message") != x.more {
 				t.Errorf("%s, %s:\n%.900s", name, where, text)
 			}
@@ -279,17 +279,17 @@ func TestLimitsOfWhatIsKept(t *testing.T) {
 	p.add(user(strings.Join(all, " ")), user(big), user(big+"é"))
 	p.got()
 	for what, x := range map[string]struct {
-		q    wire.Lead
+		q    wire.SupervisorAsk
 		says string
 	}{
-		"no words":         {wire.Lead{Do: "decide", About: "a"}, "give the words"},
-		"no subject":       {wire.Lead{Do: "decide", Words: "Rule 1 is good."}, "say in about"},
-		"a long subject":   {wire.Lead{Do: "decide", Words: "Rule 1 is good.", About: strings.Repeat("é", maxAbout+1)}, "about can have"},
-		"long words":       {wire.Lead{Do: "decide", Words: big + "é", About: "a"}, "words can have"},
-		"unknown":          {wire.Lead{Do: "decide", Done: "d9", Why: "x"}, "there is no decision d9"},
-		"no state":         {wire.Lead{Do: "state", Text: " \n"}, "give the whole state"},
-		"a long state":     {wire.Lead{Do: "state", Text: strings.Repeat("a", maxState+1)}, "this has 6001 characters"},
-		"a state in bytes": {wire.Lead{Do: "state", Text: strings.Repeat("€", maxState/2)}, "this has 3000 characters (9000 bytes)"},
+		"no words":         {wire.SupervisorAsk{Do: "decide", About: "a"}, "give the words"},
+		"no subject":       {wire.SupervisorAsk{Do: "decide", Words: "Rule 1 is good."}, "say in about"},
+		"a long subject":   {wire.SupervisorAsk{Do: "decide", Words: "Rule 1 is good.", About: strings.Repeat("é", maxAbout+1)}, "about can have"},
+		"long words":       {wire.SupervisorAsk{Do: "decide", Words: big + "é", About: "a"}, "words can have"},
+		"unknown":          {wire.SupervisorAsk{Do: "decide", Done: "d9", Why: "x"}, "there is no decision d9"},
+		"no state":         {wire.SupervisorAsk{Do: "state", Text: " \n"}, "give the whole state"},
+		"a long state":     {wire.SupervisorAsk{Do: "state", Text: strings.Repeat("a", maxState+1)}, "this has 6001 characters"},
+		"a state in bytes": {wire.SupervisorAsk{Do: "state", Text: strings.Repeat("€", maxState/2)}, "this has 3000 characters (9000 bytes)"},
 	} {
 		if got := p.ask(x.q); !strings.HasPrefix(got, "no: "+x.says) {
 			t.Errorf("%s: %s", what, got)
@@ -314,16 +314,16 @@ func TestLimitsOfWhatIsKept(t *testing.T) {
 	if !strings.Contains(full, "no room") || !strings.Contains(full, "d1 (é") || !strings.Contains(full, "d2 (rule)") || len(p.kept()) != maxDecisions {
 		t.Error(full)
 	}
-	if got := p.ask(wire.Lead{Do: "decide", Done: "d5"}); !strings.Contains(got, "say in why") {
+	if got := p.ask(wire.SupervisorAsk{Do: "decide", Done: "d5"}); !strings.Contains(got, "say in why") {
 		t.Error(got)
 	}
-	if got := p.ask(wire.Lead{Do: "decide", Done: "d5", Why: "x", Words: "Rule 65 is good."}); !strings.Contains(got, "one at a time") {
+	if got := p.ask(wire.SupervisorAsk{Do: "decide", Done: "d5", Why: "x", Words: "Rule 65 is good."}); !strings.Contains(got, "one at a time") {
 		t.Error(got)
 	}
-	if got := p.ask(wire.Lead{Do: "decide", Done: "d5", Why: "it is\ndone"}); !strings.HasPrefix(got, "Put away d5") {
+	if got := p.ask(wire.SupervisorAsk{Do: "decide", Done: "d5", Why: "it is\ndone"}); !strings.HasPrefix(got, "Put away d5") {
 		t.Error(got)
 	}
-	if got := p.ask(wire.Lead{Do: "decide", Done: "d5", Why: "again"}); !strings.Contains(got, "already") || p.kept()[4].Why != "it is done" {
+	if got := p.ask(wire.SupervisorAsk{Do: "decide", Done: "d5", Why: "again"}); !strings.Contains(got, "already") || p.kept()[4].Why != "it is done" {
 		t.Error(got)
 	}
 	if got := p.decide("rule", "Rule 65 is good."); !strings.HasPrefix(got, "Kept as d61") {
@@ -357,8 +357,8 @@ func TestWhatIsKeptStays(t *testing.T) {
 	p.add(user("Good.\n"+words+" Really."), user("The rest is fine."))
 	p.got()
 	const state = "At work:\n- the shop\nWaits: the user"
-	p.ask(wire.Lead{Do: "state", Text: "older"})
-	if got := p.ask(wire.Lead{Do: "state", Text: state + "\n"}); got != "Kept." {
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "older"})
+	if got := p.ask(wire.SupervisorAsk{Do: "state", Text: state + "\n"}); got != "Kept." {
 		t.Fatal(got)
 	}
 	// The second one is of an older message, so it comes first.
@@ -370,7 +370,7 @@ func TestWhatIsKeptStays(t *testing.T) {
 	p.add(wire.Event{Kind: wire.Compacted, OK: true, Auto: true, Text: "A SUMMARY without it"})
 	check := func(when string) {
 		t.Helper()
-		got := p.ask(wire.Lead{Do: "back"})
+		got := p.ask(wire.SupervisorAsk{Do: "back"})
 		if !strings.Contains(got, "about the plum (they wrote more in that message, which can limit this or turn it around: look_back with from 3 gives all of it):\n"+words+"\n\n") || !strings.Contains(got, "about the plum:\nThe rest is fine.\n\n") || !strings.Contains(got, "\n\n"+state+"\n\n") || strings.Contains(got, "older") {
 			t.Errorf("%s: %s", when, got)
 		}
@@ -393,7 +393,7 @@ func TestWhatIsKeptStays(t *testing.T) {
 	if f, err := os.OpenFile(file, os.O_WRONLY, 0); err == nil { // root writes everywhere
 		f.Close()
 	} else {
-		for _, q := range []wire.Lead{{Do: "state", Text: "new"}, {Do: "decide", About: "x", Words: "Good."}, {Do: "decide", Done: "d1", Why: "x"}} {
+		for _, q := range []wire.SupervisorAsk{{Do: "state", Text: "new"}, {Do: "decide", About: "x", Words: "Good."}, {Do: "decide", Done: "d1", Why: "x"}} {
 			if got := p.ask(q); got != "no: "+errNotKept.Error() {
 				t.Errorf("%+v: %s", q, got)
 			}
@@ -402,16 +402,16 @@ func TestWhatIsKeptStays(t *testing.T) {
 	os.Chmod(file, 0o600)
 	check("after a disk that was full")
 
-	if got := p.ask(wire.Lead{Do: "decide", Done: "d2", Why: "it is out"}); !strings.HasPrefix(got, "Put away") {
+	if got := p.ask(wire.SupervisorAsk{Do: "decide", Done: "d2", Why: "it is out"}); !strings.HasPrefix(got, "Put away") {
 		t.Error(got)
 	}
-	if got := p.ask(wire.Lead{Do: "back"}); strings.Contains(got, "plüm") || !strings.Contains(got, "The rest is fine.") {
+	if got := p.ask(wire.SupervisorAsk{Do: "back"}); strings.Contains(got, "plüm") || !strings.Contains(got, "The rest is fine.") {
 		t.Error(got)
 	}
-	if got := p.back(wire.Lead{Find: "it is out"}); !strings.Contains(got, "you put away the decision d2 of the user, about the plum (they wrote more in that message, which can limit this or turn it around: look_back with from 3 gives all of it): > Do NOT merge \"plüm\"") || !strings.Contains(got, "The reason: it is out") {
+	if got := p.back(wire.SupervisorAsk{Find: "it is out"}); !strings.Contains(got, "you put away the decision d2 of the user, about the plum (they wrote more in that message, which can limit this or turn it around: look_back with from 3 gives all of it): > Do NOT merge \"plüm\"") || !strings.Contains(got, "The reason: it is out") {
 		t.Errorf("it cannot be found any more:\n%s", got)
 	}
-	if got := p.back(wire.Lead{Find: "the shop"}); !strings.Contains(got, "you kept your state: > At work:") {
+	if got := p.back(wire.SupervisorAsk{Find: "the shop"}); !strings.Contains(got, "you kept your state: > At work:") {
 		t.Error(got)
 	}
 }
@@ -420,7 +420,7 @@ func TestWhatIsKeptStays(t *testing.T) {
 func TestWhoSeesAndMakesWhatIsKept(t *testing.T) {
 	p := newPast(t, false)
 	p.got()
-	p.ask(wire.Lead{Do: "state", Text: "SECRET STATE"})
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "SECRET STATE"})
 	p.decide("SECRET SUBJECT", "the first message")
 	evs, err := p.srv.store.Events(p.id, 0, 0, 100)
 	if err != nil {
@@ -443,8 +443,8 @@ func TestWhoSeesAndMakesWhatIsKept(t *testing.T) {
 	}
 
 	manager, _ := p.srv.store.Session(p.session(wire.Session{Title: "goal", Role: wire.Manager, Account: "c"}, "the first message"))
-	for _, q := range []wire.Lead{{Do: "state", Text: "x"}, {Do: "decide", About: "x", Words: "the first message"}} {
-		if got, err := p.srv.led(manager, p.srv.linkOf("pc"), q); err == nil {
+	for _, q := range []wire.SupervisorAsk{{Do: "state", Text: "x"}, {Do: "decide", About: "x", Words: "the first message"}} {
+		if got, err := p.srv.supervised(manager, p.srv.linkOf("pc"), q); err == nil {
 			t.Errorf("a manager keeps something: %+v", got)
 		}
 	}
@@ -490,7 +490,7 @@ func TestAPersonReadsWhatIsKept(t *testing.T) {
 	// Nothing kept: lists that are empty, and never null.
 	p.decide("all", "the first message")
 	id := p.kept()[0].ID
-	p.ask(wire.Lead{Do: "decide", Done: id, Why: "carried out"})
+	p.ask(wire.SupervisorAsk{Do: "decide", Done: id, Why: "carried out"})
 	if _, _, body := get("phone", p.id); body != `{"decisions":[],"open":[]}`+"\n" {
 		t.Error(body)
 	}
@@ -503,7 +503,7 @@ func TestAPersonReadsWhatIsKept(t *testing.T) {
 	no := p.add(wire.Event{Kind: wire.Answer, ID: "q", By: "phone"})
 	p.got()
 	p.decide("merging", "NOT merge on Friday")
-	p.ask(wire.Lead{Do: "state", Text: "The button waits."})
+	p.ask(wire.SupervisorAsk{Do: "state", Text: "The button waits."})
 	waits := p.add(user("this one still waits"))
 
 	out, _, _ := get("phone", p.id)

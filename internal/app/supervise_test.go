@@ -16,8 +16,8 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// leader starts a coordinator that stays at work.
-func (n *network) leader(phone *http.Client, a *App, dir, account string) string {
+// supervisor starts a coordinator that stays at work.
+func (n *network) supervisor(phone *http.Client, a *App, dir, account string) string {
 	n.t.Helper()
 	id := ""
 	for _, d := range n.srv.Devices() {
@@ -50,12 +50,12 @@ func TestTheQuestionAboutAManager(t *testing.T) {
 	const box, direct = wire.Sandbox, wire.Direct
 	type given struct {
 		what    string
-		got     wire.Led
+		got     wire.SupervisorAnswer
 		want    []string
 		refused bool
 	}
-	leads := wire.Led{Leads: true}
-	out, tells, all := wire.Led{Leads: true, Leaves: true}, wire.Led{Leads: true, Tells: true}, wire.Led{Leads: true, Leaves: true, Tells: true}
+	leads := wire.SupervisorAnswer{Leads: true}
+	out, tells, all := wire.SupervisorAnswer{Leads: true, Leaves: true}, wire.SupervisorAnswer{Leads: true, Tells: true}, wire.SupervisorAnswer{Leads: true, Leaves: true, Tells: true}
 	for _, set := range []struct {
 		mode, place string
 		push        string // on ask in the folder
@@ -127,16 +127,16 @@ func TestTheQuestionAboutAManager(t *testing.T) {
 // A no to leaving the sandbox counts here too.
 func TestAManagerAfterANo(t *testing.T) {
 	n, phone, here, _, s, _ := two(t, wire.ModeAuto, wire.Sandbox)
-	give := func(got wire.Led) (result, []string) {
+	give := func(got wire.SupervisorAnswer) (result, []string) {
 		c := make(chan result, 1)
 		go func() { err := here.letGive(s, "manage", got); c <- result{"", err == nil} }()
 		return n.told(phone, s, false, c)
 	}
-	if r, asked := give(wire.Led{Ask: "x", Leads: true, Leaves: true}); r.ok || len(asked) != 1 {
+	if r, asked := give(wire.SupervisorAnswer{Ask: "x", Leads: true, Leaves: true}); r.ok || len(asked) != 1 {
 		t.Errorf("%+v %q", r, asked)
 	}
 	before := n.asks(phone, s)
-	if r, _ := give(wire.Led{Ask: "x", Leads: true, Leaves: true, Tells: true}); r.ok || n.asks(phone, s) != before {
+	if r, _ := give(wire.SupervisorAnswer{Ask: "x", Leads: true, Leaves: true, Tells: true}); r.ok || n.asks(phone, s) != before {
 		t.Errorf("it asks again: %+v", r)
 	}
 }
@@ -158,7 +158,7 @@ func TestStartAManager(t *testing.T) {
 		a.tellAccounts(t.Context())
 	}
 	know()
-	boss := n.leader(phone, a, work, "c")
+	boss := n.supervisor(phone, a, work, "c")
 	eventually(t, "the server knows the model", func() bool {
 		know()
 		return strings.Contains(get(t, use(a, boss, "show_sessions", map[string]any{})).text, "  - m")
@@ -211,12 +211,12 @@ func TestAnOlderServerStartsNoManager(t *testing.T) {
 	var asked []string
 	a.keep(func(c *Config) { c.Server = "server" })
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		var q wire.Lead
+		var q wire.SupervisorAsk
 		json.NewDecoder(r.Body).Decode(&q)
 		asked = append(asked, q.Do)
 		return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader("there is no such session under this one\n")), Request: r}, nil
 	})
-	text, ok := a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x","role":"manager"}`))
+	text, ok := a.supervise("s", "start_session", json.RawMessage(`{"task":"x","title":"x","role":"manager"}`))
 	if ok || !strings.Contains(text, "server is older") || !slices.Equal(asked, []string{"manage"}) {
 		t.Errorf("%v %q, it asked %q", ok, text, asked)
 	}
@@ -226,15 +226,15 @@ func TestAnOlderServerStartsNoManager(t *testing.T) {
 // That one never passes off its ordinary list as the archived one.
 func TestAskingForArchivedSessions(t *testing.T) {
 	a, _ := newApp(t)
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, ""
 	a.keep(func(c *Config) { c.Server = "server" })
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
-	for in, want := range map[string]wire.Lead{
+	for in, want := range map[string]wire.SupervisorAsk{
 		`{}`:                                 {Do: "look"},
 		`{"archived":false,"search":" "}`:    {Do: "look"},
 		`{"archived":true}`:                  {Do: "archived"},
@@ -244,25 +244,25 @@ func TestAskingForArchivedSessions(t *testing.T) {
 	} {
 		want.Session = "s"
 		code, says = http.StatusOK, `{"text":"the list"}`
-		if text, ok := a.lead("s", "show_sessions", json.RawMessage(in)); !ok || text != "the list" || !reflect.DeepEqual(asked, want) {
+		if text, ok := a.supervise("s", "show_sessions", json.RawMessage(in)); !ok || text != "the list" || !reflect.DeepEqual(asked, want) {
 			t.Errorf("%s: %v %q, it asked %+v", in, ok, text, asked)
 		}
 		if want.Do != "archived" {
 			continue
 		}
 		code, says = http.StatusBadRequest, "there is no such session under this one\n"
-		if text, ok := a.lead("s", "show_sessions", json.RawMessage(in)); ok || !strings.HasPrefix(text, "The server is older than Workmate on this computer and cannot show archived sessions yet.") {
+		if text, ok := a.supervise("s", "show_sessions", json.RawMessage(in)); ok || !strings.HasPrefix(text, "The server is older than Workmate on this computer and cannot show archived sessions yet.") {
 			t.Errorf("%s at an older server: %v %q", in, ok, text)
 		}
 	}
 	// The word is only of this tool, so it gets into no task.
 	code, says = http.StatusOK, `{"text":"Started as x."}`
-	if a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x","search":"cart","archived":true}`)); asked.Do != "start" || asked.Text != "x" {
+	if a.supervise("s", "start_session", json.RawMessage(`{"task":"x","title":"x","search":"cart","archived":true}`)); asked.Do != "start" || asked.Text != "x" {
 		t.Errorf("a new session: %+v", asked)
 	}
 	for _, role := range []string{wire.Coordinator, wire.Manager} {
-		i := slices.IndexFunc(leadTools(role), func(x agent.Tool) bool { return x.Name == "show_sessions" })
-		x := leadTools(role)[i]
+		i := slices.IndexFunc(roleTools(role), func(x agent.Tool) bool { return x.Name == "show_sessions" })
+		x := roleTools(role)[i]
 		fields := x.Input["properties"].(map[string]any)
 		if fields["archived"] == nil || fields["search"] == nil || !strings.Contains(x.Description, "Archived sessions are not in that list") {
 			t.Errorf("a %s does not hear of it: %+v", role, x)
@@ -270,10 +270,10 @@ func TestAskingForArchivedSessions(t *testing.T) {
 	}
 }
 
-// A session that leads names a place only for the user, never by its own idea.
+// A supervisor names a place only for the user, never by its own idea.
 func TestTheToolDoesNotInviteAPlace(t *testing.T) {
 	for _, role := range []string{wire.Coordinator, wire.Manager} {
-		for _, x := range leadTools(role) {
+		for _, x := range roleTools(role) {
 			if x.Name != "start_session" {
 				continue
 			}
@@ -290,7 +290,7 @@ func TestTheToolDoesNotInviteAPlace(t *testing.T) {
 // to the server, which says in its answer that it chose itself.
 func TestNoToolHasAnAccount(t *testing.T) {
 	for _, role := range []string{wire.Coordinator, wire.Manager} {
-		for _, x := range leadTools(role) {
+		for _, x := range roleTools(role) {
 			fields := x.Input["properties"].(map[string]any)
 			if _, ok := fields["account"]; ok {
 				t.Errorf("%s of a %s has one", x.Name, role)
@@ -301,22 +301,22 @@ func TestNoToolHasAnAccount(t *testing.T) {
 		}
 	}
 	a, _ := newApp(t)
-	var asked []wire.Lead
+	var asked []wire.SupervisorAsk
 	answer, code := `{"text":"Started as x. Workmate chose the account."}`, http.StatusOK
 	a.keep(func(c *Config) { c.Server = "server" })
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		var q wire.Lead
+		var q wire.SupervisorAsk
 		json.NewDecoder(r.Body).Decode(&q)
 		asked = append(asked, q)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
 	})
 	in := json.RawMessage(`{"task":"x","title":"x","account":"Seat 2","model":"m"}`)
-	if text, ok := a.lead("s", "start_session", in); !ok || !strings.HasSuffix(text, "Workmate chose the account.") || len(asked) != 1 || asked[0].Account != "Seat 2" {
+	if text, ok := a.supervise("s", "start_session", in); !ok || !strings.HasSuffix(text, "Workmate chose the account.") || len(asked) != 1 || asked[0].Account != "Seat 2" {
 		t.Errorf("%v %q, it asked %+v", ok, text, asked)
 	}
 	// An older server only starts sessions with the account of this one.
 	answer, code = "Seat does not have this model; show_sessions gives the names\n", http.StatusBadRequest
-	if text, ok := a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x","model":"m"}`)); ok || !strings.Contains(text, "server is older") {
+	if text, ok := a.supervise("s", "start_session", json.RawMessage(`{"task":"x","title":"x","model":"m"}`)); ok || !strings.Contains(text, "server is older") {
 		t.Errorf("%v %q", ok, text)
 	}
 }

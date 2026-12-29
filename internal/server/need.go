@@ -17,7 +17,7 @@ import (
 // quiet is about an agent that gives no sign of life. Untold says that no session
 // hears how its work ended, although one gave it that, and leads that work which it
 // gave out itself is still going on, or that it still has to hear how that ended.
-func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Need {
+func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wire.Need {
 	if x.Archived || x.Parked && x.State != wire.Asking {
 		return nil
 	}
@@ -25,7 +25,7 @@ func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Ne
 	if x.State == wire.Asking {
 		ask = max(ask, x.Asks)
 	}
-	led := x.Asker != "" && !x.Aside
+	supervised := x.Asker != "" && !x.Aside
 	switch {
 	case ask > 0: // also of one that is led: only a person can answer
 		return &wire.Need{Kind: wire.NeedAsk, Seq: ask}
@@ -40,17 +40,17 @@ func need(x wire.Session, screen int64, quiet hush, untold, leads bool) *wire.Ne
 			return &wire.Need{Kind: wire.NeedStuck, Seq: max(x.Ended, x.Limit.Seq)}
 		}
 		return nil
-	case x.State == wire.Failed && (!led || untold):
+	case x.State == wire.Failed && (!supervised || untold):
 		return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
-	case x.State == wire.Idle && !led && !leads:
+	case x.State == wire.Idle && !supervised && !supervises:
 		return &wire.Need{Kind: wire.NeedReady, Seq: x.Ended}
 	}
 	return nil
 }
 
-// withNeeds adds to rows that go to a page what each needs. leads says which of
+// withNeeds adds to rows that go to a page what each needs. supervises says which of
 // them have work out. A computer that is off can do nothing with an answer.
-func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
+func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
 	screens := s.desks.waits()
 	for i := range list {
 		list[i].Unheard = s.unstopped(list[i].ID)
@@ -63,7 +63,7 @@ func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
 			if h := s.hushed[x.ID]; h != nil && !h.over && h.by == s.computers[x.Computer] {
 				quiet = *h
 			}
-			x.Need = need(*x, screens[x.ID].seq, quiet, x.Ended != 0 && s.untold[x.ID] == x.Ended, leads[x.ID])
+			x.Need = need(*x, screens[x.ID].seq, quiet, x.Ended != 0 && s.untold[x.ID] == x.Ended, supervises[x.ID])
 			if n := x.Need; n != nil && n.Kind == wire.NeedAsk && n.Seq == screens[x.ID].seq { // else a question came later
 				n.Wait = screens[x.ID].wait
 			}
@@ -74,7 +74,7 @@ func (s *Server) withNeeds(list []wire.Session, leads map[string]bool) {
 	}
 }
 
-// stall is a session that leads for which reports wait, because its account is used up.
+// stall is a supervisor for which reports wait, because its account is used up.
 type stall struct {
 	computer string
 	seq      int64        // its last step when that began
@@ -94,7 +94,7 @@ func (x *stall) need(n *wire.Need) *wire.Need {
 	return &more
 }
 
-// stalls keeps that a message of Workmate to a session that leads has to wait. It needs
+// stalls keeps that a message of Workmate to a supervisor has to wait. It needs
 // reports and choosing.
 func (s *Server) stalls(me wire.Session) {
 	at := wire.AtLimit{Account: me.Account, Model: me.Model, Why: wire.LimitUnknown, Held: true}
@@ -131,23 +131,23 @@ func (s *Server) unstall(over func(id string, x *stall) bool) {
 // allWithNeeds does it for every session there is.
 func (s *Server) allWithNeeds() []wire.Session {
 	list := s.store.List()
-	leads := map[string]bool{}
+	supervises := map[string]bool{}
 	for _, x := range list {
-		if x.Asker != "" && !leads[x.Asker] && s.comes(x) {
-			leads[x.Asker] = true
+		if x.Asker != "" && !supervises[x.Asker] && s.comes(x) {
+			supervises[x.Asker] = true
 		}
 		if s.landsOut(x) {
-			leads[x.ID] = true
+			supervises[x.ID] = true
 		}
 	}
 	for i := range list {
 		list[i].Until = s.until(list[i])
 	}
-	s.withNeeds(list, leads)
+	s.withNeeds(list, supervises)
 	return list
 }
 
-// comes reports whether the one that leads a session still hears of its work: that is
+// comes reports whether the supervisor of a session still hears of its work: that is
 // going on, or its end waits to be told. It is out for one session, but does not
 // need reports: of what was put away it does not know whether that end waits.
 func (s *Server) comes(x wire.Session) bool {
@@ -176,9 +176,9 @@ func (s *Server) pushRow(id string) {
 	s.push(sse("session", list[0]))
 }
 
-// noLead looks at new steps of a session. If its turn ended and the session that
+// noSupervisor looks at new steps of a session. If its turn ended and the session that
 // gave it that work is deleted, no report follows.
-func (s *Server) noLead(id string, evs []wire.Event) {
+func (s *Server) noSupervisor(id string, evs []wire.Event) {
 	if !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
 		return
 	}
@@ -191,7 +191,7 @@ func (s *Server) noLead(id string, evs []wire.Event) {
 	}
 }
 
-// mark keeps whether no leading session hears how the work of a session ended. It
+// mark keeps whether no supervisor hears how the work of a session ended. It
 // says whether that is news.
 func (s *Server) mark(x wire.Session, untold bool) bool {
 	s.mu.Lock()
@@ -216,12 +216,12 @@ func (s *Server) heard(x wire.Session, ok bool) {
 		return // also after a new start of the server
 	}
 	if s.mark(x, !ok) {
-		s.again = append(s.again, x.ID, x.Asker) // the one that leads may have no work out any more
+		s.again = append(s.again, x.ID, x.Asker) // the supervisor may have no work out any more
 	}
 }
 
 // heardAbove is for work of which the one that gave it could not hear the end, while
-// the one that leads that hears of it. That stays so for this end. It needs reports.
+// the supervisor that hears of it. That stays so for this end. It needs reports.
 func (s *Server) heardAbove(x wire.Session) {
 	s.mu.Lock()
 	at, is := s.untold[x.ID]
@@ -243,7 +243,7 @@ func (s *Server) toldAbove(x wire.Session) bool {
 	})
 }
 
-// deafTo lists the ends that a leading session could not hear itself, for the report
+// deafTo lists the ends that a supervisor could not hear itself, for the report
 // about that one. It needs reports.
 func (s *Server) deafTo(id string) (out []wire.Ending) {
 	work := s.workOf(id)

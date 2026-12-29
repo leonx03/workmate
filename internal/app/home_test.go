@@ -618,13 +618,13 @@ func TestTheWordsOfAnAppAlone(t *testing.T) {
 	for _, home := range []string{HomeServer, HomeHere} { // and here its data is not open
 		a.keep(func(c *Config) { c.Home, c.Server = home, "box" })
 		_, _, fetched := a.fetch(t.Context(), http.MethodGet, "/api/me", nil)
-		_, led := a.askLead(wire.Lead{})
+		_, supervised := a.askAsSupervisor(wire.SupervisorAsk{})
 		_, landed := a.askLanding(t.Context(), wire.MayLand{})
 		_, _, noted := a.withNotes(t.Context(), wire.Command{Folder: "/x"}, &agent.Job{})
-		started, _ := a.lead("s", "start_session", json.RawMessage(`{"task":"x","title":"x"}`))
+		started, _ := a.supervise("s", "start_session", json.RawMessage(`{"task":"x","title":"x"}`))
 		_, answered := inWindow(a, "POST", "/api/sessions/s1/answer", map[string]any{"id": "x", "ok": false}, nil)
 		_, proxied := inWindow(a, "GET", "/api/me", nil, nil)
-		for what, text := range map[string]string{"a file": fmt.Sprint(fetched), "leading": fmt.Sprint(led), "a pull request": fmt.Sprint(landed), "the notes": fmt.Sprint(noted),
+		for what, text := range map[string]string{"a file": fmt.Sprint(fetched), "leading": fmt.Sprint(supervised), "a pull request": fmt.Sprint(landed), "the notes": fmt.Sprint(noted),
 			"a session to start": started, "a question that is over": answered, "the page": proxied, "the desktop": a.lonely(), "a step there": a.unwatched().Error()} {
 			if len(text) < 20 || elsewhere.MatchString(text) != (home == HomeServer) {
 				t.Errorf("%s, %s: %q", home, what, text)

@@ -116,7 +116,7 @@ func (d *dock) answer(r *http.Request) (*http.Response, error) {
 	n := 0
 	switch {
 	case r.URL.Path == "/api/app/lead":
-		return give(200, wire.Led{Folder: d.dir})
+		return give(200, wire.SupervisorAnswer{Folder: d.dir})
 	case r.URL.Path == "/api/app/landing":
 		d.order = append(d.order, "server")
 		var q wire.MayLand
@@ -194,7 +194,7 @@ func (d *dock) answer(r *http.Request) (*http.Response, error) {
 
 // use is the tool, for a session.
 func (d *dock) use(session, in string) (string, bool) {
-	return d.a.lead(session, "merge_pull_request", json.RawMessage(in))
+	return d.a.supervise(session, "merge_pull_request", json.RawMessage(in))
 }
 
 func (d *dock) begin(session, in string) {

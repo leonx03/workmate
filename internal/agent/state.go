@@ -56,6 +56,7 @@ type state struct {
 	Size            int
 	Asks            map[string]askState
 	Stale           bool
+	Leaves          string `json:",omitempty"`
 	Turns           int
 	Begun           bool
 	Queue           []turnState // only summaries that Workmate wants itself: messages come from the server again
@@ -170,6 +171,8 @@ type claudeState struct {
 	At                                 map[string]string
 	Shown, Shells                      map[string]bool
 	Behind                             bool
+	Sent                               string
+	Tells, Began, First                bool
 }
 
 // codexState has nothing of the job. Its key and its files were only for the start, and
@@ -349,7 +352,7 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 func (r *run) pack() (p parcel, back []string, err error) {
 	sent, _ := r.feed.rests()
 	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
-		Model: r.model, Only: r.only, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Begun: r.begun, Now: packTurn(r.now),
+		Model: r.model, Only: r.only, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Leaves: r.leaves, Begun: r.begun, Now: packTurn(r.now),
 		Context: r.context, Told: r.told, Low: r.low, Over: r.over, Began: r.began, Halts: r.halts, Beside: r.host.beside.Load()}
 	for _, t := range r.tools {
 		s.Tools = append(s.Tools, t.Name)
@@ -382,7 +385,7 @@ func (r *run) pack() (p parcel, back []string, err error) {
 	switch c := r.p.(type) {
 	case *claude:
 		s.Claude = &claudeState{Model: c.model, Effort: c.effort, Conversation: c.conversation, Brief: c.brief, Used: c.used, Each: c.each, Greeted: c.greeted, Manual: c.manual, Unsized: c.unsized,
-			Asked: c.asked, At: c.at, Shown: c.shown, Shells: c.shells, Behind: c.behind}
+			Asked: c.asked, At: c.at, Shown: c.shown, Shells: c.shells, Behind: c.behind, Sent: c.sent, Tells: c.tells, Began: c.began, First: c.first}
 	case *codex:
 		s.Codex = &codexState{N: c.n, Calls: c.calls, Thread: c.thread, Turn: c.turn, Edits: c.edits, Paths: c.paths, Totals: c.totals, Last: c.last, Prefix: c.prefix,
 			Shown: c.shown, Ends: c.ends, Woken: c.woken}
@@ -577,14 +580,14 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 		return nil, errors.New("the account of this session is gone")
 	}
 	r := &run{host: h, session: s.Session, folder: s.Folder, account: accounts[at], notes: s.Notes, anew: s.Anew, model: s.Model, only: s.Only, size: s.Size, group: agent,
-		asks: map[string]question{}, stale: s.Stale, turns: s.Turns, begun: s.Begun, now: s.Now.turn(), context: s.Context, told: s.Told, low: s.Low, over: s.Over,
+		asks: map[string]question{}, stale: s.Stale, leaves: s.Leaves, turns: s.Turns, begun: s.Begun, now: s.Now.turn(), context: s.Context, told: s.Told, low: s.Low, over: s.Over,
 		began: s.Began, halts: s.Halts, heard: s.Read, pause: s.Pause.pausing(), gone: make(chan struct{})}
 	r.feed = &feed{to: agent, in: s.Sent, out: s.Sent}
 	r.stdin = r.feed
 	r.gauge.unpack(s.Gauge)
 	if c := s.Claude; c != nil {
 		r.p = &claude{r: r, model: c.Model, effort: c.Effort, conversation: c.Conversation, brief: c.Brief, used: c.Used, each: c.Each, greeted: c.Greeted, manual: c.Manual, unsized: c.Unsized,
-			asked: c.Asked, at: c.At, shown: c.Shown, shells: c.Shells, behind: c.Behind}
+			asked: c.Asked, at: c.At, shown: c.Shown, shells: c.Shells, behind: c.Behind, sent: c.Sent, tells: c.Tells, began: c.Began, first: c.First}
 	} else {
 		c := s.Codex
 		x := &codex{r: r, n: c.N, calls: c.Calls, thread: c.Thread, turn: c.Turn, edits: c.Edits, paths: c.Paths, totals: c.Totals, last: c.Last, prefix: c.Prefix,

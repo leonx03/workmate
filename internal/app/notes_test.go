@@ -250,7 +250,7 @@ func TestANewConversationOfACoordinator(t *testing.T) {
 // sees what each of those is for from the start, and that of a manager its list.
 func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 	has := map[string]bool{}
-	for _, x := range leadTools(wire.Coordinator) {
+	for _, x := range roleTools(wire.Coordinator) {
 		if has[x.Name] = true; !x.Always {
 			t.Errorf("%s does not always show", x.Name)
 		}
@@ -268,7 +268,7 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 		t.Error("a coordinator cannot say where work stands, or does not hear of it")
 	}
 	clear(has)
-	for _, x := range append(leadTools(wire.Manager), tools...) {
+	for _, x := range append(roleTools(wire.Manager), tools...) {
 		if has[x.Name] = true; x.Always != (x.Name == keeping.Name) {
 			t.Errorf("%s of a manager always shows: %v", x.Name, x.Always)
 		}
@@ -283,7 +283,7 @@ func TestTheToolsOfACoordinatorAlwaysShow(t *testing.T) {
 // a model that only names one in the task gets an ordinary session.
 func TestOnlyACoordinatorHasTheRole(t *testing.T) {
 	for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
-		for _, x := range leadTools(role) {
+		for _, x := range roleTools(role) {
 			if x.Name != "start_session" {
 				continue
 			}
@@ -316,20 +316,20 @@ func TestTheQuestionShowsAll(t *testing.T) {
 func TestSayingWhereWorkStands(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, `{"text":"Kept."}`
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
 	const in = `{"session":"x","step":"review","with":["y"]}`
-	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); !ok || text != "Kept." || asked.Do != "step" || asked.To != "x" || asked.Step != wire.WorkReview || !slices.Equal(asked.With, []string{"y"}) {
+	if text, ok := a.supervise("s", "tell_step", json.RawMessage(in)); !ok || text != "Kept." || asked.Do != "step" || asked.To != "x" || asked.Step != wire.WorkReview || !slices.Equal(asked.With, []string{"y"}) {
 		t.Errorf("%v %q %+v", ok, text, asked)
 	}
 	// An older server knows nothing of it, and the work goes on without.
 	code, says = http.StatusBadRequest, "unknown request\n"
-	if text, ok := a.lead("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
+	if text, ok := a.supervise("s", "tell_step", json.RawMessage(in)); ok || !strings.Contains(text, "server is older") {
 		t.Errorf("%v %q", ok, text)
 	}
 }
@@ -338,32 +338,32 @@ func TestSayingWhereWorkStands(t *testing.T) {
 func TestACoordinatorKeeps(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, `{"text":"Kept."}`
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
 	for _, x := range []struct {
 		tool, in string
-		want     wire.Lead
+		want     wire.SupervisorAsk
 	}{
-		{"keep_state", `{"state":" at work:\n- the shop"}`, wire.Lead{Do: "state", Text: " at work:\n- the shop"}},
-		{"keep_decision", `{"about":"the colour","words":"call it \"plum\"\n"}`, wire.Lead{Do: "decide", About: "the colour", Words: "call it \"plum\"\n"}},
-		{"keep_decision", `{"done":"d3","why":"it is merged"}`, wire.Lead{Do: "decide", Done: "d3", Why: "it is merged"}},
+		{"keep_state", `{"state":" at work:\n- the shop"}`, wire.SupervisorAsk{Do: "state", Text: " at work:\n- the shop"}},
+		{"keep_decision", `{"about":"the colour","words":"call it \"plum\"\n"}`, wire.SupervisorAsk{Do: "decide", About: "the colour", Words: "call it \"plum\"\n"}},
+		{"keep_decision", `{"done":"d3","why":"it is merged"}`, wire.SupervisorAsk{Do: "decide", Done: "d3", Why: "it is merged"}},
 	} {
 		x.want.Session = "s"
 		code, says = http.StatusOK, `{"text":"Kept."}`
-		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); !ok || text != "Kept." || !reflect.DeepEqual(asked, x.want) {
+		if text, ok := a.supervise("s", x.tool, json.RawMessage(x.in)); !ok || text != "Kept." || !reflect.DeepEqual(asked, x.want) {
 			t.Errorf("%s: %v %q %+v", x.tool, ok, text, asked)
 		}
 		code, says = http.StatusBadRequest, "there is no such session under this one\n"
-		if text, ok := a.lead("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+		if text, ok := a.supervise("s", x.tool, json.RawMessage(x.in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
 			t.Errorf("%s: %v %q", x.tool, ok, text)
 		}
 		for role, want := range map[string]bool{wire.Coordinator: true, wire.Manager: false} {
-			has := slices.ContainsFunc(leadTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
+			has := slices.ContainsFunc(roleTools(role), func(y agent.Tool) bool { return y.Name == x.tool })
 			if has != want || strings.Contains(roleNote(role), x.tool) != want {
 				t.Errorf("%s with the role %s: %v", x.tool, role, has)
 			}
@@ -374,27 +374,27 @@ func TestACoordinatorKeeps(t *testing.T) {
 func TestACoordinatorLooksBack(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
-	var asked wire.Lead
+	var asked wire.SupervisorAsk
 	code, says := http.StatusOK, `{"text":"#7, the user: plum"}`
 	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
-		asked = wire.Lead{}
+		asked = wire.SupervisorAsk{}
 		json.NewDecoder(r.Body).Decode(&asked)
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
 	})
-	if a.lead("s", "look_back", json.RawMessage(`{"open":true,"from":3}`)); !asked.Open || asked.From != 3 || asked.Find != "" {
+	if a.supervise("s", "look_back", json.RawMessage(`{"open":true,"from":3}`)); !asked.Open || asked.From != 3 || asked.Find != "" {
 		t.Errorf("%+v", asked)
 	}
 	const in = `{"find":"plum","from":7,"skip":12}`
-	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
+	if text, ok := a.supervise("s", "look_back", json.RawMessage(in)); !ok || text != "#7, the user: plum" || asked.Session != "s" || asked.Do != "back" || asked.Find != "plum" || asked.From != 7 || asked.Skip != 12 {
 		t.Errorf("%v %q %+v", ok, text, asked)
 	}
 	// An older server looks for a session, and the work goes on without.
 	code, says = http.StatusBadRequest, "there is no such session under this one\n"
-	if text, ok := a.lead("s", "look_back", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and cannot look back yet. Go on without it." {
+	if text, ok := a.supervise("s", "look_back", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and cannot look back yet. Go on without it." {
 		t.Errorf("%v %q", ok, text)
 	}
 	has := func(role string) bool {
-		return slices.ContainsFunc(leadTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
+		return slices.ContainsFunc(roleTools(role), func(x agent.Tool) bool { return x.Name == "look_back" })
 	}
 	if !has(wire.Coordinator) || has(wire.Manager) || !strings.Contains(roleNote(wire.Coordinator), "look_back") || strings.Contains(roleNote(wire.Manager), "look_back") {
 		t.Error("the tool, or the line about it, is not only with a coordinator")

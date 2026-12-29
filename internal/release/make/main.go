@@ -1,0 +1,420 @@
+// Make makes what goes in a draft of a release, for .github/workflows/release.yml:
+//
+//	last TAGS          the newest release in a file with tags, or an empty line
+//	start ...          the list without its files, and the page at GitHub
+//	list ...           packs the programs and puts them in the list
+//	name NAME          whether that is the name of a release
+//	holds NAME FILE... whether these programs know that they are that release
+//
+// It signs nothing and sends nothing. The titles of pull requests are text of others:
+// they only go into files, and never to its output, which GitHub reads.
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/leonx03/workmate/internal/packed"
+	"github.com/leonx03/workmate/internal/release"
+)
+
+// listFile is the list before the owner signed it. It is only in a draft: release.signed
+// takes its place.
+const listFile = "release.json"
+
+const (
+	maxText  = 160 // letters of one line of news
+	maxLines = 50  // of what is new in one release, and as many of what is repaired
+	maxNews  = 20  // releases of which the news are in the list
+)
+
+// programs are what check/build.sh built, and as which files they go in a release. Apps
+// that people have look for them by what they are for, their system and being packed.
+var programs = []struct{ built, name, use, system string }{
+	{"workmate.exe", "workmate-windows.zst", "app", "windows/amd64"},
+	{"workmate", "workmate-linux.zst", "app", "linux/amd64"},
+	{"workmate-update.exe", "workmate-update-windows.zst", "update", "windows/amd64"},
+	{"workmate-update", "workmate-update-linux.zst", "update", "linux/amd64"},
+	{"workmate-server.tar", "workmate-server.tar.zst", "server", "linux/amd64"},
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "release:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out io.Writer, now time.Time) error {
+	if len(args) == 0 {
+		return errors.New("what to make?")
+	}
+	switch what, args := args[0], args[1:]; {
+	case what == "last" && len(args) == 1:
+		return last(args[0], out)
+	case what == "start":
+		return start(args, out, now)
+	case what == "list":
+		return list(args)
+	case what == "name" && len(args) == 1:
+		_, err := release.Number(args[0])
+		return err
+	case what == "holds" && len(args) > 1:
+		for _, file := range args[1:] {
+			if err := holds(args[0], file); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("%q is not something to make", args)
+}
+
+func last(file string, out io.Writer) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	newest, high := "", int64(0)
+	for _, tag := range strings.Fields(string(b)) {
+		if n, err := release.Number(tag); err == nil && n > high {
+			newest, high = tag, n
+		}
+	}
+	fmt.Fprintln(out, newest)
+	return nil
+}
+
+// next is the name for a release of today, higher than the last one.
+func next(last string, now time.Time) (string, error) {
+	day := now.UTC().Format("2006.01.02")
+	if last == "" {
+		return day, nil
+	}
+	before, err := release.Number(last)
+	if err != nil {
+		return "", err
+	}
+	for nth := 1; nth < 100; nth++ {
+		name := day
+		if nth > 1 {
+			name = fmt.Sprintf("%s.%d", day, nth)
+		}
+		if n, err := release.Number(name); err != nil {
+			return "", err
+		} else if n > before {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("no name of today is higher than %s", last)
+}
+
+// pull is a pull request, as gh pr list gives it.
+type pull struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	MergeCommit struct {
+		Oid string `json:"oid"`
+	} `json:"mergeCommit"`
+}
+
+var (
+	titleForm = regexp.MustCompile(`^([a-z]+)(?:\([^()]*\))?!?: *(.*)$`)
+	newsForm  = regexp.MustCompile(`(?m)^News:(.*)$`)
+)
+
+// news is what these commits brought for people, the newest first as the commits are.
+func news(version string, pulls []pull, commits []string) release.News {
+	by := map[string]pull{}
+	for _, p := range pulls {
+		by[p.MergeCommit.Oid] = p
+	}
+	n := release.News{Version: version}
+	for _, c := range commits {
+		p, ok := by[c]
+		if !ok || c == "" {
+			continue
+		}
+		kind, text := "", ""
+		if m := titleForm.FindStringSubmatch(clean(p.Title)); m != nil {
+			kind, text = m[1], m[2]
+		}
+		own := ""
+		if m := newsForm.FindStringSubmatch(p.Body); m != nil {
+			own = clean(m[1])
+		}
+		if strings.EqualFold(own, "none") || own == "" && kind != "feat" && kind != "fix" {
+			continue
+		}
+		if text = cut(cmp.Or(own, text)); text == "" {
+			continue
+		}
+		to := &n.New
+		if kind == "fix" {
+			to = &n.Fixed
+		}
+		if len(*to) < maxLines {
+			*to = append(*to, text)
+		}
+	}
+	return n
+}
+
+// clean makes one line of a text, without what does not show or turns it around.
+func clean(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r), unicode.Is(unicode.Z, r):
+			return ' '
+		case unicode.Is(unicode.C, r), r == unicode.ReplacementChar:
+			return -1
+		}
+		return r
+	}, s)), " ")
+}
+
+func cut(s string) string {
+	if r := []rune(s); len(r) > maxText {
+		return strings.TrimSpace(string(r[:maxText-1])) + "…"
+	}
+	return s
+}
+
+// trusted are the keys that a list of before has to be signed with.
+var trusted = release.Trusted
+
+// start says the version to GitHub, or nothing if nothing changed for people.
+func start(args []string, out io.Writer, now time.Time) error {
+	f := flag.NewFlagSet("start", flag.ContinueOnError)
+	pullsFile := f.String("pulls", "", "the merged pull requests, from gh pr list")
+	commitsFile := f.String("commits", "", "the commits since the last release, the newest first")
+	commit := f.String("commit", "", "the commit of this release")
+	when := f.String("time", "", "the time of that commit")
+	before := f.String("last", "", "the last release, or empty")
+	signed := f.String("before", "", "release.signed of that one, if there is one")
+	dir := f.String("out", "", "the folder for the list and the page")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	l := release.List{Repo: release.Repo, Commit: *commit}
+	at, err := time.Parse(time.RFC3339, *when)
+	if err != nil {
+		return err
+	}
+	l.Time = at.UTC()
+	if l.Version, err = next(*before, now); err != nil {
+		return err
+	}
+	if l.Number, err = release.Number(l.Version); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(*pullsFile)
+	if err != nil {
+		return err
+	}
+	var pulls []pull
+	if err := json.Unmarshal(b, &pulls); err != nil {
+		return err
+	}
+	commits, err := os.ReadFile(*commitsFile)
+	if err != nil {
+		return err
+	}
+	n := news(l.Version, pulls, strings.Fields(string(commits)))
+	if len(n.New)+len(n.Fixed) == 0 {
+		fmt.Fprintln(os.Stderr, "nothing changed for people since the last release")
+		return nil
+	}
+	l.News = append([]release.News{n}, older(*signed)...)
+	l.News = l.News[:min(len(l.News), maxNews)]
+	if err := save(*dir, l); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*dir, "notes.md"), page(n, *before, *commit), 0o644); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "version=%s\n", l.Version)
+	return err
+}
+
+// older are the news of the releases of before. After a change of the keys the list of
+// before can be one that this version does not trust. Then the news start again, because
+// they are no reason to have no release.
+func older(file string) []release.News {
+	if file == "" {
+		return nil
+	}
+	keys, err := trusted()
+	var b []byte
+	if err == nil {
+		b, err = os.ReadFile(file)
+	}
+	var l *release.List
+	if err == nil {
+		l, err = release.Open(b, keys)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the news of releases of before are left out:", err)
+		return nil
+	}
+	return l.News
+}
+
+// page is the text at GitHub. A title shows there as it was typed.
+func page(n release.News, last, commit string) []byte {
+	var b bytes.Buffer
+	for _, part := range []struct {
+		head  string
+		lines []string
+	}{{"New", n.New}, {"Repaired", n.Fixed}} {
+		if len(part.lines) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "**%s**\n\n", part.head)
+		for _, line := range part.lines {
+			b.WriteString("- ")
+			for _, r := range line {
+				if r < unicode.MaxASCII && (unicode.IsPunct(r) || unicode.IsSymbol(r)) {
+					b.WriteByte('\\')
+				}
+				b.WriteRune(r)
+				if r == '@' {
+					b.WriteRune('\u200b') // else GitHub tells the person with that name
+				}
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	what := "commits/" + commit
+	if last != "" {
+		what = "compare/" + last + "..." + commit
+	}
+	fmt.Fprintf(&b, "[All changes](https://github.com/%s/%s)\n", release.Repo, what)
+	return b.Bytes()
+}
+
+func save(dir string, l release.List) error {
+	b, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, listFile), append(b, '\n'), 0o644)
+}
+
+func content(b []byte) release.Content {
+	sum := sha256.Sum256(b)
+	return release.Content{Size: int64(len(b)), Sum: hex.EncodeToString(sum[:])}
+}
+
+// list makes the files of a release, and the list with them in it.
+func list(args []string) error {
+	f := flag.NewFlagSet("list", flag.ContinueOnError)
+	from := f.String("start", "", "the folder that start made")
+	built := f.String("built", "", "the folder with what check/build.sh built")
+	dir := f.String("out", "", "the folder for the files of the release")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(*from, listFile))
+	if err != nil {
+		return err
+	}
+	var l release.List
+	if err := json.Unmarshal(b, &l); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*dir, 0o755); err != nil {
+		return err
+	}
+	var first, updates []release.File
+	for _, p := range programs {
+		b, err := os.ReadFile(filepath.Join(*built, p.built))
+		if err != nil {
+			return err
+		}
+		if len(b) == 0 {
+			return fmt.Errorf("%s is empty", p.built)
+		}
+		plain := content(b)
+		if p.use == "app" { // people download it as it is, for their first time
+			first = append(first, release.File{Name: p.built, For: p.use, System: p.system, Content: plain})
+			if err := os.WriteFile(filepath.Join(*dir, p.built), b, 0o755); err != nil {
+				return err
+			}
+		}
+		pack, err := packed.Pack(b)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(*dir, p.name), pack, 0o644); err != nil {
+			return err
+		}
+		updates = append(updates, release.File{Name: p.name, For: p.use, System: p.system, Content: content(pack), Unpacked: &plain})
+	}
+	l.Files = append(first, updates...)
+	if err := fit(&l); err != nil {
+		return err
+	}
+	return save(*dir, l)
+}
+
+// fit leaves out the oldest news until the list can be signed. The first line of the
+// signed file, with the name of the key and the signature, needs less than 1 KB.
+func fit(l *release.List) error {
+	for {
+		b, err := json.Marshal(l)
+		if err != nil {
+			return err
+		}
+		if len(b) <= release.MaxList-1<<10 {
+			return nil
+		}
+		if len(l.News) < 2 {
+			return errors.New("the list is too large, also without the news of before")
+		}
+		l.News = l.News[:len(l.News)-1]
+	}
+}
+
+// inside is the name of a release as the linker writes it: with a zero behind it. A
+// program that is built with -trimpath does not say what was set with -X, and the linker
+// is silent if it leaves the name out because nothing uses it.
+var inside = regexp.MustCompile(`20\d\d\.\d\d\.\d\d(?:\.\d+)?\x00`)
+
+// holds looks in a program itself. An empty name is an own build: that has none.
+func holds(name, file string) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var found []string
+	for _, m := range inside.FindAll(b, -1) {
+		one := string(m[:len(m)-1])
+		if _, err := release.Number(one); err == nil && !slices.Contains(found, one) {
+			found = append(found, one)
+		}
+	}
+	if name == "" && len(found) == 0 || name != "" && slices.Equal(found, []string{name}) {
+		return nil
+	}
+	return fmt.Errorf("%s has to be the release %q, and has %q in it", file, name, found)
+}
