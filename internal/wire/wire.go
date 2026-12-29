@@ -1804,6 +1804,16 @@ type Moving struct {
 	// counts here too after that.
 	Joins    Along    `json:"joins,omitzero"`
 	JoinedBy []HasToo `json:"joinedBy,omitempty"`
+
+	Stays []Stays `json:"stays,omitempty"` // of a look at one that puts another one back. An older server does not say it
+}
+
+// Stays is something that was under the present name of a folder before the folder got that name. It stays
+// there if the folder gets its old name back, also if somebody changed it since.
+type Stays struct {
+	Kind   string `json:"kind"`           // of a note, or "start" or "file"
+	Name   string `json:"name,omitempty"` // of a note or file
+	Folder string `json:"folder"`         // the name that it stays under
 }
 
 // NoteFile is a text file beside a skill.

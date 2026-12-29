@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -334,7 +335,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			refuse(w, err)
 			return
 		}
-		out := wire.Moving{Move: x.Move, InWay: s.inWay(x)}
+		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x)}
 		if x.renames() {
 			there := x // the other way round: what is under the new name now
 			there.From, there.Name, there.As = x.To, x.As, x.Name
@@ -551,6 +552,32 @@ func (s *Server) along(x move) (out wire.Along) {
 	for folder := range s.starts.list() {
 		if rest, in := inName(x.Name, folder); in && !stays(startKey(rest)) {
 			out.Starts++
+		}
+	}
+	return out
+}
+
+// stays lists what does not go back with a folder that gets its old name again: it was under the other
+// name before the folder came there. What both had then goes back too.
+func (s *Server) stays(x move) (out []wire.Stays) {
+	add := func(kind, name, folder, key string) {
+		if is, both := x.Stay.has(key); is && !both {
+			out = append(out, wire.Stays{Kind: kind, Name: name, Folder: folder})
+		}
+	}
+	for _, n := range s.notes.titles() {
+		if rest, in := inName(x.Name, n.Folder); in {
+			add(n.Kind, n.Name, n.Folder, noteKey(n, rest))
+		}
+	}
+	for _, folder := range slices.Sorted(maps.Keys(s.starts.list())) {
+		if rest, in := inName(x.Name, folder); in {
+			add("start", "", folder, startKey(rest))
+		}
+	}
+	for _, f := range s.files.all() {
+		if isIn(x.Name, f.Folder) {
+			add("file", f.Name, f.Folder, fileKey(f.ID))
 		}
 	}
 	return out

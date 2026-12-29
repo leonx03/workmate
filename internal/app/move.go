@@ -44,6 +44,7 @@ type ToMove struct {
 	Others []wire.HasToo `json:"others,omitempty"` // each loses what is in wire.Along
 	Joins  wire.Along    `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
 	Joined []wire.HasToo `json:"joined,omitempty"` // who has that name
+	Stays  []wire.Stays  `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
 	Closes []string      `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
 	Long   int           `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
 	Again  int           `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
@@ -215,7 +216,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 			look(seenServer, func() func() {
 				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
-					out.Along.Along, out.Others, out.Joins, out.Joined = x.Along, x.Others, x.Joins, x.JoinedBy
+					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}

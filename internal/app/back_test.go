@@ -288,6 +288,13 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 					x.same("in between", x.there, before)
 				}
 			}
+			var look ToMove
+			if code, text := inWindow(x.pc, "GET", "/app/folder/move?back="+out.ID, nil, &look); code != 200 {
+				t.Fatal(code, text)
+			}
+			if stays := []wire.Stays{{Kind: wire.MemoryNote, Name: "size", Folder: "work/store"}}; c.both != slices.Equal(look.Stays, stays) || !c.both && len(look.Stays) > 0 {
+				t.Errorf("the look says that %+v stays", look.Stays)
+			}
 			if code, out, text := goesBack(t, x.pc, out.ID); code != 200 || !out.Done || out.Along.Instructions != map[bool]int{false: 1, true: 0}[c.both] {
 				t.Fatal(code, text)
 			}
