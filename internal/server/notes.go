@@ -205,11 +205,12 @@ func inName(folder, name string) (rest string, is bool) {
 	return rest, is && (rest == "" || rest[0] == '/')
 }
 
-// clash lists what has another text under the new name than under the old one.
-func (b *noteBook) clash(from, to string) (out []wire.InWay) {
+// clash lists what has another text under the new name than under the old one, but for what stays.
+func (b *noteBook) clash(from, to string, stay *had) (out []wire.InWay) {
 	list := b.now()
 	for _, n := range list {
-		if rest, in := inName(from, n.Folder); in {
+		rest, in := inName(from, n.Folder)
+		if is, both := stay.has(noteKey(n, rest)); in && (!is || both) {
 			n.Folder = to + rest
 			if there := notes.Find(list, n); there.N != 0 && !notes.Equal(there, n) {
 				out = append(out, wire.InWay{What: wire.WayNote, Kind: n.Kind, Name: n.Name, Folder: n.Folder})
@@ -225,14 +226,18 @@ func (b *noteBook) clash(from, to string) (out []wire.InWay) {
 // A folder is only held if no text differs. But an earlier server that ran in between has
 // each note under both names, and somebody can have changed one there. Then both stay as
 // they are: no text goes without a person who saw it.
-func (b *noteBook) move(from, to, by string, at int64) error {
+//
+// If this puts an earlier one back, what was under this name before that one stays. What both names
+// had then, both get.
+func (b *noteBook) move(from, to string, stay *had, by string, at int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := slices.DeleteFunc(b.lastOfEach(), func(n wire.Note) bool { return n.Gone })
 	list := []wire.Note{}
 	for _, n := range now {
 		rest, in := inName(from, n.Folder)
-		if !in {
+		is, both := stay.has(noteKey(n, rest))
+		if !in || is && !both {
 			continue
 		}
 		old := n
@@ -243,6 +248,12 @@ func (b *noteBook) move(from, to, by string, at int64) error {
 				continue
 			}
 			n = there
+		}
+		if is {
+			if n.N == old.N { // else it is there already
+				list = append(list, n)
+			}
+			continue
 		}
 		list = append(list, n, wire.Note{Kind: old.Kind, Folder: old.Folder, Name: old.Name, Gone: true, Moved: n.Folder, At: at, By: by})
 	}
