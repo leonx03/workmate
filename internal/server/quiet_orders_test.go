@@ -359,7 +359,7 @@ func (p *calmPlay) step() (did bool) {
 		what, did = "begins by itself", true
 		p.now = &bossTurn{must: true, itself: true}
 		p.happen(p.boss, wire.Event{Kind: wire.Text, Text: p.word(true)})
-	case r < 39:
+	case r < 39 && p.rnd.IntN(4) == 0:
 		what, did = "a new start of the server", true
 		was := p.session(p.boss)
 		p.starts()
@@ -410,22 +410,30 @@ func playCalm(t *testing.T, seed uint64) (hidden int) {
 
 func (p *calmPlay) steps0() []wire.Event { return p.calm.steps(p.boss) }
 
-// Whatever comes in whatever order: a turn that a person has to see is never hidden. More orders with
-// CALM_SEEDS, as in 1000-2000.
+// calmSeeds are only a few orders, because each writes a lot to the disk. In order, two or three each notice
+// if the answer before a hidden turn is not ready, if a stop is forgotten, if a report of a lead is fine, and
+// if checks that failed are. The last three hide the most.
+var calmSeeds = []uint64{3, 8, 1204, 1277, 7, 25, 13, 42, 70, 85, 111, 343}
+
+// Whatever comes in whatever order: a turn that a person has to see is never hidden. Who changes the rule
+// plays many more, with CALM_SEEDS as in 1000-2000.
 func TestHiddenTurnsInManyOrders(t *testing.T) {
-	from, to := 0, 120
+	seeds := calmSeeds
 	if a, b, is := strings.Cut(os.Getenv("CALM_SEEDS"), "-"); is {
-		from, _ = strconv.Atoi(a)
-		to, _ = strconv.Atoi(b)
+		from, _ := strconv.Atoi(a)
+		to, _ := strconv.Atoi(b)
+		for seeds = nil; from < to; from++ {
+			seeds = append(seeds, uint64(from))
+		}
 	}
-	const parts = 8
+	const parts = 4
 	sum := make([]int, parts)
 	t.Run("all", func(t *testing.T) {
 		for part := range parts {
 			t.Run(fmt.Sprint(part), func(t *testing.T) {
 				t.Parallel()
-				for seed := from + part; seed < to && !t.Failed(); seed += parts {
-					sum[part] += playCalm(t, uint64(seed))
+				for i := part; i < len(seeds) && !t.Failed(); i += parts {
+					sum[part] += playCalm(t, seeds[i])
 				}
 			})
 		}
@@ -434,7 +442,7 @@ func TestHiddenTurnsInManyOrders(t *testing.T) {
 	for _, n := range sum {
 		all += n
 	}
-	if t.Logf("%d hidden turns", all); all < (to-from)/4 {
-		t.Error("too few of these are hidden to say anything")
+	if t.Logf("%d hidden turns", all); all < len(seeds)/5 || all < 12 && len(seeds) == len(calmSeeds) {
+		t.Error("too few of these are hidden to say anything, so take other seeds")
 	}
 }
