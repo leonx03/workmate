@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -294,8 +293,8 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 	} else {
 		text = s.wordsFor(me, ev)
 	}
-	if !me.Own && (ev.Cut != "" || ev.From != "" && ev.About > 0) {
-		text = unnamedSteps(text)
+	if !me.Own {
+		text = store.ToldOutside(ev, text)
 	}
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"
@@ -311,17 +310,6 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 		text = "This was written for a local model, so it does not go to an outside model."
 	}
 	return who, signed(text)
-}
-
-// stepLine is a question in the text of a turn that goes on, or of a report.
-var stepLine = regexp.MustCompile(`(?m)^- (Sessions|` + wire.PrivateFile + `): (.*?)( \(in its session \w+\))?$`)
-
-// unnamedSteps gives such a text as an outside model hears it, whatever words it was kept in.
-func unnamedSteps(text string) string {
-	return stepLine.ReplaceAllStringFunc(text, func(line string) string {
-		x := stepLine.FindStringSubmatch(line)
-		return "- " + x[1] + ": " + wire.Event{Tool: x[1], Text: x[2]}.Unnamed().Text + x[3]
-	})
 }
 
 func signed(text string) string { return "> " + strings.ReplaceAll(text, "\n", "\n> ") }

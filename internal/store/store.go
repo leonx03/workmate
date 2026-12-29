@@ -1733,7 +1733,13 @@ const MaxHistory = 60 << 10
 // History tells what was said before a step, for a model that was not there.
 // It begins at the last summary, if there is one. Of a long session only the
 // end comes along, at most size bytes besides that summary. Skip are steps to leave out.
+// It is as an outside model may hear it.
 func (s *Store) History(id string, before int64, size int, skip ...int64) string {
+	return s.HistoryFor(false, id, before, size, skip...)
+}
+
+// HistoryFor is History, for a local model if own is set.
+func (s *Store) HistoryFor(own bool, id string, before int64, size int, skip ...int64) string {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
 		return ""
@@ -1756,6 +1762,9 @@ func (s *Store) History(id string, before int64, size int, skip ...int64) string
 			continue
 		}
 		text := ev.Text
+		if !own {
+			text = ToldOutside(ev, text)
+		}
 		for _, f := range ev.Files {
 			text += "\n[added file: " + f.Name + "]"
 		}
