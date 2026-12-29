@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -175,6 +176,16 @@ func (x *renaming) moves() (code int, out Moved) {
 		x.t.Logf("%d %s", code, text)
 	}
 	return code, out
+}
+
+// looksAndMoves does what the page does: it looks, and sends with the press what it saw.
+func looksAndMoves(t *testing.T, a *App, path, name string, out *Moved) (int, string) {
+	t.Helper()
+	var saw ToMove
+	if code, text := inWindow(a, "GET", "/app/folder/move?"+url.Values{"path": {path}, "name": {name}}.Encode(), nil, &saw); code != 200 {
+		return code, text
+	}
+	return inWindow(a, "POST", "/app/folder/move", map[string]any{"path": path, "name": name, "saw": saw}, out)
 }
 
 // settled waits until nothing of a move is left, on both sides.
@@ -652,7 +663,7 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 		if _, err := x.app.PutBack(x.app.Config().Deleted[0].ID); err == nil {
 			t.Errorf("%s a folder in it can be put back", when)
 		}
-		if _, err := x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other"); err == nil || !strings.Contains(err.Error(), "finished first") {
+		if _, err := x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other", ToMove{}); err == nil || !strings.Contains(err.Error(), "finished first") {
 			t.Errorf("%s another one can get a name: %v", when, err)
 		}
 		if list, err := x.app.Drafts(t.Context()); err != nil || len(list) > 0 {
@@ -1324,7 +1335,7 @@ func TestAMoveWithTwoComputers(t *testing.T) {
 	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
 	mine, theirs := x.files(shop), x.files(x.there)
 	var out Moved
-	if code, text := inWindow(x.pc, "POST", "/app/folder/move", map[string]string{"path": shop, "name": "store"}, &out); code != 200 || !out.Done || out.Waits != "" {
+	if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done || out.Waits != "" {
 		t.Fatal(code, text)
 	}
 	x.drafts(x.pc, 0)
@@ -1338,6 +1349,96 @@ func TestAMoveWithTwoComputers(t *testing.T) {
 	}
 	if len(now) != len(mine) {
 		t.Errorf("there are %d files, and there were %d", len(now), len(mine))
+	}
+}
+
+// The press goes by what a person saw. If another computer got the folder since then, it loses what
+// goes along. So nothing changes until a person saw that too.
+func TestAMoveGoesByWhatAPersonSaw(t *testing.T) {
+	x := newTwoApps(t)
+	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
+	was, all := x.files(x.home), asJSON(t, x.all())
+	look := func() ToMove { return x.pc.LookAtMove(t.Context(), shop, "", "store") }
+	links := func(yes bool) {
+		if yes {
+			if err := x.laptop.LinkFolder(x.there); err != nil {
+				t.Error(err)
+			}
+		} else {
+			for _, f := range x.laptop.Config().Folders {
+				ok(t, x.laptop.ChangeHere(wire.Change{Folder: f.Path, What: wire.Link, To: wire.No}))
+			}
+		}
+		eventually(t, "the server knows it", func() bool { return len(look().Others) > 0 == yes })
+	}
+	press := func(saw ToMove) (code int, out Moved) {
+		code, _ = inWindow(x.pc, "POST", "/app/folder/move", map[string]any{"path": shop, "name": "store", "saw": saw}, &out)
+		return code, out
+	}
+	stays := func(when string, code int, out Moved) {
+		t.Helper()
+		if code != 409 || !out.More || out.Done || len(out.InWay) > 0 || len(out.Others) != 1 || out.Others[0].Path != filepath.Join(x.there, "shop") || out.Along.Instructions != 1 {
+			t.Errorf("%s: %d %+v", when, code, out)
+		}
+		if there(store) || !sameFiles(x.files(x.home), was) || asJSON(t, x.all()) != all {
+			t.Errorf("%s something changed", when)
+		}
+	}
+	links(false)
+	saw := look()
+	links(true)
+	code, out := press(saw)
+	stays("it came after the look", code, out)
+
+	// Or while the app looks once more, just before the server holds the folder.
+	links(false)
+	f := &flaky{next: x.pc.opt.Client.Transport}
+	x.pc.opt.Client.Transport = f
+	var once atomic.Bool
+	hook := func(do string, came bool) error {
+		if do == wire.MoveHold && !came && !once.Swap(true) {
+			links(true)
+		}
+		return nil
+	}
+	f.hook.Store(&hook)
+	code, out = press(saw)
+	if stays("it came before the hold", code, out); !once.Load() {
+		t.Error("it did not come to a hold")
+	}
+
+	// Now that is on the page, and the same press does it.
+	if code, out = press(out.ToMove); code != 200 || !out.Done || out.More || !there(store) {
+		t.Errorf("%d %+v", code, out)
+	}
+}
+
+// Less than a person saw is no reason to ask again, and each thing more is.
+func TestWhatIsMoreThanAPersonSaw(t *testing.T) {
+	saw := ToMove{Others: []wire.HasToo{{Computer: "a", Path: "/w", Sure: true}, {Computer: "b", Path: "/w"}}, Joined: []wire.HasToo{{Computer: "c", Path: "/n"}},
+		Along: GoesAlong{Sessions: 2, Along: wire.Along{Skills: 2}}, Joins: wire.Along{Memory: 1}, Stays: []wire.Stays{{Kind: "start", Folder: "n"}}, Closes: []string{"/w/r"}}
+	for name, c := range map[string]struct {
+		more bool
+		is   func(*ToMove)
+	}{
+		"the same":                  {false, func(*ToMove) {}},
+		"nobody has it any more":    {false, func(x *ToMove) { *x = ToMove{} }},
+		"one may have it, or not":   {false, func(x *ToMove) { x.Others[0].Sure, x.Others[1].Off = false, true }},
+		"more sessions":             {false, func(x *ToMove) { x.Along.Sessions = 9 }},
+		"more that nobody loses":    {false, func(x *ToMove) { x.Others, x.Along.Skills = nil, 5 }},
+		"another one":               {true, func(x *ToMove) { x.Others[1].Computer = "d" }},
+		"one has it after all":      {true, func(x *ToMove) { x.Others[1].Sure = true }},
+		"one loses more":            {true, func(x *ToMove) { x.Along.Files = 1 }},
+		"one has the new name":      {true, func(x *ToMove) { x.Joined[0].Path = "/m" }},
+		"more counts under it":      {true, func(x *ToMove) { x.Joins.Instructions = 1 }},
+		"something else stays":      {true, func(x *ToMove) { x.Stays[0].Kind = "file" }},
+		"another opening is closed": {true, func(x *ToMove) { x.Closes = []string{"/w/r", "/w/s"} }},
+	} {
+		x := saw
+		x.Others, x.Joined, x.Stays = slices.Clone(saw.Others), slices.Clone(saw.Joined), slices.Clone(saw.Stays)
+		if c.is(&x); x.losesMore(saw) != c.more {
+			t.Errorf("%s: it is not %v", name, c.more)
+		}
 	}
 }
 

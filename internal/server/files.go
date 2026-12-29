@@ -75,6 +75,15 @@ func (f *files) get(id string) (wire.File, bool) {
 	return wire.File{}, false
 }
 
+func (f *files) named(folder, name string) (wire.File, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if i := f.find(folder, name); i >= 0 {
+		return f.list[i], true
+	}
+	return wire.File{}, false
+}
+
 func (f *files) save(list []wire.File) error {
 	b, err := json.Marshal(list)
 	if err == nil {

@@ -371,6 +371,48 @@ func TestACoordinatorKeeps(t *testing.T) {
 	}
 }
 
+func TestACoordinatorLeavesAChoice(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.SupervisorAsk
+	code, says := http.StatusOK, ""
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.SupervisorAsk{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	for in, want := range map[string]wire.SupervisorAsk{
+		`{"question":"Merge it now?","options":["Yes","No"],"advice":2,"why":"it is Friday","session":"shop","file":"page.html"}`: {Question: "Merge it now?", Options: []string{"Yes", "No"}, Advice: 2, Why: "it is Friday", To: "shop", File: "page.html"},
+		`{"question":"Go on?","options":["Yes","No"]}`: {Question: "Go on?", Options: []string{"Yes", "No"}},
+		`{"done":"c3","why":"it is merged"}`:           {Done: "c3", Why: "it is merged"},
+	} {
+		want.Session, want.Do = "s", "choice"
+		code, says = http.StatusOK, `{"text":"Left as c3."}`
+		if text, ok := a.supervise("s", "leave_choice", json.RawMessage(in)); !ok || text != "Left as c3." || !reflect.DeepEqual(asked, want) {
+			t.Errorf("%s: %v %q %+v", in, ok, text, asked)
+		}
+		// An older server looks for a session with that name. If the choice is about one, it
+		// finds that, and then it does not know what to do with it.
+		code = http.StatusBadRequest
+		for _, says = range []string{"there is no such session under this one\n", "unknown request\n"} {
+			if text, ok := a.supervise("s", "leave_choice", json.RawMessage(in)); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+				t.Errorf("%q: %v %q", says, ok, text)
+			}
+		}
+		// What a server that knows it says, goes to the model as it is.
+		says = "you lead no session with that ID; show_sessions gives them. Nothing changed\n"
+		if text, ok := a.supervise("s", "leave_choice", json.RawMessage(in)); ok || text != strings.TrimSpace(says) {
+			t.Errorf("%v %q", ok, text)
+		}
+	}
+	for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false, "": false} {
+		has := slices.ContainsFunc(append(roleTools(role), tools...), func(x agent.Tool) bool { return x.Name == "leave_choice" })
+		if has != want || strings.Contains(roleNote(role), "leave_choice") != want {
+			t.Errorf("with the role %q: %v", role, has)
+		}
+	}
+}
+
 func TestACoordinatorLooksBack(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
@@ -410,6 +452,7 @@ type noted struct {
 	kind string // of the account c; the other one is o
 	who  string // the account that gets the messages
 	talk string // as the server knows the conversation
+	room *wire.Room
 	mu   sync.Mutex
 	list []wire.Note
 	away bool // the notes cannot be read
@@ -520,7 +563,7 @@ func (n *noted) heard() (list []string) {
 }
 
 func (n *noted) command(kind, id, text string) wire.Command {
-	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Text: text}
+	return wire.Command{Type: kind, Session: "s", ID: id, Folder: filepath.Join(n.dir, "work"), Place: wire.Direct, Account: n.who, Agent: n.talk, Room: n.room, Text: text}
 }
 
 // gives hands a message to the app, until the agent has it or it waits in line.
@@ -630,7 +673,21 @@ func TestNoNewsOfNotesGetsLost(t *testing.T) {
 			os.WriteFile(n.file()+".fails", nil, 0o600)
 			n.summary()
 			n.says("c (ends)")
-			n.got("c", noNews)
+			n.got("c", "one>two") // once more, because nobody knows what is left of it
+			n.says("d (ends)")
+			n.got("d", noNews)
+		},
+		"a summary whose agent ends before it tells of it": func(n *noted) {
+			n.says("a (ends)")
+			n.rules("two")
+			os.WriteFile(n.file()+".ends", nil, 0o600)
+			n.room = &wire.Room{Limit: 1000} // so Workmate itself wants one after this turn
+			n.says("b (fills)")
+			eventually(n.t, "the agent is gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+			n.says("c (ends)")
+			n.got("c", "one>two")
+			n.says("d (ends)")
+			n.got("d", noNews)
 		},
 		"a change after a summary": func(n *noted) { // the summary can still tell of the rule that went
 			n.says("a (ends)")

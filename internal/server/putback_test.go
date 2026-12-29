@@ -242,3 +242,33 @@ func TestAHoldIsOfOneComputer(t *testing.T) {
 		t.Errorf("another name there: %d %s", code, text)
 	}
 }
+
+// Who looks at putting a name back sees what stays under the present one: what was there before, and
+// not what both had, because that goes back too.
+func TestALookSaysWhatStays(t *testing.T) {
+	m := newMoving(t)
+	m.also()
+	m.hold(id1, shop, shopNow)
+	first := m.must(done(id1, shopNow))
+	m.hello.Folders, m.hello.Rights = []string{"/w", shopNow, shopNow + "/deep"}, done(id1, shopNow).Folders
+	m.link()
+	look := m.back()
+	look.Do = wire.MoveLook
+	want := []wire.Stays{{Kind: wire.Skill, Name: "pack", Folder: "w/store"}, {Kind: "start", Folder: "w/store/own"}, {Kind: "file", Name: "a.txt", Folder: "w/store"}, {Kind: "file", Name: "d.txt", Folder: "w/store"}}
+	if x := m.must(look); !slices.Equal(x.Stays, want) || len(first.Stays) > 0 {
+		t.Errorf("it is %+v, and has to be %+v", x.Stays, want)
+	}
+	m.must(m.back())
+	m.must(done(id2, shop))
+	for _, n := range want { // and that is so
+		if n.Kind == wire.Skill && !slices.Contains(m.kept(), "w/store|skill|pack|with care") || n.Kind == "file" && !slices.Contains(m.kept(), "w/store|file|"+n.Name) {
+			t.Errorf("%+v did not stay: %q", n, m.kept())
+		}
+	}
+	// A look at a new name says nothing of it.
+	m.hello.Folders, m.hello.Rights = []string{"/w", shop, shop + "/deep"}, done(id2, shop).Folders
+	m.link()
+	if x := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: "/w/depot"}); len(x.Stays) > 0 {
+		t.Errorf("%+v", x.Stays)
+	}
+}

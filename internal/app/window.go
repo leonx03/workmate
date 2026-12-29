@@ -123,16 +123,24 @@ func (a *App) Window(d Desktop) http.Handler {
 			}
 			return
 		}
-		// That a session on a local model may go to an outside model is a yes too.
+		// That a session on a local model may go to an outside model is a yes too, and what a
+		// coordinator left for a person is not for the agent that has the mouse.
 		if messagePath.MatchString(r.URL.Path) && r.Method == http.MethodPost && a.guarded() {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
-			var q struct{ Share bool }
+			var q struct {
+				Share   bool
+				Answers string
+			}
 			if err != nil || json.NewDecoder(bytes.NewReader(b)).Decode(&q) != nil {
 				http.Error(w, "unreadable request", http.StatusBadRequest)
 				return
 			}
 			if q.Share {
 				http.Error(w, a.guardedText("confirm it on another device"), http.StatusForbidden)
+				return
+			}
+			if q.Answers != "" {
+				http.Error(w, a.guardedText("answer it on another device"), http.StatusForbidden)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(b))
@@ -150,7 +158,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "admin": a.AdminState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
-			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
+			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		out["ticks"] = a.privateState()
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)
@@ -485,7 +493,11 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
 	})
 	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Path, In, Name, Back string } // Back alone puts an earlier one back
+		var q struct {
+			Path, In, Name string
+			Back           string // alone it puts an earlier one back
+			Saw            ToMove // the look that the page showed
+		}
 		if json.NewDecoder(r.Body).Decode(&q) != nil || (q.Path == "" || q.Name == "") == (q.Back == "") || q.Back != "" && q.Path+q.In+q.Name != "" {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
@@ -493,9 +505,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		var x Moved
 		var err error
 		if q.Back != "" {
-			x, err = a.PutNameBack(r.Context(), q.Back)
+			x, err = a.PutNameBack(r.Context(), q.Back, q.Saw)
 		} else {
-			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name)
+			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name, q.Saw)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)

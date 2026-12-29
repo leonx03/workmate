@@ -282,6 +282,10 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.What == wire.Link {
 		x.Path = q.Folder
 	}
+	if err := s.moves.deafTo([]cut{x}); err != nil {
+		refuse(w, err)
+		return
+	}
 	if err := s.cut(x); err != nil {
 		fail(w, err)
 		return
@@ -369,6 +373,10 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 		}
 		one.More = len(changes) - 1 - i
 		list = append(list, one)
+	}
+	if err := s.moves.deafTo(list); err != nil {
+		refuse(w, err)
+		return
 	}
 	if err := s.cut(list...); err != nil {
 		fail(w, err)

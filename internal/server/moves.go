@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -195,10 +197,31 @@ func (m *moves) deaf(computer, folder string) error {
 	defer m.mu.Unlock()
 	for _, x := range m.holds() {
 		if !x.Knows && x.Computer == computer && (rights.Within(x.From, folder) || x.reaches(folder)) {
-			return errMoving
+			return x.tooOld()
 		}
 	}
 	return nil
+}
+
+// deafTo is deaf for what goes out: each change goes by the name of a folder to all computers that have
+// it, and one choice can be about folders in the one that a person chose.
+//
+// What another computer narrowed itself is not asked here. That counts there already, so a no would only
+// bring it later to the one that holds the folder.
+func (m *moves) deafTo(list []cut) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.holds() {
+		if !x.Knows && slices.ContainsFunc(list, func(c cut) bool { return c.goesTo(x.Computer) && (isIn(x.Name, c.Folder) || isIn(x.As, c.Folder)) }) {
+			return x.tooOld()
+		}
+	}
+	return nil
+}
+
+// tooOld is what a person reads then.
+func (x move) tooOld() error {
+	return refusal{http.StatusConflict, fmt.Sprintf("Nothing was changed: a folder gets another name on %s now. Try it again in a moment. If that does not help, update Workmate on %s.", x.By, x.By)}
 }
 
 func (x move) reaches(folder string) bool {
@@ -312,12 +335,8 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			refuse(w, err)
 			return
 		}
-		out := wire.Moving{Move: x.Move, InWay: s.inWay(x)}
-		if x.renames() {
-			there := x // the other way round: what is under the new name now
-			there.From, there.Name, there.As = x.To, x.As, x.Name
-			out.Joins, out.JoinedBy = s.along(there), s.others(there)
-		}
+		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x)}
+		out.Joins, out.JoinedBy = s.joins(x)
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
 		last := s.cuts.lastFor(c.id)
@@ -390,13 +409,16 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 			if in := s.inWay(x); len(in) > 0 {
 				return wire.Moving{Move: x.Move, InWay: in}, nil
 			}
+			x.Along, x.Others = s.along(x), s.others(x) // another one can have come just before it was held
 			x.Held, x.Cut = true, s.cuts.lastFor(c.id)
 			if err := s.moves.put(x); err != nil {
 				return none, err
 			}
 			s.pushState()
 		}
-		return wire.Moving{Move: x.Move, Cut: x.Cut}, nil
+		out := wire.Moving{Move: x.Move, Cut: x.Cut, Stays: s.stays(x)}
+		out.Joins, out.JoinedBy = s.joins(x)
+		return out, nil
 	case wire.MoveLetGo:
 		if known && x.Going {
 			return none, refusal{http.StatusConflict, "this folder is at its new place already"}
@@ -534,6 +556,32 @@ func (s *Server) along(x move) (out wire.Along) {
 	return out
 }
 
+// stays lists what does not go back with a folder that gets its old name again: it was under the other
+// name before the folder came there. What both had then goes back too.
+func (s *Server) stays(x move) (out []wire.Stays) {
+	add := func(kind, name, folder, key string) {
+		if is, both := x.Stay.has(key); is && !both {
+			out = append(out, wire.Stays{Kind: kind, Name: name, Folder: folder})
+		}
+	}
+	for _, n := range s.notes.titles() {
+		if rest, in := inName(x.Name, n.Folder); in {
+			add(n.Kind, n.Name, n.Folder, noteKey(n, rest))
+		}
+	}
+	for _, folder := range slices.Sorted(maps.Keys(s.starts.list())) {
+		if rest, in := inName(x.Name, folder); in {
+			add("start", "", folder, startKey(rest))
+		}
+	}
+	for _, f := range s.files.all() {
+		if isIn(x.Name, f.Folder) {
+			add("file", f.Name, f.Folder, fileKey(f.ID))
+		}
+	}
+	return out
+}
+
 // others lists the folders elsewhere with the name of this one, also on a computer that is
 // off. That goes by the linked ones, so in a folder around it nobody knows it for sure.
 func (s *Server) others(x move) (out []wire.HasToo) {
@@ -570,6 +618,12 @@ func (s *Server) others(x move) (out []wire.HasToo) {
 		}
 	}
 	return out
+}
+
+// joins is the other way round: what is under the new name already, and who has that name.
+func (s *Server) joins(x move) (wire.Along, []wire.HasToo) {
+	x.From, x.Name, x.As = x.To, x.As, x.Name
+	return s.along(x), s.others(x)
 }
 
 // askOthers asks the computers that are on whether such a folder is really there. Only a

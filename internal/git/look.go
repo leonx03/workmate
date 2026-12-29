@@ -167,8 +167,18 @@ func (f *found) submodule(ctx context.Context, top, path, ignored string, full b
 		}
 		return nil // it counts already
 	}
-	if !filled || ignored == "all" || ignored == "dirty" {
+	if ignored == "all" || ignored == "dirty" {
 		return nil
+	}
+	if !filled { // git says nothing of files that somebody put there
+		if ignored == "untracked" {
+			return nil
+		}
+		holds, err := holdsFiles(sub)
+		if holds {
+			f.changes = append(f.changes, change{what: " M", path: path, new: true})
+		}
+		return err
 	}
 	in, err := lookIn(ctx, sub, full, true)
 	if err != nil {
@@ -185,6 +195,22 @@ func (f *found) submodule(ctx context.Context, top, path, ignored string, full b
 		}
 	}
 	return nil
+}
+
+// holdsFiles reports whether there is anything but folders in a folder. One that is not there
+// holds nothing.
+func holdsFiles(dir string) (holds bool, err error) {
+	err = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		holds = true
+		return filepath.SkipAll
+	})
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		err = nil
+	}
+	return holds, err
 }
 
 // ignores tells which changes in a submodule do not count: none, untracked, dirty

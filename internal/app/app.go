@@ -127,7 +127,6 @@ type App struct {
 	hears   sync.Map   // by session, a hearing of the turn under way
 	laid    sync.Map   // by session or sandbox, a laid
 	newest  *newest    // of the server that the app has now; see App.heard
-	packs   sync.Map   // the sessions that count as summarised, while nobody knows whether that works
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	choice  []wire.Cut // of a choice of models from elsewhere, as long as not all of it came; only for who reads the connection

@@ -238,6 +238,7 @@ func New(opt Options) (_ *Server, err error) {
 			s.markAsks(x.ID)
 		}
 	}
+	s.choicesGone()
 	s.knownLimits()
 	if x := last.get(); x.active() {
 		s.beside(func() { s.watchUpdate(x.ID) })
@@ -556,7 +557,7 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -874,8 +875,13 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Files                            []string // that the device brought
 		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
 		Via                              string   // the coordinator from whose conversation a person wrote this; it only ever refuses more
+		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
 	}
 	if !read(w, r, maxMessage, &q) {
+		return
+	}
+	if q.Answers != "" && (q.Again > 0 || q.Via != "") {
+		http.Error(w, "an answer to a choice is a message of its own", http.StatusBadRequest)
 		return
 	}
 	id := r.PathValue("id")
@@ -896,7 +902,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		q.Text, q.Files = again.Text, nil
 	}
-	if strings.TrimSpace(q.Text) == "" && len(q.Files)+len(again.Files) == 0 {
+	if strings.TrimSpace(q.Text) == "" && (len(q.Files)+len(again.Files) == 0 || q.Answers != "") {
 		http.Error(w, "the message is empty", http.StatusBadRequest)
 		return
 	}
@@ -941,6 +947,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		refuse(w, err)
 		return
 	}
+	if _, _, err := s.answerTo(c, sum, q.Answers, q.Text); err != nil {
+		refuse(w, err)
+		return
+	}
 	files, ok := s.forMessage(w, c, l, acc, q.Model, q.Files)
 	if !ok || !s.giveFiles(w, id, files) {
 		return
@@ -972,7 +982,15 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		if err := s.mayReply(q.Via, id); err != nil {
 			return nil, err
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: q.Text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via})
+		text, to := q.Text, again.Answers
+		if q.Answers != "" {
+			next := sum
+			next.Own = acc.Kind == wire.Own
+			if text, to, err = s.answerTo(c, next, q.Answers, q.Text); err != nil {
+				return nil, err
+			}
+		}
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Answers: to})
 	}()
 	if err != nil {
 		s.dropFiles(files)
@@ -996,7 +1014,7 @@ func wentOn(err error) error {
 	if errors.Is(err, store.ErrWentOn) {
 		return refusal{http.StatusConflict, err.Error()}
 	}
-	return err
+	return closedChoice(err)
 }
 
 // goOn lets a turn that was cut off go on. If it waits for a usage limit, a person can
@@ -1278,11 +1296,13 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		return
 	}
 	tell, boss := s.deleted(sum), s.coordinatorOver(sum.ID)
+	s.choicesLeft(sum)
 	if err := s.store.Delete(sum.ID); err != nil {
 		fail(w, err)
 		return
 	}
 	s.markAsks(boss)
+	s.choicesGone()
 	defer tell()
 	if err := s.added.drop(func(x wire.File) bool { return x.Session == sum.ID }); err != nil {
 		log.Printf("storage: %v", err) // the next start tries again
@@ -1401,7 +1421,7 @@ func (s *Server) deliver(id string, evs []wire.Event) {
 			if store.ForAgent(ev.Kind) && !s.store.Leaves(id, store.CommandID(ev)) {
 				continue
 			}
-			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: ev.Text, OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
+			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: s.wordsFor(sum, ev), OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
@@ -1722,7 +1742,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -1800,6 +1820,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 						fail(w, err)
 						return
 					}
+				}
+				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
+					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
 				evs = append(evs, ev)
 				if ev.Kind == wire.Ask || endsAtLimit(ev) {

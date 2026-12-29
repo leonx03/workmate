@@ -18,7 +18,6 @@ var statePlaces = map[string]string{
 	"taken": isStored, // of that session, or a command that the server sends again would be carried out twice
 
 	"held": isEmpty, "asks": isEmpty, // of messages whose turn did not begin
-	"packs": isEmpty,                                    // during a summary
 	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
 
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
