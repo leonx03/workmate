@@ -18,6 +18,7 @@ import (
 
 	speak "github.com/leonx03/workmate/internal/keeper/talk"
 	laiddown "github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/seal"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -1610,14 +1611,14 @@ func TestAListThatCannotBeRead(t *testing.T) {
 	}
 
 	// As long as it cannot be put aside, nothing is written over it.
-	x := keychanges{path: file, bad: true, life: t.Context()}
+	x := keychanges{path: file, damaged: []byte(broken), life: t.Context()}
 	ok(t, os.Remove(file))
 	ok(t, os.Mkdir(file, 0o700))
 	ok(t, os.WriteFile(filepath.Join(file, "in use"), nil, 0o600))
 	held, err := os.Open(filepath.Join(file, "in use"))
 	ok(t, err)
 	defer held.Close()
-	if err := x.saveLocked(nil); err == nil || !x.bad {
+	if err := x.saveLocked(nil); err == nil || x.damaged == nil {
 		t.Errorf("it is written: %v", err)
 	}
 }
@@ -1864,5 +1865,27 @@ func TestRoomToAskForEachFolder(t *testing.T) {
 	}
 	if n != mostAllAsks {
 		t.Errorf("%d wait", n)
+	}
+}
+
+// What makes no sense is only replaced once the line that says so is written. If the app ends in
+// between, the next one still finds it.
+func TestADamagedListIsNotForgotten(t *testing.T) {
+	if !seal.Can {
+		t.Skip("this system cannot lock names yet")
+	}
+	file, broken := filepath.Join(t.TempDir(), keyChangesFile), `[{"id":"one","sta`
+	ok(t, os.WriteFile(file, []byte(broken), 0o600))
+	x := keychanges{path: file, damaged: []byte(broken)}
+	for range 2 { // and it is kept once, however often that happens
+		ok(t, x.putAside())
+	}
+	if kept, _ := filepath.Glob(file + ".unreadable-*"); len(kept) != 1 {
+		t.Errorf("kept are %q", kept)
+	}
+	var next keychanges
+	next.open(file, nil)
+	if all := next.list(); len(all) != 1 || all[0].Lost != lostList {
+		t.Errorf("the next app has %+v", all)
 	}
 }

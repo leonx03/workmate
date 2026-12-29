@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,11 +114,12 @@ type keychanges struct {
 	mu    sync.Mutex
 	path  string
 	all   []keyChange
-	bad   bool    // what is in the file could not be read, so it is put aside before it is written
 	late  bool    // all is not in the file yet
 	run   *keyRun // the one keeper that is at work
 	times keyTimes
 	now   func() time.Time // for tests: another clock
+
+	damaged []byte // what is in the file and makes no sense, so it is kept aside before it is written over
 
 	news    chan struct{}   // look now
 	anew    atomic.Bool     // there is a new line to the server, which has nothing yet
@@ -199,7 +201,7 @@ func (x *keychanges) open(path string, runs []keeperRun) {
 		// A line says so until a person takes it away.
 		now := x.now().UnixMilli()
 		x.all = []keyChange{{ID: store.NewID(), N: 1, State: wire.KeyOver, At: now, Since: now, Left: true, Lost: lostList}}
-		x.bad, x.late = true, true
+		x.damaged, x.late = append([]byte{}, b...), true // not nil, also if it was empty
 		x.saveLate()
 		return
 	}
@@ -237,17 +239,15 @@ func (c *keyChange) unread() {
 	c.finish(c.End, c.Why)
 }
 
-// putAside keeps a file that could not be read, instead of writing over it.
+// putAside keeps a copy of a file that makes no sense, before it is written over. The file stays
+// where it is until the new one, with the line that says so, takes its place in one go. If the
+// app ends in between the next one finds it again, and by its name that is the same copy.
 func (x *keychanges) putAside() error {
-	if !x.bad {
+	if x.damaged == nil {
 		return nil
 	}
-	err := os.Rename(x.path, fmt.Sprintf("%s.unreadable-%d", x.path, time.Now().UnixMilli()))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	x.bad = false
-	return nil
+	sum := sha256.Sum256(x.damaged)
+	return store.WriteFile(fmt.Sprintf("%s.unreadable-%x", x.path, sum[:6]), x.damaged)
 }
 
 // saveLate writes what could not be written before.
@@ -281,7 +281,11 @@ func (x *keychanges) saveLocked(all []keyChange) error {
 	if err != nil {
 		return err
 	}
-	return store.WriteFile(x.path, b)
+	if err := store.WriteFile(x.path, b); err != nil {
+		return err
+	}
+	x.damaged = nil
+	return nil
 }
 
 var errKeyLeaving = errors.New("Workmate stops")
