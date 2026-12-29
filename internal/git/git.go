@@ -239,21 +239,21 @@ func Ready(ctx context.Context, folder string) (bool, error) {
 
 // Worktree makes sure that there is a copy of folder at path, and returns the
 // branch it is on. A new copy starts at the current commit of the folder, on
-// branch, or goes on with branch if that is there already. Known are the places of the
-// copies that Workmate has of this folder: git does not forget those.
-func Worktree(ctx context.Context, folder, path, branch string, known []string, hide ...string) (string, error) {
+// branch, or goes on with branch if that is there already. Known are the copies that
+// Workmate has of this folder: git does not forget those.
+func Worktree(ctx context.Context, folder, path, branch string, known func() Known, hide ...string) (string, error) {
 	return WorktreeFrom(ctx, folder, path, branch, "HEAD", known, hide...)
 }
 
 // WorktreeFrom is Worktree, with another commit to start at.
-func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known []string, hide ...string) (string, error) {
+func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known func() Known, hide ...string) (string, error) {
 	defer turn(folder)()
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		if err := exclude(ctx, folder, append(hide, Dir+"/")); err != nil {
 			return "", err
 		}
 		// Forget a copy that somebody deleted by hand.
-		if err := prune(ctx, folder, known); err != nil {
+		if err := prune(ctx, folder, path, asked(known)); err != nil {
 			return "", err
 		}
 		begun, err := has(ctx, folder, "refs/heads/"+branch)
@@ -282,9 +282,9 @@ var ErrWork = errors.New("there is work here that is not committed and pushed")
 // work gets lost: everything is committed, and each commit is also on another
 // branch or was pushed. Files that git ignores do not count as work. Known is as for
 // Worktree.
-func Remove(ctx context.Context, folder, path, branch string, known ...string) error {
+func Remove(ctx context.Context, folder, path, branch string, known func() Known) error {
 	defer turn(folder)()
-	mend(ctx, folder, []string{path}) // if it cannot, git says below what is wrong
+	mend(ctx, folder, asked(known), []string{path}) // if it cannot, git says below what is wrong
 	elsewhere := func(name string) error {
 		only, err := run(ctx, folder, "rev-list", "-n", "1", name, "--not", "--exclude="+branch, "--branches", "--remotes", "--")
 		if err == nil && only != "" {
@@ -322,7 +322,7 @@ func Remove(ctx context.Context, folder, path, branch string, known ...string) e
 		if _, err := run(ctx, folder, "worktree", "remove", "--force", path); err != nil {
 			return err
 		}
-	} else if err := prune(ctx, folder, known); err != nil {
+	} else if err := prune(ctx, folder, path, asked(known)); err != nil {
 		return err
 	}
 	if known, err := has(ctx, folder, "refs/heads/"+branch); err != nil || !known {
