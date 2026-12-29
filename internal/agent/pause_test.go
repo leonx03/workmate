@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1219,6 +1221,79 @@ func TestATurnThatIsCutOffAtOnce(t *testing.T) {
 	got = cut(x)
 	if end := got[len(got)-1]; result(got, "1") == CutNow || strings.Contains(end.Detail, "cut off") {
 		t.Errorf("%+v", got)
+	}
+}
+
+// leaver is an agent that only counts how often it was told to end.
+type leaver struct {
+	process
+	input atomic.Int32
+}
+
+func (e *leaver) Write(b []byte) (int, error)    { return len(b), nil }
+func (e *leaver) Close() error                   { e.input.Add(1); return nil }
+func (e *leaver) kill()                          {}
+func (e *leaver) programs() (map[int]bool, bool) { return nil, false }
+
+// Before this computer is free of agents, one with nothing to do goes, because it can begin a
+// turn by itself until it is gone. One with work stays, and then it is not free.
+func TestVacate(t *testing.T) {
+	const wakes = `{"type":"system","subtype":"init","session_id":"t"}`
+	behind := `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`
+	rests := func(t *testing.T) (*held, *leaver) {
+		x, e := newHeld(t, wire.Claude, wire.Yes), &leaver{}
+		x.r.turns, x.r.begun, x.r.group, x.r.stdin, x.r.gone = 0, false, e, e, make(chan struct{})
+		return x, e
+	}
+	for name, begins := range map[string]func(x *held){
+		"a turn":                          func(x *held) { x.r.turns, x.r.begun = 1, true },
+		"a turn by itself":                func(x *held) { x.says(wakes) },
+		"something in the background":     func(x *held) { x.says(behind) },
+		"files that come for its message": func(x *held) { x.h.Hold("s") },
+		"a question beside its work":      func(x *held) { x.r.pause.looks = map[string]chan string{"look-1": nil} },
+	} {
+		x, e := rests(t)
+		begins(x)
+		if x.h.Vacate(t.Context()) || e.input.Load() != 0 || x.h.get("s") == nil {
+			t.Errorf("with %s it was let go", name)
+		}
+	}
+
+	x, e := rests(t)
+	x.r.box = &noPlace{}
+	if !x.h.Vacate(t.Context()) || e.input.Load() != 0 {
+		t.Error("one in a sandbox counts")
+	}
+
+	// It begins a turn just when it was let go: that does not count as gone, and the agent that
+	// comes in its place is looked at too.
+	x, e = rests(t)
+	free := make(chan bool, 1)
+	go func() { free <- x.h.Vacate(t.Context()) }()
+	for e.input.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	x.says(wakes)
+	select {
+	case <-free:
+		t.Error("it is free, and the agent is still there")
+	case <-time.After(50 * time.Millisecond):
+	}
+	next, _ := rests(t)
+	next.r.turns, next.r.begun = 1, true
+	x.h.mu.Lock()
+	x.h.all["s"] = next.r
+	x.h.mu.Unlock()
+	close(x.r.gone)
+	if <-free {
+		t.Error("it is free, and another agent came in its place")
+	}
+
+	x, _ = rests(t)
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if x.h.Vacate(ctx) {
+		t.Error("it is free, and nobody waited for the agent")
 	}
 }
 

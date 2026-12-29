@@ -16,11 +16,12 @@ func lock(in []byte) ([]byte, error) {
 	})
 }
 
+// open never gives nothing without an error.
 func open(in []byte) ([]byte, error) {
 	out, err := through(in, func(from, to *windows.DataBlob) error {
 		return windows.CryptUnprotectData(from, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, to)
 	})
-	if err != nil {
+	if err != nil || len(out) == 0 {
 		return nil, ErrOther
 	}
 	return out, nil

@@ -109,7 +109,7 @@ func (a *App) vaultState() any {
 	for _, v := range cfg.Vaults {
 		list = append(list, map[string]any{"id": v.ID, "name": v.Name, "reads": v.Reads, "word": v.Word, "tried": v.Tried, "problem": x.problem[v.ID]})
 	}
-	return map[string]any{"has": a.hasKeeper(), "word": cfg.Mode != wire.ModeSandbox, "busy": x.busy, "list": list}
+	return map[string]any{"has": a.hasKeeper(), "word": cfg.needsWord(), "busy": x.busy, "list": list}
 }
 
 var (
@@ -139,13 +139,19 @@ func (a *App) AddVault(name, reads, token, word string) error {
 	case slices.ContainsFunc(cfg.Vaults, func(v Vault) bool { return v.Name == name }):
 		return errors.New("this vault is there already; remove it first to give it another token")
 	}
-	if cfg.Mode == wire.ModeSandbox {
+	if !cfg.needsWord() {
 		word = ""
 	} else if utf8.RuneCountInString(word) < leastWord {
 		return fmt.Errorf("agents may work directly on this computer, so choose a password of %d characters or more", leastWord)
 	}
 	return a.withKeeper(func(ctx context.Context, program string) error {
-		locked, err := seal.Lock([]byte(token), word)
+		var locked []byte
+		var err error
+		if word == "" { // if direct work was switched on meanwhile, keep takes this one out again
+			locked, err = seal.LockWithoutPassword([]byte(token))
+		} else {
+			locked, err = seal.LockWithPassword([]byte(token), word)
+		}
 		if err != nil {
 			return err
 		}
@@ -175,7 +181,7 @@ func (a *App) TryVault(id, word string) error {
 		if !ok {
 			return errVaultGone
 		}
-		token, err := seal.Open(v.Token, word)
+		token, err := a.openVault(v, word)
 		if err != nil {
 			return err
 		}
@@ -185,6 +191,19 @@ func (a *App) TryVault(id, word string) error {
 		return err
 	})
 }
+
+// openVault gives the sign-in of a vault. Where agents may work directly it has to be locked with
+// a password, whatever the settings say of it: a program that can change its token there can
+// change that too.
+func (a *App) openVault(v Vault, word string) ([]byte, error) {
+	if a.Config().needsWord() || v.Word || word != "" {
+		return seal.OpenWithPassword(v.Token, word)
+	}
+	return seal.OpenWithoutPassword(v.Token)
+}
+
+// needsWord says whether a sign-in needs a password now, because agents may work directly here.
+func (c Config) needsWord() bool { return c.Mode != wire.ModeSandbox }
 
 // RemoveVault takes the sign-in away, also while it is tried.
 func (a *App) RemoveVault(id string) error {
@@ -255,7 +274,8 @@ func (x *vaults) does(what string) {
 // ---- Nobody works directly meanwhile ----
 
 // enter waits as long as a vault is in use. Whoever is about to work directly on this computer
-// asks this first. That is no wall: a program that an agent left running goes on.
+// asks this first. That is no wall: what an agent left on this computer to start in another way
+// goes on.
 func (x *vaults) enter(ctx context.Context) (leave func(), err error) {
 	for {
 		x.mu.Lock()
@@ -274,8 +294,10 @@ func (x *vaults) enter(ctx context.Context) (leave func(), err error) {
 	}
 }
 
-// aside holds back who comes now, and says whether somebody works directly already.
-func (a *App) aside() (free func(), err error) {
+// aside holds back who comes now, and says whether somebody works directly already. An agent
+// that has nothing to do can still begin a turn by itself, so it goes: its next message starts
+// it again. Once this gives free, no agent is directly on this computer.
+func (a *App) aside(ctx context.Context) (free func(), err error) {
 	x := &a.vaults
 	shut := make(chan struct{})
 	x.mu.Lock()
@@ -288,10 +310,11 @@ func (a *App) aside() (free func(), err error) {
 		x.mu.Unlock()
 		close(shut)
 	}
-	if inside > 0 || slices.ContainsFunc(a.working(), func(id string) bool {
+	// In this order: a session on its way to its agent is in the one list, and then in the other.
+	if inside > 0 || slices.ContainsFunc(a.preparing(), func(id string) bool {
 		w := a.works.get(id)
 		return w.Place == wire.Direct || w.Folder == "" // of a new one it is not known yet
-	}) {
+	}) || !a.opt.Agent.Vacate(ctx) {
 		free()
 		return nil, errAtWork
 	}
@@ -319,7 +342,7 @@ func (a *App) withKeeper(do func(ctx context.Context, program string) error) err
 		return err
 	}
 	defer letGo()
-	free, err := a.aside()
+	free, err := a.aside(ctx)
 	if err != nil {
 		return err
 	}

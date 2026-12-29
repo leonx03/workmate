@@ -24,6 +24,7 @@ import (
 	"github.com/leonx03/workmate/internal/packed"
 	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/seal"
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -281,7 +282,7 @@ func TestAValueThatWasLeft(t *testing.T) {
 		t.Fatalf("%d %s", code, text)
 	}
 	id := a.Config().Vaults[0].ID
-	locked, err := seal.Lock([]byte("ops_crash-made-up"), vaultWord)
+	locked, err := seal.LockWithPassword([]byte("ops_crash-made-up"), vaultWord)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,6 +383,40 @@ func TestDirectWorkTakesVaultsAway(t *testing.T) {
 	}
 }
 
+// Any program of this user can lock a sign-in of its own without a password, and write it in
+// the settings in the place of the real one. Where agents may work directly it is never used,
+// whatever else stands there and whatever is typed.
+func TestASignInThatSomebodyPutThere(t *testing.T) {
+	a, _ := newApp(t)
+	dir := withVaults(t, a)
+	mode(t, a, wire.ModeAsk)
+	if code, text := addVault(a, goodToken, vaultWord); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, text)
+	}
+	other, err := seal.LockWithoutPassword([]byte("ops_works-of-somebody-else"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := func() int {
+		b, _ := os.ReadFile(filepath.Join(dir, "asked"))
+		return strings.Count(string(b), "\n")
+	}
+	before, id := asked(), a.Config().Vaults[0].ID
+	for _, says := range []bool{true, false} { // the settings can say too that it has no password
+		a.mu.Lock()
+		a.cfg.Vaults[0].Token, a.cfg.Vaults[0].Word = other, says
+		a.mu.Unlock()
+		for _, word := range []string{vaultWord, ""} {
+			if code, text := press(a, http.MethodPost, "/app/vaults/"+id+"/try", map[string]string{"password": word}); code != http.StatusBadRequest {
+				t.Errorf("with password %q, and the settings say %v: %d %s", word, says, code, text)
+			}
+		}
+	}
+	if n := asked(); n != before {
+		t.Errorf("the keeper got it %d times", n-before)
+	}
+}
+
 // Nobody works directly on this computer while a vault is in use, and none is used while
 // somebody does.
 func TestNobodyWorksDirectlyMeanwhile(t *testing.T) {
@@ -448,10 +483,53 @@ func TestNobodyWorksDirectlyMeanwhile(t *testing.T) {
 	}
 }
 
+// An agent without a turn can begin one by itself, once something that it left running ends. So
+// a vault is refused as long as that runs, and one with nothing to do is let go first.
+func TestAnAgentThatRestsWhileAVaultIsUsed(t *testing.T) {
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	a := u.app
+	dir := withVaults(t, a)
+	id := u.starts("behind c")
+	u.until("ran", "c")
+	u.idle(id)
+	eventually(t, "it has no turn", func() bool { return len(a.working()) == 0 })
+	if code, text := addVault(a, goodToken, vaultWord); code != http.StatusBadRequest || !strings.Contains(text, errAtWork.Error()) {
+		t.Errorf("while its command runs: %d %s", code, text)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "asked")); err == nil {
+		t.Errorf("the keeper was asked %s", b)
+	}
+	u.lets("c")
+	u.once("c", "quick after-c") // the refusal took nothing from it
+	eventually(t, "it has no turn any more", func() bool { return len(a.working()) == 0 })
+
+	wait := filepath.Join(dir, "wait")
+	os.WriteFile(wait, nil, 0o600)
+	added := make(chan string, 1)
+	go func() {
+		_, text := addVault(a, goodToken, vaultWord)
+		added <- text
+	}()
+	eventually(t, "it is tried", func() bool { v := a.Config().Vaults; return len(v) == 1 && v[0].Note != nil })
+	if a.opt.Agent.Has(id, "c") {
+		t.Error("its agent is still there")
+	}
+	u.say("run quick d")
+	time.Sleep(300 * time.Millisecond)
+	if u.did("ran", "quick d") > 0 {
+		t.Error("it works meanwhile")
+	}
+	os.Remove(wait)
+	if text := <-added; text != "" {
+		t.Fatal(text)
+	}
+	u.once("quick d")
+}
+
 // A message for a session directly here waits until the vault is free.
 func TestAMessageWaitsForTheVault(t *testing.T) {
 	c := newKeeper(t)
-	free, err := c.app.aside()
+	free, err := c.app.aside(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
