@@ -253,7 +253,7 @@ func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known
 			return "", err
 		}
 		// Forget a copy that somebody deleted by hand.
-		if err := prune(ctx, folder, path, asked(known)); err != nil {
+		if err := prune(ctx, folder, path, known); err != nil {
 			return "", err
 		}
 		begun, err := has(ctx, folder, "refs/heads/"+branch)
@@ -283,8 +283,8 @@ var ErrWork = errors.New("there is work here that is not committed and pushed")
 // branch or was pushed. Files that git ignores do not count as work. Known is as for
 // Worktree.
 func Remove(ctx context.Context, folder, path, branch string, known func() Known) error {
+	Mend(ctx, folder, known, path) // if it cannot, git says below what is wrong
 	defer turn(folder)()
-	mend(ctx, folder, asked(known), []string{path}) // if it cannot, git says below what is wrong
 	elsewhere := func(name string) error {
 		only, err := run(ctx, folder, "rev-list", "-n", "1", name, "--not", "--exclude="+branch, "--branches", "--remotes", "--")
 		if err == nil && only != "" {
@@ -319,10 +319,10 @@ func Remove(ctx context.Context, folder, path, branch string, known func() Known
 		}
 		// Without force git looks once more, by the settings of the folder. Force given
 		// once still leaves a copy that is locked.
-		if _, err := run(ctx, folder, "worktree", "remove", "--force", path); err != nil {
+		if err := takeAway(ctx, folder, path); err != nil {
 			return err
 		}
-	} else if err := prune(ctx, folder, path, asked(known)); err != nil {
+	} else if err := prune(ctx, folder, path, known); err != nil {
 		return err
 	}
 	if known, err := has(ctx, folder, "refs/heads/"+branch); err != nil || !known {

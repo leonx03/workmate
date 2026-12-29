@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/leonx03/workmate/internal/store"
 )
@@ -75,8 +76,26 @@ func (k Known) waits(path string) string {
 	return ""
 }
 
-// asked gives what is known now. Folders can be deleted while somebody waits for the turn,
-// so it is only asked by who has that.
+// places is held for reading from the question where the copies are until git has forgotten
+// or written what follows from the answer, and for writing by who takes a folder to another
+// place. It is only in memory: a program that ends halfway leaves nothing locked.
+//
+// Who needs more than one lock takes them in this order: that of the caller, the turn of a
+// repository, this one, and what known needs. So known asks for no turn and moves nothing.
+var places sync.RWMutex
+
+// Moving does something that takes a folder to another place, with all copies in it, of
+// whichever repositories. Meanwhile git forgets and mends none. What known has to say of the
+// new place is written down in f too, before the folder goes: then a program that ends halfway
+// knows it when it begins again.
+func Moving(f func() error) error {
+	places.Lock()
+	defer places.Unlock()
+	return f()
+}
+
+// asked gives what is known now. That can change until nothing moves any more, so it is only
+// asked by who holds places.
 func asked(known func() Known) Known {
 	if known == nil {
 		return Known{}
@@ -91,6 +110,7 @@ var (
 	errStranger = errors.New("this folder is no copy of this repository, or git does not know it any more")
 	errShared   = errors.New("another copy of this repository says that it is the same one")
 	errWaits    = errors.New("this copy is in a folder that was deleted and can be put back. Put that folder back, or remove it for good")
+	errBack     = errors.New("this copy was put back just now. Try it again")
 )
 
 // Mend tells git the places that copies of a repository have now. It does nothing to one
@@ -101,6 +121,8 @@ func Mend(ctx context.Context, folder string, known func() Known, at ...string) 
 		return nil
 	}
 	defer turn(folder)()
+	places.RLock()
+	defer places.RUnlock()
 	return mend(ctx, folder, asked(known), at)
 }
 
@@ -114,7 +136,7 @@ func wrong(at []string) (out []string) {
 	return out
 }
 
-// mend is Mend for who has the turn.
+// mend is Mend for who has the turn and holds places.
 func mend(ctx context.Context, folder string, known Known, at []string) error {
 	at = wrong(at)
 	if len(at) == 0 {
@@ -240,7 +262,16 @@ func mendOne(common, path string, known Known) error {
 // and all others that are gone. Those that Workmate knows are mended first. If one of them is
 // not in order after that, or a copy waits in a deleted folder, only the one at path is
 // forgotten. One that waits itself is not, and that is an error.
-func prune(ctx context.Context, folder, path string, known Known) error {
+func prune(ctx context.Context, folder, path string, ask func() Known) error {
+	places.RLock()
+	defer places.RUnlock()
+	// The caller saw nothing there, but that was before nothing could move.
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+		return errBack
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	known := asked(ask)
 	if known.waits(path) != "" {
 		return errWaits
 	}
@@ -249,19 +280,19 @@ func prune(ctx context.Context, folder, path string, known Known) error {
 		return err
 	}
 	all := mend(ctx, folder, known, known.At) == nil
-	places, err := kept(common)
+	list, err := kept(common)
 	if err != nil {
 		return err
 	}
-	if all && !slices.ContainsFunc(slices.Concat(known.At, places), func(p string) bool { return known.waits(p) != "" }) {
+	if all && !slices.ContainsFunc(slices.Concat(known.At, list), func(p string) bool { return known.waits(p) != "" }) {
 		if _, err := run(ctx, folder, "worktree", "prune"); err != nil {
 			return err
 		}
-		if places, err = kept(common); err != nil { // one that is locked is still there
+		if list, err = kept(common); err != nil { // one that is locked is still there
 			return err
 		}
 	}
-	if !slices.ContainsFunc(places, func(p string) bool { return samePlace(p, path) }) {
+	if !slices.ContainsFunc(list, func(p string) bool { return samePlace(p, path) }) {
 		return nil
 	}
 	os.Remove(path) // only if it is empty; git wants it whole or not there
@@ -269,19 +300,31 @@ func prune(ctx context.Context, folder, path string, known Known) error {
 	return err
 }
 
+// takeAway removes a copy that is there. If its folder went away since, git would only forget
+// the copy.
+func takeAway(ctx context.Context, folder, path string) error {
+	places.RLock()
+	defer places.RUnlock()
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return err
+	}
+	_, err := run(ctx, folder, "worktree", "remove", "--force", path)
+	return err
+}
+
 // kept gives the places of all copies that git keeps something of, also of those that are
 // gone.
-func kept(common string) (places []string, err error) {
+func kept(common string) (out []string, err error) {
 	list, err := os.ReadDir(filepath.Join(common, "worktrees"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	for _, e := range list {
 		if link, err := pointer(filepath.Join(common, "worktrees", e.Name(), "gitdir")); err == nil {
-			places = append(places, filepath.Dir(link))
+			out = append(out, filepath.Dir(link))
 		}
 	}
-	return places, nil
+	return out, nil
 }
 
 // samePlace compares paths as this system does, also if nothing is there.
