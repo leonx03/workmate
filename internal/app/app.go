@@ -231,7 +231,7 @@ func Open(opt Options) (*App, error) {
 			}
 		}
 	}
-	if now := vaultsAfter(a.cfg.Mode, a.cfg); len(now) != len(a.cfg.Vaults) { // somebody else changed the file
+	if now := vaultsAfter(a.cfg, a.cfg); len(now) != len(a.cfg.Vaults) { // somebody else changed the file
 		a.cfg.Vaults = now
 		if err := a.save(); err != nil {
 			return nil, err
@@ -329,7 +329,7 @@ func (a *App) keep(f func(*Config)) error {
 	old := a.cfg
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
-	a.cfg.Vaults = vaultsAfter(old.Mode, a.cfg)
+	a.cfg.Vaults = vaultsAfter(old, a.cfg)
 	if err := a.save(); err != nil {
 		a.cfg = old
 		return err

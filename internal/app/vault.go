@@ -87,11 +87,11 @@ func (a *App) hasKeeper() bool {
 
 // vaultsAfter are the vaults that stay with these settings. When direct work is switched on
 // all of them go, and where agents may work directly there is never one without a password.
-func vaultsAfter(before string, c Config) []Vault {
-	switch wire.ModeSandbox {
-	case c.Mode:
+func vaultsAfter(before, c Config) []Vault {
+	switch {
+	case !c.worksHere():
 		return c.Vaults
-	case before:
+	case !before.worksHere():
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(c.Vaults), func(v Vault) bool { return !v.Word })
@@ -109,7 +109,7 @@ func (a *App) vaultState() any {
 	for _, v := range cfg.Vaults {
 		list = append(list, map[string]any{"id": v.ID, "name": v.Name, "reads": v.Reads, "word": v.Word, "tried": v.Tried, "problem": x.problem[v.ID]})
 	}
-	return map[string]any{"has": a.hasKeeper(), "word": cfg.needsWord(), "busy": x.busy, "list": list}
+	return map[string]any{"has": a.hasKeeper(), "word": cfg.worksHere(), "busy": x.busy, "list": list}
 }
 
 var (
@@ -139,7 +139,7 @@ func (a *App) AddVault(name, reads, token, word string) error {
 	case slices.ContainsFunc(cfg.Vaults, func(v Vault) bool { return v.Name == name }):
 		return errors.New("this vault is there already; remove it first to give it another token")
 	}
-	if !cfg.needsWord() {
+	if !cfg.worksHere() {
 		word = ""
 	} else if utf8.RuneCountInString(word) < leastWord {
 		return fmt.Errorf("agents may work directly on this computer, so choose a password of %d characters or more", leastWord)
@@ -196,14 +196,11 @@ func (a *App) TryVault(id, word string) error {
 // a password, whatever the settings say of it: a program that can change its token there can
 // change that too.
 func (a *App) openVault(v Vault, word string) ([]byte, error) {
-	if a.Config().needsWord() || v.Word || word != "" {
+	if a.Config().worksHere() || v.Word || word != "" {
 		return seal.OpenWithPassword(v.Token, word)
 	}
 	return seal.OpenWithoutPassword(v.Token)
 }
-
-// needsWord says whether a sign-in needs a password now, because agents may work directly here.
-func (c Config) needsWord() bool { return c.Mode != wire.ModeSandbox }
 
 // RemoveVault takes the sign-in away, also while it is tried.
 func (a *App) RemoveVault(id string) error {

@@ -773,7 +773,7 @@ A vault is a password manager to which Workmate brings a new key, so that nobody
 - **Agents work only in the sandbox:** that lock is all.
 - **Agents may work directly:** it is also locked with a password of 12 characters or more, which you type at each use and which is not kept. That holds for every choice but "Only in the sandbox".
 - **Direct work is switched on later:** a sign-in without a password is removed, also when the choice is put back or was changed in the file. You give it again, with a password.
-- **Where agents may work directly, one without a password is never opened**, whatever the settings say of it and whatever you type. Another program with your rights can lock a sign-in of its own that way and put it in the place of yours.
+- **Where agents may work directly, one without a password is never opened**, whatever the settings say of it and whatever you type. That goes by what lets an agent work directly now: the choice for all folders, each folder by itself, sessions without a folder, and **Use from sessions**. One of them is enough, and a choice that Workmate does not know counts as direct work.
 
 **While a vault is in use** no agent begins to work directly on that computer: a message waits, and a command for this computer from another session too. If an agent works directly already, or left something running in the background, the vault is refused. An agent with nothing to do is let go first, because it could still begin a turn by itself, and the vault waits until it is gone. Its next message starts it again, in the same conversation.
 
@@ -1441,6 +1441,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
   - A container shares the kernel of the computer. A fault in that kernel or in Docker can be a way out; a virtual machine would be a stronger wall.
   - While agents are [held by a program of their own](#a-program-that-holds-agents), which is off at first: another program of the same user. The holder checks what Windows shows of a program that links, and that is no wall between programs of one user. The number of claims only shows that somebody claimed an agent.
   - The sign-in of a [vault](#vaults) is shielded, not private, on a computer where agents work directly. What an agent started ends with it, but what it left on the computer and that starts in another way, such as a task of Windows, goes on while the vault is used, with the rights of your account.
+  - Where all settings say that agents work only in the sandbox, and they do, a sign-in without a password is used as it stands in the settings: Workmate does not notice if another program of the same user changed it.
   - What a service account may do in a vault is decided at 1Password. Workmate sees which vaults it reaches, and not whether it may only read the second one.
   - An agent could be talked into using its own sign-in at its provider. It cannot show that sign-in to a command.
 

@@ -417,6 +417,107 @@ func TestASignInThatSomebodyPutThere(t *testing.T) {
 	}
 }
 
+// The other settings are in the same file, so they can be changed too, alone or together. What
+// counts is whether an agent can then still work directly here, as the start of one decides it.
+func TestSettingsThatSomebodyChanged(t *testing.T) {
+	a, home := newApp(t)
+	dir := withVaults(t, a)
+	mode(t, a, wire.ModeAsk)
+	ok(t, a.LinkFolder(folder(t, home, "work")))
+	ok(t, a.SetApart([]string{"c"}))
+	if code, text := addVault(a, goodToken, vaultWord); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, text)
+	}
+	other, err := seal.LockWithoutPassword([]byte("ops_works-of-somebody-else"))
+	ok(t, err)
+	path := filepath.Join(a.opt.Dir, "config.json")
+	was, err := os.ReadFile(path)
+	ok(t, err)
+	asked := func() int {
+		b, _ := os.ReadFile(filepath.Join(dir, "asked"))
+		return strings.Count(string(b), "\n")
+	}
+	// direct asks what the start of an agent asks, for each account in and outside a folder,
+	// and what a command of a session elsewhere asks.
+	direct := func(a *App) bool {
+		cfg := a.Config()
+		for _, x := range cfg.Accounts {
+			for _, f := range cfg.Folders {
+				if allowed(cfg.Folders, f.Path, x.ID, "", wire.Direct) == nil {
+					return true
+				}
+			}
+			w := work{Folder: filepath.Join(home, apartDir, "new"), Account: x.ID, Place: wire.Direct, Apart: true}
+			if allowed(a.rules(w), w.Folder, x.ID, "", wire.Direct) == nil {
+				return true
+			}
+		}
+		return cfg.Far
+	}
+	// Each of these is changed or stays as it was.
+	changes := []struct {
+		name string
+		do   func(c, vault map[string]any)
+	}{
+		{"the mode", func(c, _ map[string]any) { c["mode"] = wire.ModeSandbox }},
+		{"an unknown mode", func(c, _ map[string]any) { c["mode"] = "something new" }},
+		{"no password", func(_, v map[string]any) { delete(v, "word") }},
+		{"the folders", func(c, _ map[string]any) {
+			for _, f := range c["folders"].([]any) {
+				f.(map[string]any)["direct"] = false
+			}
+		}},
+		{"use from sessions", func(c, _ map[string]any) { c["far"] = true }},
+	}
+	seen := map[bool]int{}
+	for mask := range 1 << len(changes) {
+		var c map[string]any
+		ok(t, json.Unmarshal(was, &c))
+		vault := c["vaults"].([]any)[0].(map[string]any)
+		vault["token"] = other
+		name := "the token"
+		for i, x := range changes {
+			if mask&(1<<i) != 0 {
+				x.do(c, vault)
+				name += ", " + x.name
+			}
+		}
+		b, err := json.Marshal(c)
+		ok(t, err)
+		ok(t, os.WriteFile(path, b, 0o600))
+		next, err := Open(a.opt)
+		ok(t, err)
+		next.vaults.run = a.vaults.run
+		can, before := direct(next), asked()
+		seen[can]++
+		if can && !vaultsIn(t, next).Word {
+			t.Errorf("%s: agents can work directly, and the window asks for no password", name)
+		}
+		for _, v := range next.Config().Vaults {
+			for _, word := range []string{"", vaultWord} {
+				if code, _ := press(next, http.MethodPost, "/app/vaults/"+v.ID+"/try", map[string]string{"password": word}); can && code != http.StatusBadRequest {
+					t.Errorf("%s: agents can work directly, and with password %q it is used", name, word)
+				}
+			}
+			ok(t, next.RemoveVault(v.ID))
+		}
+		if n := asked(); can && n != before {
+			t.Errorf("%s: the keeper got it %d times", name, n-before)
+		}
+		// A new one goes by the same rule.
+		if code, text := addVault(next, goodToken, ""); can != (code == http.StatusBadRequest) && next.Config().Mode == wire.ModeSandbox {
+			t.Errorf("%s: a new one without a password while agents can work directly is %v: %d %s", name, can, code, text)
+		} else if can && !strings.Contains(text, "choose a password") {
+			t.Errorf("%s: a new one without a password: %d %s", name, code, text)
+		}
+		next.repos.pending.Wait()
+		next.outbox.file.Close()
+	}
+	if seen[true] < 8 || seen[false] < 2 {
+		t.Errorf("agents could work directly in %d cases, and not in %d", seen[true], seen[false])
+	}
+}
+
 // Nobody works directly on this computer while a vault is in use, and none is used while
 // somebody does.
 func TestNobodyWorksDirectlyMeanwhile(t *testing.T) {
