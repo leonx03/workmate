@@ -891,6 +891,64 @@ func (k *keyTest) directly() bool {
 	return err == nil
 }
 
+// The thread that asked often begins a turn just when the question about revoking shows. A yes at
+// that moment is kept until it is done, counts once, and only for the question that was shown.
+func TestAYesWaitsForAnAgentAtWork(t *testing.T) {
+	for how, kept := range map[string]time.Duration{"it is done": 10 * time.Second, "it goes on": 100 * time.Millisecond, "another question": 10 * time.Second} {
+		times := quickKeys
+		times.Kept = kept
+		k := newKeyTest(t, true, times)
+		k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {goodRevoke()}})
+		k.asked("the key of the shop")
+		k.must(wire.KeyStart, k.starting())
+		c := k.until(wire.KeyRevokes)
+		leave, err := k.a.vaults.enter(t.Context()) // the thread works
+		ok(t, err)
+		type answer struct {
+			code int
+			text string
+		}
+		yes, first := map[string]any{"id": c.ID, "n": c.N, "do": wire.KeyRevoke, "yes": c.Old, "password": vaultWord}, make(chan answer, 1)
+		go func() {
+			code, text := press(k.a, http.MethodPost, "/app/keychanges", yes)
+			first <- answer{code, text}
+		}()
+		want := answer{http.StatusNoContent, ""}
+		if how == "it goes on" {
+			want = answer{http.StatusBadRequest, errAtWork.Error()}
+		} else {
+			eventually(t, "the yes is there", func() bool { return vaultsIn(t, k.a).Busy == "changing" })
+			if code, text := press(k.a, http.MethodPost, "/app/keychanges", yes); code != http.StatusBadRequest || text != errKeyBusy.Error() {
+				t.Errorf("%s: a second yes meanwhile: %d %s", how, code, text)
+			}
+			if x := k.now(); x.State != wire.KeyRevokes || x.N != c.N || len(first) > 0 {
+				t.Errorf("%s: it does not wait: %+v", how, x)
+			}
+			if how == "another question" {
+				ok(t, k.a.keys.set(c.ID, func(*keyChange) {}))
+				want = answer{http.StatusBadRequest, errKeyStale.Error()}
+			}
+			leave()
+		}
+		if got := <-first; got != want {
+			t.Errorf("%s: %+v", how, got)
+		}
+		leave()
+		revoked := 0
+		if how == "it is done" {
+			revoked = 1
+			if c := k.until(wire.KeyOver); c.End != laiddown.Revoked {
+				t.Errorf("%s: %+v", how, c)
+			}
+		} else if x := k.now(); x.State != wire.KeyRevokes {
+			t.Errorf("%s: the question is gone: %+v", how, x)
+		}
+		if n := strings.Count(k.said(), "task revoke"); n != revoked {
+			t.Errorf("%s: %d times revoked\n%s", how, n, k.said())
+		}
+	}
+}
+
 // However a keeper goes that did not say its end, the next one needs the password again, and
 // nobody who works directly.
 func TestEndingALiveKeeperStartsNoOther(t *testing.T) {

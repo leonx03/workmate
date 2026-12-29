@@ -101,13 +101,17 @@ type keyTimes struct {
 	// Where agents may work directly, they wait no longer than this for an answer of a person.
 	// The one exception is a keeper with the only copy of a new key: beside that one they wait
 	// without end, until the key is safe or a person ends it.
-	Near  time.Duration
+	Near time.Duration
+	// So long a yes of a person is kept while an agent still works directly here. That is often so
+	// just when a question shows: what the thread hears waited for the same keeper to go. It is
+	// shorter than the page holds its buttons, see keyBusy there.
+	Kept  time.Duration
 	Look  time.Duration
 	Again time.Duration // between two tries to clear up; longer each time
 	Tell  time.Duration // for a thread that cannot hear it now
 }
 
-var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
+var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Kept: 10 * time.Second, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
 
 type keychanges struct {
 	word  sync.Mutex // held while the word of one person is carried out; taken before mu
@@ -789,6 +793,7 @@ func (a *App) threadKey(session string, in json.RawMessage) (string, bool) {
 // keyTyped is what only the window here takes. It is in no file and in no answer.
 type keyTyped struct {
 	here     bool
+	waits    bool // a person says it now, so it waits a moment for an agent at work
 	password string
 	manager  string // the key that may make keys
 	made     string // the new key, where a person makes them
@@ -854,6 +859,7 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 		return errKeyBusy
 	}
 	defer x.word.Unlock()
+	typed.waits = true
 	if q.ID == "" {
 		if q.Do != wire.KeyStart {
 			return errKeyStale
@@ -1159,6 +1165,12 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	undo = append(undo, letGo)
 	r.program = program
 	free, err := a.aside(ctx)
+	// word is held all this time, so no other yes comes in between, and change below looks whether
+	// it is still the same question.
+	for end := time.Now().Add(x.times.Kept); err == errAtWork && typed.waits && ctx.Err() == nil && time.Now().Before(end); {
+		pause(ctx, gateLook)
+		free, err = a.aside(ctx)
+	}
 	if err != nil {
 		return err
 	}
