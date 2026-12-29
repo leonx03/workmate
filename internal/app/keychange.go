@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,7 +73,7 @@ type keyChange struct {
 	Over bool           `json:"over,omitempty"` // it heard the end, or will
 	Rest int64          `json:"rest,omitempty"` // since then only clearing up and revoking are left
 
-	Lost   string   `json:"lost,omitempty"`   // what of it could not be read: lostList or lostNames
+	Lost   string   `json:"lost,omitempty"`   // what of it could not be read: lostList, lostNames or lostRun
 	Locked []byte   `json:"locked,omitempty"` // names, see internal/seal
 	names  keyNames // the same, open
 
@@ -113,14 +114,17 @@ type keychanges struct {
 	mu    sync.Mutex
 	path  string
 	all   []keyChange
-	bad   bool    // what is in the file could not be read, so it is put aside before it is written
 	late  bool    // all is not in the file yet
 	run   *keyRun // the one keeper that is at work
 	times keyTimes
 	now   func() time.Time // for tests: another clock
 
+	shut    bool   // the file is there and cannot be read now, so nobody knows what is in it and nothing begins
+	damaged []byte // what is in the file and makes no sense, so it is kept aside before it is written over
+
 	news    chan struct{}   // look now
 	anew    atomic.Bool     // there is a new line to the server, which has nothing yet
+	knows   atomic.Bool     // the server took how all of them are, so it is not an older one
 	life    context.Context // over once the app goes: its keeper goes on alone, and nothing is written any more
 	over    context.CancelFunc
 	work    sync.WaitGroup
@@ -138,21 +142,22 @@ const (
 )
 
 var (
-	errKeysShut  = errors.New("Workmate cannot change a key yet")
-	errKeyBusy   = errors.New("Workmate is still busy with the last thing that was said about a key; wait a moment")
-	errKeyStale  = errors.New("this key change went on in the meantime; look at it again")
-	errKeyWindow = errors.New("this needs something that can only be typed in the Workmate window of that computer")
-	errKeyFirst  = errors.New("another key change has to clear up first")
-	errKeyUpdate = errors.New("Workmate is being updated; try it again after that")
-	errKeyForm   = errors.New("choose the service, the vault, and one key that may make keys")
-	errKeyItem   = errors.New("give the link of the item in 1Password")
-	errKeyOther  = errors.New("this is not the key that was shown")
-	errKeyLong   = errors.New("this is too long")
-	errKeyWrite  = errors.New("Workmate cannot write this down on that computer, so nothing was done; its disk may be full")
+	errKeysShut    = errors.New("Workmate cannot change a key yet")
+	errKeyBusy     = errors.New("Workmate is still busy with the last thing that was said about a key; wait a moment")
+	errKeyStale    = errors.New("this key change went on in the meantime; look at it again")
+	errKeyWindow   = errors.New("this needs something that can only be typed in the Workmate window of that computer")
+	errKeyFirst    = errors.New("another key change has to clear up first")
+	errKeyUpdate   = errors.New("Workmate is being updated; try it again after that")
+	errKeyForm     = errors.New("choose the service, the vault, and one key that may make keys")
+	errKeyItem     = errors.New("give the link of the item in 1Password")
+	errKeyOther    = errors.New("this is not the key that was shown")
+	errKeyLong     = errors.New("this is too long")
+	errKeyShutList = errors.New("Workmate cannot read its list of key changes on that computer now, so nothing was done; it tries again by itself")
+	errKeyWrite    = errors.New("Workmate cannot write this down on that computer, so nothing was done; its disk may be full")
 )
 
 // handLoses is keeperLoses for a key that a person made.
-const handLoses = "This program has the new key that you gave. If you end it, that key does not get in the vault, and Workmate cannot revoke it: do that at the service. The old key still works."
+const handLoses = "This program has the new key that you gave. If you end it, that key does not get in the vault, and Workmate cannot revoke it: do that at the service. Workmate does nothing with the old key."
 
 // keyShuts is what a person hears of it on a computer where agents may work directly.
 const keyShuts = "Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this."
@@ -160,10 +165,14 @@ const keyShuts = "Agents that work directly on that computer wait, because a new
 // keyLate is what a person hears as long as the file cannot be written.
 const keyLate = "Workmate cannot write down how far a key change is on that computer. Its disk may be full. Workmate tries it again by itself; until then a restart of it can forget the last step."
 
+// keyShutList is what a person hears as long as the file cannot be read at all.
+const keyShutList = "Workmate cannot read its list of key changes on that computer now. Another program may have that file for a moment. Workmate tries it again by itself; until then no key change begins or goes on."
+
 // What of a key change could not be read at the start. What a person hears of it has no name.
 const (
 	lostList  = "list"  // all of it, so nobody knows which there were
 	lostNames = "names" // what is locked, so this one cannot go on
+	lostRun   = "run"   // all but that a keeper runs for it
 
 	listUnread  = "Workmate could not read its list of key changes, and put that file aside. What was in it does not go on. A new key can be left at a service and in the vault, under a name that begins with workmate-. Look there."
 	leftUnread  = "Workmate could not open what it kept of this key change, so it does not go on. A new key can be left at the service and in the vault, under a name that begins with workmate-. Look there."
@@ -187,67 +196,82 @@ func byHand(card string) bool {
 func (x *keychanges) open(path string, runs []keeperRun) {
 	x.path, x.times, x.now, x.news = path, usualKeyTimes, time.Now, make(chan struct{}, 1)
 	x.life, x.over = context.WithCancel(context.Background())
-	b, err := os.ReadFile(path)
-	for tries := 0; err != nil && !errors.Is(err, fs.ErrNotExist) && tries < 5; tries++ {
-		time.Sleep(50 * time.Millisecond) // another program can have it for a moment
-		b, err = os.ReadFile(path)
-	}
-	if errors.Is(err, fs.ErrNotExist) {
+	x.read(runs)
+}
+
+// read gets what is in the file. If another program has that now, it is tried again at each
+// look: that is no damaged file, and as long as it takes nothing is written and nothing begins.
+func (x *keychanges) read(runs []keeperRun) {
+	x.mu.Lock()
+	x.readLocked(runs)
+	x.mu.Unlock()
+	x.saveLate()
+}
+
+func (x *keychanges) readLocked(runs []keeperRun) {
+	b, err := os.ReadFile(x.path)
+	if x.shut = err != nil && !errors.Is(err, fs.ErrNotExist); err != nil {
 		return
 	}
-	if err != nil || json.Unmarshal(b, &x.all) != nil {
+	x.ring()
+	if json.Unmarshal(b, &x.all) != nil {
 		// A line says so until a person takes it away.
 		now := x.now().UnixMilli()
 		x.all = []keyChange{{ID: store.NewID(), N: 1, State: wire.KeyOver, At: now, Since: now, Left: true, Lost: lostList}}
-		x.bad, x.late = true, true
-		x.saveLate()
+		for _, r := range runs {
+			if r.Change != "" { // it may have the only copy, so a person has to see it and can end it
+				id := r.Change
+				if id == someChange {
+					id = store.NewID()
+				}
+				x.all = append(x.all, keyChange{ID: id, N: 1, State: wire.KeyAlone, At: r.At, Since: now, Live: true, Left: true, Vault: r.Vault, Lost: lostRun})
+			}
+		}
+		x.damaged, x.late = append([]byte{}, b...), true // not nil, also if it was empty
 		return
 	}
 	for i := range x.all {
 		c := &x.all[i]
 		open, err := seal.OpenWithoutPassword(c.Locked)
 		if (err != nil || json.Unmarshal(open, &c.names) != nil) && c.State != wire.KeyOver {
+			c.names, c.Lost = keyNames{}, cmp.Or(c.Lost, lostNames)
+		}
+		switch lost := c.Lost != "" && c.State != wire.KeyOver; {
+		case c.Live && slices.ContainsFunc(runs, func(r keeperRun) bool { return r.isFor(c.ID) }):
+			c.to(wire.KeyAlone) // also if it was lost: its keeper may have the only copy
+		case lost:
 			c.unread()
-			continue
-		}
-		if !c.Live {
-			continue // of one that is over too
-		}
-		if slices.ContainsFunc(runs, func(r keeperRun) bool { return r.isFor(c.ID) }) {
-			c.to(wire.KeyAlone)
-		} else {
+		case c.Live: // so it is not over
 			c.broke()
 		}
 	}
 }
 
-// unread ends one of which nobody can open the names. Without its note nothing can be cleared
-// up or revoked. What was seen of it before still holds.
+// unread ends one of which nobody can open the names, once no keeper runs for it. Without its
+// note nothing can be cleared up or revoked. What was seen of it before still holds.
 func (c *keyChange) unread() {
-	c.names = keyNames{}
 	if c.State == wire.KeyAsked {
+		c.Lost = "" // nothing was made, so there is nothing to look at
 		c.finish(laiddown.DidNotStart, "")
 		return
 	}
 	if c.Live && c.Do != speak.Mend {
 		c.Seen = false
 	}
-	c.End, c.Seen, c.Lost = c.endNow(), true, lostNames
+	c.End, c.Seen = c.endNow(), true
 	c.Left = c.Left || !keyWorks(c.End)
 	c.finish(c.End, c.Why)
 }
 
-// putAside keeps a file that could not be read, instead of writing over it.
+// putAside keeps a copy of a file that makes no sense, before it is written over. The file stays
+// where it is until the new one, with the line that says so, takes its place in one go. If the
+// app ends in between the next one finds it again, and by its name that is the same copy.
 func (x *keychanges) putAside() error {
-	if !x.bad {
+	if x.damaged == nil {
 		return nil
 	}
-	err := os.Rename(x.path, fmt.Sprintf("%s.unreadable-%d", x.path, time.Now().UnixMilli()))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	x.bad = false
-	return nil
+	sum := sha256.Sum256(x.damaged)
+	return store.WriteFile(fmt.Sprintf("%s.unreadable-%x", x.path, sum[:6]), x.damaged)
 }
 
 // saveLate writes what could not be written before.
@@ -281,7 +305,11 @@ func (x *keychanges) saveLocked(all []keyChange) error {
 	if err != nil {
 		return err
 	}
-	return store.WriteFile(x.path, b)
+	if err := store.WriteFile(x.path, b); err != nil {
+		return err
+	}
+	x.damaged = nil
+	return nil
 }
 
 var errKeyLeaving = errors.New("Workmate stops")
@@ -298,6 +326,9 @@ func (x *keychanges) alter(also bool, do func(all []keyChange) ([]keyChange, err
 	defer x.mu.Unlock()
 	if x.life == nil || x.life.Err() != nil { // the next app may have the file
 		return errKeyLeaving
+	}
+	if x.shut {
+		return errKeyShutList
 	}
 	all, err := do(slices.Clone(x.all))
 	if err != nil {
@@ -331,6 +362,12 @@ func (x *keychanges) alter(also bool, do func(all []keyChange) ([]keyChange, err
 	return nil
 }
 
+func (x *keychanges) isShut() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.shut
+}
+
 func (x *keychanges) ring() {
 	select {
 	case x.news <- struct{}{}:
@@ -351,6 +388,12 @@ func (x *keychanges) list() []keyChange {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return slices.Clone(x.all)
+}
+
+// goesOn says that a key change is still there and can clear up after its keeper.
+func (x *keychanges) goesOn(id string) bool {
+	c, ok := x.get(id)
+	return ok && c.State != wire.KeyOver && c.Lost == ""
 }
 
 func (*keychanges) at(all []keyChange, id string) int {
@@ -456,6 +499,10 @@ func (c *keyChange) endNow() laiddown.End {
 
 // broke goes on after a keeper that is gone and did not say its end.
 func (c *keyChange) broke() {
+	if c.Lost != "" {
+		c.unread()
+		return
+	}
 	c.Live = false
 	switch note := c.names.Note; {
 	case note == nil: // it never came to a step that changes something
@@ -561,6 +608,9 @@ func keyMay(c keyChange) []string {
 // keeper that goes on needs no more than its note.
 func (c keyChange) tried() bool { return c.names.Note != nil && c.names.Note.Step >= 4 }
 
+// rolled says that the service gave the old key another value, as far as a keeper told.
+func (c keyChange) rolled() bool { return c.names.Note != nil && c.names.Note.Rolled }
+
 func (a *App) keyVault(c keyChange) (Vault, bool) {
 	if v, ok := a.vault(c.VaultID); ok {
 		return v, true
@@ -574,24 +624,30 @@ func (a *App) keyVault(c keyChange) (Vault, bool) {
 
 func (a *App) showKey(c keyChange) wire.KeyChange {
 	x := wire.KeyChange{ID: c.ID, N: c.N, State: c.State, At: c.At, Since: c.Since, Session: c.Session, About: c.names.About, Hint: c.names.Hint,
-		Card: c.Card, Vault: c.Vault, Step: c.Step, Ask: c.Ask, Why: c.Why, Keys: c.names.Keys, New: c.names.New, Needs: a.keyNeeds(c), May: keyMay(c), Problem: c.problem, Left: c.Left}
+		Card: c.Card, Vault: c.Vault, Step: c.Step, Ask: c.Ask, Why: c.Why, Keys: c.names.Keys, New: c.names.New, Needs: a.keyNeeds(c), May: keyMay(c), Problem: c.problem, Left: c.Left, Rolled: c.rolled()}
 	if c.State == wire.KeyAsked || c.State == wire.KeyWaits {
 		x.Until = c.Since + a.keys.times.Answer.Milliseconds()
 	}
 	switch {
+	case c.State != wire.KeyOver: // its keeper still runs, and Loses says the rest
 	case c.Lost == lostList:
 		x.Unread = listUnread
-	case c.Lost == lostNames && c.Left:
+	case c.Lost != "" && c.Left:
 		x.Unread = leftUnread
-	case c.Lost == lostNames:
+	case c.Lost != "":
 		x.Unread = readyUnread
 	}
-	if (c.Seen || c.State == wire.KeyOver) && c.Lost != lostList {
+	if (c.Seen || c.State == wire.KeyOver) && c.Lost != lostList && c.Lost != lostRun {
 		x.End, x.Says = c.End, c.End.String()
 	}
 	if c.State == wire.KeyHolds || c.State == wire.KeyAlone {
-		if x.Loses = keeperLoses; byHand(c.Card) {
+		switch x.Loses = keeperLoses; {
+		case c.Lost != "":
+			x.Loses = someLoses
+		case byHand(c.Card):
 			x.Loses = handLoses
+		case c.rolled():
+			x.Loses = rolledLoses
 		}
 		if a.Config().worksHere() {
 			x.Shuts = keyShuts
@@ -618,14 +674,20 @@ func (a *App) keyState() wire.KeyState {
 		x.Vaults = append(x.Vaults, wire.KeyVault{ID: v.ID, Name: v.Name, Reads: v.Reads, Word: v.Word || cfg.worksHere()})
 	}
 	a.keys.mu.Lock()
-	if x.Problem = a.keys.problem; a.keys.late {
+	switch x.Problem = a.keys.problem; {
+	case a.keys.shut:
+		x.Late = keyShutList
+	case a.keys.late:
 		x.Late = keyLate
 	}
 	a.keys.mu.Unlock()
 	return x
 }
 
-func (a *App) hasKeys() bool { return wire.KeyChangesOpen() && a.hasKeeper() }
+// hasKeys says whether a key can be changed here at all: only with a keeper and a vault.
+func (a *App) hasKeys() bool {
+	return wire.KeyChangesOpen() && a.hasKeeper() && len(a.Config().Vaults) > 0
+}
 
 // ---- The thread that asks ----
 
@@ -635,9 +697,9 @@ var keyTool = agent.Tool{Name: "change_key", Description: "Asks for a new key at
 		"text": text("For ask and hint, at most 1,000 characters. The user reads it. Never put a key or a password in it."),
 	})}
 
-// keyTools is for who leads others, once the door is open.
+// keyTools is for who leads others, where a key can be changed and the server knows of it.
 func (a *App) keyTools(role string) []agent.Tool {
-	if role == "" || !a.hasKeys() {
+	if role == "" || !a.hasKeys() || !a.keys.knows.Load() {
 		return nil
 	}
 	return []agent.Tool{keyTool}
@@ -784,6 +846,9 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 	}
 	if !a.hasKeeper() {
 		return errNoKeeper
+	}
+	if x.isShut() {
+		return errKeyShutList
 	}
 	if !x.word.TryLock() {
 		return errKeyBusy
@@ -1488,6 +1553,7 @@ func (a *App) watchKeys(ctx context.Context) {
 		}
 		a.lookAtKeys()
 		if a.LinkState() != Linked {
+			x.knows.Store(false)
 			sent, older = nil, false // the server forgets it with the line
 			continue
 		}
@@ -1499,11 +1565,13 @@ func (a *App) watchKeys(ctx context.Context) {
 		}
 		if b, _ := json.Marshal(a.keyState()); !bytes.Equal(b, sent) {
 			sent = b
-			if err := a.post(ctx, "/api/app/keychanges", b); err != nil {
+			err := a.post(ctx, "/api/app/keychanges", b)
+			if err != nil {
 				var status badStatus
 				errors.As(err, &status)
 				sent, older = nil, status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusForbidden
 			}
+			x.knows.Store(err == nil || x.knows.Load() && !older)
 		}
 		if !older {
 			a.tellThreads(ctx)
@@ -1522,6 +1590,9 @@ func (x *keychanges) leave() {
 
 func (a *App) lookAtKeys() {
 	x, now := &a.keys, a.keys.now()
+	if x.isShut() {
+		x.read(a.vaults.keepers.running())
+	}
 	x.saveLate()
 	for _, c := range x.list() {
 		over := func(since int64) bool { return now.UnixMilli()-since >= x.times.Answer.Milliseconds() }
@@ -1638,6 +1709,8 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 		switch {
 		case !wire.KeyChangesOpen():
 			http.Error(w, errKeysShut.Error(), http.StatusForbidden)
+		case !a.hasKeeper():
+			http.Error(w, errNoKeeper.Error(), http.StatusForbidden)
 		case a.guarded(): // a session sees the screen now
 			http.Error(w, a.guardedText("look at it on another device"), http.StatusForbidden)
 		default:
@@ -1646,8 +1719,12 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 		}
 	})
 	mux.HandleFunc("POST /app/keychanges", func(w http.ResponseWriter, r *http.Request) {
-		if !wire.KeyChangesOpen() {
+		switch {
+		case !wire.KeyChangesOpen():
 			http.Error(w, errKeysShut.Error(), http.StatusForbidden)
+			return
+		case !a.hasKeeper():
+			http.Error(w, errNoKeeper.Error(), http.StatusForbidden)
 			return
 		}
 		var q struct {
