@@ -1191,6 +1191,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - **It goes away** once the message is sent again or the conversation goes on. One that no agent got stays when only a report or another session writes, and when another one that was not sent goes first. Then the ordinary line of an end is left.
 - **A turn that can go on has its own button**: after a [cut](#never-lose-anything), an update or a [usage limit](#a-usage-limit) there is no Send again beside it.
 - **What the server refuses at once** stays in the box, and the page says **Not sent** with the reason. Without an answer of the server nobody knows whether it is there; then the page says that, and the same message sent once more goes only once.
+- **One that you sent from the conversation of a coordinator** has a line there too. It says that the thread never got to it, with Send again, as long as that is so in the thread.
 - **Only a person sends again**: it goes the way of a message from the page. No tool of an agent has it, and a step of an app cannot say it.
 - **A stop during an update** also ends a message that waits at the server: one that never left, and one that the app gave back. It is not sent when the update is over or called off, also if the server started again meanwhile.
 
@@ -1266,7 +1267,7 @@ For a local model, Claude Code gives all its tools from the start. Otherwise it 
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
-**What a local model saw.** A session on a local model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. It is an ordinary session: Workmate does not give what is in it to an outside model without a yes, and promises nothing more. Still to do: private threads, with a store of their own that other models cannot read.
+**What a local model saw.** A session on a local model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. It is an ordinary session: Workmate does not give what is in it to an outside model without a yes, and promises nothing more. Still to do: private threads. [Their store](#where-private-threads-are-kept) is there, and nothing uses it yet. [Which local models may do that](#which-local-models-may-work-privately) can be set already.
 
 **Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
 
@@ -1302,6 +1303,88 @@ Workmate can start and stop the server of a local model. In **Settings** on the 
 - **A changed file does not start.** An agent may be able to write to it. Workmate keeps a fingerprint of the file, and asks you to choose it again after a change. Other files that the script uses are not checked.
 
 What is set on the computer outside the script, such as in the firmware or the driver of the graphics card, stays as it is. Workmate does not touch or check that.
+
+### Which local models may work privately
+
+A setting for private threads, which do not exist yet. Until then nothing uses it, and the page says so. It changes nothing for an ordinary session on a local model.
+
+**Each local model is off until a person switches it on**, in Settings of the window of the computer that has its account. Other devices only read it: which ones are on, and on which computer. The app refuses it while a session uses the desktop or a browser there, and no session, phone or server can ask for it.
+
+**What a person switches on** is one model: its account, its full name, its address, and the file that starts its server, with its options and fingerprint. If one of these is different, it is off:
+
+| What happens | What the setting does |
+| --- | --- |
+| A new model, or another name | Off, as each model at first |
+| Another address, another start file, other options, or a changed file | Off, and the page says which of these changed. It stays off if that changes back |
+| The account is removed | The setting goes with it. An account that is added again begins with all models off |
+| Its address on the network of Workmate leads to another device, or Workmate is signed in to another network | Off, and the page says so. It stays off if that changes back |
+| The start file cannot be read, or that network is off or does not say which device it is | It may not work privately as long as that lasts |
+| The setting is damaged, or an older version dropped it | What cannot be read is off |
+| It changes between the look and the press | The press is refused, and the person looks again |
+
+**Where it may run.** The app decides at each request, with a new connection each time. It asks no proxy, also not one from the environment, and refuses a server that points to another address.
+
+| The address is | Allowed |
+| --- | --- |
+| On this computer | Every address behind the name has to belong to this computer. The app connects to the addresses that it looked at, and does not look the name up again. One address elsewhere is enough for no |
+| On another computer, with https | After a person called that computer their own. The certificate has to be valid for that name |
+| On another computer, over the network of Workmate itself, with http | After a person called that computer their own, and only that device of that network. The app finds it in the list of its own network, not at a name server, and refuses a connection that would go around that network. Not with [the server inside the app](#the-server-inside-the-app), which has no such network |
+| On another computer, with http and not over that network | Never |
+| Not known, because the name cannot be looked up | Never |
+
+For another computer the page names it, before the yes and after it.
+
+**What the yes to another computer is bound to:**
+
+- **With https: the name in its address.** The certificate proves that name at each connection. Whoever has a valid certificate for the name is that computer, also over the network of Workmate.
+- **With http, over the network of Workmate: one device in one network.** A name or an address there can go to another device, and is given out anew in each network. So with the yes the app keeps the ID that the device has for as long as it is in that network, and which network that is. A device that is added again has a new ID. A control server that gives its networks no lasting ID is known by its address and the name of the network, so with another name the setting goes off. Without an ID there is no yes.
+
+The app compares both at each request: before the connection, and again once it is there and nothing was sent. It connects to the address that belongs to that ID. If two devices have the same name or address, it is no. The ID stays in the settings of that computer: no session, page or server gets it with this setting.
+
+**What Workmate cannot see**, and the page says both:
+
+- The program behind an address can pass on what it gets, also to a cloud. That holds for an address on this computer too.
+- Another model can stand under the same name. Workmate knows a model by the name that its server gives it.
+
+In the code `privateWay` in `internal/app/privatemodels.go` gives the only way to such a server, for the gate of a sandbox. It ends when the setting changes. `mayPrivately` answers for a start.
+
+### Where private threads are kept
+
+**Not in use yet.** The store is built, in `internal/store/private.go`, and the server does not open it: no request, page or session can make a private thread.
+
+Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
+
+| File | What it has |
+| --- | --- |
+| `threads/<id>` | The text, in parts that are only added. Each part is locked with the key of that thread (XChaCha20-Poly1305) |
+| `keys/<id>` | That key, locked for the user of the program that runs the server. It is written once. While a thread is made or deleted, a mark is in its place |
+| `keys/<id>.now` | How many parts there are and which one is the last, locked with the same key |
+| `keys/user` | Only where the server does not run on Windows: the file that opens the keys |
+
+**What can be seen without a key:** how many private threads there are, the random ID of each, the times of the files, how many parts a thread has, and how large each one is, rounded up to 256 bytes. **All the rest is locked:** steps, title, names of files, the choices that were laid down, account, model and computer. No error or log line has any of it, nor the place of the folder.
+
+**What opens the keys**
+
+| The server runs | What opens a key | What that does not stop |
+| --- | --- | --- |
+| On Windows | The sign-in of the user of that program, as for a [vault](#vaults) | Another program of the same user |
+| On Linux, or in Docker | A random key in `keys/user`, which only that user may read. If others may read it, it is not used | Another program of the same user, an administrator, and who has a copy of the whole folder. Docker has one place to keep things, so this file is in the same volume as the text |
+
+- **A key that does not open**, for example for another user of Windows, refuses that thread. The others go on. Nothing is removed or made anew over it, so it works again if the sign-in does. A person can delete it.
+- **A key file that is gone** refuses that thread too, and nothing of it is removed. From the next start of the server after the file came back, the thread is there again.
+- **Without `keys/user`** all threads are refused, and no new file is made as long as there is one that needs the old one.
+- **Moving the server:** private threads that were locked on Windows open only there. Those of Linux come along with the whole folder.
+
+**What is noticed.** A part that was changed, swapped, repeated, left out, cut off, put back to an earlier text, or moved to another thread refuses the whole thread. So does a file that is gone, and a part that a newer version wrote. It is never shown as empty. What Workmate cannot see is that all files of a thread were put back together, to one earlier moment.
+
+**A write that breaks off.** A step counts once it and `<id>.now` are on disk. What came behind that and is not whole never counted, and the next step goes over it. A new thread is there only once its key is, which is written last, over a mark that says that the rest may go. If the disk is full, that step is taken back. Only if the disk refuses that too, it can be there after the next start, although it was said to have failed. One program at a time has the folder, by the same lock as [the data folder](#never-lose-anything).
+
+**Deleting** cannot be undone. It first writes a mark over the key, then removes the text, and the file with the mark last. After a crash in between, the next start finishes it, because of that mark. Nothing else makes Workmate remove a thread.
+
+- **If the mark cannot be written**, Workmate removes the file of the key instead. After a crash in between, the thread is then refused as one without a key, and a person deletes it once more.
+- **If another program holds the text**, the key goes all the same, and the rest is tried again. If it holds the key and lets nobody write or remove it, deleting fails and the thread is still there.
+- **What a disk can keep:** Workmate writes over the locked key in its place. An SSD, or a file system that writes changes elsewhere, such as Btrfs or ZFS, can keep the old blocks for a while, and so does a snapshot. On Windows such a rest still needs the sign-in of that user, on Linux `keys/user`.
+- **A backup** of the whole folder has the locked keys too. One from before deleting still opens where the keys open. Leave the folder `keys` out of a backup, and it cannot open anything, also not after a restore.
 
 ### How full a conversation is
 
@@ -1411,9 +1494,25 @@ An ordinary session works for you alone. Two kinds lead other sessions: a coordi
 - **The model of the coordinator** gets nothing of this, also not when it looks back, and can approve nothing.
 - The page asks for these with `GET /api/sessions/{id}/waiting`. A server from before this does not have that address, and then the page shows what it did before.
 
+**Writing to a thread from there.** Behind the title of a thread, in the line above an answer, stands a small dim arrow. It opens a box under that line, for a short message to that thread. The message is yours and goes to the thread as you typed it, and the thread stays with who leads it. At the end the report says what you wrote there and what came of it. If you type in the thread itself, that is still between you and that thread.
+
+- **To whom** stands above the box, with the lead of the thread if it is deeper down. One box is open at a time. Its text is the one of the message box of the thread itself (`draft/<thread>`), so it can go nowhere else, and it never mixes with the text for the coordinator. A text that was not sent stays, also when the page loads again, and then the arrow has a dot. Nothing that comes in moves or closes an open box.
+- **Before you send** the box says what matters at that moment: the thread is at work, asks something, waits for a limit, was put away or is paused, and it goes to an outside model if the coordinator itself is on a local one.
+- **It goes the way of a message in the thread**, with the account, the model and the effort that the thread has, and every check on such a message holds. Files, another model or another account are for the thread itself. If files wait there, the arrow opens the thread.
+- **`via`** in the message names the coordinator. It only ever makes the server refuse more: if that is no coordinator, was put away or does not have the thread under it, or if the thread is on a local model and the coordinator on an outside one, the answer is 409 and nothing is kept. No agent and no app can send it.
+- **What stays** is one dim line: whose thread it was, how your text began and when, and as long as it is so that the thread still has to read it. For that the server writes a step `told` in the conversation of the coordinator: one when the message was kept, and one when its turn ended or it never got one. It holds which message that is and how it ended, and no words. The server adds at most 200 characters on the way to a page. No model gets the step, and an app cannot write it.
+- **A session on a local model** has no arrow if the coordinator is on an outside one. If a thread went to a local model after your reply, no report and no line has your words any more.
+- **Another coordinator** can have given work to that thread before. Your words are not for that one: from then on who started the thread hears how it ends, and the other one hears as much as when you type in the thread itself. The report says that there was other work, and nothing of what came of it. If the other one gives work after your reply, its report has none of your words either.
+- `/waiting` says with `replies` that the server knows this. An older one would take the thread away from its coordinator, so then there is no arrow. An older page does not know the step and shows nothing for it.
+
 **The way back.** Above a session that another one started stands "← Back to" that one, with how it is now. If you opened the session from the conversation of another one that leads it, however far above it, the button names that conversation and goes there. So from a thread of a lead you come back to the coordinator where you saw its question. The step in the history of the browser keeps where you came from, so this also works after loading the page again. That button, Escape and going back in the browser bring you to the place where you were in it: the same step, or its end if you were there, with the focus on the row, card or line that you came from. The tab keeps the last 20 of those places, also when the page loads again. Escape first leaves a dialog, a preview, the desktop in full or the panel about [how full the conversation is](#how-full-a-conversation-is). What you typed stays, in that panel as long as the conversation is open.
 
-**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A lead gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the column shows how each thread is, and the answer to a report names its thread. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on.
+**How work comes back.** A session that was started this way knows only the message it got. When it has finished, Workmate tells the session that asked. A lead gets the end of its answer, at most 4 KB, and you see that report in the conversation. A coordinator hears of many sessions, so it gets less: the last text only, whole up to 2,000 bytes and otherwise the first 1,500 and the last 400, and always why a turn went wrong. It can read the rest. You do not see those reports, because the column shows how each thread is, and the answer to a report names its thread. Nothing has to wait or look in the meantime. If you write in such a session yourself, the answer to you is not passed on. If you write to it [from the conversation of its coordinator](#coordinator-and-lead), it is: the thread stays with who leads it, in each state, and one report comes, with its work and your messages, each on its own line as yours with what the session answered. Of more than three it has the last three, at most 1,000 bytes of each. A turn that was cut off, or that waited for an update or a usage limit, and then went on is told with the last thing it said. If a report came in between, the next one says that it went on, and does not repeat your words. Such a report tells a turn only if it is certain that it belongs to who leads the thread. That is a short list, and all else is left out:
+- the server knows with which message the turn began, and that message, and each other one that the turn finishes, is work of who leads the thread or a reply from there;
+- it is that same turn, going on after a cut, and nothing that is not certain went on in between;
+- a message of Workmate itself (a note about what ended for an update, or with a lead a report or a merge that ended), or something that the agent began by itself, only if nobody else ever gave work in that thread before: you in the thread itself, or a session that does not lead it.
+
+So once you typed in a lead yourself, its coordinator still hears the answers to its own work and to your replies, but not what the lead says to later reports of its own sessions. The report says that something is left out, and of a step that nobody answered in such work only the number. A coordinator on an outside model hears nothing of a message or an answer on a local model.
 
 **Which threads an answer is about.** Above an answer of a coordinator stands a small dim line for each thread that it is about, with its title, and a tap opens that thread. Of more than four it names three, and **and 3 more** shows the rest. Those are the threads of the message that the turn answers, and then the ones that it started or wrote to in that turn. The names come when the turn has ended, so nothing moves while you follow it.
 
@@ -1941,7 +2040,7 @@ GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft i
 
 - **The name is the day**, by the clock of UTC, and always higher than that of the last release: `2026.12.28`, then `2026.12.28.2`.
 - **What is new** comes from the titles of the merged pull requests since the last release: `feat` is new, `fix` is repaired, the rest is left out. A line `News: ...` in the text of a pull request takes the place of its title, also for another kind, and `News: none` leaves it out. At most 50 lines of each, and 160 letters a line. The news of up to 19 releases before it come from the list of the last one, if that is signed with a key that this version trusts. The oldest are left out if the list would be too large.
-- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page of the draft it shows as it was typed, and calls nobody. Its author can still change it after the merge, until the draft is made. The attestation says which workflow made the list, and nothing about these texts: the owner reads them.
+- **A title is text of somebody else.** It goes only in files, never in a command or in what GitHub fills in. On the page at GitHub it shows as it was typed, and calls nobody. Its author can still change it after the merge, until the draft is made. The attestation says which workflow made the list, and nothing about these texts: the owner reads them.
 - **The files**: `workmate.exe`, `workmate` and `workmate-admin.exe` for who installs it for the first time, and packed for updates `workmate-windows.zst`, `workmate-linux.zst`, `workmate-update-windows.zst`, `workmate-update-linux.zst`, `workmate-admin-windows.zst` and `workmate-server.tar.zst`, the image as `docker save` gives it. Also `workmate-keeper-windows.zst`, which an app takes only from the one release that it knows. A draft also has `release.json`, the list before it is signed. `release.signed` takes its place in the release.
 - **Few hands.** The workflow uses only checkout, Go and the packages of the Linux app, and what GitHub needs to hand files on and to attest them. Each action stands there by its full commit, nothing comes from npm, and it takes no kept files of the checks, because those run programs from npm. Only the last job may write, and that one runs no code of this repository. It never runs for a pull request. A test looks at all of this.
 - **Only a draft that this workflow made is replaced.** It looks once more just before it deletes one, because the owner can have released it meanwhile. It never deletes a release, nor a draft with `release.signed`: that one is the owner's, who is about to release it. If the name was released meanwhile, no draft is made.
@@ -1961,9 +2060,11 @@ GitHub makes a draft each night, with `.github/workflows/release.yml`. A draft i
 | Show | The version, the commit, the files, what was the release before it, and every line of what is new that will be signed, also of older releases |
 | Password | It opens the key in memory. Three tries, and only Enter stops |
 | Sign | `release.signed` goes in the draft and is read back. Then `release.json` goes away |
-| Release | It looks at the draft once more. Only if each file is still the one that was checked, it becomes the release |
+| Page | The title and the text at GitHub are set from the signed list: the version, its lines of what is new, and a link to all changes since the release before it |
+| Release | It looks at the draft once more. Only if each file is still the one that was checked, and the title and text are those that were set, it becomes the release |
 
-- **What is signed is what was shown.** The list stays in memory from the one to the other. A line with something in it that does not show, or that turns the text around, is refused and not cleaned: else the owner reads something else than what is signed.
+- **What is signed is what was shown.** The list stays in memory from the one to the other. A line with something in it that does not show, or that turns the text around, is refused and not cleaned: else the owner reads something else than what is signed. That is all that Unicode lets programs leave out, such as fillers and variations of a letter, each blank but the plain space, and an accent without a letter before it. The draft of the night is made with the same function, `release.Line`, which takes these out. So an emoji in a title does not stop a release.
+- **The page is never that of the draft.** Who may write in the repository can change the title and text of a draft, so both are replaced and read back. They are sent once more in the call that makes it a release, so nothing comes between. `release.Page` makes the text, for the draft too.
 - **By its number, never by its name**, because a nightly run can put another draft with the same name in its place. Then nothing is released, and it says to start again.
 - **Cut off at any moment**, the next start looks how far it was and goes on. The same key signs the same list with the same bytes, so what is there already is seen. If only `release.signed` is left in the draft, that has to be of this key. There are never two releases of one name. A test cuts it off before and after each call.
 - **Two keys**, made at the first start: one to release with, and a spare one, whose file goes to a place that the owner chooses. Each has a password of its own, of 12 letters or more. If the first one is lost, the program asks where the file of the spare one is. It makes no new ones once Workmate has keys, because the apps would refuse those.

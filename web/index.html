@@ -246,6 +246,15 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 /* Above an answer: which threads it is about. The curve runs from the text up to the bubble of each. */
 #log>.tls{display:grid;margin:0 0 3px}.tl.curve{position:relative;padding-left:22px}
 .tl.curve::before{content:"";position:absolute;left:5px;top:50%;bottom:0;width:12px;border:solid var(--dim);border-width:1.5px 0 0 1.5px;border-top-left-radius:9px;opacity:.7}.tl.curve:not(:first-child)::after{content:"";position:absolute;left:5px;top:0;height:calc(50% + 8px);border-left:1.5px solid var(--dim);opacity:.7}
+/* A reply to a thread: a small arrow back behind its title, as dim as the line, and the box that opens under that. */
+.tlr{display:flex;flex-wrap:wrap;align-items:center;position:relative;min-width:0}.tlr>.tl{flex:0 1 auto;min-width:0;max-width:100%}.tlr>.tl:has(+.rep){max-width:calc(100% - 32px)}
+.rep{flex:none;position:relative;display:grid;place-items:center;width:32px;min-height:28px;padding:0;color:var(--dim)}.rep:hover{color:var(--ink)}
+.ra{position:relative;width:12px;height:9px}.ra::before{content:"";position:absolute;left:1px;top:2px;right:0;bottom:0;border:solid;border-width:1.5px 1.5px 0 0;border-top-right-radius:6px}.ra::after{content:"";position:absolute;left:1px;top:0;width:5px;height:5px;border:solid;border-width:0 0 1.5px 1.5px;transform:rotate(45deg)}
+.rep.half::after{content:"";position:absolute;left:calc(50% + 5px);top:calc(50% - 10px);width:5px;height:5px;border-radius:50%;background:var(--ink)}
+.tlr:not(:first-child)>.tl.curve::after{content:"";position:absolute;left:5px;top:0;height:calc(50% + 8px);border-left:1.5px solid var(--dim);opacity:.7}
+.rbx{flex:1 0 100%;min-width:0;border:1.5px solid var(--z);background:var(--bg);padding:10px 12px 12px;margin:4px 0 12px}.rbx .to{font-size:13px;color:var(--dim);overflow-wrap:anywhere}.rbx .to b{color:var(--ink)}
+.rbx textarea{display:block;width:100%;height:64px;margin-top:8px;padding:8px 10px;font:inherit;font-size:16px;line-height:1.4;resize:none;background:var(--side);color:var(--ink);border:1px solid var(--line)}.rbx p{margin-top:6px;overflow-wrap:anywhere}.rbx .ops{margin-top:10px}
+#log>.told{margin-bottom:14px}.told .was{margin-top:3px;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.told .ops{margin-top:6px}
 /* An older answer has three lines. What is in it counts as lines too, also code and a table. */
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.a.clamp>*+*,.clamp li>*+*{margin-top:0}.clamp :is(.cp,.tb,table,thead,tbody,tr){display:block;overflow:visible}.clamp :is(th,td){display:inline;border:0;padding:0 1ch 0 0}.clamp .cp button,.clamp hr{display:none}.clamp .cp pre{padding:0 12px;overflow:visible;white-space:pre-wrap}.clamp :is(h3,h4){font-size:15px;line-height:inherit}
 #log>.more{display:block;margin-top:-8px;min-height:32px;font-size:13px;font-weight:600;color:var(--dim)}#log>.more:hover{color:var(--ink)}
@@ -253,7 +262,9 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 #log>.turnline{margin:-8px 0 14px}.turnline>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.turnline>button:hover{color:var(--ink)}.turnline>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.turnline .bad{flex:none}
 .turnline>button::before{content:"▸";flex:none}.turnline>button[aria-expanded=true]::before{content:"▾"}.turnline>button::after{content:"";flex:1 1 20px;min-width:12px;border-top:1px solid var(--line)}
 .stepsin{margin:0 0 8px 1ch;padding-left:12px;border-left:3px solid var(--line)}.stepsin>.a{padding:6px 0;font-size:14px}.stepsin>.by{margin:6px 0}
-@media(pointer:coarse),(max-width:700px){#log>.more,.turnline>button{min-height:44px}.tls>.curve:first-child{margin-top:-8px}.tls>.curve:last-child{margin-bottom:-9px}.tls>.curve:last-child::before{bottom:9px}}
+@media(pointer:coarse),(max-width:700px){#log>.more,.turnline>button{min-height:44px}.tls>.curve:last-child{margin-bottom:-9px}.tls>.curve:last-child::before{bottom:9px}
+.rep{min-height:44px;width:44px}.tlr>.tl:has(+.rep){max-width:calc(100% - 44px)}.tls>.tlr:first-child{margin-top:-8px}.tls>.tlr:last-child:not(:has(.rbx)){margin-bottom:-9px}.tls>.tlr:last-child:not(:has(.rbx))>.curve::before{bottom:9px}}
+@media(max-width:700px){.rbx .b{flex:1 1 auto;min-height:44px;justify-content:center}main:has(.rbx)>:is(.who,.cmp,.starts,.fits){display:none!important}}
 /* Once it ended it is one dim line: whose it was, and what became of it. Where both do not fit they stand under each other. */
 #log>.askq.over{display:flex;flex-wrap:wrap;align-items:center;gap:0 1.5ch;margin-bottom:12px;font-size:13px}.askq.over>.tl{max-width:100%}.over>.asked{border:0;margin:0;padding:0;min-width:0}.askq.over>.asked{max-width:100%}.w.over>.asked{padding-left:16px}
 .asked .end-of{display:flex;margin:0;color:var(--dim)}.end-of>span{flex:none}.end-of>.of-ask{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}@media(min-width:701px){.end-of{white-space:pre}}@media(max-width:700px){.asked .end-of{display:block}}.asked .unused{margin:0}
@@ -1702,6 +1713,7 @@ function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
   case 'asked': ses.cut = after; return mark(e);
+  case 'told': ses.cut = after; return toldMark(e);
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     ses.next.push(e); ses.flow.push({seq: e.seq, user: e});
@@ -2084,12 +2096,12 @@ function lookBelow() {
   b.soon = setTimeout(async () => {
     b.soon = 0; if (ses !== mine) return;
     b.last = performance.now(); const n = ++b.asked;
-    let list = null, gone = false;
-    try { list = (await call('GET', `/api/sessions/${mine.id}/waiting`)).asks || [] } catch (e) { gone = e.status === 404 }
+    let list = null, gone = false, replies = false;
+    try { const r = await call('GET', `/api/sessions/${mine.id}/waiting`); list = r.asks || []; replies = !!r.replies } catch (e) { gone = e.status === 404 }
     if (ses !== mine || n < b.got) return;
     if (!list && !gone) { if (n === b.asked) setTimeout(() => ses === mine && n === b.asked && online && lookBelow(), 5000); return }
-    b.got = n; b.known = !gone; b.list = list || [];
-    moves(drawBelow);
+    b.got = n; b.known = !gone; b.list = list || []; const anew = b.replies !== replies; b.replies = replies;
+    moves(() => { if (anew) drawRows(); drawBelow() });
   }, Math.max(0, b.last + 100 - performance.now()));
 }
 // A desktop that waits for a person is no question: that is for who sees the screen, so in the thread.
@@ -2134,7 +2146,7 @@ function keptLine(k) {
 // putAsk puts something at the end, but under what is being written, so that this stays in its place.
 function putAsk(d) {
   let at = ses.partial; if (!ses.text) return at.before(d);
-  while (at.nextElementSibling?.matches('.askq')) at = at.nextElementSibling;
+  while (at.nextElementSibling?.matches('.askq, .told')) at = at.nextElementSibling;
   at.after(d);
 }
 // leaves takes a card away. If its question has a place here, the line of that stays.
@@ -2147,7 +2159,7 @@ function leaves(x) {
 // while the coordinator writes its cards can move with each line, and the tray stands still. The tray
 // covers or uncovers what stands there, so that it opens or folds counts for both.
 const movedAt = {log: -1000, tray: -1000};
-const placesBelow = () => ['#log .askq .b', '#tray .b'].map(q => ses?.below.left ? ses.below.open + [...document.querySelectorAll(q)].map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '');
+const placesBelow = () => ['#log :is(.askq, .told) .b', '#tray .b'].map(q => { const l = [...document.querySelectorAll(q)]; return l.length ? ses?.below.open + l.map(b => { const r = b.getBoundingClientRect(); return Math.round(r.x) + ' ' + Math.round(r.y) }).join() : '' });
 function moves(f) { const was = placesBelow(); try { return f() } finally { const [log, tray] = placesBelow(), now = performance.now(); if (log !== was[0]) movedAt.log = now; if (tray !== was[1]) movedAt.tray = now } }
 // pressBelow sends an answer. What the server does with it shows: a no longer open question says so.
 async function pressBelow(x, ok, send, where) {
@@ -2196,7 +2208,7 @@ const inBox = (e, box) => { if (!e?.isConnected || !e.checkVisibility()) return 
 const seenBelow = () => [...ses.below.all.values()].filter(x => !x.over && !x.a.private && !x.a.desk && (inBox(x.card.lastChild, $('log')) || inBox(x.row, ses.below.tray))).map(x => x.a.session);
 const writes = () => { const e = document.activeElement; return !!e?.matches('textarea, input') && (!!e.value || Date.now() - did < QUIET) };
 // endWriting puts what the coordinator is writing back at the end, once that is a step.
-function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq');) e.after(ses.partial) }
+function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq, .told');) e.after(ses.partial) }
 // drawBelow gives each its card, at the end of the conversation at the moment that it comes, and
 // draws the tray and its bar. The page only goes along if somebody was at the end, does not type
 // and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
@@ -2205,8 +2217,8 @@ function drawBelow() {
   if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) k.card?.fill(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
   // The list can be older than the step that says that it ended.
   const now = new Map([...b.list, ...desksBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
-  const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b')].some(e => inBox(e, log)) && !b.open;
-  const top = e => e.getBoundingClientRect().top, seen = [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
+  const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b')].some(e => inBox(e, log)) && !b.open;
+  const top = e => e.getBoundingClientRect().top, seen = replyShows(log) ? ses.reply.d : [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
   for (const [key, a] of now) {
     let x = b.all.get(key);
     if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
@@ -2252,6 +2264,148 @@ function barBelow() {
   b.heard = el('div', {id: 'heard', role: 'status'}); b.tray = el('div', {id: 'tray', role: 'region', 'aria-label': 'Waits for you', hidden: true});
   b.bar = el('button', {class: 'now asks below', hidden: true, 'aria-controls': 'tray', 'aria-expanded': 'false', onclick: () => { if (!shutTray()) { b.open = true; moves(drawBelow) } }});
   return b;
+}
+// ---- A reply to a thread ----
+// A person can write to a thread from the conversation of its coordinator. The thread stays with who
+// leads it, and that hears at the end what was written. The box stands under the title of the thread,
+// one at a time, and its text is that of the message box of the thread itself: so it can only go there.
+// An older server would take the thread away from its coordinator, so then there is no icon.
+function canReply(id) {
+  const s = rowOf(id), boss = ses && rowOf(ses.id), way = s && coordinating() && wayTo(id);
+  return !!way?.length && !!ses.below.replies && !boss.archived && !secret(s) && !(s.own && !boss.own) && way.slice(0, -1).every(x => !rowOf(x).archived || atWork(rowOf(x)));
+}
+const drawRows = () => { for (const d of $('log').querySelectorAll('.by')) d.name() };
+// threadRow is the line of one thread: its title, the icon, and under that the box while it is open.
+function threadRow(id) {
+  const mine = ses, line = el('div', {class: 'tl curve'}), icon = el('button', {class: 'rep', 'aria-expanded': 'false', onclick: () => openReply(d)}, el('span', {class: 'ra', 'aria-hidden': 'true'})), d = el('div', {class: 'tlr'}, line); let drawn = '';
+  d.of = id; d.icon = icon;
+  d.fill = () => {
+    const s = rowOf(id), name = s ? calledHere(s) : 'A deleted thread', now = !!s + name, on = d.contains(document.activeElement) && document.activeElement;
+    if (now !== drawn) {
+      drawn = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), s ? el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name) : el('span', {}, name));
+    }
+    if (mine.reply?.row === d) mine.reply.fill();
+    if (mine.reply?.row === d || !canReply(id)) icon.remove(); else {
+      const half = !!load('draft/' + id, '').trim(), says = 'Reply to the thread ' + name + (half ? ', with a text that was not sent yet' : '');
+      icon.classList.toggle('half', half); if (icon.title !== says) { icon.title = says; icon.setAttribute('aria-label', says) }
+      if (!icon.isConnected || icon.parentNode !== d) line.after(icon);
+    }
+    if (on && !on.isConnected) line.querySelector('button')?.focus({preventScroll: true});
+  };
+  d.fill();
+  return d;
+}
+// replyNote is what is good to know before it goes, by how the thread is at this moment.
+function replyNote(s) {
+  const c = computer(s.computer);
+  if (!c.online) return `${c.name} is not reachable now.`; // then the server refuses it
+  if (s.archived) return 'It was put away. This message brings it back.';
+  if (s.limit) return `It waits for a limit${s.limit.goes && !s.limit.why ? ' until ' + dayTime(s.limit.goes) : ''}. This message makes it try again now.`;
+  if (s.state === 'asking') return 'It asks you something. It reads this once that is answered.';
+  if (s.parked) return 'It is paused for an update. It reads this after that.';
+  return s.state === 'running' ? 'It is at work. It reads this when its turn ends.' : '';
+}
+// choiceOf stands on what a session works with, as the choice under its own message box does.
+function choiceOf(s) {
+  const c = computer(s.computer);
+  return picker(mayGoOn(c, s), s, () => {}, (kind, model) => seatFor(c, s.apart ? '' : s.folder, s.place, kind, model), {held: true, fixed: s.role === 'coordinator' && STEADY});
+}
+// repliesTo sends something to a thread from here, with the account, the model and the effort that it has.
+async function repliesTo(mine, id, text, body) {
+  const s = rowOf(id); if (!s) throw new Error('Not sent. This thread is not there any more.');
+  const who = choiceOf(s); if (!who.now().model) throw new Error('Not sent. The model of this thread cannot be used now. Open the thread to choose another one.');
+  return givesTo(id, who, text, give => give({...body, via: mine.id}));
+}
+function replyBox(mine, id) {
+  const fine = matchMedia('(pointer:fine)').matches, key = 'draft/' + id, to = el('p', {class: 'to'}), says = el('p', {class: 'dim sm'}), out = el('p', {class: 'dim sm'}), wrong = el('p', {class: 'bad sm', role: 'alert', hidden: true});
+  const input = el('textarea', {rows: '2', enterkeyhint: fine ? 'send' : 'enter',
+    oninput: () => { if (input.value) { keep(key, input.value); keep('replies', [...new Set([...load('replies', []), id])]) } else localStorage.removeItem(key); grow(); seeReply() },
+    onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && fine) { e.preventDefault(); send() } }});
+  const go = el('button', {class: 'b main', type: 'button', onclick: () => send()}, 'Send to this thread'), shut = el('button', {class: 'b', type: 'button', onclick: () => shutReply()}, 'Close');
+  const d = el('div', {class: 'rbx', role: 'group', onkeydown: e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); shutReply() } }}, to, input, says, out, wrong, el('div', {class: 'ops'}, go, shut));
+  const x = {id, d, input, row: null, shown: false, busy: false};
+  // grow gives the text room, as long as Send stays in sight with it.
+  const grow = x.grow = () => { input.style.height = '64px'; const most = Math.min(180, $('log').clientHeight - d.offsetHeight + 64 - 12); input.style.height = Math.max(64, Math.min(input.scrollHeight + 2, most)) + 'px' };
+  const put = (e, text) => { if (e.textContent !== text) e.textContent = text; e.hidden = !text };
+  const fails = text => { put(wrong, text); go.textContent = text ? 'Send again' : 'Send to this thread' };
+  x.fill = () => {
+    const s = rowOf(id), name = s ? calledHere(s) : 'A deleted thread', up = s && wayTo(id)?.at(-2), of = up ? ' of ' + calledHere(rowOf(up)) : '';
+    if (to.textContent !== `To the thread ${name}${of}`) { to.replaceChildren('To the thread ', el('b', {}, name), of); input.setAttribute('aria-label', 'Message to the thread ' + name); d.setAttribute('aria-label', 'Reply to the thread ' + name) }
+    put(says, s ? replyNote(s) : ''); put(out, s && rowOf(mine.id)?.own && accountOf(s)?.kind !== 'own' ? `Goes to an outside model: ${modelName(s)}.` : ''); go.disabled = x.busy;
+  };
+  // open puts it under a line, with the text that is not sent yet.
+  x.open = row => { x.row = row; const text = load(key, ''); if (!x.busy && input.value !== text) { input.value = text; fails('') } row.append(d); x.fill(); grow() };
+  const send = async () => {
+    const said = input.value; if (x.busy) return; if (!said.trim()) return input.focus({preventScroll: true});
+    const at = document.activeElement; let sent = false, no = '';
+    x.busy = true; fails(''); x.fill();
+    try { sent = await repliesTo(mine, id, said, {text: said, files: []}) } catch (e) { no = e.message }
+    x.busy = false; const here = ses === mine && mine.reply === x;
+    if (!sent) {
+      fails(no); x.fill(); if (!here) return no && note(no);
+      if (at === go && document.activeElement === document.body) go.focus({preventScroll: true});
+      return seeReply();
+    }
+    // What was typed since then is another message, and stays.
+    if (load(key, '') === said) localStorage.removeItem(key);
+    if (ses?.id === id) ses.went?.(said);
+    if (ses !== mine) return;
+    mine.below.heard.textContent = 'Sent to the thread ' + (rowOf(id) ? calledHere(rowOf(id)) : '');
+    if (here && input.value === said) shutReply(true); else { x.fill(); drawRows() }
+  };
+  return x;
+}
+// openReply opens the box under this line, in the place of one that is open already. Files are not for
+// this box: if some wait in the thread, its own message box is the place.
+function openReply(row) {
+  const mine = ses, log = $('log'), id = row.of; if (!rowOf(id)) return;
+  if (bags.get(id)?.length) return go('s/' + id);
+  const top = row.getBoundingClientRect().top, was = mine.reply, x = mine.boxes.get(id) || replyBox(mine, id); mine.boxes.set(id, x);
+  moves(() => { was?.d.remove(); mine.reply = x; x.open(row); x.shown = true; drawRows(); log.scrollTop += row.getBoundingClientRect().top - top });
+  mine.hint(); x.input.focus({preventScroll: true}); x.input.setSelectionRange(x.input.value.length, x.input.value.length);
+  seeReply(); mine.reads();
+}
+// shutReply closes it. After sending the conversation goes to its end, as after each message.
+function shutReply(sent) {
+  const mine = ses, x = mine?.reply, log = $('log'); if (!x) return;
+  const inside = x.d.contains(document.activeElement);
+  moves(() => { mine.reply = null; x.d.remove(); drawRows(); if (sent) log.scrollTop = log.scrollHeight });
+  mine.hint(); if (inside || sent) (x.row.icon.isConnected ? x.row.icon : log).focus({preventScroll: true});
+  mine.reads();
+}
+// replyShows says whether the open box is in sight, and seeReply brings it there, with its Send.
+const replyShows = log => !!ses?.reply && inBox(ses.reply.d, log);
+function seeReply() {
+  const log = $('log'), d = ses?.reply?.d; if (!d?.isConnected) return;
+  const at = d.getBoundingClientRect(), r = log.getBoundingClientRect(), under = at.bottom - r.bottom + 6;
+  if (under > 0) log.scrollTop += Math.min(under, Math.max(0, at.top - r.top)); else if (at.top < r.top) log.scrollTop += at.top - r.top;
+}
+// toldMark takes in the two steps that the server keeps of a reply: that it went, with its beginning on
+// the way to a page, and how it ended. They can come twice, and the end before the first one.
+function toldMark(e) {
+  const {session, seq, how} = e.told || {}; if (!session) return null;
+  const key = ['told', session, seq].join('/'); let k = ses.marks.get(key); if (!k) ses.marks.set(key, k = {session, seq, told: e.told, how: ''});
+  if (how) { if (!(k.end > e.seq)) { k.end = e.seq; k.how = how } k.card?.fill(); return null }
+  k.told = e.told; k.at = e.at; k.text = e.text || ''; if (k.card) { k.card.fill(); return null }
+  return k.card = toldLine(k);
+}
+// toldLine is what stays of a reply: whose it is, how it began and when.
+const begins90 = text => { const all = [...text.replace(/\s+/g, ' ').trim()]; return all.length > 90 ? all.slice(0, 90).join('').replace(/\s\S*$/, '') + '…' : all.join('') };
+function toldLine(k) {
+  const mine = ses, line = threadRow(k.session), was = el('p', {class: 'was'}), ops = el('div', {class: 'ops', hidden: true}), wrong = el('p', {class: 'bad sm', role: 'alert', hidden: true}), w = {}, [feel, press] = presses(w, ops, wrong);
+  const d = el('div', {class: 'told by'}, el('div', {class: 'tls'}, line), was, ops, wrong);
+  ops.append(press('again', 'Send again', async () => {
+    if (performance.now() - movedAt.log < 500 || !await repliesTo(mine, k.session, k.text, {again: k.seq})) return false;
+    if (ses === mine) $('log').scrollTop = $('log').scrollHeight;
+  }));
+  d.fill = d.name = () => {
+    line.fill(); const s = rowOf(k.session), hid = wordless(k.told), text = hid ? '' : begins90(k.text || ''), before = s?.now?.since < k.at;
+    const waits = k.how === 'undone' ? 'The thread never got to this.' : k.how || !s || hid ? '' : s.state === 'asking' && before ? 'It reads this once its question is answered.' : s.state === 'running' && before && !begins(s) ? 'It reads this when its turn ends.' : '';
+    const says = [text ? `You wrote there: “${text}”` : 'You wrote there', seenAt({seen: k.at}), waits].filter(Boolean).join(' · '); if (was.textContent !== says) was.textContent = says;
+    ops.hidden = !(k.how === 'undone' && s?.undone?.some(u => u.seq === k.seq) && canReply(k.session)); if (ops.hidden) { w.busy = false; w.wrong = '' } feel();
+  };
+  d.fill();
+  return d;
 }
 // ---- Focus ----
 // Focus folds the work between what you say and the answer: the steps, and the
@@ -2309,7 +2463,7 @@ function foldSteps(log, past) {
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
     if (isStep(e)) folds.add(e);
-    else if (!e.matches('.a, .ask, .askq, .file, .given')) said = false;
+    else if (!e.matches('.a, .ask, .askq, .told, .file, .given')) said = false;
     else if (e.matches('.a')) { if (said && e.small) folds.add(e); said = true }
   }
   const [last, now] = lately(all);
@@ -2363,14 +2517,14 @@ function turnsOf() {
 }
 // aboutLine names the threads of one text. Of more than four it names three until somebody wants all.
 function aboutLine(text) {
-  const mine = ses, d = el('div', {class: 'tls by', role: 'group', 'aria-label': 'About'}); let drawn = '', ids = [];
+  const mine = ses, d = el('div', {class: 'tls by', role: 'group', 'aria-label': 'About'}), rows = new Map; let drawn = '', ids = [];
+  const more = el('div', {class: 'tl curve'}, el('button', {onclick: () => { mine.named.add(text.at); moves(d.name); d.children[3].querySelector('button')?.focus({preventScroll: true}) }}));
   d.name = () => {
-    const all = ids.map(id => { const s = rowOf(id); return [id, s ? calledHere(s) : 'A deleted thread', !!s] }), some = all.length > 4 && !mine.named.has(text.at) ? all.slice(0, 3) : all;
-    const now = JSON.stringify([some, all.length]); if (now === drawn) return;
-    const on = d.contains(document.activeElement) && document.activeElement.dataset.to; drawn = now;
-    d.replaceChildren(...some.map(([id, name, there]) => el('div', {class: 'tl curve'}, el('span', {class: 'chat', 'aria-hidden': 'true'}), there ? el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name) : el('span', {}, name))),
-      ...some.length < all.length ? [el('div', {class: 'tl curve'}, el('button', {onclick: () => { mine.named.add(text.at); moves(d.name); d.children[3].querySelector('button')?.focus({preventScroll: true}) }}, `and ${all.length - some.length} more`))] : []);
-    if (on) d.querySelector(`[data-to="${CSS.escape(on)}"]`)?.focus({preventScroll: true});
+    // The one with an open reply stays, whatever becomes of the rest.
+    const on = mine.reply?.row, all = ids.includes(on?.of) || !d.contains(on) ? ids : [...ids, on.of], some = all.length > 4 && !mine.named.has(text.at) ? all.filter((id, i) => i < 3 || on && rows.get(id) === on) : all;
+    for (const id of some) { if (!rows.has(id)) rows.set(id, threadRow(id)); rows.get(id).fill() }
+    const left = all.length - some.length, now = [...some, left].join(); if (now === drawn) return;
+    drawn = now; more.firstChild.textContent = `and ${left} more`; swap(d, [...some.map(id => rows.get(id)), left ? more : null]);
   };
   d.show = list => { ids = list; d.name() };
   return d;
@@ -2430,7 +2584,7 @@ function calmTurns(log, on) {
     if (list.some((d, i) => line.box.children[i] !== d)) line.box.replaceChildren(...list);
   }
   for (const [key, line] of ses.lines) if (!lines.has(line)) { for (const d of [...line.box.children]) goesHome(d, line); line.remove(); ses.lines.delete(key) }
-  for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d)) d.remove();
+  for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d) && !d.contains(ses.reply?.d)) d.remove();
   const texts = turns.flatMap(t => t.texts.filter(d => d.parentNode === log)), last = texts.pop();
   shorten(log, on ? texts : [], [...on ? [] : texts, ...last ? [last] : [], ...whole]);
   return on ? past : 0;
@@ -2467,6 +2621,7 @@ function moreOf(d) {
 // keepsSight keeps what is in sight at its place while f changes what is around it, or keeps the end in sight.
 function keepsSight(log, f, stick = atEnd(log)) {
   const at = e => e.getBoundingClientRect(), {top, bottom} = at(log), seen = [];
+  if (!stick && replyShows(log)) { const box = ses.reply.d, was = at(box).top; f(); log.scrollTop += at(box).top - was; return }
   if (!stick) for (const e of log.children) { if (!e.at || !e.checkVisibility()) continue; const r = at(e); if (r.top >= bottom) break; if (r.bottom > top) seen.push([e, r.top]) }
   f();
   const [e, was] = seen.find(([e]) => e.parentNode === log && e.checkVisibility()) || [];
@@ -2539,7 +2694,7 @@ setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { sh
 function setFocus(on) {
   keep('focus', on); ses.left.clear();
   // What you were reading stays where it was.
-  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run, .tls, .more, .turnline') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
+  const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = replyShows(log) ? ses.reply.d : [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run, .tls, .more, .turnline') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
   tidy();
   log.scrollTop = end || !seen ? log.scrollHeight : log.scrollTop + seen.getBoundingClientRect().top - from;
   ses.hint();
@@ -2550,7 +2705,8 @@ function answered(of, e) { if (!(of.answers.get(e.id)?.seq > e.seq)) of.answers.
 // one after it: ends of older turns come in when a person scrolls up. An update keeps
 // some open, until the end after that.
 function closeAsks(seq, stay = []) { if (seq >= ses.ended) ses.stay = new Set(stay); ses.ended = Math.max(ses.ended, seq); for (const [id, d] of ses.asks) if (d.seq < seq && !ses.answers.has(id) && !ses.stay.has(id)) { ses.answers.set(id, {ok: false, by: 'cancelled'}); d.close({ok: false, by: 'cancelled'}) } }
-const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+// Who has the box of a reply in sight is not at the end: nothing that comes in moves it.
+const atEnd = l => !replyShows(l) && l.scrollHeight - l.scrollTop - l.clientHeight < 80;
 // isHere says whether a step is of what is open: the session itself, or one
 // subagent. The server gives only those, but an older one and the live ones do
 // not. An open question of a subagent is with the session too, to be answered.
@@ -2560,7 +2716,7 @@ function add(events) {
   const log = $('log'), stick = atEnd(log); let marks = false;
   for (const e of events) {
     // The server can send this one before a step that is older, so it does not count as the last one.
-    if (e.kind === 'asked') { const d = stepAt(e); marks = true; if (d) putAsk(d); continue }
+    if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d); continue }
     if (e.seq <= ses.last) continue;
     ses.last = e.seq;
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
@@ -2632,15 +2788,15 @@ async function toWait() {
 }
 // openLog makes the place for the steps of a session, or of one subagent in it.
 function openLog(id, of = '') {
-  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atLast(); if (log.scrollTop < 400) older(); passes() }});
+  const log = el('div', {id: 'log', tabindex: '0', onscroll: () => { end = atLast() && !replyShows(log); if (log.scrollTop < 400) older(); passes() }});
   // Who reads the end keeps seeing it when the head or the keyboard takes room.
   // The event of a scroll can come after that room was taken: so it counts with the
   // height from before, and not at all until there is one. So does who leaves just then.
   let end = true, high = 0;
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
-  new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
+  new ResizeObserver(() => { const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); high = log.clientHeight; if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (typing) { ses.reply.grow(); seeReply() } else if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, boxes: new Map, reply: null, cards: [], below: {known: false, replies: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -2659,6 +2815,15 @@ async function firstSteps(mine) {
     }
     await new Promise(r => setTimeout(r, wait));
   }
+}
+// givesTo sends something to the model that is chosen for a session, once a person agrees with that.
+async function givesTo(id, who, text, how) {
+  const to = pick(who), now = rowOf(id) || {}, out = now.own && accountOf({...now, ...to})?.kind !== 'own', big = fit(now, to, text);
+  if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return false;
+  if (out && !confirm('This session was on a local model until now. May all of it go to an outside model?')) return false;
+  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to, share: out}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true}) }))
+    .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
+  return true;
 }
 async function openSession(id, back, from) {
   const log = openLog(id), mine = ses; mine.workers = workers(id);
@@ -2684,7 +2849,7 @@ async function openSession(id, back, from) {
     if (here.some(x => x[0] === now)) { clear(); files.empty() }
   };
   const hints = suggest(input, () => skillsIn(computer(row().computer), row().apart ? '' : row().folder), [['focus', () => focused() ? 'every step again' : 'steps in one line', focus]]);
-  mine.hint = () => { input.placeholder = focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
+  mine.hint = () => { input.placeholder = mine.reply ? 'Message to the coordinator' : focused() ? 'Message' : 'Message · /focus is off' }; mine.hint();
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
     const said = input.value;
@@ -2692,16 +2857,7 @@ async function openSession(id, back, from) {
     for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
     log.scrollTop = log.scrollHeight;
   }, button).then(() => mine.arrived());
-  // gives sends something to the model that is chosen, once a person agrees with that.
-  const gives = async (text, how) => {
-    const to = pick(who), now = row(), out = now.own && accountOf({...now, ...to})?.kind !== 'own', big = fit(now, to, text);
-    if (big?.stop && !confirm(big.text + '\n\nSend it anyway?')) return false;
-    if (out && !confirm('This session was on a local model until now. May all of it go to an outside model?')) return false;
-    await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to, share: out}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true}) }))
-      .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
-    keepPick(to); who.touched = false;
-    return true;
-  };
+  const gives = async (text, how) => { const to = who.now(); if (!await givesTo(id, who, text, how)) return false; keepPick(to); who.touched = false; return true };
   // The message can be far above what is on the page.
   const sentAs = async u => [...mine.said.values()].find(e => e.seq === u.seq) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
   mine.again = async u => { if (!await gives((await sentAs(u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
@@ -2817,7 +2973,7 @@ function drawHead() {
   ses.asks.forEach(d => d.until?.());
   if (ses.of) { drawHelper(); return fill() }
   const log = $('log'), stick = atEnd(log);
-  for (const d of log.querySelectorAll('.by')) d.name();
+  drawRows();
   drawUndone();
   showHeld(s);
   ses.workers(s);
@@ -4733,6 +4889,36 @@ function vaultPart() {
   return [...(v.runs || []).map(run), ...v.list.map(row), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Vaults for new keys'), dim('A key change puts the new key in one of these. ' + (v.list.length ? 'It begins at Key changes, above.' : 'Add one first.')), !v.has ? dim('This version of Workmate has no program that uses vaults.') : '', doing ? el('div', {class: 'spin sm', role: 'status'}, doing) : ''),
     v.has && vaultOpen !== 'new' ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: fold('new')}, 'Add a vault')) : '', v.has && vaultOpen === 'new' ? form() : '')];
 }
+// The setting which local models may work privately. A person changes it in the window of the
+// computer that has the model, and elsewhere only reads it.
+const TICKED = 'Local models that may work privately';
+let mayOpen = null; // the model that a person is asked about, with what the app says of it: {key, ...}
+const tickHead = (first, ...more) => el('div', {class: 'it'}, el('div', {}, el('b', {}, TICKED), ...[first, 'Nothing uses this yet: this version has no private threads.', ...more].filter(Boolean).map(t => el('div', {class: 'dim sm'}, t))));
+const UNSEEN = 'What Workmate cannot see: the program behind an address can pass on what it gets, also to a cloud. And another model can stand under the same name.';
+const tickOn = (on, here = 'this computer') => on ? `On another computer that you called your own: ${on}.` : `On ${here}.`;
+function tickPart() {
+  if (!app.ticks || !app.accounts.some(a => a.kind === 'own')) return [];
+  const show = key => { redraw(); [...$('main').querySelectorAll('[data-k]')].find(e => e.dataset.k === key)?.focus() }, sm = (t, dim) => t && el('div', {class: dim ? 'dim sm' : 'sm'}, t);
+  const row = x => {
+    const key = x.account + '/' + x.model, path = `/app/accounts/${x.account}/private`, ask = mayOpen?.key === key && !x.on ? mayOpen : null, spot = 'tick/' + key;
+    const send = body => e => attempt(async () => { try { await call('POST', path, {model: x.model, ...body}) } finally { mayOpen = null; await askApp(); show(spot) } }, e.currentTarget);
+    const look = e => attempt(async () => { mayOpen = {key, ...await call('GET', path + '?model=' + encodeURIComponent(x.model))}; show('tick-ask') }, e.currentTarget), shut = () => { mayOpen = null; show(spot) };
+    const why = {address: 'Its address changed', start: 'What starts it changed', device: 'Its address came to lead to another computer or network'}[x.why] || 'It changed';
+    return el('div', {class: 'it'}, el('div', {}, el('b', {}, x.model), sm(`${app.accounts.find(a => a.id === x.account)?.name} · ${x.url}`, true), x.on ? sm(tickOn(x.computer)) : x.why ? el('div', {class: 'bad sm'}, why + ' since you switched it on, so it is off again. Look at it first.') : sm('Off until you switch it on.'),
+      x.problem ? el('div', {class: 'bad sm'}, `It may not work privately now: ${x.problem}.`) : ''),
+      el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': spot, 'aria-label': x.model + ' may work privately', 'aria-pressed': String(x.on), onclick: x.on ? send({on: false}) : ask ? shut : look}, x.on ? 'On' : 'Off')),
+      ask ? el('div', {class: 'step', role: 'group', 'aria-label': `May ${x.model} work privately?`}, el('b', {tabindex: '-1', 'data-k': 'tick-ask', style: 'outline:none'}, ask.on ? 'This is another computer: ' + ask.on : ask.problem ? 'This model cannot be switched on' : 'This address is on this computer'),
+        el('p', {}, ask.url), ...ask.problem ? [el('p', {class: 'bad', role: 'alert'}, `It stays off: ${ask.problem}.`)] : [el('p', {}, ask.on ? 'All that a private thread says would go there. Go on only if that computer is your own. ' + (ask.url.startsWith('https:') ? 'Workmate checks its certificate at each connection.' : 'Workmate reaches it only over its own network, and never another computer that gets this name or address later.') : 'Workmate checks that again at each connection.'), el('p', {}, UNSEEN)],
+        el('div', {class: 'ops'}, ask.problem ? '' : el('button', {class: 'b main', onclick: send({on: true, mine: !!ask.on, seen: ask.seen})}, ask.on ? 'It is my own, switch on' : 'Switch on'), el('button', {class: 'b', onclick: shut}, ask.problem ? 'Close' : 'Cancel'))) : '');
+  };
+  return [tickHead('A model is off until you switch it on, and goes off again if its name, its address, its computer or what starts it changes.', UNSEEN, app.ticks.length ? '' : 'No model shows now. Start its server to see it here.'), ...app.ticks.map(row)];
+}
+// tickFar is the same on another device: only to read.
+const tickFar = c => {
+  const own = accounts(c).filter(a => a.kind === 'own'); if (!own.length) return [];
+  const row = (a, model) => { const x = a.private?.find(x => x.model === model); return el('div', {class: 'it'}, el('div', {}, el('b', {}, model), el('div', {class: 'dim sm'}, a.name), x ? el('div', {class: 'sm'}, tickOn(x.on, c.name)) : ''), el('b', {}, x ? 'On' : 'Off')) };
+  return [tickHead(`Only to read here. You change it in the Workmate window on ${c.name} itself.`, UNSEEN), ...own.flatMap(a => [...new Set([...a.models.map(realOf), ...(a.private || []).map(x => x.model)])].map(m => row(a, m)))];
+};
 // ---- Key changes ----
 // A key of a service gives way to a new one. A program on the computer with the vault does the
 // steps, and this page shows how far it is and passes on what a person says. What is here has
@@ -5499,6 +5685,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       deskSwitch(),
       throughSwitch(),
       adminCard(computer(me.id)),
+      ...tickPart(),
       ...vaultPart(),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       alone() ? el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Where your work is kept'), el('div', {class: 'dim sm'}, 'On this computer. There is no copy anywhere else.'), el('div', {class: 'dim sm path'}, app.data)), app.again ? el('button', {class: 'b', onclick: () => introduce({naming: true})}, 'Use my server instead') : '')
@@ -5513,7 +5700,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f), false, c)));
     if (c.online && c.admin) pg.append(el('h1', {}, 'Administrator rights on ' + c.name), adminCard(c));
-    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')));
+    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')), ...tickFar(c));
   }
   pg.append(...sharedFiles());
   for (const c of state.computers) pg.append(...leftOf(c), ...memoryOf(c));
@@ -6107,10 +6294,11 @@ const on = {
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
       else if (rowOf(id).role === 'coordinator') { // nor do the words of a question of a thread that is private now, or gone
-        const x = load('last/' + id, null), hide = x?.events.filter(e => e.kind === 'asked' && e.text && wordless(e.asked)) || [];
+        const x = load('last/' + id, null), hide = x?.events.filter(e => e.text && (e.kind === 'asked' && wordless(e.asked) || e.kind === 'told' && wordless(e.told))) || [];
         if (hide.length) { for (const e of hide) delete e.text; keep('last/' + id, x) }
       }
     keep('kept', ids.filter(known)); sweepWays();
+    const wrote = load('replies', []); if (wrote.length) keep('replies', wrote.filter(id => known(id) || void localStorage.removeItem('draft/' + id)));
     drawUpdate();
     if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); if (end && ses === mine) $('log').scrollTop = $('log').scrollHeight; lookBelow() }
   },
@@ -6240,7 +6428,7 @@ const began = did;
 const filled = new Set; // fields that somebody changed, besides the messages that this device keeps
 for (const k of ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(k, e => {
   did = Date.now();
-  if (k === 'input' && e.target.type !== 'file' && !e.target.closest?.(ses ? '.cmp, .who' : '.cmp')) filled.add(e.target);
+  if (k === 'input' && e.target.type !== 'file' && !e.target.closest?.(ses ? '.cmp, .who, .rbx' : '.cmp')) filled.add(e.target);
 }, {capture: true, passive: true});
 function renew(page) { if (PAGE && page && page !== PAGE) { newest = page; setTimeout(reload, 0) } }
 // kept says whether a message that is not sent yet is there after loading again.
@@ -6250,7 +6438,7 @@ function using() {
   for (const f of filled) if (!f.isConnected) filled.delete(f);
   const at = document.activeElement, field = at?.matches?.('input,textarea,select,[contenteditable]');
   return filled.size > 0 || !!field && !!(at.value || matchMedia('(pointer:coarse)').matches && !document.hidden) || [...bags.values()].some(l => l.mine || l.some(x => !x.id)) // one with an ID is at the server
-    || ![...document.querySelectorAll('.cmp textarea')].every(kept) || !!ses?.who?.touched;
+    || ![...document.querySelectorAll('.cmp textarea')].every(kept) || !!ses?.who?.touched || !!ses?.reply;
 }
 function calm() {
   return (document.hidden || Date.now() - did > QUIET) && !using() && calls === 0 && !document.querySelector('dialog[open], #log .ask, #log .askq:not(.over)') && !(ses && DESK.includes(deskOf(ses.id)?.state)) && $('pre').hidden && !String(getSelection());

@@ -45,7 +45,9 @@ var stay = map[string][]string{
 	"it is a hash of what was shown. If the old place was in that, the question comes again":              {"Kept.Hash"},
 	"the sign-in or the server of an account is in the folder: then it is not moved": {
 		"Account.ID", "Account.Name", "Account.Kind", "Account.Dir", "Account.URL", "Account.Key", "Account.Sees", "Account.Start", "Account.Args", "Account.Sum", "Outcome.Model", "Outcome.Way",
+		"PrivateModel.Account", "PrivateModel.Model", "PrivateModel.URL", "PrivateModel.Start", "PrivateModel.Args", "PrivateModel.Sum", "PrivateModel.Why",
 	},
+	"it is the ID of a network or of a device on it": {"PrivateModel.Network", "PrivateModel.Device"},
 	"narrowings go to the server first, under the old name": {
 		"Cut.By", "Cut.Folder", "Cut.Path", "Cut.Kind", "Cut.Account", "Cut.Model", "Cut.Repo", "Cut.Allow", "Cut.What", "Cut.To",
 	},

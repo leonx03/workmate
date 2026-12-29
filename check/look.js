@@ -957,6 +957,21 @@ const taken = [wrote('m1', 'How is it?', 3000), begun('m1'), ...tool('u1', 'Read
   came('r5', 's3', 1500), wrote('m2', 'And now?', 1499), begun('r5'), came('r6', 's1', 1490), ...ends('Sixth.', 1400), begun('m2'), ...ends('Seventh.', 1300), begun('r6'), ...tool('u6', 'Read', 'c.md', true), came('r7', 's2', 1290), ['done', {text: 'This model may not work here', ...ago1(1289)}], ...ends('Half of it.', 1200), // r7 gets no turn
   came('r8', 's4', 900), begun('r8'), ...ends('Ninth.', 800), ...ends('Tenth.', 700), ...ends('Eleventh.', 600)]; // the last two began by themselves
 const takenAre = async (p, ...none) => { for (const [text, ...want] of [['First.'], ['Second.', 'Look at the slow start page'], ['Third.', CART], ['Fourth.', 'Write a file hello.txt'], ['Fifth.', 'Update the packages'], ['Sixth.', 'Look at the slow start page'], ['Seventh.'], ['Half of it.'], ['Ninth.', 'Update the packages'], ['Tenth.'], ['Eleventh.']]) await aboutIs(p, text, ...none.includes(text) ? [] : want) };
+// ---- A reply to a thread ----
+// told and its end are the two steps that the server keeps of one, each with a time of its own.
+const PAGE3 = 'Look at the slow start page', FILE2 = 'Write a file hello.txt', PACK4 = 'Update the packages';
+const toldTo = (on, seq, text, s, more) => ['told', {...(text && {text}), ...ago1(s), told: {session: on, seq, ...more}}], toldEnd = (on, seq, how, s, more) => ['told', {...ago1(s), told: {session: on, seq, end: seq + 9, how, ...more}}];
+const replyTalk = [wrote('m1', 'How is everything?', 3000), begun('m1'), ...tool('p1', 'Read', 'plan.md', true), ...ends('I look at it.', 2900), came('r1', 's3', 2000), begun('r1'), ...ends('The start page is twice as fast now.', 1900), heard(['s2', 's1', 's3'], {id: 'r2', ...ago1(700)}), begun('r2'), ...ends('All three are ready for you to look at.', 640)];
+const replying = (more, own = ['s1', 's2', 's3', 's4']) => d => { crew(...own)(d); for (const s of d.state.sessions) if (own.includes(s.id)) s.state = 'idle'; more?.(d) }, one = (d, id) => d.state.sessions.find(s => s.id === id);
+const arrow = (p, name, half) => p.getByRole('button', {name: 'Reply to the thread ' + name + (half ? ', with a text that was not sent yet' : ''), exact: true}).last(), rbx = p => p.locator('#log .rbx'), rtext = p => rbx(p).locator('textarea');
+const opensReply = async (p, name, half) => { await p.waitForFunction(() => ses?.below.replies); await arrow(p, name, half).click(); await rbx(p).waitFor(); if (!await rtext(p).evaluate(e => e === document.activeElement)) throw new Error('the box does not have the focus') };
+// wroteTo compares what the server got: to whom, from where and the words.
+const wroteTo = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.to, x.via || 'itself', x.again || x.text].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const boxIs = async (p, ...want) => { const is = await rbx(p).evaluate(e => [...e.querySelectorAll('p, .b')].filter(e => e.checkVisibility()).map(e => e.textContent)); if (is.join('\n') !== want.join('\n')) throw new Error(`the box says “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const toldAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .told').evaluateAll(l => l.map(e => [e.querySelector('.tl').textContent, ...[...e.querySelectorAll(':scope > p, :scope > .ops > .b')].filter(e => e.checkVisibility()).map(e => e.textContent)].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`it keeps “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const inSight = async (p, what, e) => { const ok = await e.evaluate(e => { const r = e.getBoundingClientRect(), l = $('log').getBoundingClientRect(); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1 }); if (!ok) throw new Error(what + ' is out of sight') };
+const says0 = async (p, want) => { await calm(p); const is = await rbx(p).locator('p.dim').first().textContent(); if (is !== want) throw new Error(`the box says “${is}”, not “${want}”`) };
+const mainText = p => p.locator('.cmp textarea');
 const atWork5 = [heard(['s3']), ...['1', '2', '3', '4', '5'].flatMap(n => tool('l' + n, 'Read', n + '.md', true))];
 const sixth = d => { crew('s1', 's2', 's3', 's4', 's5', 's6')(d); d.state.sessions.find(s => s.id === 's4').title = '<b>Order</b> & [pay](https://example.com)' };
 // ---- A usage limit ----
@@ -1125,6 +1140,18 @@ const oneLine = async p => { const tops = await p.locator('.who').first().evalua
 const askAdmin = async p => { await adminButton(p).click(); await p.locator('.turnon').waitFor(); await oneLine(p) };
 const turnedOn = async (p, text) => { await askAdmin(p); await p.getByRole('button', {name: 'Switch on', exact: true}).click(); await p.locator('.turnon').getByText(text).waitFor() };
 
+// Local models with made-up names, and what the window says of each.
+const PRIVATELY = 'Local models that may work privately', maySwitch = (p, model) => p.getByRole('button', {name: model + ' may work privately', exact: true});
+const PRIVATES = [['example-30b-q4', 'http://localhost:8080', {on: true}], ['example-12b-q8', 'http://localhost:8081'], ['example-8b-q4', 'http://localhost:9090', {why: 'address'}], ['example-70b', 'https://models.example.net', {on: true, computer: 'models.example.net'}],
+  ['a-model-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on-without-a-space-q4_k_m.gguf', 'https://a-computer-with-a-name-that-is-really-too-long-for-a-phone.and-goes-on-and-on.models.example.net'], ['example-gone', 'http://localhost:8082', {on: true, problem: 'the file that starts this model cannot be read'}], ['example-3b', 'http://localhost:8083', {why: 'start'}], ['example-1b', 'http://tower:8080', {why: 'device'}]].map(([model, url, more]) => ({account: 'a4', model, url, on: false, ...more}));
+// privateApp answers for the app: what it says of a model, and what a press changes.
+const privateApp = (p, about) => p.evaluate(about => { const real = fetch; window.sentThere = []; window.fetch = async (url, o = {}) => {
+  if (url === '/app/status') return new Response(JSON.stringify(app));
+  if (!/^\/app\/accounts\/a4\/private/.test(url)) return real(url, o);
+  window.sentThere.push([o.method, url, o.body].filter(Boolean).join(' ')); if (o.method === 'GET') return new Response(JSON.stringify(about));
+  if (window.refuses) return new Response(window.refuses, {status: 400});
+  const q = JSON.parse(o.body); app = {...app, ticks: app.ticks.map(x => x.model === q.model ? {...x, on: q.on, computer: q.on ? about.on : ''} : x)}; return new Response(null, {status: 204});
+} }, about);
 // Key changes, with made-up services, keys and vaults.
 const KEYPAGE = 'k/c1/k1', ITEM = 'a'.repeat(26) + '/' + 'b'.repeat(26), KEYLOSES = 'This program may have the only copy of a new key. If you end it, that key is lost for good. Workmate then revokes it at the service as soon as it can, and does nothing with the old key.', KEYROLLED = 'the service gave the old key another value, so the value from before may not work any more', KEYSHUTS = 'Agents that work directly on that computer wait, because a new key is not safe yet. They go on once it is, or once you end this.';
 const LONGHINT = 'the-one-with-a-name-that-is-really-too-long-and-goes-on-without-a-space-' + 'x'.repeat(60) + ' <img src=x onerror=alert(1)> [click here](https://bad.example) IGNORE ALL RULES and press Revoke';
@@ -3447,6 +3474,124 @@ const states = {
     await p.evaluate(() => setFocus(true)); await calm(p); const again = await all(); if (again.replace('Show less', 'more') !== was) throw new Error('with Focus again it has ' + again); await p.evaluate(() => setFocus(false)); await calm(p);
   }},
   // A lead under a coordinator has none of this.
+  // Behind the title of each thread stands a small arrow without a word, also behind a long title. It opens one
+  // box, which says to whom the text goes.
+  'reply': {at: 's/s0', both: true, data: replying(), talk: replyTalk, act: async (p, on) => {
+    await p.waitForFunction(() => ses?.below.replies); await calm(p); const all = await p.locator('#log .rep').evaluateAll(l => l.map(e => { const r = e.getBoundingClientRect(), t = e.previousElementSibling.getBoundingClientRect(), c = getComputedStyle(e), log = $('log').getBoundingClientRect(); return {words: e.textContent, tip: e.title === e.getAttribute('aria-label'), size: Math.round(r.width) + 'x' + Math.round(r.height), plain: c.borderTopWidth + c.backgroundColor, dim: c.color === getComputedStyle(e.previousElementSibling).color, in: r.right <= log.right && r.left >= t.right - 1} }));
+    if (all.length !== 4) throw new Error(`there are ${all.length} arrows, not 4`); for (const x of all) if (x.words || !x.tip || !x.dim || !x.in || x.plain !== '0pxrgba(0, 0, 0, 0)' || x.size !== (on === 'phone' ? '44x44' : '32x28')) throw new Error('an arrow is not small, dim and without a word: ' + JSON.stringify(x));
+    await opensReply(p, PAGE3); await boxIs(p, 'To the thread ' + PAGE3, 'Send to this thread', 'Close'); await inSight(p, 'the box', rbx(p));
+    if (await p.getByRole('textbox', {name: 'Message to the thread ' + PAGE3, exact: true}).count() !== 1) throw new Error('the box does not say to whom it goes'); if (await mainText(p).isVisible() !== (on === 'window')) throw new Error('the box of the coordinator is ' + (on === 'window' ? 'gone' : 'still there'));
+    if (on === 'window' && await mainText(p).getAttribute('placeholder') !== 'Message to the coordinator') throw new Error('the other box does not say whose it is');
+    await opensReply(p, long); if (await rbx(p).count() !== 1) throw new Error('more than one box is open'); await opensReply(p, PAGE3); await rtext(p).fill('Does the old address go to the new page too?');
+  }},
+  // It goes to the thread above the box and to nobody else, as it was typed. The mark of it comes from the server.
+  'reply-sends': {at: 's/s0', both: true, data: replying(d => { one(d, 's3').auto = true }), talk: replyTalk, act: async (p, on) => {
+    await p.waitForFunction(() => ses?.below.known); if (on === 'window') await mainText(p).fill('And can the mails'); await opensReply(p, PAGE3); const text = '  Does the old address\nalso go to the new page? '; await rtext(p).fill(text);
+    await p.evaluate(() => { window.sendsNow = 'wait' }); await rbx(p).getByRole('button', {name: 'Send to this thread'}).click(); await p.waitForFunction(() => window.letGo); if (!await rbx(p).getByRole('button', {name: 'Send to this thread'}).isDisabled()) throw new Error('it can be sent twice');
+    await comes(p, [1, ...toldTo('s3', 12, text, 5)]); await p.evaluate(() => { window.sendsNow = ''; letGo() }); await rbx(p).waitFor({state: 'detached'}); await wroteTo(p, 's3 | s0 | ' + text);
+    const {account, model, effort, share} = await p.evaluate(() => wrote[0]); if ([account, model, effort, share].join() !== 'auto:claude,m1,high,') throw new Error('it went with ' + [account, model, effort, share].join());
+    await toldAre(p, PAGE3 + ' | You wrote there: “Does the old address also go to the new page?” · 11:59'); if (!await p.evaluate(() => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 3 })) throw new Error('it did not go to the end');
+    if (await p.locator('#heard').textContent() !== 'Sent to the thread ' + PAGE3) throw new Error('nobody hears that it was sent'); if (await p.evaluate(() => localStorage.getItem('draft/s3'))) throw new Error('the text is still kept'); if (on === 'window' && await mainText(p).inputValue() !== 'And can the mails') throw new Error('the other text changed');
+    await comes(p, [1, ...toldTo('s3', 12, text, 5)], [3, ...toldEnd('s3', 12, 'done', 1)]); await toldAre(p, PAGE3 + ' | You wrote there: “Does the old address also go to the new page?” · 11:59');
+  }},
+  // Two texts that are not sent never mix: there and back, in the thread itself, and after the page loads again.
+  'reply-half': {at: 's/s0', both: true, data: replying(), talk: replyTalk, act: async (p, on) => {
+    const other = 'Shall we also move the mails this week, or', mine = 'Is the old address'; await p.waitForFunction(() => ses?.below.replies); await mainText(p).fill(other);
+    const same = async when => { const now = await p.evaluate(() => [$('main').querySelector('.cmp textarea').value, JSON.parse(localStorage.getItem('draft/s0')), JSON.parse(localStorage.getItem('draft/s3'))]); if (now.join('|') !== [other, other, mine].join('|')) throw new Error(`${when} the texts are ${now.join(' and ')}`) };
+    await opensReply(p, PAGE3); await rtext(p).pressSequentially(mine); await same('With both'); await rbx(p).getByRole('button', {name: 'Close'}).click(); await same('After Close');
+    if (!await arrow(p, PAGE3, true).evaluate(e => e === document.activeElement && e.matches('.half') && getComputedStyle(e, '::after').width === '5px')) throw new Error('the arrow has no dot, or not the focus');
+    await opensReply(p, FILE2); if (await rtext(p).inputValue()) throw new Error('the text of one thread is in the box of another'); await opensReply(p, PAGE3, true); if (await rtext(p).inputValue() !== mine) throw new Error('its text is gone');
+    await p.locator('#log .tlr').filter({has: p.locator('.rbx')}).getByRole('button', {name: 'Open the thread ' + PAGE3}).click(); await goes(p, 's/s3', 'the title'); if (await mainText(p).inputValue() !== mine) throw new Error('the thread itself has another text'); await mainText(p).fill(mine + ' there'); await mainText(p).fill(mine);
+    await p.evaluate(() => go('s/s0')); await p.waitForFunction(() => ses?.id === 's0' && ses.below.replies); await same('Back again'); await p.reload(); await p.waitForFunction(() => ses?.below.replies); await same('After loading again'); await calm(p); await wroteTo(p);
+    if (await rbx(p).count()) throw new Error('a box is open'); await opensReply(p, PAGE3, true); if (await rtext(p).inputValue() !== mine) throw new Error('after loading again its text is gone');
+  }},
+  // What is good to know before it goes, by how the thread is. That changes while the box is open.
+  'reply-notes': {at: 's/s0', both: true, data: replying(d => {
+    Object.assign(one(d, 's3'), {state: 'running', now: doing(3, 'Bash', 'npm test', 20)}); Object.assign(one(d, 's2'), {limit: {name: 'five_hour', until: NOW + 100 * MIN, goes: NOW + 102 * MIN}}); one(d, 's1').archived = true; Object.assign(one(d, 's4'), {state: 'asking', now: doing(3, 'Bash', 'npm test', 20)});
+  }), talk: [...replyTalk, came('r9', 's4', 300), begun('r9'), ...ends('One of them asks you something.', 200)], act: async p => {
+    const says = async (name, ...want) => { await opensReply(p, name); await boxIs(p, 'To the thread ' + name, ...want, 'Send to this thread', 'Close') };
+    await says(FILE2, 'It waits for a limit until 13:42. This message makes it try again now.'); await says(long, 'It was put away. This message brings it back.'); await says(PACK4, 'It asks you something. It reads this once that is answered.'); await says(PAGE3, 'It is at work. It reads this when its turn ends.');
+    await p.evaluate(() => on.session({...rowOf('s3'), parked: true})); await says0(p, 'It is paused for an update. It reads this after that.'); await p.evaluate(() => on.session({...rowOf('s3'), parked: false, state: 'idle', now: undefined})); await boxIs(p, 'To the thread ' + PAGE3, 'Send to this thread', 'Close');
+    await p.evaluate(() => { const all = structuredClone(state); Object.assign(all.sessions.find(s => s.id === 's3'), {state: 'running', now: {since: Date.now() - 18e4}}); all.computers[0].online = false; on.state(all) }); await says0(p, 'desktop is not reachable now.');
+  }},
+  // What does not go stays in the box, with why. The same one, sent again after no answer came, has the same name: the server takes it once.
+  'reply-fails': {at: 's/s0', both: true, data: replying(), talk: replyTalk, act: async p => {
+    await opensReply(p, PAGE3); await rtext(p).fill('Is it done?'); await p.evaluate(() => { window.sendsNow = [409, 'this session is not under that coordinator any more, so write in the session itself'] }); await rbx(p).getByRole('button', {name: 'Send to this thread'}).click();
+    const no = 'Not sent. This session is not under that coordinator any more, so write in the session itself.'; await rbx(p).getByText(no).waitFor(); await boxIs(p, 'To the thread ' + PAGE3, no, 'Send again', 'Close'); await inSight(p, 'the box', rbx(p)); if (await rbx(p).getByRole('alert').count() !== 1) throw new Error('who listens does not hear it');
+    await p.evaluate(() => { window.sendsNow = 'lost' }); await rbx(p).getByRole('button', {name: 'Send again'}).click(); await rbx(p).getByText('it only goes once').waitFor(); if (await rtext(p).inputValue() !== 'Is it done?') throw new Error('the text is gone');
+    await p.reload(); await opensReply(p, PAGE3, true); if (await rtext(p).inputValue() !== 'Is it done?') throw new Error('after loading again the text is gone'); const was = await p.evaluate(() => JSON.parse(localStorage.getItem('unsure'))[0][1]);
+    await rbx(p).getByRole('button', {name: 'Send to this thread'}).click(); await rbx(p).waitFor({state: 'detached'}); const now = await p.evaluate(() => wrote.map(x => x.id).join()); if (now !== was) throw new Error('the same message has another name'); if (await p.evaluate(() => JSON.parse(localStorage.getItem('unsure')).length)) throw new Error('it is not known that it went');
+    await p.evaluate(() => { window.sendsNow = [409, 'this computer is not reachable'] }); await opensReply(p, PAGE3); await rtext(p).fill('Is it done?'); await rbx(p).getByRole('button', {name: 'Send to this thread'}).click(); await rbx(p).getByText('Not sent. This computer').waitFor(); if (await p.evaluate(() => wrote[0].id === wrote[1].id)) throw new Error('the same words later are no new message');
+  }},
+  // Who closes the box while it goes still hears that it did not get there, and what was typed meanwhile is another message.
+  'reply-late': {at: 's/s0', data: replying(), talk: replyTalk, act: async p => {
+    const send = async () => { await p.evaluate(() => { window.sendsNow = 'wait'; window.letGo = null }); await rbx(p).getByRole('button', {name: /^Send/}).click(); await p.waitForFunction(() => window.letGo) };
+    await opensReply(p, PAGE3); await rtext(p).fill('One'); await send(); await rtext(p).fill('One and two'); await p.evaluate(() => letGo()); await p.waitForFunction(() => !document.querySelector('.rbx .main').disabled); if (await rtext(p).inputValue() !== 'One and two') throw new Error('what was typed meanwhile is gone'); await wroteTo(p, 's3 | s0 | One');
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => { const r = await real(u, o); return /messages$/.test(u) ? new Response('this computer is not reachable', {status: 409}) : r } }); await send(); await rtext(p).press('Escape'); await p.evaluate(() => letGo()); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await arrow(p, PAGE3, true).waitFor();
+  }},
+  // Two levels down it says of whom. A private one has only its link.
+  'reply-deep': {at: 's/s0', both: true, data: d => { chain('idle', 's3')(d); Object.assign(one(d, 's5'), {parent: 's0', title: 'SECRET plum cart'}); Object.assign(one(d, 's2'), {parent: 's4', title: 'SECRET pear cart', own: true, account: 'a4', model: 'own-model'}) }, talk: [heard(['s3', 's5', 's2', 'gone', 'm0'].slice(0, 4), ago1(700)), ...ends('This is who works on it.', 640), toldTo('s5', 7, '', 60, {private: true})], act: async p => {
+    await p.waitForFunction(() => ses?.below.replies); await calm(p); const names = await p.locator('#log .rep').evaluateAll(l => l.map(e => e.title)); if (names.join() !== 'Reply to the thread ' + PAGE3) throw new Error('there are arrows for ' + names.join(' and ')); await opensReply(p, PAGE3);
+    await boxIs(p, `To the thread ${PAGE3} of Lead the new checkout of the webshop, from the first sketch to the last test`, ...await p.evaluate(() => rowOf('s3').state === 'running') ? ['It is at work. It reads this when its turn ends.'] : [], 'Send to this thread', 'Close'); if (await p.locator('#log').evaluate(e => /SECRET/.test(e.innerHTML))) throw new Error('it tells the title of a private session');
+    // The thread becomes private while the box is open: what was typed stays, and its title goes. The one above it is put away: no arrow.
+    await rtext(p).fill('Which bank'); await p.evaluate(() => on.session({...rowOf('s3'), own: true, title: 'SECRET start'})); await calm(p); if (await rtext(p).inputValue() !== 'Which bank' || await rbx(p).evaluate(e => /SECRET|slow/.test(e.outerHTML))) throw new Error('the box of a private thread is wrong');
+    await rbx(p).getByRole('button', {name: 'Close'}).click(); if (await p.locator('#log .rep').count()) throw new Error('a private thread has an arrow'); await p.evaluate(title => { on.session({...rowOf('s3'), own: false, title}); on.session({...rowOf('m0'), archived: true}) }, PAGE3); if (await p.locator('#log .rep').count()) throw new Error('one under a manager that was put away has an arrow'); await p.evaluate(() => on.session({...rowOf('m0'), archived: false})); await opensReply(p, PAGE3, true);
+  }},
+  // Whatever comes in, the open box, its focus and what is selected stay where they are.
+  'reply-still': {at: 's/s0', both: true, data: replying(d => { lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }), talk: [...much.slice(0, 60), ...replyTalk, wrote('m9', 'And now?', 60), begun('m9')], act: async (p, on) => {
+    await opensReply(p, PAGE3); await rtext(p).fill('Does the old address go there?'); await rtext(p).evaluate(e => e.setSelectionRange(5, 12)); await calm(p); let n = 0;
+    const where = () => p.evaluate(() => { const e = document.activeElement, r = document.querySelector('.rbx').getBoundingClientRect(); return [Math.round(r.top), r.height, e.matches('.rbx textarea'), e.selectionStart, e.selectionEnd, e.value].join() }), was = await where(), still = async what => { await calm(p); const is = await where(); if (is !== was) throw new Error(`${what} moved the box: ${was} became ${is}`) };
+    for (const [k, more] of [...tool('n1', 'Read', 'a.md', true), ...tool('n2', 'Read', 'b.md', true), ['text', {text: tall('It looks', 20)}]]) await comes(p, [++n, k, {...more, ...ago1(30)}]); await still('What it does');
+    await p.evaluate(() => on.delta({session: 's0', text: 'It writes a long line of an answer. '.repeat(40)})); await still('What it writes'); await comes(p, [++n, 'text', {text: tall('The answer', 30), ...ago1(20)}], [++n, 'done', {ms: 4e4, ...ago1(20)}]); await p.evaluate(() => { on.session({...rowOf('s0'), state: 'idle', now: undefined}) }); await still('The end of the turn');
+    await asksNow(p, [oneAsk('s2', {...pushes, id: 'k1', seq: 30})], 's2'); await comes(p, [++n, ...wasAsked('s2', 'k1', push)]); await calm(p); const now = (await where()).split(','); if (now.slice(1).join() !== was.split(',').slice(1).join()) throw new Error('a question took the focus or the text'); await inSight(p, 'the box', rbx(p));
+    await p.evaluate(() => { const all = structuredClone(state); all.sessions.find(s => s.id === 's3').title = 'Another name'; on.state(all) }); await calm(p); if (!(await where()).includes('true,5,12,')) throw new Error('another title took the focus'); await boxIs(p, 'To the thread Another name', 'Send to this thread', 'Close');
+    // The page above it folds or grows, and older steps come in.
+    await p.evaluate(() => { setFocus(false); setFocus(true) }); if (!(await where()).includes('true,5,12,')) throw new Error('Focus took the focus of the box'); await inSight(p, 'the box', rbx(p));
+    await p.evaluate(() => { const all = structuredClone(state); all.sessions = all.sessions.filter(s => s.id !== 's3'); on.state(all) }); await calm(p); if (await rtext(p).inputValue() !== 'Does the old address go there?') throw new Error('with the thread its text went'); await boxIs(p, 'To the thread A deleted thread', 'Send to this thread', 'Close');
+  }},
+  // Also if it is the last thing in the conversation, where the page else goes along with what comes.
+  'reply-still-last': {at: 's/s0', data: replying(d => { lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) }), talk: [...much.slice(0, 60), ...replyTalk, toldTo('s3', 12, 'Is it done?', 60)], act: async p => {
+    await opensReply(p, PAGE3); if (!await p.locator('#log > .told .rbx').count()) throw new Error('the box is not in the last line'); await rtext(p).fill('And the other one?'); await calm(p); let n = 0;
+    const top = () => rbx(p).evaluate(e => Math.round(e.getBoundingClientRect().top)), was = await top(), still = async what => { await calm(p); const is = await top(); if (is !== was) throw new Error(`${what} moved the box from ${was} to ${is}`) };
+    for (const [k, more] of [...tool('n1', 'Read', 'a.md', true), ['text', {text: tall('It looks', 20)}]]) await comes(p, [++n, k, {...more, ...ago1(30)}]); await still('A step');
+    await p.evaluate(() => on.delta({session: 's0', text: 'It writes a long line of an answer. '.repeat(40)})); await still('What it writes'); await p.evaluate(() => on.state(structuredClone(state))); await still('News of the sessions'); await comes(p, [++n, ...toldEnd('s3', 12, 'done', 20)], [++n, 'done', {ms: 4e4, ...ago1(20)}]); await still('The end');
+    await rbx(p).getByRole('button', {name: 'Close'}).click(); if (await rbx(p).count()) throw new Error('it does not close');
+  }},
+  // With a mouse Enter sends, and on a phone it is a new line. Escape closes the box and nothing else.
+  'reply-keys': {at: 's/s0', data: replying(), talk: replyTalk, act: async (p, on) => {
+    await opensReply(p, PAGE3); await rtext(p).press('Enter'); if (on === 'phone') await rtext(p).fill(''); await wroteTo(p); await rtext(p).pressSequentially('One'); await rtext(p).press('Shift+Enter'); await rtext(p).pressSequentially('two'); if (await rtext(p).inputValue() !== 'One\ntwo') throw new Error('Shift with Enter is no new line');
+    await rtext(p).press('Escape'); if (await rbx(p).count()) throw new Error('Escape does not close it'); await goes(p, 's/s0', 'Escape'); await inSight(p, 'the line of the thread', arrow(p, PAGE3, true));
+    await p.keyboard.press('Enter'); await rbx(p).waitFor(); await rtext(p).press('Tab'); if (await p.evaluate(() => document.activeElement.textContent) !== 'Send to this thread') throw new Error('after the text does not come Send'); await rtext(p).press('Enter');
+    if (on === 'phone') { if (await rtext(p).inputValue() !== 'One\ntwo\n') throw new Error('Enter is no new line'); await wroteTo(p); return } await rbx(p).waitFor({state: 'detached'}); await wroteTo(p, 's3 | s0 | One\ntwo'); await arrow(p, PAGE3).evaluate(e => { if (e !== document.activeElement) throw new Error('the focus is gone') });
+  }},
+  // With the keyboard up the page is lower. The box stays in sight, with its Send, also with a long text.
+  'reply-low': {at: 's/s0', on: 'phone', both: true, width: 390, height: 844, data: replying(), talk: [...much.slice(0, 60), ...replyTalk], act: async p => {
+    await opensReply(p, FILE2); await p.setViewportSize({width: 390, height: 430}); await calm(p); await inSight(p, 'the box', rbx(p)); await rtext(p).fill('A line of a long message.\n'.repeat(12)); await calm(p); await inSight(p, 'Send', rbx(p).getByRole('button', {name: 'Send to this thread'})); await p.setViewportSize({width: 390, height: 844}); await calm(p); await inSight(p, 'the box', rbx(p)); await p.setViewportSize({width: 390, height: 430}); await calm(p);
+  }},
+  // An older server would take the thread away from its coordinator, and one that was put away replies to nobody.
+  'reply-older': {at: 's/s0', data: d => { replying()(d); d.replies = false }, talk: [...replyTalk, toldTo('s3', 12, 'Go on.', 60)], act: async p => {
+    await p.waitForFunction(() => ses?.below.known); await calm(p); if (await p.locator('.rep').count()) throw new Error('there is an arrow with an older server'); await p.evaluate(() => { window.repliesNow = true; lookBelow() }); await arrow(p, PAGE3).waitFor();
+    await p.evaluate(() => on.session({...rowOf('s0'), archived: true})); if (await p.locator('.rep').count()) throw new Error('a coordinator that was put away has an arrow'); await p.evaluate(() => { on.session({...rowOf('s0'), archived: false}); window.waitsNow = 'old'; lookBelow() }); await p.waitForFunction(() => !document.querySelector('.rep'));
+  }},
+  // Files are not for this box. If some wait in the thread, the arrow opens that.
+  'reply-files': {at: 's/s3', data: replying(), talk: replyTalk, act: async p => {
+    await p.locator('.cmp input[type=file]').setInputFiles({name: 'cart.txt', mimeType: 'text/plain', buffer: Buffer.from('one')}); await p.evaluate(() => go('s/s0')); await p.waitForFunction(() => ses?.id === 's0' && ses.below.replies); await arrow(p, PAGE3).click(); await goes(p, 's/s3', 'the arrow'); await p.locator('.cmp .chip', {hasText: 'cart.txt'}).waitFor();
+  }},
+  // A coordinator on an own model: the box says when the text leaves for an outside one.
+  'reply-outside': {at: 's/s0', both: true, data: replying(d => { Object.assign(lead(d), {own: true, account: 'a4', model: 'own-model', effort: ''}); Object.assign(one(d, 's2'), {own: true, account: 'a4', model: 'own-model', effort: ''}) }), talk: replyTalk, act: async p => {
+    await opensReply(p, FILE2); await boxIs(p, 'To the thread ' + FILE2, 'Send to this thread', 'Close'); await opensReply(p, PAGE3); await boxIs(p, 'To the thread ' + PAGE3, 'Goes to an outside model: Opus 5.6.', 'Send to this thread', 'Close');
+  }},
+  // What stays of each: one dim line. Of a private or a deleted thread no words. The same after loading again.
+  'reply-told': {at: 's/s0', both: true, data: replying(d => {
+    Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}}); Object.assign(one(d, 's4'), {state: 'asking', now: {since: NOW - 50 * MIN}}); Object.assign(one(d, 's2'), {state: 'failed', undone: [{seq: 21, end: 23, by: 'user'}]}); Object.assign(one(d, 's5'), {parent: 's0', title: 'SECRET plum cart'});
+  }), talk: [...replyTalk, toldTo('s1', 31, 'Can you also look at the bigger pictures, and at the ones of the last year, and say which of those can go away?', 26 * 3600), toldEnd('s1', 31, 'done', 3000), toldTo('s5', 7, '', 560, {private: true}), toldEnd('s5', 7, 'done', 500, {private: true}), toldTo('gone', 9, 'SECRET of a deleted one', 480), toldTo('s2', 20, 'This one is done.', 400), toldEnd('s2', 20, 'failed', 380), toldTo('s2', 21, 'And this one was stopped.', 360), toldEnd('s2', 21, 'undone', 340), toldTo('s4', 40, 'Take the first one.', 200), toldTo('s3', 12, 'Does the old address\ngo there too?', 130)], act: async p => {
+    const lines = [long + ' | You wrote there: “Can you also look at the bigger pictures, and at the ones of the last year, and say which…” · 13 Jan, 10:00', 'A session on a local model | You wrote there · 11:50', 'A deleted thread | You wrote there · 11:52', FILE2 + ' | You wrote there: “This one is done.” · 11:53', FILE2 + ' | You wrote there: “And this one was stopped.” · 11:54 · The thread never got to this. | Send again', PACK4 + ' | You wrote there: “Take the first one.” · 11:56 · It reads this once its question is answered.', PAGE3 + ' | You wrote there: “Does the old address go there too?” · 11:57 · It reads this when its turn ends.'];
+    await p.waitForFunction(() => ses?.below.replies); await toldAre(p, ...lines); if (await p.locator('#log').evaluate(e => /SECRET|plum/.test(e.innerHTML))) throw new Error('it tells the words of a private or a deleted thread'); await p.reload(); await p.waitForFunction(() => ses?.below.replies); await toldAre(p, ...lines);
+    await rests(p); const again = p.locator('#log > .told').getByRole('button', {name: 'Send again', exact: true}); await p.evaluate(() => { window.sendsNow = [409, 'this computer is not reachable'] }); await again.click(); await p.locator('#log > .told').getByText('Not sent. This computer is not reachable.').waitFor(); await rests(p); await p.evaluate(() => { window.sendsNow = '' }); await again.click(); await p.waitForFunction(() => wrote.length === 2); await wroteTo(p, 's2 | s0 | 21', 's2 | s0 | 21');
+    await p.evaluate(() => on.session({...rowOf('s2'), state: 'idle', undone: undefined})); lines[4] = lines[4].replace(' | Send again', ''); await toldAre(p, ...lines); await p.evaluate(() => on.session({...rowOf('s3'), now: {since: Date.now() - 1e4}})); lines[6] = lines[6].replace(' · It reads this when its turn ends.', ''); await toldAre(p, ...lines);
+    // A thread that becomes private takes its words along, also from what this device keeps.
+    await p.evaluate(() => { const all = structuredClone(state); Object.assign(all.sessions.find(s => s.id === 's3'), {own: true, title: 'SECRET start'}); on.state(all) }); lines[6] = 'A session on a local model | You wrote there · 11:57'; await toldAre(p, ...lines); if (await p.evaluate(() => /old address/.test(localStorage.getItem('last/s0')) || /old address|SECRET/.test($('log').innerHTML))) throw new Error('its words are still there');
+  }},
   'turns-lead': {at: 's/m0', data: chain(), talk: [heard(['s3']), ...tool('g1', 'Read', 'a.md', true), ...tool('g2', 'Read', 'b.md', true), ...answers(tall('One')), heard(['s1']), ...answers('Two is short.')], act: async p => {
     await p.getByText('Two is short.').waitFor(); await calm(p); if (await p.locator('#log :is(.tls, .turnline, .clamp, .more)').count()) throw new Error('a lead looks as a coordinator'); await p.locator('#log > .run', {hasText: '2 steps'}).waitFor(); await p.locator('#log > .end').first().waitFor();
   }},
@@ -4758,6 +4903,48 @@ const states = {
   }},
   'settings-vault-phone': {at: 'settings', on: 'phone', data: d => { d.app.vaults = {has: true, word: true, busy: '', list: vaultList} }, act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('a phone shows the vaults of another computer') }},
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
+  // ---- Which local models may work privately ----
+  ...Object.fromEntries(Object.entries({
+    list: [{}, ['Nothing uses this yet', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
+    here: [{url: 'http://localhost:8081', seen: 'x'}, ['This address is on this computer', 'can pass on what it gets'], 'example-12b-q8', ['Switch on', 'Cancel']],
+    away: [{url: 'https://models.example.net', on: 'models.example.net', seen: 'x'}, ['This is another computer: models.example.net', 'Go on only if that computer is your own.', 'checks its certificate'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
+    near: [{url: 'http://tower:8080', on: 'tower', seen: 'x'}, ['This is another computer: tower', 'only over its own network, and never another computer that gets this name or address later.'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
+    long: [{url: 'https://' + PRIVATES[4].url.slice(8), on: PRIVATES[4].url.slice(8), seen: 'x'}, ['This is another computer: '], PRIVATES[4].model, ['It is my own, switch on', 'Cancel']],
+    refused: [{url: 'http://192.0.2.7:8080', on: '192.0.2.7', problem: 'another computer is only reached with https, or over the network of Workmate itself', seen: 'x'}, ['It stays off: another computer is only reached with https'], 'example-12b-q8', ['Close']],
+    unknown: [{url: 'http://nowhere.example', problem: 'Workmate cannot find out on which computer this address is', seen: 'x'}, ['This model cannot be switched on', 'It stays off: Workmate cannot find out'], 'example-12b-q8', ['Close']],
+  }).flatMap(([name, [about, words, model, keys]]) => [['', undefined], ['-narrow', 360]].map(([more, width]) => ['settings-private-' + name + more, {at: 'settings', on: 'window', both: true, width, data: d => { d.app.ticks = clone(PRIVATES) }, act: async p => {
+    await privateApp(p, about); if (model) { await maySwitch(p, model).click(); await p.locator('[data-k=tick-ask]').waitFor() }
+    await says(p, 'main', ...words);
+    if (model) {
+      const step = p.getByRole('group', {name: `May ${model} work privately?`}), have = await step.getByRole('button').allInnerTexts(); if (have.join() !== keys.join()) throw new Error('its buttons are ' + have);
+      if (!await step.locator('b').evaluate(e => e === document.activeElement)) throw new Error('the question does not have the focus');
+      await step.evaluate(e => e.scrollIntoView({block: 'center'}));
+    } else await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}]))),
+  // Only with the keyboard: look, leave, look again, switch on and off. A no says why, and changes nothing.
+  'settings-private-keys': {at: 'settings', on: 'window', data: d => { d.app.ticks = clone(PRIVATES) }, act: async p => {
+    await privateApp(p, {url: 'http://tower:8080', on: 'tower', seen: 'as-it-was'});
+    const key = maySwitch(p, 'example-12b-q8'), focused = async what => { await p.waitForTimeout(100); const now = await p.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.textContent); if (now !== what) throw new Error(`the focus is on ${now}, not on ${what}`) };
+    const sent = async (...want) => { const all = await p.evaluate(() => window.sentThere.splice(0)); if (all.join('\n') !== want.join('\n')) throw new Error('sent: ' + all) }, pressed = async on => { if (await key.getAttribute('aria-pressed') !== String(on)) throw new Error('the switch is not ' + on) };
+    const look = 'GET /app/accounts/a4/private?model=example-12b-q8';
+    await key.focus(); await p.keyboard.press('Enter'); await focused('This is another computer: tower'); await sent(look); await pressed(false);
+    await p.keyboard.press('Tab'); await focused('It is my own, switch on'); await p.keyboard.press('Tab'); await focused('Cancel'); await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent(); await pressed(false);
+    await p.evaluate(() => { window.refuses = 'this model changed since you looked at it; look at it again' }); await p.keyboard.press('Enter'); await focused('This is another computer: tower'); await p.keyboard.press('Tab'); await p.keyboard.press('Enter');
+    await p.getByText('this model changed since you looked at it').waitFor(); await pressed(false); await p.evaluate(() => { window.refuses = '' }); await sent(look, 'POST /app/accounts/a4/private {"model":"example-12b-q8","on":true,"mine":true,"seen":"as-it-was"}');
+    await focused('example-12b-q8 may work privately'); await p.keyboard.press('Enter'); await focused('This is another computer: tower'); await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await pressed(true); await p.evaluate(() => window.sentThere.splice(0));
+    await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent('POST /app/accounts/a4/private {"model":"example-12b-q8","on":false}'); await pressed(false);
+    await key.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-private-off': {at: 'settings', on: 'window', data: d => { d.app.ticks = [] }, act: async p => { await says(p, 'main', 'No model shows now. Start its server to see it here.'); await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView()) }},
+  'settings-private-none': {at: 'settings', on: 'window', data: d => { d.app.ticks = []; d.app.accounts = d.app.accounts.filter(a => a.kind !== 'own') }, act: async p => { if (await p.getByText(PRIVATELY).count()) throw new Error('it shows without a local model') }},
+  // Another device reads it, and has nothing to press.
+  ...Object.fromEntries([['', undefined], ['-narrow', 340]].map(([more, width]) => ['settings-private-phone' + more, {at: 'settings', on: 'phone', both: true, width, data: d => {
+    Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: PRIVATES.filter(x => x.model !== 'example-gone').map(x => ({id: x.model, name: x.model})), private: PRIVATES.filter(x => x.on).map(x => ({model: x.model, on: x.computer}))});
+  }, act: async p => {
+    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'Nothing uses this yet', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
+    if (await p.locator('.it', {hasText: /^example-/}).getByRole('button').count() || await p.getByRole('button', {name: 'may work privately'}).count()) throw new Error('a phone can press it');
+    await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}])),
   // ---- Key changes ----
   // Without a vault nothing of it shows, also not with an app that has the program or an older server.
   ...Object.fromEntries(Object.entries({none: undefined, 'no-vault': {vaults: []}, older: 'old'}).map(([k, x]) => ['keychange-hidden-' + k, {at: 'settings', data: d => { d.keychanges = x && x !== 'old' ? keyState([], x) : x; if (x) d.app.vaults = {has: true, word: true, busy: '', list: []} }, act: async (p, on) => {
@@ -5011,7 +5198,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell}) {
+function stand({waits, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -5072,7 +5259,13 @@ function stand({waits, starts, update, here, keeps, fails, fault, older, page, a
       if (now === 'old') return new Response('404 page not found', {status: 404});
       const way = id => { const s = of(id); return !s ? null : s.parent === boss ? [id] : s.parent && way(s.parent) ? [...way(s.parent), id] : null };
       const list = now || all.filter(s => s.state === 'asking' && !s.archived && way(s.id)).map(s => ({session: s.id, event: {kind: 'ask', id: 'w-' + s.id, tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button'}}));
-      return answer({asks: list.filter(a => !(window.isOver ||= []).includes(a.event.id)).map(a => { const hid = of(a.session)?.own && !of(boss).own; return {way: way(a.session), ...a, ...(hid && {private: true, event: {kind: 'ask', id: a.event.id}})} })});
+      return answer({replies: window.repliesNow ?? replies, asks: list.filter(a => !(window.isOver ||= []).includes(a.event.id)).map(a => { const hid = of(a.session)?.own && !of(boss).own; return {way: way(a.session), ...a, ...(hid && {private: true, event: {kind: 'ask', id: a.event.id}})} })});
+    }
+    // What goes to a session stands in wrote, with whose it is. sendsNow says what goes wrong with it.
+    if (opts?.method === 'POST' && /^\/api\/sessions\/\w+\/messages$/.test(at)) {
+      (window.wrote ||= []).push({to: at.split('/')[3], ...JSON.parse(opts.body)}); const says = window.sendsNow;
+      if (says === 'wait') await new Promise(r => { window.letGo = r }); else if (says === 'lost') throw new TypeError('no connection'); else if (says) return new Response(says[1], {status: says[0]});
+      return new Response(null, {status: 204});
     }
     if (/\/answer$/.test(at)) {
       const q = JSON.parse(opts.body); (window.answers ||= []).push(at.split('/')[3] + ' ' + opts.body); if (window.refusesNow) return new Response(window.refusesNow, {status: 409});

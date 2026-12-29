@@ -614,3 +614,34 @@ func TestNobodyIsWaitedForWithoutEnd(t *testing.T) {
 		time.Sleep(time.Minute)
 	})
 }
+
+// After a reply the time of a question goes on as it did, also of one that comes later.
+func TestNobodyAnswersAfterAReply(t *testing.T) {
+	q := newQuiet(t)
+	id := q.begin(q.boss, "", "/w", "c")
+	ask := q.asks(id, "one")
+	q.later(4 * time.Minute)
+	q.replies(q.boss, id, "make it red")
+	answers(q.l)
+	q.later(6*time.Minute - time.Second)
+	q.left("just before", id, ask, false)
+	q.later(time.Second)
+	q.left("ten minutes after it was asked", id, ask, true)
+	ask = q.asks(id, "two")
+	q.later(tenMinutes)
+	q.left("one after the reply", id, ask, true)
+
+	// A person who typed there stopped the time. The reply gives the thread back, and it begins.
+	id = q.begin(q.boss, "", "/w", "c")
+	ask = q.asks(id, "one")
+	q.write(id, "wait")
+	answers(q.l)
+	q.later(24 * time.Hour)
+	q.left("typed there", id, ask, false)
+	q.replies(q.boss, id, "go on")
+	answers(q.l)
+	q.later(tenMinutes - time.Second)
+	q.left("just before", id, ask, false)
+	q.later(time.Second)
+	q.left("given back", id, ask, true)
+}

@@ -138,6 +138,17 @@ func (s *Store) LeftOut(id string, heard int64) (list []LeftOut, since int64) {
 	return slices.Clone(ses.leftSince(ses.begins[i].seq)), ses.begins[i].at
 }
 
+// LeftAfter gives the steps that a session left out after one of its steps.
+func (s *Store) LeftAfter(id string, seq int64) []LeftOut {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return slices.Clone(ses.leftSince(seq))
+}
+
 // LeftSince gives the steps that a session left out since a moment.
 func (s *Store) LeftSince(id string, at int64) []LeftOut {
 	ses, err := s.get(id)

@@ -43,3 +43,17 @@ func through(in []byte, do func(from, to *windows.DataBlob) error) ([]byte, erro
 	defer clear(got)
 	return append([]byte{}, got...), nil
 }
+
+// Here locks the keys of private threads: on Windows with the sign-in of the user, and so
+// without a file.
+type Here struct{}
+
+// OpenHere and NewHere do the same here. Elsewhere there is a file.
+func OpenHere(string) (*Here, error) { return &Here{}, nil }
+func NewHere(string) (*Here, error)  { return &Here{}, nil }
+
+// Lock gives what may be on disk.
+func (*Here) Lock(secret []byte) ([]byte, error) { return LockWithoutPassword(secret) }
+
+// Open gives that back, or an error if this user did not lock it here.
+func (*Here) Open(locked []byte) ([]byte, error) { return OpenWithoutPassword(locked) }

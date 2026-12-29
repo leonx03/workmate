@@ -113,6 +113,14 @@ func (c *claude) inOwn() bool {
 	return c.first && !c.began
 }
 
+// alone reports whether it began this turn by itself while a message waited. It can take that along
+// halfway, and then what it says is still about both.
+func (c *claude) alone() bool {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	return c.first
+}
+
 // ownEnd reports whether what ended is a turn of its own, and the message still waits. An
 // answer to a message has no origin.
 func (c *claude) ownEnd(l line) bool {
@@ -149,7 +157,7 @@ func (c *claude) show(id, name string, input json.RawMessage, outer string, emit
 	}
 	json.Unmarshal(input, &in)
 	// Workmate lets nobody run a subagent in the background; see waited.
-	emit(wire.Event{Kind: wire.Tool, ID: id, Parent: outer, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command, name == "PowerShell")})
+	emit(wire.Event{Kind: wire.Tool, ID: id, Parent: outer, Tool: name, Text: c.r.saidOf(strings.TrimPrefix(name, "mcp__workmate__"), input), Detail: cut(pretty(input), maxOutput), Behind: in.Behind && name != subagentTool || name == "Monitor" || lingers(in.Command, name == "PowerShell"), Alone: c.alone()})
 }
 
 // where is the hook that comes before each tool. It tells in which folder a command
@@ -379,7 +387,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 					}
 					continue
 				}
-				emit(wire.Event{Kind: wire.Text, Text: b.Text})
+				emit(wire.Event{Kind: wire.Text, Text: b.Text, Alone: c.alone()})
 			case b.Type == "tool_use":
 				outer := ""
 				if sub {
@@ -572,10 +580,10 @@ func (c *claude) ask(l line, emit func(wire.Event)) {
 		return // also a question: whether it may is looked at once more
 	}
 	delete(c.at, l.Request.ToolID)
-	hash := r.same(append(shown, why)...)
+	hash, alone := r.same(append(shown, why)...), c.alone()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why}
+	ev := wire.Event{Kind: wire.Ask, ID: l.RequestID, Parent: outer, Tool: l.Request.Tool, Text: r.subject(l.Request.Input), Detail: detail, Kinds: kinds, Why: why, Alone: alone}
 	q := question{raw: l.Request.Input, kinds: kinds, step: l.Request.ToolID, hash: hash, act: about, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := r.answered(hash); ok {
