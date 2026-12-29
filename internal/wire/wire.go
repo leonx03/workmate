@@ -136,6 +136,35 @@ func Reads(tool string) bool {
 	return false
 }
 
+// Asked says in the conversation of a coordinator that a session under it asks a person
+// something, and a later one how that ended: Event.Asked. It is only for a page. Only the
+// server makes these steps, no model gets them, and they change nothing of the session.
+const Asked = "asked"
+
+// AskMark says which question that is. Its words stay in the session that asks, so that
+// one that is deleted leaves none behind: the server adds them on the way to a page.
+type AskMark struct {
+	Session string `json:"session"` // that asks
+	ID      string `json:"id"`
+	Seq     int64  `json:"seq"`               // of the question in that session
+	How     string `json:"how,omitempty"`     // it ended; empty while it is open
+	By      string `json:"by,omitempty"`      // the device that answered
+	Private bool   `json:"private,omitempty"` // a page only hears that something waited
+}
+
+// Same reports whether two marks are about one question. A later turn can use its name again.
+func (m AskMark) Same(x AskMark) bool {
+	return m.Session == x.Session && m.ID == x.ID && m.Seq == x.Seq
+}
+
+// How a question ended, for AskMark.How.
+const (
+	AskApproved = "approved"
+	AskRefused  = "refused"
+	AskLeft     = "left" // nobody answered in time
+	AskGone     = "gone" // it is not open any more, and nobody answered it
+)
+
 // What a Coordinator keeps outside its conversation. Only the server makes these steps.
 const (
 	KeptState = "state"   // where it is, in Text, all of it each time
@@ -226,6 +255,7 @@ type Event struct {
 	Limited  *AtLimit  `json:"limited,omitempty"`
 	Landing  *Land     `json:"landing,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
+	Asked    *AskMark  `json:"asked,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`

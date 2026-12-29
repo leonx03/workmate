@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -205,7 +206,8 @@ func TestABrowserBesideAnAgentCannotApprove(t *testing.T) {
 }
 
 // A person answers in the conversation of a coordinator what its threads ask. That goes
-// to the thread itself, so the same limits hold, and the coordinator gets nothing of it.
+// to the thread itself, so the same limits hold. The conversation of the coordinator only gets the
+// steps that say which question there was and how it ended, and nothing else changes in it.
 func TestWhoMayAnswerUnderACoordinator(t *testing.T) {
 	n := newNet(t)
 	pc := n.join("pc", "key")
@@ -223,15 +225,26 @@ func TestWhoMayAnswerUnderACoordinator(t *testing.T) {
 	man := begin(wire.Lead, boss)
 	near, deep := begin("", boss), begin("", man)
 	n.finish(boss, "They are at work.")
-	kept := func() string {
+	kept := func() (rest string, marks []wire.Event) {
 		evs, err := n.srv.store.Events(boss, 0, 0, 100)
-		b, _ := json.Marshal(evs)
 		if err != nil || len(evs) == 0 {
 			t.Fatal(evs, err)
 		}
-		return string(b)
+		var others []wire.Event
+		for _, ev := range evs {
+			if ev.Kind == wire.Asked {
+				marks = append(marks, ev)
+			} else {
+				others = append(others, ev)
+			}
+		}
+		b, _ := json.Marshal(others)
+		return string(b), marks
 	}
-	before := kept()
+	before, marks := kept()
+	if len(marks) > 0 {
+		t.Fatalf("something was asked already: %+v", marks)
+	}
 	open := func() (count int) {
 		code, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/waiting", nil)
 		var got struct{ Asks []waitingAsk }
@@ -274,8 +287,26 @@ func TestWhoMayAnswerUnderACoordinator(t *testing.T) {
 			t.Fatalf("%d wait after the answers", got)
 		}
 	}
-	if after := kept(); after != before {
+	after, marks := kept()
+	if after != before {
 		t.Errorf("the coordinator got\n%s\nafter\n%s", after, before)
+	}
+	// Of each question one step that it was asked, and then one for how it ended. What was refused
+	// above, or came too late, left no trace.
+	became := map[string][]string{}
+	for _, ev := range marks {
+		m := *ev.Asked
+		became[m.Session+" "+m.ID] = append(became[m.Session+" "+m.ID], strings.TrimSpace(m.How+" "+m.By))
+		if bare := (wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Asked: ev.Asked}); !reflect.DeepEqual(ev, bare) {
+			t.Errorf("the step has more than which question it is: %+v", ev)
+		}
+	}
+	want := map[string][]string{}
+	for _, id := range []string{near, deep} {
+		want[id+" yes"], want[id+" no"], want[id+" right"] = []string{"", "approved phone"}, []string{"", "refused phone"}, []string{"", "refused phone"}
+	}
+	if !reflect.DeepEqual(became, want) {
+		t.Errorf("what was asked became %v, not %v", became, want)
 	}
 }
 

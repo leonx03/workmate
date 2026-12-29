@@ -673,16 +673,27 @@ func TestSharedFiles(t *testing.T) {
 
 	// What a private session shares goes to an outside model only after a yes.
 	own := n.session(phone, a, left, "o")
-	if r := share(own, "p.txt", "secret", nil); !r.ok {
-		t.Fatalf("%+v", r)
+	// Each time it is shared it gets a new ID. Go on until that ends with a p: the made-up
+	// name with .txt behind it then ends like the real one, which is no leak.
+	hidden := ""
+	for !strings.HasSuffix(hidden, "p") {
+		if r := share(own, "p.txt", "secret", nil); !r.ok {
+			t.Fatalf("%+v", r)
+		}
+		if hidden = regexp.MustCompile(`private-\w+`).FindString(list(sTop)); hidden == "" {
+			t.Fatalf("an outside model sees %q", list(sTop))
+		}
 	}
 	// Its name goes there not at all, but the question shows it to the person.
-	hidden := regexp.MustCompile(`private-\w+`).FindString(list(sTop))
-	if got := list(sTop); hidden == "" || strings.Contains(got, "p.txt") {
+	if got := list(sTop); strings.Contains(got, "p.txt") {
 		t.Fatalf("an outside model sees %q", got)
 	}
 	if got := list(own); !strings.Contains(got, "p.txt") || strings.Contains(got, hidden) {
 		t.Errorf("an own model sees %q", got)
+	}
+	taken, err := takenAt(top, sTop)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for i, ok := range []bool{false, true} {
 		c := use(a, sTop, "shared_files", map[string]any{"do": "take", "name": hidden, "folder": "top/left"})
@@ -691,7 +702,7 @@ func TestSharedFiles(t *testing.T) {
 			t.Errorf("the question: %+v", ask)
 		}
 		n.answer(phone, sTop, ask.ID, ok)
-		if r := get(t, c); r.ok != ok || strings.Contains(r.text, "p.txt") || ok && !strings.HasSuffix(r.text, hidden+".txt") {
+		if r := get(t, c); r.ok != ok || ok && r.text != "It is in "+filepath.Join(taken, hidden+".txt") || !ok && strings.Contains(r.text, "p.txt") {
 			t.Errorf("after %v: %+v", ok, r)
 		}
 	}

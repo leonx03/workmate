@@ -104,7 +104,8 @@ func TestAlone(t *testing.T) {
 	press("POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.MemoryNote, Name: "a-note", About: "a note", Text: "plum"}}, nil)
 	var shared, added wire.File
 	at := "&computer=" + me.ID + "&folder=" + strings.ReplaceAll(filepath.ToSlash(work), ":", "%3A")
-	press("POST", "/api/files?name=prices.txt"+at, "pear", &shared)
+	const inShared = "a ripe pear" // a short word can stand in an ID by chance; one with spaces cannot
+	press("POST", "/api/files?name=prices.txt"+at, inShared, &shared)
 	press("POST", "/api/added?name=list.txt", "apple", &added)
 	two := starts("", "read", added.ID)
 	approves(two)
@@ -151,7 +152,7 @@ func TestAlone(t *testing.T) {
 	if press("GET", "/api/notes", nil, &book); !slices.ContainsFunc(book.Notes, func(n wire.Note) bool { return n.Name == "a-note" && n.Text == "plum" }) {
 		t.Errorf("the notes are %+v", book.Notes)
 	}
-	if _, text := u.do(u.phone, "GET", "/api/files/"+shared.ID, nil, nil); !strings.Contains(text, "pear") {
+	if _, text := u.do(u.phone, "GET", "/api/files/"+shared.ID, nil, nil); !strings.Contains(text, inShared) {
 		t.Errorf("in the shared file is %q", text)
 	}
 	if _, text := u.do(u.phone, "GET", "/api/sessions/"+two+"/files/"+added.ID, nil, nil); !strings.Contains(text, "apple") {
@@ -168,7 +169,7 @@ func TestAlone(t *testing.T) {
 			return nil
 		}
 		b, _ := os.ReadFile(path) // only that a session was deleted is remembered
-		if name := d.Name(); strings.Contains(name, one) && name != one+".gone" || strings.Contains(name, shared.ID) || strings.Contains(string(b), "do: run quick a") || strings.Contains(string(b), "pear") {
+		if name := d.Name(); strings.Contains(name, one) && name != one+".gone" || strings.Contains(name, shared.ID) || strings.Contains(string(b), "do: run quick a") || strings.Contains(string(b), inShared) {
 			t.Errorf("still on the disk: %s", path)
 		}
 		return nil
