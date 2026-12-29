@@ -1937,7 +1937,7 @@ func (s *Server) spoke(id string, work int64) (list []spoken) {
 	for i, ev := range evs {
 		if later(ev) {
 			aside[store.CommandID(ev)] = true
-		} else if ev.Kind == wire.Got && aside[ev.ID] {
+		} else if (ev.Kind == wire.Got || ev.Kind == wire.Read) && aside[ev.ID] {
 			evs = evs[:i]
 			break
 		}

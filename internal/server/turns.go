@@ -21,6 +21,8 @@ import (
 //  3. A message of Workmate itself, and what the agent begins by itself, can go on with anything that
 //     was asked there before. So a turn of that kind is only certain if nobody else ever gave work there
 //     before it, also not with a message that was refused.
+//  4. No message of a person joined it; see Read of an event. What the agent says after that can be about
+//     either of the two. What it said before it is told.
 //
 // Nothing else is told, and the report says that something is left out. Who adds a way in which a
 // turn can begin or go on has nothing to do here: it is left out until it is in this list.
@@ -45,6 +47,7 @@ type turnSaid struct {
 
 	first wire.Event // the message that it began with
 	mixed bool       // the agent did something in it that is not certain, and can go on with that
+	joins bool       // its message joined another turn
 	in    bool       // it is in the list
 	at    int64      // its last step so far
 	spoke int64      // the step of its last text
@@ -99,7 +102,7 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 
 	turns := map[int64]*turnSaid{} // by the message that it began with
 	unsure := int64(0)             // where the last part that is not certain ended
-	begins := map[string]wire.Event{}
+	begins, took := map[string]wire.Event{}, map[string]bool{}
 	var now goingOn
 	turned, refused := false, []*turnSaid{} // messages that no turn began with, before their end came
 	sent, news, own, questions := []*turnSaid{}, since == 0 || upto > 0, false, map[string]bool{}
@@ -167,6 +170,7 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 				if !known && !strings.HasPrefix(ev.ID, wire.User+":") && !strings.HasPrefix(ev.ID, wire.Compact+":") {
 					break // it only has it, or it is about something else
 				}
+				took[ev.ID] = true
 				if !ev.OK { // no turn begins with it, and what went on goes on
 					t := turns[msg.Seq]
 					if refused = append(refused, t); t != nil && !t.self && msg.Seq > since {
@@ -202,7 +206,7 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 					if p != nil && p.at > 0 && p.at < unsure { // go on can be with that
 						now.sure = false
 					}
-					if i > 0 && p != nil && now.news {
+					if i > 0 && p != nil && now.news && !p.joins {
 						p.wrong, p.with = "", t
 					}
 				}
@@ -211,6 +215,28 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 					joins(t)
 					if !now.sure && ev.OK {
 						leaves(now, ev.Seq)
+					}
+				}
+			case wire.Read: // rule 4
+				if took[ev.ID] {
+					break // a turn began with it, or it joined one already
+				}
+				took[ev.ID] = true
+				if now.turnSaid == nil {
+					now = goingOn{turnSaid: &turnSaid{self: true, alone: true, own: own}, news: ev.Seq > max(since, upto)}
+					if now.news {
+						joins(now.turnSaid)
+					}
+				}
+				later(ev.Seq)
+				now.sure, now.mixed, now.at = false, true, ev.Seq
+				if now.news {
+					leaves(now, ev.Seq)
+				}
+				if msg, known := begins[ev.ID]; known && turns[msg.Seq] != nil {
+					t := turns[msg.Seq]
+					if t.hid, t.mixed, t.joins, t.at = true, true, true, ev.Seq; !t.self && now.news {
+						joins(t)
 					}
 				}
 			case wire.Text, wire.Tool, wire.Ask:
