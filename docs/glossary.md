@@ -16,4 +16,6 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Notes** | What an agent gets to know beside your message. Instructions come whole in every session; a skill (a way of working) and a memory (facts and decisions) are read when they are needed. |
 | **Linked folder** | A folder on a computer in which agents may work, with rights for each account. They also count in the folders in it, up to one with rights of its own. |
 | **Sandbox** | A container of its own in which a session can work, with its own copy and no folder of the computer. This is a wall. |
+| **Vault** | A password manager to which Workmate brings a new key, such as 1Password. |
+| **Keeper** | The program that uses a vault, apart from the app and from every agent. It runs for one task. |
 | **Direct** | A session that works on the computer itself, without a wall. Workmate asks or refuses, but a command that runs can reach what you can. |

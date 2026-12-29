@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -15,7 +16,7 @@ import (
 
 var (
 	errSite      = errors.New("a site is https:// and a name, and nothing more")
-	errElsewhere = errors.New("this is not the site of the card")
+	errElsewhere = errors.New("this is not the site of the card or the vault")
 	errRedirect  = errors.New("the site points to another address")
 	errInside    = errors.New("this address is not on the internet")
 	errLarge     = errors.New("the answer is too large")
@@ -23,11 +24,12 @@ var (
 
 const mostAnswer = 8 << 20
 
-// Only the tests change these two: their service is on this computer, with a certificate
-// of its own.
+// Only the tests change these three: their service is on this computer, with a certificate
+// of its own, also if it has the name of a real one.
 var (
 	mayReach = public
 	roots    *x509.CertPool // nil is those of the system
+	dial     = (*net.Dialer).DialContext
 )
 
 // reach gives a client that connects to one site and to nothing else. It ends the
@@ -47,7 +49,9 @@ func reach(site string) (*http.Client, error) {
 	}}
 	return &http.Client{
 		Transport: only{u.Host, &http.Transport{
-			DialContext:            dialer.DialContext,
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				return dial(dialer, ctx, network, address)
+			},
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 			TLSHandshakeTimeout:    20 * time.Second,
 			DisableKeepAlives:      true,
@@ -58,13 +62,23 @@ func reach(site string) (*http.Client, error) {
 	}, nil
 }
 
+// lend makes this the client of a library that brings no way to give it one, but takes that
+// of Go for all: at each request, which a test looks at. With nil, as the keeper starts,
+// whoever takes that one reaches nothing. Nothing else here may use it.
+func lend(client *http.Client) {
+	if client == nil {
+		client = &http.Client{Transport: only{}}
+	}
+	http.DefaultClient, http.DefaultTransport = client, only{}
+}
+
 type only struct {
 	host string
 	next http.RoundTripper
 }
 
 func (o only) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Scheme != "https" || r.URL.Host != o.host || r.Host != "" && r.Host != o.host {
+	if o.next == nil || r.URL.Scheme != "https" || r.URL.Host != o.host || r.Host != "" && r.Host != o.host {
 		if r.Body != nil {
 			r.Body.Close()
 		}

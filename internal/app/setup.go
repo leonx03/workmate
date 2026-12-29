@@ -642,10 +642,23 @@ func allowed(list []wire.Folder, folder, account, model, place string) error {
 	if place == wire.Sandbox && !f.Sandbox {
 		return errors.New("the sandbox is off for this folder; this session can go on once it is on again")
 	}
-	if place != wire.Sandbox && !f.Direct {
+	if place != wire.Sandbox && !opensHere(f) {
 		return errors.New("this folder only allows work in the sandbox; this session can go on once direct work is allowed again")
 	}
 	return nil
+}
+
+// opensHere says whether a folder lets agents work directly on this computer. The start of an
+// agent asks this, and so does worksHere.
+func opensHere(f *wire.Folder) bool { return f.Direct }
+
+// worksHere says whether anything lets an agent work directly on this computer now, for what may
+// not be there then, such as a sign-in without a password. It looks at each thing that lets one
+// in and not only at the choice for all folders, because they stand apart in the settings and
+// need not agree. If in doubt it says yes: also for a folder in which no account may work.
+func (c Config) worksHere() bool {
+	return known(c.Mode) != wire.ModeSandbox || c.Far || len(c.apart()) > 0 ||
+		slices.ContainsFunc(c.Folders, func(f wire.Folder) bool { return opensHere(&f) })
 }
 
 // ticked names the models that may work in a folder that is kept for some, or none.
