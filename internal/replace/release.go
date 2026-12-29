@@ -60,7 +60,7 @@ func names() (app, update string) {
 	return "workmate", "workmate-update"
 }
 
-// takes proves a release and puts its two programs in the offer. What was proved is what
+// takes proves a release and puts its programs in the offer. What was proved is what
 // is used: the list and each file are read once, looked at in memory, and written from
 // there to the settings, under names that no list can choose.
 func (o *options) takes(x *ready.Offer) error {
@@ -104,6 +104,18 @@ func (o *options) takes(x *ready.Offer) error {
 		if *one.to, err = lays(filepath.Join(to, one.name), program); err != nil {
 			return err
 		}
+	}
+	// The helper for Admin is only for Windows, and a release from before it has none.
+	if f, err := l.Packed(ready.ForAdmin, ready.System); err == nil {
+		helper, err := unpacked(filepath.Join(filepath.Dir(o.release), f.Name), f)
+		if err != nil {
+			return err
+		}
+		laid, err := lays(filepath.Join(to, helperName), helper)
+		if err != nil {
+			return err
+		}
+		x.Files = append(x.Files, laid)
 	}
 	list, err := lays(filepath.Join(to, release.Signed), b)
 	if err != nil {
@@ -173,7 +185,7 @@ func (o *options) onlyThis(version string) {
 		}
 		dir := filepath.Join(ready.Releases(o.settings), d.Name())
 		left, _ := filepath.Glob(filepath.Join(dir, ".new-*")) // of a write that was cut off
-		for _, name := range append(left, filepath.Join(dir, app), filepath.Join(dir, update), filepath.Join(dir, release.Signed)) {
+		for _, name := range append(left, filepath.Join(dir, app), filepath.Join(dir, update), filepath.Join(dir, helperName), filepath.Join(dir, release.Signed)) {
 			os.Remove(name)
 		}
 		os.Remove(dir)

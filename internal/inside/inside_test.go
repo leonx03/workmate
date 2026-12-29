@@ -193,6 +193,7 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 			return "/api/files/" + x.ID, ""
 		}},
 		{handler: "updateWord", method: "POST", person: 409, path: func() (string, string) { return "/api/update", `{"id":"none","do":"close"}` }},
+		{handler: "adminWord", method: "POST", person: 403, path: func() (string, string) { return "/api/computers/" + pc + "/admin", `{"do":"on"}` }},
 		{handler: "readKeys", method: "GET", person: 200, path: func() (string, string) { return "/api/keychanges", "" }},
 		{handler: "keyWord", method: "POST", person: 409, path: func() (string, string) { return "/api/keychanges", `{"computer":"none","do":"start"}` }},
 		{handler: "showScreen", method: "GET", person: 403, path: func() (string, string) { return "/api/sessions/" + h.session() + "/screen", "" }},
