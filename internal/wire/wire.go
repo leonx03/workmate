@@ -63,6 +63,46 @@ const Moved = "moved"
 // to wait there. The server keeps it until its turn begins.
 const Has = "has:"
 
+// How far a message of a person is that comes while the agent works. The app tells it, with the
+// ID of the message as in a Got, and only of one that came with Joins. Until Read, or the Got
+// with which a turn of its own begins, the server keeps the message and sends it again.
+const (
+	// Given is written before the agent gets the message. OK says that it can still be taken
+	// back, and Cuts that Send now can. The last one counts, so the app says it again when that
+	// changes. From here on an agent can have read it, so after a cut it comes with Twice.
+	Given = "given"
+
+	// Read is where the model read the message, in the turn that runs: its place in the
+	// conversation. That turn has one end, however many messages joined it.
+	Read = "read"
+)
+
+// Unread is a waiting message, as the glossary calls it: a person sent it while the session is
+// at work, and the model has not read it yet. The server makes the list, in the order in which they are read.
+type Unread struct {
+	ID    string `json:"id"` // of the message, as its step has it
+	Seq   int64  `json:"seq"`
+	Why   string `json:"why,omitempty"`   // it waits for the end of the turn: one of the words below. Empty if it is read right after the step that runs
+	Given bool   `json:"given,omitempty"` // the agent has it
+	Back  bool   `json:"back,omitempty"`  // it can be taken back, so also changed
+	Now   bool   `json:"now,omitempty"`   // Send now can let the model read it at once
+}
+
+// Why a message waits for the end of the turn, for Unread.Why. The app can say it too, in the
+// Why of a Got with Has or a Given, because it knows more of its agent. That goes before what
+// the server thinks.
+const (
+	UnreadModel   = "model"   // it is for another account, model or effort
+	UnreadCommand = "command" // it begins with a /
+	UnreadCompact = "compact" // a person asked for a summary, and that is being made
+	UnreadBehind  = "behind"  // one before it waits for a turn of its own, and the order stays
+	UnreadOlder   = "older"   // Workmate or the agent on that computer is older
+	UnreadUpdate  = "update"  // Workmate is being updated there
+)
+
+// UnreadWhys are those words.
+var UnreadWhys = []string{UnreadModel, UnreadCommand, UnreadCompact, UnreadBehind, UnreadOlder, UnreadUpdate}
+
 // How a turn was cut off, for Event.Cut.
 const (
 	CutOff  = "cut"  // between two steps
@@ -302,7 +342,7 @@ type Event struct {
 	Apart    bool     `json:"apart,omitempty"`  // of a Created: the session has no linked folder
 	Here     bool     `json:"here,omitempty"`   // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
-	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence
+	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence; of a Got with Has or a Given: see Unread
 	Keep     string   `json:"keep,omitempty"`   // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
 	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
@@ -315,6 +355,7 @@ type Event struct {
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
+	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
@@ -436,6 +477,10 @@ type Session struct {
 	// Undone are the last messages of a person that no agent carried out, the oldest
 	// first. Never changed, only replaced.
 	Undone []Undone `json:"undone,omitempty"`
+
+	// Unread are the messages of a person that wait while it is at work. Never changed, only
+	// replaced. An older server has none, also if there are.
+	Unread []Unread `json:"unread,omitempty"`
 
 	// Choices has the thread of each open Choice of a Coordinator, or an empty text for one
 	// that is about none. Never changed, only replaced.
@@ -951,6 +996,8 @@ type Command struct {
 	Pause   *Pause   `json:"pause,omitempty"`
 	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
 	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
+	Joins   bool     `json:"joins,omitempty"` // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
+	Twice   bool     `json:"twice,omitempty"` // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
 	About   int64    `json:"about,omitempty"` // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
 	Arrive *Arriving `json:"arrive,omitempty"`
@@ -1528,6 +1575,8 @@ type Hello struct {
 	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
 
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
+
+	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read
 }
 
 // Admin is how administrator rights stand on a computer with Windows.

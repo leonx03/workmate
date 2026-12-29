@@ -374,6 +374,7 @@ type remembered struct {
 	well   bool             // the last turn ended well
 	ended  string           // or else its error
 	broken map[int64]bool   // messages of which the turn ended with an error
+	joined []int64          // the messages that joined the turn
 }
 
 func (s *Server) remember(me wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
@@ -461,12 +462,21 @@ func (r *remembered) add(ev wire.Event) {
 		}
 	case wire.Got:
 		if seq, is := r.names[ev.ID]; is {
+			if seq != r.turn {
+				r.joined = nil
+			}
 			r.turn, r.anew = seq, r.well
-			delete(r.broken, seq)
+			r.breaks(false)
+		}
+	case wire.Read:
+		if seq, is := r.names[ev.ID]; is && r.turn == 0 {
+			r.turn, r.joined, r.anew = seq, nil, r.well
+		} else if is {
+			r.joined = append(r.joined, seq)
 		}
 	case wire.Done, wire.Stopped:
 		if r.well = ev.Kind == wire.Done && ev.Text == ""; !r.well && r.turn != 0 {
-			r.broken[r.turn] = true
+			r.breaks(true)
 		} else if r.well {
 			r.turn = 0
 		}
@@ -902,7 +912,7 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	_, hide := s.store.CutFrom(me.ID, ev)
 	r, err := s.remember(me, ev.Seq, along, 0, 0, hide...)
 	if ev.Cut == wire.CutLimit { // the turn that ended with that error is the one that goes on
-		delete(r.broken, r.turn)
+		r.breaks(false)
 	}
 	kept, choices := s.keptFor(me), s.choicesText(me, max(size/3, leastRoom/2))
 	head := recallHead
@@ -1062,4 +1072,15 @@ func (s *Server) remembers(w http.ResponseWriter, r *http.Request, _ caller) {
 	}
 	out.Left, out.Noes = left, noes
 	reply(w, out)
+}
+
+// breaks keeps whether the turn that goes on ended with an error, for each message in it.
+func (r *remembered) breaks(yes bool) {
+	for _, seq := range append([]int64{r.turn}, r.joined...) {
+		if yes {
+			r.broken[seq] = true
+		} else {
+			delete(r.broken, seq)
+		}
+	}
 }

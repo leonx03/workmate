@@ -80,6 +80,7 @@ type Server struct {
 	spent     map[seat][]hit   // limits that a turn ended on
 	untold    map[string]int64 // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
 	hushed    map[string]*hush // sessions whose agent gives no sign of life
+	joiners   map[string]bool  // the computers whose app lets a message join a turn, also while that is away
 
 	supervising sync.Mutex        // held while a session gives work to another
 	unsaid      map[string]bool   // sessions on a local model whose last question did not say that an outside model hears it; needs supervising
@@ -118,6 +119,37 @@ type link struct {
 	heard time.Time
 	since time.Time   // it linked then
 	open  atomic.Bool // what the app has to hear first is in out, so a mark comes after it
+	first first
+}
+
+// first is the time in which a new link goes through the sessions of its computer. Until it
+// came to one, no message goes to that: what was cut off and what waits there goes before it.
+type first struct {
+	mu   sync.Mutex
+	on   bool
+	past map[string]bool // the sessions that it came to
+}
+
+func (f *first) begins() { f.on, f.past = true, map[string]bool{} }
+
+func (f *first) reaches(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.past[id] = true
+}
+
+// ends gives the sessions that it came to.
+func (f *first) ends() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.on = false
+	return f.past
+}
+
+func (f *first) before(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.on && !f.past[id]
 }
 
 func (l *link) close() { l.once.Do(func() { close(l.stop) }) }
@@ -212,7 +244,7 @@ func New(opt Options) (_ *Server, err error) {
 		return nil, unreadable("added/list.json", err)
 	}
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}, joiners: map[string]bool{}}
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
@@ -550,7 +582,10 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given}, ev.Kind) {
+			if ev.Kind == wire.Read { // as the page names a message
+				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
+			}
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -1397,24 +1432,46 @@ func (l *link) send(c wire.Command) {
 	}
 }
 
-// deliver passes messages and answers on. What a computer does not confirm is
+// deliver passes new messages and answers on. What a computer does not confirm is
 // sent again when it reconnects.
+//
+// Two devices can write at the same moment, and the one whose message is second in the log can
+// be the first to come here. So the messages come from the log and not from evs: whoever is
+// first takes all that did not go yet, in their order, and who is later finds nothing.
 func (s *Server) deliver(id string, evs []wire.Event) {
+	s.pass(id, func() []wire.Event {
+		answers := slices.DeleteFunc(slices.Clone(evs), func(ev wire.Event) bool { return ev.Kind != wire.Answer })
+		return append(answers, s.store.Unsent(id)...)
+	})
+}
+
+// deliverAgain passes on all that the computer of a session did not confirm, also what went
+// before.
+func (s *Server) deliverAgain(id string) {
+	s.pass(id, func() []wire.Event { return s.store.Pending(id) })
+}
+
+func (s *Server) pass(id string, list func() []wire.Event) {
+	defer s.store.Passing(id)()
 	sum, err := s.store.Session(id)
 	if err != nil {
 		return
 	}
 	l := s.linkOf(sum.Computer)
-	if l == nil || sum.Apart && l.hello.Apart == nil { // an older app would take it for one in a linked folder; it waits
+	if l == nil || l.first.before(id) || sum.Apart && l.hello.Apart == nil { // an older app would take it for one in a linked folder; it waits
 		return
 	}
-	for _, ev := range evs {
+	for _, ev := range list() {
 		if (store.ForAgent(ev.Kind) || ev.Kind == wire.Answer) && s.maySend(sum, ev) {
 			if store.ForAgent(ev.Kind) && !s.store.Leaves(id, store.CommandID(ev)) {
 				continue
 			}
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: s.wordsFor(sum, ev), OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
 			if store.ForAgent(ev.Kind) {
+				c.Joins = l.hello.Joins && store.MayJoin(ev) && !store.IsCommand(c.Text)
+				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
+					c.Text = store.TwiceText + c.Text
+				}
 				c.Account, c.Model, c.Effort = ev.Account, ev.Model, ev.Effort
 				c.Room = s.roomFor(l, ev.Account, ev.Model)
 				if c.Agent = s.store.Conversation(id, ev.Account); c.Agent == "" && sum.Role == wire.Coordinator {
@@ -1557,7 +1614,9 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.siftNotices() // a device can turn out to be a browser on this computer
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
+	l.first.begins()
 	s.mu.Lock()
+	s.joiners[c.id] = hello.Joins
 	if old := s.computers[c.id]; old != nil {
 		old.close()
 	}
@@ -1620,9 +1679,16 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if live && len(s.store.Halting(sum.ID)) > 0 {
 			s.stop(l, sum.ID)
 		}
-		s.deliver(sum.ID, s.store.Pending(sum.ID))
+		l.first.reaches(sum.ID)
+		s.deliverAgain(sum.ID)
 		if sum.Archived { // one that asks is in sight again, now that its computer is there
 			s.markAsks(s.coordinatorOver(sum.ID))
+		}
+	}
+	past := l.first.ends()
+	for _, sum := range s.store.List() { // what came for the others meanwhile
+		if sum.Computer == c.id && !past[sum.ID] {
+			s.deliverAgain(sum.ID)
 		}
 	}
 	s.lookLimits(c.id)
@@ -1730,7 +1796,7 @@ func (s *Server) clearPartial(id string) {
 // messages, for example, come from people. Of a kind that is in neither, a newer
 // app tells something that this server does not know yet. That is kept as it came.
 var (
-	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
 	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice}
 )
 
@@ -1812,6 +1878,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				}
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
+				}
+				if ev.Kind == wire.Given || ev.Kind == wire.Read { // it names a message, and says nothing of who sent that
+					ev = wire.Event{At: ev.At, Kind: ev.Kind, ID: ev.ID, OK: ev.OK, Cuts: ev.Cuts, Why: ev.Why, Src: ev.Src, N: ev.N}
 				}
 				evs = append(evs, ev)
 				if ev.Kind == wire.Ask || endsAtLimit(ev) {

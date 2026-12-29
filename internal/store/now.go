@@ -54,6 +54,10 @@ func (s *session) keepNow(ev wire.Event) {
 		} else {
 			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
 		}
+	case wire.Read:
+		if began && (d.now == nil || d.now.Ended != 0) { // else it joined what the agent did by itself, and that goes on
+			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+		}
 	case wire.Text, wire.Tool:
 		if ev.Tool == wire.Self {
 			return

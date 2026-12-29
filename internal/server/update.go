@@ -653,7 +653,7 @@ func (s *Server) farSteps() []wire.Step {
 func (s *Server) deliverAll(computer string) {
 	for _, sum := range s.store.List() {
 		if sum.Computer == computer {
-			s.deliver(sum.ID, s.store.Pending(sum.ID))
+			s.deliverAgain(sum.ID)
 		}
 	}
 }
@@ -961,7 +961,7 @@ func (s *Server) parkedLate(computer string) {
 		return // it goes on at the end of that one
 	}
 	for _, x := range s.goOnParked(computer) {
-		s.deliver(x.Session, s.store.Pending(x.Session))
+		s.deliverAgain(x.Session)
 	}
 	s.lookHeld(computer)
 }
@@ -984,7 +984,7 @@ func (s *Server) answeredParked(id string) {
 	}
 	if len(evs) > 0 {
 		s.pushEvents(id, evs)
-		s.deliver(id, s.store.Pending(id))
+		s.deliverAgain(id)
 		s.lookHeld(sum.Computer)
 	}
 }

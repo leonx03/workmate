@@ -268,6 +268,25 @@ func (p *played) update(ended, meanwhile bool) {
 	p.updated()
 }
 
+// joins is a message of a person that the agent reads in the turn that goes on. From then on what it says can be
+// about that one too, and what it said before stays as it was.
+func (p *played) joins() bool {
+	list := p.waits()
+	if p.now == nil || len(list) == 0 || !store.MayJoin(list[0]) {
+		return false
+	}
+	name := store.CommandID(list[0])
+	if p.rnd.IntN(2) == 0 {
+		p.happen(p.kid, wire.Event{Kind: wire.Given, ID: name, OK: true})
+	}
+	p.happen(p.kid, wire.Event{Kind: wire.Read, ID: name})
+	x := *p.now
+	x.doubt, x.secret = true, x.secret || !p.turn(list[0]).certain()
+	p.now, p.knows = &x, p.knows || x.secret
+	p.uncertain()
+	return true
+}
+
 // refused is a message that no agent gets. What goes on then goes on.
 func (p *played) refused() bool {
 	list := p.waits()
@@ -328,7 +347,7 @@ func (p *played) asks(hidden, alone bool) {
 // step plays one of what can happen now, and reports whether there was anything to it.
 func (p *played) step(replies bool) bool {
 	what, did := "", false
-	switch r := p.rnd.IntN(44); {
+	switch r := p.rnd.IntN(48); {
 	case r < 3:
 		what, did = "work", p.message(func() bool { return p.sends(p.boss, p.word("WORK")) })
 	case r < 7 && replies:
@@ -392,6 +411,8 @@ func (p *played) step(replies bool) bool {
 	case r < 42 && p.now == nil && len(p.waits()) == 0:
 		code, _ := p.do("phone", "POST", "/api/sessions/"+p.kid+"/compact", map[string]string{})
 		what, did = "compact", code == http.StatusNoContent && p.take()
+	case r >= 44:
+		what, did = "joins", p.joins()
 	case r >= 42 && busy(p.session(p.kid)):
 		what, did = "all of it ends", true
 		p.finish()
@@ -452,6 +473,7 @@ func TestReportsInManyOrders(t *testing.T) {
 			count := map[string]int{}
 			for seed := part * runs; seed < (part+1)*runs; seed++ {
 				p, replies := playOrder(t, seed)
+				count["joined"] += strings.Count(strings.Join(p.steps, " | "), "joins ")
 				for _, x := range p.judge(replies, count) {
 					t.Errorf("seed %d: %s\n%s", seed, x, strings.Join(p.steps, " | "))
 				}
