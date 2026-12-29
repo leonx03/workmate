@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -795,4 +796,33 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 			x.app.works.pending.Wait()
 		}
 	}
+}
+
+// The list with the times of the new names cannot be read. That shows before anything is held, and not
+// once the folder has its new name.
+func TestAListOfNamesThatCannotBeRead(t *testing.T) {
+	x := newRenaming(t)
+	x.app.moves.step = func(at string) error { t.Errorf("it came to %q", at); return nil }
+	for _, bad := range []string{"\x00\x00\x00\x00", "", `[1,`} {
+		ok(t, os.WriteFile(x.app.namesFile(), []byte(bad), 0o600))
+		var look ToMove
+		if code, text := inWindow(x.app, "GET", "/app/folder/move?name=job&path="+url.QueryEscape(x.from), nil, &look); code != 200 {
+			t.Fatal(code, text)
+		}
+		code, out := x.moves()
+		if code != 409 || out.Done || out.Waits != "" || !there(x.from) || there(x.to) || x.app.Config().Hold != nil {
+			t.Fatalf("%q: %d %+v", bad, code, out)
+		}
+		for _, list := range [][]Hurdle{look.InWay, out.InWay} {
+			if len(list) != 1 || list[0].Path != x.app.namesFile() || !strings.Contains(list[0].Text, "earlier copy of that file in its place") || !strings.Contains(list[0].Text, "somewhere else") {
+				t.Errorf("%q: it says %+v", bad, list)
+			}
+		}
+	}
+	x.app.moves.step = nil
+	ok(t, os.Remove(x.app.namesFile()))
+	if code, out := x.moves(); code != 200 || !out.Done {
+		t.Fatalf("%d %+v", code, out)
+	}
+	x.is(x.to, x.from)
 }

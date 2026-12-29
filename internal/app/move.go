@@ -318,6 +318,9 @@ func (a *App) staysPut(path string) (out []Hurdle) {
 	if folder, repo := a.placeFor(path); repo != "" {
 		add(wayFetched, folder, "It has the name of its repository, and "+folder+" gives it to its sessions. Unlink it there first.")
 	}
+	if _, err := a.names(); err != nil { // else that shows once the folder has its new name
+		add(wayPlace, a.namesFile(), err.Error()+". Nothing changed. Put an earlier copy of that file in its place, or move it somewhere else, and try again.")
+	}
 	return out
 }
 
