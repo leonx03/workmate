@@ -94,6 +94,7 @@ type session struct {
 	marks  []wire.AskMark  // of a coordinator; see Marks. Replaced, never changed
 
 	replies []*Reply            // that a person sent from the conversation of a coordinator
+	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
 	tells   map[replyKey]string // of a coordinator: how each of those ended, as its conversation says
 }
 
@@ -359,7 +360,11 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
 			if ev.Reply() {
 				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via})
-				s.sum.Asker, s.sum.Alone = cmp.Or(s.sum.Asker, s.sum.Parent), 0
+				// Only who is between this session and that coordinator hears of it. The coordinator
+				// can have given this work itself, and else it is who started the session.
+				if s.sum.Alone = 0; s.sum.Asker != ev.Via {
+					s.sum.Asker = s.sum.Parent
+				}
 			} else if s.sum.Asker = ev.From; ev.From == "" {
 				s.sum.Alone = 0
 			} else {
@@ -377,6 +382,16 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.sum.Context = nil
 			}
 			s.sum.Account, s.sum.Auto = ev.Account, ev.Auto
+		}
+		if b := cmp.Or(s.cut, s.last); ev.Cut != "" && b != nil {
+			if s.onward == nil {
+				s.onward = map[int64][]int64{}
+			}
+			list := []int64{b.seq}
+			for _, p := range b.prior {
+				list = append(list, p.seq)
+			}
+			s.onward[ev.Seq] = list
 		}
 		s.wait = nil
 		s.sum.Halter, s.still = "", false
@@ -1510,6 +1525,18 @@ func (s *Store) Replies(id string) []Reply {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.repliesNow()
+}
+
+// Onward gives, for each message with which a turn went on after it was cut off, the place of
+// the message that the turn began with, and then of those that it finishes too.
+func (s *Store) Onward(id string) map[int64][]int64 {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return maps.Clone(ses.onward)
 }
 
 func (s *session) repliesNow() (list []Reply) {

@@ -1439,11 +1439,11 @@ func (s *Server) tellOf(x wire.Session, why string) error {
 
 func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
 	r, work := ending{supervisor: x.Asker, about: about, work: x, why: why}, int64(0)
-	turns, typed := s.turnsOf(x)
-	if x.Aside || turns != nil && typed {
-		work = about
-		r.why = strings.TrimSpace(why + " The user wrote in this session in the meantime, and what it said to that is left out.")
+	turns, left := s.turnsOf(x)
+	if x.Aside {
+		work, left = about, userWrote
 	}
+	r.why = strings.TrimSpace(why + left)
 	if turns != nil {
 		r.turns = turns
 	} else if me, err := s.store.Session(x.Asker); err == nil && me.Role == wire.Coordinator {
@@ -2018,30 +2018,59 @@ type turnSaid struct {
 	via    string // that coordinator
 	wrote  string // what the user wrote
 	self   bool   // Workmate began it, so it goes on with the work
-	own    bool   // on an own model: what an outside one may not read
+	own    bool   // on a local model: what an outside one may not read
 	undone bool   // no agent did anything with it
+	typed  bool   // the user began it in the session itself, so nothing of it is told
+	other  bool   // a session that does not lead this one began it: neither is that
 
 	said, before string // its last text, and the one before that
 	more         bool   // it said more than that
 	wrong        string // how it went wrong
+	with         bool   // it ended on a usage limit, and the last turn that is told finished it too
 }
 
 // turnsOf gives what came of each turn that a supervisor or a reply began since the last
-// report, or nothing if there was no reply. Typed says that the user wrote in the session
-// itself too: what it said to that is not in it.
-func (s *Server) turnsOf(x wire.Session) (list []turnSaid, typed bool) {
-	since := s.store.Heard(x.Asker, x.ID)
-	replies := s.store.Replies(x.ID)
-	if len(replies) == 0 || replies[len(replies)-1].Seq <= since {
-		return nil, false
-	}
-	undone := map[int64]bool{}
-	for _, r := range replies {
+// report, or nothing if there was no reply. A turn that was cut off and went on is one, and if
+// the report about it came in between, it is here with what it said after that. Left says of
+// what else was said there that it is left out.
+func (s *Server) turnsOf(x wire.Session) (list []turnSaid, left string) {
+	since, onward := s.store.Heard(x.Asker, x.ID), s.store.Onward(x.ID)
+	undone, replied := map[int64]bool{}, false
+	leads := map[string]bool{x.Asker: true, x.Parent: true}
+	// The words of a reply are for who is between this session and the coordinator where they were typed.
+	hears := func(via string) bool { return x.Asker == via || x.Asker == x.Parent }
+	for _, r := range s.store.Replies(x.ID) {
+		leads[r.Via] = true
 		undone[r.Seq] = r.How == wire.ReplyUndone
+		if !hears(r.Via) { // another one that gave work here later: its report is as if there was no reply
+			continue
+		}
+		replied = replied || r.Seq > since
+		for at, of := range onward {
+			replied = replied || at > since && slices.Contains(of, r.Seq)
+		}
+	}
+	if !replied {
+		return nil, ""
+	}
+	turn := func(ev wire.Event) *turnSaid {
+		t := &turnSaid{reply: ev.Reply() && hears(ev.Via), via: ev.Via, self: ev.ByWorkmate(), own: ev.Own, undone: undone[ev.Seq]}
+		if t.reply {
+			t.wrote = ev.Text
+		}
+		t.typed = ev.From == "" && !t.reply
+		t.other = !t.typed && !t.reply && !t.self && !leads[ev.From]
+		return t
 	}
 	var all []*turnSaid
-	begins := map[string]*turnSaid{} // by the message; nothing for one that the user typed there
-	var now, cut *turnSaid           // the turn that goes on, and the last one that was cut off
+	bySeq := map[int64]*turnSaid{} // by the message that it began with
+	begins := map[string]*turnSaid{}
+	add := func(ev wire.Event) *turnSaid {
+		t := turn(ev)
+		all, bySeq[ev.Seq] = append(all, t), t
+		return t
+	}
+	var now *turnSaid // the turn that goes on
 	for after := since; ; {
 		evs, err := s.store.Events(x.ID, after, after+501, 500)
 		if err != nil || len(evs) == 0 {
@@ -2050,22 +2079,23 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, typed bool) {
 		for _, ev := range evs {
 			switch ev.Kind {
 			case wire.User:
-				t := &turnSaid{reply: ev.Reply(), via: ev.Via, self: ev.ByWorkmate(), undone: undone[ev.Seq]}
-				if t.reply {
-					t.wrote = ev.Text
-				}
-				if ev.Cut != "" {
-					if t = cmp.Or(cut, now); t != nil { // it goes on, so that was no end
-						t.wrong = ""
+				var t *turnSaid
+				if of := onward[ev.Seq]; ev.Cut == "" {
+					t = add(ev)
+				} else if len(of) > 0 {
+					if t = bySeq[of[0]]; t == nil { // it began before the last report
+						from, err := s.store.Events(x.ID, of[0]-1, of[0]+1, 1)
+						if err != nil || len(from) == 0 {
+							continue
+						}
+						t = add(from[0])
 					}
-					cut = nil
-				} else if ev.From == "" && !t.reply {
-					t, typed = nil, true
-				} else {
-					all = append(all, t)
-				}
-				if t != nil {
-					t.own = t.own || ev.Own
+					t.own, t.wrong = t.own || ev.Own, "" // it goes on, so that was no end
+					for _, seq := range of[1:] {
+						if p := bySeq[seq]; p != nil {
+							p.wrong, p.with = "", true
+						}
+					}
 				}
 				begins[store.CommandID(ev)] = t
 			case wire.Got:
@@ -2084,14 +2114,18 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, typed bool) {
 				if now.wrong = ev.Text; store.SameError(now.said, ev.Text) { // it said the error as a text too
 					now.said = now.before
 				}
-				cut = now
 			}
 		}
 		after = evs[len(evs)-1].Seq
 	}
-	for i, t := range all {
+	typed, other := false, false
+	for _, t := range all {
+		if t.typed || t.other {
+			typed, other = typed || t.typed, other || t.other
+			continue
+		}
 		// What the reports of its own sessions brought goes on with the same work.
-		if n := len(list); t.self && i > 0 && n > 0 && !list[n-1].reply {
+		if n := len(list); t.self && n > 0 && !list[n-1].reply {
 			t.said, t.more = cmp.Or(t.said, list[n-1].said), true
 			t.own = t.own || list[n-1].own
 			list[n-1] = *t
@@ -2099,8 +2133,16 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, typed bool) {
 		}
 		list = append(list, *t)
 	}
-	return list, typed
+	if typed {
+		left = userWrote
+	}
+	if other {
+		left += " Another session gave work here in the meantime, and what came of that is left out."
+	}
+	return list, left
 }
+
+const userWrote = " The user wrote in this session in the meantime, and what it said to that is left out."
 
 // turnsText says that to a supervisor, and how many messages of the user are in it. Each
 // comes before what was said to it.
@@ -2128,7 +2170,7 @@ func turnsText(me wire.Session, list []turnSaid) (text string, wrote int) {
 			continue
 		}
 		if t.own && !me.Own {
-			parts = append(parts, "(A turn on an own model is left out here: what was said in it stays private.)")
+			parts = append(parts, "(A turn on a local model is left out here. An outside model does not get what was said in it.)")
 			continue
 		}
 		if t.reply {
@@ -2153,7 +2195,9 @@ func turnsText(me wire.Session, list []turnSaid) (text string, wrote int) {
 		if t.wrong != "" {
 			parts = append(parts, "It stopped: "+shortened(t.wrong))
 		}
-		if len(parts) == n {
+		if t.with {
+			parts = append(parts, "(It reached a usage limit there. It finished this together with a later message, so look at the last answer.)")
+		} else if len(parts) == n {
 			parts = append(parts, nothingSaid)
 		}
 		more = more || t.more

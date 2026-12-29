@@ -975,7 +975,8 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.pushEvents(id, evs)
 	s.deliver(id, evs)
-	if q.Via == "" { // else that session stays with who leads it
+	// After a reply that session stays with who leads it, but not with another one that wrote there.
+	if now, err := s.store.Session(id); q.Via == "" || err == nil && now.Asker != sum.Asker {
 		s.lost(wire.Session{}, sum, "The user went on with one of its sessions, so it does not hear how that ends.")
 	}
 	w.WriteHeader(http.StatusNoContent)

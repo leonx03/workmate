@@ -1840,3 +1840,63 @@ func TestAReplyWhileAReportWaits(t *testing.T) {
 		inOrder(t, "the report", ends[0], "the work is done", wroteThere+"make it red", "it is red")
 	}
 }
+
+// A turn that waited for a limit and goes on is one turn in the report, wherever the reply came. If
+// one turn finishes two, the report does not say of the first that it stopped.
+func TestAReportOnATurnAfterALimit(t *testing.T) {
+	red := func(p *tide, boss, kid string) { p.replies(boss, kid, "make it red") }
+	on := func(p *tide, kid, text string) {
+		p.takes(kid)
+		p.happen(kid, wire.Event{Kind: wire.Text, Text: text}, wire.Event{Kind: wire.Done})
+	}
+	for _, x := range []struct {
+		what  string
+		do    func(p *tide, boss, kid string)
+		n     int
+		has   []string
+		lacks []string
+	}{
+		{"the reply before it", func(p *tide, boss, kid string) {
+			red(p, boss, kid)
+			p.happen(kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: hitLimit})
+			on(p, kid, "it is red")
+			p.later(twoHours + time.Minute)
+			on(p, kid, "THEWORKISDONE")
+		}, 1, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"the reply before it, and both reach it", func(p *tide, boss, kid string) {
+			red(p, boss, kid)
+			p.happen(kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: hitLimit})
+			p.limit(kid)
+			p.later(twoHours + time.Minute)
+			on(p, kid, "all of it is done")
+		}, 1, []string{"look at the last answer", wroteThere + "make it red", "all of it is done"}, []string{"It stopped"}},
+		{"the reply after it", func(p *tide, boss, kid string) {
+			p.limit(kid)
+			p.later(twoHours + time.Minute)
+			p.takes(kid)
+			red(p, boss, kid)
+			p.happen(kid, wire.Event{Kind: wire.Text, Text: "THEWORKISDONE"}, wire.Event{Kind: wire.Done})
+			on(p, kid, "it is red")
+		}, 1, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"it was put away while it waited, and that was reported", func(p *tide, boss, kid string) {
+			p.limit(kid)
+			p.must("phone", "POST", "/api/sessions/"+kid+"/archive", map[string]bool{"ok": true})
+			p.must("phone", "POST", "/api/sessions/"+kid+"/archive", map[string]bool{"ok": false})
+			p.must("phone", "POST", "/api/sessions/"+kid+"/go-on", nil)
+			p.takes(kid)
+			red(p, boss, kid)
+			p.happen(kid, wire.Event{Kind: wire.Text, Text: "THEWORKISDONE"}, wire.Event{Kind: wire.Done})
+			on(p, kid, "it is red")
+		}, 2, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+	} {
+		p, boss, kid := newSupervised(t, wire.Coordinator)
+		x.do(p, boss, kid)
+		list := p.reports(boss, kid)
+		if len(list) != x.n {
+			t.Errorf("%s: %d reports, not %d: %q", x.what, len(list), x.n, list)
+			continue
+		}
+		inOrder(t, x.what, list[x.n-1], x.has...)
+		lacks(t, x.what, list[x.n-1], x.lacks...)
+	}
+}
