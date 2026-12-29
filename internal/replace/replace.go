@@ -52,7 +52,9 @@ new version does not work. Start it in a window of your own, never from a sessio
                   Workmate then has a button for it. Your own build script can do this
   -commit NAME    with -ready: the commit of the new version, if the app does not say so
   -release FILE   with -ready, and instead of -new: the release.signed of a release.
-                  Its files are beside it. It is proved before anything of it is used
+                  Its files are beside it. It is proved before anything of it is used.
+                  Without -server it finds a server in Docker on this computer by itself,
+                  if compose.yaml of Workmate made it, and that is replaced too
   -running NAME   the release that the app in use is. The app itself says this. Without
                   it, the time of the commit in the file of the app decides what is newer
   -go ID          replace with what was put ready under this ID. The button does this
@@ -115,6 +117,9 @@ type options struct {
 	running            string       // the release that the app in use is, if that is known
 	ready              *ready.Offer // only write this down
 	offer              *ready.Offer // do what this says
+	key                string       // of this computer, as its app shows it to the server
+	docker             bool         // the server is in Docker, and is replaced without commands
+	dock               *dock        // that one, once it was found to put a version ready
 }
 
 // Main is the whole program. It gives the exit code.
@@ -192,10 +197,18 @@ func run(args []string, in io.Reader, out io.Writer, t times) int {
 	return r.do(ctx)
 }
 
+// reaches looks each time which way it is: what was cut off can have had another one.
 func (r *runner) reaches() {
-	r.ask = r.command
-	if len(r.o.reach) == 0 {
-		r.ask = r.socket
+	r.ask = func(ctx context.Context, out io.Writer, args ...string) int {
+		switch {
+		case r.st.Docker != nil:
+			return r.st.Docker.asks(ctx, out, args...)
+		case r.o.docker: // it was not found yet
+			return server.UpdateNoServer
+		case len(r.o.reach) > 0:
+			return r.command(ctx, out, args...)
+		}
+		return r.socket(ctx, out, args...)
 	}
 }
 
@@ -245,7 +258,7 @@ func parse(args []string, out io.Writer) (o options, err error) {
 			return o, err
 		}
 		o.offer, o.app, o.fresh, o.computer = x, x.App.Path, x.New.Path, x.Computer
-		reach, renew, back = x.Reach, x.Replace, x.Back
+		reach, renew, back, o.docker = x.Reach, x.Replace, x.Back, x.Docker
 	}
 	switch {
 	case puts && (o.apart || o.app == ""):
@@ -282,11 +295,17 @@ func parse(args []string, out io.Writer) (o options, err error) {
 	if _, err := release.Number(o.running); o.running != "" && err != nil {
 		return o, fmt.Errorf("-running: %w", err)
 	}
-	var cfg struct{ Name string }
+	var cfg struct{ Name, Home, Key string }
 	if b, err := os.ReadFile(filepath.Join(o.settings, "config.json")); err != nil {
 		return o, fmt.Errorf("no app has its settings there: %w", err)
 	} else if json.Unmarshal(b, &cfg) == nil {
-		o.name = cfg.Name // else whose says so; what was cut off can still be repaired
+		o.name, o.key = cfg.Name, cfg.Key // else whose says so; what was cut off can still be repaired
+	}
+	if o.release != "" && reach == "" {
+		// An app that is its own server has that in its settings. An older version drops the
+		// choice of the person, and then the folder tells.
+		inside := cfg.Home == homeHere || cfg.Home == "" && is(o.settings, "server")
+		o.docker = !inside && cfg.Home != homeAsk
 	}
 	for _, p := range []*string{&o.app, &o.fresh, &o.release} {
 		if *p == "" {
@@ -442,7 +461,12 @@ func (r *runner) say(format string, a ...any) {
 	fmt.Fprintf(r.out, time.Now().Format("15:04:05 ")+format+"\n", a...)
 }
 
-func (r *runner) alone() bool { return len(r.o.reach) == 0 }
+func (r *runner) alone() bool {
+	return len(r.o.reach) == 0 && !r.o.docker && r.st.Docker == nil
+}
+
+// renews reports whether the server is replaced too.
+func (r *runner) renews() bool { return len(r.o.renew) > 0 || r.st.Docker.renews() }
 
 func pause(ctx context.Context, d time.Duration) {
 	select {
@@ -733,14 +757,14 @@ func (r *runner) do(ctx context.Context) int {
 	if r.busy.Store(true); ctx.Err() != nil {
 		return r.never(ctx, errOff{"you stopped it"})
 	}
-	if len(r.o.renew) > 0 {
+	if r.renews() {
 		r.st.Step, r.st.Server = stepServer, partBegun
 		if err := r.save(); err != nil {
 			r.st.Server = ""
 			return r.never(ctx, err)
 		}
 		r.say("Replacing the server.")
-		if err := r.renewed(r.o.renew, true); err != nil {
+		if err := r.renewed(true); err != nil {
 			return r.goBack("the new server does not work: " + err.Error())
 		}
 		r.st.Server = partNew
@@ -785,7 +809,10 @@ func (r *runner) same() error {
 	if r.o.offer == nil {
 		return nil
 	}
-	return ready.Same(r.o.offer.Files...)
+	if err := ready.Same(r.o.offer.Files...); err != nil || r.st.Docker == nil {
+		return err
+	}
+	return r.sameDocker()
 }
 
 // halfway leaves a new server that works with the app from before it.
@@ -812,6 +839,13 @@ func (r *runner) callOff() error {
 // begin looks whether all is there, and lays the new app and a copy of the old one
 // beside its place. A disk that is full shows here, when nothing was touched yet.
 func (r *runner) begin(ctx context.Context) error {
+	if r.o.docker {
+		d, err := r.o.inDocker()
+		if err != nil {
+			return err
+		}
+		r.st.Docker = d
+	}
 	if err := r.knows(ctx); err != nil {
 		return err
 	}
@@ -821,11 +855,16 @@ func (r *runner) begin(ctx context.Context) error {
 	if err := r.o.newer(); err != nil {
 		return err
 	}
+	if r.o.docker {
+		if err := r.loads(); err != nil {
+			return err
+		}
+	}
 	r.st.Place = r.o.app
 	if now, err := sumOf(r.o.app); err != nil {
 		return fmt.Errorf("the app is not there: %w", err)
 	} else if fresh, err := sumOf(r.o.fresh); err == nil && fresh == now {
-		if len(r.o.renew) == 0 {
+		if !r.renews() {
 			return errors.New("this version of the app is there already")
 		}
 		r.say("This version of the app is there already, so only the server is replaced.")
@@ -874,7 +913,7 @@ func (r *runner) whose(x server.UpdateState) error {
 	}
 	var all []server.UpdateApp
 	for _, a := range x.Apps {
-		if want := cmp.Or(r.o.computer, r.o.name); a.Name == want || a.ID != "" && a.ID == want {
+		if want := cmp.Or(r.o.computer, r.st.Docker.device(), r.o.name); a.Name == want || a.ID != "" && a.ID == want {
 			all = append(all, a)
 		}
 	}
@@ -895,11 +934,29 @@ func (r *runner) whose(x server.UpdateState) error {
 	return fmt.Errorf("more than one computer is called %q; give the ID of this one with -computer: %s", all[0].Name, strings.Join(ids, ", "))
 }
 
-// renewed carries out a command for the server, and waits until the server that is
-// there then answers. With links the app has to link to it too.
-func (r *runner) renewed(command []string, links bool) error {
+// renewed puts the new server there, or the old one back, and waits until the one that is
+// there then answers. To the new one the app has to link too.
+func (r *runner) renewed(fresh bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), r.t.Command)
 	defer cancel()
+	if d := r.st.Docker; d != nil {
+		if err := d.puts(ctx, fresh); err != nil {
+			return err
+		}
+		return r.answers(fresh)
+	}
+	command := r.o.back
+	if fresh {
+		command = r.o.renew
+	}
+	if err := r.carriesOut(ctx, command); err != nil {
+		return err
+	}
+	return r.answers(fresh)
+}
+
+// carriesOut carries out a command that a person gave for the server.
+func (r *runner) carriesOut(ctx context.Context, command []string) error {
 	c := exec.CommandContext(ctx, command[0], command[1:]...)
 	c.WaitDelay = 5 * time.Second
 	if r.person {
@@ -913,6 +970,10 @@ func (r *runner) renewed(command []string, links bool) error {
 		return fmt.Errorf("the command failed: %w", err)
 	}
 	passed("ran a command")
+	return nil
+}
+
+func (r *runner) answers(links bool) error {
 	heard := false
 	for began := time.Now(); ; pause(context.Background(), r.t.Look) {
 		x, err := r.status(context.Background())
@@ -1110,13 +1171,21 @@ func (r *runner) works(gone <-chan struct{}) error {
 func (r *runner) repair() int {
 	r.busy.Store(true)
 	r.say("The last time was cut off. First that is repaired.")
-	if r.st.Server != "" && len(r.o.back) == 0 {
+	if r.st.Server != "" && len(r.o.back) == 0 && r.st.Docker == nil {
 		r.say("The server was being replaced too. Start this again with the same words as then.")
 		return exitCannot
 	}
 	if r.st.Alone != r.alone() {
 		r.say("Give -server, or leave it out, as it was then.")
 		return exitCannot
+	}
+	if r.o.docker && r.st.Docker == nil { // it was begun with own commands, and only the app was touched
+		d, err := r.o.inDocker()
+		if err != nil {
+			r.say("The server cannot be asked: %v.", err)
+			return exitCannot
+		}
+		r.st.Docker = d
 	}
 	if r.st.App != "" && !r.isNew() {
 		// It can have been asked to close just before the cut, and still be at that.
@@ -1154,7 +1223,7 @@ func (r *runner) goBack(why string) int {
 	}
 	if r.st.Server != "" && !r.stays {
 		r.say("Putting the old server back.")
-		if err := r.renewed(r.o.back, false); err != nil {
+		if err := r.renewed(false); err != nil {
 			left = append(left, "the old server is not back: "+err.Error())
 		}
 	}
@@ -1261,6 +1330,9 @@ func (r *runner) over(code int, outcome, why string) int {
 		r.say("How it went could not be written down: %v", err)
 	} else {
 		r.tidy() // only now nothing needs it any more
+		if outcome == outcomeNew && r.st.Docker != nil {
+			r.st.Docker.tidy()
+		}
 	}
 	switch outcome {
 	case outcomeNew:

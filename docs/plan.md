@@ -2023,11 +2023,11 @@ The app from before this version cannot do this, so that one is replaced once wi
 
 **`workmate-update` does those three steps**, on the computer with the app, and puts the old version back if the new one does not work. The [README](../README.md#update-it-while-sessions-are-at-work) says how to use it.
 
-- **The app, the server or both.** What is left out is neither replaced nor put back. For the server it carries out the commands that the person gave, so it knows nothing of Docker. No command comes from the page or the server.
+- **The app, the server or both.** What is left out is neither replaced nor put back. For the server it carries out the commands that the person gave, and does nothing in Docker by itself, but for [a release](#a-release-and-the-server-in-docker). No command comes from the page or the server.
 - **It works when** the new server answers and the app links to it within 2 minutes, and when the new app links and stays for 5 seconds. A new app that ends or does not link in that time does not work.
 - **Never without an app.** The new one and a copy of the old one are laid beside its place before anything is touched, so a full disk shows then. Each comes in place in one step of the file system. Once the new one works, the old one is kept beside it as `.before`, and a person can give that file as the new version. Until then what was kept earlier is only read, so an update that is called off or fails takes nothing away.
 - **Only its own computer.** More than one can be linked to the server, and the server leads one update at a time. The program takes the name of this computer from the settings of the app, and only an update of that one counts for it. As long as another computer is being updated, it does not begin, and it never ends or calls off something there.
-- **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command and no output of one is in it. Only one runs at a time.
+- **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command that a person gave and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
 - **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along.
 - **A version can be put ready** with `-ready`. That replaces nothing, and is what [the button](#the-update-button) starts with `-go`.
@@ -2184,8 +2184,46 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **An own build that is ready stays** if its commit is later than that of the release. Else the release takes its place. A person can always put an own build in the place of a release.
 - **An app from before this** also shows the button, because it knows the hashes and not the list. The `workmate-update` of the release, which it starts, proves the list.
 - **Names in a list**: those that Windows keeps for devices are refused, such as `NUL`, and those that Workmate uses in `releases/`: `release.signed`, `seen.json` and the name of a version.
-- **A server in Docker** is not replaced by a release yet. There nothing is put ready without `-server`. With it only the app is replaced, and the server only by own commands in `-replace` and `-back`.
+- **A server in Docker** on the same computer is replaced too, see [below](#a-release-and-the-server-in-docker). With `-server` only the app is replaced, and the server only by own commands in `-replace` and `-back`.
 - **What remains unprotected.** On Windows nobody can change the `workmate-update` of a release between the look at its hash and its start. On Linux a program with the rights of the same person can, in that instant, and on both systems it can change the app between putting it in place and starting it. Such a program can also write an offer without a list, take away `seen.json`, or replace the app itself. So the signature keeps out what comes from elsewhere, and is no wall against what already runs as that person.
+
+#### A release and the server in Docker
+
+**Tried with a real Docker on Linux only, at GitHub.** The job `linux-install` does so with both ways in which Docker keeps images, and also cuts it off there; see `check/release_test.go`. Docker Desktop and Docker in WSL were not tried. Where the work is on a server, `workmate-update -ready -release` finds that server in Docker on the same computer and puts it ready with the app. Nobody writes a command for it. The code is in `internal/replace/docker.go`.
+
+**Which container.** Docker is found in the way of the [sandbox](#sandbox), so also in WSL. All of this has to be true, or nothing is put ready and one sentence says what does not fit. The way with own commands works then too:
+
+- The `docker` command leads to this computer itself, through a socket or a pipe, and has Docker Compose.
+- Docker Compose made the container for the project `workmate` and the service `server`. There is one, and it runs.
+- The server in it knows this computer by its key. That is looked up in its `devices.json`, which has only the hash of the key. The app also has to be linked to it.
+- It was made from a folder with `compose.yaml`, and Docker Compose can still read that. Other files that were given beside it, and those with settings, are used again.
+- `docker compose config` gives the same name on the network, volume, network of Docker and limits as the container has. The limits are the memory, and also whether it is read-only, has rights of the system, or publishes a port.
+- The image has the name that Compose gives it, `workmate-server`.
+- Compose would make this same container again. For that the label `com.docker.compose.config-hash` of the container is compared with `docker compose config --hash server`. That hash is of all that is in the service, such as a mount, a user, a device, a command or a value out of `.env`. If a file changed since the server was made, that could give it rights that nobody saw, or take a working server away.
+
+**What that hash does not tell**, by the source of Compose, is looked at by itself. It leaves out `build`, `pull_policy`, the number of containers, `depends_on` and `profiles`. Of volumes, networks, secrets, configs and models it has only the name. So `pull_policy` may not fetch an image, there is one server, a volume and a network have to be the ones that the container has, and a server with secrets, configs, models or `volumes_from` is not replaced. `build` and `depends_on` do nothing here. Another service in the file is not compared, so it is not started either.
+
+**When the hash differs and nothing is wrong**, making the server again once by hand solves it: `docker compose up -d`. It can happen with another version of Compose. With one from before 2.24 it happens at each update after the first, because `--no-build` counts in the hash there. Many versions of Compose cannot compare a server with `env_file` or with a variable without a value, so that is not replaced; `compose.yaml` of Workmate has neither.
+
+**Which image.** It is a file of the release, for the system that Docker says it has. `releases/` in the settings keeps it packed.
+
+- Its size and hash are looked at when it is put ready, by the app at each look, and against the signed list just before it is loaded.
+- A name says nothing of what is in an image, so its ID counts, which is a hash of all of it. Docker has two kinds, by the way it keeps images. Both are worked out from the file itself. What Docker has after loading has to have one of them, and from there on only the ID is used. The file may hold this one image under the name of its version, and no other.
+
+**What it does**, after the sessions came to rest and all of the above was looked at once more:
+
+1. The image is loaded before that already. So a full disk of Docker shows when nothing was touched.
+2. The old image is also called `workmate-server:before`.
+3. The new one gets the name `workmate-server`.
+4. `docker compose up -d --no-build --no-deps server`. Then the container has to have the new image, the server has to answer, and the app has to link to it.
+
+**Back** is step 3 and 4 with the old image. If the new server does not work, only that goes back; if the new app does not work, both do. What it needs for that is in `replace.json` before step 2, also the ID of the old image. So after a cut any next start repairs it, whatever version is ready by then. Before the old server comes back, what Compose would make has to be the same as when the update began, or as the container that is there now. If a file changed meanwhile, it stops there and says so: put the file back or make the server by hand, and start it again.
+
+- **It never touches a volume**, and there is no command for that in it.
+- **Once the new version works**, images are taken away whose name is that of an earlier release. One that a person built or named stays, and so does the one from before this update.
+- **Called off after the server was replaced?** Then the new server stays, with the app from before. The next try replaces only the app, and keeps `workmate-server:before` as it is.
+- **An app that is its own server** has nothing in Docker, and Docker is not asked.
+- **A server on another computer** is not replaced. Then nothing is put ready, and it is done by hand.
 
 **What goes back, and what never does.** Conversations never go back, so nothing that was said or done after the update is lost. Of the settings only `config.json` goes back, and only while it is sure that the new app never linked and that no right was taken away since. So it stays as it is if there is a new line in the history of the setup, or if anything differs but the name of the computer and the image of the sandbox. Not each switch is in that history, such as **Use from sessions** and **Use the desktop**, and one that a newer version adds can be a right too. A right that was given meanwhile stays given in the same way. That is no loss: an older version opens the newer settings. `vpn.conf` never goes back, because it is the way out of the sandboxes. `work.json` never goes back: an answer is taken off it when it is used, so an older copy would let a yes count twice, and forget copies, commits and questions of later. The other files hold steps that still have to be sent, or what is so at this moment.
 
