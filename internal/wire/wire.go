@@ -1051,6 +1051,32 @@ type File struct {
 	Own     bool   `json:"own,omitempty"`     // that session was private
 }
 
+// PrivateFile is the Tool of the question whether an outside model may read a file that a
+// private session shared. The question stays in the conversation of the one that asks, so
+// only its Detail, which is for the person, has the name of the file.
+const (
+	PrivateFile = "Private file"
+	privateText = "a file from a private session, "
+)
+
+// PrivateName stands in the place of the name of such a file.
+func PrivateName(id string) string { return "private-" + id }
+
+// PrivateText is the Text of that question.
+func PrivateText(id string) string { return privateText + PrivateName(id) }
+
+// Unnamed gives a question as an outside model hears it: without the name of a private
+// file, and without that of another session if it does not say whether that one is private.
+func (e Event) Unnamed() Event {
+	switch {
+	case e.Tool == PrivateFile && !strings.HasPrefix(e.Text, privateText):
+		e.Text = "a file from a private session"
+	case e.Tool == "Sessions" && strings.HasPrefix(e.Text, "Send a message to the session \""):
+		e.Text = "a message to another session, and which one stays private"
+	}
+	return e
+}
+
 // Look is the Command to tell which folders are in Folder. Make also makes one
 // there first, called Text. The app answers with Looked, under the same ID.
 const (

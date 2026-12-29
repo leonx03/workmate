@@ -1,7 +1,9 @@
 package server
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -96,4 +98,121 @@ func TestWhoLetsAPrivateSessionGoOutside(t *testing.T) {
 			t.Errorf("%s, with its own model: %d %s", x.peer, code, why)
 		}
 	}
+}
+
+// The window is on the desktop that a session uses, so the server takes no such yes from it
+// then, whatever its app says. Another device still gives it.
+func TestTheServerTakesNoYesFromADesktopInUse(t *testing.T) {
+	n, pc := supervisorNet(t)
+	other := n.begin(pc, "/w/a", "c", "big", "")
+	id := n.begin(pc, "/w/a", "o", "qwen", "")
+	n.finish(id, "done")
+	desk := func(state string) {
+		if code := n.do("pc", "key", "POST", "/api/app/sessions/"+other+"/desk", wire.Desktop{State: state}); code != http.StatusOK {
+			t.Fatal(state, code)
+		}
+	}
+	say := func(peer, key, account, model string) int {
+		return n.do(peer, key, "POST", "/api/sessions/"+id+"/messages", map[string]any{"text": "go on", "account": account, "model": model, "share": true})
+	}
+	for _, state := range using {
+		desk(state)
+		if code := say("pc", "key", "c", "big"); code != http.StatusForbidden || !n.session(id).Own {
+			t.Errorf("%s: %d %+v", state, code, n.session(id))
+		}
+	}
+	if code := say("pc", "key", "o", "qwen"); code != http.StatusNoContent {
+		t.Errorf("with its own model: %d", code)
+	}
+	n.finish(id, "done")
+	if code := say("phone", "", "c", "big"); code != http.StatusNoContent || n.session(id).Own {
+		t.Errorf("a phone: %d", code)
+	}
+	id = n.begin(pc, "/w/a", "o", "qwen", "")
+	n.finish(id, "done")
+	desk(wire.DeskOver)
+	if code := say("pc", "key", "c", "big"); code != http.StatusNoContent || n.session(id).Own {
+		t.Errorf("once it is over: %d", code)
+	}
+}
+
+// The name of a file that a private session shared goes to no outside model, but to a person
+// and to who may read that session.
+func TestNamesOfPrivateFiles(t *testing.T) {
+	n, pc := supervisorNet(t)
+	own := n.begin(pc, "/w/a", "o", "qwen", "")
+	if code := n.do("pc", "key", "POST", "/api/app/files?name=SECRET.txt&session="+own, "x"); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	id := n.srv.files.all()[0].ID
+	outside, boss, home := n.begin(pc, "/w/a", "c", "big", ""), n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w/a", "o", "qwen", "")
+	list := func(session string) string {
+		resp := n.request(t.Context(), "pc", "key", "GET", "/api/app/files?session="+session, nil)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	for what, session := range map[string]string{"a session": outside, "a coordinator": boss} {
+		if got := list(session); strings.Contains(got, "SECRET") || !strings.Contains(got, wire.PrivateName(id)) {
+			t.Errorf("%s with an outside model: %s", what, got)
+		}
+	}
+	for what, session := range map[string]string{"itself": own, "another one with an own model": home} {
+		if got := list(session); !strings.Contains(got, "SECRET.txt") {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+	if got := n.srv.state().Files; len(got) != 1 || got[0].Name != "SECRET.txt" {
+		t.Errorf("a person: %+v", got)
+	}
+	// The app gets it to ask the person, and only without that yes.
+	if code := n.do("pc", "key", "GET", "/api/app/files/"+id+"?session="+outside, nil); code != http.StatusPreconditionRequired {
+		t.Errorf("without a yes: %d", code)
+	}
+	// A person lets that session go on with an outside model.
+	n.finish(own, "done")
+	if code := n.do("phone", "", "POST", "/api/sessions/"+own+"/messages", map[string]any{"text": "go on", "account": "c", "model": "big", "share": true}); code != http.StatusNoContent {
+		t.Fatal(code)
+	}
+	for what, session := range map[string]string{"itself": own, "its coordinator": boss} {
+		if got := list(session); !strings.Contains(got, "SECRET.txt") {
+			t.Errorf("%s, once it is not private any more: %s", what, got)
+		}
+	}
+	if got := list(outside); strings.Contains(got, "SECRET") {
+		t.Errorf("one that may not read it: %s", got)
+	}
+}
+
+// An outside model hears no name of a private session or file in a question, however that is
+// worded. A person sees the name of the file.
+func TestLookingBackKeepsOlderQuestionsPrivate(t *testing.T) {
+	p := newMover(t)
+	ask := func(id, tool, text string, ok bool) {
+		p.add(wire.Event{Kind: wire.Ask, ID: id, Tool: tool, Text: text, Detail: text}, wire.Event{Kind: wire.Answer, ID: id, By: "phone", OK: ok})
+	}
+	p.turn(p.send(at("c", "big", "go on")), "t0")
+	ask("a", "Sessions", `Send a message to the session "SECRET"`, true)
+	ask("b", "Sessions", `Send a message to the session "SECRET too"`, false)
+	ask("c", "Sessions", `Send a message to the session named "the shop"`, false)
+	ask("d", wire.PrivateFile, "SECRET.txt", false)
+	p.add(wire.Event{Kind: wire.Ask, ID: "e", Tool: wire.PrivateFile, Text: wire.PrivateText("f1"), Detail: "file: PLUM.txt\nsession: x"}, wire.Event{Kind: wire.Answer, ID: "e", By: "phone"})
+	p.add(wire.Event{Kind: wire.Done})
+	p.got()
+	got := p.back(wire.SupervisorAsk{From: 1})
+	lacks(t, "looking back", got, "SECRET")
+	with(t, "looking back", got, "yes to Sessions: a message to another session", "no to Sessions: a message to another session", `session named "the shop"`, "no to Private file: a file from a private session", "private-f1")
+	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
+		t.Errorf("it can be searched for:\n%s", got)
+	}
+	p.add(wire.Event{Kind: wire.Agent, ID: "t1", Account: "x"}, wire.Event{Kind: wire.Done})
+	c := p.send(at("d", "big", "go on"))
+	lacks(t, "a new conversation", c.History, "SECRET")
+	with(t, "a new conversation", c.History, "refused by the user: Sessions a message to another session", "the shop", "refused by the user: Private file")
+	lacks(t, "a new conversation", c.History, "PLUM")
+	r := httptest.NewRequest("GET", "/api/sessions/"+p.id+"/memory", nil)
+	r.SetPathValue("id", p.id)
+	w := httptest.NewRecorder()
+	p.srv.remembers(w, r, caller{})
+	with(t, "for a person", w.Body.String(), "SECRET too", "PLUM.txt")
 }
