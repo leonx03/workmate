@@ -772,7 +772,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await p.getByRole('button', {name: 'Approve', exact: true}).click();
   await p.getByText(/The tool said: over there/).waitFor();
   must(true, 'a session runs a command on a computer after a yes on the phone');
-  await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Own models'});
+  await w.getByRole('combobox', {name: 'Kind of account'}).selectOption({label: 'Local models'});
   await w.getByRole('textbox', {name: 'Address'}).waitFor();
   await shot(w, 'window-own');
 

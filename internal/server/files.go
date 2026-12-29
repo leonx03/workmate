@@ -373,7 +373,7 @@ func (s *Server) appFiles(w http.ResponseWriter, r *http.Request, c caller) {
 }
 
 // nameFor is the name of a shared file for the model of a session. That of a file from a
-// private session is as private as the rest of it: only who may read that session gets it.
+// session on a local model is held back as the rest of it: only who may read that session gets it.
 func (s *Server) nameFor(sum wire.Session, l *link, x wire.File) string {
 	if !x.Own || sum.Own {
 		return x.Name

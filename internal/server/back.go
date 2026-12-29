@@ -265,7 +265,7 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 // usedFor says for what a tool was used. Own says that the model was an own one then.
 func usedFor(me wire.Session, ev wire.Event, own bool, most int) string {
 	what := ev.Text
-	if what == "" && (me.Own || !own) { // it can name what is private
+	if what == "" && (me.Own || !own) { // it can name what does not go to an outside model
 		what = ev.Detail
 	}
 	return clip(what, most)
@@ -300,7 +300,7 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 		who = s.threadName(me, ev.From)
 	}
 	if ev.Own && !me.Own {
-		text = "This was written for an own model, so it does not go to an outside model."
+		text = "This was written for a local model, so it does not go to an outside model."
 	}
 	return who, signed(text)
 }
@@ -325,7 +325,7 @@ func (s *Server) threadName(me wire.Session, id string) string {
 		return "a session that is gone"
 	}
 	if private(me, x) {
-		return "the session " + x.ID + " (private)"
+		return "the session " + x.ID + " (on a local model)"
 	}
 	return fmt.Sprintf("the session %s %q", x.ID, clip(x.Title, 80))
 }
@@ -334,8 +334,8 @@ func (s *Server) threadName(me wire.Session, id string) string {
 func nobody(ev wire.Event) bool { return ev.Unanswered() }
 
 // heardAs gives a question as the model of a coordinator may hear it, or a person if me.Own
-// is set for that. Own says that it had an own model then. What it was about can name what is
-// private; of a merge it is only the pull request.
+// is set for that. Own says that it had a local model then. What it was about can name what does
+// not go to an outside one; of a merge it is only the pull request.
 func heardAs(me wire.Session, ask wire.Event, own bool) wire.Event {
 	switch {
 	case me.Own && ask.Tool == wire.PrivateFile:
@@ -345,7 +345,7 @@ func heardAs(me wire.Session, ask wire.Event, own bool) wire.Event {
 		}
 	case me.Own || ask.Tool == mergeTool:
 	case own:
-		ask.Tool, ask.Text = ask.Tool+" (for what stays private, because it was with an own model)", ""
+		ask.Tool, ask.Text = ask.Tool+" (not told for what, because that was on a local model)", ""
 	default:
 		return ask.Unnamed()
 	}
