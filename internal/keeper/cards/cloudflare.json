@@ -1,0 +1,82 @@
+{
+  "name": "Cloudflare",
+  "documentation": [
+    "https://developers.cloudflare.com/api/user/tokens/methods/list/",
+    "https://developers.cloudflare.com/api/user/tokens/methods/get/",
+    "https://developers.cloudflare.com/api/user/tokens/methods/create/",
+    "https://developers.cloudflare.com/api/user/tokens/methods/verify/",
+    "https://developers.cloudflare.com/api/user/tokens/methods/delete/",
+    "https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/",
+    "https://developers.cloudflare.com/fundamentals/api/how-to/restrict-tokens/",
+    "https://developers.cloudflare.com/fundamentals/api/reference/limits/"
+  ],
+  "read": "2026-12-29",
+  "manager": "An API token of the same user, made with the template \"Create additional tokens\"",
+  "cannot": [
+    "API tokens of an account: for those the number of the account has to be known. This card only sees the tokens of a user",
+    "The Global API Key and Origin CA keys, which are not API tokens",
+    "A token that is switched off or expired, that another service made, or of which Cloudflare says something that this card does not know",
+    "See whether a limit on addresses lets the new token through: the request that tries it does not look at that limit",
+    "Keep the Access Key ID of a token for R2: that is the number of the token, so a new token has another one"
+  ],
+  "site": "https://api.cloudflare.com",
+  "sign": "Authorization: Bearer {key}",
+  "good": {"success": true},
+  "most": 50,
+  "list": {
+    "path": "/client/v4/user/tokens?per_page=50&page={page}",
+    "status": 200,
+    "at": "result",
+    "number": "id",
+    "name": "name",
+    "made": "issued_on",
+    "used": "last_used_on",
+    "total": "result_info.total_count"
+  },
+  "rights": {
+    "path": "/client/v4/user/tokens/{number}",
+    "status": 200,
+    "at": ["result"],
+    "number": "id",
+    "shape": {
+      "policies": [
+        {
+          "id": "leave",
+          "effect": "copy",
+          "permission_groups": [{"id": "copy", "name": "leave", "meta": "leave"}],
+          "resources": "copy"
+        }
+      ],
+      "condition": "copy?",
+      "expires_on": "copy?",
+      "not_before": "copy?",
+      "status": "=active",
+      "id": "leave",
+      "name": "leave",
+      "issued_on": "leave",
+      "modified_on": "leave",
+      "last_used_on": "leave",
+      "creator_email_at_creation": "leave",
+      "token_prefix": "leave",
+      "token_suffix": "leave"
+    }
+  },
+  "make": {
+    "path": "/client/v4/user/tokens",
+    "status": 200,
+    "at": "result",
+    "name": "name",
+    "number": "id",
+    "value": "value"
+  },
+  "try": {
+    "path": "/client/v4/user/tokens/verify",
+    "status": 200,
+    "at": "result",
+    "want": {"status": "active"}
+  },
+  "revoke": {
+    "path": "/client/v4/user/tokens/{number}",
+    "status": 200
+  }
+}

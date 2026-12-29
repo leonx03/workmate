@@ -1,0 +1,27 @@
+{
+  "name": "Anthropic",
+  "documentation": [
+    "https://platform.claude.com/docs/en/manage-claude/admin-api",
+    "https://platform.claude.com/docs/en/manage-claude/api-keys",
+    "https://platform.claude.com/docs/en/api/models/list",
+    "https://platform.claude.com/docs/en/api/versioning",
+    "https://platform.claude.com/docs/en/api/errors"
+  ],
+  "read": "2026-12-29",
+  "manager": "None: only a person can make a key, in the Claude Console, and revoke one there",
+  "cannot": [
+    "Make or revoke a key, or see which rights one has: the person gives the new key the right scope",
+    "Try a key that is for the whole organization: that one needs the number of a workspace with each request. A key for one workspace works",
+    "Tell a key that was switched off from one that was deleted",
+    "Say that a key is gone if Anthropic refuses it for another reason, such as an address that is not allowed or a limit on spending"
+  ],
+  "site": "https://api.anthropic.com",
+  "hand": true,
+  "sign": "Authorization: Bearer {key}",
+  "headers": {"anthropic-version": "2026-10-21"},
+  "try": {
+    "path": "/v1/models?limit=1",
+    "status": 200,
+    "at": "data"
+  }
+}
