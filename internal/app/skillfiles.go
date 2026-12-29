@@ -90,6 +90,13 @@ func (a *App) layFiles(ctx context.Context, session string, b *box.Box, from *ne
 		defer cancel()
 		if err := b.Give(ctx, files); err != nil && !b.Over() {
 			log.Printf("the files of skills could not be put in a sandbox: %v", err)
+			// They can be there all the same, and so can those of before.
+			for _, n := range l.has {
+				if !slices.ContainsFunc(has, func(x wire.Note) bool { return x.Name == n.Name }) {
+					has = append(has, n)
+				}
+			}
+			l.from, l.kind, l.model, l.has = from, kind, model, has
 			return errors.New("the files of your skills could not be put in the sandbox; send this again")
 		}
 	} else if err := a.giveFiles(session, files); errors.Is(err, errAway) && len(files) == 0 {

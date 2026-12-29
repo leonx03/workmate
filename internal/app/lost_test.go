@@ -259,6 +259,40 @@ func TestFilesThatDoNotGetInTheSandboxEndNoWork(t *testing.T) {
 	}
 }
 
+// Docker can do what it was asked and still give an error. What may lie in the sandbox then is
+// known, so a skill that is closed or removed later loses its files there as always.
+func TestFilesThatMayBeThereGoWithTheirSkill(t *testing.T) {
+	for how, goes := range map[string]func(n *noted){
+		"closed":  func(n *noted) { n.brings("sing", "1", "chatgpt") },
+		"removed": func(n *noted) { n.changes(wire.Note{Kind: wire.Skill, Name: "sing", Gone: true}) },
+	} {
+		t.Run(how, func(t *testing.T) {
+			const s = "skills0001"
+			b := newBoxed(t)
+			b.n.brings("paint", "1")
+			b.says("model-b", "a (waits)") // so that the next message goes in the same sandbox
+			b.hears("a")
+			has := b.boxNames()[s]
+			b.n.brings("sing", "1")
+			b.says("model-b", "b (ends)")
+			b.until("it waits", func() bool { return len(b.preparing()) == 0 })
+			b.put("unsure")
+			ok(t, os.WriteFile(b.heard+".goes", nil, 0o600))
+			b.until("the message is refused", func() bool { return len(ends(b.App, s)) == 2 })
+			if got := b.lies(); got != "paint 1; sing 1" {
+				t.Fatalf("the test proves nothing: %q lies ready", got)
+			}
+			b.take("unsure")
+			goes(b.n)
+			b.n.learns()
+			b.until("its files go", func() bool { return b.lies() == "paint 1" })
+			if !b.opt.Agent.Has(s, "o") || b.boxNames()[s] != has {
+				t.Error("it is not the sandbox of before")
+			}
+		})
+	}
+}
+
 // What a message that did not go out had to tell of the notes comes with the next one.
 func TestAStopBeforeTheFilesAreThereLosesNoNews(t *testing.T) {
 	const s = "skills0001"

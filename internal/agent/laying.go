@@ -17,7 +17,7 @@ type laying struct {
 // lays puts these files ready, and holds up only this turn. If that fails, or a person stops
 // the turn meanwhile, only that message is off. The agent never had it, and stays with all
 // that it still runs. The caller holds the lock.
-func (r *run) lays(files func(context.Context, Place) error) {
+func (r *run) lays(files func(context.Context, Place) error, unsent func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	x := &laying{cancel: cancel}
 	r.laying = x
@@ -42,6 +42,9 @@ func (r *run) lays(files func(context.Context, Place) error) {
 		}
 		own := r.unsent()
 		r.mu.Unlock()
+		if unsent != nil {
+			unsent()
+		}
 		problem := ""
 		if err != nil {
 			problem = err.Error()

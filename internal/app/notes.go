@@ -153,12 +153,9 @@ func (a *App) withNotes(ctx context.Context, c wire.Command, job *agent.Job) (te
 	kind := job.Account.Kind
 	job.Files = func(ctx context.Context, in agent.Place) error {
 		b, _ := in.(*box.Box) // nothing directly on the computer
-		err := a.layFiles(ctx, c.Session, b, from, kind, c.Model, bring)
-		if err != nil && b != nil {
-			a.hears.Delete(c.Session) // the message does not go out, so what it told of the notes is not known
-		}
-		return err
+		return a.layFiles(ctx, c.Session, b, from, kind, c.Model, bring)
 	}
+	job.Unsent = func() { a.hears.Delete(c.Session) } // what it told of the notes is not known then
 	all = a.withPlaces(all, c.Session, c.Place)
 	if text, err = notes.Expand(c.Text, all, job.Account.Kind, c.Model); err != nil {
 		return "", nil, err

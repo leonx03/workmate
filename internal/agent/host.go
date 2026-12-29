@@ -190,7 +190,10 @@ type Job struct {
 	Notes        string        // what the user wants it to know
 	Latest       func() string // if set, Notes as they are by now, for when a new agent gets them
 	// Files puts the files of its skills ready, in that sandbox if it is in one.
-	Files   func(context.Context, Place) error
+	Files func(context.Context, Place) error
+	// Unsent hears that the message did not go out after that, before the end of its turn is
+	// told. It may not call the Host.
+	Unsent  func()
 	Tools   []Tool    // of Workmate, on top of those that every session has
 	Boxed   bool      // it works in a sandbox, and never outside one
 	Box     Place     // that sandbox, if the agent has to start; Send takes it over
@@ -710,7 +713,7 @@ func (r *run) begin(t *turn) error {
 	}
 	r.laying = nil
 	if r.box != nil && t.job != nil && t.job.Files != nil { // a new sandbox has them already
-		r.lays(t.job.Files)
+		r.lays(t.job.Files, t.job.Unsent)
 	}
 	r.latest = nil
 	return nil
