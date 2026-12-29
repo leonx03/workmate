@@ -196,7 +196,10 @@ const repliesBelow = async (page, must, shot, where) => {
   const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), text = `does the door close, asks the ${where}`, sent = [];
   const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) }, line = page.locator('#log > .told', {hasText: text});
   page.on('request', listen);
-  await page.getByRole('button', {name: 'Reply to the thread The hall', exact: true}).last().click();
+  // The page was just loaded again, and the last answer that names the thread can be further back.
+  const arrow = page.getByRole('button', {name: 'Reply to the thread The hall', exact: true}).last();
+  await farBack(page, arrow);
+  await arrow.click();
   const box = page.getByRole('textbox', {name: 'Message to the thread The hall', exact: true});
   await box.fill(text);
   await shot(page, `reply-${where}`);
