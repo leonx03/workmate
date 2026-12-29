@@ -133,7 +133,7 @@ func TestWhichOwnModelsSeeImages(t *testing.T) {
 // With this set, the test program is a Codex that is asked how an account is doing. It first
 // starts a program that goes on by itself, as the real one does to get its plugins. That
 // connects to the address in here. After a word more it never answers.
-const isLookedAt = "WORKMATE_TEST_LOOK"
+const isLookedAt = "WORKMATE_TEST_LOOKED_AT"
 
 func lookedAt(how string) {
 	at, silent, _ := strings.Cut(how, " ")
