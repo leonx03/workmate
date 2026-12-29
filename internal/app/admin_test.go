@@ -504,6 +504,7 @@ func TestDeletingEndsAdmin(t *testing.T) {
 	a.SetAdmin(turn("on", "direct"), "pc", true)
 	a.forget(t.Context(), wire.Command{Type: wire.Forget, Session: "direct", ID: "f"})
 	soon(t, "the helper stops", func() bool { _, starts, stops := m.counts(); return starts == 1 && stops == 1 })
+	a.works.pending.Wait() // until then it still writes in the folder of the app
 	if a.hasAdmin("direct") {
 		t.Error("it still has it")
 	}
