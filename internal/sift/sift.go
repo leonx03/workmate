@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -69,31 +70,134 @@ func Look(r io.Reader) ([]Found, error) {
 	if len(b) > most {
 		return nil, errSize
 	}
-	t, ok := clean(b)
+	var cut []Found
+	if bytes.ContainsRune(b, escape) || bytes.ContainsRune(b, escape8) {
+		// An order to a terminal that is cut off seems to go on in what comes
+		// behind it. So look once more, with all orders left in.
+		t, ok := clean(bytes.Clone(b), false)
+		if !ok {
+			return nil, errText
+		}
+		cut = t.all()
+	}
+	t, ok := clean(b, true)
 	if !ok {
 		return nil, errText
 	}
-	return t.all(), nil
+	return both(t.all(), cut), nil
+}
+
+// both puts what was found in two looks at one text together. What is in both
+// counts once.
+func both(a, b []Found) []Found {
+	if len(b) == 0 {
+		return a
+	}
+	all := append(a, b...)
+	slices.SortStableFunc(all, func(x, y Found) int { return x.Line - y.Line })
+	n := 0
+next:
+	for _, f := range all {
+		for i := n - 1; i >= 0 && all[i].Line == f.Line; i-- {
+			if all[i].Kind == f.Kind {
+				all[i].Number = max(all[i].Number, f.Number)
+				continue next
+			}
+		}
+		all[n] = f
+		n++
+	}
+	return all[:n]
+}
+
+// Orders to a terminal, such as a colour, begin with one of these.
+const (
+	escape  = 0x1b
+	escape8 = 0x9b // the same as escape and [
+	bell    = 0x07 // ends a title or a link
+)
+
+// order gives where the order ends of which the text goes on at i, after escape.
+// One that is cut off ends before the first character that does not fit. If it
+// has a text of its own, such as a title, a cut one ends before that text.
+func order(b []byte, i int) (end int, title bool) {
+	if i == len(b) {
+		return i, false
+	}
+	switch b[i] {
+	case '[':
+		return numbered(b, i+1), false
+	case ']', 'P', 'X', '^', '_':
+		i++
+		for j := i; j < len(b); j++ {
+			switch {
+			case b[j] == bell:
+				return j + 1, true
+			case b[j] == escape && j+1 < len(b) && b[j+1] == '\\':
+				return j + 2, true
+			case b[j] < ' ' || b[j] == 0x7f:
+				return i, true
+			}
+		}
+		return i, true
+	}
+	start := i
+	for i < len(b) && ' ' <= b[i] && b[i] <= '/' {
+		i++
+	}
+	if i < len(b) && '0' <= b[i] && b[i] <= '~' {
+		return i + 1, false
+	}
+	return start, false
+}
+
+// numbered gives where an order ends that goes on with numbers at i.
+func numbered(b []byte, i int) int {
+	for i < len(b) && '0' <= b[i] && b[i] <= '?' {
+		i++
+	}
+	end := i
+	for i < len(b) && ' ' <= b[i] && b[i] <= '/' {
+		i++
+	}
+	if i < len(b) && '@' <= b[i] && b[i] <= '~' {
+		return i + 1
+	}
+	return end
 }
 
 // A text after clean has one form for each separator: a space, a dash or a line
 // end. A character outside ASCII that is none of these is a zero.
-type text []byte
+type text struct {
+	b []byte
+	// A bit for each character before which an order to a terminal was. A value
+	// can begin or end there, and can also go on.
+	seams []byte
+}
 
-// clean writes over b. It says no if b is not text that can be looked at.
-func clean(b []byte) (text, bool) {
+func (t text) seam(i int) bool { return t.seams[i/8]>>(i%8)&1 != 0 }
+
+// clean writes over b. It says no if b is not text that can be looked at. Orders
+// to a terminal are taken out, or stay in as text.
+func clean(b []byte, out bool) (text, bool) {
 	// These have only plain characters, but what one reads in them is packed.
 	for _, p := range []string{"%PDF-", "%!PS", `{\rtf`} {
 		if bytes.HasPrefix(b, []byte(p)) {
-			return nil, false
+			return text{}, false
 		}
 	}
 	t := b[:0]
+	seams := make([]byte, len(b)/8+1)
+	loose := -1 // up to here each character can be the first after a cut order
+	ring := -1  // a bell that belongs to an order
 	for i := 0; i < len(b); {
+		if i <= loose {
+			seams[len(t)/8] |= 1 << (len(t) % 8)
+		}
 		c, size := rune(b[i]), 1
 		if c >= utf8.RuneSelf {
 			if c, size = utf8.DecodeRune(b[i:]); c == utf8.RuneError && size == 1 {
-				return nil, false
+				return text{}, false
 			}
 		}
 		next := byte(0)
@@ -111,10 +215,30 @@ func clean(b []byte) (text, bool) {
 			i++
 		case c == '\t' || c == '\v' || c == '\f':
 			t = append(t, ' ')
-		case c == 0x1b: // the colours of a terminal
+		case c == escape || c == escape8:
+			end, title := 0, false
+			if c == escape {
+				end, title = order(b, i)
+			} else {
+				end = numbered(b, i)
+			}
+			if out {
+				i = end
+				seams[len(t)/8] |= 1 << (len(t) % 8)
+				continue
+			}
+			t = append(t, 0)
+			loose = end
+			if title {
+				loose = i + 1
+				if b[end-1] == bell {
+					ring = end - 1
+				}
+			}
+		case c == bell && i-1 == ring:
 			t = append(t, 0)
 		case c < ' ' || c == 0x7f:
-			return nil, false
+			return text{}, false
 		case c < utf8.RuneSelf:
 			t = append(t, byte(c))
 		case unicode.Is(unicode.Cf, c): // invisible
@@ -126,7 +250,7 @@ func clean(b []byte) (text, bool) {
 			t = append(t, 0)
 		}
 	}
-	return t, true
+	return text{t, seams}, true
 }
 
 // all goes from one piece of letters and digits to the next. What begins at a
@@ -137,9 +261,9 @@ func (t text) all() []Found {
 	line := 1
 	open := false // a private key began and did not end yet
 	digits := -1  // where the piece before ended, if that was a number
-	for i := 0; i < len(t); {
-		if !is(t[i], plain) {
-			if t[i] == '\n' {
+	for i := 0; i < len(t.b); {
+		if !is(t.b[i], plain) {
+			if t.b[i] == '\n' {
 				line++
 			}
 			i++
@@ -163,17 +287,17 @@ func (t text) all() []Found {
 		if end == 0 {
 			kind, end = 0, i
 		}
-		for end < len(t) && is(t[end], plain) {
+		for end < len(t.b) && is(t.b[end], plain) && (end == i || !t.seam(end)) {
 			end++
 		}
 		if kind != 0 {
 			all = add(all, kind, line)
 		}
 		digits = -1
-		if kind == 0 && digit(t[end-1]) {
+		if kind == 0 && digit(t.b[end-1]) {
 			digits = end
 		}
-		line += bytes.Count(t[i:end], []byte{'\n'})
+		line += bytes.Count(t.b[i:end], []byte{'\n'})
 		i = end
 	}
 	return all
@@ -192,8 +316,8 @@ func add(all []Found, kind Kind, line int) []Found {
 // gap gives where the next piece begins, if only separators are between, and
 // whether a line ends there. Without a next piece it is -1.
 func (t text) gap(i int) (next int, line bool) {
-	for j := i; j < len(t) && j-i <= mostGap; j++ {
-		switch t[j] {
+	for j := i; j < len(t.b) && j-i <= mostGap; j++ {
+		switch t.b[j] {
 		case '\n':
 			line = true
 		case ' ', '-':
@@ -208,7 +332,7 @@ func (t text) gap(i int) (next int, line bool) {
 }
 
 func (t text) has(i int, s string) bool {
-	return len(t)-i >= len(s) && string(t[i:i+len(s)]) == s
+	return len(t.b)-i >= len(s) && string(t.b[i:i+len(s)]) == s
 }
 
 // marker finds the line before or after a private key, such as BEGIN RSA
@@ -219,10 +343,10 @@ func (t text) marker(i int, word string) int {
 		return 0
 	}
 	before := i - 1
-	for before > 0 && i-before < mostGap && t[before] == ' ' {
+	for before > 0 && i-before < mostGap && t.b[before] == ' ' {
 		before--
 	}
-	if before < 0 || t[before] != '-' {
+	if before < 0 || t.b[before] != '-' {
 		return 0
 	}
 	private := false
@@ -235,7 +359,7 @@ func (t text) marker(i int, word string) int {
 			return i + len("KEY")
 		}
 		private = t.has(i, "PRIVATE")
-		for n := 0; i < len(t) && is(t[i], plain); n++ {
+		for n := 0; i < len(t.b) && is(t.b[i], plain); n++ {
 			if n == len("ENCRYPTED") {
 				return 0
 			}
@@ -352,8 +476,8 @@ var prefixes = func() (by [256][]prefix) {
 }()
 
 func (t text) token(i int) (Kind, int) {
-	for _, p := range prefixes[t[i]] {
-		if !t.has(i, p.text) || p.form.after != 0 && (i == 0 || t[i-1] != p.form.after) {
+	for _, p := range prefixes[t.b[i]] {
+		if !t.has(i, p.text) || p.form.after != 0 && (i == 0 || t.b[i-1] != p.form.after) {
 			continue
 		}
 		if end := t.body(i+len(p.text), p.form); end > 0 {
@@ -370,8 +494,8 @@ func (t text) body(i int, f *form) int {
 	n, changes, broken := 0, 0, false
 	last := byte(' ')
 	for n < f.least {
-		if i < len(t) && is(t[i], f.set) {
-			c := t[i]
+		if i < len(t.b) && is(t.b[i], f.set) {
+			c := t.b[i]
 			if is(c, plain) && is(last, plain) &&
 				(digit(c) != digit(last) || 'a' <= last && last <= 'z' && 'A' <= c && c <= 'Z') {
 				changes++
@@ -389,7 +513,7 @@ func (t text) body(i int, f *form) int {
 	if broken && changes*8 < n {
 		return 0
 	}
-	for i < len(t) && is(t[i], f.set) {
+	for i < len(t.b) && is(t.b[i], f.set) && !t.seam(i) {
 		i++
 	}
 	return i
@@ -421,11 +545,11 @@ func (t text) iban(i int) int {
 	n, digits, want := 0, 0, longest
 	for {
 		start := n
-		for ; i < len(t) && is(t[i], plain); i++ {
+		for ; i < len(t.b) && is(t.b[i], plain) && !(n == want && t.seam(i)); i++ {
 			if n == want {
 				return 0
 			}
-			c := t[i]
+			c := t.b[i]
 			if digit(c) {
 				digits++
 			} else if c >= 'a' {
@@ -487,7 +611,7 @@ func fours(sizes []int) bool {
 // rows of digits passes Luhn, so digits in odd groups only count if no other
 // numbers are beside them.
 func (t text) card(i, before int) int {
-	if i > 1 && t[i-1] == '.' && digit(t[i-2]) {
+	if i > 1 && t.b[i-1] == '.' && digit(t.b[i-2]) && !t.seam(i) {
 		return 0 // the end of a fraction
 	}
 	alone, first := true, true // nothing before it, at all or on its line
@@ -502,19 +626,24 @@ func (t text) card(i, before int) int {
 	n, lines := 0, false
 	for {
 		start := n
-		for ; i < len(t) && digit(t[i]); i++ {
+		for ; i < len(t.b) && digit(t.b[i]); i++ {
+			if n > start && t.seam(i) && issued(b[:n]) && luhn(b[:n]) {
+				break
+			}
 			if n == len(b) {
 				return 0
 			}
-			b[n] = t[i] - '0'
+			b[n] = t.b[i] - '0'
 			n++
 		}
-		if n == start || i < len(t) && is(t[i], plain) || i+1 < len(t) && t[i] == '.' && digit(t[i+1]) {
+		// What comes after a point does not count: a table with an empty cell
+		// has .0 behind each whole number.
+		if n == start || i < len(t.b) && is(t.b[i], plain) && !t.seam(i) {
 			return 0
 		}
 		sizes = append(sizes, n-start)
 		next, line := t.gap(i)
-		more := next >= 0 && digit(t[next])
+		more := next >= 0 && digit(t.b[next])
 		if issued(b[:n]) && luhn(b[:n]) {
 			usual := fours(sizes) || len(sizes) == 3 && sizes[0] == 4 && sizes[1] == 6
 			if len(sizes) == 1 || usual || alone && !more || !lines && first && (!more || line) {

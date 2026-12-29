@@ -237,6 +237,69 @@ func TestCards(t *testing.T) {
 	}
 }
 
+// A whole number is still one when a table or a sentence goes on behind it.
+func TestAfterACard(t *testing.T) {
+	for _, c := range []string{visa, amex, diners, groups(visa, 4, " ")} {
+		for _, after := range []string{".0", ".00", ".000000", ",0", ",00", ",-", ".", "...", ".\n0", ". 0", ".12/27", ".123", ".0;5", "/0", ":0", "_0", "|0"} {
+			one(t, "a card with "+after, "7;"+c+after+"\n", Card)
+			none(t, "the same with one other digit", "7;"+other(c, 8)+after+"\n")
+		}
+	}
+	none(t, "a fraction", "0."+visa+" 12."+visa)
+}
+
+// What a terminal reads as an order and does not show: colours, places, titles
+// and links.
+var orders = []string{
+	"\x1b[0m", "\x1b[m", "\x1b[1;38;2;255;100;0m", "\x1b[38:5:12m", "\x1b[K", "\x1b[?25h", "\x1b[2 q", "\u009b0m",
+	"\x1b(B", "\x1b7", "\x1b(B\x1b[m", "\x1b]0;a title\a", "\x1b]8;;https://example.com/\x1b\\", "\x1b]8;;\a", "\x1bPq12\x1b\\",
+}
+
+func TestTerminal(t *testing.T) {
+	marker := key("RSA ", "-----")
+	for v, kind := range map[string]Kind{visa: Card, amex: Card, dutch: IBAN, malta: IBAN, strings.ToLower(dutch): IBAN, github: Token, claude: Token, marker: PrivateKey} {
+		for _, o := range orders {
+			one(t, fmt.Sprintf("%v after %q", kind, o), "token="+o+v, kind)
+			one(t, fmt.Sprintf("%v between a word and %q", kind, o), "is"+o+v+o+"it", kind)
+			for n := 1; n < len(v); n++ {
+				one(t, fmt.Sprintf("%v with %q at %d", kind, o, n), "is"+o+v[:n]+o+v[n:]+o+"it", kind)
+			}
+			one(t, fmt.Sprintf("%v with %q everywhere", kind, o), groups(v, 1, o), kind)
+			if kind == Card {
+				one(t, fmt.Sprintf("a number, %q and a card", o), "12"+o+v+o+"34", kind)
+				none(t, "one other digit", "is"+o+other(v, 5)+o+"it")
+			}
+			if got := look(t, o+"\r\n"+o+"\n"+o+v+o+"\n"+v); !slices.Equal(got, []Found{{kind, 1, 3}, {kind, 1, 4}}) {
+				t.Errorf("%v on lines with %q: got %v", kind, o, got)
+			}
+		}
+		// One that is cut off, or that nobody knows, hides nothing.
+		for _, o := range []string{"\x1b", "\x1b[", "\x1b[3", "\x1b[1;31", "\x1b[1;", "\x1b[2 ", "\x1b(", "\x1b]", "\x1b]0;", "\x1b]0;a title ", "\x1bP", "\x1b_", "\x1b\u00e9", "\x1b\x1b", "\u009b", "\u009b3"} {
+			one(t, fmt.Sprintf("%v after a cut %q", kind, o), "is"+o+v, kind)
+			one(t, fmt.Sprintf("%v after a cut %q and a space", kind, o), "is"+o+" "+v, kind)
+			if got := look(t, o+"\n"+v); !slices.Equal(got, []Found{{kind, 1, 2}}) {
+				t.Errorf("%v on the line after a cut %q: got %v", kind, o, got)
+			}
+			if kind == Card {
+				if got := look(t, o+"\n"+groups(v, 7, " ")); !slices.Equal(got, []Found{{kind, 1, 2}}) {
+					t.Errorf("a card in groups after a cut %q: got %v", o, got)
+				}
+			}
+		}
+		one(t, "in a title", "\x1b]0;is "+v+"\a and more", kind)
+		one(t, "in a link", "\x1b]8;;https://example.com/?a="+v+"\x1b\\here\x1b]8;;\x1b\\", kind)
+	}
+	one(t, "a card as the numbers of an order", "\x1b["+visa+"m", Card)
+	for _, bad := range []string{"\x1b]0;caf\xe9\a", "\x1b]0;a\x00\a", "\x1b[0m\a", "\a"} {
+		if got, err := Look(strings.NewReader(bad + visa)); got != nil || err != errText {
+			t.Errorf("%q: got %v and %v", bad, got, err)
+		}
+	}
+	for _, o := range orders {
+		none(t, "numbers with a colour", strings.Repeat(o+"2026-12-29"+o+" order "+o+"40012345"+o+" at"+o+"16:15\n", 200))
+	}
+}
+
 func TestAccounts(t *testing.T) {
 	one(t, "the example that everybody uses", "GB82 WEST 1234 5698 7654 32", IBAN)
 	if len(lengths)%4 != 0 {
@@ -379,7 +442,7 @@ func TestNeverTheValue(t *testing.T) {
 		t.Error("cannot see what it uses")
 	}
 	for _, m := range uses {
-		if !slices.Contains([]string{"bytes", "errors", "io", "strings", "unicode", "unicode/utf8"}, m[1]) {
+		if !slices.Contains([]string{"bytes", "errors", "io", "slices", "strings", "unicode", "unicode/utf8"}, m[1]) {
 			t.Errorf("it uses %s", m[1])
 		}
 	}
@@ -402,6 +465,7 @@ func TestTime(t *testing.T) {
 		"letters": "a", "accounts": "NL91 ", "accounts apart": "M T 3 1 ", "spaces": " ", "dashes": "-", "line ends": "\n",
 		"prefixes": "ops_ ", "prefixes together": "ops_", "prefixes far apart": "ops_" + wide, "signed": ".eyJ ",
 		"short prefixes": "sk-a ", "markers": "-BEGIN ", "markers with words": "-BEGIN PRIVATE ", "invisible": "4\u200b", "escapes": `4\n`,
+		"orders": "\x1b[0m4", "orders in accounts": "\x1b[mM\x1b[mT3", "orders and prefixes": "sk-a\x1b[m", "orders and long prefixes": "\x1b[mops_", "orders cut off": "\x1b[", "titles cut off": "\x1b]", "titles": "\x1b]4\a", "a long title": "\x1b]" + strings.Repeat("4 ", 1<<15), "a long order": "\x1b[" + strings.Repeat("4", 1<<16), "a long short order": "\x1b" + strings.Repeat(" ", 1<<16),
 		"mixed": string(mixed),
 	} {
 		text := strings.Repeat(part, most/len(part))
@@ -418,7 +482,7 @@ func TestTime(t *testing.T) {
 // Whatever comes in, it ends without a crash, and a value after it is found.
 func TestStrange(t *testing.T) {
 	r := rand.New(rand.NewSource(3))
-	parts := []string{"4", "4111", visa, dutch, github, "NL", "eyJ", ".eyJ", "sk-", "ops_", "-----BEGIN", "END", "PRIVATE", "KEY", " ", "-", "\n", "\r", "\\", "\\n", ".", "\u200b", "\u00e9", "\U0001f511", "\xff", "\x00", "%PDF-"}
+	parts := []string{"4", "4111", visa, dutch, github, "NL", "eyJ", ".eyJ", "sk-", "ops_", "-----BEGIN", "END", "PRIVATE", "KEY", " ", "-", "\n", "\r", "\\", "\\n", ".", "\u200b", "\u00e9", "\U0001f511", "\xff", "\x00", "%PDF-", "\x1b", "[", "]", "0m", "\a", "\u009b"}
 	for range 50000 {
 		var b strings.Builder
 		for range r.Intn(12) {
