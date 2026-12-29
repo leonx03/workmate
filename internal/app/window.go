@@ -582,6 +582,8 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		fail(w, a.TryVault(r.PathValue("id"), q.Password))
 	})
+	a.keyRoutes(mux, fail)
+	mux.HandleFunc("POST /app/keepers/{id}/end", func(w http.ResponseWriter, r *http.Request) { fail(w, a.EndKeeper(r.PathValue("id"))) })
 	mux.HandleFunc("DELETE /app/vaults/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVault(r.PathValue("id"))) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		go a.haveImage(context.Background())

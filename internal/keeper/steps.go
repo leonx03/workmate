@@ -25,6 +25,7 @@ func (k *keeper) work() (laid.End, talk.Reason) {
 		return k.mend()
 	case talk.Revoke:
 		k.note = *k.task.Note
+		k.clearTrial() // the change before this can have left it
 		if cards[k.task.Card].Hand {
 			return k.goneByHand()
 		}
@@ -93,7 +94,7 @@ func (k *keeper) change() (laid.End, talk.Reason) {
 	if why := k.tryNew(); why != "" {
 		return k.undo(6, why)
 	}
-	k.step(7)
+	k.about(7) // also without Go: then an earlier note names the same key and item
 	k.clearTrial()
 	return k.lookAtOld()
 }
@@ -615,14 +616,16 @@ func (k *keeper) archive(keep string) error {
 // mend goes on after a keeper that did not come to its end. If the new key is in the vault
 // and works, it is ready after all, unless it was going already. If it was lost, it is
 // revoked. It never makes one, and asks nothing: if something is in the way, it is Left for
-// another time. After step 8 no key goes any more: the old one may be gone.
+// another time. From step 7 on no key goes any more: the new one was called ready, and after
+// step 8 the old one may be gone. Then it only clears up. That the new key is ready is said
+// only after this keeper tried it.
 func (k *keeper) mend() (laid.End, talk.Reason) {
 	step := k.note.Step
-	hand := cards[k.task.Card].Hand
+	hand, ready := cards[k.task.Card].Hand, step >= 7
 	leave := func(why talk.Reason) (laid.End, talk.Reason) {
 		k.left = true
-		if step == 8 {
-			return k.notRevoked(why)
+		if ready {
+			return k.notReady(min(step, 5), why) // nobody read it back now
 		}
 		return k.notReady(step, why)
 	}
@@ -662,21 +665,24 @@ func (k *keeper) mend() (laid.End, talk.Reason) {
 			}
 			k.step(7)
 			end, why := k.lookAtOld()
-			if step == 8 && why == talk.OldKeyGone && slices.ContainsFunc(k.keys, k.isNew) {
-				return laid.Revoked, "" // there is only a note of step 8 after the yes of a person
+			switch { // there is only a note of step 8 after the yes of a person
+			case step == 8 && why == talk.OldKeyGone && slices.ContainsFunc(k.keys, k.isNew):
+				return laid.Revoked, ""
+			case step == 8 && end == laid.StillWorks:
+				return laid.NotChecked, talk.OldKeyStays // the list can be behind
 			}
 			return end, why
 		}
 		if !errors.Is(err, ErrRefuses) { // it may work
-			step = min(step, 6)
-			return leave(serviceReason(err))
+			k.left = true
+			return k.notReady(min(step, 6), serviceReason(err))
 		}
-		if step == 8 {
+		if ready {
 			return k.notReady(6, talk.NewKeyFails)
 		}
 		step, why = 6, talk.NewKeyFails
 	}
-	if step == 8 {
+	if ready {
 		return k.notReady(5, talk.NotInVault)
 	}
 	if !hand && !k.note.Rolled && k.manager.IsZero() {
@@ -728,18 +734,22 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 	if !k.has() {
 		return k.notReady(5, talk.NotInVault)
 	}
-	if k.note.Rolled && k.works(k.value) == nil {
-		return k.notRevoked(talk.OldKeyChanged) // the new key has the number of the old one
-	}
 	there, err := k.lookForNew()
 	if err != nil {
 		return k.notRevoked(serviceReason(err))
 	}
 	isOld := func(key talk.Key) bool { return key.Number == yes.Number }
 	at := slices.IndexFunc(k.keys, isOld)
+	works := k.works(k.value)
 	switch {
-	case !there || k.works(k.value) != nil:
+	case errors.Is(works, ErrRefuses): // only this says that it does not work
 		return k.notReady(6, talk.NewKeyFails)
+	case works != nil:
+		return k.notRevoked(serviceReason(works))
+	case k.note.Rolled:
+		return k.notRevoked(talk.OldKeyChanged) // the new key has the number of the old one
+	case !there: // it works, and the list does not have it
+		return k.notRevoked(serviceReason(errShape))
 	case at < 0:
 		return laid.Revoked, "" // one before this one did it, or a person
 	case k.keys[at].Name != yes.Name || k.keys[at].Made != yes.Made:
@@ -768,8 +778,12 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 			continue
 		}
 		if !slices.ContainsFunc(k.keys, isOld) {
-			if k.works(k.value) != nil {
-				return laid.NotReady, talk.NewKeyFails // Revoked would say that the new key is ready
+			// Revoked would say that the new key is ready.
+			switch err := k.works(k.value); {
+			case errors.Is(err, ErrRefuses):
+				return laid.NotReady, talk.NewKeyFails
+			case err != nil:
+				return laid.NotChecked, serviceReason(err)
 			}
 			return laid.Revoked, ""
 		}
@@ -789,15 +803,20 @@ func (k *keeper) revoke() (laid.End, talk.Reason) {
 // goneByHand is step 8 where a person revokes the old key. Only with that key can the
 // keeper see that it is gone: it sees it work, waits for the person, and tries again.
 func (k *keeper) goneByHand() (laid.End, talk.Reason) {
-	k.step(8)
+	if why := k.about(8); why != "" { // the person may revoke it at any time from here
+		return k.notRevoked(why)
+	}
 	if err := k.findSaved(); err != nil {
 		return k.notRevoked(vaultReason(err))
 	}
 	if !k.has() {
 		return k.notReady(5, talk.NotInVault)
 	}
-	if k.works(k.value) != nil {
+	switch err := k.works(k.value); {
+	case errors.Is(err, ErrRefuses):
 		return k.notReady(6, talk.NewKeyFails)
+	case err != nil:
+		return k.notRevoked(serviceReason(err))
 	}
 	if k.task.Old.IsZero() {
 		return laid.NotChecked, ""
@@ -823,8 +842,11 @@ func (k *keeper) goneByHand() (laid.End, talk.Reason) {
 		if err = safely(try); errors.Is(err, ErrRefuses) {
 			// The person may have revoked the wrong one, or the service refuses all for a
 			// moment. So the new one has to work, and after that the old one is tried again.
-			if k.works(k.value) != nil {
+			switch err := k.works(k.value); {
+			case errors.Is(err, ErrRefuses):
 				return laid.NotReady, talk.NewKeyFails
+			case err != nil:
+				return laid.NotChecked, serviceReason(err)
 			}
 			err = safely(try)
 		}
@@ -938,7 +960,7 @@ func newName() string {
 var ownName = regexp.MustCompile(`^` + prefix + `[a-z2-7]{26}$`)
 
 // rightNote refuses a note with a name that newName did not make: what has that name can be
-// revoked. A new key never goes after step 8, or if it is another value of the old one.
+// revoked. A new key never goes from step 7 on, or if it is another value of the old one.
 func rightNote(n *talk.Note) bool {
-	return n != nil && n.Step >= 1 && n.Step <= 8 && ownName.MatchString(n.Name) && (n.New == "" || n.New != n.Old.Number) && !(n.Back && (n.Step == 8 || n.Rolled))
+	return n != nil && n.Step >= 1 && n.Step <= 8 && ownName.MatchString(n.Name) && (n.New == "" || n.New != n.Old.Number) && !(n.Back && (n.Step >= 7 || n.Rolled))
 }

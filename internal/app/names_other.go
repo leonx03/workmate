@@ -49,9 +49,9 @@ func diskAt(path string) (string, error) {
 	return fmt.Sprint(x.Dev), nil
 }
 
-// otherName gives what a path is really called, if that is something else. sure says that this
+// reallyIs gives what a path is really called, if that is something else. sure says that this
 // is known.
-func otherName(path string) (name string, sure bool) {
+func reallyIs(path string) (name string, sure bool) {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil || real == path {
 		return "", err == nil

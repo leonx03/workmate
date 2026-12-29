@@ -439,9 +439,9 @@ func diskAt(path string) (string, error) {
 	return strings.ToLower(windows.UTF16ToString(b)), nil
 }
 
-// otherName gives what a path is really called, if that is something else. sure says that all of
+// reallyIs gives what a path is really called, if that is something else. sure says that all of
 // its names are known.
-func otherName(path string) (name string, sure bool) {
+func reallyIs(path string) (name string, sure bool) {
 	names, sure := leads(path, 3)
 	for _, name := range names {
 		if !sameName(name, path) {

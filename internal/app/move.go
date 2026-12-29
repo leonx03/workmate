@@ -471,7 +471,7 @@ func straight(path string) error {
 			break
 		}
 	}
-	if name, sure := otherName(path); !sure {
+	if name, sure := reallyIs(path); !sure {
 		return errors.New("Workmate cannot see where " + path + " really is, so it leaves this where it is")
 	} else if name != "" {
 		return errors.New(path + " is a link to another folder: it really is " + name + ". Use the folder itself")

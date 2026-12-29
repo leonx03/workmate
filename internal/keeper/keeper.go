@@ -209,7 +209,7 @@ func (k *keeper) take(t talk.Task) bool {
 	case talk.Change:
 		ok = ok && known && manager && t.Made.IsZero() != card.Hand
 	case talk.Mend:
-		ok = ok && rightNote(t.Note) && t.Note.Step != 7 && (known || t.Card == "" && t.Note.Step == 1) && (manager || t.Manager.IsZero())
+		ok = ok && rightNote(t.Note) && (known || t.Card == "" && t.Note.Step == 1) && (manager || t.Manager.IsZero())
 		ok = ok && (t.Note.Step < 3 || card.Hand || !t.Note.Asked.IsZero())
 	case talk.Revoke:
 		ok = ok && known && rightNote(t.Note) && !t.Note.Back && manager // the old key is all there is if the new one goes
