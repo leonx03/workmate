@@ -4800,9 +4800,9 @@ const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () 
 // was typed. A field goes by its name and that of the block it is in.
 function again() {
   const inputs = () => [...$('main').querySelectorAll('input')], name = f => f.getAttribute('aria-label') + '\n' + f.closest('.it')?.querySelector('b')?.textContent;
-  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep') && on.dataset.k;
+  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep, .bell') && on.dataset.k;
   redraw();
-  if (at) $('main').querySelector(`.keep [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
+  if (at) $('main').querySelector(`:is(.keep, .bell) [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
   for (const f of was.size ? inputs() : []) if (was.has(name(f))) { f.value = was.get(name(f)); filled.add(f) }
 }
 // What a person is in the middle of is not drawn again. A tick for a model is no typing: it
@@ -5099,7 +5099,7 @@ function openSettings() {
   pg.append(keysPart());
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
-  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard());
+  pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard(), ...noticeCard());
   if (APP && app) {
     const name = el('input', {'aria-label': 'Server name', autocapitalize: 'none', spellcheck: 'false'}); name.value = app.server;
 const field = (label, placeholder, type) => el('input', {'aria-label': label, placeholder, type: type || 'text', autocapitalize: 'none', spellcheck: 'false'});
@@ -5560,6 +5560,64 @@ for (const k of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(
 document.addEventListener('visibilitychange', soundOn); // a phone can take the sound away in between
 addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
 
+// ---- Notices ----
+// A notice about a key change reaches a device on which Workmate is closed. The server sends one of
+// three texts, and worker.js shows it. This only switches that on, for this browser, once somebody
+// asks for it. Without a computer on which a key can be changed nothing of it shows.
+const NOTICES = ['A key change worked.', 'A key change did not work.', 'A key change needs you.'];
+const TAB = Math.random().toString(36).slice(2); // so that the server knows which page is in sight
+let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
+let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
+const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();
+// markOf is how the server names an address, which itself never comes back.
+const markOf = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+async function readNotices() {
+  if (APP || !keysMay() || noticing || Date.now() - noticesAt < 10000) return;
+  noticesAt = Date.now(); let x = null;
+  try {
+    x = await call('GET', '/api/notices'); const way = x.key && await noticeWay().catch(() => null), mine = load('notices', '');
+    x.on = !!way && !!x.mark && await markOf(way.endpoint) === x.mark;
+    if (!x.on && mine && mine === x.mark) { await call('DELETE', '/api/notices'); x.mark = '' } // this browser took it away
+    keep('notices', x.on ? x.mark : '');
+  } catch { if (!x) return } // an older server, or none: all stays as it was
+  if (noticing || JSON.stringify(x) === JSON.stringify(notices)) return;
+  notices = x; if (view === 'settings' && !typing()) again();
+}
+// noticeNot says why this browser cannot show any, and what to do about it.
+const noticeNot = () => !isSecureContext ? 'It cannot work here, because this page did not come over https. Open Workmate at its https address, if your server has one.'
+  : !('PushManager' in window && 'serviceWorker' in navigator && 'Notification' in window) ? 'standalone' in navigator && !navigator.standalone ? 'On an iPhone or iPad this only works from the Home Screen. Tap Share, choose Add to Home Screen, and open Workmate from there.' : 'This browser cannot show notices.'
+  : Notification.permission === 'denied' ? 'This browser refuses notices of Workmate. Allow them for this address in the settings of the browser, and come back here.' : '';
+// setNotices is only ever called by a click, because then a browser may ask.
+async function setNotices(on) {
+  if (noticing) return;
+  const asks = on && Notification.requestPermission(); // first of all, or the click does not count any more
+  noticing = on ? 'Switching on…' : 'Switching off…'; noticeWrong = ''; again();
+  try {
+    let way = await noticeWay().catch(() => null);
+    if (!on) { await call('DELETE', '/api/notices'); keep('notices', ''); await way?.unsubscribe().catch(() => {}); notices = {key: notices.key, on: false} }
+    else if (await asks !== 'granted') noticeWrong = noticeNot() ? '' : 'The browser did not get a yes, so it stays off.';
+    else {
+      await navigator.serviceWorker.register('/worker.js', {scope: '/', updateViaCache: 'none'});
+      const at = await navigator.serviceWorker.ready; await way?.unsubscribe(); // it can be of another server key
+      way = await at.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(notices.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))});
+      const {endpoint: address, keys: {p256dh: key, auth}} = way.toJSON();
+      try { await call('POST', '/api/notices', {address, key, auth}) } catch (e) { await way.unsubscribe().catch(() => {}); throw e }
+      const mark = await markOf(address); keep('notices', mark); notices = {key: notices.key, mark, on: true}; connect(); // which now says whether this page is in sight
+    }
+  } catch (e) { noticeWrong = e.status ? sentence(e.message) : on ? 'This browser could not be signed up at the push service of its maker. Try it again later.' : 'The server gave no answer, so it is still on. Try it again.' }
+  noticing = ''; if (view === 'settings') { again(); $('main').querySelector('[data-k="notices"]')?.focus({preventScroll: true}) }
+}
+document.addEventListener('visibilitychange', () => { if (!APP && load('notices', '')) fetch('/api/notices/shown', {method: 'POST', keepalive: true, headers: {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({tab: TAB, shown: !document.hidden})}).catch(() => {}) });
+function noticeCard() {
+  readNotices(); if (APP || !keysMay() || !notices?.key) return [];
+  const on = notices.on, not = noticeNot(), name = 'Notices about key changes', bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
+  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, 'You also get them while Workmate is closed, and not while you have it open here. A notice says one of three things, and never which key, service or session it is about:'),
+    el('ul', {class: 'dim sm'}, ...NOTICES.map(t => el('li', {}, t))),
+    el('p', {class: 'dim sm'}, el('b', {}, 'What others see: '), 'a notice goes through the company that made this phone or browser. It cannot read the text. It does see that Workmate sent one, and when.'),
+    el('div', {class: 'it bell'}, el('div', {}, el('b', {}, name), noticing ? el('div', {class: 'spin sm', role: 'status'}, noticing) : bad ? el('div', {class: 'bad sm', role: 'status'}, bad) : el('div', {class: 'dim sm', role: 'status'}, on ? 'On, in this browser.' : 'Off. The browser asks you too, once you switch it on.')),
+      not && !on ? '' : el('button', {class: 'b', 'data-k': 'notices', 'aria-label': name, 'aria-pressed': String(on), disabled: !!noticing, onclick: () => setNotices(!on)}, on ? 'On' : 'Off'))];
+}
+
 // ---- An update of Workmate ----
 // The server says how far it is. What it waits for comes from sessions, so all of
 // it goes in as text.
@@ -5735,7 +5793,7 @@ async function connect() {
           if (t) { setOnline(true); feed(t) }
         }
       }
-      const r = await fetch('/api/live' + query, {signal: mine.signal, cache: 'no-store'});
+      const r = await fetch('/api/live' + query + (load('notices', '') ? `${query ? '&' : '?'}tab=${TAB}&shown=${+!document.hidden}` : ''), {signal: mine.signal, cache: 'no-store'});
       if (r.status === 403) { await whoami(); throw new Error('not linked') }
       if (!r.ok) throw new Error(r.statusText);
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();

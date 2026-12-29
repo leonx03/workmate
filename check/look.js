@@ -1084,6 +1084,10 @@ const onKeys = (changes, more) => d => { d.keychanges = keyState(changes, more);
 const onKey = (...texts) => async p => { for (const t of texts) await p.locator('main .pg').getByText(t).first().waitFor() };
 const pressKey = (p, name) => p.getByRole('button', {name, exact: true}).click();
 const saysWord = async (p, want) => { await p.waitForFunction(() => window.keyWords?.length); const all = await p.evaluate(() => window.keyWords.map(w => JSON.parse(w))), sort = x => JSON.stringify(Object.fromEntries(Object.entries(x).sort())); if (all.length !== 1 || sort(all[0]) !== sort(want)) throw new Error('it says ' + JSON.stringify(all)) };
+// Notices: what the server says of them, and in way what the browser can do or does wrong.
+const onBell = more => d => { onKeys([])(d); d.bell = {key: 'B' + 'A'.repeat(86), way: 'good', ...more} };
+const bell = p => p.locator('[data-k="notices"]'), atBell = async (p, text) => { const it = p.locator('.it', {hasText: 'Notices about key changes'}); await it.getByText(text).waitFor(); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'})) };
+const noBell = async p => { await p.getByText('Sound on this device').waitFor(); await p.waitForTimeout(100); if (await p.getByText('Notices', {exact: false}).count()) throw new Error('it shows something of notices') };
 // saysNot looks that no text of the question says how the old key is, where nobody saw that.
 const saysNot = async (p, ...texts) => { const all = await p.locator('main .pg').textContent(); for (const t of texts) if (all.includes(t)) throw new Error('it says “' + t + '”') };
 // comesTo is news of the key change that the page shows.
@@ -4589,6 +4593,43 @@ const states = {
     await p.evaluate(() => { app.clicks = null }); await to('Clicks in the last 30 days')(p);
   }},
   'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  // Notices on this device: only where a key can be changed, and nothing is asked before a click.
+  'notices-hidden': {at: 'settings', data: d => { onBell({mark: undefined, key: undefined})(d); d.keychanges = undefined }, act: async p => { await noBell(p) }},
+  'notices-hidden-old': {at: 'settings', on: 'phone', data: d => { onKeys([])(d); d.bell = 'old' }, act: async p => { await p.getByText('Key changes', {exact: true}).waitFor(); await noBell(p) }},
+  'notices-hidden-window': {at: 'settings', on: 'window', data: onBell(), act: async p => { await p.getByText('Key changes', {exact: true}).waitFor(); await noBell(p); if (await p.evaluate(() => window.belled)) throw new Error('the window asks for them') }},
+  'notices-hidden-barred': {at: 'settings', on: 'phone', data: d => { onBell()(d); d.me.mayApprove = false }, act: async p => { await noBell(p); if (await p.evaluate(() => window.belled)) throw new Error('a device that may not approve asks for them') }},
+  'notices-off': {at: 'settings', on: 'phone', both: true, data: onBell(), act: async p => {
+    await atBell(p, 'Off. The browser asks you too'); for (const t of ['A key change worked.', 'A key change did not work.', 'A key change needs you.', 'goes through the company that made this phone or browser', 'cannot read the text', 'and when']) await says(p, '.pg', t);
+    const did = await p.evaluate(() => [window.belled, window.askedYou, window.started]); if (JSON.stringify(did) !== '[["GET"],null,null]') throw new Error('it does something before a click: ' + JSON.stringify(did));
+  }},
+  'notices-on': {at: 'settings', on: 'phone', both: true, data: onBell(), act: async p => {
+    await atBell(p, 'Off.'); await bell(p).click(); await atBell(p, 'On, in this browser.'); const did = await p.evaluate(() => [window.askedYou, window.started, window.belled.at(-1), window.signedUp, document.activeElement.dataset.k, localStorage.notices]);
+    const want = [1, ['/worker.js', '/'], 'POST {"address":"https://push.example/made-up","key":"made-up-key","auth":"made-up-auth"}', [true, 65], 'notices', '"0102030405060708"']; if (JSON.stringify(did) !== JSON.stringify(want)) throw new Error(JSON.stringify(did));
+  }},
+  'notices-on-off': {at: 'settings', on: 'phone', data: onBell(), act: async p => {
+    await bell(p).click(); await atBell(p, 'On, in this browser.'); await bell(p).click(); await atBell(p, 'Off.'); const did = await p.evaluate(() => [window.belled.at(-1), window.wayNow, localStorage.notices]); if (JSON.stringify(did) !== '["DELETE",null,"\\"\\""]') throw new Error(JSON.stringify(did));
+  }},
+  'notices-elsewhere': {at: 'settings', on: 'phone', data: onBell({mark: 'ffffffffffffffff'}), act: p => atBell(p, 'Off.')}, // another browser of this device has them
+  'notices-busy': {at: 'settings', on: 'phone', data: onBell({way: 'wait'}), act: async p => { await bell(p).click(); await atBell(p, 'Switching on…'); if (await bell(p).isEnabled()) throw new Error('it can go twice') }},
+  ...Object.fromEntries(Object.entries({http: 'did not come over https', iphone: 'only works from the Home Screen', none: 'This browser cannot show notices.', denied: 'This browser refuses notices of Workmate.'}).map(([way, text]) => ['notices-cannot-' + way, {at: 'settings', on: 'phone', data: onBell({way}), act: async p => { await atBell(p, text); if (await bell(p).count()) throw new Error('it can be switched on') }}])),
+  ...Object.fromEntries(Object.entries({refused: 'This browser refuses notices of Workmate.', dismissed: 'The browser did not get a yes', fails: 'could not be signed up at the push service'}).map(([way, text]) => ['notices-wrong-' + way, {at: 'settings', on: 'phone', data: onBell({way}), act: async p => { await bell(p).click(); await atBell(p, text); if (await p.evaluate(() => window.belled.some(b => b !== 'GET'))) throw new Error('the server hears of it') }}])),
+  'notices-wrong-server': {at: 'settings', on: 'phone', data: onBell({no: 'no key can be changed on a computer of this server, so there is nothing to notice'}), act: async p => { await bell(p).click(); await atBell(p, 'No key can be changed on a computer of this server'); if (await p.evaluate(() => window.wayNow)) throw new Error('the browser stays signed up') }},
+  'notices-failed': {at: 'settings', on: 'phone', data: onBell({mark: '0102030405060708', failed: true, has: true}), act: p => atBell(p, 'The last one did not arrive')},
+  // What a phone shows, drawn from what the worker really asks of the browser.
+  'notices-shown': {at: '', on: 'phone', act: async p => {
+    const did = await p.evaluate(async source => {
+      const on = {}, shown = [], opened = [], tell = async (kind, more) => { let all = []; on[kind]({waitUntil: x => all.push(x), ...more}); await Promise.all(all) };
+      const has = {addEventListener: (k, f) => { on[k] = f }, skipWaiting: () => {}, registration: {showNotification: async (title, more) => { shown.push([title, more]) }}, clients: {matchAll: async () => window.openNow || [], openWindow: async to => { opened.push(to) }}};
+      new Function(...Object.keys(has), source)(...Object.values(has));
+      for (const t of ['A key change needs you.', 'A key change did not work.', 'A key change worked.', 'Another text', 'A key change worked. ', '{"title": "x", "url": "https://bad.example"}', '']) await tell('push', {data: {text: () => t}});
+      await tell('push', {data: null}); const notification = {close: () => { opened.push('closed') }, data: 'https://bad.example', tag: 'https://bad.example'};
+      await tell('notificationclick', {notification}); window.openNow = [{url: 'https://workmate.example/api/files/x/page', focus: () => opened.push('a file')}, {url: 'https://workmate.example/#s/1', focus: () => opened.push('the page')}]; await tell('notificationclick', {notification});
+      document.body.innerHTML = ''; document.body.style.cssText = 'display:block;padding:90px 14px;background:#26323a;font:16px system-ui'; // no colours of Workmate: this is the phone
+      for (const [title, {body}] of shown) { const e = document.createElement('div'), b = document.createElement('b'), s = document.createElement('div'); e.style.cssText = 'margin-bottom:10px;padding:14px 16px;border-radius:18px;background:#e9eef1;color:#111'; b.textContent = title; s.textContent = body; e.append(b, s); document.body.append(e) }
+      return [shown.map(([t, m]) => [t, m.body, m.icon]), opened];
+    }, fs.readFileSync(path.join(__dirname, '..', 'web', 'worker.js'), 'utf8'));
+    const want = [['A key change needs you.', 'A key change did not work.', 'A key change worked.'].map(t => ['Workmate', t, '/icon-192.png']), ['closed', '/', 'closed', 'the page']]; if (JSON.stringify(did) !== JSON.stringify(want)) throw new Error(JSON.stringify(did));
+  }},
   'settings-devices': {at: 'settings', data: d => { d.state.devices.push({id: 'p2', name: 'tablet', owner: 'someone.with.a.long.name@example.com', waiting: true}) }, act: to('Wants to join')},
 };
 
@@ -4640,8 +4681,18 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, keychanges}) {
+function stand({waits, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, keychanges, bell}) {
   if (self !== top) return;
+  if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
+    const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
+    put(window, 'isSecureContext', true); put(crypto, 'subtle', {digest: async () => Uint8Array.from({length: 32}, (_, i) => i + 1).buffer}); window.wayNow = bell.has ? sub : null;
+    if (way === 'iphone') put(navigator, 'standalone', false);
+    if (way !== 'iphone' && way !== 'none') {
+      const at = {pushManager: {getSubscription: async () => window.wayNow, subscribe: async o => { if (way === 'fails') throw new DOMException('no', 'AbortError'); window.signedUp = [o.userVisibleOnly, o.applicationServerKey.length]; return window.wayNow = sub }}};
+      put(window, 'PushManager', class {}); put(navigator, 'serviceWorker', {getRegistration: async () => at, register: async (file, o) => { window.started = [file, o.scope]; return at }, ready: Promise.resolve(at)});
+      const says = {permission: way === 'denied' ? 'denied' : 'default', requestPermission: () => { window.askedYou = (window.askedYou || 0) + 1; says.permission = {refused: 'denied', dismissed: 'default'}[way] || 'granted'; return way === 'wait' ? new Promise(() => {}) : Promise.resolve(says.permission) }}; put(window, 'Notification', says);
+    }
+  }
   if (lost) for (const [k, v] of Object.entries({me, state})) localStorage.setItem(k, JSON.stringify(v)); // what the window still has from before
   const live = () => `event: state\ndata: ${JSON.stringify(window.stateNow || state)}\n\n` + (update ? `event: update\ndata: ${JSON.stringify(update)}\n\n` : ''), answer = x => new Response(JSON.stringify(x), {headers: {'Content-Type': 'application/json'}});
   // After the steps of the open session comes what is not finished yet.
@@ -4669,6 +4720,13 @@ function stand({waits, starts, update, here, keeps, fails, fault, older, page, a
       const here = at.startsWith('/app'), now = window.keysNow ??= keychanges;
       if (opts?.method === 'POST') { (window.keyWords ||= []).push(opts.body); return window.keyNo ? new Response(window.keyNo, {status: 400}) : new Response(null, {status: here ? 204 : 202}) }
       return now === 'old' ? new Response('404 page not found', {status: 404}) : typeof now === 'string' ? new Response(now, {status: 403}) : here ? now ? answer(now) : new Response('this version of Workmate cannot use vaults yet', {status: 403}) : answer({computers: now && now.vaults.length + now.changes.length ? {c1: now} : {}});
+    }
+    if (at === '/api/notices') {
+      const does = opts?.method || 'GET'; (window.belled ||= []).push(does + (opts?.body ? ' ' + opts.body : ''));
+      if (!bell || bell === 'old') return new Response('404 page not found', {status: 404});
+      if (does === 'GET') return answer({key: bell.key, mark: bell.mark, failed: bell.failed});
+      if (does === 'POST' && bell.no) return new Response(bell.no, {status: 409});
+      bell.mark = does === 'POST' ? '0102030405060708' : undefined; return new Response(null, {status: 204});
     }
     if (at === '/app/update' && !opts?.body) { const x = self.here || here; return x === 'old' ? new Response('not found', {status: 404}) : answer(x || {offer: null, starting: false, work: 0}) }
     if (/^\/(api|app)\/update$/.test(at)) { const q = JSON.parse(opts.body); (window.words ||= []).push([at, q.id, q.do, q.step, q.offer].filter(Boolean).join(':')); return update?.refuses || here?.refuses ? new Response(update?.refuses || here.refuses, {status: 409}) : new Response(null, {status: 204}) }

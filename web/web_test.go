@@ -7,6 +7,8 @@ import (
 	"image/png"
 	"net/http/httptest"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,6 +54,54 @@ func TestThePageCanBeInstalled(t *testing.T) {
 		if !has[want] {
 			t.Errorf("no icon %q in %v", want, has)
 		}
+	}
+}
+
+// The worker stays in a browser while Workmate is closed. It shows notices and nothing else: it has
+// no way to the server, keeps nothing, and is not asked for a page, so an update cannot get stuck
+// behind it.
+func TestTheWorkerOnlyShowsNotices(t *testing.T) {
+	get := func(app bool, path string, head ...string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", path, nil)
+		if len(head) > 0 {
+			r.Header.Set("If-None-Match", head[0])
+		}
+		Handler(app).ServeHTTP(w, r)
+		return w
+	}
+	w := get(false, "/worker.js")
+	h := w.Header()
+	if w.Code != 200 || h.Get("Content-Type") != "text/javascript; charset=utf-8" || h.Get("Cache-Control") != "no-cache" {
+		t.Errorf("%d %v", w.Code, h)
+	}
+	if got := h.Get("Content-Security-Policy"); got != "default-src 'none'; img-src 'self'" {
+		t.Errorf("it may do more: %s", got)
+	}
+	if get(false, "/worker.js", h.Get("ETag")).Code != 304 || get(false, "/worker.js", `"another"`).Code != 200 {
+		t.Error("a browser does not see that there is another one")
+	}
+	if get(true, "/worker.js").Code != 404 || strings.Contains(get(true, "/").Header().Get("Content-Security-Policy"), "worker-src") {
+		t.Error("the window of the app has one")
+	}
+	if !strings.Contains(get(false, "/").Header().Get("Content-Security-Policy"), "; worker-src 'self'") {
+		t.Error("the page cannot start it")
+	}
+	source := w.Body.String()
+	var on []string
+	for _, m := range regexp.MustCompile(`addEventListener\('(\w+)'`).FindAllStringSubmatch(source, -1) {
+		on = append(on, m[1])
+	}
+	if !slices.Equal(on, []string{"install", "push", "notificationclick"}) || strings.Count(source, "addEventListener") != 3 {
+		t.Errorf("it listens to %q", on)
+	}
+	for _, no := range []string{"fetch", "caches", "Cache", "indexedDB", "importScripts", "import(", "XMLHttpRequest", "WebSocket", "EventSource", "postMessage", "claim", "eval", "Function", "onfetch", "json()", ".data."} {
+		if strings.Contains(source, no) {
+			t.Errorf("it has %q", no)
+		}
+	}
+	// The only thing that opens is the page.
+	if n := strings.Count(source, "openWindow("); n != 1 || !strings.Contains(source, "openWindow('/')") {
+		t.Errorf("it opens something else, %d", n)
 	}
 }
 

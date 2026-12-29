@@ -166,6 +166,7 @@ func (s *Server) appKeys(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.keepKeys(c.id, now)
+	s.tellNotices(c.id, now)
 	if s.linkOf(c.id) == nil { // it went just before
 		s.forgetKeys(c.id)
 	}
