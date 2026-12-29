@@ -34,6 +34,7 @@ var allowed = []struct{ file, text, why string }{
 	{"internal/app/privatemodels.go", "POST /app/accounts/{id}/private", "the same"},
 	{"internal/sift/sift.go", "private key", "a key"},
 	{"internal/sift/sift.go", "PRIVATE", "a key"},
+	{"internal/box/box.go", "-private-", "the name of the sandbox and volumes of a private thread, which is no session"},
 	{"internal/box/vpn.go", "privatekey", "a key in the file of a VPN"},
 	{"web/index.html", "w.get.public ? 'public' : 'private'", "a repository at GitHub"},
 	{"web/index.html", "r.private ? 'private' : 'public'", "a repository at GitHub"},

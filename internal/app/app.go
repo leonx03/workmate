@@ -147,6 +147,8 @@ type App struct {
 	through through
 	vaults  vaults
 	keys    keychanges
+	yeses   yeses
+	threads privateThreads
 	moves   shifts
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
@@ -376,6 +378,7 @@ func (a *App) keep(f func(*Config)) error {
 		a.newest = &newest{}
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
+	a.yeses.only(a.cfg.Privates)
 	return nil
 }
 
@@ -496,6 +499,7 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.closeAdmin()
+	a.threads.close()
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	a.closeAdmin()
@@ -661,6 +665,9 @@ func (a *App) addrs() []string {
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {
+	if a.threads.has(c.Session) { // what is for ordinary sessions never reaches a private thread
+		return
+	}
 	if c.Type == wire.Narrow && c.Cut != nil {
 		a.narrow(*c.Cut)
 		return

@@ -37,6 +37,9 @@ var statePlaces = map[string]string{
 	"missed": isAgain, // the page knows it from the steps
 	"behind": isAgain, // the server says again what is not on disk, and nothing begins before that where it held a folder
 	"update": isAgain, // but not while its inside has a message for the session
+
+	"yeses":   isAgain, // on disk; each way asks for its own
+	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker
 }
 
 func TestEveryFieldOfTheAppHasAPlace(t *testing.T) {
