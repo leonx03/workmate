@@ -236,7 +236,10 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 /* What a thread asks, in the conversation of its coordinator: a line that says whose it is, and the question under it. */
 .tl{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px;color:var(--dim)}.tl .chat{width:14px;height:10px;margin:0 2px 3px 0}.tl i{font-style:normal;flex:none}
 .tl button{flex:0 100 auto;min-width:4ch;min-height:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}.tl button:last-child{flex-shrink:1}.tl button:hover{color:var(--ink);text-decoration-color:currentcolor}
-#log>.askq{margin-bottom:22px}#log>.askq.over{margin-bottom:12px}.asked{border-left:4px solid var(--hot);margin-top:5px;padding:4px 0 4px 12px;overflow-wrap:anywhere}.over>.asked{border-color:var(--line);margin-top:2px;padding-block:0}
+#log>.askq{margin-bottom:22px}.asked{border-left:4px solid var(--hot);margin-top:5px;padding:4px 0 4px 12px;overflow-wrap:anywhere}
+/* Once it ended it is one dim line: whose it was, and what became of it. Where both do not fit they stand under each other. */
+#log>.askq.over{display:flex;flex-wrap:wrap;align-items:center;gap:0 1.5ch;margin-bottom:12px;font-size:13px}.askq.over>.tl{max-width:100%}.over>.asked{border:0;margin:0;padding:0;min-width:0}.askq.over>.asked{max-width:100%}.w.over>.asked{padding-left:16px}
+.asked .end-of{display:flex;margin:0;color:var(--dim)}.end-of>span{flex:none}.end-of>.of-ask{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}@media(min-width:701px){.end-of{white-space:pre}}@media(max-width:700px){.asked .end-of{display:block}}.asked .unused{margin:0}
 .asked>p{margin:4px 0 0}.asked .because,.asked>.sm{font-size:13px;color:var(--dim)}.asked>pre{background:var(--side);border:1px solid var(--line);padding:8px 10px;margin:8px 0 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:9.5em;overflow-y:auto}.asked .ops .b{min-width:110px;justify-content:center}
 /* The tray with all that waits, on its bar. */
 #tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
@@ -1288,14 +1291,18 @@ function supervisorTabs(s) {
 // Above a session that another one started is the way back to that one, and above
 // a subagent that to its session. It goes to the place where the person was, and
 // so does going back in the browser.
-const leftAt = new Map, crewAt = new Map; // by conversation, until the page loads again
+// Those places stay in this tab, also when the page loads again, but only the last ones.
+const leftAt = new Map((() => { try { return JSON.parse(sessionStorage.getItem('places')) || [] } catch { return [] } })()), crewAt = new Map; // by conversation
 let returns = false; // the page that opens now is one to go back to
 // leaving keeps which step was at the top, because the steps are drawn anew.
 function leaving(id) {
   const log = $('log'); if (!log) return;
   const at = e => e.getBoundingClientRect(), top = at(log).top, seen = [...log.children].find(e => e.checkVisibility() && at(e).bottom > top);
   let e = seen?.matches('.run') ? seen.nextSibling : seen; while (e && !e.at) e = e.previousSibling;
-  leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(seen).top - top, card: !!document.activeElement?.closest('#log')});
+  // What has no step of its own counts from the one before it.
+  const from = e?.checkVisibility() ? e : seen;
+  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log')});
+  try { sessionStorage.setItem('places', JSON.stringify([...leftAt].slice(-20))) } catch {}
 }
 // land goes there, and puts the focus on what led to the other session.
 async function land(mine, from) {
@@ -1311,15 +1318,19 @@ async function land(mine, from) {
   if (from) focusOn(from, p?.card);
 }
 function focusOn(id, card) {
-  const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), th = $('log')?.querySelector(`[data-to="${key}"], .subs [data-k="${key}"]`);
+  const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), log = $('log'), ways = [...log?.querySelectorAll(`[data-to="${key}"], .subs [data-k="${key}"]`) || []];
+  const th = ways.find(e => inBox(e, log)) || ways[0]; // a thread can stand there more than once
   const to = [card ? th : row, row, th, $('log')].find(e => e?.checkVisibility());
   to?.focus({preventScroll: true}); if (to === row) row?.scrollIntoView({block: 'nearest'});
   // A long list of subagents scrolls by itself. The conversation is in its place already.
   const box = to?.closest('.subs .rows'); if (!box) return;
   const a = box.getBoundingClientRect(), b = to.getBoundingClientRect(); box.scrollTop += b.top < a.top ? b.top - a.top : Math.max(0, b.bottom - a.bottom);
 }
-// upOf is who the open conversation works for.
-const upOf = s => ses.of ? s : above(s);
+// leads says whether this session is anywhere above that one.
+const leads = (boss, id) => { for (let s = rowOf(id), n = 0; s && n < 20; n++) { if (s.parent === boss) return true; s = rowOf(s.parent) } return false };
+// upOf is where the way back goes: to the conversation from which this one was opened if that
+// leads it, at any depth, and else to who started it.
+const upOf = s => { if (ses.of) return s; const by = rowOf(history.state?.by); return by && leads(by.id, s.id) ? by : above(s) };
 function goUp() {
   const s = ses && state.sessions.find(x => x.id === ses.id), up = s && upOf(s);
   if (up) { returns = true; go('s/' + up.id) }
@@ -1666,6 +1677,7 @@ function question(d, sid, e, out) {
 function step(e) {
   const after = ses.cut; ses.cut = e.kind === 'compacted';
   switch (e.kind) {
+  case 'asked': ses.cut = after; return mark(e);
   case 'user': {
     if (e.seq > (ses.began?.seq || 0)) ses.began = e;
     ses.next.push(e);
@@ -2053,6 +2065,54 @@ function lookBelow() {
 }
 // A desktop that waits for a person is no question: that is for who sees the screen, so in the thread.
 const desksBelow = () => withThreads([rowOf(ses.id)]).slice(1).filter(deskAsks).map(s => ({session: s.id, way: wayTo(s.id) || [s.id], private: secret(s), desk: true}));
+// ---- What a question became ----
+// The conversation of a coordinator keeps that a thread asked, and how that ended: two steps, that
+// the server makes. The first has the place and the words, and the second only how. So the line
+// stands where the question was, also after the page loads again, and an open one has its card there.
+// The steps can come twice, or one before a step that is older: only the newest of a question counts.
+const markOf = (session, id, seq) => { let k = null; for (const x of ses.marks.values()) if (x.session === session && x.id === id && (!seq || x.seq === seq) && (!k || x.seq > k.seq)) k = x; return k };
+const markFor = a => a.desk ? null : markOf(a.session, a.event.id, a.event.seq);
+const endedOf = k => k?.last.asked.how ? k.last : null;
+// mark takes in one of these steps, and gives the line for its place if that has to be made.
+function mark(e) {
+  const {session, id, seq, how} = e.asked || {}; if (!session) return null;
+  const key = [session, id, seq].join('/'); let k = ses.marks.get(key);
+  if (!k) ses.marks.set(key, k = {session, id, seq, last: e}); else if (e.seq > k.last.seq) k.last = e;
+  if (how) return null;
+  k.text = e.text || '';
+  // A card that stands there already is the place. One that is far below the step has none of its own.
+  const x = [...ses.below.all.values()].find(x => x.card.isConnected && markFor(x.a) === k);
+  if (x) {
+    k.card = x.card; let up = x.card.previousSibling; while (up && !up.at) up = up.previousSibling;
+    if (!up || up.at < e.seq) x.card.at ??= e.seq;
+    return null;
+  }
+  return k.card ? null : k.card = keptLine(k);
+}
+// hidden words: of a private session, and of one that is not there to ask whether it is.
+const wordless = m => { const s = rowOf(m.session); return m.private || !s || secret(s) };
+// keptLine is that line without a card. It is out of sight as long as nothing is known of the end.
+function keptLine(k) {
+  const x = {a: {session: k.session, event: {id: k.id, seq: k.seq}}}, d = askBox(x, 'askq', true), fill = d.fill;
+  d.fill = () => {
+    const e = endedOf(k), hid = wordless(k.last.asked), s = rowOf(k.session); d.hidden = !e; if (!e) return;
+    Object.assign(x.a, {private: !!s && hid, gone: !s, way: s && wayTo(k.session) || [k.session]});
+    x.over = {...e.asked, at: e.at, text: hid ? '' : k.text}; fill();
+  };
+  d.fill();
+  return d;
+}
+// putAsk puts something at the end, but under what is being written, so that this stays in its place.
+function putAsk(d) {
+  let at = ses.partial; if (!ses.text) return at.before(d);
+  while (at.nextElementSibling?.matches('.askq')) at = at.nextElementSibling;
+  at.after(d);
+}
+// leaves takes a card away. If its question has a place here, the line of that stays.
+function leaves(x) {
+  const k = markFor(x.a) || [...ses.marks.values()].find(k => k.card === x.card); x.row?.remove();
+  if (k?.card === x.card) { k.card = keptLine(k); k.card.at = x.card.at; x.card.replaceWith(k.card) } else x.card.remove();
+}
 // moves notes when these buttons went to another place. Right after that a press does nothing:
 // it was meant for what stood there. The conversation and the tray each have a moment of their own:
 // while the coordinator writes its cards can move with each line, and the tray stands still. The tray
@@ -2072,26 +2132,32 @@ async function pressBelow(x, ok, send, where) {
   if (x.over && ![...b.all.values()].some(y => !y.over)) shutTray(); // the last one
   moves(drawBelow); lookBelow();
 }
-// overBelow is what became of it, in one line. How it ended elsewhere stands in the thread.
+// overBelow is what became of it, in one line: how, what it was about, and when. What somebody pressed
+// here goes first, then what the server says. Until it says so, only that it is not open any more.
+const BECAME = {approved: ['✓ You approved', '✓ Approved'], refused: ['✕ You refused', '✕ Refused'], left: ['○ Left out, nobody answered'], gone: ['○ Not open any more']};
+const saysOver = (...parts) => [el('p', {class: 'end-of sm'}, ...parts)];
 function overBelow({a, over, unused}) {
-  if (a.private) return ['○ Does not wait any more'];
-  if (a.desk) return ['○ Its desktop does not wait any more'];
-  const e = a.event, at = new Date(over.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}), what = honest(brief(said(e).filter(Boolean).join(': ')));
-  return [over.mine ? over.ok ? '✓ You approved · ' : '✕ You refused · ' : '○ Not open any more · ', ...what, (over.ok && e.tool === 'Desk' ? ', 10 minutes' : '') + ' · ' + at + (unused && !over.mine ? '. Your answer was not used.' : '')];
+  if (a.private) return saysOver('○ Does not wait any more');
+  if (a.desk) return saysOver('○ Its desktop does not wait any more');
+  const e = a.event, how = over.mine ? over.ok ? 'approved' : 'refused' : BECAME[over.how] ? over.how : 'gone', [mine, others] = BECAME[how];
+  const words = !others || over.mine || over.by && over.by === me.name ? mine : others + (over.by ? ' on ' + brief(over.by) : '');
+  // The server keeps the step as "tool: text".
+  const [, tool, text] = /^([\w.-]+)(?:: ([^]*))?$/.exec(over.text || '') || [], what = e.tool ? said(e).filter(Boolean).join(': ') : tool ? said({tool, text}).filter(Boolean).join(': ') : over.text || '';
+  return [...saysOver(el('span', {}, ...honest(words)), what && ' · ', what && el('span', {class: 'of-ask', title: what}, ...honest(brief(what))), (over.mine && over.ok && e.tool === 'Desk' ? ', 10 minutes' : '') + ' · ' + seenAt({seen: over.at})), unused && !over.mine ? el('p', {class: 'unused sm'}, 'Your answer was not used.') : ''];
 }
 // askBox is one of them: whose it is, and under that the question. The same in the conversation and in the tray.
-function askBox(x, cls) {
+function askBox(x, cls, kept) {
   const {a} = x, line = el('div', {class: 'tl'}), body = el('div', {class: 'asked'}), d = el('div', {class: cls}, line, body), says = el('p', {class: 'sm'});
-  const q = a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send, cls === 'w' ? 'tray' : 'log')});
-  if (!q) body.append(el('b', {}, a.private ? 'Waits for you' : 'Its desktop waits for you'), says, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('s/' + a.session)}, a.private ? 'Open the session' : 'Open the thread')));
-  let named = '', ended = false;
+  const q = kept || a.private || a.desk ? null : question(body, a.session, a.event, {until: a.until, press: (ok, send) => pressBelow(x, ok, send, cls === 'w' ? 'tray' : 'log')});
+  if (!q && !kept) body.append(el('b', {}, a.private ? 'Waits for you' : 'Its desktop waits for you'), says, el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('s/' + a.session)}, a.private ? 'Open the session' : 'Open the thread')));
+  let named = '', ended = '';
   d.fill = () => {
-    const way = x.a.way.map(id => [id, a.private && id === a.session ? PRIVATE : nameBelow(id)]), now = JSON.stringify(way);
-    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', el('button', {'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
+    const way = x.a.way.map(id => [id, a.gone ? 'A deleted thread' : a.private && id === a.session ? PRIVATE : nameBelow(id)]), now = JSON.stringify(way);
+    if (named !== now) { named = now; line.replaceChildren(el('span', {class: 'chat', 'aria-hidden': 'true'}), ...way.flatMap(([id, name], i) => [i ? el('i', {'aria-hidden': 'true'}, '›') : '', a.gone ? el('span', {}, name) : el('button', {'data-to': id, 'aria-label': 'Open the thread ' + name, title: name, onclick: () => go('s/' + id)}, name)])) }
     if (x.over) {
-      if (ended) return; ended = true;
-      const at = body.contains(document.activeElement); if (x.row === d) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
-      d.classList.add('over'); body.replaceChildren(el('p', {class: 'dim sm'}, ...overBelow(x))); if (at) line.querySelector('button')?.focus({preventScroll: true});
+      const says = overBelow(x), now = says.map(e => e.textContent).join('\n'); if (ended === now) return;
+      const at = body.contains(document.activeElement); if (x.row === d && !ended) d.style.minHeight = d.offsetHeight + 'px'; // until the tray folds, so nothing slides under a finger
+      ended = now; d.classList.add('over'); body.replaceChildren(...says); if (at) line.querySelector('button')?.focus({preventScroll: true});
     } else if (q) { q.until(); q.draw() } else says.textContent = a.private ? 'What it asks shows only in the session itself.' : deskSays(a.session);
   };
   return d;
@@ -2107,23 +2173,30 @@ function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementS
 // and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
 function drawBelow() {
   const b = ses?.below, log = $('log'); if (!b?.bar) return;
-  if (!coordinating() || !b.known) { for (const x of b.all.values()) { x.card.remove(); x.row?.remove() } b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
-  const now = new Map([...b.list, ...desksBelow()].map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
+  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) k.card?.fill(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
+  // The list can be older than the step that says that it ended.
+  const now = new Map([...b.list, ...desksBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
   const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b')].some(e => inBox(e, log)) && !b.open;
   const top = e => e.getBoundingClientRect().top, seen = [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
   for (const [key, a] of now) {
     let x = b.all.get(key);
-    if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { x.card.remove(); x.row?.remove(); x = null; b.all.delete(key) } // it waits again
+    if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
+    if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { b.all.delete(key); leaves(x); x = null } // it waits again
     if (x) { x.a = a; continue }
     b.all.set(key, x = {a}); x.card = askBox(x, 'askq'); fresh.push(x);
   }
-  for (const [key, x] of b.all) if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+  for (const [key, x] of b.all) {
+    if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()};
+    const e = x.over && endedOf(markFor(x.a)); if (!e) continue;
+    Object.assign(x.over, {how: e.asked.how, by: e.asked.by, at: e.at});
+    if (!x.a.private && wordless(e.asked)) { b.all.delete(key); leaves(x) } // its thread is private now, or gone
+  }
   const all = [...b.all.values()], open = all.filter(x => !x.over); b.left = open.length;
   if (ses.last) for (const x of open) if (!x.card.isConnected) {
-    let at = ses.partial; if (!ses.text) { at.before(x.card); continue }
-    while (at.nextElementSibling?.matches('.askq')) at = at.nextElementSibling;
-    at.after(x.card); // under what is being written, so that this stays in its place
+    const k = markFor(x.a); if (!k?.card?.isConnected) { putAsk(x.card); if (k) k.card = x.card; continue }
+    x.card.at = k.card.at; k.card.replaceWith(x.card); k.card = x.card; // where it was asked
   }
+  for (const k of ses.marks.values()) k.card?.fill();
   if (b.open) {
     if (b.tray.firstChild && open.some(x => !x.row)) b.tray.style.maxHeight = b.tray.offsetHeight + 'px'; // more comes under it, and the rest stays
     for (const x of open) if (!x.row) b.tray.append(x.row = askBox(x, 'w'));
@@ -2197,7 +2270,7 @@ function tidy() {
   const log = $('log'), on = focused(), kept = new Set;
   if (!log || !ses) return;
   if (ses.of) return drawHelper();
-  const all = [...log.children].filter(e => !e.matches('.run, .raw') && e !== ses.partial), folds = new Set;
+  const all = [...log.children].filter(e => !e.matches('.run, .raw, .askq[hidden]') && e !== ses.partial), folds = new Set;
   // From the end of each turn to its start: only the last text stays, or a long one.
   for (let i = all.length - 1, said = false; i >= 0; i--) {
     const e = all[i];
@@ -2302,14 +2375,17 @@ const atEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 80;
 const isHere = e => ses.of ? e.parent === ses.of || e.id === ses.of || /^(answer|done|stopped)$/.test(e.kind) : !e.parent || e.kind === 'ask';
 const stepAt = e => { const d = !isHere(e) || ses.of && isEdge(e) ? null : step(e); if (d) d.at = e.seq; return d };
 function add(events) {
-  const log = $('log'), stick = atEnd(log);
+  const log = $('log'), stick = atEnd(log); let marks = false;
   for (const e of events) {
+    // The server can send this one before a step that is older, so it does not count as the last one.
+    if (e.kind === 'asked') { const d = stepAt(e); marks = true; if (d) putAsk(d); continue }
     if (e.seq <= ses.last) continue;
     ses.last = e.seq;
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
     const d = stepAt(e); if (d) for (const x of withCard(d)) log.insertBefore(x, ses.partial);
     endWriting();
   }
+  if (marks && !ses.of) { drawBelow(); lookBelow() }
   drawUndone(); tidy();
   if (stick) log.scrollTop = log.scrollHeight;
 }
@@ -2343,6 +2419,7 @@ async function readBack(mine) {
       // Answers and results come after what they belong to.
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
+      for (const k of mine.marks.values()) k.card?.fill();
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
       for (const d of log.querySelectorAll('.end')) d.tell();
       drawUndone(); tidy();
@@ -2381,7 +2458,7 @@ function openLog(id, of = '') {
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
   new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], arrived() {}, marks: new Map, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -5405,8 +5482,11 @@ function stillToDo() {
 // Each page knows from which list it was opened, for the way back.
 // Opening what is open already brings back what stands beside it.
 // From the archived sessions a session is opened too, but Settings are above those.
-// more is what goes along in its step in the history: see hold.
-function go(v, replace, more) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last}; if (replace) history.replaceState({...history.state, fresh: undefined, from: undefined, ...more}, '', '#' + v); else history.pushState({...from, ...more}, '', '#' + v); draw() }
+// more is what goes along in its step in the history: see hold. That step also keeps from
+// which conversation this one was opened. Between a session and its own parts that stays.
+const talkIn = v => /^[st]\//.test(v || '') ? idIn(v) : '';
+const openedBy = v => { const to = talkIn(v), from = talkIn(view); return !to || !from ? undefined : from === to ? history.state?.by : from };
+function go(v, replace, more) { if (v === view && !replace) { byHand = false; pulled = false } const last = !view || SUBS.test(view) || view === 'archived' ? view || '' : history.state?.up || '', from = {up: last === 'archived' && /^(settings|archived)$/.test(v) ? '' : last, by: openedBy(v)}; if (replace) history.replaceState({...history.state, fresh: undefined, from: undefined, ...more}, '', '#' + v); else history.pushState({...from, ...more}, '', '#' + v); draw() }
 // upTo is that list, on a phone. The folder of a coordinator is beside it, not above.
 function upTo() {
   const up = history.state?.up || '', supervisor = /^[st]\//.test(view) && state.sessions.find(s => s.id === idIn(view) && s.role);
@@ -5438,7 +5518,7 @@ function draw() {
   // On a phone a column is a page, which was out of sight meanwhile. From a folder down begins at the top.
   if (changed && PHONE.matches) { if (!v) $('list').scrollTop = listAt; else if (SUBS.test(v)) $('in').scrollTop = (returns || page && !SUBS.test(page)) && inAt.get(at) || 0 }
   // Only what the open session started leads the focus back to its row.
-  const back = returns, up = back && was && (was.of ? was.id : state.sessions.find(s => s.id === was.id)?.parent), from = up && up === v.slice(2) ? was.of ? 'sub/' + was.of : was.id : ''; returns = false;
+  const back = returns, to = v.slice(2), from = !back || !was ? '' : was.of ? was.id === to ? 'sub/' + was.of : '' : leads(to, was.id) ? was.id : ''; returns = false;
   if (changed && was) { if (!was.of) refreshKept(was.id); ses = null }
   if (from && v.startsWith('t/')) focusOn(from);
   if (v.startsWith('s/')) { if (!changed) drawHead(); else if (subIn(v)) openSub(idIn(v), subIn(v), back); else openSession(idIn(v), back, from) }
@@ -5664,6 +5744,8 @@ let loaded = false; // whether the server told what there is
 const on = {
   state(s) {
     loaded = true;
+    // A column that opens makes the conversation narrower, and so longer. Who was at its end stays there.
+    const mine = ses, end = !!mine && !!$('log') && atEnd($('log'));
     const known = id => s.sessions.some(x => x.id === id), lost = ses && !known(ses.id) && state.sessions.some(x => x.id === ses.id);
     // What went from a disk or came back changes what is in the folders around it.
     const disks = x => JSON.stringify(x.computers.map(c => [c.id, c.missing || []]));
@@ -5674,9 +5756,13 @@ const on = {
     // What was deleted does not stay on this device either.
     const ids = load('kept', []);
     for (const id of ids) if (!known(id)) { localStorage.removeItem('last/' + id); localStorage.removeItem('draft/' + id); bags.delete(id) }
+      else if (rowOf(id).role === 'coordinator') { // nor do the words of a question of a thread that is private now, or gone
+        const x = load('last/' + id, null), hide = x?.events.filter(e => e.kind === 'asked' && e.text && wordless(e.asked)) || [];
+        if (hide.length) { for (const e of hide) delete e.text; keep('last/' + id, x) }
+      }
     keep('kept', ids.filter(known)); sweepWays();
     drawUpdate();
-    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); lookBelow() }
+    if (lost) { ses = null; go('', true); note('This session was deleted.') } else { draw(); redrawAsks(); if (end && ses === mine) $('log').scrollTop = $('log').scrollHeight; lookBelow() }
   },
   session(s) {
     const i = state.sessions.findIndex(x => x.id === s.id);

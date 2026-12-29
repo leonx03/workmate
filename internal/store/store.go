@@ -90,6 +90,7 @@ type session struct {
 	bare   bool            // the last end was of nothing: the app has no work here
 	back   []givenBack     // messages that no turn began with, and of which the end did not come yet
 	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
+	marks  []wire.AskMark  // of a coordinator; see Marks. Replaced, never changed
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -275,7 +276,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -503,6 +504,13 @@ func (s *session) apply(ev wire.Event, size int64) {
 				list = append(list, *d)
 			}
 			s.kept.Decisions = list
+		}
+	case wire.Asked:
+		if m := ev.Asked; m != nil {
+			s.marks = slices.DeleteFunc(slices.Clone(s.marks), m.Same)
+			if m.How == "" || m.How == wire.AskLeft {
+				s.marks = append(s.marks, *m)
+			}
 		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
@@ -1348,6 +1356,59 @@ func (s *Store) Kept(id string) Kept {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.kept
+}
+
+// Marks gives the questions of other sessions that this one was told of, the oldest first:
+// those that are open there, and those that nobody answered in time, because a yes can
+// still turn out to have come before that.
+func (s *Store) Marks(id string) []wire.AskMark {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.marks
+}
+
+// AskText is what the question of a mark is about, in one line for a person. It is empty if
+// that question is not there any more.
+func (s *Store) AskText(m wire.AskMark) string {
+	evs, err := s.Events(m.Session, m.Seq-1, m.Seq+1, 1)
+	if err != nil || len(evs) != 1 || evs[0].Seq != m.Seq || evs[0].Kind != wire.Ask || evs[0].ID != m.ID {
+		return ""
+	}
+	return short(stepOf(evs[0], true), maxLine)
+}
+
+// EndOfAsk reads how the question of a mark ended, and who answered it.
+func (s *Store) EndOfAsk(m wire.AskMark) (how, by string) {
+	how = wire.AskGone
+	for after := m.Seq; ; {
+		evs, err := s.Events(m.Session, after, 0, 500)
+		if err != nil || len(evs) == 0 {
+			return how, ""
+		}
+		for _, ev := range evs {
+			switch {
+			case ev.Kind == wire.Answer && ev.ID == m.ID:
+				switch {
+				case ev.OK:
+					return wire.AskApproved, ev.By
+				case ev.Nobody:
+					how = wire.AskLeft // see ranAfterAll
+				case how == wire.AskLeft: // the computer repeats it
+				case ev.Unanswered():
+					return wire.AskGone, ""
+				default:
+					return wire.AskRefused, ev.By
+				}
+			case (ev.Kind == wire.Done || ev.Kind == wire.Stopped) && !slices.Contains(ev.Asks, m.ID):
+				return how, ""
+			}
+		}
+		after = evs[len(evs)-1].Seq
+	}
 }
 
 // Conversation returns the agent's own name for the conversation, if the last

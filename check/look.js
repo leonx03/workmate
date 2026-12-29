@@ -912,6 +912,18 @@ const asksNow = (p, change, on = 's3', kind = 'ask') => p.evaluate(async ([chang
 const oneAsk = (on, event) => ({session: on, event: {kind: 'ask', id: 'n1', at: NOW, ...event}});
 const placesOf = p => p.evaluate(() => { const l = $('log'), top = e => Math.round(e.getBoundingClientRect().top); return {scroll: Math.round(l.scrollTop), first: top([...l.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > l.getBoundingClientRect().top)), box: top($('main').querySelector('.cmp')), text: $('main').querySelector('.cmp textarea').value, at: document.activeElement.selectionStart, on: document.activeElement.tagName} });
 const nothingMoved = async (p, was, what) => { const is = await placesOf(p); if (JSON.stringify(is) !== JSON.stringify(was)) throw new Error(`${what} moved the page: ${JSON.stringify(was)} became ${JSON.stringify(is)}`) };
+// ---- What a question became ----
+// wasAsked and became are the two steps that the server puts in the conversation of a coordinator: where
+// the question was, with its words, and how it ended. Of a private session both say no more than that.
+const wasAsked = (on, id, text, more, at) => ['asked', {...(text && {text}), ...(at && {at}), asked: {session: on, id, seq: 30, ...more}}], became = (on, id, how, by, at, more) => ['asked', {at: at || NOW, asked: {session: on, id, seq: 30, how, ...(by && {by}), ...more}}];
+// keptAre are the lines that show, as somebody reads them.
+const keptAre = p => p.locator('#log .askq').evaluateAll(l => l.filter(e => e.checkVisibility()).map(e => e.textContent.replace(/\s+/g, ' ').trim()));
+const keptSay = async (p, when, ...want) => { await calm(p); const is = await keptAre(p); if (is.join('\n') !== want.join('\n')) throw new Error(`${when} the lines say “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+// comes gives the page steps of the coordinator, as the server sends them: [how far after the last one, kind, more].
+const comes = (p, ...list) => p.evaluate(list => { const last = window.lastSeq ??= ses.last; moves(() => on.steps({session: 's0', events: list.map(([n, kind, more]) => ({seq: last + n, at: Date.now(), kind, ...more}))})) }, list);
+// orderOf is what stands around the lines: the last words of the coordinator and the lines, from the top.
+const orderOf = p => p.evaluate(() => [...$('log').children].filter(e => e.checkVisibility() && e.matches('.a, .askq')).map(e => e.matches('.askq') ? e.matches('.over') ? 'line' : 'card' : e.textContent.slice(0, 12).trim()).slice(-6).join(' | '));
+const push = 'Push: faster-start';
 // ---- A usage limit ----
 // A turn that ended on one: s3 waits for its account. The number of the last step is that of
 // the wait, as the server has it.
@@ -1855,6 +1867,63 @@ const states = {
   // An older server does not know what waits. All shows as before.
   'below-old': {...below([['s3', pushes]], d => { d.state.sessions[0].state = 'idle' }), act: async p => {
     await p.evaluate(() => { window.waitsNow = 'old'; lookBelow() }); await p.waitForFunction(() => ses.below.got && !ses.below.known); await bar(p, 'Waits for 1 session | Asks you: Look at the slow start page |  | '); if (await p.locator('#log .askq').count() || await barOf(p).isVisible() || !await p.locator('.now:not(.below)').isVisible()) throw new Error('something of the new part shows');
+  }},
+  // What a question became stays, for each way that it can end, and is the same after the page loads again. In the window
+  // each line is clearly shorter or longer than the column, so that it takes one row or two in each font.
+  'below-kept': {...below([], d => { Object.assign(d.state.sessions[4], {parent: 's0', title: 'SECRET plum cart'}) }), talk: [...crewTalk, wasAsked('s3', 'k1', push), became('s3', 'k1', 'approved', 'phone'), wasAsked('s3', 'k2', 'Bash: npm run build --workspace webshop'), wasAsked('s1', 'k3', 'mcp__tickets__close_ticket: order button'), became('s1', 'k3', 'refused', 'laptop'), became('s3', 'k2', 'approved', 'desktop'),
+    wasAsked('s4', 'k4', 'Bash: rm -r build/photos-old'), became('s4', 'k4', 'left'), wasAsked('s4', 'k5', 'Read: a.md'), became('s4', 'k5', 'gone'), wasAsked('s5', 'k6', '', {private: true}), became('s5', 'k6', 'gone', '', 0, {private: true}), wasAsked('gone', 'k7', 'Bash: SECRET of a deleted one'), became('gone', 'k7', 'refused', 'laptop'),
+    wasAsked('s3', 'k8', 'Bash: ' + 'node scripts/make-all-the-photos.js --from a-very-long-folder/'.repeat(2).slice(0, 113)), became('s3', 'k8', 'refused', 'phone', NOW - 26 * 60 * MIN), ['text', {text: 'All of it is done.'}], ['done', {ms: 4000}]], act: async (p, on) => {
+      const mine = on === 'phone', lines = ['Look at the slow start page' + (mine ? '✓ You approved' : '✓ Approved on phone') + ' · Push: faster-start · 12:00', 'Look at the slow start page' + (mine ? '✓ Approved on desktop' : '✓ You approved') + ' · Bash: npm run build --workspace webshop · 12:00', long + '✕ Refused on laptop · Tickets: close ticket: order button · 12:00', 'Update the packages○ Left out, nobody answered · Bash: rm -r build/photos-old · 12:00',
+        'Update the packages○ Not open any more · Read: a.md · 12:00', 'A private session○ Does not wait any more', 'A deleted thread✕ Refused on laptop · 12:00', 'Look at the slow start page' + (mine ? '✕ You refused' : '✕ Refused on phone') + ' · Bash: node scripts/make-all-the-photos.js --from a-very-long-folder/node script… · 13 Jan, 10:00'];
+      await p.waitForFunction(() => ses.below.known); await keptSay(p, 'At first', ...lines); await wantsSay(p, ''); if (await p.locator('#log .askq .b').count()) throw new Error('one that ended has a button');
+      const look = () => p.locator('#log .askq').evaluateAll(l => l.map(e => { const c = getComputedStyle(e.querySelector('.asked')), t = getComputedStyle(e.querySelector('.end-of')); return [c.borderLeftWidth, c.backgroundColor, t.fontSize, e.offsetHeight < 35 ? 1 : 2].join() })), was = await look(); if (was.some(x => !x.startsWith('0px,rgba(0, 0, 0, 0),13px')) || !mine && was.map(x => x.at(-1)).join('') !== '22221112') throw new Error('a line is not one dim line: ' + was.join(' and '));
+      if (await p.locator('#log').evaluate(e => /SECRET|plum/.test(e.innerHTML))) throw new Error('it tells more of a private or a deleted session');
+      const near = await placesOf(p); await p.reload(); await p.locator('#log .u').first().waitFor(); await p.waitForFunction(() => ses?.below.known); await keptSay(p, 'After the page loaded again', ...lines); const now = await placesOf(p); if (now.scroll !== near.scroll) throw new Error(`the lines stand somewhere else after it loaded again: ${near.scroll} became ${now.scroll}`);
+  }},
+  // The card gets the place of its step, and what the server says of its end counts. Steps that come twice or before an older one change nothing.
+  'below-kept-live': {...below([], null, 'running'), act: async p => {
+    const one = oneAsk('s3', {...pushes, id: 'k1', seq: 30}), two = oneAsk('s1', {...longAsk, id: 'k2', seq: 30}), title = 'Look at the slow start page', sent = (n, step) => [n, ...step];
+    await p.waitForFunction(() => ses?.below.known); await asksNow(p, [one]); await card(p).waitFor(); await comes(p, sent(1, wasAsked('s3', 'k1', push))); await comes(p, sent(2, ['text', {text: 'I look on.'}])); await calm(p);
+    const at = await orderOf(p); if (!at.endsWith('card | I look on.')) throw new Error('the card is not where it was asked: ' + at);
+    await rests(p); await comes(p, sent(4, became('s3', 'k1', 'refused', 'laptop'))); await keptSay(p, 'With the end before the list', title + '✕ Refused on laptop · Push: faster-start · 12:00'); // the list still has it
+    await comes(p, sent(3, ['text', {text: 'This was written first.'}])); await says(p, '#log', 'This was written first.');
+    await comes(p, sent(1, wasAsked('s3', 'k1', push)), sent(4, became('s3', 'k1', 'refused', 'laptop'))); await asksNow(p, [], 's3', 'answer'); await keptSay(p, 'With both steps twice', title + '✕ Refused on laptop · Push: faster-start · 12:00');
+    // Now the step comes before the card, and while that one is open another one comes and goes.
+    await comes(p, sent(5, wasAsked('s1', 'k2', 'Bash: rm -r build/photos-old'))); await keptSay(p, 'With only the step', title + '✕ Refused on laptop · Push: faster-start · 12:00'); await comes(p, sent(6, ['text', {text: 'And on.'}]));
+    await asksNow(p, [two]); await keysIn(card(p, 1), 'Approve', 'Refuse'); await comes(p, sent(7, wasAsked('s4', 'k3', 'Read: notes.txt')), sent(8, became('s4', 'k3', 'left'))); await calm(p);
+    const all = await orderOf(p); if (!all.endsWith('card | And on. | line')) throw new Error('the lines and the card are not where they were asked: ' + all);
+    // My own answer, also when the step of it comes first, and then the same name for another question.
+    await rests(p); await taps(card(p, 1), 'Approve'); await card(p, 1).getByText('You approved').waitFor(); await comes(p, sent(9, became('s1', 'k2', 'approved', 'some other name'))); await sentAnswers(p, 's1 {"id":"k2","ok":true}');
+    await p.evaluate(() => { window.isOver = [] }); await asksNow(p, [oneAsk('s1', {...pushes, id: 'k2', seq: 44})]); await keysIn(card(p, 3), 'Approve', 'Refuse');
+    await keptSay(p, 'At the end', title + '✕ Refused on laptop · Push: faster-start · 12:00', long + '✓ You approved · Bash: rm -r build/photos-old · 12:00', 'Update the packages○ Left out, nobody answered · Read: notes.txt · 12:00', ...(await keptAre(p)).slice(3));
+    if ((await keptAre(p)).length !== 4) throw new Error('a line stands there twice'); await wantsSay(p, `1 waits for you | ${long} | Answer`);
+  }},
+  // Older steps bring their lines along. An open question of far back has its card at the end until then, and that stays there.
+  'below-kept-older': {...below([['s3', {...pushes, id: 'k2', seq: 30}]]), page: 60, talk: [...much.slice(0, 200), wasAsked('s3', 'k2', push), ['text', {text: 'It waits.'}], ...much.slice(200, 300), wasAsked('s1', 'k1', 'Bash: npm test'), ['text', {text: 'Before the end.'}], became('s1', 'k1', 'left'), ...much.slice(300)], act: async p => {
+    await card(p).waitFor(); if ((await keptAre(p)).length !== 1) throw new Error('more than the open one shows'); const back = async text => { while (!await p.locator('#log .a', {hasText: text}).count()) { await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p) } };
+    await back('Before the end.'); const beside = text => p.locator('#log .a', {hasText: text}).evaluate(e => { let x = e.previousSibling; while (x && !x.checkVisibility()) x = x.previousSibling; return x?.textContent }), first = await beside('Before the end.'); if (first !== long + '○ Left out, nobody answered · Bash: npm test · 12:00') throw new Error('above it stands ' + first);
+    await back('It waits.'); if (await p.locator('#log .askq').evaluateAll(l => l.filter(e => e.querySelector('.b')).length) !== 1 || await p.locator('#log').evaluate(l => ![...l.children].slice(-4).some(e => e.matches('.askq') && e.querySelector('.b')))) throw new Error('the card moved, or is there twice');
+    await p.reload(); await card(p).waitFor(); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }); await calm(p);
+  }},
+  // An open question of which the step is on the page has its card there, also when the page loads.
+  'below-kept-open': {...below([['s3', {...pushes, id: 'k1', seq: 30}]]), talk: [...crewTalk, wasAsked('s3', 'k1', push), ['text', {text: 'I go on with the other one meanwhile.'}], ['done', {ms: 4000}]], act: async p => {
+    await card(p).waitFor(); const at = await orderOf(p); if (!at.endsWith('card | I go on with')) throw new Error('the card is not where it was asked: ' + at); await wantsSay(p, '1 waits for you | Look at the slow start page | Answer');
+    await rests(p); await taps(card(p), 'Refuse'); await card(p).getByText('You refused').waitFor(); const now = await orderOf(p); if (now !== at.replace('card', 'line')) throw new Error('the line is not where the card was: ' + now); await wantsSay(p, '');
+  }},
+  // Nothing of it moves what somebody types or reads.
+  'below-kept-still': {...below([], null, 'running'), talk: [...much, ...crewTalk], act: async p => {
+    const box = p.getByRole('textbox', {name: 'Message'}); await p.waitForFunction(() => ses?.below.known); await box.fill('And can the start page also show the new'); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight * .7 }); await calm(p); await asksNow(p, [oneAsk('s3', {...pushes, id: 'k1', seq: 30})]); await calm(p);
+    const was = await placesOf(p); await comes(p, [1, ...wasAsked('s3', 'k1', push)]); await calm(p); await nothingMoved(p, was, 'The step of a question'); await comes(p, [2, ...wasAsked('s1', 'k2', 'Bash: npm test')], [3, ...became('s1', 'k2', 'left')]); await calm(p); await nothingMoved(p, was, 'The line of another one'); await comes(p, [4, ...became('s3', 'k1', 'approved', 'laptop')]); await calm(p); const now = await placesOf(p); if (now.first !== was.first || now.scroll !== was.scroll) throw new Error('its end moved what is read');
+    await keptSay(p, 'Then', 'Look at the slow start page✓ Approved on laptop · Push: faster-start · 12:00', long + '○ Left out, nobody answered · Bash: npm test · 12:00');
+    await box.fill(''); await p.evaluate(() => { on.delta({session: 's0', text: 'I look at the checks of the start page now.'}) }); await p.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight }); await calm(p); const part = () => p.evaluate(() => Math.round(ses.partial.getBoundingClientRect().top)), at = await part(); await p.locator('#log').evaluate(l => { l.scrollTop -= 100 }); await calm(p); const high = await part();
+    await comes(p, [5, ...wasAsked('s4', 'k3', 'Read: notes.txt')], [6, ...became('s4', 'k3', 'gone')]); await calm(p); if (await part() !== high && await part() !== at) throw new Error('what is being written moved'); if (!(await orderOf(p)).endsWith('I look at th | line')) throw new Error('the line is not under what is being written: ' + await orderOf(p));
+  }},
+  // A thread that goes to an own model, or is deleted, takes its words along: from the page, and from what this device keeps.
+  'below-kept-hides': {...below([]), on: 'window', talk: [...crewTalk, wasAsked('s3', 'k1', 'Bash: SECRET one'), became('s3', 'k1', 'approved', 'laptop'), wasAsked('s1', 'k2', 'Bash: SECRET two'), became('s1', 'k2', 'left')], act: async p => {
+    await p.waitForFunction(() => ses?.below.known); await keptSay(p, 'At first', 'Look at the slow start page✓ Approved on laptop · Bash: SECRET one · 12:00', long + '○ Left out, nobody answered · Bash: SECRET two · 12:00'); await asksNow(p, [oneAsk('s4', {tool: 'Bash', text: 'SECRET three', id: 'k3', seq: 30})]); await comes(p, [1, ...wasAsked('s4', 'k3', 'Bash: SECRET three')]); await comes(p, [2, ...became('s4', 'k3', 'refused', 'laptop')]); await asksNow(p, []);
+    await p.evaluate(() => { const s = structuredClone(state), of = id => s.sessions.find(x => x.id === id); Object.assign(of('s3'), {own: true}); Object.assign(of('s4'), {own: true}); s.sessions = s.sessions.filter(x => x.id !== 's1'); window.stateNow = s; on.state(s) });
+    await keptSay(p, 'Then', 'A private session○ Does not wait any more', 'A deleted thread○ Left out, nobody answered · 12:00', 'A private session○ Does not wait any more');
+    const left = await p.evaluate(() => /SECRET/.test($('log').innerHTML) ? 'page' : /SECRET/.test(localStorage.getItem('last/s0')) ? 'device' : ''); if (left) throw new Error(`the words are still on the ${left}`);
   }},
   // The page tells that somebody is there for each question in sight, at most once a minute, and not for one that is not.
   'below-stays': {...below([['s3', pushes], ['s4', longAsk]]), talk: [...much, ...crewTalk], on: 'window', act: async p => {
@@ -2878,6 +2947,20 @@ const states = {
   'back-card': {at: 's/s0', on: 'window', width: 1000, data: crew('s1', 's3'), talk: [...much.slice(0, 200), ...crewTalk], act: async p => {
     await p.evaluate(() => { setFocus(false); turn('c', false) }); const card = p.locator('#log .th', {hasText: 'Look at the slow'}); await card.scrollIntoViewIfNeeded(); await card.click(); await goes(p, 's/s3', 'the card'); await calm(p); await p.keyboard.press('Escape'); await goes(p, 's/s0', 'Escape'); await calm(p);
     if (await p.evaluate(() => document.activeElement.dataset.to) !== 's3') throw new Error('the focus is not on the card');
+  }},
+  // From a thread of a thread the way back goes to the conversation where it was opened, to the same line in it, and also after the page loads again.
+  'back-deep': {at: 's/s0', page: 60, both: true, data: chain('idle', 's3'), talk: [...much.slice(0, much.findIndex(([, e]) => e.text?.startsWith('Answer 40.')) + 2), wasAsked('s3', 'k1', push), became('s3', 'k1', 'left'), ...much.slice(much.findIndex(([, e]) => e.text?.startsWith('Answer 40.')) + 2)], act: async p => {
+    const line = p.locator('#log .askq'), open = p => line.getByRole('button', {name: 'Open the thread Look at the slow start page'}).click(), named = () => p.locator('main .upto', {hasText: 'Back to Coordinator of clients'}).waitFor(), onLine = async how => { if (await p.evaluate(() => document.activeElement.closest('.askq') ? document.activeElement.dataset.to : '') !== 's3') throw new Error(how + ': the focus is not on the line') };
+    await andBack(p, open, async p => { await named(); await upBar(p) }, 'the bar'); await onLine('the bar'); await andBack(p, open, p => p.keyboard.press('Escape'), 'Escape'); await onLine('Escape'); await andBack(p, open, p => p.goBack(), 'the browser'); await onLine('the browser');
+    await andBack(p, open, async p => { await p.reload(); await named(); await upBar(p) }, 'the bar after loading again');
+  }},
+  // Opened from the one that started it, it goes back to that one, and so does one of which the address was opened. A session that does not lead it is no way back.
+  'back-deep-other': {at: 's/s3', on: 'window', data: chain('idle', 's3'), talk: crewTalk, act: async p => {
+    const back = async (name, to) => { await p.locator('main .upto', {hasText: name}).waitFor(); await upBar(p); await goes(p, 's/' + to, 'the bar') }, to = async id => { await p.evaluate(id => go('s/' + id), id); await goes(p, 's/' + id, 'the page') };
+    await back('Back to Lead the new checkout', 'm0'); await back('Back to Coordinator of clients', 's0'); await to('m0'); await to('s3'); await back('Back to Lead the new checkout', 'm0');
+    await to('s2'); await to('s3'); await p.locator('main .upto', {hasText: 'Back to Lead the new checkout'}).waitFor();
+    // A page of its subagent in between does not lose where it came from, and neither do the settings behind it.
+    await to('s0'); await to('s3'); await p.evaluate(() => go('s/s3/b1')); await p.locator('main .upto', {hasText: 'Back to Look at the slow'}).waitFor(); await upBar(p); await goes(p, 's/s3', 'the bar'); await p.evaluate(() => go('settings')); await p.goBack(); await back('Back to Coordinator of clients', 's0');
   }},
   // News leaves the bar and its focus alone. Escape leaves what is open before it leaves the session, and a draft stays.
   'back-live': {at: 's/s3', on: 'window', width: 1440, data: crew('s1', 's3'), act: async p => {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"log"
 	"net/http"
 	"slices"
 
@@ -11,6 +12,9 @@ import (
 // What waits under a coordinator: the open questions of the sessions that it leads, at
 // every depth. That is for the page of a person. It goes to no model, and it gives no
 // right: who may answer is up to answer, for each session, as it always was.
+//
+// A mark in the conversation of the coordinator says that something was asked, and how it
+// ended, so that this stays there. It holds no words of that session.
 
 // waitingAsk is one of them. Way goes from the session right under the coordinator to the
 // one that asks. Of a private session there is only that it waits.
@@ -51,6 +55,131 @@ func threadsUnder(list []wire.Session, id string, inSight func(wire.Session) boo
 	return out
 }
 
+// askUnder is an open question, and the session that asks it.
+type askUnder struct {
+	threadAt
+	ask wire.Event
+}
+
+// asksUnder gives the open questions under a coordinator, the oldest first.
+func (s *Server) asksUnder(id string) (all []askUnder) {
+	// What was put away stays out of sight, as in the column, unless it is at work.
+	inSight := func(x wire.Session) bool { return !x.Archived || busy(x) && s.linkOf(x.Computer) != nil }
+	for _, x := range threadsUnder(s.store.List(), id, inSight) {
+		for _, ask := range s.store.Asks(x.ID) {
+			all = append(all, askUnder{x, ask})
+		}
+	}
+	slices.SortStableFunc(all, func(a, b askUnder) int { return cmp.Compare(a.ask.At, b.ask.At) })
+	return all
+}
+
+// coordinatorOver gives the coordinator that a session is under, at whatever depth, or nothing.
+func (s *Server) coordinatorOver(id string) string {
+	x, err := s.store.Session(id)
+	for seen := map[string]bool{}; err == nil && x.Parent != "" && !seen[x.ID]; {
+		seen[x.ID] = true
+		if x, err = s.store.Session(x.Parent); err == nil && x.Role == wire.Coordinator {
+			return x.ID
+		}
+	}
+	return ""
+}
+
+// asksMove are the steps after which another question can be open or in sight.
+var asksMove = []string{wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Archive, wire.User}
+
+// asksMoved looks at new steps of a session for the marks of its coordinator.
+func (s *Server) asksMoved(id string, evs []wire.Event) {
+	if slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(asksMove, ev.Kind) }) {
+		s.markAsks(s.coordinatorOver(id))
+	}
+}
+
+// markAsks writes in the conversation of a coordinator what began to wait under it since the
+// last time, and how the rest ended. It compares what is so with what stands there, so it
+// does not matter how often it runs, or what a crash left out.
+func (s *Server) markAsks(id string) {
+	s.marking.Lock()
+	evs, err := s.newMarks(id)
+	if err == nil && len(evs) > 0 {
+		evs, err = s.store.Append(id, evs...)
+	}
+	s.marking.Unlock()
+	if err != nil {
+		log.Printf("storage: %v", err)
+		return
+	}
+	s.pushEvents(id, evs)
+}
+
+// newMarks needs marking.
+func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
+	if id == "" {
+		return nil, nil
+	}
+	me, err := s.store.Session(id)
+	if err != nil { // it was deleted just now
+		return nil, nil
+	}
+	marks := s.store.Marks(id)
+	var open, fresh []wire.AskMark
+	for _, x := range s.asksUnder(id) {
+		m := wire.AskMark{Session: x.ID, ID: x.ask.ID, Seq: x.ask.Seq, Private: private(me, x.Session)}
+		if open = append(open, m); !slices.ContainsFunc(marks, m.Same) {
+			fresh = append(fresh, m)
+		}
+	}
+	mark := func(m wire.AskMark) { evs = append(evs, wire.Event{Kind: wire.Asked, Asked: &m}) }
+	for _, m := range marks {
+		if m.How == wire.AskLeft {
+			if s.store.WasLeft(m.Session, m.ID) {
+				continue
+			}
+			if m.How, m.By = s.store.EndOfAsk(m); m.How == wire.AskApproved { // it ran after all
+				mark(m)
+			}
+		} else if !slices.ContainsFunc(open, m.Same) {
+			m.How, m.By = s.store.EndOfAsk(m)
+			mark(m)
+		}
+	}
+	for _, m := range fresh {
+		mark(m)
+	}
+	return evs, nil
+}
+
+// forPage is what a page gets of the steps of a session. A mark gets the words of its
+// question, or only that it was private. How a private one ended is not told either.
+func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
+	out := visible(evs)
+	if !slices.ContainsFunc(out, func(ev wire.Event) bool { return ev.Kind == wire.Asked }) {
+		return out
+	}
+	me, err := s.store.Session(id)
+	if err != nil {
+		return out
+	}
+	for i := range out {
+		m := out[i].Asked
+		if out[i].Kind != wire.Asked || m == nil {
+			continue
+		}
+		x, err := s.store.Session(m.Session)
+		if m.Private || err == nil && private(me, x) {
+			less := wire.AskMark{Session: m.Session, ID: m.ID, Seq: m.Seq, Private: true}
+			if m.How != "" {
+				less.How = wire.AskGone
+			}
+			out[i].Asked = &less
+		} else if m.How == "" { // the one that has a place in the conversation
+			out[i].Text = s.store.AskText(*m)
+		}
+	}
+	return out
+}
+
 // waitsUnder tells a page what waits under a coordinator, the oldest first.
 func (s *Server) waitsUnder(w http.ResponseWriter, r *http.Request, _ caller) {
 	me, err := s.store.Session(r.PathValue("id"))
@@ -62,31 +191,16 @@ func (s *Server) waitsUnder(w http.ResponseWriter, r *http.Request, _ caller) {
 		http.Error(w, "this session is no coordinator", http.StatusNotFound)
 		return
 	}
-	// What was put away stays out of sight, as in the column, unless it is at work.
-	inSight := func(x wire.Session) bool { return !x.Archived || busy(x) && s.linkOf(x.Computer) != nil }
-	type asked struct {
-		waitingAsk
-		at int64
-	}
-	var all []asked
-	for _, x := range threadsUnder(s.store.List(), me.ID, inSight) {
-		asks := s.store.Asks(x.ID)
-		if len(asks) == 0 {
+	out, until := []waitingAsk{}, map[string]map[string]int64{}
+	for _, x := range s.asksUnder(me.ID) {
+		if private(me, x.Session) {
+			out = append(out, waitingAsk{Session: x.ID, Way: x.way, Private: true, Event: wire.Event{Kind: x.ask.Kind, ID: x.ask.ID}})
 			continue
 		}
-		until := s.until(x.Session)
-		for _, ask := range visible(asks) {
-			one := waitingAsk{Session: x.ID, Way: x.way, Until: until[ask.ID], Event: ask}
-			if private(me, x.Session) {
-				one = waitingAsk{Session: x.ID, Way: x.way, Private: true, Event: wire.Event{Kind: ask.Kind, ID: ask.ID}}
-			}
-			all = append(all, asked{one, ask.At})
+		if until[x.ID] == nil {
+			until[x.ID] = s.until(x.Session)
 		}
-	}
-	slices.SortStableFunc(all, func(a, b asked) int { return cmp.Compare(a.at, b.at) })
-	out := make([]waitingAsk, len(all))
-	for i, x := range all {
-		out[i] = x.waitingAsk
+		out = append(out, waitingAsk{Session: x.ID, Way: x.way, Until: until[x.ID][x.ask.ID], Event: visible([]wire.Event{x.ask})[0]})
 	}
 	reply(w, map[string]any{"asks": out})
 }
