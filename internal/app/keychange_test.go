@@ -301,9 +301,12 @@ func (k *keyTest) asked(about string) {
 	}))
 }
 
-// longAgo lets the time for an answer to the newest one be over.
+// longAgo lets the time for an answer to the newest one be over. The start of a keeper writes
+// back all that it read of a line, so also the time. It holds word meanwhile, and so does this.
 func (k *keyTest) longAgo() {
 	k.t.Helper()
+	k.a.keys.word.Lock()
+	defer k.a.keys.word.Unlock()
 	ok(k.t, k.a.keys.set(k.now().ID, func(c *keyChange) {
 		c.N--
 		c.Since -= (2 * time.Hour).Milliseconds()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type Changed struct {
 	Apart []string `json:"apart,omitempty"`
 
 	Opened []string `json:"opened,omitempty"` // only on disk: see kept
+	After  int64    `json:"after,omitempty"`  // the At of the last folder that had got another name by then; see sinceThen
 }
 
 // setup is all that the history keeps.
@@ -470,7 +472,7 @@ func (a *App) sendCuts(ctx context.Context) {
 }
 
 // Restore puts back how the setup was before one of the changes in the
-// history.
+// history. The rules of a folder that got another name since then come on it as it is called now.
 func (a *App) Restore(at int64) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
@@ -481,8 +483,11 @@ func (a *App) Restore(at int64) error {
 		if c.At != at {
 			continue
 		}
-		now := rights.Clone(c.Before)
 		cfg := a.Config()
+		now, err := a.sinceThen(rights.Clone(c.Before), c.After)
+		if err != nil {
+			return err
+		}
 		if !c.Asking {
 			keepOut(now, cfg.Accounts)
 		}
@@ -564,13 +569,13 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	rights.Mark(old.Folders, now, who, at)
 	if !same || !rights.OnlyWho(old.Folders, now) { // else there is nothing to tell, or to put back
 		if err := a.writeHistory(at, old, by, session, text); err != nil { // the history first: without it nothing changes
-			return err
+			return unsaved{err}
 		}
 	}
 	if err := a.keep(func(c *Config) {
 		c.Mode, c.Chosen, c.Direct, c.Far, c.Apart, c.Folders, c.Closing = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now, closing(old, now)
 	}); err != nil {
-		return err
+		return unsaved{err}
 	}
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
@@ -596,8 +601,8 @@ func (a *App) put(by, session string, next setup, text []string) error {
 
 // writeHistory adds a line to the history of the setup. The caller holds a.setup.
 func (a *App) writeHistory(at int64, old Config, by, session string, text []string) error {
-	before, opened := kept(old.Folders)
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: before, Opened: opened, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart})
+	before, opened := kept(a.moves.here(old.Folders)) // one that is on its way is in it once
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: before, Opened: opened, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart, After: a.lastName()})
 	if err != nil {
 		return err
 	}
@@ -731,7 +736,7 @@ func (a *App) tellFolders(ctx context.Context) {
 // all of them again with the next connection, because none was carried out. Whatever else
 // comes in between, they count before that.
 func (a *App) narrow(c wire.Cut) {
-	if cut := a.Config().Cut; cut != nil && c.N <= *cut {
+	if cut := a.Config().Cut; a.behind || cut != nil && c.N <= *cut {
 		return
 	}
 	part := c.Path == "" && (c.What == wire.Who || c.What == wire.Others) // else it is of no choice of models
@@ -776,12 +781,25 @@ func (a *App) carryCuts(list []wire.Cut) {
 		changes = append(changes, mine...)
 	}
 	last := list[len(list)-1]
+	var lost unsaved
 	if len(list) > 1 {
-		a.lessen(last.By, changes)
+		errors.As(a.lessen(last.By, changes), &lost)
 	} else {
 		for _, c := range changes {
-			a.changeLocked(last.By, false, false, c)
+			if errors.As(a.changeLocked(last.By, false, false, c), &lost) {
+				break
+			}
 		}
+	}
+	if lost.error != nil { // it does not count here, so the server has to say it again
+		log.Printf("a right that was taken away on another device could not be kept: %v", lost.error)
+		a.behind = true
+		time.AfterFunc(shiftAgain, func() {
+			a.mu.Lock()
+			a.relink()
+			a.mu.Unlock()
+		})
+		return
 	}
 	a.followed(cfg.Home, last.N)
 }
@@ -804,6 +822,11 @@ func changesOf(cfg Config, c wire.Cut) (out []wire.Change) {
 	}
 	return out
 }
+
+// unsaved is that the disk did not take a change of the setup.
+type unsaved struct{ error }
+
+func (e unsaved) Unwrap() error { return e.error }
 
 // followed writes down up to which narrowing this computer went along with its server.
 func (a *App) followed(home string, n int64) {

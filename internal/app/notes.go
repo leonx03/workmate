@@ -234,7 +234,8 @@ type hearing struct {
 func (a *App) news(t telling, first *string) string {
 	news, w := a.noteNews(t, first), a.works.get(t.session)
 	x, is := a.hears.Load(t.session)
-	if w.Was == "" || !is {
+	was := w.been(t.account)
+	if was == "" || !is {
 		return news
 	}
 	turn := x.(hearing)
@@ -244,8 +245,8 @@ func (a *App) news(t telling, first *string) string {
 			heard()
 		}
 		a.works.change(t.session, func(x *work) {
-			if x.Was == w.Was && x.Folder == w.Folder {
-				x.Was = ""
+			if x.been(t.account) == was && x.Folder == w.Folder {
+				x.hears(t.account)
 			}
 		})
 	}
@@ -253,7 +254,28 @@ func (a *App) news(t telling, first *string) string {
 	if news == "" {
 		news = "---\n\nThe message:\n\n" // as notes.News ends
 	}
-	return "The user gave the folder of this session another name. It was " + w.Was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news
+	return "The user gave the folder of this session another name. It was " + was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news
+}
+
+// been gives where the conversation of an account thinks that the folder is, if that is not where it
+// is. One that begins later can still read of the old place, in what was said before.
+func (w work) been(account string) string {
+	if at, is := w.Been[account]; is {
+		return at
+	}
+	return w.Been[""]
+}
+
+// hears is that the conversation of an account knows it. Once all that there are do, nothing is left
+// of the old place.
+func (w *work) hears(account string) {
+	w.Been = having(w.Been, account, "")
+	for _, id := range slices.Concat(slices.Collect(maps.Keys(w.Told)), slices.Collect(maps.Keys(w.First)), []string{w.Account}) {
+		if w.been(id) != "" {
+			return
+		}
+	}
+	w.Been = nil
 }
 
 func (a *App) noteNews(t telling, first *string) string {

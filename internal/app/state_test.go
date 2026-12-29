@@ -35,6 +35,7 @@ var statePlaces = map[string]string{
 	"moves":  isAgain, // on disk, and no session is handed on in it: its agent is gone, and nothing begins there
 	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
 	"missed": isAgain, // the page knows it from the steps
+	"behind": isAgain, // the server says again what is not on disk, and nothing begins before that where it held a folder
 	"update": isAgain, // but not while its inside has a message for the session
 }
 

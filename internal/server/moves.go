@@ -47,10 +47,35 @@ type move struct {
 	Linked  []string `json:"linked,omitempty"`
 	Missing []string `json:"missing,omitzero"`
 	Left    []string `json:"left,omitzero"`
+
+	Knows bool `json:"knows,omitempty"` // see MoveAsk
+
+	Had  *had `json:"had,omitempty"`  // of what was under the new name before it, if there was anything
+	Stay *had `json:"stay,omitempty"` // of one that puts another one back: the Had of that one
+}
+
+// had is what a folder elsewhere kept under the new name of a move already. It counted for both from
+// then on. If the move is put back, it stays there, and only what went along goes back.
+type had struct {
+	Keys  map[string]bool   `json:"keys"`            // see noteKey and the others; yes if the old name had the same, so that both get it
+	Names map[string]string `json:"names,omitempty"` // of the files that went along by their ID, as they were called: one can get a number
+}
+
+func noteKey(n wire.Note, rest string) string { return n.Kind + "\n" + rest + "\n" + n.Name }
+func startKey(rest string) string             { return "start\n" + rest }
+func fileKey(id string) string                { return "file\n" + id }
+
+// has reports whether something was there already, and whether the other name had it too.
+func (h *had) has(key string) (is, both bool) {
+	if h != nil {
+		both, is = h.Keys[key]
+	}
+	return is, both
 }
 
 var (
 	errMoving      = refusal{http.StatusConflict, "This folder gets another place now"}
+	errMovingName  = refusal{http.StatusConflict, "A folder with this name gets another name on another computer now, and what Workmate keeps goes by that name. Try it again after that"}
 	errMovingThere = refusal{http.StatusConflict, "a folder on that computer gets another place now; try it again in a moment"}
 )
 
@@ -163,6 +188,19 @@ func (m *moves) at(computer, folder string) error {
 	return nil
 }
 
+// deaf is at for what a person takes away: only if an older app holds the folder, that would let work
+// begin there before it knows it.
+func (m *moves) deaf(computer, folder string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.holds() {
+		if !x.Knows && x.Computer == computer && (rights.Within(x.From, folder) || x.reaches(folder)) {
+			return errMoving
+		}
+	}
+	return nil
+}
+
 func (x move) reaches(folder string) bool {
 	return rights.Within(strings.ToLower(x.To), strings.ToLower(folder))
 }
@@ -178,7 +216,8 @@ func (m *moves) anyOn(computer string) error {
 	return nil
 }
 
-// named says it for what goes by the name of a folder, on every computer.
+// named says it for what is kept by the name of a folder, so for all computers that have it. What
+// is about the folder on one of them is for at.
 func (m *moves) named(folder string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -219,8 +258,8 @@ func (m *moves) begin(x move) error {
 			}
 		}
 		for _, p := range [][2]string{{x.Name, y.Name}, {x.Name, y.As}, {x.As, y.Name}, {x.As, y.As}} {
-			if x.renames() && y.renames() && cross(isIn, p[0], p[1]) {
-				return errMoving
+			if x.renames() && y.renames() && cross(isIn, p[0], p[1]) { // what goes along with one would not with the other
+				return errMovingName
 			}
 		}
 	}
@@ -237,6 +276,23 @@ func (m *moves) looked() {
 // renames reports whether what goes by name has to follow. Two folders at other places can
 // have the same name, and so can one with other capitals.
 func (x move) renames() bool { return x.Name != x.As }
+
+// ruled gives the path by which these folders of a computer have a place in one that it holds,
+// whichever of its two names it is called by. That is the old one, until the new ones are here.
+func (m *moves) ruled(computer string, list []wire.Folder, path string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.holds() {
+		if x.Computer != computer {
+			continue
+		} else if x.Going && slices.ContainsFunc(list, func(f wire.Folder) bool { return rights.Within(x.To, f.Path) }) {
+			path = rights.Rebase(x.From, x.To, path)
+		} else {
+			path = rights.Rebase(x.To, x.From, path)
+		}
+	}
+	return path
+}
 
 func isIn(folder, name string) bool {
 	_, is := inName(folder, name)
@@ -264,6 +320,8 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
+		last := s.cuts.lastFor(c.id)
+		out.Last = &last
 		out.Others, out.JoinedBy = all[:len(x.Others):len(x.Others)], all[len(x.Others):]
 		reply(w, out)
 		return
@@ -274,6 +332,10 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.moves.turn.Lock()
 	out, err := s.moveWord(c, q)
+	if err == nil { // with the turn: what is taken away while a folder is held is in it
+		last := s.cuts.lastFor(c.id)
+		out.Last = &last
+	}
 	s.moves.turn.Unlock()
 	if err != nil || !out.Held { // what waited can go on, also while a hold that is refused was looked at
 		s.lookLimits(c.id)
@@ -292,7 +354,19 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 	if !s.devices.has(c.id) { // it was removed just now, and nobody would let go what it holds
 		return none, refusal{http.StatusForbidden, "this computer is not linked any more"}
 	}
+	again := q.Was != "" && q.Was != c.id && !s.devices.has(q.Was) // it was removed, and came back under a new ID
+	if again {
+		if err := s.inherits(q.Was, c.id, q.Cut); err != nil {
+			return none, err
+		}
+	}
 	x, known := s.moves.get(q.ID)
+	if known && again && !x.Held && x.Computer == q.Was {
+		x.Computer = c.id
+		if err := s.moves.put(x); err != nil {
+			return none, err
+		}
+	}
 	if known && x.Computer != c.id {
 		return none, refusal{http.StatusForbidden, "this folder is of another computer"}
 	}
@@ -340,7 +414,7 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 			return none, refusal{http.StatusBadRequest, "say which folders are linked now"}
 		}
 		if !x.Going {
-			x.Going, x.At, x.Along, x.Others = true, time.Now().UnixMilli(), s.along(x), s.others(x)
+			x.Going, x.At, x.Along, x.Others, x.Had = true, time.Now().UnixMilli(), s.along(x), s.others(x), s.hadThere(x)
 		}
 		x.Linked, x.Missing, x.Left = []string{}, q.Missing, q.Left
 		for _, f := range q.Folders {
@@ -357,7 +431,7 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 
 // about works out what a move is, by the linked folders as they are before it.
 func (s *Server) about(c caller, q wire.MoveAsk) (move, error) {
-	x := move{Move: wire.Move{ID: q.ID, Computer: c.id, From: q.From, To: q.To, At: time.Now().UnixMilli()}, By: c.name}
+	x := move{Move: wire.Move{ID: q.ID, Computer: c.id, From: q.From, To: q.To, At: time.Now().UnixMilli(), Back: q.Back}, By: c.name, Knows: q.Knows}
 	bad := func(why string) (move, error) { return x, refusal{http.StatusBadRequest, why} }
 	l := s.linkOf(c.id)
 	if l == nil {
@@ -379,19 +453,63 @@ func (s *Server) about(c caller, q wire.MoveAsk) (move, error) {
 	if x.Name, x.As = rights.Name(list, q.From), rights.Name(list, q.To); x.Name == "" || x.As == "" {
 		return bad("a whole disk stays where it is")
 	}
-	x.Along, x.Others = s.along(x), s.others(x)
+	y, known := s.moves.get(q.Back)
+	if known = known && !y.Held && y.Computer == c.id; known {
+		x.Stay = y.Had
+	}
+	if x.Along, x.Others = s.along(x), s.others(x); q.Back != "" && !known && len(x.Others) > 0 {
+		return x, refusal{http.StatusConflict, "the server does not know any more what went along with this folder then, and another folder has this name too. Give the folder its old name yourself"}
+	}
 	return x, nil
 }
 
+// hadThere looks at what is under the new name of a move, just before all that is under the old one
+// goes there too.
+func (s *Server) hadThere(x move) *had {
+	if !x.renames() {
+		return nil
+	}
+	out, notes, starts, list := &had{Keys: map[string]bool{}, Names: map[string]string{}}, s.notes.titles(), s.starts.list(), s.files.all()
+	for _, n := range notes {
+		if rest, in := inName(x.As, n.Folder); in {
+			key := noteKey(n, rest)
+			out.Keys[key] = slices.ContainsFunc(notes, func(y wire.Note) bool {
+				rest, in := inName(x.Name, y.Folder)
+				return in && noteKey(y, rest) == key
+			})
+		}
+	}
+	for name := range starts {
+		if rest, in := inName(x.As, name); in {
+			_, both := starts[x.Name+rest]
+			out.Keys[startKey(rest)] = both
+		}
+	}
+	for _, f := range list {
+		if isIn(x.As, f.Folder) {
+			out.Keys[fileKey(f.ID)] = false
+		}
+	}
+	if len(out.Keys) == 0 {
+		return nil
+	}
+	for _, f := range list {
+		if isIn(x.Name, f.Folder) {
+			out.Names[f.ID] = f.Name
+		}
+	}
+	return out
+}
+
 // along counts what the server keeps by the name of a folder, with the folders in it. If
-// the name stays, that stays too.
+// the name stays, that stays too, and so does what was there before one that is put back.
 func (s *Server) along(x move) (out wire.Along) {
 	if !x.renames() {
 		return out
 	}
-	name := x.Name
+	stays := func(key string) bool { is, _ := x.Stay.has(key); return is }
 	for _, n := range s.notes.titles() {
-		if !isIn(name, n.Folder) {
+		if rest, in := inName(x.Name, n.Folder); !in || stays(noteKey(n, rest)) {
 			continue
 		}
 		switch n.Kind {
@@ -404,12 +522,12 @@ func (s *Server) along(x move) (out wire.Along) {
 		}
 	}
 	for _, f := range s.files.all() {
-		if isIn(name, f.Folder) {
+		if isIn(x.Name, f.Folder) && !stays(fileKey(f.ID)) {
 			out.Files++
 		}
 	}
 	for folder := range s.starts.list() {
-		if isIn(name, folder) {
+		if rest, in := inName(x.Name, folder); in && !stays(startKey(rest)) {
 			out.Starts++
 		}
 	}
@@ -497,7 +615,7 @@ func (s *Server) inWay(x move) (out []wire.InWay) {
 	case isIn(x.Name, x.As) || isIn(x.As, x.Name): // what follows could not be told from what was there
 		out = append(out, wire.InWay{What: wire.WayName, Folder: x.As})
 	default:
-		out = append(append(out, s.notes.clash(x.Name, x.As)...), s.starts.clash(x.Name, x.As)...)
+		out = append(append(out, s.notes.clash(x.Name, x.As, x.Stay)...), s.starts.clash(x.Name, x.As, x.Stay)...)
 	}
 	return out
 }
@@ -514,9 +632,9 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		name string
 		do   func() error
 	}{
-		{"notes", func() error { return s.notes.move(x.Name, x.As, x.By, x.At) }},
-		{"starts", func() error { return s.starts.move(x.Name, x.As) }},
-		{"files", func() error { return s.files.move(x.Name, x.As) }},
+		{"notes", func() error { return s.notes.move(x.Name, x.As, x.Stay, x.By, x.At) }},
+		{"starts", func() error { return s.starts.move(x.Name, x.As, x.Stay) }},
+		{"files", func() error { return s.files.move(x.Name, x.As, x.Stay) }},
 		{"cuts", func() error {
 			if list := s.cuts.forFolder(x.Move, x.Cut); len(list) > 0 {
 				return s.cut(list...)
@@ -543,7 +661,7 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		}},
 		{"sessions", func() error { return s.moveSessions(x) }},
 		{"end", func() error {
-			x.Held, x.Going, x.Linked, x.Missing, x.Left = false, false, nil, nil, nil
+			x.Held, x.Going, x.Linked, x.Missing, x.Left, x.Stay = false, false, nil, nil, nil, nil
 			return s.moves.put(x)
 		}},
 	}

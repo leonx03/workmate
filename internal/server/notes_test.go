@@ -135,7 +135,7 @@ func TestNotesGoAlongAndBack(t *testing.T) {
 	b, now := kept(t, aRule("", "all"), aRule("work", "outer"), aRule("work/shop", "kind"), aRule("work/shop/deep", "deep"),
 		aRule("work/shopping", "beside"), aRule("work/sho", "short"), aRule("shop", "another"), aRule("a/work/shop", "inner"))
 	before, versions := now(), len(b.all)
-	if err := b.move("work/shop", "work/store", "pc", 5); err != nil {
+	if err := b.move("work/shop", "work/store", nil, "pc", 5); err != nil {
 		t.Fatal(err)
 	}
 	// It goes by the whole name, so the one in "a" is another folder.
@@ -145,7 +145,7 @@ func TestNotesGoAlongAndBack(t *testing.T) {
 	}
 	// Twice the same writes nothing.
 	n := len(b.all)
-	if err := b.move("work/shop", "work/store", "pc", 6); err != nil || len(b.all) != n || n != versions+4 {
+	if err := b.move("work/shop", "work/store", nil, "pc", 6); err != nil || len(b.all) != n || n != versions+4 {
 		t.Error(err, versions, n, len(b.all))
 	}
 
@@ -153,7 +153,7 @@ func TestNotesGoAlongAndBack(t *testing.T) {
 	write(t, b, aRule("work/store", "quick"))
 	write(t, b, wire.Note{Kind: wire.Instructions, Folder: "work/store/deep", Gone: true})
 	write(t, b, wire.Note{Kind: wire.MemoryNote, Folder: "work/store", Name: "new", About: "x", Text: "y"})
-	if err := b.move("work/store", "work/shop", "pc", 7); err != nil {
+	if err := b.move("work/store", "work/shop", nil, "pc", 7); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Replace(strings.Replace(before, "kind", "quick", 1), "work/shop/deep instructions : deep\n", "", 1) + "\nwork/shop memory new: y"
@@ -171,14 +171,14 @@ func sameLines(a, b string) bool {
 
 func TestNotesUnderBothNames(t *testing.T) {
 	b, now := kept(t, aRule("shop", "kind"), aRule("store", "kind"), aRule("shop/deep", "one"), aRule("store/deep", "two"), aRule("store/own", "own"))
-	if in := b.clash("shop", "store"); len(in) != 1 || in[0].Folder != "store/deep" || in[0].Kind != wire.Instructions {
+	if in := b.clash("shop", "store", nil); len(in) != 1 || in[0].Folder != "store/deep" || in[0].Kind != wire.Instructions {
 		t.Errorf("%+v", in)
 	}
 	write(t, b, aRule("store/deep", "one"))
-	if in := b.clash("shop", "store"); len(in) > 0 {
+	if in := b.clash("shop", "store", nil); len(in) > 0 {
 		t.Errorf("%+v", in)
 	}
-	if err := b.move("shop", "store", "pc", 5); err != nil {
+	if err := b.move("shop", "store", nil, "pc", 5); err != nil {
 		t.Fatal(err)
 	}
 	if got := now(); got != "store instructions : kind\nstore/deep instructions : one\nstore/own instructions : own" {
@@ -187,10 +187,10 @@ func TestNotesUnderBothNames(t *testing.T) {
 	// One that was removed under the new name is not in the way.
 	b, now = kept(t, aRule("shop", "kind"), aRule("store", "old"))
 	write(t, b, wire.Note{Kind: wire.Instructions, Folder: "store", Gone: true})
-	if in := b.clash("shop", "store"); len(in) > 0 {
+	if in := b.clash("shop", "store", nil); len(in) > 0 {
 		t.Errorf("%+v", in)
 	}
-	if err := b.move("shop", "store", "pc", 5); err != nil || now() != "store instructions : kind" {
+	if err := b.move("shop", "store", nil, "pc", 5); err != nil || now() != "store instructions : kind" {
 		t.Error(now(), err)
 	}
 }
@@ -199,7 +199,7 @@ func TestNotesUnderBothNames(t *testing.T) {
 func TestNotesThatWentHalfway(t *testing.T) {
 	b, now := kept(t, aRule("shop", "kind"), aRule("shop/deep", "one"), aRule("shopping", "beside"))
 	old, _ := os.ReadFile(b.path)
-	if err := b.move("shop", "store", "pc", 5); err != nil {
+	if err := b.move("shop", "store", nil, "pc", 5); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := os.ReadFile(b.path)
@@ -218,7 +218,7 @@ func TestNotesThatWentHalfway(t *testing.T) {
 				t.Fatalf("cut off at %d: %q is gone", cut, text)
 			}
 		}
-		if err := half.move("shop", "store", "pc", 5); err != nil {
+		if err := half.move("shop", "store", nil, "pc", 5); err != nil {
 			t.Fatal(err)
 		}
 		rows := []string{}
@@ -236,7 +236,7 @@ func TestNotesThatCannotBeWritten(t *testing.T) {
 	b, now := kept(t, aRule("shop", "kind"))
 	path := b.path
 	b.path = t.TempDir() // a folder takes no lines
-	if err := b.move("shop", "store", "pc", 5); err == nil {
+	if err := b.move("shop", "store", nil, "pc", 5); err == nil {
 		t.Error("it says that it is written")
 	}
 	if b.path = path; now() != "shop instructions : kind" {
@@ -252,7 +252,7 @@ func TestAnOlderAppHearsNothingOfWhatWentAlong(t *testing.T) {
 		write(t, n.srv.notes, x)
 	}
 	write(t, n.srv.notes, wire.Note{Kind: wire.Instructions, Folder: "other", Gone: true})
-	if err := n.srv.notes.move("shop", "store", "pc", 5); err != nil {
+	if err := n.srv.notes.move("shop", "store", nil, "pc", 5); err != nil {
 		t.Fatal(err)
 	}
 	for q, want := range map[string]string{"?since=": "other gone, store", "?moved=1&since=": "other gone, shop gone to store, store"} {
@@ -317,7 +317,7 @@ func notesBefore(t *testing.T, path string) (all, last []wire.Note) {
 func TestAnEarlierServerAndBack(t *testing.T) {
 	for what, more := range map[string][]wire.Note{"": nil, "the same text under the new name": {aRule("store", "kind"), aRule("store/deep", "one")}} {
 		b, _ := kept(t, append([]wire.Note{aRule("shop", "kind"), aRule("shop/deep", "one"), aRule("other", "x")}, more...)...)
-		if err := b.move("shop", "store", "pc", 5); err != nil {
+		if err := b.move("shop", "store", nil, "pc", 5); err != nil {
 			t.Fatal(err)
 		}
 		all, last := notesBefore(t, b.path)

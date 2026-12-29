@@ -3048,6 +3048,29 @@ const states = {
     await andBack(p, open, async p => { await named(); await upBar(p) }, 'the bar'); await onLine('the bar'); await andBack(p, open, p => p.keyboard.press('Escape'), 'Escape'); await onLine('Escape'); await andBack(p, open, p => p.goBack(), 'the browser'); await onLine('the browser');
     await andBack(p, open, async p => { await p.reload(); await named(); await upBar(p) }, 'the bar after loading again');
   }},
+  // A thread can stand there more than once: above an answer, and in the line of each question. The way back leads to the one that was pressed.
+  'back-same': {at: 's/s0', data: sixth, talk: [heard(['s3']), ...answers('That one is ready.'), wasAsked('s3', 'k1', push), became('s3', 'k1', 'approved'), wasAsked('s3', 'k2', push), became('s3', 'k2', 'refused')], act: async p => {
+    const ways = p.locator('#log').getByRole('button', {name: 'Open the thread Look at the slow start page', exact: true}); await p.getByText('✕ Refused').waitFor(); if (await ways.count() !== 3) throw new Error('the thread is there ' + await ways.count() + ' times');
+    for (const n of [0, 1, 2]) {
+      await ways.nth(n).click(); await goes(p, 's/s3', 'the name'); await calm(p); await upBar(p); await goes(p, 's/s0', 'the way back'); await p.getByText('✕ Refused').waitFor(); await calm(p);
+      const on = await ways.evaluateAll(l => l.indexOf(document.activeElement)); if (on !== n) throw new Error(`from number ${n} the focus comes back to number ${on}`);
+    }
+  }},
+  // While its turn runs, the card of a thread has no step of its own yet, and its question can stand right under it.
+  'back-same-runs': {at: 's/s0', data: d => { sixth(d); lead(d).state = 'running' }, talk: [['user', {text: 'Go on.'}], ...begins1('b1', 's3'), wasAsked('s3', 'k1', push), became('s3', 'k1', 'approved')], act: async p => {
+    const ways = p.locator('#log [data-to="s3"]').filter({visible: true}); await p.getByText('✓ Approved').waitFor(); if (await ways.count() !== 2) throw new Error('the thread is there ' + await ways.count() + ' times');
+    for (const n of [0, 1]) {
+      await ways.nth(n).click(); await goes(p, 's/s3', 'the name'); await calm(p); await upBar(p); await goes(p, 's/s0', 'the way back'); await p.getByText('✓ Approved').waitFor(); await calm(p);
+      const on = await ways.evaluateAll(l => l.indexOf(document.activeElement)); if (on !== n) throw new Error(`from number ${n} the focus comes back to number ${on}`);
+    }
+  }},
+  // The turn ends while somebody is in the thread, and its answer names the thread too. The way back still leads to the card.
+  'back-same-ended': {at: 's/s0', data: d => { sixth(d); lead(d).state = 'running' }, talk: [heard(['s1']), ...begins1('b1', 's3'), ['text', {text: 'I began it.'}]], act: async p => {
+    await p.evaluate(() => setFocus(false)); const card = p.locator('#log .th[data-to="s3"]'); await card.click(); await goes(p, 's/s3', 'the card'); await calm(p);
+    await p.evaluate(at => { const k = load('last/s0', null), seq = ++k.last; k.events.push({seq, at, kind: 'done', ms: 9000}); keep('last/s0', k); on.session({...rowOf('s0'), state: 'idle'}) }, NOW);
+    await upBar(p); await goes(p, 's/s0', 'the way back'); await p.locator('#log .tls').waitFor(); await calm(p);
+    if (!await card.evaluate(e => e === document.activeElement)) throw new Error('the focus is not on the card');
+  }},
   // Opened from the one that started it, it goes back to that one, and so does one of which the address was opened. A session that does not lead it is no way back.
   'back-deep-other': {at: 's/s3', on: 'window', data: chain('idle', 's3'), talk: crewTalk, act: async p => {
     const back = async (name, to) => { await p.locator('main .upto', {hasText: name}).waitFor(); await upBar(p); await goes(p, 's/' + to, 'the bar') }, to = async id => { await p.evaluate(id => go('s/' + id), id); await goes(p, 's/' + id, 'the page') };
