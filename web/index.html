@@ -1763,6 +1763,7 @@ function step(e) {
   case 'compacted': return cutLine(e);
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); ses.flow.push({seq: e.seq, halt: true}); return null;
+  case 'got': ses.cut = after; ses.flow.push({seq: e.seq, got: e.id}); return null; // the turn of that message begins
   case 'turn': // only told of a folder that is kept for some models
     return e.turn?.others?.length ? el('div', {class: 'lost', role: 'note'}, el('b', {}, 'Another model also worked in this turn: ' + andAll(e.turn.others)), el('div', {}, 'Claude Code used it beside the model of this session, for example for a helper. Workmate only hears that after the turn, so nothing was stopped, and that model has seen what it was given.')) : null;
   case 'done': {
@@ -2312,7 +2313,7 @@ function foldSteps(log, past) {
     kept.add(run); run.show(steps);
     if (run.nextSibling !== steps[0]) log.insertBefore(run, steps[0]);
   }
-  for (const e of log.querySelectorAll(':scope>.run')) if (!kept.has(e)) e.remove();
+  for (const e of log.querySelectorAll(':scope>.run')) if (!kept.has(e) && !e.left) e.remove();
   showNow();
 }
 // ---- The turns of a coordinator ----
@@ -2320,20 +2321,24 @@ function foldSteps(log, past) {
 // turn are one line under it, and of an older text only three lines show. While a turn goes on it
 // looks as in any other session, so that nothing moves under who follows it.
 //
-// turnsOf reads the turns from the steps. Each message has a turn of its own, in the order in which
-// they came, so one that came while the coordinator was at work is for the turn after that. What goes
-// on after a cut comes first. A turn that began before the first step here, or by itself, has no
-// message, and after a stop nothing that was sent before it comes any more.
+// turnsOf reads the turns from the steps. The server says with which message a turn begins, and from
+// the first time that it does, a turn without that has no message: it began by itself, or further back.
+// Before that, as with an older server, each message has a turn of its own, in the order in which they
+// came. What goes on after a cut comes first, and after a stop nothing that was sent before it comes any
+// more. If one still waits from before the last end when another comes, it may have got no turn, and an end
+// with an error may be of one that waited. Then it is not sure whose the next turns are, and none has a
+// message until all of those are gone.
 function turnsOf() {
-  const out = []; let t = null, next = [], halt = 0;
-  const now = () => t ||= {texts: [], tools: [], blind: !next.length};
-  const over = end => { out.push({...now(), msg: t.blind ? null : next.shift(), end}); t = null };
+  const out = [], sent = new Map, unsure = new Set; let t = null, next = [], halt = 0, told = false, back = ses.first > 1;
+  const now = () => t ||= {texts: [], tools: [], blind: told || back || !next.length};
+  const over = end => { const m = now().got ? sent.get(t.got) : t.blind ? null : next.shift(); out.push({...t, msg: unsure.has(m) && !t.got ? null : m, end}); t = null; back = false };
   for (const x of ses.flow.sort((a, b) => a.seq - b.seq)) {
-    if (x.user) {
-      const last = out.at(-1)?.end; if (!t && last && x.user.at - last.at > MIN) next = next.filter(m => m.seq > last.seq); // those would have begun by now
-      if (x.user.cut) next.unshift(x.user); else next.push(x.user);
+    if (x.got) { told = true; now().got = x.got } else if (x.user) {
+      sent.set(x.user.id, x.user); if (x.user.cut) { next.unshift(x.user); continue }
+      next.push(x.user);
+      if (next.some(m => unsure.has(m) || !t && (back || m.seq < out.at(-1)?.end?.seq))) for (const m of next) unsure.add(m);
     } else if (x.text) now().texts.push(x.text); else if (x.tool) now().tools.push(x.tool); else if (x.halt) halt = x.seq;
-    else if (!x.aside) { over(x.end); if (halt) { next = next.filter(m => m.seq > halt); halt = 0 } }
+    else if (!x.aside) { const odd = x.end.kind === 'done' && x.end.text && next.length > 1; over(x.end); if (odd) for (const m of next) unsure.add(m); if (halt) { next = next.filter(m => m.seq > halt); halt = 0 } }
   }
   if (t) over();
   let was = [];
@@ -2374,7 +2379,10 @@ function goesHome(d, line) {
   let to = line; while (to.previousSibling && !(to.previousSibling.at < d.at)) to = to.previousSibling;
   to.before(d);
 }
-// calmTurns draws all turns that ended, and gives the last step of those.
+// inHand says whether somebody unfolded, selected or has the focus on one of these steps, in sight.
+const inHand = steps => { const s = getSelection(), on = document.activeElement; return steps.flatMap(d => d.run ? [d.run, ...withCard(d)] : withCard(d)).some(d => d.checkVisibility() && (d.open || d.contains(on) || d.querySelector('[aria-expanded="true"]') || !s.isCollapsed && s.containsNode(d, true))) };
+// calmTurns draws all turns that ended, and gives the last step of those. If somebody has steps in hand
+// when their turn ends, that turn stays as it is until the conversation is drawn again.
 function calmTurns(log, on) {
   const s = rowOf(ses.id), turns = turnsOf(), lines = new Set, about = new Set, whole = [];
   if (/^(running|asking)$/.test(s.state) && turns.length && !turns.at(-1).end) for (const d of turns.pop().texts) whole.push(d);
@@ -2388,7 +2396,10 @@ function calmTurns(log, on) {
     t.steps.push(d); if (d.card) { d.card.at = d.at; d.card.held = true } // it goes where its step goes
   }
   for (const t of turns) {
-    const key = t.end?.seq || 0, folds = on && t.tools.length > 0; let line = ses.lines.get(key);
+    const key = t.end?.seq || 0, had = ses.judged.has(key); if (key) ses.judged.add(key);
+    if (on && !had && inHand(t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
+    const left = ses.left.has(key), folds = on && t.tools.length > 0 && !left; let line = ses.lines.get(key);
+    for (const d of t.steps) { if (d.run) d.run.left = left; if (left) d.side?.classList.remove('spin') }
     if (t.last?.tell) t.last.hidden = folds && t.last.plain;
     if (t.text && t.ids.length) {
       const d = t.text.about ||= aboutLine(t.text); d.show(t.ids); about.add(d);
@@ -2513,7 +2524,7 @@ let day = new Date().toDateString();
 function newDay() { const now = new Date().toDateString(); if (now === day) return; day = now; if (view !== null) { drawUpdate(); draw() } }
 setInterval(() => { if (document.hidden) return; newDay(); tick(); if (ses) { showNow(); stay(); document.querySelector('.uses span')?.tick() } }, 1000);
 function setFocus(on) {
-  keep('focus', on);
+  keep('focus', on); ses.left.clear();
   // What you were reading stays where it was.
   const log = $('log'), end = atEnd(log), top = log.getBoundingClientRect().top, seen = [...log.children].find(e => !e.hidden && !isStep(e) && !e.small && !e.matches('.run, .tls, .more, .turnline') && e.getBoundingClientRect().bottom > top), from = seen?.getBoundingClientRect().top;
   tidy();
@@ -2616,7 +2627,7 @@ function openLog(id, of = '') {
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
   new ResizeObserver(() => { high = log.clientHeight; if (ses?.below.left) movedAt.log = movedAt.tray = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, arrived() {}, marks: new Map, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, cards: [], below: {known: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
