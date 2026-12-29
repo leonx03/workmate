@@ -131,6 +131,16 @@ func (a *alone) says(text string) string {
 	return out
 }
 
+// tick switches a local model on or off for private work, as a person does at the window, who
+// first looks what it is.
+func (r *room) tick(model string, on bool) bool {
+	rec := httptest.NewRecorder()
+	r.window.ServeHTTP(rec, httptest.NewRequest("GET", "/app/accounts/own/private?model="+url.QueryEscape(model), nil))
+	var about struct{ Seen string }
+	json.Unmarshal(rec.Body.Bytes(), &about)
+	return r.atWindow("/app/accounts/own/private", map[string]any{"model": model, "on": on, "seen": about.Seen}) == http.StatusNoContent
+}
+
 // disk reads all files under a folder, but none that are large.
 func disk(t *testing.T, dir string, each func(path string, b []byte)) {
 	t.Helper()
@@ -202,11 +212,7 @@ func TestPrivateThread(t *testing.T) {
 	home := filepath.Dir(filepath.Dir(r.folder))
 	r.set("own", wire.Net, wire.Yes) // for ordinary sessions, and so not for these
 
-	tick := func(on bool) func() bool {
-		return func() bool {
-			return r.atWindow("/app/accounts/own/private", map[string]any{"model": "own-model", "on": on}) == http.StatusNoContent
-		}
-	}
+	tick := func(on bool) func() bool { return func() bool { return r.tick("own-model", on) } }
 	file := filepath.Join(t.TempDir(), inName, inName+".txt")
 	os.MkdirAll(filepath.Dir(file), 0o700)
 	os.WriteFile(file, []byte(inFile+"\n"), 0o600)
