@@ -2186,6 +2186,11 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - It was made from a folder with `compose.yaml`, and Docker Compose can still read that. Other files that were given beside it, and those with settings, are used again.
 - `docker compose config` gives the same name on the network, volume, network of Docker and limits as the container has. The limits are the memory, and also whether it is read-only, has rights of the system, or publishes a port.
 - The image has the name that Compose gives it, `workmate-server`.
+- Compose would make this same container again. For that the label `com.docker.compose.config-hash` of the container is compared with `docker compose config --hash server`. That hash is of all that is in the service, such as a mount, a user, a device, a command or a value out of `.env`. If a file changed since the server was made, that could give it rights that nobody saw, or take a working server away.
+
+**What that hash does not tell**, by the source of Compose, is looked at by itself. It leaves out `build`, `pull_policy`, the number of containers, `depends_on` and `profiles`. Of volumes, networks, secrets, configs and models it has only the name. So `pull_policy` may not fetch an image, there is one server, a volume and a network have to be the ones that the container has, and a server with secrets, configs, models or `volumes_from` is not replaced. `build` and `depends_on` do nothing here. Another service in the file is not compared, so it is not started either.
+
+**When the hash differs and nothing is wrong**, making the server again once by hand solves it: `docker compose up -d`. It can happen with another version of Compose. With one from before 2.24 it happens at each update after the first, because `--no-build` counts in the hash there. Many versions of Compose cannot compare a server with `env_file` or with a variable without a value, so that is not replaced; `compose.yaml` of Workmate has neither.
 
 **Which image.** It is a file of the release, for the system that Docker says it has. `releases/` in the settings keeps it packed.
 
@@ -2197,9 +2202,9 @@ Under the list, with New session and Settings, there is a button **Update** as l
 1. The image is loaded before that already. So a full disk of Docker shows when nothing was touched.
 2. The old image is also called `workmate-server:before`.
 3. The new one gets the name `workmate-server`.
-4. `docker compose up -d --no-build`. Then the container has to have the new image, the server has to answer, and the app has to link to it.
+4. `docker compose up -d --no-build --no-deps server`. Then the container has to have the new image, the server has to answer, and the app has to link to it.
 
-**Back** is step 3 and 4 with the old image. If the new server does not work, only that goes back; if the new app does not work, both do. What it needs for that is in `replace.json` before step 2, also the ID of the old image. So after a cut any next start repairs it, whatever version is ready by then.
+**Back** is step 3 and 4 with the old image. If the new server does not work, only that goes back; if the new app does not work, both do. What it needs for that is in `replace.json` before step 2, also the ID of the old image. So after a cut any next start repairs it, whatever version is ready by then. Before the old server comes back, what Compose would make has to be the same as when the update began, or as the container that is there now. If a file changed meanwhile, it stops there and says so: put the file back or make the server by hand, and start it again.
 
 - **It never touches a volume**, and there is no command for that in it.
 - **Once the new version works**, images are taken away whose name is that of an earlier release. One that a person built or named stays, and so does the one from before this update.

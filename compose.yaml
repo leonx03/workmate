@@ -1,7 +1,7 @@
 # docker compose up --build -d
 # No port is published: the server makes its own connection to your network.
 # workmate-update finds the server of a release by the names in this file, and replaces it
-# only if the container has the volume, network and limits that stand here.
+# only if Docker Compose would make the same container again from what stands here.
 name: workmate
 services:
   server:

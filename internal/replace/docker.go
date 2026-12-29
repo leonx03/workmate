@@ -66,6 +66,7 @@ type dock struct {
 	Old     string   `json:"old"`               // the ID of the image that it had
 	New     []string `json:"new,omitempty"`     // the IDs that Docker can give the new one, that of here first
 	Release string   `json:"release,omitempty"` // the version of that
+	Made    string   `json:"made"`              // what Compose would make when all fitted; see composed.print
 
 	docker    docker
 	system    string // of Docker, such as linux/amd64
@@ -110,8 +111,25 @@ type composed struct {
 		SecurityOpt []string `json:"security_opt"`
 		Volumes     []struct{ Type, Source, Target string }
 		Ports       []any
+
+		// Of these the hash of Compose has nothing, or only the name of something else.
+		PullPolicy string `json:"pull_policy"`
+		Scale      *int
+		Deploy     struct{ Replicas *int }
+		Secrets    any
+		Configs    any
+		Models     any
+		From       any `json:"volumes_from"`
 	}
-	Volumes, Networks map[string]struct{ Name string }
+	Volumes  map[string]struct{ Name string }
+	Networks map[string]struct {
+		Name, Driver string
+		Options      map[string]any `json:"driver_opts"`
+		Internal     bool
+		External     any
+	}
+
+	hash string // of the service, as Compose calls it
 }
 
 // amount is a number of bytes, which Compose writes with quotes.
@@ -233,7 +251,23 @@ func (o *options) inDocker() (*dock, error) {
 			d.Compose = append(d.Compose, "--env-file", f)
 		}
 	}
-	text, err := d.says(append(slices.Clone(d.Compose), "config", "--format", "json")...)
+	d.Image = Project + "-" + service
+	want, err := d.composed()
+	if err != nil {
+		return nil, err
+	}
+	if err := d.fits(&c, want); err != nil {
+		return nil, err
+	}
+	d.Made = want.print()
+	return d, nil
+}
+
+// composed asks Compose what it would make now, and refuses what nobody can compare.
+func (d *dock) composed() (*composed, error) {
+	dir := d.dir()
+	config := append(slices.Clone(d.Compose), "config")
+	text, err := d.says(append(config, "--format", "json")...)
 	if err != nil {
 		return nil, fmt.Errorf("Docker Compose cannot read compose.yaml of the server in %s: %s", dir, clip(err.Error(), 200))
 	}
@@ -245,10 +279,59 @@ func (o *options) inDocker() (*dock, error) {
 	if !ok {
 		return nil, fmt.Errorf("compose.yaml in %s has no service %s any more", dir, service)
 	}
-	latest := func(s string) string { return strings.TrimSuffix(s, ":latest") }
-	d.Image = Project + "-" + service
-	if latest(c.Config.Image) != d.Image || x.Image != "" && latest(x.Image) != d.Image {
+	if x.Image != "" && latest(x.Image) != d.Image {
 		return nil, fmt.Errorf("the image of the server in Docker has another name than %s", d.Image)
+	}
+	if !slices.Contains([]string{"", "missing", "if_not_present", "never", "build"}, x.PullPolicy) {
+		return nil, fmt.Errorf("compose.yaml in %s lets Docker fetch the image of the server from elsewhere, with pull_policy", dir)
+	}
+	if one := func(n *int) bool { return n == nil || *n == 1 }; !one(x.Scale) || !one(x.Deploy.Replicas) {
+		return nil, fmt.Errorf("compose.yaml in %s asks for another number of servers than one", dir)
+	}
+	if given(x.Secrets) || given(x.Configs) || given(x.Models) || given(x.From) {
+		return nil, fmt.Errorf("compose.yaml in %s gives the server secrets, configs, models or volumes_from, and nobody can compare what is in those", dir)
+	}
+	text, err = d.says(append(config, "--hash", service)...)
+	hash, ok := strings.CutPrefix(text, service+" ")
+	if err != nil || !ok || strings.TrimSpace(hash) == "" {
+		return nil, fmt.Errorf("Docker Compose does not give the hash of the server in %s", dir)
+	}
+	want.hash = strings.TrimSpace(hash)
+	return &want, nil
+}
+
+// given reports whether a part of compose.yaml is there and not empty.
+func given(part any) bool {
+	switch x := part.(type) {
+	case nil:
+		return false
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	}
+	return true
+}
+
+func latest(image string) string { return strings.TrimSuffix(image, ":latest") }
+
+// dir is the folder of the project, which is behind the first words for Compose.
+func (d *dock) dir() string { return d.Compose[4] }
+
+// print holds all that was compared, so another one is another server.
+func (c *composed) print() string {
+	b, _ := json.Marshal([]any{c.hash, fmt.Sprintf("%+v", c.shape()), c.Volumes, c.Networks})
+	return hashOf(b)
+}
+
+// fits is nil if Compose would make this container again, but for its image. The hash of
+// Compose is of all that is in the service, such as a mount, a user or a command. What it
+// leaves out is looked at here and in composed. It knows a volume and a network only by
+// the name in compose.yaml, and not what those are.
+func (d *dock) fits(c *container, want *composed) error {
+	dir := d.dir()
+	if latest(c.Config.Image) != d.Image {
+		return fmt.Errorf("the image of the server in Docker has another name than %s", d.Image)
 	}
 	has, will := c.shape(), want.shape()
 	for _, y := range []struct {
@@ -259,12 +342,57 @@ func (o *options) inDocker() (*dock, error) {
 		{"volume for its data", has.volume == will.volume && has.volume != ""},
 		{"network of Docker", slices.Equal(has.networks, will.networks)},
 		{"limits", has.limits == will.limits},
+		{"volumes", want.sameVolumes(c)},
 	} {
 		if !y.same {
-			return nil, fmt.Errorf("the server in Docker does not have the %s that compose.yaml in %s gives it now", y.what, dir)
+			return fmt.Errorf("the server in Docker does not have the %s that compose.yaml in %s gives it now", y.what, dir)
 		}
 	}
-	return d, nil
+	for _, n := range want.Networks {
+		if n.External != nil && n.External != false || !slices.Contains(will.networks, n.Name) {
+			continue // Compose does not make that one
+		}
+		text, err := d.says("network", "inspect", n.Name)
+		var all []struct {
+			Driver   string
+			Internal bool
+			Options  map[string]string
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(text), &all)
+		}
+		if err != nil || len(all) != 1 {
+			return fmt.Errorf("Docker does not say how the network %s of the server was made", n.Name)
+		}
+		same := all[0].Internal == n.Internal && (all[0].Driver == n.Driver || n.Driver == "" && all[0].Driver == "bridge")
+		for name, value := range n.Options { // Docker can have more, that it filled in
+			same = same && all[0].Options[name] == fmt.Sprint(value)
+		}
+		if !same {
+			return fmt.Errorf("the network %s of the server is another one than compose.yaml in %s makes now", n.Name, dir)
+		}
+	}
+	if c.Config.Labels[labels+"config-hash"] != want.hash {
+		return fmt.Errorf("the server in Docker is not the one that Docker Compose would make now, because compose.yaml or another file in %s changed since, or Docker Compose did; look at what changed there, and if that is right, make the server again once by hand with docker compose up -d", dir)
+	}
+	return nil
+}
+
+// sameVolumes looks at each volume that has a name, by where it is in the container.
+func (c *composed) sameVolumes(has *container) bool {
+	for _, v := range c.Services[service].Volumes {
+		if v.Type != "volume" || v.Source == "" {
+			continue
+		}
+		same := false
+		for _, m := range has.Mounts {
+			same = same || m.Destination == v.Target && m.Type == "volume" && m.Name == c.Volumes[v.Source].Name
+		}
+		if !same {
+			return false
+		}
+	}
+	return true
 }
 
 // only gives the one container that Compose made for the server.
@@ -486,9 +614,15 @@ func (r *runner) loads() error {
 func (d *dock) renews() bool { return d != nil && len(d.New) > 0 && !slices.Contains(d.New, d.Old) }
 
 // sameDocker looks once more, now that no session is at work here: one could have changed
-// compose.yaml or the container since the look at the start.
+// compose.yaml or the container since the look at the start. It is the last thing before
+// the server is touched, and what Compose would make is the last thing in it.
 func (r *runner) sameDocker() error {
 	d := r.st.Docker
+	if d.renews() {
+		if _, err := d.says("image", "inspect", "--format", "{{.Id}}", d.New[0]); err != nil {
+			return errors.New("the image of the new server is not in Docker any more")
+		}
+	}
 	now, err := r.o.inDocker()
 	if err != nil {
 		return err
@@ -496,12 +630,23 @@ func (r *runner) sameDocker() error {
 	if now.container != d.container || now.Old != d.Old || !slices.Equal(now.Compose, d.Compose) {
 		return errors.New("the server in Docker was replaced meanwhile")
 	}
-	if d.renews() {
-		if _, err := d.says("image", "inspect", "--format", "{{.Id}}", d.New[0]); err != nil {
-			return errors.New("the image of the new server is not in Docker any more")
-		}
-	}
+	d.Made = now.Made
 	return nil
+}
+
+// stillMakes looks before the old server comes back, which can be days after a cut: a file
+// that changed since would give it what nobody saw. What Compose makes has to be as it was
+// then, or as the container that is there now, which a person can have made by hand.
+func (d *dock) stillMakes() error {
+	want, err := d.composed()
+	if err != nil || want.print() == d.Made {
+		return err
+	}
+	c, err := d.only()
+	if err != nil {
+		return err
+	}
+	return d.fits(&c, want)
 }
 
 // ---- Putting it there ----
@@ -520,7 +665,11 @@ func (d *dock) puts(ctx context.Context, fresh bool) error {
 		return nil
 	}
 	ids := []string{d.Old}
-	if fresh {
+	if !fresh {
+		if err := d.stillMakes(); err != nil {
+			return err
+		}
+	} else {
 		ids = d.New
 		if err := does("kept the server", "tag", d.Old, d.Image+":"+keptTag); err != nil {
 			return err
@@ -529,7 +678,8 @@ func (d *dock) puts(ctx context.Context, fresh bool) error {
 	if err := does("named the server", "tag", ids[0], d.Image); err != nil {
 		return err
 	}
-	if err := does("ran a command", append(slices.Clone(d.Compose), "up", "-d", "--no-build")...); err != nil {
+	// Only this service: another one in compose.yaml is not compared, so it is not started.
+	if err := does("ran a command", append(slices.Clone(d.Compose), "up", "-d", "--no-build", "--no-deps", service)...); err != nil {
 		return err
 	}
 	c, err := d.only()

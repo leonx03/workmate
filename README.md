@@ -145,7 +145,7 @@ There is none yet. With one you give its `release.signed`, with the files of the
 workmate-update -app C:\Workmate\workmate.exe -release C:\New\release.signed -ready
 ```
 
-If your server runs in Docker on the same computer, it is replaced together with the app. That works only for a server that `docker compose up` made from `compose.yaml` of Workmate, as [above](#with-a-server), and whose volume, network, name and limits are still those in that file. If something does not fit, nothing is put ready and it says what. The way with your own commands still works then. If the new version does not work, the old server comes back by itself, and it stays in Docker as `workmate-server:before`. The volume with your data is never touched.
+If your server runs in Docker on the same computer, it is replaced together with the app. That works only for a server that `docker compose up` made from `compose.yaml` of Workmate, as [above](#with-a-server), and that Docker Compose would make the same way again now. So if you change `compose.yaml` or `.env`, first run `docker compose up -d` yourself. If something does not fit, nothing is put ready and it says what. The way with your own commands still works then. If the new version does not work, the old server comes back by itself, and it stays in Docker as `workmate-server:before`. The volume with your data is never touched.
 
 Your conversations are never put back to an older state. The settings of the app only are if the new app never linked, and if nothing in them changed that could be a right: what you switched off meanwhile stays off.
 

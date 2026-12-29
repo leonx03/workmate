@@ -122,7 +122,7 @@ case "$1:$*" in
 load:*) step=load ;;
 tag:*:before) step=keep ;;
 tag:*) step=name ;;
-compose:*" up -d --no-build") step=up ;;
+compose:*" up -d --no-build --no-deps server") step=up ;;
 exec:*" update quit") step=quit ;;
 *) exec "$real" "$@" ;;
 esac
@@ -441,6 +441,7 @@ func TestInstall(t *testing.T) {
 	}
 	w := &install{t: t, dir: t.TempDir(), running: "2000.01.01", files: map[string][]byte{}}
 	t.Logf("Docker %s, with its images in %s", w.must("", "version", "--format", "{{.Server.Version}}"), w.must("", "info", "--format", "{{.Driver}} {{.DriverStatus}}"))
+	t.Logf("Compose %s", w.must("", "compose", "version", "--short"))
 	ip := w.must("", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
 	w.control = madeup.Network(t, ip, false)
 	pub, key, err := ed25519.GenerateKey(nil)
@@ -600,6 +601,40 @@ func TestInstall(t *testing.T) {
 	writes(at, text, 0o600)
 	step("with other limits in compose.yaml nothing is put ready")
 
+	// More than it had when it was made: before it is ready, and after that.
+	mounts := strings.Replace(text, "      - data:/data\n", "      - data:/data\n      - /var/run/docker.sock:/var/run/docker.sock\n", 1)
+	if mounts == text {
+		t.Fatal("compose.yaml has no line for the volume")
+	}
+	const another = "is not the one that Docker Compose would make now"
+	made := w.containers()[0]
+	stays := func() {
+		t.Helper()
+		w.works("one", old, commit(1))
+		if is := w.containers()[0]; is != made {
+			t.Fatal("the container was made again")
+		} else if on := w.must("", "container", "inspect", "--format", "{{.State.Running}} {{.RestartCount}} {{len .Mounts}}", is); on != "true 0 1" {
+			t.Fatalf("the container is not as it was: %s", on)
+		}
+	}
+	writes(at, mounts, 0o600)
+	if code, said := w.offers("2000.01.02", commit(2), w.files[five], w.files["2000.01.02"]); code != 2 || !strings.Contains(said, another) {
+		t.Fatalf("an extra mount in compose.yaml: %d\n%s", code, said)
+	}
+	if _, err := os.Stat(filepath.Join(w.dir, "settings", "offer.json")); err == nil {
+		t.Fatal("it was put ready all the same")
+	}
+	stays()
+	writes(at, text, 0o600)
+	if code, said := w.offers("2000.01.02", commit(2), w.files[five], w.files["2000.01.02"]); code != 0 {
+		t.Fatalf("the server as it was made: %d\n%s", code, said)
+	}
+	writes(at, mounts, 0o600)
+	w.goes("", 2, another)
+	stays()
+	writes(at, text, 0o600)
+	step("with an extra mount in compose.yaml nothing is put ready, what was ready is refused, and the server keeps running")
+
 	for _, x := range []struct{ version, app, what, says string }{
 		{"2000.01.02", five, "a server that cannot begin goes back", "the new server does not work"},
 		{"2000.01.03", five, "a server that ends again and again goes back", "the new server does not work"},
@@ -641,6 +676,8 @@ func TestInstall(t *testing.T) {
 	if code, said := w.offers("2000.01.06", commit(6), w.files[six], w.files["2000.01.06"]); code != 0 {
 		t.Fatalf("%d\n%s", code, said)
 	}
+	// Another service that somebody added is not started with it.
+	writes(at, strings.Replace(text, "\nvolumes:\n", "\n  another:\n    image: "+installServer+":mine\nvolumes:\n", 1), 0o600)
 	w.goes("quit", -1, "")
 	w.goes("", 5, "The last time was cut off")
 	w.works(five, ids["2000.01.06"], commit(5))

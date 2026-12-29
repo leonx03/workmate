@@ -48,18 +48,32 @@ type made struct {
 	Did                  []string          // what changed something
 	Unknown              []string          // what this program may not ask
 	Stops                bool              // the container is there and does not run
+	Hash                 string            // of the service, when Compose made the container
+	Net                  string            // how the network was made
 }
 
 const (
 	itsFolder = "/home/me/workmate"
 	itsHas    = `[{"Id":"c1","Name":"/workmate-server-1","Image":"IMAGE","State":{"Running":true},
-"Config":{"Image":"workmate-server","Env":["PATH=/usr/bin","WORKMATE_NAME=workmate"],"Labels":{"com.docker.compose.project.working_dir":"/home/me/workmate","com.docker.compose.project.config_files":"/home/me/workmate/compose.yaml"}},
+"Config":{"Image":"workmate-server","Env":["PATH=/usr/bin","WORKMATE_NAME=workmate"],"Labels":{"com.docker.compose.project.working_dir":"/home/me/workmate","com.docker.compose.project.config_files":"/home/me/workmate/compose.yaml","com.docker.compose.config-hash":"HASH"}},
 "HostConfig":{"Memory":268435456,"MemorySwap":268435456,"ReadonlyRootfs":true,"Privileged":false,"CapAdd":null,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"PortBindings":{}},
 "Mounts":[{"Type":"volume","Name":"workmate_data","Destination":"/data"}],"NetworkSettings":{"Networks":{"workmate_default":{}}}}]`
 	itsWants = `{"name":"workmate","networks":{"default":{"name":"workmate_default","ipam":{}}},"services":{"server":{"build":{"context":"/home/me/workmate"},"cap_drop":["ALL"],"command":null,
 "environment":{"GOMEMLIMIT":"200MiB","WORKMATE_NAME":"workmate"},"mem_limit":"268435456","memswap_limit":"268435456","networks":{"default":null},"read_only":true,"security_opt":["no-new-privileges:true"],
 "volumes":[{"type":"volume","source":"data","target":"/data","volume":{}}]}},"volumes":{"data":{"name":"workmate_data"}}}`
+	itsNet = `[{"Name":"workmate_default","Driver":"bridge","Internal":false,"Options":{"com.docker.network.enable_ipv4":"true"}}]`
 )
+
+// hashes is docker compose config --hash: of all in the service but these.
+func (x made) hashes() string {
+	var all struct{ Services map[string]map[string]any }
+	json.Unmarshal([]byte(swapped(itsWants, x.Wants)), &all)
+	for _, name := range []string{"build", "pull_policy", "scale", "depends_on", "profiles"} {
+		delete(all.Services[service], name)
+	}
+	b, _ := json.Marshal(all.Services[service])
+	return hashOf(b)
+}
 
 // read never gives a Docker without anything: what it says of the server would then be
 // written in the folder where the test runs.
@@ -127,7 +141,7 @@ func (m madeUp) Docker(ctx context.Context, in io.Reader, out io.Writer, args ..
 			fmt.Fprintln(out, fmt.Sprint("c", i+1))
 		}
 	case call == "container inspect c1":
-		text := strings.Replace(swapped(itsHas, x.Has), "IMAGE", x.Image, 1)
+		text := strings.NewReplacer("IMAGE", x.Image, "HASH", x.Hash).Replace(swapped(itsHas, x.Has))
 		if x.Stops {
 			text = strings.Replace(text, `"Running":true`, `"Running":false`, 1)
 		}
@@ -143,6 +157,10 @@ func (m madeUp) Docker(ctx context.Context, in io.Reader, out io.Writer, args ..
 			return no("open " + itsFolder + "/compose.yaml: no such file or directory")
 		}
 		fmt.Fprint(out, swapped(itsWants, x.Wants))
+	case call == compose+"config --hash server":
+		fmt.Fprintln(out, "server "+x.hashes())
+	case call == "network inspect workmate_default":
+		fmt.Fprint(out, x.Net)
 	case len(args) > 3 && args[0] == "exec" && args[1] == "workmate-server-1" && args[2] == "workmate-server":
 		code := 0
 		change(x.Server, func(f *fake) {
@@ -191,11 +209,11 @@ func (m madeUp) Docker(ctx context.Context, in io.Reader, out io.Writer, args ..
 			x.Images[args[2]] = x.id(args[1])
 			x.Did = append(x.Did, "tag "+x.Does[x.id(args[1])]+" "+args[2])
 		})
-	case call == compose+"up -d --no-build":
+	case call == compose+"up -d --no-build --no-deps server":
 		m.change(func(x *made) {
 			x.Did = append(x.Did, "up")
 			if x.Image != x.Images["workmate-server"] || x.Stops {
-				x.Image, x.Stops = x.Images["workmate-server"], false
+				x.Image, x.Stops, x.Hash = x.Images["workmate-server"], false, x.hashes()
 				renews(x.Server, x.Does[x.Image])
 			}
 		})
@@ -334,7 +352,8 @@ func newDocked(t *testing.T, fresh string) *docked {
 	}
 	p.docker.change(func(x *made) {
 		*x = made{Server: p.at, System: "linux/amd64", Host: "unix:///var/run/docker.sock", Containers: 1, Image: ownImage, Key: "a-made-up-key",
-			Images: map[string]string{"workmate-server": ownImage}, Does: map[string]string{ownImage: "old"}}
+			Images: map[string]string{"workmate-server": ownImage}, Does: map[string]string{ownImage: "old"}, Net: itsNet}
+		x.Hash = x.hashes()
 	})
 	p.open()
 	return p
@@ -463,6 +482,105 @@ func TestAReleaseReplacesTheServerInDocker(t *testing.T) {
 	}
 }
 
+// more puts something in the service of compose.yaml.
+func more(what string) func(*made) {
+	return func(x *made) { x.Wants = append(x.Wants, [2]string{`"command":null,`, `"command":null,` + what + `,`}) }
+}
+
+// itChanged is what a change in the files of the server can bring that only the hash shows.
+var itChanged = map[string]func(*made){
+	"an extra mount": func(x *made) {
+		x.Wants = [][2]string{{`"volumes":[`, `"volumes":[{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"},`}}
+	},
+	"another user":       more(`"user":"root"`),
+	"the pids of all":    more(`"pid":"host"`),
+	"a device":           more(`"devices":[{"source":"/dev/sda","target":"/dev/sda","permissions":"rwm"}]`),
+	"another entrypoint": more(`"entrypoint":["/bin/sh"]`),
+	"another command":    func(x *made) { x.Wants = [][2]string{{`"command":null`, `"command":["devices"]`}} },
+	"more environment": func(x *made) {
+		x.Wants = [][2]string{{`"environment":{`, `"environment":{"WORKMATE_CONTROL_URL":"https://example.com",`}}
+	},
+	"a changed .env": func(x *made) { x.Wants = [][2]string{{`"GOMEMLIMIT":"200MiB"`, `"GOMEMLIMIT":"off"`}} },
+}
+
+const itIsAnother = "is not the one that Docker Compose would make now"
+
+// Whatever changed after the container was made, nothing is put ready, and what was ready
+// before that change does not touch the server.
+func TestWhatChangedAfterTheServerWasMade(t *testing.T) {
+	t.Parallel()
+	p := newDocked(t, "new")
+	list := p.releases("2026.12.28", "new", "newer")
+	good := p.docker.read()
+	is := func(change func(*made)) {
+		p.docker.change(func(x *made) {
+			b, _ := json.Marshal(good) // its maps are its own
+			*x = made{}
+			json.Unmarshal(b, x)
+			if change != nil {
+				change(x)
+			}
+		})
+	}
+	for what, change := range itChanged {
+		is(change)
+		out := p.runs(exitCannot, nil, "-ready", "-release", list, "-app", p.app)
+		if !strings.Contains(out, itIsAnother) || !strings.Contains(out, "by hand with docker compose up -d") || strings.Count(strings.TrimSpace(out), "\n") > 0 {
+			t.Errorf("%s: %s", what, out)
+		}
+		if x := p.docker.read(); p.has("offer.json") != "" || len(x.Did)+len(x.Unknown) > 0 {
+			t.Errorf("%s: something was put ready or done: %+v", what, x)
+		}
+	}
+	is(nil)
+	p.puts(exitDone, "is ready", list)
+	id := p.offer().ID
+	for what, change := range itChanged {
+		is(change)
+		out := p.goes(exitCannot, id)
+		x := p.docker.read()
+		if !strings.Contains(out, itIsAnother) || len(x.Did)+len(x.Unknown) > 0 || x.Image != ownImage || roleOf(p.app) != "old" || p.server().Version != "old" {
+			t.Errorf("%s, after it was ready: %s\n%+v", what, out, x)
+		}
+	}
+	// Once a person made it again by hand, it is the one that Compose would make.
+	is(itChanged["more environment"])
+	p.docker.change(func(x *made) { x.Hash = x.hashes() })
+	p.goes(exitDone, id)
+	p.check("new", outcomeNew)
+	p.works("new", "newer")
+}
+
+// A file that changed after a cut does not get in with the old server either.
+func TestWhatChangedBeforeTheOldServerComesBack(t *testing.T) {
+	t.Parallel()
+	for _, byHand := range []bool{false, true} {
+		t.Run(fmt.Sprint(byHand), func(t *testing.T) {
+			t.Parallel()
+			p := newDocked(t, "new")
+			p.puts(exitDone, "is ready", p.releases("2026.12.28", "new", "silent"))
+			id := p.offer().ID
+			p.runs(99, []string{cutAt + "=ran a command"}, "-go", id, "-settings", p.set)
+			p.docker.change(itChanged["an extra mount"])
+			did := p.docker.read().Did
+			out := p.goes(exitBack, id)
+			if x := p.docker.read(); !strings.Contains(out, itIsAnother) || !slices.Equal(x.Did, did) || p.state().Step != stepBack || p.state().Left == "" {
+				t.Fatalf("%s\n%+v %+v", out, x, p.state())
+			}
+			p.docker.change(func(x *made) {
+				if byHand {
+					x.Hash = x.hashes()
+				} else {
+					x.Wants = nil
+				}
+			})
+			p.goes(exitBack, id)
+			p.check("old", outcomeBack)
+			p.works("old", "old")
+		})
+	}
+}
+
 func TestAServerInDockerThatDoesNotFit(t *testing.T) {
 	t.Parallel()
 	p := newDocked(t, "new")
@@ -509,6 +627,18 @@ func TestAServerInDockerThatDoesNotFit(t *testing.T) {
 		{"the limits that", wants(`"cap_drop":["ALL"]`, `"cap_drop":["ALL"],"ports":[{"target":80,"published":"80"}]`)},
 		{"the limits that", wants(`"read_only":true`, `"read_only":false`)},
 		{"the limits that", wants("no-new-privileges:true", "seccomp=unconfined")},
+		// What the hash of Compose does not tell, or only by name.
+		{"with pull_policy", more(`"pull_policy":"always"`)},
+		{"another number of servers", more(`"scale":2`)},
+		{"another number of servers", more(`"deploy":{"replicas":2}`)},
+		{"secrets, configs, models or volumes_from", more(`"secrets":[{"source":"a","target":"/run/secrets/a"}]`)},
+		{"secrets, configs, models or volumes_from", more(`"configs":[{"source":"a","target":"/a"}]`)},
+		{"secrets, configs, models or volumes_from", more(`"volumes_from":["another"]`)},
+		{"the volumes that", wants(`"volumes":[`, `"volumes":[{"type":"volume","source":"data","target":"/more"},`)},
+		{"the network workmate_default of the server is another one", wants(`"ipam":{}`, `"ipam":{},"driver":"macvlan"`)},
+		{"the network workmate_default of the server is another one", wants(`"ipam":{}`, `"ipam":{},"driver_opts":{"com.docker.network.bridge.gateway_mode_ipv4":"routed"}`)},
+		{"the network workmate_default of the server is another one", func(x *made) { x.Net = strings.Replace(x.Net, `"Internal":false`, `"Internal":true`, 1) }},
+		{"does not say how the network", func(x *made) { x.Net = "" }},
 	} {
 		p.docker.change(func(x *made) {
 			b, _ := json.Marshal(good) // its maps are its own
@@ -613,6 +743,7 @@ func TestTheServerChangesWhileItWaits(t *testing.T) {
 		change func(*made)
 	}{
 		"compose.yaml":  {"the volume for its data", func(x *made) { x.Wants = [][2]string{{"workmate_data", "other"}} }},
+		"a mount":       {itIsAnother, itChanged["an extra mount"]},
 		"the container": {"replaced meanwhile", func(x *made) { x.Image = "sha256:" + strings.Repeat("2", 64) }},
 		"the new image": {"not in Docker any more", func(x *made) {
 			maps.DeleteFunc(x.Does, func(id, _ string) bool { return id != ownImage })
