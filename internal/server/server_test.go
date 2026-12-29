@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -851,19 +852,11 @@ func TestStepsOfSubagentsApart(t *testing.T) {
 // all gives what is in a folder, by name.
 func all(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	out := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Name() == "lock" { // nobody reads that one while it is held
-			return err
-		}
-		b, err := os.ReadFile(path)
-		out[path] = string(b)
-		return err
-	})
+	walks, err := filetest.Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	return walks[len(walks)-1]
 }
 
 // Two servers on one folder would write over each other. The second one is refused

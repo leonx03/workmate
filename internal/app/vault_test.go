@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/filetest"
 	speak "github.com/leonx03/workmate/internal/keeper/talk"
 	laiddown "github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/packed"
@@ -159,26 +159,22 @@ func vaultsIn(t *testing.T, a *App) (x *vaultsShown) {
 // writes bytes.
 func nowhere(t *testing.T, dir string, secrets ...string) {
 	t.Helper()
-	looked := 0
-	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Name() == "lock" { // nobody can read that of a server that runs, and it is empty
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Errorf("%s cannot be read, so nobody knows: %v", path, err)
-		}
-		looked++
-		for _, s := range secrets {
-			for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), base64.StdEncoding.EncodeToString([]byte(s)[1:]), base64.StdEncoding.EncodeToString([]byte(s)[2:]), fmt.Sprintf("%x", s)} {
-				if bytes.Contains(b, []byte(strings.TrimRight(form, "=")[:len(form)-4])) {
-					t.Errorf("a sign-in or its password is in %s", path)
+	walks, err := filetest.Read(dir)
+	if err != nil {
+		t.Errorf("a file cannot be read, so nobody knows: %v", err)
+	}
+	for _, files := range walks {
+		for path, text := range files {
+			for _, s := range secrets {
+				for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), base64.StdEncoding.EncodeToString([]byte(s)[1:]), base64.StdEncoding.EncodeToString([]byte(s)[2:]), fmt.Sprintf("%x", s)} {
+					if strings.Contains(text, strings.TrimRight(form, "=")[:len(form)-4]) {
+						t.Errorf("a sign-in or its password is in %s", path)
+					}
 				}
 			}
 		}
-		return nil
-	})
-	if looked == 0 {
+	}
+	if len(walks[len(walks)-1]) == 0 {
 		t.Error("there are no files")
 	}
 }
