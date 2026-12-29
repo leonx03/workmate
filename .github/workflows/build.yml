@@ -25,7 +25,7 @@ env:
   # agents of another one. That may only happen on a computer that is thrown away.
   WORKMATE_TEST_USER: 1
   # The app lacks parts of the network library, see "Size" in the plan. All tests here but
-  # linux-server are built with the same list, from cmd/workmate/tags, and those with a
+  # one step of linux-test are built with the same list, from cmd/workmate/tags, and those with a
   # network look at it.
   WORKMATE_TEST_TAGS: 1
 jobs:
@@ -100,6 +100,12 @@ jobs:
   linux-test:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+    # Dealt out over parts, as windows-test below. For one part more, add a number here.
+    name: linux-test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -108,21 +114,25 @@ jobs:
         with: {go-version-file: go.mod}
       - name: Packages
         run: sh check/build.sh packages xvfb dbus-x11 git-crypt git-lfs
-      # Without -count=1, Go looks up every file that a test touched, to see if
-      # it may keep the result. Those are millions, and on Windows that takes
-      # longer than the tests.
-      - run: go test -count=1 -tags "$(cat cmd/workmate/tags)" ./...
+      # Counted by GitHub, so that no part can be left out or run twice.
+      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}
         env:
           # Here the tests with the real git-crypt and Git LFS may not skip themselves.
           WORKMATE_TEST_FILTERS: 1
       - name: The filters of other programs
-        # A test that did not run would say nothing, so this shows that they did.
+        # A test that did not run would say nothing, so this shows that they did. Once is enough.
+        if: strategy.job-index == 0
         run: |
           go test -count=1 -tags "$(cat cmd/workmate/tags)" -run '^TestALookWithGit(LFS|Crypt)$' -v ./internal/git | tee filters.txt
           test $(grep -c 'with the real git-' filters.txt) = 2 && ! grep -q -- '--- SKIP' filters.txt
         env:
           WORKMATE_TEST_FILTERS: 1
         shell: bash
+      # The server goes to people with all parts of the network library, and all other tests
+      # here run without some. So its connection, port 443 and certificates are tested as it is.
+      # That is short, so it needs no job of its own, and once is enough.
+      - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
+        if: ${{ !cancelled() && strategy.job-index == 1 }}
   linux-image:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
@@ -216,28 +226,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && matrix.part == 'page'
         with: {name: look-alone, path: look/, if-no-files-found: ignore}
-  linux-server:
-    needs: green
-    if: ${{ !cancelled() && needs.green.outputs.run == '' }}
-    # The server goes to people with all parts of the network library, and all other tests
-    # here run without some. So its connection, port 443 and certificates are tested as it is.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        # The first job that ends keeps its files for the next time, and this one has only few.
-        with: {go-version-file: go.mod, cache: false}
-      - run: WORKMATE_TEST_TAGS= go test -count=1 ./internal/mesh
   # Green only when all parts are. On main, parts may be left out if the job green says so,
   # and then all of them but the build.
   linux:
-    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-server, linux-image, linux-release]
+    needs: [green, linux-build, linux-test, linux-look, linux-check, linux-image, linux-release]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-server.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success success' || 'success skipped skipped skipped skipped skipped skipped' }}"
+      - run: test "${{ needs.linux-build.result }} ${{ needs.linux-test.result }} ${{ needs.linux-look.result }} ${{ needs.linux-check.result }} ${{ needs.linux-image.result }} ${{ needs.linux-release.result }}" = "${{ needs.green.outputs.run == '' && 'success success success success success success' || 'success skipped skipped skipped skipped skipped' }}"
       # For the job green, once this is on main. The files in a commit have one name, which
       # GitHub knows of each commit, so the name of the commit is enough.
       - run: echo "$GITHUB_SHA" > tested.txt
