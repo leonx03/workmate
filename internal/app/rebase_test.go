@@ -31,6 +31,7 @@ var stay = map[string][]string{
 		"PR.Repo", "PR.Title", "PR.State", "PR.Checks", "PR.Commit", "PR.Merge", "Check.Name", "Check.State",
 		"toLand.Method", "Land.ID", "Land.Repo", "Land.Commit", "Land.Base", "Land.State", "Land.Why", "Land.With", "Land.Failed",
 		"tied.Files[in]", "Offer.ID", "Offer.Version", "Offer.Computer", "File.Sum",
+		"Vault.ID", "Vault.Kind", "Vault.Name", "Vault.Reads", "Vault.Token", "Note.Name", "Note.New", "Key.Number", "Key.Name", "Key.Made", "Key.Used",
 	},
 	"it is a path from the folder on, and not of the folder":                                                       {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
 	"it is a place in the sandbox, that the session keeps":                                                         {"work.Box"},

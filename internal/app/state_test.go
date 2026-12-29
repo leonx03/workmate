@@ -25,6 +25,7 @@ var statePlaces = map[string]string{
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
 	"through": isAgain, // the switch is on disk
+	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
 
 	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain, "newest": isAgain, "laid": isAgain,
 	"lives": isAgain, "boxes": isAgain, "lands": isAgain,

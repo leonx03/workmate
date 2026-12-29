@@ -65,6 +65,7 @@ type Config struct {
 	Made     string          `json:"made,omitempty"`    // the image of the sandbox that was there last, so that the window knows without asking Docker
 	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
 	Through  bool            `json:"through,omitempty"` // agents directly on this computer start in the holder; an older version drops this
+	Vaults   []Vault         `json:"vaults,omitempty"`  // password managers for new keys; an older version drops them. See vaultsAfter
 }
 
 // Options of the app.
@@ -135,6 +136,7 @@ type App struct {
 	homes   homes
 	tries   tries
 	through through
+	vaults  vaults
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
@@ -229,6 +231,12 @@ func Open(opt Options) (*App, error) {
 			}
 		}
 	}
+	if now := vaultsAfter(a.cfg.Mode, a.cfg); len(now) != len(a.cfg.Vaults) { // somebody else changed the file
+		a.cfg.Vaults = now
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
 	if a.cfg.Home != home {
 		a.cfg.Home = home
 		if err := a.save(); err != nil { // the next start chooses the same, so this holds nobody up
@@ -321,6 +329,7 @@ func (a *App) keep(f func(*Config)) error {
 	old := a.cfg
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
+	a.cfg.Vaults = vaultsAfter(old.Mode, a.cfg)
 	if err := a.save(); err != nil {
 		a.cfg = old
 		return err

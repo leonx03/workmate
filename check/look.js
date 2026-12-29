@@ -207,6 +207,8 @@ const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp
 // The same question, with the rest of the session as a choice. An older app does not offer that.
 const deskRest = (talk, name) => talk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', ...(name && {text: name})} : more]);
 const THROUGH = 'Sessions go on during an update';
+const VAULT = 'A-vault-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on-without-a-space';
+const vaultList = [{id: 'v1', name: 'Example keys', reads: 'Key makers', word: true, tried: NOW - 5 * MIN}, {id: 'v2', name: VAULT, reads: VAULT + '-2', word: true, tried: NOW, problem: '1Password cannot be reached now; look at the connection and try it again'}, {id: 'v3', name: 'Third'}];
 const onDesk = (x, more) => d => { d.app.desk = {here: true, on: true, ...x}; more?.(d) };
 const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" font-family="sans-serif" font-size="30"><rect width="1920" height="1080" fill="#46707a"/><rect x="120" y="80" width="1200" height="800" fill="#fff"/><rect x="120" y="80" width="1200" height="60" fill="#e4e9ea"/><text x="150" y="122">Text Editor</text><text x="180" y="260">Name</text><rect x="400" y="215" width="700" height="70" fill="#fff" stroke="#999"/></svg>';
 
@@ -4375,6 +4377,46 @@ const states = {
   }},
   'settings-through-phone': {at: 'settings', on: 'phone', data: d => { d.app.through = {has: true, on: true} }, act: async p => { if (await p.getByText(THROUGH).count()) throw new Error('a phone shows the switch of another computer') }},
   'settings-through-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText(THROUGH).count()) throw new Error('it shows where agents cannot be held') }},
+  ...Object.fromEntries(Object.entries({
+    first: [{list: []}, ['Workmate cannot change keys yet.'], ['Add a vault']],
+    form: [{list: []}, ['A token that reaches more is refused.', 'this is shielded and not private'], ['Add and try', 'Cancel'], async p => { await p.getByRole('button', {name: 'Add a vault'}).click(); if (await p.getByLabel('Token of the service account').getAttribute('type') !== 'password' || await p.getByLabel('New password').getAttribute('type') !== 'password') throw new Error('what is typed shows') }],
+    'form-sandbox': [{list: [], word: false}, ['A token that reaches more is refused.'], ['Add and try', 'Cancel'], async p => { await p.getByRole('button', {name: 'Add a vault'}).click(); if (await p.getByLabel('New password').count()) throw new Error('it asks a password where no agent works directly') }],
+    list: [{}, ['It worked 5m ago.', 'with your password too', 'and only reads in “Key makers”', 'It does not work: 1Password cannot be reached now', 'Not tried yet.', 'Workmate removes it.'], ['Try Example keys', 'Remove Example keys', 'Try ' + VAULT, 'Remove ' + VAULT, 'Try Third', 'Remove Third', 'Add a vault']],
+    word: [{}, [], ['Remove Example keys', 'Try it', 'Cancel', 'Try ' + VAULT, 'Remove ' + VAULT, 'Try Third', 'Remove Third', 'Add a vault'], async p => { await p.getByRole('button', {name: 'Try Example keys'}).click(); await p.getByLabel('Password of Example keys').fill('made-up') }],
+    busy: [{busy: 'trying'}, ['A made-up value goes in, comes back and is removed'], ['Try Example keys', 'Remove Example keys', 'Try ' + VAULT, 'Remove ' + VAULT, 'Try Third', 'Remove Third', 'Add a vault']],
+    fetching: [{busy: 'fetching', list: []}, ['The program that uses the vault is being fetched'], ['Add a vault']],
+    without: [{has: false}, ['This version of Workmate has no program that uses vaults.'], ['Remove Example keys', 'Remove ' + VAULT, 'Remove Third']],
+  }).flatMap(([name, [vaults, words, keys, act]]) => [['', undefined], ['-narrow', 360]].map(([more, width]) => ['settings-vault-' + name + more, {at: 'settings', on: 'window', both: true, width, data: d => { d.app.vaults = {has: true, word: true, busy: '', list: vaultList, ...vaults} }, act: async p => {
+    await act?.(p);
+    const rows = p.locator('.it', {hasText: /1Password, “|Vaults for new keys/}), text = (await rows.allInnerTexts()).join(' ').replace(/\s+/g, ' '), have = await rows.getByRole('button').evaluateAll(l => l.map(b => b.getAttribute('aria-label') || b.textContent));
+    for (const t of words) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`);
+    if (have.join() !== keys.join()) throw new Error('its buttons are ' + have);
+    await rows.last().evaluate(e => e.scrollIntoView({block: 'end'}));
+  }}]))),
+  // What is sent, what stays after a mistake, and what is gone after a yes.
+  'settings-vault-press': {at: 'settings', on: 'window', data: d => { d.app.vaults = {has: true, word: true, busy: '', list: []} }, act: async p => {
+    await p.evaluate(() => { const real = fetch; window.sentThere = []; window.fetch = async (url, o) => {
+      if (url === '/app/status') return new Response(JSON.stringify(app));
+      if (!/^\/app\/vaults/.test(url)) return real(url, o);
+      window.sentThere.push([o.method, url, o.body].filter(Boolean).join(' ')); const q = o.body && JSON.parse(o.body);
+      if (o.method === 'DELETE') { app = {...app, vaults: {...app.vaults, list: []}}; return new Response(null, {status: 204}) }
+      if (q.token === 'ops_wide') return new Response('this token reaches more vaults than you named, so Workmate does not use it; make a service account for only those', {status: 400});
+      app = {...app, vaults: {...app.vaults, list: [{id: 'v1', name: 'Example keys', word: true, tried: Date.now()}]}}; return new Response(null, {status: 204});
+    } });
+    const field = name => p.getByLabel(name, {exact: true}), press = name => p.getByRole('button', {name, exact: true}).click(), sent = async want => { await p.waitForTimeout(150); const all = await p.evaluate(() => window.sentThere); if (all.at(-1) !== want) throw new Error('sent: ' + all) };
+    await press('Add a vault'); await field('Name of the vault').fill('Example keys'); await field('Token of the service account').fill('ops_wide'); await field('New password').fill('a made-up password'); await press('Add and try');
+    await sent('POST /app/vaults {"name":"Example keys","reads":"","token":"ops_wide","password":"a made-up password"}'); await p.getByText('reaches more vaults than you named').waitFor();
+    if (await field('Name of the vault').inputValue() !== 'Example keys') throw new Error('what was typed is gone after a mistake');
+    await field('Token of the service account').fill('ops_right'); await press('Add and try'); await p.getByText('It worked just now.').waitFor();
+    if (await field('Token of the service account').count()) throw new Error('the form is still there');
+    await press('Try Example keys'); await field('Password of Example keys').fill('a made-up password'); await press('Try it'); await sent('POST /app/vaults/v1/try {"password":"a made-up password"}');
+    if ((await p.evaluate(() => JSON.stringify({...localStorage}) + document.body.innerHTML)).match(/ops_right|a made-up password/)) throw new Error('the page keeps a sign-in');
+    const said = []; p.once('dialog', d => { said.push(d.message()); return d.accept() }); await press('Remove Example keys'); await sent('DELETE /app/vaults/v1');
+    if (!said[0]?.includes('The vault itself and what is in it stay.')) throw new Error('it asks: ' + said);
+    await p.getByRole('button', {name: 'Add a vault'}).evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-vault-phone': {at: 'settings', on: 'phone', data: d => { d.app.vaults = {has: true, word: true, busy: '', list: vaultList} }, act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('a phone shows the vaults of another computer') }},
+  'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
   'settings-desk-off': {at: 'settings', on: 'window', data: onDesk({on: false}), act: account('Use the desktop')},
   'settings-desk-sure': {at: 'settings', on: 'window', data: onDesk({on: false}), act: async p => { await p.locator('.it', {hasText: 'Use the desktop'}).getByRole('button', {name: 'Off'}).click(); await to('Are you sure')(p) }},
   'settings-desk-on': {at: 'settings', on: 'window', data: onDesk({}), act: account('Use the desktop')},
