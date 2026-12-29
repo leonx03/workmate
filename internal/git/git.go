@@ -248,6 +248,11 @@ func Worktree(ctx context.Context, folder, path, branch string, known func() Kno
 // WorktreeFrom is Worktree, with another commit to start at.
 func WorktreeFrom(ctx context.Context, folder, path, branch, start string, known func() Known, hide ...string) (string, error) {
 	defer turn(folder)()
+	if half(path) { // nobody makes it now, for that needs the turn
+		if err := putAside(path); err != nil {
+			return "", err
+		}
+	}
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		// Forget a copy that somebody deleted by hand. This also sees whether the repository is in
 		// this folder itself, so it is before anything is written.

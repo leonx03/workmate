@@ -115,7 +115,33 @@ func ofAnother(at, entry string) bool {
 		return true
 	}
 	back, err := pointer(link)
+	if errors.Is(err, os.ErrNotExist) {
+		return false // the copy of that one is gone, so its entry does not say whose this one is
+	}
 	return err != nil || !sameFile(back, named)
+}
+
+// wasHere reports whether a copy can be of this entry, if it names an entry that is there and
+// of which the copy is gone. That can be its own one, or one of a repository that only took the
+// old place of this one. Then this entry has it at the same place beside the repository.
+func wasHere(at, entry string) bool {
+	named, err := pointer(filepath.Join(at, ".git"))
+	if err != nil || sameFile(named, entry) {
+		return true
+	}
+	link, err := pointer(filepath.Join(named, "gitdir"))
+	if err != nil {
+		return true // there is no such entry
+	}
+	was, err := pointer(filepath.Join(entry, "gitdir"))
+	if err != nil {
+		return true // the caller sees that too
+	}
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		return true // see ofAnother
+	}
+	repo := func(entry string) string { return filepath.Dir(filepath.Dir(filepath.Dir(entry))) }
+	return samePlace(rights.Rebase(repo(named), repo(entry), was), filepath.Join(at, ".git"))
 }
 
 // places is held for reading from the question where the copies are until git has forgotten
@@ -161,7 +187,7 @@ var ErrBusy = errors.New("git is still at work on a copy of a repository")
 func Moved(ctx context.Context, folder, from, to string, known func() Known) error {
 	k := asked(known)
 	all := k.waits(folder)
-	if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
+	if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil || errors.Is(err, os.ErrNotExist) && isBare(folder) {
 		all = append([]string{folder}, all...)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -176,6 +202,14 @@ func Moved(ctx context.Context, folder, from, to string, known func() Known) err
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// isBare reports whether a folder is what git keeps of a repository itself, without files of
+// it beside that. It can have copies too.
+func isBare(folder string) bool {
+	head, err := os.Lstat(filepath.Join(folder, "HEAD"))
+	objects, err2 := os.Lstat(filepath.Join(folder, "objects"))
+	return err == nil && err2 == nil && head.Mode().IsRegular() && objects.IsDir()
 }
 
 // movedIn is Moved for one repository, that is at one place now and belongs in folder.
@@ -399,7 +433,7 @@ func mendOne(common, path string, known Known) error {
 		return err
 	}
 	entry := filepath.Join(common, "worktrees", name) // what git keeps of this copy
-	if ofAnother(path, entry) {
+	if ofAnother(path, entry) || !wasHere(path, entry) {
 		return errStranger
 	}
 	was, err := pointer(filepath.Join(entry, "gitdir"))
@@ -516,9 +550,14 @@ func kept(common string) (out []copyKept, err error) {
 		x := copyKept{dir: filepath.Join(common, "worktrees", e.Name())}
 		if link, err := pointer(filepath.Join(x.dir, "gitdir")); err == nil {
 			x.at = filepath.Dir(link)
-			head, _ := os.ReadFile(filepath.Join(x.dir, "HEAD"))
-			if name, ok := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/"); ok {
-				x.branch = name
+			// In the middle of a rebase git keeps the branch in another file, and gives it to no
+			// other copy either.
+			for _, f := range []string{"HEAD", "rebase-merge/head-name", "rebase-apply/head-name"} {
+				head, _ := os.ReadFile(filepath.Join(x.dir, filepath.FromSlash(f)))
+				if name, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(string(head)), "ref: "), "refs/heads/"); ok {
+					x.branch = name
+					break
+				}
 			}
 			out = append(out, x)
 		}
@@ -526,10 +565,45 @@ func kept(common string) (out []copyKept, err error) {
 	return out, nil
 }
 
+// making is what git writes in the lock of a copy while it makes that. If it was stopped then,
+// nobody takes that lock away.
+const making = "initializing"
+
+// half reports whether git was stopped while it made a copy. Git works in some of those, but
+// files are missing in it, and that looks as if somebody deleted them.
+func half(path string) bool {
+	entry, err := pointer(filepath.Join(path, ".git"))
+	if err != nil {
+		return false
+	}
+	why, err := os.ReadFile(filepath.Join(entry, "locked"))
+	return err == nil && strings.TrimSpace(string(why)) == making
+}
+
+// putAside makes room for a whole copy in the place of a half one. An earlier version let
+// sessions work in such a one, so its files stay, beside it.
+func putAside(path string) error {
+	entry, err := pointer(filepath.Join(path, ".git"))
+	if err != nil {
+		return err
+	}
+	to := path + ".half"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(to); err != nil {
+			break
+		}
+		to = fmt.Sprintf("%s.half%d", path, n)
+	}
+	if err := os.Rename(path, to); err != nil {
+		return err
+	}
+	return os.RemoveAll(entry)
+}
+
 // whose gives the place of the copy that an entry is of, or nothing if that is gone. The one
 // that belongs at path is gone: who asks looked there.
 func (e copyKept) whose(path string, known Known) string {
-	if _, err := os.Lstat(filepath.Join(e.dir, "locked")); !errors.Is(err, os.ErrNotExist) {
+	if why, err := os.ReadFile(filepath.Join(e.dir, "locked")); !errors.Is(err, os.ErrNotExist) && !(err == nil && strings.TrimSpace(string(why)) == making) {
 		return e.at // a person said that it stays, also if its disk is away
 	}
 	if claims(e.at, e.dir) {
