@@ -143,6 +143,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		if s.waitsForWork(x) {
 			return wire.SupervisorAnswer{}, errors.New("this lead still has work out; stop it first, or wait")
 		}
+		if err := s.moves.at(x.Computer, x.Folder); err != nil {
+			return wire.SupervisorAnswer{}, err
+		}
 		if !x.Archived {
 			evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.Archive, OK: true, By: me.Role, From: me.ID})
 			if err != nil {

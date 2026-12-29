@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -178,7 +178,7 @@ type twoApps struct {
 	pc, laptop  *App
 	home, there string // the outer folder on each of them
 	older       bool   // the app on the laptop does not know what goes along with a folder
-	forgets     bool   // the server does not, and tells the laptop that it was removed
+	earlier     bool   // the server that the laptop reaches does not
 	stop        func() // the app on the laptop
 }
 
@@ -195,14 +195,42 @@ func (o olderApp) RoundTrip(r *http.Request) (*http.Response, error) {
 		q.Del("moved")
 		r.URL.RawQuery = q.Encode()
 	}
-	resp, err := o.next.RoundTrip(r)
-	if err == nil && o.x.forgets && r.URL.Path == "/api/app/notes" {
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		b = regexp.MustCompile(`,"moved":"[^"]*"`).ReplaceAll(b, nil)
-		resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
+	if o.x.earlier && r.URL.Path == "/api/app/notes" && r.URL.Query().Has("since") {
+		b, _ := json.Marshal(notesBefore(filepath.Join(o.x.dir, "notes.jsonl"), r.URL.Query().Get("since")))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Request: r}, nil
 	}
-	return resp, err
+	return o.next.RoundTrip(r)
+}
+
+// notesBefore reads the notes on the disk of the server, and answers an app, with the code
+// from before a folder could move.
+func notesBefore(path, known string) wire.AllNotes {
+	data, _ := os.ReadFile(path)
+	all := []wire.Note{}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
+	for sc.Scan() {
+		var n wire.Note
+		if json.Unmarshal(sc.Bytes(), &n) == nil && n.N > 0 {
+			n.Moved = "" // it did not know that
+			all = append(all, n)
+		}
+	}
+	out := wire.AllNotes{Notes: []wire.Note{}}
+	if len(all) > 0 {
+		out.N = all[len(all)-1].N
+	}
+	if known != fmt.Sprint(out.N) {
+		out.New = true
+		for _, n := range all {
+			if i := slices.IndexFunc(out.Notes, func(x wire.Note) bool { return notes.Same(x, n) }); i >= 0 {
+				out.Notes[i] = n
+			} else {
+				out.Notes = append(out.Notes, n)
+			}
+		}
+	}
+	return out
 }
 
 func newTwoApps(t *testing.T) *twoApps {
@@ -247,6 +275,7 @@ func (x *twoApps) boots(dir, name string) *App {
 	if err != nil {
 		x.t.Fatal(err)
 	}
+	x.t.Cleanup(func() { a.works.pending.Wait(); a.repos.pending.Wait() }) // before its folder goes
 	return a
 }
 
@@ -349,7 +378,7 @@ func (x *twoApps) files(dir string) map[string]string {
 		if err != nil {
 			return err
 		}
-		is, err := d.Info()
+		is, err := os.Lstat(p) // on Windows the list of a folder can have an earlier time
 		if err != nil {
 			return err
 		}
@@ -465,20 +494,52 @@ func TestAnOlderAppDeletesNothing(t *testing.T) {
 	x.same("back again", x.there, was)
 }
 
-// What stayed behind also stays when an earlier server is put back, that has a note as
-// removed and does not say that it went along.
-func TestAnOlderServerTakesNothingThatStayed(t *testing.T) {
+// An earlier server is put back. The computer that was off during the whole move hears of
+// the notes from that one first, and it does not know that they went along.
+func TestAnEarlierServerTakesNoFiles(t *testing.T) {
+	for what, saw := range map[string]bool{"off during the whole move": false, "it saw the move": true} {
+		t.Run(what, func(t *testing.T) {
+			x := newTwoApps(t)
+			// Workmate skips this one when it reads the skill, so it is nowhere else.
+			if err := os.WriteFile(x.at("skills/ship/.own"), []byte("mine"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			was := x.files(x.there)
+			if !saw {
+				x.stop()
+			}
+			x.moves(move1, "shop", "store")
+			if saw {
+				x.drafts(x.laptop, 0)
+				x.stop()
+			}
+			x.earlier = true
+			x.again()
+			x.drafts(x.laptop, 0)
+			x.same("with the earlier server", x.there, was)
+			x.earlier = false
+			x.drafts(x.laptop, 0)
+			if !slices.ContainsFunc(x.laptop.files.list, func(n wire.Note) bool { return n.Folder == "work/shop" && n.Moved == "work/store" }) {
+				t.Errorf("this server does not know the move any more: %+v", x.laptop.files.list)
+			}
+			x.same("with this one again", x.there, was)
+		})
+	}
+}
+
+// While that computer was off somebody wrote a note under the old name and removed it. That
+// is not about the file that stayed behind before.
+func TestANoteAfterWhatStayedBehind(t *testing.T) {
 	x := newTwoApps(t)
 	was := x.files(x.there)
 	x.moves(move1, "shop", "store")
 	x.drafts(x.laptop, 0)
 	x.stop()
-	x.forgets = true
+	x.writes(wire.Note{Kind: wire.Instructions, Folder: "work/shop", Text: "for a moment"})
+	x.writes(wire.Note{Kind: wire.Instructions, Folder: "work/shop", Gone: true})
 	x.again()
-	if x.drafts(x.laptop, 0); slices.ContainsFunc(x.laptop.files.list, func(n wire.Note) bool { return n.Moved != "" }) {
-		t.Fatal("the server says it")
-	}
-	x.same("an older server", x.there, was)
+	x.drafts(x.laptop, 0)
+	x.same("after it", x.there, was)
 }
 
 // What stayed behind is nobody's change, until somebody changes it.

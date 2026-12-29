@@ -212,7 +212,7 @@ func New(opt Options) (_ *Server, err error) {
 		s.nobody.times = usualWaits
 	}
 	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
-	s.finishMoves()
+	s.finishMoves("")
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
@@ -1304,9 +1304,7 @@ func (s *Server) Remove(id string) error {
 	}
 	s.mu.Unlock()
 	s.desks.gone(id)
-	if err := s.moves.letGo(id, ""); err != nil { // the same: it would stay held
-		log.Printf("storage: %v", err)
-	}
+	s.endMoves(id)
 	s.pushState()
 	return nil
 }

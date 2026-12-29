@@ -1550,7 +1550,8 @@ type Note struct {
 
 	// Moved is with Gone, if nobody removed it: it went along with its folder, and has this
 	// name as its Folder now. Another computer that has the folder too keeps its file. The
-	// app says moved=1 when it asks for all notes, or it does not hear of these.
+	// app says moved=1 when it asks for all notes, or it does not hear of these, and with went
+	// how many of them it has.
 	Moved string `json:"moved,omitempty"`
 
 	// Models says who gets a skill, if not every model: "claude", "chatgpt" or
@@ -1598,8 +1599,8 @@ type MoveAsk struct {
 // Move is a folder that got another place, or is about to.
 type Move struct {
 	ID       string   `json:"id"`
-	Computer string   `json:"computer"`
-	From     string   `json:"from"` // paths
+	Computer string   `json:"computer"` // it holds the folder, and removing that computer ends it
+	From     string   `json:"from"`     // paths
 	To       string   `json:"to"`
 	Name     string   `json:"name"` // as in rights.Name, before and after
 	As       string   `json:"as"`
@@ -1634,6 +1635,7 @@ const (
 	WaySession = "session" // one is at work there
 	WayArrival = "arrival" // a start from GitHub waits there
 	WayUpdate  = "update"  // Workmate is being updated on that computer
+	WayFar     = "far"     // that computer carries out something for a session, often one on another computer
 	WayNote    = "note"    // there is a note with another text under the new name
 	WayStart   = "start"   // new sessions begin with something else under the new name
 	WayName    = "name"    // the old and the new name are in each other, because two folders have one name
@@ -1643,7 +1645,7 @@ const (
 // a private one.
 type InWay struct {
 	What   string `json:"what"`
-	ID     string `json:"id,omitempty"`     // of the session or arrival
+	ID     string `json:"id,omitempty"`     // of the session or arrival, or of the session that a far is for
 	Kind   string `json:"kind,omitempty"`   // of the note
 	Name   string `json:"name,omitempty"`   // of the note
 	Folder string `json:"folder,omitempty"` // the new name, of a note or start

@@ -474,6 +474,15 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
 
+**A folder that gets another name or place.** The server can let all that it has of a folder follow. No app or page asks for that yet.
+
+- **The app says it, about its own computer only**, with `POST /api/app/move`: look, hold, done or let go. Nobody else can: no page, phone, agent or other computer.
+- **While a folder is held nothing begins there**, at the old place or at the new one: no session, message, folder, start from GitHub or change of what is kept for it, whoever asks. They hear "This folder gets another place now". What Workmate itself has for a session there, such as a report, waits. The computer also gets no [command of a session elsewhere](#another-computer-from-a-session), because nobody knows where that reaches.
+- **It is not held if something is in the way**: a session at work, a command of a session elsewhere, a start from GitHub that waits, an update, or other notes or another start under the new name. What waited while the server looked goes on then.
+- **After "done" it is whole or not there.** The server first writes in `moves.json` that it goes. Then the notes, starts, shared files, narrowings, linked folders and sessions follow, and the pages get that as one change. A server that stops halfway finishes it at its next start, and the same word twice is one move. The file has what is held and the last 50 moves. Each session gets the event `moved`, with its new folder; it keeps its place in the list.
+- **A hold lasts until the app ends it**, also over a restart of the server. The state for the pages says which computer holds the folder. Removing that computer ends it: what was "done" is finished, and a folder that was only held keeps all under its old name, because nobody knows whether it ever got to the new place.
+- **Files on another computer stay.** If that has a folder with the old name too, the notes do not count there any more, but the app leaves their files in `.workmate` as they are. They are no question, until somebody changes one. A server that is put back to a version from before this skips what it does not know, and has the notes under both names. So no app removes a file then either, and a later server still knows the move.
+
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account can work, if need be after a question.
 
 ### Repositories from GitHub

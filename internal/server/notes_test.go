@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -274,10 +277,101 @@ func TestAnOlderAppHearsNothingOfWhatWentAlong(t *testing.T) {
 		}
 	}
 	// Nobody but the server says it.
-	if got := n.do("pc", "key", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Folder: "store", Gone: true, Moved: "x"}, Was: 4}); got != 200 {
+	if got := n.do("pc", "key", "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: wire.Instructions, Folder: "store", Gone: true, Moved: "x"}, Was: 5}); got != 200 {
 		t.Fatal(got)
 	}
 	if x := n.srv.notes.last(1)[0]; x.Moved != "" || !x.Gone {
 		t.Errorf("%+v", x)
+	}
+}
+
+// notesBefore reads the notes as a server from before folders could move: the code of that
+// time, down to the last version of each.
+func notesBefore(t *testing.T, path string) (all, last []wire.Note) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
+	for sc.Scan() {
+		var n wire.Note
+		if json.Unmarshal(sc.Bytes(), &n) == nil && n.N > 0 {
+			all = append(all, n)
+		}
+	}
+	for _, n := range all {
+		n.Moved = "" // it did not know that
+		if i := slices.IndexFunc(last, func(x wire.Note) bool { return x.Kind == n.Kind && x.Folder == n.Folder && x.Name == n.Name }); i >= 0 {
+			last[i] = n
+		} else {
+			last = append(last, n)
+		}
+	}
+	return all, last
+}
+
+// An earlier server is put back, and later this one again. The earlier one has the notes
+// under both names, so no app removes a file for it, and this one still knows the move.
+func TestAnEarlierServerAndBack(t *testing.T) {
+	for what, more := range map[string][]wire.Note{"": nil, "the same text under the new name": {aRule("store", "kind"), aRule("store/deep", "one")}} {
+		b, _ := kept(t, append([]wire.Note{aRule("shop", "kind"), aRule("shop/deep", "one"), aRule("other", "x")}, more...)...)
+		if err := b.move("shop", "store", "pc", 5); err != nil {
+			t.Fatal(err)
+		}
+		all, last := notesBefore(t, b.path)
+		rows := []string{}
+		for _, n := range last {
+			if n.Gone {
+				t.Errorf("%s: it takes %+v for removed", what, n)
+			}
+			rows = append(rows, n.Folder+" "+n.Text)
+		}
+		if slices.Sort(rows); strings.Join(rows, ", ") != "other x, shop kind, shop/deep one, store kind, store/deep one" {
+			t.Errorf("%s: %q", what, rows)
+		}
+
+		// It gives out numbers from the last one that it knows.
+		n := aRule("other", "of the earlier one")
+		n.N, n.By = all[len(all)-1].N+1, "phone"
+		line, _ := json.Marshal(n)
+		f, err := os.OpenFile(b.path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Write(append(append([]byte{'\n'}, line...), '\n'))
+		f.Close()
+
+		again, err := openNotes(b.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[int64]bool{}
+		for _, x := range again.all {
+			if seen[x.N] || x.N > n.N {
+				t.Errorf("%s: %+v has a number that is taken", what, x)
+			}
+			seen[x.N] = true
+		}
+		rows = []string{}
+		for _, x := range again.since("", true, "").Notes {
+			rows = append(rows, strings.TrimSpace(x.Folder+" "+x.Text+x.Moved))
+			if (x.Moved != "") != x.Gone {
+				t.Errorf("%s: %+v", what, x)
+			}
+		}
+		if slices.Sort(rows); strings.Join(rows, ", ") != "other of the earlier one, shop store, shop/deep store/deep, store kind, store/deep one" {
+			t.Errorf("%s, back again: %q", what, rows)
+		}
+		if known := again.since("", true, "").N; known != n.N {
+			t.Errorf("%s: the newest is %d, not %d", what, known, n.N)
+		}
+		// An app that has the last number from the earlier one still hears of the move, once.
+		for went, want := range map[string]bool{"0": true, "2": false, "": false} {
+			if got := again.since(fmt.Sprint(n.N), true, went); got.New != want {
+				t.Errorf("%s: an app that has %q of them: %v", what, went, got.New)
+			}
+		}
 	}
 }
