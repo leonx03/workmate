@@ -77,20 +77,43 @@ func TestAlone(t *testing.T) {
 		})
 		return made.ID
 	}
-	// approves gives a yes to all that a session asks, until its turn is over. What an
-	// updater does on its phone goes to the window here.
+	// approves gives a yes to all that a session asks, until its turn is over, and tells all
+	// that it asked until then. What an updater does on its phone goes to the window here. The
+	// window has an answer before the server does, so an answered question can still look open:
+	// each gets one answer, and in the end the server has that one.
+	answered := map[[2]string]bool{}
 	approves := func(id string) (asked []string) {
 		t.Helper()
 		eventually(t, "the turn ends", func() bool {
-			evs := u.events(u.phone, id)
-			for _, q := range evs {
-				if q.Kind == wire.Ask && !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Answer && ev.ID == q.ID }) {
-					asked = append(asked, q.Text)
+			asked = nil
+			for _, q := range u.events(u.phone, id) {
+				if q.Kind != wire.Ask {
+					continue
+				}
+				asked = append(asked, q.Text)
+				if one := [2]string{id, q.ID}; !answered[one] {
+					answered[one] = true
 					u.replies("phone", id, q.ID, true)
 				}
 			}
 			return u.is(id).State == wire.Idle
 		})
+		has := map[string]int{}
+		eventually(t, "the server has each answer", func() bool {
+			evs := u.events(u.phone, id)
+			clear(has)
+			for _, ev := range evs {
+				if ev.Kind == wire.Answer && ev.OK {
+					has[ev.ID]++
+				}
+			}
+			return !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Ask && has[ev.ID] == 0 })
+		})
+		for q, n := range has {
+			if n != 1 {
+				t.Errorf("question %s has %d answers", q, n)
+			}
+		}
 		return asked
 	}
 
