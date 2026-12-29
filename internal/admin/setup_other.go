@@ -10,6 +10,7 @@ import (
 // Here says whether this system can have the helper.
 const Here = false
 
+func Folder() string                                                   { return "" }
 func Ready(app string, key ed25519.PublicKey) error                    { return ErrSystem }
 func Setup(helper, app string, key ed25519.PublicKey) error            { return ErrSystem }
 func Remove(helper string) error                                       { return ErrSystem }

@@ -39,6 +39,7 @@ func (*notAdmin) Ready(ed25519.PublicKey) error { return nil }
 func (*notAdmin) Setup(ed25519.PublicKey) error { return nil }
 func (*notAdmin) Remove() error                 { return nil }
 func (*notAdmin) Log(int) ([]admin.Line, error) { return nil, nil }
+func (*notAdmin) Folder() string                { return "" }
 func (n *notAdmin) Start(context.Context, ed25519.PrivateKey) (app.AdminHeld, error) {
 	done := make(chan struct{})
 	return notHeld{n, done, sync.OnceFunc(func() { close(done) })}, nil

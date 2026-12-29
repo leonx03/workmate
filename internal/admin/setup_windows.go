@@ -48,6 +48,16 @@ func place() (string, error) {
 	return filepath.Join(files, "Workmate Admin"), err
 }
 
+// Folder is that place, or nothing if Windows does not say it. The log in it can hold a
+// password that stood in a command.
+func Folder() string {
+	dir, err := place()
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
 func system(name string) (string, error) {
 	dir, err := windows.GetSystemDirectory()
 	return filepath.Join(dir, name), err

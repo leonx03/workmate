@@ -26,6 +26,7 @@ type madeAdmin struct {
 	set           bool
 	no, broken    error // of the prompt, and of the start
 	setups        int
+	folder        string // of the helper
 	starts, stops int
 	ran           []admin.Task
 	waits         bool // a command goes on until it is stopped
@@ -77,6 +78,7 @@ func (m *madeAdmin) Start(context.Context, ed25519.PrivateKey) (AdminHeld, error
 	return &madeHeld{madeAdmin: m, done: make(chan struct{})}, nil
 }
 func (m *madeAdmin) Log(int) ([]admin.Line, error) { return nil, nil }
+func (m *madeAdmin) Folder() string                { return m.folder }
 
 func (h *madeHeld) Done() <-chan struct{} { return h.done }
 func (h *madeHeld) Close() {
@@ -220,6 +222,27 @@ func TestAdminIsFirstSwitchedOnAtTheComputer(t *testing.T) {
 	m.away = true
 	if a.SetAdmin(turn("on", ""), "pc", true) == nil || a.AdminState() != nil || asAdmin(a, "direct", "echo x").OK {
 		t.Error("it is there without Windows")
+	}
+}
+
+// There can be a password in a command, so no agent reads the log of the helper, also not
+// after a yes. A place that is not there yet changes nothing.
+func TestTheLogOfAdminStaysClosed(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		a, home := newApp(t)
+		dir := folder(t, home, "work")
+		if err := a.LinkFolder(dir); err != nil {
+			t.Fatal(err)
+		}
+		a.opt.Admin = &madeAdmin{folder: folder(t, home, "programs", "Workmate Admin")}
+		atWork(a, dir, all)
+		for _, name := range []string{"log.jsonl", "log.jsonl.old", "setup.json"} {
+			path := filepath.Join(a.opt.Admin.Folder(), name)
+			if err := os.WriteFile(path, []byte("a password"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			staysClosed(t, a, name, path)
+		}
 	}
 }
 

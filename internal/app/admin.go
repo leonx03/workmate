@@ -40,6 +40,7 @@ type Admin interface {
 	Remove() error                     // the same
 	Start(ctx context.Context, key ed25519.PrivateKey) (AdminHeld, error)
 	Log(most int) ([]admin.Line, error)
+	Folder() string // of the helper, with that log in it, so it stays closed for agents
 }
 
 // AdminHeld is a helper that runs until it is let go.
@@ -100,6 +101,8 @@ func (realAdmin) Start(ctx context.Context, key ed25519.PrivateKey) (AdminHeld, 
 	}
 	return h, nil
 }
+
+func (realAdmin) Folder() string { return admin.Folder() }
 
 func (realAdmin) Log(most int) ([]admin.Line, error) { return admin.Log(most) }
 

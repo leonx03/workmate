@@ -770,7 +770,7 @@ A step that needs administrator rights shows a prompt of Windows, and all waits 
 - **A session in the sandbox can have it too.** Its command then runs outside the sandbox, on the computer. The page says that before it goes on.
 - **A command** gets 10 minutes, no window, and gives back the last 32 KB of what it said. Stopping the session, switching Admin off or the end of the time stops it, with all that it started itself. What it let Windows start, such as a service or a scheduled task, goes on.
 - **Linking a device or replacing Workmate** is for a person, so a command that names that is refused.
-- **What ran** stands in Settings: each command with its session, time and result, and who switched Admin on or off. Without a line in that log nothing runs.
+- **What ran** stands in Settings: each command with its session, time and result, and who switched Admin on or off. Without a line in that log nothing runs. A password can be in a command, so the log is one of the places that [stay closed](#reading) for every agent.
 
 **The helper** is a program of its own, `workmate-admin.exe`, so that neither the window nor the network part ever has these rights (`internal/admin`).
 
