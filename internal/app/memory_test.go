@@ -128,6 +128,9 @@ func answersAsAgent() {
 		}
 		packs := func() {
 			fmt.Println(`{"type":"system","subtype":"status","status":"compacting"}`)
+			if gone(file + ".ends") { // the summary is made, and it did not say so
+				os.Exit(3)
+			}
 			if gone(file + ".fails") {
 				fmt.Println(`{"type":"system","subtype":"status","compact_result":"failed","compact_error":"too long"}`)
 				return
@@ -142,6 +145,9 @@ func answersAsAgent() {
 			fmt.Println(`{"type":"result"}`)
 		case strings.HasSuffix(text, "(packs)"): // in the middle of its turn
 			packs()
+			fmt.Println(`{"type":"result"}`)
+		case strings.HasSuffix(text, "(fills)"): // says that the conversation is long
+			packed = true
 			fmt.Println(`{"type":"result"}`)
 		case strings.HasSuffix(text, "(ends)"):
 			fmt.Println(`{"type":"result"}`)
@@ -167,6 +173,14 @@ func answersAsAgent() {
 		case strings.Contains(text, "serve"): // it goes on after the turn
 			fmt.Println(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b","task_type":"local_bash","description":"serve"}]}`)
 			fmt.Println(`{"type":"result"}`)
+			go func() { // it begins a turn by itself then
+				for !gone(file + ".wakes") {
+					time.Sleep(10 * time.Millisecond)
+				}
+				fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
+				time.Sleep(200 * time.Millisecond)
+				fmt.Println(`{"type":"result"}`)
+			}()
 		case strings.Contains(text, "which model"):
 			fmt.Printf(`{"type":"assistant","message":{"content":[{"type":"text","text":"runs %s"}]}}`+"\n", model)
 			fmt.Println(`{"type":"result"}`)
@@ -216,6 +230,9 @@ func answersAsCodex(file string) {
 		}
 		packs := func() {
 			fmt.Println(`{"method":"item/started","params":{"threadId":"talk","item":{"type":"contextCompaction","id":"p"}}}`)
+			if gone(file + ".ends") {
+				os.Exit(3)
+			}
 			if !gone(file + ".fails") {
 				fmt.Println(`{"method":"item/completed","params":{"threadId":"talk","item":{"type":"contextCompaction","id":"p"}}}`)
 				ends("")
@@ -245,6 +262,9 @@ func answersAsCodex(file string) {
 			switch {
 			case strings.HasSuffix(text, "(packs)"):
 				packs()
+			case strings.HasSuffix(text, "(fills)"):
+				fmt.Println(`{"method":"thread/tokenUsage/updated","params":{"threadId":"talk","tokenUsage":{"last":{"totalTokens":2000},"modelContextWindow":200000}}}`)
+				ends("")
 			case strings.HasSuffix(text, "(waits)"):
 				waitsFor(file + ".goes")
 				ends("")
