@@ -778,6 +778,51 @@ func TestMeanwhile(t *testing.T) {
 	d.whole(t, d.hub.released()[1])
 }
 
+// Somebody else who may write puts a signature in the draft where the program does not
+// expect one: only what was read back and is the same is ever released.
+func TestASignatureNobodyCompared(t *testing.T) {
+	bad := []byte("workmate release 1 main x\n{}")
+	for what, x := range map[string]struct {
+		begins bool   // with a wrong signature in the draft
+		at     string // from this call on, before the next look at the draft
+		change func(*rel, *hub)
+	}{
+		"a second one when the first is removed": {true, "--method DELETE", func(r *rel, h *hub) { h.add(r, "release.signed", bad) }},
+		// As long as it was, so that only what is in it tells.
+		"another one than was sent": {false, "--method POST", func(r *rel, _ *hub) { r.file("release.signed").content[0]++ }},
+	} {
+		d := atDesk(t)
+		r := d.hub.releases[1]
+		if x.begins {
+			d.hub.add(r, "release.signed", bad)
+		}
+		seen, done := false, false
+		d.hub.meet = func(call string) {
+			if seen && !done {
+				done = true
+				x.change(r, d.hub)
+			}
+			seen = seen || strings.Contains(call, x.at)
+		}
+		if code := d.start(t); code != exitCannot || !done {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+		}
+		if strings.Contains(strings.Join(d.hub.calls, "\n"), "PATCH") || !r.Draft {
+			t.Errorf("%s: it was released", what)
+		}
+		if r.file("release.json") == nil {
+			t.Errorf("%s: the list of the night is gone", what)
+		}
+		// The next start puts it right.
+		d.hub.meet, d.words = nil, [][]byte{mainWord}
+		if code := d.start(t); code != exitDone || len(d.hub.released()) != 2 {
+			t.Errorf("%s: then %d: %s", what, code, d.said)
+			continue
+		}
+		d.whole(t, d.hub.released()[1])
+	}
+}
+
 // The highest name counts, and of one name the one that was signed: a nightly run leaves
 // that one, and makes another beside it.
 func TestWhichDraft(t *testing.T) {

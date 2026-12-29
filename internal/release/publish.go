@@ -719,6 +719,9 @@ func (o *Owner) publish(ctx context.Context, was *draft, l *List, signed []byte)
 			if d, err = o.look(ctx, was.ID); err != nil {
 				return err
 			}
+			if d.asset(signedFile) != nil { // somebody else's, that nobody compared
+				return errors.New("the signature in the draft changed; start again")
+			}
 		}
 	}
 	if d.asset(signedFile) == nil {
