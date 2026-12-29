@@ -217,6 +217,33 @@ func TestLookingBackKeepsOlderQuestionsPrivate(t *testing.T) {
 	with(t, "for a person", w.Body.String(), "SECRET too", "PLUM.txt")
 }
 
+// A turn that goes on and a report have steps in their text. An outside model hears those as it
+// hears a question, whatever words they were kept in, and a model of your own hears them whole.
+func TestLookingBackKeepsStepsInAMessagePrivate(t *testing.T) {
+	const steps = "\n- Sessions: Send a message to the session \"SECRET\", in /w\n- Private file: SECRET.txt (in its session s9)\n- Private file: a file from a session on a local model, private-f1\n- Bash: make a"
+	p := newMover(t)
+	kid := p.session(wire.Session{Title: "the shop", Account: "c", Parent: p.id}, "x")
+	p.turn(p.send(at("c", "big", "- Private file: my own words")), "t0")
+	p.add(wire.Event{Kind: wire.Done},
+		wire.Event{Kind: wire.User, Cut: wire.CutUpdate, By: "Workmate", Text: "Go on." + steps, Account: "c", Model: "big"}, wire.Event{Kind: wire.Done},
+		wire.Event{Kind: wire.User, From: kid, About: 2, By: "Workmate", Text: "It ended." + steps, Account: "c", Model: "big"})
+	p.got()
+	heard := []string{"- Sessions: a message to another session, and which one is not told\n", "- Private file: a file from a session on a local model (in its session s9)\n", "- Private file: a file from a session on a local model, private-f1\n", "- Bash: make a"}
+	got := p.back(wire.SupervisorAsk{From: 1})
+	lacks(t, "looking back", got, "SECRET")
+	with(t, "looking back", got, append(heard, "Go on.", "It ended.", "- Private file: my own words")...)
+	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
+		t.Errorf("it can be searched for:\n%s", got)
+	}
+	p.add(wire.Event{Kind: wire.Agent, ID: "t1", Account: "x"}, wire.Event{Kind: wire.Done})
+	c := p.send(at("d", "big", "go on"))
+	lacks(t, "a new conversation", c.History, "SECRET")
+	with(t, "a new conversation", c.History, append(heard, "It ended.")...)
+	home := at("o", "big", "now at home")
+	home.Own = true
+	with(t, "a model of your own", p.send(home).History, `session "SECRET"`, "SECRET.txt")
+}
+
 // A session on a local model was called private once. A yes in the words of now takes back a
 // refusal in those of then, as it did.
 func TestAYesCountsForAQuestionInOlderWords(t *testing.T) {
