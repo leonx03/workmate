@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Nu sturen: een bericht terwijl de agent werkt</title>
+<style>
+:root{color-scheme:light dark;background:var(--bg);
+--bg:light-dark(#fbfcfa,#0b2227);--side:light-dark(#edf3f1,#0f2b31);--up:light-dark(#dfe9e6,#173a42);--line:light-dark(#bfd0cd,#28525b);
+--ink:light-dark(#0b2227,#e8f2ef);--dim:light-dark(#486467,#9dbbb9);--hot:#ff6a4d;--hott:light-dark(#b5310f,#ff927a);--on:#0b2227;--z:#7fd6cb;--fix:light-dark(#5d7f82,#5f8a8c);--out:light-dark(#2f9c90,#3f9c93);--hoto:light-dark(#d9492c,#d9583e);
+--edge:16px;--w:44rem;--in:1.1rem}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 "Cascadia Mono",Consolas,"Ubuntu Mono","Roboto Mono",monospace;font-variant-ligatures:none;overflow:hidden;
+display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,h3,h4,p,ul,ol,pre,blockquote{margin:0}h1{font-size:22px;line-height:1.2}h2{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+.dim{color:var(--dim)}.sm{font-size:13px}.bad{color:var(--hott)}.use{display:grid;grid-template-columns:minmax(9ch,max-content) 11ch 4ch 1fr;font-size:13px;white-space:nowrap}.use :nth-child(3){text-align:right}.use :nth-child(4){padding-left:1ch}
+.b{min-height:44px;padding:0 14px;border:1.5px solid var(--line);display:inline-flex;align-items:center;font-weight:600}
+a.b{color:inherit;text-decoration:none}.b:hover{border-color:var(--ink)}.b.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}.b:disabled{opacity:.45;cursor:not-allowed}
+.i{width:44px;height:44px;display:grid;place-items:center;flex:none;font-size:18px}.i:hover{background:var(--up)}
+#updwho .row{min-height:44px}#updwho .row:not(:first-child){border-top:1px solid var(--line)}#updwho .row small{white-space:normal;overflow-wrap:anywhere}.waited{padding:0 var(--edge) 10px calc(var(--edge) + var(--in));max-width:calc(var(--w) + 2*var(--edge));overflow-wrap:anywhere}.waited>:first-child{display:flex;gap:1.2ch}.waited time{color:var(--dim)}.waited .most{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#body{flex:1;display:flex;min-height:0}
+#side{width:264px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+#list,#in,#crew{flex:1;overflow-y:auto}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:baseline;align-content:center;width:100%;padding:8px var(--edge);min-height:56px;line-height:1.4}
+.row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.gone b{color:var(--dim)}.awaynote{flex:none;margin:12px var(--edge) 8px;padding:10px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}
+.row small{font-size:13px;color:var(--dim);grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .hott{color:var(--hott)}.row:hover{background:var(--up)}.row[aria-current=true]{background:var(--z);color:var(--on)}.row[aria-current=true] *{color:inherit}
+.foot{padding:10px 14px;display:flex;gap:8px;border-top:1px solid var(--line)}.foot .b{flex:1;justify-content:center}
+#side .foot{padding:10px 12px}#side .foot .b{padding:0 4px;font-size:13px}#side .foot i{font-style:normal}#side:not(.thin) .foot i{display:none}#side:not(.thin) .foot:has(#up:not([hidden])){flex-wrap:wrap}#side:not(.thin) #up{flex:1 0 100%}
+.st{white-space:nowrap;font-size:13px;color:var(--dim)}.st::before{display:inline-block;width:1ch;margin-right:1ch;content:"·"}
+.st.asking{background:var(--hot);color:var(--on)!important;padding:0 6px;font-weight:650}.st.asking::before{content:"!"}
+.st.failed{color:var(--hott)}.st.failed::before{content:"✕"}.st.off::before{content:"○"}.st.idle::before{content:"✓"}
+.st.running{color:var(--ink);font-weight:650}.st.running::before{content:"⠋";animation:sp .9s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}16%{content:"⠙"}33%{content:"⠸"}50%{content:"⠴"}66%{content:"⠦"}83%{content:"⠇"}}
+@media(prefers-reduced-motion:reduce){.st.running::before,.spin::before,.now::before{animation:none!important}.mt i{transition:none}}
+.st.mine{color:var(--hott)}.st.mine::before{content:"±"}
+.now{display:flex;align-items:center;gap:1.2ch;min-height:44px;margin:8px var(--edge);padding:0 12px;flex:none;font-size:14px;white-space:nowrap;border:1.5px solid var(--line);color:var(--dim)}.now b{flex:none;color:var(--ink)}.now::before{width:1ch;flex:none;content:"✓";color:var(--ink)}
+.how{flex:1 0 100%}.other{margin-top:12px}.starts{display:flex;margin:0 var(--edge) 8px;flex:none}.starts .b{flex:1;justify-content:center}.now span{overflow:hidden;text-overflow:ellipsis}.now time{flex:none}.now time:last-child{margin-left:auto;padding-left:1.2ch}.now .dur:empty{display:none}
+.now.busy{background:var(--z);border-color:var(--z);color:var(--on)}.now.busy b,.now.busy::before{color:inherit}.now.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.now.asks{background:var(--hot);border-color:var(--hot);color:var(--on)}.now.asks b,.now.asks::before{color:inherit}.now.asks::before{content:"!";font-weight:700}
+.now.wrong{border-color:var(--hott)}.now.wrong b,.now.wrong::before{color:var(--hott)}.now.wrong::before{content:"✕"}.now.waits::before{content:"○"}
+.head,.foot{padding-inline:var(--edge)}.head{display:flex;align-items:center;gap:10px;padding-block:6px;min-height:57px;flex:none;border-bottom:1px solid var(--line)}
+.head .i{margin:0 -14px}.head .i+.i{margin-left:-10px}
+.head h2{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:flex;flex:none;min-height:34px;background:var(--side);font-size:13px;font-weight:650;overflow:hidden}
+.seg span{line-height:34px;padding:0 24px;overflow:hidden;text-overflow:ellipsis;margin-right:-13px;clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%,13px 50%);white-space:nowrap}
+.seg span:nth-child(1){clip-path:polygon(0 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,0 100%);background:var(--ink);color:var(--bg);padding-left:var(--edge);flex:none}
+.seg span:nth-child(1).off{background:var(--hot);color:var(--on)}
+.seg span:nth-child(2){background:var(--z);color:var(--on);flex:none;max-width:45%}.seg span:nth-child(3){background:var(--up);flex:0 1 auto}
+#log{flex:1;overflow-y:auto;padding:16px var(--edge) 8px;overscroll-behavior:contain;overflow-anchor:none}
+@media(pointer:fine){#log{scrollbar-gutter:stable;padding-right:calc(var(--edge) - 10px)}#log::-webkit-scrollbar{width:10px}#log::-webkit-scrollbar-thumb{background:var(--line)}#log::-webkit-scrollbar-thumb:hover{background:var(--dim)}}
+#log>*{margin:0 0 14px;overflow-wrap:anywhere}
+.u{display:flex;font-weight:650;white-space:pre-wrap;background:var(--up);padding:9px 12px 9px 0}#log>*+.u{margin-top:26px}.u::before{content:"❯";color:var(--on);background:var(--z);width:22px;height:22px;line-height:22px;text-align:center;flex:none;margin:0 11px 0 0}
+.a>*+*,.a li>*+*,.a blockquote>*+*{margin-top:12px}.a>*+h3,.a>*+h4{margin-top:22px}.a p{white-space:pre-wrap}.a h3,.a h4{font-size:15px;line-height:1.4}.a h3{font-size:18px}
+.a ul,.a ol{padding-left:var(--in)}.a li+li,.a li>ul,.a li>ol{margin-top:4px}.a ::marker{color:var(--dim)}.a blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--dim)}.a hr{width:100%;border:0;border-top:1px solid var(--line);margin:18px 0}
+.a code{white-space:normal;background:var(--up);padding:0 4px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+#log>.ln+.ln,#log>.late{margin-top:-14px}.r.spin::before{width:1ch}
+.ln>button{display:grid;grid-template-columns:22px minmax(11ch,auto) minmax(0,1fr) auto;gap:0 11px;width:100%;min-height:36px;align-items:center;color:var(--dim);font-size:14px}
+.ln>button:hover{background:var(--side)}.ln .o{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln>button>:nth-child(2){max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(pointer:coarse){.ln>button,.end{min-height:44px}}.ln .g{text-align:center}.ln .g::before{content:"▸"}.ln button[aria-expanded=true] .g::before{content:"▾"}
+.given .o{white-space:normal;overflow-wrap:anywhere;padding:6px 0}
+.left{border:1.5px solid var(--hott)}#log>.ln+.left,#log>.left+.ln{margin-top:-6px}.ln.left>button{grid-template-columns:22px auto minmax(0,1fr) auto}.left>button>:nth-child(2){color:var(--hott);font-weight:650}.left small{display:block;font-size:13px;color:var(--dim)}
+.bx{margin:2px 0 8px 33px;padding:8px 12px;border-left:3px solid var(--line);font-size:13px;white-space:pre-wrap;color:var(--dim);max-height:50vh;overflow-y:auto}
+.end{width:100%;font-size:13px;color:var(--dim);display:flex;align-items:center;gap:1.5ch}.end::after{content:"";flex:1;border-top:1px solid var(--line)}
+.spin::before{display:inline-block;width:2ch;content:"⠋";animation:sp .9s steps(1) infinite}
+.wait{border:1.5px solid var(--line);padding:12px 14px}.wait p{margin:6px 0 0}.wait>[role=alert]{scroll-margin-bottom:22px}.wait .ops .b{max-width:100%;padding-block:6px;overflow-wrap:anywhere}#log>.raw{display:none}
+.fell p{margin:0;font-size:13px;color:var(--dim)}.fell [role=alert]{margin-top:8px;color:var(--hott)}
+.ask{background:var(--hot);color:var(--on);padding:12px 14px}
+.ask .because{margin:6px 0 0;overflow-wrap:anywhere}
+.ask pre{background:var(--on);color:#e8f2ef;padding:8px 10px;margin:8px 0;font:inherit;font-size:13px;white-space:pre-wrap;max-height:45vh;overflow-y:auto}
+.later{border-top:1.5px solid var(--on);margin-top:14px;padding-top:10px}.later p{margin:0 0 6px}.later ul{margin:0 0 6px;padding-left:20px;overflow-wrap:anywhere}.later .sm{margin-top:8px}.later .b{overflow-wrap:anywhere}.hours{display:inline-flex;align-items:center;gap:8px}.ask .hours input{width:5em;height:44px;margin:0;padding:0 10px;background:none;color:inherit;border:1.5px solid var(--on)}.mode p{margin:8px 0 12px}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.ops[hidden]{display:none}.halt{overflow-wrap:anywhere}.halt b{font-weight:inherit}.halt p{margin:4px 0 0}.ask .b{border-color:var(--on)}.ask .b.main{background:var(--on);color:#fff}
+.cmp{display:flex;flex-wrap:wrap;align-items:flex-end;margin:0 var(--edge) 14px;border:1.5px solid var(--line);flex:none}
+.cmp:focus-within{border-color:var(--ink)}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 var(--edge) 6px;font-size:13px;flex:none}.pick{display:flex}.mdl{min-width:0;font-weight:400;white-space:pre}.mdl span{overflow:hidden;text-overflow:ellipsis}
+.admin{flex:none;margin-left:auto}.admin[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.adm{color:var(--hott);font-weight:650}.who.one{flex-wrap:nowrap}.who.one .fill{flex:0 1 250px}
+@media(max-width:700px){.who.one{gap:6px}.who.one .wide{display:none}.who.one .b{padding:0 8px;font-size:13px}.who.one .fill{flex:1 1 68px;padding:4px 8px;gap:6px;font-size:13px}.who.one .fill .mt{flex:1 1 14px}.who.one>.dim{flex:none;font-size:12px}}
+.who>span:empty{display:none}.fits{margin:0 var(--edge) 8px;flex:none}.fill{flex:1 1 165px;min-height:44px;border:1.5px solid var(--line);padding:4px 10px;display:flex;align-items:center;gap:1.2ch;white-space:nowrap;font-size:14px}.fill:hover,.fill[aria-expanded=true]{border-color:var(--ink)}.fill .mt{flex:1 1 40px}
+.mt{position:relative;display:flex;height:14px;background:var(--up)}.mt i{height:100%;transition:width .5s}.mt u{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:var(--ink)}
+.c0{background:var(--fix)}.c1{background:var(--z)}.c2{background:var(--out)}.near .c1{background:var(--hot)}.near .c2{background:var(--hoto)}
+textarea,input,select{border:0;background:var(--bg);padding:10px 14px;outline:0;resize:none;font-size:16px;line-height:1.4;width:100%}
+.cmp textarea{height:44px;flex:1;outline:0}.cmp button{min-height:44px;padding:0 14px;font-weight:700;background:var(--up)}.cmp button:hover{background:var(--ink);color:var(--bg)}.cmp button:disabled{opacity:.45;cursor:not-allowed}
+.att,.fl{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}.att p{flex:1 0 100%}.cmp .att{flex:1 0 100%;padding:8px;max-height:35vh;overflow-y:auto}
+.chips{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;flex:1 0 100%}.chips:empty{display:none}.att .no{display:flex;align-items:center;gap:8px;flex:1 0 100%}.no span{flex:1;overflow-wrap:anywhere}.no button{flex:none}.no button:not(:hover){color:var(--ink)}
+.chip{display:flex;align-items:center;gap:10px;max-width:100%;min-height:44px;font-size:13px;background:var(--side)}.chip>:first-child:not(img){padding-left:12px}.chip img{width:44px;height:44px;object-fit:cover;flex:none}
+.chip b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip .dim{white-space:nowrap;flex:none}.att[inert]{opacity:.6}
+.u>div{min-width:0}.fl{white-space:normal}.fl:not(:first-child){margin-top:8px}.fl a{color:inherit;max-width:100%}.fl a.chip{padding-right:12px;text-decoration:none}.fl .chip b{text-decoration:underline;text-underline-offset:3px}.fl a.chip:hover{background:var(--up)}.fl a>img{display:block;height:160px;max-width:100%;object-fit:contain;object-position:left}
+#tray{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--hott);border-bottom:0;max-height:min(56vh,460px);overflow-y:auto;overscroll-behavior:contain}#tray .w{padding:10px 14px 14px}#tray .w+.w{border-top:1px solid var(--line)}#tray:not([hidden])+.now{margin-top:0}
+button.now{width:auto;text-align:start}.now>i{margin-left:auto;padding-left:1.2ch;font-style:normal;font-weight:650;flex:none}#heard{position:fixed;clip-path:inset(50%);pointer-events:none}
+@media(pointer:coarse),(max-width:700px){.tl{min-height:44px}.tl+.asked{margin-top:0}.asked .ops .b{flex:1 1 0}}
+@media(min-width:701px){#head dl{display:flex;flex-wrap:wrap;gap:2px 1ch}#head dd{margin-right:2ch}#head dl:not(.bare)>:nth-child(-n+2){display:none}}@media(max-width:700px){.now{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;padding-block:6px;text-align:left}.now::before,.now b,.now time:last-child{grid-row:1}.now b{overflow:hidden;text-overflow:ellipsis}.now span{grid-area:2/2}.now span:has(+:empty){grid-column:2/-1}.now .dur{grid-area:2/3;text-align:right}.now>i{grid-area:1/3/3;align-self:center}
+.run>button{grid-template-columns:22px max-content minmax(0,1fr) auto}}
+@media(min-width:701px){.back{display:none}}
+@media(max-width:700px){#side,#sub,#threads{width:auto;flex:1;border:0}body:not(.open) main,body.open #side,body:not(.sub) #sub,body.sub #side,body.crew main,body:not(.crew) #threads,#side>.head,.head .fold{display:none}#threads>.head{padding:6px var(--edge);gap:10px}#side .foot{padding:10px var(--edge)}#side .foot .b{font-size:15px}.cap{min-height:44px}}
+@media(max-width:700px){main{container:page/size;overflow-y:auto}
+#head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
+body:not(.desk) #head:has(>.uses){min-height:118px}body:not(.desk) #head>.uses{position:sticky;bottom:0}
+main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.turnon){min-height:44px;overflow-y:auto}main:has(>div>.turnon) #log{flex-shrink:50}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>:is(#fill,.turnon){max-height:none}
+#head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
+.who:not(.one):has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who:not(.one)>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
+.cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
+@container page (max-width:350px){.who>.fill .mt{display:none}}
+@container page (max-height:700px){.who>.fill~span{display:none}}
+@container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur,#head:has(>.uses)~.now:not(.asks){display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
+@container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
+/* ==== New: messages that wait ==== */
+.wm{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--line);background:var(--bg);display:flex;flex-direction:column}
+.wm+.now{margin-top:8px}
+.wt{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;align-items:center;padding:6px 6px 6px 12px;flex:none;background:var(--side)}
+.wt::before{content:"○";font-weight:700}.wt.bad::before{content:"✕";color:var(--hott)}.wt.busy::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.wt button.t{display:flex;align-items:center;gap:1ch;min-height:44px;font-weight:650;text-align:left}.wt button.t::after{content:"▾";color:var(--dim)}.wt button.t[aria-expanded=false]::after{content:"▸"}
+.wt .why{grid-column:2/-1;font-size:13px;color:var(--dim);line-height:1.4;padding:0 6px 6px 0;overflow-wrap:anywhere}
+.wl{overflow-y:auto;overscroll-behavior:contain;max-height:min(34vh,230px)}
+.wr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 6px;align-items:start;padding:4px 6px 4px 12px;border-top:1px solid var(--line)}
+.wr p{padding:10px 0;overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45}
+.wr .has{display:flex;gap:10px;align-items:center;min-width:0}.wr .has img{width:44px;height:44px;object-fit:cover;flex:none}
+.wr .two{display:flex;gap:6px}.wr .i{font-size:16px}.wr small{grid-column:1/-1;font-size:13px;color:var(--dim);padding-bottom:8px}.wr small.bad{color:var(--hott)}
+/* The second way: at the end of the conversation */
+.u.w{background:none;border:1.5px dashed var(--line);font-weight:400}#log>.u.w{margin-bottom:0}#log>.u.w+.u.w{margin-top:8px}.u.w::before{content:"○";background:none;color:var(--ink);margin-left:8px;width:16px}.u.w>div{flex:1}.u.w .ops{margin-top:8px}.u.w .b{font-weight:600}
+#log>.wfoot{border:1.5px dashed var(--line);border-top:0;padding:10px 12px;font-size:13px;color:var(--dim)}.wfoot b{color:var(--ink)}
+.u img{display:block;height:120px;margin-top:8px}
+#log>.say{font-size:13px;color:var(--dim)}
+.tell{margin:0 var(--edge) 8px;padding:8px 12px;border-left:3px solid var(--line);background:var(--up);font-size:13px;flex:none}
+.cmp{margin-bottom:46px}
+@media(max-width:700px){.wm{flex-shrink:0}.wl{max-height:min(20vh,170px)}}
+@container page (max-height:560px){.wl{max-height:98px}.wt .why{display:none}}
+@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wm+.now{margin-top:4px}.wl{max-height:54px}.wm:not(.wide) .wl{display:none}.cmp{margin-bottom:40px}}
+@container page (max-height:380px){.wm{margin-bottom:4px}}
+/* ==== The controls of the prototype itself ==== */
+[data-prototype-button]{position:fixed;right:16px;bottom:6px;height:32px;padding:0 12px;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;z-index:9}
+#panel{position:fixed;right:16px;bottom:44px;width:min(400px,calc(100vw - 32px));max-height:calc(100dvh - 60px);overflow-y:auto;background:var(--bg);border:1.5px solid var(--ink);padding:14px;z-index:9;font-size:14px}
+#panel h3{font-size:14px;margin:14px 0 6px}#panel h3:first-child{margin-top:0}#panel .c{display:grid;gap:6px}#panel .c button{min-height:40px;padding:4px 10px;border:1.5px solid var(--line);line-height:1.35}#panel .c button[aria-pressed=true]{background:var(--z);border-color:var(--z);color:var(--on)}
+#panel ul{padding-left:18px;font-size:13px}#panel li+li{margin-top:4px}
+</style>
+</head>
+<body class="open">
+<div id="body">
+<nav id="side" aria-label="Mappen"><div class="head"><h2>Mappen</h2></div>
+<div id="list">
+<button class="row" tabindex="-1"><b>webshop</b><span class="st">3</span><small>Bakkerij De Korenaar</small></button>
+<button class="row" aria-current="true" tabindex="-1"><b>Bestelpagina voor Pasen</b><span class="st" id="s1"></span><small id="s2"></small></button>
+<button class="row" tabindex="-1"><b>Prijslijst bijwerken</b><span class="st idle">klaar</span><small>De prijslijst is klaar.</small></button>
+</div></nav>
+<main id="main">
+<div id="head"><div class="head"><button class="i back" aria-label="Terug naar de lijst">←</button><h2>Bestelpagina voor Pasen</h2><span class="st" id="s0"></span><button class="i" id="stop" aria-label="Stop" title="Stop">■</button></div>
+<div class="seg"><span id="pc">● desktop</span><span>webshop</span><span id="mdl"></span></div></div>
+<div id="log" tabindex="0"></div>
+<div id="tell" class="tell" role="status" hidden></div>
+<section id="wait" class="wm" aria-label="Berichten die wachten" hidden></section>
+<div id="now" class="now"></div>
+<div class="who"><button class="b mdl"><span id="mdl2"></span></button></div>
+<form class="cmp" id="cmp"><button type="button" id="plus" aria-label="Voeg een foto toe" title="Voeg een foto toe">+</button><textarea rows="1" id="box" placeholder="Bericht" aria-label="Bericht"></textarea><button>Verstuur</button></form>
+</main></div>
+<button data-prototype-button aria-expanded="false" aria-controls="panel">Voorbeeld</button>
+<aside id="panel" hidden aria-label="Bediening van het voorbeeld"></aside>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const el=(tag,cls,text,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;e.append(...kids);return e};
+const button=(text,cls,act,name)=>{const b=el('button',cls,text);b.type='button';b.onclick=act;if(name){b.title=name;b.setAttribute('aria-label',name)}return b};
+const CAKE='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#f3e3c8"/><rect x="30" y="58" width="100" height="38" fill="#b5713a"/><path d="M30 58q12 16 25 0t25 0 25 0 25 0v-10H30z" fill="#fff6ec"/><circle cx="55" cy="40" r="8" fill="#d9492c"/><circle cx="80" cy="36" r="8" fill="#d9492c"/><circle cx="105" cy="40" r="8" fill="#d9492c"/></svg>');
+
+// The moments. `can` false: no Send now. `own` false: the agent has it already, so no change or remove.
+const SCENES={
+ een:{name:'Eén bericht wacht, commando draait',msgs:['Ophalen kan op zaterdag maar tot 14 uur.']},
+ meer:{name:'Drie berichten wachten',msgs:['Ophalen kan op zaterdag maar tot 14 uur.','Zet het telefoonnummer van de winkel onderaan.','En nog iets over de bevestiging: noem daarin de naam van de klant, het brood, het aantal en de dag. Zet er ook bij dat afbellen kan tot de avond ervoor, en dat we bij drukte bellen als iets niet lukt.']},
+ foto:{name:'Een bericht met een foto',msgs:[{text:'Zo ziet de paastaart eruit. Zet deze foto bovenaan.',img:1}]},
+ schrijft:{name:'De agent schrijft net zijn antwoord',msgs:['Maak het antwoord korter, alleen de punten.'],write:1},
+ vraag:{name:'Er staat een vraag open',msgs:['Stuur nog geen proefmail, het adres klopt niet.'],ask:1},
+ codex:{name:'Codex heeft het bericht al (lange stap)',msgs:['Ophalen kan op zaterdag maar tot 14 uur.'],agent:'Codex',model:'GPT-6 Sol · high',own:false},
+ model:{name:'Kan niet: je koos een ander model',msgs:['Laat Sonnet de teksten nakijken.'],can:false,turn:1,why:'Dit bericht is voor een ander model. Het begint als deze beurt klaar is. Eerder kan alleen met Stop.'},
+ oud:{name:'Kan niet: Workmate is daar ouder',msgs:['Ophalen kan op zaterdag maar tot 14 uur.'],can:false,own:false,turn:1,why:'Nu sturen kan hier niet: Workmate op desktop is ouder. Het bericht gaat mee als deze beurt klaar is.'},
+ lijn:{name:'Dit apparaat heeft geen verbinding',msgs:['Ophalen kan op zaterdag maar tot 14 uur.'],line:'here'},
+ pc:{name:'De computer is niet bereikbaar',msgs:['Ophalen kan op zaterdag maar tot 14 uur.'],line:'pc'},
+ telaat:{name:'Weghalen komt net te laat',msgs:['Ophalen kan op zaterdag maar tot 14 uur.'],late:1},
+};
+const S={v:'a',scene:'een',cut:'door',open:true}; let timers=[],step=null,talk=null,n=0;
+const later=(f,ms)=>timers.push(setTimeout(f,ms));
+const sc=()=>SCENES[S.scene]; const agent=()=>sc().agent||'Claude';
+const log=$('log'); let end=true;
+log.onscroll=()=>{end=log.scrollHeight-log.scrollTop-log.clientHeight<80};
+const down=()=>{if(end)log.scrollTop=log.scrollHeight}; new ResizeObserver(down).observe(log);
+const put=e=>{log.insertBefore(e,log.querySelector('.w,.wfoot'));down();return e};
+
+const mine=m=>{const d=el('div','',null,el('div','',m.text));if(m.img){const i=el('img');i.src=CAKE;i.alt='paastaart.jpg';d.append(i)}return el('div','u',null,d)};
+function line(tool,what,how,spin){const r=el('span','r sm'+(spin?' spin':''),how);const b=button('','',()=>{x.hidden=!x.hidden;b.setAttribute('aria-expanded',String(!x.hidden))});b.setAttribute('aria-expanded','false');b.append(el('span','g'),el('span','',tool),el('span','o',what),r);
+ const x=el('div','bx',tool==='Bash'?'npm test -- --run bestellen':what);x.hidden=true;const e=el('div','ln late',null,b,x);e.r=r;e.x=x;return e}
+const says=t=>el('div','a',null,...t.split('\n').map(x=>el('p','',x)));
+function write(text,then){const e=says('');const p=e.firstChild;put(e);talk=e;const w=text.split(' ');let i=0;const go=()=>{p.textContent=w.slice(0,++i).join(' ');down();if(i<w.length)later(go,55);else{talk=null;then&&then()}};go()}
+
+function setNow(kind,word,what,time){const e=$('now');e.className='now '+kind;e.replaceChildren(el('b','',word),el('span','',what||''),el('time','dur',time||''),el('time','',S.at==='rest'?'':'6m'));
+ const k=kind==='busy'?'running':kind==='asks'?'asking':'idle',w={running:'werkt',asking:'vraagt je',idle:'klaar'}[k];for(const i of['s0','s1']){$(i).className='st '+k;$(i).textContent=w}$('s2').textContent=what||word;$('stop').hidden=S.at==='rest'}
+function tell(t){$('tell').textContent=t;$('tell').hidden=!t;if(t)later(()=>{if($('tell').textContent===t)$('tell').hidden=true},7000)}
+
+function reason(){const c=sc(),many=S.msgs.length>1;
+ if(S.sending)return'Even geduld, '+agent()+' laat de stap los.';
+ if(S.line==='here')return'Geen verbinding. '+(many?'Ze staan':'Het staat')+' alleen op dit apparaat en '+(many?'worden':'wordt')+' verstuurd zodra er weer verbinding is.';
+ if(S.line==='pc')return S.pressed?'Nu sturen is nog niet aangekomen: desktop antwoordt niet. Workmate blijft het proberen.':'desktop is niet bereikbaar. '+(many?'Ze gaan':'Het gaat')+' mee zodra die terug is.';
+ if(c.why)return c.why;
+ if(S.at==='ask')return agent()+' leest dit na je antwoord op de vraag. Nu sturen trekt die vraag in.';
+ if(S.at==='write')return agent()+' leest '+(many?'ze':'dit')+' zodra het antwoord klaar is.';
+ if(c.own===false)return'Codex heeft dit al klaarliggen en leest het na deze stap. Wijzigen kan niet meer.';
+ return agent()+' leest '+(many?'ze':'dit')+' zodra deze stap klaar is.'}
+const can=()=>sc().can!==false&&S.line!=='here'&&!S.sending&&!S.pressed;
+const count=()=>S.msgs.length===1?'Nog niet verstuurd':S.msgs.length+' nog niet verstuurd';
+const theirs=()=>sc().own===false||S.sending;
+
+function draw(){const w=$('wait');log.querySelectorAll('.w,.wfoot').forEach(e=>e.remove());w.hidden=S.v!=='a'||!S.msgs.length;w.replaceChildren();if(!S.msgs.length)return;
+ const nowb=()=>can()&&button('Nu sturen','b main',sendNow);
+ if(S.v==='a'){
+  const t=button(count(),'t',()=>{const l=w.querySelector('.wl');S.open=S.wide=!(l&&l.offsetParent);draw()});
+  const top=el('div','wt'+(S.line?' bad':'')+(S.sending?' busy':''),null,t);const b=nowb();top.append(b||el('span'));top.append(el('div','why',reason()));w.append(top);
+  if(S.open){const l=el('div','wl');for(const m of S.msgs){const p=el('p','',m.text);const r=el('div','wr');if(m.img){const i=el('img');i.src=CAKE;i.alt='paastaart.jpg';r.append(el('div','has',null,i,p))}else r.append(p);
+    r.append(theirs()?el('span'):el('div','two',null,button('✎','i',()=>change(m),'Wijzig dit bericht'),button('✕','i',()=>remove(m),'Haal dit bericht weg')));l.append(r)}w.append(l)}
+  w.classList.toggle('wide',!!S.wide);const l=w.querySelector('.wl');t.setAttribute('aria-expanded',String(!!(l&&l.offsetParent)));
+ }else{
+  for(const m of S.msgs){const e=mine(m);e.classList.add('w');if(!theirs())e.firstChild.append(el('div','ops',null,button('Wijzig','b',()=>change(m)),button('Haal weg','b',()=>remove(m))));log.append(e)}
+  const f=el('div','wfoot',null,el('b','',count()+'. '),reason());const b=nowb();if(b)f.append(el('div','ops',null,b));log.append(f)}
+ down()}
+
+function remove(m){if(sc().late){tell('Te laat: Claude las dit bericht net. Het staat nu in het gesprek.');return stepDone()}S.msgs=S.msgs.filter(x=>x!==m);draw()}
+function change(m){if(sc().late){tell('Te laat: Claude las dit bericht net. Het staat nu in het gesprek.');return stepDone()}S.msgs=S.msgs.filter(x=>x!==m);const b=$('box');b.value=m.text+(b.value.trim()?'\n'+b.value:'');S.img=m.img;b.focus();grow();draw();tell(S.at==='rest'?'Pas het aan en verstuur het opnieuw.':'Dit bericht wacht niet meer. Pas het aan en verstuur het opnieuw.')}
+const taken=()=>{for(const m of S.msgs)put(mine(m));S.msgs=[];S.sending=S.pressed=false;draw()};
+
+function run(){S.at='step';step=put(line('Bash','Alle tests van de webshop draaien','',true));setNow('busy','Werkt','Bash: Alle tests van de webshop draaien','1m 48s')}
+function rest(){S.at='rest';put(el('div','end','Klaar na 6m 12s'));setNow('','Klaar',S.bg?'1 commando loopt nog door':'');if(S.msgs.length&&!S.line){const f=S.msgs.shift();put(mine(f));draw();begin()}}
+function begin(){S.at='write';setNow('busy','Werkt','Denkt na');write('Ik kijk ernaar en draai daarna de tests.',run)}
+function stepDone(){if(S.at!=='step'||S.line)return;step.r.className='r sm';step.r.textContent='klaar';if(sc().turn||!S.msgs.length){S.at='write';return write('De tests zijn klaar: alles werkt.',rest)}
+ const many=S.msgs.length>1;taken();S.at='write';setNow('busy','Werkt','Denkt na');later(()=>write('De tests zijn klaar. Ik heb je '+(many?'berichten':'bericht')+' gelezen en pas het meteen aan.',rest),700)}
+function sendNow(){if(S.line==='pc'){S.pressed=true;return draw()}S.sending=true;draw();timers.forEach(clearTimeout);timers=[];
+ later(()=>{const was=S.at,many=S.msgs.length>1;let text;
+  if(was==='ask'){log.querySelector('.ask').replaceWith(el('div','say','Vraag ingetrokken: je stuurde een bericht. Er is geen mail gestuurd.'));text='Goed, ik stuur geen proefmail. Welk adres moet het zijn?'}
+  else if(was==='write'){put(el('div','say','Antwoord afgebroken: je stuurde een bericht.'));text='Korter dan: pagina klaar, ophaaldag werkt, bevestiging klaar.'}
+  else if(S.cut==='door'){S.bg=true;const s=step;s.r.textContent='loopt door';s.x.textContent+='\n\nNog niet klaar. '+agent()+' wacht er niet meer op; het commando loopt door op de achtergrond.';
+   later(()=>{S.bg=false;s.r.className='r sm';s.r.textContent='klaar';if(S.at==='rest')setNow('','Klaar','')},14000);
+   text='Ik heb je '+(many?'berichten':'bericht')+' gelezen en pas het nu aan. De tests zijn nog niet klaar; die lopen door en ik kijk er straks naar.'}
+  else{step.r.className='r sm bad';step.r.textContent='afgebroken';step.x.textContent+='\n\nAfgebroken na 1m 48s. Een deel kan al gedaan zijn.';text='Ik heb je '+(many?'berichten':'bericht')+' gelezen en pas het nu aan. De tests zijn afgebroken; die draai ik daarna opnieuw.'}
+  taken();S.at='write';setNow('busy','Werkt','Denkt na');later(()=>write(text,rest),600)},700)}
+
+function grow(){const b=$('box');b.style.height='44px';b.style.height=Math.min(b.scrollHeight,180)+'px'} $('box').oninput=grow;
+$('box').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&matchMedia('(pointer:fine)').matches){e.preventDefault();$('cmp').requestSubmit()}};
+$('plus').onclick=()=>{S.img=1;tell('paastaart.jpg gaat mee met je volgende bericht.')};
+$('cmp').onsubmit=e=>{e.preventDefault();const text=$('box').value.trim();if(!text&&!S.img)return;const m={text,img:S.img};S.img=0;$('box').value='';grow();end=true;$('tell').hidden=true;
+ if(S.at==='rest'&&!S.line){put(mine(m));begin()}else{S.msgs.push(m);draw()}};
+$('stop').onclick=()=>{timers.forEach(clearTimeout);timers=[];if(step&&S.at==='step'){step.r.className='r sm bad';step.r.textContent='gestopt'}const a=log.querySelector('.ask');if(a)a.remove();const left=S.msgs;S.msgs=[];S.sending=S.pressed=false;S.at='rest';draw();put(el('div','end','Gestopt na 6m'));setNow('','Gestopt','');
+ for(const m of left){const e=mine(m),f=el('div','fell',null,el('p','','Niet verstuurd. Je stopte voordat '+agent()+' het las.'));const off=()=>{e.remove();f.remove()};
+  f.append(el('div','ops',null,button('Stuur opnieuw','b',()=>{off();put(mine(m));begin()}),button('Wijzig','b',()=>{off();change(m)})));put(e);put(f)}};
+
+function play(){timers.forEach(clearTimeout);timers=[];const c=sc();Object.assign(S,{msgs:c.msgs.map(m=>typeof m==='string'?{text:m}:{...m}),line:c.line||'',sending:false,pressed:false,bg:false,img:0,open:true,wide:false});log.replaceChildren();$('tell').hidden=true;$('box').value='';grow();end=true;S.at='step';
+ $('mdl').textContent=$('mdl2').textContent=c.model||'Opus 5.6 · high';$('pc').textContent=(S.line==='pc'?'○':'●')+' desktop';$('pc').className=S.line==='pc'?'off':'';
+ put(mine({text:'Maak een bestelpagina voor de paasbroden van Bakkerij De Korenaar. Klanten moeten een ophaaldag kunnen kiezen.'}));
+ put(line('Read','winkel/openingstijden.md','klaar'));put(line('Edit','bestellen/ophaaldag.js','klaar'));put(says('De bestelpagina staat er. Ik controleer nu of alles werkt.'));
+ if(c.write){S.at='write';setNow('busy','Werkt','Schrijft een antwoord');write('De bestelpagina is klaar. Klanten kiezen eerst een brood, dan een aantal en dan een dag. '.repeat(9),rest)}
+ else if(c.ask){S.at='ask';const a=el('div','ask',null,el('b','','Mag ik Bash gebruiken?'),el('p','because','Deze computer vraagt het voor een commando dat iets verstuurt.'),el('pre','','npm run stuur-proefmail -- --naar bakker@korenaar.example'));
+  const ans=t=>()=>{a.replaceWith(el('div','say',t));S.at='step';run();later(stepDone,2500)};a.append(el('div','ops',null,button('Goed','b main',ans('Je zei ja tegen Bash.')),button('Weiger','b',ans('Je zei nee tegen Bash.'))));put(a);setNow('asks','Wacht op jou','Mag ik Bash gebruiken?')}
+ else run();
+ draw();panel()}
+
+function panel(){const p=$('panel');const pick=(title,list,now,act)=>{const c=el('div','c');for(const[k,t]of list){const b=button(t,'',()=>{act(k)});b.setAttribute('aria-pressed',String(k===now));c.append(b)}p.append(el('h3','',title),c)};p.replaceChildren();
+ pick('Waar staat het bericht?',[['a','A. Vast onderaan, boven het berichtvak'],['b','B. Als laatste in het gesprek']],S.v,k=>{location.hash=k+','+S.scene});
+ pick('Wat doet Nu sturen met het commando?',[['door','a. Het loopt door op de achtergrond'],['stop','b. Het wordt afgebroken']],S.cut,k=>{S.cut=k;play()});
+ pick('Moment',Object.entries(SCENES).map(([k,c])=>[k,c.name]),S.scene,k=>{location.hash=S.v+','+k;if(innerWidth<=700)shut()});
+ const c=el('div','c');c.append(button('Laat de stap nu aflopen','',()=>{shut();stepDone()}),button('Verbinding is er weer','',()=>{shut();if(!S.line)return;const p=S.pressed;S.line='';S.pressed=false;$('pc').textContent='● desktop';$('pc').className='';draw();if(p)sendNow()}),button('Begin dit moment opnieuw','',()=>{shut();play()}));p.append(el('h3','','Laat iets gebeuren'),c);
+ p.append(el('h3','','Goed om te weten'),el('ul','',null,...['Alles is verzonnen. Er wordt niets verstuurd.','In het echt loopt de stap vanzelf af. Hier doe je dat met de knop hierboven.','Nu sturen neemt alles mee wat wacht, op volgorde.','Wijzig zet de tekst terug in het berichtvak. Het bericht wacht dan niet meer.','Haal je iets weg op je telefoon, dan is het ook op je computer weg.','In Workmate zelf zijn de woorden Engels, zoals nu.'].map(t=>el('li','',t))))}
+const shut=()=>{$('panel').hidden=true;document.querySelector('[data-prototype-button]').setAttribute('aria-expanded','false')};
+document.querySelector('[data-prototype-button]').onclick=e=>{const p=$('panel');p.hidden=!p.hidden;e.target.setAttribute('aria-expanded',String(!p.hidden))};
+addEventListener('keydown',e=>{if(e.key==='Escape')shut()});
+function go(){const[v,s,x]=location.hash.slice(1).split(',');S.v=v==='b'?'b':'a';S.scene=SCENES[s]?s:'een';document.documentElement.style.colorScheme=x==='dark'||x==='light'?x:'';play()}
+addEventListener('hashchange',go);go();
+</script>
+</body>
+</html>
