@@ -25,8 +25,8 @@ import (
 // have one name. Each step can be cut off: what was done is seen at the next start.
 
 const (
-	listFile   = "release.json"   // in a draft, before it is signed
-	signedFile = "release.signed" // takes its place
+	listFile   = "release.json" // in a draft, before it is signed
+	signedFile = Signed         // takes its place
 	madeBy     = "github-actions[bot]"
 	signer     = "https://github.com/" + Repo + "/.github/workflows/release.yml@refs/heads/main"
 	inRepo     = "repos/" + Repo + "/"
@@ -536,6 +536,9 @@ func (o *Owner) check(ctx context.Context, d *draft, own Keys) (*List, error) {
 		}
 	}
 	for _, f := range l.Files { // all of them, before a long download
+		if strings.EqualFold(f.Name, listFile) { // that one goes away before the release
+			return nil, fmt.Errorf("the list has itself in it, as %s", f.Name)
+		}
 		if a := d.asset(f.Name); a == nil || a.State != "uploaded" {
 			return nil, fmt.Errorf("the draft is not whole: %s is not there; %s", f.Name, another)
 		}

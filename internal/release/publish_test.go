@@ -558,6 +558,29 @@ func TestNotSignedOrReleased(t *testing.T) {
 	}
 }
 
+// A name that the app refuses is refused before anything is downloaded or signed, also if
+// the workflow made such a file and attested it.
+func TestNamesThatNobodyMayHave(t *testing.T) {
+	for _, name := range []string{"NUL", "con.exe", "Aux.tar.zst", "COM1", "lpt9.zst", "seen.json", "Seen.JSON", "release.signed", "RELEASE.signed", "release.json", "Release.json", "2026.12.28", "../x.exe", "x.exe."} {
+		d := atDesk(t)
+		r := d.hub.releases[1]
+		var l List
+		if err := json.Unmarshal(r.file("release.json").content, &l); err != nil {
+			t.Fatal(err)
+		}
+		l.Files[0].Name = name
+		if r.file("workmate.exe").Name = name; name == "release.json" { // a draft cannot have two of one name
+			r.files = r.files[1:]
+		}
+		d.hub.list(r, l)
+		code := d.start(t)
+		why := strings.Contains(d.said.String(), "the file name") || strings.Contains(d.said.String(), "itself")
+		if code != exitCannot || !why || d.asked != 0 || strings.Contains(strings.Join(d.hub.calls, "\n"), "--method") {
+			t.Errorf("%q: %d, and asked %d times: %s", name, code, d.asked, d.said)
+		}
+	}
+}
+
 // The key of the owner has to be in the program, or no app takes what it signs.
 func TestAKeyThatIsNotInTheProgram(t *testing.T) {
 	other, _ := pair(t)
