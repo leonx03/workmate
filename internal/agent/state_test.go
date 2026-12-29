@@ -536,19 +536,26 @@ func (x *tape) ends() {
 type view struct {
 	*tape
 	at     int64
+	most   int64 // how far it is read at most, or 0
 	closed bool
 }
 
 func (v *view) Read(b []byte) (int, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for !v.closed && !v.over && v.at >= int64(len(v.said)) {
+	upto := func() int64 {
+		if all := int64(len(v.said)); v.most == 0 || all < v.most {
+			return all
+		}
+		return v.most
+	}
+	for !v.closed && !v.over && v.at >= upto() {
 		v.more.Wait()
 	}
-	if v.closed || v.at >= int64(len(v.said)) {
+	if v.closed || v.at >= upto() {
 		return 0, io.EOF
 	}
-	n := copy(b, v.said[v.at:])
+	n := copy(b, v.said[v.at:upto()])
 	v.at += int64(n)
 	return n, nil
 }
@@ -588,8 +595,9 @@ type player struct {
 	back   []string
 	why    map[string]int // how often it could not be replaced, and because of what
 	swaps  int
-	ahead  int  // of those, how often something was read and not handled
-	moves  bool // the agent goes on meanwhile, so the state before a swap is not known
+	ahead  int   // of those, how often something was read and not handled
+	moves  bool  // the agent goes on meanwhile, so the state before a swap is not known
+	piece  int64 // how much each app reads at most after a swap, or 0
 
 	mu     sync.Mutex
 	names  map[string]string
@@ -845,6 +853,9 @@ func (p *player) swap() bool {
 		p.ahead++
 	}
 	p.view = &view{tape: p.tape, at: parcel.read}
+	if p.piece > 0 {
+		p.view.most = parcel.read + p.piece
+	}
 	h := p.app()
 	n, err := h.unpack(parcel, mine, nil, p.view)
 	if err != nil {
@@ -1042,14 +1053,27 @@ func TestWhatWasReadAheadIsNotLost(t *testing.T) {
 		fmt.Fprintf(&b, `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%d "}}}`+"\n", i)
 	}
 	b.WriteString(`{"type":"stream_event","event":{"type":"content_block_del`) // half a line
+	// A fast app would be ready with all of it before the first swap. So each one gets a
+	// piece. That ends within a line, so also when it handled all lines it read further.
+	p.piece = 40_001
+	p.tape.mu.Lock()
+	p.view.most = p.view.at + p.piece
+	p.tape.mu.Unlock()
 	p.tape.says(b.String())
 	p.moves = true
-	for {
+	for last := int64(-1); ; {
 		r := p.run()
 		r.work.Lock()
 		heard := r.heard
 		r.work.Unlock()
-		if p.swap(); heard >= int64(strings.LastIndex(b.String(), "\n")) {
+		if heard == last { // each app handles something, or on a slow computer there is no end to them
+			time.Sleep(20 * time.Microsecond)
+			continue
+		}
+		if last = heard; !p.swap() {
+			last = -1
+		}
+		if heard >= int64(strings.LastIndex(b.String(), "\n")) {
 			break
 		}
 	}
@@ -1064,6 +1088,7 @@ func TestWhatWasReadAheadIsNotLost(t *testing.T) {
 			t.Fatalf("event %d is %s", i, events[i])
 		}
 	}
+	t.Logf("%d swaps, %d of those with something read ahead", p.swaps, p.ahead)
 	if p.swaps < 5 || p.ahead < 5 {
 		t.Errorf("%d swaps, %d of those with something read ahead: that shows nothing", p.swaps, p.ahead)
 	}

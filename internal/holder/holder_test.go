@@ -742,6 +742,16 @@ func playHalf(words []string) {
 	bufio.NewReader(a).ReadString('\n')
 	a.Write([]byte("one\n"))
 	a.Write([]byte("two\n"))
+	// That the agent took them says that they are in its input, and not that it read them.
+	// What comes next ends it, and then it has to have kept both.
+	for end := time.Now().Add(soon); ; time.Sleep(5 * time.Millisecond) {
+		if got, _ := os.ReadFile(words[5]); string(got) == "one\ntwo\n" {
+			break
+		} else if time.Now().After(end) {
+			fmt.Printf("the agent only has %.40q\n", got)
+			return
+		}
+	}
 	body := append(a.at(3), bytes.Repeat([]byte("three"), 100_000)...)
 	if kind == letGo {
 		body = append(append(a.at(6), letting{8, 2}.bytes()...), body...)
