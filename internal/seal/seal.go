@@ -28,6 +28,9 @@ var (
 	ErrOther = errors.New("this was not locked on this computer by this user")
 	// ErrNone is a system on which Workmate has no way to do this yet.
 	ErrNone = errors.New("Workmate cannot lock a secret on this system yet")
+	// ErrNoFile and ErrShown are about the file of Here, on a system where that needs one.
+	ErrNoFile = errors.New("the file that opens the keys is not there")
+	ErrShown  = errors.New("the file that opens the keys is not for this user alone, so it is not used")
 )
 
 // The first byte says whether there is a password.

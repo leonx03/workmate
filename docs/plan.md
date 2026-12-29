@@ -1266,7 +1266,7 @@ For a local model, Claude Code gives all its tools from the start. Otherwise it 
 
 **Context.** See [How full a conversation is](#how-full-a-conversation-is).
 
-**What a local model saw.** A session on a local model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. It is an ordinary session: Workmate does not give what is in it to an outside model without a yes, and promises nothing more. Still to do: private threads, with a store of their own that other models cannot read. [Which local models may do that](#which-local-models-may-work-privately) can be set already.
+**What a local model saw.** A session on a local model goes to an outside model only after a separate confirmation, and the server refuses it otherwise. That confirmation is for who may approve: a phone, or the window of the computer where the session works, and not while a session uses the desktop there. The server checks that too. It is an ordinary session: Workmate does not give what is in it to an outside model without a yes, and promises nothing more. Still to do: private threads. [Their store](#where-private-threads-are-kept) is there, and nothing uses it yet. [Which local models may do that](#which-local-models-may-work-privately) can be set already.
 
 **Subagents.** Claude Code can give a part of the work to a subagent, and by itself lets that go on after the turn. The session would look finished, a question of the subagent would be lost, and Workmate would stop the agent after a while as one that has nothing to do. Workmate therefore makes Claude wait for it. What a subagent does asks the same questions.
 
@@ -1346,6 +1346,44 @@ The app compares both at each request: before the connection, and again once it 
 - Another model can stand under the same name. Workmate knows a model by the name that its server gives it.
 
 In the code `privateWay` in `internal/app/privatemodels.go` gives the only way to such a server, for the gate of a sandbox. It ends when the setting changes. `mayPrivately` answers for a start.
+
+### Where private threads are kept
+
+**Not in use yet.** The store is built, in `internal/store/private.go`, and the server does not open it: no request, page or session can make a private thread.
+
+Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
+
+| File | What it has |
+| --- | --- |
+| `threads/<id>` | The text, in parts that are only added. Each part is locked with the key of that thread (XChaCha20-Poly1305) |
+| `keys/<id>` | That key, locked for the user of the program that runs the server. It is written once. While a thread is made or deleted, a mark is in its place |
+| `keys/<id>.now` | How many parts there are and which one is the last, locked with the same key |
+| `keys/user` | Only where the server does not run on Windows: the file that opens the keys |
+
+**What can be seen without a key:** how many private threads there are, the random ID of each, the times of the files, how many parts a thread has, and how large each one is, rounded up to 256 bytes. **All the rest is locked:** steps, title, names of files, the choices that were laid down, account, model and computer. No error or log line has any of it, nor the place of the folder.
+
+**What opens the keys**
+
+| The server runs | What opens a key | What that does not stop |
+| --- | --- | --- |
+| On Windows | The sign-in of the user of that program, as for a [vault](#vaults) | Another program of the same user |
+| On Linux, or in Docker | A random key in `keys/user`, which only that user may read. If others may read it, it is not used | Another program of the same user, an administrator, and who has a copy of the whole folder. Docker has one place to keep things, so this file is in the same volume as the text |
+
+- **A key that does not open**, for example for another user of Windows, refuses that thread. The others go on. Nothing is removed or made anew over it, so it works again if the sign-in does. A person can delete it.
+- **A key file that is gone** refuses that thread too, and nothing of it is removed. From the next start of the server after the file came back, the thread is there again.
+- **Without `keys/user`** all threads are refused, and no new file is made as long as there is one that needs the old one.
+- **Moving the server:** private threads that were locked on Windows open only there. Those of Linux come along with the whole folder.
+
+**What is noticed.** A part that was changed, swapped, repeated, left out, cut off, put back to an earlier text, or moved to another thread refuses the whole thread. So does a file that is gone, and a part that a newer version wrote. It is never shown as empty. What Workmate cannot see is that all files of a thread were put back together, to one earlier moment.
+
+**A write that breaks off.** A step counts once it and `<id>.now` are on disk. What came behind that and is not whole never counted, and the next step goes over it. A new thread is there only once its key is, which is written last, over a mark that says that the rest may go. If the disk is full, that step is taken back. Only if the disk refuses that too, it can be there after the next start, although it was said to have failed. One program at a time has the folder, by the same lock as [the data folder](#never-lose-anything).
+
+**Deleting** cannot be undone. It first writes a mark over the key, then removes the text, and the file with the mark last. After a crash in between, the next start finishes it, because of that mark. Nothing else makes Workmate remove a thread.
+
+- **If the mark cannot be written**, Workmate removes the file of the key instead. After a crash in between, the thread is then refused as one without a key, and a person deletes it once more.
+- **If another program holds the text**, the key goes all the same, and the rest is tried again. If it holds the key and lets nobody write or remove it, deleting fails and the thread is still there.
+- **What a disk can keep:** Workmate writes over the locked key in its place. An SSD, or a file system that writes changes elsewhere, such as Btrfs or ZFS, can keep the old blocks for a while, and so does a snapshot. On Windows such a rest still needs the sign-in of that user, on Linux `keys/user`.
+- **A backup** of the whole folder has the locked keys too. One from before deleting still opens where the keys open. Leave the folder `keys` out of a backup, and it cannot open anything, also not after a restore.
 
 ### How full a conversation is
 
