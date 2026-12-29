@@ -732,7 +732,7 @@ func TestWhenTheAppLooks(t *testing.T) {
 	c := h.watched()
 	looked := func(what string) {
 		t.Helper()
-		eventually(t, what, func() bool { return len(h.paths()) > 0 && !h.a.releaseState().Busy })
+		eventually(t, what, func() bool { return len(h.paths()) > 0 })
 		eventually(t, what+", to the end", func() bool { return !h.a.releaseState().Busy })
 		h.paths()
 	}
