@@ -220,7 +220,9 @@ select{appearance:none;text-overflow:ellipsis;padding-right:36px;background:line
 .repo{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.repo>div:first-child{flex:1 1 200px;overflow-wrap:anywhere}.repo .ops{margin:0}.repo.top{align-items:flex-start}.repos{display:grid;gap:10px}.lost{margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--hott);background:var(--side);font-size:14px;overflow-wrap:anywhere}.lost>div{margin-top:4px}.step>select{margin:8px 0 2px}.what{list-style:none;margin:4px 0 0;padding:0}.what li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}.what li>:first-child{overflow-wrap:anywhere;min-width:0}.what li>:last-child{flex:none}.step.gh{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.step.gh .ops{margin:0}.step.nosign{margin-top:12px}.step.gh .lost{margin:0;background:none}.pg .step.gh .tick>input{flex:none;width:22px;height:22px;min-height:0;margin:0;padding:0;accent-color:var(--ink)}
 .hub{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}.hub:focus{outline:none}.hub .ops{margin:0}.hub .says{display:grid;gap:6px}.hub.asks{border-left-color:var(--z)}.asks ul{margin:0;padding-left:2ch;display:grid;gap:6px}.ops.from{align-items:center}.ops.from>.dim{flex:1 1 180px}
 .found{display:grid}.found .repo{border-top:1px solid var(--line);padding:8px 0;flex-wrap:nowrap}.found .repo .b{flex:none}.found .repo>div:first-child{flex:1 1 0;min-width:0}.hub .go li{padding-left:2ch;text-indent:-2ch}.hub .go li::before{text-indent:0}.hub .go .bad::before{content:"✕"}.hub .go .wait1{color:var(--dim)}.pg textarea[readonly]{color:var(--dim)}.back1{padding:10px 14px;border-left:3px solid var(--z);background:var(--up);font-size:14px;overflow-wrap:anywhere}
-.pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.pg .pair{grid-template-columns:1fr}}.pair input{margin-top:8px}.pair label>input{margin-top:0}.pg .tick{display:flex;align-items:flex-start;gap:12px;flex:1;min-height:44px;padding:11px 0;cursor:pointer}.tick>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.tick>span:nth-child(3){flex:none;max-width:45%;text-align:right;color:var(--dim);font-size:13px}.pg .ticks li>.tick{flex:1;min-width:0}@media(max-width:700px){.pg .ticks .tick{flex-wrap:wrap;gap:2px 12px}.pg .ticks .tick>span:nth-child(3){flex:1 0 100%;max-width:none;padding-left:34px;text-align:left}}.keep .models .tick{border-top:1px solid var(--line);align-items:center;padding:4px 0;min-height:48px;font-size:15px}.keep .models .tick input{flex:none;width:20px;height:20px;min-height:0;margin:0;accent-color:var(--z)}.keep .tick:has(input:disabled){cursor:not-allowed}.keep .tick:has(input:disabled)>span{color:var(--dim)}
+summary>.held{max-width:62%;text-align:right}.keep h3{font-size:15px;margin:16px 0 6px}.keep>h2+.models>h3:first-child{margin-top:0}.keep .models details{border:0;border-top:1px solid var(--line);margin:0}.keep .models .seats{margin:0 0 10px}.keep>h2{margin-bottom:10px;overflow-wrap:anywhere}.keep ul,.pg .holds ul{margin:4px 0 0;padding-left:20px;overflow-wrap:anywhere}.keep li,.pg .holds li{margin-bottom:4px}.keep p{overflow-wrap:anywhere}.keep>p+p,.keep .ops+p{margin-top:8px}.keep .ops{margin-top:12px}.keep>.holds{margin-top:10px}.keep ul+.models{margin-top:14px}.which{align-items:flex-start}
+.what.ticks li{padding:0;border-top:1px solid var(--line)}.go{list-style:none;margin:0;padding:0}.go li{padding:3px 0}.go li:not(.spin)::before{display:inline-block;width:2ch;content:"·"}.go .done::before{content:"✓"!important}dialog.put p{overflow-wrap:anywhere}.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A page that a session made. The bar is always there, so it never passes for Workmate. */
 #pre{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--bg)}#pre iframe{flex:1;width:100%;border:0;background:#fff}#pre .pg{padding-top:24px}
 #pre .bar{display:flex;align-items:center;gap:10px;min-height:57px;padding:6px var(--edge);flex:none;background:var(--z);color:var(--on)}#pre .bar .i{margin:0 0 0 -14px}#pre .bar .i:hover{background:#0002}#pre .bar .b{border-color:var(--on);flex:none}#pre .bar .b.main{background:var(--hot);color:var(--on)}
@@ -455,7 +457,7 @@ function group(s) {
 const plain = p => { p = p.replace(/\\/g, '/').replace(/(.)\/+$/, '$1'); return /^([a-z]:|\/\/)/i.test(p) ? p.toLowerCase() : p }; // Windows does not mind capitals
 const holds = (up, path) => { up = plain(up); path = plain(path); return path === up || path.startsWith(up.replace(/\/$/, '') + '/') };
 const rightsOf = (c, folder) => (c.rights || []).filter(f => holds(f.path, folder)).sort((a, b) => b.path.length - a.path.length)[0];
-const allowedIn = (c, folder) => { const f = rightsOf(c, folder); return f ? {...c, accounts: accounts(c).map(a => ({...a, models: a.models?.filter(m => useOf(f, a.id, realOf(m)) !== 'no')})).filter(a => a.models?.length || useOf(f, a.id, '') !== 'no')} : c };
+const allowedIn = (c, folder) => { const f = rightsOf(c, folder); return f ? {...c, kept: !!keptFor(c.rights || [], f, accounts(c)), accounts: accounts(c).map(a => ({...a, models: a.models?.filter(m => useOf(f, a.id, realOf(m)) !== 'no')})).filter(a => a.models?.length || useOf(f, a.id, '') !== 'no')} : c };
 // bareFor leaves the accounts that may work on a computer without a folder: those that a
 // person chose there, and that a linked folder around their place does not refuse.
 const roundBare = c => c.apart?.in && rightsOf(c, c.apart.in);
@@ -472,6 +474,23 @@ function useOf(f, id, model) {
   if (model && own[model]) return own[model];
   return use === 'yes' && (!model && Object.keys(own).length || known.length && !known.includes(model)) ? 'ask' : use;
 }
+// keptFor gives the models that may work in a folder that is kept for some, per account and
+// by their full names, as rights.Only does. It goes only by the rights that the computer
+// tells, never by what was just sent. An account that they do not name yet is not closed.
+function keptFor(list, f, all) {
+  const ids = Object.keys(f.who || {});
+  if (!ids.length || !list.some(g => holds(g.path, f.path) && g.set?.['']?.includes('others'))) return null;
+  if ([...all.map(a => a.id), ...list.flatMap(g => Object.keys(g.who || {}))].some(id => !f.who[id]) || ids.some(id => useOf(f, id, '') !== 'no')) return null;
+  return new Map(ids.map(id => [id, Object.keys(f.models?.[id] || {}).filter(m => useOf(f, id, m) !== 'no').sort()]).filter(([, l]) => l.length));
+}
+// onlySays names those models. Many of them would fill the line of a folder.
+function onlySays(kept, all, most = 99) {
+  const names = calledIn(all, [...kept.values()].flat());
+  return !names.length ? 'no model' : names.length > most ? `only ${names.length} models` : 'only ' + andAll(names);
+}
+// calledIn names models once each, in the order in which their accounts list them.
+const calledIn = (all, reals) => { const order = all.flatMap(a => (a.models || []).map(realOf)), at = m => (order.indexOf(m) + 1 || 1e9); return [...new Set(reals)].sort((a, b) => at(a) - at(b)).map(m => modelCalled(all, m)) };
+const modelCalled = (all, real) => all.flatMap(a => a.models || []).find(m => realOf(m) === real)?.name || real, upper = t => t && t[0].toUpperCase() + t.slice(1);
 // The kinds of things that a person can approve for later, as in the package
 // kinds of the app.
 const about = (list, k) => list.filter(x => x.startsWith(k + ' ')).map(x => x.slice(k.length + 1));
@@ -1713,6 +1732,8 @@ function step(e) {
   case 'compacted': return cutLine(e);
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); return null;
+  case 'turn': // only told of a folder that is kept for some models
+    return e.turn?.others?.length ? el('div', {class: 'lost', role: 'note'}, el('b', {}, 'Another model also worked in this turn: ' + andAll(e.turn.others)), el('div', {}, 'Claude Code used it beside the model of this session, for example for a helper. Workmate only hears that after the turn, so nothing was stopped, and that model has seen what it was given.')) : null;
   case 'done': {
     const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq);
     if (endsWait(e)) return null;
@@ -2784,7 +2805,10 @@ function usual(c, last, first) {
   const m = modelsOf(c, auto('claude')).find(m => !m.older && /^opus\b/i.test(m.name));
   if (m) return {account: first('claude', m.id), model: m.id, effort: 'medium'};
   const kind = providers.map(([k]) => k).find(k => modelsOf(c, auto(k)).some(m => m.id === last.model));
-  return kind ? {account: first(kind, last.model), model: last.model, effort: last.effort} : {account: '', model: '', effort: ''};
+  if (kind) return {account: first(kind, last.model), model: last.model, effort: last.effort};
+  // Where only some models may work it is one of those, or nothing would be chosen.
+  const [k, one] = c.kept && providers.map(([k]) => [k, modelsOf(c, auto(k))[0]]).find(([, m]) => m) || [];
+  return one ? {account: first(k, one.id), model: one.id, effort: one.effort || ''} : {account: '', model: '', effort: ''};
 }
 const keepPick = ({model, effort}) => keep('pick', {model, effort}); // and not the account: that counts for one session
 
@@ -3671,6 +3695,7 @@ function folderCard(f, list, change, all, nested, page, c) {
     s.value = now;
     return el('label', {}, el('span', {class: 'lb'}, 'Use the desktop'), s);
   };
+  const {kept: only, step, nodes} = modelPart(c, f, list, change, all), here = only ? list.filter(a => only.has(a.id)) : list;
   const who = a => {
     const rule = ruleOf(f, a.id), own = f.models?.[a.id] || {}, models = new Map((a.models || []).map(m => [realOf(m), m.name]));
     for (const m in own) if (!models.has(m)) models.set(m, m);
@@ -3695,30 +3720,267 @@ function folderCard(f, list, change, all, nested, page, c) {
       if (!auto && f.direct && !confirm(`Turn on auto mode for ${a.name} in ${f.path}?\n\nSessions here can also work directly on the computer. There is no wall there: a command can change and delete everything that you can, in every folder, and nobody looks first. In the sandbox there is a wall.`)) return;
       change(f.path, a.id, 'always', auto ? 'no' : 'yes', {allow: 'auto'})(e);
     }}, 'Auto mode')), el('p', {class: 'dim sm'}, auto && asking ? `On, but it still asks, because ${onAsk(f, a.id)}.` : auto ? 'Goes on by itself, also directly on the computer. You still get a question for leaving the sandbox, a folder with a rule of its own, a release, a merge or a push to the main branch, what deletes work outside the session, each task on the desktop, and rules, skills and instructions.' : (f.off?.[a.id] ? offBy(f.off[a.id]) + ' ' : '') + 'Goes on without questions, where nothing is on “Ask”.'));
-    return el('div', {class: 'who1'}, el('div', {class: 'ops nm'}, el('b', {}, a.name), use(a, a.name + ': may work here', rule.use || 'yes')),
+    return el('div', {class: 'who1'}, el('div', {class: 'ops nm'}, el('b', {}, a.name), only ? el('span', {class: 'dim sm'}, andAll((a.models || []).map(realOf).concat(only.get(a.id)).filter((m, i, l) => l.indexOf(m) === i && only.get(a.id).includes(m)).map(m => modelCalled([a], m) + (useOf(f, a.id, m) === 'ask' ? ' (asks first)' : '')))) : use(a, a.name + ': may work here', rule.use || 'yes')),
       later.length ? el('div', {class: 'ops'}, el('span', {class: 'dim sm'}, `New, so ${later.length > 1 ? 'they ask' : 'it asks'} first: ${later.map(([, name]) => name).join(', ')}`), all ? el('button', {class: 'b', onclick: change(f.path, a.id, 'account', 'yes')}, 'Yes for new ones too') : '') : '',
       (rule.use || 'yes') === 'no' && !Object.values(own).some(l => l !== 'no') ? '' : el('div', {class: 'lv'}, ...RIGHTS.map(r => level(a, rule, r)), desktop(a, rule)),
       all || auto || f.off?.[a.id] ? mode : '', list.length || f.direct && (all || kept.includes('*')) ? always : '',
-      models.size ? per : '');
+      models.size && !only ? per : '');
   };
   // Where a merge may always go on, for every account.
   const lands = (f.always?.[''] || []).map(k => el('div', {class: 'repo'}, el('div', {}, `Without a question, for every account: ${sayKinds([k])[0]}`), change ? el('button', {class: 'b', 'aria-label': 'Ask again: ' + sayKinds([k])[0], onclick: change(f.path, '', 'always', 'no', {allow: k})}, 'Ask again') : ''));
   // What is in the folder is only looked up when somebody unfolds it.
   const repos = page ? [] : withGitHub(c, f, change, unfolded.has(f.path) ? insideOf(c, f.path) : null);
   const d = el('details', {ontoggle: () => { if (!d.open) return unfolded.delete(f.path); unfolded.add(f.path); if (!page && !abouts.has(aboutKey(c, f.path))) insideOf(c, f.path) }},
-    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: 'dim sm'}, [f.root && 'work folder', f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'not linked', state.computers.some(c => c.online && (!all || c.id === me.id) && missingOn(c, f.path)) && 'not found'].filter(Boolean).join(' · '))),
+    el('summary', {}, el('b', {}, base(f.path)), el('span', {class: only ? 'dim sm held' : 'dim sm'}, [f.root && 'work folder', only && onlySays(only, list, 2), f.sandbox && 'sandbox', f.direct && 'direct', f.local && 'not linked', state.computers.some(c => c.online && (!all || c.id === me.id) && missingOn(c, f.path)) && 'not found'].filter(Boolean).join(' · '))),
     el('div', {class: 'in'}, el('div', {class: 'dim sm'}, f.path),
       el('div', {class: 'ops both', role: 'group', 'aria-label': 'Where sessions work'}, press(f.sandbox, 'Sandbox', 'sandbox', !all || f.sandbox && !f.direct), press(f.direct, 'Directly on the computer', 'direct', f.direct ? !f.sandbox : !all || app.mode === 'sandbox')),
       all && app.mode === 'sandbox' ? el('p', {class: 'dim sm'}, 'On this computer agents only work in the sandbox. That is chosen on top of Settings.') : '',
       all && app.vpn && f.sandbox ? el('div', {class: 'ops'}, press(!f.noVpn, 'Sandbox through the VPN', 'vpn')) : '',
-      ...repos, ...lands,
-      list.length ? el('p', {class: 'dim sm'}, 'Who may work here. "Ask first" asks you once in each session.') : '', ...list.map(who),
+      ...repos, ...lands, ...nodes,
+      ...step ? [] : [here.length ? el('p', {class: 'dim sm'}, only ? 'What they may do here.' : 'Who may work here. "Ask first" asks you once in each session.') : '', ...here.map(who),
+        only && here.length < list.length ? el('p', {class: 'dim sm'}, `Not here: ${andAll(list.filter(a => !only.has(a.id)).map(a => a.name))}.`) : ''],
       f.direct && list.length ? el('p', {class: 'dim sm'}, 'Directly on the computer every command asks, also with "Yes", for an account without auto mode.') : '',
       all && app.desk?.here && list.length ? el('p', {class: 'dim sm'}, !f.direct ? 'The desktop can only be used by sessions directly on the computer.' : app.desk.on ? 'The desktop asks for each task: one program, for 10 or 30 minutes, or for some hours or the rest of the session if you choose that. Never keeps an account from it.' : 'The desktop is switched off for now, under This computer.') : '',
       change ? el('div', {class: 'ops'}, f.root ? '' : nested ? all ? el('button', {class: 'b', onclick: sure(`Remove the own rules of ${f.path}? Then those of the folder around it count.`, () => app.folders.filter(x => x.path !== f.path), change(f.path, '', 'link', 'no'))}, 'Remove own rules') : ''
           : el('button', {class: 'b', onclick: e => confirm(`Unlink ${f.path}? The files stay.`) && change(f.path, '', 'link', 'no')(e)}, 'Unlink')) : ''));
   d.open = unfolded.has(f.path);
   return d;
+}
+// ---- Only these models ----
+// A folder can be kept for some models. A person ticks them in a block and saves once. The
+// window can tick any model; from elsewhere it only takes away. The computer of the folder
+// decides, so what the card says comes from its rights: see keptFor.
+let keeping = null; // the block that is open: {key, at, ticks per group, seats, split, inside, open, every, busy, problem, seen: the rights that it shows}
+let choice = null; // what was sent last: {key, at, picks, who, inside, sent, came, made: the folders and what may work in each by it}
+const UNDERWAY = 30000; // the server waits as long before it takes a next one
+const HELD = 'Helpers in a session use its model too. That is a setting of Claude Code and no wall. A program that a command starts is not held at all.';
+// fullOf is the name by which the rights go. A short name of Claude Code, such as "opus",
+// can mean another model tomorrow, so it is none.
+const fullOf = (a, m) => !m.real && a.kind === 'claude' && !/\d/.test(m.id.split('[')[0]) ? '' : realOf(m);
+const offers = (a, real) => (a.models || []).some(m => fullOf(a, m) === real);
+const mayAny = (f, a) => useOf(f, a.id, '') !== 'no' || Object.values(f.models?.[a.id] || {}).some(l => l !== 'no');
+// groupsOf puts the accounts of a provider together. They stand apart where they have other
+// ticks, or one save would give an account what only another one had.
+const groupsOf = (k, all) => providers.flatMap(([kind, title]) => {
+  const l = all.filter(a => a.kind === kind);
+  return !l.length ? [] : l.length > 1 && (kind === 'own' || k.split.has(kind)) ? l.map(a => ({key: a.id, title: `${title} · ${a.name}`, who: [a]})) : [{key: kind, title, who: l, seats: l.length > 1}];
+});
+function openKeep(key, f, all, kept, from) {
+  const had = from ? new Map(Object.entries(from.picks)) : kept || new Map, many = kind => all.filter(a => a.kind === kind && had.has(a.id)).map(a => had.get(a.id).join('\n'));
+  keeping = {key, at: view, ticks: {}, seats: new Set(all.filter(a => had.size ? had.has(a.id) : mayAny(f, a)).map(a => a.id)), split: new Set(providers.map(([kind]) => kind).filter(kind => new Set(many(kind)).size > 1)), inside: from?.inside ?? true, open: {}};
+  // Of a provider without a tick, the accounts begin as they are without a choice.
+  if (had.size) for (const a of all) if (!many(a.kind).length && mayAny(f, a)) keeping.seats.add(a.id);
+  for (const g of groupsOf(keeping, all)) keeping.ticks[g.key] = new Set(g.who.flatMap(a => had.get(a.id) || []));
+}
+const shutKeep = key => { keeping = null; again(); $('main').querySelector(`[data-k="${CSS.escape('keep/' + key)}"]`)?.focus({preventScroll: true}) };
+// picksOf gives what is ticked, per account. An account only gets a model that it has. From
+// elsewhere one that may not work now is left out, because all would be refused with it.
+function picksOf(k, f, all, wide) {
+  const out = {};
+  for (const g of groupsOf(k, all)) for (const a of g.who) if (!g.seats || k.seats.has(a.id)) {
+    const l = [...k.ticks[g.key] || []].filter(m => { const now = useOf(f, a.id, m); return (offers(a, m) || f.models?.[a.id]?.[m] && now !== 'no') && (wide || now !== 'no') });
+    if (l.length) out[a.id] = l;
+  }
+  return out;
+}
+// What a choice does is worked out here as the app does it (internal/rights/models.go), so
+// the block can say what stops and the card can tell whether all of it counts.
+const RANK = {no: 0, ask: 1, yes: 2}, whoIn = f => Object.keys(f.who || {}).concat(Object.keys(f.models || {}));
+// reachOf is useOf for a session at work: a model that is not known gets nothing where one never may.
+const reachOf = (f, id, model) => !model && Object.values(f.models?.[id] || {}).includes('no') ? 'no' : useOf(f, id, model);
+const wider = (old, now, id) => ['', ' ', ...[old, now].flatMap(f => [...f.known?.[id] || [], ...Object.keys(f.models?.[id] || {})])].some(m => RANK[useOf(now, id, m)] > RANK[useOf(old, id, m)]);
+const alike = (f, g, ids) => ![...new Set([...ids, ...whoIn(f), ...whoIn(g)])].some(id => wider(f, g, id) || wider(g, f, id));
+const outward = (list, f) => list.filter(g => plain(g.path) !== plain(f.path) && holds(g.path, f.path)).sort((a, b) => b.path.length - a.path.length);
+const setIn = (f, id) => !!f.set?.[id]?.includes('account');
+// carried gives a list after one change of who may work in a folder. What has no rule of its
+// own follows the nearest folder around it that has one. A no for the desktop becomes empty,
+// which the app takes for a change, so it tells the other computers.
+function carried(list, {path, id, model, to}) {
+  const now = list.map(f => {
+    if (f.path !== path) return f;
+    const own = {...f.models?.[id]}; if (model) { if (to) own[model] = to; else delete own[model] }
+    const g = {...f, models: {...f.models, [id]: own}, who: {...f.who, [id]: {...ruleOf(f, id), ...(!model && {use: to}), ...(f.who?.[id]?.desk === 'no' && {desk: ''})}}};
+    return model ? g : {...g, set: {...f.set, [id]: [...f.set?.[id] || [], 'account']}, known: to === 'yes' ? {...f.known, [id]: []} : f.known};
+  });
+  return model ? now : now.map(f => { const up = !setIn(f, id) && f.who?.[id] && outward(now, f).find(g => setIn(g, id)); return up ? {...f, who: {...f.who, [id]: {...f.who[id], use: ruleOf(up, id).use || 'yes'}}} : f });
+}
+const carriedAll = (list, changes) => changes.reduce(carried, list), sameRule = (f, g, id) => (f.who?.[id]?.desk || '') === (g.who?.[id]?.desk || '') && (ruleOf(f, id).use || 'yes') === (ruleOf(g, id).use || 'yes') && JSON.stringify(Object.entries(f.models?.[id] || {}).sort()) === JSON.stringify(Object.entries(g.models?.[id] || {}).sort());
+// changesFor gives the changes of a choice, in the order of the app. Without yes a tick keeps
+// what the model has. A folder inside where other models could work only loses.
+function changesFor(list, f, ids, picks, inside, yes) {
+  const one = (g, p, yes) => [...new Set([...ids, ...whoIn(g)])].flatMap(id => [...(p[id] || []).map(m => ({path: g.path, id, model: m, to: yes ? 'yes' : useOf(g, id, m)})), {path: g.path, id, to: 'no'}, ...Object.keys(g.models?.[id] || {}).filter(m => !p[id]?.includes(m)).map(m => ({path: g.path, id, model: m, to: 'no'}))]);
+  const left = g => Object.fromEntries(Object.entries(picks).map(([id, l]) => [id, l.filter(m => useOf(g, id, m) !== 'no')]));
+  return [...[...inside].sort((a, b) => b.path.length - a.path.length).flatMap(g => alike(f, g, ids) ? one(g, picks, yes) : one(g, left(g), false)), ...one(f, picks, yes)];
+}
+// changesBack gives those of Every model.
+const changesBack = folders => folders.flatMap(g => Object.keys(g.models || {}).filter(id => Object.values(g.models[id]).some(l => l !== 'no')).flatMap(id => [...Object.keys(g.models[id]).map(m => ({path: g.path, id, model: m, to: ''})), {path: g.path, id, to: Object.values(g.models[id]).includes('yes') ? 'yes' : 'ask'}]));
+// rulesThere gives the rules of another computer after a choice for c. It counts there too, by
+// the names of the folder and the account, but nothing of it gives more. The window only
+// sends what took something away on its own computer, and a phone all of it.
+function rulesThere(x, c, changes, here) {
+  const name = (l, path) => folderName({folders: l.map(f => f.path)}, path), all = here ? app.accounts : accounts(c); let list = rulesOn(c), far = x.rights || [];
+  const named = new Set(changes.map(q => name(list, q.path))); if (!far.some(g => named.has(name(far, g.path)))) return far;
+  for (const q of changes) {
+    const old = list.find(f => f.path === q.path), next = carried(list, q), now = next.find(f => f.path === q.path), a = all.find(a => a.id === q.id), called = name(list, q.path); list = next;
+    if (!a || here && (wider(old, now, q.id) || sameRule(old, now, q.id))) continue;
+    for (const g of far.filter(g => name(far, g.path) === called)) for (const b of accounts(x).filter(b => b.kind === a.kind && b.name.toLowerCase() === a.name.toLowerCase())) {
+      const then = carried(far, {...q, path: g.path, id: b.id}); if (!wider(far.find(f => f.path === g.path), then.find(f => f.path === g.path), b.id)) far = then;
+    }
+  }
+  return far;
+}
+// stopsBy gives the sessions at work on a computer that stop when other rules count there, as
+// enforce of the app does: those whose model may not work there any more (lost), and those
+// directly on the computer for which another linked folder that they reach closes or opens.
+function stopsBy(c, old, now) {
+  const all = APP && app && c.id === me.id ? app.accounts : accounts(c), lost = [], news = [];
+  for (const s of state.sessions) {
+    if (s.computer !== c.id || !(atWork(s) || APP && c.id === me.id && app.working?.includes(s.id))) continue;
+    const a = all.find(a => a.id === s.account), m = a?.models?.find(m => m.id === s.model) || {id: s.model || ''}, real = a ? fullOf(a, m) : m.id;
+    const asks = (l, f) => useOf(f, s.account, '') === 'ask' && ![f, ...outward(l, f)].some(g => setIn(g, s.account));
+    const shut = l => l.filter(f => s.apart ? reachOf(f, s.account, real) === 'no' : plain(f.path) !== plain(s.folder) && holds(s.folder, f.path) && useOf(f, s.account, real) !== 'yes' && !(a?.kind === 'own' && asks(l, f))).map(f => f.path).join('\n');
+    const no = l => { const f = !s.apart && rightsOf({rights: l}, s.folder); return !!f && reachOf(f, s.account, real) === 'no' };
+    if (!no(old) && no(now)) lost.push(s); else if (!no(now) && (s.apart || (s.place || 'direct') === 'direct') && shut(old) !== shut(now)) news.push(s);
+  }
+  return {lost, news};
+}
+// saysStops tells that, with the name of the computer if it is another one.
+function saysStops(c, {lost, news}) {
+  const one = (l, more, single) => { const names = l.slice(0, 5).map(s => `“${s.title}”` + (s.computer === c.id ? '' : ` on ${computer(s.computer).name}`)); return l.length && `${l.length > 1 ? l.length + ' sessions stop' : 'One session stops'} now${l.length > 1 ? more : single}`.replace('%', () => andAll(names) + (l.length > 5 ? ` and ${l.length - 5} more` : '')) };
+  return [one(lost, ': %. They go on when you choose a model there that may work.', ': %. It goes on when you choose a model there that may work.'),
+    one(news, ', because another folder that they can reach changes: %. They go on with your next message there.', ', because another folder that it can reach changes: %. It goes on with your next message there.')];
+}
+// shownNow is what a block says about rights that it gives. Save looks whether that is still so.
+const shownNow = (list, folders, changes) => { const after = carriedAll(list, changes); return JSON.stringify([changes, folders.map(f => { const g = after.find(g => g.path === f.path); return whoIn(g).map(id => ['', ...Object.keys(g.models?.[id] || {})].map(m => [id, m, useOf(f, id, m), useOf(g, id, m)])) })]) };
+// holdsNot is what a person should know about it, but does not need each time.
+function holdsNot(key, nested) {
+  const d = el('details', {class: 'holds', ontoggle: () => { if (d.open) unfolded.add(key + '|holds'); else unfolded.delete(key + '|holds') }}, el('summary', {'data-k': 'holds/' + key}, el('b', {}, 'What this does not hold')), el('div', {class: 'in'}, el('ul', {class: 'sm'}, ...[
+    'A session of another folder that can reach this one needs a tick here for its model. Its helpers do not, so another model can still read what is here.',
+    'An agent that answers with another model is stopped. That shows only once that model began to answer, so your question has gone to it by then. If a helper used another model, the session says so after the turn.',
+    'When you save, agents at rest here end, with what they still did in the background. In the sandbox the last commits can wait there until the next turn.',
+    'A session with a copy of a linked repository only goes on with a model that has a yes there. One that asks first does not.',
+    nested && 'A folder inside that you leave out still follows this one to Never, for each account without a rule of its own there. It gets no ticks from here, and a yes for a model that it has already stays.',
+  ].filter(Boolean).map(t => el('li', {}, t)))));
+  d.open = unfolded.has(key + '|holds');
+  return d;
+}
+// modelPart is what a card says about it: which models may work, the way to change that, and
+// how the last choice went. With step the block is open, and the accounts give way to it.
+function modelPart(c, f, all, change, wide) {
+  if (!all.length) return {kept: null, nodes: []};
+  const key = c.id + '|' + plain(f.path), list = rulesOn(c), kept = keptFor(list, f, all), inner = list.filter(g => plain(g.path) !== plain(f.path) && holds(f.path, g.path));
+  if (keeping && keeping.at !== view) keeping = null;
+  const k = change && keeping?.key === key ? keeping : null, told = k ? [] : choiceSays(c, f, all, kept, key, change);
+  const start = (from, every) => { openKeep(key, f, all, kept, from); keeping.every = every; again(); $('main').querySelector('.keep h2')?.focus({preventScroll: true}) };
+  const used = kept && all.filter(a => kept.has(a.id)), gone = kept?.size && ![...kept].some(([id, l]) => l.some(m => all.some(a => a.id === id && a.signedIn && offers(a, m))));
+  const nodes = [el('div', {class: 'repo which'}, el('div', {}, el('b', {}, kept ? upper(onlySays(kept, all)) : 'Every model'),
+      el('div', {class: 'dim sm'}, !kept ? 'Of the accounts below, by what is set there.' : used.length ? `With ${andAll(used.map(a => a.name))}. Every other model may not work here, also one that comes out later.` : 'Nothing can work here until you choose a model.')),
+    k || !change || told.open ? '' : el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'keep/' + key, onclick: () => start()}, kept ? 'Change' : 'Only these models'), wide && kept?.size ? el('button', {class: 'b', onclick: () => start(null, true)}, 'Every model') : '')),
+    gone ? el('div', {class: 'lost'}, `No account offers ${andAll(calledIn(all, [...kept.values()].flat()))} now, so nothing can work here. Choose another model, or sign in again.`) : '',
+    ...told, k ? k.every ? everyStep(k, c, f, all, kept, inner) : keepStep(k, c, f, all, wide, inner) : '',
+    !k && kept ? el('p', {class: 'dim sm'}, HELD) : '', !k && kept ? holdsNot(key, inner.length) : ''];
+  return {kept, step: !!k, nodes};
+}
+// choiceSays tells how the last choice went, by the rights that the computer tells since. An
+// answer without an error only says that it was sent.
+function choiceSays(c, f, all, kept, key, change) {
+  const x = choice; if (x?.key !== key) return [];
+  // Each folder has to be as this choice makes it, also those inside that went along. An account that is gone has nothing any more.
+  const list = rulesOn(c), here = APP && c.id === me.id, on = here ? 'this computer' : c.name, ids = x.who.filter(id => all.some(a => a.id === id));
+  const made = ([path, want]) => { const g = list.find(g => g.path === path); return !g || ids.every(id => g.who?.[id] && useOf(g, id, '') === 'no' && Object.keys(g.models?.[id] || {}).filter(m => useOf(g, id, m) !== 'no').sort().join('\n') === (want[id] || []).join('\n')) };
+  const [own, ...inner] = x.made, mine = made(own), late = inner.filter(w => !made(w)).map(([path]) => base(path)), counts = mine && !late.length;
+  const open = [own, ...inner].map(([path]) => list.find(g => g.path === path)).find(g => g && !keptFor(list, g, all));
+  const anew = el('div', {class: 'ops'}, change ? el('button', {class: 'b', onclick: () => { openKeep(key, f, all, kept, x); again(); $('main').querySelector('.keep h2')?.focus({preventScroll: true}) }}, 'Choose again') : ''), wrong = (...text) => Object.assign([el('div', {class: 'lost', role: 'status'}, ...text, anew)], {open: true});
+  if (x.came && x.at !== view) { choice = null; return [] }
+  if (counts && !open) { x.came = true; return [el('p', {class: 'sm', role: 'status'}, `✓ This counts on ${on} now.`)] }
+  if (x.came) { choice = null; return [] } // somebody changed it since
+  if (counts) {
+    const who = all.filter(a => !open.who?.[a.id] || useOf(open, a.id, '') !== 'no').map(a => a.name), at = open.path === f.path ? 'here' : 'in ' + base(open.path);
+    return wrong(el('b', {}, `${at === 'here' ? 'This folder' : upper(base(open.path))} is not kept for these models`), el('div', {}, `Your choice came to ${on}, but ${who.length ? `${andAll(who)} can still work ${at}. ${who.length > 1 ? 'Those accounts were' : 'That account was'} added meanwhile` : 'an account that comes later can still work ' + at}. Choose once more to close that too.`));
+  }
+  const waits = [el('div', {class: 'step', role: 'status'}, el('div', {class: 'spin'}, `On its way to ${on}: ${onlySays(new Map(Object.entries(x.picks)), all)}`), el('div', {class: 'dim sm'}, mine ? `It does not count in ${andAll(late)} yet.` : 'It does not count yet. What stands above does.'))]; waits.open = true;
+  if (!here && c.online && Date.now() - x.sent < UNDERWAY) return waits;
+  return wrong(el('b', {}, 'It is not known whether this counts'), el('div', {}, !here && !c.online ? `${on} is not reachable now. It hears of your choice when it is back. Until then what stands above is the last that it said.` : `${here ? 'This computer' : on} did not say so${here ? '' : ' within half a minute'}. ${mine ? `The card of ${andAll(late)} says what counts there` : 'What stands above is what counts there'}.`));
+}
+// keepStep is the block with the ticks. Each tick draws the whole page again, by the rights of
+// that moment, and what is ticked and not saved stays.
+function keepStep(k, c, f, all, wide, inner) {
+  const list = rulesOn(c), here = APP && app && c.id === me.id, ids = all.map(a => a.id), along = l => k.inside ? l.filter(g => plain(g.path) !== plain(f.path) && holds(f.path, g.path)) : [];
+  const picks = picksOf(k, f, all, wide), reals = [...new Set(Object.values(picks).flat())], groups = groupsOf(k, all), idle = [];
+  const block = g => {
+    const on = g.who.filter(a => !g.seats || k.seats.has(a.id)), set = k.ticks[g.key] ||= new Set, rows = new Map;
+    for (const a of g.who) for (const m of a.models || []) { const real = fullOf(a, m), id = real || m.id; if (!rows.has(id)) rows.set(id, {real, name: m.name, older: !!m.older}) }
+    for (const m of set) if (!rows.has(m)) rows.set(m, {real: m, name: m, older: true, gone: true});
+    const could = real => real && (wide || (on.length ? on : g.who).some(a => useOf(f, a.id, real) !== 'no'));
+    const row = ({real, name, gone}) => {
+      const can = could(real), is = can && set.has(real), have = on.filter(a => offers(a, real)), mine = on.filter(a => picks[a.id]?.includes(real));
+      if (is && !mine.length) idle.push(name);
+      return el('label', {class: 'tick'}, el('input', {type: 'checkbox', checked: is, disabled: !can || !!k.busy, 'data-k': g.key + '/' + (real || name), onchange: () => { if (set.has(real)) set.delete(real); else set.add(real); k.problem = ''; again() }}), el('span', {}, name),
+        el('span', {}, !real ? 'its full name is not known yet' : !can ? 'not from here' : gone || is && !have.length && mine.length ? 'not offered now' : is && !wide && mine.every(a => useOf(f, a.id, real) === 'ask') ? 'keeps asking first' : is && mine.length < on.length ? 'only ' + andAll(mine.map(a => a.name)) : ''));
+    };
+    const rest = [...rows.values()], old = rest.filter(m => m.older), n = old.filter(m => could(m.real) && set.has(m.real)).length;
+    const more = el('details', {ontoggle: () => { k.open[g.key] = more.open }}, el('summary', {'data-k': 'more/' + g.key}, el('b', {}, 'More models'), el('span', {class: 'dim sm'}, n ? n + ' chosen' : '')), ...old.map(row)); more.open = k.open[g.key] ?? n > 0;
+    return el('div', {class: 'models'}, el('h3', {}, g.title), g.seats ? el('div', {class: 'ops seats', role: 'group', 'aria-label': `${g.title}: with these accounts`}, ...g.who.map(a => el('button', {class: 'b', 'data-k': 'seat/' + a.id, 'aria-pressed': String(k.seats.has(a.id)), disabled: !!k.busy || !wide && !mayAny(f, a), onclick: () => { if (k.seats.has(a.id)) k.seats.delete(a.id); else k.seats.add(a.id); k.problem = ''; again() }}, a.name))) : '',
+      ...rest.filter(m => !m.older).map(row), old.length ? more : '', rest.length ? '' : el('p', {class: 'dim sm'}, 'It has no models now.'));
+  };
+  const blocks = groups.map(block), named = l => andAll(calledIn(all, l)), out = all.filter(a => !picks[a.id] && mayAny(f, a)).map(a => a.name);
+  const by = level => all.flatMap(a => { const l = (picks[a.id] || []).filter(m => level(useOf(f, a.id, m))); return l.length ? [`${named(l)} with ${a.name}`] : [] }), more = by(l => l !== 'yes');
+  // By the rights of now, which can be other ones than those of the block once a person saves.
+  const does = (list, f) => { const p = picksOf(k, f, all, wide); return changesFor(list, f, ids, p, along(list), here) }, changes = does(list, f), after = carriedAll(list, changes), stops = stopsBy(c, list, after);
+  for (const x of state.computers) if (x.id !== c.id && !x.removed) { const far = stopsBy(x, x.rights || [], rulesThere(x, c, changes, here)); stops.lost.push(...far.lost); stops.news.push(...far.news) }
+  const seen = () => { const list = rulesOn(computer(c.id)), g = list.find(g => g.path === f.path); return g ? shownNow(list, [g, ...along(list)], does(list, g)) : '' };
+  const kids = andAll(inner.map(g => base(g.path)));
+  const says = [`${upper(named(reals))} may work here. Every other model may not, also one that comes out later.`, more.length && (wide ? `This gives a yes to what asked first or could not work here: ${more.join('; ')}.` : `These keep asking first: ${more.join('; ')}.`),
+    out.length && `${andAll(out)} may not work here any more.`, 'An account that you add later may not work here until you choose it.',
+    ...saysStops(c, stops), 'What you take away also counts on each other computer with this folder. A session elsewhere with a copy of a repository from here can stop too, and this page cannot see which.'];
+  const press = el('button', {class: 'b main', 'data-k': 'save', disabled: !reals.length || idle.length > 0 || !!k.busy, onclick: () => save()}, k.busy ? 'Saving…' : reals.length > 1 ? `Only these ${reals.length} models` : reals.length ? upper('only ' + named(reals)) : 'Only these models');
+  k.seen = seen();
+  const save = () => sendChoice(k, c, seen, {folder: f.path, picks, inside: inner.length > 0 && k.inside}, () => { choice = {key: k.key, at: view, picks, inside: k.inside, who: ids, sent: Date.now(), made: [f, ...along(list)].map(g => { const now = after.find(h => h.path === g.path); return [g.path, Object.fromEntries(ids.map(id => [id, Object.keys(now.models?.[id] || {}).filter(m => useOf(now, id, m) !== 'no').sort()]))] })} });
+  return el('div', {class: 'step keep', role: 'group', 'aria-label': 'Which models may work in ' + base(f.path)}, el('h2', {tabindex: '-1', style: 'outline:none'}, `Which models may work in ${base(f.path)}?`), wide ? '' : el('p', {class: 'dim sm'}, `From here you can only take models away. You tick another one in the Workmate window on ${c.name}.`), ...blocks,
+    inner.length ? el('div', {class: 'models'}, el('h3', {}, 'Folders inside, with rules of their own'), el('label', {class: 'tick'}, el('input', {type: 'checkbox', checked: k.inside, disabled: !!k.busy, 'data-k': 'inside', onchange: () => { k.inside = !k.inside; again() }}), el('span', {}, 'Also in ' + kids)),
+      el('p', {class: 'dim sm'}, k.inside ? 'One where the same models could work gets this choice. Any other one only loses what has no tick here.' : 'A folder that you leave out keeps its own rules. It still follows this one to Never, for each account without a rule of its own there, and gets no ticks. A yes for a model that it has already stays.')) : '',
+    el('h3', {}, 'What happens'), idle.length ? el('p', {class: 'bad sm'}, `No account that is on has ${andAll([...new Set(idle)])}. Press an account that does, or take the tick away.`) : !reals.length ? el('p', {class: 'sm'}, 'Choose at least one model. To stop all work here, set each account to Never.') : el('ul', {class: 'sm'}, ...says.filter(Boolean).map(t => el('li', {}, t))),
+    k.problem ? el('div', {class: 'lost', role: 'alert'}, k.problem) : '',
+    el('div', {class: 'ops'}, press, el('button', {class: 'b', 'data-k': 'cancel', disabled: !!k.busy, onclick: () => shutKeep(k.key)}, 'Cancel')),
+    el('p', {class: 'dim sm'}, HELD), holdsNot(k.key, inner.length));
+}
+// everyStep takes it back. That gives more, so only the window of the computer has it.
+function everyStep(k, c, f, all, kept, inner) {
+  const have = all.filter(a => kept?.has(a.id)), sure = a => kept.get(a.id).some(m => useOf(f, a.id, m) === 'yes'), called = l => l.map(a => a.name);
+  const yes = called(have.filter(sure)), ask = called(have.filter(a => !sure(a))), no = called(all.filter(a => !kept?.has(a.id))), its = l => l.length > 1 ? 'their' : 'its';
+  // Of the folders inside only those go along where the same models may work.
+  const list = rulesOn(c), same = kept ? inner.filter(g => { const x = keptFor(list, g, all); return x && all.every(a => (x.get(a.id) || []).join() === (kept.get(a.id) || []).join() && (kept.get(a.id) || []).every(m => useOf(f, a.id, m) === useOf(g, a.id, m))) }) : [];
+  if (k.inside === true) k.inside = null; // not until a person ticks it: this gives more
+  const back = l => changesBack([f, ...k.inside ? same : []].map(g => l.find(h => h.path === g.path)).filter(Boolean)), seen = () => { const list = rulesOn(computer(c.id)); return shownNow(list, list.filter(g => g.path === f.path || k.inside && same.some(h => h.path === g.path)), back(list)) };
+  const says = [yes.length && `${andAll(yes)} may then work here with all of ${its(yes)} models.`, ask.length && `${andAll(ask)} ${ask.length > 1 ? 'ask' : 'asks'} first again, with each of ${its(ask)} models, because every tick there asks first.`,
+    no.length && `${andAll(no)} ${no.length > 1 ? 'stay' : 'stays'} on Never.`, 'An account that you add later still may not work here until you choose it.', ...saysStops(c, stopsBy(c, list, carriedAll(list, back(list)))), 'On other computers nothing changes.'];
+  k.seen = seen();
+  const go = el('button', {class: 'b main', 'data-k': 'save', disabled: !kept || !!k.busy, onclick: () => sendChoice(k, c, seen, {folder: f.path, every: true, inside: same.length > 0 && k.inside === 'yes'}, () => { choice = null })}, k.busy ? 'Saving…' : 'Every model');
+  return el('div', {class: 'step keep', role: 'group', 'aria-label': 'Every model again'}, el('h2', {tabindex: '-1', style: 'outline:none'}, `Every model in ${base(f.path)} again?`), el('ul', {class: 'sm'}, ...says.filter(Boolean).map(t => el('li', {}, t))),
+    same.length ? el('div', {class: 'models'}, el('label', {class: 'tick'}, el('input', {type: 'checkbox', checked: k.inside === 'yes', disabled: !!k.busy, 'data-k': 'inside', onchange: e => { k.inside = e.target.checked ? 'yes' : null; k.problem = ''; again() }}), el('span', {}, `Also in ${andAll(same.map(g => base(g.path)))}, where the same models may work`))) : '',
+    k.problem ? el('div', {class: 'lost', role: 'alert'}, k.problem) : '', el('div', {class: 'ops'}, go, el('button', {class: 'b', 'data-k': 'cancel', disabled: !!k.busy, onclick: () => shutKeep(k.key)}, 'Cancel')));
+}
+// sendChoice sends one and keeps the block with its ticks if that goes wrong. It gives no
+// right that the block did not show: if those changed meanwhile, a person sees that first.
+async function sendChoice(k, c, seen, q, went) {
+  if (k.busy) return;
+  const here = APP && app && c.id === me.id, was = k.seen; k.busy = true;
+  if (here) await askApp();
+  if (keeping !== k) { k.busy = false; return }
+  if (seen() !== was) { k.busy = false; k.problem = 'The rights here changed meanwhile, so nothing was saved yet. What stands here is by the rights of now. Look at it and save again.'; return again() }
+  k.problem = ''; again();
+  try {
+    await (here ? call('POST', '/app/folder/models', q) : call('POST', '/api/folders/models', {computer: c.id, ...q}));
+    if (keeping === k) keeping = null;
+    went(); const mine = choice;
+    const late = () => { if (choice === mine && !mine.came && setting()) { if (typing()) setTimeout(late, 2000); else again() } }; if (!here && mine) setTimeout(late, UNDERWAY + 500);
+  } catch (e) {
+    k.problem = !e.status || [408, 502, 503, 504].includes(e.status) ? 'There was no answer, so it is not known whether this was saved. What stands above counts. Your ticks are still here.'
+      : e.status === 404 && !here ? 'Nothing changed. The Workmate server has to be updated before you can do this from here.' : `Nothing changed: ${e.message.replace(/\.$/, '')}. Your ticks are still here, and what counts now stands above.`;
+  }
+  k.busy = false;
+  if (here) { known.clear(); await askApp() }
+  if (setting()) again();
 }
 // vpnCard is about the VPN of this computer, and says what goes through it.
 function vpnCard(act) {
@@ -4236,12 +4498,14 @@ const setting = () => view === 'settings' || view.startsWith('f/'), redraw = () 
 // was typed. A field goes by its name and that of the block it is in.
 function again() {
   const inputs = () => [...$('main').querySelectorAll('input')], name = f => f.getAttribute('aria-label') + '\n' + f.closest('.it')?.querySelector('b')?.textContent;
-  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value]));
+  const was = new Map(inputs().filter(f => filled.has(f) && f.value).map(f => [name(f), f.value])), on = document.activeElement, at = on?.closest('.keep') && on.dataset.k;
   redraw();
+  if (at) $('main').querySelector(`.keep [data-k="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
   for (const f of was.size ? inputs() : []) if (was.has(name(f))) { f.value = was.get(name(f)); filled.add(f) }
 }
-// What a person is in the middle of is not drawn again.
-const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) || !!$('main').querySelector('dialog[open]');
+// What a person is in the middle of is not drawn again. A tick for a model is no typing: it
+// is kept, and the rights around it have to be those of now.
+const typing = () => ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) && !document.activeElement.closest('.keep') || !!$('main').querySelector('dialog[open]');
 // putPage shows a page of settings. Drawn again, it stays where it was. With up it
 // stands under another page, and goes back to that one.
 function putPage(title, pg, up) {
@@ -4306,11 +4570,11 @@ function openFolder() {
     pg.append(el('h1', {}, 'GitHub'), el('div', {class: 'in'}, ...withGitHub(x, mine ? f : {path, local: f.local}, change, insideOf(x, path), mine ? null : f, up)));
     pg.append(el('h1', {}, 'Rules'));
     if (plain(f.path) === plain(path)) {
-      const card = folderCard(f, here ? app.accounts : accounts(x), here ? changeHere : me.mayApprove && changeFar(x), here, nestedIn(here ? app.folders : x.rights, f), true).lastChild;
+      const card = folderCard(f, here ? app.accounts : accounts(x), here ? changeHere : me.mayApprove && changeFar(x), here, nestedIn(here ? app.folders : x.rights, f), true, x).lastChild;
       card.firstChild.remove(); // the path is on top already
       if (!here) pg.append(el('p', {class: 'dim sm'}, 'From here you can take rights away. Giving more is only possible in the Workmate window on that computer.'));
       pg.append(card);
-    } else pg.append(el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}. Auto mode is ${(l => l.length ? 'on for ' + l.join(', ') : 'off')(accounts(x).filter(a => isAuto(f, a.id)).map(a => a.name))}.`),
+    } else pg.append((kept => kept ? el('p', {}, `${upper(onlySays(kept, accounts(x)))} may work here.`) : '')(keptFor(rulesOn(x), f, here ? app.accounts : accounts(x))), el('p', {}, `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(x, path)).map(a => a.name).join(', ') || 'nobody yet'}. Auto mode is ${(l => l.length ? 'on for ' + l.join(', ') : 'off')(accounts(x).filter(a => isAuto(f, a.id)).map(a => a.name))}.`),
       el('div', {class: 'ops'}, here ? el('button', {class: 'b', onclick: e => changeHere(path, '', 'link', 'yes')(e)}, 'Give own rules') : '', el('button', {class: 'b', onclick: () => go(spotAt('f', x.id, f.path))}, `Open ${base(f.path)}`)),
       here ? '' : el('p', {class: 'dim sm'}, 'You give a folder its own rules in the Workmate window on that computer.'));
   }
@@ -4435,12 +4699,13 @@ function rulesOf(f) {
   const desk = l => app.accounts.filter(a => has(a, 'desk') && (ruleOf(f, a.id).desk || 'no') === l);
   const part = (list, text) => list.length ? text(names(list), list.length > 1 && names(list) !== 'everyone') : '';
   const models = JSON.stringify(f.models || {}) !== JSON.stringify(aroundIt(f)[0]?.models || {}) && Object.values(f.models || {}).some(m => Object.keys(m).length);
-  return [only && part(says('yes'), n => `only ${n} may work here`), !only && part(pick('account', 'no'), n => `not for ${n}`), part(pick('account', 'ask'), (n, more) => `${n} ${more ? 'ask' : 'asks'} before starting`), !only && part(pick('account', 'yes'), n => `${n} may work here`),
+  const kept = (only || models || app.accounts.some(a => has(a, 'account'))) && keptFor(app.folders, f, app.accounts);
+  return [kept && onlySays(kept, app.accounts) + ' may work here', only && !kept && part(says('yes'), n => `only ${n} may work here`), !only && !kept && part(pick('account', 'no'), n => `not for ${n}`), part(pick('account', 'ask'), (n, more) => `${n} ${more ? 'ask' : 'asks'} before starting`), !only && part(pick('account', 'yes'), n => `${n} may work here`),
     set['']?.includes('place') && (f.sandbox && f.direct ? 'in the sandbox and directly on the computer' : f.direct ? 'only directly on the computer' : 'only in the sandbox'),
     ...RIGHTS.flatMap(([what, name]) => [['no', 'never'], ['ask', 'ask'], ['yes', 'yes']].map(([l, word]) => part(pick(what, l).filter(a => (ruleOf(f, a.id).use || 'yes') !== 'no'), n => `${name.toLowerCase()}: ${word} for ${n}`))),
     ...[true, false].map(on => part(app.accounts.filter(a => has(a, 'auto') && (ruleOf(f, a.id).use || 'yes') !== 'no' && isAuto(f, a.id) === on), n => `commands directly on the computer: ${on ? 'go on' : 'ask'} for ${n}`)),
     part(desk('no'), n => `the desktop: never for ${n}`), part(desk('ask'), n => `the desktop: asks first for ${n}`),
-    models && 'some models differ'].filter(Boolean);
+    models && !kept && 'some models differ'].filter(Boolean);
 }
 // agreed asks in a box of its own what does not fit in a question of the browser,
 // which cuts a long text off.

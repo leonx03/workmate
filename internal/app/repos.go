@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -444,14 +445,40 @@ func keepsCopies(list []wire.Folder, w work) error {
 			if f == nil || rights.Reach(f, w.Account, w.Real) != wire.No && (!rights.Strict(f, w.Account) || lets(list, f, w)) {
 				continue
 			}
-			why := "this session has a copy of " + x.Repo + ", and this model may not work there"
-			if names := ticked(list, f); names != "" {
-				why += "; only these models may: " + names
-			}
-			return errors.New(why + ". The copy stays as it is. Choose a model that may, or begin a new session")
+			return errors.New("this session has a copy of " + x.Repo + ", and " + whyNoCopy(f, w))
 		}
 	}
 	return nil
+}
+
+// whyNoCopy says why a session may not go on with a copy of what is in a folder, and
+// what helps. Only a model of its own account with a yes there does: nobody is asked
+// about a copy.
+func whyNoCopy(f *wire.Folder, w work) string {
+	const stays = ". The copy stays as it is. "
+	yes, never := []string{}, rights.Strict(f, w.Account)
+	for _, m := range slices.Sorted(maps.Keys(f.Models[w.Account])) {
+		level := rights.Level(f, w.Account, m)
+		never = never && level == wire.No
+		if level == wire.Yes {
+			yes = append(yes, m)
+		}
+	}
+	names := strings.Join(yes, ", ")
+	switch {
+	case never:
+		return "this account may not work there" + stays + "Choose an account that may, or begin a new session"
+	case rights.Level(f, w.Account, w.Real) == wire.Asks:
+		if names != "" {
+			names = "Models with a yes there: " + names + ". "
+		}
+		return w.Real + " asks first there, which is not possible for a copy" + stays + names + "This one can go on after a yes in the Workmate window of that computer. Or begin a new session"
+	case !rights.Strict(f, w.Account):
+		return "this model may not work there" + stays + "Choose a model that may, or begin a new session"
+	case names == "":
+		return "this model may not work there, and no model of this account has a yes there" + stays + "You give one in the Workmate window of that computer. Or begin a new session"
+	}
+	return "this model may not work there; only these models may: " + names + stays + "Choose a model that may, or begin a new session"
 }
 
 // withRepos reports whether a session works in copies of linked repositories.
