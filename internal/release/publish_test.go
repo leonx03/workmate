@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,6 +47,7 @@ type file struct {
 type rel struct {
 	draft
 	files []*file
+	read  [2]string // the title and the text, as they were last given to who asked
 }
 
 // hub is a made-up GitHub, and the gh that asks it.
@@ -57,6 +59,7 @@ type hub struct {
 	noPush   bool
 	next     int64
 	calls    []string
+	publish  int // how often it was asked to make a draft a release
 
 	cut   int               // at this call it all ends, counted from 1
 	after bool              // but that call was still done
@@ -149,7 +152,7 @@ func (h *hub) answer(out io.Writer, args []string) error {
 		h.t.Errorf("gh gets something else: %q", args)
 		return errNone
 	}
-	method, at, input, pages, raw, fields := "GET", "", "", false, false, map[string]string{}
+	method, at, input, pages, raw := "GET", "", "", false, false
 	for i := 3; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "--method":
@@ -161,10 +164,6 @@ func (h *hub) answer(out io.Writer, args []string) error {
 		case "-H":
 			i++
 			raw = args[i] == "Accept: application/octet-stream"
-		case "-f", "-F":
-			i++
-			k, v, _ := strings.Cut(args[i], "=")
-			fields[k] = v
 		case "--paginate":
 			pages = true
 		default:
@@ -202,6 +201,7 @@ func (h *hub) answer(out io.Writer, args []string) error {
 		return say(map[string]string{"ref": "x"})
 	case is("GET", repo+"/releases/%d"):
 		if r := h.find(id); r != nil {
+			r.read = [2]string{r.Name, r.Body}
 			return say(r.view())
 		}
 	case is("GET", repo+"/releases/assets/%d"), is("DELETE", repo+"/releases/assets/%d"):
@@ -245,12 +245,38 @@ func (h *hub) answer(out io.Writer, args []string) error {
 		if r == nil {
 			return errNone
 		}
-		if fields["draft"] != "false" || fields["prerelease"] != "false" || fields["make_latest"] != "true" || fields["tag_name"] != r.Tag || fields["target_commitish"] != r.Target {
+		b, err := os.ReadFile(input)
+		if err != nil {
+			return err
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(b, &fields); err != nil {
+			h.t.Errorf("it asks for %q: %v", b, err)
+			return err
+		}
+		tag, _ := fields["tag_name"].(string)
+		name, _ := fields["name"].(string)
+		body, _ := fields["body"].(string)
+		if _, ok := fields["draft"]; !ok {
+			// GitHub takes the tag away if it is not named.
+			if r.Tag = tag; len(fields) != 3 || name == "" || body == "" {
+				h.t.Errorf("it asks for something else: %v", fields)
+			}
+			r.Name, r.Body = name, body
+			return say(r.view())
+		}
+		h.publish++
+		want := map[string]any{"tag_name": r.Tag, "target_commitish": r.Target, "name": name, "body": body, "draft": false, "prerelease": false, "make_latest": "true"}
+		if !maps.Equal(fields, want) {
 			h.t.Errorf("it asks for something else: %v", fields)
+		}
+		if r.read != [2]string{name, body} {
+			h.t.Errorf("it releases a title and text that it did not read back: %q, and there was %q", []string{name, body}, r.read)
 		}
 		if r.Draft && h.tags[r.Tag] != "" {
 			return errors.New("gh: Validation Failed (HTTP 422)")
 		}
+		r.Name, r.Body = name, body
 		r.Draft, r.Published = false, noon
 		h.tags[r.Tag] = r.Target
 		return say(r.view())
@@ -261,7 +287,8 @@ func (h *hub) answer(out io.Writer, args []string) error {
 
 // night adds a draft as the workflow makes it.
 func (h *hub) night(version, commit string, news ...News) *rel {
-	r := &rel{draft: draft{ID: h.id(), Draft: true, Tag: version, Target: commit, Page: "https://github.com/leonx03/workmate/releases/x"}}
+	r := &rel{draft: draft{ID: h.id(), Draft: true, Tag: version, Target: commit, Page: "https://github.com/leonx03/workmate/releases/x",
+		Name: "Not of the list", Body: "[Not of the list](https://example.com)"}}
 	r.Author.Login = "github-actions[bot]"
 	n, err := Number(version)
 	if err != nil {
@@ -373,7 +400,7 @@ func newDesk(t *testing.T, h *hub) *desk {
 func (d *desk) start(t *testing.T) int {
 	t.Helper()
 	d.said.Reset()
-	d.hub.calls, d.asked = nil, 0
+	d.hub.calls, d.hub.publish, d.asked = nil, 0, 0
 	d.Temp = filepath.Join(t.TempDir(), "temp")
 	code := d.Run(t.Context(), nil)
 	// A password shows nowhere, and gh never hears of one.
@@ -396,6 +423,15 @@ func (d *desk) whole(t *testing.T, r *rel) {
 	if err != nil || l.Version != r.Tag || l.Commit != r.Target || d.hub.tags[r.Tag] != r.Target {
 		t.Errorf("%s: %+v, %v", r.Tag, l, err)
 		return
+	}
+	last, high := "", int64(0)
+	for _, x := range d.hub.released() {
+		if n, _ := Number(x.Tag); n < l.Number && n > high {
+			last, high = x.Tag, n
+		}
+	}
+	if want := Page(l.News[0], last, l.Commit); r.Name != l.Version || r.Body != want {
+		t.Errorf("%s: the page has the title %q and the text %q, and not %q", r.Tag, r.Name, r.Body, want)
 	}
 	for _, f := range l.Files {
 		if got := r.file(f.Name); got == nil || sumOf(got.content) != f.Sum {
@@ -558,6 +594,217 @@ func TestNotSignedOrReleased(t *testing.T) {
 	}
 }
 
+// hidden are texts with something in them that does not show, of each kind.
+var hidden = map[string]string{
+	"a Hangul filler":               "a\u3164b",
+	"a filler of a first letter":    "a\u115fb",
+	"a filler of a vowel":           "a\u1160b",
+	"a half filler":                 "a\uffa0b",
+	"an empty Braille letter":       "a\u2800b",
+	"an empty hieroglyph":           "a\U00013441b",
+	"a note without a head":         "a\U0001d159b",
+	"an object that is not there":   "a\ufffcb",
+	"the first variation":           "a\ufe00b",
+	"the variation of an emoji":     "\u2764\ufe0f",
+	"a variation of a character":    "漢\U000e0100",
+	"the last variation":            "漢\U000e01ef",
+	"a Mongolian variation":         "a\u180bb",
+	"a joiner of letters":           "a\u034fb",
+	"a Khmer vowel":                 "a\u17b4b",
+	"a tag":                         "a\U000e0041b",
+	"what is kept for such":         "a\U000e0fffb",
+	"what no letter is yet":         "a\u0378b",
+	"a private letter":              "a\ue000b",
+	"a soft hyphen":                 "a\u00adb",
+	"a joiner of emoji":             "a\u200db",
+	"half a letter":                 "a\xffb",
+	"an accent at the begin":        "\u0301ab",
+	"an accent on a space":          "a \u0301b",
+	"an accent on a sign":           "a:\u0301b",
+	"a circle around a space":       "a \u20ddb",
+	"an accent on what is not seen": "a \u3164\u0301b",
+}
+
+// Each is refused wherever it stands, before the password.
+func TestWhatDoesNotShow(t *testing.T) {
+	for what, text := range hidden {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			for where, change := range map[string]func(*rel, *List){
+				"new":                     func(_ *rel, l *List) { l.News[0].New = []string{"A button", text} },
+				"repaired":                func(_ *rel, l *List) { l.News[0].Fixed = []string{text} },
+				"before":                  func(_ *rel, l *List) { l.News = append(l.News, News{Version: "2026.12.27", New: []string{text}}) },
+				"a use":                   func(_ *rel, l *List) { l.Files[0].For = text },
+				"the version of the list": func(_ *rel, l *List) { l.Version += text },
+				"the version":             func(r *rel, l *List) { l.Version += text; r.Tag = l.Version },
+				"a version of before":     func(_ *rel, l *List) { l.News = append(l.News, News{Version: "2026.12.27" + text, New: []string{"x"}}) },
+			} {
+				d := atDesk(t)
+				r := d.hub.releases[1]
+				var l List
+				if err := json.Unmarshal(r.file("release.json").content, &l); err != nil {
+					t.Fatal(err)
+				}
+				change(r, &l)
+				d.hub.list(r, l)
+				if code := d.start(t); code == exitDone || d.asked != 0 || strings.Contains(strings.Join(d.hub.calls, "\n"), "--method") {
+					t.Errorf("%s in %s: %d, and asked %d times: %s", what, where, code, d.asked, d.said)
+				}
+				if strings.Contains(d.said.String(), text) {
+					t.Errorf("%s in %s: it shows as it is: %q", what, where, d.said)
+				}
+			}
+		})
+	}
+}
+
+func TestLine(t *testing.T) {
+	for what, text := range hidden {
+		got := Line(text)
+		if got == text || got == "" || got != Line(got) {
+			t.Errorf("%s: %q became %q", what, text, got)
+		}
+	}
+	// Default_Ignorable_Code_Point, as Unicode has it in DerivedCoreProperties.txt.
+	for _, x := range [][2]rune{{0xad, 0xad}, {0x34f, 0x34f}, {0x61c, 0x61c}, {0x115f, 0x1160}, {0x17b4, 0x17b5}, {0x180b, 0x180f}, {0x200b, 0x200f},
+		{0x202a, 0x202e}, {0x2060, 0x206f}, {0x3164, 0x3164}, {0xfe00, 0xfe0f}, {0xfeff, 0xfeff}, {0xffa0, 0xffa0}, {0xfff0, 0xfff8},
+		{0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a}, {0xe0000, 0xe0fff}} {
+		for r := x[0]; r <= x[1]; r++ {
+			if got := Line("a" + string(r) + "b"); got != "ab" {
+				t.Errorf("%U stays: %q", r, got)
+			}
+		}
+	}
+	for text, want := range map[string]string{
+		" one\r\n two\u2028three\u3000 four ":      "one two three four",
+		"\u2764\ufe0f 1\ufe0f\u20e3 #\ufe0f\u20e3": "\u2764 1\u20e3 #",
+		"\u0301 \u3164": "",
+	} {
+		if got := Line(text); got != want {
+			t.Errorf("%q became %q, and not %q", text, got, want)
+		}
+	}
+	// What people type stays as it is, with accents in one letter or behind it.
+	for _, text := range []string{"Één café, naïef: ½ € 100% “ja” – 3×", "E\u0301e\u0301n cafe\u0301, a\u0323\u0302", "Tiếng Việt", "हिन्दी में", "ภาษาไทยที่นี่", "עִבְרִית", "العَرَبِيَّة",
+		"漢字 かな が か\u3099 한국어 \u1112\u1161\u11ab", "ខ្មែរ", "🎉 👍🏽 🇳🇱 ❤ →", "<b>x</b> `y` $z #1 @a"} {
+		if got := Line(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
+
+// What is on the page at GitHub shows as it was typed, and calls nobody. How GitHub shows
+// this form was tried with its own api for Markdown.
+func TestPage(t *testing.T) {
+	n := News{Version: "2026.12.28", New: []string{"<b>x</b> [a](http://b) for @someone", ":smile: $x$ a/b#1", "[ ] é_*"}, Fixed: []string{"`y`"}}
+	want := "**New**\n\n- \\<b\\>x\\<\\/b\\> \\[\u200ba\\]\\(http\\:\u200b\\/\\/b\\) for \\@\u200bsomeone\n" +
+		"- \\:\u200bsmile\\:\u200b \u200b\\$\u200bx\u200b\\$\u200b a\\/b\\#\u200b1\n- \\[\u200b \\] é\\_\\*\n\n**Repaired**\n\n- \\`y\\`\n\n" +
+		"[All changes](https://github.com/leonx03/workmate/compare/2026.12.27..." + commitA + ")\n"
+	if got := Page(n, "2026.12.27", commitA); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	want = "**Repaired**\n\n- \\`y\\`\n\n[All changes](https://github.com/leonx03/workmate/commits/" + commitA + ")\n"
+	if got := Page(News{Fixed: n.Fixed}, "", commitA); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Whatever title and text a draft has, the release has those of the list.
+func TestTheTitleAndTextOfTheDraft(t *testing.T) {
+	for what, change := range map[string]func(*rel){
+		"another title": func(r *rel) { r.Name = "Workmate 3" },
+		"another text":  func(r *rel) { r.Body = "Get it at https://example.com" },
+		"both":          func(r *rel) { r.Name, r.Body = "Workmate 3", "Get it at https://example.com" },
+		"none":          func(r *rel) { r.Name, r.Body = "", "" },
+		"the right one": func(*rel) {},
+	} {
+		d := atDesk(t)
+		r := d.hub.releases[1]
+		r.Name, r.Body = r.Tag, Page(News{New: []string{"A button"}, Fixed: []string{"A line"}}, "2026.12.27", commitA)
+		change(r)
+		if code := d.start(t); code != exitDone || r.Draft {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+			continue
+		}
+		d.whole(t, r)
+		if want := "**New**\n\n- A button\n\n**Repaired**\n\n- A line\n\n[All changes](https://github.com/leonx03/workmate/compare/2026.12.27..." + commitA + ")\n"; r.Name != "2026.12.28" || r.Body != want {
+			t.Errorf("%s: %q, %q", what, r.Name, r.Body)
+		}
+	}
+
+	// The first release has nothing to compare with.
+	d := atDesk(t)
+	d.hub.releases, d.hub.tags = d.hub.releases[1:], map[string]string{}
+	if code := d.start(t); code != exitDone || !strings.HasSuffix(d.hub.releases[0].Body, "/commits/"+commitA+")\n") {
+		t.Errorf("the first: %d: %s", code, d.said)
+	}
+
+	// The longest news there can be do not fit in a command on Windows.
+	d = atDesk(t)
+	d.hub.releases = d.hub.releases[:1]
+	n := News{Version: "2026.12.28"}
+	for range 50 {
+		n.New, n.Fixed = append(n.New, strings.Repeat("<", 160)), append(n.Fixed, strings.Repeat("$", 160))
+	}
+	r := d.hub.night(n.Version, commitA, n)
+	if code := d.start(t); code != exitDone {
+		t.Fatalf("long: %d: %s", code, d.said)
+	}
+	d.whole(t, r)
+	for _, call := range d.hub.calls {
+		if len(call) > 1000 {
+			t.Errorf("a command of %d letters", len(call))
+		}
+	}
+}
+
+// Somebody else who may write changes the page after it was set: then it is no release.
+func TestATextNobodyCompared(t *testing.T) {
+	for what, change := range map[string]func(*rel){
+		"title":        func(r *rel) { r.Name += " " },
+		"text":         func(r *rel) { r.Body += "[More](https://example.com)" },
+		"nothing left": func(r *rel) { r.Name, r.Body = "", "" },
+	} {
+		d := atDesk(t)
+		r := d.hub.releases[1]
+		set, done := false, false
+		d.hub.meet = func(call string) {
+			if set && !done {
+				done = true
+				change(r)
+			}
+			set = set || strings.Contains(call, "--method PATCH")
+		}
+		if code := d.start(t); code != exitCannot || !done || !strings.Contains(d.said.String(), "title or text") {
+			t.Errorf("%s: %d: %s", what, code, d.said)
+		}
+		if d.hub.publish != 0 || !r.Draft {
+			t.Errorf("%s: it was released", what)
+		}
+		d.hub.meet, d.words = nil, [][]byte{mainWord}
+		if code := d.start(t); code != exitDone || r.Draft {
+			t.Errorf("%s: then %d: %s", what, code, d.said)
+			continue
+		}
+		d.whole(t, r)
+	}
+	// Changed after that look, just before the release: what was compared is released.
+	d := atDesk(t)
+	r := d.hub.releases[1]
+	set := 0
+	d.hub.meet = func(call string) {
+		if strings.Contains(call, "--method PATCH") {
+			if set++; set == 2 {
+				r.Name, r.Body = "Workmate 3", "[More](https://example.com)"
+			}
+		}
+	}
+	if code := d.start(t); code != exitDone || set != 2 {
+		t.Fatalf("%d: %s", code, d.said)
+	}
+	d.whole(t, r)
+}
+
 // A name that the app refuses is refused before anything is downloaded or signed, also if
 // the workflow made such a file and attested it.
 func TestNamesThatNobodyMayHave(t *testing.T) {
@@ -666,28 +913,31 @@ func TestCutOff(t *testing.T) {
 	}
 	for at := 1; at <= all; at++ {
 		for _, after := range []bool{false, true} {
-			d := atDesk(t)
-			d.hub.cut, d.hub.after = at, after
-			code := d.start(t)
-			what := fmt.Sprintf("cut at %q, done %v", d.hub.calls[min(at, len(d.hub.calls))-1], after)
-			if code == exitDone {
-				t.Errorf("%s: it says that all is well", what)
-			}
-			out := len(d.hub.released()) == 2
-			if out {
-				d.whole(t, d.hub.released()[1])
-			}
-			d.hub.cut, d.words = 0, [][]byte{mainWord}
-			code = d.start(t)
-			if out && code != exitOff || !out && code != exitDone {
-				t.Errorf("%s: then %d: %s", what, code, d.said)
-			}
-			list := d.hub.released()
-			if len(list) != 2 {
-				t.Errorf("%s: %d releases", what, len(list))
-				continue
-			}
-			d.whole(t, list[1])
+			t.Run(fmt.Sprint(at, after), func(t *testing.T) {
+				t.Parallel()
+				d := atDesk(t)
+				d.hub.cut, d.hub.after = at, after
+				code := d.start(t)
+				what := fmt.Sprintf("cut at %q, done %v", d.hub.calls[min(at, len(d.hub.calls))-1], after)
+				if code == exitDone {
+					t.Errorf("%s: it says that all is well", what)
+				}
+				out := len(d.hub.released()) == 2
+				if out {
+					d.whole(t, d.hub.released()[1])
+				}
+				d.hub.cut, d.words = 0, [][]byte{mainWord}
+				code = d.start(t)
+				if out && code != exitOff || !out && code != exitDone {
+					t.Errorf("%s: then %d: %s", what, code, d.said)
+				}
+				list := d.hub.released()
+				if len(list) != 2 {
+					t.Errorf("%s: %d releases", what, len(list))
+					return
+				}
+				d.whole(t, list[1])
+			})
 		}
 	}
 }
@@ -729,8 +979,10 @@ func TestMeanwhile(t *testing.T) {
 			r.files = slices.DeleteFunc(r.files, func(f *file) bool { return f.Name == "release.signed" })
 			h.add(r, "release.signed", []byte("bad"))
 		}},
-		"a higher release": {"--method DELETE", func(h *hub) { r := h.night("2026.12.29", commitB); r.Draft = false }},
-		"a tag":            {"--method DELETE", func(h *hub) { h.tags["2026.12.28"] = commitB }},
+		"a higher release":           {"--method DELETE", func(h *hub) { r := h.night("2026.12.29", commitB); r.Draft = false }},
+		"a tag":                      {"--method DELETE", func(h *hub) { h.tags["2026.12.28"] = commitB }},
+		"another commit at the text": {"--method PATCH", func(h *hub) { h.releases[1].Target = commitB }},
+		"another file at the text":   {"--method PATCH", func(h *hub) { r := h.releases[1]; r.files = r.files[1:]; h.add(r, "workmate.exe", []byte("bad")) }},
 	} {
 		d := atDesk(t)
 		id, done := d.hub.releases[1].ID, false
@@ -752,7 +1004,7 @@ func TestMeanwhile(t *testing.T) {
 		if code := d.start(t); code != exitCannot || !done {
 			t.Errorf("%s: %d: %s", what, code, d.said)
 		}
-		if strings.Contains(strings.Join(d.hub.calls, "\n"), "PATCH") {
+		if d.hub.publish != 0 {
 			t.Errorf("%s: it was released", what)
 		}
 		for _, r := range d.hub.releases {
@@ -807,7 +1059,7 @@ func TestASignatureNobodyCompared(t *testing.T) {
 		if code := d.start(t); code != exitCannot || !done {
 			t.Errorf("%s: %d: %s", what, code, d.said)
 		}
-		if strings.Contains(strings.Join(d.hub.calls, "\n"), "PATCH") || !r.Draft {
+		if d.hub.publish != 0 || !r.Draft {
 			t.Errorf("%s: it was released", what)
 		}
 		if r.file("release.json") == nil {

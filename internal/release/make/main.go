@@ -11,7 +11,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,7 +25,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/leonx03/workmate/internal/packed"
 	"github.com/leonx03/workmate/internal/release"
@@ -154,12 +152,12 @@ func news(version string, pulls []pull, commits []string) release.News {
 			continue
 		}
 		kind, text := "", ""
-		if m := titleForm.FindStringSubmatch(clean(p.Title)); m != nil {
+		if m := titleForm.FindStringSubmatch(release.Line(p.Title)); m != nil {
 			kind, text = m[1], m[2]
 		}
 		own := ""
 		if m := newsForm.FindStringSubmatch(p.Body); m != nil {
-			own = clean(m[1])
+			own = release.Line(m[1])
 		}
 		if strings.EqualFold(own, "none") || own == "" && kind != "feat" && kind != "fix" {
 			continue
@@ -176,19 +174,6 @@ func news(version string, pulls []pull, commits []string) release.News {
 		}
 	}
 	return n
-}
-
-// clean makes one line of a text, without what does not show or turns it around.
-func clean(s string) string {
-	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r), unicode.Is(unicode.Z, r):
-			return ' '
-		case unicode.Is(unicode.C, r), r == unicode.ReplacementChar:
-			return -1
-		}
-		return r
-	}, s)), " ")
 }
 
 func cut(s string) string {
@@ -248,7 +233,7 @@ func start(args []string, out io.Writer, now time.Time) error {
 	if err := save(*dir, l); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(*dir, "notes.md"), page(n, *before, *commit), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(*dir, "notes.md"), []byte(release.Page(n, *before, *commit)), 0o644); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(out, "version=%s\n", l.Version)
@@ -276,40 +261,6 @@ func older(file string) []release.News {
 		return nil
 	}
 	return l.News
-}
-
-// page is the text at GitHub. A title shows there as it was typed.
-func page(n release.News, last, commit string) []byte {
-	var b bytes.Buffer
-	for _, part := range []struct {
-		head  string
-		lines []string
-	}{{"New", n.New}, {"Repaired", n.Fixed}} {
-		if len(part.lines) == 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "**%s**\n\n", part.head)
-		for _, line := range part.lines {
-			b.WriteString("- ")
-			for _, r := range line {
-				if r < unicode.MaxASCII && (unicode.IsPunct(r) || unicode.IsSymbol(r)) {
-					b.WriteByte('\\')
-				}
-				b.WriteRune(r)
-				if r == '@' {
-					b.WriteRune('\u200b') // else GitHub tells the person with that name
-				}
-			}
-			b.WriteByte('\n')
-		}
-		b.WriteByte('\n')
-	}
-	what := "commits/" + commit
-	if last != "" {
-		what = "compare/" + last + "..." + commit
-	}
-	fmt.Fprintf(&b, "[All changes](https://github.com/%s/%s)\n", release.Repo, what)
-	return b.Bytes()
 }
 
 func save(dir string, l release.List) error {

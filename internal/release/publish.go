@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -136,7 +135,7 @@ func (o *Owner) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return o.publish(ctx, d, l, signed)
+	return o.publish(ctx, d, last, l, signed)
 }
 
 // ---- The keys ----
@@ -292,6 +291,8 @@ type draft struct {
 	Target    string    `json:"target_commitish"`
 	Published time.Time `json:"published_at"`
 	Page      string    `json:"html_url"`
+	Name      string    `json:"name"` // the title
+	Body      string    `json:"body"`
 	Author    struct {
 		Login string `json:"login"`
 	} `json:"author"`
@@ -564,20 +565,16 @@ func (o *Owner) check(ctx context.Context, d *draft, own Keys) (*List, error) {
 
 // plain is a text that shows as what it is: one line, and nothing in it that is not seen
 // or turns the text around.
-func plain(s string) bool {
-	return s != "" && s == strings.TrimSpace(s) && utf8.ValidString(s) && !strings.ContainsFunc(s, unseen)
-}
-
-func unseen(r rune) bool {
-	return r != ' ' && (unicode.IsSpace(r) || unicode.Is(unicode.Z, r)) || unicode.Is(unicode.C, r) || r == unicode.ReplacementChar
-}
+func plain(s string) bool { return s != "" && s == Line(s) }
 
 // tidy is for what others wrote and that is no part of the list, such as an error.
 func tidy(s string) string {
+	before := ' '
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && unseen(r) {
-			return '?'
+		if r != '\n' && !shows(r, before) {
+			r = '?'
 		}
+		before = r
 		return r
 	}, s)
 }
@@ -688,9 +685,26 @@ func (o *Owner) remove(ctx context.Context, a *asset) error {
 	return o.api(ctx, nil, "--method", "DELETE", fmt.Sprintf("%sreleases/assets/%d", inRepo, a.ID))
 }
 
+// edit changes the draft itself. What it sends goes through a file, because the text can be
+// longer than a command on Windows. The name of the tag has to be there each time, or
+// GitHub takes it away.
+func (o *Owner) edit(ctx context.Context, id int64, fields map[string]any) error {
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	at := filepath.Join(o.Temp, "fields.json")
+	if err := os.WriteFile(at, b, 0o600); err != nil {
+		return err
+	}
+	return o.api(ctx, nil, "--method", "PATCH", "-H", "Content-Type: application/json", fmt.Sprintf("%sreleases/%d", inRepo, id), "--input", at)
+}
+
 // publish brings the draft to what it has to be, step by step, and skips what was done
-// before it was cut off. The signature is made in the same way each time.
-func (o *Owner) publish(ctx context.Context, was *draft, l *List, signed []byte) error {
+// before it was cut off. The signature is made in the same way each time. The title and the
+// text come from the list and from the release before it, as they were shown, and never
+// from the draft.
+func (o *Owner) publish(ctx context.Context, was, before *draft, l *List, signed []byte) error {
 	d, err := o.look(ctx, was.ID)
 	if err != nil {
 		return err
@@ -753,6 +767,15 @@ func (o *Owner) publish(ctx context.Context, was *draft, l *List, signed []byte)
 			return err
 		}
 	}
+	since := ""
+	if before != nil {
+		since = before.Tag
+	}
+	text := Page(l.News[0], since, l.Commit) // show looked whether that is of this release
+	o.say("Setting its title and text.")
+	if err := o.edit(ctx, was.ID, map[string]any{"tag_name": l.Version, "name": l.Version, "body": text}); err != nil {
+		return err
+	}
 	// Once more, because a nightly run or another window can have changed it.
 	if d, err = o.look(ctx, was.ID); err != nil {
 		return err
@@ -763,6 +786,9 @@ func (o *Owner) publish(ctx context.Context, was *draft, l *List, signed []byte)
 	if a := d.asset(signedFile); a == nil || *a != good || d.asset(listFile) != nil {
 		return errors.New("the signature in the draft changed; start again")
 	}
+	if d.Name != l.Version || d.Body != text {
+		return errors.New("GitHub gives back another title or text than was sent; start again")
+	}
 	_, last, err := o.releases(ctx)
 	if err != nil {
 		return err
@@ -771,8 +797,9 @@ func (o *Owner) publish(ctx context.Context, was *draft, l *List, signed []byte)
 		return err
 	}
 	o.say("Making it a release.")
-	failed := o.api(ctx, nil, "--method", "PATCH", fmt.Sprintf("%sreleases/%d", inRepo, was.ID), "-f", "tag_name="+l.Version, "-f", "target_commitish="+l.Commit,
-		"-F", "draft=false", "-F", "prerelease=false", "-f", "make_latest=true")
+	// With the title and text again, so that nothing can come between that look and this.
+	failed := o.edit(ctx, was.ID, map[string]any{"tag_name": l.Version, "target_commitish": l.Commit, "name": l.Version, "body": text,
+		"draft": false, "prerelease": false, "make_latest": "true"})
 	// Looked at also after an error, because only the answer can have been lost.
 	d, err = o.look(ctx, was.ID)
 	switch {
