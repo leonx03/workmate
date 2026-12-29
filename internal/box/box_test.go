@@ -2,13 +2,18 @@ package box
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -129,5 +134,261 @@ func TestGateSaysWhy(t *testing.T) {
 				t.Errorf("%s: %d %q, not %q", method, w.Code, w.Body, want)
 			}
 		}
+	}
+}
+
+// The environment names a proxy that is not there, so what asks one fails. Go reads this once,
+// at the first request, and never uses it for an address such as 127.0.0.1.
+var _ = func() (err error) {
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY"} {
+		err = errors.Join(err, os.Setenv(name, "http://127.0.0.1:1"))
+	}
+	return err
+}()
+
+// elsewhere is an address that is kept for examples, so it is on no computer.
+const elsewhere = "192.0.2.7"
+
+func addrs(list ...string) (out []netip.Addr) {
+	for _, a := range list {
+		out = append(out, netip.MustParseAddr(a))
+	}
+	return out
+}
+
+func TestWhatIsThisComputer(t *testing.T) {
+	for a, want := range map[string]bool{
+		"127.0.0.1": true, "127.8.8.8": true, "::1": true, "::ffff:127.0.0.1": true,
+		elsewhere: false, "::ffff:192.0.2.7": false, "2001:db8::7": false, "93.184.216.34": false,
+		"0.0.0.0": false, "::": false, "::127.0.0.1": false, "64:ff9b::7f00:1": false, "2002:7f00:1::": false,
+		"fe80::1%1": false, "fe80::1": false, "169.254.1.1": false, "::1%1": false, "224.0.0.1": false, "255.255.255.255": false,
+	} {
+		if got := here(netip.MustParseAddr(a)); got != want {
+			t.Errorf("%s: %v", a, got)
+		}
+	}
+	list, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range list {
+		if a, ok := netip.AddrFromSlice(x.(*net.IPNet).IP); ok && a.Unmap().IsGlobalUnicast() && !here(a) {
+			t.Error("an address of this computer is not here")
+		}
+	}
+}
+
+// model is a made-up server with a local model. It counts who gets through.
+func model(t *testing.T, secure bool, answer http.HandlerFunc) (at *url.URL, came *atomic.Int32, s *httptest.Server) {
+	t.Helper()
+	came = &atomic.Int32{}
+	s = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if came.Add(1); answer != nil {
+			answer(w, r)
+		}
+	}))
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	if secure {
+		s.StartTLS()
+	} else {
+		s.Start()
+	}
+	t.Cleanup(s.Close)
+	at, _ = url.Parse(s.URL)
+	return at, came, s
+}
+
+func named(at *url.URL, host string) *url.URL {
+	to := *at
+	to.Host = net.JoinHostPort(host, at.Port())
+	return &to
+}
+
+func send(t *testing.T, w *Way, to string) error {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, to, strings.NewReader("a secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := w.RoundTrip(r)
+	if err == nil {
+		io.Copy(io.Discard, answer.Body)
+		answer.Body.Close()
+	}
+	return err
+}
+
+func TestAWayToThisComputer(t *testing.T) {
+	at, came, _ := model(t, false, nil)
+	for _, x := range []struct {
+		name   string
+		host   string
+		behind []netip.Addr
+		err    error // of looking up
+		ok     bool
+	}{
+		{name: "an address", host: "127.0.0.1", ok: true},
+		{name: "a mapped address", host: "::ffff:127.0.0.1", ok: true},
+		{name: "a name", host: "models.example", behind: addrs("127.0.0.1"), ok: true},
+		{name: "two addresses, of which one does not answer", host: "models.example", behind: addrs("::1", "127.0.0.1"), ok: true},
+		{name: "one of two is elsewhere", host: "models.example", behind: addrs("127.0.0.1", elsewhere)},
+		{name: "the other of two", host: "models.example", behind: addrs(elsewhere, "127.0.0.1")},
+		{name: "one of two is elsewhere, with IPv6", host: "models.example", behind: addrs("127.0.0.1", "2001:db8::7")},
+		{name: "a mapped address elsewhere", host: "models.example", behind: addrs("::ffff:192.0.2.7")},
+		{name: "no address at all", host: "models.example"},
+		{name: "a name that cannot be looked up", host: "models.example", behind: addrs("127.0.0.1"), err: errors.New("no such name")},
+		{name: "an address elsewhere", host: elsewhere},
+		{name: "every address", host: "0.0.0.0"},
+	} {
+		before := came.Load()
+		w := &Way{To: named(at, x.host), Look: func(context.Context, string) ([]netip.Addr, error) { return x.behind, x.err }}
+		if err := w.Fits(t.Context()); (err == nil) != x.ok {
+			t.Errorf("%s fits: %v", x.name, err)
+		}
+		if err := send(t, w, w.To.String()+"/v1/messages"); (err == nil) != x.ok || (came.Load() > before) != x.ok {
+			t.Errorf("%s: %v, and %d came", x.name, err, came.Load()-before)
+		}
+	}
+}
+
+// A name points to this computer when it is looked at, and somewhere else a moment later.
+func TestAWayToANameThatMoves(t *testing.T) {
+	at, came, _ := model(t, false, nil)
+	looks := 0
+	w := &Way{To: named(at, "models.example"), Look: func(context.Context, string) ([]netip.Addr, error) {
+		if looks++; looks == 1 {
+			return addrs("127.0.0.1"), nil
+		}
+		return addrs(elsewhere), nil
+	}}
+	if err := w.Fits(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.dial(t.Context(), "tcp", w.To.Host); !errors.Is(err, ErrNotHere) {
+		t.Errorf("the connection itself: %v", err)
+	}
+	// It was good once, and the next request does not go over that connection.
+	good := true
+	w.Look = func(context.Context, string) ([]netip.Addr, error) {
+		if good {
+			return addrs("127.0.0.1"), nil
+		}
+		return addrs(elsewhere), nil
+	}
+	if err := send(t, w, w.To.String()); err != nil || came.Load() != 1 {
+		t.Fatal(err, came.Load())
+	}
+	good = false
+	if err := send(t, w, w.To.String()); !errors.Is(err, ErrNotHere) || came.Load() != 1 {
+		t.Errorf("after it moved: %v, %d came", err, came.Load())
+	}
+}
+
+// network is a made-up network of Workmate, with one device on it.
+type network struct {
+	host string
+	at   netip.Addr
+	to   string // where that really is, for this test
+	n    int
+}
+
+func (n *network) Device(_ context.Context, host string) (netip.Addr, error) {
+	if host != n.host {
+		return netip.Addr{}, errors.New("not there")
+	}
+	return n.at, nil
+}
+
+func (n *network) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	if to.Addr() != n.at {
+		return nil, errors.New("not there")
+	}
+	n.n++
+	return (&net.Dialer{}).DialContext(ctx, "tcp", n.to)
+}
+
+func TestAWayToAnotherComputer(t *testing.T) {
+	plain, came, _ := model(t, false, nil)
+	secure, safely, s := model(t, true, nil)
+	trusted := x509.NewCertPool()
+	trusted.AddCert(s.Certificate())
+	near := &network{host: "tower", at: netip.MustParseAddr("100.64.0.9"), to: plain.Host}
+
+	for _, x := range []struct {
+		name string
+		way  Way
+		ok   bool
+		fits bool // a wrong certificate only shows at the connection
+	}{
+		{name: "http", way: Way{To: plain, Mine: true}},
+		{name: "http, and not on the network of Workmate", way: Way{To: named(plain, "other"), Mine: true, Near: near}},
+		{name: "http over the network of Workmate", way: Way{To: named(plain, "tower"), Mine: true, Near: near}, ok: true, fits: true},
+		{name: "that, but nobody called it their own", way: Way{To: named(plain, "tower"), Near: near, Look: func(context.Context, string) ([]netip.Addr, error) { return addrs("100.64.0.9"), nil }}},
+		{name: "https with a certificate of nobody", way: Way{To: secure, Mine: true}, fits: true},
+		{name: "https with a certificate for another name", way: Way{To: named(secure, "localhost"), Mine: true, roots: trusted}, fits: true},
+		{name: "https", way: Way{To: secure, Mine: true, roots: trusted}, ok: true, fits: true},
+		{name: "no address", way: Way{Mine: true}},
+		{name: "another kind of address", way: Way{To: &url.URL{Scheme: "ftp", Host: plain.Host}, Mine: true}},
+	} {
+		before, to := came.Load()+safely.Load(), "http://nothing.example"
+		if x.way.To != nil {
+			to = x.way.To.String()
+		}
+		if err := x.way.Fits(t.Context()); (err == nil) != x.fits {
+			t.Errorf("%s fits: %v", x.name, err)
+		}
+		if err := send(t, &x.way, to); (err == nil) != x.ok || (came.Load()+safely.Load() > before) != x.ok {
+			t.Errorf("%s: %v", x.name, err)
+		}
+	}
+	// The connection itself says so too, if it was only looked at before.
+	if c, err := (&Way{To: plain, Mine: true}).dial(t.Context(), "tcp", plain.Host); !errors.Is(err, ErrPlain) {
+		t.Errorf("a connection for http: %v %v", c, err)
+	}
+	if near.n != 1 {
+		t.Errorf("%d connections over the network of Workmate", near.n)
+	}
+}
+
+func TestAWayLeadsNowhereElse(t *testing.T) {
+	other, came, _ := model(t, false, nil)
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		at, _, _ := model(t, false, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.String(), code) })
+		if err := send(t, &Way{To: at}, at.String()); !errors.Is(err, errLeads) {
+			t.Errorf("%d: %v", code, err)
+		}
+	}
+	at, got, _ := model(t, false, nil)
+	if err := send(t, &Way{To: at}, other.String()); !errors.Is(err, errAnother) {
+		t.Errorf("a request for another server: %v", err)
+	}
+	r, _ := http.NewRequest(http.MethodGet, other.String(), nil)
+	r.Host = at.Host
+	if _, err := (&Way{To: at}).RoundTrip(r); !errors.Is(err, errAnother) {
+		t.Errorf("that, under the name of this one: %v", err)
+	}
+	no := errors.New("not any more")
+	if err := send(t, &Way{To: at, May: func() error { return no }}, at.String()); !errors.Is(err, no) {
+		t.Errorf("without the yes: %v", err)
+	}
+	if came.Load()+got.Load() != 0 {
+		t.Errorf("%d requests came", came.Load()+got.Load())
+	}
+}
+
+// The gate takes that way for the agent, also inside a tunnel.
+func TestGateTakesTheWay(t *testing.T) {
+	at, came, _ := model(t, false, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.Header.Get("Authorization")) })
+	agent := url.UserPassword("agent", "s")
+	g := &Gate{Secret: "s", Own: at, OwnKey: "key", OwnWay: &Way{To: at}}
+	if code, body := through(t, g, agent, "http://"+OwnHost+"/v1/messages"); code != 200 || body != "Bearer key" {
+		t.Errorf("%d %s", code, body)
+	}
+	g.OwnWay = &Way{To: at, May: func() error { return errors.New("it was switched off") }}
+	if code, body := through(t, g, agent, "http://"+OwnHost+"/v1/messages"); code != http.StatusBadGateway || !strings.Contains(body, "it was switched off") {
+		t.Errorf("%d %s", code, body)
+	}
+	if came.Load() != 1 {
+		t.Errorf("%d requests came", came.Load())
 	}
 }

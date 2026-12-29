@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -27,9 +30,10 @@ type Gate struct {
 	// Secret is only known to the agent itself, not to the commands it runs.
 	// With it the agent reaches its provider and nothing else.
 	Secret string
-	Hosts  []string // of the provider
-	Own    *url.URL // the server with own models, if the agent uses one
-	OwnKey string   // for that server; it does not go into the sandbox
+	Hosts  []string          // of the provider
+	Own    *url.URL          // the server with own models, if the agent uses one
+	OwnKey string            // for that server; it does not go into the sandbox
+	OwnWay http.RoundTripper // how to get there, such as a Way; without it as the system does
 
 	// Allow says whether a command may reach a host on the internet. It may
 	// take as long as a person needs to answer. If it may not, why is what the
@@ -157,7 +161,7 @@ func unreachable(w http.ResponseWriter, _ *http.Request, err error) {
 
 // own passes a request on to the server with own models.
 func (g *Gate) own() http.Handler {
-	return &httputil.ReverseProxy{FlushInterval: -1, ErrorHandler: unreachable, Rewrite: func(p *httputil.ProxyRequest) {
+	return &httputil.ReverseProxy{Transport: g.OwnWay, FlushInterval: -1, ErrorHandler: unreachable, Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = g.Own.Scheme, g.Own.Host, g.Own.Host
 		p.Out.Header.Del("X-Api-Key")
 		p.Out.Header.Del("Authorization")
@@ -165,6 +169,176 @@ func (g *Gate) own() http.Handler {
 			p.Out.Header.Set("Authorization", "Bearer "+g.OwnKey)
 		}
 	}}
+}
+
+// Way carries requests to one server with local models, for work that may reach no other
+// computer than the one that a person chose. That is this computer, or another one that they
+// called their own. It looks at each connection anew and at the address that is really used,
+// asks no proxy, and follows the server to no other address. What it cannot find out is no.
+type Way struct {
+	To   *url.URL
+	Mine bool         // a person called the other computer that To names their own; else it is this one
+	Near Near         // the network of Workmate itself, if there is one
+	May  func() error // asked again at each request, if there is one
+
+	Look func(ctx context.Context, host string) ([]netip.Addr, error) // for tests: instead of the system
+
+	roots *x509.CertPool // for tests; nil is those of the system
+}
+
+// Near is a network of its own, on which another computer can have such a server.
+type Near interface {
+	// Device finds another device there by its name or address. All else is an error.
+	Device(ctx context.Context, host string) (netip.Addr, error)
+	// Dial connects over that network, and never in another way.
+	Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error)
+}
+
+var (
+	ErrNotHere  = errors.New("this address is not on this computer, or not only")
+	ErrPlain    = errors.New("another computer is only reached with https, or over the network of Workmate itself")
+	errAnother  = errors.New("this is not the server that was chosen")
+	errLeads    = errors.New("the server points to another address")
+	errNoServer = errors.New("this is not the address of a server")
+)
+
+// here reports whether an address belongs to this computer. One that only counts on a part
+// of the network can be there twice, so it does not.
+func here(a netip.Addr) bool {
+	a = a.Unmap()
+	if a.Zone() != "" || !a.IsLoopback() && !a.IsGlobalUnicast() {
+		return false
+	}
+	if a.IsLoopback() {
+		return true
+	}
+	list, err := net.InterfaceAddrs()
+	return err == nil && slices.ContainsFunc(list, func(x net.Addr) bool {
+		n, ok := x.(*net.IPNet)
+		if !ok {
+			return false
+		}
+		b, ok := netip.AddrFromSlice(n.IP)
+		return ok && b.Unmap() == a
+	})
+}
+
+// home gives the addresses behind a name, if every one of them belongs to this computer.
+func (w *Way) home(ctx context.Context, host string) ([]netip.Addr, error) {
+	look := w.Look
+	if look == nil {
+		look = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	var list []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		list = []netip.Addr{a}
+	} else if list, err = look(ctx, host); err != nil {
+		return nil, err
+	}
+	if len(list) == 0 || slices.ContainsFunc(list, func(a netip.Addr) bool { return !here(a) }) {
+		return nil, ErrNotHere
+	}
+	return list, nil
+}
+
+// Fits says whether a connection may be made as things are now, without making one. The
+// certificate of another computer only shows at the connection.
+func (w *Way) Fits(ctx context.Context) error {
+	if w.To == nil || w.To.Hostname() == "" || w.To.Scheme != "http" && w.To.Scheme != "https" {
+		return errNoServer
+	}
+	if !w.Mine {
+		_, err := w.home(ctx, w.To.Hostname())
+		return err
+	}
+	if w.To.Scheme == "https" {
+		return nil
+	}
+	_, err := w.near(ctx, w.To.Hostname())
+	return err
+}
+
+func (w *Way) near(ctx context.Context, host string) (netip.Addr, error) {
+	if w.Near != nil {
+		if a, err := w.Near.Device(ctx, host); err == nil && a.IsValid() {
+			return a, nil
+		}
+	}
+	return netip.Addr{}, ErrPlain
+}
+
+func (w *Way) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if w.Mine {
+		a, err := w.near(ctx, host)
+		if err != nil && w.To.Scheme == "https" { // the certificate says who it is
+			return (&net.Dialer{Timeout: 20 * time.Second}).DialContext(ctx, network, address)
+		}
+		if err != nil {
+			return nil, err
+		}
+		to, err := netip.ParseAddrPort(net.JoinHostPort(a.String(), port))
+		if err != nil {
+			return nil, err
+		}
+		return w.Near.Dial(ctx, to)
+	}
+	list, err := w.home(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	// The name is not looked up again: it could say something else by then.
+	only := &net.Dialer{Timeout: 20 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		if a, err := netip.ParseAddrPort(address); err != nil || !here(a.Addr()) {
+			return ErrNotHere
+		}
+		return nil
+	}}
+	slices.SortStableFunc(list, func(a, b netip.Addr) int { return a.Unmap().BitLen() - b.Unmap().BitLen() }) // most servers listen on IPv4
+	for _, a := range list {
+		var c net.Conn
+		if c, err = only.DialContext(ctx, "tcp", net.JoinHostPort(a.Unmap().String(), port)); err == nil {
+			return c, nil
+		}
+	}
+	return nil, err
+}
+
+// RoundTrip gives each request a connection of its own, so that none goes over one that was
+// good before.
+func (w *Way) RoundTrip(r *http.Request) (*http.Response, error) {
+	err := w.Fits(r.Context())
+	if err == nil && (r.URL.Scheme != w.To.Scheme || r.URL.Host != w.To.Host || r.Host != "" && r.Host != w.To.Host) {
+		err = errAnother
+	}
+	if err == nil && w.May != nil {
+		err = w.May()
+	}
+	if err != nil {
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, err
+	}
+	answer, err := (&http.Transport{
+		DialContext:         w.dial, // and no Proxy, whatever the environment says
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: w.roots},
+		TLSHandshakeTimeout: 20 * time.Second,
+		DisableKeepAlives:   true,
+	}).RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	if answer.StatusCode/100 == 3 || answer.StatusCode == http.StatusSwitchingProtocols {
+		answer.Body.Close()
+		return nil, errLeads
+	}
+	return answer, nil
 }
 
 func hijack(w http.ResponseWriter) (net.Conn, io.Reader, error) {

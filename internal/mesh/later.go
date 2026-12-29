@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 )
 
@@ -33,6 +35,8 @@ type node interface {
 	State() string
 	Addrs() []string
 	Client() *http.Client
+	Device(ctx context.Context, host string) (netip.Addr, error)
+	Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error)
 	Close() error
 }
 
@@ -133,6 +137,24 @@ func (l *Later) Addrs() []string {
 
 // Client reaches others on the private network by name. Its first request starts that.
 func (l *Later) Client() *http.Client { return l.client }
+
+var errNotOn = errors.New("this computer is not on the network")
+
+// Device is that of Node, and an error before it started: this does not start it.
+func (l *Later) Device(ctx context.Context, host string) (netip.Addr, error) {
+	if n, _ := l.now(); n != nil {
+		return n.Device(ctx, host)
+	}
+	return netip.Addr{}, errNotOn
+}
+
+// Dial is that of Node, in the same way.
+func (l *Later) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	if n, _ := l.now(); n != nil {
+		return n.Dial(ctx, to)
+	}
+	return nil, errNotOn
+}
 
 // Close leaves the network, if it ever began. It does not begin after that.
 func (l *Later) Close() error {

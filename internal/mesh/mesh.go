@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 	"tailscale.com/client/local"
 	"tailscale.com/envknob"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
@@ -139,6 +141,62 @@ func (n *Node) Listen() (net.Listener, error) { return n.ts.Listen("tcp", ":80")
 
 // Client reaches others on the private network by name.
 func (n *Node) Client() *http.Client { return n.ts.HTTPClient() }
+
+var errNoDevice = errors.New("this is no other device on the network")
+
+// Device finds another device on the network by its name there or its address. It asks the
+// network itself and no name server, so nobody else can say where that is.
+func (n *Node) Device(ctx context.Context, host string) (netip.Addr, error) {
+	st, err := n.lc.Status(ctx)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return deviceIn(st, host)
+}
+
+func deviceIn(st *ipnstate.Status, host string) (netip.Addr, error) {
+	if st.BackendState != "Running" {
+		return netip.Addr{}, errNoDevice
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	at, _ := netip.ParseAddr(host)
+	full := host
+	if st.CurrentTailnet != nil && st.CurrentTailnet.MagicDNSSuffix != "" {
+		full += "." + strings.ToLower(st.CurrentTailnet.MagicDNSSuffix)
+	}
+	for _, p := range st.Peer {
+		if len(p.TailscaleIPs) == 0 {
+			continue
+		}
+		if at.IsValid() {
+			if slices.Contains(p.TailscaleIPs, at.Unmap()) {
+				return at.Unmap(), nil
+			}
+			continue
+		}
+		if name := strings.ToLower(strings.TrimSuffix(p.DNSName, ".")); name != "" && (name == host || name == full) {
+			return p.TailscaleIPs[0], nil
+		}
+	}
+	return netip.Addr{}, errNoDevice
+}
+
+// Dial connects to a device on the network. What the library does not know there it would
+// reach over the usual network, so this looks whether the connection begins at the address
+// that only this program has.
+func (n *Node) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	c, err := n.ts.Dial(ctx, "tcp", to.String())
+	if err != nil {
+		return nil, err
+	}
+	from, err := netip.ParseAddrPort(c.LocalAddr().String())
+	v4, v6 := n.ts.TailscaleIPs()
+	if a := from.Addr().Unmap(); err != nil || !a.IsValid() || a != v4 && a != v6 {
+		c.Close()
+		return nil, errNoDevice
+	}
+	return c, nil
+}
 
 // Close leaves the network. The identity stays.
 func (n *Node) Close() error { return n.ts.Close() }
