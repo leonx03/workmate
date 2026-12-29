@@ -17,7 +17,7 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-var withPrivates = wire.Hello{Run: "r1", Pauses: true, Private: true, Accounts: []wire.Account{{ID: "a", Name: "a", Kind: "own"}, {ID: "b", Name: "b", Kind: "own"}}}
+var withPrivates = wire.Hello{Run: "r1", Pauses: true, Private: true, Accounts: []wire.Account{{ID: "a", Name: "a", Kind: "own", Private: []wire.Privately{{Model: "zebramodel"}}}, {ID: "b", Name: "b", Kind: "own"}}}
 
 // privateNet has a computer "pc" with a private thread, and an ordinary session on it.
 func privateNet(t *testing.T) (n *net, pc string, id store.PrivateID, line *bufio.Reader) {
@@ -239,11 +239,12 @@ func TestWhatGoesWithAPrivateThread(t *testing.T) {
 	accounts := func(ids ...string) {
 		list := []wire.Account{}
 		for _, x := range ids {
-			list = append(list, wire.Account{ID: x, Name: x, Kind: "own"})
+			id, model, _ := strings.Cut(x, " ")
+			list = append(list, wire.Account{ID: id, Name: id, Kind: "own", Private: []wire.Privately{{Model: model}}})
 		}
 		n.do("pc", "key", "POST", "/api/app/accounts", list)
 	}
-	accounts("a")
+	accounts("a zebramodel")
 	accounts()
 	if n.srv.privates.book.Is(id) != "" {
 		t.Error("it is over because another account went, or an app did not say which there are")
@@ -251,12 +252,22 @@ func TestWhatGoesWithAPrivateThread(t *testing.T) {
 	accounts("b")
 	is("its account went", privateGone)
 
+	accounts("a zebramodel", "b")
+	id = n.private(pc)
+	accounts("a another", "b")
+	is("its model was switched off", privateGone)
+	if _, err := n.srv.NewPrivate(store.PrivateAbout{Computer: pc, Account: "a", Model: "zebramodel"}); !errors.Is(err, errPrivateNo) {
+		t.Errorf("a new one with a model that is off: %v", err)
+	}
+
+	accounts("a zebramodel", "b")
 	id = n.private(pc)
 	hello := withPrivates
 	hello.Accounts = hello.Accounts[1:]
 	n.connect("pc", "key", hello)
 	is("its account went while the app was off", privateGone)
 
+	accounts("a zebramodel", "b")
 	id = n.private(pc)
 	other := n.join("other", "key2")
 	if err := n.srv.Remove(other); err != nil || n.srv.privates.book.Is(id) != "" {

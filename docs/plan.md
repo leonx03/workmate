@@ -1408,7 +1408,7 @@ It is never handed on to another app, as a session is at an update: the code tha
 
 **The app and the server each keep a small file**, `private.json`, with random IDs and one word for each: that it rests, is at work, has to go, or is gone. It has nothing else in it, and it is there only as long as there is an ID in it. The app writes the ID down before it makes anything. So it knows after a crash what has to go, and it never touches a thread of another app that uses the same Docker.
 
-**It ends** when a person deletes or stops it, when the yes to its model goes, when its model gives no sign for an hour within an answer, when the server was away for an hour, when the app stops while it is at work, and when its account or its computer goes. Time that the computer slept does not count. A private thread has no folder, so nothing happens to it when a folder goes. After each of these, in this order:
+**It ends** when a person deletes or stops it, when the yes to its model goes (the server ends those that are not open then), when its model gives no sign for an hour within an answer, when the server was away for an hour, when the app stops while it is at work, and when its account or its computer goes. Time that the computer slept does not count. A private thread has no folder, so nothing happens to it when a folder goes. After each of these, in this order:
 
 | Place | What Workmate does | If that cannot be done now |
 | --- | --- | --- |

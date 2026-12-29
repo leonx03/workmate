@@ -227,6 +227,21 @@ func TestClearingUpThatBreaksOff(t *testing.T) {
 	}
 }
 
+// A message that comes just as a thread ends does not bring it back in the book.
+func TestAPrivateThreadThatEndsDuringAMessage(t *testing.T) {
+	p := readyForPrivate(t)
+	x := p.starts()
+	leave, err := p.enters(x.ID) // the message is on its way
+	ok(t, err)
+	p.privateOver(x.ID)
+	if err := p.privateBegins(x.ID); !errors.Is(err, errPrivateOver) || p.word(x.ID) != privateOver {
+		t.Errorf("it is called %q: %v", p.word(x.ID), err)
+	}
+	leave()
+	p.clears("after that message")
+	p.nowhere("after that message", x.ID)
+}
+
 // Another app can use the same Docker. What is not in the book of this one is never touched.
 func TestAPrivateThreadOfAnotherApp(t *testing.T) {
 	p := readyForPrivate(t)

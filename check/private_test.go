@@ -241,10 +241,12 @@ func TestPrivateThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	newID := func() store.PrivateID { // no request leads to this yet
-		x, err := r.srv.NewPrivate(store.PrivateAbout{Title: inTalk, Computer: r.pc, Account: "own", Model: "own-model"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		var x store.PrivateThread
+		r.until("the server knows that the model is on", func() (made bool) {
+			var err error
+			x, err = r.srv.NewPrivate(store.PrivateAbout{Title: inTalk, Computer: r.pc, Account: "own", Model: "own-model"})
+			return err == nil
+		})
 		return x.ID
 	}
 	open := func(s app.PrivateStart) (*alone, error) {
@@ -262,16 +264,20 @@ func TestPrivateThread(t *testing.T) {
 		}
 		return a
 	}
-	id := newID()
-	name, volumes := r.core.PrivatePlaces(id)
 	there := func() string {
 		return r.docker("ps", "--all", "--format", "{{.Names}}") + r.docker("volume", "ls", "--format", "{{.Name}}")
 	}
 
-	if _, err := open(app.PrivateStart{ID: id}); err == nil || strings.Contains(there(), id.String()) {
+	if _, err := r.srv.NewPrivate(store.PrivateAbout{Computer: r.pc, Account: "own", Model: "own-model"}); err == nil {
+		t.Fatal("the server makes one without a yes for its model")
+	}
+	never, _ := store.ReadPrivateID(store.NewID())
+	if _, err := open(app.PrivateStart{ID: never}); err == nil || strings.Contains(there(), never.String()) {
 		t.Fatalf("it begins without a yes for its model: %v", err)
 	}
 	r.until("the model is switched on", tick(true))
+	id := newID()
+	name, volumes := r.core.PrivatePlaces(id)
 	repository := func() map[string]string {
 		all := map[string]string{}
 		for _, dir := range []string{filepath.Dir(r.folder), filepath.Join(home, "origin.git")} {

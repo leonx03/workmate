@@ -131,6 +131,22 @@ func (a *App) enters(id store.PrivateID) (leave func(), err error) {
 	}, nil
 }
 
+// privateBegins writes down that a thread is at work. If the disk does not take that, it is as it was.
+// One that ended just now stays over.
+func (a *App) privateBegins(id store.PrivateID) error {
+	e := &a.ends
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	was := e.book.Is(id)
+	if e.over(id) {
+		return errPrivateOver
+	} else if e.book.Put(id, privateWorks) != nil {
+		e.book.Put(id, was)
+		return errPrivateNote
+	}
+	return nil
+}
+
 // ---- What the server is told ----
 
 // privateLine keeps which server is on the line. It counts only if that server knows private threads.

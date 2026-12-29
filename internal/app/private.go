@@ -243,7 +243,7 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 
 // begin says with an error whether something of a new thread can be there.
 func (t *PrivateThread) begin(ctx context.Context, s PrivateStart) (halfway bool, err error) {
-	a, book := t.app, t.app.ends.book
+	a := t.app
 	if err := a.haveImage(ctx); err != nil {
 		return false, err
 	}
@@ -255,12 +255,11 @@ func (t *PrivateThread) begin(ctx context.Context, s PrivateStart) (halfway bool
 	if s.Again {
 		return false, t.open(ctx)
 	}
-	if book.Put(s.ID, privateWorks) != nil { // before anything is there, or a crash would leave what nobody knows
-		book.Put(s.ID, "")
-		return false, errPrivateNote
+	if err := a.privateBegins(s.ID); err != nil { // before anything is there, or a crash would leave what nobody knows
+		return false, err
 	}
 	if err := a.opt.Sandbox.MakePrivate(ctx, t.id); errors.Is(err, box.ErrTaken) {
-		book.Put(s.ID, "") // what is there under its ID is of another one, and stays
+		a.ends.book.Put(s.ID, "") // what is there under its ID is of another one, and stays
 		return false, err
 	} else if err != nil {
 		return true, err
@@ -360,8 +359,8 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 	}
 	defer leave()
 	t.says.Add(1)
-	if err := t.app.ends.book.Put(t.ID, privateWorks); err != nil {
-		return errPrivateNote // after a crash nobody would know that its answer is not whole
+	if err := t.app.privateBegins(t.ID); err != nil { // after a crash nobody would know that its answer is not whole
+		return err
 	}
 	t.app.runs.private(t.account.ID, true)
 	job := agent.Job{Session: t.id, Message: store.NewID(), Folder: box.Work + "/" + box.PrivateFolder, Account: t.account, Model: t.model,

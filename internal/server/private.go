@@ -50,6 +50,7 @@ var (
 	errPrivateGone = errors.New("this thread is over")
 	errPrivateWait = errors.New("the server cannot store or read this now")
 	errPrivateApp  = errors.New("Workmate on that computer is off or older, and cannot have a private thread")
+	errPrivateNo   = errors.New("a person did not switch this model on for private work")
 )
 
 // open gives the store. Without make it is nil if there never was a private thread here. What goes
@@ -136,11 +137,25 @@ func (p *privateShelf) leaveOut(q *wire.Paused) {
 	}
 }
 
-// NewPrivate makes a private thread for a computer that is linked and knows them. No request leads
-// to it yet.
+// mayPrivately says whether a model is on for private work, by the accounts that its app told.
+func mayPrivately(accounts []wire.Account, account, model string) bool {
+	return slices.ContainsFunc(accounts, func(a wire.Account) bool {
+		return a.ID == account && slices.ContainsFunc(a.Private, func(p wire.Privately) bool { return p.Model == model })
+	})
+}
+
+// NewPrivate makes a private thread for a computer that is linked and knows them, with a model that
+// is on there. No request leads to it yet.
 func (s *Server) NewPrivate(about store.PrivateAbout) (store.PrivateThread, error) {
 	if l := s.linkOf(about.Computer); l == nil || !l.hello.Private {
 		return store.PrivateThread{}, errPrivateApp
+	}
+	s.mu.Lock()
+	l := s.computers[about.Computer]
+	may := l != nil && mayPrivately(l.hello.Accounts, about.Account, about.Model)
+	s.mu.Unlock()
+	if !may {
+		return store.PrivateThread{}, errPrivateNo
 	}
 	if err := s.privates.book.Err(); err != nil { // else nothing could be written down at its end
 		return store.PrivateThread{}, err
@@ -414,12 +429,13 @@ func (s *Server) lookPrivate(computer string) {
 	}
 }
 
-// privateAccounts ends the threads of a computer whose account is not there any more.
+// privateAccounts ends the threads of a computer whose account is not there any more, or whose model
+// is not on any more: the app does not know the model of a thread that is not open.
 func (s *Server) privateAccounts(computer string, now []wire.Account) {
 	if len(now) == 0 { // there is always one, so this says nothing
 		return
 	}
 	s.endPrivates(func(x store.PrivateThread) bool {
-		return x.Computer == computer && !slices.ContainsFunc(now, func(a wire.Account) bool { return a.ID == x.Account })
+		return x.Computer == computer && !mayPrivately(now, x.Account, x.Model)
 	})
 }
