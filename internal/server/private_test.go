@@ -182,3 +182,30 @@ func TestNamesOfPrivateFiles(t *testing.T) {
 		t.Errorf("one that may not read it: %s", got)
 	}
 }
+
+// A question about a message to another session that was stored before it kept the name of a
+// private one out does not say which session it was, so an outside model hears none of it.
+func TestLookingBackKeepsOlderQuestionsPrivate(t *testing.T) {
+	p := newMover(t)
+	ask := func(id, tool, text string, ok bool) {
+		p.add(wire.Event{Kind: wire.Ask, ID: id, Tool: tool, Text: text, Detail: text}, wire.Event{Kind: wire.Answer, ID: id, By: "phone", OK: ok})
+	}
+	p.turn(p.send(at("c", "big", "go on")), "t0")
+	ask("a", "Sessions", `Send a message to the session "SECRET"`, true)
+	ask("b", "Sessions", `Send a message to the session "SECRET too"`, false)
+	ask("c", "Sessions", `Send a message to the session named "the shop"`, false)
+	ask("d", wire.PrivateFile, "SECRET.txt", false)
+	ask("e", wire.PrivateFile, wire.PrivateText("f1"), false)
+	p.add(wire.Event{Kind: wire.Done})
+	p.got()
+	got := p.back(wire.SupervisorAsk{From: 1})
+	lacks(t, "looking back", got, "SECRET")
+	with(t, "looking back", got, "yes to Sessions (for what stays private", "no to Sessions (for what stays private", `session named "the shop"`, "no to Private file: a file from a private session", "private-f1")
+	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
+		t.Errorf("it can be searched for:\n%s", got)
+	}
+	p.add(wire.Event{Kind: wire.Agent, ID: "t1", Account: "x"}, wire.Event{Kind: wire.Done})
+	c := p.send(at("d", "big", "go on"))
+	lacks(t, "a new conversation", c.History, "SECRET")
+	with(t, "a new conversation", c.History, "refused by the user: Sessions (for what stays private", "the shop", "refused by the user: Private file")
+}

@@ -1035,7 +1035,8 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 			why += "\nThis session is private, and the message goes to an outside model."
 		}
 		if why != "" {
-			name := "\"" + x.Title + "\""
+			// Not as namesOther: looking back can tell the two apart.
+			name := "named \"" + x.Title + "\""
 			if private(me, x) { // the question stays in the conversation of the one that asks
 				name = x.ID + " (private), in " + x.Folder
 			}
