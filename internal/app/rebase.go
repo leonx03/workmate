@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -88,10 +89,18 @@ func (w *work) rebased(at func(path string) string) *work {
 	x := *w
 	x.Folder, x.Dir = at(x.Folder), at(x.Dir)
 	if x.Folder != w.Folder && w.Place != wire.Sandbox { // there it sees nothing of this
-		x.Was = cmp.Or(w.Was, w.Folder)
-	}
-	if x.Was == x.Folder { // it is back
-		x.Was = ""
+		x.Been = map[string]string{"": cmp.Or(w.Been[""], w.Folder)}
+		for account, was := range w.Been {
+			x.Been[account] = cmp.Or(was, w.Folder)
+		}
+		for account, was := range x.Been {
+			if was == x.Folder { // it is back for this one
+				x.Been[account] = ""
+			}
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(x.Been)), func(was string) bool { return was != "" }) {
+			x.Been = nil
+		}
 	}
 	x.Reads, x.Places = each(x.Reads, at), each(x.Places, at)
 	x.Copies = each(x.Copies, func(c repoCopy) repoCopy {

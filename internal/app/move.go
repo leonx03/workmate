@@ -105,12 +105,13 @@ const (
 // LookAtMove looks at what it means to give a folder another name, or a place in another folder:
 // without in it stays in the one that it is in, and without name it keeps its name.
 func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
-	out, _ := a.looksAtMove(ctx, moveTime, path, in, name)
+	out, _ := a.looksAtMove(ctx, moveTime, path, in, name, "")
 	return out
 }
 
-// looksAtMove is that with another time, and gives what is in the folder too.
-func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, name string) (ToMove, inFolder) {
+// looksAtMove is that with another time, and gives what is in the folder too. back is the ID of
+// an earlier one, if this puts that back.
+func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, name, back string) (ToMove, inFolder) {
 	ctx, cancel := context.WithTimeout(ctx, most)
 	defer cancel()
 	// Each part ends a bit earlier, so that what it did find still counts.
@@ -142,12 +143,20 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 	add := func(list []Hurdle) func() { return func() { out.InWay = append(out.InWay, list...) } }
 
 	look(seenPlace, func() func() {
+		if around := filepath.Dir(path); back != "" {
+			if _, err := os.Lstat(around); errors.Is(err, fs.ErrNotExist) {
+				return add([]Hurdle{{InWay: wire.InWay{What: wayPlace}, Path: around, Text: "The folder that it is in was not found on this computer: " + around + ". If its disk is not connected, connect it and try again."}})
+			}
+		}
 		if err := a.workable(path); err != nil {
 			return add([]Hurdle{hurdle(wayPlace, err.Error())})
 		}
 		to, err := a.newPlaceOf(path, in, name)
 		list := a.staysPut(path)
-		if err != nil {
+		if err == errTaken && back != "" {
+			at := filepath.Join(filepath.Dir(path), name)
+			list = append(list, Hurdle{InWay: wire.InWay{What: wayNew}, Path: at, Text: "There is something else at its old place now: " + at + ". Give that another name first."})
+		} else if err != nil {
 			list = append(list, hurdle(wayNew, err.Error()))
 		} else if kept := a.keptAt(path, to); len(kept) > 0 {
 			to, list = "", append(list, kept...)
@@ -204,7 +213,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 				}
 			})
 			look(seenServer, func() func() {
-				x, list, seen := a.serverLooks(soon, path, to)
+				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
 					out.Along.Along, out.Others, out.Joins, out.Joined = x.Along, x.Others, x.Joins, x.JoinedBy
 					if add(list)(); !seen {
@@ -294,13 +303,37 @@ func (a *App) staysPut(path string) (out []Hurdle) {
 			add(wayLink, "", "Another disk or folder has its place here, so this folder cannot get another name.")
 		}
 	}
-	if top := a.anyRepoAround(filepath.Dir(path)); top != "" {
+	top := a.anyRepoAround(filepath.Dir(path))
+	for top != "" && emptyGit(top) {
+		if up := filepath.Dir(top); up != top {
+			top = a.anyRepoAround(up)
+		} else {
+			top = ""
+		}
+	}
+	if top != "" {
 		add(wayRepo, top, "This is part of a repository. Let a session do it, so that it is in a commit.")
 	}
 	if folder, repo := a.placeFor(path); repo != "" {
 		add(wayFetched, folder, "It has the name of its repository, and "+folder+" gives it to its sessions. Unlink it there first.")
 	}
 	return out
+}
+
+// emptyGit reports whether the .git in a folder has nothing in it. That is no repository to git
+// either; the sandbox of Codex can leave one. What cannot be read can be one.
+func emptyGit(dir string) bool {
+	at := filepath.Join(dir, ".git")
+	st, err := os.Lstat(at)
+	if err != nil {
+		return false
+	} else if st.Mode().IsRegular() {
+		return st.Size() == 0
+	} else if !st.IsDir() {
+		return false
+	}
+	list, err := os.ReadDir(at)
+	return err == nil && len(list) == 0
 }
 
 // placeFor tells for which linked folder a path is the place of a repository, and of which one.
@@ -1032,11 +1065,11 @@ func onePath(path string) string {
 
 // serverLooks asks the server what it keeps by the name of a folder, who loses that and what is
 // in the way there. seen says that it answered.
-func (a *App) serverLooks(ctx context.Context, path, to string) (out wire.Moving, list []Hurdle, seen bool) {
+func (a *App) serverLooks(ctx context.Context, path, to, back string) (out wire.Moving, list []Hurdle, seen bool) {
 	needs := func(why string) []Hurdle {
 		return []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
 	}
-	b, err := json.Marshal(wire.MoveAsk{Do: wire.MoveLook, From: path, To: to})
+	b, err := json.Marshal(wire.MoveAsk{Do: wire.MoveLook, From: path, To: to, Back: back})
 	if err != nil {
 		return out, needs(err.Error()), false
 	}

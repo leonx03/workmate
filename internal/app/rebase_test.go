@@ -30,7 +30,7 @@ var stay = map[string][]string{
 		"Folder.OnlyFor", "Folder.Known", "Folder.Repos", "Folder.Set", "Rule.Use", "Rule.Write", "Rule.Run", "Rule.Net", "Rule.Push", "Rule.Desk", "Off.By",
 		"Folder.Who[key]", "Folder.Models[in]", "Folder.Models[in][key]", "Folder.Models[key]", "Folder.Known[key]", "Folder.Always[key]", "Folder.Off[key]", "Folder.Set[key]",
 		"tied.Works[key]", "work.Account", "work.Real", "work.Uses", "work.Out", "work.Wide", "work.Place", "work.Base", "work.Put", "work.Branch", "work.Repos", "work.Branches", "work.Added",
-		"work.Role", "work.Model", "work.Told", "work.Told[key]", "work.First", "work.First[key]", "work.Packed[key]", "work.Hosts",
+		"work.Role", "work.Model", "work.Told", "work.Told[key]", "work.First", "work.First[key]", "work.Packed[key]", "work.Hosts", "work.Been[key]", "Went.ID",
 		"repoCopy.Repo", "repoCopy.Start", "repoCopy.Base", "repoCopy.Repos", "repoCopy.Branches",
 		"Kept.ID", "Kept.Tool",
 		"PR.Repo", "PR.Title", "PR.State", "PR.Checks", "PR.Commit", "PR.Merge", "Check.Name", "Check.State",
@@ -39,7 +39,8 @@ var stay = map[string][]string{
 		"Vault.ID", "Vault.Kind", "Vault.Name", "Vault.Reads", "Vault.Token", "Note.Name", "Note.New", "Key.Number", "Key.Name", "Key.Made", "Key.Used",
 	},
 	"it is a path from the folder on, and not of the folder":                                              {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
-	"it is where the conversation still thinks that it is, until the session hears of the new place":      {"work.Was"},
+	"it is where the conversation still thinks that it is, until the session hears of the new place":      {"work.Been", "work.Was"},
+	"it is what an earlier setup, and one that is put back, follow":                                       {"Went.From", "Went.To"},
 	"it is a place in the sandbox, that the session keeps":                                                {"work.Box"},
 	"a command that was approved can name a path, but then that is what was approved, and no other place": {"Folder.Always", "work.Allow[run]", "Kept.Kinds[run]"},
 	"it is a hash of what was shown. If the old place was in that, the question comes again":              {"Kept.Hash"},
@@ -333,7 +334,7 @@ func TestRebase(t *testing.T) {
 				want.Config.Deleted[i].Rules = rights.Clone(want.Config.Deleted[i].Rules)
 			}
 			for _, id := range []string{"in", "copies"} { // the others are beside it, or in a sandbox
-				want.Works[id].Was = was.Works[id].Folder
+				want.Works[id].Been = map[string]string{"": was.Works[id].Folder}
 			}
 			now := rebase(from, at(to), was)
 			if got, want := asJSON(t, now), asJSON(t, want); got != want {

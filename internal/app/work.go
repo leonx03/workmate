@@ -64,7 +64,8 @@ type work struct {
 	Places []string          `json:"places,omitempty"` // here, that a person let it read with use_computer; also of a session on another computer
 	Kept   []agent.Kept      `json:"kept,omitempty"`   // what it asked when it was stopped for an update
 	Apart  bool              `json:"apart,omitempty"`  // it has no linked folder; Folder is one of its own
-	Was    string            `json:"was,omitempty"`    // where that was as its conversation knows it, until that heard of the new place
+	Been   map[string]string `json:"been,omitempty"`   // where that was as the conversation of each account knows it, empty once that heard of the new place; under "" for each account that is not named
+	Was    string            `json:"was,omitempty"`    // the same of one from before this went by account; open makes it Been
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
 	Outside bool `json:"outside,omitempty"` // its conversation surely never had an own model; not known of one from before this was kept
@@ -181,6 +182,9 @@ func (w *works) open(path string) error {
 	for _, x := range w.all {
 		if x != nil { // the server cannot refuse a merge without a name
 			x.Lands = slices.DeleteFunc(x.Lands, func(y toLand) bool { return y.ID == "" })
+			if x.Was != "" {
+				x.Been, x.Was = map[string]string{"": x.Was}, ""
+			}
 		}
 	}
 	return nil
@@ -375,13 +379,13 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			halted()
 			return
 		}
-		if a.passes(ctx, since, &c, &job, mine) != nil {
+		if waited, err := a.passes(ctx, since, &c, &job, mine); err != nil {
 			halted()
 			return
 		} else if err := a.moves.heldAt(c.Folder); err != nil && !c.Apart {
 			refuse(err.Error())
 			return
-		} else if later || a.moves.finished() > since {
+		} else if later || waited || a.moves.finished() > since {
 			if err := a.startable(c); err != nil {
 				refuse(err.Error())
 				return

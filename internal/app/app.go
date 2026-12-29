@@ -66,6 +66,7 @@ type Config struct {
 	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
 	Through  bool            `json:"through,omitempty"` // agents directly on this computer start in the holder; an older version drops this
 	Vaults   []Vault         `json:"vaults,omitempty"`  // password managers for new keys; an older version drops them. See vaultsAfter
+	Went     []Went          `json:"went,omitempty"`    // folders that got another name here, the last one last; an older version drops this
 }
 
 // Options of the app.

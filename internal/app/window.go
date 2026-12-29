@@ -146,7 +146,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
 		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
-			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
+			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)
 	})
@@ -447,15 +447,30 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		q := r.URL.Query()
+		if q.Has("back") {
+			x, err := a.LookAtBack(r.Context(), q.Get("back"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			json.NewEncoder(w).Encode(x)
+			return
+		}
 		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
 	})
 	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Path, In, Name string }
-		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Path == "" || q.Name == "" {
+		var q struct{ Path, In, Name, Back string } // Back alone puts an earlier one back
+		if json.NewDecoder(r.Body).Decode(&q) != nil || (q.Path == "" || q.Name == "") == (q.Back == "") || q.Back != "" && q.Path+q.In+q.Name != "" {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
-		x, err := a.MoveFolder(r.Context(), q.Path, q.In, q.Name)
+		var x Moved
+		var err error
+		if q.Back != "" {
+			x, err = a.PutNameBack(r.Context(), q.Back)
+		} else {
+			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name)
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -464,6 +479,14 @@ func (a *App) Window(d Desktop) http.Handler {
 			w.WriteHeader(http.StatusConflict)
 		}
 		json.NewEncoder(w).Encode(x)
+	})
+	mux.HandleFunc("POST /app/folder/move/leave", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ ID string }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil || q.ID == "" {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		fail(w, a.LeaveName(q.ID))
 	})
 	mux.HandleFunc("GET /app/folder/contents", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(a.Contents(r.Context(), r.URL.Query().Get("path")))

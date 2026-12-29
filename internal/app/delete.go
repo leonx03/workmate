@@ -416,6 +416,10 @@ func (a *App) RemoveDeleted(id string) error {
 	if err := os.RemoveAll(x.Dir); err != nil {
 		return errors.New("not everything could be removed; try it again: " + err.Error())
 	}
+	// Nor can a name that it got be put back: a new folder can come at its place.
+	if err := a.keep(func(c *Config) { c.Went = c.leftWith(x.Path) }); err != nil {
+		return err
+	}
 	return a.letGo(x)
 }
 

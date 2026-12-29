@@ -36,6 +36,7 @@ type Changed struct {
 	Apart []string `json:"apart,omitempty"`
 
 	Opened []string `json:"opened,omitempty"` // only on disk: see kept
+	After  int64    `json:"after,omitempty"`  // the At of the last folder that had got another name by then; see sinceThen
 }
 
 // setup is all that the history keeps.
@@ -470,7 +471,7 @@ func (a *App) sendCuts(ctx context.Context) {
 }
 
 // Restore puts back how the setup was before one of the changes in the
-// history.
+// history. The rules of a folder that got another name since then come on it as it is called now.
 func (a *App) Restore(at int64) error {
 	a.setup.Lock()
 	defer a.setup.Unlock()
@@ -481,8 +482,11 @@ func (a *App) Restore(at int64) error {
 		if c.At != at {
 			continue
 		}
-		now := rights.Clone(c.Before)
 		cfg := a.Config()
+		now, err := cfg.sinceThen(rights.Clone(c.Before), c.After)
+		if err != nil {
+			return err
+		}
 		if !c.Asking {
 			keepOut(now, cfg.Accounts)
 		}
@@ -593,8 +597,8 @@ func (a *App) put(by, session string, next setup, text []string) error {
 
 // writeHistory adds a line to the history of the setup. The caller holds a.setup.
 func (a *App) writeHistory(at int64, old Config, by, session string, text []string) error {
-	before, opened := kept(old.Folders)
-	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: before, Opened: opened, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart})
+	before, opened := kept(a.moves.here(old.Folders)) // one that is on its way is in it once
+	line, err := json.Marshal(Changed{At: at, By: by, Session: session, Text: text, Before: before, Opened: opened, Asking: true, Mode: old.Mode, Chosen: old.Chosen, Direct: old.Direct, Far: old.Far, Apart: old.Apart, After: old.lastWent()})
 	if err != nil {
 		return err
 	}
