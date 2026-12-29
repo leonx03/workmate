@@ -1387,6 +1387,10 @@ type Folder struct {
 	// owner/name; empty is any. With Local it is the one that this folder was open for.
 	OnlyFor string `json:"onlyFor,omitempty"`
 
+	// With Local: only the folder around it was unlinked, and nobody did that to this one.
+	// It takes and gives no rights. Where it is not known, it is not said.
+	LocalAround bool `json:"localAround,omitempty"`
+
 	// Per account, by the full name of a model: where one differs from its
 	// account, and which ones there were when the account got its yes.
 	Models map[string]map[string]string `json:"models,omitempty"`

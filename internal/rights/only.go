@@ -74,7 +74,7 @@ func OnlyTo(list []wire.Folder, path, repo string) []wire.Folder {
 		for id := range f.Always {
 			f.Always[id] = slices.DeleteFunc(f.Always[id], sleeps)
 		}
-		f.OnlyFor = repo
+		f.OnlyFor, f.LocalAround = repo, false // see shutIn
 	}
 	return list
 }
