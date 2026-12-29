@@ -5649,14 +5649,14 @@ const TAB = Math.random().toString(36).slice(2); // so that the server knows whi
 let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
 let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
 const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();
-// markOf is how the server names an address, which itself never comes back.
-const markOf = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+// addressMark is how the server names an address, which itself never comes back.
+const addressMark = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 async function readNotices() {
   if (APP || !keysMay() || noticing || Date.now() - noticesAt < 10000) return;
   noticesAt = Date.now(); let x = null;
   try {
     x = await call('GET', '/api/notices'); const way = x.key && await noticeWay().catch(() => null), mine = load('notices', '');
-    x.on = !!way && !!x.mark && await markOf(way.endpoint) === x.mark;
+    x.on = !!way && !!x.mark && await addressMark(way.endpoint) === x.mark;
     if (!x.on && mine && mine === x.mark) { await call('DELETE', '/api/notices'); x.mark = '' } // this browser took it away
     keep('notices', x.on ? x.mark : '');
   } catch { if (!x) return } // an older server, or none: all stays as it was
@@ -5682,7 +5682,7 @@ async function setNotices(on) {
       way = await at.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(notices.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))});
       const {endpoint: address, keys: {p256dh: key, auth}} = way.toJSON();
       try { await call('POST', '/api/notices', {address, key, auth}) } catch (e) { await way.unsubscribe().catch(() => {}); throw e }
-      const mark = await markOf(address); keep('notices', mark); notices = {key: notices.key, mark, on: true}; connect(); // which now says whether this page is in sight
+      const mark = await addressMark(address); keep('notices', mark); notices = {key: notices.key, mark, on: true}; connect(); // which now says whether this page is in sight
     }
   } catch (e) { noticeWrong = e.status ? sentence(e.message) : on ? 'This browser could not be signed up at the push service of its maker. Try it again later.' : 'The server gave no answer, so it is still on. Try it again.' }
   noticing = ''; if (view === 'settings') { again(); $('main').querySelector('[data-k="notices"]')?.focus({preventScroll: true}) }
