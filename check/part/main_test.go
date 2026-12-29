@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -18,9 +20,12 @@ ok  	made/up/b	(cached)
 `
 
 func TestEveryTestIsInOnePart(t *testing.T) {
-	all := listed(list)
-	if fmt.Sprint(all) != "[made/up/a TestOne made/up/a TestTwo made/up/a ExampleThree made/up/b TestTwo made/up/b TestFive]" {
-		t.Fatal(all)
+	all, err := listed(list)
+	if err != nil || fmt.Sprint(all) != "[made/up/a TestOne made/up/a TestTwo made/up/a ExampleThree made/up/b TestTwo made/up/b TestFive]" {
+		t.Fatal(all, err)
+	}
+	if all, err := listed(list + "TestLost\n"); err == nil || err.Error() != "the list names no package for TestLost" {
+		t.Error(all, err)
 	}
 	for i := range 40 {
 		all = append(all, test{"made/up/c", fmt.Sprint("TestMore", i)})
@@ -45,6 +50,31 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 	}
 	if got := pick(all[:1], 2, 2); len(got) != 0 {
 		t.Error(got)
+	}
+}
+
+// The parts together are all tests only if the workflow runs each of them, and nothing else decides
+// which part a job takes.
+func TestTheWorkflowRunsEveryPart(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/build.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(b), "\r", "")
+	for _, system := range []string{"linux", "windows"} {
+		_, job, _ := strings.Cut(text, "\n  "+system+"-test:\n")
+		if next := regexp.MustCompile(`(?m)^  \S`).FindStringIndex(job); next != nil {
+			job = job[:next[0]]
+		}
+		if !regexp.MustCompile(`\n    strategy:\n      fail-fast: false\n      matrix:\n        part: \[1(, \d+)+\]\n    runs-on: `).MatchString(job) {
+			t.Errorf("the parts of %s are not a plain list, so one could be left out:\n%s", system, job)
+		}
+		const run = "\n      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}\n"
+		_, step, ok := strings.Cut(job, run)
+		step, _, _ = strings.Cut(step, "\n      - ") // all that belongs to it, so also a condition at its end
+		if !ok || strings.Contains("\n"+step, "\n        if:") || strings.Contains(job, "continue-on-error") {
+			t.Errorf("%s does not run each part that it has, with%s", system, run)
+		}
 	}
 }
 
