@@ -44,12 +44,51 @@ type ToMove struct {
 	Others []wire.HasToo `json:"others,omitempty"` // each loses what is in wire.Along
 	Joins  wire.Along    `json:"joins,omitzero"`   // what the server has under the new name already: it counts here too then
 	Joined []wire.HasToo `json:"joined,omitempty"` // who has that name
+	Stays  []wire.Stays  `json:"stays,omitempty"`  // of one that is put back: what does not go along, because it was under the present name before
 	Closes []string      `json:"closes,omitempty"` // folders that are open for one repository, which does not go along
 	Long   int           `json:"long,omitempty"`   // files whose path gets longer than longPath; not in the way
 	Again  int           `json:"again,omitempty"`  // links in folders that git ignores, that have to be made again after it, by installing the packages; not in the way
 	Where  string        `json:"where,omitempty"`  // the folder of the first of those
 	InWay  []Hurdle      `json:"inWay,omitempty"`
 	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
+}
+
+// holds takes in what the server says once it holds the folder. It does not ask the others again then,
+// so of a folder that one of them found just before, that stays.
+func (x *ToMove) holds(held wire.Moving) {
+	sure := func(now, before []wire.HasToo) []wire.HasToo {
+		for i, o := range now {
+			now[i].Sure = o.Sure || slices.ContainsFunc(before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path && b.Sure })
+		}
+		return now
+	}
+	x.Along.Along, x.Others = held.Along, sure(held.Others, x.Others)
+	if len(held.JoinedBy) > 0 { // an older server does not say these of a hold
+		x.Joined = sure(held.JoinedBy, x.Joined)
+	}
+	if held.Joins != (wire.Along{}) {
+		x.Joins = held.Joins
+	}
+	if len(held.Stays) > 0 {
+		x.Stays = held.Stays
+	}
+}
+
+// losesMore reports whether somebody loses something, or gets something that counts, that an earlier
+// look did not say. Less than that is no reason to ask a person again.
+func (x ToMove) losesMore(saw ToMove) bool {
+	who := func(now, before []wire.HasToo) bool {
+		return slices.ContainsFunc(now, func(o wire.HasToo) bool {
+			return !slices.ContainsFunc(before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path && (b.Sure || !o.Sure) })
+		})
+	}
+	what := func(now, before wire.Along) bool {
+		return now.Instructions > before.Instructions || now.Skills > before.Skills || now.Memory > before.Memory || now.Files > before.Files || now.Starts > before.Starts
+	}
+	return who(x.Others, saw.Others) || len(x.Others) > 0 && what(x.Along.Along, saw.Along.Along) ||
+		who(x.Joined, saw.Joined) || what(x.Joins, saw.Joins) ||
+		slices.ContainsFunc(x.Stays, func(s wire.Stays) bool { return !slices.Contains(saw.Stays, s) }) ||
+		slices.ContainsFunc(x.Closes, func(path string) bool { return !slices.Contains(saw.Closes, path) })
 }
 
 // GoesAlong is how much of what Workmate keeps goes along.
@@ -105,12 +144,13 @@ const (
 // LookAtMove looks at what it means to give a folder another name, or a place in another folder:
 // without in it stays in the one that it is in, and without name it keeps its name.
 func (a *App) LookAtMove(ctx context.Context, path, in, name string) ToMove {
-	out, _ := a.looksAtMove(ctx, moveTime, path, in, name)
+	out, _ := a.looksAtMove(ctx, moveTime, path, in, name, "")
 	return out
 }
 
-// looksAtMove is that with another time, and gives what is in the folder too.
-func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, name string) (ToMove, inFolder) {
+// looksAtMove is that with another time, and gives what is in the folder too. back is the ID of
+// an earlier one, if this puts that back.
+func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, name, back string) (ToMove, inFolder) {
 	ctx, cancel := context.WithTimeout(ctx, most)
 	defer cancel()
 	// Each part ends a bit earlier, so that what it did find still counts.
@@ -142,12 +182,20 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 	add := func(list []Hurdle) func() { return func() { out.InWay = append(out.InWay, list...) } }
 
 	look(seenPlace, func() func() {
+		if around := filepath.Dir(path); back != "" {
+			if _, err := os.Lstat(around); errors.Is(err, fs.ErrNotExist) {
+				return add([]Hurdle{{InWay: wire.InWay{What: wayPlace}, Path: around, Text: "The folder that it is in was not found on this computer: " + around + ". If its disk is not connected, connect it and try again."}})
+			}
+		}
 		if err := a.workable(path); err != nil {
 			return add([]Hurdle{hurdle(wayPlace, err.Error())})
 		}
 		to, err := a.newPlaceOf(path, in, name)
 		list := a.staysPut(path)
-		if err != nil {
+		if err == errTaken && back != "" {
+			at := filepath.Join(filepath.Dir(path), name)
+			list = append(list, Hurdle{InWay: wire.InWay{What: wayNew}, Path: at, Text: "There is something else at its old place now: " + at + ". Give that another name first."})
+		} else if err != nil {
 			list = append(list, hurdle(wayNew, err.Error()))
 		} else if kept := a.keptAt(path, to); len(kept) > 0 {
 			to, list = "", append(list, kept...)
@@ -204,9 +252,9 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 				}
 			})
 			look(seenServer, func() func() {
-				x, list, seen := a.serverLooks(soon, path, to)
+				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
-					out.Along.Along, out.Others, out.Joins, out.Joined = x.Along, x.Others, x.Joins, x.JoinedBy
+					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}
@@ -294,13 +342,40 @@ func (a *App) staysPut(path string) (out []Hurdle) {
 			add(wayLink, "", "Another disk or folder has its place here, so this folder cannot get another name.")
 		}
 	}
-	if top := a.anyRepoAround(filepath.Dir(path)); top != "" {
+	top := a.anyRepoAround(filepath.Dir(path))
+	for top != "" && emptyGit(top) {
+		if up := filepath.Dir(top); up != top {
+			top = a.anyRepoAround(up)
+		} else {
+			top = ""
+		}
+	}
+	if top != "" {
 		add(wayRepo, top, "This is part of a repository. Let a session do it, so that it is in a commit.")
 	}
 	if folder, repo := a.placeFor(path); repo != "" {
 		add(wayFetched, folder, "It has the name of its repository, and "+folder+" gives it to its sessions. Unlink it there first.")
 	}
+	if _, err := a.names(); err != nil { // else that shows once the folder has its new name
+		add(wayPlace, a.namesFile(), err.Error()+". Nothing changed. Put an earlier copy of that file in its place, or move it somewhere else, and try again.")
+	}
 	return out
+}
+
+// emptyGit reports whether the .git in a folder has nothing in it. That is no repository to git
+// either; the sandbox of Codex can leave one. What cannot be read can be one.
+func emptyGit(dir string) bool {
+	at := filepath.Join(dir, ".git")
+	st, err := os.Lstat(at)
+	if err != nil {
+		return false
+	} else if st.Mode().IsRegular() {
+		return st.Size() == 0
+	} else if !st.IsDir() {
+		return false
+	}
+	list, err := os.ReadDir(at)
+	return err == nil && len(list) == 0
 }
 
 // placeFor tells for which linked folder a path is the place of a repository, and of which one.
@@ -1039,11 +1114,11 @@ func onePath(path string) string {
 
 // serverLooks asks the server what it keeps by the name of a folder, who loses that and what is
 // in the way there. seen says that it answered.
-func (a *App) serverLooks(ctx context.Context, path, to string) (out wire.Moving, list []Hurdle, seen bool) {
+func (a *App) serverLooks(ctx context.Context, path, to, back string) (out wire.Moving, list []Hurdle, seen bool) {
 	needs := func(why string) []Hurdle {
 		return []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
 	}
-	b, err := json.Marshal(wire.MoveAsk{Do: wire.MoveLook, From: path, To: to})
+	b, err := json.Marshal(wire.MoveAsk{Do: wire.MoveLook, From: path, To: to, Back: back})
 	if err != nil {
 		return out, needs(err.Error()), false
 	}
@@ -1061,6 +1136,9 @@ func (a *App) serverLooks(ctx context.Context, path, to string) (out wire.Moving
 	defer resp.Body.Close()
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return wire.Moving{}, needs("Its answer did not come through. Try it again."), false
+	}
+	if out.Last == nil {
+		return out, needs("It is older than this app. Update the server first."), false
 	}
 	return out, hurdlesOf(out.InWay), true
 }

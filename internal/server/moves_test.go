@@ -154,7 +154,7 @@ const id1, id2 = "themoveofatest1", "themoveofatest2"
 
 func (m *moving) hold(id, from, to string) wire.Moving {
 	m.t.Helper()
-	return m.must(wire.MoveAsk{Do: wire.MoveHold, ID: id, From: from, To: to})
+	return m.must(wire.MoveAsk{Do: wire.MoveHold, ID: id, From: from, To: to, Knows: true})
 }
 
 // done is what the app says once the folder is there, with its rules as they are then.
@@ -544,8 +544,6 @@ func TestNothingBeginsInAHeldFolder(t *testing.T) {
 			{"a start from GitHub", "POST", "/api/arrivals", arrives(shop + "/site")},
 			{"one at the new place", "POST", "/api/arrivals", arrives(shopNow)},
 			{"one there in other capitals", "POST", "/api/arrivals", arrives("/w/Store")},
-			{"a narrowing", "POST", "/api/folders", map[string]string{"computer": m.pc, "folder": shop, "what": wire.Local, "to": wire.Yes}},
-			{"a choice of models", "POST", "/api/folders/models", map[string]any{"computer": m.pc, "folder": shop, "picks": map[string][]string{"c": {"big"}}}},
 		}
 	}
 	before := m.all()
@@ -1018,6 +1016,12 @@ func TestWhatIsUnderTheNewName(t *testing.T) {
 	if want := []wire.HasToo{{Computer: m.laptop, Path: `D:\W\shop`, Off: true}, {Computer: m.old, Path: shop, Off: true}}; !sameOthers(x.Others, want) {
 		t.Errorf("%+v", x.Others)
 	}
+	// Once the folder is held it says all of that again, as it is then.
+	m.write(200, wire.Note{Kind: wire.MemoryNote, Folder: "w/store", Name: "colour", About: "the colour", Text: "red"})
+	if y := m.hold(id1, shop, shopNow); y.Joins != (wire.Along{Skills: 1, Memory: 2, Files: 1}) || !sameOthers(y.JoinedBy, x.JoinedBy) || y.Along != x.Along || !sameOthers(y.Others, x.Others) {
+		t.Errorf("%+v", y)
+	}
+	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: id1})
 	if x := m.must(wire.MoveAsk{Do: wire.MoveLook, From: shop, To: "/w/free"}); x.Joins != (wire.Along{}) || len(x.JoinedBy) != 2 {
 		t.Errorf("%+v", x) // whoever has the folder around it can have that one too
 	}

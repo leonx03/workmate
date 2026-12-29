@@ -26,7 +26,7 @@ Start a session with Claude, ChatGPT or a model you run yourself, in the folders
 You need the app, and [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex) or both.
 
 1. **Where.** Start `workmate` and choose **Work here**. Your sessions, notes and shared files stay on this computer.
-2. **Folder.** Choose one folder for all your work.
+2. **Folder.** Choose one folder for all your work. A folder in it gets another name behind its gear, with **Rename**: its sessions and notes go along, and you can put it back.
 3. **Account.** Sign in to Claude or ChatGPT, or fill in the address of a server with local models.
 
 There is no copy of your sessions anywhere else. **Settings** says where they are, under **Where your work is kept**.
@@ -166,7 +166,7 @@ Build it from your own copy of `main` and not from a download, because you give 
 
 `go test ./...` takes some minutes. `go test -tags check -v ./check` tries everything together: the server in its container, the app, Claude Code and a phone, on a made-up network with a fake model. It also lets the agents try to get out of the sandbox.
 
-GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On `main` it only builds the programs if a pull request was green already with exactly the same files; else, and once each night, it runs all of it there too. A newer commit on a pull request stops the run of the one before. On Windows, `go run ./check/part 1 4` runs the first of four parts of `go test ./...`. A new test is in one of them by itself. There, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
+GitHub runs all of it for each pull request, in parts beside each other: `linux` and `windows` are green only when all their parts are. On `main` it only builds the programs if a pull request was green already with exactly the same files; else, and once each night, it runs all of it there too. A newer commit on a pull request stops the run of the one before. The tests go in parts, on Linux and on Windows: `go run ./check/part 1 4` runs the first of four parts of `go test ./...`. A new test is in one of them by itself. On GitHub, all tests are built with the tags of the app that people get. To do the same here: `go test -tags "$(cat cmd/workmate/tags)" ./...`.
 
 No Go on the computer? `sh check/go.sh 'go test ./internal/...'` runs it in a container. Its caches are Docker volumes on disk and nothing goes to `/tmp`, which is memory on many Linux systems.
 

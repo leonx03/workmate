@@ -69,7 +69,7 @@ var places = map[reflect.Type]map[string]string{
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
-		"shown": stored, "ends": stored, "woken": stored,
+		"shown": stored, "ends": stored, "woken": stored, "own": stored,
 		"asides": stored, // that have their answer: their copy of the conversation still gets a no to all it asks
 		"r":      again, "job": empty, "waiting": empty, "summary": empty,
 	},
@@ -94,7 +94,7 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[Host](): {
 		"beside": stored,
 		"Claude": again, "Codex": again, "Env": again, "Emit": again, "Decide": again, "Kinds": again, "Why": again, "Real": again, "After": again, "Keeper": again, "Tools": again,
-		"Call": again, "Begin": again, "Dropped": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "holding": again,
+		"Call": again, "Begin": again, "Dropped": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "holding": again,
 		"mu": again, "all": again, "talks": again, "stage": again, "since": again,
 		"closing": empty,
 	},

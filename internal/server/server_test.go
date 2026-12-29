@@ -1007,3 +1007,63 @@ func TestAClosedServerIsDone(t *testing.T) {
 	}
 	d.srv.beside(func() { t.Error("something began after it") })
 }
+
+// A reply from the conversation of a coordinator is a message in the thread, so who may send one
+// there may send this, and nobody else. It gives nobody the right to approve.
+func TestWhoMayReplyUnderACoordinator(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("phone", "")
+	n.join("browser-on-pc", "")
+	cmds, _ := n.connect("pc", "key", wire.Hello{Live: []string{}, Accounts: []wire.Account{{ID: "a"}}, Folders: []string{"/x"}, Addrs: []string{"addr-of-browser-on-pc"}})
+	begin := func(role, parent string) string {
+		id, _, err := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/x", Account: "a", Role: role, Parent: parent}, "go", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	boss := begin(wire.Coordinator, "")
+	kid := begin("", boss)
+	n.finish(kid, "done")
+	send := func(peer, key, text string, via bool) int {
+		body := map[string]string{"text": text}
+		if via {
+			body["via"] = boss
+		}
+		return n.do(peer, key, "POST", "/api/sessions/"+kid+"/messages", body)
+	}
+	for _, x := range []struct {
+		peer, key string
+		want      int
+	}{{"phone", "", 204}, {"browser-on-pc", "", 204}, {"pc", "key", 204}, {"pc", "wrong", 403}, {"stranger", "", 403}} {
+		last := n.session(kid).Last
+		if there := send(x.peer, x.key, "typed there", false); there != x.want {
+			t.Fatalf("%s in the thread: %d", x.peer, there)
+		}
+		if got := send(x.peer, x.key, "from "+x.peer, true); got != x.want {
+			t.Errorf("%s: %d, not %d", x.peer, got, x.want)
+		}
+		if x.want != 204 {
+			if n.session(kid).Last != last {
+				t.Errorf("%s left something", x.peer)
+			}
+			continue
+		}
+		for _, text := range []string{"typed there", "from " + x.peer} {
+			if c := command(t, cmds); c.Type != wire.User || c.Session != kid || c.Text != text {
+				t.Errorf("%s: the agent gets %+v", x.peer, c)
+			}
+		}
+	}
+	n.happen(kid, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"})
+	if got := send("browser-on-pc", "", "yes, do that", true); got != 204 {
+		t.Error(got)
+	}
+	if got := n.do("browser-on-pc", "", "POST", "/api/sessions/"+kid+"/answer", map[string]any{"id": "q", "ok": true}); got != 403 {
+		t.Errorf("it approves with it: %d", got)
+	}
+	if n.srv.store.Asked(kid, "q").ID == "" {
+		t.Error("the reply answered the question")
+	}
+}

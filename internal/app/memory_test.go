@@ -120,7 +120,7 @@ func answersAsAgent() {
 			os.Exit(3)
 		}
 		if file != "1" {
-			fmt.Println(`{"type":"system","subtype":"init","session_id":"talk"}`)
+			fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", cmp.Or(os.Getenv(actsAsAgent+"_TALK"), "talk"))
 			hears(file, text)
 			if _, err := os.Stat(file + ".hangs"); err == nil {
 				continue

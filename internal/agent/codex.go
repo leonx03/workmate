@@ -52,14 +52,22 @@ type codex struct {
 	shown   map[string]bool     // the tools of this turn that the server heard of
 	ends    map[string]bool     // the commands that have to end
 	woken   bool                // it began without a message
+	own     string              // the turn that it was in by itself when the last message came
 	asides  []*aside            // what was asked beside the work
+}
+
+// alone reports whether it began this turn by itself, before the message came.
+func (c *codex) alone() bool {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	return c.own != "" && c.own == c.turn
 }
 
 // show tells of a tool, once and before it may do anything.
 func (c *codex) show(id, tool, text, detail string, emit func(wire.Event)) {
 	if id != "" && !c.shown[id] {
 		c.shown[id] = true
-		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput), Behind: tool == "Command" && lingers(detail, false)})
+		emit(wire.Event{Kind: wire.Tool, ID: id, Tool: tool, Text: cut(text, 300), Detail: cut(detail, maxOutput), Behind: tool == "Command" && lingers(detail, false), Alone: c.alone()})
 	}
 }
 
@@ -115,6 +123,7 @@ func (c *codex) begin(t turn) error {
 		}
 		return c.call("initialize", hello)
 	}
+	c.own = c.turn
 	if t.compact {
 		return c.r.sendTurn(c.asks("thread/compact/start", map[string]any{"threadId": c.thread}))
 	}
@@ -454,7 +463,7 @@ func (c *codex) item(i codexItem, done, main bool, emit func(wire.Event)) {
 	switch i.Type {
 	case "agentMessage":
 		if done && main && strings.TrimSpace(i.Text) != "" {
-			emit(wire.Event{Kind: wire.Text, Text: i.Text})
+			emit(wire.Event{Kind: wire.Text, Text: i.Text, Alone: c.alone()})
 		}
 		return
 	case "commandExecution":
@@ -510,10 +519,10 @@ func (c *codex) ask(l codexLine, act Action, tool, text, detail string, shown []
 		kinds, why = c.r.kinds(act), c.r.why(act)
 		after, about = c.r.after(act)
 	}
-	hash := c.r.same(append([]string{tool, why}, shown...)...)
+	hash, alone := c.r.same(append([]string{tool, why}, shown...)...), c.alone()
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
-	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why}
+	ev := wire.Event{Kind: wire.Ask, ID: name, Tool: tool, Text: cut(text, 300), Detail: detail, Kinds: kinds, Why: why, Alone: alone}
 	q := question{raw: id, kinds: kinds, step: step, hash: hash, act: about, after: after, ev: ev}
 	if may == wire.Asks {
 		if got, ok := c.r.answered(hash); ok {

@@ -103,6 +103,27 @@ func (c *cuts) forFolder(x wire.Move, after int64) (out []cut) {
 	return out
 }
 
+// inherits gives a computer that was removed and let in again what was only for it as it was before,
+// after the last one that it knows. Twice the same gives it once.
+func (s *Server) inherits(was, now string, after int64) error {
+	list := []cut{}
+	s.cuts.mu.Lock()
+	for i, x := range s.cuts.all {
+		if x.Only != was || x.N <= after || x.From == now {
+			continue
+		}
+		x.Only, x.From, x.More = now, "", 0
+		if !slices.ContainsFunc(s.cuts.all[i+1:], func(y cut) bool { y.N = x.N; return y == x }) {
+			list = append(list, x)
+		}
+	}
+	s.cuts.mu.Unlock()
+	if len(list) == 0 {
+		return nil
+	}
+	return s.cut(list...)
+}
+
 // goesTo reports whether a computer has to carry it out.
 func (x cut) goesTo(computer string) bool {
 	return x.From != computer && (x.Only == "" || x.Only == computer)
@@ -212,6 +233,11 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	case wire.Link, wire.Sandbox, wire.Direct, wire.VPN, wire.Repo, wire.Local:
 		q.Account, q.Model = "", "" // these are about the folder
 	}
+	// No folder gets another name from here until it is kept. So it is about a folder that has its
+	// name, or about one that is held: then the computer gets it by the old name, and once more by the
+	// new one, see cuts.forFolder. It has to know it before anything begins there again.
+	s.moves.turn.Lock()
+	defer s.moves.turn.Unlock()
 	l := s.linkOf(q.Computer)
 	if l == nil {
 		off(w)
@@ -220,11 +246,11 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Lock()
 	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
-	// First of all: by the new name of a folder on its way nothing is linked yet.
-	if err := s.moves.at(q.Computer, q.Folder); err != nil {
+	if err := s.moves.deaf(q.Computer, q.Folder); err != nil {
 		refuse(w, err)
 		return
 	}
+	q.Folder = s.moves.ruled(q.Computer, folders, q.Folder)
 	next, wider, err := rights.Apply(folders, q.Change)
 	switch {
 	case err != nil:
@@ -256,7 +282,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.What == wire.Link {
 		x.Path = q.Folder
 	}
-	if err := errors.Join(s.moves.at(q.Computer, q.Folder), s.moves.named(x.Folder)); err != nil {
+	if err := s.moves.deafTo([]cut{x}); err != nil {
 		refuse(w, err)
 		return
 	}
@@ -311,6 +337,8 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 	}
 	s.picking.Lock()
 	defer s.picking.Unlock()
+	s.moves.turn.Lock() // as in narrow
+	defer s.moves.turn.Unlock()
 	l := s.linkOf(q.Computer)
 	if l == nil {
 		off(w)
@@ -319,10 +347,11 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 	s.mu.Lock()
 	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
-	if err := s.moves.at(q.Computer, q.Folder); err != nil { // as in narrow
+	if err := s.moves.deaf(q.Computer, q.Folder); err != nil {
 		refuse(w, err)
 		return
 	}
+	q.Folder = s.moves.ruled(q.Computer, folders, q.Folder)
 	changes, err := fewerModels(folders, accounts, q.Folder, q.Picks, q.Inside)
 	if err != nil {
 		refuse(w, err)
@@ -342,12 +371,12 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 			http.Error(w, "the accounts on that computer are just changing; try it again in a moment", http.StatusConflict)
 			return
 		}
-		if err := errors.Join(s.moves.at(q.Computer, x.Folder), s.moves.named(one.Folder)); err != nil {
-			refuse(w, err)
-			return
-		}
 		one.More = len(changes) - 1 - i
 		list = append(list, one)
+	}
+	if err := s.moves.deafTo(list); err != nil {
+		refuse(w, err)
+		return
 	}
 	if err := s.cut(list...); err != nil {
 		fail(w, err)
@@ -421,6 +450,8 @@ func (s *Server) narrowed(w http.ResponseWriter, r *http.Request, c caller) {
 	if !read(w, r, 256<<10, &list) {
 		return
 	}
+	s.moves.turn.Lock() // as in narrow
+	defer s.moves.turn.Unlock()
 	for _, x := range list {
 		x.More = 0 // each is stored alone, so something else can come in between
 		if err := s.cut(cut{Cut: x, From: c.id}); err != nil {

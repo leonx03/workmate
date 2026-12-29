@@ -24,6 +24,7 @@ func (q quick) interrupt() error                            { return nil }
 func (q quick) wake() error                                 { return nil }
 func (q quick) look(string, string) error                   { return nil }
 func (q quick) unlook(string)                               {}
+func (q quick) alone() bool                                 { return false }
 func (q quick) note(string)                                 {}
 func (q quick) leave(string, json.RawMessage, string) error { return nil }
 func (q quick) missed(string)                               {}

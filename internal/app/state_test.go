@@ -24,6 +24,7 @@ var statePlaces = map[string]string{
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
+	"lookUp":  isAgain, // only a test has one
 	"through": isAgain, // the switch is on disk
 	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
 	"keys":    isAgain, // on disk; its keeper goes on by itself, and the next app sees that
@@ -34,7 +35,11 @@ var statePlaces = map[string]string{
 	"moves":  isAgain, // on disk, and no session is handed on in it: its agent is gone, and nothing begins there
 	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
 	"missed": isAgain, // the page knows it from the steps
+	"behind": isAgain, // the server says again what is not on disk, and nothing begins before that where it held a folder
 	"update": isAgain, // but not while its inside has a message for the session
+
+	"yeses":   isAgain, // on disk; each way asks for its own
+	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker
 }
 
 func TestEveryFieldOfTheAppHasAPlace(t *testing.T) {

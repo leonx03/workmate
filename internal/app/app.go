@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -66,6 +67,11 @@ type Config struct {
 	Tunnel   bool            `json:"tunnel,omitempty"`  // the VPN was started, and nothing says yet that it ended
 	Through  bool            `json:"through,omitempty"` // agents directly on this computer start in the holder; an older version drops this
 	Vaults   []Vault         `json:"vaults,omitempty"`  // password managers for new keys; an older version drops them. See vaultsAfter
+	Went     []Went          `json:"went,omitempty"`    // folders that got another name here, the last one last; an older version drops this
+	Hold     *Hold           `json:"hold,omitempty"`    // a folder that the server was asked to hold, until it is sure what was taken away there
+
+	// Local models that may work privately. An older version drops them, and then all are off. See privatesAfter.
+	Privates privateModels `json:"privates,omitempty"`
 }
 
 // Options of the app.
@@ -74,6 +80,7 @@ type Options struct {
 	Version string
 	Client  *http.Client // reaches the server by name
 	Addrs   func() []string
+	Near    box.Near      // other devices on that network; nothing if there is none
 	Network func() string // the state of the private network, as Tailscale calls it; empty if not known
 	Agent   *agent.Host
 	Sandbox *box.Engine
@@ -124,6 +131,7 @@ type App struct {
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	choice  []wire.Cut // of a choice of models from elsewhere, as long as not all of it came; only for who reads the connection
+	behind  bool       // the disk did not take one of those, so none after it counts until the next connection; only for who reads that
 	telling sync.Mutex // held while the server hears of folders or accounts
 	missing missing
 	fars    fars
@@ -139,10 +147,13 @@ type App struct {
 	through through
 	vaults  vaults
 	keys    keychanges
+	yeses   yeses
+	threads privateThreads
 	moves   shifts
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
 	patience patience
+	lookUp   func(context.Context, string) ([]netip.Addr, error) // the addresses of a name, for tests; nil is the system
 	admins   admins
 }
 
@@ -244,6 +255,12 @@ func Open(opt Options) (*App, error) {
 			return nil, err
 		}
 	}
+	if now := privatesAfter(a.cfg); !slices.Equal(now, a.cfg.Privates) { // the same
+		a.cfg.Privates = now
+		if err := a.save(); err != nil {
+			return nil, err
+		}
+	}
 	if a.cfg.Home != home {
 		a.cfg.Home = home
 		if err := a.save(); err != nil { // the next start chooses the same, so this holds nobody up
@@ -305,6 +322,7 @@ func Open(opt Options) (*App, error) {
 		a.outbox.file.Close()
 		return nil, err
 	}
+	a.moves.bars = a.cfg.Hold
 	a.resumes() // first, because all else goes by where the folders are
 	a.openThrough()
 	a.settleFirst()
@@ -351,6 +369,7 @@ func (a *App) keep(f func(*Config)) error {
 	f(&a.cfg)
 	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders)
 	a.cfg.Vaults = vaultsAfter(old, a.cfg)
+	a.cfg.Privates = privatesAfter(a.cfg)
 	if err := a.save(); err != nil {
 		a.cfg = old
 		return err
@@ -359,6 +378,7 @@ func (a *App) keep(f func(*Config)) error {
 		a.newest = &newest{}
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
+	a.yeses.only(a.cfg.Privates)
 	return nil
 }
 
@@ -479,6 +499,7 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.closeAdmin()
+	a.threads.close()
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	a.closeAdmin()
@@ -604,7 +625,7 @@ func (a *App) connect(life, ctx context.Context) error {
 			a.ping(ctx)
 		}
 	}()
-	a.choice = nil // the server tells all of that one again
+	a.choice, a.behind = nil, false // the server tells all of that again
 	lines := bufio.NewReaderSize(on, 64<<10)
 	for {
 		line, err := lines.ReadBytes('\n')
@@ -644,6 +665,9 @@ func (a *App) addrs() []string {
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {
+	if a.threads.has(c.Session) { // what is for ordinary sessions never reaches a private thread
+		return
+	}
 	if c.Type == wire.Narrow && c.Cut != nil {
 		a.narrow(*c.Cut)
 		return

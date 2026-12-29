@@ -15,7 +15,8 @@ import (
 // right: who may answer is up to answer, for each session, as it always was.
 //
 // A mark in the conversation of the coordinator says that something was asked, and how it
-// ended, so that this stays there. It holds no words of that session.
+// ended, so that this stays there. It holds no words of that session. A message that a person
+// wrote to such a session from there has marks in the same way.
 
 // waitingAsk is one of them. Way goes from the session right under the coordinator to the
 // one that asks. Of a session on a local model there is only that it waits.
@@ -64,9 +65,7 @@ type askUnder struct {
 
 // asksUnder gives the open questions under a coordinator, the oldest first.
 func (s *Server) asksUnder(id string) (all []askUnder) {
-	// What was put away stays out of sight, as in the column, unless it is at work.
-	inSight := func(x wire.Session) bool { return !x.Archived || busy(x) && s.linkOf(x.Computer) != nil }
-	for _, x := range threadsUnder(s.store.List(), id, inSight) {
+	for _, x := range threadsUnder(s.store.List(), id, s.inSight) {
 		for _, ask := range s.store.Asks(x.ID) {
 			all = append(all, askUnder{x, ask})
 		}
@@ -87,7 +86,39 @@ func (s *Server) coordinatorOver(id string) string {
 	return ""
 }
 
-// asksMove are the steps after which another question can be open or in sight.
+// mayReply says why a person cannot write to a session from the conversation of a coordinator,
+// or nothing. It comes on top of every rule for a message in that session itself, so it can
+// only refuse more. That the session itself was put away does not matter: this brings it back.
+func (s *Server) mayReply(via, id string) error {
+	if via == "" {
+		return nil
+	}
+	me, err := s.store.Session(via)
+	if err != nil || me.Role != wire.Coordinator {
+		return refusal{http.StatusConflict, "this is no coordinator any more, so write in the session itself"}
+	}
+	if me.Archived {
+		return refusal{http.StatusConflict, "this coordinator was put away, so write in the session itself"}
+	}
+	list := threadsUnder(s.store.List(), via, func(x wire.Session) bool { return x.ID == id || s.inSight(x) })
+	i := slices.IndexFunc(list, func(x threadAt) bool { return x.ID == id })
+	if i < 0 {
+		return refusal{http.StatusConflict, "this session is not under that coordinator any more, so write in the session itself"}
+	}
+	if private(me, list[i].Session) {
+		return refusal{http.StatusConflict, "this session is on a local model, so write in the session itself"}
+	}
+	return nil
+}
+
+// inSight reports whether a session under a coordinator shows. What was put away does not, as in
+// the column, unless it is at work.
+func (s *Server) inSight(x wire.Session) bool {
+	return !x.Archived || busy(x) && s.linkOf(x.Computer) != nil
+}
+
+// asksMove are the steps after which another question can be open or in sight, or a reply sent
+// or ended.
 var asksMove = []string{wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Archive, wire.User}
 
 // asksMoved looks at new steps of a session for the marks of its coordinator.
@@ -98,7 +129,7 @@ func (s *Server) asksMoved(id string, evs []wire.Event) {
 }
 
 // markAsks writes in the conversation of a coordinator what began to wait under it since the
-// last time, and how the rest ended. It compares what is so with what stands there, so it
+// last time, and how the rest ended. It does the same for the replies sent from there. It compares what is so with what stands there, so it
 // does not matter how often it runs, or what a crash left out.
 func (s *Server) markAsks(id string) {
 	s.marking.Lock()
@@ -148,17 +179,23 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 	for _, m := range fresh {
 		mark(m)
 	}
+	for _, m := range s.store.NewTells(id) {
+		evs = append(evs, wire.Event{Kind: wire.Told, Told: &m})
+	}
 	return evs, nil
 }
 
 // forPage is what a page gets of the steps of a session. A mark gets the words of its
-// question, or only that it was on a local model. How such a one ended is not told either. Of a
+// question or its message, or only that it was on a local model. How such a one ended is not
+// told either. Of a
 // coordinator it also gets with which message a turn begins, and no more of that than the ID.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	begins := func(ev wire.Event) bool {
 		return ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":")
 	}
-	if !slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.Asked || begins(ev) }) {
+	if !slices.ContainsFunc(evs, func(ev wire.Event) bool {
+		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || begins(ev)
+	}) {
 		return visible(evs)
 	}
 	me, err := s.store.Session(id)
@@ -169,11 +206,27 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	for _, ev := range evs {
 		if me.Role == wire.Coordinator && begins(ev) {
 			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true})
+		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
+			out = append(out, s.choiceStep(me, ev)...)
 		} else {
 			out = append(out, visible([]wire.Event{ev})...)
 		}
 	}
 	for i := range out {
+		if m := out[i].Told; out[i].Kind == wire.Told && m != nil {
+			x, err := s.store.Session(m.Session)
+			text, own := s.store.ReplyText(*m)
+			if err == nil && private(me, x) || own && !me.Own {
+				less := wire.ReplyMark{Session: m.Session, Seq: m.Seq, Private: true}
+				if m.How != "" {
+					less.How = wire.ReplyDone
+				}
+				out[i].Told = &less
+			} else if m.How == "" {
+				out[i].Text = clip(text, 200)
+			}
+			continue
+		}
 		m := out[i].Asked
 		if out[i].Kind != wire.Asked || m == nil {
 			continue
@@ -214,5 +267,9 @@ func (s *Server) waitsUnder(w http.ResponseWriter, r *http.Request, _ caller) {
 		}
 		out = append(out, waitingAsk{Session: x.ID, Way: x.way, Until: until[x.ID][x.ask.ID], Event: visible([]wire.Event{x.ask})[0]})
 	}
-	reply(w, map[string]any{"asks": out})
+	all := map[string]any{"asks": out, "replies": true} // an older server takes a reply for a message in the session itself
+	if list := s.openChoices(me, r.URL.Query().Get("of")); len(list) > 0 {
+		all["choices"] = list
+	}
+	reply(w, all)
 }

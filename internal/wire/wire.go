@@ -165,11 +165,82 @@ const (
 	AskGone     = "gone" // it is not open any more, and nobody answered it
 )
 
+// Told says in the conversation of a coordinator that a person wrote to a session under it
+// from there, and a later one how that ended: Event.Told. Like Asked, only the server makes
+// these steps, they are only for a page, and they change nothing of the session.
+const Told = "told"
+
+// ReplyMark says which message that is. Its words stay in the session that got it.
+type ReplyMark struct {
+	Session string `json:"session"`           // that got it
+	Seq     int64  `json:"seq"`               // of the message in that session
+	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
+	How     string `json:"how,omitempty"`     // it ended; empty until then
+	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
+}
+
+// How the turn of a reply ended, for ReplyMark.How.
+const (
+	ReplyDone    = "done"
+	ReplyFailed  = "failed"  // it went wrong, or was cut off
+	ReplyStopped = "stopped" // somebody stopped it halfway, or the session is gone
+	ReplyUndone  = "undone"  // it ended before an agent did anything with it
+)
+
 // What a Coordinator keeps outside its conversation. Only the server makes these steps.
 const (
 	KeptState = "state"   // where it is, in Text, all of it each time
 	Decided   = "decided" // Decision, all of it each time: one with the same ID takes the place of the one before
 )
+
+// LeftChoice is a step about a choice that a Coordinator left for the user: Event.Choice. The
+// first one with an ID holds the choice, and a later one what became of it. The message with
+// which a person answers closes it by itself: Event.Answers. Only the server makes this step,
+// and it goes to no model.
+const LeftChoice = "choice"
+
+// Choice is a question with a few answers, that waits without holding up a turn. It gives no
+// right: what needs approval still asks for it.
+type Choice struct {
+	ID       string   `json:"id"` // c1, c2 and so on, by the server; never used twice
+	Question string   `json:"question,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	Advice   int      `json:"advice,omitempty"`  // the number of an option, from 1
+	Why      string   `json:"why,omitempty"`     // of that advice; or why it was taken back
+	Session  string   `json:"session,omitempty"` // the thread that it is about
+	File     string   `json:"file,omitempty"`    // the ID of a shared file that belongs to it
+	Name     string   `json:"name,omitempty"`    // of that file
+	Folder   string   `json:"folder,omitempty"`  // of that file: shared again it has another ID, but the same place
+	Own      bool     `json:"own,omitempty"`     // written on a local model, and no person let an outside one have it since
+
+	How  string `json:"how,omitempty"`  // it ended; empty while it is open
+	By   string `json:"by,omitempty"`   // the device that answered
+	Left bool   `json:"left,omitempty"` // its thread is deleted, and was on an outside model then
+
+	// For a page, never stored. Of a Private one it gets no words, and not how it ended.
+	Private bool   `json:"private,omitempty"`
+	Seq     int64  `json:"seq,omitempty"`    // of its first step
+	At      int64  `json:"at,omitempty"`     // of that step
+	Answer  int64  `json:"answer,omitempty"` // the Seq of the message that answered it
+	Option  int    `json:"option,omitempty"` // that it chose, from 1; 0 is words of their own
+	Words   string `json:"words,omitempty"`  // those words
+}
+
+// How a choice ended, for Choice.How.
+const (
+	ChoiceAnswered = "answered"
+	ChoiceTaken    = "taken" // the coordinator took it back
+	ChoiceGone     = "gone"  // its thread is deleted, and nobody may see any more what it was
+)
+
+// AnswerTo says to which Choice a message is the answer. The words are here and not in
+// Event.Text, because who may have them can change: the server adds them on the way.
+type AnswerTo struct {
+	ID     string `json:"id"`
+	Option int    `json:"option,omitempty"` // from 1; 0 is words of their own
+	Words  string `json:"words,omitempty"`  // those
+	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
+}
 
 // Decision is what a person decided, in their own words.
 type Decision struct {
@@ -239,9 +310,11 @@ type Event struct {
 	Role     string   `json:"role,omitempty"`    // of a supervisor
 	From     string   `json:"from,omitempty"`    // the session that a message comes from, if not from a person
 	About    int64    `json:"about,omitempty"`   // of a report: the Seq of the message in From that it is about
+	Upto     int64    `json:"upto,omitempty"`    // of a report: the Seq of the last event in From that can be in it
 	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
+	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
@@ -252,11 +325,15 @@ type Event struct {
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
 	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
+	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
 
-	Limited  *AtLimit  `json:"limited,omitempty"`
-	Landing  *Land     `json:"landing,omitempty"`
-	Decision *Decision `json:"decision,omitempty"`
-	Asked    *AskMark  `json:"asked,omitempty"`
+	Limited  *AtLimit   `json:"limited,omitempty"`
+	Landing  *Land      `json:"landing,omitempty"`
+	Decision *Decision  `json:"decision,omitempty"`
+	Asked    *AskMark   `json:"asked,omitempty"`
+	Told     *ReplyMark `json:"told,omitempty"`
+	Choice   *Choice    `json:"choice,omitempty"`
+	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -271,6 +348,12 @@ type Event struct {
 // that happened. It is no work.
 func (ev Event) ByWorkmate() bool {
 	return ev.About > 0 || ev.Waits > 0 || len(ev.Faults)+len(ev.Lands) > 0
+}
+
+// Reply reports whether a person wrote this message from the conversation of the coordinator
+// that the session is under. Then the session stays with who leads it.
+func (ev Event) Reply() bool {
+	return ev.Kind == User && ev.Via != "" && ev.From == "" && ev.Cut == ""
 }
 
 // Unanswered reports whether an Answer is none of a person: nobody was there in time,
@@ -354,6 +437,10 @@ type Session struct {
 	// first. Never changed, only replaced.
 	Undone []Undone `json:"undone,omitempty"`
 
+	// Choices has the thread of each open Choice of a Coordinator, or an empty text for one
+	// that is about none. Never changed, only replaced.
+	Choices []string `json:"choices,omitempty"`
+
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
@@ -365,6 +452,7 @@ type Session struct {
 	Halter string `json:"-"` // who stopped it since the last message
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
+	Chosen int64  `json:"-"` // Seq of its newest open Choice, or 0
 }
 
 // Undone is a message that ended before it was carried out, and that a person can send
@@ -499,7 +587,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, or AskKey, HintKey or StopKey (with Text)
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, or AskKey, HintKey or StopKey (with Text)
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -520,8 +608,14 @@ type SupervisorAsk struct {
 	// For decide: what a Coordinator keeps, or with Done puts away. For state that is Text.
 	About string `json:"about,omitempty"`
 	Words string `json:"words,omitempty"`
-	Done  string `json:"done,omitempty"` // the ID of a Decision
+	Done  string `json:"done,omitempty"` // the ID of a Decision, or of a Choice
 	Why   string `json:"why,omitempty"`
+
+	// For choice, with To and Why. With Done it takes one back.
+	Question string   `json:"question,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	Advice   int      `json:"advice,omitempty"` // the number of an option, from 1
+	File     string   `json:"file,omitempty"`   // the name of a shared file
 
 	// For back: a Coordinator reads its own conversation. Without Find and From it gets
 	// what is kept, and with Open what a person wrote that no Decision covers.
@@ -1689,12 +1783,19 @@ type MoveAsk struct {
 	ID   string `json:"id"`             // the app makes it, and the same one twice is one move
 	From string `json:"from,omitempty"` // paths, of a look and a hold
 	To   string `json:"to,omitempty"`
+	Back string `json:"back,omitempty"` // of those too: the ID of the move that this one puts back, so only what went along then goes
 
 	// Of MoveDone, how the linked folders are now, as in Hello, and what the app says of
 	// folders that are not there and that stay; nothing means that this did not change.
 	Folders []Folder `json:"folders,omitzero"`
 	Missing []string `json:"missing,omitzero"`
 	Left    []string `json:"left,omitzero"`
+
+	// Of a hold: this app lets nothing begin in the folder after it, until it knows Moving.Last. Else the
+	// server takes nothing away there while it is held, and says so.
+	Knows bool   `json:"knows,omitempty"`
+	Cut   int64  `json:"cut,omitempty"` // the last narrowing that the app knows
+	Was   string `json:"was,omitempty"` // the ID of the computer when it asked for the hold; it can have been removed and let in again
 }
 
 // Move is a folder that got another place, or is about to.
@@ -1709,6 +1810,7 @@ type Move struct {
 	Held     bool     `json:"held,omitempty"` // it did not happen yet, and until then nothing begins there
 	Along    Along    `json:"along"`
 	Others   []HasToo `json:"others,omitempty"`
+	Back     string   `json:"back,omitempty"` // the earlier one that it puts back
 }
 
 // MostMoves is how many of those that happened a server keeps.
@@ -1757,12 +1859,23 @@ type Moving struct {
 	Move
 	Done  bool    `json:"done,omitempty"`  // it happened, now or before
 	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
+	Last  *int64  `json:"last,omitempty"`  // the last narrowing that the server keeps for this computer, or 0: before it knows that one, nothing begins there. An older server does not say it
 	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
 
-	// Of a look: what there is already under the new name, and who has that name. All of it
-	// counts here too after that.
+	// Of a look and a hold: what there is already under the new name, and who has that name. All of
+	// it counts here too after that. An older server only says it of a look.
 	Joins    Along    `json:"joins,omitzero"`
 	JoinedBy []HasToo `json:"joinedBy,omitempty"`
+
+	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
+}
+
+// Stays is something that was under the present name of a folder before the folder got that name. It stays
+// there if the folder gets its old name back, also if somebody changed it since.
+type Stays struct {
+	Kind   string `json:"kind"`           // of a note, or "start" or "file"
+	Name   string `json:"name,omitempty"` // of a note or file
+	Folder string `json:"folder"`         // the name that it stays under
 }
 
 // NoteFile is a text file beside a skill.
@@ -1801,6 +1914,14 @@ type Account struct {
 	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
 	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
+
+	Private []Privately `json:"private,omitempty"` // the local models that may work privately; only the window of that computer changes it
+}
+
+// Privately is a local model that may work privately, by its full name.
+type Privately struct {
+	Model string `json:"model"`
+	On    string `json:"on,omitempty"` // the other computer that it is on, if a person called one their own
 }
 
 // How an own server is, that Workmate can start.

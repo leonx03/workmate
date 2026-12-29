@@ -138,6 +138,11 @@ const farBack = async (page, what) => {
   await what.waitFor();
   await page.locator('#log').evaluate(l => { l.scrollTop = l.scrollHeight });
 };
+// until asks the page again and again, also for what it has to fetch. waitForFunction does not wait
+// for that: a promise counts as a yes, so it goes on at once.
+const until = async (page, what, is, arg) => {
+  for (const end = Date.now() + 20000; !await page.evaluate(is, arg); await page.waitForTimeout(300)) if (Date.now() > end) throw new Error('it never came: ' + what);
+};
 // answersBelow lets a person answer what a thread asks in the conversation of its coordinator: one
 // yes in the card, and one no in the list above the message box. The page stays with the coordinator:
 // the messages to the thread do not go through its message box.
@@ -145,10 +150,10 @@ const answersBelow = async (page, must, shot, where) => {
   const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), sent = [];
   const asks = text => page.evaluate(([id, text]) => call('POST', `/api/sessions/${id}/messages`, {text}), [thread, text]);
   // goesOn waits until the thread ended the turn of that message, with that in its answer.
-  const goesOn = (text, says) => page.waitForFunction(async ([id, text, says]) => {
+  const goesOn = (text, says) => until(page, says, async ([id, text, says]) => {
     const {events} = await call('GET', `/api/sessions/${id}/events`), rest = events.slice(events.findLastIndex(e => e.kind === 'user' && e.text === text) + 1);
     return rest.length < events.length && rest.some(e => e.kind === 'text' && e.text.includes(says)) && rest.some(e => e.kind === 'done');
-  }, [thread, text, says], {polling: 500});
+  }, [thread, text, says]);
   const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/answer')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) };
   page.on('request', listen);
   const yes = `run: echo ${where} > yes-${where}.txt && echo went-on-${where}`, no = `run: echo ${where} > no-${where}.txt`;
@@ -189,6 +194,87 @@ const answersBelow = async (page, must, shot, where) => {
   must(await page.evaluate(() => ses.id) === boss && await page.evaluate(() => !!document.activeElement.closest('.askq')), 'and back from the thread goes to the line');
   must(true, `a yes and a no there count, on the ${where}, and the thread goes on`);
   must(sent.length === 2 && sent.every(([its, body], i) => its && Object.keys(body).sort().join() === 'id,ok' && body.ok === !i), 'they go to the thread, and only for this one time');
+};
+// repliesBelow lets a person write to a thread from the conversation of its coordinator. The thread gets
+// it as it was typed, once, and the coordinator hears at the end what was written and what came of it.
+// It waits until the coordinator has answered that report: a session at work counts for its account, so
+// Automatic would take another one for the next message of this check.
+const repliesBelow = async (page, must, shot, where) => {
+  const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), text = `does the door close, asks the ${where}`, sent = [];
+  const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${thread}/`), r.postDataJSON()]) }, line = page.locator('#log > .told', {hasText: text});
+  page.on('request', listen);
+  // The page was just loaded again, and the last answer that names the thread can be further back.
+  const arrow = page.getByRole('button', {name: 'Reply to the thread The hall', exact: true}).last();
+  await farBack(page, arrow);
+  await arrow.click();
+  const box = page.getByRole('textbox', {name: 'Message to the thread The hall', exact: true});
+  await box.fill(text);
+  await shot(page, `reply-${where}`);
+  await page.getByRole('button', {name: 'Send to this thread', exact: true}).click();
+  await line.waitFor(); await box.waitFor({state: 'detached'});
+  must(await page.evaluate(() => ses.id) === boss, `a reply to a thread goes from the conversation of its coordinator, on the ${where}`);
+  await until(page, 'the report about the reply, and what the coordinator said to it', async ([thread, boss, text]) => {
+    const of = async id => (await call('GET', `/api/sessions/${id}/events`)).events, all = await of(thread), it = all.filter(e => e.kind === 'user' && e.text === text), rest = all.filter(e => e.seq > it[0]?.seq), up = await of(boss);
+    return it.length === 1 && rest.some(e => e.kind === 'text' && e.text.includes(text)) && rest.some(e => e.kind === 'done') && up.some(e => e.told?.seq === it[0].seq && e.told.how === 'done') && up.some(e => e.kind === 'user' && e.from === thread && e.text.split(text).length > 2 && up.some(x => x.kind === 'done' && x.seq > e.seq));
+  }, [thread, boss, text]);
+  page.off('request', listen);
+  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
+  await page.reload();
+  await line.waitFor();
+  must(await line.count() === 1 && await line.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
+};
+// renames gives a folder another name in the window, while another page has its old address open with a
+// text that was not sent, and puts it back. talks is what a session there does before and after it.
+const renames = async (w, other, folder, shot, talks) => {
+  const path = require('path'), was = path.join(folder, 'orchard'), now = path.join(folder, 'kitchen garden');
+  const is = (kind, at) => page => page.waitForFunction(([kind, at]) => { const x = whereIn(view); return view.startsWith(kind + '/') && plain(x.path) === plain(at) }, [kind, at], {timeout: 30000});
+  await w.evaluate(async ([folder, was]) => { await call('POST', '/api/folders/new', {computer: me.id, folder, name: 'orchard'}); await call('POST', '/api/notes', {kind: 'instructions', folder: folderName(computer(me.id), was), name: '', was: 0, text: 'Count the apples.', files: []}) }, [folder, was]);
+  fs.writeFileSync(path.join(was, 'apples.txt'), 'nine'); const talk = await talks?.(was);
+  const open = (page, kind, at) => page.evaluate(([kind, at]) => go(spotAt(kind, state.computers.find(c => c.online).id, at)), [kind, at]);
+  await open(other, 'c', was); await other.getByRole('textbox', {name: 'Message'}).fill('Pick the apples');
+  await open(w, 'f', was); await w.getByRole('button', {name: 'Rename', exact: true}).click(); await w.getByRole('textbox', {name: 'Name', exact: true}).fill('kitchen garden');
+  const yes = w.locator('main [data-k=ok]:enabled'); await yes.waitFor({timeout: 30000});
+  must(/Instructions\s*1/.test(await w.locator('main').innerText()), 'the window says what goes along with a folder'); await shot(w, 'window-rename');
+  await yes.click(); await w.getByText('orchard is now called kitchen garden.').waitFor({timeout: 30000}); await is('f', now)(w); await shot(w, 'window-renamed');
+  must(!fs.existsSync(was) && fs.readFileSync(path.join(now, 'apples.txt'), 'utf8') === 'nine', 'the window gives a folder another name, on the disk too');
+  await is('c', now)(other); must(await other.getByRole('textbox', {name: 'Message'}).inputValue() === 'Pick the apples', 'a page that had it open goes along, with the text that was not sent');
+  await open(other, 'f', was); await is('f', now)(other); must(true, 'and the old address finds the new place'); await talk?.(now);
+  await open(w, 'f', now); await w.getByRole('button', {name: 'Put it back', exact: true}).click(); await w.getByText('gets its old name back').waitFor(); await yes.waitFor({timeout: 30000}); await yes.click();
+  await is('f', was)(w); await is('f', was)(other); await until(w, 'the instructions under the old name', () => state.notes.some(n => /(^|\/)orchard$/.test(n.folder)) && !state.notes.some(n => /kitchen garden$/.test(n.folder)));
+  must(!fs.existsSync(now) && fs.readFileSync(path.join(was, 'apples.txt'), 'utf8') === 'nine', 'and puts it back, with its instructions'); await shot(w, 'window-put-back');
+};
+// choicesBelow lets a coordinator leave a choice about its thread, and a person answer it with a button.
+// The coordinator ended its turn by then, and the answer begins a new one. This waits for the end of that too.
+const choicesBelow = async (page, must, shot, where) => {
+  const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), question = `Which colour for the door, asks the ${where}?`, sent = [];
+  // rests waits until the coordinator ended a turn after its last message with these words.
+  const rests = (what, words) => until(page, what, async ([boss, words]) => {
+    const {events} = await call('GET', `/api/sessions/${boss}/events`), at = events.findLastIndex(e => e.kind === 'user' && e.text.includes(words));
+    return at >= 0 && events.slice(at).some(e => e.kind === 'done') && rowOf(boss).state === 'idle';
+  }, [boss, words]);
+  await page.evaluate(([boss, text]) => call('POST', `/api/sessions/${boss}/messages`, {text}), [boss, 'call: leave_choice ' + JSON.stringify({question, options: ['Blue', 'Green'], advice: 1, why: 'The shop is blue too.', session: thread})]);
+  await rests('the end of the turn that left a choice', question);
+  const line = page.locator('#log > .cq', {hasText: question}), bar = page.locator('.now.below'), tray = page.locator('#tray');
+  await line.waitFor(); await bar.waitFor();
+  must(await page.evaluate(() => ses.id) === boss && await line.count() === 1, `a choice of a coordinator waits after its turn, on the ${where}`);
+  await bar.click();
+  await tray.getByText(question).waitFor();
+  must(await tray.locator('.opts button').count() === 3, 'with a button for each option, and one for other words');
+  await shot(page, `choice-${where}`);
+  await page.waitForTimeout(600); // a press right after something moved does nothing
+  const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${boss}/`), r.postDataJSON()]) };
+  page.on('request', listen);
+  await tray.getByRole('button', {name: /^Blue/}).click();
+  await line.getByText('You said: Blue').waitFor();
+  await rests('what the coordinator said to the answer', 'The hall: Blue');
+  page.off('request', listen);
+  const {events} = await page.evaluate(boss => call('GET', `/api/sessions/${boss}/events`), boss), it = events.filter(e => e.kind === 'user' && e.answers && e.choice?.question === question);
+  must(sent.length === 1 && sent[0][0] && sent[0][1].text === 'Blue' && it.length === 1 && it[0].answers.id === sent[0][1].answers && it[0].choice.option === 1, 'the answer goes to the coordinator, once');
+  must(events.some(e => e.seq > it[0].seq && e.kind === 'text' && e.text.includes('The hall: Blue')), 'and its model gets it as a message, with the thread that it is about');
+  await bar.waitFor({state: 'hidden'}); await tray.waitFor({state: 'hidden'});
+  await page.reload();
+  await line.getByText('You said: Blue').waitFor();
+  must(await line.count() === 1 && !await line.getByRole('button').count(), 'and its line stays, also when the page loads again');
 };
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -597,6 +683,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await itsTurn.locator(':scope > button').click();
   await made.waitFor({state: 'hidden'});
   await answersBelow(p, must, shot, 'phone');
+  await repliesBelow(p, must, shot, 'phone');
+  await choicesBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
   await p.getByRole('button', {name: 'Coordinator of client'}).click();
@@ -670,6 +758,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.goto(windowURL + '/#s/' + await w.evaluate(() => state.sessions.find(x => x.title === 'The hall').parent));
   await farBack(w, named(w));
   await answersBelow(w, must, shot, 'window');
+  await repliesBelow(w, must, shot, 'window');
+  await choicesBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
@@ -677,6 +767,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('textbox', {name: 'Message'}).fill('and now with this');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByText(/The new message:\s*and now with this/).waitFor();
+  must(await w.evaluate(id => rowOf(id).account === computer(rowOf(id).computer).accounts[0].id, id), 'Automatic takes the first account when nobody is at work');
   await w.getByRole('textbox', {name: 'Message'}).fill('run: echo window > window.txt');
   await w.getByRole('button', {name: 'Send'}).click();
   await w.getByRole('button', {name: 'Approve', exact: true}).click();
@@ -859,5 +950,21 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await w.getByRole('button', {name: 'Link this one and start'}).click(); await w.waitForFunction(() => location.hash.startsWith('#s/'), null, {timeout: 60000});
   await w.getByText('You said: hello from the open one', {exact: true}).waitFor();
   must(await w.evaluate(at => { const f = p => rightsOf(computer(me.id), p); return f(at).local && f(at + '/open-one').onlyFor === 'someone/open-one' && !f(at + '/open-one').local }, apart), 'after it only the new folder is linked, and to that repository alone');
+  // A folder with a session in it gets another name, while the phone has it open.
+  const q = await phone.newPage(); await q.goto(phoneURL); await q.waitForFunction(() => loaded && state.computers.some(c => c.online));
+  await renames(w, q, linked, shot, async at => {
+    const id = await w.evaluate(async folder => { const c = computer(me.id), a = allowedIn(c, folder).accounts[0]; return (await call('POST', '/api/sessions', {computer: c.id, folder, account: a.id, model: a.models[0].id, place: 'direct', text: 'hello from the orchard'})).id }, at);
+    const ends = () => w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000});
+    await w.evaluate(id => go('s/' + id), id);
+    // The phone made this account ask first in the folder around it, above, so the new session does. The yes counts for the whole session.
+    await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await w.getByRole('button', {name: 'Approve', exact: true}).click();
+    await w.getByText('You said: hello from the orchard', {exact: true}).waitFor({timeout: 60000}); await ends(); must(true, 'a session starts in a folder that will get another name, after the yes that its account needs there');
+    return async now => {
+      await w.evaluate(id => go('s/' + id), id); await w.getByRole('textbox', {name: 'Message'}).fill('hello from the kitchen garden'); await w.getByRole('button', {name: 'Send', exact: true}).click();
+      // In front of that message it hears where its folder is now, and the made-up model says all of it again.
+      await w.waitForFunction(now => { const said = [...document.querySelectorAll('#log *')].map(e => e.textContent).filter(t => t.startsWith('You said: The user gave the folder of this session another name.')); return said.some(t => t.includes('it is ' + now + ' now') && t.trim().endsWith('hello from the kitchen garden')) }, now, {timeout: 60000}); await ends();
+      must(await w.evaluate(([id, now]) => plain(state.sessions.find(s => s.id === id).folder) === plain(now), [id, now]), 'a session in it goes on at the new place, and hears of it');
+    };
+  });
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

@@ -18,16 +18,20 @@ type begun struct {
 	msg  wire.Event // with which it began
 	text string     // what the person asked, also when it goes on after a cut
 	seq  int64      // of that
-	own  bool       // a person asked it, and no other session or Workmate
-	said bool       // the agent did something since
-	did  bool       // the same, but not counting what it did before a cut
-	last *begun     // what was cut off before this one, to go back to if no agent gets this
-	sure bool       // each step of it was kept before it happened
-	open map[string]string
-	note string // what the agent has to hear after an update; it did once it does something
-	halt bool   // a person stopped it
-	desk bool   // it used the desktop
-	told []told // the answers to its questions; after an update only to those that stayed open
+	// turns are the messages with which it really began: its own first, and then those of the turns
+	// that it finishes too. It is empty for what no message began, such as a note of Workmate or what
+	// the agent does by itself, and 0 stands for that in a list.
+	turns []int64
+	own   bool   // a person asked it, and no other session or Workmate
+	said  bool   // the agent did something since
+	did   bool   // the same, but not counting what it did before a cut
+	last  *begun // what was cut off before this one, to go back to if no agent gets this
+	sure  bool   // each step of it was kept before it happened
+	open  map[string]string
+	note  string // what the agent has to hear after an update; it did once it does something
+	halt  bool   // a person stopped it
+	desk  bool   // it used the desktop
+	told  []told // the answers to its questions; after an update only to those that stayed open
 
 	// The rest is for a turn that ended on the usage limit of its account.
 	prior   []*begun      // turns that ended on it while this one waited behind them, the oldest first
@@ -62,10 +66,17 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	delete(s.halts, CommandID(msg))
 	if s.turns > 0 { // from an older app: which step belongs to which message is not known
 		s.now.sure = false
+		s.now.turns = append(s.now.turns, msg.Seq)
 		return
 	}
 	was := s.cut
 	s.now, s.cut, s.alone = &begun{msg: msg, text: msg.Text, seq: msg.Seq, own: fromPerson(msg), sure: sure, last: was, halt: halt, open: map[string]string{}}, nil, nil
+	if s.now.turns = slices.Clone(s.onward[msg.Seq]); len(s.now.turns) == 0 {
+		s.now.turns = []int64{0}
+	}
+	if s.now.turns[0] == 0 { // it begins here
+		s.now.turns[0] = msg.Seq
+	}
 	s.wait = nil
 	if was != nil && (was.limited || msg.Cut != "") {
 		s.now.prior, s.now.hide = was.earlier(), was.hide
@@ -129,7 +140,7 @@ func (s *session) follow(ev wire.Event) {
 		if s.alone == nil && s.last != nil && ev.Kind != wire.Result {
 			own := *s.last
 			own.said, own.did, own.halt, own.desk, own.idle, own.note, own.told = true, false, false, false, false, "", nil
-			own.prior, own.words, own.open, own.held = nil, words{}, map[string]string{}, false
+			own.turns, own.prior, own.words, own.open, own.held = nil, nil, words{}, map[string]string{}, false
 			s.alone = &own
 		}
 		if b = s.alone; b == nil {
@@ -219,7 +230,28 @@ func (b *begun) tell(note string) *begun {
 	own := *b
 	own.said, own.did, own.tells, own.note = true, false, true, note
 	own.told, own.prior, own.held, own.halt, own.idle = nil, nil, false, false, false
+	own.turns = nil
 	return &own
+}
+
+// goesOn gives the messages of the turns that a message goes on with, the one that was cut
+// off first. For what no message began there is a 0.
+func (b *begun) goesOn() []int64 {
+	of := func(b *begun) []int64 {
+		if len(b.turns) == 0 {
+			return []int64{0}
+		}
+		return b.turns
+	}
+	list := slices.Clone(of(b))
+	for _, p := range b.prior {
+		for _, seq := range of(p) {
+			if !slices.Contains(list, seq) {
+				list = append(list, seq)
+			}
+		}
+	}
+	return list
 }
 
 func (s *session) stopped(b *begun) {
@@ -260,8 +292,10 @@ func (s *session) park(note string, asks []string) bool {
 	b := s.now
 	if b == nil && s.wait != nil && s.cut != nil { // the agent began by itself while this waited
 		b = s.cut
+		b.turns = append(slices.Clone(b.turns), 0)
 	} else if b == nil && s.last != nil {
 		own := *s.last
+		own.turns = nil
 		own.said, own.did, own.note, own.halt, own.held = true, true, "", false, false
 		b = &own
 	} else if b != nil {
@@ -597,6 +631,7 @@ func (s *session) limit(ev wire.Event) {
 	case over != nil && s.ended == ev.Seq-1:
 		if s.wait != nil { // the agent began to work by itself meanwhile; what waits stays the same
 			s.cut.held = s.cut.held || over.held
+			s.cut.turns = append(slices.Clone(s.cut.turns), 0)
 		} else {
 			over.limited, over.atLimit, over.last, over.at = true, true, nil, &x
 			s.cut = over

@@ -24,7 +24,7 @@ const lookBack = "look_back"
 // ownUse is the use of a tool that is not told: it is a search in the conversation, or
 // what came of it is a step of its own.
 func ownUse(name string) bool {
-	return name == lookBack || name == "keep_state" || name == "keep_decision"
+	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice
 }
 
 var errNotRead = errors.New("this conversation could not be read now; try it again later, and tell the user if it stays so")
@@ -222,12 +222,12 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 		case wire.KeptState:
 			t.who, t.text = "you kept your state", signed(ev.Text)
 		case wire.Decided:
-			d := ev.Decision
-			if d == nil {
+			if ev.Decision == nil {
 				return
 			}
-			if t.who, t.text = "you kept the decision "+d.ID+" of the user, about "+d.About+partOf(*d), d.Words; d.Done != 0 {
-				t.who, t.text = "you put away the decision "+d.ID+" of the user, about "+d.About+partOf(*d), d.Words+"\n\nThe reason: "+d.Why
+			d := s.decisionFor(me, *ev.Decision)
+			if t.who, t.text = "you kept the decision "+d.ID+" of the user, about "+d.About+partOf(d), d.Words; d.Done != 0 {
+				t.who, t.text = "you put away the decision "+d.ID+" of the user, about "+d.About+partOf(d), d.Words+"\n\nThe reason: "+d.Why
 			}
 			t.text = signed(t.text)
 		case wire.Ask:
@@ -288,7 +288,11 @@ func stopNote(stops map[int64]bool, seq int64) string {
 // does not go on with a turn, is of a person. The rest stands behind a sign on each
 // line, so that nothing in it looks like a step of its own.
 func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) {
-	text = ev.Text
+	if said, before, is := s.saidFor(me, ev); is && ev.Answers != nil {
+		text = before.tell() + said
+	} else {
+		text = s.wordsFor(me, ev)
+	}
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"
 	}

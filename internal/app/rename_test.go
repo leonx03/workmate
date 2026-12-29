@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,11 +43,19 @@ type renaming struct {
 	work     map[string]string // of each place with work, from the folder on, how git sees it
 }
 
-func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
-	t.Helper()
+// quickShifts lets an app try a rename again soon. It changes nothing if that is so already.
+func quickShifts(t *testing.T) {
 	was, was2 := shiftAgain, shiftTry
+	if was == 50*time.Millisecond {
+		return
+	}
 	shiftAgain, shiftTry = 50*time.Millisecond, time.Second
 	t.Cleanup(func() { shiftAgain, shiftTry = was, was2 })
+}
+
+func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
+	t.Helper()
+	quickShifts(t)
 	k := newKeeper(t, append(change, func(k *keeper) {
 		k.before = func(a *App) { a.update.times = quick }
 	})...)
@@ -169,6 +178,16 @@ func (x *renaming) moves() (code int, out Moved) {
 	return code, out
 }
 
+// looksAndMoves does what the page does: it looks, and sends with the press what it saw.
+func looksAndMoves(t *testing.T, a *App, path, name string, out *Moved) (int, string) {
+	t.Helper()
+	var saw ToMove
+	if code, text := inWindow(a, "GET", "/app/folder/move?"+url.Values{"path": {path}, "name": {name}}.Encode(), nil, &saw); code != 200 {
+		return code, text
+	}
+	return inWindow(a, "POST", "/app/folder/move", map[string]any{"path": path, "name": name, "saw": saw}, out)
+}
+
 // settled waits until nothing of a move is left, on both sides.
 func (x *renaming) settled() {
 	x.t.Helper()
@@ -288,8 +307,8 @@ func (x *renaming) goesOnIn(top string, told int) {
 	n := x.count(wire.Done)
 	x.say(fmt.Sprintf("answer %d (ends)", n))
 	eventually(x.t, "the next turn is done", func() bool { return x.count(wire.Done) == n+1 })
-	if w := x.app.works.get(x.id); w.Dir != filepath.Join(top, x.copied) || w.Was != "" {
-		x.t.Errorf("it works in %q, and was in %q", w.Dir, w.Was)
+	if w := x.app.works.get(x.id); w.Dir != filepath.Join(top, x.copied) || w.been("c") != "" {
+		x.t.Errorf("it works in %q, and was in %q", w.Dir, w.Been)
 	}
 	if got := x.times("the folder of this session another name"); got != told {
 		x.t.Errorf("it heard %d times of its new place, not %d", got, told)
@@ -341,6 +360,17 @@ func TestAFolderGetsAnotherName(t *testing.T) {
 				return err
 			}
 			rel, _ := filepath.Rel(top, p)
+			if top == x.app.opt.Dir && rel == "config.json" { // only its list of new names has it, to put one back
+				var cfg map[string]json.RawMessage
+				ok(t, json.Unmarshal(b, &cfg))
+				if !strings.Contains(string(cfg["went"]), was[1]) {
+					t.Errorf("the list of new names is %s", cfg["went"])
+				}
+				delete(cfg, "went")
+				if b, err = json.Marshal(cfg); err != nil {
+					return err
+				}
+			}
 			first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
 			for _, name := range was {
 				for rest := string(b); ; {
@@ -374,7 +404,7 @@ var moveSteps = []struct {
 	name  string
 	there bool
 }{{"held", false}, {"locked", false}, {"noted", false}, {"mark begun", false}, {"mark", false}, {"marked", false}, {"rules", false},
-	{"renamed", true}, {"sure begun", true}, {"renamed for sure", true}, {"git", true}, {"works", true}, {"files", true}, {"offer", true}, {"setup", true}, {"there", true}, {"server", true}, {"mark gone", true}, {"forgotten", true}}
+	{"renamed", true}, {"sure begun", true}, {"renamed for sure", true}, {"git", true}, {"works", true}, {"files", true}, {"offer", true}, {"setup", true}, {"there", true}, {"server", true}, {"known begun", true}, {"mark gone", true}, {"forgotten", true}}
 
 // Whenever the app stops, all is together at one place after the next start, and nobody has to
 // do anything for it.
@@ -415,7 +445,7 @@ func TestAMoveThatStops(t *testing.T) {
 			t.Fatalf("after %q", s.name)
 		}
 	}
-	x.goesOnIn(x.from, x.times("the folder of this session another name")+min(1, len(x.app.works.get(x.id).Was)))
+	x.goesOnIn(x.from, x.times("the folder of this session another name")+min(1, len(x.app.works.get(x.id).been("c"))))
 }
 
 // knownPlace checks that the disk says where the folder is, as long as move.json counts on that.
@@ -466,7 +496,7 @@ func TestAFullDiskInAMove(t *testing.T) {
 // It can stop while it takes back what it did, too.
 func TestAMoveThatStopsWhileItIsTakenBack(t *testing.T) {
 	x := newRenaming(t)
-	for _, step := range []string{"no mark counts", "mark taken back", "forgotten"} {
+	for _, step := range []string{"no mark counts", "known begun", "mark taken back", "forgotten"} {
 		x.app.moves.step = func(at string) error {
 			if at == "rules" {
 				folder(t, x.to) // a name that comes in between
@@ -633,7 +663,7 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 		if _, err := x.app.PutBack(x.app.Config().Deleted[0].ID); err == nil {
 			t.Errorf("%s a folder in it can be put back", when)
 		}
-		if _, err := x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other"); err == nil || !strings.Contains(err.Error(), "finished first") {
+		if _, err := x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other", ToMove{}); err == nil || !strings.Contains(err.Error(), "finished first") {
 			t.Errorf("%s another one can get a name: %v", when, err)
 		}
 		if list, err := x.app.Drafts(t.Context()); err != nil || len(list) > 0 {
@@ -865,25 +895,29 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 				return rights.Level(&f, "c", "small-1") == wire.No && rights.Level(&f, "c", "big-1") == wire.No
 			})
 
-			// A phone hears that it cannot be now, by both names, and nothing changed.
+			// What a phone takes away counts too, by either name.
 			pc := ""
 			for _, d := range x.srv.Devices() {
 				if d.Computer {
 					pc = d.ID
 				}
 			}
-			was := asText(a.Config().Folders, "")
 			for name, p := range names {
-				for path, body := range map[string]any{
-					"/api/folders":        map[string]string{"computer": pc, "folder": p, "account": "c", "what": wire.Push, "to": wire.No},
-					"/api/folders/models": map[string]any{"computer": pc, "folder": p, "picks": map[string][]string{"c": {}}},
-				} {
-					if code, text := x.do(x.phone, "POST", path, body, nil); code != 409 || !strings.Contains(text, "gets another place now") {
-						t.Errorf("%s by the %s name: %d %s", path, name, code, text)
-					}
+				for _, k := range kinds[:2] {
+					says("back", "/app/folder/change", wire.Change{Folder: p, Account: "c", What: k.change.What, To: wire.Asks})
 				}
+				k := kinds[map[string]int{"old": 0, "new": 1}[name]]
+				if code, text := x.do(x.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": p, "account": "c", "what": k.change.What, "to": wire.No}, nil); code != 204 {
+					t.Errorf("a phone by the %s name: %d %s", name, code, text)
+				}
+				eventually(t, "it hears what the phone took away", func() bool {
+					f := rights.Find(a.Config().Folders, top)
+					return f != nil && k.is(*f) == wire.No
+				})
+				look("from a phone by the "+name+" name", "", func(f wire.Folder) bool { return k.is(f) == wire.No })
 			}
-			// And so does the window for what is not about its rules, or about all folders at once.
+			// The window hears that it cannot be now for what is not about its rules, or about all folders at once.
+			was := asText(a.Config().Folders, "")
 			history := a.History(1000)
 			for name, p := range names {
 				for path, body := range map[string]any{
@@ -1188,7 +1222,7 @@ func TestANarrowingInAMove(t *testing.T) {
 			narrows := func() {
 				eventually(t, "the phone may take it away", func() bool {
 					code, _ := x.do(x.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": x.from, "account": "c", "what": wire.Net, "to": wire.No}, nil)
-					return code == 204 || code == 409 // the server has the folder held
+					return code == 204
 				})
 			}
 			var asked atomic.Bool
@@ -1211,12 +1245,9 @@ func TestANarrowingInAMove(t *testing.T) {
 				t.Fatalf("%d %+v", code, out)
 			}
 			x.is(x.to, x.from)
-			if step != "before" { // the server refused it, so a person says it again
-				if code, text := x.do(x.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": x.to, "account": "c", "what": wire.Net, "to": wire.No}, nil); code != 204 {
-					t.Fatal(code, text)
-				}
+			if rights.Find(x.app.Config().Folders, x.to).Who["c"].Net != wire.No { // at once, as work can begin now
+				t.Error("it does not count at the new place")
 			}
-			eventually(t, "it counts at the new place", func() bool { return rights.Find(x.app.Config().Folders, x.to).Who["c"].Net == wire.No })
 		})
 	}
 }
@@ -1304,7 +1335,7 @@ func TestAMoveWithTwoComputers(t *testing.T) {
 	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
 	mine, theirs := x.files(shop), x.files(x.there)
 	var out Moved
-	if code, text := inWindow(x.pc, "POST", "/app/folder/move", map[string]string{"path": shop, "name": "store"}, &out); code != 200 || !out.Done || out.Waits != "" {
+	if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done || out.Waits != "" {
 		t.Fatal(code, text)
 	}
 	x.drafts(x.pc, 0)
@@ -1318,6 +1349,96 @@ func TestAMoveWithTwoComputers(t *testing.T) {
 	}
 	if len(now) != len(mine) {
 		t.Errorf("there are %d files, and there were %d", len(now), len(mine))
+	}
+}
+
+// The press goes by what a person saw. If another computer got the folder since then, it loses what
+// goes along. So nothing changes until a person saw that too.
+func TestAMoveGoesByWhatAPersonSaw(t *testing.T) {
+	x := newTwoApps(t)
+	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
+	was, all := x.files(x.home), asJSON(t, x.all())
+	look := func() ToMove { return x.pc.LookAtMove(t.Context(), shop, "", "store") }
+	links := func(yes bool) {
+		if yes {
+			if err := x.laptop.LinkFolder(x.there); err != nil {
+				t.Error(err)
+			}
+		} else {
+			for _, f := range x.laptop.Config().Folders {
+				ok(t, x.laptop.ChangeHere(wire.Change{Folder: f.Path, What: wire.Link, To: wire.No}))
+			}
+		}
+		eventually(t, "the server knows it", func() bool { return len(look().Others) > 0 == yes })
+	}
+	press := func(saw ToMove) (code int, out Moved) {
+		code, _ = inWindow(x.pc, "POST", "/app/folder/move", map[string]any{"path": shop, "name": "store", "saw": saw}, &out)
+		return code, out
+	}
+	stays := func(when string, code int, out Moved) {
+		t.Helper()
+		if code != 409 || !out.More || out.Done || len(out.InWay) > 0 || len(out.Others) != 1 || out.Others[0].Path != filepath.Join(x.there, "shop") || out.Along.Instructions != 1 {
+			t.Errorf("%s: %d %+v", when, code, out)
+		}
+		if there(store) || !sameFiles(x.files(x.home), was) || asJSON(t, x.all()) != all {
+			t.Errorf("%s something changed", when)
+		}
+	}
+	links(false)
+	saw := look()
+	links(true)
+	code, out := press(saw)
+	stays("it came after the look", code, out)
+
+	// Or while the app looks once more, just before the server holds the folder.
+	links(false)
+	f := &flaky{next: x.pc.opt.Client.Transport}
+	x.pc.opt.Client.Transport = f
+	var once atomic.Bool
+	hook := func(do string, came bool) error {
+		if do == wire.MoveHold && !came && !once.Swap(true) {
+			links(true)
+		}
+		return nil
+	}
+	f.hook.Store(&hook)
+	code, out = press(saw)
+	if stays("it came before the hold", code, out); !once.Load() {
+		t.Error("it did not come to a hold")
+	}
+
+	// Now that is on the page, and the same press does it.
+	if code, out = press(out.ToMove); code != 200 || !out.Done || out.More || !there(store) {
+		t.Errorf("%d %+v", code, out)
+	}
+}
+
+// Less than a person saw is no reason to ask again, and each thing more is.
+func TestWhatIsMoreThanAPersonSaw(t *testing.T) {
+	saw := ToMove{Others: []wire.HasToo{{Computer: "a", Path: "/w", Sure: true}, {Computer: "b", Path: "/w"}}, Joined: []wire.HasToo{{Computer: "c", Path: "/n"}},
+		Along: GoesAlong{Sessions: 2, Along: wire.Along{Skills: 2}}, Joins: wire.Along{Memory: 1}, Stays: []wire.Stays{{Kind: "start", Folder: "n"}}, Closes: []string{"/w/r"}}
+	for name, c := range map[string]struct {
+		more bool
+		is   func(*ToMove)
+	}{
+		"the same":                  {false, func(*ToMove) {}},
+		"nobody has it any more":    {false, func(x *ToMove) { *x = ToMove{} }},
+		"one may have it, or not":   {false, func(x *ToMove) { x.Others[0].Sure, x.Others[1].Off = false, true }},
+		"more sessions":             {false, func(x *ToMove) { x.Along.Sessions = 9 }},
+		"more that nobody loses":    {false, func(x *ToMove) { x.Others, x.Along.Skills = nil, 5 }},
+		"another one":               {true, func(x *ToMove) { x.Others[1].Computer = "d" }},
+		"one has it after all":      {true, func(x *ToMove) { x.Others[1].Sure = true }},
+		"one loses more":            {true, func(x *ToMove) { x.Along.Files = 1 }},
+		"one has the new name":      {true, func(x *ToMove) { x.Joined[0].Path = "/m" }},
+		"more counts under it":      {true, func(x *ToMove) { x.Joins.Instructions = 1 }},
+		"something else stays":      {true, func(x *ToMove) { x.Stays[0].Kind = "file" }},
+		"another opening is closed": {true, func(x *ToMove) { x.Closes = []string{"/w/r", "/w/s"} }},
+	} {
+		x := saw
+		x.Others, x.Joined, x.Stays = slices.Clone(saw.Others), slices.Clone(saw.Joined), slices.Clone(saw.Stays)
+		if c.is(&x); x.losesMore(saw) != c.more {
+			t.Errorf("%s: it is not %v", name, c.more)
+		}
 	}
 }
 

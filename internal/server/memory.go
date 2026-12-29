@@ -170,9 +170,13 @@ func (s *Server) saidBy(me wire.Session, words string) (d wire.Decision, err err
 	waits := s.waits(me.ID)
 	twice := false
 	err = s.store.Walk(me.ID, func(ev wire.Event) {
-		text, is := byPerson(ev)
-		if !is || waits[ev.Seq] {
+		text, _, is := s.saidFor(me, ev)
+		if !is || waits[ev.Seq] || s.unseen(me, ev.Answers) {
 			return
+		}
+		find := find
+		if ev.Answers != nil && oneLine(words) == oneLine(s.wordsFor(me, ev)) { // with what the server put before it
+			find = regexp.MustCompile(regexp.QuoteMeta(text))
 		}
 		if said, place, part, more := placeOf(find, text); said != "" {
 			d.Seq, d.At, d.Words, d.Place, d.Part, twice = ev.Seq, ev.At, said, place, part, more
@@ -310,10 +314,11 @@ type spokenTo struct {
 	text  string // the end of it
 	first int64  // where it begins
 	cut   bool
+	left  bool // it is a choice that it left, which can be long before
 }
 
 func (b spokenTo) end(most int) spokenTo {
-	if len(b.text) > most {
+	if len(b.text) > most && !b.left {
 		b.text, b.cut = endOf(b.text, most), true
 	}
 	return b
@@ -323,6 +328,8 @@ func (b spokenTo) tell() string {
 	switch {
 	case b.text == "":
 		return ""
+	case b.left:
+		return "(this answers " + b.text + ")\n"
 	case b.cut:
 		return fmt.Sprintf("(just before this you said more than this, look_back with from %d gives all of it: … %s)\n", b.first, strings.TrimSpace(b.text))
 	}
@@ -347,6 +354,8 @@ type remembered struct {
 	hide    []int64 // the same, and texts that only say that there was a limit
 	full    int64   // hold whole texts from this number on, for reading; or 0
 	who     func(me wire.Session, ev wire.Event) (who, text string)
+	said    func(ev wire.Event) (text string, before spokenTo, is bool) // what a person wrote
+	unseen  func(*wire.AnswerTo) bool
 
 	list   []unkept
 	held   int // bytes of whole texts that are still to be read
@@ -368,8 +377,16 @@ type remembered struct {
 }
 
 func (s *Server) remember(me wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
+	return s.rememberFor(me, me, before, along, full, skip, hide...)
+}
+
+// rememberFor has the words of choices as they are for another one than me: a person who reads
+// this is told more than the model, but not of a choice about a session that is private for it.
+func (s *Server) rememberFor(me, choices wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
 	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, hide: hide, held: -skip, who: s.backMessage,
 		asks: map[string]wire.Event{}, merged: s.merged(), names: map[string]int64{}, broken: map[int64]bool{}}
+	r.said = func(ev wire.Event) (string, spokenTo, bool) { return s.saidFor(choices, ev) }
+	r.unseen = func(a *wire.AnswerTo) bool { return s.unseen(choices, a) }
 	for _, d := range s.store.Kept(me.ID).Decisions {
 		r.decided[d.Seq] = append(r.decided[d.Seq], d)
 	}
@@ -472,7 +489,7 @@ func (r *remembered) does() {
 }
 
 func (r *remembered) message(ev wire.Event) {
-	text, is := byPerson(ev)
+	text, choice, is := r.said(ev)
 	if !is {
 		if ev.Kind == wire.User && ev.Cut == "" {
 			who, text := r.who(r.me, ev)
@@ -489,8 +506,14 @@ func (r *remembered) message(ev wire.Event) {
 	if len(text) < aShort {
 		before = r.talk
 	}
+	if choice.left {
+		before = choice
+	}
 	r.speak(told{seq: ev.Seq, at: ev.At, who: "the user", text: text + files, before: before})
 	left, covered := cover(text, r.decided[ev.Seq])
+	if r.unseen(ev.Answers) { // the places are those in other words
+		left, covered = text, len(r.decided[ev.Seq]) > 0
+	}
 	if covered && files == "" {
 		return
 	}
@@ -855,7 +878,8 @@ const unreadHead = "This comes from Workmate. This conversation went on before, 
 // recall is what a coordinator gets at the start of a new conversation, with the message
 // that begins it: what is kept, how its sessions are, what the user wrote that no
 // decision covers, and the last messages. What the coordinator still gets by itself is
-// not in it. It takes no lock but those of the store, because deliver can hold others.
+// not in it. It takes no lock but those of the store and of the shared files, because deliver can
+// hold others.
 func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	me.Account, me.Model, me.Own = ev.Account, ev.Model, ev.Own
 	kind := ""
@@ -880,14 +904,14 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	if ev.Cut == wire.CutLimit { // the turn that ended with that error is the one that goes on
 		delete(r.broken, r.turn)
 	}
-	kept := s.store.Kept(me.ID)
+	kept, choices := s.keptFor(me), s.choicesText(me, max(size/3, leastRoom/2))
 	head := recallHead
 	if err != nil {
 		head = unreadHead
-	} else if len(r.list)+len(r.spoken)+len(r.tools)+len(kept.Decisions) == 0 && kept.At == 0 {
+	} else if len(r.list)+len(r.spoken)+len(r.tools)+len(kept.Decisions) == 0 && kept.At == 0 && choices == "" {
 		return recalled{} // it is the first message
 	}
-	room := size - len(head)
+	room := size - len(head) - len(choices)
 	decided, state := decidedText(kept.Decisions, math.MaxInt), stateText(kept, math.MaxInt)
 	if room-len(decided)-len(state) < leastRoom {
 		decided, state = decidedText(kept.Decisions, room/2), stateText(kept, room/4)
@@ -895,13 +919,13 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	room -= len(decided) + len(state)
 	threads := s.threadsText(me, l, min(maxThreads, room/4))
 	if err != nil {
-		return recalled{text: strings.TrimSpace(head + decided + state + threads), unread: true}
+		return recalled{text: strings.TrimSpace(head + decided + choices + state + threads), unread: true}
 	}
 	room -= len(threads)
 	most := min(maxOpen, (room+len(threads))/2)
 	spoken, there, last := r.spokenText(min(maxSpoken, room-most))
 	open, older, left := r.unkeptText(most, there)
-	return recalled{text: strings.TrimSpace(head + decided + state + threads + open + spoken), along: len(last) + len(older), left: left}
+	return recalled{text: strings.TrimSpace(head + decided + choices + state + threads + open + spoken), along: len(last) + len(older), left: left}
 }
 
 // anewRow is the row on the page about a conversation that begins anew: what was kept.
@@ -921,7 +945,7 @@ func (s *Server) anewRow(me wire.Session, evs []wire.Event, agent wire.Event) wi
 		l = &link{id: me.Computer}
 	}
 	got := s.recall(l, me, msg)
-	return wire.Event{Kind: wire.Compacted, OK: true, Auto: true, By: "Workmate", Text: rowText(s.store.Kept(me.ID), got), Src: store.RowOf(agent.Src), N: agent.N, At: agent.At}
+	return wire.Event{Kind: wire.Compacted, OK: true, Auto: true, By: "Workmate", Text: rowText(s.keptForRow(me.ID), got), Src: store.RowOf(agent.Src), N: agent.N, At: agent.At}
 }
 
 func rowText(kept store.Kept, got recalled) string {
@@ -980,8 +1004,8 @@ func (s *Server) backKept(me wire.Session) (wire.SupervisorAnswer, error) {
 	if err != nil {
 		return wire.SupervisorAnswer{}, errNotRead
 	}
-	kept := s.store.Kept(me.ID)
-	text := "Times are in UTC.\n\n" + decidedText(kept.Decisions, math.MaxInt) + stateOf(kept.State, kept.At)
+	kept := s.keptFor(me)
+	text := "Times are in UTC.\n\n" + decidedText(kept.Decisions, math.MaxInt) + s.choicesText(me, math.MaxInt) + stateOf(kept.State, kept.At)
 	open, _, _ := r.unkeptText(min(maxOpen, maxKept-len(text)), nil)
 	return wire.SupervisorAnswer{Text: text + open}, nil
 }
@@ -1016,13 +1040,14 @@ func (s *Server) remembers(w http.ResponseWriter, r *http.Request, _ caller) {
 		http.Error(w, "only a coordinator keeps something", http.StatusNotFound)
 		return
 	}
+	page := me
 	me.Own = true // this goes to no model, so what was refused has its whole name
-	all, err := s.remember(me, me.Last+1, 0, 0, 0)
+	all, err := s.rememberFor(me, page, me.Last+1, 0, 0, 0)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	kept := s.store.Kept(me.ID)
+	kept := s.keptFor(page)
 	out := wire.Remembered{Decisions: openOnes(kept.Decisions), State: kept.State, At: kept.At, Open: []wire.Unkept{}}
 	list, left, noes := all.choose(maxOpen, nil)
 	for _, x := range list {

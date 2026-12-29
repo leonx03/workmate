@@ -89,6 +89,10 @@ type Host struct {
 
 	Holder Holder // for agents directly on this computer
 
+	// Private says that these are the agents of private threads. They hear what their sandbox
+	// is, and nothing that they say goes to the log.
+	Private bool
+
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
 
@@ -317,6 +321,7 @@ type protocol interface {
 	begin(t turn) error
 	answer(id string, asked json.RawMessage, ok bool) error
 	interrupt() error
+	alone() bool                                                // reports whether it began this turn by itself while a message waited
 	wake() error                                                // begins without a turn
 	look(id, question string) error                             // asks something beside the work; the answer goes to looked
 	unlook(id string)                                           // nobody waits for that answer any more
@@ -1064,7 +1069,7 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (g
 	if r == nil {
 		return Said{}, false
 	}
-	ev.Kind, ev.ID = wire.Ask, newAsk()
+	ev.Kind, ev.ID, ev.Alone = wire.Ask, newAsk(), r.p != nil && r.p.alone()
 	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, no: no, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	if !within {
 		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
@@ -1803,12 +1808,22 @@ const boxNote = `You work in a sandbox that Workmate made: a container with its 
 	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
 
+// privateNote is the same for a private thread.
+const privateNote = `You work in a closed sandbox that Workmate made: a container that belongs to this conversation alone. ` +
+	`It has no internet, no GitHub and no repository of the user, and nothing that you make leaves it by itself. ` +
+	`If the user chose files, they are in ` + box.Files + `, each in a folder with its number. ` +
+	`Do not try to install, download, push or share something: that cannot work here.`
+
 // brief is what an agent gets to know on top of what it knows itself.
 func (r *run) brief() string {
 	if r.box == nil {
 		return r.notes
 	}
-	return strings.TrimSpace(boxNote + "\n\n" + r.notes)
+	note := boxNote
+	if r.host.Private {
+		note = privateNote
+	}
+	return strings.TrimSpace(note + "\n\n" + r.notes)
 }
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays

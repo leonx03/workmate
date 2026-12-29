@@ -453,6 +453,84 @@ func TestAMessageJustWhenTheAgentBeginsByItself(t *testing.T) {
 	})
 }
 
+// The server has to know what an agent says in a turn that it began by itself: that comes after the
+// message that was sent then, and is no answer to it.
+func TestWhatIsSaidInATurnOfItsOwn(t *testing.T) {
+	says := func(text string) string {
+		return fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"text","text":%q}]}}`, text)
+	}
+	begins, ends, own := `{"type":"system","subtype":"init"}`, `{"type":"result"}`, `{"type":"result","origin":{"kind":"task-notification"}}`
+	claude := func(t *testing.T) (*held, func(state string) string) {
+		x := newHeld(t, wire.Claude, wire.Yes)
+		x.says(`{"type":"command_lifecycle","command_uuid":"before","state":"completed"}`, ends)
+		x.events = nil
+		x.answered()
+		if err := x.r.say(&turn{id: "m", text: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		var sent struct{ UUID string }
+		for l := range strings.Lines(x.answered()) {
+			if strings.Contains(l, "hello") {
+				json.Unmarshal([]byte(l), &sent)
+			}
+		}
+		return x, func(state string) string {
+			return fmt.Sprintf(`{"type":"command_lifecycle","command_uuid":%q,"state":%q}`, sent.UUID, state)
+		}
+	}
+	is := func(x *held, want string) {
+		x.t.Helper()
+		got := []string{}
+		for _, ev := range x.events {
+			if ev.Kind == wire.Text {
+				got = append(got, fmt.Sprint(ev.Text, " ", ev.Alone))
+			}
+		}
+		if s := strings.Join(got, ", "); s != want {
+			x.t.Errorf("%s, and not %s", s, want)
+		}
+	}
+	t.Run("before the message", func(t *testing.T) {
+		x, state := claude(t)
+		x.says(state("queued"), begins, says("the build is done"), own, state("started"), begins, says("hello too"), ends)
+		is(x, "the build is done true, hello too false")
+	})
+	t.Run("it takes the message along", func(t *testing.T) {
+		x, state := claude(t)
+		x.says(state("queued"), begins, state("started"), says("both"), state("completed"), own)
+		is(x, "both true")
+	})
+	t.Run("an ordinary message", func(t *testing.T) {
+		x, state := claude(t)
+		x.says(state("queued"), state("started"), begins, says("hello too"), ends)
+		is(x, "hello too false")
+	})
+	t.Run("Codex", func(t *testing.T) {
+		x := newHeld(t, wire.OpenAI, wire.Yes)
+		c := x.r.p.(*codex)
+		c.thread = "t"
+		turned := func(id, text string) []string {
+			return []string{fmt.Sprintf(`{"method":"item/completed","params":{"threadId":"t","turnId":%q,"item":{"type":"agentMessage","id":%q,"text":%q}}}`, id, text, text),
+				fmt.Sprintf(`{"method":"turn/completed","params":{"threadId":"t","turn":{"id":%q,"status":"completed"}}}`, id)}
+		}
+		starts := func(id string) string {
+			return fmt.Sprintf(`{"method":"turn/started","params":{"threadId":"t","turn":{"id":%q}}}`, id)
+		}
+		x.events = nil
+		x.says(starts("v"))
+		x.r.mu.Lock()
+		err := c.begin(turn{id: "m", text: "hello"})
+		x.r.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.says(turned("v", "the build is done")...)
+		x.says(starts("w"))
+		x.says(turned("w", "hello too")...)
+		is(x, "the build is done true, hello too false")
+	})
+}
+
 // What comes before a message is asked for when its turn begins: not for one that waits,
 // and not for what Workmate itself says in a turn or wants after it.
 func TestWhatComesBeforeAMessage(t *testing.T) {

@@ -3008,3 +3008,979 @@ func TestAStartWithoutAModelIsForTheApp(t *testing.T) {
 		t.Errorf("%d sessions, and there were %d", got, was)
 	}
 }
+
+// ---- A person who replies to a thread from the conversation of its coordinator ----
+
+// reply sends that, and gives what the server said.
+func (p *pier) reply(boss, id, text string) (int, string) {
+	p.t.Helper()
+	return p.do("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text, "via": boss})
+}
+
+func (p *pier) replies(boss, id, text string) {
+	p.t.Helper()
+	if code, why := p.reply(boss, id, text); code != http.StatusNoContent {
+		p.t.Fatalf("a reply: %d %s", code, why)
+	}
+}
+
+// speaks lets a session say something in a turn, and end that.
+func (p *pier) speaks(id, text string) {
+	p.t.Helper()
+	p.happen(id, wire.Event{Kind: wire.Text, Text: text}, wire.Event{Kind: wire.Done})
+}
+
+// reports gives what a session heard of the end of the work of another one.
+func (p *pier) reports(boss, id string) (list []string) {
+	p.t.Helper()
+	p.s.store.Walk(boss, func(ev wire.Event) {
+		if ev.Kind == wire.User && ev.From == id && ev.About > 0 {
+			list = append(list, ev.Text)
+		}
+	})
+	return list
+}
+
+// inOrder holds a text to having these, one after the other.
+func inOrder(t *testing.T, what, text string, parts ...string) {
+	t.Helper()
+	at := 0
+	for _, part := range parts {
+		i := strings.Index(text[at:], part)
+		if i < 0 {
+			t.Errorf("%s has no %q after %d:\n%s", what, part, at, text)
+			return
+		}
+		at += i + len(part)
+	}
+}
+
+const wroteThere = "The user wrote there, from this conversation:\n\n"
+
+// However the thread is, the text gets there as it was typed, the thread stays led, and one report
+// comes, with the work and with the answer.
+func TestAReplyKeepsTheThread(t *testing.T) {
+	const text = "  Use *red*, <b>not</b> blue \n\n and \"tell\" me  "
+	for what, x := range map[string]struct {
+		before func(q *quiet, id string)
+		after  func(q *quiet, id string) // until the turn of the reply can begin
+		work   []string                  // that the report has too
+		had    int                       // reports that came already
+		ask    bool                      // what the thread asked stays open
+	}{
+		"at work": {func(q *quiet, id string) {}, func(q *quiet, id string) { q.speaks(id, "the work is done") }, []string{"the work is done"}, 0, false},
+		"with an open ask": {func(q *quiet, id string) { q.asks(id, "push") }, func(q *quiet, id string) {
+			if code := q.answer(id, q.s.store.Asks(id)[0].ID, true); code != http.StatusNoContent {
+				q.t.Fatal(code)
+			}
+			q.speaks(id, "the work is done")
+		}, []string{"the work is done"}, 0, true},
+		"ended": {func(q *quiet, id string) { q.speaks(id, "the work is done") }, func(q *quiet, id string) {}, nil, 1, false},
+		"put away": {func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			q.must("phone", "POST", "/api/sessions/"+id+"/archive", map[string]bool{"ok": true})
+		}, func(q *quiet, id string) {}, nil, 1, false},
+		"stopped": {func(q *quiet, id string) {
+			q.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+			q.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+		}, func(q *quiet, id string) {}, nil, 1, false},
+		"parked": {func(q *quiet, id string) {
+			q.s.updates.now = update{ID: "u", Computer: q.pc, Phase: wire.UpdateHolding}
+			q.happen(id, wire.Event{Kind: wire.Text, Text: "halfway"}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Detail: "an update"})
+		}, func(q *quiet, id string) {
+			q.s.updates.now = update{}
+			evs, err := q.s.store.GoOnParked(id)
+			if err != nil || len(evs) != 1 {
+				q.t.Fatal(evs, err)
+			}
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(evs[0]), OK: true})
+			q.speaks(id, "the work is done")
+		}, []string{"the work is done"}, 0, false},
+	} {
+		for _, restart := range []bool{false, true} {
+			q := newQuiet(t)
+			id := q.begin(q.boss, "", "/w", "c")
+			q.happen(id, wire.Event{Kind: wire.Text, Text: "I look"})
+			x.before(q, id)
+			if n := len(q.reports(q.boss, id)); n != x.had {
+				t.Fatalf("%s: %d reports before it", what, n)
+			}
+			last := q.session(q.boss).Last
+			q.replies(q.boss, id, text)
+			if restart {
+				q.again()
+			}
+			now := q.session(id)
+			if now.Asker != q.boss || now.Wrote || now.Aside || !now.Supervised() || now.Archived || now.State == wire.Idle {
+				t.Errorf("%s: %+v", what, now)
+			}
+			if (len(q.s.store.Asks(id)) > 0) != x.ask {
+				t.Errorf("%s: it asks %+v", what, q.s.store.Asks(id))
+			}
+			var got wire.Event
+			q.s.store.Walk(id, func(ev wire.Event) {
+				if ev.Kind == wire.User && ev.Via != "" {
+					got = ev
+				}
+			})
+			if got.Text != text || got.By != "phone" || got.From != "" || got.Via != q.boss {
+				t.Errorf("%s: the thread gets %+v", what, got)
+			}
+			// It begins no turn of the coordinator, and that sees that the user wrote.
+			q.s.store.Walk(q.boss, func(ev wire.Event) {
+				if ev.Seq > last && ev.Kind == wire.User {
+					t.Errorf("%s: the coordinator gets %+v", what, ev)
+				}
+			})
+			row := func() string {
+				got, err := q.s.superviseLook(q.session(q.boss), q.l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lacks(t, what, got.Text, "red")
+				return got.Text
+			}
+			const says = "\n  the user wrote there from this conversation, and the report will say what"
+			with(t, what, row(), says)
+
+			x.after(q, id)
+			if n := len(q.reports(q.boss, id)); n != x.had {
+				t.Errorf("%s: %d reports before the answer", what, n)
+			}
+			q.takes(id)
+			q.speaks(id, "I made it red")
+			list := q.reports(q.boss, id)
+			if len(list) != x.had+1 {
+				t.Fatalf("%s: %d reports: %q", what, len(list), list)
+			}
+			inOrder(t, what, list[x.had], append(append([]string{"no order to you. Messages of the user in it: 1,"}, x.work...), wroteThere+text+"\n\nIt said to that:\n\nI made it red")...)
+			if x.work == nil {
+				lacks(t, what, list[x.had], "the work is done", "I look")
+			}
+			lacks(t, what, list[x.had], "The user wrote in this session")
+			lacks(t, what, row(), says)
+			q.again()
+			if n := len(q.reports(q.boss, id)); n != x.had+1 {
+				t.Errorf("%s: %d reports after a new start", what, n)
+			}
+		}
+	}
+}
+
+// What a person types in the thread itself does what it did.
+func TestTypedInTheThreadOrFromTheCoordinator(t *testing.T) {
+	const left = "The user wrote in this session in the meantime, and what it said to that is left out."
+	begin := func() (*quiet, string) {
+		q := newQuiet(t)
+		return q, q.begin(q.boss, "", "/w", "c")
+	}
+	typed := func(q *quiet, id string) {
+		q.must("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "SECRETWORDS"})
+	}
+
+	q, id := begin()
+	typed(q, id)
+	q.speaks(id, "the work is done")
+	q.takes(id)
+	q.speaks(id, "SECRETANSWER")
+	if x := q.session(id); x.Asker != "" || !x.Wrote || len(q.reports(q.boss, id)) != 0 {
+		t.Errorf("typed there: %+v %q", x, q.reports(q.boss, id))
+	}
+
+	// The reply gives it back, with the work from before. What was typed there stays out.
+	q.replies(q.boss, id, "and now?")
+	q.takes(id)
+	q.speaks(id, "now it is red")
+	list := q.reports(q.boss, id)
+	if len(list) != 1 {
+		t.Fatalf("typed there, then a reply: %q", list)
+	}
+	inOrder(t, "typed there, then a reply", list[0], left, "the work is done", wroteThere+"and now?", "now it is red")
+	lacks(t, "typed there, then a reply", list[0], "SECRET")
+
+	q, id = begin()
+	q.replies(q.boss, id, "make it red")
+	typed(q, id)
+	q.speaks(id, "the work is done")
+	for range 2 {
+		q.takes(id)
+		q.speaks(id, "SECRETANSWER")
+	}
+	if x := q.session(id); x.Asker != "" || len(q.reports(q.boss, id)) != 0 {
+		t.Errorf("a reply, then typed there: %+v %q", x, q.reports(q.boss, id))
+	}
+}
+
+// The end of a thread of a lead is for that lead. A reply to a lead is part of its own work.
+func TestAReplyUnderALead(t *testing.T) {
+	q := newQuiet(t)
+	lead := q.begin(q.boss, wire.Lead, "/w", "c")
+	deep := q.begin(lead, "", "/w", "c")
+	q.speaks(lead, "I wait")
+	q.replies(q.boss, deep, "make it red")
+	look := func(id string) string {
+		got, err := q.s.superviseLook(q.session(id), q.l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Text
+	}
+	with(t, "the coordinator", look(q.boss), "the user wrote there from this conversation, and the session that leads it gets the report")
+	with(t, "the lead", look(lead), "the user wrote there from the conversation of the coordinator, and the report will say what")
+	q.speaks(deep, "a part")
+	q.takes(deep)
+	q.speaks(deep, "it is red")
+	if n := len(q.reports(q.boss, deep)) + len(q.reports(q.boss, lead)); n != 0 {
+		t.Errorf("the coordinator hears of it %d times already", n)
+	}
+	list := q.reports(lead, deep)
+	if len(list) != 1 {
+		t.Fatalf("the lead hears %q", list)
+	}
+	inOrder(t, "the lead", list[0], "a part", "The user wrote there, from the conversation of the coordinator:\n\nmake it red", "it is red")
+
+	// The lead is at work with that report. A reply waits behind it, and so does the end.
+	q.replies(q.boss, lead, "how far is it?")
+	if x := q.session(lead); x.Asker != q.boss || x.Aside {
+		t.Errorf("%+v", x)
+	}
+	q.happen(lead, wire.Event{Kind: wire.Got, ID: store.CommandID(q.s.store.Pending(lead)[0]), OK: true})
+	q.speaks(lead, "all is done")
+	if n := len(q.reports(q.boss, lead)); n != 0 {
+		t.Fatalf("%d reports before the answer", n)
+	}
+	q.takes(lead)
+	q.speaks(lead, "it is there")
+	list = q.reports(q.boss, lead)
+	if len(list) != 1 {
+		t.Fatalf("the coordinator hears %q", list)
+	}
+	inOrder(t, "the coordinator", list[0], "all is done", wroteThere+"how far is it?", "it is there")
+	lacks(t, "the coordinator", list[0], "I wait", "The user wrote in this session")
+}
+
+// A report has the last three replies, the beginning of a long one, and what an answer went wrong
+// with. One that no agent got says so.
+func TestAReportOnReplies(t *testing.T) {
+	q := newQuiet(t)
+	id := q.begin(q.boss, "", "/w", "c")
+	for i, text := range []string{"first", "second", "third", "a" + strings.Repeat("é", 700), "fifth"} {
+		q.replies(q.boss, id, text)
+		if i == 0 {
+			q.speaks(id, "the work is done")
+		}
+	}
+	for i, ev := range q.s.store.Pending(id) {
+		q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
+		switch i {
+		case 2:
+			q.happen(id, wire.Event{Kind: wire.Text, Text: "I look"}, wire.Event{Kind: wire.Text, Text: strings.Repeat("w", 3000)}, wire.Event{Kind: wire.Done})
+		case 3:
+			q.happen(id, wire.Event{Kind: wire.Done})
+		case 4:
+			q.happen(id, wire.Event{Kind: wire.Text, Text: "half"}, wire.Event{Kind: wire.Done, Text: "it broke"})
+		default:
+			q.speaks(id, "OLDANSWER")
+		}
+	}
+	list := q.reports(q.boss, id)
+	if len(list) != 1 {
+		t.Fatalf("%q", list)
+	}
+	inOrder(t, "the report", list[0], "Messages of the user in it: 3,", "(Before this the user wrote there 2 times more.)", "the work is done", wroteThere+"third", strings.Repeat("w", 1500)+"\n\n(A part is left out here.)",
+		wroteThere+"a"+strings.Repeat("é", 499)+"\n\n(The rest of this message is left out.)\n\nIt said to that:\n\n(It said nothing.)", wroteThere+"fifth\n\nIt said to that:\n\nhalf\n\nIt stopped: it broke\n\nread_session gives the rest.")
+	lacks(t, "the report", list[0], "first", "second", "OLDANSWER", "I look")
+
+	q.replies(q.boss, id, "sixth")
+	q.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+	for _, ev := range q.s.store.Pending(id) {
+		q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
+	}
+	list = q.reports(q.boss, id)
+	if len(list) != 2 || !strings.HasSuffix(list[1], wroteThere+"sixth\n\n(It ended before it did anything with that message.)") {
+		t.Errorf("one that no agent got: %q", list)
+	}
+}
+
+// The same message twice, because the reply of the server got lost, goes once.
+func TestAReplyGoesOnce(t *testing.T) {
+	q := newQuiet(t)
+	id := q.begin(q.boss, "", "/w", "c")
+	body := map[string]string{"id": store.NewID(), "text": "make it red", "via": q.boss}
+	for range 2 {
+		q.must("phone", "POST", "/api/sessions/"+id+"/messages", body)
+	}
+	if n := len(q.s.store.Replies(id)); n != 1 || len(q.s.store.Pending(id)) != 1 {
+		t.Errorf("%d replies, %+v", n, q.s.store.Pending(id))
+	}
+	marks := 0
+	q.s.store.Walk(q.boss, func(ev wire.Event) {
+		if ev.Kind == wire.Told {
+			marks++
+		}
+	})
+	if marks != 1 {
+		t.Errorf("%d marks", marks)
+	}
+}
+
+// A turn that was cut off and goes on is in the report, whether that cut was reported already or not,
+// and wherever the reply came. What a person typed there stays out, also when that turn goes on.
+func TestAReportOnATurnThatWentOn(t *testing.T) {
+	stop := func(cut string) wire.Event {
+		return wire.Event{Kind: wire.Stopped, Cut: cut, Text: map[string]string{wire.CutOpen: "the computer stopped"}[cut]}
+	}
+	typed := func(q *quiet, id string) {
+		q.must("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "SECRETWORDS"})
+	}
+	goOn := func(q *quiet, id string) { q.must("phone", "POST", "/api/sessions/"+id+"/go-on", nil) }
+	text := func(q *quiet, id, text string) { q.happen(id, wire.Event{Kind: wire.Text, Text: text}) }
+	cut := func(q *quiet, id string) { q.happen(id, stop(wire.CutOpen)) }
+	parked := func(q *quiet, id string, during func()) {
+		q.s.updates.now = update{ID: "u", Computer: q.pc, Phase: wire.UpdateHolding}
+		q.happen(id, stop(wire.CutUpdate))
+		during()
+		q.s.updates.now = update{}
+		evs, err := q.s.store.GoOnParked(id)
+		if err != nil || len(evs) != 1 {
+			q.t.Fatal(evs, err)
+		}
+		q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(evs[0]), OK: true})
+	}
+	red := func(q *quiet, id string) { q.replies(q.boss, id, "make it red") }
+	is := func(q *quiet, id string) { q.takes(id); q.speaks(id, "it is red") }
+	note := func(q *quiet, id string) {
+		if evs, err := q.s.store.AfterUpdate(id, "This was ended for the update."); err != nil || len(evs) != 1 {
+			q.t.Fatal(evs, err)
+		}
+	}
+	noted := func(q *quiet, id, text string) { note(q, id); q.takes(id); q.speaks(id, text) }
+	serves := func(q *quiet, id string) {
+		q.happen(id, wire.Event{Kind: wire.Tool, ID: "serves", Tool: "Bash", Text: "npm run dev", Behind: true}, wire.Event{Kind: wire.Result, ID: "serves", OK: true, Behind: true})
+	}
+	answered := func(q *quiet, id string) { q.speaks(id, "the work is done"); typed(q, id); q.takes(id) }
+	another := func(q *quiet, id string) {
+		other := q.begin("", wire.Coordinator, "/w", "c")
+		if code, why := q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: other, Do: "send", To: id, Text: "SECRETWORK"}); code != http.StatusOK {
+			q.t.Fatal(code, why)
+		}
+		q.ends(other)
+		q.takes(id)
+	}
+	const left, theirs = "The user wrote in this session in the meantime", "Another session gave work here in the meantime"
+	for _, x := range []struct {
+		what  string
+		do    func(q *quiet, id string)
+		n     int      // which report it is
+		has   []string // in this order
+		lacks []string
+	}{
+		{"a cut that was reported, and the reply during the turn that goes on", func(q *quiet, id string) {
+			text(q, id, "half of it")
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			red(q, id)
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 2, []string{"in it: 1,", "THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"half of it", "It stopped", left}},
+		{"the same, and the reply before the agent has it", func(q *quiet, id string) {
+			cut(q, id)
+			goOn(q, id)
+			red(q, id)
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(q.s.store.Pending(id)[0]), OK: true})
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 2, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"cut off twice, and both reported", func(q *quiet, id string) {
+			for range 2 {
+				cut(q, id)
+				goOn(q, id)
+				q.takes(id)
+			}
+			red(q, id)
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 3, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"it says two things after it went on", func(q *quiet, id string) {
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			red(q, id)
+			text(q, id, "AFIRSTREMARK")
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 2, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red", theRest}, []string{"AFIRSTREMARK"}},
+		{"it goes wrong after it went on", func(q *quiet, id string) {
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			red(q, id)
+			q.happen(id, wire.Event{Kind: wire.Text, Text: "almost"}, wire.Event{Kind: wire.Done, Text: "it broke"})
+			is(q, id)
+		}, 2, []string{"almost", "It stopped: it broke", wroteThere + "make it red", "it is red"}, []string{"the computer stopped"}},
+		{"the turn of a reply was cut off and reported, and goes on", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			q.speaks(id, "it is red")
+		}, 3, []string{"in it: 0.", wentOnWith, "it is red"}, []string{"make it red", "It stopped", left}},
+		{"the same, with a second reply during it", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			q.replies(q.boss, id, "and the door?")
+			q.speaks(id, "it is red")
+			q.takes(id)
+			q.speaks(id, "the door too")
+		}, 3, []string{"in it: 1,", wentOnWith, "it is red", wroteThere + "and the door?", "the door too"}, []string{"make it red", "It stopped"}},
+		{"what was typed there was cut off and goes on", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			typed(q, id)
+			q.takes(id)
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			red(q, id)
+			q.speaks(id, "SECRETANSWER")
+			is(q, id)
+		}, 2, []string{left, wroteThere + "make it red", "it is red"}, []string{"SECRET"}},
+		{"the same, after the work was cut off with that behind it", func(q *quiet, id string) {
+			text(q, id, "half of it")
+			typed(q, id)
+			cut(q, id)
+			q.takes(id)
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			red(q, id)
+			q.speaks(id, "SECRETANSWER")
+			is(q, id)
+		}, 1, []string{left, "half of it", "It stopped: the computer stopped", wroteThere + "make it red", "it is red"}, []string{"SECRET"}},
+		{"an update, and the reply before it", func(q *quiet, id string) {
+			red(q, id)
+			text(q, id, "half of it")
+			parked(q, id, func() {})
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 1, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red", theRest}, []string{"half of it", "It stopped"}},
+		{"an update, and the reply while it waits", func(q *quiet, id string) {
+			parked(q, id, func() { red(q, id) })
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 1, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"an update, and the reply after it", func(q *quiet, id string) {
+			parked(q, id, func() {})
+			red(q, id)
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 1, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"a cut that was reported, and then an update in the turn that goes on", func(q *quiet, id string) {
+			cut(q, id)
+			goOn(q, id)
+			q.takes(id)
+			red(q, id)
+			parked(q, id, func() {})
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 2, []string{"THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{"It stopped"}},
+		{"an update, a reply before the agent has it, and a second update", func(q *quiet, id string) {
+			parked(q, id, func() {})
+			q.s.updates.now = update{ID: "u", Computer: q.pc, Phase: wire.UpdateHolding}
+			q.happen(id, stop(wire.CutUpdate))
+			q.s.updates.now = update{}
+			again, err := q.s.store.GoOnParked(id)
+			if err != nil || len(again) != 1 {
+				q.t.Fatal(again, err)
+			}
+			red(q, id)
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(again[0]), OK: true})
+			parked(q, id, func() {})
+			q.speaks(id, "THEWORKISDONE")
+			is(q, id)
+		}, 1, []string{"in it: 1,", "THEWORKISDONE", wroteThere + "make it red", "it is red"}, []string{left, nothingSaid, "It stopped"}},
+		{"a note after an update, when the reply was answered and reported", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			is(q, id)
+			if evs, err := q.s.store.AfterUpdate(id, "This was ended for the update."); err != nil || len(evs) != 1 {
+				q.t.Fatal(evs, err)
+			}
+			q.takes(id)
+			q.speaks(id, "NOTED")
+		}, 3, []string{"in it: 0.", "NOTED"}, []string{"make it red", "it is red", wentOnWith, left}},
+		{"the same, and the reply is not reported yet", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			if evs, err := q.s.store.AfterUpdate(id, "This was ended for the update."); err != nil || len(evs) != 1 {
+				q.t.Fatal(evs, err)
+			}
+			q.speaks(id, "it is red")
+			q.takes(id)
+			q.speaks(id, "NOTED")
+		}, 2, []string{"in it: 1,", wroteThere + "make it red", "it is red", "After that it heard something from Workmate, and said:", "NOTED"}, []string{left}},
+		{"a note after what was typed there, and then a reply", func(q *quiet, id string) {
+			answered(q, id)
+			q.speaks(id, "SECRETANSWER")
+			noted(q, id, "SECRETGOESON")
+			red(q, id)
+			is(q, id)
+		}, 2, []string{left, "in it: 1,", wroteThere + "make it red", "it is red"}, []string{"SECRET", theirs}},
+		{"the same, with work of another coordinator", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			another(q, id)
+			q.speaks(id, "SECRETANSWER")
+			noted(q, id, "SECRETGOESON")
+			red(q, id)
+			is(q, id)
+		}, 2, []string{theirs, "in it: 1,", wroteThere + "make it red", "it is red"}, []string{"SECRET", left}},
+		{"two notes after what was typed there, with a new start before each", func(q *quiet, id string) {
+			answered(q, id)
+			q.speaks(id, "SECRETANSWER")
+			for range 2 {
+				q.again()
+				noted(q, id, "SECRETGOESON")
+			}
+			red(q, id)
+			is(q, id)
+		}, 2, []string{left, wroteThere + "make it red", "it is red"}, []string{"SECRET"}},
+		{"two notes at once, and the agent has the second after the first", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			typed(q, id)
+			q.speaks(id, "it is red")
+			q.takes(id)
+			q.speaks(id, "SECRETANSWER")
+			note(q, id)
+			note(q, id)
+			q.takes(id)
+			q.speaks(id, "SECRETGOESON")
+			q.takes(id)
+			q.speaks(id, "SECRETAGAIN")
+			q.replies(q.boss, id, "and the door?")
+			q.takes(id)
+			q.speaks(id, "the door too")
+		}, 2, []string{left, "in it: 2,", "it is red", "and the door?", "the door too"}, []string{"SECRET"}},
+		{"a note about what the typed work left running, after a reply", func(q *quiet, id string) {
+			answered(q, id)
+			serves(q, id)
+			q.speaks(id, "SECRETANSWER")
+			red(q, id)
+			is(q, id)
+			noted(q, id, "SECRETGOESON")
+		}, 3, []string{left, "in it: 0.", "(It said nothing that can be told here.)"}, []string{"SECRET", "it is red"}},
+		{"a note about what the reply left running", func(q *quiet, id string) {
+			q.speaks(id, "the work is done")
+			red(q, id)
+			q.takes(id)
+			serves(q, id)
+			q.speaks(id, "it is red")
+			noted(q, id, "NOTED")
+		}, 3, []string{"in it: 0.", "NOTED"}, []string{"SECRET", left}},
+		{"the same, but the user once typed there", func(q *quiet, id string) {
+			answered(q, id)
+			q.speaks(id, "SECRETANSWER")
+			red(q, id)
+			q.takes(id)
+			serves(q, id)
+			q.speaks(id, "it is red")
+			noted(q, id, "NOTED")
+		}, 3, []string{left, "in it: 0."}, []string{"SECRET", "NOTED"}},
+	} {
+		for _, restart := range []bool{false, true} {
+			q := newQuiet(t)
+			id := q.begin(q.boss, "", "/w", "c")
+			x.do(q, id)
+			if restart {
+				q.again()
+				q.s.reports.Lock()
+				turns, _, _ := q.s.turnsOf(q.session(id))
+				q.s.reports.Unlock()
+				if len(turns) != 0 {
+					t.Errorf("%s: after a new start there is something to tell again: %+v", x.what, turns)
+				}
+			}
+			list := q.reports(q.boss, id)
+			if len(list) != x.n {
+				t.Errorf("%s: %d reports, not %d: %q", x.what, len(list), x.n, list)
+				continue
+			}
+			inOrder(t, x.what, list[x.n-1], x.has...)
+			lacks(t, x.what, list[x.n-1], x.lacks...)
+		}
+	}
+}
+
+// What a lead says to a message of Workmate goes on with the work of anybody who gave it any. So the
+// coordinator hears it as long as nobody else did, whatever the steps of the lead say.
+func TestWhoseWorkALeadGoesOnWith(t *testing.T) {
+	const left = "The user wrote in this session in the meantime"
+	for _, how := range []string{"report", "wait", "merge"} {
+		for _, writes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the user wrote there: %v", how, writes), func(t *testing.T) {
+				q := newQuiet(t)
+				lead := q.begin(q.boss, wire.Lead, "/w", "c")
+				keep := func(ev wire.Event) {
+					ev.Account, ev.Model = "c", "m"
+					if _, err := q.s.store.Append(lead, ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if how == "merge" {
+					keep(wire.Event{Kind: wire.Landing, Landing: &wire.Land{ID: "land", State: wire.LandAsked}})
+				} else {
+					q.happen(lead, wire.Event{Kind: wire.Tool, ID: "gives", Tool: "mcp__workmate__start_session", Detail: "task: go on"}, wire.Event{Kind: wire.Result, ID: "gives", OK: true, Text: "Started as deep. You get a message when it is finished."})
+				}
+				q.speaks(lead, "I wait")
+				if writes {
+					q.must("phone", "POST", "/api/sessions/"+lead+"/messages", map[string]string{"text": "SECRETWORDS"})
+					q.takes(lead)
+					q.speaks(lead, "SECRETANSWER")
+				}
+				q.replies(q.boss, lead, "how far is it?")
+				q.takes(lead)
+				if how == "merge" { // the server tells it that once this turn ends
+					keep(wire.Event{Kind: wire.Landing, Landing: &wire.Land{ID: "land", State: wire.LandMerged}})
+				}
+				q.speaks(lead, "half way")
+				ev := wire.Event{Kind: wire.User, ID: store.NewID(), From: "deep", By: "Workmate", Text: "This comes from Workmate.", Threads: []string{"deep"}}
+				switch how {
+				case "wait":
+					ev.Waits = 5
+					keep(ev)
+				case "report":
+					ev.About = 2
+					keep(ev)
+				}
+				if list := q.s.store.Pending(lead); len(list) != 1 || !list[0].ByWorkmate() {
+					t.Fatalf("it hears %+v", list)
+				}
+				q.takes(lead)
+				q.speaks(lead, "WHATCAMEOFIT")
+				list := q.reports(q.boss, lead)
+				all := list[len(list)-1]
+				if strings.Contains(all, "WHATCAMEOFIT") == writes || strings.Contains(all, "SECRET") {
+					t.Errorf("told %v: %s", writes, all)
+				}
+				if writes {
+					with(t, "the last report", all, left)
+				} else {
+					lacks(t, "the last report", all, left, "is left out")
+				}
+			})
+		}
+	}
+}
+
+// A report on a reply only tells what is certain, and else it says that something is left out.
+func TestAReportOnlyTellsWhatIsCertain(t *testing.T) {
+	const left = "The user wrote in this session in the meantime"
+	restart := false // the server starts anew before the end of each turn
+	speaks := func(q *tide, id, text string) {
+		if restart {
+			q.again()
+		}
+		q.speaks(id, text)
+	}
+	text := func(q *tide, id, text string) { q.happen(id, wire.Event{Kind: wire.Text, Text: text}) }
+	done := func(q *tide, id string) {
+		q.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done})
+	}
+	limit := func(q *tide, id string) {
+		q.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, Text: hitLimit})
+	}
+	typed := func(q *tide, id string) {
+		q.must("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": "SECRETWORDS"})
+	}
+	serves := func(q *tide, id string) {
+		q.happen(id, wire.Event{Kind: wire.Tool, ID: "serves", Tool: "Bash", Text: "npm run dev", Behind: true}, wire.Event{Kind: wire.Result, ID: "serves", OK: true, Behind: true})
+	}
+	// starts is a lead that starts a real thread, in the turn that it is in.
+	starts := func(q *tide, id string) string {
+		kid := q.gives(id, "", "c")
+		q.happen(id, wire.Event{Kind: wire.Tool, ID: "starts", Tool: "mcp__workmate__start_session", Detail: "task: go"}, wire.Event{Kind: wire.Result, ID: "starts", OK: true, Text: "Started as " + kid + ". You get a message when it is finished."})
+		return kid
+	}
+	reply := func(q *tide, id string) { q.replies(q.session(id).Parent, id, "how far is it?") }
+	// The typed work leaves something running, and a reply is answered after it.
+	behind := func(q *tide, id string) {
+		speaks(q, id, "the work is done")
+		typed(q, id)
+		q.takes(id)
+		serves(q, id)
+		speaks(q, id, "SECRETANSWER")
+		reply(q, id)
+		q.takes(id)
+		speaks(q, id, "half way")
+	}
+	for _, x := range []struct {
+		what  string
+		role  string
+		do    func(q *tide, id string)
+		has   []string // in the last report
+		lacks []string
+	}{
+		{"by itself, and nobody else wrote there", "", func(q *tide, id string) {
+			speaks(q, id, "the work is done")
+			reply(q, id)
+			reply(q, id)
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(q.s.store.Pending(id)[0]), OK: true})
+			speaks(q, id, "half way")
+			text(q, id, "ITISREADY")
+			done(q, id)
+			q.takes(id)
+			speaks(q, id, "all of it")
+		}, []string{wroteThere, "half way", byItself, "ITISREADY", wroteThere, "all of it"}, []string{"left out"}},
+		{"by itself after a report, and nobody else wrote there", "", func(q *tide, id string) {
+			speaks(q, id, "the work is done")
+			reply(q, id)
+			q.takes(id)
+			speaks(q, id, "half way")
+			text(q, id, "ITISREADY")
+			done(q, id)
+			reply(q, id)
+			q.takes(id)
+			speaks(q, id, "all of it")
+		}, []string{"ITISREADY", wroteThere, "all of it"}, []string{"left out", "half way"}},
+		{"by itself, after typed work that left something running", "", func(q *tide, id string) {
+			behind(q, id)
+			text(q, id, "SECRETBYITSELF")
+			done(q, id)
+			reply(q, id)
+			q.takes(id)
+			speaks(q, id, "all of it")
+		}, []string{left, wroteThere, "all of it"}, nil},
+		{"by itself, in a lead that waits for a thread", wire.Lead, func(q *tide, id string) {
+			kid := starts(q, id)
+			behind(q, id)
+			text(q, id, "SECRETBYITSELF")
+			done(q, id)
+			q.ends(kid)
+			q.takes(id)
+			speaks(q, id, "SECRETATTHEEND")
+		}, []string{left, wroteThere, "half way"}, nil},
+		{"by itself, and an update stops it", "", func(q *tide, id string) {
+			behind(q, id)
+			text(q, id, "SECRETBYITSELF")
+			q.updating(nil)
+			q.happen(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+			q.updated()
+			q.takes(id)
+			speaks(q, id, "SECRETGOESON")
+		}, []string{left}, []string{wentOnWith}},
+		{"by itself, and it ends on a limit", "", func(q *tide, id string) {
+			behind(q, id)
+			text(q, id, "SECRETBYITSELF")
+			limit(q, id)
+			q.must("phone", "POST", "/api/sessions/"+id+"/go-on", nil)
+			q.takes(id)
+			speaks(q, id, "SECRETGOESON")
+		}, []string{left}, []string{wentOnWith}},
+		{"by itself, just as it had the message of a reply", "", func(q *tide, id string) {
+			behind(q, id)
+			reply(q, id)
+			q.takes(id)
+			q.happen(id, wire.Event{Kind: wire.Text, Text: "SECRETBYITSELF", Alone: true})
+			speaks(q, id, "all of it")
+		}, []string{left, wroteThere, "all of it"}, nil},
+		{"one turn finishes a typed message and a report", wire.Lead, func(q *tide, id string) {
+			kid := starts(q, id)
+			speaks(q, id, "I wait")
+			reply(q, id)
+			q.takes(id)
+			speaks(q, id, "half way")
+			typed(q, id)
+			q.takes(id)
+			q.ends(kid)
+			limit(q, id)
+			q.takes(id)
+			limit(q, id)
+			q.must("phone", "POST", "/api/sessions/"+id+"/go-on", nil)
+			q.takes(id)
+			speaks(q, id, "SECRETANSWERTOBOTH")
+		}, []string{left, wroteThere, "half way"}, nil},
+		{"a thread of typed work, to which the lead may not write in the turn of a reply", wire.Lead, func(q *tide, id string) {
+			speaks(q, id, "I wait")
+			typed(q, id)
+			q.takes(id)
+			kid := starts(q, id)
+			speaks(q, id, "SECRETANSWER")
+			q.ends(kid)
+			q.takes(id)
+			speaks(q, id, "that thread is done") // nobody replied yet, so this report is as it always was
+			if evs, err := q.s.store.AfterUpdate(kid, "This was ended for the update."); err != nil || len(evs) != 1 {
+				q.t.Fatal(evs, err)
+			}
+			q.takes(kid)
+			reply(q, id)
+			q.takes(id)
+			code, why := q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: id, Do: "send", To: kid, Text: "and this"})
+			if code == http.StatusOK {
+				q.t.Fatal("it is at work, and still gets a message")
+			}
+			q.happen(id, wire.Event{Kind: wire.Tool, ID: "writes", Tool: "mcp__workmate__message_session", Detail: "session: " + kid + "\ntext: and this"}, wire.Event{Kind: wire.Result, ID: "writes", Text: why})
+			speaks(q, id, "half way")
+			q.ends(kid)
+			q.takes(id)
+			speaks(q, id, "SECRETSECOND")
+		}, []string{left}, nil},
+		{"a message that was refused, and what goes on then", "", func(q *tide, id string) {
+			speaks(q, id, "the work is done")
+			reply(q, id)
+			q.takes(id)
+			typed(q, id)
+			name := store.CommandID(q.s.store.Pending(id)[0])
+			q.happen(id, wire.Event{Kind: wire.Got, ID: wire.Has + name}, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done, Text: "this may not be done here"})
+			speaks(q, id, "half way")
+			reply(q, id)
+			q.takes(id)
+			speaks(q, id, "all of it")
+		}, []string{left, wroteThere, "half way", wroteThere, "all of it"}, []string{"this may not"}},
+		{"a step of typed work that nobody answered", "", func(q *tide, id string) {
+			speaks(q, id, "the work is done")
+			typed(q, id)
+			q.takes(id)
+			reply(q, id)
+			q.happen(id, wire.Event{Kind: wire.Ask, ID: "a", Tool: "Bash", Text: "SECRETSTEP"})
+			if _, open, _, err := q.s.store.AnswerAsk(id, store.Nobody("a")); err != nil || !open {
+				q.t.Fatal(open, err)
+			}
+			speaks(q, id, "SECRETANSWER")
+			q.takes(id)
+			q.happen(id, wire.Event{Kind: wire.Ask, ID: "b", Tool: "Bash", Text: "npm test"})
+			if _, open, _, err := q.s.store.AnswerAsk(id, store.Nobody("b")); err != nil || !open {
+				q.t.Fatal(open, err)
+			}
+			speaks(q, id, "half way")
+		}, []string{left, "- Bash: npm test", "nobody answered in 10 minutes: 1.", "half way"}, nil},
+	} {
+		for _, restart = range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a new start %v", x.what, restart), func(t *testing.T) {
+				q := newTide(t)
+				boss := q.gives("", wire.Coordinator, "d")
+				id := q.gives(boss, x.role, "c")
+				q.ends(boss)
+				x.do(q, id)
+				list := q.reports(boss, id)
+				last := list[len(list)-1]
+				inOrder(t, "the last report", last, x.has...)
+				lacks(t, "the last report", last, x.lacks...)
+				lacks(t, "all reports", strings.Join(list, "\n"), "SECRET")
+			})
+		}
+	}
+}
+
+// The other way around: that other coordinator gives work after the reply, so it hears of the thread,
+// and nothing of the reply.
+func TestWorkAfterAReplyOfAnother(t *testing.T) {
+	q := newQuiet(t)
+	id := q.begin(q.boss, "", "/w", "c")
+	q.speaks(id, "the work is done")
+	other := q.begin("", wire.Coordinator, "/w", "c")
+	q.replies(q.boss, id, "MAKEITRED")
+	q.takes(id)
+	q.speaks(id, "ITISRED")
+	if code, why := q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: other, Do: "send", To: id, Text: "and this"}); code != http.StatusOK {
+		t.Fatal(code, why)
+	}
+	q.ends(other)
+	q.takes(id)
+	q.speaks(id, "this is done too")
+	list := q.reports(other, id)
+	if len(list) != 1 {
+		t.Fatalf("%q", list)
+	}
+	inOrder(t, "the other one", list[0], "this is done too")
+	lacks(t, "the other one", list[0], "MAKEITRED", "ITISRED", "the work is done", wroteThere, "essages of the user", "in the meantime")
+}
+
+// Another coordinator once gave work to a thread. A reply from the conversation of the one that leads
+// it is for that one, and nothing of it gets to the other, however that is by then.
+func TestAReplyIsOnlyForWhoLeads(t *testing.T) {
+	for what, x := range map[string]func(q *quiet, other, id string){
+		"heard the end": func(q *quiet, _, id string) { q.speaks(id, "OTHERWORK") },
+		"is at work": func(q *quiet, other, id string) {
+			q.speaks(id, "OTHERWORK")
+			q.write(other, "go on")
+			q.takes(other)
+		},
+		"was put away": func(q *quiet, other, id string) {
+			q.speaks(id, "OTHERWORK")
+			q.ends(other)
+			q.must("phone", "POST", "/api/sessions/"+other+"/archive", map[string]bool{"ok": true})
+		},
+		"is deleted": func(q *quiet, other, id string) {
+			q.speaks(id, "OTHERWORK")
+			q.ends(other)
+			q.must("phone", "DELETE", "/api/sessions/"+other, nil)
+		},
+		"still waits": func(q *quiet, _, id string) {},
+	} {
+		q := newQuiet(t)
+		id := q.begin(q.boss, "", "/w", "c")
+		q.speaks(id, "the work is done")
+		other := q.begin("", wire.Coordinator, "/w", "c")
+		if code, why := q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: other, Do: "send", To: id, Text: "OTHERTASK"}); code != http.StatusOK {
+			t.Fatal(what, code, why)
+		}
+		q.ends(other)
+		q.takes(id)
+		if got := q.session(id).Asker; got != other {
+			t.Fatalf("%s: before the reply %q hears of it", what, got)
+		}
+		x(q, other, id)
+		was := len(q.reports(other, id))
+		q.replies(q.boss, id, "MAKEITRED")
+		if x := q.session(id); x.Asker != q.boss {
+			t.Errorf("%s: %q hears of it", what, x.Asker)
+		}
+		if what == "still waits" {
+			q.speaks(id, "OTHERWORK")
+		}
+		q.takes(id)
+		q.speaks(id, "ITISRED")
+		list := q.reports(q.boss, id)
+		if len(list) != 2 {
+			t.Errorf("%s: %d reports: %q", what, len(list), list)
+			continue
+		}
+		inOrder(t, what, list[1], "Another session gave work here in the meantime, and what came of that is left out.", wroteThere+"MAKEITRED", "ITISRED")
+		lacks(t, what, list[1], "OTHER")
+		if n := len(q.reports(other, id)); n != was {
+			t.Errorf("%s: the other one hears %d reports, not %d", what, n, was)
+		}
+		look := func(how, text string) {
+			if strings.Contains(text, "MAKEITRED") || strings.Contains(text, "ITISRED") {
+				t.Errorf("%s: %s has something of the reply: %s", what, how, text)
+			}
+		}
+		q.s.store.Walk(other, func(ev wire.Event) { b, _ := json.Marshal(ev); look("the other one", string(b)) })
+		for len(q.l.out) > 0 {
+			if c := <-q.l.out; c.Session == other {
+				b, _ := json.Marshal(c)
+				look("what goes to the agent of the other one", string(b))
+			}
+		}
+		for _, r := range q.s.held {
+			if r.supervisor == other {
+				look("what waits for the other one", fmt.Sprint(r))
+			}
+		}
+		if what != "is deleted" && what != "was put away" {
+			_, list := q.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: other, Do: "look"})
+			look("its list of sessions", list)
+			if strings.Contains(list, "the user wrote there") {
+				t.Errorf("%s: its list says of the reply: %s", what, list)
+			}
+		}
+	}
+}

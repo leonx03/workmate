@@ -175,14 +175,14 @@ func TestStartsGoAlong(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if in := s.clash("work/shop", "work/store"); len(in) != 1 || in[0].Folder != "work/store/deep" {
+	if in := s.clash("work/shop", "work/store", nil); len(in) != 1 || in[0].Folder != "work/store/deep" {
 		t.Errorf("%+v", in)
 	}
 	same := box
 	if err := s.set("work/store/deep", &same); err != nil {
 		t.Fatal(err)
 	}
-	if in := s.clash("work/shop", "work/store"); len(in) > 0 {
+	if in := s.clash("work/shop", "work/store", nil); len(in) > 0 {
 		t.Errorf("%+v", in)
 	}
 	look := func(when string, want map[string]wire.Start) {
@@ -193,12 +193,12 @@ func TestStartsGoAlong(t *testing.T) {
 		}
 	}
 	for _, when := range []string{"once", "twice the same"} {
-		if err := s.move("work/shop", "work/store"); err != nil {
+		if err := s.move("work/shop", "work/store", nil); err != nil {
 			t.Fatal(err)
 		}
 		look(when, map[string]wire.Start{"work": box, "work/store": direct, "work/store/deep": box, "work/shopping": box})
 	}
-	if err := s.move("work/store", "work/shop"); err != nil {
+	if err := s.move("work/store", "work/shop", nil); err != nil {
 		t.Fatal(err)
 	}
 	look("back", map[string]wire.Start{"work": box, "work/shop": direct, "work/shop/deep": box, "work/shopping": box})

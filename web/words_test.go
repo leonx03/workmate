@@ -29,8 +29,12 @@ var allowed = []struct{ file, text, why string }{
 	{"internal/app/tries.go", "private", "a folder with that name"},
 	{"internal/github/create.go", "private", "a repository at GitHub"},
 	{"internal/github/create.go", " is private, so nothing is sent", "a repository at GitHub"},
+	{"internal/app/privatemodels.go", "a person did not switch this model on for private work, or it changed since then", "the setting which local models may work privately, which is about no session of now"},
+	{"internal/app/privatemodels.go", "GET /app/accounts/{id}/private", "the same"},
+	{"internal/app/privatemodels.go", "POST /app/accounts/{id}/private", "the same"},
 	{"internal/sift/sift.go", "private key", "a key"},
 	{"internal/sift/sift.go", "PRIVATE", "a key"},
+	{"internal/box/box.go", "-private-", "the name of the sandbox and volumes of a private thread, which is no session"},
 	{"internal/box/vpn.go", "privatekey", "a key in the file of a VPN"},
 	{"web/index.html", "w.get.public ? 'public' : 'private'", "a repository at GitHub"},
 	{"web/index.html", "r.private ? 'private' : 'public'", "a repository at GitHub"},
@@ -38,6 +42,13 @@ var allowed = []struct{ file, text, why string }{
 	{"web/index.html", "So this is shielded and not private.", "the sign-in of a vault"},
 	{"web/index.html", "e.tool === 'Private file'", "the code of that question"},
 	{"web/index.html", "/^(Private file|", "the same"},
+	{"web/index.html", "Local models that may work privately", "the setting which local models may work privately, which is about no session of now"},
+	{"web/index.html", "this version has no private threads", "the same"},
+	{"web/index.html", "All that a private thread says would go there.", "the same"},
+	{"web/index.html", "It may not work privately now: ", "the same"},
+	{"web/index.html", "' may work privately'", "the same"},
+	{"web/index.html", "work privately?`", "the same"},
+	{"web/index.html", "/private`", "the address of that setting in the app"},
 }
 
 var (
