@@ -41,7 +41,7 @@ func begin(t *testing.T, change func(*server)) (caller, *server, chan error) {
 	}
 	pub, key, _ := ed25519.GenerateKey(nil)
 	s := &server{conf: conf{Version: Version, User: me, App: exe, Key: pub}, pipe: fmt.Sprintf(`\\.\pipe\workmate-admin-test-%d-%d`, os.Getpid(), names.Add(1)),
-		log: filepath.Join(t.TempDir(), logged), wait: 5 * time.Second}
+		log: filepath.Join(t.TempDir(), logged), wait: time.Minute} // PowerShell can need long to start, and some tests ask without a hold
 	if change != nil {
 		change(s)
 	}

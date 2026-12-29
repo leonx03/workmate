@@ -27,18 +27,25 @@ func TestOthersCannotReadTheLog(t *testing.T) {
 	if err := shut(dir, me, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, logged), []byte("x"), 0o644); err == nil {
+	// An administrator may write there. The checks at GitHub run as one.
+	if err := os.WriteFile(filepath.Join(dir, logged), []byte("x"), 0o644); err == nil && !windows.GetCurrentProcessToken().IsElevated() {
 		t.Error("the user can write there")
 	}
 	if b, err := os.ReadFile(early); err != nil || string(b) != "x" {
 		t.Errorf("the user cannot read there: %v", err)
 	}
+	// Windows writes a well-known user in another way than its number.
+	reads, err := windows.SecurityDescriptorFromString("D:(A;;0x1200a9;;;" + me + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := strings.TrimPrefix(reads.String(), "D:(A;;")
 	for _, name := range []string{dir, early} {
 		sd, err := windows.GetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s := sd.String(); strings.Count(s, "(") != 3 || !strings.Contains(s, me) || !strings.Contains(s, ";;;BA)") || !strings.Contains(s, ";;;SY)") {
+		if s := sd.String(); strings.Count(s, "(") != 3 || !strings.Contains(s, mine) || !strings.Contains(s, ";;;BA)") || !strings.Contains(s, ";;;SY)") {
 			t.Errorf("who may what with %s: %s", name, s)
 		}
 	}
