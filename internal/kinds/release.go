@@ -149,6 +149,12 @@ func releases(words []string) bool {
 		return is(0, cluster[cmd]...) || is(0, "rollout") && is(1, rollouts...)
 	}
 	switch cmd {
+	case "workmate-release": // it needs no words to begin
+		return true
+	case "go":
+		return is(0, "run") && slices.ContainsFunc(does[1:], func(s string) bool {
+			return path.Base(strings.ReplaceAll(s, `\`, "/")) == "workmate-release"
+		})
 	case "twine":
 		return is(0, "upload")
 	case "gem", "nuget":
