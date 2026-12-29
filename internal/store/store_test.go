@@ -717,8 +717,8 @@ func TestNobodyAnswered(t *testing.T) {
 		return out
 	}
 	row := func(id string) wire.Session { sum, _ := s.Session(id); return sum }
-	lead, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
-	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: lead}, "one", "me")
+	supervisor, _, _ := s.Create(wire.Session{Title: "L", Computer: "pc", Folder: "/x", Role: wire.Coordinator}, "lead", "me")
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Parent: supervisor}, "one", "me")
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
 	put := func(id string, ev wire.Event, refused bool) {
 		t.Helper()
@@ -736,7 +736,7 @@ func TestNobodyAnswered(t *testing.T) {
 
 	// The same question is refused at once, and so is each one after three others.
 	put(id, ask("a", "make a"), false)
-	if sum := row(id); !sum.Led() || sum.State != wire.Asking || len(s.Asks(id)) != 1 {
+	if sum := row(id); !sum.Supervised() || sum.State != wire.Asking || len(s.Asks(id)) != 1 {
 		t.Fatalf("%+v", sum)
 	}
 	leave(id, "a", true)
@@ -783,7 +783,7 @@ func TestNobodyAnswered(t *testing.T) {
 	// that this session gets is no work.
 	leave(id, "a4", true)
 	first := row(id).Last
-	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.User, ID: "m2", From: lead, Text: "two"})
+	s.Append(id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.User, ID: "m2", From: supervisor, Text: "two"})
 	put(id, ask("g", "make a"), false) // new work
 	leave(id, "g", true)
 	if list, since := s.LeftOut(id, 0); len(list) != 8 || since == 0 {
@@ -799,13 +799,13 @@ func TestNobodyAnswered(t *testing.T) {
 	s.AppendAsk(id, ask("h", "make h"), false)
 	s.Append(id, wire.Event{Kind: wire.User, ID: "m4", Text: "I am here", By: "me"})
 	leave(id, "h", false)
-	if sum := row(id); sum.LeftOut != 0 || sum.Led() || s.Asked(id, "h").ID == "" {
+	if sum := row(id); sum.LeftOut != 0 || sum.Supervised() || s.Asked(id, "h").ID == "" {
 		t.Errorf("%+v", sum)
 	}
 	put(id, ask("a5", "make a"), false)
 
 	// What is put away does not show it any more.
-	s.Append(id, wire.Event{Kind: wire.User, ID: "m5", From: lead, Text: "go on"})
+	s.Append(id, wire.Event{Kind: wire.User, ID: "m5", From: supervisor, Text: "go on"})
 	leave(id, "h", true)
 	if n := row(id).LeftOut; n != 1 {
 		t.Errorf("%d left out", n)
@@ -816,7 +816,7 @@ func TestNobodyAnswered(t *testing.T) {
 	}
 
 	// Stopped for an update: nobody answered, and that is what the agent hears then.
-	id, evs, _ = s.Create(wire.Session{Title: "P", Computer: "pc", Folder: "/x", Account: "a", Parent: lead}, "one", "me")
+	id, evs, _ = s.Create(wire.Session{Title: "P", Computer: "pc", Folder: "/x", Account: "a", Parent: supervisor}, "one", "me")
 	s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
 	for _, x := range []string{"p1", "p2", "p3"} {
 		s.AppendAsk(id, wire.Event{Kind: wire.Ask, ID: x, Tool: "Bash", Text: "make " + x}, true)
@@ -1699,7 +1699,7 @@ func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum, _ = s.Session(id)
-		if sum.Led() != was.Led() || sum.Wrote != wrote || sum.Asker != was.Asker || sum.Alone != was.Alone || sum.LeftOut != was.LeftOut {
+		if sum.Supervised() != was.Supervised() || sum.Wrote != wrote || sum.Asker != was.Asker || sum.Alone != was.Alone || sum.LeftOut != was.LeftOut {
 			t.Errorf("%+v\n%+v", was, sum)
 		}
 		// Three went by without an answer, so a next one does not wait, as before the limit.

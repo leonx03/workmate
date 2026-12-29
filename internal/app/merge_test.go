@@ -33,17 +33,17 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 	a.works.change("s", func(w *work) { *w = work{Folder: dir, Account: "o", Place: wire.Direct} })
 	a.works.change("boss", func(w *work) { *w = work{Folder: dir, Account: "c", Place: wire.Direct, Role: wire.Coordinator} })
 
-	var asked []wire.Lead
-	var led wire.Led
+	var asked []wire.SupervisorAsk
+	var found wire.SupervisorAnswer
 	refuses, merged := "", 0
 	answer := trip(func(r *http.Request) (*http.Response, error) {
 		code, says := http.StatusOK, `{}`
 		switch {
 		case r.URL.Path == "/api/app/lead":
-			var q wire.Lead
+			var q wire.SupervisorAsk
 			json.NewDecoder(r.Body).Decode(&q)
 			asked = append(asked, q)
-			b, _ := json.Marshal(led)
+			b, _ := json.Marshal(found)
 			if says = string(b); refuses != "" {
 				code, says = http.StatusBadRequest, refuses+"\n"
 			}
@@ -99,16 +99,16 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 				let(t, a, x.change...)
 			}
 			a.works.change("s", func(w *work) { w.Role = role })
-			asked, merged, refuses, led = nil, 0, x.refuses, wire.Led{Folder: dir, Over: x.over}
+			asked, merged, refuses, found = nil, 0, x.refuses, wire.SupervisorAnswer{Folder: dir, Over: x.over}
 			if x.in != "" {
-				led.Folder = x.in
+				found.Folder = x.in
 			}
-			text, ok := a.lead("s", "merge_pull_request", json.RawMessage(`{"repo":"me/shop","number":7}`))
+			text, ok := a.supervise("s", "merge_pull_request", json.RawMessage(`{"repo":"me/shop","number":7}`))
 			if goes := x.says == "Merged"; !strings.Contains(text, x.says) || ok != goes || (merged == 1) != goes {
 				t.Errorf("%s, a session with the role %q: %s, merged %d", x.what, role, text, merged)
 			}
 			want := map[string]string{wire.Coordinator: "pr", wire.Manager: "merge"}[role]
-			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.Lead) bool { return q.Do != want || q.Session != "s" || q.Commit != "abc" }) {
+			if (len(asked) == 0) != (want == "") || slices.ContainsFunc(asked, func(q wire.SupervisorAsk) bool { return q.Do != want || q.Session != "s" || q.Commit != "abc" }) {
 				t.Errorf("%s, a session with the role %q asked the server %+v", x.what, role, asked)
 			}
 		}
@@ -118,7 +118,7 @@ func TestAManagerMergesWithTheLimitsOfACoordinator(t *testing.T) {
 // Without the word of the user in its task a manager merges nothing, and it hears that.
 func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 	for role, says := range map[string]string{wire.Coordinator: "when the user asks for it", wire.Manager: "when your task, or the user, says that you may merge"} {
-		list := leadTools(role)
+		list := roleTools(role)
 		i := slices.IndexFunc(list, func(x agent.Tool) bool { return x.Name == "merge_pull_request" })
 		if i < 0 {
 			t.Errorf("a %s has no tool to merge", role)
@@ -138,7 +138,7 @@ func TestAManagerHearsWhenItMayMerge(t *testing.T) {
 // Workmate wait, and that it hears the end.
 func TestTheToolSaysWhenToLetItWait(t *testing.T) {
 	for _, role := range []string{wire.Coordinator, wire.Manager} {
-		list := leadTools(role)
+		list := roleTools(role)
 		x := list[slices.IndexFunc(list, func(x agent.Tool) bool { return x.Name == "merge_pull_request" })]
 		for _, says := range []string{"While its checks still run, use when green and then end your turn", "you get a message", "If they passed already, use now"} {
 			if !strings.Contains(x.Description, says) {

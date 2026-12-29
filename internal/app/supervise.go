@@ -21,9 +21,9 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// ---- Sessions that lead others ----
+// ---- Supervisors ----
 //
-// The server decides what a leading session may reach, for each request. Here
+// The server decides what a supervisor may reach, for each request. Here
 // are only the tools, and the questions to a person.
 
 func text(about string) map[string]any { return map[string]any{"type": "string", "description": about} }
@@ -35,7 +35,7 @@ func input(required []string, fields map[string]any) map[string]any {
 var (
 	oneSession = map[string]any{"session": text("The name of the session, as show_sessions gives it.")}
 
-	leading = []agent.Tool{
+	supervising = []agent.Tool{
 		{Name: "show_sessions", Description: "Shows the sessions in this folder and the folders in it, with their state and pull requests, and with which models and levels of effort you can start new ones. Workmate chooses the account. Archived sessions are not in that list, unless they are at work or ask something: with archived or search you get only those, and read_session reads them.",
 			Input: input([]string{}, map[string]any{
 				"archived": map[string]any{"type": "boolean", "description": "Show the archived sessions instead."},
@@ -107,9 +107,9 @@ func starting(t agent.Tool) agent.Tool {
 	return t
 }
 
-// leadNote tells a coordinator what it is, whatever the user wrote about that.
+// coordinatorNote tells a coordinator what it is, whatever the user wrote about that.
 // It only names tools that a coordinator has.
-const leadNote = `You are the coordinator of this folder in Workmate. Here the user says what has to happen in it, for a long time and about many pieces of work.
+const coordinatorNote = `You are the coordinator of this folder in Workmate. Here the user says what has to happen in it, for a long time and about many pieces of work.
 - Give each piece of work to a session of its own at once, with start_session, also a small one: looking into something, reading code or logs, a repair, a review. This whole conversation is sent again with each step that you take, so work costs the most here. If a session knows the subject already, give it the next message.
 - Do yourself only what takes one step or none: talk with the user, choose, lead the sessions, and answer from what you know.
 - For one goal of several steps that have to be done one after the other, start a manager: start_session with role manager. Only that role makes one, and not a skill or a word in the task. It gives the steps to sessions of its own, and you hear of it when all of that has ended. Say in its task that it may merge only if the user said so: it takes that as permission.
@@ -145,16 +145,16 @@ func ownMerging() agent.Tool {
 
 // roleNote is the text for who has a role.
 func roleNote(role string) string {
-	return map[string]string{wire.Coordinator: leadNote, wire.Manager: manageNote}[role]
+	return map[string]string{wire.Coordinator: coordinatorNote, wire.Manager: manageNote}[role]
 }
 
-// leadTools are the tools that come with a role.
-func leadTools(role string) []agent.Tool {
+// roleTools are the tools that come with a role.
+func roleTools(role string) []agent.Tool {
 	switch role {
 	case wire.Coordinator:
-		list := append(append([]agent.Tool{}, leading...), merging, standing, placing, deciding, recalling)
+		list := append(append([]agent.Tool{}, supervising...), merging, standing, placing, deciding, recalling)
 		for i, t := range list {
-			if leadDoes[t.Name] == "start" {
+			if supervisorDoes[t.Name] == "start" {
 				list[i] = starting(t)
 			}
 			list[i].Always = true
@@ -163,19 +163,19 @@ func leadTools(role string) []agent.Tool {
 	case wire.Manager:
 		keep := keeping
 		keep.Always = true // its text on the role begins with this one
-		return append(append([]agent.Tool{}, leading...), ownMerging(), keep)
+		return append(append([]agent.Tool{}, supervising...), ownMerging(), keep)
 	}
 	return nil
 }
 
-var leadDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
+var supervisorDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
 	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back", "keep_state": "state", "keep_decision": "decide"}
 
-func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
+func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool) {
 	if tool == merging.Name {
 		return a.merge(session, in)
 	}
-	do := leadDoes[tool]
+	do := supervisorDoes[tool]
 	if do == "" {
 		return "unknown tool", false
 	}
@@ -203,20 +203,20 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 		}
 		do = "manage" // an older server does not know this, and so starts nothing
 	}
-	ask := wire.Lead{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
+	ask := wire.SupervisorAsk{Session: session, Do: do, To: q.Session, Text: q.Text + q.Task + q.State, Title: q.Title, Folder: q.Folder, Skill: q.Skill,
 		Account: q.Account, Model: q.Model, Effort: q.Effort, Place: q.Place, Tasks: q.Tasks, Step: q.Step, With: q.With, Find: q.Find, From: q.From, Skip: q.Skip, Open: q.Open,
 		About: q.About, Words: q.Words, Done: q.Done, Why: q.Why}
 	if do == "look" && (q.Archived || strings.TrimSpace(q.Search) != "") {
 		do = "archived" // an older server does not know this, and so never gives the ordinary list for it
 		ask.Do, ask.Text = do, q.Search
 	}
-	got, err := a.askLead(ask)
+	got, err := a.askAsSupervisor(ask)
 	if err == nil && got.Ask != "" {
 		if err := a.letGive(session, do, got); err != nil {
 			return err.Error(), false
 		}
 		ask.OK = true
-		got, err = a.askLead(ask)
+		got, err = a.askAsSupervisor(ask)
 	}
 	if do == "manage" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 		return "The server is older than Workmate on this computer and cannot start a manager yet, so nothing started. Tell the user to update the server.", false
@@ -251,7 +251,7 @@ func (a *App) lead(session, tool string, in json.RawMessage) (string, bool) {
 // the server says. That the work leaves its sandbox is asked once for all that it does
 // outside, if agents go on by themselves here. That it is a manager asks nothing
 // there. All reasons to ask about a manager stand in one question.
-func (a *App) letGive(session, do string, got wire.Led) error {
+func (a *App) letGive(session, do string, got wire.SupervisorAnswer) error {
 	w := a.works.get(session)
 	why, does := a.whyWaits(w, got.Leaves || !got.Leads), map[string]string{"start": "start a session", "manage": "start a manager", "send": "message a session"}[do]
 	if got.Leads && !got.Leaves && !got.Tells && a.mode() == wire.ModeAuto && a.auto(w) {
@@ -327,7 +327,7 @@ func (a *App) noServer() error {
 	return errNoServer
 }
 
-func (a *App) askLead(q wire.Lead) (got wire.Led, err error) {
+func (a *App) askAsSupervisor(q wire.SupervisorAsk) (got wire.SupervisorAnswer, err error) {
 	b, err := json.Marshal(q)
 	if err != nil {
 		return got, err
@@ -457,7 +457,7 @@ func (a *App) merge(session string, in json.RawMessage) (string, bool) {
 	free, why := false, ""
 	var land []string // what a person can approve for good
 	may := func(commit string) error {
-		got, err := a.askLead(wire.Lead{Session: session, Do: do, Repo: q.Repo, Number: q.Number, Commit: commit})
+		got, err := a.askAsSupervisor(wire.SupervisorAsk{Session: session, Do: do, Repo: q.Repo, Number: q.Number, Commit: commit})
 		if do == "merge" && err != nil && err.Error() == "there is no such session under this one" { // so an older one says it
 			return errors.New("The server is older than Workmate on this computer and does not let a manager merge yet, so nothing was merged. Tell the user to update the server.")
 		} else if err != nil {

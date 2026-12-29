@@ -427,12 +427,12 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 				}
 				d.rests("friend12345")
 				l.got()
-				lead := func(q wire.Lead) (int, string) {
+				supervise := func(q wire.SupervisorAsk) (int, string) {
 					q.Session = "leadleadlead"
 					return d.call("pc", "POST", "/api/app/lead", q)
 				}
 				before := len(d.srv.store.List())
-				for _, q := range []wire.Lead{
+				for _, q := range []wire.SupervisorAsk{
 					{Do: "start", Folder: x.Folder, Text: "x"}, {Do: "start", Folder: x.Folder + "/deeper", Text: "x"}, {Do: "start", Folder: strings.ToUpper(x.Folder), Text: "x"},
 					{Do: "manage", Folder: x.Folder, Text: "x"}, {Do: "folders", Folder: x.Folder},
 					{Do: "send", To: x.ID, Text: "x"}, {Do: "read", To: x.ID}, {Do: "stop", To: x.ID}, {Do: "archive", To: x.ID},
@@ -440,12 +440,12 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 					if strings.HasPrefix(q.Folder, "/HOME") && linked == "/home/me" && !rights.Within(x.Folder, q.Folder) {
 						continue // another folder on this system
 					}
-					if code, text := lead(q); code != 400 {
+					if code, text := supervise(q); code != 400 {
 						t.Errorf("%s %s%s: %d %s", q.Do, q.Folder, q.To, code, text)
 					}
 				}
 				for _, do := range []string{"look", "archived"} {
-					if code, text := lead(wire.Lead{Do: do}); code != 200 || strings.Contains(text, x.ID) || strings.Contains(text, "SECRET") || strings.Contains(text, "abcdefgh") {
+					if code, text := supervise(wire.SupervisorAsk{Do: do}); code != 200 || strings.Contains(text, x.ID) || strings.Contains(text, "SECRET") || strings.Contains(text, "abcdefgh") {
 						t.Errorf("%s: %d %s", do, code, text)
 					}
 				}
@@ -453,10 +453,10 @@ func TestNoAgentReachesASessionWithoutAFolder(t *testing.T) {
 					t.Errorf("the computer gets %+v", got)
 				}
 				// It does reach what is beside it, or this proves nothing.
-				if code, text := lead(wire.Lead{Do: "send", To: "friend12345", Text: "x"}); code != 200 {
+				if code, text := supervise(wire.SupervisorAsk{Do: "send", To: "friend12345", Text: "x"}); code != 200 {
 					t.Errorf("a session beside it: %d %s", code, text)
 				}
-				if code, text := lead(wire.Lead{Do: "start", Folder: linked, Text: "x"}); code != 200 && role != wire.Manager {
+				if code, text := supervise(wire.SupervisorAsk{Do: "start", Folder: linked, Text: "x"}); code != 200 && role != wire.Manager {
 					t.Errorf("a new one in its folder: %d %s", code, text)
 				}
 			})

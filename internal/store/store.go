@@ -254,7 +254,7 @@ func decode(line []byte) wire.Event {
 	return ev
 }
 
-// givesWork reports whether a message is work from the one that leads this session. One
+// givesWork reports whether a message is work from the supervisor of this session. One
 // that Workmate writes by itself never is: a report, checks that failed, a merge that
 // ended. Only the one that started a manager leads it.
 func (s *session) givesWork(ev wire.Event) bool {
@@ -796,22 +796,22 @@ func (s *Store) Unheard(id string) int64 {
 	ses.mu.Lock()
 	asker, asked := ses.sum.Asker, ses.asked
 	ses.mu.Unlock()
-	lead, err := s.get(asker)
+	supervisor, err := s.get(asker)
 	if err != nil {
 		return 0
 	}
-	lead.mu.Lock()
-	defer lead.mu.Unlock()
-	if lead.heard[id] >= asked {
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	if supervisor.heard[id] >= asked {
 		return 0
 	}
 	return asked
 }
 
-// Heard returns the last message of a session of which the one that leads heard
+// Heard returns the last message of a session of which the supervisor heard
 // how it ended, or 0.
-func (s *Store) Heard(lead, id string) int64 {
-	ses, err := s.get(lead)
+func (s *Store) Heard(supervisor, id string) int64 {
+	ses, err := s.get(supervisor)
 	if err != nil {
 		return 0
 	}
@@ -820,10 +820,10 @@ func (s *Store) Heard(lead, id string) int64 {
 	return ses.heard[id]
 }
 
-// HeardWait returns the last wait for a usage limit of a session of which the one that
-// leads heard, or 0.
-func (s *Store) HeardWait(lead, id string) int64 {
-	ses, err := s.get(lead)
+// HeardWait returns the last wait for a usage limit of a session of which the supervisor
+// heard, or 0.
+func (s *Store) HeardWait(supervisor, id string) int64 {
+	ses, err := s.get(supervisor)
 	if err != nil {
 		return 0
 	}
@@ -832,10 +832,10 @@ func (s *Store) HeardWait(lead, id string) int64 {
 	return ses.waited[id]
 }
 
-// HeardUnder returns the last end of a turn of a session of which a lead heard with
+// HeardUnder returns the last end of a turn of a session of which a supervisor heard with
 // the report of the one that gave that work, or 0.
-func (s *Store) HeardUnder(lead, id string) int64 {
-	ses, err := s.get(lead)
+func (s *Store) HeardUnder(supervisor, id string) int64 {
+	ses, err := s.get(supervisor)
 	if err != nil {
 		return 0
 	}
@@ -844,9 +844,9 @@ func (s *Store) HeardUnder(lead, id string) int64 {
 	return ses.under[id]
 }
 
-// Told reports whether a session that leads others was told of a fault.
-func (s *Store) Told(lead string, f wire.Fault) bool {
-	ses, err := s.get(lead)
+// Told reports whether a supervisor was told of a fault.
+func (s *Store) Told(supervisor string, f wire.Fault) bool {
+	ses, err := s.get(supervisor)
 	if err != nil {
 		return false
 	}
@@ -984,7 +984,7 @@ func (s *Store) AnswerAsk(id string, ev wire.Event) (evs []wire.Event, open, her
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	ask, open := ses.asks[ev.ID]
-	if ev.Nobody && !ses.sum.Led() { // a person wrote just now, so it waits
+	if ev.Nobody && !ses.sum.Supervised() { // a person wrote just now, so it waits
 		return nil, false, false, nil
 	}
 	if !open || ask.Here && ev.OK {

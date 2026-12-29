@@ -132,7 +132,7 @@ func TestSessionsThatStartTogetherAreDivided(t *testing.T) {
 		"a little more":    {30, 40, 4},
 	} {
 		t.Run(what, func(t *testing.T) {
-			n, pc := leadNet(t)
+			n, pc := supervisorNet(t)
 			n.look(pc, "c", func(a *wire.Account) { a.Limits = week(c.first) })
 			n.look(pc, "d", func(a *wire.Account) { a.Limits = week(c.second) })
 			if on := n.together(pc, 6); on["c"] != c.want || on["d"] != 6-c.want {
@@ -144,17 +144,17 @@ func TestSessionsThatStartTogetherAreDivided(t *testing.T) {
 
 // The two that a person picks from, and a third that may not work there.
 func TestTogetherNobodyGetsWhatMayNot(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	n.rule(pc, "/w/a", "d", wire.Rule{Use: wire.No})
 	if on := n.together(pc, 6); on["c"] != 6 {
 		t.Errorf("%v", on)
 	}
 }
 
-// A person, sessions that lead and reports all choose at the same time. None of
+// A person, supervisors and reports all choose at the same time. None of
 // them waits for another for ever.
 func TestChoosingAtTheSameTimeEnds(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	bosses := []string{}
 	for _, role := range []string{wire.Coordinator, wire.Manager, wire.Coordinator} {
 		bosses = append(bosses, n.begin(pc, "/w/a", "auto:claude", "big", role))
@@ -166,16 +166,16 @@ func TestChoosingAtTheSameTimeEnds(t *testing.T) {
 		for _, boss := range bosses {
 			wait.Go(func() {
 				for range 8 {
-					n.srv.led(n.session(boss), n.srv.linkOf(pc), wire.Lead{Do: "start", Text: "x"})
+					n.srv.supervised(n.session(boss), n.srv.linkOf(pc), wire.SupervisorAsk{Do: "start", Text: "x"})
 					for _, x := range n.srv.store.List() {
 						if x.Parent != boss {
 							continue
 						}
 						n.srv.store.Append(x.ID, wire.Event{Kind: wire.Done})
 						n.srv.report(x.ID)
-						n.srv.led(n.session(boss), n.srv.linkOf(pc), wire.Lead{Do: "send", To: x.ID, Text: "x"})
+						n.srv.supervised(n.session(boss), n.srv.linkOf(pc), wire.SupervisorAsk{Do: "send", To: x.ID, Text: "x"})
 					}
-					n.srv.led(n.session(boss), n.srv.linkOf(pc), wire.Lead{Do: "look"})
+					n.srv.supervised(n.session(boss), n.srv.linkOf(pc), wire.SupervisorAsk{Do: "look"})
 				}
 			})
 			wait.Go(func() {
@@ -200,7 +200,7 @@ func TestChoosingAtTheSameTimeEnds(t *testing.T) {
 // During an update of the app nothing goes to an agent, but the account is chosen
 // when the message comes, and what waits counts as work.
 func TestWhatWaitsForAnUpdateIsDividedToo(t *testing.T) {
-	n, pc := leadNet(t)
+	n, pc := supervisorNet(t)
 	boss := n.begin(pc, "/w/a", "auto:claude", "big", wire.Coordinator)
 	first := n.begin(pc, "/w/a", "auto:claude", "big", "")
 	n.srv.updates.now = update{ID: "u", Computer: pc, Phase: wire.UpdateHolding}
@@ -210,7 +210,7 @@ func TestWhatWaitsForAnUpdateIsDividedToo(t *testing.T) {
 	}
 	on := map[string]int{}
 	for range 4 {
-		got, why := n.ask(wire.Lead{Session: boss, Do: "start", Text: "x"})
+		got, why := n.ask(wire.SupervisorAsk{Session: boss, Do: "start", Text: "x"})
 		if why != "" {
 			t.Fatal(why)
 		}

@@ -36,7 +36,7 @@ func TestTheStatusKeepsPrivateSessionsPrivate(t *testing.T) {
 		{ID: "a", Session: open, Kind: wire.StepRuns, Tool: "Bash", Text: "make test", Since: 1},
 		{ID: "b", Session: own, Kind: wire.StepBackground, Tool: "SECRET tool", Text: "SECRET command", Since: 2, Sign: 3, Asked: own, Said: wire.LookWorks, Why: "SECRET reason", Person: true},
 		{ID: "c", Session: own, Kind: wire.StepQuestion, Tool: "SECRET tool", Text: "SECRET question", Since: 4},
-		{ID: "d", Session: open, Kind: wire.StepHelper, Text: "look", Since: 5, Asked: own, Said: wire.LookStuck, Why: "SECRET words of its lead"},
+		{ID: "d", Session: open, Kind: wire.StepHelper, Text: "look", Since: 5, Asked: own, Said: wire.LookStuck, Why: "SECRET words of its supervisor"},
 		{ID: "e", Session: open, Kind: wire.StepHelper, Text: "read", Since: 6, Asked: open, Said: wire.LookWorks, Why: "halfway"},
 		{ID: "f", Session: "gone", Kind: wire.StepRuns, Text: "SECRET of who knows"},
 	}

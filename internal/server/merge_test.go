@@ -50,12 +50,12 @@ func TestAManagerMergesOnlyOfItsOwnSessions(t *testing.T) {
 	begin(alone, "", "/w", "c", 10)
 	begin(alone, "", "/other", "c", 11)
 
-	ask := func(id, do, repo string, number int) (wire.Led, error) {
+	ask := func(id, do, repo string, number int) (wire.SupervisorAnswer, error) {
 		me, err := s.store.Session(id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s.led(me, l, wire.Lead{Session: id, Do: do, Repo: repo, Number: number})
+		return s.supervised(me, l, wire.SupervisorAsk{Session: id, Do: do, Repo: repo, Number: number})
 	}
 	for _, x := range []struct {
 		what, id string
@@ -123,7 +123,7 @@ func TestNoMergeWhileASessionWorksOnIt(t *testing.T) {
 	merges := func(when string, goes bool) {
 		t.Helper()
 		for id, do := range map[string]string{m.man: "merge", m.boss: "pr"} {
-			_, why := m.ask(wire.Lead{Session: id, Do: do, Repo: "a/b", Number: 1})
+			_, why := m.ask(wire.SupervisorAsk{Session: id, Do: do, Repo: "a/b", Number: 1})
 			if (why == "") != goes || !goes && !strings.Contains(why, "still at work on that pull request") {
 				t.Errorf("%s, %s: %q", when, do, why)
 			}
@@ -184,7 +184,7 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = s.led(me, l, wire.Lead{Session: man, Do: "merge", Repo: "Me/Shop", Number: 3, Commit: commit})
+		_, err = s.supervised(me, l, wire.SupervisorAsk{Session: man, Do: "merge", Repo: "Me/Shop", Number: 3, Commit: commit})
 		if (err == nil) != goes || !goes && !strings.Contains(err.Error(), "still at work on that pull request") {
 			t.Errorf("%s: %v", when, err)
 		}
@@ -314,7 +314,7 @@ func TestARefusedMergeSaysWhichSessionIsInTheWay(t *testing.T) {
 			t.Fatal(err)
 		}
 		in := begin(x.in, x.evs...)
-		_, err := s.led(x.me, l, wire.Lead{Session: x.me.ID, Do: "pr", Repo: "me/shop", Number: 3})
+		_, err := s.supervised(x.me, l, wire.SupervisorAsk{Session: x.me.ID, Do: "pr", Repo: "me/shop", Number: 3})
 		if err == nil {
 			t.Fatalf("%s: it goes on", x.what)
 		}

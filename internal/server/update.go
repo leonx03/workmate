@@ -567,7 +567,7 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if q.Ask != "" {
-		s.leadFor(w, q, c)
+		s.supervisorFor(w, q, c)
 		return
 	}
 	if x := s.updates.get(); q.Now && x.active() && x.ID == q.ID && x.Computer == c.id && x.Run == q.Run {
@@ -615,19 +615,19 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 	reply(w, map[string]any{"far": far})
 }
 
-// leadFor answers who leads a session that cannot tell of its long work, with all
-// that the app needs to ask that one. Without a lead that may know, it is for a
+// supervisorFor answers who leads a session that cannot tell of its long work, with all
+// that the app needs to ask that one. Without a supervisor that may know, it is for a
 // person.
-func (s *Server) leadFor(w http.ResponseWriter, q wire.Paused, c caller) {
+func (s *Server) supervisorFor(w http.ResponseWriter, q wire.Paused, c caller) {
 	if x := s.updates.get(); !x.active() || x.ID != q.ID || x.Computer != c.id || x.Run != q.Run {
 		http.Error(w, "this update does not go on any more", http.StatusGone)
 		return
 	}
 	var out struct {
-		Lead *wire.Command `json:"lead"`
+		Supervisor *wire.Command `json:"lead"`
 	}
-	if lead, err := s.asksLead(q.Ask, s.linkOf(c.id)); err == nil {
-		out.Lead = &lead
+	if supervisor, err := s.asksSupervisor(q.Ask, s.linkOf(c.id)); err == nil {
+		out.Supervisor = &supervisor
 	}
 	reply(w, out)
 }
