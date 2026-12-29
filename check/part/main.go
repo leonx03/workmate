@@ -72,6 +72,8 @@ func run(args []string) error {
 		names = append(names, regexp.QuoteMeta(t.name))
 	}
 	slices.Sort(names)
+	// Without -count=1, Go looks up every file that a test touched, to see if it may keep
+	// the result. Those are millions, and on Windows that takes longer than the tests.
 	c := exec.Command("go", "test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
 	c.Stderr = os.Stderr
 	pipe, err := c.StdoutPipe()
