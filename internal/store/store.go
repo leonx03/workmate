@@ -256,7 +256,7 @@ func decode(line []byte) wire.Event {
 
 // givesWork reports whether a message is work from the supervisor of this session. One
 // that Workmate writes by itself never is: a report, checks that failed, a merge that
-// ended. Only the one that started a manager leads it.
+// ended. Only the one that started a lead leads it.
 func (s *session) givesWork(ev wire.Event) bool {
 	return ev.From != "" && ev.By != wire.Self && !ev.ByWorkmate() && (s.sum.Role == "" || ev.From == s.sum.Parent)
 }

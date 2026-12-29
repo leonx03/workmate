@@ -504,7 +504,9 @@ const prSays = p => [`#${p.number} ${PRS[p.state]}`, {running: 'checks running',
 const prRow = p => el('span', {class: 'pr ' + p.state}, prSays(p));
 const prLink = p => el('a', {class: 'pr ' + p.state, href: `https://github.com/${p.repo}/pull/${p.number}`, target: '_blank', rel: 'noopener noreferrer', title: `${p.repo} #${p.number}: ${p.title}`,
   onclick: e => { if (APP) { e.preventDefault(); attempt(() => call('POST', '/app/pr', {repo: p.repo, number: p.number})) } }}, el('span', {}, prSays(p)), el('b', {}, p.title));
-const ROLES = {coordinator: 'coordinator', manager: 'manager'};
+// A lead was called manager before, and that word stays in what is stored and sent: an older
+// server or app refuses another one. ROLES has the word to show, also for who did something.
+const LEAD = 'manager', ROLES = {coordinator: 'coordinator', [LEAD]: 'lead'};
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
   return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
@@ -997,7 +999,7 @@ let fitted = fits();
 addEventListener('resize', () => { const again = held.length; held = []; if (again || fitted !== fits()) { fitted = fits(); draw() } });
 
 // ---- Threads ----
-// The sessions that a coordinator or manager started are its threads. They
+// The sessions that a coordinator or lead started are its threads. They
 // stand beside the conversation, and on a phone on a page of their own.
 // threadsOf has those in sight, and startedBy the archived ones too.
 const startedBy = s => state.sessions.filter(x => x.parent === s.id), threadsOf = s => startedBy(s).filter(inSight);
@@ -1010,14 +1012,14 @@ const bossOf = s => { for (let n = 0; s && n < 20; n++) if ((s = above(s))?.role
 const secret = s => { const boss = s?.own && bossOf(s); return !!boss && !boss.own };
 const called = s => secret(s) ? PRIVATE : s.title;
 // supervisorIn is the session that a thread stands with in the list, as long as that is there.
-// A manager can be a thread too, with threads of its own.
+// A lead can be a thread too, with threads of its own.
 const supervisorIn = s => { const supervisor = above(s); return supervisor && group(supervisor) !== 'archived' ? supervisor : null };
 const topOf = s => { for (let up; up = supervisorIn(s);) s = up; return s };
-// supervisorRow is the row of a session, and of a supervisor also how those are.
+// supervisorRow is the row of a session, and of a supervisor also how its threads are.
 function supervisorRow(s, says, ...after) {
   if (s.coming) return el('button', {class: computer(s.computer).online ? 'row' : 'row gone', 'data-k': 'g/' + s.id, 'aria-current': String(view === 'g/' + s.id), onclick: () => go('g/' + s.id)}, el('b', {}, s.title), s.coming.problem ? el('span', {class: 'st mine'}, 'waiting for you') : status(s), el('small', {}, s.coming.title));
   const {all, you: n, busy} = ROLES[s.role] ? tally(s) : {};
-  const d = sessionRow(s, ...says, ROLES[s.role] && s.role, all && many(all, 'thread') + (busy ? `, ${busy} at work` : ''), ...after);
+  const d = sessionRow(s, ...says, ROLES[s.role], all && many(all, 'thread') + (busy ? `, ${busy} at work` : ''), ...after);
   if (n) d.querySelector('small').after(el('small', {class: 'hott'}, `! ${many(n, 'thread')} waiting for you`));
   return d;
 }
@@ -1109,7 +1111,7 @@ function how(supervisor, first, who) {
   // Of a private session nothing of a pull request shows, only that it waits.
   const by = new Map; for (const s of all.filter(s => !secret(s)).sort((a, b) => a.updated - b.updated)) for (const p of prs(s)) { const k = p.repo + '#' + p.number; if (!ENDED(by.get(k))) by.set(k, p) }
   const list = [...by.values()], open = list.filter(p => !ENDED(p)), ended = list.length && !open.length, turn = atWork(supervisor) ? 'go' : 'you', find = f => open.find(f);
-  // A thread that stopped is for its manager, as long as that one goes on.
+  // A thread that stopped is for its lead, as long as that one goes on.
   const stopped = s => s.state === 'failed' && !limitGoes(s) && !(s.at <= at), stuck = who.some(w => stopped(w.s) || !on(w) && w.under.some(stopped));
   // What GitHub says of the pull requests, or the word that it waits for a review.
   const [p, ...says] = [
@@ -1161,7 +1163,7 @@ function prLine(p, word) {
   return withStop(p, el('div', {class: 'runs', 'data-k': `pr/${p.repo}/${p.number}`, title: `${p.repo} #${p.number}` + (p.title && ': ' + p.title)}, ...runs.length ? [el('span', {}, '#' + p.number), ...runs.slice(0, 5).map(c => sign(RUN[c.state] || '', honest(`${c.name} ${c.state}`).map(x => x.textContent ?? x).join(''))), more ? el('span', {}, '+' + more) : '', el('span', waits && waits !== word ? {class: 'whole'} : {}, ...waits && waits !== word ? [waits] : it ? honest(it.name) : [])] : [prRow(p)]));
 }
 function pieceRow(p, supervisor) {
-  const to = p.who[0].s, list = p.who.find(w => w.s.role === 'manager' && w.s.tasks?.length && !secret(w.s))?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
+  const to = p.who[0].s, list = p.who.find(w => w.s.role === LEAD && w.s.tasks?.length && !secret(w.s))?.s.tasks, WAY = {done: 'done', now: 'now', unknown: 'not known', none: 'none'}, BOX = {unknown: ' ?', none: ' none'}, by = 'The coordinator said this';
   return el('div', {class: 'pc', 'data-k': 'piece/' + p.id},
     // Its key says what it opens: another session, once the first one is archived.
     el('button', {class: p.who.some(w => computer(w.s.computer).online) ? 'row' : 'row gone', 'data-k': 'open/' + to.id, title: p.title, 'aria-current': String(isIn(to.id)), onclick: () => go('s/' + to.id)}, el('b', {}, p.title), el('span', {class: 'st ' + (MARK[p.word] || '')}, p.word), list ? el('small', {}, `Tasks ${list.filter(t => t.state === 'done').length}/${list.length}`) : ''),
@@ -1184,7 +1186,7 @@ function jobRow(s, supervisor, piece) {
   // Of a piece the pull requests stand with the piece, so who made them is just ready.
   const g = piece && s.state === 'idle' ? '' : group(s), waiting = s.state === 'idle' && (piece ? out(s).length : jobOf(s) === 'busy'), own = piece?.id === s.id, short = piece && s.state === 'idle' && !waiting && !n;
   const old = ago(s.updated), c = computer(s.computer), was = !c.online && howItWas(c), off = s.state === 'running' && !c.online;
-  const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] ? s.role : 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(supervisor.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
+  const about = cls => el('small', {class: cls}, el('i', {class: 'chat', 'aria-hidden': 'true'}), el('span', {}, [ROLES[s.role] || 'session', mine.length && many(mine.length, 'thread') + (busy ? `, ${busy} at work` : ''), ...hid ? [] : [list.length && `tasks ${list.filter(t => t.state === 'done').length}/${list.length}`, subs && many(subs, 'subagent'), modelName(s), plain(s.folder) !== plain(supervisor.folder) && base(s.folder)]].filter(Boolean).join(' · '), hid ? '' : fullness(s)));
   return el('button', {class: c.online ? 'row job' : 'row job gone', 'data-k': s.id, title: called(s), 'aria-current': String(isIn(s.id)), onclick: () => go('s/' + s.id)},
     reportsWait(s) ? sign('mine', 'reports wait') : s.state !== 'idle' ? s.parked && s.state !== 'asking' ? sign('off', 'paused for an update') : off ? sign('off', awayWord(computer(s.computer))) : s.limit ? sign(limitAsks(s) ? 'mine' : 'off', limitWord(s, hid)) : s.queued ? sign('', 'sent') : hushed(s) ? sign('mine', 'no sign of life') : asking(s) ? sign('asking', WORD.asking) : begins(s) ? sign('off', 'waits') : sign(s.state, WORD[s.state]) : g === 'human' ? sign('mine', 'waiting for you') : g === 'ci' ? sign('off', hid ? 'waits' : 'waiting for CI') : waiting ? sign('off', 'waits') : sign('idle', 'ready'),
     own ? about('is') : el('b', {}, called(s)), live && (s.state === 'running' || asksOf(s).from) ? clock(s.state === 'running' ? now.since : asksOf(s).from) : el('time', {}, was || hid ? '' : old === 'now' ? old : old + ' ago'),
@@ -1202,7 +1204,7 @@ function subRow(s, x, word) {
 const sumOf = s => { const n = k => subsOf(s).filter(x => k.includes(x.state)).length; return [[n(['running', 'asking']), 'at work'], [n(['failed']), 'failed'], [n(['stopped']), 'stopped'], [n(['done']), 'done'], [s.now?.more, 'more']].filter(([n]) => n).map(x => x.join(' ')).join(', ') };
 const moreSubs = s => s.now?.more ? el('p', {class: 'none dim sm', 'data-k': 'more-subs'}, `and ${many(s.now.more, 'more subagent')}`) : '';
 function threadList(supervisor) {
-  if (!threadsOf(supervisor).length && !subsOf(supervisor).length) return [el('p', {class: 'none dim sm', 'data-k': 'no-threads'}, startedBy(supervisor).length ? 'No open threads. The finished ones are archived.' : `No threads yet. Say what has to be done, and the ${supervisor.role} starts a thread for it.`)];
+  if (!threadsOf(supervisor).length && !subsOf(supervisor).length) return [el('p', {class: 'none dim sm', 'data-k': 'no-threads'}, startedBy(supervisor).length ? 'No open threads. The finished ones are archived.' : `No threads yet. Say what has to be done, and the ${ROLES[supervisor.role]} starts a thread for it.`)];
   if (supervisor.role === 'coordinator') return pieceList(supervisor);
   // What is at work stays in its place, however many steps come in.
   const mine = threadsOf(supervisor).sort((a, b) => jobOf(a) === 'busy' && jobOf(b) === 'busy' ? (b.now?.since || 0) - (a.now?.since || 0) : b.updated - a.updated), subs = subsOf(supervisor);
@@ -1240,7 +1242,7 @@ function drawThreads(supervisor) {
   swap(spine, wide ? [] : [el('span', {'aria-hidden': 'true', 'data-k': 'x'}, '«'), n ? el('span', {class: 'st asking', 'data-k': 'n'}, String(n)) : '', el('b', {'data-k': 't'}, all ? `Threads ${all}` : 'Threads'), working(supervisor) ? el('span', {class: 'st running', 'data-k': 'b', title: 'In progress'}) : '']);
   const mark = (e, key) => { e.dataset.k = key; return e };
   swap(box.querySelector('.head'), phone ? [mark(back(), 'back'), el('h2', {'data-k': 'title'}, supervisor.title), mark(status(supervisor), 'state')] :
-    [el('button', {class: 'row sup', 'data-k': 'sup/' + supervisor.id, 'aria-current': String(view === 's/' + supervisor.id), onclick: () => go('s/' + supervisor.id)}, el('b', {}, supervisor.title), inSight(supervisor) ? status(supervisor) : '', el('small', {}, 'the ' + supervisor.role)),
+    [el('button', {class: 'row sup', 'data-k': 'sup/' + supervisor.id, 'aria-current': String(view === 's/' + supervisor.id), onclick: () => go('s/' + supervisor.id)}, el('b', {}, supervisor.title), inSight(supervisor) ? status(supervisor) : '', el('small', {}, 'the ' + ROLES[supervisor.role])),
       el('button', {class: 'i fold', 'data-k': 'fold', 'aria-controls': 'threads', 'aria-expanded': 'true', 'aria-label': 'Fold the threads', title: 'Fold the threads', onclick: () => turn('c')}, '»')]);
   swap($('tabs'), [supervisorTabs(supervisor)]);
   tick(); mend($('crew'), threadList(supervisor));
@@ -1252,7 +1254,7 @@ function supervisorTabs(s) {
   const supervisor = supervisorOf(s);
   if (!supervisor || !PHONE.matches) return '';
   const n = tally(supervisor).you, busy = working(supervisor), tab = (key, on, to, ...kids) => el('button', {'data-k': key, 'aria-current': String(on), onclick: () => go(to)}, ...kids);
-  return el('nav', {class: 'tabs', 'data-k': 'tabs/' + supervisor.id, 'aria-label': 'Conversation and who works'}, tab('tab', view === 's/' + supervisor.id, 's/' + supervisor.id, supervisor.role[0].toUpperCase() + supervisor.role.slice(1)),
+  return el('nav', {class: 'tabs', 'data-k': 'tabs/' + supervisor.id, 'aria-label': 'Conversation and who works'}, tab('tab', view === 's/' + supervisor.id, 's/' + supervisor.id, ROLES[supervisor.role][0].toUpperCase() + ROLES[supervisor.role].slice(1)),
     tab('tabt', view.startsWith('t/'), 't/' + supervisor.id, busy ? `Who works ${busy}` : 'Who works', n ? el('span', {class: 'st asking', 'aria-label': n + ' waiting for human'}, String(n)) : ''),
     supervisor === coordinatorOf(supervisor.computer, supervisor.folder) ? tab('tabf', false, inFolder(supervisor.computer, supervisor.folder), 'Folder') : '');
 }
@@ -1620,7 +1622,7 @@ function question(d, sid, e, out) {
     const now = JSON.stringify([there, elsewhere, me.mayApprove, !!app, held, minutes, desk && deskAt(sid), who]); if (now === drawn) return;
     // An older app gives a few words instead of a sentence.
     const because = w => /^[a-z]/.test(w) ? 'Why it asks: ' + w : /[.…]$/.test(w) ? w : w + '.';
-    drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(sid)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a manager /.test(e.text) ? 'May I start a manager?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', out ? '' : line, el('pre', {class: e.tool === 'Leave' ? 'first' : '', ...(out && {tabindex: '0'})}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
+    drawn = now; d.replaceChildren(el('b', {}, far ? ({Read: 'May I read this on ', Run: 'May I run this on ', Start: 'May I start this on ', Leave: 'May this session leave the sandbox and work on '}[e.tool] || 'May I do this on ') + far + '?' : desk ? `May I work in ${e.text} on ${deskAt(sid)}?` : e.tool === 'Leave' ? 'May this session leave the sandbox?' : e.tool === 'Setup' ? 'May I change the setup?' : e.tool === 'Notes' ? 'May I keep this for later sessions?' : e.tool === 'Push' ? 'May I push this branch?' : e.tool === 'Merge' ? 'May I merge this pull request?' : e.tool === 'Sessions' ? /^Start a (lead|manager) /.test(e.text) ? 'May I start a lead?' : 'May I give this work to another session?' : e.tool === 'Files' ? 'May I put these changes in the folder?' : e.tool === 'Start' ? 'May this model work here?' : other ? `May I use “${plainly(e.tool.replace(/^mcp__.+?__/, ''))}” of ${name}?` : `May I use ${e.tool}?`), other ? el('div', {class: 'sm'}, e.tool) : '', e.parent && !ses.of ? el('p', {class: 'because'}, ...honest(who ? `The subagent “${brief(who)}” asks this.` : 'A subagent asks this.')) : '', e.why ? el('p', {class: 'because'}, ...honest(because(e.why))) : '', out ? '' : line, el('pre', {class: e.tool === 'Leave' ? 'first' : '', ...(out && {tabindex: '0'})}, ...honest(e.detail || '')), // its first lines are the warning, so they stay in view
       desk ? el('p', {}, 'After a yes it looks, clicks and types there without more questions, until this turn ends or the time is over. You can watch it live and stop it at any time. The model sees the whole screen.') : '',
       held && !elsewhere ? el('div', {}, el('p', {}, 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Approve it on your phone.')), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: give(false)}, 'Refuse'))) :
       only ? el('p', {}, 'This gives more rights, so it can only be approved in the Workmate window on ' + (out ? there : 'that computer') + '.') : '',
@@ -1765,7 +1767,7 @@ function waitCard(e) {
     if (w.now !== now) {
       const held = ops.contains(document.activeElement) && document.activeElement.dataset.k;
       w.now = now;
-      says.replaceChildren(...text ? [el('b', {}, limitOf(at || w.x, c)), el('p', {}, text)] : [limitOf(w.x, c) + '.' + (over?.kind === 'halt' ? ` Stopped waiting · ${over.by}` : '')]);
+      says.replaceChildren(...text ? [el('b', {}, limitOf(at || w.x, c)), el('p', {}, text)] : [limitOf(w.x, c) + '.' + (over?.kind === 'halt' ? ` Stopped waiting · ${ROLES[over.by] || over.by}` : '')]);
       ops.replaceChildren(...cut && c.online ? [key('go', 'Go on', 'go-on')] : at ? [c.online && key('go', 'Go on now', 'go-on'), ...others.map(a => key('with/' + a.id, `Go on with “${a.name}”`, 'go-on', {account: a.id})), key('stop', 'Stop waiting', 'stop')].filter(Boolean) : []);
       ops.hidden = !ops.children.length;
       if (held) [...ops.children].find(b => b.dataset.k === held)?.focus();
@@ -1814,7 +1816,7 @@ function undoneCard(u) {
 }
 // undoneSays never says that a message was not sent if an agent can have seen it.
 function undoneSays(u, {text, ms}) {
-  const who = !u.by ? '' : /^(coordinator|manager)$/.test(u.by) && rowOf(ses.id)?.parent ? 'the ' + u.by : 'you';
+  const who = !u.by ? '' : ROLES[u.by] && rowOf(ses.id)?.parent ? 'the ' + ROLES[u.by] : 'you';
   if (!u.sent) return 'Not sent. ' + (who ? `${who[0].toUpperCase() + who.slice(1)} stopped it before the agent got it.` : sentence(text));
   const why = who || !text || text === BROKE || inRed(u.end) ? '' : ': ' + text.replace(/[.]$/, '');
   return `Stopped${who ? ' by ' + who : ''}` + (u.did ? `${who && ms ? ' after ' + took(ms) : who ? '' : ' halfway'}${why}. Part of the work can be done.` : ` before there was an answer${why}.`);
@@ -2554,7 +2556,7 @@ function bareNote(s) {
     : bareStop(c) || !c.apart.accounts.includes(s.account) && {title: 'Its account may not do this any more.', text: 'Choose another model below, or allow the account again in Settings' + (APP && c.id === me.id ? '.' : `, in Workmate on ${nameOf(c)}.`)});
   return stop ? el('div', {class: 'awaynote', role: 'note', 'data-k': 'bare/' + s.id}, stop.title ? el('b', {}, stop.title.replace(/\.?$/, '. ')) : '', stop.text, stop.open ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'bare-open', onclick: stop.open}, 'Open Settings')) : '') : '';
 }
-// tasks shows the list that a manager keeps.
+// tasks shows the list that a lead keeps.
 const TASK = {todo: '·', busy: '▸', done: '✓', stuck: '!'};
 function tasks(s) {
   const list = s.tasks || [];
@@ -2950,7 +2952,7 @@ const PLACES = [['direct', 'Directly on the computer'], ['sandbox', 'In the sand
 function startOf(name) {
   const all = state.starts || {};
   for (let at = name; ;) {
-    if (Object.hasOwn(all, at)) return {from: at, ...all[at], role: all[at].role === 'manager' ? 'manager' : ''}; // a coordinator starts from the list
+    if (Object.hasOwn(all, at)) return {from: at, ...all[at], role: all[at].role === LEAD ? LEAD : ''}; // a coordinator starts from the list
     const i = at.lastIndexOf('/');
     if (i < 0) return {};
     at = at.slice(0, i);
@@ -3260,7 +3262,7 @@ function openNew() {
     if (!can) making.hidden = true;
     fromWhere.hidden = !can || !making.hidden || !!git.get(); offer.textContent = git.offer(); offer.hidden = !offer.textContent;
   };
-  const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager'));
+  const role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: LEAD}, 'Lead'));
   const roleHint = el('div', {class: 'dim sm'});
   const showRole = () => roleHint.replaceChildren(role.value ? 'Works on one goal with a list of tasks, and gives each task to a session of its own, one at a time. That keeps its own conversation short.' : '');
   role.onchange = () => { fresh.role = role.value; hold(); showRole() };
@@ -3432,7 +3434,7 @@ function openWay() {
   const git = hubBox(() => [c, place()?.f], to => { fresh = {...fresh, f: to, get: {mode: 'list'}}; hold(); inPlace(openWay) }, () => ruled == null ? 0 : (unasked(), ruled !== area()) ? moved() : show(),
     {way: w, there: (repo, b) => press('there', b, '', repo), cancel: () => { fresh = {...fresh, other: false, get: undefined, f: around, toIn: around}; hold(); inPlace(openWay) }});
   const first = (kind, model) => seatFor(c, area(), spot.place, kind, model), begin = {account: w.account, model: w.model, effort: w.effort};
-  const rules = dim(), known = el('div', {}), role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: 'manager'}, 'Manager')); role.value = fresh.role ?? w.role ?? '';
+  const rules = dim(), known = el('div', {}), role = el('select', {'aria-label': 'Kind of session'}, el('option', {value: ''}, 'Ordinary'), el('option', {value: LEAD}, 'Lead')); role.value = fresh.role ?? w.role ?? '';
   role.onchange = () => { fresh.role = role.value; hold() };
   const showRules = () => { const f = rightsOf(c, area()); rules.replaceChildren(f ? `The rules of ${base(f.path)} count here. May work here: ${accounts(allowedIn(c, area())).map(a => a.name).join(', ') || 'nobody yet'}.` : '') };
   const buttons = [], show = () => {
@@ -4293,7 +4295,7 @@ function openFolder() {
     ...seatChoice(),
     choice('Where it works', now.place, [['', 'As usual: directly on the computer'], ...PLACES.filter(([v]) => f[v] || v === now.place)], place => ({place})),
     closed ? el('p', {class: now.place ? 'bad sm' : 'dim sm'}, 'That is not allowed here now, so a new session asks you where it works.') : '',
-    choice('Kind of session', now.role, [['', 'Ordinary'], ['manager', 'Manager']], role => ({role})),
+    choice('Kind of session', now.role, [['', 'Ordinary'], [LEAD, 'Lead']], role => ({role})),
     own && mayWrite() ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => save(null)}, up != null ? `Follow ${up} again` : 'Back to usual')) : '',
     mayWrite() ? '' : el('p', {class: 'dim sm'}, 'You can change this on a phone, or in the Workmate window of a computer.'));
   for (const x of all) {
@@ -4980,7 +4982,7 @@ function soundCard() {
     ...now.on ? [
       it('Which sounds', el('div', {class: 'dim sm'}, 'One for a question, another for stuck.'), el('div', {class: 'ops'}, pick('Which sounds', 'set', Object.entries(SOUNDS).map(([k, [name]]) => [k, name])), pick('How loud', 'loud', [['quiet', 'Quiet'], ['normal', 'Normal'], ['loud', 'Loud']]))),
       it('Listen', null, el('div', {class: 'ops'}, hear('ask', 'A question'), hear('stuck', 'Stuck'))),
-      it('Also when a session is ready', el('div', {class: 'dim sm'}, 'A softer sound when it is your turn. Not for a session that works for a coordinator or manager.'), flip('Also when a session is ready', 'ready', 'ready')),
+      it('Also when a session is ready', el('div', {class: 'dim sm'}, 'A softer sound when it is your turn. Not for a session that works for a coordinator or lead.'), flip('Also when a session is ready', 'ready', 'ready')),
     ] : []];
 }
 const soundOn = () => { if (sound().on && !allowed()) allow() };

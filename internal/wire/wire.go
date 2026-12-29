@@ -28,7 +28,7 @@ const (
 	PRs     = "prs"     // the pull requests of the session, all of them each time
 	Archive = "archive" // a person put the session away, or took it back; OK says which
 	Shared  = "shared"  // the session shared the file Text in Folder; ID is that of the file
-	Tasks   = "tasks"   // the task list of a manager, all of it each time
+	Tasks   = "tasks"   // the task list of a lead, all of it each time
 	Stands  = "stands"  // how far a piece of work is, as its coordinator says: Work, all of it each time
 	Lost    = "lost"    // a line on disk that could not be read
 	Turned  = "turn"    // Turn says what the turn that ends now took; Done or Stopped follows
@@ -295,7 +295,7 @@ type Session struct {
 	Archived   bool     `json:"archived,omitempty"`
 	Updated    int64    `json:"updated"`
 	Last       int64    `json:"last"`             // Seq of the last event
-	Role       string   `json:"role,omitempty"`   // Coordinator or Manager, from the start; only a person starts a Coordinator
+	Role       string   `json:"role,omitempty"`   // Coordinator or Lead, from the start; only a person starts a Coordinator
 	Parent     string   `json:"parent,omitempty"` // the session that started this one
 	Tasks      []Task   `json:"tasks,omitempty"`
 	Work       *Work    `json:"work,omitempty"`     // of a session with which a piece of work began; never changed, only replaced
@@ -317,8 +317,8 @@ type Session struct {
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
 
-	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Manager
-	Aside  bool   `json:"-"` // the last message in this Manager came from a person, and is no part of that work
+	Asker  string `json:"-"` // the session that hears how this work ends: the last message came from it, or it started this Lead
+	Aside  bool   `json:"-"` // the last message in this Lead came from a person, and is no part of that work
 	Wrote  bool   `json:"-"` // a person wrote in it, and the supervisor gave it no work since
 	Alone  int    `json:"-"` // messages in a row that did not come from a person
 	Halter string `json:"-"` // who stopped it since the last message
@@ -396,12 +396,24 @@ const (
 
 // Roles of a session that leads others, a supervisor. It can start and follow sessions
 // in its own folder and the folders in it.
+//
+// A Lead was called manager before. That word stays in what is kept and in what goes
+// between app, server and page: an older one of those refuses a role that it does not
+// know. Nobody sees it; RoleName gives the word to show.
 const (
 	Coordinator = "coordinator" // for all work in a folder
-	Manager     = "manager"     // for one goal, step by step, with a list of tasks
+	Lead        = "manager"     // for one goal, step by step, with a list of tasks
 )
 
-// Task is one step to the goal of a manager.
+// RoleName is the word for a role that people and agents read.
+func RoleName(role string) string {
+	if role == Lead {
+		return "lead"
+	}
+	return role
+}
+
+// Task is one step to the goal of a lead.
 type Task struct {
 	Text  string `json:"text"`
 	Done  string `json:"done,omitempty"` // how to see that it is finished
@@ -445,7 +457,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Manager), send, stop, archive, pr, merge (pr, for a Manager), tasks, step, back, state or decide
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state or decide
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -491,11 +503,11 @@ type SupervisorAnswer struct {
 	Leaves bool `json:"leaves,omitempty"`
 	Tells  bool `json:"tells,omitempty"`
 
-	// Leads says that Ask is about a Manager. That alone asks nothing where agents
+	// StartsLead says that Ask is about a Lead. That alone asks nothing where agents
 	// go on by themselves.
-	Leads bool `json:"leads,omitempty"`
+	StartsLead bool `json:"leads,omitempty"`
 
-	// Over is the Coordinator that started the Manager that wants to merge. The app
+	// Over is the Coordinator that started the Lead that wants to merge. The app
 	// goes by the rights of both.
 	Over string `json:"over,omitempty"`
 }
@@ -753,7 +765,7 @@ type Room struct {
 // something else. What is empty goes as usual. It gives no rights.
 type Start struct {
 	Place   string `json:"place,omitempty"`   // Sandbox or Direct
-	Role    string `json:"role,omitempty"`    // Coordinator or Manager
+	Role    string `json:"role,omitempty"`    // Coordinator or Lead
 	Kind    string `json:"kind,omitempty"`    // of the account that has the model
 	Account string `json:"account,omitempty"` // only of an own model: its server, by name
 	Model   string `json:"model,omitempty"`

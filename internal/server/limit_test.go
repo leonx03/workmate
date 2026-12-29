@@ -1138,7 +1138,7 @@ func newSupervised(t *testing.T, role string) (p *tide, boss, kid string) {
 
 // A wait is no end of the work.
 func TestALimitIsNoEnd(t *testing.T) {
-	for _, role := range []string{wire.Coordinator, wire.Manager} {
+	for _, role := range []string{wire.Coordinator, wire.Lead} {
 		t.Run(role, func(t *testing.T) {
 			p, boss, kid := newSupervised(t, role)
 			p.happen(kid, wire.Event{Kind: wire.Text, Text: hitLimit})
@@ -1159,7 +1159,7 @@ func TestALimitIsNoEnd(t *testing.T) {
 			if strings.Contains(ends[0], hitLimit) || strings.Contains(ends[0], "It stopped") || !strings.Contains(ends[0], "said after it") {
 				t.Errorf("it heard: %s", ends[0])
 			}
-			if role == wire.Manager && !strings.Contains(ends[0], "said before it") {
+			if role == wire.Lead && !strings.Contains(ends[0], "said before it") {
 				t.Errorf("without what came before: %s", ends[0])
 			}
 
@@ -1207,11 +1207,11 @@ func (p *tide) row(id string) wire.Session {
 	return wire.Session{}
 }
 
-func TestALimitUnderAManager(t *testing.T) {
+func TestALimitUnderALead(t *testing.T) {
 	for _, long := range []bool{false, true} {
 		p := newTide(t)
 		boss := p.gives("", wire.Coordinator, "d")
-		man := p.gives(boss, wire.Manager, "d")
+		man := p.gives(boss, wire.Lead, "d")
 		kid := p.gives(man, "", "c")
 		p.ends(boss)
 		p.ends(man)
@@ -1224,21 +1224,21 @@ func TestALimitUnderAManager(t *testing.T) {
 		if long {
 			n = 1
 		}
-		p.hears("the manager", man, 0, n)
+		p.hears("the lead", man, 0, n)
 		p.ends(man)
-		p.hears("the coordinator, while a session under the manager goes on later", boss, 0, 0)
+		p.hears("the coordinator, while a session under the lead goes on later", boss, 0, 0)
 		p.later(51 * time.Hour)
 		p.ends(kid)
-		p.hears("the manager at the end", man, 1, n)
+		p.hears("the lead at the end", man, 1, n)
 		p.ends(man)
 		p.hears("the coordinator at the end", boss, 1, 0)
 	}
 
-	// The manager itself waits. What it has to hear comes once, and after that.
+	// The lead itself waits. What it has to hear comes once, and after that.
 	for _, long := range []bool{false, true} {
 		p := newTide(t)
 		boss := p.gives("", wire.Coordinator, "d")
-		man := p.gives(boss, wire.Manager, "c")
+		man := p.gives(boss, wire.Lead, "c")
 		kid := p.gives(man, "", "d")
 		other := p.gives(man, "", "d")
 		p.ends(boss)
@@ -1248,7 +1248,7 @@ func TestALimitUnderAManager(t *testing.T) {
 			n = 1
 		}
 		p.limit(man)
-		p.hears("the manager waits", boss, 0, n)
+		p.hears("the lead waits", boss, 0, n)
 		p.ends(kid)
 		p.news()
 		p.links()
@@ -1270,7 +1270,7 @@ func TestALimitUnderAManager(t *testing.T) {
 // What was held back about a wait is dropped once that is over.
 func TestAHeldReportOfALimit(t *testing.T) {
 	p := newTide(t)
-	boss := p.gives("", wire.Manager, "c")
+	boss := p.gives("", wire.Lead, "c")
 	kid := p.gives(boss, "", "c")
 	p.used("c", "seven_day", 100, 50*time.Hour)
 	p.limit(boss)
@@ -1338,7 +1338,7 @@ func TestHeldReportsNeedAPerson(t *testing.T) {
 			p.happen(boss, wire.Event{Kind: wire.Text, Text: "it works"}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done, At: p.at.Add(time.Second).UnixMilli()})
 		}},
 	} {
-		for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for _, role := range []string{wire.Coordinator, wire.Lead} {
 			for _, busy := range []bool{false, true} { // the supervisor
 				what := fmt.Sprintf("%s, %s, at work %v", name, role, busy)
 				p := newTide(t)
@@ -1478,10 +1478,10 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 		t.Error(why)
 	}
 
-	// Of a manager also those under it.
+	// Of a lead also those under it.
 	p = newTide(t)
 	boss = p.gives("", wire.Coordinator, "d")
-	man := p.gives(boss, wire.Manager, "d")
+	man := p.gives(boss, wire.Lead, "d")
 	kid = p.gives(man, "", "c")
 	p.ends(man)
 	p.limit(kid)
@@ -1489,7 +1489,7 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 		t.Error(why)
 	}
 	if x := p.session(kid); x.Limit != nil {
-		t.Errorf("a session of a manager that was stopped: %+v", x)
+		t.Errorf("a session of a lead that was stopped: %+v", x)
 	}
 
 	// The user puts it away, stops it or deletes it: then it has ended, and that is told.
@@ -1500,7 +1500,7 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 		"stop":         func(p *tide, kid string) { p.must("phone", "POST", "/api/sessions/"+kid+"/stop", nil) },
 		"deleted this": func(p *tide, kid string) { p.must("phone", "DELETE", "/api/sessions/"+kid, nil) },
 	} {
-		for _, role := range []string{wire.Coordinator, wire.Manager} {
+		for _, role := range []string{wire.Coordinator, wire.Lead} {
 			p, boss, kid := newSupervised(t, role)
 			other := p.gives(boss, "", "c")
 			p.limit(kid)
@@ -1529,16 +1529,16 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 		}
 	}
 
-	// Of a manager under a coordinator that one hears it, and the manager does not go on.
+	// Of a lead under a coordinator that one hears it, and the lead does not go on.
 	p = newTide(t)
 	boss = p.gives("", wire.Coordinator, "d")
-	man = p.gives(boss, wire.Manager, "d")
+	man = p.gives(boss, wire.Lead, "d")
 	kid = p.gives(man, "", "c")
 	p.ends(boss)
 	p.ends(man)
 	p.limit(kid)
 	p.must("phone", "DELETE", "/api/sessions/"+kid, nil)
-	p.hears("the manager", man, 0, 0)
+	p.hears("the lead", man, 0, 0)
 	if ends, _ := p.hears("its coordinator", boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], "The user deleted one of its sessions") {
 		t.Error(ends[0])
 	}
@@ -1549,7 +1549,7 @@ func TestWhoLeadsAndALimit(t *testing.T) {
 func TestALongWaitBeginsToNeedAPerson(t *testing.T) {
 	const barred = "no account may do this work there now"
 	long := func(p *tide) { p.used("c", "seven_day", 100, 50*time.Hour) }
-	for _, role := range []string{wire.Coordinator, wire.Manager} {
+	for _, role := range []string{wire.Coordinator, wire.Lead} {
 		p, boss, one := newSupervised(t, role)
 		two := p.gives(boss, "", "c")
 		long(p)
@@ -1612,17 +1612,17 @@ func TestALongWaitBeginsToNeedAPerson(t *testing.T) {
 		}
 	}
 
-	// Under a coordinator the manager hears it, and else the coordinator.
+	// Under a coordinator the lead hears it, and else the coordinator.
 	for _, away := range []bool{false, true} {
 		p := newTide(t)
 		boss := p.gives("", wire.Coordinator, "d")
-		man := p.gives(boss, wire.Manager, "d")
+		man := p.gives(boss, wire.Lead, "d")
 		kid := p.gives(man, "", "c")
 		p.ends(boss)
 		long(p)
 		p.limit(kid)
 		p.ends(man)
-		p.hears("the manager, at first", man, 0, 1)
+		p.hears("the lead, at first", man, 0, 1)
 		if away {
 			p.must("phone", "POST", "/api/sessions/"+man+"/archive", map[string]bool{"ok": true})
 		}
@@ -1630,13 +1630,13 @@ func TestALongWaitBeginsToNeedAPerson(t *testing.T) {
 		p.folders(p.rights("c"))
 		p.later(51 * time.Hour)
 		if away {
-			p.hears("the manager that was put away", man, 0, 1)
+			p.hears("the lead that was put away", man, 0, 1)
 			if ends, _ := p.hears("the coordinator instead", boss, 1, 0); len(ends) == 1 && !strings.Contains(ends[0], "it was put away") {
 				t.Error(ends[0])
 			}
 		} else {
-			p.hears("the manager", man, 0, 2)
-			p.hears("the coordinator, while the manager looks at it", boss, 0, 0)
+			p.hears("the lead", man, 0, 2)
+			p.hears("the coordinator, while the lead looks at it", boss, 0, 0)
 			p.ends(man)
 		}
 		p.restart()
@@ -1739,17 +1739,17 @@ func TestALimitOfACoordinator(t *testing.T) {
 	}
 }
 
-// A manager that waits for a usage limit is not at work, but goes on later, so it counts
-// for how many managers there are.
-func TestManagersAtALimitHaveABound(t *testing.T) {
+// A lead that waits for a usage limit is not at work, but goes on later, so it counts
+// for how many leads there are.
+func TestLeadsAtALimitHaveABound(t *testing.T) {
 	p, boss, _ := newSupervised(t, wire.Coordinator)
 	for i := range maxUnder {
-		if err := p.s.room(p.session(boss), "", wire.Manager); err != nil {
+		if err := p.s.room(p.session(boss), "", wire.Lead); err != nil {
 			t.Fatalf("beside %d: %v", i, err)
 		}
-		p.limit(p.gives(boss, wire.Manager, "c"))
+		p.limit(p.gives(boss, wire.Lead, "c"))
 	}
-	if err := p.s.room(p.session(boss), "", wire.Manager); err == nil || !strings.Contains(err.Error(), "10 managers that are not finished") {
+	if err := p.s.room(p.session(boss), "", wire.Lead); err == nil || !strings.Contains(err.Error(), "10 leads that are not finished") {
 		t.Errorf("one more: %v", err)
 	}
 	if err := p.s.room(p.session(boss), "", ""); err != nil {

@@ -575,7 +575,7 @@ func TestNothingIsDoneTwice(t *testing.T) {
 }
 
 // A report can move a coordinator, while the server holds the lock on reports. It comes
-// once, and the server does not stand still, also with a manager among its sessions.
+// once, and the server does not stand still, also with a lead among its sessions.
 func TestAReportThatMovesACoordinator(t *testing.T) {
 	p := newMover(t)
 	gives := func(ev wire.Event) wire.Event {
@@ -583,7 +583,7 @@ func TestAReportThatMovesACoordinator(t *testing.T) {
 		return ev
 	}
 	kid := p.session(wire.Session{Title: "paint", Account: "c", Model: "big", Parent: p.id}, "paint it")
-	boss := p.session(wire.Session{Title: "the goal", Account: "c", Model: "big", Role: wire.Manager, Parent: p.id}, "lead it")
+	boss := p.session(wire.Session{Title: "the goal", Account: "c", Model: "big", Role: wire.Lead, Parent: p.id}, "lead it")
 	p.session(wire.Session{Title: "of the goal", Account: "c", Model: "big", Parent: boss}, "work")
 	end := func(id string, evs ...wire.Event) {
 		for _, ev := range p.srv.store.Pending(id) {
@@ -825,9 +825,9 @@ func TestTheRowOfANewConversation(t *testing.T) {
 	}
 }
 
-// A manager and an ordinary session get what they got, and no row.
+// A lead and an ordinary session get what they got, and no row.
 func TestOnlyACoordinatorBeginsThisWay(t *testing.T) {
-	for _, role := range []string{wire.Manager, ""} {
+	for _, role := range []string{wire.Lead, ""} {
 		p := newMover(t)
 		p.id = p.session(wire.Session{Title: "goal", Role: role, Account: "c", Model: "big"}, "THE GOAL")
 		p.got()
