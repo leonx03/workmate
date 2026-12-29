@@ -42,7 +42,8 @@ func newKeyNet(t *testing.T, open bool) *keyNet {
 	k := &keyNet{net: n, pc: pc}
 	k.commands, k.cut = n.connect("pc", "key", hello)
 	k.boss = n.begin(pc, "/w", "c", "big", wire.Coordinator)
-	command(t, k.commands) // its first message
+	for command(t, k.commands).Type != wire.User { // its first message; the line can begin with something else
+	}
 	return k
 }
 

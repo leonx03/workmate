@@ -417,6 +417,7 @@ func (s *shop) stock(card string) *shop {
 
 func TestShippedCards(t *testing.T) {
 	files, err := os.ReadDir("cards")
+	files = slices.DeleteFunc(files, func(f os.DirEntry) bool { return f.Name() == "cards.go" }) // which only shows them
 	if err != nil || len(files) != 3 {
 		t.Fatalf("%d files, %v", len(files), err)
 	}
