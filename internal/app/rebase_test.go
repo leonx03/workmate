@@ -3,7 +3,10 @@ package app
 import (
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -11,13 +14,15 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/replace"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
 // stay lists what still names the old place after rebase, with the reason. Whoever adds a
 // field that can hold a path or a name finds it here: rebase changes it, or it stands in
-// this list. The keys of a map have [key] behind the name, and a map in a map has [in].
+// this list. The keys of a map have [key] behind the name, and a map in a map has [in]. A
+// field with kinds in it has the kind behind the name: see forms.
 var stay = map[string][]string{
 	"no path is ever in it": {
 		"Config.Home", "Config.Server", "Config.Name", "Config.Key", "Config.Mode", "Config.Apart", "Config.Made", "VPN.Name",
@@ -32,10 +37,10 @@ var stay = map[string][]string{
 		"toLand.Method", "Land.ID", "Land.Repo", "Land.Commit", "Land.Base", "Land.State", "Land.Why", "Land.With", "Land.Failed",
 		"tied.Files[in]", "Offer.ID", "Offer.Version", "Offer.Computer", "File.Sum",
 	},
-	"it is a path from the folder on, and not of the folder":                                                       {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
-	"it is a place in the sandbox, that the session keeps":                                                         {"work.Box"},
-	"a command that was approved for good can name a path, but then that is what was approved, and no other place": {"Folder.Always"},
-	"it is a hash of what was shown. If the old place was in that, the question comes again":                       {"Kept.Hash"},
+	"it is a path from the folder on, and not of the folder":                                              {"work.Seen", "work.Seen[key]", "tied.Files[in][key]"},
+	"it is a place in the sandbox, that the session keeps":                                                {"work.Box"},
+	"a command that was approved can name a path, but then that is what was approved, and no other place": {"Folder.Always", "work.Allow[run]", "Kept.Kinds[run]"},
+	"it is a hash of what was shown. If the old place was in that, the question comes again":              {"Kept.Hash"},
 	"the sign-in or the server of an account is in the folder: then it is not moved": {
 		"Account.ID", "Account.Name", "Account.Kind", "Account.Dir", "Account.URL", "Account.Key", "Account.Sees", "Account.Start", "Account.Args", "Account.Sum", "Outcome.Model", "Outcome.Way",
 	},
@@ -48,27 +53,83 @@ var stay = map[string][]string{
 // apartFrom names what else the app writes with a path in it, and why rebase has nothing to
 // do with it.
 var apartFrom = map[string]any{
-	"earlier setups stay as they were; to put one back takes the moves since then into account": Changed{},
-	"a start from GitHub that waits is in the way":                                              arrival{},
-	"what the server still has to hear goes there first":                                        wire.Posted{},
-	"it says how a replacement of the app went, and is over":                                    ready.Went{},
+	"earlier setups stay as they were; to put one back takes the moves since then into account":        Changed{},
+	"a start from GitHub that waits is in the way":                                                     arrival{},
+	"what the server still has to hear goes there first":                                               wire.Posted{},
+	"it says how a replacement of the app went. One that was cut off ends at the place where it began": replace.Written{},
+	"a step on a screen names a program, and nothing goes by it":                                       point{},
+	"a server with own models is known by its process and its account":                                 map[string]proc{},
 }
 
-// forms are the ways in which a field holds a path, if that is not just the path.
-var forms = map[string]func(path string) string{
-	"work.Allow": func(p string) string { return "c folder " + p },
-	"Kept.Kinds": func(p string) string { return "folder " + p },
+// inSettings names all that the app keeps in its settings folder, as the code writes it, with
+// what a move does with it. A new one fails the test until it stands here.
+var inSettings = map[string][]string{
+	"it is in tied, so rebase changes it":                                              {"config.json", "work.json", "files.json", "offer.json"},
+	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "servers.json"},
+	"the server keeps it, and gets the new name too":                                   {"server"},
+	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts"},
+	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
+	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
+	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
+	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "vpn.conf", "deskdive", "holderDir", "releases", "replace.lock"},
+	"it is there only while something goes on, and nothing reads it after a new start": {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
+}
+
+// writes finds those in the code: a name right behind the settings folder.
+var writes = map[string]*regexp.Regexp{
+	"../app":     regexp.MustCompile(`(?:Join|CreateTemp|MkdirTemp)\((?:a\.)?opt\.Dir, (?:"([^"]+)"|(\w+))`),
+	"../ready":   regexp.MustCompile(`Join\(dir, "([^"]+)"()`),
+	"../replace": regexp.MustCompile(`Join\((?:dir|r\.dir|o\.settings), "([^"]+)"()`),
+}
+
+func TestNoFileIsForgotten(t *testing.T) {
+	reasons, found := map[string]string{}, map[string]string{}
+	for why, list := range inSettings {
+		for _, name := range list {
+			if reasons[name] != "" {
+				t.Errorf("%s stands there twice", name)
+			}
+			reasons[name] = why
+		}
+	}
+	for dir, is := range writes {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		ok(t, err)
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			code, err := os.ReadFile(file)
+			ok(t, err)
+			for _, m := range is.FindAllStringSubmatch(string(code), -1) {
+				found[m[1]+m[2]] = file
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		if reasons[name] == "" {
+			t.Errorf("%s in %s: say in inSettings what a move of a folder does with it", name, found[name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(reasons)) {
+		if found[name] == "" {
+			t.Errorf("%s stands in inSettings, and nothing in the code names it", name)
+		}
+	}
+}
+
+// forms are the ways in which a field holds a path, if that is not just the path: what is
+// before it, by kind.
+var forms = map[string]map[string]string{
+	"work.Allow": {"folder": "c folder ", "run": "c run "},
+	"Kept.Kinds": {"folder": "folder ", "run": "run "},
 }
 
 // fill puts a text in each field that can hold one, and goes through all types itself.
 func fill(t *testing.T, v reflect.Value, name string, path string) {
-	text := path
-	if f := forms[name]; f != nil {
-		text = f(path)
-	}
 	switch v.Kind() {
 	case reflect.String:
-		v.SetString(text)
+		v.SetString(path)
 	case reflect.Bool:
 		v.SetBool(true)
 	case reflect.Int, reflect.Int64:
@@ -82,7 +143,13 @@ func fill(t *testing.T, v reflect.Value, name string, path string) {
 		fill(t, v.Elem(), name, path)
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
-			v.SetBytes([]byte(text))
+			v.SetBytes([]byte(path))
+			return
+		}
+		if f := forms[name]; f != nil {
+			for _, kind := range slices.Sorted(maps.Keys(f)) {
+				v.Set(reflect.Append(v, reflect.ValueOf(f[kind]+path)))
+			}
 			return
 		}
 		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
@@ -131,6 +198,12 @@ func named(v reflect.Value, name string, path string, out map[string]bool) {
 	switch v.Kind() {
 	case reflect.String:
 		if strings.Contains(strings.ToLower(v.String()), strings.ToLower(path)) {
+			for kind, before := range forms[name] {
+				if strings.HasPrefix(v.String(), before) {
+					name += "[" + kind + "]"
+					break
+				}
+			}
 			out[name] = true
 		}
 	case reflect.Pointer:
