@@ -142,21 +142,55 @@ func (n *Node) Listen() (net.Listener, error) { return n.ts.Listen("tcp", ":80")
 // Client reaches others on the private network by name.
 func (n *Node) Client() *http.Client { return n.ts.HTTPClient() }
 
-var errNoDevice = errors.New("this is no other device on the network")
+var (
+	errNoDevice = errors.New("this is no other device on the network")
+	errNotOnIt  = errors.New("the network is not on now")
+	errTwo      = errors.New("the network has more than one device with this name or address")
+	errMoved    = errors.New("this is another device now than the one that was chosen")
+)
 
-// Device finds another device on the network by its name there or its address. It asks the
-// network itself and no name server, so nobody else can say where that is.
-func (n *Node) Device(ctx context.Context, host string) (netip.Addr, error) {
-	st, err := n.lc.Status(ctx)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	return deviceIn(st, host)
+// Device finds another device on the network by its name there or its address, and gives the
+// ID that it keeps there whatever its name and address become. With it comes which network
+// that is, also if the device is not on it. What the network does not tell is empty.
+func (n *Node) Device(ctx context.Context, host string) (network, id string, err error) {
+	d, err := n.find(ctx, host)
+	return d.network, d.id, err
 }
 
-func deviceIn(st *ipnstate.Status, host string) (netip.Addr, error) {
+// device is another device as the network knows it now.
+type device struct {
+	network, id string
+	at          netip.Addr
+}
+
+// find asks the network itself and no name server, so nobody else can say where that is.
+func (n *Node) find(ctx context.Context, host string) (device, error) {
+	st, err := n.lc.Status(ctx)
+	if err != nil {
+		return device{}, err
+	}
+	return deviceIn(st, n.ts.ControlURL, host)
+}
+
+// networkIn names the network that this program is on. The ID of a device can be there twice
+// in the networks of two control servers, so that server counts too. One that gives its
+// networks no lasting ID is known by the name of the network.
+func networkIn(st *ipnstate.Status, control string) string {
+	t := st.CurrentTailnet
+	switch {
+	case t == nil:
+		return ""
+	case t.StableID != "":
+		return strings.TrimSpace(control + " id:" + string(t.StableID))
+	case t.Name != "":
+		return strings.TrimSpace(control + " name:" + t.Name)
+	}
+	return ""
+}
+
+func deviceIn(st *ipnstate.Status, control, host string) (device, error) {
 	if st.BackendState != "Running" {
-		return netip.Addr{}, errNoDevice
+		return device{}, errNotOnIt
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	at, _ := netip.ParseAddr(host)
@@ -164,27 +198,61 @@ func deviceIn(st *ipnstate.Status, host string) (netip.Addr, error) {
 	if st.CurrentTailnet != nil && st.CurrentTailnet.MagicDNSSuffix != "" {
 		full += "." + strings.ToLower(st.CurrentTailnet.MagicDNSSuffix)
 	}
+	found := device{network: networkIn(st, control)}
 	for _, p := range st.Peer {
 		if len(p.TailscaleIPs) == 0 {
 			continue
 		}
+		is := p.TailscaleIPs[0]
 		if at.IsValid() {
-			if slices.Contains(p.TailscaleIPs, at.Unmap()) {
-				return at.Unmap(), nil
+			if is = at.Unmap(); !slices.Contains(p.TailscaleIPs, is) {
+				continue
 			}
+		} else if name := strings.ToLower(strings.TrimSuffix(p.DNSName, ".")); name == "" || name != host && name != full {
 			continue
 		}
-		if name := strings.ToLower(strings.TrimSuffix(p.DNSName, ".")); name != "" && (name == host || name == full) {
-			return p.TailscaleIPs[0], nil
+		if found.at.IsValid() {
+			return device{network: found.network}, errTwo
 		}
+		found.id, found.at = string(p.ID), is
 	}
-	return netip.Addr{}, errNoDevice
+	if !found.at.IsValid() {
+		return found, errNoDevice
+	}
+	return found, nil
 }
 
-// Dial connects to a device on the network. What the library does not know there it would
-// reach over the usual network, so this looks whether the connection begins at the address
-// that only this program has.
-func (n *Node) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+// Dial connects to the device that Device gave, and to no other one that has its name or
+// address now.
+func (n *Node) Dial(ctx context.Context, host, network, id string, port uint16) (net.Conn, error) {
+	return dialDevice(ctx, network, id, port, func() (device, error) { return n.find(ctx, host) }, n.connect)
+}
+
+// dialDevice looks again once there is a connection: the address can have gone to another
+// device between the look and that. Nothing was sent then.
+func dialDevice(ctx context.Context, network, id string, port uint16, find func() (device, error), connect func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, error) {
+	d, err := find()
+	if err != nil {
+		return nil, err
+	}
+	if d.network != network || d.id != id {
+		return nil, errMoved
+	}
+	c, err := connect(ctx, netip.AddrPortFrom(d.at, port))
+	if err != nil {
+		return nil, err
+	}
+	if now, err := find(); err != nil || now != d {
+		c.Close()
+		return nil, errMoved
+	}
+	return c, nil
+}
+
+// connect goes over the network. What the library does not know there it would reach over the
+// usual one, so this looks whether the connection begins at the address that only this
+// program has.
+func (n *Node) connect(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 	c, err := n.ts.Dial(ctx, "tcp", to.String())
 	if err != nil {
 		return nil, err

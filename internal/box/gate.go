@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -179,7 +180,11 @@ type Way struct {
 	To   *url.URL
 	Mine bool         // a person called the other computer that To names their own; else it is this one
 	Near Near         // the network of Workmate itself, if there is one
-	May  func() error // asked again at each request, if there is one
+	May  func() error // asked again at each request, and at a connection over Near, if there is one
+
+	// Network and Device are the device on Near that the person saw, as Near.Device gave it. A
+	// name and an address can go to another one, and with http nothing else tells them apart.
+	Network, Device string
 
 	Look func(ctx context.Context, host string) ([]netip.Addr, error) // for tests: instead of the system
 
@@ -188,15 +193,20 @@ type Way struct {
 
 // Near is a network of its own, on which another computer can have such a server.
 type Near interface {
-	// Device finds another device there by its name or address. All else is an error.
-	Device(ctx context.Context, host string) (netip.Addr, error)
-	// Dial connects over that network, and never in another way.
-	Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error)
+	// Device finds another device there by its name or address, and gives the ID that it
+	// keeps there. It also says which network that is, even if the device is not there. What
+	// is not known is empty.
+	Device(ctx context.Context, host string) (network, id string, err error)
+	// Dial connects to host over that network, never in another way and only if it still is
+	// that device of that network.
+	Dial(ctx context.Context, host, network, id string, port uint16) (net.Conn, error)
 }
 
 var (
 	ErrNotHere  = errors.New("this address is not on this computer, or not only")
 	ErrPlain    = errors.New("another computer is only reached with https, or over the network of Workmate itself")
+	ErrOther    = errors.New("this address leads to another computer now, or Workmate uses another network")
+	ErrAway     = errors.New("Workmate does not see that computer on its own network now")
 	errAnother  = errors.New("this is not the server that was chosen")
 	errLeads    = errors.New("the server points to another address")
 	errNoServer = errors.New("this is not the address of a server")
@@ -254,19 +264,55 @@ func (w *Way) Fits(ctx context.Context) error {
 		return err
 	}
 	if w.To.Scheme == "https" {
-		return nil
+		return nil // the certificate says who it is
 	}
-	_, err := w.near(ctx, w.To.Hostname())
-	return err
+	return w.same(ctx, w.To.Hostname())
 }
 
-func (w *Way) near(ctx context.Context, host string) (netip.Addr, error) {
-	if w.Near != nil {
-		if a, err := w.Near.Device(ctx, host); err == nil && a.IsValid() {
-			return a, nil
+// same says whether host is still the device that the person saw. Only ErrOther means that it
+// is another one.
+func (w *Way) same(ctx context.Context, host string) error {
+	if w.Near == nil || w.Network == "" || w.Device == "" {
+		return ErrPlain
+	}
+	network, id, err := w.Near.Device(ctx, host)
+	switch {
+	case network != "" && network != w.Network, err == nil && id != "" && id != w.Device:
+		return ErrOther
+	case err != nil || network == "" || id == "":
+		return ErrAway
+	}
+	return nil
+}
+
+// far connects to a computer that a person called their own.
+func (w *Way) far(ctx context.Context, network, address, host, port string) (net.Conn, error) {
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, err
+	}
+	on, id := w.Network, w.Device
+	if w.To.Scheme == "https" {
+		err = ErrPlain
+		if w.Near != nil {
+			on, id, err = w.Near.Device(ctx, host)
+		}
+		if err != nil {
+			return (&net.Dialer{Timeout: 20 * time.Second}).DialContext(ctx, network, address)
+		}
+	} else if err := w.same(ctx, host); err != nil {
+		return nil, err
+	}
+	c, err := w.Near.Dial(ctx, host, on, id, uint16(n))
+	if w.May != nil { // if it became another one just now, who keeps the yes hears it here
+		if no := w.May(); no != nil {
+			if err == nil {
+				c.Close()
+			}
+			return nil, no
 		}
 	}
-	return netip.Addr{}, ErrPlain
+	return c, err
 }
 
 func (w *Way) dial(ctx context.Context, network, address string) (net.Conn, error) {
@@ -275,18 +321,7 @@ func (w *Way) dial(ctx context.Context, network, address string) (net.Conn, erro
 		return nil, err
 	}
 	if w.Mine {
-		a, err := w.near(ctx, host)
-		if err != nil && w.To.Scheme == "https" { // the certificate says who it is
-			return (&net.Dialer{Timeout: 20 * time.Second}).DialContext(ctx, network, address)
-		}
-		if err != nil {
-			return nil, err
-		}
-		to, err := netip.ParseAddrPort(net.JoinHostPort(a.String(), port))
-		if err != nil {
-			return nil, err
-		}
-		return w.Near.Dial(ctx, to)
+		return w.far(ctx, network, address, host, port)
 	}
 	list, err := w.home(ctx, host)
 	if err != nil {
@@ -312,12 +347,15 @@ func (w *Way) dial(ctx context.Context, network, address string) (net.Conn, erro
 // RoundTrip gives each request a connection of its own, so that none goes over one that was
 // good before.
 func (w *Way) RoundTrip(r *http.Request) (*http.Response, error) {
-	err := w.Fits(r.Context())
+	var err error
+	if w.May != nil {
+		err = w.May()
+	}
+	if err == nil {
+		err = w.Fits(r.Context())
+	}
 	if err == nil && (r.URL.Scheme != w.To.Scheme || r.URL.Host != w.To.Host || r.Host != "" && r.Host != w.To.Host) {
 		err = errAnother
-	}
-	if err == nil && w.May != nil {
-		err = w.May()
 	}
 	if err != nil {
 		if r.Body != nil {

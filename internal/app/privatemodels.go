@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
@@ -31,7 +32,9 @@ type PrivateModel struct {
 	Start   string `json:"start,omitempty"` // what starts its server, as in agent.Account
 	Args    string `json:"args,omitempty"`
 	Sum     string `json:"sum,omitempty"`
-	Mine    bool   `json:"mine,omitempty"` // it is on another computer, that the person called their own
+	Mine    bool   `json:"mine,omitempty"`    // it is on another computer, that the person called their own
+	Network string `json:"network,omitempty"` // with http: which network that computer is on, and
+	Device  string `json:"device,omitempty"`  // its lasting ID there, as box.Near gives them; only for this file
 	On      bool   `json:"on"`
 	Why     string `json:"why,omitempty"` // why it went off by itself
 }
@@ -40,6 +43,7 @@ type PrivateModel struct {
 const (
 	newAddress = "address"
 	newStart   = "start"
+	newDevice  = "device"
 )
 
 type privateModels []PrivateModel
@@ -92,6 +96,8 @@ func privatesAfter(c Config) privateModels {
 			p.On, p.Why = false, newAddress
 		case p.Start != x.Start || p.Args != x.Args || p.Sum != x.Sum:
 			p.On, p.Why = false, newStart
+		case p.byDevice() && (p.Network == "" || p.Device == ""): // from before these were kept
+			p.On = false
 		}
 		out = append(out, p)
 	}
@@ -104,12 +110,14 @@ var (
 	errPrivateAnew  = errors.New("this model changed since you looked at it; look at it again")
 	errPrivateGone  = errors.New("this model is not there now; start its server, and look again")
 	errPrivateMine  = errors.New("this model is on another computer; say first that it is your own")
+	errPrivateWhich = errors.New("Workmate cannot find out which computer that is on its own network")
 	errPrivateFind  = errors.New("Workmate cannot find out on which computer this address is")
 	errStartChanged = errors.New("the file that starts it was changed since you chose it; look at that file and choose it again first")
 )
 
-// private gives the tick of a model if it may work privately now. A changed file switches it
-// off for good, and one that cannot be read only as long as that lasts.
+// private gives the tick of a model if it may work privately now. A changed file or another
+// computer switches it off for good, and what cannot be read or seen only as long as that
+// lasts.
 func (a *App) private(account, model string) (PrivateModel, error) {
 	p, off, err := a.lookAtPrivate(account, model)
 	if off {
@@ -124,25 +132,39 @@ func (a *App) lookAtPrivate(account, model string) (p PrivateModel, off bool, er
 	if !p.On {
 		return p, false, errPrivateOff
 	}
-	if p.Start == "" {
+	why := ""
+	if p.Start != "" {
+		if sum, err := sumOfFile(p.Start); err != nil {
+			return p, false, errPrivateStart
+		} else if sum != p.Sum {
+			why = newStart
+		}
+	}
+	if why == "" && p.byDevice() {
+		w, err := a.wayOf(p)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), privateLook)
+			defer cancel()
+			err = w.Fits(ctx)
+		}
+		if errors.Is(err, box.ErrOther) {
+			why = newDevice
+		} else if err != nil {
+			return p, false, err
+		}
+	}
+	if why == "" {
 		return p, false, nil
 	}
-	sum, err := sumOfFile(p.Start)
-	if err != nil {
-		return p, false, errPrivateStart
-	}
-	if sum != p.Sum {
-		err := a.keep(func(c *Config) {
-			c.Privates = slices.Clone(c.Privates)
-			for i := range c.Privates {
-				if c.Privates[i] == p {
-					c.Privates[i].On, c.Privates[i].Why = false, newStart
-				}
+	err = a.keep(func(c *Config) {
+		c.Privates = slices.Clone(c.Privates)
+		for i := range c.Privates {
+			if c.Privates[i] == p {
+				c.Privates[i].On, c.Privates[i].Why = false, why
 			}
-		})
-		return p, true, errors.Join(errPrivateOff, err)
-	}
-	return p, false, nil
+		}
+	})
+	return p, true, errors.Join(errPrivateOff, err)
 }
 
 // checkPrivates switches off what changed, before others hear what is on.
@@ -168,7 +190,7 @@ func (a *App) privateWay(account, model string) (way *box.Way, on string, err er
 	if err != nil {
 		return nil, "", err
 	}
-	if way, err = a.wayTo(p.URL, p.Mine); err != nil {
+	if way, err = a.wayOf(p); err != nil {
 		return nil, "", err
 	}
 	way.May = func() error {
@@ -190,6 +212,20 @@ func (p PrivateModel) computer() string {
 	return ""
 }
 
+// byDevice says whether only its place on the network of Workmate tells which computer it is
+// on. With https the certificate does.
+func (p PrivateModel) byDevice() bool {
+	return p.Mine && !strings.HasPrefix(strings.ToLower(p.URL), "https:")
+}
+
+func (a *App) wayOf(p PrivateModel) (*box.Way, error) {
+	w, err := a.wayTo(p.URL, p.Mine)
+	if err == nil {
+		w.Network, w.Device = p.Network, p.Device
+	}
+	return w, err
+}
+
 func (a *App) wayTo(address string, mine bool) (*box.Way, error) {
 	u, err := url.Parse(address)
 	if err != nil {
@@ -208,6 +244,8 @@ type privateAbout struct {
 	On      string `json:"on,omitempty"`      // the other computer that it is on
 	Problem string `json:"problem,omitempty"` // why it cannot be switched on
 	Seen    string `json:"seen"`              // stands for all of this, for SetPrivate
+
+	network, device string // of that computer, with http; the page does not need them
 }
 
 const privateLook = 5 * time.Second // to look up a name, while a person waits
@@ -216,8 +254,8 @@ func (a *App) aboutPrivate(ctx context.Context, x agent.Account, model string) p
 	ctx, cancel := context.WithTimeout(ctx, privateLook)
 	defer cancel()
 	out := privateAbout{URL: x.URL}
-	on, err := a.whereIs(ctx, x.URL)
-	if out.On = on; err == nil && x.Start != "" {
+	var err error
+	if out.On, out.network, out.device, err = a.whereIs(ctx, x.URL); err == nil && x.Start != "" {
 		if sum, no := sumOfFile(x.Start); no != nil {
 			err = errPrivateStart
 		} else if sum != x.Sum {
@@ -227,33 +265,40 @@ func (a *App) aboutPrivate(ctx context.Context, x agent.Account, model string) p
 	if err != nil {
 		out.Problem = err.Error()
 	}
-	b, _ := json.Marshal([]string{x.ID, model, x.URL, x.Start, x.Args, x.Sum, out.On})
+	b, _ := json.Marshal([]string{x.ID, model, x.URL, x.Start, x.Args, x.Sum, out.On, out.network, out.device})
 	sum := sha256.Sum256(b)
 	out.Seen = hex.EncodeToString(sum[:])
 	return out
 }
 
-// whereIs names the computer behind an address, and nothing for this one.
-func (a *App) whereIs(ctx context.Context, address string) (string, error) {
+// whereIs names the computer behind an address, and nothing for this one. With http it also
+// gives which device that is on the network of Workmate.
+func (a *App) whereIs(ctx context.Context, address string) (name, network, device string, err error) {
 	w, err := a.wayTo(address, false)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	here := w.Fits(ctx)
 	if here == nil {
-		return "", nil
+		return "", "", "", nil
 	}
-	name := w.To.Hostname()
+	name = w.To.Hostname()
 	if w.Near != nil {
-		if _, err := w.Near.Device(ctx, name); err == nil {
-			return name, nil // the names of that network are not known elsewhere
+		if network, device, err = w.Near.Device(ctx, name); err == nil { // its names are not known elsewhere
+			switch {
+			case w.To.Scheme == "https":
+				return name, "", "", nil
+			case network == "" || device == "":
+				return name, "", "", errPrivateWhich
+			}
+			return name, network, device, nil
 		}
 	}
 	if !errors.Is(here, box.ErrNotHere) {
-		return "", errPrivateFind
+		return "", "", "", errPrivateFind
 	}
 	w.Mine = true
-	return name, w.Fits(ctx)
+	return name, "", "", w.Fits(ctx)
 }
 
 // SetPrivate switches a model on or off. It is for the window alone. To switch one on it wants
@@ -279,7 +324,7 @@ func (a *App) SetPrivate(ctx context.Context, account, model string, on, mine bo
 	case about.On != "" && !mine:
 		return errPrivateMine
 	}
-	p := PrivateModel{Account: x.ID, Model: model, URL: x.URL, Start: x.Start, Args: x.Args, Sum: x.Sum, Mine: about.On != "", On: true}
+	p := PrivateModel{Account: x.ID, Model: model, URL: x.URL, Start: x.Start, Args: x.Args, Sum: x.Sum, Mine: about.On != "", Network: about.network, Device: about.device, On: true}
 	if err := a.keep(func(c *Config) { c.Privates = append(c.Privates.without(account, model), p) }); err != nil {
 		return err
 	}

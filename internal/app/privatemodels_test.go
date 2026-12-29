@@ -326,15 +326,32 @@ func TestALocalModelWhoseNameMoves(t *testing.T) {
 }
 
 // tower is another computer on a made-up network of Workmate.
-type tower struct{ to string }
-
-func (x tower) Device(_ context.Context, host string) (netip.Addr, error) {
-	if host != "tower" {
-		return netip.Addr{}, errors.New("not there")
-	}
-	return netip.MustParseAddr("100.64.0.9"), nil
+type tower struct {
+	to, network, id string
+	hosts           []string // its names and addresses
+	off             bool
+	moves           func(*tower) // once, just before it connects
 }
-func (x tower) Dial(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+
+func newTower(to string) *tower {
+	return &tower{to: to, network: "a-made-up-network", id: "a-made-up-id", hosts: []string{"tower", "tower.made-up.example", "100.64.0.9"}}
+}
+
+func (x *tower) Device(_ context.Context, host string) (string, string, error) {
+	switch {
+	case x.off:
+		return "", "", errors.New("the network is off")
+	case !slices.Contains(x.hosts, host):
+		return x.network, "", errors.New("not there")
+	}
+	return x.network, x.id, nil
+}
+
+func (x *tower) Dial(ctx context.Context, _, _, _ string, _ uint16) (net.Conn, error) {
+	if x.moves != nil {
+		x.moves(x)
+		x.moves = nil
+	}
 	return (&net.Dialer{}).DialContext(ctx, "tcp", x.to)
 }
 
@@ -369,7 +386,7 @@ func TestALocalModelOnAnotherComputer(t *testing.T) {
 	}
 
 	// Over the network of Workmate, and only while this computer uses a server on it.
-	a.opt.Near = tower{at.Host}
+	a.opt.Near = newTower(at.Host)
 	setLocal(t, a, func(x *agent.Account) { x.URL = "http://" + net.JoinHostPort("tower", at.Port()) })
 	a.keep(func(c *Config) { c.Home = HomeServer })
 	no("over that network, and nobody said whose it is", false)
@@ -388,6 +405,139 @@ func TestALocalModelOnAnotherComputer(t *testing.T) {
 	if err := asPrivate(t, a, local); err == nil || came.Load() != 1 {
 		t.Errorf("without that network: %v", err)
 	}
+}
+
+// onTower puts the model of an app on another computer on the network of Workmate.
+func onTower(t *testing.T, a *App, home, host string) (*tower, *atomic.Int32) {
+	t.Helper()
+	came, _ := withLocal(t, a, home)
+	x, err := a.accountOf("o")
+	ok(t, err)
+	at, err := url.Parse(x.URL)
+	ok(t, err)
+	n := newTower(at.Host)
+	a.opt.Near = n
+	setLocal(t, a, func(x *agent.Account) { x.URL = "http://" + net.JoinHostPort(host, at.Port()) })
+	ok(t, a.keep(func(c *Config) { c.Home = HomeServer }))
+	return n, came
+}
+
+// The yes is to one device in one network. With http nothing but its ID there tells that
+// device from another one that gets its name or its address.
+func TestALocalModelIsOnOneDevice(t *testing.T) {
+	for _, host := range []string{"tower", "tower.made-up.example", "100.64.0.9"} {
+		for _, x := range []struct {
+			name     string
+			do, back func(*tower)
+			off      bool // for good
+		}{
+			{"another device has that name or address", func(n *tower) { n.id = "another" }, func(n *tower) { n.id = "a-made-up-id" }, true},
+			{"another network has such a device", func(n *tower) { n.network = "another" }, func(n *tower) { n.network = "a-made-up-network" }, true},
+			{"another network, without such a device", func(n *tower) { n.network, n.hosts = "another", nil }, func(n *tower) { *n = *newTower(n.to) }, true},
+			{"just before the connection it is another device", func(n *tower) { n.moves = func(n *tower) { n.id = "another" } }, func(n *tower) { n.id = "a-made-up-id" }, true},
+			{"the network is off", func(n *tower) { n.off = true }, func(n *tower) { n.off = false }, false},
+			{"the device is not there", func(n *tower) { n.hosts = nil }, func(n *tower) { *n = *newTower(n.to) }, false},
+			{"the network does not say which device it is", func(n *tower) { n.id = "" }, func(n *tower) { n.id = "a-made-up-id" }, false},
+			{"nor which network", func(n *tower) { n.network = "" }, func(n *tower) { n.network = "a-made-up-network" }, false},
+		} {
+			if host != "tower" && !strings.HasPrefix(x.name, "another device") {
+				continue
+			}
+			t.Run(host+"/"+x.name, func(t *testing.T) {
+				a, home := newApp(t)
+				n, came := onTower(t, a, home, host)
+				mustTick(t, a, local, true)
+				way, on, err := a.privateWay("o", local)
+				if err != nil || on != host {
+					t.Fatalf("it is on %q: %v", on, err)
+				}
+				ok(t, over(t, way, way.To.String()))
+				x.do(n)
+				if err := over(t, way, way.To.String()); err == nil || came.Load() != 1 {
+					t.Errorf("a way from before goes there: %v, %d came", err, came.Load())
+				}
+				if err := a.mayPrivately("o", local); err == nil || errors.Is(err, errPrivateOff) != x.off {
+					t.Errorf("a start: %v", err)
+				}
+				if s := shownOf(t, a, local); s.On == x.off || x.off && s.Why != newDevice || !x.off && s.Problem == "" {
+					t.Errorf("the window shows %+v", s)
+				}
+				x.back(n)
+				if err := asPrivate(t, a, local); (err == nil) == x.off || x.off && !errors.Is(err, errPrivateOff) {
+					t.Errorf("as it was again: %v", err)
+				}
+				if err := openAnew(t, a, nil).mayPrivately("o", local); errors.Is(err, errPrivateOff) != x.off {
+					t.Errorf("after a restart: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestADeviceThatNobodyKnows(t *testing.T) {
+	a, home := newApp(t)
+	n, came := onTower(t, a, home, "tower")
+	// The person said yes to the device that they saw.
+	seen := lookFirst(t, a, local)
+	if seen.On != "tower" || seen.Problem != "" {
+		t.Fatalf("it shows %+v", seen)
+	}
+	for _, change := range []func(){func() { n.id = "another" }, func() { *n = *newTower(n.to); n.network = "another" }} {
+		change()
+		if code, text := press(a, http.MethodPost, "/app/accounts/o/private", map[string]any{"model": local, "on": true, "mine": true, "seen": seen.Seen}); code != http.StatusBadRequest || !strings.Contains(text, errPrivateAnew.Error()) {
+			t.Errorf("a yes to another device than they saw: %d %s", code, text)
+		}
+	}
+	for _, change := range []func(){func() { n.id = "" }, func() { *n = *newTower(n.to); n.network = "" }} {
+		change()
+		if x := lookFirst(t, a, local); x.On != "tower" || x.Problem != errPrivateWhich.Error() {
+			t.Errorf("without an ID it shows %+v", x)
+		}
+		if code, text := switchOn(t, a, local, true); code != http.StatusBadRequest || !strings.Contains(text, errPrivateWhich.Error()) || a.mayPrivately("o", local) == nil {
+			t.Errorf("without an ID: %d %s", code, text)
+		}
+	}
+	*n = *newTower(n.to)
+	mustTick(t, a, local, true)
+
+	// Nobody but this computer needs that ID.
+	list, err := json.Marshal(a.accounts())
+	ok(t, err)
+	_, status := press(a, http.MethodGet, "/app/status", nil)
+	_, look := press(a, http.MethodGet, "/app/accounts/o/private?model="+url.QueryEscape(local), nil)
+	for what, text := range map[string]string{"the server": string(list), "the window": status, "the question": look} {
+		if strings.Contains(text, n.id) || strings.Contains(text, n.network) {
+			t.Errorf("%s gets the ID: %s", what, text)
+		}
+	}
+
+	// One that is kept without an ID, by a build from before that, is off.
+	for _, field := range []string{"device", "network"} {
+		b := openAnew(t, a, func(c map[string]any) { delete(c["privates"].([]any)[0].(map[string]any), field) })
+		if err := asPrivate(t, b, local); !errors.Is(err, errPrivateOff) || shownOf(t, b, local).On {
+			t.Errorf("without its %s: %v", field, err)
+		}
+	}
+	if came.Load() != 0 {
+		t.Errorf("%d came", came.Load())
+	}
+}
+
+// With https the certificate is what says who it is, so the ID is not kept and not asked for.
+func TestACertificateNeedsNoDevice(t *testing.T) {
+	a, home := newApp(t)
+	n, _ := onTower(t, a, home, "tower")
+	setLocal(t, a, func(x *agent.Account) { x.URL = "https" + strings.TrimPrefix(x.URL, "http") })
+	n.id = ""
+	mustTick(t, a, local, true)
+	if p := a.Config().Privates[0]; p.Device != "" || p.Network != "" {
+		t.Errorf("it keeps %+v", p)
+	}
+	n.id, n.network = "another", "another"
+	if err := a.mayPrivately("o", local); err != nil {
+		t.Error(err)
+	}
+	ok(t, openAnew(t, a, nil).mayPrivately("o", local))
 }
 
 // Only a person in the window of that computer switches one on.

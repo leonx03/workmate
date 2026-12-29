@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -14,14 +13,12 @@ import (
 
 type madeUp struct{ closed int }
 
-func (*madeUp) Login() string   { return "https://login.example" }
-func (*madeUp) State() string   { return "Running" }
-func (*madeUp) Addrs() []string { return []string{"addr"} }
-func (m *madeUp) Close() error  { m.closed++; return nil }
-func (*madeUp) Device(context.Context, string) (netip.Addr, error) {
-	return netip.MustParseAddr("100.64.0.9"), nil
-}
-func (*madeUp) Dial(context.Context, netip.AddrPort) (net.Conn, error) {
+func (*madeUp) Login() string                                          { return "https://login.example" }
+func (*madeUp) State() string                                          { return "Running" }
+func (*madeUp) Addrs() []string                                        { return []string{"addr"} }
+func (m *madeUp) Close() error                                         { m.closed++; return nil }
+func (*madeUp) Device(context.Context, string) (string, string, error) { return "made up", "n1", nil }
+func (*madeUp) Dial(context.Context, string, string, string, uint16) (net.Conn, error) {
 	return nil, errors.New("made up")
 }
 func (*madeUp) Client() *http.Client {
@@ -48,10 +45,10 @@ func TestStartsAtTheFirstRequest(t *testing.T) {
 	if l.State() != "" || l.Login() != "" || l.Addrs() != nil || l.Client() == nil || began != 0 {
 		t.Errorf("it began without a request: %d, state %q", began, l.State())
 	}
-	if _, err := l.Device(t.Context(), "tower"); err == nil || began != 0 {
+	if _, _, err := l.Device(t.Context(), "tower"); err == nil || began != 0 {
 		t.Errorf("it looks for a device without the network: %v, %d", err, began)
 	}
-	if _, err := l.Dial(t.Context(), netip.MustParseAddrPort("100.64.0.9:80")); err == nil || began != 0 {
+	if _, err := l.Dial(t.Context(), "tower", "made up", "n1", 80); err == nil || began != 0 {
 		t.Errorf("it connects without the network: %v, %d", err, began)
 	}
 	for range 2 {
@@ -75,8 +72,8 @@ func TestStartsAtTheFirstRequest(t *testing.T) {
 	if began != 3 || l.State() != "Running" || l.Login() == "" || len(l.Addrs()) != 1 {
 		t.Errorf("it began %d times, state %q", began, l.State())
 	}
-	if a, err := l.Device(t.Context(), "tower"); err != nil || a.String() != "100.64.0.9" {
-		t.Errorf("a device: %v %v", a, err)
+	if on, id, err := l.Device(t.Context(), "tower"); err != nil || on != "made up" || id != "n1" {
+		t.Errorf("a device: %q %q %v", on, id, err)
 	}
 	if l.Close(); m.closed != 1 {
 		t.Errorf("closed %d times", m.closed)

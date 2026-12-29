@@ -286,22 +286,30 @@ func TestAWayToANameThatMoves(t *testing.T) {
 
 // network is a made-up network of Workmate, with one device on it.
 type network struct {
-	host string
-	at   netip.Addr
-	to   string // where that really is, for this test
-	n    int
+	name, host, id string
+	off            bool
+	to             string // where that really is, for this test
+	n              int
+	moves          func() // just before it connects
+	blind          bool   // it connects without a look at which device that is
 }
 
-func (n *network) Device(_ context.Context, host string) (netip.Addr, error) {
-	if host != n.host {
-		return netip.Addr{}, errors.New("not there")
+func (n *network) Device(_ context.Context, host string) (string, string, error) {
+	if n.off {
+		return "", "", errors.New("the network is off")
 	}
-	return n.at, nil
+	if host != n.host {
+		return n.name, "", errors.New("not there")
+	}
+	return n.name, n.id, nil
 }
 
-func (n *network) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	if to.Addr() != n.at {
-		return nil, errors.New("not there")
+func (n *network) Dial(ctx context.Context, host, name, id string, _ uint16) (net.Conn, error) {
+	if n.moves != nil {
+		n.moves()
+	}
+	if on, is, err := n.Device(ctx, host); !n.blind && (err != nil || on != name || is != id) {
+		return nil, errors.New("another device")
 	}
 	n.n++
 	return (&net.Dialer{}).DialContext(ctx, "tcp", n.to)
@@ -312,7 +320,7 @@ func TestAWayToAnotherComputer(t *testing.T) {
 	secure, safely, s := model(t, true, nil)
 	trusted := x509.NewCertPool()
 	trusted.AddCert(s.Certificate())
-	near := &network{host: "tower", at: netip.MustParseAddr("100.64.0.9"), to: plain.Host}
+	near := &network{name: "mine", host: "tower", id: "n1", to: plain.Host}
 
 	for _, x := range []struct {
 		name string
@@ -321,8 +329,9 @@ func TestAWayToAnotherComputer(t *testing.T) {
 		fits bool // a wrong certificate only shows at the connection
 	}{
 		{name: "http", way: Way{To: plain, Mine: true}},
-		{name: "http, and not on the network of Workmate", way: Way{To: named(plain, "other"), Mine: true, Near: near}},
-		{name: "http over the network of Workmate", way: Way{To: named(plain, "tower"), Mine: true, Near: near}, ok: true, fits: true},
+		{name: "http, and not on the network of Workmate", way: Way{To: named(plain, "other"), Mine: true, Near: near, Network: "mine", Device: "n1"}},
+		{name: "http over the network of Workmate", way: Way{To: named(plain, "tower"), Mine: true, Near: near, Network: "mine", Device: "n1"}, ok: true, fits: true},
+		{name: "that, but nobody knows which device was meant", way: Way{To: named(plain, "tower"), Mine: true, Near: near}},
 		{name: "that, but nobody called it their own", way: Way{To: named(plain, "tower"), Near: near, Look: func(context.Context, string) ([]netip.Addr, error) { return addrs("100.64.0.9"), nil }}},
 		{name: "https with a certificate of nobody", way: Way{To: secure, Mine: true}, fits: true},
 		{name: "https with a certificate for another name", way: Way{To: named(secure, "localhost"), Mine: true, roots: trusted}, fits: true},
@@ -340,6 +349,9 @@ func TestAWayToAnotherComputer(t *testing.T) {
 		if err := send(t, &x.way, to); (err == nil) != x.ok || (came.Load()+safely.Load() > before) != x.ok {
 			t.Errorf("%s: %v", x.name, err)
 		}
+	}
+	if near.n != 1 {
+		t.Errorf("%d connections over that network", near.n)
 	}
 	// The connection itself says so too, if it was only looked at before.
 	if c, err := (&Way{To: plain, Mine: true}).dial(t.Context(), "tcp", plain.Host); !errors.Is(err, ErrPlain) {
@@ -373,6 +385,85 @@ func TestAWayLeadsNowhereElse(t *testing.T) {
 	}
 	if came.Load()+got.Load() != 0 {
 		t.Errorf("%d requests came", came.Load()+got.Load())
+	}
+}
+
+// A name and an address on that network can go to another device, and with http nothing else
+// says who answers. So the device that a person saw is asked for, until there is a connection.
+func TestAWayToOneDevice(t *testing.T) {
+	plain, came, _ := model(t, false, nil)
+	at := named(plain, "tower")
+	for _, x := range []struct {
+		name string
+		is   func(n *network)
+		want error
+	}{
+		{"it is there", func(*network) {}, nil},
+		{"another device has the name", func(n *network) { n.id = "n2" }, ErrOther},
+		{"another network has such a device", func(n *network) { n.name = "other" }, ErrOther},
+		{"another network, and there is no such device", func(n *network) { n.name, n.host = "other", "" }, ErrOther},
+		{"the device is not there", func(n *network) { n.host = "" }, ErrAway},
+		{"the network does not say which device it is", func(n *network) { n.id = "" }, ErrAway},
+		{"nor which network", func(n *network) { n.name = "" }, ErrAway},
+		{"the network is off", func(n *network) { n.off = true }, ErrAway},
+	} {
+		n := &network{name: "mine", host: "tower", id: "n1", to: plain.Host}
+		w := &Way{To: at, Mine: true, Near: n, Network: "mine", Device: "n1"}
+		x.is(n)
+		before := came.Load()
+		if err := w.Fits(t.Context()); !errors.Is(err, x.want) {
+			t.Errorf("%s fits: %v", x.name, err)
+		}
+		if err := send(t, w, at.String()); !errors.Is(err, x.want) || (came.Load() > before) != (x.want == nil) || (n.n > 0) != (x.want == nil) {
+			t.Errorf("%s: %v, %d connections", x.name, err, n.n)
+		}
+		if c, err := w.dial(t.Context(), "tcp", at.Host); !errors.Is(err, x.want) {
+			t.Errorf("%s, at the connection: %v", x.name, err)
+		} else if err == nil {
+			c.Close()
+		}
+	}
+	// It becomes another one after all looks and before the connection. Who keeps the yes
+	// hears that at once, and also if the network itself did not notice.
+	for _, blind := range []bool{false, true} {
+		n := &network{name: "mine", host: "tower", id: "n1", to: plain.Host, blind: blind}
+		n.moves = func() { n.id = "n2" }
+		off := errors.New("it went off")
+		w := &Way{To: at, Mine: true, Near: n, Network: "mine", Device: "n1"}
+		w.May = func() error {
+			if errors.Is(w.Fits(t.Context()), ErrOther) {
+				return off
+			}
+			return nil
+		}
+		before := came.Load()
+		if err := send(t, w, at.String()); !errors.Is(err, off) || came.Load() != before {
+			t.Errorf("it moved just before the connection, blind %v: %v", blind, err)
+		}
+	}
+}
+
+// With https the certificate says who it is, and that stays so, whatever that network knows.
+func TestACertificateIsEnough(t *testing.T) {
+	secure, came, s := model(t, true, nil)
+	trusted := x509.NewCertPool()
+	trusted.AddCert(s.Certificate())
+	for i, n := range []*network{
+		{name: "mine", host: secure.Hostname(), id: "n2", to: secure.Host},
+		{name: "mine", host: secure.Hostname(), to: secure.Host},
+		{host: secure.Hostname(), to: secure.Host},
+	} {
+		w := &Way{To: secure, Mine: true, Near: n, roots: trusted}
+		if err := send(t, w, secure.String()); err != nil || n.n != 1 {
+			t.Errorf("%d: %v, %d connections over that network", i, err, n.n)
+		}
+		w.roots = nil
+		if err := send(t, w, secure.String()); err == nil {
+			t.Errorf("%d: without a valid certificate it goes too", i)
+		}
+	}
+	if came.Load() != 3 {
+		t.Errorf("%d requests came", came.Load())
 	}
 }
 

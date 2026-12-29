@@ -1316,7 +1316,8 @@ A setting for private threads, which do not exist yet. Until then nothing uses i
 | A new model, or another name | Off, as each model at first |
 | Another address, another start file, other options, or a changed file | Off, and the page says which of these changed. It stays off if that changes back |
 | The account is removed | The setting goes with it. An account that is added again begins with all models off |
-| The start file cannot be read | It may not work privately as long as that lasts |
+| Its address on the network of Workmate leads to another device, or Workmate is signed in to another network | Off, and the page says so. It stays off if that changes back |
+| The start file cannot be read, or that network is off or does not say which device it is | It may not work privately as long as that lasts |
 | The setting is damaged, or an older version dropped it | What cannot be read is off |
 | It changes between the look and the press | The press is refused, and the person looks again |
 
@@ -1326,11 +1327,18 @@ A setting for private threads, which do not exist yet. Until then nothing uses i
 | --- | --- |
 | On this computer | Every address behind the name has to belong to this computer. The app connects to the addresses that it looked at, and does not look the name up again. One address elsewhere is enough for no |
 | On another computer, with https | After a person called that computer their own. The certificate has to be valid for that name |
-| On another computer, over the network of Workmate itself | The same. The app finds that computer in the list of its own network, not at a name server, and refuses a connection that would go around that network. Not with [the server inside the app](#the-server-inside-the-app), which has no such network |
-| On another computer, with http | Never |
+| On another computer, over the network of Workmate itself, with http | After a person called that computer their own, and only that device of that network. The app finds it in the list of its own network, not at a name server, and refuses a connection that would go around that network. Not with [the server inside the app](#the-server-inside-the-app), which has no such network |
+| On another computer, with http and not over that network | Never |
 | Not known, because the name cannot be looked up | Never |
 
 For another computer the page names it, before the yes and after it.
+
+**What the yes to another computer is bound to:**
+
+- **With https: the name in its address.** The certificate proves that name at each connection. Whoever has a valid certificate for the name is that computer, also over the network of Workmate.
+- **With http, over the network of Workmate: one device in one network.** A name or an address there can go to another device, and is given out anew in each network. So with the yes the app keeps the ID that the device has for as long as it is in that network, and which network that is. A device that is added again has a new ID. A control server that gives its networks no lasting ID is known by its address and the name of the network, so with another name the setting goes off. Without an ID there is no yes.
+
+The app compares both at each request: before the connection, and again once it is there and nothing was sent. It connects to the address that belongs to that ID. If two devices have the same name or address, it is no. The ID stays in the settings of that computer: no session, page or server gets it with this setting.
 
 **What Workmate cannot see**, and the page says both:
 

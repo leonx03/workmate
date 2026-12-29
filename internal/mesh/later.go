@@ -6,7 +6,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/netip"
 	"sync"
 )
 
@@ -35,8 +34,8 @@ type node interface {
 	State() string
 	Addrs() []string
 	Client() *http.Client
-	Device(ctx context.Context, host string) (netip.Addr, error)
-	Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error)
+	Device(ctx context.Context, host string) (network, id string, err error)
+	Dial(ctx context.Context, host, network, id string, port uint16) (net.Conn, error)
 	Close() error
 }
 
@@ -141,17 +140,17 @@ func (l *Later) Client() *http.Client { return l.client }
 var errNotOn = errors.New("this computer is not on the network")
 
 // Device is that of Node, and an error before it started: this does not start it.
-func (l *Later) Device(ctx context.Context, host string) (netip.Addr, error) {
+func (l *Later) Device(ctx context.Context, host string) (network, id string, err error) {
 	if n, _ := l.now(); n != nil {
 		return n.Device(ctx, host)
 	}
-	return netip.Addr{}, errNotOn
+	return "", "", errNotOn
 }
 
 // Dial is that of Node, in the same way.
-func (l *Later) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+func (l *Later) Dial(ctx context.Context, host, network, id string, port uint16) (net.Conn, error) {
 	if n, _ := l.now(); n != nil {
-		return n.Dial(ctx, to)
+		return n.Dial(ctx, host, network, id, port)
 	}
 	return nil, errNotOn
 }
