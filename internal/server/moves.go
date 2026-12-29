@@ -256,8 +256,16 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			refuse(w, err)
 			return
 		}
-		s.askOthers(r.Context(), x.Others)
-		reply(w, wire.Moving{Move: x.Move, InWay: s.inWay(x)})
+		out := wire.Moving{Move: x.Move, InWay: s.inWay(x)}
+		if x.renames() {
+			there := x // the other way round: what is under the new name now
+			there.From, there.Name, there.As = x.To, x.As, x.Name
+			out.Joins, out.JoinedBy = s.along(there), s.others(there)
+		}
+		all := append(slices.Clone(x.Others), out.JoinedBy...)
+		s.askOthers(r.Context(), all)
+		out.Others, out.JoinedBy = all[:len(x.Others):len(x.Others)], all[len(x.Others):]
+		reply(w, out)
 		return
 	}
 	if store.Named(q.ID) != q.ID && (q.Do != wire.MoveLetGo || q.ID != "") {
