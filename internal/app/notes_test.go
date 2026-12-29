@@ -539,7 +539,7 @@ func (n *noted) boot() {
 func (n *noted) stop() {
 	n.a.works.pending.Wait()
 	n.a.opt.Agent.Close()
-	eventually(n.t, "the agents are gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+	eventually(n.t, "the agents are gone", func() bool { return noAgents(n.a) })
 	n.a.outbox.file.Close()
 }
 
@@ -683,7 +683,7 @@ func TestNoNewsOfNotesGetsLost(t *testing.T) {
 			os.WriteFile(n.file()+".ends", nil, 0o600)
 			n.room = &wire.Room{Limit: 1000} // so Workmate itself wants one after this turn
 			n.says("b (fills)")
-			eventually(n.t, "the agent is gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+			eventually(n.t, "the agent is gone", func() bool { return noAgents(n.a) })
 			n.says("c (ends)")
 			n.got("c", "one>two")
 			n.says("d (ends)")
