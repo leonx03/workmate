@@ -1801,6 +1801,14 @@ type Account struct {
 	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
 	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
+
+	Private []Privately `json:"private,omitempty"` // the local models that may work privately; only the window of that computer changes it
+}
+
+// Privately is a local model that may work privately, by its full name.
+type Privately struct {
+	Model string `json:"model"`
+	On    string `json:"on,omitempty"` // the other computer that it is on, if a person called one their own
 }
 
 // How an own server is, that Workmate can start.

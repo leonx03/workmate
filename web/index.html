@@ -4728,6 +4728,36 @@ function vaultPart() {
   return [...(v.runs || []).map(run), ...v.list.map(row), el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Vaults for new keys'), dim('A key change puts the new key in one of these. ' + (v.list.length ? 'It begins at Key changes, above.' : 'Add one first.')), !v.has ? dim('This version of Workmate has no program that uses vaults.') : '', doing ? el('div', {class: 'spin sm', role: 'status'}, doing) : ''),
     v.has && vaultOpen !== 'new' ? el('div', {class: 'ops'}, el('button', {class: 'b', onclick: fold('new')}, 'Add a vault')) : '', v.has && vaultOpen === 'new' ? form() : '')];
 }
+// The setting which local models may work privately. A person changes it in the window of the
+// computer that has the model, and elsewhere only reads it.
+const TICKED = 'Local models that may work privately';
+let mayOpen = null; // the model that a person is asked about, with what the app says of it: {key, ...}
+const tickHead = (first, ...more) => el('div', {class: 'it'}, el('div', {}, el('b', {}, TICKED), ...[first, 'Nothing uses this yet: this version has no private threads.', ...more].filter(Boolean).map(t => el('div', {class: 'dim sm'}, t))));
+const UNSEEN = 'What Workmate cannot see: the program behind an address can pass on what it gets, also to a cloud. And another model can stand under the same name.';
+const tickOn = (on, here = 'this computer') => on ? `On another computer that you called your own: ${on}.` : `On ${here}.`;
+function tickPart() {
+  if (!app.ticks || !app.accounts.some(a => a.kind === 'own')) return [];
+  const show = key => { redraw(); [...$('main').querySelectorAll('[data-k]')].find(e => e.dataset.k === key)?.focus() }, sm = (t, dim) => t && el('div', {class: dim ? 'dim sm' : 'sm'}, t);
+  const row = x => {
+    const key = x.account + '/' + x.model, path = `/app/accounts/${x.account}/private`, ask = mayOpen?.key === key && !x.on ? mayOpen : null, spot = 'tick/' + key;
+    const send = body => e => attempt(async () => { try { await call('POST', path, {model: x.model, ...body}) } finally { mayOpen = null; await askApp(); show(spot) } }, e.currentTarget);
+    const look = e => attempt(async () => { mayOpen = {key, ...await call('GET', path + '?model=' + encodeURIComponent(x.model))}; show('tick-ask') }, e.currentTarget), shut = () => { mayOpen = null; show(spot) };
+    const why = {address: 'Its address changed', start: 'What starts it changed', device: 'Its address came to lead to another computer or network'}[x.why] || 'It changed';
+    return el('div', {class: 'it'}, el('div', {}, el('b', {}, x.model), sm(`${app.accounts.find(a => a.id === x.account)?.name} · ${x.url}`, true), x.on ? sm(tickOn(x.computer)) : x.why ? el('div', {class: 'bad sm'}, why + ' since you switched it on, so it is off again. Look at it first.') : sm('Off until you switch it on.'),
+      x.problem ? el('div', {class: 'bad sm'}, `It may not work privately now: ${x.problem}.`) : ''),
+      el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': spot, 'aria-label': x.model + ' may work privately', 'aria-pressed': String(x.on), onclick: x.on ? send({on: false}) : ask ? shut : look}, x.on ? 'On' : 'Off')),
+      ask ? el('div', {class: 'step', role: 'group', 'aria-label': `May ${x.model} work privately?`}, el('b', {tabindex: '-1', 'data-k': 'tick-ask', style: 'outline:none'}, ask.on ? 'This is another computer: ' + ask.on : ask.problem ? 'This model cannot be switched on' : 'This address is on this computer'),
+        el('p', {}, ask.url), ...ask.problem ? [el('p', {class: 'bad', role: 'alert'}, `It stays off: ${ask.problem}.`)] : [el('p', {}, ask.on ? 'All that a private thread says would go there. Go on only if that computer is your own. ' + (ask.url.startsWith('https:') ? 'Workmate checks its certificate at each connection.' : 'Workmate reaches it only over its own network, and never another computer that gets this name or address later.') : 'Workmate checks that again at each connection.'), el('p', {}, UNSEEN)],
+        el('div', {class: 'ops'}, ask.problem ? '' : el('button', {class: 'b main', onclick: send({on: true, mine: !!ask.on, seen: ask.seen})}, ask.on ? 'It is my own, switch on' : 'Switch on'), el('button', {class: 'b', onclick: shut}, ask.problem ? 'Close' : 'Cancel'))) : '');
+  };
+  return [tickHead('A model is off until you switch it on, and goes off again if its name, its address, its computer or what starts it changes.', UNSEEN, app.ticks.length ? '' : 'No model shows now. Start its server to see it here.'), ...app.ticks.map(row)];
+}
+// tickFar is the same on another device: only to read.
+const tickFar = c => {
+  const own = accounts(c).filter(a => a.kind === 'own'); if (!own.length) return [];
+  const row = (a, model) => { const x = a.private?.find(x => x.model === model); return el('div', {class: 'it'}, el('div', {}, el('b', {}, model), el('div', {class: 'dim sm'}, a.name), x ? el('div', {class: 'sm'}, tickOn(x.on, c.name)) : ''), el('b', {}, x ? 'On' : 'Off')) };
+  return [tickHead(`Only to read here. You change it in the Workmate window on ${c.name} itself.`, UNSEEN), ...own.flatMap(a => [...new Set([...a.models.map(realOf), ...(a.private || []).map(x => x.model)])].map(m => row(a, m)))];
+};
 // ---- Key changes ----
 // A key of a service gives way to a new one. A program on the computer with the vault does the
 // steps, and this page shows how far it is and passes on what a person says. What is here has
@@ -5494,6 +5524,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       deskSwitch(),
       throughSwitch(),
       adminCard(computer(me.id)),
+      ...tickPart(),
       ...vaultPart(),
       el('div', {class: 'it'}, el('div', {}, el('b', {}, 'GitHub'), el('div', {class: 'dim sm'}, app.github ? 'Signed in. Sessions show their pull requests.' : 'Not signed in, so pull requests do not show. Sign in once with "gh auth login", or push once with git.'))),
       alone() ? el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Where your work is kept'), el('div', {class: 'dim sm'}, 'On this computer. There is no copy anywhere else.'), el('div', {class: 'dim sm path'}, app.data)), app.again ? el('button', {class: 'b', onclick: () => introduce({naming: true})}, 'Use my server instead') : '')
@@ -5508,7 +5539,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
     if (c.online && c.rights?.length) pg.append(el('h1', {}, 'Folders on ' + c.name), el('p', {class: 'dim sm'}, 'From here you can take rights away, on every computer with this folder. Giving more is only possible in the Workmate window on that computer.'),
       ...c.rights.map(f => folderCard(f, accounts(c), me.mayApprove && changeFar(c), false, nestedIn(c.rights, f), false, c)));
     if (c.online && c.admin) pg.append(el('h1', {}, 'Administrator rights on ' + c.name), adminCard(c));
-    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')));
+    if (accounts(c).length) pg.append(el('h1', {}, 'Accounts on ' + c.name), ...accounts(c).map(a => el('div', {class: 'it'}, el('div', {}, el('b', {}, a.name), uses(a, c.id)), runKey(a, true) || '')), ...tickFar(c));
   }
   pg.append(...sharedFiles());
   for (const c of state.computers) pg.append(...leftOf(c), ...memoryOf(c));

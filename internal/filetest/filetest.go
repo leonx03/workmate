@@ -20,12 +20,20 @@ const patience = 10 * time.Second
 // passed or never saw, so then it walks once more. The last walk is the one in which
 // nothing went away. Those before it are there for who looks for what may never be on disk.
 func Read(dir string) ([]map[string]string, error) {
-	return read(dir, patience, os.ReadFile)
+	return read(dir, within(patience), os.ReadFile)
 }
 
-func read(dir string, patience time.Duration, open func(string) ([]byte, error)) ([]map[string]string, error) {
+// within gives, each time that something begins, what says when that took too long.
+func within(d time.Duration) func() (over func() bool) {
+	return func() func() bool {
+		end := time.Now().Add(d)
+		return func() bool { return !time.Now().Before(end) }
+	}
+}
+
+func read(dir string, begin func() (over func() bool), open func(string) ([]byte, error)) ([]map[string]string, error) {
 	var walks []map[string]string
-	for end := time.Now().Add(patience); ; time.Sleep(10 * time.Millisecond) {
+	for over := begin(); ; time.Sleep(10 * time.Millisecond) {
 		files, gone := map[string]string{}, error(nil)
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err == nil && (d.IsDir() || d.Name() == "lock") {
@@ -34,7 +42,7 @@ func read(dir string, patience time.Duration, open func(string) ([]byte, error))
 			if err == nil {
 				var b []byte
 				b, err = open(path)
-				for end := time.Now().Add(patience); err != nil && !errors.Is(err, fs.ErrNotExist) && time.Now().Before(end); b, err = open(path) {
+				for over := begin(); err != nil && !errors.Is(err, fs.ErrNotExist) && !over(); b, err = open(path) {
 					time.Sleep(10 * time.Millisecond)
 				}
 				if err == nil {
@@ -54,7 +62,7 @@ func read(dir string, patience time.Duration, open func(string) ([]byte, error))
 		if gone == nil {
 			return walks, nil
 		}
-		if time.Now().After(end) {
+		if over() {
 			return walks, gone
 		}
 	}
