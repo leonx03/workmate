@@ -266,14 +266,20 @@ func (a *App) DeleteFolder(ctx context.Context, path string, sessions []string) 
 	if top := outermost(cfg.Folders, path); top != path {
 		git.Hide(ctx, top)
 	}
-	// Known first, so that the new place is closed from the beginning.
-	if err := a.keep(func(c *Config) { c.Deleted = append(slices.Clone(c.Deleted), x) }); err != nil {
-		os.Remove(x.Dir)
+	// Known first, so that the new place is closed from the beginning, and git forgets no copy
+	// that is in it.
+	if err := git.Moving(func() error {
+		if err := a.keep(func(c *Config) { c.Deleted = append(slices.Clone(c.Deleted), x) }); err != nil {
+			os.Remove(x.Dir)
+			return err
+		}
+		if err := move(path, filepath.Join(x.Dir, filepath.Base(path))); err != nil {
+			a.letGo(x)
+			return errors.New("nothing is deleted: another program uses this folder, or it cannot be moved (" + err.Error() + ")")
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	if err := move(path, filepath.Join(x.Dir, filepath.Base(path))); err != nil {
-		a.letGo(x)
-		return errors.New("nothing is deleted: another program uses this folder, or it cannot be moved (" + err.Error() + ")")
 	}
 	// An agent that runs was told which places are closed before this one was.
 	a.works.mu.Lock()
@@ -334,7 +340,7 @@ func (a *App) PutBack(id string) (Deleted, error) {
 	if err != nil || up != filepath.Dir(x.Path) {
 		return x, errors.New("the folder it was in is not there any more: " + filepath.Dir(x.Path))
 	}
-	if err := move(filepath.Join(x.Dir, filepath.Base(x.Path)), x.Path); err != nil {
+	if err := git.Moving(func() error { return move(filepath.Join(x.Dir, filepath.Base(x.Path)), x.Path) }); err != nil {
 		return x, errors.New("it could not be moved back: " + err.Error())
 	}
 	if err := a.letGo(x); err != nil {
@@ -384,6 +390,7 @@ func (a *App) RemoveDeleted(id string) error {
 	if err != nil {
 		return err
 	}
+	// Not in git.Moving: what is still there of a copy waits, and what is gone may be forgotten.
 	if err := os.RemoveAll(x.Dir); err != nil {
 		return errors.New("not everything could be removed; try it again: " + err.Error())
 	}
