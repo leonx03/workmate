@@ -17,9 +17,17 @@ var (
 	ErrNoChoice  = errors.New("there is no such choice in this session")
 )
 
+// Choice is one as it is now, with what only the server uses. Neither goes to a page, so they
+// are not in wire.Choice.
+type Choice struct {
+	wire.Choice
+	With bool    `json:"-"` // of the answer: see wire.AnswerTo
+	In   []int64 `json:"-"` // each message with that answer: more than one if it was sent again
+}
+
 // Choices gives all of them, the oldest first, as they are now. The words of an answer are
 // in there too, so who shows one looks first who may have them.
-func (s *Store) Choices(id string) []wire.Choice {
+func (s *Store) Choices(id string) []Choice {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil
@@ -30,13 +38,13 @@ func (s *Store) Choices(id string) []wire.Choice {
 }
 
 // Choice gives one of them, with an empty ID if it is not there.
-func (s *Store) Choice(id, choice string) wire.Choice {
+func (s *Store) Choice(id, choice string) Choice {
 	for _, c := range s.Choices(id) {
 		if c.ID == choice {
 			return c
 		}
 	}
-	return wire.Choice{}
+	return Choice{}
 }
 
 // EndChoice closes one without an answer, if it is still open.
@@ -54,7 +62,7 @@ func (s *Store) EndChoice(id string, end wire.Choice) ([]wire.Event, error) {
 }
 
 func (s *session) isOpen(choice string) error {
-	i := slices.IndexFunc(s.choices, func(c wire.Choice) bool { return c.ID == choice })
+	i := slices.IndexFunc(s.choices, func(c Choice) bool { return c.ID == choice })
 	switch {
 	case i < 0:
 		return ErrNoChoice
@@ -69,29 +77,29 @@ func (s *session) isOpen(choice string) error {
 // choose is for a step that says something of a choice. Each time there is a new list,
 // because the one before can be in use.
 func (s *session) choose(ev wire.Event) {
-	change := func(id string, with func(*wire.Choice)) {
-		if i := slices.IndexFunc(s.choices, func(c wire.Choice) bool { return c.ID == id }); i >= 0 {
+	change := func(id string, with func(*Choice)) {
+		if i := slices.IndexFunc(s.choices, func(c Choice) bool { return c.ID == id }); i >= 0 {
 			s.choices = slices.Clone(s.choices)
 			with(&s.choices[i])
 		}
 	}
 	switch c, a := ev.Choice, ev.Answers; {
 	case ev.Kind == wire.LeftChoice && c != nil && c.Question != "":
-		if slices.ContainsFunc(s.choices, func(x wire.Choice) bool { return x.ID == c.ID }) {
+		if slices.ContainsFunc(s.choices, func(x Choice) bool { return x.ID == c.ID }) {
 			break
 		}
-		fresh := *c
+		fresh := Choice{Choice: *c}
 		fresh.Seq, fresh.At = ev.Seq, ev.At
 		s.choices = append(slices.Clone(s.choices), fresh)
 	case ev.Kind == wire.LeftChoice && c != nil:
-		change(c.ID, func(x *wire.Choice) {
+		change(c.ID, func(x *Choice) {
 			x.Left = x.Left || c.Left
 			if x.How == "" && c.How != "" {
 				x.How, x.Why = c.How, c.Why
 			}
 		})
 	case ev.Kind == wire.User && ev.From == "" && ev.Cut == "":
-		if !ev.Own && slices.ContainsFunc(s.choices, func(x wire.Choice) bool { return x.Own }) {
+		if !ev.Own && slices.ContainsFunc(s.choices, func(x Choice) bool { return x.Own }) {
 			// A person let this conversation go on with an outside model.
 			s.choices = slices.Clone(s.choices)
 			for i := range s.choices {
@@ -99,7 +107,7 @@ func (s *session) choose(ev wire.Event) {
 			}
 		}
 		if a != nil {
-			change(a.ID, func(x *wire.Choice) {
+			change(a.ID, func(x *Choice) {
 				if x.How == wire.ChoiceAnswered || x.How == "" {
 					x.In = append(slices.Clone(x.In), ev.Seq)
 				}

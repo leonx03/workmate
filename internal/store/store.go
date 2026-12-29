@@ -94,7 +94,7 @@ type session struct {
 	ends   *begun          // the turn that waited for a usage limit until a person stopped that just now
 	marks  []wire.AskMark  // of a coordinator; see Marks. Replaced, never changed
 
-	choices []wire.Choice // of a coordinator; see Choices. Replaced, never changed
+	choices []Choice // of a coordinator; see Choices. Replaced, never changed
 
 	replies []*Reply            // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too

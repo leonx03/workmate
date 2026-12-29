@@ -224,9 +224,6 @@ type Choice struct {
 	Answer  int64  `json:"answer,omitempty"` // the Seq of the message that answered it
 	Option  int    `json:"option,omitempty"` // that it chose, from 1; 0 is words of their own
 	Words   string `json:"words,omitempty"`  // those words
-	With    bool   `json:"-"`                // see AnswerTo
-
-	In []int64 `json:"-"` // each message with that answer: more than one if it was sent again
 }
 
 // How a choice ended, for Choice.How.

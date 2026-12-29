@@ -55,7 +55,7 @@ func (s *Server) mayTell(me wire.Session, c wire.Choice) bool {
 }
 
 func (s *Server) unseen(me wire.Session, a *wire.AnswerTo) bool {
-	return a != nil && !s.mayTell(me, s.store.Choice(me.ID, a.ID))
+	return a != nil && !s.mayTell(me, s.store.Choice(me.ID, a.ID).Choice)
 }
 
 // superviseChoice leaves a choice, or takes one back. It needs supervising.
@@ -129,7 +129,7 @@ func (s *Server) superviseChoice(me wire.Session, l *link, q wire.SupervisorAsk)
 		if x.Question == c.Question && x.Session == c.Session && slices.Equal(x.Options, c.Options) && x.File == c.File {
 			return wire.SupervisorAnswer{Text: "This waits for the user already, as " + x.ID + "."}, nil
 		}
-		names, size = append(names, x.ID), size+len(s.choiceText(me, x))
+		names, size = append(names, x.ID), size+len(s.choiceText(me, x.Choice))
 	}
 	if len(names) >= maxChoices {
 		return no("%d choices wait already, and no more fit: %s. Take back what does not count any more, with done and why, or wait for an answer", len(names), strings.Join(names, ", "))
@@ -235,7 +235,7 @@ func (s *Server) answerTo(c caller, me wire.Session, id, words string) (string, 
 	if a.Option == 0 {
 		// That this message goes to an outside model is settled already, but not that a session
 		// on a local one is quoted there.
-		if x.Own = false; !s.mayTell(me, x) {
+		if x.Own = false; !s.mayTell(me, x.Choice) {
 			return "", nil, refusal{http.StatusConflict, "this is about a session on a local model, so answer it with a button in that session"}
 		}
 		a.Words = words
@@ -292,7 +292,7 @@ func (s *Server) wordsFor(me wire.Session, ev wire.Event) string {
 const notTold = " (this is about a session on a local model, so its words are only there)"
 
 func (s *Server) answerFor(me wire.Session, a wire.AnswerTo) string {
-	c := s.store.Choice(me.ID, a.ID)
+	c := s.store.Choice(me.ID, a.ID).Choice
 	if !s.mayTell(me, c) {
 		return neutral(a) + notTold
 	}
@@ -330,7 +330,7 @@ func (s *Server) saidFor(me wire.Session, ev wire.Event) (text string, before sp
 	if text, is = byPerson(ev); !is || ev.Kind != wire.User || ev.Answers == nil {
 		return text, before, is
 	}
-	c := s.store.Choice(me.ID, ev.Answers.ID)
+	c := s.store.Choice(me.ID, ev.Answers.ID).Choice
 	if !s.mayTell(me, c) {
 		return neutral(*ev.Answers) + notTold, before, true
 	}
@@ -342,10 +342,10 @@ func (s *Server) saidFor(me wire.Session, ev wire.Event) (text string, before sp
 }
 
 // choiceIn finds the choice that a message answered.
-func choiceIn(all []wire.Choice, seq int64) wire.Choice {
+func choiceIn(all []store.Choice, seq int64) wire.Choice {
 	for _, c := range all {
 		if slices.Contains(c.In, seq) {
-			return c
+			return c.Choice
 		}
 	}
 	return wire.Choice{}
@@ -427,8 +427,8 @@ func (s *Server) choicesText(me wire.Session, most int) string {
 		if c.How != "" {
 			continue
 		}
-		whole += s.choiceText(me, c)
-		if begins += c.ID; s.mayTell(me, c) {
+		whole += s.choiceText(me, c.Choice)
+		if begins += c.ID; s.mayTell(me, c.Choice) {
 			begins += ": " + clip(c.Question, 100)
 		}
 		begins += "\n"
@@ -463,7 +463,7 @@ func (s *Server) openChoices(me wire.Session, of string) (out []wire.Choice) {
 	me.Own = me.Own || of != ""
 	for _, c := range s.store.Choices(me.ID) {
 		if c.How == "" && (of == "" || c.Session == of) {
-			out = append(out, s.choiceFor(me, c))
+			out = append(out, s.choiceFor(me, c.Choice))
 		}
 	}
 	return out
@@ -484,7 +484,7 @@ func (s *Server) choiceStep(me wire.Session, ev wire.Event) []wire.Event {
 		}
 		id, ev.Answers = ev.Answers.ID, &wire.AnswerTo{ID: ev.Answers.ID}
 	}
-	if c := s.store.Choice(me.ID, id); c.ID != "" {
+	if c := s.store.Choice(me.ID, id).Choice; c.ID != "" {
 		c = s.choiceFor(me, c)
 		if ev.Choice = &c; ev.Kind == wire.User && c.Session != "" && s.titleOf(c.Session) != "" {
 			ev.Threads = []string{c.Session}
