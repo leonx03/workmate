@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,11 @@ type noteFiles struct {
 	drafts  []Draft
 	written map[string]map[string]string // by folder and file: what Workmate last saw there and agreed with
 }
+
+// behind stands before what Workmate last saw in a file whose note went along with this
+// folder on another computer. No note counts for that file here any more, and it stays as
+// it is: only a person removes it. An app from before this takes it for a changed file.
+const behind = "behind "
 
 // Draft is a file that differs from what was approved.
 type Draft struct {
@@ -120,7 +126,7 @@ func (a *App) fetchNotes(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, silence)
 	defer cancel()
-	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?since="+f.n, nil)
+	r, err := a.request(ctx, http.MethodGet, "/api/app/notes?moved=1&since="+f.n, nil)
 	if err != nil {
 		return err
 	}
@@ -206,12 +212,17 @@ func (a *App) compareIn(ctx context.Context, folder, name string, approved []wir
 		if i >= 0 {
 			sum = sumOf(now)
 		}
-		switch known, ever := seen[p]; {
+		known, ever := seen[p]
+		known, stayed := strings.CutPrefix(known, behind)
+		switch {
 		case good && i >= 0 && sum == sumOf(was):
 			seen[p] = sum // the same
 			continue
 		case !good && i < 0:
 			delete(seen, p)
+			continue
+		case was.Gone && known == sum && (stayed || was.Moved != "" && ever):
+			seen[p] = behind + sum
 			continue
 		// Nobody touched the file since, so what changed is what was approved.
 		// Without a trace of a removal the server forgot it, and then the file
@@ -233,6 +244,10 @@ func (a *App) compareIn(ctx context.Context, folder, name string, approved []wir
 		d := Draft{Folder: folder, Path: filepath.Join(dir, filepath.FromSlash(p)), note: now, was: old}
 		id := sha256.Sum256([]byte(folder + "\x00" + p + "\x00" + sum + "\x00" + fmt.Sprint(old.N, sumOf(old))))
 		d.ID = hex.EncodeToString(id[:12])
+		if d.ID == put && was.Moved != "" && i >= 0 { // there is nothing to put back, and it may be the only one
+			seen[p] = behind + sum
+			continue
+		}
 		if d.ID == put {
 			if err := a.putFile(root, p, was, good, seen); err != nil {
 				return err
