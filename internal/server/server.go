@@ -226,6 +226,7 @@ func New(opt Options) (_ *Server, err error) {
 	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
 	s.freeMoves()
 	s.finishMoves("")
+	s.settleWishes()
 	s.siftNotices()
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
@@ -301,6 +302,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/update", s.computer(s.updateHere))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("POST /api/folders/rename", s.viewer(s.rename))
 	s.mux.HandleFunc("GET /api/repos", s.viewer(s.repos))
 	s.mux.HandleFunc("POST /api/arrivals", s.viewer(s.arrive))
 	s.mux.HandleFunc("GET /api/arrivals/{id}", s.viewer(s.oneArrival))
@@ -475,7 +477,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -487,7 +489,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer, c.Gets, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Admin
+			c.Offer, c.Gets, c.Renames, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Admin
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}

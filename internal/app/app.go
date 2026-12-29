@@ -573,7 +573,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
-	hello.Gets = true
+	hello.Gets, hello.Renames = true, true
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
@@ -676,6 +676,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == wire.Look || c.Type == wire.Make {
 		go a.lookIn(ctx, c) // a disk can be slow
+		return
+	}
+	if c.Type == wire.Rename && c.Rename != nil {
+		go a.renamesForPhone(ctx, c)
 		return
 	}
 	if c.Type == wire.Repos {
