@@ -920,7 +920,10 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await renames(w, q, linked, shot, async at => {
     const id = await w.evaluate(async folder => { const c = computer(me.id), a = allowedIn(c, folder).accounts[0]; return (await call('POST', '/api/sessions', {computer: c.id, folder, account: a.id, model: a.models[0].id, place: 'direct', text: 'hello from the orchard'})).id }, at);
     const ends = () => w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000});
-    await w.evaluate(id => go('s/' + id), id); await w.getByText('You said: hello from the orchard', {exact: true}).waitFor(); await ends();
+    await w.evaluate(id => go('s/' + id), id);
+    // The phone made this account ask first in the folder around it, above, so the new session does. The yes counts for the whole session.
+    await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await w.getByRole('button', {name: 'Approve', exact: true}).click();
+    await w.getByText('You said: hello from the orchard', {exact: true}).waitFor({timeout: 60000}); await ends(); must(true, 'a session starts in a folder that will get another name, after the yes that its account needs there');
     return async now => {
       await w.evaluate(id => go('s/' + id), id); await w.getByRole('textbox', {name: 'Message'}).fill('hello from the kitchen garden'); await w.getByRole('button', {name: 'Send', exact: true}).click();
       await w.getByText('You said: hello from the kitchen garden', {exact: true}).waitFor({timeout: 60000}); await ends();
