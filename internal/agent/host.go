@@ -89,6 +89,10 @@ type Host struct {
 
 	Holder Holder // for agents directly on this computer
 
+	// Private says that these are the agents of private threads. They hear what their sandbox
+	// is, and nothing that they say goes to the log.
+	Private bool
+
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
 
@@ -1803,12 +1807,22 @@ const boxNote = `You work in a sandbox that Workmate made: a container with its 
 	`A file outside the repository you can only read with read_outside, which asks the user. ` +
 	`If you need other rights, propose them with propose_setup.`
 
+// privateNote is the same for a private thread.
+const privateNote = `You work in a closed sandbox that Workmate made: a container that belongs to this conversation alone. ` +
+	`It has no internet, no GitHub and no repository of the user, and nothing that you make leaves it by itself. ` +
+	`If the user chose files, they are in ` + box.Files + `, each in a folder with its number. ` +
+	`Do not try to install, download, push or share something: that cannot work here.`
+
 // brief is what an agent gets to know on top of what it knows itself.
 func (r *run) brief() string {
 	if r.box == nil {
 		return r.notes
 	}
-	return strings.TrimSpace(boxNote + "\n\n" + r.notes)
+	note := boxNote
+	if r.host.Private {
+		note = privateNote
+	}
+	return strings.TrimSpace(note + "\n\n" + r.notes)
 }
 
 // boxEnv is what an agent in a sandbox needs to know. Its key, if any, stays

@@ -454,6 +454,9 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 		if l.IsError {
 			problem = wire.Problem(l.Result)
 			if problem == "" {
+				if r.host.Private { // broken would write those down
+					l.Errors = slices.DeleteFunc(l.Errors, func(e string) bool { return strings.HasPrefix(e, forItself) })
+				}
 				problem = broken(l.Subtype, l.Errors)
 			}
 		}
@@ -463,12 +466,14 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 
 const brokeOff = wire.BrokeOff
 
+const forItself = "[ede_diagnostic]"
+
 // broken says why a turn broke off, in words for a person. What Claude Code notes
 // there for itself only goes to the log.
 func broken(how string, errs []string) string {
 	said := []string{}
 	for _, e := range errs {
-		if strings.HasPrefix(e, "[ede_diagnostic]") {
+		if strings.HasPrefix(e, forItself) {
 			log.Printf("a turn of Claude Code broke off: %s: %s", how, e)
 		} else if strings.TrimSpace(e) != "" {
 			said = append(said, e)
