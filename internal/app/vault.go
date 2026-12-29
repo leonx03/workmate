@@ -67,6 +67,10 @@ type Vault struct {
 	Word  bool        `json:"word,omitempty"`  // with a password too
 	Tried int64       `json:"tried,omitempty"` // when it last worked, in Unix milliseconds
 	Note  *speak.Note `json:"note,omitempty"`  // the made-up value of a try that did not come to its end
+
+	// The last keeper that was started for it. It can go on after an app that is gone, so
+	// nothing is mended before that one ended.
+	Keeper *proc `json:"keeper,omitempty"`
 }
 
 type vaults struct {
@@ -113,12 +117,13 @@ func (a *App) vaultState() any {
 }
 
 var (
-	errNoKeeper  = errors.New("this version of Workmate cannot use vaults yet")
-	errVaultBusy = errors.New("a vault is in use already; wait until that is done")
-	errAtWork    = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
-	errVaultGone = errors.New("this vault was removed")
-	errToken     = errors.New("this is not the token of a service account of 1Password")
-	errKeeper    = errors.New("the program that uses the vault stopped halfway; try it again")
+	errNoKeeper   = errors.New("this version of Workmate cannot use vaults yet")
+	errVaultBusy  = errors.New("a vault is in use already; wait until that is done")
+	errAtWork     = errors.New("an agent works directly on this computer now; wait until it is done, or stop it first")
+	errKeeperRuns = errors.New("the program that uses the vault is still busy with the last time; wait until it is done")
+	errVaultGone  = errors.New("this vault was removed")
+	errToken      = errors.New("this is not the token of a service account of 1Password")
+	errKeeper     = errors.New("the program that uses the vault stopped halfway; try it again")
 )
 
 // AddVault keeps a vault if it works: a made-up value goes in, comes back and is removed.
@@ -442,11 +447,15 @@ func (a *App) tryVault(ctx context.Context, program, id, token string) error {
 		return errVaultGone
 	}
 	task := speak.Task{Do: speak.Try, Vault: speak.Vault{Kind: v.Kind, Name: v.Name, Reads: v.Reads, Token: speak.NewSecret(token)}}
+	if v.Keeper != nil && v.Keeper.alive() {
+		return errKeeperRuns
+	}
+	began := func(p proc) error { return a.noteVault(id, func(v *Vault) { v.Keeper = &p }) }
 	about := func(n speak.Note) error { return a.noteVault(id, func(v *Vault) { v.Note = &n }) }
 	if v.Note != nil {
 		first := task
 		first.Do, first.Note = speak.Mend, v.Note
-		end, why, err := ask(ctx, program, first, about)
+		end, why, err := ask(ctx, program, first, began, about)
 		if err != nil {
 			return err
 		}
@@ -454,12 +463,13 @@ func (a *App) tryVault(ctx context.Context, program, id, token string) error {
 			return vaultSays(why)
 		}
 	}
-	end, why, err := ask(ctx, program, task, about)
+	end, why, err := ask(ctx, program, task, began, about)
 	if err != nil {
 		return err
 	}
 	works := end.End == laiddown.AtWork && why == ""
 	if err := a.noteVault(id, func(v *Vault) {
+		v.Keeper = nil // ask ended it
 		if !end.Left {
 			v.Note = nil
 		}
@@ -494,8 +504,9 @@ func vaultSays(why speak.Reason) error {
 var passedKeeper = []string{"SystemRoot"}
 
 // ask starts a keeper for a task that can only try, and waits for its end. It has no key that
-// could get lost, so it is ended when the time is over. The sign-in goes over its input.
-func ask(ctx context.Context, program string, task speak.Task, about func(speak.Note) error) (end speak.Say, why speak.Reason, err error) {
+// could get lost, so it is ended when the time is over. The sign-in goes over its input, and
+// only after began wrote down which keeper it is: without its task a keeper does nothing.
+func ask(ctx context.Context, program string, task speak.Task, began func(proc) error, about func(speak.Note) error) (end speak.Say, why speak.Reason, err error) {
 	ctx, cancel := context.WithTimeout(ctx, keeperTime)
 	defer cancel()
 	c := exec.CommandContext(ctx, program)
@@ -521,6 +532,9 @@ func ask(ctx context.Context, program string, task speak.Task, about func(speak.
 		cancel() // after its end there is nothing that it still has to do
 		c.Wait()
 	}()
+	if err := began(proc{PID: c.Process.Pid, Born: born(c.Process.Pid)}); err != nil {
+		return end, "", err
+	}
 	say := json.NewEncoder(in)
 	say.Encode(speak.Order{Do: speak.Start, Task: &task})
 	lines := bufio.NewScanner(out)

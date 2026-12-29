@@ -307,6 +307,73 @@ func TestAValueThatWasLeft(t *testing.T) {
 	}
 }
 
+// The app is gone, and its keeper is still busy. The next app sees that, also from the file of
+// its settings, and mends only after that one ended.
+func TestAKeeperThatStillRuns(t *testing.T) {
+	a, _ := newApp(t)
+	dir := withVaults(t, a)
+	mode(t, a, wire.ModeAsk)
+	if code, text := addVault(a, goodToken, vaultWord); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, text)
+	}
+	if v := a.Config().Vaults[0]; v.Keeper != nil {
+		t.Errorf("after its end: %+v", v.Keeper)
+	}
+	id, wait, asked := a.Config().Vaults[0].ID, filepath.Join(dir, "wait"), filepath.Join(dir, "asked")
+	ok(t, os.WriteFile(wait, nil, 0o600))
+	ok(t, os.Remove(asked))
+	first := make(chan error, 1)
+	go func() { first <- a.TryVault(id, vaultWord) }()
+	for late := time.Now().Add(15 * time.Second); a.Config().Vaults[0].Note == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(late) {
+			t.Fatal("the keeper does not begin")
+		}
+	}
+	if v := a.Config().Vaults[0]; v.Keeper == nil || !v.Keeper.alive() {
+		t.Fatalf("it is not written down which keeper runs: %+v", v.Keeper)
+	}
+	next, err := Open(a.opt)
+	ok(t, err)
+	defer next.outbox.file.Close()
+	next.vaults.run = a.vaults.run
+	if err := next.TryVault(id, vaultWord); !errors.Is(err, errKeeperRuns) {
+		t.Errorf("while it runs: %v", err)
+	}
+	if b, _ := os.ReadFile(asked); strings.Count(string(b), "\n") != 1 {
+		t.Errorf("a second keeper was asked: %q", b)
+	}
+	ok(t, os.Remove(wait))
+	ok(t, <-first)
+	ok(t, next.TryVault(id, vaultWord))
+	if b, _ := os.ReadFile(asked); !strings.HasPrefix(string(b), "try ") || !strings.Contains(string(b), "\nmend ") {
+		t.Errorf("the keepers were asked %q", b)
+	}
+
+	// Its number can be of another program by now.
+	ok(t, next.noteVault(id, func(v *Vault) { v.Keeper = &proc{PID: os.Getpid(), Born: born(os.Getpid()) + 1} }))
+	ok(t, next.TryVault(id, vaultWord))
+}
+
+// Which keeper runs is written down before it gets its task. If that fails, it gets none.
+func TestAKeeperThatIsNotWrittenDown(t *testing.T) {
+	a, _ := newApp(t)
+	dir := withVaults(t, a)
+	program, _, _ := a.vaults.run(t.Context())
+	no := errors.New("the disk is full")
+	_, _, err := ask(t.Context(), program, speak.Task{Do: speak.Try}, func(p proc) error {
+		if !p.alive() {
+			t.Errorf("it does not run: %+v", p)
+		}
+		return no
+	}, func(speak.Note) error { return nil })
+	if !errors.Is(err, no) {
+		t.Error(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "asked")); err == nil {
+		t.Errorf("it was asked %q", b)
+	}
+}
+
 // When direct work is switched on, each sign-in goes, whoever switches it on.
 func TestDirectWorkTakesVaultsAway(t *testing.T) {
 	a, home := newApp(t)
