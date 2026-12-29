@@ -876,6 +876,7 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 
 **Where agents may work directly** no keeper starts without the password, and no agent works directly as long as one lives. One yes can take two keepers, the first to clear up and the next to do the task, and the password that came with it counts for both.
 
+- **A yes waits for an agent that is at work**, for at most 10 seconds. The session that asked often begins a turn just when a question shows, because what it hears waited for the same keeper. Meanwhile no other word about a key is taken. If the question changed, or the agent goes on, nothing is done and the page says so.
 - **A question** holds agents up for 10 minutes. After that the keeper is let go, and once it is gone they go on. An answer starts a new one, with the password.
 - **A keeper with the only copy stays, and agents wait as long as it does.** A person sees that in `shuts`, with `holds` and `alone`, and can act: try again, or end it after reading what is lost.
 - **What the app has:** it forgets the sign-in and what was typed when the last keeper of that yes has them. The keeper holds on to the key that may make keys, because without it the new key cannot be revoked if it has to go.
