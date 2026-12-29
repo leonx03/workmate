@@ -1696,6 +1696,12 @@ type MoveAsk struct {
 	Folders []Folder `json:"folders,omitzero"`
 	Missing []string `json:"missing,omitzero"`
 	Left    []string `json:"left,omitzero"`
+
+	// Of a hold: this app lets nothing begin in the folder after it, until it knows Moving.Last. Else the
+	// server takes nothing away there while it is held, and says so.
+	Knows bool   `json:"knows,omitempty"`
+	Cut   int64  `json:"cut,omitempty"` // the last narrowing that the app knows
+	Was   string `json:"was,omitempty"` // the ID of the computer when it asked for the hold; it can have been removed and let in again
 }
 
 // Move is a folder that got another place, or is about to.
@@ -1758,7 +1764,8 @@ type InWay struct {
 type Moving struct {
 	Move
 	Done  bool    `json:"done,omitempty"`  // it happened, now or before
-	Cut   int64   `json:"cut,omitempty"`   // the app has to know this narrowing before it goes on after a hold, and before anything begins there after the end of one
+	Cut   int64   `json:"cut,omitempty"`   // of a hold: the app has to know this narrowing before it goes on
+	Last  *int64  `json:"last,omitempty"`  // the last narrowing that the server keeps for this computer, or 0: before it knows that one, nothing begins there. An older server does not say it
 	InWay []InWay `json:"inWay,omitempty"` // then nothing is held
 
 	// Of a look: what there is already under the new name, and who has that name. All of it

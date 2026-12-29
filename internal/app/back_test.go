@@ -374,8 +374,10 @@ func TestAnEarlierSetupFollowsTheNames(t *testing.T) {
 	// If the list was lost, nobody knows on which folder the rules belong. Then nothing changes.
 	was := a.Config().Folders
 	a.keep(func(c *Config) { c.Went = nil })
-	if err := a.Restore(last); err == nil || !strings.Contains(err.Error(), "does not know any more") || !rights.Same(was, a.Config().Folders) {
-		t.Errorf("%v", err)
+	for _, at := range []int64{first, second} {
+		if err := a.Restore(at); err == nil || !strings.Contains(err.Error(), "does not know any more") || !rights.Same(was, a.Config().Folders) {
+			t.Errorf("%v", err)
+		}
 	}
 }
 
@@ -777,10 +779,11 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 		if !once.Load() {
 			t.Fatal("the test proves nothing")
 		}
-		if f := rights.Find(x.app.Config().Folders, at); f == nil || f.Who["c"].Net != wire.No {
+		if f := rights.Find(x.app.Config().Folders, at); x.app.moves.heldAt(at) == nil && (f == nil || f.Who["c"].Net != wire.No) {
 			t.Errorf("let go %v: work can begin with what was taken away: %+v", lets, f)
 		}
 		if lets {
+			eventually(t, "it counts", func() bool { return rights.Find(x.app.Config().Folders, at).Who["c"].Net == wire.No })
 			eventually(t, "the message that waited goes on", func() bool { return x.times("answer late") == 1 })
 			x.app.works.pending.Wait()
 		}

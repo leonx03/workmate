@@ -154,7 +154,7 @@ const id1, id2 = "themoveofatest1", "themoveofatest2"
 
 func (m *moving) hold(id, from, to string) wire.Moving {
 	m.t.Helper()
-	return m.must(wire.MoveAsk{Do: wire.MoveHold, ID: id, From: from, To: to})
+	return m.must(wire.MoveAsk{Do: wire.MoveHold, ID: id, From: from, To: to, Knows: true})
 }
 
 // done is what the app says once the folder is there, with its rules as they are then.

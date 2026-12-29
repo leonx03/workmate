@@ -269,7 +269,7 @@ func (a *App) choose(to, name string) error {
 		if late = c.Home == HomeServer && c.Cut != nil; late { // somebody let it in just now
 			return
 		}
-		if c.Home, c.Cut, c.Pending = to, nil, nil; to == HomeServer { // those belong to one server
+		if c.Home, c.Cut, c.Pending, c.Hold = to, nil, nil, nil; to == HomeServer { // those belong to one server
 			c.Server = name
 		}
 	})
@@ -277,6 +277,7 @@ func (a *App) choose(to, name string) error {
 		return errLinked
 	}
 	if err == nil {
+		a.unbars()
 		a.afresh()
 	}
 	return err

@@ -186,8 +186,8 @@ func TestANarrowingInAHeldFolder(t *testing.T) {
 					got = append(got, c.Folder)
 				}
 			}
-			if !slices.Equal(got, want) || x.Cut != m.srv.cuts.lastFor(m.pc) || x.Cut <= start {
-				t.Errorf("by %s, let go %v: %q, and the last is %d", by, lets, got, x.Cut)
+			if !slices.Equal(got, want) || x.Last == nil || *x.Last != m.srv.cuts.lastFor(m.pc) || *x.Last <= start {
+				t.Errorf("by %s, let go %v: %q, and the last is %d", by, lets, got, *x.Last)
 			}
 		}
 	}

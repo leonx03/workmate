@@ -56,6 +56,8 @@ type shifts struct {
 	now   *shift        // as it is in move.json, or nothing
 	busy  chan struct{} // while the steps go on, so that no turn begins; closed when they end
 	rest  chan struct{} // until the server was told too, or that did not go well; a turn in the folder itself waits for that
+	bars  *Hold         // a hold that ended for this app, and nothing begins there until it knows what was taken away meanwhile; see Hold
+	asks  string        // why it does not know that yet
 	shut  *shift        // the one that rest is about, once nothing began in its folder any more; also if it stays where it is
 	ends  bool          // the rules at the new place do not follow those at the old one any more
 	said  bool          // the server has it
@@ -70,6 +72,8 @@ var (
 	errOnlyName = errors.New("a folder can only get another name now, and not another place")
 	errMoveCut  = errors.New("stopped by a test")
 	errDisk     = errors.New("The disk does not answer.")
+	errUnheard  = errors.New("a right that was taken away on another device did not come through yet")
+	errOlder    = errors.New("it is older than this app, and does not say whether a right was taken away on another device meanwhile. Update the server")
 )
 
 const (
@@ -158,20 +162,34 @@ func (x shift) at(path string) string { return rights.Rebase(x.From, x.To, path)
 func (m *shifts) heldAt(path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.now == nil || !m.now.has(path) {
-		return nil
+	if m.now != nil && m.now.has(path) {
+		return m.whyLocked()
+	} else if m.bars.has(path) {
+		return m.barsLocked()
 	}
-	return m.whyLocked()
+	return nil
+}
+
+// barsLocked is that for a folder that keeps its name, or has the new one by now.
+func (m *shifts) barsLocked() error {
+	text := "nothing begins in this folder now: it was about to get another name, and Workmate does not know yet whether a right was taken away on another device meanwhile. It asks the server again"
+	if m.asks != "" {
+		text += ". " + m.asks
+	}
+	return errors.New(text)
 }
 
 // around says it for a folder that holds it as well.
 func (m *shifts) around(path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.now == nil || !m.now.has(path) && !under(path, m.now.From) && !under(path, m.now.To) {
-		return nil
+	in := func(from, to string) bool { return under(path, from) || under(path, to) }
+	if m.now != nil && (m.now.has(path) || in(m.now.From, m.now.To)) {
+		return m.whyLocked()
+	} else if m.bars != nil && (m.bars.has(path) || in(m.bars.From, m.bars.To)) {
+		return m.barsLocked()
 	}
-	return m.whyLocked()
+	return nil
 }
 
 func (m *shifts) whyLocked() error {
@@ -292,16 +310,28 @@ func (m *shifts) here(list []wire.Folder) []wire.Folder {
 // passes lets a turn begin, once no steps go on. A message can have come before them, so then
 // it goes to where its folder is now. since is how many were finished when it came. If a folder
 // stays where it is, a turn in it waits as well until the server let it go: what somebody took
-// away meanwhile counts first. waited reports that something was in between.
+// away meanwhile counts first. If that takes long the turn does not wait for it, but it does not
+// begin either: see heldAt. waited reports that something was in between.
 func (a *App) passes(ctx context.Context, since int, c *wire.Command, job *agent.Job, mine *halting) (waited bool, err error) {
 	m := &a.moves
+	var began time.Time
 	for {
 		m.mu.Lock()
 		busy, last := m.busy, slices.Clone(m.last[min(since, len(m.last)):])
 		if busy == nil && (m.now != nil && m.now.has(c.Folder) || m.shut != nil && m.shut.has(c.Folder)) {
 			busy = m.rest
 		}
+		unheard := busy == nil && m.unheard(c.Folder)
 		m.mu.Unlock()
+		if unheard && (began.IsZero() || time.Since(began) < shiftWait) {
+			if waited = true; began.IsZero() {
+				began = time.Now()
+			}
+			if pause(ctx, 20*time.Millisecond); ctx.Err() != nil {
+				return waited, ctx.Err()
+			}
+			continue
+		}
 		if busy != nil {
 			select {
 			case <-busy:
@@ -328,7 +358,13 @@ func (a *App) passes(ctx context.Context, since int, c *wire.Command, job *agent
 func (m *shifts) goes(since int, folder string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return (m.busy != nil || m.rest != nil) && m.now != nil && m.now.has(folder) || len(m.last) > since
+	return (m.busy != nil || m.rest != nil) && m.now != nil && m.now.has(folder) || m.unheard(folder) || len(m.last) > since
+}
+
+// unheard reports whether only a word of the server is missing before something can begin in a
+// folder. The caller has the lock.
+func (m *shifts) unheard(folder string) bool {
+	return m.now != nil && m.now.There && m.now.has(folder) || m.bars.has(folder)
 }
 
 func (m *shifts) finished() int {
@@ -415,6 +451,11 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 	out := Moved{ToMove: look}
 	stops := func(list ...Hurdle) (Moved, error) {
 		out.InWay = append(out.InWay, list...)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.bars != nil {
+			out.Waits = m.barsLocked().Error()
+		}
 		return out, nil
 	}
 	if len(out.InWay) > 0 {
@@ -436,7 +477,7 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 	defer leave()
 
 	// 1. The server holds the folder. First it hears all that it did not hear yet.
-	x := shift{ID: store.NewID(), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.Config().lastWent()+1), Repos: holds.repos, Back: back}
+	x := shift{ID: store.NewID(), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back}
 	cut, list := a.holdsMove(life, x)
 	if len(list) > 0 {
 		return stops(list...)
@@ -445,7 +486,7 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 		return out, err
 	}
 	free := func(list ...Hurdle) (Moved, error) {
-		a.letMoveGo(life, x.ID)
+		a.letMoveGo(life, x)
 		return stops(list...)
 	}
 	if !a.waits(life, func() bool { return a.knowsCut(cut) }) {
@@ -485,7 +526,7 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string) (Moved, e
 		return out, err
 	}
 	if _, is := m.get(); !is { // it is where it was, and all is taken back
-		a.letMoveGo(quits, x.ID)
+		a.letMoveGo(quits, x)
 		var h hurdleError
 		if errors.As(err, &h) {
 			return stops(Hurdle(h))
@@ -535,6 +576,13 @@ func (a *App) knowsCut(n int64) bool {
 func (a *App) moveSays(ctx context.Context, q wire.MoveAsk) (out wire.Moving, code int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, shiftWait)
 	defer cancel()
+	cfg := a.Config()
+	if q.Knows = q.Do == wire.MoveHold; cfg.Cut != nil {
+		q.Cut = *cfg.Cut
+	}
+	if cfg.Hold != nil {
+		q.Was = cfg.Hold.As
+	}
 	b, err := json.Marshal(q)
 	if err != nil {
 		return out, 0, err
@@ -554,56 +602,127 @@ func (a *App) holdsMove(ctx context.Context, x shift) (cut int64, list []Hurdle)
 	not := func(why string) (int64, []Hurdle) {
 		return 0, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
 	}
-	if err := a.freesAll(ctx); err != nil {
+	if err := a.freesAll(ctx, ctx); errors.Is(err, errUnheard) || errors.Is(err, errOlder) {
+		return not("It waits for the server: " + err.Error() + ".")
+	} else if err != nil {
 		return not("It cannot be reached now.")
 	}
 	a.sendCuts(ctx)
 	if len(a.Config().Pending) > 0 || !a.waits(ctx, a.outbox.told) {
 		return not("It does not have all yet that happened here. Try it again in a moment.")
 	}
+	a.comes.mu.Lock()
+	own := a.comes.own
+	a.comes.mu.Unlock()
+	if err := a.keep(func(c *Config) { c.Hold = &Hold{ID: x.ID, From: x.From, To: x.To, As: own} }); err != nil {
+		return 0, []Hurdle{hurdle(wayPlace, "Workmate could not write down what it does, so nothing changed: "+err.Error())}
+	}
 	out, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To, Back: x.Back})
-	if err != nil { // it can have heard that all the same
-		a.letMoveGo(ctx, x.ID)
-		return not("It says: " + err.Error())
+	if list = hurdlesOf(out.InWay); err != nil { // it can have heard that all the same
+		_, list = not("It says: " + err.Error())
+	} else if len(list) == 0 && out.Last == nil {
+		_, list = not("It is older than this app. Update the server first.")
 	}
-	return out.Cut, hurdlesOf(out.InWay)
+	if len(list) > 0 {
+		a.letMoveGo(ctx, x)
+	}
+	return out.Cut, list
 }
 
-// letMoveGo tells the server that a folder stays where it is. If that does not arrive, the
-// app says it again later.
-func (a *App) letMoveGo(ctx context.Context, id string) {
-	out, _, err := a.moveSays(context.WithoutCancel(ctx), wire.MoveAsk{Do: wire.MoveLetGo, ID: id})
-	if err != nil {
-		a.moves.mu.Lock()
-		a.moves.frees = true
-		a.moves.mu.Unlock()
-		return
-	}
-	// However long that takes: a message that waits would begin with a right that is gone. It comes
-	// over the same connection, in front of all that is new.
-	for ctx.Err() == nil && !a.hearsCuts(ctx, out.Cut) {
+// Hold is a folder that this app asked a server to hold. It is written down before that, and goes
+// once the app knows everything that anybody took away while the folder was held. The server says
+// which was the last: that does not follow from what arrives, or in which order, because a connection
+// can break and an answer can get lost. Until then nothing begins in the folder.
+type Hold struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	As   string `json:"as,omitempty"` // the ID that this computer had there
+}
+
+func (h *Hold) has(path string) bool {
+	return h != nil && shift{From: h.From, To: h.To}.has(path)
+}
+
+// letMoveGo tells the server that a folder stays where it is, and waits until this app knows what was
+// taken away meanwhile. If either does not come through nothing begins in the folder, and the app asks
+// it again later.
+func (a *App) letMoveGo(ctx context.Context, x shift) {
+	a.moves.bar(x)
+	for began := time.Now(); ; pause(ctx, 100*time.Millisecond) {
+		err := a.freesAll(context.WithoutCancel(ctx), ctx) // the server hears it also if the app closes
+		if err == nil || ctx.Err() != nil || a.LinkState() != Linked || time.Since(began) > shiftWait {
+			return
+		}
 	}
 }
 
-// hearsCuts waits until this app knows what other devices took away while a folder was held, so
-// that no work that waited for that begins with more. Without a connection no work comes either,
-// and with the next one the narrowings come first.
-func (a *App) hearsCuts(ctx context.Context, n int64) bool {
-	return a.LinkState() != Linked || a.waits(ctx, func() bool { return a.knowsCut(n) })
+func (m *shifts) bar(x shift) {
+	m.mu.Lock()
+	m.bars, m.asks, m.frees = &Hold{ID: x.ID, From: x.From, To: x.To}, "", true
+	m.mu.Unlock()
+}
+
+// knowsLast waits until this app knows the last narrowing that the server keeps for it. Without a
+// connection it does not come, so then there is nothing to wait for, and the app still does not know it.
+func (a *App) knowsLast(ctx context.Context, last *int64) error {
+	if last == nil {
+		return errOlder
+	}
+	knows := func() bool { return a.knowsCut(*last) }
+	if knows() || a.LinkState() == Linked && a.waits(ctx, knows) {
+		return nil
+	}
+	return errUnheard
+}
+
+// unbars is that the app knows all of it.
+func (a *App) unbars() error {
+	if a.Config().Hold != nil {
+		if err := a.keep(func(c *Config) { c.Hold = nil }); err != nil {
+			return err
+		}
+	}
+	a.moves.mu.Lock()
+	a.moves.bars, a.moves.asks = nil, ""
+	a.moves.mu.Unlock()
+	return nil
 }
 
 // freesAll lets go what the server can still hold from before: of an app that stopped, or of
-// a word that did not arrive.
-func (a *App) freesAll(ctx context.Context) error {
+// a word that did not arrive. say is how long that may be said, and ctx how long it waits after it.
+func (a *App) freesAll(say, ctx context.Context) error {
 	m := &a.moves
 	m.mu.Lock()
-	frees := m.frees && m.now == nil
+	frees, bars, q := m.frees && m.now == nil, m.bars, wire.MoveAsk{Do: wire.MoveLetGo}
 	m.mu.Unlock()
 	if !frees {
 		return nil
 	}
-	_, code, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLetGo})
-	if err != nil && code != http.StatusNotFound && code != http.StatusMethodNotAllowed { // else it is older, and holds nothing
+	if bars != nil {
+		q.ID = bars.ID
+	}
+	out, code, err := a.moveSays(say, q)
+	older := code == http.StatusNotFound || code == http.StatusMethodNotAllowed
+	if bars != nil {
+		if older {
+			err = errOlder
+		}
+		if err == nil {
+			err = a.knowsLast(ctx, out.Last)
+		}
+		if err == nil {
+			err = a.unbars()
+		}
+		if err != nil {
+			m.mu.Lock()
+			m.asks = "It waits for the server: " + err.Error()
+			m.mu.Unlock()
+		}
+	} else if older { // it holds nothing, and this app asked for nothing
+		err = nil
+	}
+	if err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -922,6 +1041,9 @@ func (a *App) follows() error {
 	if err := m.after("offer"); err != nil {
 		return err
 	}
+	if err := a.notesName(x.At); err != nil {
+		return err
+	}
 	old := a.Config().Folders
 	ends := func(on bool) {
 		m.mu.Lock()
@@ -1076,9 +1198,12 @@ func (m *shifts) gone() error {
 // server cannot be reached, the folder stays held on both sides, and the app tries it again.
 func (a *App) finishes(ctx context.Context) error {
 	m := &a.moves
-	cut, err := a.tellsMoved(ctx)
-	if err == nil && !a.hearsCuts(ctx, cut) {
-		err = errors.New("a right that was taken away on another device did not come through yet")
+	last, err := a.tellsMoved(ctx)
+	if err == nil {
+		err = a.knowsLast(ctx, last)
+	}
+	if err == nil {
+		err = a.unbars()
 	}
 	if err != nil {
 		if !errors.Is(err, errMoveCut) {
@@ -1115,7 +1240,7 @@ func (a *App) finishes(ctx context.Context) error {
 }
 
 // tellsMoved gives the last narrowing that this app has to know before anything begins there.
-func (a *App) tellsMoved(ctx context.Context) (cut int64, err error) {
+func (a *App) tellsMoved(ctx context.Context) (last *int64, err error) {
 	m := &a.moves
 	a.telling.Lock() // so that no older list of folders comes after it
 	defer a.telling.Unlock()
@@ -1129,7 +1254,7 @@ func (a *App) tellsMoved(ctx context.Context) (cut int64, err error) {
 		if err == nil && !out.Done {
 			err = errors.New("it did not say that it is done")
 		}
-		cut = out.Cut
+		last = out.Last
 		return code, err
 	}
 	code, err := says(x.ID)
@@ -1142,12 +1267,15 @@ func (a *App) tellsMoved(ctx context.Context) (cut int64, err error) {
 			out, _, err2 = a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: id, From: x.From, To: x.To})
 		}
 		if err2 != nil {
-			return 0, errors.Join(err, err2)
+			return nil, errors.Join(err, err2)
 		} else if list := hurdlesOf(out.InWay); len(list) > 0 {
-			return 0, errors.New(list[0].Text)
+			return nil, errors.New(list[0].Text)
+		} else if err := a.knowsLast(ctx, out.Last); err != nil { // by the old name, that it only goes by before "done"
+			a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLetGo, ID: id})
+			return nil, err
 		}
 		if err := m.note(func(x *shift) { x.ID = id }); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if err := a.keep(func(c *Config) { // else the server would not know which one is put back
 			c.Went = each(c.Went, func(w Went) Went {
@@ -1157,7 +1285,7 @@ func (a *App) tellsMoved(ctx context.Context) (cut int64, err error) {
 				return w
 			})
 		}); err != nil {
-			return 0, err
+			return nil, err
 		}
 		_, err = says(id)
 	}
@@ -1166,7 +1294,7 @@ func (a *App) tellsMoved(ctx context.Context) (cut int64, err error) {
 		m.said = true
 		m.mu.Unlock()
 	}
-	return cut, err
+	return last, err
 }
 
 // ---- Going on with one that stopped ----
@@ -1192,9 +1320,7 @@ func (a *App) settlesMove(ctx context.Context) {
 	if err == nil && !there {
 		if err = a.takesBack(); err == nil {
 			a.journal.write("a folder keeps its name, because Workmate stopped just before it got another one: " + x.From)
-			m.mu.Lock()
-			m.frees = true
-			m.mu.Unlock()
+			m.bar(x)
 			return
 		}
 	} else if err == nil {
@@ -1240,7 +1366,7 @@ func (a *App) goesOn(ctx context.Context) {
 	if is && x.There {
 		a.finishes(ctx)
 	}
-	a.freesAll(ctx)
+	a.freesAll(ctx, ctx)
 }
 
 // settlesFirst does it before the app connects, so that the server has the folder at its new
@@ -1376,23 +1502,69 @@ func (c Config) leftWith(gone string) []Went {
 	return out
 }
 
-// lastWent tells apart what a setup knows of and what came after it.
-func (c Config) lastWent() int64 {
-	if len(c.Went) == 0 {
-		return 0
+// namesFile has the time of each new name that a folder got here, and nothing else. An older version of
+// Workmate drops the list in the settings, and leaves this. So it shows that a new name is missing there.
+func (a *App) namesFile() string { return filepath.Join(a.opt.Dir, "renamed.json") }
+
+func (a *App) names() (list []int64, err error) {
+	b, err := os.ReadFile(a.namesFile())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err == nil {
+		err = json.Unmarshal(b, &list)
 	}
-	return c.Went[len(c.Went)-1].At
+	if err != nil {
+		return nil, errors.New("Workmate cannot read " + a.namesFile() + " (" + err.Error() + "), which says when folders got another name")
+	}
+	return list, nil
 }
 
-// sinceThen gives the folders of an earlier setup as they are called now. after is the last one
+// notesName writes one down, before the list in the settings has it.
+func (a *App) notesName(at int64) error {
+	list, err := a.names()
+	if err != nil || slices.Contains(list, at) {
+		return err
+	}
+	b, err := json.Marshal(append(list, at))
+	if err != nil {
+		return err
+	}
+	return store.WriteFile(a.namesFile(), b)
+}
+
+// lastName is the last new name that all here follows, for what is written down now: so it tells
+// apart what an earlier setup knows of and what came after it.
+func (a *App) lastName() (last int64) {
+	list, _ := a.names() // without it no earlier setup is put back
+	x, going := a.moves.get()
+	for _, w := range a.Config().Went {
+		last = max(last, w.At)
+	}
+	for _, at := range list {
+		if !going || at != x.At { // else that one can still be to come
+			last = max(last, at)
+		}
+	}
+	return last
+}
+
+// sinceThen gives the folders of an earlier setup as they are called now. after is the last new name
 // that it knew of, or 0. What was at a new place before a folder came there is not that folder,
 // so its rules do not count for it.
-func (c Config) sinceThen(list []wire.Folder, after int64) ([]wire.Folder, error) {
-	i := slices.IndexFunc(c.Went, func(w Went) bool { return w.At == after })
-	if i < 0 && after != 0 { // an older version of Workmate dropped the list
+func (a *App) sinceThen(list []wire.Folder, after int64) ([]wire.Folder, error) {
+	names, err := a.names()
+	if err != nil {
+		return nil, err
+	}
+	went := a.Config().Went
+	known := func(at int64) bool { return slices.ContainsFunc(went, func(w Went) bool { return w.At == at }) }
+	if after != 0 && !known(after) && !slices.Contains(names, after) || slices.ContainsFunc(names, func(at int64) bool { return at > after && !known(at) }) {
 		return nil, errors.New("Workmate does not know any more which folders got another name since that setup, so it cannot put it back")
 	}
-	for _, w := range c.Went[i+1:] {
+	for _, w := range went {
+		if w.At <= after {
+			continue
+		}
 		if !rights.Within(w.From, w.To) { // else only the capitals differ
 			list = slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return rights.Within(w.To, f.Path) })
 		}

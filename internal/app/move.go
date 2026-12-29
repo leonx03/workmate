@@ -1095,6 +1095,9 @@ func (a *App) serverLooks(ctx context.Context, path, to, back string) (out wire.
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return wire.Moving{}, needs("Its answer did not come through. Try it again."), false
 	}
+	if out.Last == nil {
+		return out, needs("It is older than this app. Update the server first."), false
+	}
 	return out, hurdlesOf(out.InWay), true
 }
 

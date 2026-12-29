@@ -67,6 +67,7 @@ type Config struct {
 	Through  bool            `json:"through,omitempty"` // agents directly on this computer start in the holder; an older version drops this
 	Vaults   []Vault         `json:"vaults,omitempty"`  // password managers for new keys; an older version drops them. See vaultsAfter
 	Went     []Went          `json:"went,omitempty"`    // folders that got another name here, the last one last; an older version drops this
+	Hold     *Hold           `json:"hold,omitempty"`    // a folder that the server was asked to hold, until it is sure what was taken away there
 }
 
 // Options of the app.
@@ -125,6 +126,7 @@ type App struct {
 	setup   sync.Mutex // held while the setup changes
 	cuts    sync.Mutex
 	choice  []wire.Cut // of a choice of models from elsewhere, as long as not all of it came; only for who reads the connection
+	behind  bool       // the disk did not take one of those, so none after it counts until the next connection; only for who reads that
 	telling sync.Mutex // held while the server hears of folders or accounts
 	missing missing
 	fars    fars
@@ -306,6 +308,7 @@ func Open(opt Options) (*App, error) {
 		a.outbox.file.Close()
 		return nil, err
 	}
+	a.moves.bars = a.cfg.Hold
 	a.resumes() // first, because all else goes by where the folders are
 	a.openThrough()
 	a.settleFirst()
@@ -605,7 +608,7 @@ func (a *App) connect(life, ctx context.Context) error {
 			a.ping(ctx)
 		}
 	}()
-	a.choice = nil // the server tells all of that one again
+	a.choice, a.behind = nil, false // the server tells all of that again
 	lines := bufio.NewReaderSize(on, 64<<10)
 	for {
 		line, err := lines.ReadBytes('\n')

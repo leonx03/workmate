@@ -30,7 +30,7 @@ var stay = map[string][]string{
 		"Folder.OnlyFor", "Folder.Known", "Folder.Repos", "Folder.Set", "Rule.Use", "Rule.Write", "Rule.Run", "Rule.Net", "Rule.Push", "Rule.Desk", "Off.By",
 		"Folder.Who[key]", "Folder.Models[in]", "Folder.Models[in][key]", "Folder.Models[key]", "Folder.Known[key]", "Folder.Always[key]", "Folder.Off[key]", "Folder.Set[key]",
 		"tied.Works[key]", "work.Account", "work.Real", "work.Uses", "work.Out", "work.Wide", "work.Place", "work.Base", "work.Put", "work.Branch", "work.Repos", "work.Branches", "work.Added",
-		"work.Role", "work.Model", "work.Told", "work.Told[key]", "work.First", "work.First[key]", "work.Packed[key]", "work.Hosts", "work.Been[key]", "Went.ID",
+		"work.Role", "work.Model", "work.Told", "work.Told[key]", "work.First", "work.First[key]", "work.Packed[key]", "work.Hosts", "work.Been[key]", "Went.ID", "Hold.ID", "Hold.As",
 		"repoCopy.Repo", "repoCopy.Start", "repoCopy.Base", "repoCopy.Repos", "repoCopy.Branches",
 		"Kept.ID", "Kept.Tool",
 		"PR.Repo", "PR.Title", "PR.State", "PR.Checks", "PR.Commit", "PR.Merge", "Check.Name", "Check.State",
@@ -47,6 +47,7 @@ var stay = map[string][]string{
 	"the sign-in or the server of an account is in the folder: then it is not moved": {
 		"Account.ID", "Account.Name", "Account.Kind", "Account.Dir", "Account.URL", "Account.Key", "Account.Sees", "Account.Start", "Account.Args", "Account.Sum", "Outcome.Model", "Outcome.Way",
 	},
+	"it is what the server was asked to hold, and goes when that is over": {"Hold.From", "Hold.To"},
 	"narrowings go to the server first, under the old name": {
 		"Cut.By", "Cut.Folder", "Cut.Path", "Cut.Kind", "Cut.Account", "Cut.Model", "Cut.Repo", "Cut.Allow", "Cut.What", "Cut.To",
 	},
@@ -74,7 +75,7 @@ var inSettings = map[string][]string{
 	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
 	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
 	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
-	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "keepersFile", "keyChangesFile", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
+	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "keepersFile", "keyChangesFile", "renamed.json", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
 	"it says what the move itself does, and goes with its end":                         {"move.json"},
 	"it is there only while something goes on, and nothing reads it after a new start": {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
 }

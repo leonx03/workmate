@@ -48,6 +48,8 @@ type move struct {
 	Missing []string `json:"missing,omitzero"`
 	Left    []string `json:"left,omitzero"`
 
+	Knows bool `json:"knows,omitempty"` // see MoveAsk
+
 	Had  *had `json:"had,omitempty"`  // of what was under the new name before it, if there was anything
 	Stay *had `json:"stay,omitempty"` // of one that puts another one back: the Had of that one
 }
@@ -186,6 +188,19 @@ func (m *moves) at(computer, folder string) error {
 	return nil
 }
 
+// deaf is at for what a person takes away: only if an older app holds the folder, that would let work
+// begin there before it knows it.
+func (m *moves) deaf(computer, folder string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.holds() {
+		if !x.Knows && x.Computer == computer && (rights.Within(x.From, folder) || x.reaches(folder)) {
+			return errMoving
+		}
+	}
+	return nil
+}
+
 func (x move) reaches(folder string) bool {
 	return rights.Within(strings.ToLower(x.To), strings.ToLower(folder))
 }
@@ -305,6 +320,8 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
+		last := s.cuts.lastFor(c.id)
+		out.Last = &last
 		out.Others, out.JoinedBy = all[:len(x.Others):len(x.Others)], all[len(x.Others):]
 		reply(w, out)
 		return
@@ -315,6 +332,10 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.moves.turn.Lock()
 	out, err := s.moveWord(c, q)
+	if err == nil { // with the turn: what is taken away while a folder is held is in it
+		last := s.cuts.lastFor(c.id)
+		out.Last = &last
+	}
 	s.moves.turn.Unlock()
 	if err != nil || !out.Held { // what waited can go on, also while a hold that is refused was looked at
 		s.lookLimits(c.id)
@@ -333,12 +354,24 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 	if !s.devices.has(c.id) { // it was removed just now, and nobody would let go what it holds
 		return none, refusal{http.StatusForbidden, "this computer is not linked any more"}
 	}
+	again := q.Was != "" && q.Was != c.id && !s.devices.has(q.Was) // it was removed, and came back under a new ID
+	if again {
+		if err := s.inherits(q.Was, c.id, q.Cut); err != nil {
+			return none, err
+		}
+	}
 	x, known := s.moves.get(q.ID)
+	if known && again && !x.Held && x.Computer == q.Was {
+		x.Computer = c.id
+		if err := s.moves.put(x); err != nil {
+			return none, err
+		}
+	}
 	if known && x.Computer != c.id {
 		return none, refusal{http.StatusForbidden, "this folder is of another computer"}
 	}
 	if known && !x.Held { // the reply got lost
-		return wire.Moving{Move: x.Move, Done: true, Cut: s.cuts.lastFor(c.id)}, nil
+		return wire.Moving{Move: x.Move, Done: true}, nil
 	}
 	switch q.Do {
 	case wire.MoveHold:
@@ -372,7 +405,7 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 			return none, err
 		}
 		s.pushState()
-		return wire.Moving{Cut: s.cuts.lastFor(c.id)}, nil
+		return none, nil
 	case wire.MoveDone:
 		if !known {
 			return none, refusal{http.StatusConflict, "this folder is not held"}
@@ -391,14 +424,14 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 			return none, err
 		}
 		x, err := s.carry(x, q.Folders)
-		return wire.Moving{Move: x.Move, Done: true, Cut: s.cuts.lastFor(c.id)}, err
+		return wire.Moving{Move: x.Move, Done: true}, err
 	}
 	return none, refusal{http.StatusBadRequest, "unreadable request"}
 }
 
 // about works out what a move is, by the linked folders as they are before it.
 func (s *Server) about(c caller, q wire.MoveAsk) (move, error) {
-	x := move{Move: wire.Move{ID: q.ID, Computer: c.id, From: q.From, To: q.To, At: time.Now().UnixMilli(), Back: q.Back}, By: c.name}
+	x := move{Move: wire.Move{ID: q.ID, Computer: c.id, From: q.From, To: q.To, At: time.Now().UnixMilli(), Back: q.Back}, By: c.name, Knows: q.Knows}
 	bad := func(why string) (move, error) { return x, refusal{http.StatusBadRequest, why} }
 	l := s.linkOf(c.id)
 	if l == nil {

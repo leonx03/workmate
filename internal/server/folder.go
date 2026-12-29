@@ -103,6 +103,27 @@ func (c *cuts) forFolder(x wire.Move, after int64) (out []cut) {
 	return out
 }
 
+// inherits gives a computer that was removed and let in again what was only for it as it was before,
+// after the last one that it knows. Twice the same gives it once.
+func (s *Server) inherits(was, now string, after int64) error {
+	list := []cut{}
+	s.cuts.mu.Lock()
+	for i, x := range s.cuts.all {
+		if x.Only != was || x.N <= after || x.From == now {
+			continue
+		}
+		x.Only, x.From, x.More = now, "", 0
+		if !slices.ContainsFunc(s.cuts.all[i+1:], func(y cut) bool { y.N = x.N; return y == x }) {
+			list = append(list, x)
+		}
+	}
+	s.cuts.mu.Unlock()
+	if len(list) == 0 {
+		return nil
+	}
+	return s.cut(list...)
+}
+
 // goesTo reports whether a computer has to carry it out.
 func (x cut) goesTo(computer string) bool {
 	return x.From != computer && (x.Only == "" || x.Only == computer)
@@ -225,6 +246,10 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	s.mu.Lock()
 	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
+	if err := s.moves.deaf(q.Computer, q.Folder); err != nil {
+		refuse(w, err)
+		return
+	}
 	q.Folder = s.moves.ruled(q.Computer, folders, q.Folder)
 	next, wider, err := rights.Apply(folders, q.Change)
 	switch {
@@ -318,6 +343,10 @@ func (s *Server) chooseModels(w http.ResponseWriter, r *http.Request, c caller) 
 	s.mu.Lock()
 	folders, accounts := l.hello.Rights, l.hello.Accounts
 	s.mu.Unlock()
+	if err := s.moves.deaf(q.Computer, q.Folder); err != nil {
+		refuse(w, err)
+		return
+	}
 	q.Folder = s.moves.ruled(q.Computer, folders, q.Folder)
 	changes, err := fewerModels(folders, accounts, q.Folder, q.Picks, q.Inside)
 	if err != nil {
