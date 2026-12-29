@@ -31,7 +31,7 @@ func (o *options) offers(commit, reach, renew, back string) (*ready.Offer, error
 		return nil, err
 	}
 	x := &ready.Offer{ID: store.NewID(), At: time.Now().UnixMilli(), App: ready.File{Path: o.app},
-		Reach: reach, Replace: renew, Back: back, Computer: o.computer}
+		Reach: reach, Replace: renew, Back: back, Computer: o.computer, Docker: o.docker}
 	if _, err := os.Stat(o.app); err != nil {
 		return nil, fmt.Errorf("the app is not there: %w", err)
 	}
@@ -89,8 +89,8 @@ func (o options) putReady(out io.Writer, t times) int {
 	}
 	now, err := sumOf(o.app)
 	there := err == nil && now == x.New.Sum
-	if !there || len(o.renew) > 0 { // else there is nothing to ask for
-		r := &runner{o: o, t: t, dir: o.settings, out: io.Discard}
+	if !there || len(o.renew) > 0 || o.docker { // else there is nothing to ask for
+		r := &runner{o: o, t: t, dir: o.settings, out: io.Discard, st: state{Docker: o.dock}}
 		r.reaches()
 		if err := r.knowsSoon(context.Background()); err != nil {
 			fmt.Fprintf(out, "Nothing was put ready, because an update could not begin: %v.\n", err)

@@ -44,6 +44,10 @@ type Offer struct {
 
 	Computer string `json:"computer,omitempty"` // by its name or ID, if the person gave that
 
+	// Docker says that the server in Docker on this computer is replaced too, by the image of
+	// the release and without a command of a person. That image is one of Files.
+	Docker bool `json:"docker,omitempty"`
+
 	// Release is where the release.signed of it is, and nothing for what a person built.
 	// Its version and what is new are only in List, which Read fills in once it is proved:
 	// a copy of them here would be text that nobody signed.
@@ -88,7 +92,7 @@ func read(dir string) (*Offer, error) {
 		return nil, err
 	}
 	if x.ID == "" || x.App.Path == "" || x.New.Path == "" || x.New.Sum == "" || x.Program.Path == "" || x.Program.Sum == "" ||
-		x.Release != nil && (x.Release.Path == "" || x.Release.Sum == "") {
+		x.Release != nil && (x.Release.Path == "" || x.Release.Sum == "") || x.Docker && x.Release == nil {
 		return nil, errors.New("offer.json is not whole")
 	}
 	return &x, nil
