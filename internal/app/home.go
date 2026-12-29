@@ -95,9 +95,6 @@ func (a *App) home() string {
 // be followed or read, such as a link to a disk that is not connected, nobody knows. Then
 // it counts as work, so that the window says what is wrong and nothing else is chosen.
 func (a *App) hasData() bool {
-	if server.PrivateThere(a.dataDir()) {
-		return true
-	}
 	_, err := os.Stat(filepath.Join(a.dataDir(), "sessions"))
 	if err == nil {
 		return true
@@ -106,7 +103,7 @@ func (a *App) hasData() bool {
 		return false
 	}
 	_, unread := os.ReadDir(a.dataDir())
-	return unread != nil || !errors.Is(err, os.ErrNotExist)
+	return server.PrivateThere(a.dataDir()) || unread != nil || !errors.Is(err, os.ErrNotExist)
 }
 
 // host is the name by which this app asks its server.

@@ -332,6 +332,17 @@ func (t *PrivateThread) over(why error) {
 	a.ends.rings()
 }
 
+// unticked says whether the yes to its model went. Then StartPrivate ends it, with that as the reason,
+// also if the server says at the same time that it is over.
+func (t *PrivateThread) unticked() bool {
+	select {
+	case <-t.way.Over:
+		return true
+	default:
+		return false
+	}
+}
+
 // privateOver writes down that a thread has to go. What still waited of it is not told any more. If
 // the disk does not take the word, the app knows it all the same, and tries again.
 func (a *App) privateOver(id store.PrivateID) {
@@ -419,6 +430,12 @@ func (a *App) clearPrivate(ctx context.Context, id store.PrivateID) error {
 	e, s := &a.ends, id.String()
 	if e.book.Is(id) == privateOver {
 		if t := a.threads.get(s); t != nil {
+			if t.unticked() { // it says so itself, and closes then
+				select {
+				case <-t.done:
+				case <-time.After(10 * time.Second):
+				}
+			}
 			t.Close()
 		}
 		// First the conversation, with its key: Docker can be off for days.
@@ -502,7 +519,7 @@ func (a *App) askPrivates(ctx context.Context) {
 		if !ok || e.book.Is(id) == "" { // it is not of this app
 			continue
 		}
-		if t := a.threads.get(s); t != nil {
+		if t := a.threads.get(s); t != nil && !t.unticked() {
 			t.over(errPrivateEnded)
 		}
 		a.privateOver(id)

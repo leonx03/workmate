@@ -791,6 +791,9 @@ func TestAPrivateThreadEndsWithItsYes(t *testing.T) {
 			ok(t, err)
 			ok(t, x.Say(t.Context(), "think"))
 			off(p)
+			ok(t, p.srv.EndPrivate(x.ID)) // the server sees it too, and can be first
+			p.looksPrivate()
+			p.clearPrivates(t.Context())
 			p.until("it is closed", func() bool { return !p.threads.has(x.id) })
 			if p.count(wire.Stopped) != 1 || !strings.Contains(p.said[len(p.said)-1].Text, "did not switch this model on") {
 				t.Errorf("it does not say why: %+v", p.said)

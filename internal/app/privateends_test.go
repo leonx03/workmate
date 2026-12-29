@@ -378,6 +378,7 @@ func TestTheServerOfAPrivateModel(t *testing.T) {
 	runs := func() proc {
 		c := exec.Command(self)
 		c.Env = append(os.Environ(), "WORKMATE_TEST_SERVER=0")
+		alone(c) // as Workmate starts it, or it cannot end it
 		ok(t, c.Start())
 		go c.Wait()
 		t.Cleanup(func() { c.Process.Kill() })
