@@ -20,3 +20,7 @@ func (p proc) end() {
 		syscall.Kill(p.PID, syscall.SIGKILL)
 	}
 }
+
+// programsIn is for the keeper, and that one runs only where a sign-in can be locked: see
+// internal/seal. So nothing of it is here.
+func programsIn(string) ([]proc, error) { return nil, nil }

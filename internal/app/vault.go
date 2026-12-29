@@ -101,12 +101,12 @@ func vaultsAfter(before, c Config) []Vault {
 // vaultState is what the window shows: never a sign-in, not even locked.
 func (a *App) vaultState() any {
 	cfg, x := a.Config(), &a.vaults
-	if !a.hasKeeper() && len(cfg.Vaults) == 0 {
-		return nil
-	}
 	runs := []map[string]any{}
 	for _, r := range x.keepers.running() {
 		runs = append(runs, map[string]any{"id": r.ID, "vault": r.Vault, "at": r.At, "loses": r.loses()})
+	}
+	if !a.hasKeeper() && len(cfg.Vaults)+len(runs) == 0 {
+		return nil
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()

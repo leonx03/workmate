@@ -1438,3 +1438,89 @@ func TestTheLinesOfOldKeyChanges(t *testing.T) {
 		t.Errorf("%d, from %s", len(all), all[0].ID)
 	}
 }
+
+// inPlace has the keeper run from the folder where the app keeps it.
+func (k *keyTest) inPlace() {
+	k.t.Helper()
+	old, letGo, err := k.a.vaults.run(k.t.Context())
+	ok(k.t, err)
+	letGo()
+	k.dir = filepath.Join(k.a.opt.Dir, keeperDir)
+	ok(k.t, os.MkdirAll(k.dir, 0o700))
+	program := filepath.Join(k.dir, filepath.Base(old))
+	ok(k.t, os.Link(old, program))
+	k.a.vaults.run = func(context.Context) (string, func(), error) { return program, func() {}, nil }
+}
+
+// The file that says which keeper runs is damaged, while one has the only copy. That one is found
+// in another way: nobody works directly beside it, and its key change does not go on without it.
+func TestWhichKeeperRunsCannotBeRead(t *testing.T) {
+	k := newKeyTest(t, true)
+	k.inPlace()
+	k.plays(plays{speak.Change: {append(goodChange()[:4], holding())}, speak.Mend: {{endsAt(laiddown.NotReady, speak.KeyLost, 4)}}})
+	hold, file := filepath.Join(k.dir, holdFile), filepath.Join(k.a.opt.Dir, keepersFile)
+	ok(t, os.WriteFile(hold, nil, 0o600))
+	k.asked("the key of the shop")
+	k.must(wire.KeyStart, k.starting())
+	k.until(wire.KeyHolds)
+	k.restart(func() { ok(t, os.WriteFile(file, []byte(`[{"id":"x","pr`), 0o600)) })
+	c := k.until(wire.KeyAlone)
+	if k.directly() {
+		t.Error("an agent works directly beside the only copy")
+	}
+	if c.Shuts != keyShuts || c.Loses == "" {
+		t.Errorf("the person sees %+v", c)
+	}
+	if x := vaultsIn(t, k.a); len(x.Runs) != 1 || x.Runs[0].Loses != someLoses {
+		t.Errorf("the window shows %+v", x.Runs)
+	}
+	if strings.Contains(k.said(), "task mend") {
+		t.Error("it clears up beside that keeper")
+	}
+	k.restart() // and now the file is good again
+	k.until(wire.KeyAlone)
+	k.must(wire.KeyDrop, nil)
+	eventually(t, "agents go on", k.directly)
+	if c := k.until(wire.KeyClears); len(k.a.vaults.keepers.running()) > 0 {
+		t.Errorf("after a person ended it: %+v", c)
+	}
+
+	// If none runs, a damaged file holds nobody up.
+	k.restart(func() { ok(t, os.WriteFile(file, nil, 0o600)) })
+	if !k.directly() || len(k.a.vaults.keepers.running()) > 0 {
+		t.Error("agents wait for a keeper that is not there")
+	}
+
+	// And if nobody can say which run, they wait, and it is looked at again.
+	x := keepers{path: file, unread: true, look: func() ([]proc, error) { return nil, os.ErrPermission }}
+	if x.free() != errKeeperHas || len(x.running()) != 1 {
+		t.Error("a keeper can start while nobody knows which run")
+	}
+	x.look = func() ([]proc, error) { return nil, nil }
+	if x.free() != nil {
+		t.Error("it stays so")
+	}
+}
+
+// Who ends a keeper from the list of vaults hears what is lost there too, also of a key that a
+// person made.
+func TestWhatIsLostWithAKeyMadeByHand(t *testing.T) {
+	k := newKeyTest(t, false)
+	k.plays(plays{speak.Change: {{aboutAt(1), aboutAt(4), holding()}}})
+	for i, card := range []string{"anthropic", "cloudflare"} {
+		body, want := k.starting(), keeperLoses
+		if body["card"], body["id"], body["n"], body["do"] = card, "", 0, wire.KeyStart; i == 0 {
+			delete(body, "item")
+			body["made"], want = madeKey, handLoses
+		}
+		if code, text := press(k.a, http.MethodPost, "/app/keychanges", body); code != http.StatusNoContent {
+			t.Fatalf("%d %s", code, text)
+		}
+		eventually(t, "it holds", func() bool { c := k.now(); return c.Card == card && c.State == wire.KeyHolds })
+		if x := vaultsIn(t, k.a); len(x.Runs) != 1 || x.Runs[0].Loses != want || k.now().Loses != want {
+			t.Errorf("%s: the window shows %+v", card, x.Runs)
+		}
+		k.must(wire.KeyDrop, nil)
+		k.until(wire.KeyOver)
+	}
+}

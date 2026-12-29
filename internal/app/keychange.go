@@ -92,10 +92,13 @@ type keyNames struct {
 
 type keyTimes struct {
 	Answer time.Duration // for a person or a thread
-	Near   time.Duration // where agents may work directly, they wait no longer than this for an answer of a person
-	Look   time.Duration
-	Again  time.Duration // between two tries to clear up; longer each time
-	Tell   time.Duration // for a thread that cannot hear it now
+	// Where agents may work directly, they wait no longer than this for an answer of a person.
+	// The one exception is a keeper with the only copy of a new key: beside that one they wait
+	// without end, until the key is safe or a person ends it.
+	Near  time.Duration
+	Look  time.Duration
+	Again time.Duration // between two tries to clear up; longer each time
+	Tell  time.Duration // for a thread that cannot hear it now
 }
 
 var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
@@ -177,7 +180,7 @@ func (x *keychanges) open(path string, runs []keeperRun) {
 		if !c.Live {
 			continue // of one that is over too
 		}
-		if slices.ContainsFunc(runs, func(r keeperRun) bool { return r.Change == c.ID }) {
+		if slices.ContainsFunc(runs, func(r keeperRun) bool { return r.isFor(c.ID) }) {
 			c.to(wire.KeyAlone)
 		} else {
 			c.broke()
@@ -837,7 +840,7 @@ func (a *App) giveUp(id string, why speak.Reason) error {
 // endAlone ends the keeper of an earlier start, after the person read what is lost.
 func (a *App) endAlone(c keyChange) error {
 	for _, r := range a.vaults.keepers.running() {
-		if r.Change == c.ID {
+		if r.isFor(c.ID) {
 			if err := a.EndKeeper(r.ID); err != nil && err != errKeeperGone {
 				return err
 			}
@@ -1288,7 +1291,7 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak
 
 // keep writes down which keeper runs, before it gets its task.
 func (x *keychanges) keep(a *App, c keyChange, p proc) error {
-	return a.vaults.keepers.add(keeperRun{ID: store.NewID(), Proc: p, Vault: c.Vault, Change: c.ID, At: time.Now().UnixMilli()})
+	return a.vaults.keepers.add(keeperRun{ID: store.NewID(), Proc: p, Vault: c.Vault, Change: c.ID, Hand: byHand(c.Card), At: time.Now().UnixMilli()})
 }
 
 // asksKey shows a question of the keeper. It is false if nobody may answer it: over all its
@@ -1406,7 +1409,7 @@ func (a *App) lookAtKeys() {
 				c.tell(wire.KeyTell{End: c.endNow()})
 			})
 		case c.State == wire.KeyAlone:
-			if !slices.ContainsFunc(a.vaults.keepers.running(), func(r keeperRun) bool { return r.Change == c.ID }) {
+			if !slices.ContainsFunc(a.vaults.keepers.running(), func(r keeperRun) bool { return r.isFor(c.ID) }) {
 				x.set(c.ID, func(c *keyChange) { c.broke() })
 			}
 		case c.State == wire.KeyClears && !c.Live && now.After(c.next) && len(a.keyNeeds(c)) == 0:

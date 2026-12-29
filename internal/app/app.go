@@ -265,7 +265,7 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
-	a.vaults.keepers.open(filepath.Join(opt.Dir, keepersFile))
+	a.vaults.keepers.open(filepath.Join(opt.Dir, keepersFile), a.keepersThere)
 	if wire.KeyChangesOpen() {
 		a.keys.open(filepath.Join(opt.Dir, keyChangesFile), a.vaults.keepers.running())
 	}
