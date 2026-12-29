@@ -20,6 +20,9 @@ const File = "cmd/workmate/holder/workmate-holder.exe.zst"
 // most is far more than the program is, so that a broken pack cannot fill the memory.
 const most = 32 << 20
 
+// least is the memory that opening any pack may take: the smallest need more than they hold.
+const least = 64 << 10
+
 // Pack gives the same for the same program, so that others can compare it.
 func Pack(program []byte) ([]byte, error) {
 	w, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithEncoderConcurrency(1))
@@ -30,14 +33,27 @@ func Pack(program []byte) ([]byte, error) {
 	return w.EncodeAll(program, nil), nil
 }
 
-// Open gives the program of a pack.
-func Open(pack []byte) ([]byte, error) {
-	r, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(most))
+// Open gives the program that holds agents.
+func Open(pack []byte) ([]byte, error) { return OpenTo(pack, most) }
+
+// OpenTo gives what is in a pack, and fails if that is more than so many bytes.
+func OpenTo(pack []byte, size int64) ([]byte, error) {
+	if size <= 0 {
+		return nil, errors.New("a pack is only opened up to a size")
+	}
+	r, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(size, least))))
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	return r.DecodeAll(pack, nil)
+	b, err := r.DecodeAll(pack, nil)
+	if err == nil && int64(len(b)) > size {
+		err = zstd.ErrDecoderSizeExceeded
+	}
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // Build makes the program from the source, of the repository with this root. It is the same
