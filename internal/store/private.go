@@ -32,10 +32,10 @@ import (
 //	keys/user      what opens the keys, only where Windows does not do that
 //	threads/<id>   the text, in parts that are only added, locked with that key
 //
-// Without its key a thread is nothing: it is made by writing the key last, and deleted by
-// removing the key first. So what has no key is a rest that may go, and what has one has to be
-// whole. If it is not, it is refused and stays as it is. As long as there is text there is also
-// <id>.now: that is made before it and goes after it.
+// Only a mark in the place of a key says that the rest of a thread may go. Create begins with that
+// mark and writes the key over it last. Delete begins by writing it over the key, and removes its
+// file last. So a thread is there from the moment that its key is, and until that is written over.
+// Whatever else is gone or damaged, also a key, refuses the thread, and all of it stays as it is.
 //
 // Each part is locked together with the ID, its place and the part before it, and <id>.now says
 // which part is the last. So a part cannot be changed, swapped, repeated, left out or moved to
@@ -46,11 +46,12 @@ var (
 	// ErrPrivate is a thread of which something is missing or was changed, also if a newer
 	// version wrote it.
 	ErrPrivate = errors.New("this thread is damaged or was changed, so it is not opened")
-	// ErrNoKey is a thread of which the text is there and all that was in the folder with keys is
-	// gone. Workmate itself never leaves that behind, so it can come back, and nothing is removed.
+	// ErrNoKey is a thread without the file of its key. That can come back, so nothing is removed,
+	// and the next start has the thread again.
 	ErrNoKey = errors.New("the key of this thread is not there")
 	// ErrRest says that a thread is deleted and nobody can open it any more, but that a file of
-	// it is still there. Deleting it again, Sweep and the next start try that again.
+	// it is still there. Deleting it again, Sweep and the next start try that again. Only if the
+	// mark could not be written does the next start give ErrNoKey, and a person deletes it again.
 	ErrRest = errors.New("this thread is deleted, but a locked rest of it could not be removed yet")
 
 	errPrivateLarge = errors.New("this is too large for one part of a thread")
@@ -171,7 +172,7 @@ const (
 // maxPatient is how long a file may be in use by another program. A test makes it shorter.
 var maxPatient = 2 * time.Second
 
-// erased takes the place of a key before its file goes.
+// erased is the mark in the place of a key. Nothing that is locked begins like this.
 var erased = []byte("deleted\n")
 
 // privateDisk is all that changes something in the folder. A test puts a full disk in its place,
@@ -271,13 +272,8 @@ func OpenPrivate(dir string) (_ *Private, err error) {
 			}
 		}
 	}
-	for _, name := range keys {
-		if id, ok := ReadPrivateID(strings.TrimSuffix(name, nowExt)); ok && p.all[id] == nil && p.refused[id] == nil {
-			p.rests[id] = true
-		}
-	}
-	for _, name := range text {
-		if id, ok := ReadPrivateID(name); ok && p.all[id] == nil && p.refused[id] == nil && !p.rests[id] {
+	for _, name := range append(slices.Clone(keys), text...) {
+		if id, ok := ReadPrivateID(strings.TrimSuffix(name, nowExt)); ok && p.all[id] == nil && p.refused[id] == nil && !p.rests[id] {
 			p.refused[id] = ErrNoKey
 		}
 	}
@@ -564,13 +560,23 @@ func (p *Private) Create(about PrivateAbout, evs ...wire.Event) (PrivateThread, 
 	for _, x := range []struct {
 		path string
 		data []byte
-	}{{p.nowFile(id), now}, {p.textFile(id), part}, {p.keyFile(id), key}} { // the key comes last
-		if err := quietly(func() error { return privateDisk.replace(x.path, x.data) }); err != nil {
-			p.rests[id] = true
-			t.forget()
-			p.sweep()
-			return none(err)
+	}{{p.keyFile(id), erased}, {p.nowFile(id), now}, {p.textFile(id), part}, {p.keyFile(id), key}} {
+		if err = quietly(func() error { return privateDisk.replace(x.path, x.data) }); err != nil {
+			break
 		}
+	}
+	if err == nil {
+		// Windows can lose a new name if the power goes, and then the mark would be there again. This
+		// syncs the key under its own name, and changes nothing.
+		err = quietly(func() error { return privateDisk.write(p.keyFile(id), int64(len(key)), nil) })
+	}
+	if err != nil {
+		if p.erase(id) == nil { // else the disk refuses all, and it can be there after the next start
+			p.rests[id] = true
+			p.clear(id)
+		}
+		t.forget()
+		return none(err)
 	}
 	t.apply(in, int64(len(part)), tagOf(part))
 	p.all[id] = t
@@ -749,7 +755,8 @@ func (p *Private) Events(id PrivateID, after, before int64, limit int) ([]Privat
 }
 
 // Delete removes a thread, also one that cannot be opened: first its key, and then the rest. With
-// any error but ErrRest it is still there.
+// any error but ErrRest it is not deleted. If the disk then left something else in the place of its
+// key, it is refused from now on, so that it takes no steps that the next start would not have.
 func (p *Private) Delete(id PrivateID) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -763,6 +770,11 @@ func (p *Private) Delete(id PrivateID) error {
 			defer t.mu.Unlock()
 		}
 		if err := p.erase(id); err != nil {
+			if t != nil && !p.stands(t) {
+				t.forget()
+				delete(p.all, id)
+				p.refused[id] = ErrPrivate
+			}
 			return err
 		}
 		if t != nil {
@@ -780,40 +792,58 @@ func (p *Private) Delete(id PrivateID) error {
 	return nil
 }
 
-// erase makes a key unreadable: it writes over it, because a small file that only loses its name
-// can often be read back, and removes it. One of the two is enough.
+// erase puts the mark in the place of a key. It writes over the key itself, because a small file
+// that only loses its name can often be read back. If that fails, removing the file is enough.
 func (p *Private) erase(id PrivateID) error {
 	path := p.keyFile(id)
-	var over []byte
 	err := quietly(func() error {
 		st, err := os.Stat(path)
-		if err == nil {
-			over = make([]byte, max(st.Size(), int64(len(erased))))
-			copy(over, erased)
-			err = privateDisk.write(path, 0, over)
+		if errors.Is(err, os.ErrNotExist) {
+			return privateDisk.replace(path, erased)
+		} else if err != nil {
+			return err
 		}
-		return err
+		over := make([]byte, max(st.Size(), int64(len(erased))))
+		copy(over, erased)
+		return privateDisk.write(path, 0, over)
 	})
-	if e := quietly(func() error { return privateDisk.remove(path) }); e == nil || errors.Is(e, os.ErrNotExist) {
+	if err == nil {
+		return nil
+	}
+	err = quietly(func() error { return privateDisk.remove(path) })
+	if err == nil || errors.Is(err, os.ErrNotExist) {
 		syncDir(p.keys)
 		return nil
-	} else if err != nil {
-		return e
 	}
-	return nil // the file is still there, without the key
+	// The mark can be there although the disk gave an error, and the next start goes by the file.
+	if b, e := readQuietly(path); e == nil && bytes.HasPrefix(b, erased) {
+		return nil
+	}
+	return err
 }
 
-// clear removes what is left of a thread without a key.
+// stands reports whether the key of a thread is still in its file.
+func (p *Private) stands(t *private) bool {
+	b, err := readQuietly(p.keyFile(t.id))
+	if err != nil {
+		return false
+	}
+	key, err := p.here.Open(b)
+	defer clear(key)
+	return err == nil && bytes.Equal(key, t.key)
+}
+
+// clear removes what is left of a deleted thread. The file with the mark goes last, because without
+// it the next start would not know that the rest may go.
 func (p *Private) clear(id PrivateID) {
-	gone := func(path string) bool {
+	for _, path := range []string{p.textFile(id), p.nowFile(id), p.keyFile(id)} {
 		err := quietly(func() error { return privateDisk.remove(path) })
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
 		syncDir(filepath.Dir(path))
-		return err == nil || errors.Is(err, os.ErrNotExist)
 	}
-	key := gone(p.keyFile(id))
-	if gone(p.textFile(id)) && gone(p.nowFile(id)) && key { // in this order: see ErrNoKey
-		delete(p.rests, id)
-	}
+	delete(p.rests, id)
 }
 
 func (p *Private) sweep() int {

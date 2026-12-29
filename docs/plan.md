@@ -1356,7 +1356,7 @@ Private threads have a folder of their own and types of their own in the code. T
 | File | What it has |
 | --- | --- |
 | `threads/<id>` | The text, in parts that are only added. Each part is locked with the key of that thread (XChaCha20-Poly1305) |
-| `keys/<id>` | That key, locked for the user of the program that runs the server. It is written once |
+| `keys/<id>` | That key, locked for the user of the program that runs the server. It is written once. While a thread is made or deleted, a mark is in its place |
 | `keys/<id>.now` | How many parts there are and which one is the last, locked with the same key |
 | `keys/user` | Only where the server does not run on Windows: the file that opens the keys |
 
@@ -1370,15 +1370,18 @@ Private threads have a folder of their own and types of their own in the code. T
 | On Linux, or in Docker | A random key in `keys/user`, which only that user may read. If others may read it, it is not used | Another program of the same user, an administrator, and who has a copy of the whole folder. Docker has one place to keep things, so this file is in the same volume as the text |
 
 - **A key that does not open**, for example for another user of Windows, refuses that thread. The others go on. Nothing is removed or made anew over it, so it works again if the sign-in does. A person can delete it.
+- **A key file that is gone** refuses that thread too, and nothing of it is removed. From the next start of the server after the file came back, the thread is there again.
 - **Without `keys/user`** all threads are refused, and no new file is made as long as there is one that needs the old one.
 - **Moving the server:** private threads that were locked on Windows open only there. Those of Linux come along with the whole folder.
 
 **What is noticed.** A part that was changed, swapped, repeated, left out, cut off, put back to an earlier text, or moved to another thread refuses the whole thread. So does a file that is gone, and a part that a newer version wrote. It is never shown as empty. What Workmate cannot see is that all files of a thread were put back together, to one earlier moment.
 
-**A write that breaks off.** A step counts once it and `<id>.now` are on disk. What came behind that and is not whole never counted, and the next step goes over it. A new thread is there only once its key is, which is written last. If the disk is full, that step is taken back. Only if the disk refuses that too, it can be there after the next start, although it was said to have failed. One program at a time has the folder, by the same lock as [the data folder](#never-lose-anything).
+**A write that breaks off.** A step counts once it and `<id>.now` are on disk. What came behind that and is not whole never counted, and the next step goes over it. A new thread is there only once its key is, which is written last, over a mark that says that the rest may go. If the disk is full, that step is taken back. Only if the disk refuses that too, it can be there after the next start, although it was said to have failed. One program at a time has the folder, by the same lock as [the data folder](#never-lose-anything).
 
-**Deleting** cannot be undone. It first writes over the key and removes it, and then removes the text. After a crash in between, the next start finishes it. If another program holds a file, the key goes all the same, and the rest is tried again.
+**Deleting** cannot be undone. It first writes a mark over the key, then removes the text, and the file with the mark last. After a crash in between, the next start finishes it, because of that mark. Nothing else makes Workmate remove a thread.
 
+- **If the mark cannot be written**, Workmate removes the file of the key instead. After a crash in between, the thread is then refused as one without a key, and a person deletes it once more.
+- **If another program holds the text**, the key goes all the same, and the rest is tried again. If it holds the key and lets nobody write or remove it, deleting fails and the thread is still there.
 - **What a disk can keep:** Workmate writes over the locked key in its place. An SSD, or a file system that writes changes elsewhere, such as Btrfs or ZFS, can keep the old blocks for a while, and so does a snapshot. On Windows such a rest still needs the sign-in of that user, on Linux `keys/user`.
 - **A backup** of the whole folder has the locked keys too. One from before deleting still opens where the keys open. Leave the folder `keys` out of a backup, and it cannot open anything, also not after a restore.
 
