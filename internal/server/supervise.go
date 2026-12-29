@@ -70,6 +70,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 			return wire.SupervisorAnswer{}, errNoSupervisor
 		}
 	}
+	if wire.KeyChangesOpen() && slices.Contains([]string{wire.AskKey, wire.HintKey, wire.StopKey}, q.Do) {
+		return wire.SupervisorAnswer{}, fitsKey(q)
+	}
 	switch q.Do {
 	case "look":
 		return s.superviseLook(me, l)
@@ -142,6 +145,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		}
 		if s.waitsForWork(x) {
 			return wire.SupervisorAnswer{}, errors.New("this lead still has work out; stop it first, or wait")
+		}
+		if err := s.moves.at(x.Computer, x.Folder); err != nil {
+			return wire.SupervisorAnswer{}, err
 		}
 		if !x.Archived {
 			evs, err := s.store.Append(x.ID, wire.Event{Kind: wire.Archive, OK: true, By: me.Role, From: me.ID})
@@ -1007,6 +1013,9 @@ func (s *Server) superviseSend(me wire.Session, l *link, x wire.Session, q wire.
 		if x, err = s.store.Session(x.ID); err != nil {
 			return nil, none, errNoSuch
 		}
+		if err := s.moves.at(x.Computer, x.Folder); err != nil {
+			return nil, none, err
+		}
 		if busy(x) {
 			return nil, none, errAtWork
 		} else if x.Limit != nil {
@@ -1796,6 +1805,9 @@ func (s *Server) write(supervisor string, l *link, message func(me wire.Session)
 		return nil, nil
 	}
 	if me.Limit != nil { // this would push away what goes on there
+		return nil, errSpent
+	}
+	if s.moves.at(me.Computer, me.Folder) != nil { // it waits in the same way: tellHeld comes after the move
 		return nil, errSpent
 	}
 	acc, err := s.next(l, me, true)

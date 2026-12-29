@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -1742,6 +1743,122 @@ func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
 		if (len(got) == 2) != !wrote {
 			t.Errorf("wrote %v: the count began anew: %+v", wrote, got)
 		}
+	}
+}
+
+// The folder of a session got another place. The session was not used by that, so the list
+// keeps its order, and what waits in it goes on there.
+func TestASessionGoesAlongWithItsFolder(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	ids := []string{}
+	for _, name := range []string{"one", "two", "three"} {
+		id, _, err := s.Create(wire.Session{Title: name, Computer: "pc", Folder: "/w/shop", Place: wire.Direct}, "hello", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		time.Sleep(2 * time.Millisecond)
+	}
+	if _, err := s.Append(ids[0], wire.Event{Kind: wire.Branch, Text: "b", Folder: "/w/shop/.workmate/x"}, wire.Event{Kind: wire.Archive, OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	was := map[string]wire.Session{}
+	order := []string{}
+	for _, x := range s.List() {
+		was[x.ID] = x
+		order = append(order, x.ID)
+	}
+	time.Sleep(2 * time.Millisecond)
+	to := map[string]*wire.Event{
+		ids[0]: {Folder: "/w/store", Detail: "/w/store/.workmate/x", ID: "m"},
+		ids[1]: {Folder: "/w/store", Text: "another title", ID: "m"},
+	}
+	for id := range was {
+		evs, err := s.Move(id, func(x wire.Session) *wire.Event {
+			if x.ID != id || x.Folder != "/w/shop" {
+				t.Errorf("%+v", x)
+			}
+			return to[id]
+		})
+		if err != nil || len(evs) == 1 != (to[id] != nil) || len(evs) == 1 && evs[0].Kind != wire.Moved {
+			t.Error(evs, err)
+		}
+	}
+	for when, x := range map[string]*Store{"now": s, "after a restart": open(t, dir)} {
+		now := []string{}
+		for _, y := range x.List() {
+			now = append(now, y.ID)
+			want := was[y.ID]
+			if ev := to[y.ID]; ev != nil {
+				want.Last++
+				want.Folder = ev.Folder
+				if ev.Detail != "" {
+					want.Dir = ev.Detail
+				}
+				if ev.Text != "" {
+					want.Title = ev.Text
+				}
+			}
+			if !reflect.DeepEqual(y, want) {
+				t.Errorf("%s:\n%+v\nwant\n%+v", when, y, want)
+			}
+			if len(x.Pending(y.ID)) != 1 {
+				t.Errorf("%s: a message is gone", when)
+			}
+		}
+		if !slices.Equal(now, order) {
+			t.Errorf("%s: the order is %v, was %v", when, now, order)
+		}
+	}
+	if _, err := s.Move("nosuchsession", func(wire.Session) *wire.Event { return &wire.Event{} }); !errors.Is(err, ErrUnknown) {
+		t.Error(err)
+	}
+}
+
+// While a folder is shut no agent gets work there, and all that is no work is written down.
+func TestNoWorkInAShutFolder(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, _, err := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/w/shop"}, "hello", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	no := errors.New("shut")
+	shut := func(computer, folder string) error {
+		if computer == "pc" && folder == "/w/shop" {
+			return no
+		}
+		return nil
+	}
+	s.Shut = shut
+	again := open(t, dir)
+	again.Shut = shut
+	for when, x := range map[string]*Store{"now": s, "after a restart": again} {
+		was, _ := x.Session(id)
+		for _, kind := range []string{wire.User, wire.Compact} {
+			if _, err := x.Append(id, wire.Event{Kind: wire.Text, Text: "with it"}, wire.Event{Kind: kind, ID: "m"}); !errors.Is(err, no) {
+				t.Errorf("%s, %s: %v", when, kind, err)
+			}
+		}
+		if now, _ := x.Session(id); !reflect.DeepEqual(now, was) {
+			t.Errorf("%s: a part was written: %+v", when, now)
+		}
+		n := len(x.List())
+		if _, _, err := x.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/w/shop"}, "x", "me"); !errors.Is(err, no) || len(x.List()) != n {
+			t.Errorf("%s: a new session: %v", when, err)
+		}
+	}
+	if _, err := s.Append(id, wire.Event{Kind: wire.Text, Text: "said"}, wire.Event{Kind: wire.Done}); err != nil {
+		t.Error("what the agent said is lost", err)
+	}
+	for _, x := range []wire.Session{{Computer: "pc", Folder: "/w/other"}, {Computer: "laptop", Folder: "/w/shop"}} {
+		if _, _, err := s.Create(x, "x", "me"); err != nil {
+			t.Errorf("%+v: %v", x, err)
+		}
+	}
+	if left, err := filepath.Glob(filepath.Join(dir, "*.jsonl")); err != nil || len(left) != 3 {
+		t.Error(left, err)
 	}
 }
 

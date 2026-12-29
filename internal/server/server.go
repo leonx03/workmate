@@ -56,10 +56,12 @@ type Server struct {
 	notes   *noteBook
 	rooms   *rooms
 	starts  *starts
+	moves   *moves // of folders
 	desks   desktops
 
 	arrivals *arrivals
 	updates  *updates
+	keys     keyBook
 	nobody   nobodies
 	limits   limits
 	mux      *http.ServeMux
@@ -96,6 +98,8 @@ type watcher struct {
 	stop chan struct{} // closed when it cannot keep up or may no longer look
 	once sync.Once
 	id   string
+
+	approves bool // when it opened
 }
 
 func (w *watcher) close() { w.once.Do(func() { close(w.stop) }) }
@@ -169,6 +173,10 @@ func New(opt Options) (_ *Server, err error) {
 	if err != nil {
 		return nil, unreadable("arrivals.json", err)
 	}
+	places, err := openMoves(filepath.Join(opt.Dir, "moves.json"))
+	if err != nil {
+		return nil, unreadable("moves.json", err)
+	}
 	last, err := openUpdates(filepath.Join(opt.Dir, "update.json"), opt.Update)
 	if err != nil {
 		return nil, unreadable("update.json", err)
@@ -195,7 +203,7 @@ func New(opt Options) (_ *Server, err error) {
 	}); err != nil {
 		return nil, unreadable("added/list.json", err)
 	}
-	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, mux: http.NewServeMux(),
+	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
@@ -207,6 +215,9 @@ func New(opt Options) (_ *Server, err error) {
 	if opt.Nobody == (NobodyTimes{}) {
 		s.nobody.times = usualWaits
 	}
+	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
+	s.freeMoves()
+	s.finishMoves("")
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
 		s.until(x)
@@ -291,7 +302,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/missing", s.computer(s.missing))
 	s.mux.HandleFunc("POST /api/app/left", s.computer(s.leftOver))
 	s.mux.HandleFunc("POST /api/app/cuts", s.computer(s.narrowed))
+	s.mux.HandleFunc("POST /api/app/move", s.computer(s.moveFolder))
 	s.mux.HandleFunc("POST /api/app/ping", s.computer(s.ping))
+	s.mux.HandleFunc("GET /api/keychanges", s.viewer(s.readKeys))
+	s.mux.HandleFunc("POST /api/keychanges", s.viewer(s.keyWord))
+	s.mux.HandleFunc("POST /api/app/keychanges", s.computer(s.appKeys))
+	s.mux.HandleFunc("POST /api/app/keychanges/tell", s.computer(s.tellKey))
 }
 
 // Commit is set at a build that does not see the repository, such as that of the
@@ -442,7 +458,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // ---- What the page asks ----
 
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -517,7 +533,7 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing}, ev.Kind) {
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
 		}
@@ -540,7 +556,7 @@ func stream(w http.ResponseWriter) func([]byte) bool {
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
-	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id}
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove}
 	s.mu.Lock()
 	s.watchers[me] = true
 	s.mu.Unlock()
@@ -621,6 +637,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, _ caller) {
 }
 
 func fail(w http.ResponseWriter, err error) {
+	var r refusal
+	if errors.As(err, &r) {
+		http.Error(w, r.why, r.code)
+		return
+	}
 	if errors.Is(err, store.ErrUnknown) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -689,7 +710,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.Apart {
 		q.Folder = ownOf(in, id)
 	} else {
-		var err error
+		err := s.moves.at(l.id, q.Folder)
+		if err != nil {
+			refuse(w, err)
+			return
+		}
 		if where, err = s.place(l, q.Folder, q.Place); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -719,6 +744,12 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, c caller) {
 	reply(w, map[string]string{"id": id})
 }
 
+// coordinatorOf is the title of the coordinator of a folder.
+func coordinatorOf(folder string) string {
+	at := strings.TrimRight(folder, `/\`)
+	return "Coordinator of " + clip(at[strings.LastIndexAny(at, `/\`)+1:], 60)
+}
+
 // newSession is the end of each way in which a person starts one: a press, and an arrival
 // of which the folder came. All of it was checked already, and the files are with it. The
 // row has the account as the person chose it, of this kind. Without fresh it was there.
@@ -726,8 +757,7 @@ func (s *Server) newSession(l *link, row wire.Session, kind, text, by string, fi
 	row.Title = titleOf(text, files)
 	if row.Role == wire.Coordinator {
 		// It stays, whatever the first message was about.
-		at := strings.TrimRight(row.Folder, `/\`)
-		row.Title = "Coordinator of " + clip(at[strings.LastIndexAny(at, `/\`)+1:], 60)
+		row.Title = coordinatorOf(row.Folder)
 	}
 	if row.Role != "" {
 		text = s.withRole(l, row.Role, row.Folder, kind, row.Model, text)
@@ -759,14 +789,7 @@ type refusal struct {
 
 func (r refusal) Error() string { return r.why }
 
-func refuse(w http.ResponseWriter, err error) {
-	var r refusal
-	if errors.As(err, &r) {
-		http.Error(w, r.why, r.code)
-		return
-	}
-	fail(w, err)
-}
+func refuse(w http.ResponseWriter, err error) { fail(w, err) }
 
 // spentFor tells a person that nothing is left. Only a person can choose.
 func spentFor(err error) error {
@@ -852,6 +875,10 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	if s.apartStops(w, c, sum) {
+		return
+	}
+	if err := s.moves.at(sum.Computer, sum.Folder); err != nil {
+		refuse(w, err)
 		return
 	}
 	l := s.linkOf(sum.Computer)
@@ -1176,6 +1203,10 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, c caller) {
 	if q.OK && s.atWork(w, sum) {
 		return
 	}
+	if err := s.moves.at(sum.Computer, sum.Folder); err != nil {
+		refuse(w, err)
+		return
+	}
 	if sum.Archived != q.OK {
 		evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Archive, OK: q.OK, By: c.name})
 		if err != nil {
@@ -1201,6 +1232,10 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c caller)
 		return
 	}
 	if s.atWork(w, sum) {
+		return
+	}
+	if err := s.moves.at(sum.Computer, sum.Folder); err != nil { // its own copy is in that folder
+		refuse(w, err)
 		return
 	}
 	tell, boss := s.deleted(sum), s.coordinatorOver(sum.ID)
@@ -1285,6 +1320,7 @@ func (s *Server) Remove(id string) error {
 	}
 	s.mu.Unlock()
 	s.desks.gone(id)
+	s.endMoves(id)
 	s.pushState()
 	return nil
 }
@@ -1486,6 +1522,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		if mine {
 			s.keepSeen(c.id)
 			s.deskOff(c.id)
+			s.forgetKeys(c.id)
 			s.pushState()
 		}
 	}()
@@ -1639,7 +1676,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Asked}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked}
 )
 
 // newer reports whether this server does not know a kind of step.

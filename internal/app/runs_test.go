@@ -17,8 +17,22 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
+// saysServer names the file where the made-up server, and the script that starts it, write how
+// far they came. What they print goes nowhere, and a test that fails has to tell.
+const (
+	saysServer = "WORKMATE_TEST_SERVER_SAYS"
+	clock      = "15:04:05.000"
+)
+
 // modelServer is the made-up model server: it loads for a moment, and wants a key.
 func modelServer(port string) {
+	say := func(text string) {
+		if f, err := os.OpenFile(os.Getenv(saysServer), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600); err == nil {
+			fmt.Fprintf(f, "%s %s\n", time.Now().Format(clock), text)
+			f.Close()
+		}
+	}
+	say("the server began")
 	if len(os.Args) > 1 && os.Args[1] == "break" {
 		os.Exit(3)
 	}
@@ -35,7 +49,13 @@ func modelServer(port string) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": "own-model"}}})
 	})
-	http.ListenAndServe("127.0.0.1:"+port, nil)
+	l, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		say("the server cannot listen: " + err.Error())
+		return
+	}
+	say("the server listens")
+	http.Serve(l, nil)
 }
 
 // script writes a script that starts the made-up server as a child, as a person would.
@@ -47,9 +67,11 @@ func script(t *testing.T, dir, port string) string {
 	}
 	folder(t, dir, "secrets")
 	os.WriteFile(filepath.Join(dir, "secrets", "api-key.txt"), []byte("made-up\r\n"), 0o600)
-	name, text := "start.sh", fmt.Sprintf("root=$(dirname \"$0\")\n# --port %s --api-key-file \"$root/secrets/api-key.txt\"\n'%s' \"$@\"\nexit 0\n", port, me)
+	name, text := "start.sh", fmt.Sprintf("root=$(dirname \"$0\")\n# --port %s --api-key-file \"$root/secrets/api-key.txt\"\n"+
+		"echo \"$(date +%%T) the script began\" >> \"$%s\"\n'%s' \"$@\"\nexit 0\n", port, saysServer, me)
 	if runtime.GOOS == "windows" {
-		name, text = "start.ps1", fmt.Sprintf("$root = $PSScriptRoot\r\n$keyFile = \"$root\\secrets\\api-key.txt\"\r\n# --port %s\r\n& '%s' @args\r\n", port, me)
+		name, text = "start.ps1", fmt.Sprintf("$root = $PSScriptRoot\r\n$keyFile = \"$root\\secrets\\api-key.txt\"\r\n# --port %s\r\n"+
+			"[IO.File]::AppendAllText($env:%s, [DateTime]::Now.ToString('HH:mm:ss.fff') + \" the script began`n\")\r\n& '%s' @args\r\n", port, saysServer, me)
 	}
 	file := filepath.Join(dir, name)
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
@@ -67,6 +89,8 @@ func TestOwnServerStartsAndStops(t *testing.T) {
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	l.Close()
 	t.Setenv("WORKMATE_TEST_SERVER", port)
+	says := filepath.Join(home, "says.txt")
+	t.Setenv(saysServer, says)
 	file := script(t, folder(t, home, "model"), port)
 	if err := a.AddServer(t.Context(), agent.Account{Name: "Mine", Kind: wire.Own}, file); err != nil {
 		t.Fatal(err)
@@ -80,6 +104,7 @@ func TestOwnServerStartsAndStops(t *testing.T) {
 	until := func(want string) wire.Account {
 		t.Helper()
 		var got wire.Account
+		began := time.Now()
 		for range 200 {
 			a.lookAtServer(t.Context(), x)
 			for _, got = range a.accounts() {
@@ -89,7 +114,17 @@ func TestOwnServerStartsAndStops(t *testing.T) {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		t.Fatalf("it is %q (%s), not %q", got.Runs, got.Problem, want)
+		// Is it slow, or has another program its port?
+		said, _ := os.ReadFile(says)
+		var answer string
+		if resp, err := plainly.Get(x.URL + "/health"); err != nil {
+			answer = err.Error()
+		} else {
+			resp.Body.Close()
+			answer = resp.Status
+		}
+		t.Fatalf("it is %q (%s), not %q, from %s to %s\nwhat Workmate started still runs: %v\nits port answers: %s\nwhat it wrote down:\n%s",
+			got.Runs, got.Problem, want, began.Format(clock), time.Now().Format(clock), a.runs.ours(x.ID), answer, said)
 		return got
 	}
 	until(wire.RunsOff)

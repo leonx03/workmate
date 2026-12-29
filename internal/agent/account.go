@@ -74,7 +74,8 @@ func (h *Host) Look(ctx context.Context, a Account) (wire.Account, error) {
 }
 
 // ask starts an agent, sends it lines and gives every line that comes back to
-// take, until that has what it needs.
+// take, until that has what it needs. What the agent started by then ends with it: Codex
+// gets its plugins with git, and that would go on for a while in the home of the account.
 func (h *Host) ask(ctx context.Context, a Account, args []string, lines []any, take func([]byte) bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	c, err := h.command(ctx, a, args...)
@@ -82,12 +83,15 @@ func (h *Host) ask(ctx context.Context, a Account, args []string, lines []any, t
 		cancel()
 		return err
 	}
+	g := newGroup(c, h.Mark)
+	c.Cancel = func() error { g.kill(); return nil } // all of it, or the rest keeps the output open
 	in, err := c.StdinPipe()
 	if err == nil {
 		var out io.ReadCloser
 		if out, err = c.StdoutPipe(); err == nil {
 			if err = c.Start(); err == nil {
-				defer func() { cancel(); c.Wait() }()
+				g.started()
+				defer func() { g.kill(); c.Wait(); cancel() }()
 				enc := json.NewEncoder(in)
 				for _, l := range lines {
 					if err := enc.Encode(l); err != nil {

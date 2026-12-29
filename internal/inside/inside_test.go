@@ -163,6 +163,7 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 	h := open(t)
 	h.link()
 	pc := h.me(h.App()).ID
+	wire.OpenKeyChanges(t) // else these two refuse everybody
 	routes := []struct {
 		handler, method string
 		path            func() (path, body string)
@@ -192,6 +193,8 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 			return "/api/files/" + x.ID, ""
 		}},
 		{handler: "updateWord", method: "POST", person: 409, path: func() (string, string) { return "/api/update", `{"id":"none","do":"close"}` }},
+		{handler: "readKeys", method: "GET", person: 200, path: func() (string, string) { return "/api/keychanges", "" }},
+		{handler: "keyWord", method: "POST", person: 409, path: func() (string, string) { return "/api/keychanges", `{"computer":"none","do":"start"}` }},
 		{handler: "showScreen", method: "GET", person: 403, path: func() (string, string) { return "/api/sessions/" + h.session() + "/screen", "" }},
 		{handler: "deskWord", method: "POST", person: 403, path: func() (string, string) { return "/api/sessions/" + h.session() + "/desk", `{"do":"resume"}` }},
 	}
@@ -508,5 +511,28 @@ func TestSeesAPort(t *testing.T) {
 	defer ln.Close()
 	if got := listens(t); len(got) != 1 || int(got[0].Port) != ln.Addr().(*net.TCPAddr).Port {
 		t.Errorf("%v, want %v", got, ln.Addr())
+	}
+}
+
+// What a move of a folder means is only told in the window, by the app itself. The server inside
+// the app has no such page, at neither end, and takes the word about a move only from the app.
+func TestNoPageLooksAtAMove(t *testing.T) {
+	h := open(t)
+	h.link()
+	for what, by := range map[string]http.RoundTripper{"the app": h.App(), "the window": h.Person()} {
+		for _, method := range []string{"GET", "POST"} {
+			for _, path := range []string{"/app/folder/move?path=/x&name=y", "/api/app/folder/move?path=/x&name=y"} {
+				if code, text := h.do(by, method, path, ""); code == 200 || strings.Contains(text, "along") {
+					t.Errorf("%s, %s %s: %d %s", what, method, path, code, text)
+				}
+			}
+		}
+	}
+	look := `{"do":"look","from":"/x/a","to":"/x/b"}`
+	if code, text := h.do(h.App(), "POST", "/api/app/move", look); code != 200 || !strings.Contains(text, `"as":"x/b"`) {
+		t.Errorf("the app: %d %s", code, text)
+	}
+	if code, _ := h.do(h.App(), "POST", "/api/app/move", look, "Authorization", ""); code != 403 {
+		t.Errorf("without the key: %d", code)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -415,4 +416,61 @@ func TestWorkMayBeginWhileSomebodyWaits(t *testing.T) {
 		<-over
 	}
 	w.pending.Wait()
+}
+
+// This program can be git itself, that never answers. A test puts a copy of it in PATH.
+func init() {
+	if name := filepath.Base(os.Args[0]); strings.TrimSuffix(name, ".exe") == "git" {
+		if self, err := os.Executable(); err == nil {
+			os.WriteFile(filepath.Join(filepath.Dir(self), "began"), nil, 0o600)
+		}
+		time.Sleep(time.Minute)
+		os.Exit(1)
+	}
+}
+
+// A disk that does not answer holds git up while it mends the copies of repositories. That ends,
+// because a folder that gets another place waits for it.
+func TestMendingTheCopiesOfRepositoriesEnds(t *testing.T) {
+	a, home := newApp(t)
+	withGitHub(t, a, home, "me/shop")
+	was := folder(t, home, "was")
+	ok(t, a.LinkFolder(was))
+	let(t, a, link(was, "me/shop", wire.Yes), wire.Change{Folder: was, What: wire.Direct, To: wire.Yes})
+	a.getRepos(t.Context())
+	a.works.change("cloned-one", func(w *work) { w.Folder, w.Account, w.Place = was, "o", wire.Direct })
+	c := wire.Command{Session: "cloned-one", Folder: was, Account: "o", Place: wire.Direct}
+	dir, err := a.place(t.Context(), c)
+	ok(t, err)
+	a.repos.pending.Wait()
+	// The clone went to another place, so its copy is broken.
+	clone := filepath.Join(folder(t, home, "now"), "shop")
+	ok(t, move(filepath.Join(was, "shop"), clone))
+	a.works.change("cloned-one", func(w *work) { w.Copies = slices.Clone(w.Copies); w.Copies[0].Clone = clone })
+
+	self, err := os.Executable()
+	ok(t, err)
+	b, err := os.ReadFile(self)
+	ok(t, err)
+	bin, name := t.TempDir(), "git"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	ok(t, os.WriteFile(filepath.Join(bin, name), b, 0o700))
+	defer func(was time.Duration) { mendTime = was }(mendTime)
+	mendTime = 2 * time.Second
+	t.Setenv("PATH", bin)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	over := make(chan struct{})
+	go func() { a.placeRepos(ctx, c); close(over) }()
+	eventually(t, "git begins", func() bool { return there(filepath.Join(bin, "began")) })
+	if err := git.Moving(func() error { return nil }); err != nil {
+		t.Errorf("a folder waits for it: %v", err)
+	}
+	cancel()
+	<-over
+	if !there(filepath.Join(dir, "shop", ".git")) {
+		t.Error("the copy is gone")
+	}
 }

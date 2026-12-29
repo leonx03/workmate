@@ -182,8 +182,19 @@ const (
 	DidNotStart            // also if a person said no
 	StillWorks             // the new key works, and the old one was not revoked
 	Revoked
-	NotChecked // a person revokes the old key, and Workmate cannot see it
+	// NotChecked is for a new key that is ready, while nobody saw how it is with the old one:
+	//   - a person makes and revokes the keys there, and did not give the old one, or what was
+	//     given cannot be it;
+	//   - the service gave the old key another value, does not have it any more, or shows it as
+	//     switched off;
+	//   - there was no list of the service, no manager key, or no vault to get that one from;
+	//   - it was asked to revoke the old key, and gave no clear answer or still has it.
+	NotChecked
 	// From here the ends of StoppedAt.
+
+	// NotReady comes after those. The new key is not ready, and one of the same holds for the
+	// old one, or that one was revoked and only then the new one failed.
+	NotReady End = NotChecked + 8
 )
 
 var ends = []string{
@@ -199,6 +210,7 @@ var ends = []string{
 	"new key ready: no\nold key: still works\nstopped at: step 5",
 	"new key ready: no\nold key: still works\nstopped at: step 6",
 	"new key ready: yes\nold key: still works\nstopped at: step 8",
+	"new key ready: no\nold key: not checked",
 }
 
 // String is empty for an end that does not exist.

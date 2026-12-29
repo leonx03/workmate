@@ -1,0 +1,69 @@
+package rights
+
+import (
+	"strings"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// ReposFor gives the folder whose repositories a session in a folder gets: that one, or
+// else the nearest one around it that has any. A session only gets those of a folder in
+// which it may work.
+func ReposFor(list []wire.Folder, path, account, model string) *wire.Folder {
+	var found *wire.Folder
+	for i, f := range list {
+		if len(f.Repos) > 0 && Within(f.Path, path) && (found == nil || Within(found.Path, f.Path)) {
+			found = &list[i]
+		}
+	}
+	if found == nil || !Lets(list, found, path, account, model) {
+		return nil
+	}
+	return found
+}
+
+// Lets reports whether a session in a folder may use what is in a linked folder. The one
+// that has the rules for the session asks before it starts, if it has to ask. There is no
+// such question for another one, so that has to say yes.
+func Lets(list []wire.Folder, f *wire.Folder, path, account, model string) bool {
+	level := Level(f, account, model)
+	return level == wire.Yes || level == wire.Asks && f == Around(list, path)
+}
+
+// LetsClone reports that for the clone of a repository, which can be a linked folder too,
+// with rules of its own.
+func LetsClone(list []wire.Folder, clone, path, account, model string) bool {
+	in := Find(list, clone)
+	return in == nil || Lets(list, in, path, account, model)
+}
+
+// cloneIn is where the clone of a repository is, for the paths of any system.
+func cloneIn(folder, repo string) string {
+	slash := "/"
+	if !strings.HasPrefix(folder, "/") && strings.Contains(folder, `\`) {
+		slash = `\`
+	}
+	return strings.TrimRight(folder, `/\`) + slash + repo[strings.LastIndexByte(repo, '/')+1:]
+}
+
+// pushes gives what a session in a folder may do with a repository that it gets a copy of:
+// send it to GitHub, or no. That goes by the folder of the session, and by the one that the
+// repository is linked to. Whether it gets a copy at all is got.
+func pushes(list []wire.Folder, path, account, model, repo string) (level string, got bool) {
+	f, from := Around(list, path), ReposFor(list, path, account, model)
+	if f == nil || from == nil || Reach(f, account, model) == wire.No || !holds(from.Repos, repo) {
+		return wire.No, false
+	}
+	clone := cloneIn(from.Path, repo)
+	if !LetsClone(list, clone, path, account, model) {
+		return wire.No, false
+	}
+	if f.Local || from.Local || Local(list, clone) || !Reaches(list, repo, path, clone, from.Path) {
+		return wire.No, true
+	}
+	level = wire.Yes
+	for _, r := range []wire.Rule{Of(f, account), Of(from, account)} {
+		level = Least(level, Least(r.Push, r.Write))
+	}
+	return level, true
+}

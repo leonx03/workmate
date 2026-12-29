@@ -474,6 +474,20 @@ A session may read the folder in which it started, and everything below that. Fo
 
 **Its name.** A folder is called by its path from the outermost linked folder around it, in small letters, such as `work/shop`. Two folders on two computers with the same name are the same folder to Workmate: narrowings and [notes](#instructions-skills-and-memory) count for both.
 
+**A folder that gets another name or place.** The server can let all that it has of a folder follow, and the app can look at what that would mean. Nothing moves a folder yet, and no page asks for it.
+
+- **First a look, which changes nothing.** `GET /app/folder/move` in the window of the app gives what goes along, what another computer loses, and all that is in the way, each with what to do (`internal/app/move.go`). It answers within 10 seconds, and says where it could not look or not everywhere. A session is named by its ID only. Only the window of this computer can ask, and not while a session has the mouse.
+- **A name is taken if Workmate still has something under it on this computer**, also if nothing is on the disk there: rules, a session with its copies and what it may do, a deleted folder that can be put back, or a start from GitHub. That would count for the folder that gets the name. The same goes for a place deeper in it, for other capitals, and for the name of a link to it.
+- **Links are in the way.** A folder does not move by the name of a link, and does not go to a place behind one. So is a link in the folder that would lead to something else after that, such as one with its whole path in `node_modules`, and a linked folder that leads to it. On Windows a junction and the letter of another folder count too, and on Linux a folder that is shown at another place. If Workmate cannot tell where something leads, that is in the way as well.
+- **A command of an update that waits is not rewritten**, because a person gave it as it is. If it names the folder, that is in the way. Workmate says which command, and not what is in it.
+- **The copies of repositories** stay known to git, also a copy that waits for something or that Workmate does not know (`Moved` in `internal/git/worktree.go`). A deleted repository that waits can have had the same place. So Workmate goes by what a copy and its repository say of each other, and not by the place alone. If there is no repository in the folder itself, nothing changes and that is an error: git would take the one around it. Whoever moves or deletes a folder waits 3 seconds at most for work on a copy, and then hears to try again. So nothing else that changes the setup, such as a right that is taken away, waits behind it for long.
+- **The app says it, about its own computer only**, with `POST /api/app/move`: look, hold, done or let go. Nobody else can: no page, phone, agent or other computer.
+- **While a folder is held nothing begins there**, at the old place or at the new one: no session, message, folder, start from GitHub or change of what is kept for it, whoever asks. They hear "This folder gets another place now". What Workmate itself has for a session there, such as a report, waits. The computer also gets no [command of a session elsewhere](#another-computer-from-a-session), because nobody knows where that reaches.
+- **It is not held if something is in the way**: a session at work, a command of a session elsewhere, a start from GitHub that waits, an update, or other notes or another start under the new name. What waited while the server looked goes on then.
+- **After "done" it is whole or not there.** The server first writes in `moves.json` that it goes. Then the notes, starts, shared files, narrowings, linked folders and sessions follow, and the pages get that as one change. If a note with another text came under the new name in the meantime, both stay as they are, so no text is lost. A server that stops halfway finishes it at its next start, and the same word twice is one move. The file has what is held and the last 50 moves. Each session gets the event `moved`, with its new folder; it keeps its place in the list.
+- **A hold lasts until the app ends it**, also over a restart of the server. The state for the pages says which computer holds the folder. Removing that computer ends it: what was "done" is finished, and a folder that was only held keeps all under its old name, because nobody knows whether it ever got to the new place. The server also looks for that at its start.
+- **Files on another computer stay.** If that has a folder with the old name too, the notes do not count there any more, but the app leaves their files in `.workmate` as they are. They are no question, until somebody changes one. A server that is put back to a version from before this skips what it does not know, and has the notes under both names. So no app removes a file then either, and a later server still knows the move.
+
 **From a session.** You can ask an agent to change the setup, for example "let my second account work here too". The agent has a tool to propose that. Workmate itself shows what would change, in its own words, and nothing happens before you approve. More rights can only be approved in the window of that computer; a phone can refuse them. An agent sees only the folders in which its own account can work, if need be after a question.
 
 ### Repositories from GitHub
@@ -754,7 +768,7 @@ What this does not stop is under [Safety](#safety).
 
 ## Vaults
 
-**Half built.** The parts are there, but no release has the keeper yet, so the window shows nothing of this and the app refuses it. Changing a key comes later: for now a vault can only be added and tried.
+**Half built.** The parts are there, but no release has the keeper yet, so the window shows nothing of this and the app refuses it. [Changing a key](#changing-a-key) is behind a door that is shut: for now a vault can only be added and tried.
 
 A vault is a password manager to which Workmate brings a new key, so that nobody has to copy it. The first kind is 1Password.
 
@@ -775,15 +789,71 @@ A vault is a password manager to which Workmate brings a new key, so that nobody
 - **Direct work is switched on later:** a sign-in without a password is removed, also when the choice is put back or was changed in the file. You give it again, with a password.
 - **Where agents may work directly, one without a password is never opened**, whatever the settings say of it and whatever you type. That goes by what lets an agent work directly now: the choice for all folders, each folder by itself, sessions without a folder, and **Use from sessions**. One of them is enough, and a choice that Workmate does not know counts as direct work.
 
-**While a vault is in use** no agent begins to work directly on that computer: a message waits, and a command for this computer from another session too. If an agent works directly already, or left something running in the background, the vault is refused. An agent with nothing to do is let go first, because it could still begin a turn by itself, and the vault waits until it is gone. Its next message starts it again, in the same conversation.
+**While a vault is in use** no agent begins to work directly on that computer. That holds as long as any keeper lives there, however long that takes, also after the app started again and before the first agent of that app. A message waits, and its conversation says why. A command from another session waits for a minute; then nothing was run, and the answer says why. Neither says which key it is about. If an agent works directly already, or left something running in the background, the vault is refused. An agent with nothing to do is let go first, because it could still begin a turn by itself, and the vault waits until it is gone. Its next message starts it again, in the same conversation.
 
 **Where it connects.** The keeper reaches only the site of the vault, which stands in the token and has to be of 1Password, and that of the service whose key it changes. It connects through one place in its code, with HTTPS, without a proxy and without following to another site. The library of 1Password is a closed part that asks its surroundings for every connection, so it gets that same one. A test runs the real library and looks where it goes, and another one looks that no other file of the keeper has a network of its own.
 
 If the vault does not answer within the time of a step, that counts as "not sure", also if its library never comes back.
 
-**After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left.
+**One keeper at a time.** The app writes down which keeper it started, in `keepers.json` and not with the vault, before that one gets its task. As long as it runs, no other is started for whatever vault or key, also not by the next app, or after the vault was removed and added again. A keeper that has the only copy of a new key does not end by itself. If it can never finish, a person can end it in the window, and first reads what is lost with it.
+
+If `keepers.json` is there and cannot be read, the app looks which programs run from the folder of the keeper. Each of those counts as one that may have the only copy of a new key: no other keeper starts, nobody works directly beside it, and a person can end it. As long as the app cannot look, it is the same as if one runs.
+
+**After an update** the next app reads the vaults from its settings. If a try was cut off by it, the next try removes what that left, once the keeper of the last one ended.
 
 **A new version of the keeper** comes with a version of Workmate: the owner releases it, and then its version, sizes and hashes go in `internal/app/vault.go`. An app never takes another one by itself.
+
+### Changing a key
+
+**Shut.** All of this is built, without a page, and stands behind the constant `KeyChanges` in `internal/wire/wire.go`, which says no. So no session is offered the tool, and the app and the server refuse every request about it. Only a test can open it, and a test looks that no program does.
+
+A coordinator or lead asks for a new key in the place of one that is in use, or a person begins it. Workmate makes the key, puts it in the vault, tries it, and asks a person whether the old one is revoked. No session, model, server, page or log ever has a key.
+
+| State | What goes on | What a person can say |
+| --- | --- | --- |
+| `asked` | A session asked. After an hour without an answer it did not start | `start` with the service, the vault and the key that may make keys, or `refuse` |
+| `work` | The keeper is at one of the 8 steps | `stop` |
+| `waits` | A question, for at most an hour: which key it is, or whether to try again | `pick`, `again`, `stop` |
+| `holds` | The keeper has the only copy of the new key. It waits without end, and agents that work directly there wait for it | `again`, or `drop` after reading what is lost |
+| `alone` | The app started again, and a keeper of before is still busy. Agents that work directly there wait for it | `drop`, which ends it |
+| `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless something has to be typed: then it waits, and `needs` says what | `clear`, `leave` |
+| `revokes` | The new key is ready and both work. This waits for days if need be | `revoke` with the old key exactly as it was shown, or `keep` |
+| `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps 200. The first to go are those that did not start, because a session can make those by itself. One that says that something may be left goes only by a person | `forget` |
+
+**At step 8** only a refusal of the service means that the new key does not work. If the service is busy or away, the end says that it could not be seen, and the question about revoking stays.
+
+**How many can wait for a yes:** 5 of the sessions in one folder, and 20 on a computer.
+
+**Who gets what.** Nobody gets a key.
+
+| Who | What they get |
+| --- | --- |
+| The window of that computer, and a device that may approve | The states, and the names, dates and numbers of keys. The window shows nothing while a session uses the desktop |
+| Another computer that runs agents | Nothing |
+| The session that asked | That it began, at most two of three fixed questions, and one end, all from `internal/laid`. If the person did not say within an hour whether the old key goes, or something is still left then, it hears how it is at that moment, and nothing after that |
+| Diagnostics | How many are not over |
+| The server | The same as a device that may approve, only in memory. It forgets that when the computer goes |
+| The disk of that computer | The state. Names and numbers of keys, and what the session wrote, are locked with the account of Windows |
+
+**What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it.
+
+**What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it. `needs` says what the next yes needs. `may` says what it can take too: at clearing up that is the key that may make keys, if it was typed, because it is needed only if the new key has to go.
+
+**Where agents may work directly** no keeper starts without the password, and no agent works directly as long as one lives. One yes can take two keepers, the first to clear up and the next to do the task, and the password that came with it counts for both.
+
+- **A question** holds agents up for 10 minutes. After that the keeper is let go, and once it is gone they go on. An answer starts a new one, with the password.
+- **A keeper with the only copy stays, and agents wait as long as it does.** A person sees that in `shuts`, with `holds` and `alone`, and can act: try again, or end it after reading what is lost.
+- **What the app has:** it forgets the sign-in and what was typed when the last keeper of that yes has them. The keeper holds on to the key that may make keys, because without it the new key cannot be revoked if it has to go.
+
+**After a crash or a start** the next keeper gets the last note of the one before, unchanged, and clears up before another key change begins. It starts like any other: where agents may work directly, not by itself but after the password. It never revokes the old key: that takes a new yes.
+
+**An update** waits as long as a keeper is there, also while that one waits for a person. It holds no agent for that, and says that it waits for a key change, but not how far that is.
+
+**What the thread hears** can come later. If the server cannot give it now, or the session went on for too long without a person, the app tries it again for a day. A question that was sent once keeps its number, so there are never more than two, also if the server started again.
+
+**If the app cannot write its file**, what a keeper said still counts: a person sees that it holds the only copy, and can answer. `late` says that it is not written down, and the app tries that again by itself. A note is written before the keeper does what is in it, or it does not do that, and a word of a person that cannot be written down is refused.
+
+**If the app cannot read its file**, it keeps that beside the new one, under a name with `unreadable`, and a line says so until a person takes it away. If only the locked names of one key change do not open, that one ends as it surely is: a new key that was ready is still called that. `unread` says what a person has to look at.
 
 ## Shared files
 
@@ -1452,10 +1522,10 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 32.8 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
+| App on Windows | 33.2 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
 | App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
-| [Keeper](#vaults), which the app fetches and does not carry | 25.9 MB on Windows and 25.5 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
+| [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
 | Holder of agents, on Windows, unpacked | 3.2 MB, measured on 28 December 2026 | 5 MB |
 | Its memory | 13 MB, and 17 MB with 10 agents | 25 MB with 10 agents |
 | App memory on Windows | 82 MB with the window open, of which 16 MB for the app itself, shortly after starting on a real computer. 160 MB on a build machine without a graphics card | 150 MB, on a real computer |
@@ -1874,7 +1944,7 @@ Not in 0.2: the server inside the app, taking over, automatic updates, signed in
 
 - The desktop on a real Windows computer: with a real model, more than one screen, scaled screens, and whether the window of Workmate is really left out of the pictures. It was tried on a made-up desktop with the real agent programs, and the real DeskDive only as far as a build machine lets it. Its programs are not signed, so Windows may warn.
 - Starting a real, large model from Workmate on Windows, and stopping it again. It was tried with a made-up server and a PowerShell script on a build machine.
-- A vault at the real 1Password. The keeper was tried on made-up vaults, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release.
+- A vault at the real 1Password. The keeper was tried on made-up vaults, and the real library only up to its first request, on this computer. Also not tried: fetching the keeper from a real release, and changing a key at a real service.
 - Linking repositories with the real GitHub: private ones, and a list of them. It was tried with clones on one computer and a made-up list. Also not tried: a session of Codex with more than one repository.
 - The sandbox with a real subscription: the second sign-in was tried up to the page of Claude, and not at all for ChatGPT. Also not tried: the sandbox on a real Windows computer, with Docker inside WSL.
 - Codex on Linux in a copy of its own: its sandbox may refuse a commit, because the data of git is outside the copy.
