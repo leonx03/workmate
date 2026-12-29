@@ -2082,6 +2082,18 @@ func TestAnAppDoesNotSayWhereWorkStands(t *testing.T) {
 	}
 }
 
+// A person has to see in the conversation that another model worked beside the one of a
+// session in a folder that is kept for some. Of the rest of a turn a page gets nothing.
+func TestAPageHearsWhichOtherModelsWorked(t *testing.T) {
+	turn := func(others ...string) wire.Event {
+		return wire.Event{Seq: 7, At: 5, Kind: wire.Turned, Turn: &wire.Turn{Out: 40, Name: "big-1", Others: others}, Src: "app", N: 3}
+	}
+	got, _ := json.Marshal(visible([]wire.Event{turn(), turn("small-1")}))
+	if want := `[{"seq":7,"at":5,"kind":"turn","turn":{"others":["small-1"]}}]`; string(got) != want {
+		t.Errorf("a page gets %s, want %s", got, want)
+	}
+}
+
 func TestTheRowTellsOfFailedChecks(t *testing.T) {
 	failed := func(names ...string) (list []wire.Check) {
 		for _, x := range names {

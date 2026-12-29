@@ -506,6 +506,10 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 func visible(evs []wire.Event) []wire.Event {
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
+		if ev.Kind == wire.Turned && ev.Turn != nil && len(ev.Turn.Others) > 0 { // a person has to see which models worked beside it
+			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
+			continue
+		}
 		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing}, ev.Kind) {
 			ev.Src, ev.N = "", 0
 			out = append(out, ev)
