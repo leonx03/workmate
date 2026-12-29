@@ -309,6 +309,16 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex
           go test -count=1 -tags "check,$(cat cmd/workmate/tags)" -run 'TestAgents|TestClosed|TestApart' -v ./check
+      - name: A key change, from asking to revoked
+        # Only Windows can lock the sign-in to a vault. The keeper in this is built from this
+        # source, with a made-up service and vault that check/keeper.sh never puts in one.
+        if: needs.green.outputs.run == ''
+        shell: bash
+        run: |
+          npm install -g playwright
+          npx playwright install chromium
+          NODE_PATH=$(npm root -g) go test -count=1 -timeout 10m -tags "check,$(cat cmd/workmate/tags)" -run '^TestKeyChange$' -v ./check 2>&1 | grep --line-buffered -vE '^20' | tee keychange.txt
+          grep -q -- '--- PASS: TestKeyChange ' keychange.txt
       - name: The window starts
         if: needs.green.outputs.run == ''
         shell: pwsh
