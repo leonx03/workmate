@@ -432,7 +432,7 @@ func TestWhatKeepsAFolderFromAPhone(t *testing.T) {
 		write(t, "x", at, "open.txt")
 		f, err := os.Open(filepath.Join(at, "open.txt"))
 		ok(t, err)
-		press("job", "Another program has a file open in it")
+		press("job", "Another program on "+u.app.Config().Name+" has a file open in it. Nothing changed. Close it there, and try again.")
 		f.Close()
 	}
 	if w := p.renames(at, wire.Renaming{Name: "job"}); w.Phase != wire.WishDone {

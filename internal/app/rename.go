@@ -530,7 +530,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 		return out, err
 	}
 	free := func(list ...Hurdle) (Moved, error) {
-		a.letMoveGo(life, x, notFor(list))
+		a.letMoveGo(life, x, a.notFor(list))
 		return stops(list...)
 	}
 	// Another computer can have got such a folder since the look. While this one is held no text changes.
@@ -588,7 +588,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 	if _, is := m.get(); !is { // it is where it was, and all is taken back
 		h := hurdleError(hurdle(wayPlace, "Nothing changed: "+err.Error()))
 		errors.As(err, &h)
-		a.letMoveGo(quits, x, notFor([]Hurdle{Hurdle(h)}))
+		a.letMoveGo(quits, x, a.notFor([]Hurdle{Hurdle(h)}))
 		return stops(Hurdle(h))
 	}
 	now, _ := m.get()
@@ -682,7 +682,7 @@ func (a *App) holdsMove(ctx context.Context, x shift, wish bool) (held wire.Movi
 		_, list = not("It is older than this app. Update the server first.")
 	}
 	if len(list) > 0 {
-		a.letMoveGo(ctx, x, notFor(list))
+		a.letMoveGo(ctx, x, a.notFor(list))
 	}
 	return out, list
 }
@@ -1715,10 +1715,12 @@ func (a *App) looksForPhone(ctx context.Context, c wire.Command) {
 		m.shown = append(m.shown, x)
 		m.shown = m.shown[max(0, len(m.shown)-mostShown):]
 		m.mu.Unlock()
+		far := x.look
+		far.InWay = a.fromAfar(far.InWay)
 		out.Rename, err = json.Marshal(struct {
 			ToMove
 			Look string `json:"look"`
-		}{x.look, x.id})
+		}{far, x.id})
 	}
 	if err != nil {
 		out.Problem = err.Error()
@@ -1769,7 +1771,7 @@ func (a *App) renamesForPhone(ctx context.Context, c wire.Command) {
 	case out.More:
 		not = &wire.NotRenamed{More: true}
 	case len(out.InWay) > 0:
-		not = notFor(out.InWay)
+		not = a.notFor(out.InWay)
 	default: // it has its new name, or nobody can tell yet and the app goes on with it
 		return
 	}
@@ -1778,11 +1780,23 @@ func (a *App) renamesForPhone(ctx context.Context, c wire.Command) {
 }
 
 // notFor is what is in the way in words. The page looks again for the rest.
-func notFor(list []Hurdle) *wire.NotRenamed {
+func (a *App) notFor(list []Hurdle) *wire.NotRenamed {
 	if len(list) == 0 { // the app closes
 		return &wire.NotRenamed{Why: "Nothing changed, because Workmate closed."}
 	}
-	return &wire.NotRenamed{Why: list[0].Text}
+	return &wire.NotRenamed{Why: a.fromAfar(list)[0].Text}
+}
+
+// fromAfar gives what is in the way in words for who reads it on a phone, and is not at this computer.
+func (a *App) fromAfar(list []Hurdle) []Hurdle {
+	out, name := slices.Clone(list), a.Config().Name
+	for i := range out {
+		if out[i].What == wayOpen {
+			out[i].Text = "Another program on " + name + " has a file open in it. Nothing changed. Close it there, and try again."
+		}
+		out[i].Text = strings.ReplaceAll(out[i].Text, "on this computer", "on "+name)
+	}
+	return out
 }
 
 // renameRules is what a new name does with the rules. A test has one that changes more.
