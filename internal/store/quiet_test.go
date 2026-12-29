@@ -1,0 +1,198 @@
+package store
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// hiding ends a turn, and gives what the rule of the server heard of it.
+func (w *work) hiding(hides bool, evs ...wire.Event) *Ended {
+	w.Helper()
+	var got *Ended
+	for i := range evs {
+		w.at += 1000
+		evs[i].At, evs[i].Src = w.at, "app"
+		evs[i].N = w.at
+	}
+	if _, err := w.s.AppendHiding(w.id, func(e Ended) *wire.Event {
+		if got = &e; !hides {
+			return nil
+		}
+		return &wire.Event{At: w.at + 5, Kind: wire.Quiet, Threads: []string{"k"}, Quiet: &wire.QuietTurn{First: e.Steps[0].Seq, Last: e.Steps[len(e.Steps)-1].Seq, Ready: true}}
+	}, evs...); err != nil {
+		w.Fatal(err)
+	}
+	return got
+}
+
+// ready is a session at rest after a turn that shows, in which a report began a turn.
+func readyToHide(t *testing.T) *work {
+	w := atWork(t)
+	w.step(wire.Event{Kind: wire.Text, Text: "It is at work."}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 1}}, wire.Event{Kind: wire.Done, MS: 5})
+	w.next(wire.Event{From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true})
+	return w
+}
+
+func theEnd() []wire.Event {
+	return []wire.Event{{Kind: wire.Text, Text: "Nothing."}, {Kind: wire.Turned, Turn: &wire.Turn{Out: 1}}, {Kind: wire.Done, MS: 5}}
+}
+
+func (w *work) sum() wire.Session {
+	w.Helper()
+	x, err := w.s.Session(w.id)
+	if err != nil {
+		w.Fatal(err)
+	}
+	return x
+}
+
+// The mark comes back after a restart, with all that is in it, and the row says what it said before.
+func TestAHiddenTurnComesBack(t *testing.T) {
+	w := readyToHide(t)
+	w.at = 9e12 // later than now, so that a step with the time of now is seen
+	w.step(wire.Event{Kind: wire.Measured})
+	before := w.sum()
+	e := w.hiding(true, theEnd()...)
+	if e == nil || len(e.Steps) != 5 || e.Steps[0].Kind != wire.Got || e.Steps[4].Kind != wire.Done || !e.Msg.Fine || e.Shown != 6 || e.Hidden || !e.Rested {
+		t.Fatalf("%+v", e)
+	}
+	x := w.sum()
+	if x.State != wire.Idle || x.Shown != 6 || !x.Ready || x.Ended != 12 || w.now().Text != "It is at work." {
+		t.Errorf("%+v %+v", x, w.now())
+	}
+	if x.Updated != w.at || x.Updated <= before.Updated { // the mark itself is no news
+		t.Errorf("it changed at %d, not at %d", x.Updated, w.at)
+	}
+	read := func(s *Store) []wire.Event {
+		evs, err := s.Events(w.id, 0, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	evs := read(w.s)
+	if again := read(open(t, w.dir)); !reflect.DeepEqual(evs, again) {
+		t.Errorf("after a restart it is %+v, not %+v", again, evs)
+	}
+	last := evs[len(evs)-1]
+	if last.Kind != wire.Quiet || !slices.Equal(last.Threads, []string{"k"}) || last.Quiet == nil || *last.Quiet != (wire.QuietTurn{First: 8, Last: 12, Ready: true}) || !evs[6].Fine {
+		t.Errorf("%+v %+v", last, evs[6])
+	}
+	// A second one still counts from the last that shows.
+	w.next(wire.Event{From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true})
+	if e := w.hiding(false, theEnd()...); e == nil || e.Shown != 6 || !e.Hidden || !e.Ready {
+		t.Errorf("%+v", e)
+	}
+	if x := w.sum(); x.Shown != 0 || x.Ready || w.now().Text != "Nothing." {
+		t.Errorf("after one that shows: %+v", x)
+	}
+}
+
+// The mark counts only right behind the end that it is about.
+func TestAMarkInAnotherPlaceDoesNothing(t *testing.T) {
+	for name, q := range map[string]*wire.QuietTurn{"none": nil, "another end": {First: 8, Last: 6}, "the step before it": {First: 8, Last: 10}} {
+		w := readyToHide(t)
+		w.step(theEnd()...)
+		if w.step(wire.Event{Kind: wire.Quiet, Quiet: q}); w.sum().Shown != 0 {
+			t.Errorf("%s: %+v", name, w.sum())
+		}
+	}
+	w := readyToHide(t)
+	w.step(theEnd()...)
+	w.step(wire.Event{Kind: wire.Measured}, wire.Event{Kind: wire.Quiet, Quiet: &wire.QuietTurn{First: 8, Last: 11}})
+	if w.sum().Shown != 0 {
+		t.Error("a step lies between them, and it counts")
+	}
+	if w.step(wire.Event{Kind: wire.Measured}, wire.Event{Kind: wire.Quiet, Quiet: &wire.QuietTurn{First: 8, Last: 14}}); w.sum().Shown != 0 {
+		t.Error("it is about a step that is no end, and it counts")
+	}
+	w = atWork(t) // nothing showed before it, so there is nothing to go back to
+	w.step(theEnd()...)
+	if w.step(wire.Event{Kind: wire.Quiet, Quiet: &wire.QuietTurn{First: 3, Last: 6}}); w.sum().Shown != 0 {
+		t.Error("the first end counts as hidden")
+	}
+}
+
+// Each thing that the store knows of a turn and that makes it uncertain, by itself.
+func TestWhatIsNotCertainIsNotTold(t *testing.T) {
+	msg := wire.Event{Seq: 3, Kind: wire.User, From: "k"}
+	for name, change := range map[string]func(*session){
+		"":                               func(s *session) {},
+		"no turn":                        func(s *session) { s.now = nil },
+		"two turns":                      func(s *session) { s.turns = 2 },
+		"a step came too late":           func(s *session) { s.now.sure = false },
+		"a person stopped it":            func(s *session) { s.now.halt = true },
+		"nobody knows where it began":    func(s *session) { s.now.got = 0 },
+		"another was cut before it":      func(s *session) { s.now.last = &begun{} },
+		"others wait behind it":          func(s *session) { s.now.prior = []*begun{{}} },
+		"something was open":             func(s *session) { s.now.held = true },
+		"it only hears a note":           func(s *session) { s.now.tells = true },
+		"a note comes with it":           func(s *session) { s.now.note = "x" },
+		"no message began it":            func(s *session) { s.now.msg.Kind = wire.Compact },
+		"it goes on after a cut":         func(s *session) { s.now.msg.Cut = "update" },
+		"it finishes another turn too":   func(s *session) { s.now.turns = append(slices.Clone(s.now.turns), 2) },
+		"a question is open":             func(s *session) { s.asks = map[string]wire.Event{"q": {}} },
+		"a message got no turn":          func(s *session) { s.back = []givenBack{{}} },
+		"it hears something after it":    func(s *session) { s.later = &begun{} },
+		"a turn is cut off":              func(s *session) { s.cut = &begun{} },
+		"it waits for an update":         func(s *session) { s.sum.Parked = true },
+		"something runs behind it":       func(s *session) { s.behind = true },
+		"the turn before it went wrong":  func(s *session) { s.shows.well = false },
+		"a person waits":                 func(s *session) { s.pending = append(s.pending, wire.Event{Kind: wire.User, By: "phone"}) },
+		"an answer waits":                func(s *session) { s.pending = append(s.pending, wire.Event{Kind: wire.Answer, From: "k"}) },
+		"a summary waits":                func(s *session) { s.pending = append(s.pending, wire.Event{Kind: wire.Compact, From: "k"}) },
+		"another report waits, and that": func(s *session) { s.pending = append(s.pending, msg) },
+	} {
+		w := readyToHide(t)
+		w.step(theEnd()[:2]...)
+		ses, err := w.s.get(w.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(ses)
+		ses.well.at = 11 // that it ended well
+		if got := ses.endsForSure(wire.Event{Seq: 11, Kind: wire.Done}); (got != nil) != (name == "" || strings.HasPrefix(name, "another report")) {
+			t.Errorf("%q: %+v", name, got)
+		}
+		if ses.well.at = 6; ses.endsForSure(wire.Event{Seq: 11, Kind: wire.Done}) != nil {
+			t.Errorf("%q: it did not end well", name)
+		}
+	}
+}
+
+// A stop shows also when the turn itself ends well, and so does the turn after it.
+func TestAStopAlwaysShows(t *testing.T) {
+	w := readyToHide(t)
+	w.step(wire.Event{Kind: wire.Halt, By: "phone"})
+	if e := w.hiding(true, theEnd()...); e != nil {
+		t.Errorf("%+v", e)
+	}
+	w.next(wire.Event{From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true})
+	if e := w.hiding(true, theEnd()...); e != nil {
+		t.Errorf("the one after it: %+v", e)
+	}
+	w = readyToHide(t) // at rest, before the turn begins, it is a stop of what comes next
+	w.hiding(false, theEnd()...)
+	w.step(wire.Event{Kind: wire.Halt, By: "phone"})
+	w.next(wire.Event{From: "k", By: "Workmate", Text: "It ended.", About: 3, Fine: true})
+	if e := w.hiding(true, theEnd()...); e != nil {
+		t.Errorf("after a stop at rest: %+v", e)
+	}
+}
+
+func TestAVeryLongTurnShows(t *testing.T) {
+	for n, want := range map[int]bool{MostQuiet - 4: true, MostQuiet - 3: false} {
+		w := readyToHide(t)
+		evs := make([]wire.Event, n)
+		for i := range evs {
+			evs[i] = wire.Event{Kind: wire.Measured}
+		}
+		if e := w.hiding(true, append(evs, theEnd()...)...); (e != nil) != want {
+			t.Errorf("with %d steps more: %v", n, e != nil)
+		}
+	}
+}

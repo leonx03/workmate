@@ -77,9 +77,11 @@ type Server struct {
 	began     time.Time            // when this server did
 	partial   map[string]string    // unfinished answers, by session
 	looking   map[string]chan wire.Looked
-	spent     map[seat][]hit   // limits that a turn ended on
-	untold    map[string]int64 // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
-	hushed    map[string]*hush // sessions whose agent gives no sign of life
+	spent     map[seat][]hit      // limits that a turn ended on
+	untold    map[string]int64    // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
+	hushed    map[string]*hush    // sessions whose agent gives no sign of life
+	nothing   map[string]proposal // coordinators that find that the turn that goes on has nothing for the user
+	ready     map[string]readyAt  // coordinators, by whether the last end that shows needed a person
 
 	supervising sync.Mutex        // held while a session gives work to another
 	unsaid      map[string]bool   // sessions on a local model whose last question did not say that an outside model hears it; needs supervising
@@ -551,7 +553,7 @@ func visible(evs []wire.Event) []wire.Event {
 			continue
 		}
 		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice}, ev.Kind) {
-			ev.Src, ev.N = "", 0
+			ev.Src, ev.N, ev.Fine = "", 0, false
 			out = append(out, ev)
 		}
 	}
@@ -1731,7 +1733,7 @@ func (s *Server) clearPartial(id string) {
 // app tells something that this server does not know yet. That is kept as it came.
 var (
 	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -1813,8 +1815,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
+				ev.Fine, ev.Quiet = false, nil // only the server says that
 				evs = append(evs, ev)
-				if ev.Kind == wire.Ask || endsAtLimit(ev) {
+				if ev.Kind == wire.Ask || endsAtLimit(ev) || sum.Role == wire.Coordinator && ev.Kind == wire.Done {
 					i++
 					break
 				}
@@ -1831,6 +1834,8 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			kept, err = s.store.AppendAsk(id, evs[0], leaves)
 		} else if len(evs) == 1 && endsAtLimit(evs[0]) {
 			kept, err = s.endAtLimit(sum, evs[0])
+		} else if len(evs) > 0 && sum.Role == wire.Coordinator && evs[len(evs)-1].Kind == wire.Done {
+			kept, err = s.store.AppendHiding(id, s.hides(sum), evs...)
 		} else {
 			kept, err = s.store.Append(id, evs...)
 		}
@@ -1853,6 +1858,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 					freed = true
 				}
 				s.endFars(id)
+				s.decided(id)
 			}
 		}
 		s.pushEvents(id, kept)

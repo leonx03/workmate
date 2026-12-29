@@ -242,6 +242,18 @@ type AnswerTo struct {
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
 }
 
+// Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
+// user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
+// and only the server makes this step. No model gets it, and nothing of the turn changes.
+const Quiet = "quiet"
+
+// QuietTurn says which turn that is.
+type QuietTurn struct {
+	First int64 `json:"first"`           // the Got with which it began
+	Last  int64 `json:"last"`            // its Done
+	Ready bool  `json:"ready,omitempty"` // the end of the turn before it that shows still needs a person to look, as it did
+}
+
 // Decision is what a person decided, in their own words.
 type Decision struct {
 	ID    string   `json:"id"`              // d1, d2 and so on, by the server
@@ -334,6 +346,11 @@ type Event struct {
 	Told     *ReplyMark `json:"told,omitempty"`
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
+	Quiet    *QuietTurn `json:"quiet,omitempty"`
+
+	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
+	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
+	Fine bool `json:"fine,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -441,6 +458,9 @@ type Session struct {
 	// that is about none. Never changed, only replaced.
 	Choices []string `json:"choices,omitempty"`
 
+	// Shown is the end of the last turn of a Coordinator that shows, if one after it is Quiet.
+	Shown int64 `json:"shown,omitempty"`
+
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
 	Until map[string]int64 `json:"until,omitempty"`
@@ -453,6 +473,7 @@ type Session struct {
 	Asks   int64  `json:"-"` // Seq of its newest open question, or 0
 	Ended  int64  `json:"-"` // Seq of the step with which it came to rest
 	Chosen int64  `json:"-"` // Seq of its newest open Choice, or 0
+	Ready  bool   `json:"-"` // of Shown: see QuietTurn.Ready
 }
 
 // Undone is a message that ended before it was carried out, and that a person can send
@@ -587,7 +608,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, or AskKey, HintKey or StopKey (with Text)
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), or AskKey, HintKey or StopKey (with Text)
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`

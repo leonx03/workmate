@@ -288,12 +288,14 @@ func (s *Server) tellLandings(l *link) {
 // knows that they are told, also after a crash.
 func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
 	ev, all := wire.Event{From: me.ID}, s.store.List()
+	about := []wire.Session{}
 	text, again := "You wanted this merged once its checks were green, and that does not wait any more:\n", false
 	for _, x := range ended {
 		ev.Lands = append(ev.Lands, x.ID)
 		have := slices.DeleteFunc(slices.Clone(all), func(y wire.Session) bool {
 			return y.Computer != me.Computer || !hasPR(y, wire.SupervisorAsk{Repo: x.Repo, Number: x.Number})
 		})
+		about = append(about, have...)
 		if ev.From == me.ID && len(have) > 0 { // without a session it would pass for one of a person
 			ev.From = have[0].ID
 		}
@@ -334,6 +336,7 @@ func (s *Server) landEvent(me wire.Session, ended []wire.Land) wire.Event {
 	if ev.Text = text; again {
 		ev.Text += "\nWhat was not merged stays open. To merge it after all, see to the reason first and then ask again, for the commit that it has then. What a person stopped or refused, only when they want it."
 	}
+	ev.Fine = landsFine(me, ended, about, ev)
 	return ev
 }
 

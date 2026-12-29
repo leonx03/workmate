@@ -1,0 +1,373 @@
+package server
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// mustSee stands in each text of the coordinator in a turn that a person has to see, and in each text
+// of a person. The test puts it there by what it played itself, and never asks the server.
+const mustSee = "MUSTSEE"
+
+// calmPlay is one made-up order of what can happen to a coordinator and its threads.
+type calmPlay struct {
+	*calm
+	rnd   *rand.Rand
+	kids  []*playedKid
+	from  map[string]bool // by the ID of a message: whoever reads what it brings has to see it
+	of    map[string]*playedKid
+	now   *bossTurn
+	cut   bool   // the last turn was cut off, and can go on
+	bad   bool   // the last turn that shows did not end well
+	seen  bool   // the coordinator was at rest since that one
+	asked string // what it needed then
+	n     int
+	steps []string
+}
+
+type playedKid struct {
+	id     string
+	works  bool
+	bad    bool // the next report has something that a person has to see
+	always bool // each report has: a person replied in it, or it is on a local model
+}
+
+type bossTurn struct {
+	must, proposed bool
+	itself         bool
+	from           string
+}
+
+func newCalmPlay(t *testing.T, seed uint64) *calmPlay {
+	p := &calmPlay{calm: newCalm(t), rnd: rand.New(rand.NewPCG(seed, 340)), from: map[string]bool{}, of: map[string]*playedKid{}, seen: true}
+	p.kids = []*playedKid{{id: p.kid, works: true}}
+	for range 2 {
+		p.kids = append(p.kids, &playedKid{id: p.begin(p.boss, []string{"", wire.Lead}[p.rnd.IntN(2)], "/w", "c"), works: true})
+	}
+	p.asked = p.needsNow()
+	return p
+}
+
+func (p *calmPlay) word(must bool) string {
+	p.n++
+	if must {
+		return fmt.Sprintf("%s-%d.", mustSee, p.n)
+	}
+	return fmt.Sprintf("CALM-%d.", p.n)
+}
+
+// learns looks which messages came, and keeps for each whether what it brings has to be seen.
+func (p *calmPlay) learns(kid *playedKid) {
+	for _, ev := range p.s.store.Pending(p.boss) {
+		if _, known := p.from[ev.ID]; known || ev.Kind != wire.User {
+			continue
+		}
+		must := true // of a person, or about something else
+		if kid != nil && ev.From == kid.id {
+			must = kid.bad || kid.always
+			kid.bad = false
+			p.of[ev.ID] = kid
+		}
+		p.from[ev.ID] = must
+	}
+}
+
+// ended lets a thread come to its end.
+func (p *calmPlay) ended(k *playedKid, evs ...wire.Event) {
+	p.happen(k.id, evs...)
+	k.works = false
+	p.learns(k)
+}
+
+func (p *calmPlay) kidStep(k *playedKid) (what string, did bool) {
+	turned := wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}
+	if !k.works {
+		if p.now == nil || p.now.itself {
+			return "", false
+		}
+		if p.rnd.IntN(5) == 0 { // a person replies, from the conversation of the coordinator
+			if code, _ := p.reply(p.boss, k.id, "make it red"); code != http.StatusNoContent {
+				return "", false
+			}
+			k.always = true
+			p.takes(k.id)
+			k.works = true
+			return "reply", true
+		}
+		code, _ := p.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: p.boss, Do: "send", To: k.id, Text: "go on"})
+		if code != http.StatusOK {
+			return "", false
+		}
+		p.takes(k.id)
+		k.works = true
+		return "work", true
+	}
+	switch r := p.rnd.IntN(20); {
+	case r < 9:
+		p.ended(k, well("I did it.")...)
+		return "a good report", true
+	case r < 10:
+		k.bad = true
+		p.ended(k, well("Shall I do it?")...)
+		return "it asks", true
+	case r < 11:
+		k.bad = true
+		p.ended(k, turned, wire.Event{Kind: wire.Done, Text: "it broke"})
+		return "it broke", true
+	case r < 12:
+		k.bad = true
+		p.ended(k, wire.Event{Kind: wire.Stopped, Text: "gone"})
+		return "it went away", true
+	case r < 13:
+		k.bad = true
+		p.happen(k.id, wire.Event{Kind: wire.Text, Text: "Is it red?"})
+		return "it asks halfway", true
+	case r < 14:
+		k.bad = true
+		id := p.word(false)
+		p.happen(k.id, wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: "rm"})
+		p.must("phone", "POST", "/api/sessions/"+k.id+"/answer", map[string]any{"id": id, "ok": false})
+		p.happen(k.id, wire.Event{Kind: wire.Answer, ID: id, By: "phone"})
+		return "refused", true
+	case r < 15:
+		k.bad = true
+		ask := p.asks(k.id, "rm x"+p.word(false))
+		p.later(tenMinutes)
+		return "left out", p.s.store.WasLeft(k.id, ask)
+	case r < 16:
+		id := p.word(false)
+		p.happen(k.id, wire.Event{Kind: wire.Ask, ID: id, Tool: "Bash", Text: "ls"})
+		p.must("phone", "POST", "/api/sessions/"+k.id+"/answer", map[string]any{"id": id, "ok": true})
+		return "approved", true
+	case r < 17:
+		k.bad = true
+		p.happen(k.id, wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 4, State: wire.Review, Commit: p.word(false), Checks: wire.ChecksFailed}}})
+		p.ended(k, well("I did it.")...)
+		p.happen(k.id, wire.Event{Kind: wire.PRs, PRs: []wire.PR{{Repo: "me/shop", Number: 4, State: wire.Review, Commit: "ok", Checks: wire.ChecksPassed}}})
+		p.learns(nil)
+		return "its checks failed", true
+	case r < 18:
+		if code, _ := p.do("phone", "POST", "/api/sessions/"+k.id+"/stop", nil); code != http.StatusNoContent {
+			return "", false
+		}
+		k.bad = true
+		p.ended(k, turned, wire.Event{Kind: wire.Done})
+		return "a person stops it", true
+	case r < 19 && !k.always:
+		if code, _ := p.do("phone", "POST", "/api/sessions/"+k.id+"/messages", map[string]string{"text": "by me"}); code != http.StatusNoContent {
+			return "", false
+		}
+		k.bad = true // nobody hears of it before the coordinator gives it work again
+		p.happen(k.id, well("I did it.")...)
+		p.takes(k.id)
+		p.ended(k, well("I did that too.")...)
+		return "a person writes in it", true
+	}
+	return "", false
+}
+
+// rests keeps what the coordinator needs while it is at rest.
+func (p *calmPlay) rests() {
+	if !busy(p.session(p.boss)) {
+		p.asked, p.seen = p.needsNow(), true
+	}
+}
+
+// over takes that a turn ended, and holds what the coordinator needs to what it needed before.
+func (p *calmPlay) over(must bool) {
+	p.t.Helper()
+	x, hidden := p.session(p.boss), p.hidden()
+	if must && hidden {
+		p.t.Errorf("a turn that has to be seen is hidden: %q", p.steps)
+	}
+	if !hidden {
+		p.seen = false
+	}
+	working := slices.ContainsFunc(p.s.store.List(), func(y wire.Session) bool { return y.Asker == p.boss && busy(y) })
+	if now := p.needsNow(); !busy(x) && hidden && p.seen && !working && now != p.asked && !strings.HasPrefix(p.asked, wire.NeedStuck) {
+		p.t.Errorf("it needed %q before a hidden turn, and %q after it: %q", p.asked, now, p.steps)
+	}
+	p.now = nil
+}
+
+func (p *calmPlay) step() (did bool) {
+	what := ""
+	p.rests()
+	turned := wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}
+	switch r := p.rnd.IntN(40); {
+	case r < 9:
+		k := p.kids[p.rnd.IntN(len(p.kids))]
+		what, did = p.kidStep(k)
+	case r < 17 && p.now == nil:
+		list := slices.DeleteFunc(p.s.store.Pending(p.boss), func(ev wire.Event) bool { return !store.ForAgent(ev.Kind) })
+		if len(list) == 0 {
+			break
+		}
+		what, did = "take", true
+		p.now = &bossTurn{must: p.from[list[0].ID] || list[0].Cut != "", from: list[0].ID}
+		if k := p.of[list[0].ID]; k != nil && p.session(k.id).Own {
+			p.now.must = true
+		}
+		p.happen(p.boss, wire.Event{Kind: wire.Got, ID: store.CommandID(list[0]), OK: true})
+		if p.rnd.IntN(3) > 0 { // mostly nothing else happens in it, whatever it is about
+			what = "take, and propose"
+			p.happen(p.boss, p.uses(own+"read_session", "x")...)
+			p.proposes()
+			p.happen(p.boss, append([]wire.Event{{Kind: wire.Text, Text: p.word(p.now.must)}}, well("Done.")[1:]...)...)
+			p.over(p.now.must)
+		}
+	case r < 21 && p.now != nil && !p.now.itself:
+		what, did = "proposes", true
+		p.proposes()
+		p.now.proposed = true
+	case r < 23 && p.now != nil:
+		what, did = "reads", true
+		p.happen(p.boss, p.uses([]string{own + "read_session", "Read", own + "keep_state"}[p.rnd.IntN(3)], "x")...)
+	case r < 24 && p.now != nil:
+		what, did = "does something else", true
+		p.now.must = true
+		p.happen(p.boss, p.uses([]string{"Bash", own + "start_session", "Edit", "mcp__x__y"}[p.rnd.IntN(4)], "x")...)
+	case r < 25 && p.now != nil:
+		what, did = "a step fails", true
+		p.now.must = true
+		list := p.uses("Read", "x")
+		list[1].OK = false
+		p.happen(p.boss, list...)
+	case r < 26 && p.now != nil:
+		what, did = "asks", true
+		p.now.must = true
+		p.happen(p.boss, wire.Event{Kind: wire.Text, Text: p.word(true) + " Shall I?"})
+	case r < 27 && p.now != nil && !p.now.itself:
+		code, _ := p.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: p.boss, Do: "choice", Question: p.word(false), Options: []string{"a", "b"}})
+		if what, did = "leaves a choice", code == http.StatusOK; did {
+			p.now.must = true
+		}
+	case r < 28 && p.rnd.IntN(2) == 0:
+		body := map[string]any{"text": p.word(true)}
+		if list := p.s.store.Choices(p.boss); len(list) > 0 && list[len(list)-1].How == "" {
+			body = map[string]any{"text": "a", "answers": list[len(list)-1].ID}
+		}
+		code, _ := p.do("phone", "POST", "/api/sessions/"+p.boss+"/messages", body)
+		what, did = "a person writes", code == http.StatusNoContent
+		if p.cut = false; did && p.now != nil {
+			p.now.must = true // that came in the middle of it
+		}
+		p.learns(nil)
+	case r < 34 && p.now != nil:
+		what, did = "ends", true
+		p.happen(p.boss, append([]wire.Event{{Kind: wire.Text, Text: p.word(p.now.must || !p.now.proposed)}}, well("Done.")[1:]...)...)
+		p.over(p.now.must || !p.now.proposed)
+	case r < 35 && p.now != nil:
+		what, did = "goes wrong", true
+		p.happen(p.boss, wire.Event{Kind: wire.Text, Text: p.word(true)}, turned, wire.Event{Kind: wire.Done, Text: "it broke"})
+		p.over(true)
+	case r < 36 && p.now != nil && !p.now.itself:
+		what, did = "is cut off, and goes on", true
+		p.happen(p.boss, wire.Event{Kind: wire.Text, Text: p.word(true)}, wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen, Text: cutShort})
+		p.over(true)
+		p.do("phone", "POST", "/api/sessions/"+p.boss+"/go-on", nil)
+		p.learns(nil)
+	case r < 37 && p.now != nil && !p.now.itself:
+		if code, _ := p.do("phone", "POST", "/api/sessions/"+p.boss+"/stop", nil); code != http.StatusNoContent {
+			break
+		}
+		what, did = "a person stops it", true
+		p.happen(p.boss, wire.Event{Kind: wire.Text, Text: p.word(true)}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5, Halted: true}}, wire.Event{Kind: wire.Done})
+		for _, ev := range p.s.store.Pending(p.boss) { // what did not begin never does
+			if store.ForAgent(ev.Kind) && p.s.store.Stops(p.boss)[ev.Seq] {
+				p.happen(p.boss, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
+			}
+		}
+		p.now, p.seen = nil, false
+	case r < 38 && p.now == nil && len(p.s.store.Pending(p.boss)) == 0:
+		what, did = "begins by itself", true
+		p.now = &bossTurn{must: true, itself: true}
+		p.happen(p.boss, wire.Event{Kind: wire.Text, Text: p.word(true)})
+	case r < 39:
+		what, did = "a new start of the server", true
+		was := p.session(p.boss)
+		p.starts()
+		if now := p.session(p.boss); was.Last == now.Last && !reflect.DeepEqual(now, was) {
+			p.t.Errorf("after a new start:\n%+v\nnot\n%+v", now, was)
+		}
+		p.learns(nil)
+	}
+	if did {
+		p.steps = append(p.steps, fmt.Sprintf("%s %d", what, p.n))
+	}
+	return did
+}
+
+// playCalm plays the order of a seed, and gives how many turns do not show.
+func playCalm(t *testing.T, seed uint64) (hidden int) {
+	p := newCalmPlay(t, seed)
+	for n := 0; n < 40 && !t.Failed(); {
+		if p.step() {
+			n++
+		}
+	}
+	evs := p.steps0()
+	ends := map[int64]bool{}
+	for _, ev := range evs {
+		if ev.Kind != wire.Quiet {
+			continue
+		}
+		hidden++
+		ends[ev.Quiet.Last] = true
+		for _, x := range evs[ev.Quiet.First-1 : ev.Quiet.Last] {
+			if strings.Contains(x.Text, mustSee) || x.Kind == wire.User && x.From == "" || !slices.Contains([]string{wire.Got, wire.Text, wire.Tool, wire.Result, wire.User, wire.Turned, wire.Done}, x.Kind) {
+				t.Errorf("seed %d: a hidden turn has %+v\n%s", seed, x, strings.Join(p.steps, " | "))
+			}
+		}
+	}
+	for _, x := range p.rows(p.boss) { // no need ever stands at the end of a hidden turn
+		if x.Need != nil && ends[x.Need.Seq] {
+			t.Errorf("seed %d: it needs %+v at the end of a hidden turn\n%s", seed, x.Need, strings.Join(p.steps, " | "))
+		}
+	}
+	if t.Failed() {
+		t.Logf("seed %d: %s", seed, strings.Join(p.steps, " | "))
+	}
+	return hidden
+}
+
+func (p *calmPlay) steps0() []wire.Event { return p.calm.steps(p.boss) }
+
+// Whatever comes in whatever order: a turn that a person has to see is never hidden. More orders with
+// CALM_SEEDS, as in 1000-2000.
+func TestHiddenTurnsInManyOrders(t *testing.T) {
+	from, to := 0, 120
+	if a, b, is := strings.Cut(os.Getenv("CALM_SEEDS"), "-"); is {
+		from, _ = strconv.Atoi(a)
+		to, _ = strconv.Atoi(b)
+	}
+	const parts = 8
+	sum := make([]int, parts)
+	t.Run("all", func(t *testing.T) {
+		for part := range parts {
+			t.Run(fmt.Sprint(part), func(t *testing.T) {
+				t.Parallel()
+				for seed := from + part; seed < to && !t.Failed(); seed += parts {
+					sum[part] += playCalm(t, uint64(seed))
+				}
+			})
+		}
+	})
+	all := 0
+	for _, n := range sum {
+		all += n
+	}
+	if t.Logf("%d hidden turns", all); all < (to-from)/4 {
+		t.Error("too few of these are hidden to say anything")
+	}
+}
