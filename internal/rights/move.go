@@ -66,7 +66,19 @@ type Row struct {
 	wire.Change
 	Was  string `json:"was"`
 	More bool   `json:"more,omitempty"` // somebody gets more by it
+
+	// What the new place says of it, where a rule of the folder itself goes on and gives more
+	// than that. Then there is a row also if nothing changes.
+	Place string `json:"place,omitempty"`
+
+	Unknown bool `json:"unknown,omitempty"` // about a model of the account of which nobody knows the name
+	Later   bool `json:"later,omitempty"`   // about an account that comes later, so without an Account
 }
+
+// Reads is the What of a row about an own model: whether it reads the folder without a
+// question from a folder around it. It does so too where it asks and nobody set that. With a
+// Repo, a row about Push is about the copy that a session gets of that repository.
+const Reads = "read"
 
 // Move gives the rules after a folder got a place in another linked folder, and what is
 // something else there, for the folder and for each one in it with rules of its own. It does
@@ -77,7 +89,8 @@ type Row struct {
 // GitHub from an unlinked place, and what was open for one repository closes.
 //
 // Fill gives a folder no models, no choice about the VPN and no lasting yeses, so those of a
-// folder with rules of its own are its own, as when the rules around it change.
+// folder with rules of its own are its own, as when the rules around it change. Where that is
+// more than the new place gives, Row.Place says so.
 func Move(list []wire.Folder, from, to string, keep bool, s Setting) (now []wire.Folder, rows []Row, err error) {
 	return move(list, from, to, keep, s, shutByItself)
 }
@@ -138,9 +151,17 @@ func move(list []wire.Folder, from, to string, keep bool, s Setting, itself func
 		f.OnlyFor = cmp.Or(up.OnlyFor, f.OnlyFor)
 	}
 
-	rows = []Row{}
+	later := s
+	if later.Accounts = maps.Clone(s.Accounts); later.Accounts == nil {
+		later.Accounts = map[string]bool{}
+	}
+	later.Accounts[comes] = false
+	d := differ{old: Fill(list, later), now: Fill(now, later), accounts: s.Accounts}
+	if !keep {
+		d.place = Around(now, place.Path)
+	}
 	if !own {
-		rows = differs(list, now, from, to, up, Around(now, to))
+		d.folder(from, to, Around(d.old, from), Around(d.now, to))
 	}
 	at := []int{} // Rename and Fill leave the order as it is
 	for i := range list {
@@ -150,9 +171,9 @@ func move(list []wire.Folder, from, to string, keep bool, s Setting, itself func
 	}
 	slices.SortStableFunc(at, func(i, j int) int { return strings.Compare(now[i].Path, now[j].Path) })
 	for _, i := range at {
-		rows = append(rows, differs(list, now, list[i].Path, now[i].Path, &list[i], &now[i])...)
+		d.folder(list[i].Path, now[i].Path, &d.old[i], &d.now[i])
 	}
-	return now, rows, nil
+	return now, append([]Row{}, d.rows...), nil
 }
 
 // outside reports whether something in a folder does not come from that folder or from one
@@ -236,26 +257,53 @@ func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting)
 // gains reports whether a level is more than another one.
 func gains(was, now string) bool { return Least(was, now) != now }
 
-// differs gives the rows for one folder. With was and f, the rules that counted there and
-// that count now, More is what Wider finds. Wider does not look at two things: the
-// repositories that come from a folder around it, and whether a later account may come.
-func differs(old, now []wire.Folder, from, to string, was, f *wire.Folder) (out []Row) {
-	add := func(c wire.Change, a, b string, more bool) {
-		if a != b || more {
-			c.Folder, c.To = to, b
-			out = append(out, Row{c, a, more})
+// comes is an account that comes later. It is in the lists that a differ looks at, to know
+// what it would get.
+const comes = "\x00later"
+
+// A differ writes the table: what is something else in the folders that moved.
+type differ struct {
+	old, now []wire.Folder
+	place    *wire.Folder // the folder that they follow now; none with keep
+	accounts map[string]bool
+	rows     []Row
+}
+
+// add writes a row, if there is something to say.
+func (d *differ) add(r Row) {
+	if r.Was != r.To || r.More || r.Place != "" {
+		d.rows = append(d.rows, r)
+	}
+}
+
+// more gives what the new place says, if the folder has more than that.
+func (d *differ) more(is string, says func(place *wire.Folder) string) string {
+	if d.place != nil {
+		if x := says(d.place); gains(x, is) {
+			return x
 		}
+	}
+	return ""
+}
+
+// folder writes the rows for one folder. With was and f, the rules that counted there and
+// that count now, all that Wider finds is More. Wider does not look at the repositories of a
+// folder around it, at what an own model reads, and at whether a later account may come.
+func (d *differ) folder(from, to string, was, f *wire.Folder) {
+	add := func(c wire.Change, a, b string, more bool, place string) {
+		c.Folder, c.To = to, b
+		d.add(Row{Change: c, Was: a, More: more, Place: place})
 	}
 	opens := was.Local && !f.Local
 	repo := ""
 	if was.OnlyFor != "" && !was.Local {
 		repo = was.OnlyFor
 	}
-	add(wire.Change{What: wire.Local, Repo: repo}, yesNo(was.Local), yesNo(f.Local), opens || loosens(*was, *f))
+	add(wire.Change{What: wire.Local, Repo: repo}, yesNo(was.Local), yesNo(f.Local), opens || loosens(*was, *f), "")
 	if opens {
 		// What was approved for good about the main branch counts in every folder that can push.
 		lands := []string{}
-		for _, g := range now {
+		for _, g := range d.now {
 			for _, k := range g.Always[""] {
 				if strings.HasPrefix(k, kinds.Land) && !holds(lands, k) {
 					lands = append(lands, k)
@@ -263,38 +311,42 @@ func differs(old, now []wire.Folder, from, to string, was, f *wire.Folder) (out 
 			}
 		}
 		for _, k := range lands {
-			add(wire.Change{What: wire.Always, Allow: k}, wire.No, wire.Yes, true)
+			add(wire.Change{What: wire.Always, Allow: k}, wire.No, wire.Yes, true, "")
 		}
 	}
-	add(wire.Change{What: wire.Sandbox}, yesNo(was.Sandbox), yesNo(f.Sandbox), was.Sandbox && !f.Sandbox)
-	add(wire.Change{What: wire.Direct}, yesNo(was.Direct), yesNo(f.Direct), f.Direct && !was.Direct)
-	add(wire.Change{What: wire.VPN}, yesNo(!was.NoVPN), yesNo(!f.NoVPN), f.NoVPN && !was.NoVPN)
-	had, has := gives(old, from), gives(now, to)
-	for _, r := range had {
-		if !holds(has, r) {
-			add(wire.Change{What: wire.Repo, Repo: r}, wire.Yes, wire.No, false)
-		}
+	// Two of these three are more if they are off.
+	place := ""
+	if p := d.place; p != nil && p.Sandbox && !f.Sandbox {
+		place = wire.Yes
 	}
-	for _, r := range has {
-		if !holds(had, r) {
-			add(wire.Change{What: wire.Repo, Repo: r}, wire.No, wire.Yes, true)
-		}
+	add(wire.Change{What: wire.Sandbox}, yesNo(was.Sandbox), yesNo(f.Sandbox), was.Sandbox && !f.Sandbox, place)
+	add(wire.Change{What: wire.Direct}, yesNo(was.Direct), yesNo(f.Direct), f.Direct && !was.Direct,
+		d.more(yesNo(f.Direct), func(p *wire.Folder) string { return yesNo(p.Direct) }))
+	place = ""
+	if p := d.place; p != nil && f.NoVPN && !p.NoVPN {
+		place = wire.Yes
 	}
-	a, b := RuleOf(old, was, "", wire.Others) != nil, RuleOf(now, f, "", wire.Others) != nil
-	add(wire.Change{What: wire.Others}, yesNo(a), yesNo(b), a && !b)
+	add(wire.Change{What: wire.VPN}, yesNo(!was.NoVPN), yesNo(!f.NoVPN), f.NoVPN && !was.NoVPN, place)
+	a, b := RuleOf(d.old, was, "", wire.Others) != nil, RuleOf(d.now, f, "", wire.Others) != nil
+	add(wire.Change{What: wire.Others}, yesNo(a), yesNo(b), a && !b, "")
 
-	ids := map[string]bool{}
+	ids := maps.Clone(d.accounts)
+	if ids == nil {
+		ids = map[string]bool{}
+	}
 	for _, x := range []*wire.Folder{was, f} {
 		for id := range x.Who {
-			ids[id] = true
+			ids[id] = ids[id]
 		}
 		for id := range x.Always {
-			ids[id] = true
+			ids[id] = ids[id]
 		}
 	}
 	delete(ids, "")
+	delete(ids, comes)
+	repos := slices.Concat(gives(d.old, from), gives(d.now, to))
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
-		whoWorks(was, f, id, add)
+		d.works(to, was, f, id, ids[id])
 		x, y := Of(was, id), Of(f, id)
 		for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push, wire.Desk} {
 			a, b := *field(&x, what), *field(&y, what)
@@ -302,45 +354,118 @@ func differs(old, now []wire.Folder, from, to string, was, f *wire.Folder) (out 
 			if what == wire.Push && opens && b == wire.Yes && Ever(f, id) {
 				a = wire.No // nothing went until now
 			}
-			add(wire.Change{Account: id, What: what}, a, b, gains(a, b))
+			place := ""
+			if Ever(f, id) && !(what == wire.Push && f.Local) {
+				place = d.more(b, func(p *wire.Folder) string { l := level(p, id, what); return Least(l, l) })
+			}
+			add(wire.Change{Account: id, What: what}, a, b, gains(a, b), place)
 		}
 		a, b := auto(was, id), auto(f, id)
-		add(wire.Change{Account: id, What: wire.Auto}, a, b, gains(a, b))
+		place := ""
+		if Ever(f, id) {
+			place = d.more(b, func(p *wire.Folder) string { return auto(p, id) })
+		}
+		add(wire.Change{Account: id, What: wire.Auto}, a, b, gains(a, b), place)
 		for _, k := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(was.Always[id], f.Always[id])))) {
 			if k != kinds.Auto {
-				a, b := slices.Contains(was.Always[id], k) && !(opens && sleeps(k)), slices.Contains(f.Always[id], k)
-				add(wire.Change{Account: id, What: wire.Always, Allow: k}, yesNo(a), yesNo(b), b && !a)
+				a, b, place := slices.Contains(was.Always[id], k), slices.Contains(f.Always[id], k), ""
+				if b && opens && sleeps(k) {
+					a = false // it did nothing until now
+				}
+				if Ever(f, id) && !(f.Local && sleeps(k)) {
+					place = d.more(yesNo(b), func(p *wire.Folder) string { return yesNo(slices.Contains(p.Always[id], k)) })
+				}
+				add(wire.Change{Account: id, What: wire.Always, Allow: k}, yesNo(a), yesNo(b), b && !a, place)
+			}
+		}
+		d.copies(from, to, id, repos)
+	}
+	d.copies(from, to, comes, repos)
+}
+
+// one is how something is for one model: before, now, and at the new place if that says less.
+type one struct {
+	was, now, place string
+	more, say       bool // say is that it has a row, whatever is in it
+	none            bool // there is nothing to say about this model here
+}
+
+func (x one) says() bool { return x.was != x.now || x.more || x.place != "" || x.say }
+
+// perModel writes the rows of an account about one thing: one for the account, which is what
+// a model gets that comes later, and one for each model that goes another way. So who reads
+// only the row of the account is right about each model without a row of its own.
+func (d *differ) perModel(c wire.Change, look func(model string) one) {
+	row := func(x one, model string, unknown bool) {
+		r := Row{Change: c, Was: x.was, More: x.more, Place: x.place, Unknown: unknown, Later: c.Account == comes}
+		if r.Model, r.To = model, x.now; r.Later {
+			r.Account = ""
+		}
+		d.rows = append(d.rows, r)
+	}
+	all := look("a model that does not exist yet")
+	if all.says() {
+		row(all, "", false)
+	}
+	names := map[string]bool{"": true} // empty is one of which nobody knows the name
+	for _, list := range [][]wire.Folder{d.old, d.now} {
+		for _, f := range list {
+			for m := range f.Models[c.Account] {
+				names[m] = true
+			}
+			for _, m := range f.Known[c.Account] {
+				names[m] = true
 			}
 		}
 	}
-	return out
+	for _, m := range slices.Sorted(maps.Keys(names)) {
+		if x := look(m); x != all && !x.none && (x.says() || all.says() && x.now != all.now) {
+			row(x, m, m == "")
+		}
+	}
 }
 
-// whoWorks gives the rows about who may work in a folder: one for the account, and one for
-// each model where that is something else. A model that is not known, or that comes later,
-// goes by the account.
-func whoWorks(was, f *wire.Folder, id string, add func(c wire.Change, a, b string, more bool)) {
-	levels := func(model string) (a, b string) { return Level(was, id, model), Level(f, id, model) }
-	a, b := levels("a model that does not exist yet")
-	x, y := levels("")
-	more := gains(a, b) || gains(x, y)
-	if a == b {
-		a, b = x, y
+// works writes who may work in a folder, and what an own model reads there. That last one
+// has a row too if the level says that it reads less, and it goes on.
+func (d *differ) works(to string, was, f *wire.Folder, id string, own bool) {
+	d.perModel(wire.Change{Folder: to, Account: id, What: wire.Who}, func(m string) one {
+		a, b := Reach(was, id, m), Reach(f, id, m)
+		return one{was: a, now: b, more: gains(a, b), place: d.more(b, func(p *wire.Folder) string { return Reach(p, id, m) })}
+	})
+	if !own {
+		return
 	}
-	add(wire.Change{Account: id, What: wire.Who}, a, b, more)
-	names := map[string]bool{}
-	for _, g := range []*wire.Folder{was, f} {
-		for m := range g.Models[id] {
-			names[m] = true
+	d.perModel(wire.Change{Folder: to, Account: id, What: Reads}, func(m string) one {
+		a, b := Level(was, id, m) == wire.Yes || JustAsks(d.old, was, id), Level(f, id, m) == wire.Yes || JustAsks(d.now, f, id)
+		x, y := Reach(was, id, m), Reach(f, id, m) // as in the row above it
+		return one{was: yesNo(a), now: yesNo(b), more: b && !a, say: b && x != y && y != wire.Yes}
+	})
+}
+
+// copies writes which repositories sessions of an account get a copy of, and what they may
+// push from there, also where another folder gives the same one.
+func (d *differ) copies(from, to, id string, repos []string) {
+	done := []string{}
+	for _, r := range repos {
+		if holds(done, r) {
+			continue
 		}
-		for _, m := range g.Known[id] {
-			names[m] = true
-		}
-	}
-	for _, m := range slices.Sorted(maps.Keys(names)) {
-		if x, y := levels(m); x != a || y != b {
-			add(wire.Change{Account: id, Model: m, What: wire.Who}, x, y, gains(x, y))
-		}
+		done = append(done, r)
+		c := wire.Change{Folder: to, Account: id, What: wire.Repo, Repo: r}
+		d.perModel(c, func(m string) one {
+			_, a := pushes(d.old, from, id, m, r)
+			_, b := pushes(d.now, to, id, m, r)
+			return one{was: yesNo(a), now: yesNo(b), more: b && !a}
+		})
+		c.What = wire.Push
+		d.perModel(c, func(m string) one {
+			a, _ := pushes(d.old, from, id, m, r)
+			b, got := pushes(d.now, to, id, m, r)
+			if !got { // the row about the copy says it
+				return one{was: b, now: b, none: true}
+			}
+			return one{was: a, now: b, more: gains(a, b)}
+		})
 	}
 }
 
