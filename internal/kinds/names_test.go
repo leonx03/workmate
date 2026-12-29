@@ -270,7 +270,52 @@ func TestEachSignInAName(t *testing.T) {
 	}
 }
 
-// Whatever a command is, it is read to its end.
+// What stands behind a text is found as it is without that text.
+func TestWhatStandsBehindAText(t *testing.T) {
+	behind := []string{"git push origin main", "git push origin x", "git switch main; git push", "git switch -c x; git push", "git tag v1; git push origin v1", "git push --tags", "gh release create v1"}
+	for _, x := range []struct {
+		power bool
+		texts []string
+	}{
+		{true, []string{"echo \"`u{41\"; %", "echo \"`u{41\"; %; echo \"}\"", "echo \"`u{\"\n%\necho }", "echo \"`u{}\"; %", "echo \"`u{xyz}\"; %", "echo \"`u{1234567}\"; %",
+			"echo \"`u{41}\"; %", "echo `u{41} ; %", "echo `u{41}\n%", "echo \"`0\"; %", "echo `0; %", "echo \"`u\"; %", "echo '`u{41'; %; echo '}'", "echo @\"\n`u{41\n\"@\n%", "echo @\"\n`u{41\n\"@\n%\necho }", "echo @'\n`u{41\n'@\n%\necho }",
+			"bash -c @\"\necho a`u{41}'a\\'; % # '\n\"@", "bash -c \"echo a`u{41}'a\\'; % # '\"", "bash -c \"echo a`0'a\\'; % # '\"", "bash -c \"echo a`0{x; %; echo }\"",
+			"pwsh -c \"echo a`u{0a}%\"", "pwsh -c \"`u{3b}%\"", "pwsh -c @\"\necho a`u{0a}%\n\"@", "cmd /c \"echo a`u{26}%\""}},
+		{false, []string{`echo "\x41"; %`, `echo $'\x4'; %; echo $'\u'`, `echo "\u{41"; %; echo "}"`, `echo \x41; %`, `echo $'\1'; %`, "echo $'\\x4\n'\n%", `bash -c "echo \x41'a\\'; % # '"`, `eval "echo \x41'a\\'; % # '"`, `printf "echo \x41'a\\'; % # '" | sh`, `bash -c $'echo \x41{x; %; echo }'`, `bash -c "echo \101{x; %; echo }"`}},
+	} {
+		for _, text := range x.texts {
+			for _, c := range behind {
+				if x.power && strings.HasPrefix(text, "cmd") {
+					c = strings.ReplaceAll(c, ";", " &&")
+				}
+				all := strings.ReplaceAll(text, "%", c)
+				if got, want := landed(Landings(all, inShop(x.power)), inShop(x.power).Dir), landed(Landings(c, inShop(x.power)), inShop(x.power).Dir); got != want {
+					t.Errorf("PowerShell %v: %q: %q, want %q", x.power, all, got, want)
+				}
+				if got, want := Release(all, inShop(x.power)), Release(c, inShop(x.power)); got != want {
+					t.Errorf("PowerShell %v: %q: release %v, want %v", x.power, all, got, want)
+				}
+			}
+		}
+	}
+}
+
+// A brace that no text holds begins a block, and what is in that asks.
+func TestWhatStandsInABlock(t *testing.T) {
+	for _, text := range []string{"echo `u{41; %", "echo `u{; %; echo }", "echo a`u{41 ; %", "echo u{41; %", "bash -c @\"\necho `u{41 ; % ; echo }\n\"@", "pwsh -c @\"\necho `u{41 ; % ; echo }\n\"@"} {
+		for _, c := range []string{"git push origin main", "git switch main; git push", "git tag v1; git push origin v1", "git push --tags"} {
+			all := strings.ReplaceAll(text, "%", c)
+			if list := Landings(all, inShop(true)); len(list) != 1 || !list[0].Vague {
+				t.Errorf("%q: %+v", all, list)
+			}
+			if got, want := Release(all, inShop(true)), Release(c, inShop(true)); got != want {
+				t.Errorf("%q: release %q, want %q", all, got, want)
+			}
+		}
+	}
+}
+
+// Whatever a command is, it is read to its end, and a text before a push hides nothing.
 func TestNoCommandStopsTheProgram(t *testing.T) {
 	words := strings.Fields(`git git git git git push push push p st switch checkout tag commit merge branch status log gh pr merge 3 -R me/shop origin fork main x HEAD @ @{-1} - -- + : +x :x x: x:y +HEAD:main heads/x refs/tags/t tags/t refs/ ^x $X $ --output=f +--output=f:x
 		-C -C -c -c ../x web alias.p=push alias.p='push_origin_a_b_c_d' alias.push=status alias.p alias. = push.default=x user.name=x --config-env --config-env=alias.p=X --config-env= --git-dir --git-dir=x --work-tree --namespace -u -d -n -o -b -B -c -Cx -tdirect -t -fBmain --orphan --create= --force-create --conflict --track=inherit --new
@@ -279,6 +324,10 @@ func TestNoCommandStopsTheProgram(t *testing.T) {
 	words = append(words, byName, elsewhere, "x"+byName, elsewhere+">", "x:"+elsewhere+"y", "'"+byName+"'")
 	begins := []string{"-c alias.p=push", "-c alias.p='push origin a b c d'", "-c 'alias.p=!git push'", "-c alias.push=status", "-c alias.push='status a b c d'", "-c user.name=x", "-c push.default=x", "--config-env alias.p=X", "--config-env=alias.p=X", "-c alias.p", "-c", "-C ../x", "-C", "--git-dir=x", "--git-dir", "--no-pager"}
 	does := []string{"p", "p", "push", "push", "send-pack", "switch", "checkout", "tag", "status", "st"}
+	texts := map[bool][]string{
+		false: {`"\x4"`, `$'\x41'`, `$'\u'`, `"\u{41"`, `\101`, `'\x'`},
+		true:  {"\"`u{41\"", "\"`u{\"", "\"`u{41}\"", "\"`0\"", "`u{41}", "`0", "\"a`u{x}\"", "@\"\n`u{41\n\"@"},
+	}
 	r := rand.New(rand.NewPCG(3, 38))
 	for i := range 4000 {
 		list, most := []string{}, 12
@@ -303,6 +352,12 @@ func TestNoCommandStopsTheProgram(t *testing.T) {
 				Landings(c, inShop(power))
 				Release(c, inShop(power))
 				AtGitHub(c, inShop(power))
+				text := "echo " + texts[power][i%len(texts[power])]
+				for _, c := range []string{c, "git push origin main; " + c} {
+					if got, want := len(Landings(text+"\n"+c, inShop(power))), len(Landings(c, inShop(power))); got < want {
+						t.Errorf("PowerShell %v: %q: %d behind %s, want %d", power, c, got, text, want)
+					}
+				}
 			}
 		}()
 	}

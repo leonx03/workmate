@@ -217,12 +217,19 @@ func plainly(s string) string { return unmarked.Replace(s) }
 // that can become one. Then nothing in it can be told.
 func signed(s string) bool { return strings.ContainsAny(s, byName+elsewhere) || !utf8.ValidString(s) }
 
-// Signs that are written by their number. They are not worked out, so a $ stands for
-// each of them.
+// Signs that are written by their number. They are not worked out: untold is put before
+// each of them, and all of it is read on as it stands. It is a whole name, so that it
+// means nothing else with the sign behind it.
+const untold = "$_"
+
 var (
 	coded      = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3})`)
-	codedPower = regexp.MustCompile("`(?:u\\{[^}]*\\}?|0)")
+	codedPower = regexp.MustCompile("`(?:u\\{[0-9a-fA-F]{1,6}\\}|0)")
 )
+
+func unworked(signs *regexp.Regexp, s string) string {
+	return signs.ReplaceAllStringFunc(s, func(m string) string { return untold + m })
+}
 
 // A Switch is a step to another branch. If it is not made there, the name can
 // also be a file.
@@ -1352,13 +1359,13 @@ func (x *outs) shell(f *syntax.File, command string) {
 		case *syntax.Lit:
 			s := p.Value
 			if quoted { // there the sign stays escaped, for what reads this text
-				s = coded.ReplaceAllString(s, "$$")
+				s = unworked(coded, s)
 			}
 			to.WriteString(escaped.ReplaceAllString(strings.ReplaceAll(s, "\\\n", ""), "$1"))
 			return false
 		case *syntax.SglQuoted:
 			if p.Dollar {
-				to.WriteString(coded.ReplaceAllString(p.Value, "$$"))
+				to.WriteString(unworked(coded, p.Value))
 			} else {
 				to.WriteString(p.Value)
 			}
@@ -1531,7 +1538,7 @@ func (x *outs) shell(f *syntax.File, command string) {
 			return false
 		case *syntax.BinaryCmd:
 			if said := call(n.X); n.Op == syntax.Pipe && isShell(call(n.Y)) && len(said) > 1 && (said[0] == "echo" || said[0] == "printf") {
-				x.child(coded.ReplaceAllString(strings.Join(said[1:], " "), "$$"), false)
+				x.child(unworked(coded, strings.Join(said[1:], " ")), false)
 			}
 			if n.Op == syntax.OrStmt { // it says that this can go wrong
 				x.part()
@@ -1872,14 +1879,12 @@ func (x *outs) pieces(command string) {
 	if x.power {
 		escape = '`'
 	}
-	// sign puts what stands behind an escape in the word, and gives where that ends.
-	sign := func(i int) int {
-		if x.power && !x.cmd && (command[i] == '0' || strings.HasPrefix(command[i:], "u{")) {
-			now.WriteByte('$')
-			return i - 2 + len(codedPower.FindString(command[i-1:]))
+	// sign puts the sign behind an escape in the word.
+	sign := func(i int) {
+		if at := codedPower.FindStringIndex(command[i-1 : min(i+9, len(command))]); x.power && !x.cmd && at != nil && at[0] == 0 {
+			now.WriteString(untold)
 		}
 		now.WriteByte(command[i])
-		return i
 	}
 	for i := 0; i < len(command); i++ {
 		switch c := command[i]; {
@@ -1889,7 +1894,7 @@ func (x *outs) pieces(command string) {
 				to = len(command) - i - 2
 			}
 			if s := command[i+2 : i+2+to]; x.power && command[i+1] == '"' {
-				now.WriteString(codedPower.ReplaceAllString(s, "$$"))
+				now.WriteString(unworked(codedPower, s))
 			} else {
 				now.WriteString(s)
 			}
@@ -1912,7 +1917,8 @@ func (x *outs) pieces(command string) {
 			for i++; i < len(command) && command[i] != c; i++ {
 				if c == '"' && command[i] == escape && i+1 < len(command) {
 					text()
-					i = sign(i + 1)
+					i++
+					sign(i)
 					from = i + 1
 				}
 			}
@@ -1920,7 +1926,8 @@ func (x *outs) pieces(command string) {
 			slashed = slashed || x.cmd && command[i-1] == '\\'
 			mixed = mixed || c == '\'' && x.cmd // no quote there
 		case c == escape && i+1 < len(command):
-			i = sign(i + 1)
+			i++
+			sign(i)
 			open = true
 		case c == ' ' || c == '\t':
 			word()

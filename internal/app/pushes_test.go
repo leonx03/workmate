@@ -231,7 +231,7 @@ func TestATagThatGoesAlong(t *testing.T) {
 		judged(t, a, "copy", wire.Yes, pushes...)
 		for c, want := range map[string]string{
 			"git push 2>&1": wire.Yes, "git push 2>&1 | Out-String": wire.Yes, "git push origin fix *> out.txt": wire.Yes, "git push origin fix 2>$null": wire.Yes, "git push -u origin HEAD > out.txt": wire.Yes,
-			"git push origin main 2>&1": wire.Asks, "git push origin main *> out.txt": wire.Asks, "git push origin main>out.txt": wire.Asks, "git switch main 2>&1 | Out-Null; git push": wire.Asks, "git push origin '>x:main'": wire.Asks,
+			"git push origin main 2>&1": wire.Asks, "echo \"`u{41\"; git push origin main": wire.Asks, "echo \"`u{41\"; git push origin fix": wire.Yes, "git push origin main *> out.txt": wire.Asks, "git push origin main>out.txt": wire.Asks, "git switch main 2>&1 | Out-Null; git push": wire.Asks, "git push origin '>x:main'": wire.Asks,
 		} {
 			act := agent.Action{What: wire.Run, Command: c, Now: begins(a, "copy"), Power: true}
 			if got := a.decide("copy", act); got != want {
