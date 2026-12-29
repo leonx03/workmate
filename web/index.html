@@ -1312,6 +1312,8 @@ function supervisorTabs(s) {
 // Those places stay in this tab, also when the page loads again, but only the last ones.
 const leftAt = new Map((() => { try { return JSON.parse(sessionStorage.getItem('places')) || [] } catch { return [] } })()), crewAt = new Map; // by conversation
 let returns = false; // the page that opens now is one to go back to
+// placeIn is the step in the conversation that something belongs to. What has none of its own stands above that step.
+const placeIn = (e, log) => { while (e && e !== log && !e.at) e = e.parentNode === log ? e.nextElementSibling : e.parentNode; return e === log ? 0 : e?.at || 0 };
 // leaving keeps which step was at the top, because the steps are drawn anew.
 function leaving(id) {
   const log = $('log'); if (!log) return;
@@ -1319,7 +1321,7 @@ function leaving(id) {
   let e = seen?.matches('.run') ? seen.nextSibling : seen; while (e && !e.at) e = e.previousSibling;
   // What has no step of its own counts from the one before it.
   const from = e?.checkVisibility() ? e : seen;
-  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named]]})});
+  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), by: placeIn(document.activeElement?.closest('#log [data-to]'), log), ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named]]})});
   try { sessionStorage.setItem('places', JSON.stringify([...leftAt].slice(-20))) } catch {}
 }
 // land goes there, and puts the focus on what led to the other session.
@@ -1333,11 +1335,11 @@ async function land(mine, from) {
     while (e?.hidden) e = e.nextSibling;
     if (e) { log.scrollTop += at(e) - at(log) - p.top; mine.reads() }
   }
-  if (from) focusOn(from, p?.card);
+  if (from) focusOn(from, p?.card, p?.by);
 }
-function focusOn(id, card) {
+function focusOn(id, card, by) {
   const key = CSS.escape(id), row = $('crew').querySelector(`[data-k="${key}"]`), log = $('log'), ways = [...log?.querySelectorAll(`[data-to="${key}"], .subs [data-k="${key}"]`) || []];
-  const th = ways.find(e => inBox(e, log)) || ways.find(e => e.checkVisibility()) || ways[0]; // a thread can stand there more than once
+  const th = by && ways.find(e => e.checkVisibility() && placeIn(e, log) === by) || ways.find(e => inBox(e, log)) || ways.find(e => e.checkVisibility()) || ways[0]; // a thread can stand there more than once, so first the one that was pressed
   const to = [card ? th : row, row, th, $('log')].find(e => e?.checkVisibility());
   to?.focus({preventScroll: true}); if (to === row) row?.scrollIntoView({block: 'nearest'});
   // A long list of subagents scrolls by itself. The conversation is in its place already.

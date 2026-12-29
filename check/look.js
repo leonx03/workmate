@@ -3021,6 +3021,14 @@ const states = {
     await andBack(p, open, async p => { await named(); await upBar(p) }, 'the bar'); await onLine('the bar'); await andBack(p, open, p => p.keyboard.press('Escape'), 'Escape'); await onLine('Escape'); await andBack(p, open, p => p.goBack(), 'the browser'); await onLine('the browser');
     await andBack(p, open, async p => { await p.reload(); await named(); await upBar(p) }, 'the bar after loading again');
   }},
+  // A thread can stand there more than once: above an answer, and in the line of each question. The way back leads to the one that was pressed.
+  'back-same': {at: 's/s0', data: sixth, talk: [heard(['s3']), ...answers('That one is ready.'), wasAsked('s3', 'k1', push), became('s3', 'k1', 'approved'), wasAsked('s3', 'k2', push), became('s3', 'k2', 'refused')], act: async p => {
+    const ways = p.locator('#log').getByRole('button', {name: 'Open the thread Look at the slow start page', exact: true}); await p.getByText('✕ Refused').waitFor(); if (await ways.count() !== 3) throw new Error('the thread is there ' + await ways.count() + ' times');
+    for (const n of [0, 1, 2]) {
+      await ways.nth(n).click(); await goes(p, 's/s3', 'the name'); await calm(p); await upBar(p); await goes(p, 's/s0', 'the way back'); await p.getByText('✕ Refused').waitFor(); await calm(p);
+      const on = await ways.evaluateAll(l => l.indexOf(document.activeElement)); if (on !== n) throw new Error(`from number ${n} the focus comes back to number ${on}`);
+    }
+  }},
   // Opened from the one that started it, it goes back to that one, and so does one of which the address was opened. A session that does not lead it is no way back.
   'back-deep-other': {at: 's/s3', on: 'window', data: chain('idle', 's3'), talk: crewTalk, act: async p => {
     const back = async (name, to) => { await p.locator('main .upto', {hasText: name}).waitFor(); await upBar(p); await goes(p, 's/' + to, 'the bar') }, to = async id => { await p.evaluate(id => go('s/' + id), id); await goes(p, 's/' + id, 'the page') };
