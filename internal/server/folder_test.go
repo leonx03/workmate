@@ -72,7 +72,7 @@ func TestANewSessionNeverGetsAnotherPlace(t *testing.T) {
 			x.folder.Path, x.folder.Who = "/w", who
 			l.hello.Rights = []wire.Folder{*x.folder}
 		}
-		got, err := (&Server{store: st}).place(l, "/w", x.named)
+		got, err := (&Server{store: st, moves: &moves{}}).place(l, "/w", x.named)
 		why := ""
 		if err != nil {
 			why = err.Error()

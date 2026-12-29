@@ -32,6 +32,7 @@ var goodID = regexp.MustCompile(`^[a-z0-9]{10,40}$`)
 
 type session struct {
 	mu      sync.Mutex
+	in      *Store
 	path    string
 	sum     wire.Session
 	starts  []int64 // where each event starts in the file
@@ -111,6 +112,10 @@ type Store struct {
 	// Deleted sessions that their computer did not hear about yet, with that
 	// computer. On disk each is a file that holds only its name.
 	gone map[string]string
+
+	// Shut says why no agent gets work in a folder of a computer now, if that is so. All work
+	// goes by it. It is set before anybody uses the store, and may be nil.
+	Shut func(computer, folder string) error
 }
 
 // Open reads the sessions in dir, and makes the folder if needed.
@@ -157,6 +162,9 @@ func Open(dir string) (*Store, error) {
 			ses, err := load(f, id)
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			if ses != nil {
+				ses.in = s
+			}
 			if err != nil {
 				firstErr = errors.Join(firstErr, fmt.Errorf("%s: %w", f, err))
 			} else if len(ses.starts) > 0 {
@@ -267,7 +275,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -470,6 +478,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		if ev.Detail != "" {
 			s.sum.Base = ev.Detail
+		}
+	case wire.Moved:
+		s.sum.Folder = ev.Folder
+		if ev.Detail != "" {
+			s.sum.Dir = ev.Detail
+		}
+		if ev.Text != "" {
+			s.sum.Title = ev.Text
 		}
 	case wire.Tasks:
 		s.sum.Tasks = timed(s.sum.Tasks, ev.Tasks, ev.At)
@@ -872,6 +888,7 @@ func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (s
 		return id, nil, nil
 	}
 	ses := fresh(filepath.Join(s.dir, id+".jsonl"), id)
+	ses.in = s
 	evs, err := ses.add([]wire.Event{
 		{Kind: wire.Created, Text: row.Title, Computer: row.Computer, Folder: row.Folder, Place: row.Place, Apart: row.Apart, Role: row.Role, From: row.Parent},
 		{Kind: wire.User, ID: NewID(), Text: text, By: by, Account: row.Account, Model: row.Model, Effort: row.Effort, Auto: row.Auto, Own: row.Own, From: row.Parent, Files: files},
@@ -884,6 +901,32 @@ func (s *Store) Create(row wire.Session, text, by string, files ...wire.File) (s
 	s.all[id] = ses
 	s.mu.Unlock()
 	return id, evs, nil
+}
+
+// Settled is List with the sessions that are being made just now. After Shut began to say
+// no, it misses no work that began before that.
+func (s *Store) Settled() []wire.Session {
+	s.creating.Lock()
+	defer s.creating.Unlock()
+	return s.List()
+}
+
+// Move gives a session the place that its folder has now. By how the session is, to says
+// what changes, or nothing. The session was not used by that, so it keeps its place in the
+// list.
+func (s *Store) Move(id string, to func(wire.Session) *wire.Event) ([]wire.Event, error) {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	ev := to(ses.sum)
+	if ev == nil {
+		return nil, nil
+	}
+	ev.Kind = wire.Moved
+	return ses.addLocked([]wire.Event{*ev})
 }
 
 const goneExt = ".gone"
@@ -1003,6 +1046,17 @@ func (s *session) add(evs []wire.Event) ([]wire.Event, error) {
 func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	if s.gone {
 		return nil, ErrUnknown
+	}
+	computer, folder := s.sum.Computer, s.sum.Folder
+	for _, ev := range evs {
+		if ev.Kind == wire.Created {
+			computer, folder = ev.Computer, ev.Folder
+		}
+		if ForAgent(ev.Kind) && s.in != nil && s.in.Shut != nil {
+			if err := s.in.Shut(computer, folder); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var buf bytes.Buffer
 	var out []wire.Event
