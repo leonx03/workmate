@@ -66,9 +66,13 @@ func (n *network) approveAll() {
 	}
 }
 
+// inTime is how long a test waits for what has to come. Where the app itself may take longer,
+// a test sets it to more; see inTheHolder.
+var inTime = 8 * time.Second
+
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(inTime); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}

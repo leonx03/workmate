@@ -15,14 +15,15 @@ import (
 // also after a crash, and refuses it more memory than the limit.
 type group struct {
 	direct
-	mu  sync.Mutex
-	job windows.Handle
+	most uint64 // what it may use, or 0 without a limit
+	mu   sync.Mutex
+	job  windows.Handle
 }
 
 func newGroup(c *exec.Cmd, _ string) *group {
 	ownGroup(c)
 	sign(c, "agent")
-	return &group{direct: direct{cmd: c}}
+	return &group{direct: direct{cmd: c}, most: mostMemory()}
 }
 
 func (g *group) started() {
@@ -41,9 +42,9 @@ func (g *group) limit() (err error) {
 	}
 	var limit windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if most := mostMemory(); most > 0 {
+	if g.most > 0 {
 		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
-		limit.JobMemoryLimit = uintptr(most)
+		limit.JobMemoryLimit = uintptr(g.most)
 	}
 	var pin runtime.Pinner // as in used
 	pin.Pin(&limit)

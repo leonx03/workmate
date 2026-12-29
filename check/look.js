@@ -2789,6 +2789,14 @@ const states = {
     await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await calm(p); await upBar(p); await goes(p, 's/s0', 'the bar'); await calm(p);
     if (!await asEnd(p)) throw new Error('it was at the end, and is not any more');
   }},
+  // Who leaves in the moment that the conversation gets less room was at its end all the same.
+  'back-end-less': {at: 's/s0', page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
+    // Its head comes in only now, as when the list of sessions is later than the steps.
+    await p.locator('#log .a', {hasText: 'Answer 89.'}).waitFor(); await p.evaluate(() => { document.querySelector('#head').style.display = 'none' }); await calm(p); if (!await asEnd(p)) throw new Error('it does not begin at the end');
+    await p.evaluate(() => { document.querySelector('#head').style.display = ''; go('s/s3') });
+    await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await calm(p); await upBar(p); await goes(p, 's/s0', 'the bar'); await calm(p);
+    if (!await asEnd(p)) throw new Error('it was at the end when the room went, and is not any more');
+  }},
   // A place among the last steps, that are there at once: the page goes there before it knows how high the conversation is.
   'back-near': {at: 's/s0', page: 60, data: crew('s3', 's4'), talk: much, act: async p => {
     const near = p.locator('#log .a', {hasText: 'Answer 85.'}); await near.waitFor(); await calm(p); await near.evaluate(e => { document.querySelector('#log').scrollTop += e.getBoundingClientRect().top - 200 }); await calm(p);
@@ -4153,6 +4161,15 @@ const states = {
   'desk-live-far': {at: 's/s7', on: 'window', data: using('live', {}, 's7'), talk: deskTalk, act: async p => { await p.getByText('only shows on a device that may approve').waitFor(); if (await p.locator('.desk img').isVisible() || await p.getByRole('button', {name: 'Full screen'}).count()) throw new Error('a computer that runs agents shows the screen of another') }},
   'desk-live-long': {at: 's/s3', data: using('live', {now: long + ' ' + long, program: 'A program with a really long name for a title of a window'}), talk: deskTalk},
   'desk-full': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => { await inFull(p); await onlyScreen(p); await press('Back')(p); await p.locator('.cmp').waitFor(); await inFull(p); await p.keyboard.press('Escape'); await p.locator('.cmp').waitFor(); await inFull(p); await p.goBack(); await p.locator('.cmp').waitFor(); await inFull(p) }},
+  // Leaving full screen takes the browser a moment. Who opens it again within that has it, and has the whole screen.
+  'desk-full-again': {at: 's/s3', on: 'phone', data: using('live'), talk: deskTalk, act: async p => {
+    await inFull(p); await p.waitForFunction(() => document.fullscreenElement);
+    await p.evaluate(() => { window.went = []; document.addEventListener('fullscreenchange', () => window.went.push(!!document.fullscreenElement)); fullDesk(false); fullDesk(true) });
+    await p.waitForFunction(() => window.went.at(-1)); if (!await p.evaluate(() => document.body.classList.contains('desk'))) throw new Error('it closed again'); await onlyScreen(p);
+    await press('Back')(p); await p.locator('.cmp').waitFor();
+    // Who leaves it with a key or a gesture of the browser itself does close it.
+    await p.waitForFunction(() => !document.fullscreenElement); await inFull(p); await p.waitForFunction(() => document.fullscreenElement); await p.evaluate(() => document.exitFullscreen()); await p.locator('.cmp').waitFor();
+  }},
   'desk-full-far': {at: 's/s7', on: 'phone', width: 1600, data: using('live', {}, 's7'), talk: deskTalk, act: async p => { await p.locator('#sub').waitFor(); await inFull(p); await onlyScreen(p) }},
   'desk-full-wide': {at: 's/s3', on: 'phone', width: 844, height: 390, data: using('live'), talk: deskTalk, act: inFull},
   'desk-full-ask': {at: 's/s3', on: 'phone', data: d => { using('live')(d); d.state.sessions[2].state = 'asking' }, talk: [...deskTalk, ['ask', {id: 'q9', tool: 'Bash', text: 'npm test', detail: 'npm test -- --run order-button\nin ' + shop}]], act: async p => { await inFull(p); await p.getByRole('button', {name: 'Approve', exact: true}).waitFor() }},
