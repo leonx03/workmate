@@ -61,10 +61,18 @@ const (
 "volumes":[{"type":"volume","source":"data","target":"/data","volume":{}}]}},"volumes":{"data":{"name":"workmate_data"}}}`
 )
 
+// read never gives a Docker without anything: what it says of the server would then be
+// written in the folder where the test runs.
 func (m madeUp) read() (x made) {
-	var b []byte
-	patient(time.Second, func() (err error) { b, err = os.ReadFile(filepath.Join(m.dir, "docker.json")); return err })
-	json.Unmarshal(b, &x)
+	if err := patient(20*time.Second, func() error {
+		b, err := os.ReadFile(filepath.Join(m.dir, "docker.json"))
+		if err == nil {
+			err = json.Unmarshal(b, &x)
+		}
+		return err
+	}); err != nil {
+		panic(err)
+	}
 	return x
 }
 
@@ -320,6 +328,8 @@ func newDocked(t *testing.T, fresh string) *docked {
 	p := &docked{place: newPlace(t, fresh)}
 	p.docker.dir = filepath.Join(p.dir, "docker")
 	if err := os.MkdirAll(p.docker.dir, 0o700); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(p.docker.dir, "docker.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p.docker.change(func(x *made) {

@@ -1419,7 +1419,14 @@ func (p *place) presses(want int, id string) string {
 func (p *place) ends(outcome string) {
 	p.t.Helper()
 	p.soon("it is over", func() bool { s := p.state(); return s.Step == stepOver && s.Outcome == outcome })
-	p.soon("nothing is left", func() bool { return !is(p.set, "before") })
+	// It tidies after it wrote that down, and holds this until it ends.
+	p.soon("workmate-update has ended", func() bool {
+		free, err := lock(filepath.Join(p.set, "replace.lock"))
+		if err == nil {
+			free()
+		}
+		return err == nil
+	})
 }
 
 func TestTheButtonReplacesWhatAPersonPutReady(t *testing.T) {
