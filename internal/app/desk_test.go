@@ -568,6 +568,26 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 			t.Errorf("a message by way of %q: %d", via, code)
 		}
 	}
+	// But what the coordinator left for a person is not for the agent with the mouse.
+	leave := func(question string) string {
+		t.Helper()
+		got := get(t, use(c.a, boss, "leave_choice", map[string]any{"question": question, "options": []string{"Yes", "No"}, "session": thread}))
+		if !got.ok || !strings.HasPrefix(got.text, "Left as c") {
+			t.Fatalf("no choice: %+v", got)
+		}
+		id, _, _ := strings.Cut(strings.TrimPrefix(got.text, "Left as "), ".")
+		return id
+	}
+	choice := leave("Red or blue?")
+	choose := func() int {
+		return atHandler(c.win, "POST", "/api/sessions/"+boss+"/messages", map[string]any{"text": "Yes", "answers": choice})
+	}
+	if code := choose(); code != 403 {
+		t.Errorf("a choice in the window: %d", code)
+	}
+	if code := atHandler(c.win, "POST", "/api/sessions/"+boss+"/messages", map[string]any{"text": "Yes"}); code != 204 {
+		t.Errorf("an ordinary message there: %d", code)
+	}
 	select {
 	case ok := <-out:
 		t.Fatalf("a message answered it: %v", ok)
@@ -583,6 +603,12 @@ func TestTheWindowApprovesNoThreadDuringATask(t *testing.T) {
 	id, out = question()
 	if code := press(id, true); code != 204 || !<-out {
 		t.Errorf("after the task: %d", code)
+	}
+	if code := choose(); code != 204 {
+		t.Errorf("a choice after the task: %d", code)
+	}
+	if code := choose(); code != 409 {
+		t.Errorf("the same choice twice: %d", code)
 	}
 	over()
 }

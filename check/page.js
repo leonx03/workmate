@@ -243,6 +243,39 @@ const renames = async (w, other, folder, shot, talks) => {
   await is('f', was)(w); await is('f', was)(other); await until(w, 'the instructions under the old name', () => state.notes.some(n => /(^|\/)orchard$/.test(n.folder)) && !state.notes.some(n => /kitchen garden$/.test(n.folder)));
   must(!fs.existsSync(now) && fs.readFileSync(path.join(was, 'apples.txt'), 'utf8') === 'nine', 'and puts it back, with its instructions'); await shot(w, 'window-put-back');
 };
+// choicesBelow lets a coordinator leave a choice about its thread, and a person answer it with a button.
+// The coordinator ended its turn by then, and the answer begins a new one. This waits for the end of that too.
+const choicesBelow = async (page, must, shot, where) => {
+  const [boss, thread] = await page.evaluate(() => { const s = state.sessions.find(x => x.title === 'The hall'); return [s.parent, s.id] }), question = `Which colour for the door, asks the ${where}?`, sent = [];
+  // rests waits until the coordinator ended a turn after its last message with these words.
+  const rests = (what, words) => until(page, what, async ([boss, words]) => {
+    const {events} = await call('GET', `/api/sessions/${boss}/events`), at = events.findLastIndex(e => e.kind === 'user' && e.text.includes(words));
+    return at >= 0 && events.slice(at).some(e => e.kind === 'done') && rowOf(boss).state === 'idle';
+  }, [boss, words]);
+  await page.evaluate(([boss, text]) => call('POST', `/api/sessions/${boss}/messages`, {text}), [boss, 'call: leave_choice ' + JSON.stringify({question, options: ['Blue', 'Green'], advice: 1, why: 'The shop is blue too.', session: thread})]);
+  await rests('the end of the turn that left a choice', question);
+  const line = page.locator('#log > .cq', {hasText: question}), bar = page.locator('.now.below'), tray = page.locator('#tray');
+  await line.waitFor(); await bar.waitFor();
+  must(await page.evaluate(() => ses.id) === boss && await line.count() === 1, `a choice of a coordinator waits after its turn, on the ${where}`);
+  await bar.click();
+  await tray.getByText(question).waitFor();
+  must(await tray.locator('.opts button').count() === 3, 'with a button for each option, and one for other words');
+  await shot(page, `choice-${where}`);
+  await page.waitForTimeout(600); // a press right after something moved does nothing
+  const listen = r => { if (r.method() === 'POST' && r.url().endsWith('/messages')) sent.push([r.url().includes(`/api/sessions/${boss}/`), r.postDataJSON()]) };
+  page.on('request', listen);
+  await tray.getByRole('button', {name: /^Blue/}).click();
+  await line.getByText('You said: Blue').waitFor();
+  await rests('what the coordinator said to the answer', 'The hall: Blue');
+  page.off('request', listen);
+  const {events} = await page.evaluate(boss => call('GET', `/api/sessions/${boss}/events`), boss), it = events.filter(e => e.kind === 'user' && e.answers && e.choice?.question === question);
+  must(sent.length === 1 && sent[0][0] && sent[0][1].text === 'Blue' && it.length === 1 && it[0].answers.id === sent[0][1].answers && it[0].choice.option === 1, 'the answer goes to the coordinator, once');
+  must(events.some(e => e.seq > it[0].seq && e.kind === 'text' && e.text.includes('The hall: Blue')), 'and its model gets it as a message, with the thread that it is about');
+  await bar.waitFor({state: 'hidden'}); await tray.waitFor({state: 'hidden'});
+  await page.reload();
+  await line.getByText('You said: Blue').waitFor();
+  must(await line.count() === 1 && !await line.getByRole('button').count(), 'and its line stays, also when the page loads again');
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -651,6 +684,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await made.waitFor({state: 'hidden'});
   await answersBelow(p, must, shot, 'phone');
   await repliesBelow(p, must, shot, 'phone');
+  await choicesBelow(p, must, shot, 'phone');
   await shelf();
   await client().click();
   await p.getByRole('button', {name: 'Coordinator of client'}).click();
@@ -725,6 +759,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await farBack(w, named(w));
   await answersBelow(w, must, shot, 'window');
   await repliesBelow(w, must, shot, 'window');
+  await choicesBelow(w, must, shot, 'window');
   await w.goto(windowURL + '/#s/' + id);
   await w.locator('#log .u').last().waitFor(); // the first messages are further back than one page
   w.on('dialog', d => d.accept()); // from an own model to an outside one
