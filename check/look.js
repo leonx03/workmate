@@ -1055,6 +1055,17 @@ const sentOld = window => window ? ['/app/folder/models', {folder: shop, picks: 
 // tells is what the computer says of its rights after that: a new state, as the server passes it on.
 const toldNow = (p, change, arg) => p.evaluate(([f, arg]) => { const now = structuredClone(window.stateNow || state); (0, eval)('(' + f + ')')(now, arg); window.stateNow = now; on.state(now) }, [change.toString(), arg]);
 const nowKept = (s, [path, picks, open]) => { const c = s.computers[0]; for (const f of c.rights) if (f.path.startsWith(path)) { for (const id in f.who) f.who[id].use = 'no'; f.models = {}; for (const id in picks) f.models[id] = Object.fromEntries(picks[id].map(m => [m, 'yes'])); f.set[''] = ['others']; if (open) f.who.a9 = {...f.who.a1, use: 'yes'} } if (open) { for (const f of c.rights) f.who.a9 ||= {...f.who.a1, use: 'yes'}; c.accounts.push({...structuredClone(c.accounts[0]), id: 'a9', name: 'new one'}) } };
+// atWorkIn puts sessions at work there: [id, title, folder, model, more].
+const atWorkIn = (...list) => d => { for (const [id, title, folder, model, more] of list) d.state.sessions.push({...clone(d.state.sessions[2]), prs: [], id, title, folder, model, account: 'a1', state: 'running', place: 'direct', ...more}) };
+const inTheWork = atWorkIn(['s8', 'Tidy the work folder', root, 'opus'], ['s9', 'Goes on with its model', root, OLD], ['s10', 'Goes on in the sandbox', root, 'opus', {place: 'sandbox'}]);
+// The laptop has the same folder, with an account of the same name.
+const onLaptop = d => { const far = '/home/me/work', shopThere = far + '/clients/webshop', a = {...clone(d.state.computers[0].accounts[0]), id: 'b1'}, own = path => ({path, sandbox: true, direct: true, who: {b1: RULE('yes')}, models: {}, known: {}, set: {b1: ['account']}});
+  Object.assign(d.state.computers[1], {online: true, accounts: [a], folders: [far, shopThere], linked: [far, shopThere], rights: [{...own(far), root: true}, own(shopThere)]}); delete d.state.computers[1].seen;
+  d.state.sessions = d.state.sessions.filter(s => s.computer === 'c1'); atWorkIn(['f1', 'Sort the pictures of the shop', shopThere, 'opus', {computer: 'c2', account: 'b1'}], ['f2', 'Goes on there', shopThere, OLD, {computer: 'c2', account: 'b1'}])(d) };
+// appSaid changes what the app says of its rights from now on, as a phone does that takes a model away.
+const appSaid = (p, change, arg) => p.evaluate(([f, arg]) => { const real = window.fetch, go = (0, eval)('(' + f + ')'); window.fetch = async (url, o) => { const r = await real(url, o); if (url !== '/app/status') return r; const x = await r.json(); go(x, arg); return new Response(JSON.stringify(x)) } }, [change.toString(), arg]);
+const lessOpus = (x, [path, real]) => { for (const f of x.folders) if (f.path.startsWith(path)) for (const id in f.models) if (f.models[id][real]) f.models[id][real] = 'no' };
+const focusOnTick = (p, name) => tick(p, name).evaluate((e, name) => { if (document.activeElement !== e) throw new Error('the focus left the tick of ' + name) }, name);
 const sendsOld = async (p, on) => { await chooseOld(p); await pressIn(p, 'Only Opus 4.6'); await wentTo(p, sentOld(on === 'window')) };
 
 const states = {
@@ -3913,11 +3924,53 @@ const states = {
     await sendsOld(p, on); await p.clock.setFixedTime(NOW + 31000); await p.evaluate(() => again()); await hasText(shopCard(p), ['It is not known whether this counts', 'desktop did not say so within half a minute']); await shopCard(p).getByRole('button', {name: 'Choose again'}).click();
     if (!await tick(p, 'Opus 4.6').isChecked()) throw new Error('the tick is gone'); await pressIn(p, 'Cancel'); await shopCard(p).getByRole('button', {name: 'Choose again'}).waitFor(); await showCard(p);
   }},
-  // What another device changes meanwhile shows above, and the ticks that are not saved stay.
+  // What another device changes meanwhile shows above and in the block, also with the focus on a tick. That and the ticks that are not saved stay.
   'only-models-ticks-stay': {at: 'settings', on: 'phone', data: forModels(), act: async p => {
-    await chooseOld(p); await p.evaluate(() => document.activeElement.blur()); await toldNow(p, nowKept, [shop, {a1: [OLD, OPUS]}]); await hasText(shopCard(p).locator('.which'), ['Only Opus 5.6 and Opus 4.6', 'With personal.']); await calm(p);
-    if (!await tick(p, 'Opus 4.6').isChecked() || await tick(p, 'Opus 5.6').isChecked() || await tick(p, 'Sonnet 5.6').isEnabled()) throw new Error('the ticks are other ones'); await showCard(p);
+    await chooseOld(p); await focusOnTick(p, 'Opus 4.6'); await toldNow(p, nowKept, [shop, {a1: [OLD, OPUS]}]); await hasText(shopCard(p).locator('.which'), ['Only Opus 5.6 and Opus 4.6', 'With personal.']); await calm(p); await focusOnTick(p, 'Opus 4.6');
+    if (!await tick(p, 'Opus 4.6').isChecked() || await tick(p, 'Opus 5.6').isChecked() || await tick(p, 'Sonnet 5.6').isEnabled()) throw new Error('the ticks are other ones');
+    await toldNow(p, s => { for (const f of s.computers[0].rights) { for (const id in f.who) f.who[id].use = 'yes'; f.models = {}; f.set = {} } }); await hasText(shopCard(p).locator('.which'), ['Every model']); await focusOnTick(p, 'Opus 4.6'); await showCard(p);
   }},
+  // In the window a tick is a yes. So what a phone takes away meanwhile stands in the block as something that Save gives.
+  'only-models-taken-away': {at: 'settings', on: 'window', data: forModels(isKept({a1: [OPUS, OLD], a2: [OPUS, OLD]})), act: async p => {
+    await starts_(p); await tick(p, 'Opus 4.6').click(); await focusOnTick(p, 'Opus 4.6'); await hasText(theBlock(p), ['Only Opus 5.6'], ['gives a yes']); await appSaid(p, lessOpus, [shop, OPUS]); await p.evaluate(() => askApp());
+    await hasText(shopCard(p).locator('.which'), ['Only Opus 4.6']); await hasText(theBlock(p), ['This gives a yes to what asked first or could not work here: Opus 5.6 with personal; Opus 5.6 with agents.']); await focusOnTick(p, 'Opus 4.6'); await to('What happens')(p);
+  }},
+  // News that did not come yet: Save looks first, shows it, and only sends what was shown.
+  'only-models-changed-at-save': {at: 'settings', on: 'window', data: forModels(isKept({a1: [OPUS, OLD], a2: [OPUS, OLD]})), act: async p => {
+    await starts_(p); await tick(p, 'Opus 4.6').click(); await appSaid(p, lessOpus, [shop, OPUS]); await pressIn(p, 'Only Opus 5.6'); const says = theBlock(p).getByRole('alert'); await hasText(says, ['The rights here changed meanwhile, so nothing was saved yet.']);
+    if (await p.evaluate(() => window.modelled)) throw new Error('it sent a yes that nobody saw'); await hasText(theBlock(p), ['This gives a yes to what asked first or could not work here: Opus 5.6 with personal']); await says.evaluate(e => e.scrollIntoView({block: 'center'})); await calm(p);
+    await p.evaluate(() => { window.modelsNow = 'wait' }); const press = theBlock(p).getByRole('button', {name: 'Only Opus 5.6', exact: true}); await p.evaluate(() => { window.modelled = null }); await press.waitFor();
+  }},
+  // The same for who types in a field: nothing is drawn then, and Save still looks.
+  'only-models-typing': {at: 'settings', on: 'phone', data: forModels(isKept({a1: [OPUS, OLD], a2: [OPUS, OLD]})), act: async p => {
+    await starts_(p); await tick(p, 'Opus 4.6').click(); await p.evaluate(() => { const f = Object.assign(document.createElement('input'), {id: 'typed'}); document.querySelector('main .pg').prepend(f); f.focus({preventScroll: true}); f.value = 'half a na' });
+    await toldNow(p, nowKept, [shop, {a1: [OPUS, OLD]}]); if (await p.evaluate(() => document.activeElement.value) !== 'half a na') throw new Error('it disturbs who types'); await pressIn(p, 'Only Opus 5.6'); await hasText(theBlock(p).getByRole('alert'), ['The rights here changed meanwhile']);
+    if (await p.evaluate(() => window.modelled)) throw new Error('it sent something'); await pressIn(p, 'Only Opus 5.6'); await wentTo(p, ['/api/folders/models', {computer: 'c1', folder: shop, picks: {a1: [OPUS]}, inside: true}]); await showCard(p);
+  }},
+  // Of a choice that also goes for the folders inside, all of it has to count.
+  'only-models-inside-late': {at: 'settings', on: 'phone', both: true, data: forModels(isKept(oldOne, [], shop)), act: async p => {
+    await starts_(p); await pressIn(p, 'Only Opus 4.6'); await wentTo(p, sentOld(false)); await hasText(shopCard(p), ['On its way to desktop: only Opus 4.6', 'It does not count in packages yet.'], ['This counts']); await showCard(p);
+  }},
+  'only-models-inside-unknown': {at: 'settings', on: 'phone', data: forModels(isKept(oldOne, [], shop)), act: async p => {
+    await starts_(p); await pressIn(p, 'Only Opus 4.6'); await wentTo(p, sentOld(false)); await p.clock.setFixedTime(NOW + 31000); await p.evaluate(() => again()); await hasText(shopCard(p), ['It is not known whether this counts', 'The card of packages says what counts there.'], ['This counts on']); await showCard(p);
+  }},
+  'only-models-inside-came': {at: 'settings', on: 'phone', data: forModels(isKept(oldOne, [], shop)), act: async p => { await starts_(p); await pressIn(p, 'Only Opus 4.6'); await wentTo(p, sentOld(false)); await toldNow(p, nowKept, [shop, oldOne]); await shopCard(p).getByText('✓ This counts on desktop now.').waitFor(); await showCard(p) }},
+  // An account that is gone meanwhile has nothing any more, so the choice counts without it.
+  'only-models-account-gone': {at: 'settings', on: 'phone', data: forModels(), act: async (p, on) => {
+    await sendsOld(p, on); await toldNow(p, nowKept, [shop, oldOne]); await toldNow(p, s => { const c = s.computers[0]; c.accounts = c.accounts.filter(a => a.id !== 'a3'); for (const f of c.rights) delete f.who.a3 }); await shopCard(p).getByText('✓ This counts on desktop now.').waitFor(); await showCard(p);
+  }},
+  // What stops outside this folder: directly in the one around it, and on another computer that has it too.
+  'only-models-around': {at: 'settings', both: true, data: forModels(inTheWork), act: async p => {
+    await chooseOld(p); await hasText(theBlock(p), ['2 sessions stop now: “Make the order button', 'One session stops now, because another folder that it can reach changes: “Tidy the work folder”. It goes on with your next message there.', 'also counts on each other computer with this folder', 'this page cannot see which'], ['Goes on']); await to('What happens')(p);
+  }},
+  'only-models-around-every': {at: 'settings', on: 'window', data: forModels(isKept(oldOne), inTheWork), act: async p => {
+    await openCard(p); await shopCard(p).getByRole('button', {name: 'Every model', exact: true}).click(); await hasText(theBlock(p), ['One session stops now, because another folder that it can reach changes: “Tidy the work folder”.', 'On other computers nothing changes.'], ['Goes on']); await showCard(p);
+  }},
+  'only-models-elsewhere': {at: 'settings', both: true, data: forModels(onLaptop), act: async p => {
+    await chooseOld(p); await hasText(theBlock(p), ['3 sessions stop now:', '“Sort the pictures of the shop” on laptop'], ['Goes on there']); await to('What happens')(p);
+  }},
+  // Each account on Never and one model on Yes, set by hand: a later account may still come, so it is not "only".
+  'only-models-later-may': {at: 'settings', data: forModels(isKept({a1: [OLD]}), d => { for (const l of both_(d)) for (const f of l) if (f.path !== root) delete f.set[''] }), act: async p => { await openCard(p); await hasText(shopCard(p).locator('.which'), ['Every model'], ['Only Opus']); await hasText(shopCard(p).locator('summary').first(), [], ['only Opus']); await showCard(p) }},
   // It can take a tick away, and not add one or open the folder.
   'only-models-less': {at: 'settings', on: 'phone', both: true, data: forModels(isKept({a1: [OPUS, OLD], a2: [OPUS, OLD]}, [OPUS])), act: async p => {
     await starts_(p); await hasText(theBlock(p), ['From here you can only take models away.', 'not from here', 'keeps asking first', 'These keep asking first: Opus 5.6 with personal']); if (await tick(p, 'Sonnet 5.6').isEnabled()) throw new Error('a phone adds a model');
