@@ -1252,6 +1252,17 @@ const renaming = {
     await p.evaluate(() => { window.moveNow = {look: {along: {sessions: 4}}}; const s = structuredClone(state); s.sessions.find(s => s.id === 's3').state = 'idle'; window.stateNow = s; on.state(s) });
     await p.getByText('This is in the way').waitFor({state: 'detached'}); await mayPress(p, true);
   }},
+  'rename-ends': {at: rn(shop), on: 'window', data: looksLike({along: {sessions: 4}, inWay: [wayOf('session')]}), act: async p => {
+    await types()(p); await mayPress(p, false); const n = await p.evaluate(() => window.moved.length);
+    await p.evaluate(() => { window.moveNow = {look: {along: {sessions: 4}}}; const s = structuredClone(state); s.sessions.find(s => s.id === 's3').state = 'idle'; window.stateNow = s; on.state(s) });
+    await p.getByText('This is in the way').waitFor({state: 'detached'}); await mayPress(p, true); if ((await p.evaluate(() => window.moved)).slice(n).join() !== 'look shop-front') throw new Error('it did not look once more by itself');
+  }},
+  // Between the look and the press another computer got the folder. Nothing changes until the page said that.
+  'rename-more': {at: rn(shop), app: true, both: true, data: d => { twice(d); looksLike({along: PLENTY}, {more: true, ...lose(theLaptop)})(d) }, act: async p => {
+    await types()(p); await reads([], ['laptop'])(p); await okIn(p).click(); await p.getByText('Something changed since this page looked, so nothing was renamed.').waitFor(); await reads(['laptop has this folder too, and loses this:'])(p); await mayPress(p, true);
+    if (await p.evaluate(() => window.saw[0].others)) throw new Error('it says that it named another computer');
+    await okIn(p).click(); await p.waitForFunction(() => window.saw.length === 2); if (await p.evaluate(() => window.saw[1].others?.[0]?.computer) !== 'c2') throw new Error('it does not say whom it named');
+  }},
   'rename-loses': {at: rn(shop), app: true, both: true, data: d => { twice(d); looksLike(lose(theLaptop))(d) }, act: inTurn(types(), reads(['laptop has this folder too, and loses this:', 'Instructions, 2 skills, 5 memories, 3 shared files and what new sessions begin with.', 'No file on laptop is touched or deleted.', 'gives it back']), to('laptop has this folder'))},
   'rename-loses-three': {at: rn(shop), app: true, data: d => { twice(d); more('attic', 'boat')(d); looksLike(lose(theLaptop, {computer: 'n0', path: shop, sure: true}, {computer: 'n1', path: shop, off: true}))(d) }, act: inTurn(types(), reads(['attic have this folder too, and lose this:', 'boat can have this folder too. It is not reachable now']), to('have this folder too, and'))},
   'rename-loses-off': {at: rn(shop), on: 'window', data: looksLike(lose({computer: 'c2', path: shop, off: true})), act: inTurn(types(), reads(['laptop can have this folder too. It is not reachable now, so Workmate cannot look.', 'If so, this goes away there']), to('laptop can have'))},
@@ -1298,6 +1309,48 @@ const renaming = {
   'rename-old-card-other': {at: 's/s2', talk: [['user', {text: 'Show the prices'}], ['shared', {id: 'f0', text: 'prices.html', folder: 'work/clients/webshop', at: NOW - 60 * MIN}], ['text', {text: 'Here they are.'}], ['done', {ms: 4000}]], data: d => { isNamed()(d); d.state.files = [{id: 'f9', name: 'prices.html', folder: 'work/clients/webshop', size: 5, at: NOW, by: 'desktop', session: 's2'}] }, act: p => p.locator('#log .file').getByText('This file was deleted.').waitFor()},
   // The name was used twice: the old address is that of the last folder that had it.
   'rename-twice-used': {at: at(shop), data: d => { gotName(d, shop, front, {id: 'v0', to: bare('first'), as: 'work/clients/first', at: NOW - 60 * MIN}); d.state.moves.push({...d.state.moves[0], id: 'v1', to: front, as: 'work/clients/shop-front', at: NOW - 5 * MIN}) }, act: p => p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(front))},
+  // First the folder got another name, and then the one around it: what holds the old place last is not what had it.
+  'rename-then-around': {at: at(shop), data: d => { isNamed()(d); gotName(d, root + '\\clients', root + '\\customers', {id: 'v2', at: NOW - 2 * MIN}); d.inIt[root + '\\customers'] ||= d.inIt[root + '\\clients'] }, act: async p => {
+    await p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(root + '\\customers\\shop-front')); await reads(['Settings of shop-front'])(p);
+    const now = await p.evaluate(() => nameNow('work/clients/webshop')); if (now !== 'work/customers/shop-front') throw new Error('its name is ' + now);
+  }},
+  // Its computer is off, and nobody here saw what is at the old place now. So a text for it stays there.
+  'rename-draft-off': {at: addr('c', shop), data: d => { isNamed()(d); Object.assign(d.state.computers[0], {online: false, seen: NOW - 20 * MIN}) }, act: async p => {
+    const key = 'draft/c/c1/' + encodeURIComponent(shop); await p.evaluate(key => { keep(key, 'For the new folder there'); go(''); go(key.slice(6)) }, key); await calm(p);
+    if (await p.evaluate(key => load(key, ''), key) !== 'For the new folder there') throw new Error('the text moved');
+  }},
+  // Instructions that are not there yet, on their way from the page of the folder. The note is saved under the new name.
+  ...Object.fromEntries([['rename-write', d => d], ['rename-write-both', twice]].map(([name, more]) => [name, {at: at(shop), data: d => { more(d); d.state.notes = [] }, act: async p => {
+    await p.evaluate(root => look('c1', root + '\\clients', true), root); await p.getByRole('button', {name: 'Write instructions'}).click();
+    const text = p.getByRole('textbox', {name: 'Text', exact: true}); await text.fill('Never change the prices.'); await getsName(p, shop, front);
+    if (await text.inputValue() !== 'Never change the prices.') throw new Error('the text is lost'); await p.waitForFunction(() => decodeURIComponent(location.hash) === '#note/instructions/work/clients/shop-front/');
+    const q = await posts(p, '/api/notes', () => p.getByRole('button', {name: 'Save', exact: true}).click()); if (q.folder !== 'work/clients/shop-front' || q.text !== 'Never change the prices.') throw new Error('sent: ' + JSON.stringify(q));
+  }}])),
+  // The same with the folder chosen in the list of "Write something".
+  'rename-write-something': {at: 'notes', data: d => { d.state.notes = [] }, act: async p => {
+    await p.evaluate(root => look('c1', root + '\\clients', true), root); await p.evaluate(() => go('note/new//')); const where = p.getByRole('combobox', {name: 'For which folder'}); await where.selectOption('work/clients/webshop');
+    const text = p.getByRole('textbox', {name: 'Text', exact: true}); await text.fill('Never change the prices.'); await getsName(p, shop, front);
+    const q = await posts(p, '/api/notes', () => p.getByRole('button', {name: 'Save', exact: true}).click()); if (q.folder !== 'work/clients/shop-front' || q.text !== 'Never change the prices.') throw new Error('sent: ' + JSON.stringify(q));
+  }},
+  // A message in a session of that folder, and the name of a new folder in it.
+  'rename-message': {at: 's/s2', act: async p => {
+    const text = p.getByRole('textbox', {name: 'Message', exact: true}); await text.fill('And the prices of spring'); await getsName(p, shop, front); if (await text.inputValue() !== 'And the prices of spring') throw new Error('the text is lost');
+    await p.reload(); await p.waitForFunction(() => document.querySelector('[aria-label=Message]')?.value === 'And the prices of spring');
+  }},
+  'rename-new-folder': {width: 1200, act: async p => {
+    const old = root + '\\school', to = root + '\\lessons'; await show(old)(p); await p.locator('#in').getByRole('button', {name: /^New folder/}).click(); const name = p.getByLabel('Name of the new folder'); await name.fill('spring');
+    await getsName(p, old, to); if (await name.inputValue() !== 'spring') throw new Error('the name is lost'); await p.getByRole('group', {name: 'New folder in lessons'}).waitFor();
+    const q = await posts(p, '/api/folders/new', () => p.getByRole('button', {name: 'Make', exact: true}).click()); if (q.folder !== to || q.name !== 'spring') throw new Error('sent: ' + JSON.stringify(q));
+  }},
+  // What was typed or ticked on the page of the folder itself, and not sent yet.
+  'rename-github': {at: at(root + '\\school'), on: 'window', act: async p => {
+    await press('Link a repository')(p); await p.locator('.repos input').fill('other/thing'); await getsName(p, root + '\\school', root + '\\lessons', () => {}); await p.evaluate(([a, b]) => { for (const f of app.folders) if (f.path === a) f.path = b; draw() }, [root + '\\school', root + '\\lessons']);
+    await p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(root + '\\lessons')); if (await p.locator('.repos input').inputValue() !== 'other/thing') throw new Error('the name of the repository is lost');
+  }},
+  'rename-models': {at: at(shop), on: 'phone', data: d => forModels()(d), act: async p => {
+    await p.getByRole('button', {name: 'Only these models', exact: true}).first().click(); const tick = theBlock(p).locator('input[type=checkbox]:enabled').first(); await tick.setChecked(!await tick.isChecked()); const was = () => theBlock(p).locator('input[type=checkbox]').evaluateAll(l => l.map(x => +x.checked).join('')), had = await was();
+    await getsName(p, shop, front); await p.waitForFunction(want => location.hash === '#' + want, 'f/c1/' + encodeURIComponent(front)); if (await was() !== had) throw new Error('what was ticked is lost');
+  }},
   // A note is open with a text that was not saved, and its folder gets another name.
   'rename-note': {at: 'note/instructions/' + encodeURIComponent('work/clients/webshop') + '/', data: d => { d.state.notes = [{n: 7, kind: 'instructions', folder: 'work/clients/webshop', name: '', about: '', text: 'Old words.', by: 'phone', at: NOW}] }, act: async p => {
     const text = p.getByRole('textbox', {name: 'Text', exact: true}); await text.fill('New words.');
@@ -5463,6 +5516,7 @@ function stand({waits, replies = true, starts, update, here, keeps, fails, fault
       const path = q ? q.path : u.get('path'), name = q ? q.name : u.get('name'); (window.moved ||= []).push([q ? 'do' : 'look', back ? 'back ' + back : name || ''].join(' ').trim());
       if (says === 'wait') return new Promise(() => {});
       if (typeof says === 'string') return new Response(says, {status: 409});
+      if (q) (window.saw ||= []).push(q.saw);
       const got = {path, ...name && {to: path.replace(/[^\\]+$/, name)}, along: {}, ...says}, no = q && !got.id;
       if (q && !no && move.after) { Object.assign(app, move.after.app); Object.assign(inIt, move.after.inIt); window.stateNow = move.after.state; setTimeout(() => on.state(move.after.state), 50) }
       return new Response(JSON.stringify(got), {status: no ? 409 : 200, headers: {'Content-Type': 'application/json'}});

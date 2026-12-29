@@ -660,7 +660,7 @@ function whereIn(v) {
 function settle(v) {
   if (/^note\/./.test(v || '')) return noteNow(v);
   const x = /^(l|new|c|f|rn|pb)\/./.test(v || '') && whereIn(v), kind = (v || '').split('/')[0]; if (!x) return v;
-  if (!x.old) { const now = x.path && pathNow(x.id, x.path); return !now || now === x.path ? v : spotAt(/^(rn|pb)$/.test(kind) ? 'f' : kind, x.id, now) }
+  if (!x.old) { const now = x.path && pathNow(x.id, x.path); return !now || now === x.path || leftText(v, x.id, x.path) ? v : spotAt(/^(rn|pb)$/.test(kind) ? 'f' : kind, x.id, now) }
   const all = sites(), c = all.find(c => linksOf(c).some(f => holds(f, x.path))) || all.find(c => state.sessions.some(s => s.computer === c.id && plain(s.folder) === plain(x.path)));
   return c ? spotAt(kind, c.id, pathNow(c.id, x.path)) : v;
 }
@@ -670,23 +670,38 @@ function settle(v) {
 const renames = (id, at = 0) => (state.moves || []).filter(m => !m.held && (!id || m.computer === id) && m.at >= at).sort((a, b) => a.at - b.at);
 const shifted = (m, path) => holds(m.from, path) ? m.to + path.slice(m.from.length) : path;
 const isNamed = (m, name) => name === m.name || name.startsWith(m.name + '/'), renamed = (list, name) => list.reduce((n, m) => isNamed(m, n) ? m.as + n.slice(m.name.length) : n, name);
-// Without a time it goes by the last folder that had this name, and what happened with that one after it.
-const fromLast = (list, is) => { const i = list.findLastIndex(is); return i < 0 ? [] : list.slice(i) };
-const nameNow = (name, at) => at ? renamed(renames('', at), name) : renamed(fromLast(renames(), m => isNamed(m, name)), name);
+// outcomes gives where that can be now if nobody knows from when it is: first by the last folder that had it
+// and what happened with that one after it, and then by each one before.
+const outcomes = (list, is, then) => list.flatMap((m, i) => is(m) ? [{m, now: then(list.slice(i))}] : []).reverse();
+function nameNow(name, at) {
+  if (at) return renamed(renames('', at), name);
+  const all = outcomes(renames(), m => isNamed(m, name), l => renamed(l, name)).map(x => x.now), here = all.length > 1 ? folderNames() : [];
+  return all.find(n => here.includes(n) || [...state.notes || [], ...state.files || []].some(x => x.folder === n)) ?? all[0] ?? name;
+}
+const triesOf = (id, path) => path ? outcomes(renames(id), m => holds(m.from, path), l => l.reduce((p, m) => shifted(m, p), path)) : [];
 const seeking = new Set;
 // pathNow is where the folder of an address is now. A folder that is at the old place itself keeps its
 // address. If nobody looked on that disk yet, that happens first.
 function pathNow(id, path) {
-  const list = path ? fromLast(renames(id), m => holds(m.from, path)) : [], m = list[0], now = list.reduce((p, m) => shifted(m, p), path);
-  if (plain(now) === plain(path)) return now;
-  const all = folders(), up = aroundOf(m.from), c = computer(id), key = spot(c, up);
-  if (nodeAt(all, id, path) || nodeAt(all, id, m.from)) return path;
-  if (c.online && c.looks && nodeAt(all, id, up) && rightsOf(c, up) && !disk.has(key)) {
+  const list = triesOf(id, path), {m, now = path} = list[0] || {}; if (plain(now) === plain(path)) return now;
+  const all = folders(), c = computer(id);
+  const looks = up => {
+    const key = spot(c, up); if (!c.online || !c.looks || !nodeAt(all, id, up) || !rightsOf(c, up) || disk.has(key)) return false;
     if (!seeking.has(key)) { seeking.add(key); look(id, up, true).finally(() => { seeking.delete(key); if (disk.has(key)) draw() }) }
-    return path;
+    return true;
+  };
+  if (nodeAt(all, id, path) || nodeAt(all, id, m.from) || looks(aroundOf(m.from))) return path;
+  if (list.length > 1) for (const x of list) {
+    if (nodeAt(all, id, x.now)) return x.now;
+    let up = aroundOf(x.now); while (up && !nodeAt(all, id, up)) up = aroundOf(up);
+    if (up && looks(up)) return path;
   }
   return now;
 }
+// leftText is a text for a coordinator at an older address, while nobody could look what is there now. It
+// can be of a new folder at that place, so it waits there.
+const leftText = (v, id, path) => /^c\//.test(v) && !!load('draft/' + v, '') && !disk.has(spot(computer(id), aroundOf(triesOf(id, path)[0].m.from)));
+
 function noteNow(v) {
   const [, kind, folder, name] = v.split('/'); let f = ''; try { f = decodeURIComponent(folder || '') } catch {}
   if (!f || (state.notes || []).some(n => n.folder === f) || folderNames().includes(f)) return v;
@@ -710,8 +725,10 @@ function follow() {
   fresh = {...moved(late, fresh), ...fresh.share && {share: moved(late, fresh.share)}};
   if (path !== x.path) { const v = spotAt(/^(rn|pb)$/.test(kind) ? 'f' : kind, x.id, path); if (isForm(v)) view = v; put(v) }
   if (isForm(view) && (path !== x.path || old !== JSON.stringify(fresh))) { hold(); if (aim) aim.why = null } // so it is drawn again
-  const note = noting?.at === view && noting.goes(late); if (note) { view = noting.at = note; put(note) }
-  if (SUBS.test(at)) { const x = whereIn(at); at = spotAt('l', x.id, late.filter(m => m.computer === x.id).reduce((p, m) => shifted(m, p), x.path)); keep('at', at) }
+  const goes = (id, path) => late.filter(m => m.computer === id).reduce((p, m) => shifted(m, p), path);
+  if (SUBS.test(at)) { const x = whereIn(at), was = at; at = spotAt('l', x.id, goes(x.id, x.path)); if (making?.at === was) making.goes(goes(x.id, x.path)); keep('at', at) }
+  for (const x of [creating, choosing]) if (x) x.path = goes(me.id, x.path);
+  if (keeping) { const [id, folder] = keeping.key.split('|'); keeping.key = id + '|' + plain(goes(id, folder)); if (keeping.at === view && path !== x.path) keeping.at = spotAt(kind, x.id, path) }
   for (const m of late) {
     for (const [k, l] of [...bags]) { const to = k.startsWith('c/') && place(m, k, 0); if (to) { bags.delete(k); bags.set(to, l) } }
     for (const [k, d] of [...disk]) {
@@ -720,6 +737,7 @@ function follow() {
       else if (holds(m.from, d.path)) { disk.delete(k); d.path = shifted(m, d.path); disk.set(spot({id: d.on}, d.path), d) }
     }
   }
+  const note = noting?.at === view && noting.goes(late); if (note) { view = noting.at = note; put(note) } // by the names of now
   asked.clear(); known.clear(); if (APP) askApp();
 }
 // notFound says that a folder is not on the disk of a computer, with a way out.
@@ -1008,7 +1026,8 @@ const ORDER = Object.fromEntries(GROUPS.map(([key], i) => [key, i])), byNeed = l
 let making = null;
 const inRepo = f => !!f && !f.root && (!!f.repo || inRepo(f.up)); // what is in a repository belongs to that project
 function makeIn(f) {
-  const {c, path, name: around} = f, to = spot(c, path), m = making = {at, to, busy: false};
+  const {c} = f, m = making = {at, busy: false}; let {path, name: around} = f, to = spot(c, path);
+  m.goes = now => { path = now; around = base(now); to = spot(c, now); m.at = at; m.box.setAttribute('aria-label', 'New folder in ' + around) };
   const name = el('input', {'aria-label': 'Name of the new folder', placeholder: 'Name', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false'}), bad = el('div', {class: 'bad sm', role: 'alert', hidden: true});
   const says = text => { bad.textContent = text; bad.hidden = !text }, show = () => { name.readOnly = make.disabled = cancel.disabled = m.busy; make.textContent = m.busy ? 'Making…' : 'Make' };
   const isThere = n => disk.get(to)?.folders.some(e => plain(join(path, e.name)) === plain(join(path, n)));
@@ -4221,7 +4240,8 @@ async function openNote(v) {
   title.readOnly = !fresh;
   noting = {at: v, goes: late => {
     const here = folderNames(), now = renamed(late, folder || ''), its = n => n.kind === kind && (n.name || '') === name, went = !fresh && state.notes?.find(n => its(n) && n.folder === now);
-    const along = !fresh && now !== folder && !state.notes?.some(n => its(n) && n.folder === folder) && (went || !here.includes(folder));
+    const x = whereIn(up), from = /^f\//.test(up || '') && late.some(m => m.computer === x.id && holds(m.from, x.path)); // another computer can have the old name too
+    const along = !fresh && now !== folder && !state.notes?.some(n => its(n) && n.folder === folder) && (went || from || !here.includes(folder));
     for (const o of where.options) { const to = renamed(late, o.value); if (to !== o.value && (along && o.value === folder || !here.includes(o.value))) { const on = o.selected; o.value = to; o.textContent = forWhom(to); if (on) where.value = to } }
     if (!along) return '';
     if (old && went && went.at === old.at) old = {...old, n: went.n}; // the same text, with a number of its own there
@@ -5533,18 +5553,18 @@ function underway(id, path) {
   const name = c.folders ? folderName(c, path) : '', far = all.find(m => m.computer !== id && [m.name, m.as].some(n => name === n || name.startsWith(n + '/'))), pc = far && computer(far.computer);
   return far ? box(`${base(far.from)} on ${pc.name} gets the name ${base(far.to)} now`, 'This folder has the same name, and shares its instructions, skills, memory and files with that one. Until it is done those cannot change, and this folder cannot get another name.', pc.online ? '' : `${pc.name} is ${notThere(pc)}.`, gone(pc)) : [];
 }
-let went = null; // the last one from this page: {id, was, to, again, where, mends}
+let lastName = null; // the last one from this page: {id, was, to, again, where, mends}
 const canBack = path => app?.renamed?.find(e => plain(e.path) === plain(path));
 const packagesIn = where => (where || '').replace(/[\\/]node_modules([\\/].*)?$/i, '');
 const andSo = list => list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list.at(-1) : list[0] || '';
 // renamedBox stands on the page of a folder until a person leaves its new name.
 function renamedBox(id, path) {
-  const e = inWindow(computer(id)) && canBack(path), w = e ? went?.id === e.id && went : went?.to && plain(went.to) === plain(path) && (went.again || went.mends?.length) && went;
+  const e = inWindow(computer(id)) && canBack(path), w = e ? lastName?.id === e.id && lastName : lastName?.to && plain(lastName.to) === plain(path) && (lastName.again || lastName.mends?.length) && lastName;
   if (!e && !w) return ''; // one that was put back has no way back, but it can ask for something too
   return el('div', {class: 'step', role: 'status', 'data-k': 'renamed'}, el('b', {}, `${e ? e.name : w.was} is now called ${base(path)}.`),
     w?.again ? el('div', {}, `Install the packages in ${packagesIn(w.where)} again. They were linked by the old path.`) : '',
     w?.mends?.length ? el('div', {}, `Git does not know every copy of ${andSo(w.mends.map(base))} at its new place yet. Workmate tries that again before a session goes on there.`) : '',
-    !e ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'shutwent', onclick: () => { went = null; redraw() }}, 'Close')) : el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'putback', onclick: () => go(spotAt('pb', id, path))}, 'Put it back'),
+    !e ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'shutwent', onclick: () => { lastName = null; redraw() }}, 'Close')) : el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'putback', onclick: () => go(spotAt('pb', id, path))}, 'Put it back'),
       el('button', {class: 'b', 'data-k': 'leave', onclick: act('/app/folder/move/leave', () => ({id: e.id}))}, 'Leave it here')));
 }
 function mayName(id, path) {
@@ -5592,13 +5612,13 @@ function openName() {
   const press = async () => {
     if (!ready()) return;
     const to = back ? entry().name : want(), id0 = want(); let x = null, wrong = ''; n.busy = true; n.wrong = ''; n.fill();
-    try { x = await call('POST', '/app/folder/move', back ? {back: id0} : {path, name: to}) }
+    try { x = await call('POST', '/app/folder/move', {...back ? {back: id0} : {path, name: to}, saw: n.got}) }
     catch (e) {
       let said = null; try { said = JSON.parse(e.message) } catch {}
-      if (said && typeof said === 'object') { n.got = said; n.of = id0; n.sees = states(); wrong = said.inWay?.length ? '' : sentence(said.waits || 'Nothing changed. Try it again in a moment.') }
+      if (said && typeof said === 'object') { n.got = said; n.of = id0; n.sees = states(); wrong = said.inWay?.length ? '' : said.more ? `Something changed since this page looked, so nothing was renamed. Look at what is below, and press “${back ? 'Put it back' : 'Rename'}” again if that is all right.` : sentence(said.waits || 'Nothing changed. Try it again in a moment.') }
       else wrong = e.status ? sentence(e.message) : 'Workmate gave no answer, so it is not known whether this was done. Look at the folder first.';
     }
-    if (x) went = {...x, was, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
+    if (x) lastName = {...x, was, where: x.where && shifted({from: path, to: x.to || path}, x.where)};
     await askApp(); n.busy = false; n.wrong = wrong;
     if (!x) return mine() ? n.fill() : note(`${was} did not get another name. ${wrong || sentence(n.got?.inWay?.[0]?.text)}`);
     const at = whereIn(view), there = x.to || path; // the address follows once the server says so
