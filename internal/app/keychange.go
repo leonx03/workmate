@@ -131,6 +131,7 @@ type keychanges struct {
 
 	news    chan struct{}   // look now
 	anew    atomic.Bool     // there is a new line to the server, which has nothing yet
+	spoke   atomic.Int64    // when a person last said something in the window here, in Unix milliseconds
 	knows   atomic.Bool     // the server took how all of them are, so it is not an older one
 	life    context.Context // over once the app goes: its keeper goes on alone, and nothing is written any more
 	over    context.CancelFunc
@@ -712,7 +713,7 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 
 // KeyState is all that there is, for the window here and for the server.
 func (a *App) keyState() wire.KeyState {
-	x := wire.KeyState{Changes: []wire.KeyChange{}, Vaults: []wire.KeyVault{}, Services: services()}
+	x := wire.KeyState{Changes: []wire.KeyChange{}, Vaults: []wire.KeyVault{}, Services: services(), Spoke: a.keys.spoke.Load()}
 	for _, c := range a.keys.list() {
 		x.Changes = append(x.Changes, a.showKey(c))
 	}
@@ -1791,7 +1792,11 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 			return
 		}
 		trim := strings.TrimSpace
-		fail(w, a.keyWord(q.KeyWord, keyTyped{here: true, password: q.Password, manager: trim(q.Manager), made: trim(q.Made), old: trim(q.Old)}))
+		if err = a.keyWord(q.KeyWord, keyTyped{here: true, password: q.Password, manager: trim(q.Manager), made: trim(q.Made), old: trim(q.Old)}); err == nil {
+			a.keys.spoke.Store(time.Now().UnixMilli())
+			a.keys.ring()
+		}
+		fail(w, err)
 	})
 	// The server has the same for other devices. The window goes only by the way above, where
 	// nothing leaves this computer and a session that uses the desktop is seen.

@@ -232,6 +232,7 @@ func (s *Server) keyWord(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
+	s.notices.said()
 	l.send(wire.Command{Type: wire.ChangeKey, Key: &q})
 	w.WriteHeader(http.StatusAccepted) // how it went stands with the key change
 }

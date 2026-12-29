@@ -1723,6 +1723,26 @@ func TestLeavingItAfterRevokingWasCutOff(t *testing.T) {
 	}
 }
 
+// The server hears when a person said something in the window, and not when a session did.
+func TestTheServerHearsThatAPersonSpoke(t *testing.T) {
+	k := newKeyTest(t, false)
+	k.asked("the key of the shop")
+	k.a.stopKey(k.now().ID)
+	k.until(wire.KeyOver)
+	k.asked("the key of the shop")
+	if x := k.state(); x.Spoke != 0 {
+		t.Errorf("a session counts as a person: %d", x.Spoke)
+	}
+	k.a.passedKey(wire.KeyWord{ID: k.now().ID, N: k.now().N, Do: wire.KeyPick}) // it does not fit
+	if x := k.state(); x.Spoke != 0 {
+		t.Errorf("a word that was refused counts: %d", x.Spoke)
+	}
+	k.must(wire.KeyRefuse, nil)
+	if x := k.state(); x.Spoke == 0 {
+		t.Error("nobody hears that a person said no in the window")
+	}
+}
+
 // Workmate starts again while the old key is being revoked. What clears up then is at step 6 or 7,
 // and the page still has to know that revoking was tried, also once it is over.
 func TestThatRevokingWasTriedStays(t *testing.T) {

@@ -755,8 +755,71 @@ func TestASessionCannotMakeAPhoneSoundAllDay(t *testing.T) {
 	for i := range 3 * mostNotices {
 		p.tellAll(wire.KeyChange{ID: fmt.Sprint("more-", i), State: wire.KeyWaits, Since: 5})
 	}
-	p.until("the most came", func() bool { return len(p.push.all()) >= mostNotices })
-	p.no(mostNotices)
+	p.until("the most came", func() bool { return len(p.push.all()) >= mostNotices+1 })
+	p.no(mostNotices + 1) // the first one was of a session, which counts apart
+}
+
+// What a session can cause never takes the place of what the owner needs, however often it asks and
+// however often the owner looks. And it has a limit of its own.
+func TestSessionsDoNotUseUpWhatAPersonNeeds(t *testing.T) {
+	p := newPushNet(t)
+	for i := range 3 * mostNotices {
+		if code := p.do("phone", "", "POST", "/api/notices/shown", map[string]any{"tab": "t", "shown": true}); code != 204 {
+			t.Fatal(code)
+		}
+		p.tellAll(wire.KeyChange{ID: fmt.Sprint("ask-", i), State: wire.KeyAsked, Since: 5})
+	}
+	p.came(mostNotices)
+	for i := range mostNotices {
+		p.tellAll(wire.KeyChange{ID: fmt.Sprint("holds-", i), State: wire.KeyHolds, Since: 5})
+		p.came(mostNotices + i + 1)
+	}
+	p.tellAll(wire.KeyChange{ID: "one-more", State: wire.KeyHolds, Since: 5})
+	p.no(2 * mostNotices)
+}
+
+// A person who says something about a key change, on any device or in the window of the computer,
+// is there again for the next one that asks. What a session does by itself changes nothing.
+func TestAWordOfAPersonLetsASessionCallAgain(t *testing.T) {
+	p := newPushNet(t)
+	p.join("tablet", "")
+	n, spoke := 0, int64(0)
+	asks := func() {
+		n++
+		c := wire.KeyChange{ID: fmt.Sprint("ask-", n), N: 1, State: wire.KeyAsked, Since: 5}
+		if code := p.do("pc", "key", "POST", "/api/app/keychanges", wire.KeyState{Changes: []wire.KeyChange{c}, Vaults: []wire.KeyVault{{ID: "v", Name: "Example keys"}}, Spoke: spoke}); code != 204 {
+			t.Fatal(code)
+		}
+	}
+	refuses := func(peer string, id string) int {
+		code, _ := p.said(peer, "", "POST", "/api/keychanges", map[string]any{"computer": p.pc, "id": id, "n": 1, "do": wire.KeyRefuse})
+		return code
+	}
+	asks()
+	p.came(1)
+	asks() // the one before was taken back by its session
+	asks()
+	p.no(1)
+	if code := refuses("tablet", "ask-3"); code != 202 {
+		t.Fatal(code)
+	}
+	asks()
+	p.came(2)
+	asks()
+	p.no(2)
+	if code := refuses("browser", "ask-5"); code != 403 { // beside agents, so that is no person
+		t.Fatal(code)
+	}
+	if code := refuses("tablet", "ask-1"); code != 409 { // about nothing that is there
+		t.Fatal(code)
+	}
+	asks()
+	p.no(2)
+	spoke = 100 // in the window
+	asks()
+	p.came(3)
+	asks() // it is still the same word
+	p.no(3)
 }
 
 // Who has Workmate open sees it there. A page that is hidden, or a tab beside it, does not count.

@@ -85,11 +85,11 @@ func noticeOf(c wire.KeyChange) (what notice, asked bool) {
 
 const (
 	noticesFile = "notices.json"
-	mostNotices = 10        // for one device in an hour, whatever a computer says
-	askedPause  = time.Hour // between two that a session brought about, if nobody opened Workmate
-	noticeSize  = 64        // of each text, filled up
-	noticeStays = "86400"   // seconds that the service keeps one for a phone that is off
-	mostTold    = 1000      // key changes of one computer
+	mostNotices = 10      // for one device in an hour, whatever a computer says
+	mostAsked   = 10      // the same for those that a session brought about, apart from the others
+	noticeSize  = 64      // of each text, filled up
+	noticeStays = "86400" // seconds that the service keeps one for a phone that is off
+	mostTold    = 1000    // key changes of one computer
 	signedFor   = 12 * time.Hour
 	signedAgain = 6 * time.Hour // Apple refuses a server that signs anew too often
 
@@ -129,6 +129,7 @@ type noticeBook struct {
 	key    *ecdsa.PrivateKey
 	signed map[string]signedToken // by push service
 	pace   map[string]*noticePace // by device
+	spoke  map[string]int64       // when a person last did in the window; by computer
 	failed map[string]bool        // the last one never arrived; by device
 }
 
@@ -137,15 +138,17 @@ type signedToken struct {
 	at   time.Time
 }
 
+// noticePace is what went to a device in the last hour. What a session brought about counts apart,
+// so that it never takes the place of what a person has to know.
 type noticePace struct {
-	sent  []time.Time
-	asked time.Time
+	sent, asked []time.Time
+	there       bool // a person looked or said something after the last one that was asked
 }
 
 var errNoSense = errors.New("it makes no sense") // that of json or x509 could show a part of a key
 
 func openNotices(path string) (*noticeBook, error) {
-	b := &noticeBook{path: path, client: pushClient(), waits: []time.Duration{30 * time.Second, 5 * time.Minute}, signed: map[string]signedToken{}, pace: map[string]*noticePace{}, failed: map[string]bool{}}
+	b := &noticeBook{path: path, client: pushClient(), waits: []time.Duration{30 * time.Second, 5 * time.Minute}, signed: map[string]signedToken{}, pace: map[string]*noticePace{}, spoke: map[string]int64{}, failed: map[string]bool{}}
 	text, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -323,7 +326,8 @@ func (b *noticeBook) hear(computer string, now wire.KeyState) map[notice]bool {
 	return news
 }
 
-// mayGo says whether a device gets one more now, and counts it.
+// mayGo says whether a device gets one more now, and counts it. Of those that a session brought
+// about, the next one within an hour has to wait until a person was there.
 func (b *noticeBook) mayGo(device string, asked bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -332,12 +336,16 @@ func (b *noticeBook) mayGo(device string, asked bool) bool {
 		p = &noticePace{}
 		b.pace[device] = p
 	}
-	p.sent = slices.DeleteFunc(p.sent, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
-	if len(p.sent) >= mostNotices || asked && now.Sub(p.asked) < askedPause {
+	list, most := &p.sent, mostNotices
+	if asked {
+		list, most = &p.asked, mostAsked
+	}
+	*list = slices.DeleteFunc(*list, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+	if len(*list) >= most || asked && len(*list) > 0 && !p.there {
 		return false
 	}
-	if p.sent = append(p.sent, now); asked {
-		p.asked = now
+	if *list = append(*list, now); asked {
+		p.there = false
 	}
 	return true
 }
@@ -347,7 +355,31 @@ func (b *noticeBook) opened(device string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p := b.pace[device]; p != nil {
-		p.asked = time.Time{}
+		p.there = true
+	}
+}
+
+// said is for a person who said something about a key change, on whatever device: they know of what
+// asked until now, so a session may call them again on each.
+func (b *noticeBook) said() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, p := range b.pace {
+		p.there = true
+	}
+}
+
+// saidAt is said for the window of a computer, which tells when that was. The same time once more
+// is no news.
+func (b *noticeBook) saidAt(computer string, at int64) {
+	b.mu.Lock()
+	news := at != 0 && at != b.spoke[computer]
+	if news {
+		b.spoke[computer] = at
+	}
+	b.mu.Unlock()
+	if news {
+		b.said()
 	}
 }
 
@@ -586,6 +618,7 @@ func (s *Server) showsWorkmate(device string) bool {
 
 // tellNotices says what is new of the key changes of a computer to who asked for that.
 func (s *Server) tellNotices(computer string, now wire.KeyState) {
+	s.notices.saidAt(computer, now.Spoke)
 	news := s.notices.hear(computer, now)
 	if len(news) == 0 {
 		return
