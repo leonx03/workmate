@@ -258,7 +258,7 @@ func TestEachRowInTheWayOfAMove(t *testing.T) {
 		}, "leads to something else"},
 		{"a link in it that nobody can read", func(x *toMove) []string {
 			folder(x.t, x.shop, "deep")
-			return []string{"link " + x.symlink(filepath.Join("deep", "..", "a.txt"), x.shop, "odd")}
+			return []string{"link " + x.symlink(filepath.FromSlash("deep/../a.txt"), x.shop, "odd")}
 		}, "cannot tell"},
 		{"a short link in it to what is in it", func(x *toMove) []string { x.symlink("a.txt", x.shop, "short"); return nil }, ""},
 		{"a short link in it to what is beside it", func(x *toMove) []string {
