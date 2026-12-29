@@ -259,9 +259,9 @@ body.desk #log{scrollbar-gutter:auto;display:flex;flex-direction:column;padding:
 @media(max-width:700px){main{container:page/size;overflow-y:auto}
 #head{flex:0 1000 auto;min-height:57px;overflow-y:auto}#head>.head{position:sticky;top:0;z-index:1;background:var(--bg)}#log{flex:1 1 30cqh;min-height:0}
 body:not(.desk) #head:has(>.uses){min-height:118px}body:not(.desk) #head>.uses{position:sticky;bottom:0}
-main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>#fill{max-height:none}
+main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-height:44px;overflow-y:auto}main>div:has(>.turnon){min-height:44px;overflow-y:auto}main:has(>div>.turnon) #log{flex-shrink:50}main>div:has(>.warn:not([hidden])+#fill){min-height:56px}main>div>:is(#fill,.turnon){max-height:none}
 #head .pr span{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}#head .pr b{flex-shrink:1000}
-.who:has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
+.who:not(.one):has(>.fill){display:grid;grid-template-columns:minmax(0,1fr) auto}.who:not(.one)>.fill .mt{flex:0 0 28px}.who>.fill~span{grid-column:1/-1}
 .cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
 @container page (max-width:350px){.who>.fill .mt{display:none}}
 @container page (max-height:700px){.who>.fill~span{display:none}}

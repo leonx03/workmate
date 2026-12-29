@@ -1083,6 +1083,7 @@ const states = {
   'admin-over': {at: 's/s2', data: admin({sessions: {s2: {until: NOW - MIN}}}), act: p => p.getByRole('button', {name: 'Admin is off. Switch it on'}).waitFor()},
   'admin-ask': {both: true, app: true, at: 's/s2', data: admin(), act: async p => { await askAdmin(p); await p.getByRole('button', {name: '4 hours'}).click(); if (await p.getByRole('button', {name: '4 hours'}).getAttribute('aria-pressed') !== 'true') throw new Error('the time is not chosen') }},
   'admin-ask-sandbox': {both: true, on: 'phone', at: 's/s1', data: admin(), act: async p => { await askAdmin(p); await p.getByText('the sandbox does not protect the computer').waitFor() }},
+  'admin-ask-low': {on: 'phone', width: 390, height: 400, at: 's/s1', data: admin(), act: async p => { await askAdmin(p); await sendable(p); await p.getByRole('button', {name: 'Switch on', exact: true}).scrollIntoViewIfNeeded(); await sendable(p) }},
   'admin-ask-own-model': {on: 'phone', at: 's/s5', data: admin(), act: askAdmin},
   'admin-first': {app: true, at: 's/s2', data: admin({ready: false}), act: async p => { await askAdmin(p); await p.getByText('Windows asks once for permission').waitFor() }},
   'admin-first-busy': {app: true, at: 's/s2', data: d => { admin({ready: false})(d); d.admins = {says: 'wait'} }, act: p => turnedOn(p, 'Choose Yes in the window of Windows')},
@@ -4451,7 +4452,7 @@ function rules([touch, old]) {
   loose.forEach((a, i) => loose.slice(i + 1).forEach(b => {
     const x = box(a), y = box(b), dx = Math.max(x.left, y.left) - Math.min(x.right, y.right), dy = Math.max(x.top, y.top) - Math.min(x.bottom, y.bottom);
     if (a.closest('.tabs')) return; // halves of one bar
-    const same = ['#side', '#sub', '#threads', '#log', '#updwho', '#tray'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .warn, .foot'));
+    const same = ['#side', '#sub', '#threads', '#log', '#updwho', '#tray'].every(q => a.closest(q) === b.closest(q)) && (e => e(a) === e(b))(e => e.closest('.it, .who, .ask, dialog, .in > div, #fill, .turnon, .warn, .foot'));
     if (!same) return;
     if (Math.max(dx, dy) < 5.5) bad.push(`too close: ${name(a)} and ${name(b)}`);
     if (dy < 0 && (Math.abs(x.top - y.top) > 1 || Math.abs(x.bottom - y.bottom) > 1)) bad.push(`next to each other, but not level: ${name(a)} and ${name(b)}`);
