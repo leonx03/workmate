@@ -1803,9 +1803,10 @@ type Peer struct {
 
 // ---- Changing a key ----
 
-// KeyChanges is the door of all of this: as long as it says no, the tool is not offered and
-// the app and the server refuse each request about it.
-const KeyChanges = false
+// KeyChanges is the door of all of this: if it says no, the tool is not offered and the app and
+// the server refuse each request about it. Now it says yes, and still nothing of it shows for a
+// computer without a keeper or without a vault: see hasKeys in internal/app.
+const KeyChanges = true
 
 var keyChangesInTest atomic.Bool
 

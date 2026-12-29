@@ -124,6 +124,7 @@ type keychanges struct {
 
 	news    chan struct{}   // look now
 	anew    atomic.Bool     // there is a new line to the server, which has nothing yet
+	knows   atomic.Bool     // the server took how all of them are, so it is not an older one
 	life    context.Context // over once the app goes: its keeper goes on alone, and nothing is written any more
 	over    context.CancelFunc
 	work    sync.WaitGroup
@@ -678,7 +679,10 @@ func (a *App) keyState() wire.KeyState {
 	return x
 }
 
-func (a *App) hasKeys() bool { return wire.KeyChangesOpen() && a.hasKeeper() }
+// hasKeys says whether a key can be changed here at all: only with a keeper and a vault.
+func (a *App) hasKeys() bool {
+	return wire.KeyChangesOpen() && a.hasKeeper() && len(a.Config().Vaults) > 0
+}
 
 // ---- The thread that asks ----
 
@@ -688,9 +692,9 @@ var keyTool = agent.Tool{Name: "change_key", Description: "Asks for a new key at
 		"text": text("For ask and hint, at most 1,000 characters. The user reads it. Never put a key or a password in it."),
 	})}
 
-// keyTools is for who leads others, once the door is open.
+// keyTools is for who leads others, where a key can be changed and the server knows of it.
 func (a *App) keyTools(role string) []agent.Tool {
-	if role == "" || !a.hasKeys() {
+	if role == "" || !a.hasKeys() || !a.keys.knows.Load() {
 		return nil
 	}
 	return []agent.Tool{keyTool}
@@ -1544,6 +1548,7 @@ func (a *App) watchKeys(ctx context.Context) {
 		}
 		a.lookAtKeys()
 		if a.LinkState() != Linked {
+			x.knows.Store(false)
 			sent, older = nil, false // the server forgets it with the line
 			continue
 		}
@@ -1555,11 +1560,13 @@ func (a *App) watchKeys(ctx context.Context) {
 		}
 		if b, _ := json.Marshal(a.keyState()); !bytes.Equal(b, sent) {
 			sent = b
-			if err := a.post(ctx, "/api/app/keychanges", b); err != nil {
+			err := a.post(ctx, "/api/app/keychanges", b)
+			if err != nil {
 				var status badStatus
 				errors.As(err, &status)
 				sent, older = nil, status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusForbidden
 			}
+			x.knows.Store(err == nil || x.knows.Load() && !older)
 		}
 		if !older {
 			a.tellThreads(ctx)
@@ -1697,6 +1704,8 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 		switch {
 		case !wire.KeyChangesOpen():
 			http.Error(w, errKeysShut.Error(), http.StatusForbidden)
+		case !a.hasKeeper():
+			http.Error(w, errNoKeeper.Error(), http.StatusForbidden)
 		case a.guarded(): // a session sees the screen now
 			http.Error(w, a.guardedText("look at it on another device"), http.StatusForbidden)
 		default:
@@ -1705,8 +1714,12 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 		}
 	})
 	mux.HandleFunc("POST /app/keychanges", func(w http.ResponseWriter, r *http.Request) {
-		if !wire.KeyChangesOpen() {
+		switch {
+		case !wire.KeyChangesOpen():
 			http.Error(w, errKeysShut.Error(), http.StatusForbidden)
+			return
+		case !a.hasKeeper():
+			http.Error(w, errNoKeeper.Error(), http.StatusForbidden)
 			return
 		}
 		var q struct {

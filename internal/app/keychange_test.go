@@ -329,16 +329,78 @@ func (k *keyTest) nowhere() {
 	nowhere(k.t, k.home, managerKey, madeKey, oldSecret, oldName, otherName, oldNumber, newNumber, newKeyName, goodToken, vaultWord)
 }
 
-func TestTheDoorOfKeyChangesIsShutHere(t *testing.T) {
-	if wire.KeyChangesOpen() {
-		t.Fatal("the door is open: take this test away with the page")
+// knowing is an app with a line to this made-up server, which answers each request about key
+// changes with took. It gives how often it was told of them.
+func knowing(t *testing.T, a *App, took int) (told *atomic.Int64) {
+	t.Helper()
+	told = &atomic.Int64{}
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/app/keychanges") {
+			told.Add(1)
+			w.WriteHeader(took)
+		}
+	}))
+	t.Cleanup(hs.Close)
+	ok(t, a.keep(func(c *Config) { c.Server = strings.TrimPrefix(hs.URL, "http://") }))
+	a.setLink(Linked)
+	a.keys.anew.Store(true)
+	return told
+}
+
+// The door is open, and still nothing of a key change is there without a keeper, without a
+// vault, or with a server that does not know of it.
+func TestWhereAKeyCanBeChanged(t *testing.T) {
+	offered := func(a *App) int { return len(a.keyTools(wire.Lead)) + len(a.keyTools(wire.Coordinator)) }
+	for _, c := range []struct {
+		name   string
+		vault  bool
+		server int
+		tools  int
+	}{
+		{"with a vault", true, http.StatusNoContent, 2},
+		{"without a vault", false, http.StatusNoContent, 0},
+		{"with a server that has no such request", true, http.StatusNotFound, 0},
+		{"with a server whose door is shut", true, http.StatusForbidden, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k := newKeyTest(t, false)
+			if !c.vault {
+				ok(t, k.a.RemoveVault(k.a.Config().Vaults[0].ID))
+			}
+			told := knowing(t, k.a, c.server)
+			eventually(t, "the server is told", func() bool { return told.Load() > 0 })
+			if c.tools > 0 {
+				eventually(t, "the tool is offered", func() bool { return offered(k.a) == c.tools })
+			}
+			time.Sleep(5 * quickKeys.Look)
+			if n := offered(k.a); n != c.tools || len(k.a.keyTools("")) > 0 {
+				t.Errorf("%d are offered the tool", n)
+			}
+			if text, good := k.a.threadKey("boss", []byte(`{"do":"stop"}`)); c.vault != (text != "unknown tool") || good && !c.vault {
+				t.Errorf("by hand: %v %s", good, text)
+			}
+			if x := k.state(); len(x.Vaults) > 0 != c.vault || len(x.Changes) > 0 {
+				t.Errorf("the window gets %+v", x)
+			}
+			if !c.vault {
+				if code, _ := press(k.a, http.MethodPost, "/app/keychanges", map[string]any{"do": wire.KeyStart, "card": "cloudflare", "item": managerAt}); code == http.StatusNoContent || len(k.a.keys.list()) > 0 {
+					t.Errorf("one begins: %d", code)
+				}
+			}
+			k.a.setLink(Connecting)
+			eventually(t, "the tool goes with the line", func() bool { return offered(k.a) == 0 })
+		})
 	}
+}
+
+// Without a keeper all is as before there were key changes, also with a vault in the settings.
+func TestNoKeeperNoKeyChange(t *testing.T) {
 	a, home := newApp(t)
-	withVaults(t, a)
-	mode(t, a, wire.ModeSandbox)
-	if code, text := addVault(a, goodToken, ""); code != http.StatusNoContent {
-		t.Fatalf("%d %s", code, text)
+	if a.hasKeeper() {
+		t.Fatal("this build has a keeper: take this test away")
 	}
+	ok(t, a.keep(func(c *Config) { c.Vaults = []Vault{{ID: "v", Kind: "1password", Name: "Example keys"}} }))
+	a.keys.knows.Store(true)
 	for _, x := range []struct{ method, path string }{{"GET", "/app/keychanges"}, {"POST", "/app/keychanges"}, {"GET", "/api/keychanges"}, {"POST", "/api/keychanges"}} {
 		if code, text := press(a, x.method, x.path, map[string]any{"do": wire.KeyStart}); code != http.StatusForbidden {
 			t.Errorf("%s %s: %d %s", x.method, x.path, code, text)
@@ -352,7 +414,7 @@ func TestTheDoorOfKeyChangesIsShutHere(t *testing.T) {
 	if text, good := a.supervise("s", keyTool.Name, []byte(`{"do":"ask","text":"x"}`)); good || text != "unknown tool" {
 		t.Errorf("by hand: %v %s", good, text)
 	}
-	if a.hasKeys() || a.keyWord(wire.KeyWord{Do: wire.KeyStart}, keyTyped{here: true}) != errKeysShut {
+	if a.keyWord(wire.KeyWord{Do: wire.KeyStart}, keyTyped{here: true}) != errNoKeeper {
 		t.Error("a word gets through")
 	}
 	a.do(t.Context(), wire.Command{Type: wire.ChangeKey, Key: &wire.KeyWord{Do: wire.KeyStart}})
