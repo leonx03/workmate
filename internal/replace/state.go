@@ -47,6 +47,7 @@ type state struct {
 	Place      string   `json:"place,omitempty"`      // of the app
 	OldSum     string   `json:"oldSum,omitempty"`     // of its file
 	NewSum     string   `json:"newSum,omitempty"`     // of the one that comes there
+	Helper     string   `json:"helper,omitempty"`     // the hash of the one that comes beside it; see beside.go
 	Computer   string   `json:"computer,omitempty"`   // as the server calls it
 	ComputerID string   `json:"computerID,omitempty"` // if the server says so
 	Runs       []string `json:"runs,omitempty"`       // the starts of apps from before the new one
@@ -351,6 +352,7 @@ func (r *runner) isNew() bool {
 func (r *runner) tidy() {
 	if r.st.Place != "" {
 		os.Remove(r.st.Place + newExt)
+		os.Remove(helperOf(r.st.Place) + newExt)
 		old := r.st.Place + oldExt
 		if sum, err := sumOf(old); err == nil && r.st.App == partNew && sum == r.st.OldSum {
 			if err := patient(r.t.InUse, func() error { return os.Rename(old, r.st.Place+keptExt) }); err != nil {

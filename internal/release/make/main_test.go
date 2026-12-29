@@ -63,7 +63,7 @@ func read(t *testing.T, file string) []byte {
 func TestWhatIsNew(t *testing.T) {
 	const long = 5000
 	pulls := []pull{
-		merged(1, "feat(app): a button for updates", ""),
+		merged(1, "feat(app): a button for updates \u2764\ufe0f", ""),
 		merged(2, "fix: a Stop arrives", "Refs #1"),
 		merged(3, "docs: how to build", ""),
 		merged(4, "Merge something by hand", ""),
@@ -92,7 +92,7 @@ func TestWhatIsNew(t *testing.T) {
 			"<img src=x onerror=alert(1)> & \"quotes\" $(touch x) `id` ${{ github.token }}",
 			"It starts faster",
 			"Folders have colours",
-			"a button for updates",
+			"a button for updates \u2764",
 		},
 		Fixed: []string{
 			"said in the middle of a line",
@@ -103,6 +103,29 @@ func TestWhatIsNew(t *testing.T) {
 	}
 	if !slices.Equal(got.New, want.New) || !slices.Equal(got.Fixed, want.Fixed) || got.Version != want.Version {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// What does not show is left out, so that the owner never gets a draft that is refused.
+func TestNewsThatDoNotShow(t *testing.T) {
+	for text, want := range map[string]string{
+		"a\u3164b\u115f\u1160\uffa0\u2800":       "ab",
+		"1\ufe0f\u20e3 \u2764\ufe0f 漢\U000e0100": "1\u20e3 \u2764 漢",
+		"👩\u200d💻 at work":                       "👩💻 at work",
+		"\u0301a \u0301b":                        "a b",
+		"Één cafe\u0301":                         "Één cafe\u0301",
+		strings.Repeat("e\u0301", maxText):       strings.Repeat("e\u0301", maxText/2-1) + "e…",
+	} {
+		got := news(today, []pull{merged(1, "feat: "+text, ""), merged(2, "fix: x", "News: "+text)}, []string{oid(1), oid(2)})
+		if !slices.Equal(got.New, []string{want}) || !slices.Equal(got.Fixed, []string{want}) {
+			t.Errorf("%q became %q", text, got)
+		}
+		if release.Line(want) != want {
+			t.Errorf("%q would be refused", want)
+		}
+	}
+	if got := news(today, []pull{merged(1, "feat: \u3164\u0301", ""), merged(2, "fix: x", "News: \u2800")}, []string{oid(1), oid(2)}); len(got.New) != 0 || !slices.Equal(got.Fixed, []string{"x"}) {
+		t.Errorf("nothing that shows became %q", got)
 	}
 }
 
@@ -150,14 +173,13 @@ func TestNothingNewForPeople(t *testing.T) {
 	}
 }
 
-// What is on the page at GitHub shows as it was typed, and calls nobody.
+// The draft has the page that the release gets.
 func TestThePageOfARelease(t *testing.T) {
 	out := t.TempDir()
 	if _, err := begin(t, out, "2026.12.27", nil, merged(1, "feat: <b>x</b> [a](http://b) for @someone", ""), merged(2, "fix: `y`", "")); err != nil {
 		t.Fatal(err)
 	}
-	want := "**New**\n\n- \\<b\\>x\\<\\/b\\> \\[a\\]\\(http\\:\\/\\/b\\) for \\@\u200bsomeone\n\n**Repaired**\n\n- \\`y\\`\n\n" +
-		"[All changes](https://github.com/leonx03/workmate/compare/2026.12.27..." + commit + ")\n"
+	want := release.Page(release.News{New: []string{"<b>x</b> [a](http://b) for @someone"}, Fixed: []string{"`y`"}}, "2026.12.27", commit)
 	if got := string(read(t, filepath.Join(out, "notes.md"))); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
@@ -330,10 +352,12 @@ func TestTheList(t *testing.T) {
 	want := []string{
 		"workmate.exe app windows/amd64 false",
 		"workmate app linux/amd64 false",
+		"workmate-admin.exe admin windows/amd64 false",
 		"workmate-windows.zst app windows/amd64 true",
 		"workmate-linux.zst app linux/amd64 true",
 		"workmate-update-windows.zst update windows/amd64 true",
 		"workmate-update-linux.zst update linux/amd64 true",
+		"workmate-admin-windows.zst admin windows/amd64 true",
 		"workmate-server.tar.zst server linux/amd64 true",
 		"workmate-keeper-windows.zst keeper windows/amd64 true",
 	}

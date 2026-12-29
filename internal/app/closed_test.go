@@ -21,6 +21,7 @@ import (
 // is on the list too.
 func TestClosedPlacesByTheirRealPath(t *testing.T) {
 	a, home := newApp(t)
+	a.opt.Admin = &madeAdmin{} // this computer can have the real helper
 	keys, aws := folder(t, home, "elsewhere", "keys"), folder(t, home, ".aws")
 	ssh, kube := filepath.Join(home, ".ssh"), filepath.Join(home, ".kube")
 	if err := os.Symlink(keys, ssh); err != nil {

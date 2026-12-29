@@ -145,7 +145,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	}
 	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := a.Config()
-		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
+		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "admin": a.AdminState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)
@@ -337,6 +337,27 @@ func (a *App) Window(d Desktop) http.Handler {
 			return
 		}
 		fail(w, a.SetDesk(q.On))
+	})
+	mux.HandleFunc("POST /app/admin", func(w http.ResponseWriter, r *http.Request) {
+		var q wire.AdminWord
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		if q.Do == wire.AdminTurnOn && a.guarded() { // this route also stays open for switching off
+			http.Error(w, a.guardedText("stop it first, or do this on another device"), http.StatusForbidden)
+			return
+		}
+		fail(w, a.SetAdmin(q, a.Config().Name, true))
+	})
+	mux.HandleFunc("POST /app/admin/remove", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveAdmin(a.Config().Name)) })
+	mux.HandleFunc("GET /app/admin/log", func(w http.ResponseWriter, r *http.Request) {
+		out, err := a.AdminPast()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		json.NewEncoder(w).Encode(out)
 	})
 	mux.HandleFunc("POST /app/desk/stop", func(w http.ResponseWriter, r *http.Request) {
 		a.desks.mu.Lock()
@@ -647,7 +668,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Whoever has the mouse of this computer could be an agent. Only these
 		// go on then; each of them takes something away or changes nothing.
-		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/desk/stop", "/app/live"}, r.URL.Path) {
+		if a.guarded() && strings.HasPrefix(r.URL.Path, "/app/") && r.Method != http.MethodGet && !slices.Contains([]string{"/app/desk", "/app/desk/stop", "/app/live", "/app/admin"}, r.URL.Path) {
 			http.Error(w, a.guardedText("stop it first, or do this on another device"), http.StatusForbidden)
 			return
 		}

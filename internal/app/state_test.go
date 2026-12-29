@@ -29,7 +29,7 @@ var statePlaces = map[string]string{
 	"keys":    isAgain, // on disk; its keeper goes on by itself, and the next app sees that
 
 	"link": isAgain, "down": isAgain, "problem": isAgain, "usage": isAgain, "stale": isAgain, "vpn": isAgain, "repos": isAgain, "missing": isAgain, "aims": isAgain, "memory": isAgain, "newest": isAgain, "laid": isAgain,
-	"lives": isAgain, "boxes": isAgain, "lands": isAgain,
+	"lives": isAgain, "boxes": isAgain, "lands": isAgain, "admins": isAgain,
 	"comes":  isAgain, // on disk, and there is no session yet; the server says again what to do
 	"moves":  isAgain, // on disk, and no session is handed on in it: its agent is gone, and nothing begins there
 	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
