@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -675,10 +676,24 @@ func TestSharedFiles(t *testing.T) {
 	if r := share(own, "p.txt", "secret", nil); !r.ok {
 		t.Fatalf("%+v", r)
 	}
-	c := use(a, sTop, "shared_files", map[string]any{"do": "take", "name": "p.txt", "folder": "top/left"})
-	n.answer(phone, sTop, n.ask(phone, sTop, 1).ID, false)
-	if r := get(t, c); r.ok {
-		t.Errorf("%+v", r)
+	// Its name goes there not at all, but the question shows it to the person.
+	hidden := regexp.MustCompile(`private-\w+`).FindString(list(sTop))
+	if got := list(sTop); hidden == "" || strings.Contains(got, "p.txt") {
+		t.Fatalf("an outside model sees %q", got)
+	}
+	if got := list(own); !strings.Contains(got, "p.txt") || strings.Contains(got, hidden) {
+		t.Errorf("an own model sees %q", got)
+	}
+	for i, ok := range []bool{false, true} {
+		c := use(a, sTop, "shared_files", map[string]any{"do": "take", "name": hidden, "folder": "top/left"})
+		ask := n.ask(phone, sTop, i+1)
+		if strings.Contains(ask.Text, "p.txt") || !strings.HasPrefix(ask.Detail, "file: p.txt\n") {
+			t.Errorf("the question: %+v", ask)
+		}
+		n.answer(phone, sTop, ask.ID, ok)
+		if r := get(t, c); r.ok != ok || strings.Contains(r.text, "p.txt") || ok && !strings.HasSuffix(r.text, hidden+".txt") {
+			t.Errorf("after %v: %+v", ok, r)
+		}
 	}
 
 	// People: anyone linked reads, a computer with agents does not delete.

@@ -1744,3 +1744,16 @@ func TestGoingOnAfterALimitIsNoWork(t *testing.T) {
 		}
 	}
 }
+
+// An agent hears what a question was about, also after its turn was cut off. The name of a
+// private file is not for it, whatever the text of the question is.
+func TestAStepDoesNotNameAPrivateFile(t *testing.T) {
+	for text, want := range map[string]string{
+		"SECRET.txt":            "Private file: a file from a private session",
+		wire.PrivateText("one"): "Private file: a file from a private session, private-one",
+	} {
+		if got := stepOf(wire.Event{Tool: wire.PrivateFile, Text: text, Detail: "file: SECRET.txt"}); got != want {
+			t.Errorf("%q", got)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,5 +132,53 @@ func TestTheServerTakesNoYesFromADesktopInUse(t *testing.T) {
 	desk(wire.DeskOver)
 	if code := say("pc", "key", "c", "big"); code != http.StatusNoContent || n.session(id).Own {
 		t.Errorf("once it is over: %d", code)
+	}
+}
+
+// The name of a file that a private session shared goes to no outside model, but to a person
+// and to who may read that session.
+func TestNamesOfPrivateFiles(t *testing.T) {
+	n, pc := supervisorNet(t)
+	own := n.begin(pc, "/w/a", "o", "qwen", "")
+	if code := n.do("pc", "key", "POST", "/api/app/files?name=SECRET.txt&session="+own, "x"); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	id := n.srv.files.all()[0].ID
+	outside, boss, home := n.begin(pc, "/w/a", "c", "big", ""), n.begin(pc, "/w", "c", "big", wire.Coordinator), n.begin(pc, "/w/a", "o", "qwen", "")
+	list := func(session string) string {
+		resp := n.request(t.Context(), "pc", "key", "GET", "/api/app/files?session="+session, nil)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	for what, session := range map[string]string{"a session": outside, "a coordinator": boss} {
+		if got := list(session); strings.Contains(got, "SECRET") || !strings.Contains(got, wire.PrivateName(id)) {
+			t.Errorf("%s with an outside model: %s", what, got)
+		}
+	}
+	for what, session := range map[string]string{"itself": own, "another one with an own model": home} {
+		if got := list(session); !strings.Contains(got, "SECRET.txt") {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+	if got := n.srv.state().Files; len(got) != 1 || got[0].Name != "SECRET.txt" {
+		t.Errorf("a person: %+v", got)
+	}
+	// The app gets it to ask the person, and only without that yes.
+	if code := n.do("pc", "key", "GET", "/api/app/files/"+id+"?session="+outside, nil); code != http.StatusPreconditionRequired {
+		t.Errorf("without a yes: %d", code)
+	}
+	// A person lets that session go on with an outside model.
+	n.finish(own, "done")
+	if code := n.do("phone", "", "POST", "/api/sessions/"+own+"/messages", map[string]any{"text": "go on", "account": "c", "model": "big", "share": true}); code != http.StatusNoContent {
+		t.Fatal(code)
+	}
+	for what, session := range map[string]string{"itself": own, "its coordinator": boss} {
+		if got := list(session); !strings.Contains(got, "SECRET.txt") {
+			t.Errorf("%s, once it is not private any more: %s", what, got)
+		}
+	}
+	if got := list(outside); strings.Contains(got, "SECRET") {
+		t.Errorf("one that may not read it: %s", got)
 	}
 }

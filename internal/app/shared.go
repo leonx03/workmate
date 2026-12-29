@@ -97,6 +97,9 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 			return "There are no shared files yet.", nil
 		}
 		var b strings.Builder
+		if slices.ContainsFunc(list, nameless) {
+			b.WriteString("Of a file from a private session you see no name. Take it with the one that stands here: the user is asked first, and sees which file it is.\n")
+		}
 		for _, x := range list {
 			fmt.Fprintf(&b, "%s (%d bytes, %s", x.Name, x.Size, time.UnixMilli(x.At).Format("2006-01-02 15:04"))
 			if x.Folder != here {
@@ -125,8 +128,16 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 	from := "/api/app/files/" + x.ID + "?" + about
 	resp, code, err := a.fetch(ctx, http.MethodGet, from, nil)
 	if code == http.StatusPreconditionRequired {
-		if _, no := a.asksOr(session, wire.Event{Tool: "Private file", Text: x.Name, At: time.Now().UnixMilli(), Why: "This file comes from a private session",
-			Detail: "file: " + x.Name + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."},
+		real := x.Name
+		var said wire.File
+		if json.Unmarshal([]byte(err.Error()), &said) == nil && said.Name != "" { // an older server gave it in the list
+			real = said.Name
+		}
+		if ext := filepath.Ext(real); nameless(x) && plainExt.MatchString(ext) {
+			x.Name += ext
+		}
+		if _, no := a.asksOr(session, wire.Event{Tool: wire.PrivateFile, Text: wire.PrivateText(x.ID), At: time.Now().UnixMilli(), Why: "This file comes from a private session",
+			Detail: "file: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a private session with an own model. After a yes, an outside model can read it."},
 			"The user did not allow this. Do not ask it again unless they say so."); no != "" {
 			return "", errors.New(no)
 		}
@@ -155,6 +166,12 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 	}
 	return "It is in " + filepath.Join(dir, x.Name), nil
 }
+
+// nameless reports whether the server gave no name of a file, because it is private.
+func nameless(x wire.File) bool { return x.Name == wire.PrivateName(x.ID) }
+
+// plainExt is what may stay behind such a name, so that programs know what it is.
+var plainExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,5}$`)
 
 // keepAt writes a file in a folder that may not be a link to elsewhere. A link
 // with the name of the file is replaced, not followed.

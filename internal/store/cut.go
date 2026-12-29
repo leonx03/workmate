@@ -297,6 +297,7 @@ func (s *session) answered(ask, ev wire.Event) {
 
 // stepOf is what a question is about, in one line.
 func stepOf(ask wire.Event) string {
+	ask = ask.Unnamed() // an agent hears this
 	step := ask.Tool
 	if text := strings.Join(strings.Fields(cmp.Or(ask.Text, ask.Detail)), " "); text != "" {
 		step += ": " + short(text, 300)
