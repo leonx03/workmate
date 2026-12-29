@@ -69,9 +69,10 @@ func TestTheWorkflowRunsEveryPart(t *testing.T) {
 		if !regexp.MustCompile(`\n    strategy:\n      fail-fast: false\n      matrix:\n        part: \[1(, \d+)+\]\n    runs-on: `).MatchString(job) {
 			t.Errorf("the parts of %s are not a plain list, so one could be left out:\n%s", system, job)
 		}
-		// The next line is at most the shell or the settings, and never a condition.
 		const run = "\n      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}\n"
-		if _, after, ok := strings.Cut(job, run); !ok || strings.HasPrefix(after, "        if:") || strings.Contains(job, "continue-on-error") {
+		_, step, ok := strings.Cut(job, run)
+		step, _, _ = strings.Cut(step, "\n      - ") // all that belongs to it, so also a condition at its end
+		if !ok || strings.Contains("\n"+step, "\n        if:") || strings.Contains(job, "continue-on-error") {
 			t.Errorf("%s does not run each part that it has, with%s", system, run)
 		}
 	}
