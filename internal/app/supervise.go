@@ -278,6 +278,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	return got.Text, true
 }
 
+// leadsFreely reports whether a session may start a lead without a question.
+func (a *App) leadsFreely(w work) bool { return a.mode() == wire.ModeAuto && a.auto(w) }
+
 // letGive asks whether a session may give work to another one, for the reasons that
 // the server says. That the work leaves its sandbox is asked once for all that it does
 // outside, if agents go on by themselves here. That it is a lead asks nothing
@@ -285,7 +288,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 func (a *App) letGive(session, do string, got wire.SupervisorAnswer) error {
 	w := a.works.get(session)
 	why, does := a.whyWaits(w, got.Leaves || !got.StartsLead), map[string]string{"start": "start a session", "manage": "start a lead", "send": "message a session"}[do]
-	if got.StartsLead && !got.Leaves && !got.Tells && a.mode() == wire.ModeAuto && a.auto(w) {
+	if got.StartsLead && !got.Leaves && !got.Tells && a.leadsFreely(w) {
 		return a.wentOnBecause(session, does, got.Ask, "Agents go on by themselves on this computer, also "+a.accountName(w.Account)+" in "+w.Folder+". A lead gets no more rights than this session has.")
 	}
 	if got.Leaves {

@@ -44,6 +44,18 @@ var computerTool = agent.Tool{Name: "use_computer", Description: "Uses a compute
 		"reason":   str("Why, in one sentence for the user."),
 	}}}
 
+// runsFar reports whether a session may ask for a command on another computer at all.
+func (a *App) runsFar(w work) bool {
+	f := rights.Around(a.rules(w), w.Folder)
+	return f != nil && rights.Least(rights.Of(f, w.Account).Run, rights.Of(f, w.Account).Write) != wire.No
+}
+
+// freeFar reports whether a command goes on there as far as its own folder says, for a session that
+// goes on by itself. For looks see pushesFar.
+func (a *App) freeFar(w work, command string, looks bool) bool {
+	return !(a.staysHere(w) && kinds.GitHub(command)) && (!looks || a.mayPush(w) == wire.Yes)
+}
+
 // useComputer passes a request on and waits for how it ends. This computer says
 // whether the session may leave its sandbox, and asks that before it sends
 // anything. The computer that it is for decides about the rest, and asks.
@@ -54,8 +66,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 	}
 	run := q.Do == wire.FarRun || q.Do == wire.FarStart
 	if run {
-		f := rights.Around(a.rules(w), w.Folder)
-		if f == nil || rights.Least(rights.Of(f, w.Account).Run, rights.Of(f, w.Account).Write) == wire.No {
+		if !a.runsFar(w) {
 			return "This account may not run commands in this folder, so it may not do that elsewhere either.", false
 		}
 	}
@@ -82,7 +93,7 @@ func (a *App) useComputer(session string, w work, input json.RawMessage) (string
 				return err.Error(), false
 			}
 			// What does not go on in its own folder does not elsewhere.
-			it.Free = !run || !(a.staysHere(w) && kinds.GitHub(q.Command)) && (!looks || a.mayPush(w) == wire.Yes)
+			it.Free = !run || a.freeFar(w, q.Command, looks)
 			if it.Free {
 				if err := a.wentOn(session, q.Do, what, "The computer that it is for can still ask, by its own setting and folders."); err != nil {
 					return err.Error(), false

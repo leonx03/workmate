@@ -575,10 +575,9 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 
 // ---- What the page asks ----
 
-// state is how things are now, for every device. What people asked on a phone is not in it,
-// because not every device may read all of that: see stateFor.
+// state is how things are now, for every device.
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -596,13 +595,6 @@ func (s *Server) state() wire.State {
 		}
 		st.Computers = append(st.Computers, c)
 	}
-	return st
-}
-
-// stateFor is that for one device.
-func (s *Server) stateFor(c caller) wire.State {
-	st := s.state()
-	st.Wishes = s.wishesFor(c, s.moves.wished())
 	return st
 }
 
@@ -639,9 +631,9 @@ func (s *Server) pushState() {
 	s.pushStateLocked()
 }
 
-// pushStateLocked needs latest. Devices that may read the same get the same bytes.
+// pushStateLocked needs latest.
 func (s *Server) pushStateLocked() {
-	st, wishes, made := s.state(), s.moves.wished(), map[string][]byte{}
+	msg := sse("state", s.state())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for w := range s.watchers {
@@ -649,12 +641,7 @@ func (s *Server) pushStateLocked() {
 			w.approves = now
 			w.tell(sse("me", 0)) // the page asks once more what it may do
 		}
-		st.Wishes = s.wishesFor(w.who, wishes)
-		key, _ := json.Marshal(st.Wishes)
-		if made[string(key)] == nil {
-			made[string(key)] = sse("state", st)
-		}
-		w.tell(made[string(key)])
+		w.tell(msg)
 	}
 }
 
@@ -729,7 +716,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 		s.mu.Unlock()
 	}()
 	send := stream(w)
-	if !send(sse("state", s.stateFor(c))) || !send(sse("update", s.updateShown())) {
+	if !send(sse("state", s.state())) || !send(sse("update", s.updateShown())) {
 		return
 	}
 	// Catch up on the open session. Steps that also arrive live are the same
