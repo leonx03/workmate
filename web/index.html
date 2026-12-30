@@ -254,16 +254,16 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 .tlr:not(:first-child)>.tl.curve::after{content:"";position:absolute;left:5px;top:0;height:calc(50% + 8px);border-left:1.5px solid var(--dim);opacity:.7}
 .rbx{flex:1 0 100%;min-width:0;border:1.5px solid var(--z);background:var(--bg);padding:10px 12px 12px;margin:4px 0 12px}.rbx .to{font-size:13px;color:var(--dim);overflow-wrap:anywhere}.rbx .to b{color:var(--ink)}
 .rbx textarea{display:block;width:100%;height:64px;margin-top:8px;padding:8px 10px;font:inherit;font-size:16px;line-height:1.4;resize:none;background:var(--side);color:var(--ink);border:1px solid var(--line)}.rbx p{margin-top:6px;overflow-wrap:anywhere}.rbx .ops{margin-top:10px}
-#log>.told{margin-bottom:14px}.told .was{margin-top:3px;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.told .ops{margin-top:6px}
+#log>.told{margin-bottom:14px}.told .was{margin-top:3px;font-size:13px;color:var(--dim);overflow-wrap:anywhere}.told .ops{margin-top:6px}.told>.tls+.a{margin-top:3px}.told>.bad{margin-top:3px;overflow-wrap:anywhere}
 /* An older answer has three lines. What is in it counts as lines too, also code and a table. */
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.a.clamp>*+*,.clamp li>*+*{margin-top:0}.clamp :is(.cp,.tb,table,thead,tbody,tr){display:block;overflow:visible}.clamp :is(th,td){display:inline;border:0;padding:0 1ch 0 0}.clamp .cp button,.clamp hr{display:none}.clamp .cp pre{padding:0 12px;overflow:visible;white-space:pre-wrap}.clamp :is(h3,h4){font-size:15px;line-height:inherit}
-#log>.more{display:block;margin-top:-8px;min-height:32px;font-size:13px;font-weight:600;color:var(--dim)}#log>.more:hover{color:var(--ink)}
+:is(#log,.told)>.more{display:block;margin-top:-8px;min-height:32px;font-size:13px;font-weight:600;color:var(--dim)}.told>.more{margin-top:0}:is(#log,.told)>.more:hover{color:var(--ink)}
 /* All the work of a turn, in one line under what was said. */
 #log>.turnline{margin:-8px 0 14px}.turnline>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.turnline>button:hover{color:var(--ink)}.turnline>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.turnline .bad{flex:none}
 .turnline>button::before{content:"▸";flex:none}.turnline>button[aria-expanded=true]::before{content:"▾"}.turnline>button::after{content:"";flex:1 1 20px;min-width:12px;border-top:1px solid var(--line)}
 #log>.turnline.quiet{margin-top:0}
 .stepsin{margin:0 0 8px 1ch;padding-left:12px;border-left:3px solid var(--line)}.stepsin>.a{padding:6px 0;font-size:14px}.stepsin>.by{margin:6px 0}
-@media(pointer:coarse),(max-width:700px){#log>.more,.turnline>button{min-height:44px}.tls>.curve:last-child{margin-bottom:-9px}.tls>.curve:last-child::before{bottom:9px}
+@media(pointer:coarse),(max-width:700px){:is(#log,.told)>.more,.turnline>button{min-height:44px}.tls>.curve:last-child{margin-bottom:-9px}.tls>.curve:last-child::before{bottom:9px}
 .rep{min-height:44px;width:44px}.tlr>.tl:has(+.rep){max-width:calc(100% - 44px)}.tls>.tlr:first-child{margin-top:-8px}.tls>.tlr:last-child:not(:has(.rbx)){margin-bottom:-9px}.tls>.tlr:last-child:not(:has(.rbx))>.curve::before{bottom:9px}}
 @media(max-width:700px){.rbx .b{flex:1 1 auto;min-height:44px;justify-content:center}main:has(.rbx)>:is(.who,.cmp,.starts,.fits){display:none!important}}
 /* Once it ended it is one dim line: whose it was, and what became of it. Where both do not fit they stand under each other. */
@@ -2635,15 +2635,16 @@ const writes = () => { const e = document.activeElement; return !!e?.matches('te
 function endWriting() { if (!ses.text) for (let e; (e = ses.partial.nextElementSibling)?.matches('.askq, .told');) e.after(ses.partial) }
 const forYou = n => `${n} ${n === 1 ? 'waits' : 'wait'} for you`;
 const whoWaits = ({a}) => a.private ? PRIVATE : a.choice && !a.session ? a.choice.question : a.choice && !rowOf(a.session) ? 'A deleted thread' : nameBelow(a.session);
+const goesAlong = log => atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b')].some(e => inBox(e, log));
 // drawBelow gives each its card, at the end of the conversation at the moment that it comes, and
 // draws the tray and its bar. The page only goes along if somebody was at the end, does not type
 // and has no button of a question in sight. Else nothing that is read, typed or pressed moves.
 function drawBelow() {
   const b = ses?.below, log = $('log'); if (!b?.bar) return;
-  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) k.card?.fill(); drawChoices(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
+  if (!coordinating() || !b.known) { for (const x of b.all.values()) leaves(x); for (const k of ses.marks.values()) { k.card?.fill(); k.back?.fill() }; drawChoices(); b.all.clear(); b.left = 0; b.open = false; b.bar.hidden = b.tray.hidden = true; return showNow() }
   // The list can be older than the step that says that it ended.
   const now = new Map([...b.list, ...desksBelow(), ...choicesBelow()].filter(a => !endedOf(markFor(a))).map(a => [a.choice ? 'choice/' + a.choice.id : a.desk ? 'desk/' + a.session : a.session + '/' + a.event.id, a])), fresh = [];
-  const follows = atEnd(log) && !writes() && ![...log.querySelectorAll('.ask .b, .askq .b, .told .b')].some(e => inBox(e, log)) && !b.open;
+  const follows = goesAlong(log) && !b.open;
   const top = e => e.getBoundingClientRect().top, seen = replyShows(log) ? ses.reply.d : [...log.children].find(e => e.checkVisibility() && e.getBoundingClientRect().bottom > top(log)), from = seen && top(seen);
   for (const [key, a] of now) {
     let x = b.all.get(key);
@@ -2664,7 +2665,7 @@ function drawBelow() {
     const k = markFor(x.a); if (!k?.card?.isConnected) { putAsk(x.card); if (k) k.card = x.card; continue }
     x.card.at = k.card.at; k.card.replaceWith(x.card); k.card = x.card; // where it was asked
   }
-  for (const k of ses.marks.values()) k.card?.fill();
+  for (const k of ses.marks.values()) { k.card?.fill(); k.back?.fill() };
   if (b.open) {
     if (b.tray.firstChild && open.some(x => !x.row)) b.tray.style.maxHeight = b.tray.offsetHeight + 'px'; // more comes under it, and the rest stays
     const at = x => x.a.choice?.at || x.a.event?.at || Infinity;
@@ -2876,7 +2877,7 @@ function choiceOf(s) {
 async function repliesTo(mine, id, text, body) {
   const s = rowOf(id); if (!s) throw new Error('Not sent. This thread is not there any more.');
   const who = choiceOf(s); if (!who.now().model) throw new Error('Not sent. The model of this thread cannot be used now. Open the thread to choose another one.');
-  return givesTo(id, who, text, give => give({...body, via: mine.id}));
+  return givesTo(id, who, text, give => give({...body, via: mine.id, shows: 'answers'}));
 }
 function replyBox(mine, id) {
   const fine = matchMedia('(pointer:fine)').matches, key = 'draft/' + id, to = el('p', {class: 'to'}), says = el('p', {class: 'dim sm'}), out = el('p', {class: 'dim sm'}), wrong = el('p', {class: 'bad sm', role: 'alert', hidden: true});
@@ -2885,7 +2886,7 @@ function replyBox(mine, id) {
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && fine) { e.preventDefault(); send() } }});
   const go = el('button', {class: 'b main', type: 'button', onclick: () => send()}, 'Send to this thread'), shut = el('button', {class: 'b', type: 'button', onclick: () => shutReply()}, 'Close');
   const d = el('div', {class: 'rbx', role: 'group', onkeydown: e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); shutReply() } }}, to, input, says, out, wrong, el('div', {class: 'ops'}, go, shut));
-  const x = {id, d, input, row: null, shown: false, busy: false};
+  const x = {id, d, input, row: null, shown: false, busy: false, fine: () => fails('')};
   // grow gives the text room, as long as Send stays in sight with it.
   const grow = x.grow = () => { input.style.height = '64px'; const most = Math.min(180, $('log').clientHeight - d.offsetHeight + 64 - 12); input.style.height = Math.max(64, Math.min(input.scrollHeight + 2, most)) + 'px' };
   const put = (e, text) => { if (e.textContent !== text) e.textContent = text; e.hidden = !text };
@@ -2903,6 +2904,7 @@ function replyBox(mine, id) {
     x.busy = true; fails(''); x.fill();
     try { sent = await repliesTo(mine, id, said, {text: said, files: []}) } catch (e) { no = e.message }
     x.busy = false; const here = ses === mine && mine.reply === x;
+    if (!sent && [...mine.marks.values()].some(k => k.session === id && k.told?.id && arrivedThere(mine, id, k.told.id))) return x.fill(); // its step was here already
     if (!sent) {
       fails(no); x.fill(); if (!here) return no && note(no);
       if (at === go && document.activeElement === document.body) go.focus({preventScroll: true});
@@ -2943,16 +2945,20 @@ function seeReply() {
   if (under > 0) log.scrollTop += Math.min(under, Math.max(0, at.top - r.top)); else if (at.top < r.top) log.scrollTop += at.top - r.top;
 }
 // toldMark takes in the two steps that the server keeps of a reply: that it went, with its beginning on
-// the way to a page, and how it ended. They can come twice, and the end before the first one.
+// the way to a page, and how it ended, with the answer. They can come twice, and the end before the first one.
 function toldMark(e) {
   const {session, seq, how} = e.told || {}; if (!session) return null;
   const key = ['told', session, seq].join('/'); let k = ses.marks.get(key); if (!k) ses.marks.set(key, k = {session, seq, told: e.told, how: ''});
-  if (how) { if (!(k.end > e.seq)) { k.end = e.seq; k.how = how } k.card?.fill(); return null }
-  k.told = e.told; k.at = e.at; k.text = e.text || ''; if (k.card) { k.card.fill(); return null }
+  if (how) {
+    if (k.end >= e.seq) return null;
+    k.end = e.seq; k.how = how; k.card?.fill(); k.back?.remove();
+    return k.back = e.told.says ? backLine(k, e) : null; // an older server says nothing of the answer
+  }
+  k.told = e.told; k.at = e.at; k.text = e.text || ''; k.back?.fill(); arrivedThere(ses, session, e.told.id); if (k.card) { k.card.fill(); return null }
   return k.card = toldLine(k);
 }
 // toldLine is what stays of a reply: whose it is, how it began and when.
-const begins90 = text => { const all = [...text.replace(/\s+/g, ' ').trim()]; return all.length > 90 ? all.slice(0, 90).join('').replace(/\s\S*$/, '') + '…' : all.join('') };
+const begins90 = (text, n = 90) => { const all = [...text.replace(/\s+/g, ' ').trim()]; return all.length > n ? all.slice(0, n).join('').replace(/\s\S*$/, '') + '…' : all.join('') };
 function toldLine(k) {
   const mine = ses, line = threadRow(k.session), was = el('p', {class: 'was'}), ops = el('div', {class: 'ops', hidden: true}), wrong = el('p', {class: 'bad sm', role: 'alert', hidden: true}), w = {}, [feel, press] = presses(w, ops, wrong);
   const d = el('div', {class: 'told by'}, el('div', {class: 'tls'}, line), was, ops, wrong);
@@ -2969,6 +2975,36 @@ function toldLine(k) {
   };
   d.fill();
   return d;
+}
+// backLine is the answer of a thread to a reply, in its own words, at the moment that it came. The last
+// line says which message it is about, once the page has read back to that. If the answer is long, or it is
+// not certain which words are of it, it sends to the thread. Of a thread that is private since, or gone,
+// nothing stays.
+const REST = {part: 'It goes on in the thread.', unsure: 'What it said stands in the thread.', nothing: 'It ended without a text.'};
+function backLine(k, e) {
+  const line = threadRow(k.session), {says, why, how} = e.told, wrong = el('p', {class: 'bad sm'}), rest = el('p', {class: 'dim sm'}), was = el('p', {class: 'was'}), mine = ses;
+  const put = (d, text) => { if (d.textContent !== text) d.textContent = text; d.hidden = !text }, d = el('div', {class: 'told by'}, el('div', {class: 'tls'}, line), rest, wrong, was);
+  const fails = how === 'failed' || !!why, stopped = how === 'stopped', answers = !fails && !stopped && says !== 'nothing';
+  const more = says === 'nothing' && (fails || stopped) ? '' : REST[says] || '', bad = why ? problem(why) : fails ? 'It went wrong.' : stopped ? 'It was stopped before it was done.' : '';
+  d.fill = d.name = () => {
+    const hid = wordless(e.told), on = hid ? '' : begins90(k.text || '', 50); line.fill(); d.hidden = hid && !d.contains(mine.reply?.d);
+    if (hid) { d.text?.more?.remove(); d.text?.remove(); d.text = null } else if (e.text && !d.text) { d.text = prose(e.text); d.text.at = e.seq; rest.before(d.text) }
+    put(rest, hid ? '' : more); put(wrong, hid ? '' : bad);
+    put(was, [answers ? on ? `The thread answered “${on}”` : 'The thread answered you' : on ? `About “${on}”` : 'About what you wrote there', seenAt({seen: e.at})].join(' · '));
+  };
+  d.fill();
+  return d;
+}
+// arrivedThere is for a reply that is in its thread while the answer of the server got lost. It goes out of
+// its box and is not sent again, as in the thread itself. The same words later are a new message.
+function arrivedThere(mine, session, name) {
+  const all = name && load('unsure', []), it = all && all.find(x => x[1] === name), x = mine.boxes.get(session); if (!it || x?.busy) return false; // then the answer can still come
+  keep('unsure', all.filter(x => x !== it)); x?.fine();
+  const key = 'draft/' + session, text = load(key, ''); if (!text || it[0] !== keyOf(`/api/sessions/${session}/messages`, {text}, [])) return true;
+  localStorage.removeItem(key); if (x) x.input.value = '';
+  if (mine.below.heard) mine.below.heard.textContent = 'Sent to the thread ' + (rowOf(session) ? calledHere(rowOf(session)) : '');
+  if (x && mine.reply === x) shutReply(); else if (mine.below.bar) drawRows();
+  return true;
 }
 // ---- Focus ----
 // Focus folds the work between what you say and the answer: the steps, and the
@@ -3172,7 +3208,10 @@ function calmTurns(log, on) {
   for (const [key, line] of ses.lines) if (!lines.has(line)) { for (const d of [...line.box.children]) goesHome(d, line); line.remove(); ses.lines.delete(key) }
   for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d) && !d.contains(ses.reply?.d)) d.remove();
   const texts = turns.flatMap(t => t.quiet ? [] : t.texts.filter(d => d.parentNode === log)), last = texts.pop();
-  shorten(log, on ? texts : [], [...on ? [] : texts, ...last ? [last] : [], ...whole]);
+  // The answers of threads fold in the same way, and the newest of those is whole too.
+  const backs = [...ses.marks.values()].filter(k => k.back?.text && k.back.parentNode === log && !k.back.hidden).sort((a, b) => a.end - b.end).map(k => k.back.text), newest = backs.pop();
+  if (newest) whole.push(newest); if (last) whole.push(last);
+  shorten(log, on ? [...texts, ...backs] : [], [...on ? [] : [...texts, ...backs], ...whole]);
   return on ? past : 0;
 }
 // quietly shows the turns with nothing for the user as one line each, or puts them away again. If none is
@@ -3310,10 +3349,13 @@ const atEnd = l => !replyShows(l) && l.scrollHeight - l.scrollTop - l.clientHeig
 const isHere = e => ses.of ? e.parent === ses.of || e.id === ses.of || /^(answer|done|stopped)$/.test(e.kind) : !e.parent || e.kind === 'ask';
 const stepAt = e => { const d = !isHere(e) || ses.of && isEdge(e) ? null : step(e); if (d) d.at = e.seq; return d };
 function add(events) {
-  const log = $('log'), stick = atEnd(log); let marks = false;
+  // An answer to a reply comes at a moment of its own, so it moves nothing for who types or is about to press.
+  const log = $('log'), own = events.every(e => e.kind === 'told' && e.told?.how), stick = own ? goesAlong(log) : atEnd(log), live = ses.last > 0; let marks = false;
   for (const e of events) {
     // The server can send this one before a step that is older, so it does not count as the last one.
-    if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d); continue }
+    if (e.kind === 'asked' || e.kind === 'told') { const d = stepAt(e); marks = true; if (d) putAsk(d);
+      if (d && e.told?.how && live && ses.below.heard) ses.below.heard.textContent = (rowOf(e.told.session) ? calledHere(rowOf(e.told.session)) : 'A thread') + ' answered';
+      continue }
     if (e.seq <= ses.last) continue;
     ses.last = e.seq; marks ||= !!e.choice;
     if (/^(text|done|stopped)$/.test(e.kind)) partial('');
@@ -3321,8 +3363,8 @@ function add(events) {
     endWriting();
   }
   if (marks && !ses.of) { drawBelow(); lookBelow() }
-  drawUndone(); tidy();
-  if (stick) log.scrollTop = log.scrollHeight;
+  drawUndone(); tidy(stick);
+  if (stick) log.scrollTop = log.scrollHeight; else if (own) ses.reads();
 }
 function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text || !!ses.holds; if (began) showNow() }
 // What comes in is drawn once for each picture of the screen, however many pieces it has.
@@ -3354,7 +3396,7 @@ async function readBack(mine) {
       // Answers and results come after what they belong to.
       for (const e of r.events) if (e.kind === 'answer') answered(mine, e);
       const past = r.events.map(stepAt).filter(Boolean).flatMap(withCard);
-      for (const k of mine.marks.values()) k.card?.fill();
+      for (const k of mine.marks.values()) { k.card?.fill(); k.back?.fill() }
       if (mine.task) mine.task.after(...past); else log.prepend(...past);
       for (const d of log.querySelectorAll('.end')) d.tell();
       drawUndone(); tidy();
@@ -6948,18 +6990,20 @@ const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question an
 const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
-const knew = new Map; // the last need of each session: its step, which wait of its desktop, and the step of the last ready
+const knew = new Map; // of each session: the step of its last need, which wait of its desktop that was, and the step of its last ready
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows, all) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= !!all;
   // A start that cannot go on needs somebody too, but not where a person stopped it.
   const stuck = all ? comings().map(x => ({id: 'g/' + x.id, last: 0, need: x.problem && x.problem.kind !== 'stopped' ? {kind: 'stuck', seq: x.n} : undefined})) : [];
   for (const s of [...rows, ...stuck]) {
-    // A desktop can wait more than once in one step. An older server does not number that.
-    const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
-    // An answer from before a turn with nothing for the user can be ready only now, while that turn needed somebody itself.
-    const late = was && s.need?.kind === 'ready' && seq === s.shown && seq < was.seq && seq > was.ready;
-    if (s.need && (!was || late || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq: late ? was.seq : seq, wait: late ? was.wait : wait, ready: s.need.kind === 'ready' ? seq : was ? was.ready : old ? s.last : 0}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
+    // A desktop can wait more than once in one step. An older server does not number that. What is ready only
+    // counts against what was ready before: it can have waited behind a turn that needed somebody itself.
+    const {kind, seq, wait = 0} = s.need || {}, was = knew.get(s.id), first = old ? s.last : 0, {seq: at, wait: nth, ready} = was || {seq: first, wait: 0, ready: first};
+    if (kind && (!was || (kind === 'ready' ? seq > ready : seq > at && !(wait && wait === nth) || seq === at && wait > nth))) {
+      knew.set(s.id, kind !== 'ready' ? {seq, wait, ready} : seq > at ? {seq: seq - .5, wait: 0, ready: seq} : {seq: at, wait: nth, ready: seq}); // that step itself can still need somebody
+      if (!((ses?.id === s.id || view === s.id || kind === 'key' && keyPage()) && atHand())) fresh.push(kind === 'key' ? 'ask' : kind);
+    }
     // Of a session at work the last step can still turn out to need somebody.
     else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0, ready: s.last - (s.state === 'running')});
   }
@@ -7166,10 +7210,10 @@ let rulesSeen;
 // once its thread is private or gone.
 function forgets() {
   for (const id of load('kept', [])) if (rowOf(id)?.role === 'coordinator') {
-    const x = load('last/' + id, null), hide = x?.events.filter(e => e.text && (e.kind === 'asked' && wordless(e.asked) || e.kind === 'told' && wordless(e.told))) || [];
+    const x = load('last/' + id, null), hide = x?.events.filter(e => (e.text || e.told?.why) && (e.kind === 'asked' && wordless(e.asked) || e.kind === 'told' && wordless(e.told))) || [];
     const local = x?.events.filter(e => e.choice?.session && !e.choice.private && (!rowOf(e.choice.session) || secret(rowOf(e.choice.session)))) || [];
     for (const e of local) { if (e.answers) e.text = answerWithout(e.choice); e.choice = withoutWords(e.choice) }
-    for (const e of hide) delete e.text;
+    for (const e of hide) { delete e.text; delete e.told?.why }
     if (hide.length || local.length) keep('last/' + id, x);
   }
 }

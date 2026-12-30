@@ -105,10 +105,11 @@ type session struct {
 	ending        *Ended    // the turn that ended with the last step, if all of it is certain
 	halt          int64     // the last time that somebody stopped it
 
-	replies []*Reply            // that a person sent from the conversation of a coordinator
-	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
-	wrote   []Writer            // everybody who gave work here, each with the first message
-	tells   map[replyKey]string // of a coordinator: how each of those ended, as its conversation says
+	replies []*Reply                    // that a person sent from the conversation of a coordinator
+	onward  map[int64][]int64           // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
+	wrote   []Writer                    // everybody who gave work here, each with the first message
+	tells   map[replyKey]wire.ReplyMark // of a coordinator: how each of those ended, as its conversation says
+	stirs   stirs                       // since when something goes on here
 
 	presses // on messages that wait
 }
@@ -308,6 +309,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.parted(ev)
 	s.goesOn(ev)
 	s.choose(ev)
+	s.stir(ev)
 	state := s.sum.State
 	s.ending = nil
 	switch ev.Kind {
@@ -371,7 +373,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.cut = nil
 			}
 			if ev.Reply() {
-				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via})
+				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via, Shows: ev.Shows, From: s.going(ev.Seq)})
 			}
 		}
 		// It goes on with what was cut off. After an update only a parked turn goes on, and else
@@ -578,9 +580,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Told:
 		if m := ev.Told; m != nil {
 			if s.tells == nil {
-				s.tells = map[replyKey]string{}
+				s.tells = map[replyKey]wire.ReplyMark{}
 			}
-			s.tells[replyKey{m.Session, m.Seq}] = m.How
+			s.tells[replyKey{m.Session, m.Seq}] = *m
+			if m.Shows && (m.How == wire.ReplyDone || m.How == wire.ReplyFailed) {
+				s.sum.Answered = ev.Seq
+			}
 		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
@@ -1557,8 +1562,49 @@ func (s *Store) EndOfAsk(m wire.AskMark) (how, by string) {
 type Reply struct {
 	Seq, At int64
 	Via     string // that coordinator
+	Shows   bool   // the page that sent it shows the answer
+	From    int64  // where what went on when it came began, or its own place
 	End     int64  // the step that ended its turn, or 0 as long as that goes on, or can by itself
 	How     string // and how, as in wire.ReplyMark
+}
+
+// stirs is what goes on in a session, as far as its steps say. In doubt it began earlier.
+type stirs struct {
+	from    int64 // the first step of it; 0 if nothing goes on
+	refused int   // messages that no turn began with, of which the end did not come yet
+}
+
+// stir comes with every step.
+func (s *session) stir(ev wire.Event) {
+	x := &s.stirs
+	switch ev.Kind {
+	case wire.Got, wire.Read, wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Turned:
+		if strings.HasPrefix(ev.ID, wire.Has) && ev.Kind == wire.Got {
+			return
+		}
+		if x.from == 0 {
+			x.from = ev.Seq
+		}
+		if ev.Kind == wire.Got && !ev.OK {
+			x.refused++
+		}
+	case wire.Stopped:
+		*x = stirs{}
+	case wire.Done: // the end of a refused message is not that of what went on beside it
+		if x.refused > 0 {
+			x.refused--
+		} else if s.turns < 2 { // else an older app has the next message already
+			*x = stirs{}
+		}
+	}
+}
+
+// going gives where what goes on now began, and else the step that is given.
+func (s *session) going(seq int64) int64 {
+	if s.stirs.from > 0 {
+		return s.stirs.from
+	}
+	return seq
 }
 
 // replyKey names one: the session that got it, and its place there.
@@ -1714,12 +1760,12 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 			if r.Via != id {
 				continue
 			}
-			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq}, replyKey{thread, r.Seq}
-			how, is := tells[key]
+			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq, Shows: r.Shows}, replyKey{thread, r.Seq}
+			was, is := tells[key]
 			if !is {
 				list = append(list, told{m, r.At})
 			}
-			if m.End, m.How = r.End, r.How; how == "" && r.How != "" {
+			if m.End, m.How = r.End, r.How; was.How == "" && r.How != "" {
 				list = append(list, told{m, r.At})
 			}
 			delete(tells, key)
@@ -1727,8 +1773,8 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 		x.mu.Unlock()
 	}
 	s.mu.RUnlock()
-	for key, how := range tells {
-		if how == "" {
+	for key, m := range tells {
+		if m.How == "" {
 			list = append(list, told{wire.ReplyMark{Session: key.session, Seq: key.seq, How: wire.ReplyStopped}, 0})
 		}
 	}
@@ -1741,14 +1787,26 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 	return out
 }
 
+// TellOf gives what the conversation of a coordinator says of a reply. Without a How it does not say
+// yet how that ended.
+func (s *Store) TellOf(id, thread string, seq int64) wire.ReplyMark {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.ReplyMark{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.tells[replyKey{thread, seq}]
+}
+
 // ReplyText is what a person wrote in the message of a mark, and whether it went to a
 // private session. Not there any more, it is empty.
-func (s *Store) ReplyText(m wire.ReplyMark) (text string, own bool) {
+func (s *Store) ReplyText(m wire.ReplyMark) (text, id string, own bool) {
 	evs, err := s.Events(m.Session, m.Seq-1, m.Seq+1, 1)
 	if err != nil || len(evs) != 1 || evs[0].Seq != m.Seq || !evs[0].Reply() {
-		return "", false
+		return "", "", false
 	}
-	return evs[0].Text, evs[0].Own
+	return evs[0].Text, evs[0].ID, evs[0].Own
 }
 
 // Conversation returns the agent's own name for the conversation, if the last

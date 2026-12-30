@@ -28,6 +28,7 @@ type calmPlay struct {
 	of    map[string]*playedKid
 	now   *bossTurn
 	cut   bool // the last turn was cut off, and can go on
+	more  bool // replies come while a thread works too; the older seeds do not have that
 	bad   bool // the last turn that shows did not end well
 	other twin
 	n     int
@@ -38,7 +39,7 @@ type playedKid struct {
 	id     string
 	works  bool
 	bad    bool // the next report has something that a person has to see
-	always bool // each report has: it is a lead, or a person replied in it
+	always bool // each report has: it is a lead
 }
 
 type bossTurn struct {
@@ -49,6 +50,7 @@ type bossTurn struct {
 
 func newCalmPlay(t *testing.T, seed uint64) *calmPlay {
 	p := &calmPlay{calm: newCalm(t), rnd: rand.New(rand.NewPCG(seed, 340)), from: map[string]bool{}, of: map[string]*playedKid{}}
+	p.more = seed >= 2000
 	p.kids = []*playedKid{{id: p.kid, works: true}}
 	for range 2 {
 		role := []string{"", "", "", wire.Lead}[p.rnd.IntN(4)]
@@ -84,6 +86,10 @@ func (p *calmPlay) learns(kid *playedKid) {
 // ended lets a thread come to its end.
 func (p *calmPlay) ended(k *playedKid, evs ...wire.Event) {
 	p.happen(k.id, evs...)
+	if len(p.s.store.Pending(k.id)) > 0 { // a reply waited for that
+		p.takes(k.id)
+		return
+	}
 	k.works = false
 	p.learns(k)
 }
@@ -98,7 +104,6 @@ func (p *calmPlay) kidStep(k *playedKid) (what string, did bool) {
 			if code, _ := p.reply(p.boss, k.id, "make it red"); code != http.StatusNoContent {
 				return "", false
 			}
-			k.always = true
 			p.takes(k.id)
 			k.works = true
 			return "reply", true
@@ -111,7 +116,16 @@ func (p *calmPlay) kidStep(k *playedKid) (what string, did bool) {
 		k.works = true
 		return "work", true
 	}
-	switch r := p.rnd.IntN(20); {
+	kinds := 20
+	if p.more {
+		kinds = 23
+	}
+	switch r := p.rnd.IntN(kinds); {
+	case r >= 20:
+		if code, _ := p.reply(p.boss, k.id, "and the door?"); code != http.StatusNoContent {
+			return "", false
+		}
+		return "reply while it works", true
 	case r < 9:
 		p.ended(k, well("I did it.")...)
 		return "a good report", true
@@ -240,10 +254,21 @@ func (p *calmPlay) without() string {
 	works := p.s.landsOut(x) || slices.ContainsFunc(p.s.store.List(), func(y wire.Session) bool { return y.Asker == p.boss && p.s.comes(y) })
 	list := []wire.Session{x}
 	p.s.withNeeds(list, map[string]bool{x.ID: works})
-	if n := list[0].Need; n != nil {
-		return fmt.Sprintf("%s %d", n.Kind, p.other.was[n.Seq-1])
+	n := list[0].Need
+	if n == nil {
+		return ""
 	}
-	return ""
+	// An answer to the user that came before the end of a hidden turn is new since the last one that shows.
+	at, answer := p.other.was[n.Seq-1], int64(0)
+	for _, ev := range evs {
+		switch m := ev.Told; {
+		case ev.Kind == wire.Told && (m.How == wire.ReplyDone || m.How == wire.ReplyFailed):
+			answer = ev.Seq
+		case ev.Kind == wire.Quiet && n.Kind == wire.NeedReady && n.Seq == x.Ended:
+			at = max(at, answer)
+		}
+	}
+	return fmt.Sprintf("%s %d", n.Kind, at)
 }
 
 // rests holds what the coordinator needs at rest to what it would need if its hidden turns had never been
@@ -413,7 +438,7 @@ func (p *calmPlay) steps0() []wire.Event { return p.calm.steps(p.boss) }
 // calmSeeds are only a few orders, because each writes a lot to the disk. In order, two or three each notice
 // if the answer before a hidden turn is not ready, if a stop is forgotten, if a report of a lead is fine, and
 // if checks that failed are. The last three hide the most.
-var calmSeeds = []uint64{3, 8, 1204, 1277, 7, 25, 13, 42, 70, 85, 111, 343}
+var calmSeeds = []uint64{3, 8, 1204, 1277, 7, 25, 13, 42, 70, 85, 111, 343, 2000, 2001, 2002, 2003}
 
 // Whatever comes in whatever order: a turn that a person has to see is never hidden. Who changes the rule
 // plays many more, with CALM_SEEDS as in 1000-2000.

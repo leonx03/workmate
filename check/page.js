@@ -211,17 +211,20 @@ const repliesBelow = async (page, must, shot, where) => {
   await box.fill(text);
   await shot(page, `reply-${where}`);
   await page.getByRole('button', {name: 'Send to this thread', exact: true}).click();
-  await line.waitFor(); await box.waitFor({state: 'detached'});
+  await line.first().waitFor(); await box.waitFor({state: 'detached'});
   must(await page.evaluate(() => ses.id) === boss, `a reply to a thread goes from the conversation of its coordinator, on the ${where}`);
   await until(page, 'the report about the reply, and what the coordinator said to it', async ([thread, boss, text]) => {
     const of = async id => (await call('GET', `/api/sessions/${id}/events`)).events, all = await of(thread), it = all.filter(e => e.kind === 'user' && e.text === text), rest = all.filter(e => e.seq > it[0]?.seq), up = await of(boss);
     return it.length === 1 && rest.some(e => e.kind === 'text' && e.text.includes(text)) && rest.some(e => e.kind === 'done') && up.some(e => e.told?.seq === it[0].seq && e.told.how === 'done') && up.some(e => e.kind === 'user' && e.from === thread && e.text.split(text).length > 2 && up.some(x => x.kind === 'done' && x.seq > e.seq));
   }, [thread, boss, text]);
   page.off('request', listen);
-  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
+  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].shows === 'answers' && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
   await page.reload();
-  await line.waitFor();
-  must(await line.count() === 1 && await line.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
+  const mine = line.filter({hasText: 'You wrote there'}), back = line.filter({hasText: 'The thread answered'});
+  await back.waitFor();
+  must(await mine.count() === 1 && await mine.getByRole('button', {name: 'Open the thread The hall'}).count() === 1, 'and one line of it stays, also when the page loads again');
+  const said = await page.evaluate(async ([thread, text]) => { const {events} = await call('GET', `/api/sessions/${thread}/events`), at = events.findIndex(e => e.kind === 'user' && e.text === text), end = events.findIndex((e, i) => i > at && e.kind === 'done'); return events.slice(at, end).findLast(e => e.kind === 'text').text }, [thread, text]);
+  must(await back.count() === 1 && await back.evaluate((d, said) => { const want = document.createElement('div'); want.append(prose(said)); return d.querySelector(':scope > .a').textContent === want.textContent }, said), `the answer of the thread stands in the conversation of its coordinator, in its own words, on the ${where}`);
 };
 // nothingBelow lets a coordinator say that a turn has nothing for the user. A person began that turn, so it shows.
 const nothingBelow = async (page, must) => {

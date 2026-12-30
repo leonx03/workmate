@@ -170,14 +170,14 @@ func calmTool(ev wire.Event) string {
 }
 
 // reportFine says whether all that a report tells went well, and nothing is left out of it. Ev is the
-// report as it is written now. A report on work with a reply in it never is, and neither is one of a lead:
-// what happened in the sessions under that one is not in its own steps.
+// report as it is written now. With a reply in it, the user has to see the answer to that anyway. A report
+// of a lead never is: what happened in the sessions under that one is not in its own steps.
 func (s *Server) reportFine(me wire.Session, r ending, ev wire.Event) bool {
 	if !saysFine(me, r, ev) {
 		return false
 	}
 	x, err := s.store.Session(r.work.ID)
-	if err != nil || x.Ended != r.work.Ended || !threadFine(me, x) || len(s.store.Replies(x.ID)) > 0 {
+	if err != nil || x.Ended != r.work.Ended || !threadFine(me, x) {
 		return false
 	}
 	if end, is := s.store.EndedWell(x.ID, wire.Event{Seq: x.Ended}); !is || end.Seq != r.about {
@@ -199,7 +199,14 @@ const maxFineSteps = 2000
 
 // saysFine looks at the report itself.
 func saysFine(me wire.Session, r ending, ev wire.Event) bool {
-	return me.Role == wire.Coordinator && r.work.Role == "" && r.work.Ended != 0 && r.wait == 0 && r.about != 0 && !r.gone && r.why == "" && r.turns == nil && len(r.left)+len(ev.Under)+len(ev.Faults) == 0
+	return me.Role == wire.Coordinator && r.work.Role == "" && r.work.Ended != 0 && r.wait == 0 && r.about != 0 && !r.gone && r.why == "" && repliesFine(r) && len(r.left)+len(ev.Under)+len(ev.Faults) == 0
+}
+
+// repliesFine looks at the turns of a report on work in which the user replied.
+func repliesFine(r ending) bool {
+	return r.turns == nil || len(r.turns) > 0 && !slices.ContainsFunc(r.turns, func(t turnSaid) bool {
+		return t.reply && !r.seen || t.again || t.own || t.undone || t.hid || t.wrong != "" || t.with != nil
+	})
 }
 
 // threadFine looks at how the work stands that it is about.
@@ -223,7 +230,8 @@ func prsFine(list []wire.PR) bool {
 }
 
 // stepsFine looks at all steps of work that a report tells of. Each question in it got a yes, and each
-// tool of Workmate did what it was asked: that one also fails if a person or a rule refuses it.
+// tool of Workmate did what it was asked: that one also fails if a person or a rule refuses it. A command
+// that failed is ordinary work, but not one that a rule refused.
 func stepsFine(me wire.Session, evs []wire.Event) bool {
 	asked, ours := map[string]bool{}, map[string]bool{}
 	for _, ev := range evs {
@@ -240,7 +248,7 @@ func stepsFine(me wire.Session, evs []wire.Event) bool {
 				ours[ev.ID] = true
 			}
 		case wire.Result:
-			if ours[ev.ID] && !ev.OK {
+			if !ev.OK && (ours[ev.ID] || ruledOut(ev)) {
 				return false
 			}
 		}
@@ -248,11 +256,16 @@ func stepsFine(me wire.Session, evs []wire.Event) bool {
 	return len(asked) == 0
 }
 
+// ruledOut says whether a rule refused this command. Codex says that with one word.
+func ruledOut(ev wire.Event) bool {
+	return ev.Text == "declined" || strings.Contains(ev.Text, wire.NotAllowed) || strings.Contains(ev.Text, wire.NotReadable)
+}
+
 // stepFine looks at one of them.
 func stepFine(me wire.Session, ev wire.Event) bool {
 	switch ev.Kind {
 	case wire.User:
-		return ev.From == me.ID && ev.Cut == "" && ev.Via == "" && ev.Answers == nil && (me.Own || !ev.Own)
+		return (ev.From == me.ID && ev.Via == "" || ev.Reply() && ev.Via == me.ID) && ev.Cut == "" && ev.Answers == nil && (me.Own || !ev.Own)
 	case wire.Got:
 		return ev.OK || strings.HasPrefix(ev.ID, wire.Has) || !strings.HasPrefix(ev.ID, wire.User+":")
 	case wire.Text:
