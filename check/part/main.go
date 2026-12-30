@@ -3,10 +3,9 @@
 //	go run ./check/part 1 3
 //
 // runs the first of three, with the tags of the app that people get. Which test is in which part follows from its name
-// alone, so a new test is in one of them by itself. What ran is compared with
+// and from windows.txt, and a new test is in one of them by itself. What ran is compared with
 // what is in the part: a test that is left out is a failure, and so is a part
-// without tests. On Windows a part runs the tests of internal/app as two programs; see
-// divide. It says which tests skipped themselves and why, and a test that
+// without tests. It says which tests skipped themselves and why, and a test that
 // did so only for want of WORKMATE_TEST_LISTEN is a failure too.
 package main
 
@@ -14,6 +13,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,90 +64,36 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	mine := pick(all, part, of)
+	slow, err := slowOn(runtime.GOOS)
+	if err != nil {
+		return err
+	}
+	mine := pick(all, slow, part, of)
 	if len(mine) == 0 {
 		return errors.New("there are no tests in this part")
 	}
-	// As go test ./... finds them, so also those without a test in this part: they have to compile.
-	list = exec.Command("go", "list", with, "./...")
-	list.Stderr = os.Stderr
-	if out, err = list.Output(); err != nil {
-		return fmt.Errorf("listing the packages: %w", err)
+	names := []string{}
+	for _, t := range mine {
+		names = append(names, regexp.QuoteMeta(t.name))
 	}
-	queues := divide(mine, strings.Fields(string(out)), runtime.GOOS)
-	pipes, ends := []io.Reader{}, make(chan error, len(queues))
-	for _, queue := range queues {
-		r, w := io.Pipe()
-		pipes = append(pipes, r)
-		go func() {
-			errs := []error{}
-			for _, g := range queue { // also after one that failed, so that one run tells all of it
-				// Without -count=1, Go looks up every file that a test touched, to see if it may keep
-				// the result. Those are millions, and on Windows that takes longer than the tests.
-				c := exec.Command("go", slices.Concat([]string{"test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-p", strconv.Itoa(max(1, runtime.GOMAXPROCS(0)-len(queues)+1)), "-run", g.names()}, g.pkgs)...)
-				c.Stdout, c.Stderr = w, os.Stderr
-				errs = append(errs, c.Run())
-			}
-			ends <- errors.Join(errs...)
-			w.Close()
-		}()
-	}
-	ran, err := follow(os.Stdout, pipes...)
-	for range queues {
-		err = errors.Join(err, <-ends)
-	}
+	slices.Sort(names)
+	// Without -count=1, Go looks up every file that a test touched, to see if it may keep
+	// the result. Those are millions, and on Windows that takes longer than the tests.
+	c := exec.Command("go", "test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
+	c.Stderr = os.Stderr
+	pipe, err := c.StdoutPipe()
 	if err != nil {
+		return err
+	}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	ran, readErr := follow(pipe, os.Stdout)
+	if err := errors.Join(readErr, c.Wait()); err != nil {
 		return fmt.Errorf("the tests: %w", err)
 	}
 	fmt.Printf("part %d of %d ran %d of the %d tests\n", part, of, len(ran), len(all))
 	return same(mine, ran)
-}
-
-// long is the package whose tests take most of the time on Windows. They wait and start
-// programs, one after another.
-const long = "github.com/leonx03/workmate/internal/app"
-
-// group is what one go test runs: these tests of these packages.
-type group struct {
-	pkgs  []string
-	tests []test
-}
-
-// names is the -run of a group.
-func (g group) names() string {
-	names := []string{}
-	for _, t := range g.tests {
-		names = append(names, regexp.QuoteMeta(t.name))
-	}
-	slices.Sort(names)
-	return "^(" + strings.Join(slices.Compact(names), "|") + ")$"
-}
-
-// divide gives the groups of one part: the queues run beside each other, and what is in a queue one
-// after another. On Windows the long package is in both. Its second program only begins when the
-// other packages are done, so no more runs at once than without it: these tests write a lot and wait
-// for each write, and on a disk that is too busy they are not in time. Until then the first one is
-// under way alone, so that has two of each three tests. A test that falls out here did not run, and
-// same says so.
-func divide(mine []test, pkgs []string, system string) [][]group {
-	if system != "windows" {
-		return [][]group{{{pkgs, mine}}}
-	}
-	is := func(t test) bool { return t.pkg == long }
-	app := slices.DeleteFunc(slices.Clone(mine), func(t test) bool { return !is(t) })
-	if len(app) == 0 {
-		return [][]group{{{pkgs, mine}}}
-	}
-	late := pick(app, 3, 3)
-	first := slices.DeleteFunc(slices.Clone(app), func(t test) bool { return slices.Contains(late, t) })
-	others := []group{{
-		slices.DeleteFunc(slices.Clone(pkgs), func(p string) bool { return p == long }),
-		slices.DeleteFunc(slices.Clone(mine), is),
-	}}
-	if len(late) > 0 {
-		others = append(others, group{[]string{long}, late})
-	}
-	return [][]group{{{[]string{long}, first}}, others}
 }
 
 // limit is how long the tests of one package may take in one part. Windows starts
@@ -182,65 +128,80 @@ func listed(out string) (all []test, err error) {
 	return all, nil
 }
 
-// pick gives the tests of one part. All names are dealt out in turn, like cards.
-// Tests with the same name in several packages are in the same part, because one
-// -run counts for all packages.
-func pick(all []test, part, of int) (mine []test) {
+//go:embed windows.txt
+var onWindows string
+
+// slowOn gives the seconds of the tests that take long on a system, by name. Only Windows has a list:
+// there the tests of internal/app, one after another, decide how long a part takes.
+func slowOn(system string) (map[string]int, error) {
+	slow := map[string]int{}
+	if system != "windows" {
+		return slow, nil
+	}
+	for line := range strings.Lines(onWindows) {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		took, name, _ := strings.Cut(line, " ")
+		n, err := strconv.Atoi(took)
+		if err != nil || n < 1 || name == "" || slow[name] > 0 {
+			return nil, fmt.Errorf("windows.txt: unreadable, or there twice: %s", line)
+		}
+		slow[name] = n
+	}
+	return slow, nil
+}
+
+// pick gives the tests of one part. The slow ones go first, the slowest in front, each to the part
+// that has the least to do until then. All other names are dealt out in turn, like cards. A name in
+// slow that is no test any more counts for nothing. Tests with the same name in several packages are
+// in the same part, because one -run counts for all packages.
+func pick(all []test, slow map[string]int, part, of int) (mine []test) {
 	names := []string{}
 	for _, t := range all {
 		names = append(names, t.name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(slow[b], slow[a]) })
+	in, load, turn := map[string]int{}, make([]int, of), 0
+	for _, name := range names {
+		to := turn % of
+		if slow[name] > 0 {
+			to = slices.Index(load, slices.Min(load))
+			load[to] += slow[name]
+		} else {
+			turn++
+		}
+		in[name] = to
+	}
 	for _, t := range all {
-		if i, _ := slices.BinarySearch(names, t.name); i%of == part-1 {
+		if in[t.name] == part-1 {
 			mine = append(mine, t)
 		}
 	}
 	return mine
 }
 
-// follow reads go test -json, of one or more beside each other, and shows what go test shows without it: a line
+// follow reads go test -json, and shows what go test shows without it: a line
 // for each package, and all of a test that failed. After that it names all that
 // ran, the slowest first; GitHub folds that, and what was skipped stands below
 // it. It gives the tests that ran.
-func follow(w io.Writer, from ...io.Reader) (ran []test, err error) {
-	type line struct {
-		of   int
-		text []byte
-		err  error
-	}
-	lines := make(chan line)
-	for i, r := range from {
-		go func() {
-			in := bufio.NewReader(r)
-			for {
-				text, err := in.ReadBytes('\n')
-				lines <- line{i, text, err}
-				if err != nil {
-					return
-				}
-			}
-		}()
-	}
-	// A package can be in two of them, and the end of one says nothing about the other.
-	type talk struct {
-		of int
-		test
-	}
-	said, took, how := map[talk]*bytes.Buffer{}, map[test]float64{}, map[test]string{}
-	skipped, held, unread := []string{}, []error{}, []error{}
-	for left := len(from); left > 0; {
-		l := <-lines
+func follow(r io.Reader, w io.Writer) (ran []test, err error) {
+	said, took, how := map[test]*bytes.Buffer{}, map[test]float64{}, map[test]string{}
+	skipped, held := []string{}, []error{}
+	in := bufio.NewReader(r)
+	for {
+		line, err := in.ReadBytes('\n')
 		var ev struct {
 			Action, Package, Test, Output string
 			Elapsed                       float64
 		}
-		if len(l.text) > 0 && json.Unmarshal(l.text, &ev) != nil {
-			w.Write(l.text)
+		if len(line) > 0 && json.Unmarshal(line, &ev) != nil {
+			w.Write(line)
 		}
 		name, _, sub := strings.Cut(ev.Test, "/")
-		t := talk{l.of, test{ev.Package, name}}
+		t := test{ev.Package, name}
 		switch ev.Action {
 		case "build-output":
 			fmt.Fprint(w, ev.Output)
@@ -267,11 +228,11 @@ func follow(w io.Writer, from ...io.Reader) (ran []test, err error) {
 				}
 			}
 			if name != "" && !sub {
-				ran, took[t.test], how[t.test] = append(ran, t.test), ev.Elapsed, ev.Action
+				ran, took[t], how[t] = append(ran, t), ev.Elapsed, ev.Action
 			}
 			if ev.Action == "fail" && !sub {
 				for x, text := range said { // of a package: also what had no end
-					if x == t || name == "" && x.of == t.of && x.pkg == t.pkg {
+					if x == t || name == "" && x.pkg == t.pkg {
 						w.Write(text.Bytes())
 						delete(said, x)
 					}
@@ -280,11 +241,11 @@ func follow(w io.Writer, from ...io.Reader) (ran []test, err error) {
 				delete(said, t)
 			}
 		}
-		if l.err != nil {
-			left--
+		if err == io.EOF {
+			break
 		}
-		if l.err != nil && l.err != io.EOF {
-			unread = append(unread, l.err)
+		if err != nil {
+			return ran, err
 		}
 	}
 	slow := slices.Clone(ran)
@@ -298,7 +259,7 @@ func follow(w io.Writer, from ...io.Reader) (ran []test, err error) {
 	for _, s := range skipped {
 		fmt.Fprintln(w, "  "+s)
 	}
-	return ran, errors.Join(append(held, unread...)...)
+	return ran, errors.Join(held...)
 }
 
 // setting lets the tests run that listen on all addresses, see internal/madeup.

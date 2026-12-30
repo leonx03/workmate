@@ -1,12 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -36,7 +33,7 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 	for of := 1; of <= 5; of++ {
 		count, most := map[test]int{}, 0
 		for part := 1; part <= of; part++ {
-			mine := pick(all, part, of)
+			mine := pick(all, nil, part, of)
 			most = max(most, len(mine))
 			for _, x := range mine {
 				count[x]++
@@ -51,49 +48,45 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 			t.Errorf("of %d: one part has %d of the %d tests", of, most, len(all))
 		}
 	}
-	if got := pick(all[:1], 2, 2); len(got) != 0 {
+	if got := pick(all[:1], nil, 2, 2); len(got) != 0 {
 		t.Error(got)
 	}
 }
 
-// On Windows a part runs as more than one program. Together those are the part, whatever is in it.
-func TestEveryTestIsInOneGroup(t *testing.T) {
-	pkgs := []string{"made/up/a", long, "made/up/none"}
-	some := []test{{"made/up/a", "TestOne"}, {"made/up/a", "TestTwo"}, {long, "TestTwo"}, {long, "TestTwo"}}
-	many := slices.Clone(some)
-	for i := range 41 {
-		many = append(many, test{long, fmt.Sprint("TestMore", i)})
+// What takes long is dealt out by its time, and that loses nothing either: not a test with the same
+// name in two packages, one that is not in the list, or a name in the list that is no test any more.
+func TestSlowTestsAreSpread(t *testing.T) {
+	all := []test{{"app", "TestA"}, {"app", "TestB"}, {"other", "TestB"}, {"app", "TestC"}, {"app", "TestD"}}
+	for i := range 40 {
+		all = append(all, test{"app", fmt.Sprint("TestMore", i)})
 	}
-	for _, x := range []struct {
-		mine   []test
-		system string
-		groups []int // in each queue
-	}{{many, "linux", []int{1}}, {many, "windows", []int{1, 2}}, {some, "windows", []int{1, 1}}, {some[:2], "windows", []int{1}}, {some[2:], "windows", []int{1, 1}}} {
-		queues := divide(x.mine, pkgs, x.system)
-		// What go test would run: in each package of a group, what its -run fits.
-		ran, compiled, groups := []test{}, map[string]bool{}, []int{}
-		for _, queue := range queues {
-			groups = append(groups, len(queue))
-			for _, g := range queue {
-				names := regexp.MustCompile(g.names())
-				for _, p := range g.pkgs {
-					compiled[p] = true
-					for _, y := range x.mine {
-						if y.pkg == p && names.MatchString(y.name) {
-							ran = append(ran, y)
-						}
+	slow := map[string]int{"TestA": 90, "TestB": 50, "TestC": 45, "TestD": 9, "TestGone": 500}
+	for of := 1; of <= 6; of++ {
+		ran, most, least := []test{}, 0, len(all)
+		for part := 1; part <= of; part++ {
+			mine := pick(all, slow, part, of)
+			ran, most, least = append(ran, mine...), max(most, len(mine)), min(least, len(mine))
+			if of == 2 {
+				took := 0
+				for _, x := range mine {
+					if x.pkg == "app" {
+						took += slow[x.name]
 					}
+				}
+				if took < 95 || took > 99 {
+					t.Errorf("part %d has %d of the 194 seconds", part, took)
 				}
 			}
 		}
-		if err := same(x.mine, ran); err != nil || len(compiled) != len(pkgs) || !slices.Equal(groups, x.groups) {
-			t.Errorf("%s, %d tests: %v, in %v, and %v groups", x.system, len(x.mine), err, compiled, groups)
+		if err := same(all, ran); err != nil || most-least > 5 {
+			t.Errorf("of %d: %v, and between %d and %d tests", of, err, least, most)
 		}
 	}
-	// The second one of the long package waits for all others, and has a third of it.
-	queues := divide(many, pkgs, "windows")
-	if first, last := queues[0][0], queues[1][1]; !slices.Equal(queues[1][0].pkgs, []string{"made/up/a", "made/up/none"}) || !slices.Equal(last.pkgs, []string{long}) || len(first.tests) != 28 || len(last.tests) != 15 {
-		t.Errorf("%d and %d tests, after %v", len(first.tests), len(last.tests), queues[1][0].pkgs)
+	if slow, err := slowOn("windows"); err != nil || len(slow) < 20 {
+		t.Error(len(slow), err)
+	}
+	if slow, err := slowOn("linux"); err != nil || len(slow) != 0 {
+		t.Error(slow, err)
 	}
 }
 
@@ -147,7 +140,7 @@ func TestWhatRanIsWhatIsInThePart(t *testing.T) {
 
 func TestAFailureShowsAllOfIt(t *testing.T) {
 	var out strings.Builder
-	ran, err := follow(&out, strings.NewReader(`{"Action":"output","Package":"p","Test":"TestGood","Output":"nobody reads this\n"}
+	ran, err := follow(strings.NewReader(`{"Action":"output","Package":"p","Test":"TestGood","Output":"nobody reads this\n"}
 {"Action":"pass","Package":"p","Test":"TestGood","Elapsed":1}
 {"Action":"output","Package":"p","Test":"TestBad/deeper","Output":"what went wrong\n"}
 {"Action":"fail","Package":"p","Test":"TestBad/deeper"}
@@ -157,7 +150,7 @@ func TestAFailureShowsAllOfIt(t *testing.T) {
 {"Action":"fail","Package":"p"}
 {"Action":"build-output","ImportPath":"q","Output":"does not compile\n"}
 not JSON
-`))
+`), &out)
 	if err != nil || fmt.Sprint(ran) != "[p TestGood p TestBad]" {
 		t.Errorf("%v %v", ran, err)
 	}
@@ -171,28 +164,6 @@ not JSON
 	}
 }
 
-// Two programs run tests of the same package. When one of them fails, the other still goes on.
-func TestTwoOfOnePackage(t *testing.T) {
-	var out strings.Builder
-	first, more := io.Pipe()
-	second, late := io.Pipe()
-	go func() {
-		fmt.Fprintln(late, `{"Action":"output","Package":"p","Test":"TestSlow","Output":"half of it\n"}`)
-		fmt.Fprintln(more, `{"Action":"output","Package":"p","Test":"TestHangs","Output":"panic: test timed out\n"}`)
-		fmt.Fprintln(more, `{"Action":"fail","Package":"p"}`)
-		more.Close()
-		fmt.Fprintln(late, `{"Action":"pass","Package":"p","Test":"TestSlow","Elapsed":3}`)
-		late.CloseWithError(errors.New("cut off"))
-	}()
-	ran, err := follow(&out, first, second)
-	if err == nil || err.Error() != "cut off" || fmt.Sprint(ran) != "[p TestSlow]" {
-		t.Errorf("%v %v", ran, err)
-	}
-	if s := out.String(); !strings.Contains(s, "panic: test timed out\n") || strings.Contains(s, "half of it") {
-		t.Error(s)
-	}
-}
-
 func TestWhatWasSkippedAndWhy(t *testing.T) {
 	const other = `{"Action":"output","Package":"p","Test":"TestUnix","Output":"=== RUN   TestUnix\n"}
 {"Action":"output","Package":"p","Test":"TestUnix","Output":"    a_test.go:1: not on this system\n"}
@@ -200,15 +171,15 @@ func TestWhatWasSkippedAndWhy(t *testing.T) {
 {"Action":"skip","Package":"p","Test":"TestUnix"}
 `
 	var out strings.Builder
-	ran, err := follow(&out, strings.NewReader(other))
+	ran, err := follow(strings.NewReader(other), &out)
 	if err != nil || len(ran) != 1 || !strings.Contains(out.String(), "skipped: 1, of which for want of WORKMATE_TEST_LISTEN: 0\n  p TestUnix: a_test.go:1: not on this system\n") {
 		t.Errorf("%v %v\n%s", ran, err, &out)
 	}
 	for _, name := range []string{"TestNet", "TestNet/deeper"} {
-		_, err := follow(&out, strings.NewReader(other+`{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:1: to run it: WORKMATE_TEST_LISTEN=1\n"}
+		_, err := follow(strings.NewReader(other+`{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:1: to run it: WORKMATE_TEST_LISTEN=1\n"}
 {"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:9: cleaned up\n"}
 {"Action":"skip","Package":"p","Test":"`+name+`"}
-`))
+`), &out)
 		if err == nil || err.Error() != "p "+name+" was skipped, because WORKMATE_TEST_LISTEN is not 1" {
 			t.Errorf("%s: %v", name, err)
 		}
