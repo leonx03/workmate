@@ -1,0 +1,615 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// press is what a device asks about messages that wait, by their names.
+func (p *pier) press(peer, id, do string, names ...string) (int, string) {
+	p.t.Helper()
+	return p.do(peer, "POST", "/api/sessions/"+id+"/"+do, map[string]any{"ids": names})
+}
+
+// second links one more device of a person.
+func (p *pier) second() string {
+	p.t.Helper()
+	p.do("stranger", "GET", "/api/me", nil)
+	for _, d := range p.s.Devices() {
+		if d.Waiting {
+			if err := p.s.Approve(d.ID); err != nil {
+				p.t.Fatal(err)
+			}
+		}
+	}
+	return "stranger"
+}
+
+// waiting writes messages that the app has and that can join the turn, and gives their names.
+func (p *pier) waitingAtTheApp(id string, texts ...string) (names []string) {
+	p.t.Helper()
+	for _, text := range texts {
+		p.write(id, text)
+		all := p.messages(id)
+		name := all[len(all)-1].ID
+		p.happen(id, wire.Event{Kind: wire.Got, ID: wire.Has + wire.User + ":" + name, Cuts: true})
+		names = append(names, name)
+	}
+	drain(p.l)
+	return names
+}
+
+// holds is a message that the server did not pass on yet.
+func (p *pier) holds(id, text string) (name string) {
+	p.t.Helper()
+	evs, err := p.s.store.Say(id, wire.Event{Kind: wire.User, ID: store.NewID(), Text: text, By: "phone", Account: "c", Model: "m"})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return evs[0].ID
+}
+
+func (p *pier) unread(id string) []wire.Unread {
+	list := p.s.allWithNeeds()
+	return list[slices.IndexFunc(list, func(x wire.Session) bool { return x.ID == id })].Unread
+}
+
+// orders gives what the app was asked about messages since the last time, and all else that it got.
+func (p *pier) orders() (list, others []wire.Command) {
+	for _, c := range drain(p.l) {
+		if c.Type == wire.TakeBack || c.Type == wire.SendNow {
+			list = append(list, c)
+		} else {
+			others = append(others, c)
+		}
+	}
+	return list, others
+}
+
+func (p *pier) kinds(id string) (list []string) {
+	p.s.store.Walk(id, func(ev wire.Event) { list = append(list, ev.Kind) })
+	return list
+}
+
+// Two devices press at the same moment. One of them wins, the other one hears that it did not, and
+// the app gets one order.
+func TestTwoDevicesPressAtTheSameMoment(t *testing.T) {
+	p := newPier(t)
+	p.lets(true)
+	id, other := p.begin("", "", "/w", "c"), p.second()
+	won := map[string]int{}
+	for i := range 12 {
+		name := p.waitingAtTheApp(id, fmt.Sprint("text ", i))[0]
+		does := [][2]string{{"phone", "back"}, {other, "now"}}
+		if i%3 == 2 {
+			does[1][1] = "back"
+		}
+		codes, wg := make([]int, 2), sync.WaitGroup{}
+		for j, x := range does {
+			wg.Go(func() { codes[j], _ = p.press(x[0], id, x[1], name) })
+		}
+		wg.Wait()
+		orders, _ := p.orders()
+		if len(orders) != 1 || !slices.Equal(orders[0].Only, []string{wire.User + ":" + name}) {
+			t.Fatalf("the app gets %+v", orders)
+		}
+		if slices.Sort(codes); !slices.Equal(codes, []int{http.StatusAccepted, http.StatusConflict}) {
+			t.Errorf("round %d: %v", i, codes)
+		}
+		won[orders[0].Type]++
+		p.happen(id, wire.Event{Kind: wire.Got, ID: orders[0].Type + ":" + orders[0].ID, OK: true})
+		if orders[0].Type == wire.SendNow {
+			p.happen(id, wire.Event{Kind: wire.Read, ID: wire.User + ":" + name})
+		}
+		if left := p.unread(id); len(left) != 0 {
+			t.Errorf("round %d: %+v still waits", i, left)
+		}
+		for _, do := range []string{"back", "now"} { // and now it is too late
+			if code, why := p.press(other, id, do, name); code != http.StatusConflict || why == "" {
+				t.Errorf("a late %s: %d %s", do, code, why)
+			}
+		}
+	}
+	if orders, others := p.orders(); len(orders)+len(others) != 0 {
+		t.Errorf("a late press sends %+v %+v", orders, others)
+	}
+	t.Logf("who won: %v", won)
+}
+
+// The same Send now twice is one, and says so to who pressed.
+func TestADoublePressIsOne(t *testing.T) {
+	p := newPier(t)
+	p.lets(true)
+	id := p.begin("", "", "/w", "c")
+	names := p.waitingAtTheApp(id, "one", "two")
+	for range 3 {
+		if code, why := p.press("phone", id, "now", names...); code != http.StatusAccepted {
+			t.Errorf("%d %s", code, why)
+		}
+	}
+	orders, _ := p.orders()
+	if len(orders) != 1 || len(orders[0].Only) != 2 {
+		t.Errorf("%+v", orders)
+	}
+	if n := len(slices.DeleteFunc(p.kinds(id), func(k string) bool { return k != wire.SendNow })); n != 1 {
+		t.Errorf("%d times in the log", n)
+	}
+	for _, ids := range []any{nil, []string{}, slices.Repeat([]string{"x"}, mostNamed+1)} {
+		if code, _ := p.do("phone", "POST", "/api/sessions/"+id+"/now", map[string]any{"ids": ids}); code != http.StatusBadRequest {
+			t.Errorf("without a good list: %d", code)
+		}
+	}
+}
+
+// What never left the server is back at once and the app hears nothing of it, now and later. Nobody
+// gets its words any more.
+func TestTakenBackBeforeItLeft(t *testing.T) {
+	p := newPier(t)
+	p.lets(true)
+	id := p.begin("", "", "/w", "c")
+	drain(p.l)
+	name := p.holds(id, "SECRET")
+	p.holds(id, "the other one")
+	if code, why := p.press("phone", id, "now", name); code != http.StatusConflict {
+		t.Errorf("Send now of what did not leave: %d %s", code, why)
+	}
+	if code, why := p.press("phone", id, "back", name); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	p.s.deliverAgain(id)
+	p.s.passOrders(id)
+	if orders, others := p.orders(); len(orders) != 0 || len(others) != 1 || others[0].Text != "the other one" || strings.Contains(others[0].History, "SECRET") {
+		t.Errorf("the app gets %+v %+v", orders, others)
+	}
+	_, raw := p.do("phone", "GET", "/api/sessions/"+id+"/events", nil)
+	if strings.Contains(raw, "SECRET") || !strings.Contains(raw, `"kind":"back","id":"`+name+`"`) {
+		t.Error(raw)
+	}
+}
+
+// A person may press both, on a phone or in the window of a computer that no session uses. An agent,
+// a session and an app may not, and an older app is not asked.
+func TestWhoMayPress(t *testing.T) {
+	p := newPier(t)
+	p.lets(true)
+	id := p.begin("", "", "/w", "c")
+	names := p.waitingAtTheApp(id, "one", "two", "three", "four")
+	last := p.session(id).Last
+	name := wire.User + ":" + names[0]
+
+	for _, do := range []string{"back", "now"} {
+		// A browser on a computer that runs agents.
+		r := httptest.NewRequest("POST", "/", strings.NewReader(`{"ids":["`+names[0]+`"]}`))
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		p.s.pressWaiting(w, r, caller{id: "x", name: "browser"}, do == "now")
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s in a browser there: %d", do, w.Code)
+		}
+		// The line of the app has no such thing, nor have the tools of a coordinator.
+		if code, _ := p.do("pc", "POST", "/api/app/"+do, map[string]any{"session": id, "ids": names}); code < 400 {
+			t.Errorf("%s from an app: %d", do, code)
+		}
+		if code, _ := p.do("pc", "POST", "/api/app/lead", map[string]any{"session": id, "do": do, "to": id, "ids": names}); code == http.StatusNoContent || p.session(id).Last != last {
+			t.Errorf("%s from a session: %d", do, code)
+		}
+	}
+	// What an app says of it by itself counts for nothing.
+	p.happen(id, wire.Event{Kind: wire.SendNow, Order: "x", Names: []string{name}, By: "phone"}, wire.Event{Kind: wire.Past, ID: name})
+	if p.session(id).Last != last {
+		t.Error("an app wrote a Send now")
+	}
+	p.happen(id, wire.Event{Kind: wire.TakeBack, ID: name, OK: true, By: "phone"}, wire.Event{Kind: wire.TakeBack, ID: name, Order: "x"}, wire.Event{Kind: wire.Got, ID: "back:x", OK: true}, wire.Event{Kind: wire.Got, ID: "now:x", OK: true})
+	if list := p.unread(id); len(list) != 4 || !list[0].Back || !list[0].Now {
+		t.Errorf("an app took it back: %+v", list)
+	}
+
+	p.s.setDesk(p.pc, id, wire.Desktop{Program: "x", State: wire.DeskLive})
+	if code, _ := p.press("pc", id, "now", names[0]); !p.s.desks.usedOn(p.pc) || code != http.StatusForbidden {
+		t.Errorf("in the window while a session uses the desktop: %d", code)
+	}
+	p.s.setDesk(p.pc, id, wire.Desktop{})
+	drain(p.l)
+	for i, x := range [][2]string{{"phone", "now"}, {"phone", "back"}, {"pc", "now"}, {"pc", "back"}} {
+		if code, why := p.press(x[0], id, x[1], names[i]); code != http.StatusAccepted {
+			t.Errorf("%s from %s: %d %s", x[1], x[0], code, why)
+		}
+	}
+	if orders, _ := p.orders(); len(orders) != 4 {
+		t.Errorf("%+v", orders)
+	}
+}
+
+// Without the word of the app that it lets messages join, both are refused with a reason, and it is
+// asked nothing.
+func TestAnOlderAppIsNotAsked(t *testing.T) {
+	p := newPier(t)
+	id := p.begin("", "", "/w", "c")
+	p.write(id, "one")
+	name, last := p.messages(id)[1].ID, p.session(id).Last
+	drain(p.l)
+	for _, do := range []string{"back", "now"} {
+		if code, why := p.press("phone", id, do, name); code != http.StatusConflict || !strings.Contains(why, "older") {
+			t.Errorf("%s: %d %s", do, code, why)
+		}
+	}
+	p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+	if orders, others := p.orders(); len(orders) != 0 || len(others) != 1 || others[0].Type != "stop" {
+		t.Errorf("it gets %+v %+v", orders, others)
+	}
+	// Its Stop is of the turn: the message after it still has a turn of its own, as before.
+	p.happen(id, wire.Event{Kind: wire.Done})
+	if x := p.session(id); x.State != wire.Running || len(p.s.store.Pending(id)) != 1 || slices.Contains(p.kinds(id)[last:], wire.TakeBack) {
+		t.Errorf("%s, and %q", x.State, p.kinds(id))
+	}
+}
+
+// Send now is about what waits, and about nothing else: a question stays open without an answer, and
+// the turn is not stopped.
+func TestSendNowAnswersNothingAndStopsNothing(t *testing.T) {
+	p := newPier(t)
+	p.lets(true)
+	id := p.begin("", "", "/w", "c")
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Text: "y"})
+	name := p.waitingAtTheApp(id, "one")[0]
+	if code, why := p.press("phone", id, "now", name); code != http.StatusAccepted {
+		t.Fatal(code, why)
+	}
+	orders, others := p.orders()
+	if len(orders) != 1 || len(others) != 0 {
+		t.Errorf("the app gets %+v %+v", orders, others)
+	}
+	p.happen(id, wire.Event{Kind: wire.Got, ID: "now:" + orders[0].ID, OK: true})
+	if x := p.session(id); x.State != wire.Asking || p.s.store.Asked(id, "q").ID == "" || slices.Contains(p.kinds(id), wire.Halt) || slices.Contains(p.kinds(id), wire.Answer) {
+		t.Errorf("%s %q", x.State, p.kinds(id))
+	}
+	// The app withdraws it, so nobody can say yes any more.
+	p.happen(id, wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled"}, wire.Event{Kind: wire.Read, ID: wire.User + ":" + name})
+	if code, _ := p.do("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "q", "ok": true}); code != http.StatusConflict {
+		t.Errorf("a yes to a question that is gone: %d", code)
+	}
+	// That of the subagent is still open, also over the end of the turn, and has an answer.
+	p.happen(id, wire.Event{Kind: wire.Done, Asks: []string{"sub"}})
+	if x := p.session(id); x.State != wire.Asking {
+		t.Errorf("after the end: %s", x.State)
+	}
+	drain(p.l)
+	p.must("phone", "POST", "/api/sessions/"+id+"/answer", map[string]any{"id": "sub", "ok": true})
+	if _, others := p.orders(); len(others) != 1 || others[0].Type != wire.Answer || others[0].ID != "sub" || !others[0].OK {
+		t.Errorf("the app hears %+v", others)
+	}
+	if x := p.session(id); x.State != wire.Idle {
+		t.Errorf("answered, and it is %s", x.State)
+	}
+}
+
+// Who leads a session hears that it ended once nothing is left there, and once: after the answer to
+// a question that stayed, and after the last message was taken back.
+func TestTheEndIsToldOnceNothingIsLeft(t *testing.T) {
+	for _, how := range []string{"a question", "a message"} {
+		p := newPier(t)
+		p.lets(true)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		kid := p.begin(boss, wire.Lead, "/w", "c") // a person who writes there does not take it over
+		p.ends(boss)
+		p.happen(kid, wire.Event{Kind: wire.Text, Text: "The work is done."})
+		before := len(p.reports(boss, kid))
+		if how == "a question" {
+			p.happen(kid, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Text: "y"}, wire.Event{Kind: wire.Done, Asks: []string{"sub"}})
+		} else {
+			name := p.waitingAtTheApp(kid, "one")[0]
+			p.press("phone", kid, "back", name)
+			p.happen(kid, wire.Event{Kind: wire.Done})
+		}
+		if n := len(p.reports(boss, kid)); n != before {
+			t.Errorf("%s: told too early", how)
+		}
+		if how == "a question" {
+			p.must("phone", "POST", "/api/sessions/"+kid+"/answer", map[string]any{"id": "sub"})
+		} else {
+			orders, _ := p.orders()
+			p.happen(kid, wire.Event{Kind: wire.Got, ID: "back:" + orders[len(orders)-1].ID, OK: true})
+		}
+		if x, n := p.session(kid), len(p.reports(boss, kid)); busy(x) || n != before+1 {
+			t.Errorf("%s: %s, and %d reports", how, x.State, n-before)
+		}
+	}
+}
+
+// After a Stop the model gets nothing of what waited, whether Send now was pressed before it, at the
+// same moment or after it.
+func TestAStopWinsOverSendNow(t *testing.T) {
+	for _, order := range []string{"now, stop", "stop, now", "together", "back, stop"} {
+		p := newPier(t)
+		p.lets(true)
+		id := p.begin("", "", "/w", "c")
+		names := p.waitingAtTheApp(id, "one", "two")
+		p.holds(id, "three")
+		stop := func() { p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil) }
+		now := func() int { code, _ := p.press("phone", id, "now", names[0]); return code }
+		switch order {
+		case "now, stop":
+			now()
+			stop()
+		case "stop, now":
+			stop()
+			if code := now(); code != http.StatusConflict {
+				t.Errorf("Send now after a Stop: %d", code)
+			}
+		case "back, stop":
+			p.press("phone", id, "back", names[0])
+			stop()
+		default:
+			wg := sync.WaitGroup{}
+			wg.Go(stop)
+			wg.Go(func() { now() })
+			wg.Wait()
+		}
+		_, others := p.orders()
+		if len(others) == 0 || others[len(others)-1].Type != "stop" || !slices.Contains(others[len(others)-1].Only, wire.User+":"+names[0]) || !slices.Contains(others[len(others)-1].Only, wire.User+":"+names[1]) {
+			t.Errorf("%s: the app gets %+v", order, others)
+		}
+		if list := p.unread(id); len(list) != 0 {
+			t.Errorf("%s: %+v waits", order, list)
+		}
+		// A new link asks for no Send now, and gives none of them again.
+		p.s.deliverAgain(id)
+		p.s.passOrders(id)
+		orders, others := p.orders()
+		if len(others) != 0 || slices.ContainsFunc(orders, func(c wire.Command) bool { return c.Type == wire.SendNow }) {
+			t.Errorf("%s, a new link: %+v %+v", order, orders, others)
+		}
+		for _, name := range names {
+			p.happen(id, wire.Event{Kind: wire.TakeBack, ID: wire.User + ":" + name})
+		}
+		if x := p.session(id); x.State != wire.Running {
+			t.Errorf("%s: the turn ended before its end: %s", order, x.State)
+		}
+		p.happen(id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+		p.s.deliverAgain(id)
+		if x := p.session(id); busy(x) || len(p.s.store.Pending(id)) != 0 || len(x.Undone) != 4 {
+			t.Errorf("%s: %s, %+v can be sent again", order, x.State, x.Undone)
+		}
+		if _, others := p.orders(); len(others) != 0 {
+			t.Errorf("%s: after the end the app gets %+v", order, others)
+		}
+	}
+}
+
+// A message that was written to a parked session with a question open is held back. A Stop there ends
+// that too, for an older app as well.
+func TestAStopOfAParkedSession(t *testing.T) {
+	for _, joins := range []bool{false, true} {
+		p := newTide(t)
+		p.lets(joins)
+		id := p.works("c", false)
+		p.updating(nil)
+		p.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+		p.write(id, "and this")
+		p.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+		if x := p.session(id); busy(x) || len(p.s.store.Pending(id)) != 0 {
+			t.Errorf("joins %v: %s, and %+v waits", joins, x.State, p.s.store.Pending(id))
+		}
+		p.updated()
+		p.s.deliverAll(p.pc)
+		if got := p.got(); len(got) != 0 {
+			t.Errorf("joins %v: the app gets %+v", joins, got)
+		}
+	}
+}
+
+// During an update nothing is sent now. What the server holds can be taken back.
+func TestAPressDuringAnUpdate(t *testing.T) {
+	p := newTide(t)
+	p.lets(true)
+	id := p.works("c", false)
+	p.updating(nil)
+	p.write(id, "and this")
+	name := p.messages(id)[1].ID
+	if code, why := p.press("phone", id, "now", name); code != http.StatusConflict || !strings.Contains(why, "updated") {
+		t.Errorf("%d %s", code, why)
+	}
+	if code, why := p.press("phone", id, "back", name); code != http.StatusNoContent {
+		t.Errorf("%d %s", code, why)
+	}
+}
+
+// Until the app answered, the row says that somebody pressed, and after a moment that it did not
+// arrive, also after a new start of the server. The page gets no order and no name of who pressed.
+func TestAnOrderIsLateUntilTheAppAnswers(t *testing.T) {
+	soonLate(t)
+	p := newTide(t)
+	p.lets(true)
+	id := p.works("c", false)
+	names := p.waitingAtTheApp(id, "one", "two")
+	hearsIn *= 25 // the look comes before that
+	p.press("phone", id, "back", names[0])
+	p.press("phone", id, "now", names[1])
+	is := func(late bool) bool {
+		list := p.unread(id)
+		return len(list) == 2 && list[0].Taking && !list[0].Back && list[1].Sending && !list[1].Now && list[0].Late == late && list[1].Late == late
+	}
+	if !is(false) {
+		t.Errorf("%+v", p.unread(id))
+	}
+	p.until("it is late", func() bool { return is(true) })
+	orders, _ := p.orders()
+	p.restart()
+	p.lets(true)
+	p.s.mu.Lock()
+	p.s.computers[p.pc] = p.l
+	p.s.mu.Unlock()
+	if !is(true) {
+		t.Errorf("after a new start: %+v", p.unread(id))
+	}
+	for i, c := range orders {
+		p.happen(id, wire.Event{Kind: wire.Got, ID: c.Type + ":" + c.ID, OK: i == 1}) // the first one was too late
+	}
+	if list := p.unread(id); len(list) != 2 || list[0].Taking || list[0].Late || !list[0].Back || !list[1].Sending || list[1].Late {
+		t.Errorf("answered: %+v", list)
+	}
+	_, raw := p.do("phone", "GET", "/api/sessions/"+id+"/events", nil)
+	if strings.Contains(raw, orders[0].ID) || strings.Contains(raw, orders[1].ID) || strings.Contains(raw, `"kind":"now"`) || strings.Count(raw, `"kind":"back"`) != 1 || !strings.Contains(raw, `"why":"late"`) {
+		t.Error(raw)
+	}
+}
+
+// ---- Over a real link ----
+
+// order gives the next order that comes over the link, or nothing if this message comes first.
+func (r *rider) order(before string) *wire.Command {
+	r.t.Helper()
+	for {
+		c := command(r.t.(*testing.T), r.cmds)
+		switch {
+		case c.Type == wire.TakeBack || c.Type == wire.SendNow:
+			return &c
+		case c.Type == wire.User && !r.taken[c.ID]:
+			r.taken[c.ID] = true
+			r.got = append(r.got, c)
+			if before != "" && c.Text == before {
+				return nil
+			}
+		}
+	}
+}
+
+// The server starts again, or the link breaks, at each point between the press and the answer of
+// the app: the order comes until the server has that answer, with the same ID, and not after it.
+func TestAnOrderComesUntilTheAppAnswers(t *testing.T) {
+	for _, do := range []string{wire.TakeBack, wire.SendNow} {
+		for _, stops := range []string{"server", "link"} {
+			for _, point := range []string{"pressed", "with the app", "done, and the answer got lost", "answered"} {
+				t.Run(do+", "+stops+", "+point, func(t *testing.T) {
+					t.Parallel()
+					r := newRider(t, true)
+					r.writes("text of two")
+					two := wire.User + ":" + r.next().ID
+					r.tells(wire.Event{Kind: wire.Got, ID: wire.Has + two, Cuts: true})
+					breaks := func() {
+						if stops == "server" {
+							r.serverStops()
+						} else {
+							r.cut()
+						}
+					}
+					if point == "pressed" { // on a link that is gone
+						r.cut()
+						r.until("it is off", func() bool { return r.srv.linkOf(r.pc) == nil })
+					}
+					if code := r.do("phone", "", "POST", "/api/sessions/"+r.id+"/"+do, map[string]any{"ids": []string{strings.TrimPrefix(two, "user:")}}); code != http.StatusAccepted {
+						t.Fatal(code)
+					}
+					done := map[string]int{} // what the app did, by the order
+					answer := func(c *wire.Command, heard bool) {
+						if done[c.ID] == 0 { // once for each ID
+							done[c.ID]++
+						}
+						if heard {
+							r.tells(wire.Event{Kind: wire.Got, ID: c.Type + ":" + c.ID, OK: true})
+						}
+					}
+					first := ""
+					if point != "pressed" {
+						c := r.order("")
+						if first = c.ID; !slices.Equal(c.Only, []string{two}) {
+							t.Errorf("%+v", c)
+						}
+						if point != "with the app" {
+							answer(c, point == "answered")
+						}
+					}
+					breaks()
+					r.links()
+					if point != "answered" {
+						c := r.order("")
+						if c.Type != do || first != "" && c.ID != first {
+							t.Errorf("it comes as %+v, and was %s", c, first)
+						}
+						answer(c, true)
+					}
+					breaks()
+					r.links()
+					r.writes("text of three")
+					if c := r.order("text of three"); c != nil {
+						t.Errorf("it comes again: %+v", c)
+					}
+					if len(done) != 1 || len(r.got) != 3 {
+						t.Errorf("the app did %v and got %+v", done, r.got)
+					}
+					waits := []string{}
+					for _, x := range r.row().Unread {
+						waits = append(waits, x.ID)
+					}
+					if want := map[string]int{wire.TakeBack: 1, wire.SendNow: 2}[do]; len(waits) != want {
+						t.Errorf("%q wait", waits)
+					}
+				})
+			}
+		}
+	}
+}
+
+// If the app starts again, the server has the message: it takes it back itself, and a Send now goes
+// after the message, that the new agent gets once.
+func TestAnOrderAndANewStartOfTheApp(t *testing.T) {
+	for _, do := range []string{wire.TakeBack, wire.SendNow} {
+		r := newRider(t, true)
+		r.writes("text of two")
+		two := r.next().ID
+		r.tells(wire.Event{Kind: wire.Got, ID: wire.Has + wire.User + ":" + two, Cuts: true})
+		if code := r.do("phone", "", "POST", "/api/sessions/"+r.id+"/"+do, map[string]any{"ids": []string{two}}); code != http.StatusAccepted {
+			t.Fatal(code)
+		}
+		r.cut()
+		r.run, r.n, r.taken, r.got = "second", 0, map[string]bool{}, nil
+		r.links()
+		if do == wire.TakeBack {
+			r.writes("text of three")
+			if c := r.order("text of three"); c != nil {
+				t.Errorf("it is asked %+v", c)
+			}
+			for _, c := range r.got {
+				if strings.Contains(c.Text+c.History, "text of two") {
+					t.Errorf("the model gets it: %+v", c)
+				}
+			}
+			continue
+		}
+		c := r.order("")
+		if c == nil || c.Type != do || len(r.got) != 2 || r.got[1].ID != two {
+			t.Errorf("%+v after %+v", c, r.got)
+		}
+	}
+}
+
+// A server from before must not give an app a message again that was dealt with. Here the log says it
+// with steps that such a server knows; see also the tests of the store.
+func TestAPageGetsNoStepForAnOlderServer(t *testing.T) {
+	p := newPier(t)
+	p.lets(true)
+	id := p.begin("", "", "/w", "c")
+	names := p.waitingAtTheApp(id, "one", "two")
+	p.happen(id, wire.Event{Kind: wire.Read, ID: wire.User + ":" + names[0]}, wire.Event{Kind: wire.Text, Text: "I see it."})
+	if x := p.session(id); x.State != wire.Running {
+		t.Errorf("%s", x.State)
+	}
+	if got := p.kinds(id); !slices.Contains(got, wire.Past) || slices.Contains(got, wire.Done) {
+		t.Errorf("%q", got)
+	}
+	_, raw := p.do("phone", "GET", "/api/sessions/"+id+"/events", nil)
+	if strings.Contains(raw, wire.Past) || strings.Contains(raw, `"kind":"done"`) {
+		t.Error(raw)
+	}
+	if left := p.s.store.Pending(id); len(left) != 1 || store.CommandID(left[0]) != wire.User+":"+names[1] {
+		t.Errorf("%+v", left)
+	}
+}
