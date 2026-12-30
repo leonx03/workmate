@@ -73,3 +73,34 @@ func pushes(list []wire.Folder, path, account, model, repo string) (level string
 	}
 	return level, true
 }
+
+// merges gives what an account may do in a folder with a pull request of a repository, as
+// mayMerge does in the app: that goes by each folder around it that the repository is linked
+// to as well. Yes is without a question, for who does not have to ask for commands.
+func merges(list []wire.Folder, path, account, model, repo string) string {
+	at := Around(list, path)
+	if at == nil || Reach(at, account, model) == wire.No || !Reaches(list, repo, path) {
+		return wire.No
+	}
+	to := Of(at, account).Write // of the session itself
+	may := func(f *wire.Folder) {
+		if f.Local || !Reaches(list, repo, f.Path) || !Lets(list, f, path, account, model) {
+			to = wire.No
+		}
+		to = Least(to, Of(f, account).Push)
+	}
+	may(at)
+	for i := range list {
+		f := &list[i]
+		if !Within(f.Path, path) {
+			continue
+		}
+		clone := cloneIn(f.Path, repo)
+		if in := Around(list, clone); in != nil && in != f && in.Local {
+			return wire.No // it was unlinked by itself
+		} else if holds(f.Repos, repo) {
+			may(f)
+		}
+	}
+	return to
+}
