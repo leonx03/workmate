@@ -204,6 +204,8 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 		case wire.Compact: // what has to stay, in the words of a person
 			if t.who, t.text = "the user, who asked for a summary", ev.Text; ev.Text == "" {
 				return
+			} else if never[ev.Seq] {
+				t.text = neverTold
 			}
 		case wire.Text:
 			if ev.Parent != "" {

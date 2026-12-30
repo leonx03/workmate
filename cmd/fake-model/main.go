@@ -18,6 +18,9 @@
 // "together: <one> also: <other>" gives each of them to a subagent of its own, at
 // the same time. "part 1" is what the first one is for.
 // A picture in the answer of a tool gets "I see a picture of <n> bytes".
+// "change: <file>" makes it ask for the Edit tool, that puts another word for each "old" there,
+// and "patch: <n> <name>" asks Codex to make so many files with one patch.
+// With -keep, GET /requests gives what the agents asked last, each as it came, with the time.
 // "twice: call: <tool> <input>" does that two times in one turn, and
 // "first: <one> then: <other>" does two things in one turn.
 // "each:" and then lines does what is on each line, one after the other in one turn, until an empty
@@ -44,6 +47,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -177,6 +181,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if f, ok := strings.CutPrefix(last, "write: "); ok {
 		return "I will write that file.", "Write", map[string]any{"file_path": place(dir, f), "content": "written by the fake model\n"}
 	}
+	if f, ok := strings.CutPrefix(last, "change: "); ok {
+		return "I will change that file.", "Edit", map[string]any{"file_path": place(dir, f), "old_string": "old", "new_string": "new", "replace_all": true}
+	}
 	if f, ok := strings.CutPrefix(last, "read: "); ok {
 		return "I will read that file.", "Read", map[string]any{"file_path": place(dir, f)}
 	}
@@ -306,6 +313,36 @@ func strange(msgs []message) bool {
 	return false
 }
 
+// kept holds the last requests, for a check that has to know what a model got.
+type kept struct {
+	mu   sync.Mutex
+	most int
+	list []request
+}
+
+type request struct {
+	At   int64           `json:"at"` // when it came, in Unix milliseconds
+	Body json.RawMessage `json:"body"`
+}
+
+var requests kept
+
+func (k *kept) add(body []byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.most == 0 || !json.Valid(body) {
+		return
+	}
+	k.list = append(k.list, request{time.Now().UnixMilli(), slices.Clone(body)})
+	k.list = k.list[max(len(k.list)-k.most, 0):]
+}
+
+func (k *kept) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	json.NewEncoder(w).Encode(k.list)
+}
+
 func place(dir, file string) string {
 	if strings.HasPrefix(file, "/") || filepath.IsAbs(file) {
 		return file
@@ -317,6 +354,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:18080", "address to listen on")
 	dir := flag.String("dir", "/", "folder in which files are written")
 	pause := flag.Duration("pause", 10*time.Millisecond, "pause between pieces of text")
+	flag.IntVar(&requests.most, "keep", 0, "how many requests to keep for GET /requests")
 	flag.Parse()
 
 	n := 0
@@ -331,6 +369,7 @@ func main() {
 			} `json:"output_config"`
 		}
 		body, _ := io.ReadAll(r.Body)
+		requests.add(body)
 		if busy(w, body) {
 			return
 		}
@@ -412,6 +451,7 @@ func main() {
 		fmt.Fprint(w, `{"data":[{"id":"own-model","max_model_len":65536}]}`)
 	})
 	http.HandleFunc("POST /v1/responses", responses)
+	http.Handle("GET /requests", &requests)
 	log.Printf("fake model on %s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, nil))
 }

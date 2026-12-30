@@ -938,14 +938,33 @@ func (s *Store) CutFrom(id string, ev wire.Event) (before int64, skip []int64) {
 	} else if !b.limited {
 		return b.seq, nil
 	}
-	// Another account can have done a part of this turn, so that has to be in it.
-	skip = slices.Clone(b.hide)
+	return ev.Seq, b.with() // another account can have done a part of this turn, so that has to be in it
+}
+
+// CutWith gives those steps alone, for who tells all else of what came before the message.
+func (s *Store) CutWith(id string, ev wire.Event) []int64 {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ev.Cut == "" || ses.cut == nil {
+		return nil
+	}
+	return ses.cut.with()
+}
+
+// with gives the messages that are in the text with which this turn goes on, as goOn makes it,
+// and what only says that there was a limit.
+func (b *begun) with() []int64 {
+	skip := slices.Clone(b.hide)
 	for _, p := range append(b.earlier(), b) {
 		for _, m := range p.unheard() {
 			skip = append(skip, m.Seq)
 		}
 	}
-	return ev.Seq, skip
+	return skip
 }
 
 // GoOnParked lets a turn go on that was stopped for an update, once. With a
@@ -983,20 +1002,6 @@ func (s *Store) AfterUpdate(id, note string, full ...wire.AtLimit) ([]wire.Event
 		return ses.addLocked([]wire.Event{{Kind: wire.Limited, Detail: note, Limited: &x}})
 	}
 	return ses.addLocked([]wire.Event{ses.last.tell(note).goOn(wire.Self, wire.CutUpdate)})
-}
-
-// CutAt is the number of the message whose turn was cut off, or 0.
-func (s *Store) CutAt(id string) int64 {
-	ses, err := s.get(id)
-	if err != nil {
-		return 0
-	}
-	ses.mu.Lock()
-	defer ses.mu.Unlock()
-	if ses.cut == nil {
-		return 0
-	}
-	return ses.cut.seq
 }
 
 // AskedText comes before the message of a turn that was cut off before it did anything.

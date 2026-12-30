@@ -667,3 +667,52 @@ func TestAStopOfALeaderTakesNothingBack(t *testing.T) {
 		t.Errorf("%s, %q wait", x.State, waiting(t, s, id))
 	}
 }
+
+// A message that no agent got ends beside what goes on. It closes no question there that the app
+// names, and does not end what the agent began by itself.
+func TestARefusedMessageEndsAlone(t *testing.T) {
+	ask := wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "run it"}
+	for _, itself := range []bool{false, true} {
+		dir := t.TempDir()
+		s, id := begunOne(t, dir)
+		if itself {
+			add(t, s, id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Text, Text: "I go on."})
+		}
+		evs, err := s.Append(id, ask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark := wire.AskMark{Session: id, ID: "q", Seq: evs[0].Seq}
+		if _, err := s.Say(id, wrote("two")); err != nil {
+			t.Fatal(err)
+		}
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: wire.Has + ofUser + "two", Src: "app", N: nextN()}, wire.Event{Kind: wire.Got, ID: ofUser + "two", Src: "app", N: nextN()},
+			wire.Event{Kind: wire.Done, Text: "this folder was closed", Asks: []string{"q"}, Src: "app", N: nextN()})
+		for how, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			if x, _ := s.Session(id); x.State != wire.Asking || s.Asked(id, "q").ID == "" || len(x.Undone) != 1 {
+				t.Errorf("by itself %v, %s: %s, undone %+v", itself, how, x.State, x.Undone)
+			}
+		}
+		s = open(t, dir)
+		if evs, open, _, err := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true, By: "phone"}); len(evs) != 1 || !open || err != nil {
+			t.Fatalf("%+v %v %v", evs, open, err)
+		}
+		if how, by := s.EndOfAsk(mark); how != wire.AskApproved || by != "phone" {
+			t.Errorf("by itself %v: the question ended as %s by %s", itself, how, by)
+		}
+		if x, _ := s.Session(id); x.State != wire.Running {
+			t.Errorf("by itself %v: answered, and it is %s", itself, x.State)
+		}
+		add(t, s, id, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done})
+		if x, _ := s.Session(id); x.State != wire.Idle {
+			t.Errorf("by itself %v: at its end it is %s", itself, x.State)
+		}
+	}
+
+	// Without names, as an older app tells it, and at the end of the turn itself, they close.
+	s, id := begunOne(t, t.TempDir())
+	add(t, s, id, ask, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{}}, wire.Event{Kind: wire.Done, Asks: []string{"q"}})
+	if x, _ := s.Session(id); x.State != wire.Idle || s.Asked(id, "q").ID != "" {
+		t.Errorf("the end of the turn: %s", x.State)
+	}
+}

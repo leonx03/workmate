@@ -73,6 +73,7 @@ type work struct {
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
 	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
+	use   string        // for a tool that is carried out: what the agent calls that; see agent.Host.AnsweredOr
 	only  bool          // for the turn that begins: its agent only uses this model; see agent.Job.Only
 }
 
@@ -319,6 +320,10 @@ func (a *App) working() []string {
 	return slices.Compact(all)
 }
 
+// errDropped is why the preparation of a message ends when a person takes it back or stops it, and
+// not because the app stops.
+var errDropped = errors.New("a person took this back or stopped it")
+
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
@@ -326,6 +331,11 @@ type halting struct {
 	folder  string // where it will work; a new session has nothing else yet
 	apart   bool   // that is no linked folder
 	cancel  context.CancelFunc
+
+	begun bool          // its turn came, after what was asked before it
+	back  bool          // a person takes it back, so nothing is told of an end
+	kept  bool          // that worked: no agent has it, or gets it
+	over  chan struct{} // closed when it is with an agent, or ended
 }
 
 // prepare gives the session its own copy of the folder, and then the message to
@@ -344,8 +354,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 // prepareSince is that for a message that came when so many folders had got another name. With
 // later nobody looked yet whether it may start in its folder.
 func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, woke func(error), since int, later bool) {
-	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, job.Message, c.Folder, c.Apart, cancel}
+	ctx, ends := context.WithCancelCause(life)
+	cancel := func() { ends(errDropped) }
+	mine := &halting{session: c.Session, message: job.Message, folder: c.Folder, apart: c.Apart, cancel: cancel, over: make(chan struct{})}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
@@ -355,16 +366,19 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			a.works.halts = slices.DeleteFunc(a.works.halts, func(h *halting) bool { return h == mine })
 			a.works.mu.Unlock()
 			cancel()
+			close(mine.over)
 		}()
+		if !a.works.comes(mine) {
+			return
+		}
 		// halted tells that a person stopped this before the agent had the
 		// message. If it is the app that stops, the server still has it, and
 		// sends it again.
 		halted := func() {
 			if woke != nil {
 				woke(context.Canceled)
-			} else if life.Err() == nil {
-				a.settle(c.Session, job.Message)
-				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+			} else if life.Err() == nil && !a.works.keeps(mine, true) {
+				a.stopped(c.Session, job.Message)
 			}
 		}
 		refuse := func(why string) {
@@ -472,7 +486,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if woke != nil { // a person is not asked for this
 			letIn = func(_ context.Context, _ string, w work) error { return may(a.rules(w), w) }
 		}
-		if err := letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
+		if err := letIn(ctx, c.Session, then()); err != nil && ctx.Err() != nil {
 			halted()
 			return
 		} else if err != nil {
@@ -618,7 +632,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			woke(nil)
 			return
 		}
-		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
+		if ctx.Err() != nil && life.Err() == nil && !a.works.wants(mine) { // stopped just as the agent got it
 			a.interrupt(c.Session, job.Message)
 		}
 	})
@@ -641,13 +655,14 @@ func (a *App) halt(session string, only ...string) {
 		}
 	}
 	a.mu.Unlock()
+	a.held.halt(session, only)
 	has := a.has(session, only...) // before they are taken back
 	a.takeBack(session, only...)
 	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
 	a.interruptIf(session, has, only...)
 	for _, id := range gone {
-		a.confirm(session, id, false)
-		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		a.held.join(session, id, false)
+		a.endsBeside(session, id, "")
 	}
 	if !busy && (len(only) == 0 || len(gone) < len(only)) {
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})

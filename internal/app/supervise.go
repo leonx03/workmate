@@ -309,7 +309,7 @@ func (a *App) letGive(session, do string, got wire.SupervisorAnswer) error {
 		why = whyPrivate
 	}
 	title, _, _ := strings.Cut(got.Ask, "\n")
-	if _, no := a.asksOr(session, wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()},
+	if _, no := a.asksOr(session, "", wire.Event{Tool: "Sessions", Text: title, Detail: got.Ask, Why: why, At: time.Now().UnixMilli()},
 		"The user did not approve this. Do not try it again unless they ask."); no != "" {
 		return errors.New(no)
 	}

@@ -23,7 +23,7 @@ type Choice struct {
 	wire.Choice
 	With bool    `json:"-"` // of the answer: see wire.AnswerTo
 	In   []int64 `json:"-"` // each message with that answer: more than one if it was sent again
-	Anew []int64 `json:"-"` // the steps with which it opened again, because a person took their answer back
+	Anew []int64 `json:"-"` // the steps with which it opened again, because no model gets the answer
 }
 
 // Choices gives all of them, the oldest first, as they are now. The words of an answer are
@@ -60,6 +60,16 @@ func (s *Store) EndChoice(id string, end wire.Choice) ([]wire.Event, error) {
 		return nil, err
 	}
 	return ses.addLocked([]wire.Event{{Kind: wire.LeftChoice, Choice: &end}})
+}
+
+// mayAnswer reports why an answer does not count any more. Sent again it can have closed its choice
+// itself, if an agent had it.
+func (s *session) mayAnswer(ev wire.Event) error {
+	err, a := s.isOpen(ev.Answers.ID), ev.Answers
+	if ev.Again > 0 && err == ErrAnswered && slices.ContainsFunc(s.choices, func(c Choice) bool { return c.ID == a.ID && c.Option == a.Option && c.Words == a.Words }) {
+		return nil
+	}
+	return err
 }
 
 func (s *session) isOpen(choice string) error {
@@ -123,8 +133,9 @@ func (s *session) choose(ev wire.Event) {
 	s.choicesInRow()
 }
 
-// reopens is for a message that a person took back with the step at. If that was the answer to a
-// choice, and no model got the same one with another message, the choice waits again.
+// reopens is for a message that no model gets, since the step at: a person took it back, or stopped
+// it. If that was the answer to a choice, and no model got the same one with another message, the
+// choice waits again.
 func (s *session) reopens(seq, at int64) {
 	i := slices.IndexFunc(s.choices, func(c Choice) bool { return slices.Contains(c.In, seq) })
 	if i < 0 {

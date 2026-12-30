@@ -276,16 +276,17 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
    height for the messages; on a low screen, and while a reply is open, it is one line that unfolds. */
 .wm{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--line);background:var(--bg);display:flex;flex-direction:column}.wm[hidden]{display:none}
 .wt{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;align-items:center;padding:6px 6px 6px 12px;flex:none;background:var(--side)}
-.wt::before{content:"○";font-weight:700}.wm.lone .wt::before{content:"✕";color:var(--hott)}.wm.cuts .wt::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.wt::before{content:"○";font-weight:700}.wm.lone .wt::before{content:"✕";font-size:12px;color:var(--hott)}.wm.cuts .wt::before{content:"⠋";animation:sp .9s steps(1) infinite}
 .wt .t{display:flex;align-items:center;gap:1ch;min-height:44px;font-weight:650}.wt .t::after{content:"▾";color:var(--dim)}.wt .t[aria-expanded=false]::after{content:"▸"}.wt .t:hover::after{color:var(--ink)}
 .wt .why{grid-column:2/-1;font-size:13px;line-height:1.4;color:var(--dim);padding:4px 6px 6px 0;overflow-wrap:anywhere}.tell{flex:none;margin:0 var(--edge) 8px;padding:8px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}.tell[hidden]{display:none}
-.wl{list-style:none;margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain;max-height:min(34vh,230px)}.wm.shut .wl{display:none}
+/* A shade at its end says that there is more below. What lies over that goes along with the messages, so at the last one it is gone. */
+.wl{background:linear-gradient(#0000,var(--bg) 40%) bottom/100% 30px no-repeat local,linear-gradient(#0000,var(--line)) bottom/100% 14px no-repeat;list-style:none;margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain;max-height:min(34vh,230px)}.wm.shut .wl{display:none}
 .wr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 6px;align-items:start;padding:4px 6px 4px 12px;border-top:1px solid var(--line)}
 .wr .has{display:flex;gap:10px;align-items:center}.wr .has>div{min-width:0}.wr .has img{width:44px;height:44px;object-fit:cover;flex:none}
 .wr p{margin:10px 0;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.wr p[hidden]{display:none}
 .wr small{display:block;font-size:13px;line-height:1.4;color:var(--dim);overflow-wrap:anywhere;padding-bottom:8px}.wr p[hidden]+small{padding:12px 0}.wr small[hidden]{display:none}.wr>small{grid-column:1/-1}.wr small.bad{color:var(--hott)}
 .wr .two{display:flex;gap:6px}.wr .i{font-size:16px}.wr>.b{grid-column:1/-1;justify-self:start;margin-bottom:8px}
-@media(max-width:700px){.wm{flex-shrink:0}.wl{max-height:min(20vh,170px)}main:has(.rbx) .wm:not(.wide) .wl{display:none}}
+@media(max-width:700px){.wm{flex-shrink:0}.wl{max-height:min(20vh,170px)}.wr{padding-block:3px}.wr p{margin-bottom:5px}main:has(.rbx) .wm:not(.wide) .wl{display:none}}
 /* A choice of the coordinator: a button for each answer, and one line under the text of its turn. */
 .opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.opts .b{min-height:44px;max-width:100%;padding:8px 14px;line-height:1.35;overflow-wrap:anywhere}.opts .b small{display:block;font-size:13px;font-weight:400}.opts .own{border-style:dashed;font-weight:400}.asked>.by-whom{margin-top:8px}.asked>.opts+*{margin-top:10px}#tray .w.over>.asked{position:sticky;top:8px}
 .asked>.file{margin-top:10px;padding:6px 6px 6px 12px;flex-wrap:nowrap}.asked>.file>div:first-child{flex:1 1 0;min-width:0}.asked>.file .b{padding:0 10px;font-size:13px}.asked>.file .ops{flex:none;flex-wrap:nowrap}
@@ -319,7 +320,7 @@ main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-heig
 @container page (max-width:350px){.who>.fill .mt{display:none}}
 @container page (max-height:700px){.who>.fill~span{display:none}}
 @container page (max-height:560px){.wl{max-height:98px}.wm:not(.tells,.lone) .why{display:none}}
-@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wt .why{line-height:1.3;padding-block:2px 4px}.wm.lone .why{max-height:4.2em;overflow-y:auto}.wl{max-height:54px}.wm:not(.wide) .wl{display:none}}
+@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wt .why{line-height:1.3;padding-block:2px 4px}.wm.lone .why{max-height:4.2em;overflow-y:auto}.wl{max-height:60px}.wm:not(.wide) .wl{display:none}}
 @container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur,#head:has(>.uses)~.now:not(.asks){display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
 @container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
 </style>
@@ -353,11 +354,6 @@ function scheme(pick) {
 <script>
 'use strict';
 const APP = document.documentElement.hasAttribute('data-app');
-// WAITS is the one switch of all that #211 changes on this page for who uses it: the strip with messages that
-// wait, also without a connection, the place of a message where it was read, and what comes with those. Off, the
-// page does as before. It is only here, so no address, stored value or key turns it on. Task 5 of #211 makes it
-// true, and then takes it out.
-const WAITS = false;
 const $ = id => document.getElementById(id);
 // Every text goes in as text, never as HTML: it may come from an agent.
 function el(tag, props, ...kids) {
@@ -1925,11 +1921,11 @@ function step(e) {
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); ses.flow.push({seq: e.seq, halt: true}); return null;
   case 'got': ses.cut = after; ses.flow.push({seq: e.seq, got: e.id}); return hasPlace(e); // the turn of that message begins
-  case 'read': case 'back': if (!WAITS) return null; ses.cut = after; if (e.kind === 'read') return hasPlace(e); opensAgain(e); return cameBack(e);
+  case 'read': case 'back': ses.cut = after; if (e.kind === 'read') return hasPlace(e); opensAgain(e); return cameBack(e);
   case 'turn': // only told of a folder that is kept for some models
     return e.turn?.others?.length ? el('div', {class: 'lost', role: 'note'}, el('b', {}, 'Another model also worked in this turn: ' + andAll(e.turn.others)), el('div', {}, 'Claude Code used it beside the model of this session, for example for a helper. Workmate only hears that after the turn, so nothing was stopped, and that model has seen what it was given.')) : null;
   case 'done': {
-    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq); ses.flow.push({seq: e.seq, end: e, aside: after && !text});
+    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq, e.asks); ses.flow.push({seq: e.seq, end: e, aside: after && !text});
     if (endsWait(e)) return null;
     if (!text) return after ? null : endLine(e);
     if (text === BROKE) return endLine(e, 'The agent stopped halfway');
@@ -2009,7 +2005,6 @@ function presses(w, ops, wrong) {
 //
 // puts takes in a message. If its place came in before it, because older steps are read backwards, it goes there.
 function puts(e, d) {
-  if (!WAITS) return d;
   const mine = ses, id = e.id || 'at ' + e.seq, s = rowOf(ses.id), at = ses.places.get(id); d.sent = e.seq; ses.own.set(id, d);
   // One that comes in while the agent works waits, but the row that says so comes right after it.
   if (ses.synced && at === undefined && s && inTurn(s) && s.computer in load('joins', {})) { ses.fresh.set(id, s); setTimeout(() => { mine.fresh.delete(id); if (ses === mine) drawWaits() }, 1000) }
@@ -2019,7 +2014,6 @@ function puts(e, d) {
 }
 // hasPlace gives a message its place: where the model read it, or where its turn begins.
 function hasPlace(e) {
-  if (!WAITS) return null;
   const w = ses.wm, d = ses.own.get(e.id), had = ses.places.has(e.id); ses.places.set(e.id, e.seq); w.change(e.id, null);
   if (w.asked.delete(e.id) || w.late === e.id) tooLate(e.id); // nothing comes back any more, so it is said here
   if (ses.synced && !had && w.rows.has(e.id)) ses.below.heard.textContent = 'The agent reads your message now.';
@@ -2028,19 +2022,31 @@ function hasPlace(e) {
   return d.parentNode && d.nextSibling === ses.partial ? null : d;
 }
 // cameBack takes in how a message was taken back. After a Stop it stays, with Send again under it. Of one that
-// a person took back nothing stays, and who pressed Change on this device gets it in the message box.
+// a person took back nothing stays, and the page where Change was pressed gets it in the message box. Another page
+// of this browser only gets it if that one is gone, and without the files.
 function cameBack(e) {
-  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', there = w.changes()[id], had = taken.get(id), {files, to} = had && (there || !had.kept) ? had : {to: there};
+  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', there = w.changes()[id], had = taken.get(id);
   if (!e.ok) { w.change(id, null); if (w.asked.delete(id)) tooLate(id); return null }
-  w.change(id, null); w.asked.delete(id); ses.places.set(id, stopped ? e.seq : -1); // so that the words of a stopped one are fetched, if they are further back
-  if (stopped) { w.stopped.add(id); d?.classList.remove('raw'); return d || null }
+  w.asked.delete(id); ses.places.set(id, stopped ? e.seq : -1); // so that the words of a stopped one are fetched, if they are further back
+  if (stopped) { w.change(id, null); w.stopped.add(id); d?.classList.remove('raw'); return d || null }
   d?.remove(); ses.own.delete(id);
-  if (to && (!e.by || e.by === me.name)) setTimeout(() => inTheBox(mine, to, files));
+  if (had || e.by && e.by !== me.name) w.change(id, null);
+  if (e.by && e.by !== me.name) return null;
+  if (had) setTimeout(() => inTheBox(mine, had.to, had.files));
+  else if (there) isGone(there.tab).then(gone => { const to = gone && w.changes()[id]; if (to) { w.change(id, null); tabs?.postMessage({took: id}); inTheBox(mine, to) } });
   return null;
 }
-// taken is what is being changed, with its files, as long as the page is open. So it is not lost if the device
-// keeps nothing. If it was kept and is there no more, another page of this browser gave it back already.
+// taken is what is being changed from this page, with its files, as long as it is open. So it is not lost if the
+// device keeps nothing, or somebody clears that. Only another page that says so took it.
 const taken = new Map;
+// Pages of one browser hear each other. isGone asks for the page with that name, and one that sleeps gives no answer
+// either. Once it wakes up, it first hears what another one took meanwhile.
+const tabs = self.BroadcastChannel && new BroadcastChannel('tabs');
+if (tabs) tabs.onmessage = ({data: {ask, took}}) => { if (ask === TAB) tabs.postMessage({here: TAB}); taken.delete(took) };
+const isGone = tab => new Promise(r => {
+  if (!tabs || !tab) return r(true);
+  tabs.addEventListener('message', e => { if (e.data.here === tab) r(false) }, {signal: AbortSignal.timeout(1000)}); setTimeout(r, 1000, true); tabs.postMessage({ask: tab});
+});
 // inTheBox gives a message back to who wants to change it, also if they went to another session meanwhile.
 function inTheBox(mine, to, files) {
   if (ses?.id !== mine.id || !ses.inBox) { const now = load('draft/' + mine.id, ''); return now.includes(to.text) || keep('draft/' + mine.id, [to.text, now].filter(x => x.trim()).join('\n\n')) }
@@ -2055,20 +2061,19 @@ function tellWait(text) {
   const w = ses?.wm; if (!w?.tell) return; clearTimeout(w.timer);
   w.tell.textContent = text; w.tell.hidden = !text; if (text) w.timer = setTimeout(() => { w.tell.hidden = true; w.late = '' }, 9000);
 }
-const unreadAs = (s, seq) => !WAITS ? undefined : s?.unread?.find(x => x.seq === seq);
+const unreadAs = (s, seq) => s?.unread?.find(x => x.seq === seq);
 // lacksOne says that the page has to read further back: for the words of something that was read or stopped here,
 // for what became of a message that somebody wanted to change, or to know whether one arrived.
-const lacksOne = () => WAITS && !!ses && !ses.of && ses.first > 1 && ([...ses.places].some(([id, at]) => at > 0 && !ses.said.has(id))
+const lacksOne = () => !!ses && !ses.of && ses.first > 1 && ([...ses.places].some(([id, at]) => at > 0 && !ses.said.has(id))
   || Object.keys(ses.wm.changes?.() || {}).some(id => !ses.places.has(id) && !rowOf(ses.id)?.unread?.some(x => x.id === id)) || outOf(ses.id).some(x => x.held && x.tried && !showsOut(x)));
 // learnsJoins keeps of each computer whether a message can be read before the end of a turn there. Only a server
 // that says what waits tells that, so of a computer that is not in it nothing is known.
 function learnsJoins(s) {
-  if (!WAITS || !s.unread?.length) return;
+  if (!s.unread?.length) return;
   const all = load('joins', {}), now = s.unread.some(x => x.why !== 'older'); if (all[s.computer] !== now) keep('joins', {...all, [s.computer]: now});
 }
 // readsAt says when a thread reads what somebody writes to it from here. x is that message, if it waits there.
 function readsAt(s, x, sent) {
-  if (!WAITS) return 'It reads this when its turn ends.';
   const joins = load('joins', {})[s.computer]; if (sent && !x && joins !== undefined) return '';
   return (x ? !x.why : joins) ? 'It reads this when its step is done.' : 'It reads this when its turn ends.';
 }
@@ -2113,7 +2118,6 @@ const whyLater = (x, who, it) => ({model: 'This is for another model, account or
 // drawWaits draws what waits now, and hides those messages in the conversation. What did not change stays the
 // same element, so that a press, the focus and a screen reader keep their place.
 function drawWaits(s = ses && rowOf(ses.id)) {
-  if (!WAITS) return;
   const mine = ses, w = ses?.wm, log = $('log'); if (!w?.box || !s || !log) return;
   learnsJoins(s); w.wrote = !!ses.text;
   for (const [id, x] of ses.fresh) if (x !== s) ses.fresh.delete(id);
@@ -2191,8 +2195,8 @@ async function changesIt(mine, id, e) {
   try { got = await mine.filesOf(e) } catch (err) { w.pressed.delete(id); if (ses === mine) { tellWait(err.message); drawWaits() } return }
   if (ses !== mine) return;
   if (ses.places.has(id)) { w.pressed.delete(id); return w.stopped.has(id) || tooLate(id) } // a stopped one says that itself
-  const to = {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}};
-  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to); taken.get(id).kept = !!w.changes()[id];
+  const to = {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}, tab: TAB};
+  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to);
   if (await asksWait('back', [id]) === false) w.change(id, null);
 }
 // ---- Messages without a connection ----
@@ -2204,7 +2208,7 @@ const wants = x => x.files.filter(f => !f.file && !f.given).map(f => f.name); //
 const howOut = x => x.no ? 'no' : wants(x).length ? 'files' : x.held ? 'held' : !online ? 'line' : x.lost > 1 ? 'lost' : 'way';
 const outLive = id => (id ? [outOf(id)] : [...outbox.values()]).flat().filter(x => !x.held && !x.no && !x.went);
 function outOf(id) {
-  if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).map(x => ({...x, held: !x.no, tried: x.tried && 1, seen: x.tried, kept: true})));
+  if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).filter(x => !x.gone).map(x => ({...x, held: !x.no, tried: x.tried && 1, seen: x.tried, kept: true})));
   return outbox.get(id);
 }
 // showsOut says that the page has all steps since this one was written. Only then it is sure that it did not
@@ -2215,26 +2219,29 @@ function saysOut(x, more) {
   return {no: `Not sent. ${sentence(x.no)}`, files: `Only on this device. ${andAll(files)} ${files.length > 1 ? 'have' : 'has'} to be added again. Press Change for that.`, held: `${online ? '' : 'No connection. '}${it} only on this device, until you press Send again.`,
     line: `No connection. ${it} only on this device. ${more ? 'They go by themselves' : 'It goes by itself'} once there is one.`, lost: `The server gives no answer. ${it} only known to be on this device. Workmate goes on trying, and ${more ? 'each' : 'it'} goes only once.`, way: `${it} on ${more ? 'their' : 'its'} way.`}[howOut(x)];
 }
-// hearsOut takes in what another page of this browser did with them. One that is not kept any more was removed,
-// changed or sent there, so it does not go from here. One that this device could not keep is not missed.
+// hearsOut takes in what another page of this browser did with them. One that was removed, changed or sent there has
+// a mark in its place, so it does not go from here. Without one somebody cleared what the device keeps, and it is kept again.
 function hearsOut(id) {
-  const all = outOf(id), there = new Map(load('out/' + id, []).map(x => [x.id, x]));
+  const all = outOf(id), there = new Map(load('out/' + id, []).map(x => [x.id, x])); let lost = false;
   for (const x of [...all]) {
-    const y = there.get(x.id);
-    if (!y) { if (x.kept && !x.went) { all.splice(all.indexOf(x), 1); x.went = true; sentOut.add(x.id) } }
+    const y = there.get(x.id); if (x.went) continue;
+    if (!y) { lost ||= x.kept; x.kept = false }
+    else if (y.gone) { all.splice(all.indexOf(x), 1); x.went = true; sentOut.add(x.id) }
     else if (y.tried && y.tried !== x.seen) { x.seen = y.tried; x.tried = performance.now() } // it can be at the server since then
   }
+  if (lost) saveOut(id);
 }
-// saveOut keeps them as a draft is kept. Another page of this browser can have some of its own there.
-function saveOut(id) {
-  hearsOut(id); const all = outOf(id), theirs = load('out/' + id, []).filter(x => !sentOut.has(x.id) && !all.some(y => y.id === x.id));
-  const list = [...theirs, ...all.filter(x => !x.went).map(({id, body, at, last, tried, no, files}) => ({id, body, at, last, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
+// saveOut keeps them as a draft is kept. Another page of this browser can have some of its own there. over is one that
+// is gone from here. Its mark stays for those pages; the last fifty are enough.
+function saveOut(id, over) {
+  hearsOut(id); const all = outOf(id), was = load('out/' + id, []), theirs = was.filter(x => !x.gone && !sentOut.has(x.id) && !all.some(y => y.id === x.id));
+  const marks = [...was.filter(x => x.gone && x.id !== over?.id), ...over ? [{id: over.id, gone: true}] : []].slice(-50), list = [...marks, ...theirs, ...all.filter(x => !x.went).map(({id, body, at, last, tried, no, files}) => ({id, body, at, last, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
   if (list.length) keep('out/' + id, list); else localStorage.removeItem('out/' + id);
   const there = new Set(load('out/' + id, []).map(x => x.id)); for (const x of all) { x.kept = there.has(x.id); x.seen = x.tried }
 }
 // wentOut leaves one that the server took in sight until the conversation has it, which can take a new connection.
-function wentOut(id, x) { x.went = true; sentOut.add(x.id); saveOut(id); setTimeout(() => { dropOut(id, x); if (ses?.id === id) drawWaits() }, ses?.id === id ? 5000 : 0) }
-function dropOut(id, x) { const all = outOf(id), i = all.indexOf(x); if (i >= 0) all.splice(i, 1); x.went = true; sentOut.add(x.id); saveOut(id) }
+function wentOut(id, x) { x.went = true; sentOut.add(x.id); saveOut(id, x); setTimeout(() => { dropOut(id, x); if (ses?.id === id) drawWaits() }, ses?.id === id ? 5000 : 0) }
+function dropOut(id, x) { const all = outOf(id), i = all.indexOf(x); if (i >= 0) all.splice(i, 1); x.went = true; sentOut.add(x.id); saveOut(id, x) }
 // keepsOut takes a message in. sent is the name that it went with, if it went already. Who sent it knows that, and
 // it is never looked up here: another view of the session can have cleared what the device kept. last is the
 // number of the last step before it, so if it arrived, it comes after that.
@@ -2271,10 +2278,9 @@ async function sendOut(id) {
   }
   all.going = false; draws();
 }
-addEventListener('storage', e => { const id = WAITS && /^out\/(\w+)$/.exec(e.key)?.[1]; if (id && outbox.has(id)) { hearsOut(id); if (ses?.id === id) drawWaits() } });
+addEventListener('storage', e => { for (const id of outbox.keys()) if (!e.key || e.key === 'out/' + id) { hearsOut(id); if (ses?.id === id) drawWaits() } }); // no key: all was cleared
 // sweepOut forgets those of a session that is not there any more.
 function sweepOut(known) {
-  if (!WAITS) return;
   for (const k of Object.keys(localStorage)) { const [, id] = /^(?:out|change)\/(\w+)$/.exec(k) || []; if (id && !known(id)) { localStorage.removeItem(k); outbox.delete(id) } }
 }
 // ---- A message that was not carried out ----
@@ -2283,23 +2289,28 @@ function sweepOut(known) {
 function drawUndone() {
   const s = ses && !ses.of && rowOf(ses.id), log = $('log'); if (!s || !log) return;
   drawWaits(s);
-  const list = s.undone || [], ends = new Set;
+  const list = s.undone || [], ends = new Set, under = new Map; // under has the last card of each place
   for (const [seq, d] of ses.undone) if (!list.some(u => u.seq === seq && u.end === d.of.end)) { d.remove(); ses.undone.delete(seq) }
   for (const u of list) {
     const at = u.sent ? u.end : u.seq, own = !u.sent && [...ses.own.values()].find(d => d.sent === u.seq && d.parentNode === log), last = own || [...log.children].filter(d => d.at && d.at <= at).at(-1);
     if (!last || !own && ses.first > at) continue; // it comes in with older steps
     let d = ses.undone.get(u.seq); if (!d) ses.undone.set(u.seq, d = undoneCard(u));
-    if (last.nextSibling !== d) last.after(d);
-    ends.add(u.end); d.name();
+    const before = under.get(last) || last; if (before.nextSibling !== d) before.after(d); under.set(last, d);
+    ends.add(u.end); d.name(list.some(x => x !== u && x.sent && u.sent && x.end === u.end));
   }
   // The line says more than the end of the turn. An error with a reason stays in sight.
   for (const d of log.children) if (d.tell || d.matches('.bad') && list.some(u => u.end === d.at && u.by)) d.classList.toggle('raw', ends.has(d.at));
 }
+// sentAs gives that message as it was sent. It can be far above what is on the page.
+const saidAs = (mine, u) => [...mine.said.values()].find(e => e.seq === u.seq), sentAs = async (mine, u) => saidAs(mine, u) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
 function undoneCard(u) {
   const mine = ses, says = el('p'), ops = el('div', {class: 'ops'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), w = {}, [feel, press] = presses(w, ops, wrong);
-  const d = el('div', {class: 'halt fell'}, says, ops, wrong), go = press(u.did ? 'again' : 'go', 'Send again', () => mine.again(u)), edit = press('edit', 'Edit', async () => { await mine.edit(u); return false });
+  const which = el('b', {hidden: true}), d = el('div', {class: 'halt fell'}, which, says, ops, wrong), go = press(u.did ? 'again' : 'go', 'Send again', () => mine.again(u)), edit = press('edit', 'Edit', async () => { await mine.edit(u); return false });
   d.of = u; ops.append(go, edit);
-  d.name = () => {
+  // Of several that ended with the same step each says which it is about, by its words.
+  const about = e => { which.textContent = begins90(e.text || '') || (e.files || []).map(f => f.name).join(', '); which.hidden = !which.textContent };
+  d.name = more => {
+    if (more && !d.asks) { d.asks = true; const e = saidAs(mine, u); if (e) about(e); else sentAs(mine, u).then(e => moves(() => about(e)), () => { d.asks = false }) }
     const c = computer(rowOf(mine.id)?.computer), text = undoneSays(u, mine.whys.get(u.end) || {}) + (c.online ? '' : ` You can send it again when ${c.name} is back.`);
     if (says.textContent !== text) says.textContent = text;
     go.hidden = !c.online; feel();
@@ -2362,10 +2373,12 @@ function goWith(s) {
 const endOf = (of, w) => { const e = of.next.filter(e => e.seq > w.seq).sort((a, b) => a.seq - b.seq)[0]; return e && ![...of.waits.values()].some(x => x.seq > w.seq && x.seq < e.seq) ? e : null };
 // wasStopped says whether a person, or the supervisor, stopped the turn that ends with
 // this step. A stop can also be about a pull request that waits, with no turn at work. Then
-// the next end is of a message that came after it.
+// the next end is of a message that came after it. The same goes for a stop of a message before its
+// turn began: that comes back, and has no end of its own.
 function wasStopped(e) {
   const from = Math.max(0, ...ses.over.filter(n => n < e.seq)), all = ses.next.filter(x => x.seq > from && x.seq < e.seq).sort((a, b) => a.seq - b.seq), sent = x => x.kind === 'user';
-  return all.some((h, i) => h.kind === 'halt' && (all.slice(0, i).some(sent) || !all.slice(i).some(sent)));
+  const later = h => ses.flow.some(g => g.got && g.seq > h.seq && g.seq < e.seq && ses.said.get(g.got)?.seq > h.seq); // the turn of a message from after it
+  return all.some((h, i) => h.kind === 'halt' && !later(h) && (all.slice(0, i).some(sent) || !all.slice(i).some(sent)));
 }
 // endLine is the line at the end of a turn. Its stop can come in later, with older steps.
 // how says how it ended if nobody stopped it.
@@ -2697,7 +2710,7 @@ function learns(c) {
 // opensAgain is for the one step that lets an ended choice wait again: a person took their answer back.
 // A later answer counts for more, because older steps can come in after it.
 function opensAgain({seq, choice: c}) {
-  if (!WAITS || !c) return;
+  if (!c) return;
   const k = learns(c); if (c.how || k.c === c || k.c.how !== 'answered' && !k.c.private || (k.c.answer || 0) > seq) return;
   k.c = c; k.line?.fill(); for (const x of ses.below.all.values()) if (x.a.choice?.id === c.id) x.left = true;
   lookBelow();
@@ -3505,20 +3518,20 @@ async function openSession(id, back, from) {
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
     const said = input.value, to = aboutWhat();
     // The same words can have gone already, from a page that was left before the answer came. Then they can be anywhere in the conversation.
-    const sent = WAITS && !to && wentAs(`/api/sessions/${id}/messages`, {text: said}, files.list.map(x => fileKey(x.file))), last = sent ? 0 : mine.last;
+    const sent = !to && wentAs(`/api/sessions/${id}/messages`, {text: said}, files.list.map(x => fileKey(x.file))), last = sent ? 0 : mine.last;
     if (to && !said.trim()) throw new Error('Write your answer too, and not only a file.');
     if (to && to.boss !== id) {
       if (files.list.length) throw new Error('A file cannot go with this answer. Take it out first, or press ✕ to write to this thread.');
       if (!await answersChoice(to.boss, to.id, said)) return;
       const x = mine.under.all.get(to.boss + '/' + to.id); if (x) x.over = {mine: true, text: said, at: Date.now()};
       moves(drawUnder); lookUnder(true);
-    } else if (WAITS && !to && (!online || outLive(id).length)) { // it waits on this device, behind what waits there already
+    } else if (!to && (!online || outLive(id).length)) { // it waits on this device, behind what waits there already
       const more = mayGo(id, who, said); if (!more) return;
       keepPick(who.now()); who.touched = false; keepsOut(id, {text: said, ...more}, files.list, last, sent); files.empty();
     } else {
       const now = [...files.list];
       try { if (!await gives(said, give => files.send(ids => give({text: said, files: ids, ...(to && {answers: to.id})})))) return }
-      catch (e) { if (!WAITS || to || !e.unsure) throw e; keepsOut(id, e.unsure, now, last, e.sent); files.without(now) } // no answer came, so it goes once more, under the same name
+      catch (e) { if (to || !e.unsure) throw e; keepsOut(id, e.unsure, now, last, e.sent); files.without(now) } // no answer came, so it goes once more, under the same name
     }
     if (to) drops(to);
     for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
@@ -3526,11 +3539,9 @@ async function openSession(id, back, from) {
   }, button).then(() => mine.arrived());
   const gives = async (text, how) => { const to = who.now(); if (!await givesTo(id, who, text, how)) return false; keepPick(to); who.touched = false; return true };
   mine.gives = gives;
-  // The message can be far above what is on the page.
-  const sentAs = async u => [...mine.said.values()].find(e => e.seq === u.seq) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
-  mine.again = async u => { if (!await gives((await sentAs(u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
+  mine.again = async u => { if (!await gives((await sentAs(mine, u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
   // Edit puts it before what is typed there already, and brings its files back.
-  mine.edit = async u => { const e = await sentAs(u), got = await mine.filesOf(e); if (ses === mine) mine.inBox(e.text, got) };
+  mine.edit = async u => { const e = await sentAs(mine, u), got = await mine.filesOf(e); if (ses === mine) mine.inBox(e.text, got) };
   mine.filesOf = async e => {
     const gone = [], back = [];
     for (const f of e.files || []) {
@@ -3555,7 +3566,7 @@ async function openSession(id, back, from) {
   ses.now = el('button', {class: 'now', onclick: () => { const q = [...log.querySelectorAll('.ask')].at(-1); if (q) q.scrollIntoView({block: 'nearest'}); else toWait() }});
   const who = ses.who = picker(mayGoOn(computer(row().computer), row()), row(), () => { who.touched = true; files.draw(); drawHead() }, (kind, model) => seatFor(computer(row().computer), row().apart ? '' : row().folder, row().place, kind, model), {held: true, fixed: row().role === 'coordinator' && STEADY});
   const files = bag(id, input, () => seeing(computer(row().computer), who), () => row().place !== 'sandbox' && !row().apart && !log.querySelector('.fl'), () => button.click()); // only at its first files
-  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, mine.under.box, heard, tray, bar, ...(WAITS ? stripOf(log) : []), ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, about, files.row, files.input, plus(files), input, button));
+  $('main').replaceChildren(ses.up, el('div', {id: 'head'}), log, ses.held, mine.under.box, heard, tray, bar, ...stripOf(log), ses.now, ses.gauge = gauge(id), ses.turnon = el('div', {}), ses.line = el('div', {class: 'who'}, who, ses.gauge.button, ses.known = el('span', {class: 'dim'}), ses.admin = el('button', {class: 'b admin', hidden: true})), hints, fits, ses.start = el('div', {class: 'starts'}), el('div', {class: 'cmp'}, about, files.row, files.input, plus(files), input, button));
   grow(); mine.drawAbout(); mine.hint(); drawHead();
   // The last known steps first, then what is new.
   const old = load('last/' + id, null);
@@ -3593,7 +3604,7 @@ async function openSub(id, of, back) {
 function isEdge(e) {
   if (e.id === ses.of && e.kind === 'tool') ses.began ||= e;
   else if (e.id === ses.of && e.kind === 'result') ses.report ||= e;
-  else if (e.kind === 'done' || e.kind === 'stopped') { closeAsks(e.seq, e.cut === 'update' ? e.asks : []); ses.ends.push(e) }
+  else if (e.kind === 'done' || e.kind === 'stopped') { closeAsks(e.seq, e.cut === 'update' || e.kind === 'done' ? e.asks : []); ses.ends.push(e) }
   else return false;
   return true;
 }
@@ -7255,7 +7266,7 @@ addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs()
 // sends one of its fixed texts, and worker.js shows it. This only switches that on, for this browser, once somebody
 // asks for it. Without a computer on which a key can be changed nothing of it shows.
 const NOTICES = ['worked.', 'did not work.', 'needs you.'], noticesOf = () => [keysMay() && 'key change', privMay() && 'thread'].filter(Boolean);
-const TAB = Math.random().toString(36).slice(2); // so that the server knows which page is in sight
+const TAB = Math.random().toString(36).slice(2); // so that the server and the other pages here know which page this is
 let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
 let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
 const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();

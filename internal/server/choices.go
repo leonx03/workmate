@@ -494,7 +494,7 @@ func (s *Server) choiceStep(me wire.Session, ev wire.Event) []wire.Event {
 }
 
 // openedBy gives the choice that waits again since this step, as it is now: a person took their
-// answer back.
+// answer back, or stopped it before a model got it.
 func (s *Server) openedBy(me wire.Session, step int64) *wire.Choice {
 	for _, c := range s.store.Choices(me.ID) {
 		if slices.Contains(c.Anew, step) {

@@ -136,7 +136,7 @@ func (a *App) takeFile(ctx context.Context, session string, w work, look bool, n
 		if ext := filepath.Ext(real); nameless(x) && plainExt.MatchString(ext) {
 			x.Name += ext
 		}
-		if _, no := a.asksOr(session, wire.Event{Tool: wire.PrivateFile, Text: wire.PrivateText(x.ID), At: time.Now().UnixMilli(), Why: "This file comes from a session on a local model",
+		if _, no := a.asksOr(session, w.use, wire.Event{Tool: wire.PrivateFile, Text: wire.PrivateText(x.ID), At: time.Now().UnixMilli(), Why: "This file comes from a session on a local model",
 			Detail: "file: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder + "\n\nThis file comes from a session on a local model. After a yes, an outside model can read it."},
 			"The user did not allow this. Do not ask it again unless they say so."); no != "" {
 			return "", errors.New(no)

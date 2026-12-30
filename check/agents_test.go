@@ -35,7 +35,7 @@ func fakeModel(t *testing.T, folder string) string {
 	free, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := free.Addr().String()
 	free.Close()
-	model := exec.Command(bin, "-addr", addr, "-dir", folder)
+	model := exec.Command(bin, "-addr", addr, "-dir", folder, "-keep", "60")
 	var said bytes.Buffer
 	model.Stderr = &said
 	if err := model.Start(); err != nil {
@@ -597,7 +597,7 @@ func TestPictures(t *testing.T) {
 			events := make(chan wire.Event, 1000)
 			h := &agent.Host{Emit: func(_ string, ev wire.Event) { events <- ev },
 				Tools: []agent.Tool{{Name: "show", Description: "Shows a picture.", Input: map[string]any{"type": "object", "properties": map[string]any{}}, Pictures: true}},
-				Call: func(string, string, json.RawMessage) agent.Reply {
+				Call: func(string, string, string, json.RawMessage) agent.Reply {
 					return agent.Reply{Text: "here it is", OK: true, Image: made.Bytes()}
 				}}
 			defer h.Close()
