@@ -21,7 +21,7 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// The table of rights.Move against what the app itself ability. Package rights has tests of its
+// The table of rights.Move against what the app itself decides. Package rights has tests of its
 // own that play the same; this one asks the functions that decide for a session, so that a rule
 // that only the app has is found too. There are no sessions, no git and no sandbox: only folders
 // without anything in them, and what is known of a session.
@@ -47,13 +47,13 @@ const (
 	pushNo      = "refused: it pushes, and that is never"                        // github, push
 	pushInNo    = "pushThere: it pushes in a folder in it, and that is never"    // push, local, who of that folder
 	namedNo     = "named: it names a folder in it where commands are never"      // who, run of that folder
-	boxRelease  = "holds, in the sandbox: a release"                             // run and always run, without auto mode
+	boxRelease  = "holds, in the sandbox: a release" // run and always run, by kind
 	boxAsks     = "decide, a command in the sandbox: asks, and was not approved" // run; always run, anywhere
-	freeRelease = "holds: a release"                                             // always run, without auto mode
+	freeRelease = "holds: a release" // always run, by kind
 	freeLands   = "holds: it lands, and that was not approved"                   // always land
 	freePush    = "holds: it pushes in a folder in it, and that asks"            // push of that folder
 	freeCloses  = "holds: it names a closed place"                               // always *
-	freeDeletes = "holds: it deletes what is not surely of the session"          // always *; always run, without auto mode
+	freeDeletes = "holds: it deletes what is not surely of the session" // always *; always run, by kind
 	freeNamed   = "holds: it names a folder with rules of its own"               // auto, directly, of that folder
 	notApproved = "decide, a command directly: asks, and was not approved"       // auto, directly; always run, directly
 	nearShut    = "nearby: approved, and a folder in it is closed to the model"  // always run and always site, all of it and anywhere
@@ -70,23 +70,23 @@ const (
 	reachAsks   = "mayReach: asks, and was not approved"                         // net; always reach
 	hubNoCopy   = "atGitHub: it is no repository of the session"                 // repo
 	hubNo       = "mayPush, mayPushCopy: never"                                  // push, also of a repository
-	hubAsks     = "gitHub: pushing asks, and this was not approved"              // push, also of a repository; always pulls; auto, github
+	hubAsks     = "gitHub: pushing asks, and this was not approved" // push of a repository, commands; always pulls; auto, github
 	hubSpeaks   = "gitHub: it speaks for a person, and was not approved"         // auto, github; always issues
-	pushAsks    = "push: asks"                                                   // push, also of a repository; auto, pushing
+	pushAsks    = "push: asks" // push of a repository, tool
 	mergeNo     = "mergesIn: never"                                              // push, merge
 	mergeAsks   = "mergesIn: commands do not go on"                              // auto, directly
-	mergeLand   = "mergesIn: it was not approved for good"                       // always land
+	mergeLand   = "mergesIn: it was not approved for good" // always land
 	deskNo      = "mayDesk: never"                                               // desk
 	noteAsks    = "remember: asks"                                               // auto
 	leadAsks    = "letGive: starting a lead asks"                                // auto
 	farNo       = "useComputer: never"                                           // run, push
 	farAsks     = "goesOut: it asks on another computer"                         // auto, directly; github
 	backNo      = "put back: never"                                              // write
-	backAsks    = "put back: asks, and was not approved"                         // auto; always back
-	backCopies  = "isLoose: a session with copies puts no files back"            // write, auto and always back, without copies
+	backAsks    = "put back: asks, and was not approved" // auto, folder; always back
+	backCopies  = "isLoose: a session with copies puts no files back" // write, auto, folder; always back
 	backMany    = "put back: it takes much away, and was not approved"           // always back
 	commitNo    = "bring: commits stay in the sandbox"                           // write
-	commitCopy  = "ownerLevel: commits of a copy stay in the sandbox"            // repo, commits
+	commitCopy  = "ownerLevel: commits of a copy stay in the sandbox" // repo, commits
 	aroundVPN   = "throughVPN: the sandbox goes through the VPN"                 // vpn
 	guestNo     = "farHolds: never for who comes from another computer"          // who, run
 	guestPush   = "farHolds: it uses GitHub, and that is never there"            // push, local
@@ -95,7 +95,7 @@ const (
 	besideAsks  = "inFolder: asks for a session in another folder"               // who, write, direct; auto, directly
 	besideRead  = "freeRead: a session in another folder asks to read"           // who
 	besideMerge = "mayMerge: never for a session in another folder"              // who, push, merge
-	besideLand  = "mergesIn: a session in another folder asks"                   // auto, who
+	besideLand  = "mergesIn: a session in another folder asks" // always land, beside
 )
 
 // goodStops are taken away by a yes for good about just that, and by no move.
@@ -162,7 +162,7 @@ func (x *ability) best(act string, direct bool) (level string, at []int) {
 
 const inIt = "in it: " // before a thing of the table that is about the folder in it
 
-// asked is an app of which only the ability count.
+// asked is an app of which only the rights count.
 type asked struct {
 	a       *App
 	home    string
@@ -172,7 +172,7 @@ type asked struct {
 	once    *asksOnce
 }
 
-// asksOnce keeps ability: the same rules give the same ones, also at another place.
+// asksOnce keeps what the app said: the same rules give the same ones, also at another place.
 type asksOnce struct {
 	mu  sync.Mutex
 	all map[string]func() *ability
@@ -1339,6 +1339,11 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	}
 	add(wire.ModeAsk, true, "github", copies, near, without, 1, false, "a")
 	add(wire.ModeAuto, true, "github", copies[:len(copies)/3], near, lastingYeses, 1, false, "a")
+	boxes := []spot{}
+	for o := range owners {
+		boxes = append(boxes, spot{wire.Sandbox, 0, "", o})
+	}
+	add(wire.ModeAuto, true, "github", boxes, every, lastingYeses, 7, false, "a")
 	add(wire.ModeAsk, true, "github", clones, near, without, 1, true, "a")
 	add(wire.ModeAuto, true, "github", clones[:len(clones)/3], near, nil, 7, true, "a")
 	for i := range uint64(8) {

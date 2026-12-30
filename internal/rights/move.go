@@ -379,7 +379,7 @@ const (
 	commands = "commands"  // of that kind, wherever they run
 	boxed    = "sandbox"   // the same in the sandbox
 	atHub    = "github"    // for auto mode; with a name of a repository behind it, in a copy of that one
-	sending  = "push"      // for auto mode, with the name of a repository: the tool for pushing
+	sending  = "tool"      // the tool for pushing, which auto mode lets go on
 	ofCopy   = "copy"      // for a repository of which the session gets a copy
 	ofLinked = "linked"    // directly on the computer, in a session with copies: all of those are linked too
 	ofFolder = "folder"    // files of the folder itself, which come back from the sandbox if a session has no copies
@@ -445,7 +445,6 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	// Auto mode by itself remembers things, and more. The rest of what it does without a question
 	// goes by the rights, and none of them asks then.
 	c.put(wire.Auto, "", yesNo(goes))
-	c.put(wire.Auto, wire.Write, yesNo(goes && write == yes))
 	c.put(wire.Auto, wire.Net, yesNo(goes && net == yes))
 	c.put(wire.Auto, directly, yesNo(free))
 	hub := func(to string) bool { return f.Sandbox && run != no && to != no } // only its commands go there
@@ -466,9 +465,11 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		c.put(wire.Repo+" "+r, "", yesNo(got))
 		c.put(wire.Push+" "+r, "", to)
 		c.put(wire.Push+" "+r, commands, yesNo(all && to != no || hub(to)))
-		c.put(wire.Repo+" "+r, commits, yesNo(got && write != no && (f.Direct || Of(from, account).Write != no)))
+		c.put(wire.Repo+" "+r, commits, yesNo(got && (f.Direct || Least(Of(from, account).Write, yes) != no)))
 		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
-		c.put(wire.Auto, sending+" "+r, yesNo(goes && to != no))
+		if c.put(wire.Push+" "+r, sending, to); goes && to != no {
+			c.put(wire.Push+" "+r, sending, yes)
+		}
 	}
 	back := f.Sandbox && write != no && !copied
 	if f.Direct {
@@ -476,7 +477,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	} else if back {
 		c.put(wire.Write, ofFolder, Least(write, wire.Asks))
 	}
-	c.put(wire.Auto, ofFolder, yesNo(goes && back))
+	c.put(wire.Auto, ofFolder, yesNo(goes && (back || f.Direct && write != no)))
 
 	// Auto mode also looks at what a command does, and asks about some. So does the sandbox where that
 	// is on, or all that comes near it; see holds in the app.
@@ -540,8 +541,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 			does("", write != no)
 			does(directly, write != no && f.Direct)
 		case k == kinds.Back:
-			does("", write != no && f.Sandbox)
-			does(ofFolder, back)
+			does("", back)
 		default: // a tool of a connected service, and what a later version brings
 			does("", true)
 		}
@@ -570,6 +570,9 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 func (d *differ) gets(c wire.Change, model string) (had, has string, more []string) {
 	a, b, k := d.had[c.Account][model], d.has[c.Account][model], thing(c)
 	for part, l := range b[k] {
+		if part == ofFolder && k == wire.Write && gains(a.level(wire.Direct), b.level(wire.Direct)) {
+			continue // the row of the folder says that
+		}
 		if gains(cmp.Or(a[k][part], wire.No), l) {
 			more = append(more, part)
 		}
@@ -740,8 +743,8 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 			for _, repo := range lands {
 				c.Allow = kinds.Land + repo
 				d.perModel(c, func(m string) one {
-					had, _, more := d.gets(c, m)
-					return one{was: had, now: wire.Yes, more: len(more) > 0, none: len(more) == 0, gone: Reach(f, id, m) == wire.No}
+					had, has, more := d.gets(c, m)
+					return one{was: had, now: wire.Yes, more: len(more) > 0, sleeps: has == wire.No && len(more) == 0, none: len(more) == 0, gone: Reach(f, id, m) == wire.No}
 				})
 			}
 		}
