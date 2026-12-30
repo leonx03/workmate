@@ -73,6 +73,11 @@ func run() error {
 				PickFile: func(title string) (string, error) {
 					return ui.Dialog.OpenFile().SetTitle(title).AttachToWindow(window).PromptForSingleSelection()
 				},
+				SaveFile: func(title, name string) (string, error) {
+					d := ui.Dialog.SaveFile()
+					d.SetOptions(&application.SaveFileDialogOptions{Title: title, Filename: name, CanCreateDirectories: true, Window: window})
+					return d.PromptForSingleSelection()
+				},
 			})
 		})},
 		// Else the page may only sound after a click, so not after a new start in the

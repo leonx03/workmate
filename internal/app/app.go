@@ -148,6 +148,7 @@ type App struct {
 	vaults  vaults
 	keys    keychanges
 	orders  privateOrders
+	outs    privateOuts
 	yeses   yeses
 	threads privateThreads
 	ends    privateEnds
@@ -590,6 +591,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
+	hello.Takes = hello.Orders
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}

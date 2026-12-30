@@ -89,6 +89,7 @@ type privateEnds struct {
 }
 
 func (a *App) openPrivates(path string) {
+	a.clearsAside()
 	e := &a.ends
 	e.book, e.now, e.read = store.OpenPrivateBook(path), time.Now, false
 	e.unsent.open()
