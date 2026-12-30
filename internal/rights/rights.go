@@ -190,7 +190,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			}
 			// Its sessions can then get other repositories, from any folder around it.
 			others := len(was.Repos) > 0 && slices.ContainsFunc(out, func(f wire.Folder) bool { return len(f.Repos) > 0 && Around([]wire.Folder{f}, c.Folder) != nil })
-			return out, up != nil && (others || !covers(was, *up)), nil
+			// An account that comes later gets no there, and goes by the folder around it then.
+			later := Marked(&was, "", wire.Others) && up != nil && RuleOf(out, up, "", wire.Others) == nil
+			return out, up != nil && (others || later || !covers(was, *up)), nil
 		}
 		return out, false, nil
 	}
