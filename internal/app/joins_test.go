@@ -589,6 +589,49 @@ func TestSendNowIsAnsweredOnce(t *testing.T) {
 	}
 }
 
+// A message that is still on its way holds up Send now for what comes behind it, because that keeps
+// its place. It does not if the agent has one of the messages already.
+func TestSendNowWaitsForItsOwnMessage(t *testing.T) {
+	n := joinable(t)
+	slow := func() chan struct{} {
+		late := make(chan struct{})
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.late = late
+		return late
+	}
+	late := slow()
+	n.sends("b", "b (ends)")
+	n.sends("c", "c (ends)")
+	n.orders(wire.SendNow, "one", "user:c")
+	time.Sleep(50 * time.Millisecond)
+	n.are("c is behind b", append(began, "got has:b", "got has:c")...)
+	close(late)
+	n.hears("got now:one ok")
+	n.hears("read c")
+
+	n.sends("d", "d (ends)")
+	n.hears("given d ok cuts")
+	late = slow()
+	n.sends("e", "e (ends)")
+	n.sends("f", "f (ends)")
+	n.orders(wire.SendNow, "two", "user:d", "user:f")
+	n.hears("got now:two ok")
+	n.hears("read d")
+	if s := n.steps(); slices.Contains(s, "given e ok cuts") || slices.Contains(s, "given f ok cuts") {
+		t.Errorf("e was not on its way, so this proves nothing: %q", s)
+	}
+	close(late)
+	n.hears("given f ok cuts")
+	n.does(".reads")
+	n.hears("read f")
+	n.does(".goes")
+	n.rests()
+	if got := n.heard(); !slices.Equal(got, []string{"a (joins)", "b (ends)", "c (ends)", "d (ends)", "e (ends)", "f (ends)"}) {
+		t.Errorf("the model read %q", got)
+	}
+}
+
 // ---- Stop ----
 
 // With a Stop the messages that waited are back, without an end of their own. The turn has its one.

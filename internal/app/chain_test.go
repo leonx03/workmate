@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"tailscale.com/net/memnet"
 
@@ -456,6 +457,60 @@ func TestAnOrderWhateverStops(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A message for a model that asks first in the folder waits for the end of the turn before it
+// asks. What a person presses for the message before it does not wait along.
+func TestAPressWhileALaterMessageWaitsToAsk(t *testing.T) {
+	for _, does := range []string{"now", "back"} {
+		t.Run(does, func(t *testing.T) {
+			c := newChainOf(t, wire.Claude, func(c *chain, work string) {
+				c.a.mu.Lock()
+				c.a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "", Real: "first-1"}, {ID: "other", Real: "other-1"}}}
+				c.a.mu.Unlock()
+				let(t, c.a, wire.Change{Folder: work, Account: "c", Model: "other-1", What: wire.Who, To: wire.Asks})
+			})
+			c.says("b", "b (ends)")
+			c.given("b")
+			c.saysTo("other", "c", "c (ends)")
+			eventually(t, "the later one is on its way", func() bool { return len(c.a.preparing()) == 1 })
+			time.Sleep(100 * time.Millisecond) // so that it surely waits for the turn
+			if code := c.asks("phone", does, "b"); code != 202 {
+				t.Fatal(code)
+			}
+			eventually(t, "it is answered while the turn goes on", func() bool {
+				return !slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.Taking || x.Sending })
+			})
+			if does == "now" {
+				c.sees(wire.Read, "b")
+			} else if ev, is := c.finds(wire.TakeBack, "b"); !is || !ev.OK {
+				t.Error("it was not taken back")
+			}
+			if !c.a.opt.Agent.Working(c.id) || c.row().State != wire.Running {
+				t.Error("the turn is over, so this proves nothing")
+			}
+			for _, ev := range c.log() {
+				if ev.Kind == wire.Ask || ev.Kind == wire.Answer || ev.Kind == wire.Done {
+					t.Errorf("a press gave the step %+v", ev)
+				}
+			}
+
+			c.does(".goes")
+			eventually(t, "the later one asks", func() bool { return c.row().State == wire.Asking })
+			i := slices.IndexFunc(c.log(), func(ev wire.Event) bool { return ev.Kind == wire.Ask })
+			if code := c.press("phone", "/api/sessions/"+c.id+"/answer", map[string]any{"id": c.log()[i].ID, "ok": true}, nil); code >= 300 {
+				t.Fatal(code)
+			}
+			c.settles(does)
+			want := []string{"b (ends)", "c (ends)"}
+			if does == "back" {
+				want = want[1:]
+			}
+			if got := c.lines("")[1:]; !slices.EqualFunc(got, want, strings.HasSuffix) {
+				t.Errorf("the models read %q, not %q", got, want)
+			}
+		})
 	}
 }
 

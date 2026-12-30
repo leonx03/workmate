@@ -131,10 +131,9 @@ func (a *App) order(ctx context.Context, c wire.Command) {
 	if again || c.ID == "" {
 		return
 	}
-	if c.Type == wire.SendNow { // after the messages that came before it
-		a.works.inOrder(c.Session, func() {
-			a.confirm(c.Session, name, a.opt.Agent.Cut(c.Session, c.Only...))
-		})
+	if c.Type == wire.SendNow {
+		next, later := a.works.named(c.Session, c.Only)
+		a.works.pending.Go(func() { a.confirm(c.Session, name, a.readsNow(c.Session, c.Only, next, later)) })
 		return
 	}
 	a.works.pending.Go(func() {
@@ -152,6 +151,43 @@ func (a *App) order(ctx context.Context, c wire.Command) {
 			a.confirm(c.Session, name, ok)
 		}
 	})
+}
+
+// readsNow lets the model read these messages at once, as soon as an agent has one of them. Another
+// message can wait for the end of the turn itself, so this only waits for one if that comes before all
+// of these.
+func (a *App) readsNow(session string, ids []string, next, later []*halting) bool {
+	for _, h := range next {
+		<-h.over
+	}
+	ok := a.opt.Agent.Cut(session, ids...)
+	if ok || len(later) == 0 {
+		return ok
+	}
+	for _, h := range later {
+		<-h.over
+	}
+	return a.opt.Agent.Cut(session, ids...)
+}
+
+// named gives those of these messages that are still on their way to an agent. Later are the ones
+// that have to wait for another message before them.
+func (w *works) named(session string, ids []string) (next, later []*halting) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	behind := false
+	for _, h := range w.halts {
+		switch {
+		case h.session != session:
+		case !slices.Contains(ids, h.message):
+			behind = true
+		case behind:
+			later = append(later, h)
+		default:
+			next = append(next, h)
+		}
+	}
+	return next, later
 }
 
 // givesBack takes back a message that no model read. After a yes none ever does.
