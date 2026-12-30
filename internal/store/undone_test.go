@@ -2,9 +2,11 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,6 +92,61 @@ func TestAMessageThatWasNotCarriedOut(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Of a stopped turn with more messages each can be sent again, in any order, until a person writes
+// something else. What the agent does with the first of them, also if that is stopped, takes nothing
+// away.
+func TestTheOthersOfAStoppedTurnCanStillBeSentAgain(t *testing.T) {
+	again := func(seq int64) wire.Event {
+		ev := wrote(fmt.Sprint("again", seq))
+		ev.Again = seq
+		return ev
+	}
+	halt, done := wire.Event{Kind: wire.Halt, By: "phone"}, wire.Event{Kind: wire.Done}
+	got := func(seq int64) wire.Event { return wire.Event{Kind: wire.Got, ID: CommandID(again(seq)), OK: true} }
+	dir := t.TempDir()
+	s, id := begunOne(t, dir)
+	left := func(when string, want ...int64) {
+		t.Helper()
+		for how, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			x, _ := s.Session(id)
+			list := []int64{}
+			for _, u := range x.Undone {
+				list = append(list, u.Seq)
+			}
+			if !slices.Equal(list, want) {
+				t.Errorf("%s, %s: %v can be sent again, not %v", when, how, list, want)
+			}
+		}
+	}
+	add(t, s, id, wrote("two"), wrote("three"), given("two"), readOf("two"), readOf("three"), halt, turned(true), done)
+	x, _ := s.Session(id)
+	if len(x.Undone) != 3 {
+		t.Fatalf("%+v", x.Undone)
+	}
+	one, two, three := x.Undone[0].Seq, x.Undone[1].Seq, x.Undone[2].Seq
+	add(t, s, id, again(two))
+	left("the second one was sent again", one, three)
+	add(t, s, id, got(two), wire.Event{Kind: wire.Text, Text: "I begin."})
+	left("the agent is at it", one, three)
+	add(t, s, id, halt, turned(true), done)
+	x, _ = s.Session(id)
+	if len(x.Undone) != 3 || x.Undone[2].Seq <= three {
+		t.Fatalf("%+v", x.Undone)
+	}
+	fourth := x.Undone[2].Seq
+	add(t, s, id, again(fourth))
+	left("that was stopped, and goes once more", one, three)
+	add(t, s, id, got(fourth), done, wire.Event{Kind: wire.User, ID: "r", By: wire.Coordinator, From: "other", Text: "x"}, wire.Event{Kind: wire.Got, ID: ofUser + "r", OK: true}, wire.Event{Kind: wire.Text, Text: "Fine."}, done)
+	left("another session gave work", one, three)
+	add(t, s, id, again(one))
+	left("the first one goes too", three)
+	if _, err := s.Undone(id, three); err != nil {
+		t.Error(err)
+	}
+	add(t, s, id, wrote("something else"))
+	left("the person wrote something else")
 }
 
 // What another session gave is not for a person to send again.

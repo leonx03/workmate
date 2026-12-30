@@ -77,11 +77,22 @@ func fromPerson(ev wire.Event) bool {
 
 // goesOn lets go of what this step makes old. A message that no agent got only goes when a
 // person writes: what others send meanwhile, or an agent does by itself, takes no place of it.
+// So it is with the others of a turn of which one is sent again: the agent goes on with that one.
 func (s *session) goesOn(ev wire.Event) {
 	switch ev.Kind {
 	case wire.User:
+		if i := slices.IndexFunc(s.sum.Undone, func(x wire.Undone) bool { return x.Seq == ev.Again }); i >= 0 {
+			for _, x := range s.sum.Undone {
+				if x.End == s.sum.Undone[i].End {
+					if s.beside == nil {
+						s.beside = map[int64]bool{}
+					}
+					s.beside[x.Seq] = true
+				}
+			}
+		}
 		s.keepUndone(func(x wire.Undone) bool {
-			return !x.Sent && x.Seq != ev.Again && (ev.Again > 0 || !fromPerson(ev))
+			return s.outlasts(x) && x.Seq != ev.Again && (ev.Again > 0 || !fromPerson(ev))
 		})
 	case wire.Text, wire.Tool:
 		if ev.Tool == wire.Self {
@@ -89,9 +100,12 @@ func (s *session) goesOn(ev wire.Event) {
 		}
 		fallthrough
 	case wire.Compact:
-		s.keepUndone(func(x wire.Undone) bool { return !x.Sent })
+		s.keepUndone(s.outlasts)
 	}
 }
+
+// outlasts reports whether a message can still be sent again after an agent went on.
+func (s *session) outlasts(x wire.Undone) bool { return !x.Sent || s.beside[x.Seq] }
 
 func (s *session) keepUndone(rule func(wire.Undone) bool) {
 	if !slices.ContainsFunc(s.sum.Undone, func(x wire.Undone) bool { return !rule(x) }) {

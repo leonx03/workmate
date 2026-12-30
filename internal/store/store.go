@@ -94,6 +94,7 @@ type session struct {
 	reach  map[string]reach // of pending, how far the messages are that the app told more of
 	bare   bool             // the last end was of nothing: the app has no work here
 	back   []givenBack      // messages that no turn began with, and of which the end did not come yet
+	beside map[int64]bool   // of sum.Undone, by place: the others of a turn of which one was sent again
 	ends   *begun           // the turn that waited for a usage limit until a person stopped that just now
 	marks  []wire.AskMark   // of a coordinator; see Marks. Replaced, never changed
 
@@ -691,7 +692,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Limit = s.wait
 	}
 	if s.sum.Limit != nil || s.sum.Cut || s.sum.Parked || s.atWork() {
-		s.keepUndone(func(x wire.Undone) bool { return !x.Sent }) // that turn goes on, or has a button for it
+		s.keepUndone(s.outlasts) // that turn goes on, or has a button for it
 	}
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()
 	s.sum.Unread = s.unread()
