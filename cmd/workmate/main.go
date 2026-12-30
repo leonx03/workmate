@@ -21,6 +21,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
+// instance is the name by which a second start finds the first one.
+const instance = "io.github.leonx03.workmate"
+
 var notName = regexp.MustCompile(`[^a-z0-9]+`)
 
 func main() {
@@ -38,6 +41,9 @@ func run() error {
 			return err
 		}
 		dir = filepath.Join(base, "workmate")
+	}
+	if over, err := first(os.Args[1:], dir); over || err != nil {
+		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -73,7 +79,7 @@ func run() error {
 		// tray. If this flag stops working, Settings says that it needs that click.
 		Windows: application.WindowsOptions{AdditionalBrowserArgs: []string{"--autoplay-policy=no-user-gesture-required"}},
 		// A second start shows the first one, and never runs beside it.
-		SingleInstance: &application.SingleInstanceOptions{UniqueID: "io.github.leonx03.workmate",
+		SingleInstance: &application.SingleInstanceOptions{UniqueID: instance,
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},
 	})
 

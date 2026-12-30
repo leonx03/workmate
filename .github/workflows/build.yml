@@ -381,6 +381,16 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.green.outputs.run == ''
         with: {name: release-windows, path: "${{ runner.temp }}/release/", if-no-files-found: error, retention-days: 1}
+      - name: Install, open, update and remove
+        # It opens the program of above as a download, in a user folder of its own, and presses
+        # its buttons. It writes in the registry, so it only does so on a computer that is
+        # thrown away.
+        if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+        shell: bash
+        run: |
+          go test -count=1 -timeout 15m -tags "$(cat cmd/workmate/tags)" -run '^TestRealInstall$' -v ./cmd/workmate 2>&1 | tee install.txt
+          grep -q -- '--- PASS: TestRealInstall ' install.txt
+        env: {WORKMATE_TEST_INSTALL: 1, WORKMATE_TEST_BUILT: "${{ github.workspace }}\\bin", WORKMATE_TEST_NEXT: "${{ runner.temp }}\\release"}
       - name: The desktop
         # After the upload: this runs the program of somebody else, and nothing
         # that it could change may end up in what people download.

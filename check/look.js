@@ -1160,6 +1160,8 @@ const newHere = (more, starts) => onlyHere(empty, d => {
   Object.assign(d.state.computers[0], {folders: [], linked: [], rights: []}); d.starts = {data: kept, root: rights[0], ...starts};
   Object.assign(d.app, {home: 'ask', data: undefined, folders: [], repos: {}, chosen: false, github: false, accounts: [{id: 'default', name: 'Claude', kind: 'claude', signedIn: false, models: [], checked: NOW}]}, more);
 });
+// placing is a program that somebody downloaded and opened: there is no app yet, so nothing but the question.
+const placing = (says, dir = 'C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate') => d => { newHere()(d); d.app = {place: dir, accounts: []}; d.starts = {'/app/place': says} };
 const signedOut = {home: 'here', data: kept, folders: [rights[0]]}, atServer = {home: 'server', server: 'workmate', link: 'connecting'}, longServer = 'a-server-with-a-name-that-is-really-too-long-for-a-small-window.example.ts.net';
 const signedIn = d => { d.app.accounts[0].signedIn = true }, wrongFor = (text, seconds = 40) => ({problem: {text, at: NOW, since: NOW - seconds * 1000}});
 // first holds a page of the first start to its title and its buttons. Nothing stands beside it, and the bar on top does not say the same.
@@ -1557,6 +1559,17 @@ const states = {
   'admin-settings-far': {on: 'phone', at: 'settings', data: admin({all: {}}), act: to('Admin for all sessions')},
   'admin-log': {app: true, at: 'settings', data: d => { admin()(d); d.admins = {ran: adminRan} }, act: async p => { await to('Admin for all sessions')(p); await p.getByText('What ran as administrator').click(); await p.getByText('exit status 1').waitFor() }},
   // The first start of an app that can ask: where, the work folder, who does the work, and what is ready then.
+  'install-ask': {app: true, both: true, data: placing(), act: async p => { await first('Put Workmate on this computer?', 'Install', 'Only open it')(p); await p.getByText('It goes in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate.').waitFor(); await pressedAre(p) }},
+  'install-ask-long': {app: true, data: placing('', 'C:\\Users\\somebody.with.a.long.name\\' + 'a-folder-with-a-name-that-is-really-too-long\\'.repeat(3) + 'Programs\\Workmate'), act: first('Put Workmate on this computer?', 'Install', 'Only open it')},
+  'install-busy': {app: true, both: true, data: placing('wait'), act: async p => { await press('Install')(p); await p.getByRole('status').getByText('Installing…').waitFor(); for (const name of ['Install', 'Only open it']) if (await p.getByRole('button', {name, exact: true}).isEnabled()) throw new Error(name + ' can be pressed meanwhile') }},
+  'install-done': {app: true, both: true, data: placing(), act: async p => { await press('Install')(p); await p.getByText('It is in the Start menu now, and opens by itself.').waitFor(); await pressedAre(p, '/app/place true') }},
+  'install-open': {app: true, data: placing(), act: async p => { await press('Only open it')(p); await p.getByText('Workmate opens…').waitFor(); await pressedAre(p, '/app/place false') }},
+  ...Object.fromEntries(Object.entries({
+    full: 'the disk is full, so nothing was installed. Make room and try again',
+    menu: 'the Start menu of Windows cannot be written, so nothing was installed',
+    use: 'nothing was installed, because the Workmate in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate is in use. Quit it in its tray and try again',
+    rest: 'Windows does not let Workmate make its entries, so nothing was installed. A part could not be taken away again: remove C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate\\workmate.exe: Access is denied.',
+  }).map(([name, says]) => ['install-' + name, {app: true, both: true, data: placing(says), act: async p => { await press('Install')(p); await p.getByRole('alert').getByText(says.slice(1)).waitFor(); await first('Put Workmate on this computer?', 'Install', 'Only open it')(p); if (await p.getByText('Installing…').count()) throw new Error('it still says that it installs') }}])),
   'start-where': {app: true, both: true, data: newHere(), act: first('Where do you want to work?', 'Work here', 'Use my server')},
   'start-where-wrong': {app: true, data: newHere({}, {'/app/home': 'a session uses this computer now and could press this itself; stop it first'}), act: async p => { await press('Work here')(p); await p.getByRole('alert').getByText('A session uses this computer now').waitFor() }},
   'start-folder': {app: true, both: true, data: newHere({home: 'here', data: kept}), act: first('Where is your work?', 'Choose folder', 'Back')},
