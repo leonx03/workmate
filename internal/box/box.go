@@ -401,7 +401,7 @@ var privateWords = func() map[string]bool {
 		--rm --interactive --name --pull --log-driver --network --cap-drop --cap-add --security-opt --pids-limit --memory --memory-swap --read-only --tmpfs --volume --env
 		--user --workdir --all --force --filter --format {{.Name}} {{.Names}} /tmp:exec,mode=1777,size=2g
 		/opt/box/enter mkdir -p /bin/bash -c /usr/bin/touch /usr/bin/test -f /usr/bin/python3 -I hand`),
-		processes, memory, Work+"/"+PrivateFolder, begun, takeFiles, realPath, handIn, handOut), noProxies...) {
+		processes, memory, Work+"/"+PrivateFolder, begun, takeFiles, realPath, handIn, handOut, listOut, fileOut, commitsOut), noProxies...) {
 		all[w] = true
 	}
 	return all
