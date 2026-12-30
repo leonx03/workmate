@@ -632,7 +632,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, or AskKey, HintKey or StopKey (with Text)
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -670,6 +670,8 @@ type SupervisorAsk struct {
 	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already
 
 	OK bool `json:"ok,omitempty"` // a person approved what SupervisorAnswer.Ask said
+
+	Form []laid.Question `json:"form,omitempty"` // for AskPrivate: the questions, with their choices
 }
 
 // SupervisorAnswer is the answer. With Ask nothing happened yet: a person has to approve.
@@ -970,7 +972,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate, DoPrivate or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -1004,6 +1006,8 @@ type Command struct {
 	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
 
 	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
+
+	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
 }
 
 // Mark is the kind of Command that only shows that the line works. It goes over the line
@@ -1579,6 +1583,9 @@ type Hello struct {
 	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
 
 	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read
+
+	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
+	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -2103,6 +2110,107 @@ const ChangeKey = "key change"
 // LookPrivate is the kind of Command after which an app asks which of its private threads are over,
 // with PrivateHere. It names none itself, and only an app with Hello.Private gets it.
 const LookPrivate = "look private"
+
+// ---- Starting a private thread ----
+
+// PrivateDoor is the door of private threads: for which work one can start. As long as a kind is not
+// in it, the server and the app refuse each start and each other request for that, and no agent gets or
+// hears of the tool. Who finishes a kind adds it here.
+const PrivateDoor = 0
+
+const (
+	PrivateKeys    = 1 << iota // choosing while a key changes (task 14 of #343)
+	PrivateReading             // reading files, for a person or for a thread that asks (task 16)
+
+	PrivateAny = PrivateKeys | PrivateReading
+)
+
+var privatesInTest atomic.Bool
+
+// PrivatesOpen says whether one of these kinds can start.
+func PrivatesOpen(kinds int) bool { return PrivateDoor&kinds != 0 || privatesInTest.Load() }
+
+// OpenPrivates opens the door for one test. TestOnlyTestsOpenTheDoor looks that no program calls it.
+func OpenPrivates(t interface {
+	Helper()
+	Cleanup(func())
+}) {
+	t.Helper()
+	was := privatesInTest.Swap(true)
+	t.Cleanup(func() { privatesInTest.Store(was) })
+}
+
+// What a thread that leads can ask with a SupervisorAsk. An older server knows neither, and refuses.
+const (
+	AskPrivate  = "ask private"
+	StopPrivate = "stop private"
+)
+
+const (
+	MostPrivateTask  = 4000 // characters, of one that another thread asks for
+	MostPrivateFiles = 20   // for each time that a person says yes
+)
+
+// Whether something of a private thread can get out by an agent that works directly on the computer of
+// the thread, or on that of the server. What is not known counts as that it can.
+const (
+	WordPrivate  = "private"
+	WordShielded = "shielded"
+)
+
+// DoPrivate is the kind of Command with something that a person wants of a private thread: Order.
+// Only an app with Hello.Orders gets it.
+const DoPrivate = "do private"
+
+// PrivateOrder says what. The words for Do are below.
+type PrivateOrder struct {
+	Do      string          `json:"do"`
+	Thread  string          `json:"thread"`
+	Account string          `json:"account,omitempty"`
+	Model   string          `json:"model,omitempty"`
+	Talk    string          `json:"talk,omitempty"` // how its agent calls the conversation so far
+	Path    string          `json:"path,omitempty"` // for a start: the file that the person chose
+	Text    string          `json:"text,omitempty"`
+	Form    []laid.Question `json:"form,omitempty"` // that it can answer
+}
+
+const (
+	PrivateStart = "start"
+	PrivateSay   = "say"
+	PrivateStop  = "stop" // the answer that it works on
+	PrivateLook  = "look" // tell with a PrivateState how it is
+)
+
+// PrivateState is how a thread is at the app.
+type PrivateState struct {
+	Thread string `json:"thread"`
+	Word   string `json:"word"`
+	Why    string `json:"why,omitempty"` // only for a person
+}
+
+const (
+	PrivateBegins = "begins" // the app wants to start it now, if it still may
+	PrivateBegan  = "began"
+	PrivateRests  = "rests" // it began, and does nothing now
+	PrivateFailed = "failed"
+	PrivateSilent = "silent" // the last message did not reach it
+	PrivateEnded  = "ended"  // it was open, and is over for good
+)
+
+// AnswerTool is the tool with which a private thread gives a PrivateAnswer.
+const AnswerTool = "give_answer"
+
+// PrivateAnswer is what a thread answers to the questions of the one that asked. Whoever reads the
+// PrivateAnswered is that thread, and nobody else.
+type PrivateAnswer struct {
+	Thread  string        `json:"thread"`
+	Answers []laid.Answer `json:"answers"`
+}
+
+type PrivateAnswered struct {
+	Text string `json:"text"`
+	OK   bool   `json:"ok"`
+}
 
 // What an app tells about a private thread goes by requests of its own. They say "thread", so that
 // one of these is never taken for a request about an ordinary session, or the other way around.

@@ -82,7 +82,25 @@ type PrivateAbout struct {
 	Model    string          `json:"model,omitempty"`
 	Files    []string        `json:"files,omitempty"`   // their names
 	Choices  []laid.Question `json:"choices,omitempty"` // that were laid down
+	Waits    bool            `json:"waits,omitempty"`   // the app did not say yet that it began
+	Talk     string          `json:"talk,omitempty"`    // how its agent calls the conversation
+	Ask      *PrivateAsk     `json:"ask,omitempty"`     // if another thread asked for it
 }
+
+// PrivateAsk is what a private thread has to do with the one that asked for it.
+type PrivateAsk struct {
+	ID     string        `json:"id"`
+	Part   int           `json:"part"`             // its number of those that began with the same yes, from 1
+	Tries  int           `json:"tries,omitempty"`  // how often it gave no good answer
+	Answer []laid.Answer `json:"answer,omitempty"` // in the texts that were laid down
+	Done   bool          `json:"done,omitempty"`   // there comes no answer any more
+}
+
+// Format keeps it out of logs and errors.
+func (PrivateAsk) Format(f fmt.State, _ rune) { io.WriteString(f, "(not shown)") }
+
+// Over says whether the one that asked has nothing to wait for.
+func (a *PrivateAsk) Over() bool { return a == nil || a.Done || len(a.Answer) > 0 }
 
 // Format keeps it out of logs and errors, whatever verb somebody uses. It cannot do that for one in
 // a field with a small letter: fmt shows those itself. So nothing prints a struct that has one.
@@ -117,6 +135,11 @@ func (a PrivateAbout) clone() PrivateAbout {
 	a.Files, a.Choices = slices.Clone(a.Files), slices.Clone(a.Choices)
 	for i := range a.Choices {
 		a.Choices[i].Choices = slices.Clone(a.Choices[i].Choices)
+	}
+	if a.Ask != nil {
+		ask := *a.Ask
+		ask.Answer = slices.Clone(ask.Answer)
+		a.Ask = &ask
 	}
 	return a
 }
