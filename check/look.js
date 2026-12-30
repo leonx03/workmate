@@ -224,6 +224,11 @@ const inFull = async p => { await seen(p); await press('Full screen')(p); await 
 const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
 // The same question, with the rest of the session as a choice. An older app does not offer that.
 const deskRest = (talk, name) => talk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', ...(name && {text: name})} : more]);
+// What the app says while it can be installed, and what it answers to the press: wait, nothing or why not.
+const PUTS = {from: 'C:\\Users\\sam\\Downloads\\workmate (1).exe', place: 'C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate'};
+const putsIt = (p, says) => p.evaluate(says => { const real = fetch; window.pressed = []; window.answers = says;
+  const answer = why => { if (!why) app = {...app, install: {...app.install, done: true}}; return new Response(why || null, {status: why ? 409 : 204}) };
+  window.fetch = async (url, o) => { if (url === '/app/status') return new Response(JSON.stringify(app)); if (url !== '/app/place') return real(url, o); pressed.push(o.method + ' ' + url); return answers === 'wait' ? new Promise(r => { window.putsOn = why => r(answer(why)) }) : answer(answers) } }, says);
 const THROUGH = 'Sessions go on during an update';
 const VAULT = 'A-vault-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on-without-a-space';
 const vaultList = [{id: 'v1', name: 'Example keys', reads: 'Key makers', word: true, tried: NOW - 5 * MIN}, {id: 'v2', name: VAULT, reads: VAULT + '-2', word: true, tried: NOW, problem: '1Password cannot be reached now; look at the connection and try it again'}, {id: 'v3', name: 'Third'}];
@@ -5817,6 +5822,43 @@ const states = {
   'desk-given': {at: 's/s3', talk: deskDone, act: given},
   'desk-given-long': {at: 's/s3', talk: deskDone.map(([kind, more]) => [kind, kind === 'ask' ? {...more, text: 'A program with a really long name for a title of a window'} : more]), act: given},
   'desk-ended': {at: 's/s3', data: using('ended', {shot: 0}), talk: deskTalk},
+  // The row that installs a program that has settings already, as wide as the window is and at its narrowest.
+  ...Object.fromEntries(Object.entries({
+    ask: [{}, null, ['This one runs from C:\\Users\\sam\\Downloads\\workmate (1).exe, and is not installed.', 'Install puts a second one in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate, with the same settings, sign-ins and sessions.', 'start at sign-in stay with this one. An update goes to the one that is open.'], 'Install', ['helper for Admin', 'It is installed']],
+    admin: [{admin: {ready: true, sessions: {}}}, null, ['The helper for Admin works only with the one that is open now.'], 'Install'],
+    long: [{install: {from: 'D:\\' + 'a-folder-with-a-name-that-is-really-too-long\\'.repeat(3) + 'workmate.exe', place: 'C:\\Users\\somebody.with.a.long.name\\AppData\\Local\\Programs\\Workmate'}}, null, ['which can remove it again.'], 'Install'],
+    busy: [{}, 'wait', [], 'Installing…'],
+    'busy-reload': [{install: {...PUTS, busy: true}}, null, [], 'Installing…'],
+    done: [{}, '', ['It is installed. Nothing was stopped, and this window is still the old one.', 'quit Workmate in its tray and open it from the Start menu.', 'start at sign-in still open C:\\Users\\sam\\Downloads\\workmate (1).exe. An update goes to the one that is open.'], '', ['Install puts']],
+    full: [{}, 'the disk is full, so nothing was installed. Make room and try again', ['The disk is full, so nothing was installed. Make room and try again.'], 'Install'],
+    menu: [{}, 'the Start menu of Windows cannot be written, so nothing was installed', ['The Start menu of Windows cannot be written, so nothing was installed.'], 'Install'],
+    entries: [{}, 'Windows does not let Workmate make its entries, so nothing was installed', ['Windows does not let Workmate make its entries, so nothing was installed.'], 'Install'],
+    write: [{}, 'Workmate may not write in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate, so nothing was installed', ['Workmate may not write in C:'], 'Install'],
+    use: [{}, 'nothing was installed, because the Workmate in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate is in use. Quit it in its tray and try again', ['Nothing was installed, because the Workmate in C:'], 'Install'],
+    own: [{}, 'the Start menu has a Workmate already, which leads to D:\\builds\\workmate\\workmate.exe. That stays as it is, so nothing was installed. Take that entry away first if you want this one', ['The Start menu has a Workmate already, which leads to D:\\builds\\workmate\\workmate.exe.'], 'Install'],
+    newer: [{}, 'a newer Workmate stands in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate already, so nothing was installed. Quit this one in its tray and open that one', ['A newer Workmate stands in C:'], 'Install'],
+    unknown: [{}, 'another Workmate stands in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate already, and nobody can tell which one is newer, so nothing was installed. Delete that one first if you do not need it', ['nobody can tell which one is newer'], 'Install'],
+    session: [{}, 'a session uses this computer now and could press this itself; stop it first, or do this on another device', ['A session uses this computer now and could press this itself; stop it first'], 'Install'],
+  }).flatMap(([name, [more, says, words, key, not = []]]) => [['', undefined], ['-narrow', 360]].map(([wide, width]) => ['settings-install-' + name + wide, {at: 'settings', on: 'window', both: true, width, data: d => Object.assign(d.app, {install: PUTS, ...more}), act: async p => {
+    const row = p.locator('.it', {has: p.locator('b', {hasText: /^Put Workmate on this computer$/})});
+    if (says !== null) { await putsIt(p, says); await row.getByRole('button', {name: 'Install', exact: true}).click(); await (says === 'wait' ? row.getByRole('button', {name: 'Installing…'}) : row.getByRole(says ? 'alert' : 'status')).waitFor(); await calm(p) }
+    const text = (await row.innerText()).replace(/\s+/g, ' '), keys = await row.getByRole('button').allInnerTexts();
+    for (const t of words) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`);
+    for (const t of not) if (text.includes(t)) throw new Error(`it says: ${t}: ${text}`);
+    if (keys.join() !== key) throw new Error('its buttons are ' + keys);
+    if (key && await row.getByRole('button').isEnabled() !== (key === 'Install')) throw new Error('it can be pressed at the wrong moment');
+    if (says !== null && await p.evaluate(() => pressed.join()) !== 'POST /app/place') throw new Error('it asked for something else');
+    await row.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }}]))),
+  // Drawn again meanwhile, it can still not be pressed twice. After a failure it can, and what went wrong goes away.
+  'settings-install-again': {at: 'settings', on: 'window', data: d => { d.app.install = PUTS }, act: async p => {
+    const row = p.locator('.it', {hasText: 'Put Workmate on this computer'}), key = row.getByRole('button');
+    await putsIt(p, 'wait'); await key.click(); await p.evaluate(() => redraw()); await calm(p); if (await key.isEnabled()) throw new Error('it can be pressed twice');
+    await p.evaluate(() => putsOn('the disk is full')); await row.getByRole('alert').waitFor(); await p.evaluate(() => { window.answers = 'wait' }); await key.click(); await row.getByRole('alert').waitFor({state: 'detached'});
+    await p.evaluate(() => putsOn('')); await row.getByRole('status').getByText('It is installed.').waitFor(); await row.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-install-none': {at: 'settings', app: true, act: async p => { if (await p.getByText('Put Workmate on this computer').count()) throw new Error('an app in its place can be installed') }},
+  'settings-install-phone': {at: 'settings', on: 'phone', both: true, data: d => { d.app.install = PUTS }, act: async p => { if (await p.getByText('Put Workmate on this computer').count()) throw new Error('a phone can install on another computer') }},
   ...Object.fromEntries(Object.entries({
     off: [{has: true, on: false}, ['Off. Switch it on to try the first part'], 'Off'],
     on: [{has: true, on: true}, ['On. Agents that start directly on this computer run in a small program beside Workmate.'], 'On'],

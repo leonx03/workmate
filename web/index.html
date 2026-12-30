@@ -5542,6 +5542,25 @@ function aimPart() {
 }
 // deskSwitch is the switch of this computer. It is on after a second press.
 let deskSure = false;
+// installRow puts this program in its place on Windows, for who has settings and so never gets the
+// question of the first start. The app says nothing of it where that cannot be, or is done.
+let placing = {}; // busy, or what went wrong the last time
+const putInPlace = async () => {
+  placing = {busy: true}; redraw();
+  try { await call('POST', '/app/place'); placing = {} } catch (e) { placing = {wrong: sentence(e.message)} }
+  await askApp(); if (setting()) redraw();
+};
+function installRow() {
+  const x = app.install; if (!x) return '';
+  const busy = !!(placing.busy || x.busy), line = (...t) => el('div', {class: 'dim sm halt'}, ...t);
+  const ways = where => line(`Your own links, scripts and start at sign-in ${where}. An update goes to the one that is open.`);
+  return el('div', {class: 'it', 'data-k': 'install'}, el('div', {}, el('b', {}, 'Put Workmate on this computer'),
+    placing.wrong && !busy && !x.done ? el('div', {class: 'bad sm halt', role: 'alert'}, placing.wrong) : '',
+    ...x.done ? [el('div', {class: 'sm', role: 'status'}, 'It is installed. Nothing was stopped, and this window is still the old one. When no session is at work, quit Workmate in its tray and open it from the Start menu.'), ways('still open ' + x.from)]
+      : [line(`This one runs from ${x.from}, and is not installed.`), line(`Install puts a second one in ${x.place}, with the same settings, sign-ins and sessions. It comes in the Start menu and in the list of installed apps, which can remove it again.`), ways('stay with this one')],
+    app.admin?.ready ? line('The helper for Admin works only with the one that is open now. Remove the helper here before you go on with the installed one.') : ''),
+    x.done ? '' : el('div', {class: 'ops'}, el('button', {class: 'b', disabled: busy, onclick: putInPlace}, busy ? 'Installing…' : 'Install')));
+}
 function deskSwitch() {
   const d = app.desk || {}, set = on => e => { deskSure = false; act('/app/desk', () => ({on}))(e) };
   if (!d.here) return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Use the desktop'), el('div', {class: 'dim sm'}, 'Sessions can only do this on Windows for now.')));
@@ -6811,6 +6830,7 @@ const field = (label, placeholder, type) => el('input', {'aria-label': label, pl
       apartSwitch(),
       deskSwitch(),
       throughSwitch(),
+      installRow(),
       adminCard(computer(me.id)),
       ...tickPart(),
       ...vaultPart(),
