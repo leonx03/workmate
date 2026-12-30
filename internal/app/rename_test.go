@@ -74,6 +74,15 @@ func quickShifts(t *testing.T) {
 	t.Cleanup(func() { shiftAgain, shiftTry = was, was2 })
 }
 
+// sideBySide sets what the parts of a test share before they begin, as they go at the same time.
+func sideBySide(t *testing.T) {
+	t.Helper()
+	quickShifts(t)
+	ownHome(t)
+	t.Cleanup(func() { oneHome = false })
+	oneHome = true
+}
+
 func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 	t.Helper()
 	quickShifts(t)
@@ -871,10 +880,7 @@ func TestTheDiskIsAwayInAMove(t *testing.T) {
 // still does when the folder got its new name or kept the old one. What cannot count is refused,
 // and says why.
 func TestAChangeWhileAMoveWaits(t *testing.T) {
-	quickShifts(t) // this and the home are set before they begin, as they go at the same time
-	ownHome(t)
-	t.Cleanup(func() { oneHome = false })
-	oneHome = true
+	sideBySide(t)
 	for _, c := range []struct {
 		step  string
 		there bool   // it gets its new name after that
