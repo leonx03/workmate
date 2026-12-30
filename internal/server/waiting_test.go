@@ -458,8 +458,8 @@ func TestAMarkChangesNothingElse(t *testing.T) {
 	}
 }
 
-// A page hears of a coordinator with which message a turn begins: only its ID, and nothing of what
-// else the computer tells of messages. Of any other session it hears nothing of that.
+// A page hears with which message a turn begins: only its ID, and nothing of what else the computer
+// tells of messages. So it knows of a message that waited that it has a turn of its own now.
 func TestAPageHearsWithWhichMessageATurnBegins(t *testing.T) {
 	n, pc := supervisorNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
@@ -482,10 +482,7 @@ func TestAPageHearsWithWhichMessageATurnBegins(t *testing.T) {
 				said = append(said, string(b))
 			}
 		}
-		want, wantKinds := "", "user text done"
-		if id == boss {
-			want, wantKinds = `{"id":"`+first+`","kind":"got","ok":true}`, "user got text done"
-		}
+		want, wantKinds := `{"id":"`+first+`","kind":"got","ok":true}`, "user got text done"
 		if strings.Join(said, " ") != want || strings.Join(kinds, " ") != wantKinds {
 			t.Errorf("a page gets %s as %s, not %s as %s", kinds, said, wantKinds, want)
 		}
