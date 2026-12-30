@@ -2648,6 +2648,12 @@ const states = {
     await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w3', seq: 27, back: true, now: true}]}, ['back', {id: 'w2', ok: true, by: 'phone'}]); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove'); await inLog(p, PHONE, 0); await strip(p).getByText('2 not sent yet').waitFor();
     if (await p.getByLabel('Message', {exact: true}).inputValue()) throw new Error('what was removed came in the box');
   }},
+  // What does not fit is below, and a shade says so until the last one shows. On a phone the third one begins in sight.
+  'waiting-more': {...unreadBy([[SAT], [PHONE], ['Name the customer in the confirmation too.'], ['And say the day there.'], ['And how many.']]), act: async p => {
+    await strip(p).waitFor(); await calm(p); if (await strip(p).evaluate(w => { const end = w.querySelector('.wl').getBoundingClientRect().bottom, r = document.createRange(); r.selectNodeContents(w.querySelectorAll('.wr p')[2]); return end - r.getClientRects()[0].top < 9 })) throw new Error('of the third one nothing shows');
+    const list = strip(p).locator('.wl'), end = async () => { const b = await list.boundingBox(); return (await p.screenshot({clip: {x: b.x + 2, y: b.y + b.height - 3, width: 6, height: 2}})).toString('base64') }, was = await end();
+    await list.evaluate(e => { e.scrollTop = e.scrollHeight }); await calm(p); if (await end() === was) throw new Error('nothing says that there are more'); await list.evaluate(e => { e.scrollTop = 0 }); await calm(p);
+  }},
   'waiting-long': {...unreadBy([[long + '. ' + 'It has many words in it. '.repeat(30)], ['https://example.com/' + 'a-long-address-'.repeat(20)]]), act: p => stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove')},
   'waiting-files': {...unreadBy([['This is how the cake looks. Put this picture on top.', {}, {files: [{id: 'i1', name: 'cake.png', size: 9000, type: 'image/png'}]}], ['', {}, {files: [{id: 'f2', name: 'prices.csv', size: 700}, {id: 'f3', name: 'a-file-with-a-name-that-is-really-too-long-for-a-phone.txt', size: 70}]}]]), act: async p => {
     await stripIs(p, '2 not sent yet | Claude reads them when this step is done.', 'This is how the cake looks. Put this picture on top.', 'prices.csv, a-file-with-a-name-that-is-really-too-long-for-a-phone.txt'); await p.waitForFunction(() => document.querySelector('.wm img').naturalWidth > 0);

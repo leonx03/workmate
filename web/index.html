@@ -276,16 +276,17 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
    height for the messages; on a low screen, and while a reply is open, it is one line that unfolds. */
 .wm{flex:0 1 auto;min-height:0;margin:0 var(--edge);border:1.5px solid var(--line);background:var(--bg);display:flex;flex-direction:column}.wm[hidden]{display:none}
 .wt{display:grid;grid-template-columns:1ch minmax(0,1fr) auto;gap:0 1.2ch;align-items:center;padding:6px 6px 6px 12px;flex:none;background:var(--side)}
-.wt::before{content:"○";font-weight:700}.wm.lone .wt::before{content:"✕";color:var(--hott)}.wm.cuts .wt::before{content:"⠋";animation:sp .9s steps(1) infinite}
+.wt::before{content:"○";font-weight:700}.wm.lone .wt::before{content:"✕";font-size:12px;color:var(--hott)}.wm.cuts .wt::before{content:"⠋";animation:sp .9s steps(1) infinite}
 .wt .t{display:flex;align-items:center;gap:1ch;min-height:44px;font-weight:650}.wt .t::after{content:"▾";color:var(--dim)}.wt .t[aria-expanded=false]::after{content:"▸"}.wt .t:hover::after{color:var(--ink)}
 .wt .why{grid-column:2/-1;font-size:13px;line-height:1.4;color:var(--dim);padding:4px 6px 6px 0;overflow-wrap:anywhere}.tell{flex:none;margin:0 var(--edge) 8px;padding:8px 14px;border-left:3px solid var(--line);background:var(--up);font-size:13px;overflow-wrap:anywhere}.tell[hidden]{display:none}
-.wl{list-style:none;margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain;max-height:min(34vh,230px)}.wm.shut .wl{display:none}
+/* A shade at its end says that there is more below. What lies over that goes along with the messages, so at the last one it is gone. */
+.wl{background:linear-gradient(#0000,var(--bg) 40%) bottom/100% 30px no-repeat local,linear-gradient(#0000,var(--line)) bottom/100% 14px no-repeat;list-style:none;margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain;max-height:min(34vh,230px)}.wm.shut .wl{display:none}
 .wr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 6px;align-items:start;padding:4px 6px 4px 12px;border-top:1px solid var(--line)}
 .wr .has{display:flex;gap:10px;align-items:center}.wr .has>div{min-width:0}.wr .has img{width:44px;height:44px;object-fit:cover;flex:none}
 .wr p{margin:10px 0;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.wr p[hidden]{display:none}
 .wr small{display:block;font-size:13px;line-height:1.4;color:var(--dim);overflow-wrap:anywhere;padding-bottom:8px}.wr p[hidden]+small{padding:12px 0}.wr small[hidden]{display:none}.wr>small{grid-column:1/-1}.wr small.bad{color:var(--hott)}
 .wr .two{display:flex;gap:6px}.wr .i{font-size:16px}.wr>.b{grid-column:1/-1;justify-self:start;margin-bottom:8px}
-@media(max-width:700px){.wm{flex-shrink:0}.wl{max-height:min(20vh,170px)}main:has(.rbx) .wm:not(.wide) .wl{display:none}}
+@media(max-width:700px){.wm{flex-shrink:0}.wl{max-height:min(20vh,170px)}.wr{padding-block:3px}.wr p{margin-bottom:5px}main:has(.rbx) .wm:not(.wide) .wl{display:none}}
 /* A choice of the coordinator: a button for each answer, and one line under the text of its turn. */
 .opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.opts .b{min-height:44px;max-width:100%;padding:8px 14px;line-height:1.35;overflow-wrap:anywhere}.opts .b small{display:block;font-size:13px;font-weight:400}.opts .own{border-style:dashed;font-weight:400}.asked>.by-whom{margin-top:8px}.asked>.opts+*{margin-top:10px}#tray .w.over>.asked{position:sticky;top:8px}
 .asked>.file{margin-top:10px;padding:6px 6px 6px 12px;flex-wrap:nowrap}.asked>.file>div:first-child{flex:1 1 0;min-width:0}.asked>.file .b{padding:0 10px;font-size:13px}.asked>.file .ops{flex:none;flex-wrap:nowrap}
@@ -319,7 +320,7 @@ main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-heig
 @container page (max-width:350px){.who>.fill .mt{display:none}}
 @container page (max-height:700px){.who>.fill~span{display:none}}
 @container page (max-height:560px){.wl{max-height:98px}.wm:not(.tells,.lone) .why{display:none}}
-@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wt .why{line-height:1.3;padding-block:2px 4px}.wm.lone .why{max-height:4.2em;overflow-y:auto}.wl{max-height:54px}.wm:not(.wide) .wl{display:none}}
+@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wt .why{line-height:1.3;padding-block:2px 4px}.wm.lone .why{max-height:4.2em;overflow-y:auto}.wl{max-height:60px}.wm:not(.wide) .wl{display:none}}
 @container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur,#head:has(>.uses)~.now:not(.asks){display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
 @container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
 </style>
