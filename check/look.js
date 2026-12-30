@@ -1030,6 +1030,8 @@ const far = (then, more) => ({at: 's/s3', strip: true, page: 20, talk: [...talk,
 const asBefore = async (p, planted) => { const is = await p.evaluate(() => [document.querySelectorAll('.wm, .tell').length, ...Object.keys(localStorage).filter(k => /^(joins|out\/|change\/)/.test(k))]); if (is[0] || is.length > 1 && !planted) throw new Error('something of the strip is there: ' + is) };
 const offLine = p => p.evaluate(() => { setOnline(false); window.sendsNow = 'lost' }), typed = async (p, text) => { await p.getByLabel('Message', {exact: true}).fill(text); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
 const mayPut = {name: 'cake.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')};
+// backHere tells a page that w1 was taken back by who uses this browser, and hasWords waits until these words are in the box.
+const backHere = async p => waitsNext(p, {unread: []}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]), hasWords = (p, text) => p.waitForFunction(text => document.querySelector('.cmp textarea').value === text, text), CAKE = {files: [{id: 'i1', name: 'cake.png', size: 9, type: 'image/png'}]};
 const wholeOn = async (p, ...what) => { for (const [name, e] of what) { const r = await e.evaluate(e => { const r = e.getBoundingClientRect(), x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return [r.top, r.bottom, r.left, r.right, e.contains(x), innerHeight, innerWidth] }); if (r[0] < 0 || r[1] > r[5] || r[2] < 0 || r[3] > r[6] || !r[4]) throw new Error(`${name} is not wholly on the screen: ${r}`) } };
 // holdsSteps loads the page again, and holds the steps that it asks for until letsSteps: the older ones, or the first.
 const holdsSteps = async (p, older) => {
@@ -2589,6 +2591,12 @@ const states = {
   'undone-two': {at: 's/s3', both: true, talk: [...talk, WISH, ['user', {id: 'm2', text: 'And then the start page.'}], byPhone, ['done', {}], ['done', {}]], data: d => { const n = talk.length; Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: n + 1, end: n + 4, by: 'phone'}, {seq: n + 2, end: n + 5, by: 'phone'}]}) }, act: async p => {
     const order = await p.locator('#log').evaluate(l => [...l.children].filter(e => e.matches('.u, .fell, .end') && e.offsetParent).slice(-4).map(e => e.className.split(' ')[0]).join()); if (order !== 'u,halt,u,halt') throw new Error('they stand as ' + order);
   }},
+  // Two that joined one turn ended with the same step: in their order, each with its words, and a button keeps the focus when a new row comes.
+  'undone-two-joined': {at: 's/s3', both: true, talk: [...talk, WISH, ['user', {id: 'm2', text: 'And then the start page.'}], ['text', {text: 'I look at the button first.'}], byPhone, ['done', {ms: 9000}]], data: d => { const n = talk.length; Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: n + 1, end: n + 5, sent: true, did: true, by: 'phone'}, {seq: n + 2, end: n + 5, sent: true, by: 'phone'}]}) }, act: async p => {
+    const are = async () => { await calm(p); const is = await p.locator('.fell').evaluateAll(l => l.map(d => [...d.querySelectorAll('b, p')].filter(e => e.checkVisibility()).map(e => e.textContent).join(' | ')).join('\n')); if (is !== WISH[1].text + ' | Stopped by you after 9s. Part of the work can be done.\nAnd then the start page. | Stopped by you before there was an answer.') throw new Error('they say ' + is) };
+    await are(); for (const n of [0, 1]) { await p.locator('.fell').nth(n).getByRole('button', {name: 'Edit'}).focus(); await p.evaluate(() => on.session({...rowOf('s3')})); await are(); if (!await p.locator('.fell').nth(n).evaluate(d => d.contains(document.activeElement))) throw new Error('the button lost the focus') }
+    await p.evaluate(() => document.activeElement.blur());
+  }},
   'undone-again': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
     await listens(p); await p.getByRole('button', {name: 'Send again'}).evaluate(b => { b.click(); b.click(); b.nextSibling.click() }); await calm(p);
     const went = await p.evaluate(() => window.went.map(x => { const [u, b] = [x.slice(0, x.indexOf(' ')), JSON.parse(x.slice(x.indexOf(' ')))]; return [u, b.again, b.text, b.files, !!b.id, !!b.model].join() }).join(' + ')), want = `/api/sessions/s3/messages,${talk.length + 1},,,true,true`;
@@ -2706,28 +2714,42 @@ const states = {
   // The page is loaded again before it is back. Then only its file is not there any more.
   'waiting-change-loaded': {...unreadBy([[SAT, {why: 'model', now: false}, {model: 'm2', files: [{id: 'i1', name: 'cake.png', size: 9, type: 'image/png'}]}], [PHONE]]), act: async p => {
     await p.getByLabel('Message', {exact: true}).fill('And on Sunday?'); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await p.reload(); await strip(p).waitFor(); await p.waitForFunction(() => ses.synced); await calm(p); await inBox(p, 'And on Sunday?');
-    await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await calm(p); await inBox(p, SAT + '\n\nAnd on Sunday?'); await p.getByRole('status').getByText('cake.png has to be added again. The rest is in the box.').waitFor(); await p.getByRole('button', {name: /^Sonnet 5.6/}).waitFor(); await inLog(p, SAT, 0);
+    await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await hasWords(p, SAT + '\n\nAnd on Sunday?'); await p.getByRole('status').getByText('cake.png has to be added again. The rest is in the box.').waitFor(); await p.getByRole('button', {name: /^Sonnet 5.6/}).waitFor(); await inLog(p, SAT, 0);
     if (await p.evaluate(() => localStorage.getItem('change/s3'))) throw new Error('it would come once more');
   }},
   // Two pages of one browser. What was removed or changed in one does not go from the other, and does not come back in what the device keeps.
   'waiting-two-pages': {...unreadBy([]), act: async (p, on, another) => {
     await offLine(p); await typed(p, SAT); await typed(p, PHONE); const q = await another(); await strip(q).waitFor(); await inStrip(q, 'Remove: ' + SAT); await inStrip(q, 'Change: ' + PHONE); await inBox(q, PHONE); await strip(q).waitFor({state: 'hidden'}); await strip(p).waitFor({state: 'hidden'});
-    await typed(p, 'And on Sunday?'); const kept = await p.evaluate(() => load('out/s3', []).map(x => x.body.text).join(' | ')); if (kept !== 'And on Sunday?') throw new Error('the device keeps ' + kept);
+    await typed(p, 'And on Sunday?'); const kept = await p.evaluate(() => load('out/s3', []).filter(x => !x.gone).map(x => x.body.text).join(' | ')); if (kept !== 'And on Sunday?') throw new Error('the device keeps ' + kept);
     await p.evaluate(() => { window.sendsNow = ''; setOnline(true) }); await p.waitForFunction(() => window.wrote); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | And on Sunday?'); await wroteTo(q);
   }},
   // The same without a word of the browser about it, just before the first page tries again.
   'waiting-two-pages-try': {...unreadBy([]), act: async p => {
-    await offLine(p); await typed(p, SAT); await typed(p, PHONE); await p.evaluate(text => { keep('out/s3', load('out/s3').filter(x => x.body.text !== text)); window.sendsNow = ''; setOnline(true) }, SAT); await p.waitForFunction(() => window.wrote); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | ' + PHONE);
+    await offLine(p); await typed(p, SAT); await typed(p, PHONE); await p.evaluate(text => { keep('out/s3', load('out/s3').map(x => x.body.text === text ? {id: x.id, gone: true} : x)); window.sendsNow = ''; setOnline(true) }, SAT); await p.waitForFunction(() => window.wrote); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | ' + PHONE);
   }},
   // One that is on its way from one page cannot be changed or removed in the other: it can be at the server.
   'waiting-two-pages-sent': {...unreadBy([]), act: async (p, on, another) => {
     await offLine(p); await typed(p, SAT); const q = await another(); await strip(q).waitFor(); await q.waitForFunction(() => ses.synced); await calm(q); await stripHas(q, 'Send again', 'Change', 'Remove'); await holdsAnswer(p); await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 1); await calm(q); await stripHas(q, 'Send again');
   }},
-  // Change in one page, and the words came back in the other, which sent them. They do not come back in the first as well.
-  'waiting-two-pages-change': {...unreadBy([[SAT]]), act: async (p, on, another) => {
-    const back = async p => waitsNext(p, {unread: []}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]);
-    await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await leavesTo(p, 's2'); const q = await another(); await strip(q).waitFor(); await back(q); await inBox(q, SAT); await typed(q, SAT + ' Also on Sunday.');
-    await leavesTo(p, 's3'); await back(p); await calm(p); await p.waitForTimeout(100); await inBox(p, ''); await inLog(p, SAT, 0);
+  // Somebody clears what the device keeps, here or in another page. That is no word about the message: it is kept again, and goes once.
+  'waiting-cleared': {...unreadBy([]), act: async (p, on, another) => {
+    const kept = async (p, ...want) => { await calm(p); const is = await p.evaluate(() => load('out/s3', []).filter(x => !x.gone).map(x => x.body.text)); if (is.join() !== want.join()) throw new Error('the device keeps ' + is) };
+    await offLine(p); await typed(p, SAT); await p.evaluate(() => localStorage.clear()); await typed(p, PHONE); await kept(p, SAT, PHONE); const q = await another(); await strip(q).waitFor(); await q.evaluate(() => localStorage.clear()); await kept(p, SAT, PHONE);
+    await p.evaluate(() => { localStorage.clear(); window.sendsNow = ''; setOnline(true) }); await p.waitForFunction(() => window.wrote?.length === 2); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | ' + SAT, 's3 | itself | ' + PHONE); await stripIs(p, '2 not sent yet | They are on their way.', SAT, PHONE); await wroteTo(q);
+  }},
+  'waiting-cleared-change': {...unreadBy([[SAT]]), act: async p => { await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await p.evaluate(() => localStorage.clear()); await backHere(p); await hasWords(p, SAT) }},
+  // Change in one page, and the other hears first that it is back. The words and the file come where it was pressed, also if that page shows something else then.
+  'waiting-two-pages-change': {...unreadBy([[SAT, {}, CAKE]]), act: async (p, on, another) => {
+    await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await leavesTo(p, 's2'); const q = await another(); await strip(q).waitFor(); await backHere(q); await q.waitForTimeout(1200); await inBox(q, '');
+    await leavesTo(p, 's3'); await backHere(p); await hasWords(p, SAT); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor(); await inLog(p, SAT, 0); await q.waitForTimeout(1200); await inBox(q, '');
+  }},
+  // That page was closed. Then the other gets the words, and says which file has to be added again.
+  'waiting-two-pages-closed': {...unreadBy([[SAT, {}, CAKE]]), act: async (p, on, another) => {
+    const q = await another(); await inStrip(q, 'Change: ' + SAT); await calm(q); await strippedAre(q, 'back w1'); await q.close(); await backHere(p); await hasWords(p, SAT); await p.getByRole('status').getByText('cake.png has to be added again. The rest is in the box.').waitFor();
+  }},
+  // That page sleeps, as a phone lets pages do: it hears the others only once it wakes up. Then the words do not come a second time.
+  'waiting-two-pages-asleep': {...unreadBy([[SAT]]), act: async (p, on, another) => {
+    const q = await another(); await inStrip(q, 'Change: ' + SAT); await calm(q); await q.evaluate(() => { const hears = tabs.onmessage, held = []; tabs.onmessage = e => held.push(e); window.wakes = () => { held.forEach(e => hears(e)); tabs.onmessage = hears } }); await backHere(p); await hasWords(p, SAT); await q.evaluate(() => wakes()); await calm(q); await backHere(q); await q.waitForTimeout(1200); await inBox(q, '');
   }},
   // A file for the next message stays when the answer to this one gets lost.
   'waiting-lost-file': {...unreadBy([]), act: async p => {

@@ -2017,19 +2017,31 @@ function hasPlace(e) {
   return d.parentNode && d.nextSibling === ses.partial ? null : d;
 }
 // cameBack takes in how a message was taken back. After a Stop it stays, with Send again under it. Of one that
-// a person took back nothing stays, and who pressed Change on this device gets it in the message box.
+// a person took back nothing stays, and the page where Change was pressed gets it in the message box. Another page
+// of this browser only gets it if that one is gone, and without the files.
 function cameBack(e) {
-  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', there = w.changes()[id], had = taken.get(id), {files, to} = had && (there || !had.kept) ? had : {to: there};
+  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', there = w.changes()[id], had = taken.get(id);
   if (!e.ok) { w.change(id, null); if (w.asked.delete(id)) tooLate(id); return null }
-  w.change(id, null); w.asked.delete(id); ses.places.set(id, stopped ? e.seq : -1); // so that the words of a stopped one are fetched, if they are further back
-  if (stopped) { w.stopped.add(id); d?.classList.remove('raw'); return d || null }
+  w.asked.delete(id); ses.places.set(id, stopped ? e.seq : -1); // so that the words of a stopped one are fetched, if they are further back
+  if (stopped) { w.change(id, null); w.stopped.add(id); d?.classList.remove('raw'); return d || null }
   d?.remove(); ses.own.delete(id);
-  if (to && (!e.by || e.by === me.name)) setTimeout(() => inTheBox(mine, to, files));
+  if (had || e.by && e.by !== me.name) w.change(id, null);
+  if (e.by && e.by !== me.name) return null;
+  if (had) setTimeout(() => inTheBox(mine, had.to, had.files));
+  else if (there) isGone(there.tab).then(gone => { const to = gone && w.changes()[id]; if (to) { w.change(id, null); tabs?.postMessage({took: id}); inTheBox(mine, to) } });
   return null;
 }
-// taken is what is being changed, with its files, as long as the page is open. So it is not lost if the device
-// keeps nothing. If it was kept and is there no more, another page of this browser gave it back already.
+// taken is what is being changed from this page, with its files, as long as it is open. So it is not lost if the
+// device keeps nothing, or somebody clears that. Only another page that says so took it.
 const taken = new Map;
+// Pages of one browser hear each other. isGone asks for the page with that name, and one that sleeps gives no answer
+// either. Once it wakes up, it first hears what another one took meanwhile.
+const tabs = self.BroadcastChannel && new BroadcastChannel('tabs');
+if (tabs) tabs.onmessage = ({data: {ask, took}}) => { if (ask === TAB) tabs.postMessage({here: TAB}); taken.delete(took) };
+const isGone = tab => new Promise(r => {
+  if (!tabs || !tab) return r(true);
+  tabs.addEventListener('message', e => { if (e.data.here === tab) r(false) }, {signal: AbortSignal.timeout(1000)}); setTimeout(r, 1000, true); tabs.postMessage({ask: tab});
+});
 // inTheBox gives a message back to who wants to change it, also if they went to another session meanwhile.
 function inTheBox(mine, to, files) {
   if (ses?.id !== mine.id || !ses.inBox) { const now = load('draft/' + mine.id, ''); return now.includes(to.text) || keep('draft/' + mine.id, [to.text, now].filter(x => x.trim()).join('\n\n')) }
@@ -2180,8 +2192,8 @@ async function changesIt(mine, id, e) {
   try { got = await mine.filesOf(e) } catch (err) { w.pressed.delete(id); if (ses === mine) { tellWait(err.message); drawWaits() } return }
   if (ses !== mine) return;
   if (ses.places.has(id)) { w.pressed.delete(id); return w.stopped.has(id) || tooLate(id) } // a stopped one says that itself
-  const to = {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}};
-  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to); taken.get(id).kept = !!w.changes()[id];
+  const to = {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}, tab: TAB};
+  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to);
   if (await asksWait('back', [id]) === false) w.change(id, null);
 }
 // ---- Messages without a connection ----
@@ -2193,7 +2205,7 @@ const wants = x => x.files.filter(f => !f.file && !f.given).map(f => f.name); //
 const howOut = x => x.no ? 'no' : wants(x).length ? 'files' : x.held ? 'held' : !online ? 'line' : x.lost > 1 ? 'lost' : 'way';
 const outLive = id => (id ? [outOf(id)] : [...outbox.values()]).flat().filter(x => !x.held && !x.no && !x.went);
 function outOf(id) {
-  if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).map(x => ({...x, held: !x.no, tried: x.tried && 1, seen: x.tried, kept: true})));
+  if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).filter(x => !x.gone).map(x => ({...x, held: !x.no, tried: x.tried && 1, seen: x.tried, kept: true})));
   return outbox.get(id);
 }
 // showsOut says that the page has all steps since this one was written. Only then it is sure that it did not
@@ -2204,26 +2216,29 @@ function saysOut(x, more) {
   return {no: `Not sent. ${sentence(x.no)}`, files: `Only on this device. ${andAll(files)} ${files.length > 1 ? 'have' : 'has'} to be added again. Press Change for that.`, held: `${online ? '' : 'No connection. '}${it} only on this device, until you press Send again.`,
     line: `No connection. ${it} only on this device. ${more ? 'They go by themselves' : 'It goes by itself'} once there is one.`, lost: `The server gives no answer. ${it} only known to be on this device. Workmate goes on trying, and ${more ? 'each' : 'it'} goes only once.`, way: `${it} on ${more ? 'their' : 'its'} way.`}[howOut(x)];
 }
-// hearsOut takes in what another page of this browser did with them. One that is not kept any more was removed,
-// changed or sent there, so it does not go from here. One that this device could not keep is not missed.
+// hearsOut takes in what another page of this browser did with them. One that was removed, changed or sent there has
+// a mark in its place, so it does not go from here. Without one somebody cleared what the device keeps, and it is kept again.
 function hearsOut(id) {
-  const all = outOf(id), there = new Map(load('out/' + id, []).map(x => [x.id, x]));
+  const all = outOf(id), there = new Map(load('out/' + id, []).map(x => [x.id, x])); let lost = false;
   for (const x of [...all]) {
-    const y = there.get(x.id);
-    if (!y) { if (x.kept && !x.went) { all.splice(all.indexOf(x), 1); x.went = true; sentOut.add(x.id) } }
+    const y = there.get(x.id); if (x.went) continue;
+    if (!y) { lost ||= x.kept; x.kept = false }
+    else if (y.gone) { all.splice(all.indexOf(x), 1); x.went = true; sentOut.add(x.id) }
     else if (y.tried && y.tried !== x.seen) { x.seen = y.tried; x.tried = performance.now() } // it can be at the server since then
   }
+  if (lost) saveOut(id);
 }
-// saveOut keeps them as a draft is kept. Another page of this browser can have some of its own there.
-function saveOut(id) {
-  hearsOut(id); const all = outOf(id), theirs = load('out/' + id, []).filter(x => !sentOut.has(x.id) && !all.some(y => y.id === x.id));
-  const list = [...theirs, ...all.filter(x => !x.went).map(({id, body, at, last, tried, no, files}) => ({id, body, at, last, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
+// saveOut keeps them as a draft is kept. Another page of this browser can have some of its own there. over is one that
+// is gone from here. Its mark stays for those pages; the last fifty are enough.
+function saveOut(id, over) {
+  hearsOut(id); const all = outOf(id), was = load('out/' + id, []), theirs = was.filter(x => !x.gone && !sentOut.has(x.id) && !all.some(y => y.id === x.id));
+  const marks = [...was.filter(x => x.gone && x.id !== over?.id), ...over ? [{id: over.id, gone: true}] : []].slice(-50), list = [...marks, ...theirs, ...all.filter(x => !x.went).map(({id, body, at, last, tried, no, files}) => ({id, body, at, last, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
   if (list.length) keep('out/' + id, list); else localStorage.removeItem('out/' + id);
   const there = new Set(load('out/' + id, []).map(x => x.id)); for (const x of all) { x.kept = there.has(x.id); x.seen = x.tried }
 }
 // wentOut leaves one that the server took in sight until the conversation has it, which can take a new connection.
-function wentOut(id, x) { x.went = true; sentOut.add(x.id); saveOut(id); setTimeout(() => { dropOut(id, x); if (ses?.id === id) drawWaits() }, ses?.id === id ? 5000 : 0) }
-function dropOut(id, x) { const all = outOf(id), i = all.indexOf(x); if (i >= 0) all.splice(i, 1); x.went = true; sentOut.add(x.id); saveOut(id) }
+function wentOut(id, x) { x.went = true; sentOut.add(x.id); saveOut(id, x); setTimeout(() => { dropOut(id, x); if (ses?.id === id) drawWaits() }, ses?.id === id ? 5000 : 0) }
+function dropOut(id, x) { const all = outOf(id), i = all.indexOf(x); if (i >= 0) all.splice(i, 1); x.went = true; sentOut.add(x.id); saveOut(id, x) }
 // keepsOut takes a message in. sent is the name that it went with, if it went already. Who sent it knows that, and
 // it is never looked up here: another view of the session can have cleared what the device kept. last is the
 // number of the last step before it, so if it arrived, it comes after that.
@@ -2260,7 +2275,7 @@ async function sendOut(id) {
   }
   all.going = false; draws();
 }
-addEventListener('storage', e => { const id = WAITS && /^out\/(\w+)$/.exec(e.key)?.[1]; if (id && outbox.has(id)) { hearsOut(id); if (ses?.id === id) drawWaits() } });
+addEventListener('storage', e => { for (const id of WAITS ? outbox.keys() : []) if (!e.key || e.key === 'out/' + id) { hearsOut(id); if (ses?.id === id) drawWaits() } }); // no key: all was cleared
 // sweepOut forgets those of a session that is not there any more.
 function sweepOut(known) {
   if (!WAITS) return;
@@ -2272,23 +2287,28 @@ function sweepOut(known) {
 function drawUndone() {
   const s = ses && !ses.of && rowOf(ses.id), log = $('log'); if (!s || !log) return;
   drawWaits(s);
-  const list = s.undone || [], ends = new Set;
+  const list = s.undone || [], ends = new Set, under = new Map; // under has the last card of each place
   for (const [seq, d] of ses.undone) if (!list.some(u => u.seq === seq && u.end === d.of.end)) { d.remove(); ses.undone.delete(seq) }
   for (const u of list) {
     const at = u.sent ? u.end : u.seq, own = !u.sent && [...ses.own.values()].find(d => d.sent === u.seq && d.parentNode === log), last = own || [...log.children].filter(d => d.at && d.at <= at).at(-1);
     if (!last || !own && ses.first > at) continue; // it comes in with older steps
     let d = ses.undone.get(u.seq); if (!d) ses.undone.set(u.seq, d = undoneCard(u));
-    if (last.nextSibling !== d) last.after(d);
-    ends.add(u.end); d.name();
+    const before = under.get(last) || last; if (before.nextSibling !== d) before.after(d); under.set(last, d);
+    ends.add(u.end); d.name(list.some(x => x !== u && x.sent && u.sent && x.end === u.end));
   }
   // The line says more than the end of the turn. An error with a reason stays in sight.
   for (const d of log.children) if (d.tell || d.matches('.bad') && list.some(u => u.end === d.at && u.by)) d.classList.toggle('raw', ends.has(d.at));
 }
+// sentAs gives that message as it was sent. It can be far above what is on the page.
+const saidAs = (mine, u) => [...mine.said.values()].find(e => e.seq === u.seq), sentAs = async (mine, u) => saidAs(mine, u) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
 function undoneCard(u) {
   const mine = ses, says = el('p'), ops = el('div', {class: 'ops'}), wrong = el('p', {class: 'bad', role: 'alert', hidden: true}), w = {}, [feel, press] = presses(w, ops, wrong);
-  const d = el('div', {class: 'halt fell'}, says, ops, wrong), go = press(u.did ? 'again' : 'go', 'Send again', () => mine.again(u)), edit = press('edit', 'Edit', async () => { await mine.edit(u); return false });
+  const which = el('b', {hidden: true}), d = el('div', {class: 'halt fell'}, which, says, ops, wrong), go = press(u.did ? 'again' : 'go', 'Send again', () => mine.again(u)), edit = press('edit', 'Edit', async () => { await mine.edit(u); return false });
   d.of = u; ops.append(go, edit);
-  d.name = () => {
+  // Of several that ended with the same step each says which it is about, by its words.
+  const about = e => { which.textContent = begins90(e.text || '') || (e.files || []).map(f => f.name).join(', '); which.hidden = !which.textContent };
+  d.name = more => {
+    if (more && !d.asks) { d.asks = true; const e = saidAs(mine, u); if (e) about(e); else sentAs(mine, u).then(e => moves(() => about(e)), () => { d.asks = false }) }
     const c = computer(rowOf(mine.id)?.computer), text = undoneSays(u, mine.whys.get(u.end) || {}) + (c.online ? '' : ` You can send it again when ${c.name} is back.`);
     if (says.textContent !== text) says.textContent = text;
     go.hidden = !c.online; feel();
@@ -3473,11 +3493,9 @@ async function openSession(id, back, from) {
   }, button).then(() => mine.arrived());
   const gives = async (text, how) => { const to = who.now(); if (!await givesTo(id, who, text, how)) return false; keepPick(to); who.touched = false; return true };
   mine.gives = gives;
-  // The message can be far above what is on the page.
-  const sentAs = async u => [...mine.said.values()].find(e => e.seq === u.seq) || (await stepsOf(mine, u.seq + 1)).events.find(e => e.seq === u.seq) || {};
-  mine.again = async u => { if (!await gives((await sentAs(u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
+  mine.again = async u => { if (!await gives((await sentAs(mine, u)).text || '', give => give({again: u.seq}))) return false; log.scrollTop = log.scrollHeight };
   // Edit puts it before what is typed there already, and brings its files back.
-  mine.edit = async u => { const e = await sentAs(u), got = await mine.filesOf(e); if (ses === mine) mine.inBox(e.text, got) };
+  mine.edit = async u => { const e = await sentAs(mine, u), got = await mine.filesOf(e); if (ses === mine) mine.inBox(e.text, got) };
   mine.filesOf = async e => {
     const gone = [], back = [];
     for (const f of e.files || []) {
@@ -6989,7 +7007,7 @@ addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs()
 // three texts, and worker.js shows it. This only switches that on, for this browser, once somebody
 // asks for it. Without a computer on which a key can be changed nothing of it shows.
 const NOTICES = ['A key change worked.', 'A key change did not work.', 'A key change needs you.'];
-const TAB = Math.random().toString(36).slice(2); // so that the server knows which page is in sight
+const TAB = Math.random().toString(36).slice(2); // so that the server and the other pages here know which page this is
 let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
 let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
 const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/'))?.pushManager?.getSubscription();
