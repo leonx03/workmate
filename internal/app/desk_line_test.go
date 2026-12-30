@@ -447,6 +447,7 @@ func TestAPressInASilentLine(t *testing.T) {
 		l.press(wire.DeskStop)
 		soon(t, "it is alone", func() bool { return l.app.alone(task) })
 		out := l.key(1)
+		soon(t, "the step waits for the line", task.held.Load) // else the Stop can end the task before it
 		again()
 		if r := l.hears(out); r.OK || !strings.Contains(r.Text, stoppedBy) {
 			t.Errorf("%+v", r)

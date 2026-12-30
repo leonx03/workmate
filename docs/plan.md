@@ -1675,7 +1675,7 @@ When a coordinator looks at its sessions, the line of each also says this, wheth
 
 - It says of each step who it is from. Only what you wrote stands there as yours. What comes from a session or from Workmate has a sign before each line, so it cannot pass for a message of yours. A question that nobody answered is not told as a no.
 - A message that its agent may not have yet says so, because it still comes by itself. Else it would be done twice.
-- An outside model gets no title of a session on a local model, and no report from the time that the coordinator had a local model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge. Of a question about a message to another session it hears no name of one on a local model, whenever that was asked, also when a turn goes on and in a report.
+- An outside model gets no title of a session on a local model, and no report from the time that the coordinator had a local model itself. Of a question from that time it hears the tool and the answer, and not what it was about, except for a merge. Of a question about a message to another session it hears no name of one on a local model, whenever that was asked, also when a turn goes on and in a report. The same holds for every session with an outside model: in each message on its way to it, and in what it gets of before in a new conversation. The words of a session or a person stay as they are.
 
 No other session has this: not a lead, and nobody reads the conversation of another one this way.
 
@@ -2246,7 +2246,7 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **An app from before this** also shows the button, because it knows the hashes and not the list. The `workmate-update` of the release, which it starts, proves the list.
 - **Names in a list**: those that Windows keeps for devices are refused, such as `NUL`, and those that Workmate uses in `releases/`: `release.signed`, `seen.json` and the name of a version.
 - **A server in Docker** on the same computer is replaced too, see [below](#a-release-and-the-server-in-docker). With `-server` only the app is replaced, and the server only by own commands in `-replace` and `-back`.
-- **What remains unprotected.** On Windows nobody can change the `workmate-update` of a release between the look at its hash and its start. On Linux a program with the rights of the same person can, in that instant, and on both systems it can change the app between putting it in place and starting it. Such a program can also write an offer without a list, take away `seen.json`, or replace the app itself. So the signature keeps out what comes from elsewhere, and is no wall against what already runs as that person.
+- **What remains unprotected.** On Windows nobody can change the `workmate-update` of a release between the look at its hash and its start. On Linux a program with the rights of the same person can, in that instant, and on both systems it can change the app between putting it in place and starting it. Such a program can also write an offer without a list, take away `seen.json`, or replace the app itself. So the signature keeps out what comes from elsewhere, and is no wall against what already runs as that person. It tells who signed the list and that the files are those in it. It does not tell that they are without mistakes, or that there is no newer release.
 
 #### A release and the server in Docker
 
