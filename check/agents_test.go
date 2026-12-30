@@ -35,7 +35,7 @@ func fakeModel(t *testing.T, folder string) string {
 	free, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := free.Addr().String()
 	free.Close()
-	model := exec.Command(bin, "-addr", addr, "-dir", folder)
+	model := exec.Command(bin, "-addr", addr, "-dir", folder, "-keep", "60")
 	var said bytes.Buffer
 	model.Stderr = &said
 	if err := model.Start(); err != nil {

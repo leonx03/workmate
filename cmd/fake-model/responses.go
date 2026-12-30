@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,6 +31,7 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		Input []given `json:"input"`
 	}
 	body, _ := io.ReadAll(r.Body)
+	requests.add(body)
 	if busy(w, body) {
 		return
 	}
@@ -84,6 +86,15 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		item = use("exec", "text(JSON.stringify(await tools.exec_command("+string(arg)+")))")
 	} else if f, ok := strings.CutPrefix(text, "write: "); ok {
 		arg, _ := json.Marshal("*** Begin Patch\n*** Add File: " + f + "\n+written by the fake model\n*** End Patch\n")
+		item = use("exec", "text(await tools.apply_patch("+string(arg)+"))")
+	} else if c, ok := strings.CutPrefix(text, "patch: "); ok {
+		n, name, _ := strings.Cut(c, " ")
+		many, _ := strconv.Atoi(n)
+		patch := "*** Begin Patch\n"
+		for i := range min(many, 10000) {
+			patch += fmt.Sprintf("*** Add File: %s-%d.txt\n+written by the fake model\n", name, i)
+		}
+		arg, _ := json.Marshal(patch + "*** End Patch\n")
 		item = use("exec", "text(await tools.apply_patch("+string(arg)+"))")
 	} else if c, ok := strings.CutPrefix(text, "propose: "); ok {
 		item = use("exec", `text(JSON.stringify(await tools.propose_setup({"reason":"You asked for it.","changes":`+c+`})))`)
