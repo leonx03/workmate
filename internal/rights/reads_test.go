@@ -1,7 +1,9 @@
 package rights
 
 import (
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/leonx03/workmate/internal/kinds"
@@ -29,7 +31,7 @@ func TestWhatAnotherDeviceChangesOpensNoFolder(t *testing.T) {
 		s := setting([]string{wire.ModeAuto, wire.ModeAsk, wire.ModeAsk, wire.ModeSandbox}[i%4], true)
 		list := made(r, s)
 		for j := range list { // some of it is a rule, and the rest follows
-			for id := range s.Accounts {
+			for _, id := range slices.Sorted(maps.Keys(s.Accounts)) { // so that a seed gives the same each time
 				if r.IntN(3) == 0 {
 					mark(&list[j], id, wire.Who)
 				}

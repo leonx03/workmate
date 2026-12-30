@@ -146,8 +146,11 @@ func said(rows []Row) (out []string) {
 		if r.Place != "" {
 			text += " but " + r.Place
 		}
-		if r.Apart {
-			text += " apart"
+		if r.Sleeps {
+			text += " sleeps"
+		}
+		if r.Linkable {
+			text += " linkable"
 		}
 		if len(r.Covers) > 0 {
 			text += " with " + strings.Join(r.Covers, " ")
@@ -160,6 +163,28 @@ func said(rows []Row) (out []string) {
 // but gives the rows that are not about what an own model reads. That has a test of its own.
 func but(rows []Row) []Row {
 	return slices.DeleteFunc(slices.Clone(rows), func(r Row) bool { return r.What == Reads })
+}
+
+// begins gives the rows of what an account or model can do that could do nothing before, in
+// a folder with the rights of a new one.
+func begins(who string) []string {
+	return []string{who + " write no yes more", who + " run no yes more", who + " net no ask more", who + " push no ask more"}
+}
+
+// asksNow gives the rows of who can push from a folder that opens, after a question.
+func asksNow(ids ...string) (out []string) {
+	for _, id := range ids {
+		out = append(out, id+" push no ask more")
+	}
+	return out
+}
+
+// in puts a folder before what a table says.
+func in(folder string, list ...[]string) (out []string) {
+	for _, x := range slices.Concat(list...) {
+		out = append(out, folder+" "+x)
+	}
+	return out
 }
 
 // counted is all that counts in a folder, for each account and model, also one that the
@@ -240,7 +265,28 @@ func TestMoveEachRight(t *testing.T) {
 					if up {
 						text += " more"
 					}
+					if up && strings.HasSuffix(c.what, " "+wire.Desk) {
+						text = strings.Replace(text, "more", "sleeps", 1) // there is only the sandbox
+					}
 					want = append(want, text)
+					if !up {
+						continue
+					}
+					// What was written there already, and could do nothing until now, or less.
+					id, what, _ := strings.Cut(c.what, " ")
+					switch {
+					case what == wire.Who && from.says == wire.No:
+						for _, x := range []string{wire.Write, wire.Run, wire.Net, wire.Push} {
+							want = append(want, p+" "+id+" "+x+" no yes more")
+						}
+					case what == wire.Write:
+						waits := map[string]string{wire.Asks: " sleeps"}[to.says] // no more than changing files
+						want = append(want, p+" "+id+" run "+from.says+" yes more"+waits, p+" "+id+" push "+from.says+" yes more"+waits)
+					case c.what == wire.Direct:
+						for _, x := range []string{"a", "b", "c", "own", "later"} {
+							want = append(want, p+" "+x+" desk no ask more")
+						}
+					}
 				}
 				got := slices.DeleteFunc(said(but(rows)), func(r string) bool { return strings.Contains(r, " auto ") && !strings.Contains(c.what, "auto") })
 				if !slices.Equal(got, want) {
@@ -257,7 +303,7 @@ func TestMoveEachRight(t *testing.T) {
 			own := Fill(two(func(old, in, deep, place *wire.Folder) { from.put(old); from.put(in); to.put(place) }), s)
 			goesOn := []string{}
 			for _, p := range []string{"/w/new/x", "/w/new/x/deep"} {
-				if !up {
+				if !up && !strings.HasSuffix(c.what, " "+wire.Desk) { // that does nothing in the sandbox
 					goesOn = append(goesOn, p+" "+c.what+" "+from.says+" "+from.says+" but "+to.says)
 				}
 			}
@@ -287,16 +333,12 @@ func TestMoveWhatIsNotFilledIn(t *testing.T) {
 		old.Repos, place.Repos = []string{"me/one"}, []string{"me/two"}
 		mark(old, "", wire.Others)
 	}), s)
-	follow := []string{
-		"/w/new/x vpn yes no more", "/w/new/x others yes no more",
-		"/w/new/x a m account no yes more", "/w/new/x a n account yes no",
-		"/w/new/x a always site:a.example yes no", "/w/new/x a always site:b.example no yes more",
-	}
+	follow := in("/w/new/x", []string{"vpn yes no more", "others yes no more", "a m account no yes more", "a n account yes no"}, begins("a m"),
+		[]string{"a always site:a.example yes no", "a always site:b.example no yes more"}, begins("later"))
 	// What goes on although the new place says less stands there too.
-	goesOn := []string{
-		"/w/new/x others yes no more", "/w/new/x a n account yes yes but no", "/w/new/x a always site:a.example yes yes but no",
-		"/w/new/x/deep others yes no more", "/w/new/x/deep a ? account yes yes but no", "/w/new/x/deep a n account yes yes but no",
-	}
+	goesOn := slices.Concat(
+		in("/w/new/x", []string{"others yes no more", "a n account yes yes but no", "a always site:a.example yes yes but no"}, begins("later")),
+		in("/w/new/x/deep", []string{"others yes no more", "a ? account yes yes but no", "a n account yes yes but no"}, begins("later")))
 	for _, c := range []struct {
 		path string
 		keep bool
@@ -365,7 +407,7 @@ func TestMoveWhatGoesOn(t *testing.T) {
 			[]string{"a m account yes yes but no"}},
 		{"never at both, but for that model", map[string]string{"m": wire.Yes}, wire.No, wire.No, map[string]string{"m": wire.Yes}, nil},
 		{"never before", map[string]string{"m": wire.No}, wire.No, wire.Yes, nil,
-			[]string{"a account no yes more", "a ? account no no", "a m account no no"}},
+			slices.Concat([]string{"a account no yes more", "a ? account no no", "a m account no no"}, begins("a"))},
 	} {
 		list := Fill(two(func(old, in, deep, place *wire.Folder) {
 			set(old, "a", wire.Who, c.before)
@@ -461,7 +503,7 @@ func TestMoveWhatAnOwnModelReads(t *testing.T) {
 		{"set in both", wire.Asks, wire.Asks, nil, nil},
 		{"yes, and then by nobody", wire.Yes, "", []string{"own account yes ask", "own read yes yes"}, nil},
 		{"yes, and then set", wire.Yes, wire.Asks, []string{"own account yes ask", "own read yes no"}, nil},
-		{"never, and then by nobody", wire.No, "", []string{"own account no ask more", "own read no yes more"}, nil},
+		{"never, and then by nobody", wire.No, "", slices.Concat([]string{"own account no ask more", "own read no yes more"}, begins("own")), nil},
 	} {
 		list := Fill(two(func(old, in, deep, place *wire.Folder) { put(old, c.old); put(place, c.place) }), s)
 		for _, path := range []string{"/w/old/plain", "/w/old/in/deep"} {
@@ -494,6 +536,9 @@ func TestMoveWhoReadsAtAll(t *testing.T) {
 	}
 	list = Fill(two(func(old, in, deep, place *wire.Folder) { old.Models["own"] = map[string]string{"m": wire.No} }), s)
 	want = []string{"/w/new/x own ? account no ask more", "/w/new/x own m account no ask more", "/w/new/x own ? read no yes more", "/w/new/x own m read no yes more"}
+	for i, x := range begins("own ?") {
+		want = append(want, "/w/new/x "+x, "/w/new/x "+begins("own m")[i])
+	}
 	if _, rows := goes(t, list, "/w/old/plain", "/w/new/x", false, s); !slices.Equal(said(rows), want) {
 		t.Errorf("one model on Never at the old place: %q", said(rows))
 	}
@@ -769,8 +814,8 @@ func TestMoveAndGitHub(t *testing.T) {
 			for _, p := range []string{"in", "in/deep"} {
 				was, f := Around(list, "/w/old/"+p), Around(now, "/w/new/"+p)
 				i := slices.IndexFunc(rows, func(r Row) bool { return r.Folder == "/w/new/"+p && r.What == wire.Local })
-				apart := f.Local && c.place == open
-				if (i >= 0) != (was.Local != f.Local || apart) || i >= 0 && (rows[i].More != (was.Local && !f.Local) || rows[i].Apart != apart) {
+				linkable := f.Local && !Held(Outer(now, "/w/new/"+p)) // one in a closed folder is not
+				if (i >= 0) != (was.Local != f.Local || linkable) || i >= 0 && (rows[i].More != (was.Local && !f.Local) || rows[i].Linkable != linkable) {
 					t.Errorf("%s, keep %v, %s: the table says %q", c.what, keep, p, said(rows))
 				}
 				if was.OnlyFor != "" && f.OnlyFor != was.OnlyFor {
@@ -801,9 +846,9 @@ func TestMoveAnOldSetup(t *testing.T) {
 			old.Local, in.Local, deep.Local, in.LocalAround = true, true, true, known
 		}), s)
 		for _, keep := range []bool{false, true} {
-			want := []string{"/w/new/in local yes yes apart", "/w/new/in/deep local yes yes apart"}
+			want := []string{"/w/new/in local yes yes linkable"}
 			if known && !keep {
-				want[0] = "/w/new/in local yes no more"
+				want = append(in("/w/new/in", []string{"local yes no more"}, asksNow("a", "b", "c", "own", "later")), "/w/new/in/deep local yes yes linkable")
 			}
 			now, rows := goes(t, list, "/w/old/in", "/w/new/in", keep, s)
 			if Find(now, "/w/new/in").Local != (keep || !known) || !Find(now, "/w/new/in/deep").Local || !slices.Equal(said(but(rows)), want) {
@@ -833,8 +878,9 @@ func TestMoveOpensGitHub(t *testing.T) {
 	want := []string{
 		"/w/new/x local yes no more", "/w/new/x always land:Me/Shop no yes more", "/w/new/x a push no yes more",
 		"/w/new/x a always issues:me/shop no yes more", "/w/new/x a always run:gh:pr no yes more",
-		"/w/new/x b account ask no", "/w/new/x b push ask yes", // it does not work there
+		"/w/new/x b account ask no", "/w/new/x b push ask yes sleeps", // it does not work there
 	}
+	want = append(want, in("/w/new/x", asksNow("c", "own", "later"))...)
 	if got := said(rows); !slices.Equal(got, want) || Find(now, "/w/new/x") != nil {
 		t.Errorf("it says\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -900,7 +946,7 @@ func TestMoveSaysWhatAutoModeCovers(t *testing.T) {
 		},
 			[]string{"local yes no more", "a net ask yes more", "a auto no yes more" + covers}},
 		{"pushing asks, so it does nothing", func(old, in, place *wire.Folder) { auto(old, wire.Asks); auto(place, wire.Asks) },
-			[]string{"local yes no more"}},
+			[]string{"local yes no more", "a push no ask more"}},
 		{"it may not work there", func(old, in, place *wire.Folder) {
 			auto(old, wire.No)
 			auto(place, wire.No)
@@ -915,6 +961,9 @@ func TestMoveSaysWhatAutoModeCovers(t *testing.T) {
 			got := said(rows)
 			for i := range got {
 				got[i] = strings.TrimPrefix(got[i], "/w/new/x ")
+			}
+			if len(c.want) > 0 {
+				got = slices.DeleteFunc(got, func(r string) bool { return slices.Contains(asksNow("b", "c", "own", "later"), r) })
 			}
 			if !slices.Equal(got, c.want) {
 				t.Errorf("%s, %s:\n%s\nwant\n%s", c.what, path, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
@@ -958,15 +1007,37 @@ func TestMoveNothingForNobody(t *testing.T) {
 		want   []string
 	}{
 		{"it may not work there", func(old, place *wire.Folder) { never(old, "a"); never(place, "a"); more(place) },
-			[]string{"a net ask yes", "a push ask yes", "a auto no yes", "a always issues:me/shop no yes", "a always site:a.example no yes"}},
+			[]string{"a net ask yes sleeps", "a push ask yes sleeps", "a auto no yes sleeps", "a always issues:me/shop no yes sleeps", "a always site:a.example no yes sleeps"}},
 		{"one model of it may", func(old, place *wire.Folder) {
 			never(old, "a")
 			never(place, "a")
 			more(place)
 			old.Models["a"], place.Models["a"] = map[string]string{"m": wire.Yes}, map[string]string{"m": wire.Yes}
-		}, []string{"a net ask yes more", "a push ask yes more", "a auto no yes more", "a always issues:me/shop no yes more", "a always site:a.example no yes more"}},
+		}, []string{"a net ask yes sleeps", "a m net ask yes more", "a push ask yes sleeps", "a m push ask yes more", "a auto no yes sleeps", "a m auto no yes more",
+			"a always issues:me/shop no yes sleeps", "a m always issues:me/shop no yes more", "a always site:a.example no yes sleeps", "a m always site:a.example no yes more"}},
 		{"closed for GitHub", func(old, place *wire.Folder) { old.Local, place.Local = true, true; more(place) },
-			[]string{"a net ask yes more", "a push ask yes", "a auto no yes more", "a always issues:me/shop no yes", "a always site:a.example no yes more"}},
+			[]string{"a net ask yes more", "a push ask yes sleeps", "a auto no yes more", "a always issues:me/shop no yes sleeps", "a always site:a.example no yes more"}},
+		{"it changes no files", func(old, place *wire.Folder) {
+			for _, f := range []*wire.Folder{old, place} {
+				set(f, "a", wire.Write, wire.No)
+				mark(f, "a", wire.Write)
+			}
+			for _, what := range []string{wire.Run, wire.Push} {
+				set(place, "a", what, wire.Yes)
+				mark(place, "a", what)
+			}
+			set(old, "a", wire.Run, wire.Asks)
+			mark(old, "a", wire.Run)
+			place.Always["a"] = []string{kinds.Run + "make"}
+		}, []string{"a run ask yes sleeps", "a push ask yes sleeps", "a always run:make no yes sleeps"}},
+		{"the desktop in the sandbox", func(old, place *wire.Folder) { set(place, "a", wire.Desk, wire.Asks); mark(place, "a", wire.Desk) }, []string{"a desk no ask sleeps"}},
+		{"the desktop beside the sandbox", func(old, place *wire.Folder) {
+			old.Direct, place.Direct = true, true
+			markPlace(old)
+			markPlace(place)
+			set(place, "a", wire.Desk, wire.Asks)
+			mark(place, "a", wire.Desk)
+		}, []string{"a desk no ask more"}},
 		{"nobody works there", func(old, place *wire.Folder) {
 			for _, f := range []*wire.Folder{old, place} {
 				never(f, "a", "b", "c", "own")
@@ -975,14 +1046,14 @@ func TestMoveNothingForNobody(t *testing.T) {
 			old.Local, place.NoVPN, place.Direct, place.Sandbox = true, true, true, false
 			markPlace(place)
 			place.Always[""] = []string{kinds.Land + "me/shop"}
-		}, []string{"local yes no more", "always land:me/shop no yes", "sandbox yes no", "direct no yes", "vpn yes no"}},
+		}, []string{"local yes no more", "always land:me/shop no yes sleeps", "sandbox yes no sleeps", "direct no yes sleeps", "vpn yes no sleeps"}},
 		{"only one that comes later", func(old, place *wire.Folder) {
 			never(old, "a", "b", "c", "own")
 			never(place, "a", "b", "c", "own")
 			old.Local, place.NoVPN, place.Direct, place.Sandbox = true, true, true, false
 			markPlace(place)
 			place.Always[""] = []string{kinds.Land + "me/shop"}
-		}, []string{"local yes no more", "always land:me/shop no yes more", "sandbox yes no more", "direct no yes more", "vpn yes no more"}},
+		}, []string{"local yes no more", "always land:me/shop no yes more", "sandbox yes no more", "direct no yes more", "vpn yes no sleeps", "later push no ask more"}},
 		{"nobody pushes there", func(old, place *wire.Folder) {
 			for _, f := range []*wire.Folder{old, place} {
 				never(f, "b", "c", "own")
@@ -991,7 +1062,7 @@ func TestMoveNothingForNobody(t *testing.T) {
 				mark(f, "a", wire.Push)
 			}
 			old.Local, place.Always[""] = true, []string{kinds.Land + "me/shop"}
-		}, []string{"local yes no more", "always land:me/shop no yes"}},
+		}, []string{"local yes no more", "always land:me/shop no yes sleeps"}},
 	} {
 		list := Fill(two(func(old, in, deep, place *wire.Folder) { c.change(old, place) }), s)
 		_, rows := goes(t, list, "/w/old/plain", "/w/new/x", false, s)
@@ -1001,6 +1072,151 @@ func TestMoveNothingForNobody(t *testing.T) {
 		}
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s:\n%s\nwant\n%s", c.what, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
+	}
+
+	// Before a person confirmed the setting, no folder names a later account. It asks, so it is
+	// somebody.
+	s = setting(wire.ModeAsk, false)
+	list := Fill(two(func(old, in, deep, place *wire.Folder) {
+		never(old, "a", "b", "c", "own")
+		never(place, "a", "b", "c", "own")
+		place.Direct = true
+		markPlace(place)
+	}), s)
+	if _, rows := goes(t, list, "/w/old/plain", "/w/new/x", false, s); !slices.Equal(said(rows), []string{"/w/new/x direct no yes more"}) {
+		t.Errorf("only a later account, and nobody confirmed the setting: %q", said(rows))
+	}
+}
+
+// What was written in a folder all along, and could do nothing until now, has a row for each
+// thing that somebody can do from then on.
+func TestMoveSaysWhatBeginsToCount(t *testing.T) {
+	never := func(f *wire.Folder, what string) { set(f, "a", what, wire.No); mark(f, "a", what) }
+	// Auto mode, with more or less all there is.
+	list := func(change func(old, place *wire.Folder)) []wire.Folder {
+		s := setting(wire.ModeAuto, true)
+		s.Desk = true
+		return Fill(two(func(old, in, deep, place *wire.Folder) {
+			for _, f := range []*wire.Folder{old, place} {
+				f.NoVPN, f.Always["a"] = true, []string{kinds.Run + "make", kinds.Site + "a.example"}
+			}
+			old.Always[""] = []string{kinds.Land + "me/shop"}
+			change(old, place)
+		}), s)
+	}
+	s := setting(wire.ModeAuto, true)
+	s.Desk = true
+	all := func(who string) []string {
+		return in(who, []string{"direct no yes more", "vpn yes no more", "write no yes more", "run no yes more", "net no yes more", "push no yes more", "desk no ask more", "auto no yes more"})
+	}
+	always := func(who string) []string {
+		return in(who, []string{"always run:make no yes more", "always site:a.example no yes more", "always land:me/shop no yes more"})
+	}
+	for _, c := range []struct {
+		what   string
+		change func(old, place *wire.Folder)
+		want   []string
+	}{
+		{"an account", func(old, place *wire.Folder) { never(old, wire.Who) }, slices.Concat([]string{"a account no yes more"}, all("a"), always("a"))},
+		{"one model", func(old, place *wire.Folder) {
+			never(old, wire.Who)
+			never(place, wire.Who)
+			place.Models["a"] = map[string]string{"m": wire.Yes}
+		}, slices.Concat([]string{"a m account no yes more"}, all("a m"), always("a m"))},
+		{"an own model", func(old, place *wire.Folder) { set(old, "own", wire.Who, wire.No); mark(old, "own", wire.Who) },
+			slices.Concat([]string{"own account no yes more", "own read no yes more"}, all("own"), []string{"own always land:me/shop no yes more"})},
+		{"a later account", func(old, place *wire.Folder) {
+			for _, id := range []string{"a", "b", "c", "own"} {
+				for _, f := range []*wire.Folder{old, place} {
+					set(f, id, wire.Who, wire.Yes)
+					mark(f, id, wire.Who)
+				}
+			}
+			mark(old, "", wire.Others)
+		}, slices.Concat([]string{"others yes no more", "later read no yes more"}, all("later"), []string{"later always land:me/shop no yes more"})},
+		{"changing files", func(old, place *wire.Folder) { never(old, wire.Write) },
+			[]string{"a write no yes more", "a run no yes more", "a push no yes more", "a auto yes yes more", "a always run:make no yes more", "a always land:me/shop no yes more"}},
+	} {
+		l := list(c.change)
+		_, rows := goes(t, l, "/w/old/plain", "/w/new/x", false, s)
+		got := said(rows)
+		for i := range got {
+			got[i] = strings.TrimPrefix(got[i], "/w/new/x ")
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n%s\nwant\n%s", c.what, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
+		// If somebody lets it do less at the new place in the meantime, the table is another one.
+		for _, what := range []string{wire.Push, wire.Direct, wire.Run} {
+			less := Clone(l)
+			f := Find(less, "/w/new")
+			for id := range s.Accounts {
+				if what != wire.Direct {
+					set(f, id, what, wire.Asks)
+					mark(f, id, what)
+				}
+			}
+			if what == wire.Direct {
+				f.Direct = false
+				markPlace(f)
+			}
+			_, before := goes(t, Fill(less, s), "/w/old/plain", "/w/new/x", false, s)
+			if c.what != "a later account" && !Unseen(before, rows) {
+				t.Errorf("%s: a person saw less of %s, and that is not noticed: %q", c.what, what, said(before))
+			}
+		}
+	}
+}
+
+// A table is seen if it says nothing new, and nothing that gives more than was shown.
+func TestUnseen(t *testing.T) {
+	row := func(what, was, to string, more bool) Row {
+		return Row{Change: wire.Change{Folder: "/w/x", Account: "a", What: what, To: to}, Was: was, More: more}
+	}
+	with := func(r Row, change func(r *Row)) Row { change(&r); return r }
+	less, asks, yes := row(wire.Push, wire.Yes, wire.Asks, false), row(wire.Push, wire.No, wire.Asks, true), row(wire.Push, wire.No, wire.Yes, true)
+	model := func(r *Row) { r.Model = "m" }
+	shut := row(wire.Local, wire.Yes, wire.Yes, false)
+	auto := with(row(wire.Auto, wire.Yes, wire.Yes, true), func(r *Row) { r.Covers = []string{"issues"} })
+	for _, c := range []struct {
+		what       string
+		shown, now []Row
+		unseen     bool
+	}{
+		{"nothing", nil, nil, false},
+		{"the same, in another order", []Row{less, auto}, []Row{auto, less}, false},
+		{"a row that is new", []Row{less}, []Row{less, auto}, true},
+		{"a loss that is new", nil, []Row{less}, true},
+		{"it was shown for another account", []Row{asks}, []Row{with(asks, func(r *Row) { r.Account = "b" })}, true},
+		{"for one model", []Row{asks}, []Row{asks, with(asks, model)}, true},
+		{"for one that nobody knows", []Row{with(asks, model)}, []Row{with(asks, func(r *Row) { r.Unknown = true })}, true},
+		{"for a later account", []Row{with(asks, func(r *Row) { r.Account = "" })}, []Row{with(asks, func(r *Row) { r.Account, r.Later = "", true })}, true},
+		{"for another repository", []Row{with(asks, func(r *Row) { r.Repo = "me/one" })}, []Row{with(asks, func(r *Row) { r.Repo = "me/two" })}, true},
+		{"more than was shown", []Row{asks}, []Row{yes}, true},
+		{"less than was shown", []Row{yes}, []Row{asks}, false},
+		{"it loses even more", []Row{less}, []Row{row(wire.Push, wire.Yes, wire.No, false)}, false},
+		{"it gets nothing after all", []Row{yes}, nil, false},
+		{"it does not lose it after all", []Row{less}, nil, true},
+		{"one model does not lose it, and its account does", []Row{less, with(row(wire.Push, wire.Yes, wire.No, false), model)}, []Row{less}, true},
+		{"one model goes the way of its account", []Row{less, with(row(wire.Push, wire.Yes, wire.Yes, false), model)}, []Row{less}, false},
+		{"the word more", []Row{with(auto, func(r *Row) { r.More = false })}, []Row{auto}, true},
+		{"auto mode covers more", []Row{with(auto, func(r *Row) { r.Covers = nil })}, []Row{auto}, true},
+		{"auto mode covers less", []Row{auto}, []Row{with(auto, func(r *Row) { r.Covers = nil })}, false},
+		{"it did nothing yet", []Row{with(yes, func(r *Row) { r.Sleeps = true })}, []Row{yes}, true},
+		{"it does nothing any more", []Row{yes}, []Row{with(yes, func(r *Row) { r.More, r.Sleeps = false, true })}, false},
+		{"the new place gives less", []Row{less}, []Row{with(less, func(r *Row) { r.Place = wire.No })}, true},
+		{"the new place gives as much", []Row{with(less, func(r *Row) { r.Place = wire.No })}, []Row{less}, false},
+		{"a folder opens", []Row{shut}, []Row{row(wire.Local, wire.Yes, wire.No, true)}, true},
+		{"a folder stays closed after all", []Row{row(wire.Local, wire.Yes, wire.No, true)}, []Row{shut}, false},
+		{"it can be linked again", []Row{shut}, []Row{with(shut, func(r *Row) { r.Linkable = true })}, true},
+		{"the sandbox goes off", []Row{row(wire.Sandbox, wire.No, wire.Yes, false)}, []Row{row(wire.Sandbox, wire.No, wire.No, false)}, true},
+		{"the sandbox does not come after all", []Row{row(wire.Sandbox, wire.No, wire.Yes, false)}, nil, true},
+		{"around the VPN after all", []Row{row(wire.VPN, wire.No, wire.Yes, false)}, nil, true},
+		{"later accounts can come after all", []Row{row(wire.Others, wire.No, wire.Yes, false)}, nil, true},
+	} {
+		if got := Unseen(c.shown, c.now); got != c.unseen {
+			t.Errorf("%s: %v", c.what, got)
 		}
 	}
 }
@@ -1060,7 +1276,7 @@ func places(r *rand.Rand) ([]wire.Folder, Setting) {
 			f.Repos = []string{some("me/one", "me/two"), some("me/a", "me/b", "me/d")} // some of these clones have rules
 		}
 		if r.IntN(4) == 0 {
-			f.Always[""] = append(f.Always[""], kinds.Land+"me/shop")
+			f.Always[""] = append(f.Always[""], kinds.Land+some("me/shop", "me/a"))
 		}
 		if r.IntN(4) == 0 {
 			mark(f, "", wire.Others)
@@ -1125,12 +1341,16 @@ func TestMoveByChance(t *testing.T) {
 		if problem == "" {
 			problem = silent(list, now, rows, way[0], way[1], keep, s, seen)
 		}
+		if problem == "" {
+			problem = meanwhile(r, list, now, rows, way[0], way[1], keep, s, seen)
+		}
 		for _, r := range rows {
 			seen[r.What+" "+yesNo(r.Repo != "")]++
 			seen["later "+yesNo(r.Later)]++
 			seen["unknown "+yesNo(r.Unknown)]++
 			seen["goes on "+yesNo(r.Place != "")]++
-			seen["apart "+yesNo(r.Apart)]++
+			seen["linkable "+yesNo(r.Linkable)]++
+			seen["sleeps "+yesNo(r.Sleeps)]++
 			seen["covers "+yesNo(len(r.Covers) > 0)]++
 		}
 		if problem != "" {
@@ -1141,7 +1361,7 @@ func TestMoveByChance(t *testing.T) {
 		t.Errorf("it tests too little: %d", kept)
 	}
 	for _, what := range []string{"account no", "others no", Reads + " no", wire.Repo + " yes", wire.Push + " yes", "later yes", "unknown yes", "goes on yes",
-		"apart yes", "covers yes", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more"} {
+		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "the new place changed, and nobody gets more", "covers yes", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more"} {
 		if seen[what] < 100 {
 			t.Errorf("it tests too little of %q: %d", what, seen[what])
 		}
@@ -1195,7 +1415,7 @@ func exactly(list, now []wire.Folder, rows []Row, from, to string, s Setting) st
 	// No rule of a folder keeps the repositories around it away. And an own model that comes
 	// later reads in a folder that had none around it before.
 	for _, r := range rows {
-		if r.More && r.Repo == "" && !(r.Later && r.What == Reads) || r.Place != "" {
+		if r.More && r.Repo == "" && !strings.HasPrefix(r.Allow, kinds.Land) && !(r.Later && r.What == Reads) || r.Place != "" {
 			return "somebody gets more"
 		}
 	}
@@ -1243,21 +1463,116 @@ func can(list []wire.Folder, path, id, model string, own bool) map[string]string
 
 func path2(folder, repo string) string { return path.Join(folder, path.Base(repo)) }
 
-// github is what auto mode does at GitHub, as a thing of can.
-const github = "covers"
+// What auto mode does at GitHub, and commands directly on the computer that go on by it, as
+// things of able.
+const github, free = "covers", "free"
 
-// able is can without what does nothing: a right of an account or model that may not work in
-// the folder, and what is about GitHub where the folder is away from that.
+// able is what an account can do in a folder with a model: can without what does nothing
+// there. A yes for a wall is that it is off.
 func able(list []wire.Folder, path, id, model string, own bool) map[string]string {
 	f, out := Around(list, path), can(list, path, id, model, own)
-	out[github] = yesNo(GoesOn(f, id))
-	for thing := range out {
-		_, about, _ := strings.Cut(thing, " ")
-		if out[wire.Who] == wire.No || f.Local && (thing == wire.Push || thing == github || sleeps(about)) {
-			out[thing] = wire.No
+	no := func(is bool, things ...string) {
+		for _, thing := range things {
+			if is {
+				out[thing] = wire.No
+			}
 		}
 	}
+	out[wire.Auto], out[github], out[free] = yesNo(GoesOn(f, id)), yesNo(GoesOn(f, id) && !f.Local), yesNo(f.Direct && Free(f, id))
+	out[wire.Direct], out[wire.VPN] = yesNo(f.Direct), yesNo(f.NoVPN && f.Sandbox)
+	out[wire.Run], out[wire.Push] = Least(out[wire.Run], out[wire.Write]), Least(out[wire.Push], out[wire.Write])
+	no(f.Local, wire.Push)
+	no(!f.Direct, wire.Desk)
+	for thing := range out {
+		k, _ := strings.CutPrefix(thing, wire.Always+" ")
+		switch {
+		case f.Local && sleeps(k):
+			no(true, thing)
+		case k == kinds.Any || strings.HasPrefix(k, kinds.Run):
+			no(out[wire.Run] == wire.No, thing)
+		case strings.HasPrefix(k, kinds.Site):
+			no(out[wire.Net] == wire.No, thing)
+		}
+	}
+	for _, repo := range []string{"me/shop", "me/a"} {
+		if Lands(list, repo) {
+			out[wire.Always+" "+kinds.Land+repo] = yesNo(out[wire.Push] != wire.No || out[wire.Push+" "+repo] != "" && out[wire.Push+" "+repo] != wire.No)
+		}
+	}
+	for thing := range out {
+		no(out[wire.Who] == wire.No, thing)
+	}
 	return out
+}
+
+// meanwhile changes the new place after a person saw the table, and says where somebody can
+// then do more than they would have, and Unseen does not notice it.
+func meanwhile(r *rand.Rand, list, now []wire.Folder, rows []Row, from, to string, keep bool, s Setting, seen map[string]int) string {
+	if Unseen(rows, rows) {
+		return "the same table was not seen"
+	}
+	list = Clone(list)
+	place := Around(slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return Within(from, f.Path) }), to)
+	if place = Find(list, place.Path); Within(place.Path, from) {
+		return "" // that would change what counts now, too
+	}
+	some := func(from ...string) string { return from[r.IntN(len(from))] }
+	for range 1 + r.IntN(2) {
+		id := some("a", "b", "c", "own")
+		switch r.IntN(6) {
+		case 0:
+			place.Sandbox, place.Direct = true, !place.Direct
+			markPlace(place)
+		case 1:
+			if place.Local {
+				place.Local, place.LocalAround = false, false
+			} else {
+				shutIn(list, place.Path)
+			}
+		case 2:
+			if place.NoVPN = !place.NoVPN; Marked(place, "", wire.Others) {
+				unmark(place, "", wire.Others)
+			}
+		case 3:
+			place.Always[id] = append(place.Always[id], some(kinds.Issues+"me/shop", kinds.Run+"gh pr", kinds.Site+"a.example"))
+		default:
+			what := some(marks...)
+			set(place, id, what, some(wire.Yes, wire.Asks, wire.No))
+			mark(place, id, what)
+		}
+	}
+	list = Fill(list, s)
+	then, fresh, err := Move(list, from, to, keep, s)
+	if err != nil {
+		return err.Error()
+	}
+	later := s
+	later.Accounts = maps.Clone(s.Accounts)
+	later.Accounts["y"], later.Accounts["z"] = true, false
+	now, then = Fill(now, later), Fill(then, later)
+	unseen := Unseen(rows, fresh)
+	for _, p := range at(list, from) {
+		q := Rebase(from, to, p)
+		if Around(now, q).Local && !Around(then, q).Local && !unseen {
+			return q + " opens in the meantime, and nothing notices it"
+		}
+		for id, own := range later.Accounts {
+			for _, model := range []string{"", "m", "n", "later"} {
+				shown, is := able(now, q, id, model, own), able(then, q, id, model, own)
+				for thing, l := range is {
+					if gains(cmp.Or(shown[thing], wire.No), l) && !unseen {
+						return fmt.Sprintf("%s: %s with %q, %s: %s, and the person saw %s; now it says\n%s", q, id, model, thing, l, shown[thing], strings.Join(said(fresh), "\n"))
+					}
+				}
+			}
+		}
+	}
+	if unseen {
+		seen["the new place changed, and it was not shown"]++
+	} else if !slices.Equal(said(rows), said(fresh)) {
+		seen["the new place changed, and nobody gets more"]++
+	}
+	return ""
 }
 
 // silent reads the table as a person does: what was there before, with the rows laid over it. It
@@ -1279,9 +1594,6 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 		}
 		find := func(id, model, thing string) int {
 			what, about, _ := strings.Cut(thing, " ")
-			if thing == github {
-				what = wire.Auto
-			}
 			found := -1
 			for i, r := range rows {
 				comes := id == "y" || id == "z"
@@ -1294,36 +1606,50 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 					found = i
 				}
 			}
+			if found < 0 && (what == wire.Direct || what == wire.VPN || strings.HasPrefix(about, kinds.Land)) { // it can be about the folder
+				return row(what, func(r Row) bool { return r.Account == "" && !r.Later && r.Allow == about })
+			}
 			return found
 		}
 		home, others := row(wire.Local, nil), row(wire.Others, nil)
-		if apart := shut && !Held(around); (home >= 0) != (before.Local != shut || apart) || home >= 0 && (rows[home].Apart != apart || rows[home].More != opened) {
+		if linkable := shut && !Held(Outer(now, q)); (home >= 0) != (before.Local != shut || linkable) || home >= 0 && (rows[home].Linkable != linkable || rows[home].More != opened) {
 			return fmt.Sprintf("%s: closed: %v, it was %v, and the table does not say that", q, shut, before.Local)
 		} else if opened {
 			real[home] = true
 			seen["a folder opens"]++
 		}
-		some, sends := false, false
+		some, sends := false, map[string]bool{}
 		for id, own := range later.Accounts {
 			comes := id == "y" || id == "z"
 			for _, model := range []string{"", "m", "n", "later"} {
 				was, is, says := can(list, p, id, model, own), can(now, q, id, model, own), can(now, place, id, model, own)
 				had, has := able(list, p, id, model, own), able(now, q, id, model, own)
-				some, sends = some || has[wire.Who] != wire.No, sends || has[wire.Push] != wire.No
+				some = some || has[wire.Who] != wire.No
 				things := maps.Clone(had)
 				maps.Copy(things, has)
-				begins := had[wire.Who] == wire.No && has[wire.Who] != wire.No
+				gone := has[wire.Who] == wire.No && model != "later" // then the table has no rights of it
 				for thing := range things {
+					if thing == github || thing == free {
+						continue // these are in the row about auto mode
+					}
 					what, about, _ := strings.Cut(thing, " ")
 					perModel := what == wire.Who || what == Reads || what == wire.Repo || what == wire.Push && about != ""
+					land, wall := strings.HasPrefix(about, kinds.Land), what == wire.Direct || what == wire.VPN
 					a, b := cmp.Or(was[thing], wire.No), cmp.Or(is[thing], wire.No)
+					x, y := cmp.Or(had[thing], wire.No), cmp.Or(has[thing], wire.No)
 					who := fmt.Sprintf("%s: %s with %q, %s: %s, and it was %s", q, id, model, thing, b, a)
 					i := find(id, model, thing)
 					if comes && what == wire.Who {
 						i = others
 					}
 					// Who gets more, by what each can do.
-					gets, more := gains(cmp.Or(had[thing], wire.No), cmp.Or(has[thing], wire.No)), i >= 0 && rows[i].More
+					gets, more := gains(x, y), i >= 0 && rows[i].More
+					if what == wire.Auto {
+						gets = gets || gains(had[github], has[github]) || gains(had[free], has[free])
+					}
+					if land && y != wire.No {
+						sends[about] = true
+					}
 					switch {
 					case gets && more:
 						real[i] = true
@@ -1331,19 +1657,32 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 						if comes {
 							seen["a later account gets more"]++
 						}
-					case gets && begins && more == false && rows[max(0, find(id, model, wire.Who), others)].More: // that it may work there says it
-					case gets && opened && thing == wire.Push && has[thing] == wire.Asks: // a person says yes to each one
+						if land && rows[i].Account != "" {
+							seen["merging from now on"]++
+						}
 					case gets:
-						return who + ", and no row says more"
-					case more && perModel && !(comes && what == wire.Who):
-						return who + ", and the table says more"
+						return who + ", it can do " + y + " after " + x + ", and no row says more"
+					case more && !gone && !(comes && what == wire.Who) && rows[i].Account+yesNo(rows[i].Later) != wire.No: // that one is about the folder, see below
+						return who + ", it can do " + y + " after " + x + ", and the table says more"
 					}
-					if thing == github || comes && what == wire.Who {
+					if comes && what == wire.Who || land || wall || gone && !perModel {
 						continue
 					}
 					// What each row says.
-					if i >= 0 && (rows[i].To != b && !(what == wire.Push && about != "" && b == wire.No) || perModel && rows[i].Was != a) || i < 0 && a != b && !(perModel && what == wire.Push && is[wire.Repo+" "+about] == wire.No) {
-						return who + ", and the table says something else"
+					if perModel {
+						if i >= 0 && (rows[i].To != b && !(what == wire.Push && b == wire.No) || rows[i].Was != a) || i < 0 && a != b && !(what == wire.Push && is[wire.Repo+" "+about] == wire.No) {
+							return who + ", and the table says something else"
+						}
+					} else {
+						if more {
+							a = x
+						}
+						if i >= 0 && (rows[i].To != b || rows[i].Was != a) || i < 0 && a != b {
+							return who + ", and the table says something else"
+						}
+						if i >= 0 && rows[i].Sleeps != gains(y, b) {
+							return who + ", and it can do " + y + ": the table does not say that right"
+						}
 					}
 					if thing == Reads && is[wire.Who] != was[wire.Who] && b == wire.Yes && is[wire.Who] != wire.Yes && i < 0 {
 						return who + ", and only the level says something"
@@ -1357,7 +1696,7 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 						there = wire.Yes
 					}
 					want := ""
-					if gains(there, b) && (what == wire.Who || Ever(after, id)) && !(shut && (thing == wire.Push || sleeps(about))) {
+					if gains(there, b) && y != wire.No {
 						want = there
 					}
 					if i < 0 && want != "" || i >= 0 && rows[i].Place != want {
@@ -1372,8 +1711,13 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 		}
 		was, is, there := open(before), open(after), open(around)
 		for what := range is {
-			i, more := row(what, nil), some && is[what] && !was[what]
-			if on := !keep && is[what] && !there[what]; (i >= 0) != (was[what] != is[what] || on) || i >= 0 && (rows[i].More != more || (rows[i].Place != "") != on) {
+			i := row(what, func(r Row) bool { return r.Account == "" && !r.Later })
+			had, has := was[what], is[what]
+			if what == wire.VPN { // that is about the sandbox
+				had, has = had && before.Sandbox, has && after.Sandbox
+			}
+			more := some && has && !had
+			if on := !keep && is[what] && !there[what]; (i >= 0) != (was[what] != is[what] || on || more) || i >= 0 && (rows[i].More != more || rows[i].Sleeps != (is[what] && !(some && has)) || (rows[i].Place != "") != on) {
 				return fmt.Sprintf("%s: %s is open: %v, it was %v, at the new place %v, and the table does not say that", q, what, is[what], was[what], there[what])
 			} else if more {
 				real[i] = true
@@ -1383,14 +1727,16 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 			if r.Folder != q {
 				continue
 			}
-			land := strings.HasPrefix(r.Allow, kinds.Land)
+			land := strings.HasPrefix(r.Allow, kinds.Land) && r.Account == "" && !r.Later
 			switch {
-			case land && (r.More != sends || !opened):
+			case land && (r.More != sends[r.Allow] || r.Sleeps == r.More || !opened):
 				return fmt.Sprintf("%s: somebody pushes there: %v, and the table says %q", q, sends, said(rows)[i])
 			case r.More && !real[i] && !land:
 				return "nobody gets anything by " + said(rows)[i]
-			case !r.More && gains(r.Was, r.To):
-				seen["nobody gets it"]++
+			case !r.More && gains(r.Was, r.To) && slices.Contains(append(marks[1:], wire.Always), r.What):
+				if seen["nobody gets it"]++; !r.Sleeps {
+					return "it does not say that this does nothing yet: " + said(rows)[i]
+				}
 			}
 			if covers := opened && r.What == wire.Auto && r.To == wire.Yes && r.More; covers != (len(r.Covers) > 0) {
 				return "what auto mode covers is not right: " + said(rows)[i]
@@ -1420,7 +1766,7 @@ func nothingElse(list, now []wire.Folder, rows []Row, from, to string) string {
 		alone := slices.ContainsFunc(rows, func(x Row) bool {
 			return x.Folder == r.Folder && x.Account == r.Account && x.Later == r.Later && x.What == r.What && x.Repo == r.Repo && x.Model == "" && !x.Unknown
 		})
-		if r.Folder == "" || r.Was == r.To && !r.More && r.Place == "" && !r.Apart && r.What != Reads && !(alone && (r.Model != "" || r.Unknown)) {
+		if r.Folder == "" || r.Was == r.To && !r.More && r.Place == "" && !r.Linkable && r.What != Reads && !(alone && (r.Model != "" || r.Unknown)) {
 			return "an empty row: " + said(rows)[i]
 		}
 	}
@@ -1550,6 +1896,15 @@ func TestMoveForgetsNothing(t *testing.T) {
 				}
 			}
 		})
+		if name == "Desk" { // there is only the sandbox
+			if !slices.Equal(said(rows), []string{"/w/new/in a desk no ask sleeps"}) {
+				t.Errorf("the desktop: %q", said(rows))
+			}
+			continue
+		}
+		if name == "Use" || name == "Write" { // other rights begin to count by these
+			rows = rows[:min(1, len(rows))]
+		}
 		if len(rows) != 1 || rows[0].Account != "a" || rows[0].Was != wire.No || rows[0].To != wire.Asks || !rows[0].More {
 			t.Errorf("wire.Rule.%s is something else at the new place, and the table says %q: add it to Move", name, said(rows))
 		}
