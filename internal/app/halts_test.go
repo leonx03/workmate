@@ -177,10 +177,13 @@ func TestATextThatBreaksOffMayBeComplete(t *testing.T) {
 			}
 			c.links("")
 			soon(t, "it ends", func() (yes bool) { c.set(func() { yes = c.ends == 1 }); return })
+			if home == "" { // before the page says that it waits, a Go on is of something else
+				soon(t, "the page says that it waits", func() bool { return c.shows() == wire.DeskPaused })
+			}
+			c.links(Linked)
 			if home == "" {
 				c.app.desks.of("s").poke <- wire.DeskResume
 			}
-			c.links(Linked)
 			text := modelHears(t, out)
 			if strings.Contains(text, "The text may be complete.") != click || !strings.Contains(text, "so the last step was called off") || !strings.Contains(text, partThere) || c.typed() != letters {
 				t.Errorf("%q, a click: %v, %d letters: %s", home, click, c.typed(), text)
