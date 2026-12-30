@@ -248,6 +248,47 @@ func TestAfterACard(t *testing.T) {
 		}
 	}
 	none(t, "a fraction", "0."+visa+" 12."+visa)
+	// So is one with a unit or the name of a currency right behind it, but not a piece of a code.
+	for _, c := range []string{visa, amex, groups(visa, 4, " "), groups(visa, 4, "-")} {
+		for _, after := range []string{"EUR", "eur", "x", "kg.", "EUR 12", "%4E", "=4E", `\u004e`, `\u004e1`} {
+			one(t, "a card with "+after, "7;"+c+after, Card)
+			none(t, "the same with one other digit", "7;"+other(c, 8)+after)
+		}
+		none(t, "a piece of a code", "7;"+c+"a1")
+	}
+	none(t, "digits in odd groups before a word", groups(visa, 5, " ")+"kg")
+}
+
+// What the version before this one found is still found: it did not read escapes.
+func TestStillFound(t *testing.T) {
+	values := map[string]Kind{visa: Card, amex: Card, groups(visa, 4, " "): Card, dutch: IBAN, iban("DE", drawn(numbers, 18)): IBAN, github: Token, claude: Token}
+	for v, kind := range values {
+		// The last byte of a letter, such as e with a hook, is no order to a terminal.
+		for _, before := range []string{"a=C4=9B ", "a%C4%9B=", "a=C5=9B:", "a=D0=9B ", "a%EF%BC%9B ", "a=EF=BC=9B-", "=1b[", "=1B[", "%1b[", "a=9B0 ", "a=C4=9B-"} {
+			one(t, fmt.Sprintf("%v after %q", kind, before), before+v, kind)
+		}
+		for _, after := range []string{"%4E", "=4E", `\u004e`, `\x4e`, "%C4%9B", "=9B", "=C4=9B1", "%22", "=\n12345", "=\r\nmore"} {
+			one(t, fmt.Sprintf("%v before %q", kind, after), "a "+v+after, kind)
+		}
+	}
+	for n := 1; n < 16; n++ { // a number on the next line of a mail is another one
+		one(t, "a card in two pieces", visa[:n]+"\n"+visa[n:]+"=\n12345", Card)
+		if got := look(t, "12345=\n"+visa[:n]+"\n"+visa[n:]); !slices.Equal(got, []Found{{Card, 1, 2}}) {
+			t.Errorf("a card in two pieces at %d behind a number: got %v", n, got)
+		}
+	}
+	for v, kind := range values { // a real colour in the value, and a written one before it
+		one(t, fmt.Sprintf("%v in colours after a written order", kind), "=1B["+v[:3]+"\x1b[0m"+v[3:], kind)
+	}
+	one(t, "an account after an order that is cut off", "\x1b[=0"+iban("BE", drawn(numbers, 12)), IBAN)
+	one(t, "a card in odd groups before an escape and a number", groups(visa, 5, " ")+"%0A12", Card)
+	// What only stands there as an order is looked at too, however that is written.
+	for _, o := range escapes {
+		if strings.HasSuffix(strings.ToLower(o), "1b") {
+			o += "["
+		}
+		one(t, "a card as the numbers of "+o, "is "+o+visa+"m", Card)
+	}
 }
 
 // What stands right before a value can be the end of an escape, or a word.
@@ -257,7 +298,7 @@ func TestEscapes(t *testing.T) {
 		iban("DE", drawn(numbers, 18)): IBAN, iban("BE", drawn(numbers, 12)): IBAN, github: Token, claude: Token, "A3-" + drawn("ABCDEFGHJK234567", 37): Token, marker: PrivateKey}
 	for v, kind := range values {
 		for _, before := range []string{"token%3D", "token%3d", "token=3D", `token\u003d`, `token\u003D`, `a\u003e`, `a\\u003d`, `token\x3d`, "a%20", "a=20", "a%22", "a%27", "a%40", "a%0A", "a=0A", "a%2F", "a%7C",
-			"a=C2=A0", "a%C2%A0", `a\u00a0`, `a\u000a`, `a\u0000`, `a\u001b[0m`, `a\x1b[1;31m`, "a%1B[0m", `a\u009b0m`, "token=", "token==", "a%", "100% ", `a\\`, "a=\n", "a=\r\n", "%%", "=="} {
+			"a=C2=A0", "a%C2%A0", `a\u00a0`, `a\u000a`, `a\u0000`, `a\u001b[0m`, `a\x1b[1;31m`, "a%1B[0m", `a\u009b0m`, "a%C4%9B", "a=C4=9B", "a%EF%BC%9B", "a=9b", "token=", "token==", "a%", "100% ", `a\\`, "a=\n", "a=\r\n", "%%", "=="} {
 			text := before + v
 			if n := strings.Count(before, "\n"); n > 0 {
 				if got := look(t, text); !slices.Equal(got, []Found{{kind, 1, 2}}) {
@@ -316,10 +357,32 @@ func TestDates(t *testing.T) {
 			}
 		}
 	}
-	if alike < 1000 {
+	// Three with a short year, and two with day and month in one group.
+	r := rand.New(rand.NewSource(5))
+	for range 200000 {
+		day := func(form string) string {
+			return time.Date(1940+r.Intn(100), time.Month(1+r.Intn(12)), 1+r.Intn(28), 0, 0, 0, 0, time.UTC).Format(form)
+		}
+		for _, text := range []string{"22-0" + fmt.Sprint(1+r.Intn(4)) + day("-06") + " - " + day("02-01-06") + " - " + day("02-01-06"), fmt.Sprint(23+r.Intn(5)) + day("01 2006") + " " + day("0201 2006")} {
+			b := []byte(strings.NewReplacer("-", "", " ", "").Replace(text))
+			for i := range b {
+				b[i] -= '0'
+			}
+			if !issued(b) || !luhn(b) {
+				continue
+			}
+			alike++
+			if got := look(t, text); len(got) > 0 {
+				t.Fatalf("%q: got %v", text, got)
+			}
+		}
+	}
+	if alike < 20000 {
 		t.Errorf("only %d of them have the digits of a card, so this tests little", alike)
 	}
 	one(t, "a card in halves", visa[:8]+" "+visa[8:], Card)
+	one(t, "a card with a year in it", groups(card("411120261212202"), 4, " "), Card)
+	one(t, "a card in twos with a date in it", groups(card("411111112612122"), 2, " "), Card)
 }
 
 // The ID of a key of AWS has few digits, or none. Broken at one place it is still found.
@@ -563,7 +626,7 @@ func TestTime(t *testing.T) {
 		"letters": "a", "accounts": "NL91 ", "accounts apart": "M T 3 1 ", "spaces": " ", "dashes": "-", "line ends": "\n",
 		"prefixes": "ops_ ", "prefixes together": "ops_", "prefixes far apart": "ops_" + wide, "signed": ".eyJ ",
 		"short prefixes": "sk-a ", "markers": "-BEGIN ", "markers with words": "-BEGIN PRIVATE ", "invisible": "4\u200b", "escapes": `4\n`,
-		"written": "%3D4", "written far apart": "4%20", "written in JSON": `4\u0020`, "not written": "%22", "written orders": `\u001b[0m4`, "written titles": `\u001b]4`, "a mail": "4=\n", "cards after letters": "a4111 ", "a long word": strings.Repeat("a", 1<<16) + "4 ", "dates": "24-12-2026 ",
+		"written": "%3D4", "written far apart": "4%20", "written in JSON": `4\u0020`, "not written": "%22", "written orders": `\u001b[0m4`, "written titles": `\u001b]4`, "a mail": "4=\n", "cards before letters": "4111a ", "cards after letters": "a4111 ", "a long word": strings.Repeat("a", 1<<16) + "4 ", "dates": "24-12-2026 ",
 		"orders": "\x1b[0m4", "orders in accounts": "\x1b[mM\x1b[mT3", "orders and prefixes": "sk-a\x1b[m", "orders and long prefixes": "\x1b[mops_", "orders cut off": "\x1b[", "titles cut off": "\x1b]", "titles": "\x1b]4\a", "a long title": "\x1b]" + strings.Repeat("4 ", 1<<15), "a long order": "\x1b[" + strings.Repeat("4", 1<<16), "a long short order": "\x1b" + strings.Repeat(" ", 1<<16),
 		"mixed": string(mixed),
 	} {
