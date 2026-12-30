@@ -1499,6 +1499,9 @@ func (a *App) watchMove(ctx context.Context) {
 			a.goesOn(ctx)
 			m.turn.Unlock()
 		}
+		if linked && !m.isCut() {
+			a.tellsLeft(ctx)
+		}
 	}
 }
 
@@ -1512,6 +1515,7 @@ type Went struct {
 	To   string `json:"to"`
 	At   int64  `json:"at"`             // no two have the same
 	Over bool   `json:"over,omitempty"` // nobody puts it back: a person left it, it put another one back, or the folder is gone
+	Tell bool   `json:"tell,omitempty"` // a person left it, and the server does not know that yet
 }
 
 // wentIn gives the list with this one in it, once.
@@ -1591,13 +1595,36 @@ func (a *App) LookAtBack(ctx context.Context, id string) (ToMove, error) {
 // LeaveName is that a person leaves the new name as it is, so nothing offers the old one any more.
 func (a *App) LeaveName(id string) error {
 	err := a.keep(func(c *Config) {
-		c.Went = each(c.Went, func(w Went) Went { w.Over = w.Over || w.ID == id; return w })
+		c.Went = each(c.Went, func(w Went) Went {
+			if w.ID == id && !w.Over {
+				w.Over, w.Tell = true, true
+			}
+			return w
+		})
 	})
 	if err == nil && a.LinkState() == Linked {
-		// So that no phone offers it either. If the server does not hear it, this app still says no.
-		go a.moveSays(context.Background(), wire.MoveAsk{Do: wire.MoveLeft, ID: id})
+		go a.tellsLeft(context.Background())
 	}
 	return err
+}
+
+// tellsLeft says it to the server, so that no phone offers the old name either. Until that heard it,
+// also after a new start, each connection says it once more. This app says no in any case.
+func (a *App) tellsLeft(ctx context.Context) {
+	for _, w := range a.Config().Went {
+		if !w.Tell {
+			continue
+		}
+		// An answer is enough, also that it does not know this one. Then it offers nothing.
+		if _, code, _ := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveLeft, ID: w.ID}); code == 0 || code >= 500 || code == http.StatusForbidden {
+			return
+		}
+		if err := a.keep(func(c *Config) {
+			c.Went = each(c.Went, func(x Went) Went { x.Tell = x.Tell && x.ID != w.ID; return x })
+		}); err != nil {
+			return
+		}
+	}
 }
 
 // leftWith is the list after a folder was removed for good: another one can get its place.
