@@ -45,6 +45,9 @@ const (
 	outNote    = "private-out" // where git puts commits aside, for if the app stops in the middle of that
 )
 
+// outRests is how long it waits for a thread that says that it is done and still tells its last steps.
+var outRests = 2 * time.Second
+
 var (
 	errOutWorks   = errors.New("this thread is at work. Wait until its turn ends, or stop it first")
 	errOutBusy    = errors.New("something is being taken out of a private thread just now; try it again in a moment")
@@ -210,6 +213,9 @@ func (a *App) inPrivate(ctx context.Context, id store.PrivateID, read func(*box.
 		x.outOf = ""
 		x.mu.Unlock()
 	}()
+	for soon := time.Now().Add(outRests); a.ends.book.Is(id) == privateWorks && time.Now().Before(soon) && ctx.Err() == nil; {
+		pause(ctx, 20*time.Millisecond)
+	}
 	switch a.ends.book.Is(id) {
 	case privateRests:
 	case privateWorks:

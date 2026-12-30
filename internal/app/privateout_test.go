@@ -282,6 +282,9 @@ func TestAThreadOutOfWhichNothingGoes(t *testing.T) {
 		}
 	}
 	all := []wire.PrivateOut{{Do: wire.OutFiles}, {Do: wire.OutFile, File: "x"}, {Do: wire.OutCommits}}
+	was := outRests
+	outRests = 50 * time.Millisecond
+	t.Cleanup(func() { outRests = was })
 	x := p.busy()
 	for _, q := range all {
 		try("at work", x.ID, q, errOutWorks)

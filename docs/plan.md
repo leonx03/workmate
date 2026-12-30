@@ -1500,7 +1500,7 @@ A private thread works in a [sandbox](#sandbox) with the same image, limits and 
 
 | | An ordinary sandbox | That of a private thread |
 | --- | --- | --- |
-| Files | Commits of your repository, and new ones come out after each turn | Only the files that a person chose. Nothing comes out by itself: no commit, branch or stash |
+| Files | Commits of your repository, and new ones come out after each turn | Only the files that a person chose. Nothing comes out by itself: no commit, branch or stash. A person can [take something out](#taking-something-out) |
 | Volumes | One for the work of the session, one for the sign-in that sandboxes of an account share | Two of its own, for the work and for what the agent keeps |
 | Way out | Each host by its rules, GitHub, the provider, the VPN | Only answers of its own model |
 | Tools of Workmate | Those of the session | Only the ones that it was started with, carried out by who started it |
@@ -1591,8 +1591,8 @@ This holds for each private thread, also one that chooses a key. That one never 
 
 | Who | What they get |
 | --- | --- |
-| A phone or another device that may approve | All: ask, start, read, answer, stop, delete (`/api/privates`) |
-| The window of the computer that the thread is on | The same, for the threads on that computer only (`/app/privates`). It goes by the app, because the server refuses the browser of a computer with agents |
+| A phone or another device that may approve | All: ask, start, read, answer, stop, delete (`/api/privates`), and take the commits out. No file |
+| The window of the computer that the thread is on | The same, for the threads on that computer only (`/app/privates`), and also take a file out. It goes by the app, because the server refuses the browser of a computer with agents |
 | Another computer, its window, and a browser on a computer with agents | A refusal. Asked by its ID, a thread is the same as one that was never there |
 | Any of these while a session uses the desktop there | Nothing, and nothing is done |
 | The thread that asked | How it is, and its own choices |
@@ -1643,6 +1643,32 @@ Before the server gives a page a step of a private thread, it looks in it (`inte
 
 The check helps a person who looks. It is no wall against a model that wants to hide something: the wall is that nobody but that person gets the words.
 
+#### Taking something out
+
+A person can take one file at a time out of a private thread, or the commits of now. It stands behind [the same shut door](#who-reads-who-asks-who-hears). The code is in `privateout.go` in `internal/app` and `internal/server`, `internal/box/out.go` and `internal/git/history.go`.
+
+**Who can.** The commits: a device that may approve, or the window of the computer that the thread is on. A file: only that window, because the person chooses there where it goes, with the window of the system. A phone sees the names of the files no more than it can take one. No tool of an agent has it, and the thread itself, another thread, a computer with agents and another computer get the refusals of the table above. The server looks at that when it is asked, and once more before it passes the answer on: that can take minutes, and a device can lose its right meanwhile. The app looks by itself at the rest: that it is a thread that reads and that rests, that the check was of this same thread, that the place was chosen in its own window, and that the project is one of its folders.
+
+**First the check, then the yes for just that.** The app reads it out of the sandbox and looks in it with [the same check](#the-check-on-the-way-out). The page gets which kind, how many and on which lines, or that Workmate could not look, and never the value. Also a name in which something is found does not show. The person then decides, also if something was found or if Workmate could not look: that is a press of its own with other words on it, and the app refuses one without it. For the yes the app reads all of it once more, compares it with the fingerprint of what was checked, and writes those bytes from memory. If one byte is different, nothing is taken out and the person looks again. A check counts for an hour, and one yes takes it out once, also if the answer got lost and the person presses again.
+
+**A file** is read by a command in the sandbox that has the rights of the thread and no more. It opens the path one step at a time from the folder of the work and follows no link. It takes only a plain file on that same disk, so no folder, pipe or device, and at most 100 MB, also if the file grows meanwhile. The app gets the bytes and nothing else. On the computer it makes a new file where the person chose, and never writes over one that is there. The name that the window begins with has only letters, digits and a few signs.
+
+**The commits** are those of the last commit in the folder where the thread works, with all that came before it. Git in the sandbox only lists objects. The app works out the name of each one anew and goes from the last commit itself, so only what that leads to counts: no stash, tag, note, other branch or loose object, and nothing that another repository would have to give. The settings, hooks, filters and attributes of the repository in the sandbox are never on the computer as such. The check looks at each message, at the names and addresses of the people and what else is with a commit, at each name of a file or folder, and at each file in each commit, also one that a later commit took away. A link to another repository shows as something that Workmate could not look in, because that does not come along.
+
+They go to a new branch, `workmate/out-` with eight random letters, in a project that the person chooses: a folder that is linked, or a repository right in one. Git on the computer checks each object strictly in a folder aside, and only then they become part of the project, with the branch as the last. No hook, filter or other program of the project starts, no file in its folder changes, and nothing pushes the branch.
+
+**From then on it is an ordinary file or branch.** Other agents on that computer can read it, and nobody can take that back. The page says so before the yes.
+
+**What stays.** Nothing at the server: it passes the question and the answer on from memory, and neither is in the thread, a file, a log or an error. The app keeps of a check the fingerprint, the path and the place in memory. The one thing on the disk is `private-out`, with the folder aside in which git has the commits of now. That goes at the end, and after a crash at the next start of the app.
+
+**It holds up nothing for long.** A thread at work is refused: the person waits or stops it first. A message, an update and the clearing up wait while something is read, at most three minutes. If the thread was deleted meanwhile, nothing comes out. Taking something out is no step, so the day until it clears itself up does not begin anew. If its sandbox went already, the app starts one in which nothing runs and that reaches nothing, also not its model, and ends it right after.
+
+**What this does not hold:**
+
+- The check does not find each secret, and a model can hide something on purpose. A person who takes something out has to look at it.
+- If the computer stops in the middle of the last step, a part of the file can be at the place that the person chose. Of commits the objects can then be in the project without a branch; git clears those up by itself, some weeks later.
+- Commits come only from the folder where the thread works, and not from another repository that it made. They go only to a project that names its commits with SHA-1, as nearly all do. At most 100 MB at once, and no history that was cut off.
+
 #### What a page keeps of a private thread
 
 Nothing on the device. No draft, no message that was not sent or got no answer, no last steps, and nothing for use without a connection: all of that is only in the memory of the page. Its address has a number that means something to that page alone, and after the page loads again it shows the list. Without a connection it then shows nothing of a private thread. A page that was open keeps showing what it had until the connection is back or the person goes away from it.
@@ -1679,7 +1705,10 @@ What closes each way, who holds it, and the test that tries it. The tests with a
 | A file that changed after the person picked it | Its size and time come along with the yes | App | `TestAFileAsThePersonPickedIt` |
 | A file that nobody picked, named by a page, a phone or the server | The server takes files only by the window of that computer, and the app only what was picked there, once | Server, app | `TestWhatAPersonCannotStart`, `TestAFileThatNobodyPicked` |
 | Its words in a key change | Only its tools count, and those take a number | App | `TestAModelThatDoesNotChoose` |
-| Its files, commits, branches and stash, and what its agent keeps | Two volumes of its own. The app fetches nothing | Sandbox, app | `TestPrivateThread` |
+| Its files, commits, branches and stash, and what its agent keeps | Two volumes of its own. The app fetches nothing by itself | Sandbox, app | `TestPrivateThread` |
+| Files | A person [takes out](#taking-something-out) one at a time, in the window of its computer, after the check. What changed since, a link, and what is no plain file is refused | Server, app, sandbox | `TestWhoTakesSomethingOut`, `TestAThreadOutOfWhichNothingGoes`, `TestAFileInWhichSomethingIsFound`, `TestAFileThatIsNotWhatWasChecked`, `TestPrivateThreadsThatRead` |
+| Commits | A person takes out those of now, after a check of each message, name and file in them, to a new branch. Nothing else of the repository comes along, and nothing of it starts | Server, app, git | `TestCommitsGoOut`, `TestCommitsInWhichSomethingIsFound`, `TestOnlyTheCommitsComeAlong`, `TestAProjectThatDoesNotTakeThemStaysAsItWas`, `TestPrivateThreadsThatRead` |
+| What the check of those says | Only for who asked, and no more once the right is gone | Server | `TestAnAnswerAboutTakingOutIsKeptNowhere`, `TestARightThatGoesWhileAnAppLooks` |
 | Internet, GitHub, a page, another model | No network, and a gate that lets only questions for its one model through | Sandbox, app | `TestPrivateThread`, `TestAPrivateGateIsClosed`, `TestAPrivateGateAsksOneModel` |
 | Other tools: shared files, notes, setup, pushing, the desktop, other threads | It does not have them, and a call is refused. In a key change the agent has none of its own | App, agent | `TestPrivateThread`, `TestPrivateThreadsThatRead`, `TestPrivateThreadForAKey` |
 | Handing it to another app, account or model | There is no request for it, and packing it is refused | App, server | `TestAPrivateThreadIsNotPacked` |
@@ -1707,6 +1736,7 @@ And for the keeper, in a key change:
 - Sandboxes share the kernel of the computer. A fault in that or in Docker can be a way out.
 - The program that runs the model sees all that the model sees, and can keep it or pass it on. In a key change that is names, dates, and what a session wrote about the key.
 - The original of a file stays where it was, for each agent that may work in that folder.
+- What a person took out is an ordinary file or branch from then on.
 - A choice is one of at most eight, so with every answer a model can say a little. Six questions for 20 files can carry a short word, if the task was made for that. That is why a person reads the whole task before the yes.
 
 ### Where private threads are kept
