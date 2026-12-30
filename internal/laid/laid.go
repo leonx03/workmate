@@ -81,7 +81,7 @@ func Read(asked []Question) (Form, error) {
 		choices := map[string]bool{}
 		for j, c := range q.Choices {
 			err := check(c, choices)
-			if err == nil && letters(look(c)) == letters(look(CannotTell)) {
+			if err == nil && ownChoice(c) {
 				err = errOwn
 			}
 			if err != nil {
@@ -128,18 +128,43 @@ func check(s string, before map[string]bool) error {
 	return nil
 }
 
+var (
+	oneFor = strings.NewReplacer("0", "o", "1", "l", "i", "l", "5", "s", "8", "b")
+	twoFor = strings.NewReplacer("rn", "m", "vv", "w", "cl", "d")
+)
+
 // look is the same for texts that a person can take for each other: capitals and spaces do not
-// count, and neither do 0 for o, 1 or i for l, 5 for s, 8 for b, rn for m and vv for w. A dash
-// counts only before a digit, where it can be a minus or stand between two numbers.
+// count, and neither do 0 for o, 1 or i for l, 5 for s, 8 for b, rn for m, vv for w and cl for d. A
+// dash counts only before a digit, and there only where it is a minus, at the start or after a
+// space, or stands between two numbers.
 func look(s string) string {
-	s = strings.ReplaceAll(strings.ToLower(s), " ", "")
+	s = strings.ToLower(s)
 	var b strings.Builder
 	for i, r := range s {
-		if r != '-' || i+1 < len(s) && '0' <= s[i+1] && s[i+1] <= '9' {
+		if r == '-' {
+			next := strings.TrimLeft(s[i+1:], " ")
+			if next == "" || !digit(rune(next[0])) || i > 0 && s[i-1] != ' ' && !digit(rune(s[i-1])) {
+				continue
+			}
+		}
+		if r != ' ' {
 			b.WriteRune(r)
 		}
 	}
-	return strings.NewReplacer("rn", "m", "vv", "w", "0", "o", "1", "l", "i", "l", "5", "s", "8", "b").Replace(b.String())
+	return twoFor.Replace(oneFor.Replace(b.String()))
+}
+
+func digit(r rune) bool { return '0' <= r && r <= '9' }
+
+// ownChoice says whether a choice looks like CannotTell, also with digits before, in or after it.
+func ownChoice(c string) bool {
+	without := strings.Map(func(r rune) rune {
+		if digit(r) {
+			return -1
+		}
+		return r
+	}, c)
+	return slices.ContainsFunc([]string{c, without, strings.Trim(c, " 0123456789")}, func(s string) bool { return letters(look(s)) == letters(CannotTell) })
 }
 
 // letters leaves out all else.
