@@ -402,7 +402,18 @@ const wentAs = (path, body, files) => load('unsure', []).find(x => Date.now() - 
 let calls = 0; // that are on their way
 async function call(method, path, body) {
   calls++;
-  try { return await callOnce(method, path, body) } finally { calls-- }
+  try { return await callOnce(method, path, body) } catch (e) {
+    if (!APP || method !== 'POST' || !e.message.startsWith('private threads on this computer') || !await shields(e)) throw e;
+    return await callOnce(method, path, body);
+  } finally { calls-- }
+}
+// shields asks a person about what is still private here, before agents may work directly beside it.
+async function shields(e) {
+  const {threads} = await callOnce('GET', '/app/privates/shielded');
+  if (!threads) return true; // it is gone by now
+  e.shown = !await agreed('This would only be shielded', [sentence(e.message), `Go on confirms that for ${threads}.`]);
+  if (!e.shown) await callOnce('POST', '/app/privates/shielded', {threads});
+  return !e.shown;
 }
 async function callOnce(method, path, body) {
   const once = method === 'POST' && /^\/api\/(sessions(\/\w+\/messages)?|arrivals)$/.test(path) && !body.kept && namely(path, body);
@@ -1614,7 +1625,7 @@ function added(files, id = ses.id) {
 // ---- One session ----
 // Characters that can hide or reorder text are shown by their number, so that
 // what you approve is what you see.
-const ODD = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]|\udb40[\udc00-\udfff]/g;
+const ODD = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb]|\udb40[\udc00-\udfff]/g;
 function honest(text) {
   const out = []; let at = 0;
   for (const m of text.matchAll(ODD)) {

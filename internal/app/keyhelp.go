@@ -79,7 +79,7 @@ const (
 var (
 	errHelpHand = errors.New("at this service a person makes the key, so a model has nothing to choose")
 	errHelpWord = errors.New("whether that is private or shielded changed since you looked; look at it again")
-	errHelpBusy = errors.New("a local model chooses a key in a private thread on this computer now, and that would only be shielded once agents may work directly here. Wait until it is done, or choose the key yourself")
+	errHelpBusy = errors.New("a local model chooses a key in a private thread on this computer now, or that thread is being cleared up. It would only be shielded once agents may work directly here. Wait until it is done, or choose the key yourself")
 )
 
 // ---- Who can choose ----
@@ -124,11 +124,29 @@ func (a *App) helperOf(q *wire.KeyHelp, card string) (h keyHelp, err error) {
 	return keyHelp{Account: p.Account, Model: p.Model, Yes: p.Yes, On: p.computer(), Word: q.Word, Is: wire.HelpWaits}, nil
 }
 
-// helpsPrivately says whether a model chooses now in a thread that a person was told is Private.
+// helpsPrivately says whether a model chooses now in a thread that a person was told is Private, or
+// whether that thread is being cleared up for the first time. What is left after that is in helpLeft.
 func (a *App) helpsPrivately() bool {
-	return slices.ContainsFunc(a.keys.list(), func(c keyChange) bool {
-		return c.Help.works() && c.Help.Thread != "" && c.Help.Word == wire.WordPrivate
+	x := &a.keys
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return slices.ContainsFunc(x.all, func(c keyChange) bool {
+		return (c.Help.works() || x.helping[c.ID]) && c.Help.Thread != "" && c.Help.Word == wire.WordPrivate
 	})
+}
+
+// helpLeft are the threads of models that are over, that a person was told are Private, and of which
+// the sandbox or a volume can still be here. The book knows that, so it does not go with the key change.
+func (a *App) helpLeft() (ids []string) {
+	e := &a.ends
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, id := range e.book.Of(privateOver) {
+		if _, told := e.book.Whose(id); told == wire.WordPrivate && !e.here[id.String()] {
+			ids = append(ids, id.String())
+		}
+	}
+	return ids
 }
 
 // ticked says whether the yes to this model is still the same one.
@@ -306,70 +324,84 @@ func helpClean(s string) string {
 	return string(l)
 }
 
-// likeKey says whether a word can be a key, and in doubt that it is one. A name can be as long, but it
-// is made of words and numbers. A key looks drawn by lot: letters and digits, or small letters and
-// capitals, take turns much more often. A script without capitals is never one.
+// likeKey says whether a word can be a key, and in doubt that it is one. Of 32 bytes or more it is
+// only shown if it looks like a name: words and short numbers with a mark between them, and not two
+// words of one size beside each other, because a code can stand there in groups. A shorter one is
+// hidden if letters and digits, or small letters and capitals, take turns as in a code. Codes have no
+// letters of another script, so those are never one and end a word.
 func likeKey(w string) bool {
 	if len(w) == len(newKeys)+26 && strings.HasPrefix(w, newKeys) && w == strings.ToLower(w) {
 		return false // Workmate itself made that name
 	}
 	const digit, small, capital = 1, 2, 3
-	whole := utf8.RuneCountInString(w) >= 32
-	var size, digits, turns, row, capitals int // of the word; row has no capital behind a small letter in it
-	var piece, turned, odd int                 // of what is between two marks such as - and _
-	pieces, first, same, last := 0, 0, true, 0
+	long := len(w) >= 32
+	if long && strings.Contains(w, "AKIA") { // the ID of a key of AWS, also with a mark in it
+		return true
+	}
+	var letters, digits, turns, last int // of the piece
+	var capitals, humps, first int       // the same; a hump is a capital behind a small letter, first is one at the start
+	pieces, size, row := 0, 0, 0         // of all; the last row pieces have this size
 	ends := func() (code bool) {
-		if piece > 0 {
-			if pieces++; pieces == 1 {
-				first = piece
-			}
-			same = same && piece == first
+		n := letters + digits
+		if n == 0 {
+			return false
 		}
-		code = piece >= 16 && (turned*4 >= piece || whole && (turned+odd)*6 >= piece)
-		turns += turned + odd
-		piece, turned, odd, row, capitals, last = 0, 0, 0, 0, 0, 0
+		if pieces++; n != size {
+			size, row = n, 0
+		}
+		row++
+		switch {
+		case !long:
+			code = n >= 16 && turns*4 >= n
+		case row > 1 && row*n >= 8 && (row > 2 || n > 10 || pieces > 2): // the first one is often a word
+			code = true
+		case digits == 0: // a word has all capitals, or only at its start and at one hump, such as GitHub
+			code = n >= 16 || humps > 1 || capitals < n && (capitals > humps+first || last == capital)
+		case letters > 0:
+			code = letters > 1 || digits > 2 || last != digit // such as v2
+		default:
+			code = n > 4
+		}
+		letters, digits, turns, last, capitals, humps, first = 0, 0, 0, 0, 0, 0, 0
 		return code
 	}
-	long := false
 	for _, r := range w {
 		now := 0
 		switch {
-		case unicode.IsMark(r): // it stands on the letter before it
-			continue
-		case unicode.IsDigit(r):
+		case '0' <= r && r <= '9':
 			now = digit
 			digits++
-		case unicode.IsUpper(r):
-			now = capital
-		case unicode.IsLower(r):
+		case 'a' <= r && r <= 'z':
 			now = small
-		case unicode.IsLetter(r):
-			last, row, capitals = 0, 0, 0
+			letters++
+		case 'A' <= r && r <= 'Z':
+			now = capital
+			letters++
+			capitals++
+			if last == 0 {
+				first = 1
+			}
+		case unicode.IsMark(r): // it stands on the letter before it
 			continue
+		case long && r < utf8.RuneSelf && !strings.ContainsRune("-_./", r):
+			return true
 		default:
 			if ends() {
 				return true
+			} else if r >= utf8.RuneSelf {
+				pieces++
 			}
 			continue
 		}
-		if last != 0 && ((now == digit) != (last == digit) || last == small && now == capital) {
-			if turned++; now == capital && last == small {
-				row = 0
-			}
-		} else if now == small && capitals > 1 { // such as ABc
-			odd++
+		if last == small && now == capital {
+			humps++
+			turns++
+		} else if last != 0 && (now == digit) != (last == digit) {
+			turns++
 		}
-		if capitals++; now != capital {
-			capitals = 0
-		}
-		size, piece, row, last = size+1, piece+1, row+1, now
-		long = long || row >= 32
+		last = now
 	}
-	if ends() || long {
-		return true
-	}
-	return whole && size >= 16 &&
-		(turns*8 >= size || digits*2 > size || pieces > 3 && same || strings.ContainsAny(w, "@=%+"))
+	return ends()
 }
 
 // ---- Its thread ----
@@ -500,7 +532,7 @@ func (a *App) helpTalk(ctx context.Context, id string, hints <-chan string) (why
 		return why
 	}
 	turned, over := make(chan bool, 1), make(chan struct{})
-	t, err := a.StartPrivate(ctx, PrivateStart{ID: thread, Account: c.Help.Account, Model: c.Help.Model, Key: true, Tools: keyHelpTools,
+	t, err := a.StartPrivate(ctx, PrivateStart{ID: thread, Account: c.Help.Account, Model: c.Help.Model, Key: true, Told: c.Help.Word, Tools: keyHelpTools,
 		Call: func(tool string, in json.RawMessage) agent.Reply { return a.helpCall(id, tool, in) },
 		Hear: func(ev wire.Event) { // with the lock of its agent
 			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {

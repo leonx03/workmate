@@ -53,6 +53,9 @@ type PrivateStart struct {
 
 	// Hear can hear what happens in it, besides the server. The app writes none of that down.
 	Hear func(wire.Event)
+	// Told is the word that a person saw, if that has to count until its sandbox and both volumes are
+	// gone and not only until it is over: see helpLeft.
+	Told string
 	// Over hears why it ended for good, once. By then it is written down that all of it has to go.
 	// When the app stops nobody hears that.
 	Over func(why error)
@@ -107,6 +110,7 @@ type PrivateThread struct {
 	unused bool     // no agent is in it yet
 	talk   string
 
+	word    string      // Told of its start
 	refused atomic.Bool // its gate did not let a question through since the last message
 }
 
@@ -205,7 +209,7 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 		return nil, ctx.Err()
 	}
 	t := &PrivateThread{On: on, ID: s.ID, to: to, ends: s.Over, app: a, id: s.ID.String(), model: s.Model, path: at.Path, key: x.Key, size: a.holdsOf(s.Account, s.Model),
-		way: way, hear: s.Hear, talk: s.Talk, done: make(chan struct{})}
+		way: way, word: s.Told, hear: s.Hear, talk: s.Talk, done: make(chan struct{})}
 	// The agent asks for its model at the gate, which knows where that is. So what runs it
 	// gets no address to ask something at by itself, and no key.
 	t.account = agent.Account{ID: x.ID, Name: x.Name, Kind: wire.Own, URL: at.Path}

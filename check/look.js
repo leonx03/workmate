@@ -5407,6 +5407,21 @@ const states = {
     await box.getByRole('button', {name: 'Go on'}).click(); await p.getByText('This changed since you looked, so nothing is opened yet.').waitFor(); await p.getByText('personal, agents').last().waitFor(); if (sent.length !== 1) throw new Error('it goes on by itself: ' + sent);
   })},
   'mode-ask-after-auto-goes': {at: 'settings', on: 'window', data: chooses('auto', true, null, autoFor('a1')), act: listed([shop + ': personal'], ['It opens for'], {press: 'Ask first', sent: pressed([], [{folder: shop, accounts: ['a1']}])})},
+  // Something of a model that chose a key is still there. A person can confirm that, with its number.
+  'mode-ask-left-private': {at: 'settings', on: 'window', both: true, data: chooses('sandbox', true), act: async p => {
+    p.on('dialog', d => d.accept());
+    await p.evaluate(text => { const real = fetch; window.went = []; let yes = false; window.fetch = async (url, o) => {
+      if (url === '/app/privates/shielded') { went.push((o?.method || 'GET') + ' ' + (o?.body || '')); if (o?.method !== 'POST') return new Response('{"threads":1,"closed":true}'); yes = true; return new Response(null, {status: 204}) }
+      if (url !== '/app/mode') return real(url, o);
+      went.push('mode'); return yes ? real(url, o) : new Response(text, {status: 400});
+    } }, 'private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer');
+    const press = p.getByRole('button', {name: 'Ask first', exact: true}), box = p.locator('dialog[open]'), sent = async want => { const is = await p.evaluate(() => went.splice(0).join(', ')); if (is !== want) throw new Error('sent: ' + is) };
+    await press.click(); await box.getByText('not cleared up yet: 1.').waitFor(); await box.getByText('Go on confirms that for 1.').waitFor(); await box.getByRole('button', {name: 'Cancel'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET ');
+    if (await p.locator('dialog[open]').count()) throw new Error('it asks again after a no');
+    await press.click(); await box.getByRole('button', {name: 'Go on'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET , POST {"threads":1}, mode');
+    await p.evaluate(() => { window.fetch = (real => async (url, o) => url === '/app/mode' ? new Response('private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer', {status: 400}) : real(url, o))(window.fetch) });
+    await press.click(); await box.waitFor();
+  }},
   'mode-ask-after-auto': {at: 'settings', on: 'window', data: chooses('auto', true), act: asked([], [['Ask first', pressed([])]])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
   'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
@@ -5803,11 +5818,11 @@ const states = {
   }},
   // Two names that differ only by a character without width do not look the same, also not in the question.
   ...Object.fromEntries(['window', 'phone'].map(on => ['settings-private-alike-' + on, {at: 'settings', on, both: true, data: d => {
-    const two = ['example-12b-q8', 'example-12b\u200b-q8']; d.app.ticks = two.map(model => ({...PRIVATES.find(x => x.model === two[0]), model}));
+    const two = ['example-12b-q8', 'example-12b\u200b-q8', 'example-12b\u034f-q8']; d.app.ticks = two.map(model => ({...PRIVATES.find(x => x.model === two[0]), model}));
     Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: two.map(id => ({id, name: id})), private: []});
   }, act: async p => {
     if (on === 'window') { await privateApp(p, {url: 'http://localhost:8081', seen: 'x'}); await maySwitch(p, 'example-12bU+200B-q8').click(); await p.getByRole('group', {name: 'May example-12bU+200B-q8 work privately?'}).waitFor() }
-    const names = await p.locator('.it b').allInnerTexts(); if (!names.includes('example-12b-q8') || !names.includes('example-12bU+200B-q8')) throw new Error('the names are ' + names);
+    const names = await p.locator('.it b').allInnerTexts(); if (!names.includes('example-12b-q8') || !names.includes('example-12bU+200B-q8') || !names.includes('example-12bU+034F-q8')) throw new Error('the names are ' + names);
     await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
   }}])),
   'settings-private-off': {at: 'settings', on: 'window', data: d => { d.app.ticks = [] }, act: async p => { await says(p, 'main', 'No model shows now. Start its server to see it here.'); await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView()) }},

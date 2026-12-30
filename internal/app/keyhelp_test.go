@@ -415,6 +415,18 @@ func TestWhyAModelDidNotChoose(t *testing.T) {
 	h.must(wire.KeyStop, nil)
 	h.until(wire.KeyOver)
 	x = h.chooses()
+	x.gate().Refused()
+	h.untilTrue("it gets another message", func() bool { return x.Say(t.Context(), "again") == nil })
+	h.untilTrue("its turns break off after one that was refused", func() bool {
+		x.heard(x.id, broken) // what was refused before that message is no reason any more
+		is, _ := helpIs(h.now())
+		return is == wire.HelpLeft
+	})
+	left("its turns break off after one that was refused", helpAway)
+	h.over("its turns break off after one that was refused", x)
+	h.must(wire.KeyStop, nil)
+	h.until(wire.KeyOver)
+	x = h.chooses()
 	h.untilTrue("its turns break off", func() bool {
 		x.heard(x.id, broken)
 		is, _ := helpIs(h.now())
@@ -533,6 +545,89 @@ func TestAModelThatAsks(t *testing.T) {
 	}
 	h.over("it asked and chose", x)
 	h.nowhere()
+}
+
+// What a person was told is Private counts for direct work until its sandbox and both volumes are gone,
+// also after the choice. If that cannot be done now, the person can confirm it with its number.
+func TestWhatIsLeftOfAModelHoldsBackDirectWork(t *testing.T) {
+	h := newHelpTest(t, false)
+	direct := func() error { return h.a.SetMode(wire.ModeAsk, seen(h.a, wire.ModeAsk)) }
+	asks := func(method string, body any) (int, string) {
+		return press(h.a, method, "/app/privates/shielded", body)
+	}
+	shut := func(when string) {
+		t.Helper()
+		if code, text := asks(http.MethodGet, nil); code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", when, code, text)
+		}
+		if code, text := asks(http.MethodPost, map[string]any{"threads": 0}); code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", when, code, text)
+		}
+	}
+	shut("nothing is there")
+	x := h.chooses()
+	shut("it chooses")
+	ok(t, os.WriteFile(filepath.Join(h.p.here, "breaks"), []byte("volume rm"), 0o600)) // Docker does not do that now
+	h.a.ends.clearing.Lock()
+	if r := h.does(x, "choose_key", `{"key":1}`); !r.OK {
+		t.Fatal(r.Text)
+	}
+	h.until(wire.KeyRevokes)
+	h.untilTrue("it is over", func() bool { return h.a.ends.book.Is(x.ID) == privateOver })
+	if err := direct(); err != errHelpBusy {
+		t.Errorf("direct work goes on while its thread is cleared up: %v", err)
+	}
+	h.a.ends.clearing.Unlock()
+	h.untilTrue("the clearing up gives up", func() bool { return !h.a.helpsPrivately() })
+	h.must(wire.KeyKeep, nil)
+	c := h.until(wire.KeyOver)
+	h.must(wire.KeyForget, nil) // its line does not have to stay for this
+	if _, there := h.a.keys.get(c.ID); there {
+		t.Error("its line is still there")
+	}
+	for range 2 {
+		if err := direct(); err == nil || err == errHelpBusy || !strings.HasPrefix(err.Error(), "private threads on this computer") || !strings.Contains(err.Error(), ": 1.") || h.a.Config().worksHere() {
+			t.Fatalf("direct work goes on beside what is left: %v", err)
+		}
+		if code, text := asks(http.MethodGet, nil); code != http.StatusOK || strings.TrimSpace(text) != `{"closed":true,"threads":1}` {
+			t.Errorf("the window hears %d %s", code, text)
+		}
+		for _, way := range [][2]string{{"GET", "/app/privates"}, {"POST", "/app/privates"}, {"GET", "/api/privates"}} {
+			if code, text := press(h.a, way[0], way[1], map[string]any{"do": "look"}); code != http.StatusForbidden {
+				t.Errorf("%s %s opens too: %d %s", way[0], way[1], code, text)
+			}
+		}
+		if code, _ := asks(http.MethodPost, map[string]any{"threads": 2}); code == http.StatusNoContent || direct() == nil {
+			t.Fatal("another number is enough")
+		}
+		h.a.desks.on.Add(1) // a session could press it itself
+		if code, _ := asks(http.MethodPost, map[string]any{"threads": 1}); code != http.StatusForbidden {
+			t.Error("it can be confirmed while a session uses the desktop")
+		}
+		h.a.desks.on.Add(-1)
+		if code, text := asks(http.MethodPost, map[string]any{"threads": 1}); code != http.StatusNoContent {
+			t.Fatalf("%d %s", code, text)
+		}
+		ok(t, direct())
+		mode(t, h.a, wire.ModeSandbox) // the yes was for that time
+	}
+
+	// The next start of the app knows it too. Once the sandbox and the volumes are gone it counts no more,
+	// also if the server still has something.
+	h.stop()
+	h.p.again(true)
+	h.a = h.p.App
+	if err := direct(); err == nil || !strings.Contains(err.Error(), ": 1.") {
+		t.Fatalf("after a new start: %v", err)
+	}
+	ok(t, os.Remove(filepath.Join(h.p.here, "breaks")))
+	h.p.away.Store(true)
+	if !h.p.clearPrivates(t.Context()) || h.p.left() != "" {
+		t.Errorf("the server is away, and here is still %q", h.p.left())
+	}
+	ok(t, direct())
+	shut("all here is gone")
+	h.p.away.Store(false)
 }
 
 // The app stops halfway, and the next one clears up and does not go on with the model.
@@ -655,7 +750,7 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 	}
 	for _, name := range []string{ // of 32 bytes or more, and most of 32 characters
 		"production-website-forms-and-newsletter", "production_website_forms_and_newsletter_2026", "Production-Website-Forms-And-Newsletter", "PRODUCTION-WEBSITE-FORMS-AND-NEWSLETTER",
-		"www.newsletter.production.example.com", "clients/webshop/newsletter-of-the-website", "backup-server-eu-west-1-production-v2", "ProductionWebsiteFormsAndNewsletter", "Verbindungsschlüssel-für-das-Rechenzentrum",
+		"www.forms-and-newsletter.example.com", "clients/webshop/newsletter-of-the-website", "backup-server-eu-west-1-production-v2", "GitHub-deploy-key-of-the-website-2026-12-29", "Verbindungsschlüssel-für-das-Rechenzentrum",
 		"почта-магазина-на-сайте", "рассылка-для-покупателей-нашего-магазина", "κλειδί-για-την-ιστοσελίδα-του-καταστήματος", "本番ウェブサイトのフォームとニュースレターのための新しいキー2026年度版です", "生产网站的表单和新闻通讯所使用的密钥请不要在没有通知管理员的情况下删除它谢谢",
 		"คีย์สำหรับเว็บไซต์และจดหมายข่าวของร้านค้าออนไลน์", "उत्पादन-वेबसाइट-के-फ़ॉर्म-और-न्यूज़लेटर-की-कुंजी", "مفتاح-الموقع-الإلكتروني-للمتجر-والنشرة-الإخبارية", "운영-웹사이트-양식과-뉴스레터를-위한-새로운-열쇠-입니다",
 	} {
@@ -663,6 +758,12 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 			t.Errorf("%s is short", name)
 		}
 		if got := helpClean(name); got != name {
+			t.Errorf("%s becomes %q", name, got)
+		}
+	}
+	// In doubt it is hidden, also if it is an ordinary name.
+	for _, name := range []string{"ProductionWebsiteFormsAndNewsletter", "www.newsletter.production.example.com", "production-website-shop-page-newsletter", "production-website-20261229-newsletter", "production-website-forms-abc123-newsletter", "production,website,forms,newsletter"} {
+		if got := helpClean(name); got != "(a long code)" {
 			t.Errorf("%s becomes %q", name, got)
 		}
 	}
@@ -685,13 +786,71 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 			if what == "hex" {
 				all = append(all, code[:8]+"-"+code[8:12]+"-"+code[12:16]+"-"+code[16:20]+"-"+code[20:32], strings.Join([]string{code[:8], code[8:16], code[16:24], code[24:32]}, "-"))
 			}
-			if what != "letters" && what != "digits" {
-				all = append(all, "newsletter-"+code, "workmate-"+code[:32])
-			}
+			all = append(all, "newsletter-"+code, "workmate-"+code[:32])
 			for _, x := range all {
 				if got := helpClean("key " + x + " x"); got != "key (a long code) x" {
 					t.Fatalf("%s: %q becomes %q", what, x, got)
 				}
+			}
+		}
+	}
+	// The version before this one hid each word of 32 bytes or more. So that is what has to stay hidden of
+	// each form that a code can have: whole or in groups, alone, behind a word, or behind a long name.
+	const name = "production-website-forms-"
+	groups := func(code string, sizes ...int) string {
+		var all []string
+		for i := 0; code != ""; i++ {
+			n := min(sizes[min(i, len(sizes)-1)], len(code))
+			all, code = append(all, code[:n]), code[n:]
+		}
+		return strings.Join(all, "-")
+	}
+	sets := map[string]string{"base32": capitals + "234567", "hex": digits + "abcdef", "small": small, "capitals": capitals, "letters": small + capitals, "small and digits": small + digits, "all": small + capitals + digits, "digits": digits}
+	for what, set := range sets {
+		drawn := func(n int) string {
+			b := make([]byte, n)
+			for i := range b {
+				b[i] = set[r.Intn(len(set))]
+			}
+			return string(b)
+		}
+		forms := map[string]func() string{
+			"a secret key":     func() string { return "A3-" + groups(drawn(32), 6, 6, 5) },
+			"an ID":            func() string { return groups(drawn(32), 8, 4, 4, 4, 12) },
+			"16 behind a name": func() string { return name + drawn(16) }, "20 behind a name": func() string { return name + drawn(20) }, "an ID of AWS": func() string { return name + "AKIA" + drawn(16) },
+			"20 behind Chinese": func() string { return "网站的表单和新闻通讯" + drawn(20) }, "20 before Chinese": func() string { return drawn(20) + "网站的表单和新闻通讯" },
+			"with any marks": func() string {
+				b := []byte(drawn(40))
+				for i := range b {
+					if r.Intn(16) == 0 {
+						b[i] = "-_/."[r.Intn(4)]
+					}
+				}
+				return string(b)
+			},
+		}
+		if what == "small" || what == "capitals" {
+			delete(forms, "with any marks") // these can be words
+		}
+		for size := 2; size <= 12; size++ {
+			forms[fmt.Sprintf("32 in groups of %d", size)] = func() string { return groups(drawn(32), size) }
+			forms[fmt.Sprintf("32 in groups of %d behind a word", size)] = func() string { return "newsletter-" + groups(drawn(32), size) }
+			forms[fmt.Sprintf("25 in groups of %d behind a word", size)] = func() string { return "newsletter-" + groups(drawn(25), size) }
+			if size <= 10 {
+				forms[fmt.Sprintf("20 in groups of %d behind a name", size)] = func() string { return name + groups(drawn(20), size) }
+			}
+		}
+		for form, make := range forms {
+			hid, shown, one := 0, 0, ""
+			for range 400 {
+				if x := make(); len(x) >= 32 {
+					if hid++; helpClean(x) != "(a long code)" {
+						shown, one = shown+1, x
+					}
+				}
+			}
+			if hid == 0 || shown > 0 {
+				t.Errorf("%s, %s: hidden before %d, and now shown %d, such as %s", what, form, hid, shown, one)
 			}
 		}
 	}
