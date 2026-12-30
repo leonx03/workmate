@@ -39,7 +39,7 @@ func asksWhich(keys ...speak.Key) []act {
 func newHelpTest(t *testing.T, direct bool) *helpTest {
 	t.Helper()
 	wire.OpenKeyChanges(t)
-	p := newPrivateWorld(t)
+	p := newPrivateWorld(t, "pc")
 	home, _ := os.ReadFile(filepath.Join(p.here, "agent"))
 	h := &helpTest{keyTest: &keyTest{t: t, a: p.App, home: p.opt.Dir, later: &atomic.Int64{}}, p: p, hears: string(home)}
 	h.dir = withVaults(t, h.a)
