@@ -10,6 +10,8 @@ const {chromium} = require('playwright');
 const fs = require('fs'), path = require('path');
 const out = process.env.LOOK || path.join(__dirname, '..', 'look'), only = process.argv[2] || '';
 const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+// What #211 changes on the page is off until its task 5. A state with strip: true has it on, in its own page only.
+const OFF = 'const WAITS = false;', withStrip = () => { if (page.split(OFF).length !== 2) throw new Error('the page has no switch WAITS that is off'); return page.replace(OFF, 'const WAITS = true;') };
 
 // ---- Made-up data ----
 const NOW = Date.UTC(2026, 0, 14, 12), MIN = 6e4, clone = structuredClone;
@@ -990,6 +992,45 @@ const says0 = async (p, want) => { await calm(p); const is = await rbx(p).locato
 const mainText = p => p.locator('.cmp textarea');
 const atWork5 = [heard(['s3']), ...['1', '2', '3', '4', '5'].flatMap(n => tool('l' + n, 'Read', n + '.md', true))];
 const sixth = d => { crew('s1', 's2', 's3', 's4', 's5', 's6')(d); d.state.sessions.find(s => s.id === 's4').title = '<b>Order</b> & [pay](https://example.com)' };
+// ---- Messages that wait ----
+// unreadBy is a session at work with messages that it did not read yet. Each is [words, more about how it waits, more about the message].
+const SAT = 'Picking up on Saturday goes until 2 pm only.', PHONE = 'Put the phone number of the shop at the bottom.';
+const unreadBy = (list, more, on = 's3', before = busy) => ({at: 's/' + on, both: true, strip: true, talk: [...before, ...list.map(([text, , about], i) => ['user', {id: 'w' + (i + 1), text, by: 'phone', account: 'a1', model: 'm1', effort: 'high', ...about}])], data: d => {
+  const s = d.state.sessions.find(s => s.id === on) || crew('s1', 's2')(d) || d.state.sessions.find(s => s.id === on); Object.assign(s, {prs: [], state: 'running', now: doing(6, 'Bash', 'npm test -- --run order-button', 40), unread: list.map(([, how], i) => ({id: 'w' + (i + 1), seq: before.length + i + 1, back: true, now: true, ...how}))}); more?.(d);
+}});
+const strip = p => p.locator('.wm');
+// stripIs compares all of the strip: its title with the reason, each message with what stands under it, and the buttons.
+const stripIs = async (p, head, ...rows) => {
+  await strip(p).waitFor(); await calm(p); const is = await strip(p).evaluate(w => { const see = (e, q) => [...e.querySelectorAll(q)].filter(x => x.checkVisibility()).map(x => x.textContent.trim()).filter(Boolean); return [see(w, '.t, .why').join(' | '), ...[...w.querySelectorAll('.wr')].filter(r => r.checkVisibility()).map(r => see(r, 'p, small').join(' | '))] });
+  if (is.join('\n') !== [head, ...rows].join('\n')) throw new Error(`the strip says “${is.join('” and “')}”, not “${[head, ...rows].join('” and “')}”`);
+};
+const stripHas = async (p, ...want) => { const is = await strip(p).locator('button:not(.t)').evaluateAll(l => l.filter(b => b.checkVisibility()).map(b => b.title || b.textContent)); if (is.join() !== want.join()) throw new Error(`the strip has the buttons ${is.join() || 'none'}, not ${want.join() || 'none'}`) };
+// The strip rests once it was drawn (before that, since is below zero) and stood still for as long as the page ignores a press.
+// What changed just now counts from the next picture of the screen, so that comes first.
+const stripRests = async p => { await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await p.waitForFunction(() => ses?.wm?.since > 0 && performance.now() - ses.wm.since > 520) };
+const inStrip = async (p, name, n = 0) => { await stripRests(p); await strip(p).getByRole('button', {name}).nth(n).click() };
+// waitsNext gives the page what the server says then: first the steps, each after the one before, and then the row.
+const waitsNext = (p, more, ...events) => p.evaluate(([more, events]) => { const at = ses.last; if (events.length) on.steps({session: ses.id, events: events.map(([kind, x], i) => ({seq: at + i + 1, at: Date.now(), kind, ...x}))}); on.session({...rowOf(ses.id), ...more, unread: more.unread || undefined}) }, [more, events]);
+const strippedAre = async (p, ...want) => { const is = await p.evaluate(() => window.stripped || []); if (is.join(' | ') !== want.join(' | ')) throw new Error(`the server got ${is.join(' | ') || 'nothing'}, not ${want.join(' | ')}`) };
+// inLog says how often these words show in the conversation, and what stands right before and after them.
+const inLog = async (p, text, times, after) => {
+  await calm(p); const all = await p.locator('#log > .u').evaluateAll((l, text) => l.filter(e => e.checkVisibility() && e.textContent.includes(text)).map(e => { let x = e.previousElementSibling; while (x && !x.checkVisibility()) x = x.previousElementSibling; return x?.textContent || '' }), text);
+  if (all.length !== times || after && !all[0].includes(after)) throw new Error(`“${text}” shows ${all.length} times in the conversation, after “${all[0]}”`);
+};
+// holdsAnswer holds the first message until failsNow, as if only its answer gets lost, and takes each one after that. names has the name of each.
+const holdsAnswer = p => p.evaluate(() => { const real = fetch; window.names = []; window.fetch = (u, o) => { if (!/\/messages$/.test(u)) return real(u, o); names.push(JSON.parse(o.body).id); return names.length > 1 ? Promise.resolve(new Response(null, {status: 204})) : new Promise((_, no) => { window.failsNow = () => no(new TypeError('Failed to fetch')) }) } });
+// sameName lets that first answer get lost, waits until all that goes went, and looks that it was one message each time.
+const sameName = async (p, least = 1) => { await p.evaluate(() => failsNow()); await p.waitForTimeout(1400); const is = await p.evaluate(() => names); if (is.length < least || new Set(is).size !== 1) throw new Error('the same message went as ' + is) };
+const storesNothing = p => p.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('full') } });
+const leavesTo = async (p, id) => { await p.evaluate(id => go('s/' + id), id); await p.waitForFunction(id => ses?.id === id && ses.last, id); await calm(p) };
+// far is a session where SAT was sent, and so much came after it that its step is not loaded at first, also not to fill the screen.
+const manyMore = Array.from({length: 60}, (_, i) => ['text', {text: `Part ${i} is done.\n\nIt has a few lines.\n\nSo it takes room.`}]);
+const far = (then, more) => ({at: 's/s3', strip: true, page: 20, talk: [...talk, ['user', {id: 'w1', text: SAT, by: 'phone'}], ...manyMore, ...then], data: d => { const s = d.state.sessions[2], end = talk.length + 1 + manyMore.length + then.length; Object.assign(s, {prs: [], state: 'running', now: doing(6, 'Read', 'part-39.md', 4)}); more?.(s, end) }});
+// asBefore looks for anything of the strip, on the page and in what the device keeps.
+const asBefore = async (p, planted) => { const is = await p.evaluate(() => [document.querySelectorAll('.wm, .tell').length, ...Object.keys(localStorage).filter(k => /^(joins|out\/|change\/)/.test(k))]); if (is[0] || is.length > 1 && !planted) throw new Error('something of the strip is there: ' + is) };
+const offLine = p => p.evaluate(() => { setOnline(false); window.sendsNow = 'lost' }), typed = async (p, text) => { await p.getByLabel('Message', {exact: true}).fill(text); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
+const mayPut = {name: 'cake.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')};
+const wholeOn = async (p, ...what) => { for (const [name, e] of what) { const r = await e.evaluate(e => { const r = e.getBoundingClientRect(), x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return [r.top, r.bottom, r.left, r.right, e.contains(x), innerHeight, innerWidth] }); if (r[0] < 0 || r[1] > r[5] || r[2] < 0 || r[3] > r[6] || !r[4]) throw new Error(`${name} is not wholly on the screen: ${r}`) } };
 // ---- A choice that a coordinator left ----
 // Each is as the server gives it. leaving puts them in the conversation, in a turn that a thread began, and
 // before the last words of that turn, as they come. The made-up server takes one answer to each.
@@ -2500,6 +2541,168 @@ const states = {
     await says.filter({hasText: 'Left out: list-3.txt, list-4.txt, because a message takes at most 10 files. The rest is in the box.'}).waitFor();
     await p.getByRole('button', {name: 'Remove note-1.txt'}).click(); await edit.click();
     await says.filter({hasText: 'Left out: list-4.txt, because'}).waitFor(); await inBox(p, WISH[1].text);
+  }},
+  // Messages that the agent did not read yet: in the strip, and not in the conversation too.
+  'waiting-one': {...unreadBy([[SAT]]), act: async p => { await stripIs(p, 'Not sent yet | Claude reads this when this step is done.', SAT); await stripHas(p, 'Send now', 'Change', 'Remove'); await inLog(p, SAT, 0) }},
+  'waiting-three': {...unreadBy([[SAT], [PHONE], ['One more thing: name the customer in the confirmation too, with the bread, how many and the day. Say as well that they can cancel until the evening before.']]), act: async p => {
+    await strip(p).waitFor(); await p.keyboard.press('Tab'); await strip(p).locator('.t').focus(); for (const name of ['Send now', 'Change', 'Remove', 'Change', 'Remove']) { await p.keyboard.press('Tab'); const is = await p.evaluate(() => document.activeElement.title || document.activeElement.textContent); if (is !== name) throw new Error(`the keyboard comes at ${is}, not ${name}`) }
+    await p.keyboard.press('Enter'); await calm(p); await strippedAre(p, 'back w2'); if (!await p.evaluate(() => !!document.activeElement.closest('.wm'))) throw new Error('the focus is gone');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w3', seq: 27, back: true, now: true}]}, ['back', {id: 'w2', ok: true, by: 'phone'}]); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove'); await inLog(p, PHONE, 0); await strip(p).getByText('2 not sent yet').waitFor();
+    if (await p.getByLabel('Message', {exact: true}).inputValue()) throw new Error('what was removed came in the box');
+  }},
+  'waiting-long': {...unreadBy([[long + '. ' + 'It has many words in it. '.repeat(30)], ['https://example.com/' + 'a-long-address-'.repeat(20)]]), act: p => stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove')},
+  'waiting-files': {...unreadBy([['This is how the cake looks. Put this picture on top.', {}, {files: [{id: 'i1', name: 'cake.png', size: 9000, type: 'image/png'}]}], ['', {}, {files: [{id: 'f2', name: 'prices.csv', size: 700}, {id: 'f3', name: 'a-file-with-a-name-that-is-really-too-long-for-a-phone.txt', size: 70}]}]]), act: async p => {
+    await stripIs(p, '2 not sent yet | Claude reads them when this step is done.', 'This is how the cake looks. Put this picture on top.', 'prices.csv, a-file-with-a-name-that-is-really-too-long-for-a-phone.txt'); await p.waitForFunction(() => document.querySelector('.wm img').naturalWidth > 0);
+  }},
+  // Send now goes once, for all of them, and the strip says so until the model read them.
+  'waiting-now': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await stripRests(p); await strip(p).getByRole('button', {name: 'Send now'}).evaluate(b => { b.click(); b.click() }); await calm(p); await strippedAre(p, 'now w1,w2');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 25, sending: true}, {id: 'w2', seq: 26, sending: true}]}); await stripIs(p, '2 not sent yet | One moment, Claude lets go of its step.', SAT, PHONE); await stripHas(p);
+  }},
+  'waiting-read': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await strip(p).waitFor(); await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['result', {id: 'b5', ok: true, text: 'ok'}], ['read', {id: 'w1'}], ['text', {text: 'I will say so on the page.'}], ['tool', {id: 'b6', tool: 'Edit', text: 'src/pick-up.js', detail: 'src/pick-up.js'}]);
+    await stripIs(p, 'Not sent yet | Claude reads this when this step is done.', PHONE); await inLog(p, SAT, 1, 'npm test'); await inLog(p, PHONE, 0);
+    // One that waits for a turn of its own stands where that begins, also after loading again.
+    await waitsNext(p, {}, ['result', {id: 'b6', ok: true}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}]); await strip(p).waitFor({state: 'hidden'}); await inLog(p, PHONE, 1, 'Done in 9s'); await inLog(p, SAT, 1, '2 steps');
+  }},
+  'waiting-read-loaded': {strip: true, at: 's/s3', page: 5, talk: [...talk, ['user', {id: 'w1', text: SAT}], ['user', {id: 'w2', text: PHONE}], ...tool('b1', 'Read', 'a.md', true), ...tool('b2', 'Read', 'b.md', true), ['read', {id: 'w1'}], ['text', {text: 'I will say so on the page.'}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}], ['done', {ms: 3000}]], data: d => { d.state.sessions[2].state = 'idle' }, act: async p => {
+    await p.locator('#log > .u', {hasText: SAT}).waitFor(); await inLog(p, SAT, 1, '2 steps'); await inLog(p, PHONE, 1, 'Done in 9s'); if (await strip(p).isVisible()) throw new Error('it still waits');
+  }},
+  // The words of one that waits can be further back than the steps that came in.
+  'waiting-far': {...unreadBy([[SAT]]), talk: [...talk, ['user', {id: 'w1', text: SAT}], ...Array.from({length: 40}, (_, i) => tool('z' + i, 'Read', `part-${i}.md`, true)).flat()], page: 20, data: d => { Object.assign(d.state.sessions[2], {state: 'running', prs: [], now: doing(6, 'Read', 'part-39.md', 4), unread: [{id: 'w1', seq: talk.length + 1, back: true, now: true}]}) }, act: p => stripIs(p, 'Not sent yet | Claude reads this when this step is done.', SAT)},
+  // Send now takes an open question away, and says so first. It is no answer, and nothing is pressed for somebody who meant the question.
+  'waiting-asks': {...unreadBy([['Send no test mail yet, the address is wrong.']], d => { d.state.sessions[2].state = 'asking' }, 's3', asks()), act: async p => {
+    await stripIs(p, 'Not sent yet | Claude reads this after your answer to the question. Send now withdraws that question.', 'Send no test mail yet, the address is wrong.');
+    if (await p.locator('.ask .wm, .wm .ask').count() || !/withdraws that question/.test(await p.evaluate(() => document.getElementById(document.querySelector('.wm .main').getAttribute('aria-describedby')).textContent))) throw new Error('it looks as an answer');
+    await waitsNext(p, {unread: []}); await strip(p).waitFor({state: 'hidden'}); await p.locator('.ask').getByRole('button', {name: 'Approve', exact: true}).click(); if (await p.evaluate(() => window.answers)) throw new Error('a press right after the strip went counts'); await waitsNext(p, {unread: [{id: 'w1', seq: 15, back: true, now: true}]});
+    await strip(p).getByRole('button', {name: 'Send now'}).click(); await strippedAre(p); await inStrip(p, 'Send now'); await calm(p); await strippedAre(p, 'now w1'); if (await p.evaluate(() => window.answers)) throw new Error('it went as an answer');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 15, back: true, now: true}]});
+  }},
+  'waiting-writing': {...unreadBy([['Make the answer shorter, only the points.']]), act: async p => { await p.evaluate(() => on.delta({session: 's3', text: 'The order page is ready. Customers choose the bread and the day'})); await stripIs(p, 'Not sent yet | Claude reads this when its answer is done.', 'Make the answer shorter, only the points.') }},
+  'waiting-given': {...unreadBy([[SAT, {given: true, back: false}]], d => { Object.assign(d.state.sessions[2], {account: 'a3', model: 'g1'}) }), act: async p => { await stripIs(p, 'Not sent yet | Codex has this already, and reads it after this step. It cannot be changed any more.', SAT); await stripHas(p, 'Send now') }},
+  'waiting-model': {...unreadBy([['Let Sonnet look at the texts.', {why: 'model', now: false}, {model: 'm2'}], [PHONE, {why: 'behind', now: false}]]), act: async p => {
+    await stripIs(p, '2 not sent yet | This is for another model, account or effort. It begins when this turn is done.', 'Let Sonnet look at the texts.', PHONE + ' | This goes after the one before it.'); await stripHas(p, 'Change', 'Remove', 'Change', 'Remove');
+  }},
+  'waiting-mixed': {...unreadBy([[SAT], ['/compact', {why: 'command', now: false}], [PHONE, {taking: true, back: false, now: false}]]), act: async p => {
+    await stripIs(p, '3 not sent yet | Claude reads them when this step is done.', SAT, '/compact | A command begins when this turn is done.', PHONE + ' | It is being taken back.'); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove'); await inStrip(p, 'Send now'); await strippedAre(p, 'now w1'); await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w2', seq: 26, why: 'command', back: true}, {id: 'w3', seq: 27, taking: true}]});
+  }},
+  // An older app: only that it waits, and nothing to press. And an older server, that does not say what waits.
+  'waiting-old': {...unreadBy([[SAT, {why: 'older', back: false, now: false}]]), act: async p => { await stripIs(p, 'Not sent yet | Claude reads this when its turn ends.', SAT); await stripHas(p) }},
+  'waiting-old-server': {...unreadBy([[SAT]], d => { delete d.state.sessions[2].unread }), act: async p => { await inLog(p, SAT, 1); if (await strip(p).isVisible()) throw new Error('it shows a strip') }},
+  // Without a connection it stays here, and nothing of it is at the server.
+  'waiting-no-line': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await stripIs(p, 'Not sent yet | No connection. It is only on this device. It goes by itself once there is one.', SAT); await stripHas(p, 'Change', 'Remove');
+    await p.getByLabel('Files to add').setInputFiles(mayPut); await typed(p, PHONE); await stripIs(p, '2 not sent yet | No connection. They are only on this device. They go by themselves once there is one.', SAT, PHONE); if (await p.evaluate(() => window.wrote)) throw new Error('something went');
+    await inStrip(p, 'Remove: ' + SAT); await stripHas(p, 'Change', 'Remove'); await inStrip(p, 'Change: ' + PHONE); await inBox(p, PHONE); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor(); await strip(p).waitFor({state: 'hidden'}); await typed(p, PHONE);
+  }},
+  'waiting-no-line-behind': {...unreadBy([[SAT]]), act: async p => { await offLine(p); await typed(p, PHONE); await stripIs(p, '2 not sent yet | This device has no connection, so it can have been read already.', SAT, PHONE + ' | No connection. It is only on this device. It goes by itself once there is one.'); await stripHas(p, 'Change', 'Remove') }},
+  'waiting-refused': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await typed(p, PHONE); await p.evaluate(() => { window.sendsNow = [409, 'the folder of this session is not linked on that computer any more; link it again to go on']; setOnline(true) });
+    await strip(p).getByText('Not sent. The folder of this session').waitFor(); await stripHas(p, 'Send again', 'Change', 'Remove', 'Change', 'Remove'); if (await p.evaluate(() => wrote.length) !== 1) throw new Error('the next one went without the first');
+  }},
+  'waiting-away': {...unreadBy([[SAT]], d => { d.state.computers[0].online = false }), act: async p => { await stripIs(p, 'Not sent yet | desktop is not reachable. It goes along when it is back.', SAT); await stripHas(p, 'Send now', 'Change', 'Remove') }},
+  'waiting-late': {...unreadBy([[SAT, {sending: true, late: true, back: false, now: false}]], d => { d.state.computers[0].online = false }), act: async p => { await stripIs(p, 'Not sent yet | Send now did not arrive yet: desktop does not answer. Workmate goes on trying.', SAT); await stripHas(p) }},
+  // Somebody was first, or the model read it just before: nothing happened, and what is true shows.
+  'waiting-too-late': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await p.evaluate(() => { window.stripNo = 'the agent has read this already, or somebody took it back' }); await inStrip(p, 'Remove: ' + SAT); await p.getByRole('status').getByText('The agent has read this already, or somebody took it back.').waitFor(); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove');
+    await p.evaluate(() => { window.stripNo = '' }); await inStrip(p, 'Change: ' + PHONE); await calm(p); await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}]}, ['read', {id: 'w2'}], ['back', {id: 'w2', why: 'late'}]);
+    await p.getByRole('status').getByText('Too late: the agent read this just before. It stands in the conversation now.').waitFor(); await inLog(p, PHONE, 1); await inBox(p, '');
+  }},
+  // Change waits until it is back. Then its words, its files and its model are at the message box, also after loading again meanwhile.
+  'waiting-change': {...unreadBy([[SAT, {why: 'model', now: false}, {model: 'm2', files: [{id: 'i1', name: 'cake.png', size: 9, type: 'image/png'}]}], [PHONE]]), act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/i1$/.test(u) ? new Response('made up') : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('And on Sunday?'); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await inBox(p, 'And on Sunday?');
+    await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await calm(p); await inBox(p, SAT + '\n\nAnd on Sunday?'); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor(); await p.getByRole('button', {name: /^Sonnet 5.6/}).waitFor(); await inLog(p, SAT, 0);
+    if (await p.evaluate(() => localStorage.getItem('change/s3'))) throw new Error('it would come once more');
+  }},
+  // A Stop: what waited stands at the end, and was not sent.
+  'waiting-stopped': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await strip(p).waitFor(); await waitsNext(p, {state: 'idle', now: undefined, undone: [25, 26].map((seq, i) => ({seq, end: 29 + i, by: 'phone'}))}, ['halt', {by: 'phone'}], ['done', {ms: 9000}], ['back', {id: 'w1', ok: true, why: 'stopped'}], ['back', {id: 'w2', ok: true, why: 'stopped'}]); await strip(p).waitFor({state: 'hidden'});
+    if (await p.locator('.fell').count() !== 2) throw new Error('not each says that it was not sent'); await inLog(p, SAT, 1, 'Stopped after 9s'); await inLog(p, PHONE, 1, 'Not sent. You stopped it before the agent got it.');
+  }},
+  // After loading the page it goes only after Send again. A file has to be added again.
+  'waiting-reload': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await p.getByLabel('Files to add').setInputFiles(mayPut); await typed(p, PHONE); await p.reload(); await strip(p).waitFor(); await p.waitForFunction(() => online && ses.synced); await calm(p);
+    await stripIs(p, '2 not sent yet | They are only on this device.', SAT + ' | It is only on this device, until you press Send again.', PHONE + ' | cake.png | Only on this device. cake.png has to be added again. Press Change for that.'); await stripHas(p, 'Send again', 'Change', 'Remove', 'Change', 'Remove'); if (await p.evaluate(() => window.wrote)) throw new Error('it went by itself');
+  }},
+  'waiting-coordinator': {...unreadBy([[SAT]], null, 's0', crewTalk), act: async p => { await stripIs(p, 'Not sent yet | Claude reads this when this step is done.', SAT); await inLog(p, SAT, 0) }},
+  'waiting-coordinator-reply': {...unreadBy([[SAT]], d => { for (const s of d.state.sessions) if (s.id === 's1') s.state = 'idle' }, 's0', replyTalk), act: async (p, on) => {
+    await opensReply(p, 'Write a file hello.txt'); await calm(p); if (await strip(p).locator('.wl').isVisible() !== (on === 'window') || !await strip(p).getByRole('button', {name: 'Send now'}).isVisible()) throw new Error('the strip does not give way to the reply'); if (on === 'phone' && await strip(p).locator('.t').getAttribute('aria-expanded') !== 'false') throw new Error('it says that it is open');
+  }},
+  // The words under a reply go along with what is known of the thread, and never say that it still has to be read when it was.
+  'waiting-told': {strip: true, at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}, unread: [{id: 'v1', seq: 12, back: true, now: true}]}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => {
+    const line = p.locator('#log > .told .was'); await line.getByText('It reads this when its step is done.').waitFor(); await p.evaluate(() => on.session({...rowOf('s3'), unread: undefined})); await line.getByText('It reads this').waitFor({state: 'detached'}); await line.getByText('Is it done?').waitFor();
+    await p.evaluate(() => on.session({...rowOf('s3'), unread: [{id: 'v1', seq: 12, why: 'older'}]})); await line.getByText('It reads this when its turn ends.').waitFor();
+  }},
+  // On a low screen it is one line with Send now, that unfolds. The question that goes away stays said.
+  'waiting-low': {...unreadBy([['Send no test mail yet, the address is wrong.'], [PHONE]], d => { d.state.sessions[2].state = 'asking' }, 's3', asks()), on: 'phone', width: 390, height: 400, act: async p => {
+    const all = [['the message', p.getByLabel('Message', {exact: true})], ['Send', p.getByRole('button', {name: 'Send', exact: true})], ['Send now', p.getByRole('button', {name: 'Send now'})]]; await strip(p).waitFor(); await wholeOn(p, ...all);
+    if (await strip(p).locator('.wl').isVisible() || !await strip(p).getByText('Send now withdraws that question').isVisible()) throw new Error('it is not one line with what Send now does'); await strip(p).locator('.t').click(); await strip(p).locator('.wl').waitFor(); await wholeOn(p, ...all); await strip(p).locator('.t').click(); await calm(p);
+  }},
+  'waiting-low-open': {...unreadBy([[SAT], [PHONE]]), on: 'phone', width: 390, height: 400, act: async p => { await strip(p).locator('.t').click(); await strip(p).locator('.wl').waitFor(); await wholeOn(p, ['the message', p.getByLabel('Message', {exact: true})], ['Send', p.getByRole('button', {name: 'Send', exact: true})], ['Send now', p.getByRole('button', {name: 'Send now'})]) }},
+  'waiting-unsure': {strip: true, at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await strip(p).waitFor(); await inBox(p, ''); await stripIs(p, 'Not sent yet | The server gives no answer. It is only known to be on this device. Workmate goes on trying, and it goes only once.', 'Is it done?') }},
+  'waiting-reply-lost': {strip: true, at: 's/s2', act: async p => {
+    // The message arrives, but the answer to it does not: it goes again by itself, and is the same one.
+    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
+    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
+    await send(); await strip(p).waitFor({state: 'hidden'}); for (let i = 0; i < 2; i++) await send();
+    const ids = await p.evaluate(() => window.ids);
+    if (ids.length !== 4 || ids[0] !== ids[1] || new Set(ids).size !== 3 || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    // One that is in the conversation after all leaves the field, and its name is not used again.
+    await p.getByLabel('Message', {exact: true}).fill('go on');
+    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
+  }},
+  // A message keeps the name that it went with, also if another view of the session cleared what the device kept, or nothing could be kept.
+  'waiting-lost-elsewhere': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await leavesTo(p, 's2'); await leavesTo(p, 's3');
+    await p.evaluate(text => on.steps({session: 's3', events: [{seq: ses.last + 1, at: Date.now(), kind: 'user', id: names[0], text, by: 'phone'}]}), PHONE); if (await p.evaluate(() => load('unsure', []).length)) throw new Error('the name is still kept, so this proves nothing');
+    await sameName(p); await inLog(p, PHONE, 1); await inBox(p, ''); if (await strip(p).isVisible()) throw new Error('it still waits');
+  }},
+  'waiting-lost-unstored': {...unreadBy([]), act: async p => {
+    await storesNothing(p); await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await sameName(p, 2); await inBox(p, '');
+  }},
+  // It is sent once more in the other view while the first answer is still out: one message, with one name.
+  'waiting-lost-again': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await leavesTo(p, 's2'); await leavesTo(p, 's3');
+    await p.evaluate(() => setOnline(false)); await inBox(p, PHONE); await press('Send')(p); await strip(p).waitFor(); await p.evaluate(() => failsNow()); await calm(p); await stripIs(p, 'Not sent yet | No connection. It is only on this device. It goes by itself once there is one.', PHONE); await stripHas(p);
+    await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 2); await sameName(p, 2);
+  }},
+  // What is known of the conversation since then counts only if the message was not on its way any more.
+  'waiting-lost-late': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, PHONE); await stripHas(p, 'Change', 'Remove'); await holdsAnswer(p); await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 1);
+    await p.evaluate(() => { on.partial({session: 's3', text: ''}); failsNow() }); await calm(p); await stripHas(p); await sameName(p, 2);
+  }},
+  // It arrived, and the page was loaded again before it knew that. So many steps later it reads back, and does not offer the words as new.
+  'waiting-arrived-far': {...far([]), act: async p => {
+    await p.evaluate(([text, last]) => keep('out/s3', [{id: 'w1', body: {text}, at: Date.now(), last, tried: 5, files: []}]), [SAT, talk.length]); await p.reload(); await p.waitForFunction(() => ses?.synced); await p.waitForTimeout(600); await inLog(p, SAT, 1); if (await strip(p).isVisible()) throw new Error('it is offered as not sent');
+  }},
+  // After a Stop it stands in the conversation, also if its own step is further back than what is loaded.
+  'waiting-stopped-far': {...far([['halt', {by: 'phone'}], ['done', {ms: 9000}], ['back', {id: 'w1', ok: true, why: 'stopped'}]], (s, end) => { Object.assign(s, {state: 'idle', now: undefined, undone: [{seq: talk.length + 1, end, by: 'phone'}]}) }), act: async p => {
+    const is = async () => { await p.locator('.fell').waitFor(); await inLog(p, SAT, 1, 'Stopped after 9s'); const under = await p.locator('.fell').evaluateAll(l => l.map(d => d.previousElementSibling.textContent)); if (under.join() !== SAT) throw new Error('Not sent stands under ' + under); if (await strip(p).isVisible()) throw new Error('it still waits') };
+    await is(); await leavesTo(p, 's2'); await leavesTo(p, 's3'); await is();
+  }},
+  // Change was pressed, and it came back while nobody looked. Its words are in the box then, also if the device could not keep them.
+  'waiting-change-far': {...far([['back', {id: 'w1', ok: true, by: 'phone'}], ...manyMore]), on: 'phone', act: async p => {
+    await p.evaluate(text => keep('change/s3', {w1: {text, files: []}}), SAT); await p.reload(); await p.waitForFunction(() => document.querySelector('.cmp textarea')?.value); await inBox(p, SAT); await inLog(p, SAT, 0);
+  }},
+  'waiting-change-unstored': {...unreadBy([[SAT]]), act: async p => { await storesNothing(p); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await waitsNext(p, {unread: []}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await calm(p); await inBox(p, SAT); await inLog(p, SAT, 0) }},
+  // With the switch off all is as before: a message stands in the conversation at once, whatever the row says of it.
+  'waiting-off': {...unreadBy([[SAT]]), strip: false, act: async p => {
+    await inLog(p, SAT, 1, 'npm test'); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.wrote); await calm(p); await inBox(p, '');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w2', seq: 26, back: true, now: true}]}, ['user', {id: 'w2', text: PHONE, by: 'phone'}], ['text', {text: 'I will say so on the page.'}], ['read', {id: 'w1'}], ['back', {id: 'w2', ok: true, by: 'phone'}]);
+    await inLog(p, SAT, 1, 'npm test'); await inLog(p, PHONE, 1, SAT); await asBefore(p);
+  }},
+  'waiting-off-told': {at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}, unread: [{id: 'v1', seq: 12, back: true, now: true}]}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => {
+    const line = p.locator('#log > .told .was'); await line.getByText('It reads this when its turn ends.').waitFor(); await p.evaluate(() => on.session({...rowOf('s3'), unread: undefined})); await calm(p); await line.getByText('It reads this when its turn ends.').waitFor(); await asBefore(p);
+  }},
+  // Without a connection it stays in the box, and goes only when somebody sends it once more. Nothing that is stored or in the address turns the rest on.
+  'waiting-off-no-line': {...unreadBy([[SAT]]), strip: false, act: async p => {
+    const kept = {joins: {c1: true}, 'out/s3': [{id: 'planted123', body: {text: 'planted'}, at: NOW, tried: 0, files: []}], 'change/s3': {w1: {text: 'planted'}}, WAITS: true, waits: true};
+    await p.evaluate(kept => { for (const k in kept) keep(k, kept[k]) }, kept); await p.goto('http://workmate.example/?WAITS=true&waits=1#s/s3'); await inLog(p, SAT, 1);
+    await offLine(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, PHONE); await inLog(p, PHONE, 0);
+    await p.evaluate(() => { window.sendsNow = ''; setOnline(true) }); await p.waitForTimeout(1300); await wroteTo(p, 's3 | itself | ' + PHONE); await inBox(p, PHONE);
+    await press('Send')(p); await p.waitForFunction(() => wrote.length === 2); await calm(p); await inBox(p, ''); if (await p.evaluate(() => wrote[0].id !== wrote[1].id)) throw new Error('it is another message');
+    const now = await p.evaluate(l => Object.fromEntries(l.map(k => [k, load(k)])), Object.keys(kept)); if (JSON.stringify(now) !== JSON.stringify(kept)) throw new Error('the page did something with ' + JSON.stringify(now)); await asBefore(p, true);
   }},
   // What is typed and does not get there says the same kind of words, and stays in the box.
   'unsent-refused': {at: 's/s3', both: true, act: async p => { await listens(p, 'this computer is not reachable'); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await inBox(p, 'Is it done?') }},
@@ -5753,6 +5956,11 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       if (c) { const n = c.options?.indexOf(text) + 1; endsChoice(c.id, 'answered', n ? {option: n} : {words: text}) }
       return new Response(null, {status: 204});
     }
+    // Send now, and back for Change and Remove. The app decides later, so a state plays that with waitsNext.
+    if (opts?.method === 'POST' && /^\/api\/sessions\/\w+\/(back|now)$/.test(at)) {
+      (window.stripped ||= []).push(at.split('/')[4] + ' ' + JSON.parse(opts.body).ids.join()); const no = window.stripNo;
+      if (no === 'lost') throw new TypeError('no connection'); return no ? new Response(no, {status: 409}) : new Response(null, {status: 202});
+    }
     if (/\/answer$/.test(at)) {
       const q = JSON.parse(opts.body); (window.answers ||= []).push(at.split('/')[3] + ' ' + opts.body); if (window.refusesNow) return new Response(window.refusesNow, {status: 409});
       (window.isOver ||= []).push(q.id); return new Response(null, {status: 204});
@@ -5868,7 +6076,7 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       d.split = s.past?.length || 0; d.page = s.page;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: (s.strip ? withStrip() : page).replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
