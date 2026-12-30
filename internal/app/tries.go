@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -152,7 +153,9 @@ func triesRead(line string) (at triesOf, row triesRow, ok bool) {
 func triesText(all map[triesOf]triesRow) string {
 	var b strings.Builder
 	b.WriteString(triesHead)
-	for _, k := range slices.SortedFunc(maps.Keys(all), func(a, b triesOf) int { return strings.Compare(a.day+a.agent, b.day+b.agent) }) {
+	keys := slices.Collect(maps.Keys(all))
+	inorder.Sort(keys, func(a, b triesOf) int { return strings.Compare(a.day+a.agent, b.day+b.agent) })
+	for _, k := range keys {
 		r := all[k]
 		fmt.Fprintf(&b, triesLine, k.day, k.agent, r.all(), r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7])
 	}

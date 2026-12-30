@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -251,7 +252,7 @@ const decidedHead = "Decisions of the user, in their own words, the oldest first
 // made them, which can be another one than that in which they were kept.
 func openOnes(all []wire.Decision) []wire.Decision {
 	list := slices.DeleteFunc(slices.Clone(all), func(d wire.Decision) bool { return d.Done != 0 })
-	slices.SortStableFunc(list, func(a, b wire.Decision) int { return int(a.Seq - b.Seq) })
+	inorder.SortStable(list, func(a, b wire.Decision) int { return int(a.Seq - b.Seq) })
 	return list
 }
 
@@ -633,7 +634,7 @@ func cover(text string, list []wire.Decision) (left string, covered bool) {
 	if !named {
 		return text, false
 	}
-	slices.SortStableFunc(all, func(a, b place) int { return a.from - b.from })
+	inorder.SortStable(all, func(a, b place) int { return a.from - b.from })
 	// First whether all of it is in a decision, and then what is left to read.
 	at, covered := 0, true
 	for _, p := range all {
@@ -857,7 +858,7 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 		return lands
 	}
 	most -= len(lands)
-	slices.SortStableFunc(list, func(a, b wire.Session) int { return count(busy(b)) - count(busy(a)) })
+	inorder.SortStable(list, func(a, b wire.Session) int { return count(busy(b)) - count(busy(a)) })
 	text, n := "The sessions that you started and that are not archived, as they are now. Do not start again what one of them has:\n", 0
 	most -= 200
 	for _, x := range list {

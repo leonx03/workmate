@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -219,7 +220,7 @@ func (h *Host) Steps() []wire.Step {
 		}
 		r.mu.Unlock()
 	}
-	slices.SortFunc(out, func(a, b wire.Step) int {
+	inorder.Sort(out, func(a, b wire.Step) int {
 		return cmp.Or(cmp.Compare(a.Since, b.Since), strings.Compare(a.ID, b.ID))
 	})
 	return out
@@ -970,7 +971,7 @@ func (r *run) parked(spent *wire.Turn) {
 // cutOff names all that runs when it is cut off. The caller holds the lock.
 func (r *run) cutOff() (out []string) {
 	list := append(r.long(), r.going()...)
-	slices.SortStableFunc(list, func(a, b wire.Step) int { return cmp.Compare(a.Since, b.Since) })
+	inorder.SortStable(list, func(a, b wire.Step) int { return cmp.Compare(a.Since, b.Since) })
 	for _, x := range list {
 		switch x.Kind {
 		case wire.StepQuestion: // of a step that is in the list itself

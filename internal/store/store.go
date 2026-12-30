@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -1785,7 +1786,7 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 			list = append(list, told{wire.ReplyMark{Session: key.session, Seq: key.seq, How: wire.ReplyStopped}, 0})
 		}
 	}
-	slices.SortStableFunc(list, func(a, b told) int {
+	inorder.SortStable(list, func(a, b told) int {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.Session, b.Session), cmp.Compare(a.Seq, b.Seq))
 	})
 	for _, x := range list {
@@ -1943,7 +1944,7 @@ func (s *session) inOrder() []wire.Event {
 		}
 		return 2
 	}
-	slices.SortStableFunc(out, func(a, b wire.Event) int { return place(a) - place(b) })
+	inorder.SortStable(out, func(a, b wire.Event) int { return place(a) - place(b) })
 	return out
 }
 

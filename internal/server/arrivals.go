@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -304,7 +305,7 @@ func (s *Server) fits(c caller, x *arrival, q pressed) (add []wire.File, err err
 			return nil, err
 		}
 	}
-	slices.SortStableFunc(all, func(a, b wire.File) int {
+	inorder.SortStable(all, func(a, b wire.File) int {
 		return slices.Index(q.Files, a.ID) - slices.Index(q.Files, b.ID)
 	})
 	x.Text, x.Account, x.Model, x.Effort, x.Role = q.Text, q.Account, q.Model, q.Effort, q.Role
