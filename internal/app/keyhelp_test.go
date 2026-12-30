@@ -290,7 +290,7 @@ func TestAModelThatDoesNotChoose(t *testing.T) {
 	h.model(false)
 	x := h.chooses()
 	left("it ends each turn without a choice", helpNone, laiddown.WhichKey)
-	if got := h.hears2(); len(got) != helpTurns || got[1] != helpAgain || got[2] != helpAgain {
+	if got := h.hears2(); len(got) != 3 || got[1] != helpAgain || got[2] != helpAgain {
 		t.Errorf("it gets %q", got)
 	}
 	h.over("it gives up", x)
@@ -442,6 +442,41 @@ func TestAModelThatChoosesWhenTheAppStops(t *testing.T) {
 	})
 	h.p.nowhere("the app stopped", x.ID)
 	h.nowhere()
+}
+
+// Direct work is switched on just when the thread of the model would begin, or the other way around.
+// The two never go on beside each other after a yes to Private.
+func TestAModelThatChoosesWhileDirectWorkGoesOn(t *testing.T) {
+	h := newHelpTest(t, false)
+	free := h.a.ends.first
+	h.a.ends.first = make(chan struct{}) // for this the start waits
+	h.begins()
+	h.untilTrue("the server made its thread", func() bool { return h.a.keys.list()[0].Help.Thread != "" })
+	if err := h.a.SetMode(wire.ModeAsk, seen(h.a, wire.ModeAsk)); err != errHelpBusy {
+		t.Errorf("direct work goes on while it begins: %v", err)
+	}
+	close(h.a.ends.first)
+	h.a.ends.first = free
+	h.untilTrue("the model has its task", func() bool { return len(h.hears2()) > 0 })
+	h.over("a person takes it over", func() *PrivateThread { x := h.a.threads.list()[0]; h.must(wire.KeyMyself, nil); return x }())
+	h.must(wire.KeyStop, nil)
+	h.until(wire.KeyOver)
+
+	old := h.a.Config()
+	to := old
+	to.Mode, to.Chosen, to.Direct = wire.ModeAsk, true, true
+	changed, err := h.a.mayOpen(old, to)
+	ok(t, err)
+	os.Remove(h.hears)
+	h.begins()
+	h.untilTrue("the server made its thread", func() bool { return !h.p.srv.Empty() })
+	ok(t, h.a.keep(func(c *Config) { c.Mode, c.Chosen, c.Direct = to.Mode, to.Chosen, to.Direct }))
+	changed()
+	h.untilTrue("the model does not begin", func() bool { is, _ := helpIs(h.now()); return is == wire.HelpLeft })
+	if _, why := helpIs(h.now()); why != helpOpen || len(h.hears2()) > 0 || len(h.a.threads.list()) > 0 {
+		t.Errorf("%q, and it hears %q", why, h.hears2())
+	}
+	h.untilTrue("the server has nothing of it", func() bool { return h.p.srv.Empty() })
 }
 
 // Where agents may work directly it is only shielded. If it takes too long there, a person chooses
