@@ -5459,6 +5459,21 @@ const states = {
     await box.getByRole('button', {name: 'Go on'}).click(); await p.getByText('This changed since you looked, so nothing is opened yet.').waitFor(); await p.getByText('personal, agents').last().waitFor(); if (sent.length !== 1) throw new Error('it goes on by itself: ' + sent);
   })},
   'mode-ask-after-auto-goes': {at: 'settings', on: 'window', data: chooses('auto', true, null, autoFor('a1')), act: listed([shop + ': personal'], ['It opens for'], {press: 'Ask first', sent: pressed([], [{folder: shop, accounts: ['a1']}])})},
+  // Something of a model that chose a key is still there. A person can confirm that, with its number.
+  'mode-ask-left-private': {at: 'settings', on: 'window', both: true, data: chooses('sandbox', true), act: async p => {
+    p.on('dialog', d => d.accept());
+    await p.evaluate(text => { const real = fetch; window.went = []; let yes = false; window.fetch = async (url, o) => {
+      if (url === '/app/privates/shielded') { went.push((o?.method || 'GET') + ' ' + (o?.body || '')); if (o?.method !== 'POST') return new Response('{"threads":1,"closed":true}'); yes = true; return new Response(null, {status: 204}) }
+      if (url !== '/app/mode') return real(url, o);
+      went.push('mode'); return yes ? real(url, o) : new Response(text, {status: 400});
+    } }, 'private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer');
+    const press = p.getByRole('button', {name: 'Ask first', exact: true}), box = p.locator('dialog[open]'), sent = async want => { const is = await p.evaluate(() => went.splice(0).join(', ')); if (is !== want) throw new Error('sent: ' + is) };
+    await press.click(); await box.getByText('not cleared up yet: 1.').waitFor(); await box.getByText('Go on confirms that for 1.').waitFor(); await box.getByRole('button', {name: 'Cancel'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET ');
+    if (await p.locator('dialog[open]').count()) throw new Error('it asks again after a no');
+    await press.click(); await box.getByRole('button', {name: 'Go on'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET , POST {"threads":1}, mode');
+    await p.evaluate(() => { window.fetch = (real => async (url, o) => url === '/app/mode' ? new Response('private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer', {status: 400}) : real(url, o))(window.fetch) });
+    await press.click(); await box.waitFor();
+  }},
   'mode-ask-after-auto': {at: 'settings', on: 'window', data: chooses('auto', true), act: asked([], [['Ask first', pressed([])]])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
   'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
@@ -5823,7 +5838,7 @@ const states = {
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
   // ---- Which local models may work privately ----
   ...Object.fromEntries(Object.entries({
-    list: [{}, ['Nothing uses this yet', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
+    list: [{}, ['With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
     here: [{url: 'http://localhost:8081', seen: 'x'}, ['This address is on this computer', 'can pass on what it gets'], 'example-12b-q8', ['Switch on', 'Cancel']],
     away: [{url: 'https://models.example.net', on: 'models.example.net', seen: 'x'}, ['This is another computer: models.example.net', 'Go on only if that computer is your own.', 'checks its certificate'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
     near: [{url: 'http://tower:8080', on: 'tower', seen: 'x'}, ['This is another computer: tower', 'only over its own network, and never another computer that gets this name or address later.'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
@@ -5853,13 +5868,22 @@ const states = {
     await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent('POST /app/accounts/a4/private {"model":"example-12b-q8","on":false}'); await pressed(false);
     await key.evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
+  // Two names that differ only by a character without width do not look the same, also not in the question.
+  ...Object.fromEntries(['window', 'phone'].map(on => ['settings-private-alike-' + on, {at: 'settings', on, both: true, data: d => {
+    const two = ['example-12b-q8', 'example-12b\u200b-q8', 'example-12b\u034f-q8']; d.app.ticks = two.map(model => ({...PRIVATES.find(x => x.model === two[0]), model}));
+    Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: two.map(id => ({id, name: id})), private: []});
+  }, act: async p => {
+    if (on === 'window') { await privateApp(p, {url: 'http://localhost:8081', seen: 'x'}); await maySwitch(p, 'example-12bU+200B-q8').click(); await p.getByRole('group', {name: 'May example-12bU+200B-q8 work privately?'}).waitFor() }
+    const names = await p.locator('.it b').allInnerTexts(); if (!names.includes('example-12b-q8') || !names.includes('example-12bU+200B-q8') || !names.includes('example-12bU+034F-q8')) throw new Error('the names are ' + names);
+    await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}])),
   'settings-private-off': {at: 'settings', on: 'window', data: d => { d.app.ticks = [] }, act: async p => { await says(p, 'main', 'No model shows now. Start its server to see it here.'); await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView()) }},
   'settings-private-none': {at: 'settings', on: 'window', data: d => { d.app.ticks = []; d.app.accounts = d.app.accounts.filter(a => a.kind !== 'own') }, act: async p => { if (await p.getByText(PRIVATELY).count()) throw new Error('it shows without a local model') }},
   // Another device reads it, and has nothing to press.
   ...Object.fromEntries([['', undefined], ['-narrow', 340]].map(([more, width]) => ['settings-private-phone' + more, {at: 'settings', on: 'phone', both: true, width, data: d => {
     Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: PRIVATES.filter(x => x.model !== 'example-gone').map(x => ({id: x.model, name: x.model})), private: PRIVATES.filter(x => x.on).map(x => ({model: x.model, on: x.computer}))});
   }, act: async p => {
-    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'Nothing uses this yet', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
+    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
     if (await p.locator('.it', {hasText: /^example-/}).getByRole('button').count() || await p.getByRole('button', {name: 'may work privately'}).count()) throw new Error('a phone can press it');
     await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
   }}])),
@@ -5929,6 +5953,9 @@ const states = {
   'keychange-helper-chooses': {at: KEYPAGE, both: true, data: onKeys([keyIs('work', {step: 2, help: helps('chooses')})], keyHelpers), act: async p => { await onKey('At work: A local model chooses the old key')(p); await says(p, '.step', 'example-30b-q4 looks at the names', 'Private: '); await p.getByRole('button', {name: 'Stop', exact: true}).waitFor(); await pressKey(p, 'I choose myself'); await p.getByText('Passed on.').waitFor(); if (await p.getByRole('button', {name: 'I choose myself'}).isEnabled()) throw new Error('it can go twice') }},
   'keychange-helper-asks': {at: KEYPAGE, both: true, data: onKeys([whichKey({ask: 4, help: helps('asks')})], keyHelpers), act: async p => { await onKey('The service allows no more keys. Can another one go?')(p); await says(p, '.ask', 'example-30b-q4 asks this, and Workmate itself did not see that it is so.', 'number n1'); if (await p.getByRole('button', {name: 'Try again'}).count()) throw new Error('its question can be tried again') }},
   'keychange-helper-left': {at: KEYPAGE, both: true, data: onKeys([whichKey({help: helps('left', {why: 'it took too long'})})], keyHelpers), act: async p => { await onKey('More than one key fits. Which one is meant?')(p); await says(p, '.ask', 'example-30b-q4 did not choose: it took too long.') }},
+  'keychange-helper-kept': {at: KEYPAGE, both: true, on: 'phone', data: onKeys([whichKey({help: helps('left', {why: 'Workmate did not let a question of its agent through, as can happen with a newer agent'})})], keyHelpers), act: async p => { await says(p, '.ask', 'example-30b-q4 did not choose: Workmate did not let a question of its agent through') }},
+  // A question that comes after its choice, where no key shows.
+  'keychange-helper-chose-then': {at: KEYPAGE, both: true, data: onKeys([keyIs('waits', {step: 3, ask: 4, why: 'the service allows no more keys', until: NOW + 40 * MIN, help: helps('chose')})], keyHelpers), act: async p => { await onKey('The service allows no more keys. Can another one go?')(p); await says(p, '.ask', 'example-30b-q4 chose the old key.'); await saysNot(p, 'this key', 'both keys work') }},
   'keychange-helper-chose': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: theKeys[0], help: helps('chose')})], keyHelpers), act: async p => { await onKey('Revoke the old key?')(p); await says(p, '.ask', 'example-30b-q4 chose this key.', 'then both keys work'); if (await p.getByRole('button', {name: 'Revoke the old key'}).isEnabled()) throw new Error('it can be revoked without a tick') }},
   'keychange-helper-long': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: {number: 'n1', name: LONGHINT}, help: helps('chose', {model: LONGHINT})})], keyHelpers), act: async p => { await untrusted(p) }},
   'keychange-helper-off': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('over', {step: 2, end: 6, why: 'it was stopped', help: helps('left', {why: 'it may not work privately any more, so Workmate stopped this'})})]), act: onKey('did not choose: it may not work privately any more')},
