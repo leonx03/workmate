@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/leonx03/workmate/internal/store"
@@ -136,7 +135,7 @@ func refuseWord(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case is(errOutLost):
 		http.Error(w, err.Error(), http.StatusGatewayTimeout)
-	case slices.ContainsFunc([]error{errOutWork, errPrivateOther, errPrivateFiles, errPrivateWindow, errPrivateSoon, errPrivateApp, errPrivateNo, errPrivateOpen, errPrivateClosed}, is):
+	case is(errOutWork), is(errPrivateOther), is(errPrivateFiles), is(errPrivateWindow), is(errPrivateSoon), is(errPrivateApp), is(errPrivateNo), is(errPrivateOpen), is(errPrivateClosed):
 		http.Error(w, err.Error(), http.StatusConflict)
 	default:
 		refusePrivate(w, err)

@@ -16,6 +16,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,14 +41,18 @@ const (
 	outTime    = 3 * time.Minute
 	outKeeps   = time.Hour // how long the yes to a check counts
 	mostLooks  = 20
-	mostFiles  = 200 // in a list, and also of projects
-	mostHeld   = 50  // places in one answer
+	mostFiles  = 200  // in a list, and also of projects
+	mostPath   = 4096 // of a file in it
+	mostOfName = 400  // characters of a name, which the page cuts too
 	mostToSift = 16<<20 + 1
 	outNote    = "private-out" // where git puts commits aside, for if the app stops in the middle of that
 )
 
 // outRests is how long it waits for a thread that says that it is done and still tells its last steps.
 var outRests = 2 * time.Second
+
+// mostHeld is how many places one answer names, and how many lines of each.
+var mostHeld = 50
 
 var (
 	errOutWorks   = errors.New("this thread is at work. Wait until its turn ends, or stop it first")
@@ -57,6 +63,7 @@ var (
 	errOutPlace   = errors.New("nobody chose a place for this file in the Workmate window of this computer; choose it there")
 	errOutThere   = errors.New("there is something with that name already, and Workmate does not write over it; choose another name")
 	errOutDisk    = errors.New("the file could not be written there; choose another place")
+	errOutUntold  = errors.New("the server did not take the answer about this; try it again")
 	errOutProject = errors.New("this is not a project on this computer that can get a branch")
 )
 
@@ -133,7 +140,10 @@ func (a *App) orderOut(id store.PrivateID, q wire.PrivateOut) {
 	said.ID = q.ID
 	ctx, cancel = context.WithTimeout(a.orders.lives(), silence)
 	defer cancel()
-	a.tellPrivate(ctx, to, "out", said, nil) // if the line is gone, the person presses again
+	// If the line is gone, the person presses again. If the server refuses the answer, nobody has to wait.
+	if code, _ := a.tellPrivate(ctx, to, "out", said, nil); code >= 300 {
+		a.tellPrivate(ctx, to, "out", wire.PrivateOutcome{ID: q.ID, Problem: errOutUntold.Error()}, nil)
+	}
 }
 
 func (a *App) takesOut(ctx context.Context, id store.PrivateID, q wire.PrivateOut) (*wire.PrivateOutcome, error) {
@@ -144,14 +154,18 @@ func (a *App) takesOut(ctx context.Context, id store.PrivateID, q wire.PrivateOu
 	if !o.one.TryLock() {
 		return nil, errOutBusy
 	}
-	defer o.one.Unlock()
+	defer func() {
+		debug.FreeOSMemory() // it can be much, so the next one does not come on top of it
+		o.one.Unlock()
+	}()
 	var err error
 	switch q.Do {
 	case wire.OutFiles:
-		var list []*outFile
-		if list, err = a.filesOf(ctx, id, nil); err == nil {
+		err = a.filesOf(ctx, id, "", func(_ *box.Box, list []*outFile, n int) error {
 			outFiles(got, list)
-		}
+			got.More = n - len(list)
+			return nil
+		})
 	case wire.OutFile:
 		err = a.checkFile(ctx, id, q.File, got, l)
 	case wire.OutCommits:
@@ -165,6 +179,13 @@ func (a *App) takesOut(ctx context.Context, id store.PrivateID, q wire.PrivateOu
 		return nil, err
 	} else if q.Do == wire.OutFiles {
 		return got, nil
+	}
+	all := got.All
+	got.All = nil
+	for _, f := range all {
+		if f.Number > 0 {
+			got.All = append(got.All, f)
+		}
 	}
 	l.held, l.at = len(got.Held) > 0, a.ends.now()
 	got.Look = o.keep(l)
@@ -291,20 +312,54 @@ func sifts(b []byte) (found []sift.Found, blind bool) {
 	return found, err != nil
 }
 
-// heldIn adds a place to an answer if there is something to say about it, and says whether there was.
+// heldIn adds a place to an answer if there is something to say about it, and says whether there was. All
+// that is found counts, and the gravest stands first: a model can put much in front of what matters.
 func heldIn(got *wire.PrivateOutcome, at wire.PrivateHeld, text []byte) bool {
-	if !at.Blind {
-		at.Found, at.Blind = sifts(text)
+	var found []sift.Found
+	if at.In == wire.HeldModule {
+		at.Blind = true
+		got.Apart++
+	} else if found, at.Blind = sifts(text); at.Blind {
+		got.Blind++
+	}
+	for kind := sift.PrivateKey; kind.String() != ""; kind++ {
+		if len(got.All) < int(kind) {
+			got.All = append(got.All, sift.Found{Kind: kind})
+		}
+		for _, f := range found {
+			if f.Kind != kind {
+				continue
+			}
+			if got.All[kind-1].Number += f.Number; len(at.Found) < mostHeld {
+				at.Found = append(at.Found, f)
+			} else {
+				at.More++
+			}
+		}
 	}
 	if len(at.Found) == 0 && !at.Blind {
 		return false
 	}
-	if at.Found = at.Found[:min(len(at.Found), mostHeld)]; len(got.Held) < mostHeld {
-		got.Held = append(got.Held, at)
-	} else {
+	all := append(got.Held, at)
+	for i := len(all) - 1; i > 0 && grave(all[i]) < grave(all[i-1]); i-- {
+		all[i], all[i-1] = all[i-1], all[i]
+	}
+	if len(all) > mostHeld {
+		all = all[:mostHeld]
 		got.More++
 	}
+	got.Held = all
 	return true
+}
+
+// grave says how soon a place has to stand in an answer: the kinds go from the gravest on.
+func grave(h wire.PrivateHeld) int {
+	if len(h.Found) > 0 {
+		return int(h.Found[0].Kind)
+	} else if h.In == wire.HeldModule {
+		return 101
+	}
+	return 100
 }
 
 type outFile struct {
@@ -312,51 +367,71 @@ type outFile struct {
 	path string
 }
 
-// readFiles reads the list of a sandbox. A path in it can have any byte but a zero.
-func readFiles(b []byte) (all []*outFile) {
+// readFiles reads the list of a sandbox, in which a path can have any byte but a zero. It gives those
+// that were written last, or only the one with this ID, and how many there are.
+func readFiles(b []byte, id string) (last []*outFile, n int) {
 	for {
 		line, rest, whole := bytes.Cut(b, []byte{0})
 		if !whole { // the last one can be cut off
-			break
+			return last, n
 		}
 		b = rest
 		f := strings.SplitN(string(line), " ", 3)
 		if len(f) != 3 || !fs.ValidPath(strings.ToValidUTF8(f[2], "?")) || f[2] == "." || f[2] == "files/all" { // that says that the chosen files are whole
 			continue
 		}
+		if n++; len(f[2]) > mostPath {
+			continue
+		}
 		size, _ := strconv.ParseInt(f[0], 10, 64)
 		at, _ := strconv.ParseFloat(f[1], 64)
 		sum := sha256.Sum256([]byte(f[2]))
-		all = append(all, &outFile{wire.PrivateOutFile{ID: hex.EncodeToString(sum[:16]), Size: size, At: int64(at * 1000), Given: strings.HasPrefix(f[2], "files/")}, f[2]})
+		x := &outFile{wire.PrivateOutFile{ID: hex.EncodeToString(sum[:16]), Size: size, At: int64(at * 1000), Given: strings.HasPrefix(f[2], "files/")}, f[2]}
+		if id != "" {
+			if x.ID == id {
+				return []*outFile{x}, n
+			}
+			continue
+		}
+		last = append(last, x)
+		for i := len(last) - 1; i > 0 && last[i-1].At < last[i].At; i-- {
+			last[i], last[i-1] = last[i-1], last[i]
+		}
+		last = last[:min(len(last), mostFiles)]
 	}
-	slices.SortFunc(all, func(a, b *outFile) int { return cmp.Compare(b.At, a.At) })
-	return all
 }
 
-// outFiles gives those that were written last, with their names as far as those may show.
+// outFiles gives them, with their names as far as those may show. It can be asked again, for a sandbox
+// that went meanwhile.
 func outFiles(got *wire.PrivateOutcome, all []*outFile) {
-	for i, x := range all {
-		if i == mostFiles {
-			got.More = len(all) - i
-			break
-		} else if found, blind := sifts([]byte(x.path)); len(found) == 0 && !blind {
-			x.Name = x.path
+	got.Files = nil
+	for _, x := range all {
+		if found, blind := sifts([]byte(x.path)); len(found) == 0 && !blind {
+			x.Name = short(x.path, mostOfName)
 		}
 		got.Files = append(got.Files, x.PrivateOutFile)
 	}
 }
 
-// filesOf reads the list, and gives it to then while the sandbox is there.
-func (a *App) filesOf(ctx context.Context, id store.PrivateID, then func(*box.Box, []*outFile) error) (list []*outFile, err error) {
-	return list, a.inPrivate(ctx, id, func(b *box.Box) error {
+// short takes the middle out of a long name. Only what was looked at as a whole goes through this.
+func short(name string, most int) string {
+	all := []rune(name)
+	if len(all) <= most {
+		return name
+	}
+	end := most * 2 / 5
+	return string(all[:most-end-1]) + "…" + string(all[len(all)-end:])
+}
+
+// filesOf reads the list, or one of it, and gives it to then while the sandbox is there.
+func (a *App) filesOf(ctx context.Context, id store.PrivateID, file string, then func(b *box.Box, list []*outFile, n int) error) error {
+	return a.inPrivate(ctx, id, func(b *box.Box) error {
 		var all bytes.Buffer
 		if err := b.ListOut(ctx, &all); err != nil {
 			return err
 		}
-		if list = readFiles(all.Bytes()); then != nil {
-			return then(b, list)
-		}
-		return nil
+		list, n := readFiles(all.Bytes(), file)
+		return then(b, list, n)
 	}, nil)
 }
 
@@ -376,16 +451,11 @@ func (w *weighs) Write(b []byte) (int, error) {
 
 func (a *App) checkFile(ctx context.Context, id store.PrivateID, file string, got *wire.PrivateOutcome, l *outLook) error {
 	var w *weighs
-	_, err := a.filesOf(ctx, id, func(b *box.Box, list []*outFile) error {
-		l.path, w = "", &weighs{sum: sha256.New()}
-		for _, x := range list {
-			if x.ID == file {
-				l.path = x.path
-			}
-		}
-		if l.path == "" {
+	err := a.filesOf(ctx, id, cmp.Or(file, "none"), func(b *box.Box, list []*outFile, _ int) error {
+		if len(list) == 0 {
 			return box.ErrNoFile
 		}
+		l.path, w = list[0].path, &weighs{sum: sha256.New()}
 		return b.FileOut(ctx, l.path, w)
 	})
 	if err != nil {
@@ -394,7 +464,7 @@ func (a *App) checkFile(ctx context.Context, id store.PrivateID, file string, go
 	got.Size, l.size, l.sum, l.name = w.n, w.n, string(w.sum.Sum(nil)), "taken out"
 	heldIn(got, wire.PrivateHeld{In: wire.HeldName}, []byte(l.path))
 	if len(got.Held) == 0 {
-		got.Name, l.name = l.path, nameFor(path.Base(l.path))
+		got.Name, l.name = short(l.path, mostOfName), nameFor(path.Base(l.path))
 	}
 	heldIn(got, wire.PrivateHeld{In: wire.HeldFile}, w.first)
 	return nil
@@ -408,10 +478,7 @@ func nameFor(name string) string {
 		}
 		return '_'
 	}, name)
-	if long := []rune(name); len(long) > 100 {
-		name = string(long[:60]) + "…" + string(long[len(long)-39:])
-	}
-	name = strings.Trim(name, " .")
+	name = strings.Trim(short(name, 100), " .")
 	stem, _, _ := strings.Cut(strings.ToUpper(name), ".")
 	if stem = strings.TrimSpace(stem); name == "" || slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, stem) || len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) {
 		name = "_" + name
@@ -419,10 +486,18 @@ func nameFor(name string) string {
 	return name
 }
 
+// grows takes a quarter more room each time, where a buffer takes twice as much.
+type grows []byte
+
+func (g *grows) Write(b []byte) (int, error) {
+	*g = append(*g, b...)
+	return len(b), nil
+}
+
 func (a *App) commitsOf(ctx context.Context, id store.PrivateID, then func(*git.History) error) error {
-	var all bytes.Buffer
-	return a.inPrivate(ctx, id, func(b *box.Box) error { all.Reset(); return b.CommitsOut(ctx, &all) }, func() error {
-		h, err := git.ReadHistory(all.Bytes())
+	var all grows
+	return a.inPrivate(ctx, id, func(b *box.Box) error { all = nil; return b.CommitsOut(ctx, &all) }, func() error {
+		h, err := git.ReadHistory(all)
 		if err != nil {
 			return err
 		}
@@ -438,9 +513,9 @@ func (a *App) checkCommits(ctx context.Context, id store.PrivateID, got *wire.Pr
 		got.Commits, l.sum = h.Commits, h.Sum
 		names := map[string]bool{} // those that do not show
 		for _, x := range h.Parts {
-			at := wire.PrivateHeld{In: outIn[x.Is], Commit: x.Commit[:7], Blind: x.Is == git.PartModule}
+			at := wire.PrivateHeld{In: outIn[x.Is], Commit: x.Commit[:7]}
 			if x.Is != git.PartName && !names[x.Name] { // the name itself came before it
-				at.Name = x.Name
+				at.Name = short(x.Name, mostOfName)
 			}
 			if heldIn(got, at, x.Text) && x.Is == git.PartName {
 				names[x.Name] = true
@@ -453,16 +528,19 @@ func (a *App) checkCommits(ctx context.Context, id store.PrivateID, got *wire.Pr
 	})
 }
 
-// projects gives the folders with a repository that a person linked, or that are right in one.
+// projects gives the folders with a repository that a person linked, or that are right in one. There a
+// link, or a repository that is kept elsewhere, does not count: an agent can make one.
 func (a *App) projects() (list []string) {
 	for _, f := range a.Config().Folders {
 		all := []string{f.Path}
 		inside, _ := os.ReadDir(f.Path)
 		for _, x := range inside {
-			all = append(all, filepath.Join(f.Path, x.Name()))
+			if x.IsDir() {
+				all = append(all, filepath.Join(f.Path, x.Name()))
+			}
 		}
 		for i, dir := range all {
-			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && !slices.Contains(list, dir) && len(list) < mostFiles {
+			if is, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && (i == 0 || is.IsDir()) && !slices.Contains(list, dir) && len(list) < mostFiles {
 				if list = append(list, dir); i == 0 {
 					break
 				}
@@ -503,6 +581,9 @@ func writeNew(place string, b []byte) error {
 	} else if err != nil {
 		return errOutDisk
 	}
+	if runtime.GOOS == "windows" { // so that it warns before it opens this. A disk that does not take it gets the file all the same
+		os.WriteFile(place+":Zone.Identifier", []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0o666)
+	}
 	_, err = f.Write(b)
 	if errors.Join(err, f.Sync(), f.Close()) != nil {
 		os.Remove(place)
@@ -526,22 +607,33 @@ func (a *App) takeCommits(ctx context.Context, id store.PrivateID, l *outLook, f
 	})
 }
 
-// notesAside writes down where git has commits that are not in a project yet.
+// notesAside writes down where git has commits that are not in a project yet, beside what could not be
+// cleared before. That it tries once more.
 func (a *App) notesAside(dir string) error {
 	at := filepath.Join(a.opt.Dir, outNote)
-	if dir == "" {
-		return os.Remove(at)
+	b, err := os.ReadFile(at)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	return store.WriteFile(at, []byte(dir))
+	var left []string
+	for x := range strings.SplitSeq(string(b), "\x00") {
+		if x != "" && git.ClearAside(x) != nil {
+			left = append(left, x)
+		}
+	}
+	if dir != "" {
+		left = append(left, dir)
+	}
+	if len(left) > 0 {
+		return store.WriteFile(at, []byte(strings.Join(left, "\x00")))
+	} else if err != nil {
+		return nil
+	}
+	return os.Remove(at)
 }
 
 // clearsAside is at the start of the app, for one that stopped in the middle of that.
-func (a *App) clearsAside() {
-	dir, err := os.ReadFile(filepath.Join(a.opt.Dir, outNote))
-	if err == nil && git.ClearAside(string(dir)) == nil {
-		a.notesAside("")
-	}
-}
+func (a *App) clearsAside() { a.notesAside("") }
 
 // placeRoute lets the person choose where a checked file goes, in the window of the system. The page and
 // the server only hear that it was chosen.

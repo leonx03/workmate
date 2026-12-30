@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,12 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/sift"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -57,10 +60,10 @@ func (o *outTest) has(path, text string) string {
 	list := filepath.Join(o.here, "list")
 	writeAt(o.t, filepath.Join(o.here, "work", filepath.FromSlash(path)), text)
 	was, _ := os.ReadFile(list)
-	line := fmt.Sprintf("%d 17000000%02d.5 %s\x00", len(text), len(readFiles(was)), path)
+	line := fmt.Sprintf("%d 17000000%02d.5 %s\x00", len(text), bytes.Count(was, []byte{0}), path)
 	ok(o.t, os.WriteFile(list, append(was, line...), 0o600))
-	for _, x := range readFiles([]byte(line)) {
-		return x.ID
+	if all, _ := readFiles([]byte(line), ""); len(all) > 0 {
+		return all[0].ID
 	}
 	return ""
 }
@@ -195,6 +198,108 @@ func TestAFileInWhichSomethingIsFound(t *testing.T) {
 		if b, _ := os.ReadFile(at); string(b) != c.text {
 			t.Errorf("%s: the copy has %d bytes", c.what, len(b))
 		}
+	}
+}
+
+// holdsPlaces makes that an answer has so many places, and so many lines of each.
+func holdsPlaces(t *testing.T, n int) {
+	was := mostHeld
+	mostHeld = n
+	t.Cleanup(func() { mostHeld = was })
+}
+
+// A made-up card number. The model chooses what stands in front, so what is cut off counts too.
+const zebraCard = "4111 1111 1111 1111\n"
+
+func TestAllThatIsFoundInAFileIsSaid(t *testing.T) {
+	o := readyToTake(t)
+	want := []sift.Found{{Kind: sift.PrivateKey, Number: 1}, {Kind: sift.Token, Number: 2}, {Kind: sift.Card, Number: 60}}
+	file := o.has("thread/cards.txt", strings.Repeat(zebraCard, 60)+zebraKey+" "+zebraKey+"\n-----BEGIN PRIVATE KEY-----\n")
+	for _, most := range []int{mostHeld, 2, 1} {
+		holdsPlaces(t, most)
+		x := o.asks(wire.PrivateOut{Do: wire.OutFile, File: file})
+		if !slices.Equal(x.All, want) || x.Blind+x.Apart+x.More != 0 || len(x.Held) != 1 || len(x.Held[0].Found) != most || x.Held[0].More != 62-most {
+			t.Errorf("with %d lines: %+v", most, x)
+		} else if x.Held[0].Found[0] != (sift.Found{Kind: sift.PrivateKey, Number: 1, Line: 62}) {
+			t.Errorf("with %d lines the first is %+v", most, x.Held[0].Found[0])
+		}
+	}
+	x := o.asks(wire.PrivateOut{Do: wire.OutFile, File: o.has("thread/"+zebraKey+".zip", "\xff")})
+	if !slices.Equal(x.All, []sift.Found{{Kind: sift.Token, Number: 1}}) || x.Blind != 1 || x.More != 1 || len(x.Held) != 1 || x.Held[0].In != wire.HeldName {
+		t.Errorf("a name and a zip: %+v", x)
+	}
+}
+
+func TestAllThatIsFoundInCommitsIsSaid(t *testing.T) {
+	o := readyToTake(t)
+	from := t.TempDir()
+	gitIn(t, from, "init", "-q", "-b", "main")
+	o.commit(from, "words", map[string]string{"old.txt": zebraKey, "x.zip": "\xff"})
+	files := map[string]string{"old.txt": "words"}
+	for i := range 60 {
+		files[fmt.Sprintf("a%02d.txt", i)] = fmt.Sprint(i, "\n", zebraCard, zebraCard)
+	}
+	gitIn(t, from, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(gitIn(t, from, "rev-parse", "HEAD"))+",other")
+	gitIn(t, from, "commit", "-q", "-m", "a link")
+	for name, text := range files {
+		writeAt(t, filepath.Join(from, name), text)
+		gitIn(t, from, "add", name)
+	}
+	gitIn(t, from, "commit", "-q", "-m", "many")
+	o.gives(from)
+	want := []sift.Found{{Kind: sift.Token, Number: 1}, {Kind: sift.Card, Number: 120}}
+	for _, most := range []int{mostHeld, 1} { // 60 files with cards, one with a key, a zip and a link
+		holdsPlaces(t, most)
+		x := o.asks(wire.PrivateOut{Do: wire.OutCommits})
+		if !slices.Equal(x.All, want) || x.Blind != 1 || x.Apart != 1 || len(x.Held) != most || x.More != 63-most {
+			t.Errorf("with %d places: %+v %d %d, %d and %d more: %s", most, x.All, x.Blind, x.Apart, len(x.Held), x.More, x.Problem)
+		} else if x.Held[0].Name != "old.txt" || x.Held[0].Found[0].Kind != sift.Token {
+			t.Errorf("with %d places the first is %+v", most, x.Held[0])
+		}
+	}
+}
+
+// However long the names are, the list comes, and an answer that does not is told.
+func TestAListOfFilesWithLongNames(t *testing.T) {
+	o := readyToTake(t)
+	var list strings.Builder
+	path := func(i int) string { return fmt.Sprintf("thread/%03d", i) + strings.Repeat("<", 3800) + ".txt" }
+	for i := range 250 {
+		fmt.Fprintf(&list, "3 17000%05d.5 %s\x00", (i*7)%250, path(i))
+	}
+	ok(t, os.WriteFile(filepath.Join(o.here, "list"), []byte(list.String()+"3 1800000000.5 thread/"+strings.Repeat("y", 5000)+"\x00"), 0o600))
+	x := o.asks(wire.PrivateOut{Do: wire.OutFiles})
+	if x.Problem != "" || len(x.Files) != 200 || x.More != 51 {
+		t.Fatalf("%d files and %d more: %s", len(x.Files), x.More, x.Problem)
+	}
+	for i, f := range x.Files {
+		if n := len(f.Name); n > 1000 || !strings.Contains(f.Name, "…") || !strings.HasSuffix(f.Name, "<.txt") || i > 0 && f.At > x.Files[i-1].At {
+			t.Fatalf("%d is %+v", i, f)
+		}
+	}
+	// One that is not in the list by now is still there.
+	if all, _ := readFiles([]byte(list.String()), ""); len(all) == 200 {
+		last := ""
+		for i := range 250 {
+			if one, _ := readFiles(fmt.Appendf(nil, "3 1.5 %s\x00", path(i)), ""); !slices.ContainsFunc(all, func(f *outFile) bool { return f.ID == one[0].ID }) {
+				last = one[0].ID
+			}
+		}
+		if one, _ := readFiles([]byte(list.String()), last); last == "" || len(one) != 1 || one[0].ID != last {
+			t.Errorf("an older one is %d files", len(one))
+		}
+	}
+	twice := &wire.PrivateOutcome{}
+	for range 2 {
+		outFiles(twice, []*outFile{{path: "x"}})
+	}
+	if len(twice.Files) != 1 {
+		t.Errorf("read twice, one file is %d", len(twice.Files))
+	}
+	o.set(func() { o.swells = `"files":[` })
+	begun := time.Now()
+	if x = o.asks(wire.PrivateOut{Do: wire.OutFiles}); x.Problem != errOutUntold.Error() || time.Since(begun) > 20*time.Second {
+		t.Errorf("the server does not take the answer, and it says %q", x.Problem)
 	}
 }
 
@@ -389,6 +494,87 @@ func TestCommitsGoOut(t *testing.T) {
 	o.clearsAside()
 	if _, err := os.Stat(aside); err == nil {
 		t.Error("what a crash left is still there")
+	}
+}
+
+// heldFast makes that a folder cannot be removed, until free.
+func heldFast(t *testing.T, dir string) (free func()) {
+	writeAt(t, filepath.Join(dir, "x"), "x")
+	f, err := os.Open(filepath.Join(dir, "x")) // for Windows
+	ok(t, err)
+	ok(t, os.Chmod(dir, 0o500)) // and for the others
+	free = func() { f.Close(); os.Chmod(dir, 0o700) }
+	t.Cleanup(free)
+	if os.RemoveAll(dir) == nil {
+		t.Skip("here a folder always goes")
+	}
+	return free
+}
+
+// What cannot be cleared now stays written down, also if more comes.
+func TestAFolderAsideIsNotForgotten(t *testing.T) {
+	a := &App{opt: Options{Dir: t.TempDir()}}
+	top := t.TempDir()
+	aside := func(name string) string {
+		dir := filepath.Join(top, "tmp_objdir-workmate-"+name)
+		ok(t, os.Mkdir(dir, 0o700))
+		return dir
+	}
+	gone := func(dir string) bool { _, err := os.Stat(dir); return err != nil }
+	one, two := aside("1"), aside("2")
+	ok(t, a.notesAside(one))
+	free := heldFast(t, one)
+	ok(t, a.notesAside(two))
+	ok(t, os.RemoveAll(two)) // as at the end of a take
+	a.notesAside("")
+	a.clearsAside()
+	free()
+	a.clearsAside()
+	if !gone(one) {
+		t.Error("nobody clears the first one any more")
+	}
+	if _, err := os.Stat(filepath.Join(a.opt.Dir, outNote)); err == nil {
+		t.Error("there is still a note")
+	}
+}
+
+func TestOnlyAProjectInTheFolderItself(t *testing.T) {
+	top, away := t.TempDir(), t.TempDir()
+	mine, other := filepath.Join(top, "mine"), filepath.Join(away, "other")
+	for _, dir := range []string{mine, other} {
+		ok(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o700))
+	}
+	writeAt(t, filepath.Join(top, "tree", ".git"), "gitdir: "+other)
+	leads := func(to, at string) {
+		if runtime.GOOS != "windows" {
+			ok(t, os.Symlink(to, at))
+		} else if text, err := exec.Command("cmd", "/c", "mklink", "/J", at, to).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, text)
+		}
+	}
+	leads(other, filepath.Join(top, "way"))
+	ok(t, os.Mkdir(filepath.Join(top, "inner"), 0o700))
+	leads(filepath.Join(other, ".git"), filepath.Join(top, "inner", ".git"))
+	a := &App{}
+	a.cfg.Folders = []wire.Folder{{Path: top}}
+	if got := a.projects(); !slices.Equal(got, []string{mine}) {
+		t.Errorf("the projects are %q", got)
+	}
+	a.cfg.Folders = []wire.Folder{{Path: filepath.Join(top, "way")}} // the person linked this one
+	if got := a.projects(); len(got) != 1 {
+		t.Errorf("the linked folder itself gives %q", got)
+	}
+}
+
+func TestACopySaysThatItComesFromElsewhere(t *testing.T) {
+	at := filepath.Join(t.TempDir(), "x.exe")
+	ok(t, writeNew(at, []byte("words")))
+	mark, err := os.ReadFile(at + ":Zone.Identifier")
+	if windows := runtime.GOOS == "windows"; windows != (string(mark) == "[ZoneTransfer]\r\nZoneId=3\r\n") || windows != (err == nil) {
+		t.Errorf("the mark is %q %v", mark, err)
+	}
+	if b, _ := os.ReadFile(at); string(b) != "words" {
+		t.Errorf("the copy has %q", b)
 	}
 }
 

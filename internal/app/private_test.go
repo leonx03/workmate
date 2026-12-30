@@ -156,6 +156,7 @@ type privateTest struct {
 	told   []string // the texts that the server took
 	asks   []string // the requests about private threads, in order
 	refuse string   // and the ones with this in it fail
+	swells string   // and the ones with this in it are too large for the server
 	uses   bool     // an ordinary session uses the server of the model
 	asked  string   // the last question about that
 	ended  []error  // why threads ended
@@ -276,6 +277,9 @@ func (p *privateTest) serve() {
 		p.mu.Unlock()
 		if p.away.Load() || refuse {
 			return nil, errors.New("no line")
+		}
+		if p.swells != "" && strings.Contains(string(b), p.swells) {
+			b = append(bytes.Repeat([]byte(" "), 3<<20), b...)
 		}
 		w := httptest.NewRecorder()
 		if what == "uses" {

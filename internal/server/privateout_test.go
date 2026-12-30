@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/sift"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -154,10 +156,13 @@ func TestAnAnswerAboutTakingOutIsKeptNowhere(t *testing.T) {
 		}
 		k.took("other", "key2", wire.PrivateOutcome{ID: q.Out.ID, Name: "from another computer"})
 		k.took("pc", "key", wire.PrivateOutcome{ID: "x", Name: "for nobody"})
-		answer := wire.PrivateOutcome{ID: q.Out.ID, Name: "zebraname", Problem: "zebraproblem", Folders: []string{"zebrafolder"}}
+		answer := wire.PrivateOutcome{ID: q.Out.ID, Name: "zebraname", Problem: "zebraproblem", Folders: []string{"zebrafolder"},
+			All: []sift.Found{{Kind: sift.Token, Number: 7}}, Blind: 8, Apart: 9, Held: []wire.PrivateHeld{{In: wire.HeldFile, More: 6}}}
 		k.took("pc", "key", answer)
 		if x := <-said; x.code != 200 || !strings.Contains(x.text, "zebraname") || strings.Contains(x.text, q.Out.ID) {
 			t.Errorf("%s: %d %s", where, x.code, x.text)
+		} else if got := (wire.PrivateOutcome{ID: q.Out.ID}); json.Unmarshal([]byte(x.text), &got) != nil || !reflect.DeepEqual(got, answer) {
+			t.Errorf("%s: %+v became %+v", where, answer, got)
 		}
 		k.took("pc", "key", answer) // once more
 	}
@@ -226,4 +231,16 @@ func TestARightThatGoesWhileAnAppLooks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}, http.StatusGone, errPrivateGone.Error())
+
+	k = newAskNet(t)
+	id = k.rests()
+	during("the computer of the window goes", "pc", outList, false, func() {
+		for _, d := range k.srv.Devices() {
+			if d.ID == k.pc {
+				if err := k.srv.Remove(d.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}, http.StatusForbidden, errOutWho.Error())
 }

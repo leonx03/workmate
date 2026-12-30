@@ -2387,6 +2387,11 @@ type PrivateOutcome struct {
 	Held    []PrivateHeld `json:"held,omitempty"`    // nothing if nothing was found
 	Folders []string      `json:"folders,omitempty"` // the projects that can get a branch
 
+	// All that the check saw, also what is left out of Held.
+	All   []sift.Found `json:"all,omitempty"`   // how many of each kind, without a line, the gravest first
+	Blind int          `json:"blind,omitempty"` // places in which it could not look
+	Apart int          `json:"apart,omitempty"` // other repositories that do not come along
+
 	Took   bool   `json:"took,omitempty"`
 	Branch string `json:"branch,omitempty"` // that has the commits now
 }
@@ -2407,6 +2412,7 @@ type PrivateHeld struct {
 	Name   string       `json:"name,omitempty"` // of the file, unless the check holds that back
 	Found  []sift.Found `json:"found,omitempty"`
 	Blind  bool         `json:"blind,omitempty"`
+	More   int          `json:"more,omitempty"` // lines with something that are left out here
 }
 
 const (
