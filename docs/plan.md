@@ -31,19 +31,47 @@ The app can also be the server, for someone with one computer. It is the same se
 
 | | How | Needs |
 | --- | --- | --- |
-| App on Windows | Installer | Nothing else. The window uses WebView2, which is part of Windows 11 |
+| App on Windows | Download `workmate.exe` and open it. It [asks once](#the-first-install-on-windows) whether it may be put on the computer | Nothing else. The window uses WebView2, which is part of Windows 11 |
 | App on Linux | Package or one file | WebKitGTK 6, or use the page in a browser instead |
 | Server with Docker | One container with one data volume. No published port | Docker, on Windows or Linux |
 | Server without Docker | One file, started as a background service | Nothing else |
 | macOS | Later. The server part builds for it, but nothing is tested there | |
-
-The installer on Windows also puts Workmate in the Start menu and under App Paths, both for the one user. Then `start workmate` in a terminal opens it too, and no path needs to change.
 
 The app runs directly on the computer and not in a container, because it has to reach the linked folders and the sign-ins of the agents. The server fits well in a container: it only needs its own data folder.
 
 Someone who works on one computer needs only the app. The two rows for a server are for more computers, or for a phone.
 
 A container stops with the computer it runs on. While that computer is off, the page cannot be opened and nothing can be taken over. For taking over at any time, the server belongs on a computer that is always on.
+
+### The first install on Windows
+
+There is no installer. The program that somebody downloaded asks **Put Workmate on this computer?**, with **Install** and **Only open it**. The code is in `cmd/workmate/install.go`, and what Windows does for it in `install_windows.go`.
+
+**Who gets the question:** only a program that does not stand in its place, on a computer without settings, and without `WORKMATE_DIR`. Anything in the folder of the settings counts, also what cannot be read. So who used Workmate before is never asked, and neither is an app that an update starts. Who closes the window is asked again the next time, and nothing was kept until then: the question comes before any setting is made and before anything of the network begins.
+
+**Install**, for the one user and without an administrator:
+
+| What | Where |
+| --- | --- |
+| The program | `%LocalAppData%\Programs\Workmate\workmate.exe`, whatever the download was called |
+| Start menu | `Workmate` |
+| App Paths | So `start workmate` in a terminal opens it too, and no path needs to change |
+| List of installed apps | Without a version or a size, because an update replaces only the program and would leave a wrong one there. Settings shows the version |
+
+- **Whole or not at all.** The files are first copied under another name. What fails is taken back, and one sentence says why: the disk is full, the Workmate in that place is in use, or the Start menu cannot be written. After a cut the question comes again, and Install makes it whole.
+- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update from a release lays the proved one beside the app.
+- **The mark of a download stays behind**, so Windows warns at the first start and not at each one from the Start menu.
+- **One at a time.** The window of the question opens the other program with `-open` and closes. That one waits until the first has ended.
+- **Only open it** does the same with the program where it is, and installs nothing. After that there are settings, so the question does not come back.
+
+**Remove** is in the list of installed apps, which starts the program with `-remove`. It asks once and says where the settings, sign-ins, sessions and files stay: `%AppData%\workmate`. It takes away the entries, the program, and what updates left there, such as the helper for Admin. Other files in that folder stay, and so does what the browser engine keeps of the window, in `%AppData%\workmate.exe`.
+
+- It refuses while Workmate is open, while an update is not over, and while the helper for Admin is set up: only the app can take that off, with **Remove the helper** in Settings.
+- Windows does not let a program delete itself. So it moves to the folder for temporary files, and `cmd.exe` deletes it there once it has ended.
+
+**What this does not do.** After removing, the settings are still there, and after **Only open it** there are settings too. So in both cases a download opens without the question, and is not installed. There is no way yet to install a program that has settings already.
+
+The tests use a made-up place and registry. Only `TestRealInstall` does it for real: it presses the buttons of the program that people download, updates it with `workmate-update` and removes it. It runs in `windows-build` at GitHub, and nowhere without `WORKMATE_TEST_INSTALL=1`.
 
 ### The intended setup
 
@@ -81,7 +109,7 @@ The page and the connection use the same path in both places, because the server
 
 ### The first start
 
-An app that nobody used yet asks three things, one on each page.
+An app that nobody used yet asks three things, one on each page. On Windows [another question](#the-first-install-on-windows) can come before these.
 
 1. **Where do you want to work?** On this computer, or with a Workmate server that you already have.
 2. **Where is your work?** The work folder. **Back** goes to the first question, as long as [the choice can change](#the-server-inside-the-app).
@@ -1235,10 +1263,11 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - **Take back and Send now** are two requests of the page, `back` and `now`, that name the messages. The server decides which press was first and writes it in the log before the app hears of it. Who comes later gets a 409 with the reason, and nothing happens.
   - A message that never left the server, or is there again, is back at once. For what the app has, it gets an order with an ID of its own, again over each new link, until it answered. It does each order once. Until then the row says `taking` or `sending`, and after three seconds `late`, as with a [Stop](#stopping).
   - The app can say no: the model read it just before, or it could not. Then the message waits as before.
-  - Of a message that was taken back the words stay in the log on the disk of the server. No model and no page gets them any more.
-  - Send now is no Stop and no answer: it ends no turn and approves nothing. A question that the agent lets go of for it is withdrawn. That is never a yes, also if somebody said yes just before.
+  - Of a message that was taken back the words stay in the log on the disk of the server. No model and no page gets them any more. What it changed in the row goes back too, unless a newer message changed that: the account, the model and the effort, and who hears how the work ends. If it was the answer to a [choice](#coordinator-and-lead), that waits again.
+  - Send now is no Stop and no answer: it ends no turn and approves nothing. A question that the agent lets go of for it is withdrawn. That is never a yes, also if somebody said yes just before: then its mark at the coordinator, and what an agent looks back at, say that it was withdrawn.
   - Who may: a person on a phone, or in the window of a computer that no session uses the desktop of. No agent and no app has it.
-- **A Stop takes back all that waits** too, with such an app, and wins over a Send now, whichever was first. Those messages can be [sent again](#a-message-that-was-not-carried-out). In a session that was stopped for an update it does so for each app, with what the server holds.
+- **A Stop of a person takes back all that waits** too, with such an app, and wins over a Send now, whichever was first. Those messages can be [sent again](#a-message-that-was-not-carried-out). In a session that was stopped for an update it does so for each app, with what the server holds. A Stop of a coordinator or a lead is only about the turn that runs: what a person wrote there waits for a turn of its own.
+- **What was stopped before a model got it** goes to no later model, also not with another account. A coordinator only sees that there was such a message.
 - **The order.** Messages go to the app in the order of the log, also if two devices send at the same moment. A new link first gets what was cut off and what waited, and then what is new.
 
 **On the page**, once that switch is on, what waits stands in one strip above the bar of what the session does, always in sight, and not in the conversation. It says "Not sent yet" or how many, and in one line when it goes.
@@ -1246,8 +1275,8 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - **Once, at its place.** With the step `read`, or `got` for a turn of its own, a message leaves the strip and stands in the conversation where that step is. That is so on each device and after loading again. The steps count for more than the row, so nothing shows twice or as read too early. If the words of a message are further back than what is loaded, the page fetches them.
 - **Send now** is one button for all that can go. While a question is open, the line says before the press that Send now withdraws it. **Change** and **Remove** stand with each message. Change puts the words, the files and the model at the message box, but only once the server says that the message is back. Until then the device keeps the words, because after that nobody gives them any more.
 - **What cannot be done has no button**, and the line says why: another model, a command, an update, or that the agent has it already. With an older app it only says that the message is read when the turn ends. An older server has no `unread`: then the message stands in the conversation at once, as before.
-- **Who was too late** sees that, and what is true. Right after the strip moved a tap does nothing, in the strip and on a question above it: it was meant for what stood there.
-- **On a phone** the messages take at most a fifth of the height. On a low screen, or with a reply to a thread open, the strip is one line with Send now, and unfolds.
+- **Who was too late** sees that, and what is true. Right after the strip or the line above it moved a tap does nothing, in the strip and on a question above it: it was meant for what stood there.
+- **On a phone** the messages take at most a fifth of the height. On a low screen, or with a reply to a thread open, the strip is one line with Send now, and unfolds. Why a message was refused, or that it is only on this device, stays in sight there.
 - **After a Stop** what waited stands at the end of the conversation, each with [Send again](#a-message-that-was-not-carried-out).
 
 **Without a connection**, also once that switch is on, a message stands in the same strip, and is only on that device.
@@ -1256,6 +1285,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - After loading the page again it is still there, and goes only after **Send again**. Its files do not outlive the page: the strip names what has to be added again.
 - If the server refuses one, it says why, and what came behind it waits for a person too.
 - While it is not known whether one arrived, it cannot be changed or removed. The page knows that as soon as it has all steps since it was written, and reads back for that.
+- Two pages of one browser share what the device keeps. What was removed, changed or sent in one does not go from the other. If the device could not keep a message, only the page that has it knows it.
 
 ### A message that was not carried out
 
@@ -1866,7 +1896,7 @@ At most 60 decisions and 16 KB fit. If it is full the tool says so and names the
 3. What you wrote that no decision covers: the newest 8 KB whole, the begin of older messages, and how many there are besides. The server decides that by comparing words, and no model can mark a message as unimportant. Of a message from which a part was kept the rest comes along. A short answer has the end of what the coordinator said just before it, and says if that was more. What you refused when Workmate asked is there too, until you approve the same thing: a question that differs in anything, such as another commit of the same pull request, does not take a no away. A no to a merge also goes once that pull request is merged, whoever did that.
 4. The last messages, and which tools the last turn used. A short answer of which the question is not among these has it with it.
 
-A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. A cut is never within a character, and what is left out is counted, with the way to read it. If the server cannot read the conversation at that moment, the decisions, the state and the sessions come along all the same, because those are in memory, and the text and the row say what is missing. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What is held back after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A lead and an ordinary session get the plain history, as before.
+A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. One that was stopped before a model got it says only that, without its words. A cut is never within a character, and what is left out is counted, with the way to read it. If the server cannot read the conversation at that moment, the decisions, the state and the sessions come along all the same, because those are in memory, and the text and the row say what is missing. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What is held back after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A lead and an ordinary session get the plain history, as before.
 
 **What it remembers**, behind the three dots of a coordinator, shows a person the same: the decisions, the state with its date, and what they wrote or refused that is in no decision, the newest first, with how many did not fit. The words stand there as plain text, so nothing in them becomes a link or a picture. A tap on a decision opens the conversation at the message it comes from, however far back. Every linked device may read it, as it may read the conversation. Nothing can be changed there: you say it to the coordinator.
 
