@@ -573,8 +573,17 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 			}
 			slices.Sort(models)
 			for _, m := range models {
-				if f.Models[id][m] != was.Models[id][m] && only == "" {
-					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, Level(was, id, m), Level(&f, id, m))
+				if f.Models[id][m] == was.Models[id][m] || only != "" {
+					continue
+				}
+				_, own := f.Models[id][m]
+				switch x, y := Level(was, id, m), Level(&f, id, m); {
+				case x == y && own:
+					add(f.Path, "%s with %s: work here: stays %s, also when its account changes", account(id), m, y)
+				case x == y:
+					add(f.Path, "%s with %s: work here: follows its account again", account(id), m)
+				default:
+					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, x, y)
 				}
 			}
 			if later := slices.DeleteFunc(slices.Clone(f.Known[id]), func(m string) bool { return slices.Contains(was.Known[id], m) }); len(later) > 0 && len(was.Known[id]) > 0 {

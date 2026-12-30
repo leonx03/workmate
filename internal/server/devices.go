@@ -323,6 +323,14 @@ func (d *devices) person(id string) bool {
 	return x != nil && !x.Waiting && !x.Computer
 }
 
+// is reports whether a device is the linked computer that the network gives as this one.
+func (d *devices) is(id, peer string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	return x != nil && x.Computer && x.Peer == peer
+}
+
 // has reports whether a device is linked.
 func (d *devices) has(id string) bool {
 	d.mu.Lock()

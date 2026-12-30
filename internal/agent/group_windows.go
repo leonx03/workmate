@@ -22,6 +22,9 @@ type group struct {
 
 func newGroup(c *exec.Cmd, _ string) *group {
 	ownGroup(c)
+	// It does not run before it is in its job, so it can start nothing outside that. The agent
+	// from npm is a script, and on a busy computer the real program often ran before that.
+	c.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
 	sign(c, "agent")
 	return &group{direct: direct{cmd: c}, most: mostMemory()}
 }
@@ -33,6 +36,25 @@ func (g *group) started() {
 	if err := g.limit(); err != nil {
 		log.Printf("an agent runs without a limit: %v", err)
 	}
+	if err := resume(g.cmd.Process.Pid); err != nil {
+		log.Printf("an agent does not begin: %v", err)
+		g.cmd.Process.Kill() // or its session waits for it for good
+	}
+}
+
+var resumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+
+// resume lets a program run that was started without that.
+func resume(pid int) error {
+	p, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(p)
+	if st, _, _ := resumeProcess.Call(uintptr(p)); st != 0 {
+		return windows.NTStatus(st)
+	}
+	return nil
 }
 
 func (g *group) limit() (err error) {

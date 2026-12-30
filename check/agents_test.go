@@ -61,10 +61,11 @@ func ownModels(t *testing.T, url string) agent.Account {
 	return agent.Account{ID: "own", Name: "My server", Kind: wire.Own, Dir: t.TempDir(), URL: url}
 }
 
-// openAI is an account of Codex that talks to the fake model.
+// openAI is an account of Codex that talks to the fake model. It has no plugins, which no test
+// here is about: in an empty home Codex gets a list of those from GitHub, with git.
 func openAI(t *testing.T, url string) agent.Account {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \""+url+"/v1\"\nwire_api = \"responses\"\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"fake\"\n[features]\nplugins = false\n[model_providers.fake]\nname = \"fake\"\nbase_url = \""+url+"/v1\"\nwire_api = \"responses\"\n"), 0o600)
 	return agent.Account{ID: "openai", Name: "ChatGPT", Kind: wire.OpenAI, Dir: dir}
 }
 

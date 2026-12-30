@@ -172,7 +172,7 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 		now = rights.Hold(cfg.Folders, now)
 	}
 	now = a.shutClones(cfg.Folders, now, s)
-	wider = wider || rights.Wider(cfg.Folders, now)
+	wider = wider || rights.Wider(cfg.Folders, now) || rights.ReadsMore(cfg.Folders, now, s.Accounts)
 	text = a.describes(cfg.Folders, now)
 	for _, f := range a.moves.here(now) {
 		if was := rights.Find(cfg.Folders, f.Path); wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
@@ -184,7 +184,8 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 
 // describes says in words what changes. A folder that gets another name is in it once.
 func (a *App) describes(old, now []wire.Folder) []string {
-	return rights.Describe(a.moves.here(old), a.moves.here(now), a.accountName)
+	old, now = a.moves.here(old), a.moves.here(now)
+	return append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
 }
 
 // once remembers what a look at a folder found, for as long as one change takes.
@@ -436,12 +437,13 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 	if err != nil {
 		return
 	}
-	cuts := []wire.Cut{}
+	cuts, accounts := []wire.Cut{}, a.settingOf(cfg).Accounts
 	for _, c := range changes {
 		next, wider, err := rights.Apply(list, c)
 		if err != nil {
 			continue
 		}
+		wider = wider || rights.ReadsMore(list, next, accounts)
 		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && c.What != wire.Local && c.What != wire.Others && !rights.Alike(list, next) {
 			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, Allow: c.Allow, What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {
@@ -561,6 +563,15 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
+	to := old
+	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	changed, err := a.mayOpen(old, to)
+	if err != nil && session != "" { // its agent hears this, and not why
+		return errWider
+	} else if err != nil {
+		return err
+	}
+	defer changed()
 	at := time.Now().UnixMilli()
 	who := by
 	if session != "" {
@@ -577,6 +588,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	}); err != nil {
 		return unsaved{err}
 	}
+	changed()
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
 	if known(old.Mode) != wire.ModeSandbox && known(next.Mode) == wire.ModeSandbox {
@@ -1207,14 +1219,14 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	// change than the one that was shown.
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	now, again, _, err := a.plan(q.Changes)
+	now, again, more, err := a.plan(q.Changes)
 	if err != nil {
 		return err.Error(), false
 	}
 	if len(held) > 0 && !slices.Equal(text, again) {
 		return "this folder has another name than the user saw; propose it by that name: " + strings.Join(again, "\n"), false
 	}
-	if !slices.Equal(text, again) {
+	if !slices.Equal(text, again) || more && !wider { // what gives more has a question of its own
 		return "the setup changed in the meantime; look at it again", false
 	}
 	if err := a.mayLeave(now); err != nil {
