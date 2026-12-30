@@ -946,7 +946,7 @@ func (p *wordPlay) checksPage() (told int) {
 }
 
 // wordSeeds are only a few orders, because each writes a lot to the disk.
-var wordSeeds = []uint64{1, 2, 3, 4, 5, 6, 7, 20, 1001, 1021, 1023, 1027}
+var wordSeeds = []uint64{1000, 1001, 1003, 1004, 1005, 1007, 1014, 1015, 1021, 1022, 1023, 1027}
 
 // Two replies that both reached a limit go on as one turn. What that says can be about either of them.
 func TestOneTurnForTwoReplies(t *testing.T) {
