@@ -80,6 +80,8 @@ type vaults struct {
 	inside  int               // commands from elsewhere that run here
 
 	run func(context.Context) (path string, letGo func(), err error) // for tests: instead of keeperFile
+
+	opened func(token []byte) // for tests: hears of each sign-in that openVault gives
 }
 
 func (a *App) hasKeeper() bool {
@@ -210,11 +212,16 @@ func (a *App) TryVault(id, word string) error {
 // openVault gives the sign-in of a vault. Where agents may work directly it has to be locked with
 // a password, whatever the settings say of it: a program that can change its token there can
 // change that too.
-func (a *App) openVault(v Vault, word string) ([]byte, error) {
+func (a *App) openVault(v Vault, word string) (token []byte, err error) {
 	if a.Config().worksHere() || v.Word || word != "" {
-		return seal.OpenWithPassword(v.Token, word)
+		token, err = seal.OpenWithPassword(v.Token, word)
+	} else {
+		token, err = seal.OpenWithoutPassword(v.Token)
 	}
-	return seal.OpenWithoutPassword(v.Token)
+	if err == nil && a.vaults.opened != nil {
+		a.vaults.opened(token)
+	}
+	return token, err
 }
 
 // RemoveVault takes the sign-in away, also while it is tried.

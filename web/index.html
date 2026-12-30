@@ -3201,7 +3201,8 @@ async function openSession(id, back, from) {
     if (ses !== mine) return;
     if (e.text && !input.value.includes(e.text)) { input.value = [e.text, input.value].filter(x => x.trim()).join('\n\n'); input.dispatchEvent(new Event('input')) }
     files.add(back); input.focus();
-    if (gone.length) throw new Error(`${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} not on the server any more. The rest is in the box.`);
+    const out = back.filter(f => !files.list.some(x => x.file === f)).map(f => f.name);
+    if (gone.length || out.length) throw new Error((gone.length ? `${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} not on the server any more. ` : '') + (out.length ? `Left out: ${out.join(', ')}, because a message takes at most ${MOST} files. ` : '') + 'The rest is in the box.');
   };
   const row = () => state.sessions.find(x => x.id === id) || {};
   const fits = el('p', {class: 'fits sm', role: 'status', hidden: true});

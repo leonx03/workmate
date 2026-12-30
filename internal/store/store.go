@@ -108,6 +108,8 @@ type session struct {
 	wrote   []Writer                    // everybody who gave work here, each with the first message
 	tells   map[replyKey]wire.ReplyMark // of a coordinator: how each of those ended, as its conversation says
 	stirs   stirs                       // since when something goes on here
+
+	presses // on messages that wait
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -273,6 +275,9 @@ func decode(line []byte) wire.Event {
 	var ev wire.Event
 	if json.Unmarshal(line, &ev) != nil || ev.Kind == "" {
 		return wire.Event{Kind: wire.Lost}
+	}
+	if ev.Past {
+		return past(ev)
 	}
 	if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 		ev.Text = wire.Problem(ev.Text) // an older version kept inner words of an agent
@@ -472,9 +477,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 		} else if ev.OK && ev.Src != "" {
 			s.ranAfterAll(ev)
+		} else if ev.By == "cancelled" && ev.Src != "" {
+			s.withdrawn(ev.ID)
 		}
 		if len(s.asks) == 0 && s.sum.State == wire.Asking {
 			s.sum.State = wire.Running
+			if s.stayed { // the turn before it ended already
+				s.rests()
+			}
 		}
 	case wire.Got:
 		s.bare = false // what it tells of now came after that end
@@ -492,6 +502,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		sent := s.reach[ev.ID].given
 		delete(s.reach, ev.ID)
+		delete(s.taking, ev.ID)
+		delete(s.sends, ev.ID)
 		// Only an app that tells of a message before its turn also says when none begins.
 		knows := s.there[ev.ID] || s.had[ev.ID] || ev.Src == ""
 		delete(s.there, ev.ID)
@@ -517,6 +529,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.isGiven(ev)
 	case wire.Read:
 		s.isRead(ev)
+	case wire.TakeBack:
+		s.takesBack(ev)
+	case wire.SendNow:
+		s.sendsNow(ev)
 	case wire.Agent:
 		if ev.ID != s.agent {
 			s.agentIs.was, s.agentIs.src, s.agentIs.n = s.agent, ev.Src, ev.N
@@ -593,6 +609,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 			s.ends = s.cut
 			s.cut, s.wait, s.later = nil, nil, nil
 		}
+		for _, name := range ev.Names {
+			s.halting(name)
+		}
 		s.stop()
 		s.landNone(stoppedLand)
 	case wire.Done, wire.Stopped:
@@ -607,7 +626,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.end(ev)
 		s.turned = nil
 		s.ended = ev.Seq
-		stays := func(id string) bool { return s.sum.Parked && slices.Contains(ev.Asks, id) }
+		stays := func(id string) bool { return (s.sum.Parked || ev.Kind == wire.Done) && slices.Contains(ev.Asks, id) }
 		maps.DeleteFunc(s.asks, func(id string, _ wire.Event) bool { return !stays(id) })
 		maps.DeleteFunc(s.once, func(id string, _ bool) bool { return !stays(id) })
 		keep := s.pending[:0]
@@ -617,6 +636,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 		}
 		s.pending = keep
+		s.fell, s.stayed = ev.Kind == wire.Stopped || ev.Text != "", len(s.asks) > 0
+		maps.DeleteFunc(s.sends, func(_ string, x pressed) bool { return x.done }) // for that turn
 		s.turns = max(s.turns-1, 0)
 		if ev.Kind == wire.Stopped {
 			s.turns = 0
@@ -648,10 +669,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.showed, s.shows = s.shows, lastShown{end: ev.Seq, well: s.well.at == ev.Seq && !halted && s.well.msg.Seq >= s.halt} // a stop is also of what waited then
 		s.sum.Shown = 0
 		if len(undone) > 0 {
-			s.sum.Undone = append(slices.Clone(s.sum.Undone), undone...)
-			if n := len(s.sum.Undone) - wire.MostUndone; n > 0 {
-				s.sum.Undone = s.sum.Undone[n:]
-			}
+			s.addUndone(undone...)
 		}
 	}
 	if s.sum.State != state || s.sum.At == 0 {
@@ -1160,6 +1178,7 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 	var sizes []int64
 	seen := map[string]int64{}
 	once, over := map[string]bool{}, false
+	dealt := map[string]bool{}
 	for _, ev := range evs {
 		if ev.Src != "" {
 			if ev.N <= max(s.seen[ev.Src], seen[ev.Src]) {
@@ -1191,6 +1210,15 @@ func (s *session) addLocked(evs []wire.Event) ([]wire.Event, error) {
 		buf.WriteByte('\n')
 		sizes = append(sizes, int64(len(line))+1)
 		out = append(out, ev)
+		for _, old := range s.forOlder(ev, dealt) {
+			if line, err = json.Marshal(old); err != nil {
+				return nil, err
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+			sizes = append(sizes, int64(len(line))+1)
+			out = append(out, past(old))
+		}
 	}
 	if len(out) == 0 {
 		return nil, nil
@@ -1265,7 +1293,9 @@ func (s *session) read(f *os.File, out []wire.Event, from, to int64) ([]wire.Eve
 			break
 		}
 		ev := decode(line)
-		ev.Seq = from + int64(i) + 1
+		if ev.Seq = from + int64(i) + 1; s.removed[ev.Seq] {
+			ev = past(ev)
+		}
 		out = append(out, ev)
 	}
 	return out, nil
@@ -1393,7 +1423,7 @@ func (s *Store) Walk(id string, each func(wire.Event)) error {
 		return err
 	}
 	ses.mu.Lock()
-	size, gone := ses.size, ses.gone
+	size, gone, removed := ses.size, ses.gone, maps.Clone(ses.removed)
 	ses.mu.Unlock()
 	if gone {
 		return ErrUnknown
@@ -1412,7 +1442,9 @@ func (s *Store) Walk(id string, each func(wire.Event)) error {
 			return err
 		}
 		ev := decode(line)
-		ev.Seq = seq
+		if ev.Seq = seq; removed[seq] {
+			ev = past(ev)
+		}
 		each(ev)
 	}
 }
@@ -1806,7 +1838,13 @@ const MaxHistory = 60 << 10
 // History tells what was said before a step, for a model that was not there.
 // It begins at the last summary, if there is one. Of a long session only the
 // end comes along, at most size bytes besides that summary. Skip are steps to leave out.
+// It is as an outside model may hear it.
 func (s *Store) History(id string, before int64, size int, skip ...int64) string {
+	return s.HistoryFor(false, id, before, size, skip...)
+}
+
+// HistoryFor is History, for a local model if own is set.
+func (s *Store) HistoryFor(own bool, id string, before int64, size int, skip ...int64) string {
 	evs, err := s.Events(id, 0, before, 2000)
 	if err != nil {
 		return ""
@@ -1829,6 +1867,9 @@ func (s *Store) History(id string, before int64, size int, skip ...int64) string
 			continue
 		}
 		text := ev.Text
+		if !own {
+			text = ToldOutside(ev, text)
+		}
 		for _, f := range ev.Files {
 			text += "\n[added file: " + f.Name + "]"
 		}

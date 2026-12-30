@@ -42,6 +42,9 @@ func (s *session) reaches(name string, r reach) {
 
 // lets takes that no agent has a message any more. Only that one had it stays.
 func (s *session) lets(name string) {
+	if s.sends[name].done {
+		delete(s.sends, name)
+	}
 	if s.reach[name].given {
 		s.reach[name] = reach{given: true}
 	} else {
@@ -80,11 +83,7 @@ func (s *session) isRead(ev wire.Event) {
 		return
 	}
 	s.bare = false
-	delete(s.there, ev.ID)
-	delete(s.had, ev.ID)
-	delete(s.gave, ev.ID)
-	delete(s.reach, ev.ID)
-	s.pending = slices.DeleteFunc(s.pending, func(p wire.Event) bool { return CommandID(p) == ev.ID })
+	s.drops(ev.ID)
 	b := s.now
 	if b == nil && s.sum.Parked {
 		b = s.cut
@@ -150,6 +149,14 @@ func (s *session) unread() (list []wire.Unread) {
 		}
 		behind = behind || x.Why != ""
 		x.Now = x.Why == "" && r.cuts
+		taking, takes := s.taking[name]
+		sends, sent := s.sends[name]
+		if takes || sent {
+			x.Back, x.Now, x.Taking, x.Sending = false, false, takes, sent
+			if x.Order = taking.order; !takes && !sends.done {
+				x.Order = sends.order
+			}
+		}
 		list = append(list, x)
 	}
 	return list

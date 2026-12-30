@@ -64,6 +64,10 @@ func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
 	defer s.mu.Unlock()
 	for i := range list {
 		list[i].Unread = unread(list[i], s.joiners[list[i].Computer], update.holds() && update.Computer == list[i].Computer)
+		for j := range list[i].Unread {
+			x := &list[i].Unread[j]
+			x.Late = x.Order != "" && !s.fresh[x.Order]
+		}
 		if x := &list[i]; s.computers[x.Computer] != nil {
 			quiet := hush{}
 			if h := s.hushed[x.ID]; h != nil && !h.over && h.by == s.computers[x.Computer] {
@@ -356,7 +360,7 @@ func (s *Server) silent(computer string, now map[string]int64) {
 }
 
 // bySelf are the steps that an app adds by itself, so they are no sign of the agent.
-var bySelf = []string{wire.Got, wire.Given, wire.Branch, wire.PRs, wire.Measured}
+var bySelf = []string{wire.Got, wire.Given, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured}
 
 // signs ends the silence of the sessions of which an app sends steps.
 func (s *Server) signs(computer string, batch []wire.Posted) {

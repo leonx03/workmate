@@ -293,6 +293,9 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 	} else {
 		text = s.wordsFor(me, ev)
 	}
+	if !me.Own {
+		text = store.ToldOutside(ev, text)
+	}
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"
 	}

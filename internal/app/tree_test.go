@@ -115,6 +115,39 @@ func TestOwnRulesInTheWorkFolder(t *testing.T) {
 	}
 }
 
+// The rules of a folder that is only for the accounts of now stay when another device takes
+// them away, whatever its server says of that. A person at the computer can do it.
+func TestTheRulesOfAFolderForTheAccountsOfNow(t *testing.T) {
+	a, home := newApp(t)
+	outer, inner := folder(t, home, "work"), folder(t, home, "work", "client")
+	a.LinkFolder(outer)
+	if err := a.SetMode(wire.ModeAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes}, wire.Change{Folder: inner, What: wire.Others, To: wire.Yes})
+	off := wire.Change{Folder: inner, What: wire.Link, To: wire.No}
+	if err := a.Change("phone", false, false, off); err != errWider {
+		t.Errorf("from elsewhere: %v", err)
+	}
+	a.narrow(wire.Cut{N: 9, Folder: "work/client", Path: inner, What: wire.Link, To: wire.No})
+	a.keep(func(c *Config) {
+		c.Accounts = append(slices.Clone(c.Accounts), agent.Account{ID: "new", Name: "New", Kind: wire.Claude})
+		c.Folders = rights.Fill(c.Folders, a.settingOf(*c))
+	})
+	if f := rights.Around(a.Config().Folders, inner); f.Path != inner || rights.Level(f, "new", "m") != wire.No {
+		t.Errorf("a later account: %+v", f)
+	}
+	let(t, a, off)
+	if f := rights.Around(a.Config().Folders, inner); f.Path != outer {
+		t.Errorf("a person here took them away: %+v", f)
+	}
+	// Without that mark they say what the folder around it says, and go from anywhere.
+	let(t, a, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes})
+	if err := a.Change("phone", false, false, off); err != nil || rights.Find(a.Config().Folders, inner) != nil {
+		t.Errorf("the same rules, from elsewhere: %v", err)
+	}
+}
+
 func TestFoldersInAFolder(t *testing.T) {
 	root := t.TempDir()
 	for _, n := range []string{"Zoo", "art", ".workmate", ".git", "node_modules", "$RECYCLE.BIN"} {

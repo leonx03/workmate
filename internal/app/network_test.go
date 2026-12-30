@@ -104,11 +104,18 @@ func (n *network) start(a *App) (stop func()) {
 		cancel()
 		<-done
 		// Run kills the agents, but does not wait until all that they said is read.
-		eventually(n.t, "the agents are gone", func() bool { return len(a.opt.Agent.Memory()) == 0 })
+		eventually(n.t, "the agents are gone", func() bool { return noAgents(a) })
 		a.outbox.file.Close()
 	}
 	n.t.Cleanup(stop)
 	return stop
+}
+
+// noAgents says that the agents of an app ended, and that the app knows it. A program that
+// ended uses no memory, but until the app has seen its end a new message still goes to it.
+func noAgents(a *App) bool {
+	h := a.opt.Agent
+	return h.Busy()+h.Idle() == 0 && len(h.Memory()) == 0
 }
 
 // oneHome is that the parts of a test share the home folder of that test. A part that sets its own

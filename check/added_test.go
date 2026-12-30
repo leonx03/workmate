@@ -49,7 +49,7 @@ func TestAddedFiles(t *testing.T) {
 		r.URL.Host = strings.TrimPrefix(hs.URL, "http://")
 		return http.DefaultTransport.RoundTrip(r)
 	})}
-	dir, err := os.MkdirTemp("", "workmate-check-*") // the app holds a file open, which Windows does not remove yet
+	dir, err := os.MkdirTemp("", "workmate-check-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,13 @@ func TestAddedFiles(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { core.Run(ctx); close(done) }()
-	defer func() { cancel(); <-done; time.Sleep(time.Second) }()
+	defer func() {
+		cancel()
+		<-done
+		if err := core.LetGo(); err != nil {
+			t.Error(err)
+		}
+	}()
 	http.Get(hs.URL + "/api/me")
 	for core.LinkState() != app.Linked {
 		for _, d := range srv.Devices() {

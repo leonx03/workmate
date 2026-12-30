@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -200,6 +202,197 @@ func TestAnOlderModelKeepsItsRule(t *testing.T) {
 	}
 	if err := may(list, at("claude-opus-4-7")); err == nil || err == errNotYet {
 		t.Errorf("one that never may: %v", err)
+	}
+}
+
+// An own model reads a folder in its own one where nobody set anything. What is set there
+// for one model counts for that model.
+func TestAnOwnModelKeepsToTheRuleOfAModel(t *testing.T) {
+	a, home := newApp(t)
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	put1(t, filepath.Join(inner, "x.txt"), "plum")
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "-qm", "x"}} {
+		c := exec.Command("git", args...)
+		c.Dir, c.Env = outer, append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	a.LinkFolder(outer)
+	if err := a.SetMode(wire.ModeAsk, nil); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, wire.Change{Folder: outer, Account: "o", What: wire.Who}, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes})
+	look := func(what string, shut map[string]bool) {
+		t.Helper()
+		list := a.Config().Folders
+		for model, want := range shut {
+			w := work{Folder: outer, Account: "o", Model: model, Real: model, Place: wire.Direct}
+			if got := slices.Contains(a.toldClosed(w), inner); got != want {
+				t.Errorf("%s, %q: told that it is closed: %v", what, model, got)
+			}
+			if got := !a.mayRead(w, filepath.Join(inner, "x.txt")); got != want {
+				t.Errorf("%s, %q: closed for reading: %v", what, model, got)
+			}
+			if got := a.nearby(list, w, "s", outer)(filepath.Join(inner, "x.txt")); got == want {
+				t.Errorf("%s, %q: a command may name it: %v", what, model, got)
+			}
+			if !want {
+				continue // the copy is made then, and that needs a sandbox
+			}
+			func() {
+				defer func() {
+					if recover() != nil {
+						t.Errorf("%s, %q: it goes into the copy", what, model)
+					}
+				}()
+				if _, err := a.fill(t.Context(), nil, outer, "o", model, "x", "x"); err == nil || !strings.Contains(err.Error(), "may not work in") {
+					t.Errorf("%s, %q: the copy: %v", what, model, err)
+				}
+			}()
+		}
+	}
+	if list := a.Config().Folders; !rights.JustAsks(list, rights.Find(list, inner), "o", "big") {
+		t.Fatalf("it does not ask by the setting: %+v", list)
+	}
+	look("nothing set", map[string]bool{"big": false, "small": false, "": false})
+	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.No})
+	look("one on never", map[string]bool{"big": true, "small": false, "": true})
+	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.Asks})
+	look("one asks first", map[string]bool{"big": true, "small": false, "": false})
+	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.Yes})
+	look("one may", map[string]bool{"big": false, "small": false, "": false})
+}
+
+// Where a person set that an account or a model asks in a folder inside, taking that away is
+// for the window, if a session around it then reads there. What gives nobody more goes from
+// another device too.
+func TestARuleThatAsksInAFolderInside(t *testing.T) {
+	who := func(at, account, model, to string) wire.Change {
+		return wire.Change{Folder: at, Account: account, Model: model, What: wire.Who, To: to}
+	}
+	for name, x := range map[string]struct {
+		set   func(outer, inner string) []wire.Change
+		off   func(inner string) wire.Change
+		about string // the account and model that ask
+		here  bool   // only in the window
+	}{
+		"own, one model": {func(o, i string) []wire.Change { return []wire.Change{who(i, "o", "big", wire.Asks)} },
+			func(i string) wire.Change { return who(i, "o", "big", "") }, "o big", true},
+		"own, one model, own rules":   {func(o, i string) []wire.Change { return []wire.Change{who(i, "o", "big", wire.Asks)} }, nil, "o big", true},
+		"own, the account, own rules": {func(o, i string) []wire.Change { return []wire.Change{who(i, "o", "", wire.Asks)} }, nil, "o big", true},
+		"own, both on ask, own rules": {func(o, i string) []wire.Change {
+			return []wire.Change{who(o, "o", "", wire.Asks), who(i, "o", "", wire.Asks)}
+		}, nil, "o big", true},
+		"own, it follows, own rules":     {func(o, i string) []wire.Change { return []wire.Change{who(o, "o", "", wire.Asks)} }, nil, "o big", true},
+		"claude, the account, own rules": {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "", wire.Asks)} }, nil, "c opus-1", true},
+		"claude, one model, own rules":   {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "opus-1", wire.Asks)} }, nil, "c opus-1", true},
+
+		"claude, one model": {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "opus-1", wire.Asks)} },
+			func(i string) wire.Change { return who(i, "c", "opus-1", "") }, "c opus-1", false},
+		"own, the account asks too": {func(o, i string) []wire.Change {
+			return []wire.Change{who(i, "o", "", wire.Asks), who(i, "o", "big", wire.Asks)}
+		},
+			func(i string) wire.Change { return who(i, "o", "big", "") }, "o big", false},
+		"own, never around it": {func(o, i string) []wire.Change {
+			return []wire.Change{who(i, "o", "", wire.Asks), who(o, "o", "", wire.No)}
+		}, nil, "", false},
+		"nothing set": {func(o, i string) []wire.Change { return nil }, nil, "", false},
+
+		"claude, yes inside and ask around it": {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "", wire.Yes)} }, nil, "", false},
+		"own, yes inside and ask around it":    {func(o, i string) []wire.Change { return []wire.Change{who(i, "o", "", wire.Yes)} }, nil, "", false},
+		"claude, yes in both": {func(o, i string) []wire.Change {
+			return []wire.Change{who(i, "c", "", wire.Yes), who(o, "c", "", wire.Yes)}
+		}, nil, "", false},
+		"own, yes around it": {func(o, i string) []wire.Change { return []wire.Change{who(o, "o", "", wire.Yes)} }, nil, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, home := newApp(t)
+			a.mu.Lock() // so a yes is for the models of now
+			a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "opus-1"}, {ID: "opus-2"}}}
+			a.usage["o"] = wire.Account{ID: "o", SignedIn: true, Models: []wire.Model{{ID: "big"}, {ID: "small"}}}
+			a.mu.Unlock()
+			outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+			put1(t, filepath.Join(inner, "x.txt"), "plum")
+			a.LinkFolder(outer)
+			if err := a.SetMode(wire.ModeAsk, nil); err != nil {
+				t.Fatal(err)
+			}
+			let(t, a, who(outer, "o", "", ""), who(outer, "c", "", ""), wire.Change{Folder: inner, What: wire.Link, To: wire.Yes})
+			if set := x.set(outer, inner); len(set) > 0 {
+				let(t, a, set...)
+			}
+			off, cut := wire.Change{Folder: inner, What: wire.Link, To: wire.No}, wire.Cut{N: 9, Folder: "all/client", Path: inner, What: wire.Link, To: wire.No}
+			if x.off != nil {
+				off = x.off(inner)
+				cut = wire.Cut{N: 9, Folder: "all/client", Kind: wire.Own, Account: "Home", Model: off.Model, What: off.What}
+				if off.Account == "c" {
+					cut.Kind, cut.Account = wire.Claude, "Claude"
+				}
+			}
+			reads := func() bool {
+				id, model, _ := strings.Cut(x.about, " ")
+				return id != "" && a.mayRead(work{Folder: outer, Account: id, Model: model, Real: model, Place: wire.Direct}, filepath.Join(inner, "x.txt"))
+			}
+			if reads() {
+				t.Fatal("it does not ask")
+			}
+			was := a.Config().Folders
+			if x.here {
+				if err := a.Change("phone", false, false, off); err != errWider {
+					t.Errorf("from elsewhere: %v", err)
+				}
+			}
+			a.narrow(cut) // the app decides by itself what it does with it
+			if same := rights.Same(was, a.Config().Folders); same != x.here || reads() {
+				t.Errorf("after it came from elsewhere: the same %v, reads %v", same, reads())
+			}
+			if x.here {
+				a.keep(func(c *Config) { c.Folders, c.Pending = was, nil })
+				let(t, a, off)
+				if !reads() {
+					t.Error("a person here took it away, and it still asks")
+				}
+				if l := a.Config().Pending; len(l) > 0 {
+					t.Errorf("other computers hear of it: %+v", l)
+				}
+			}
+		})
+	}
+}
+
+// Where the level stays the same, the words of a change say what is different.
+func TestWhatIsSaidOfARuleThatAsks(t *testing.T) {
+	a, home := newApp(t)
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	a.LinkFolder(outer)
+	if err := a.SetMode(wire.ModeAsk, nil); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, wire.Change{Folder: outer, Account: "o", What: wire.Who}, wire.Change{Folder: outer, Account: "c", What: wire.Who}, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes})
+	who := func(account, model, to string) wire.Change {
+		return wire.Change{Folder: inner, Account: account, Model: model, What: wire.Who, To: to}
+	}
+	reads := " reads here without a question, from a folder around it"
+	for _, x := range []struct {
+		c    wire.Change
+		want []string
+	}{
+		{who("o", "big", wire.Asks), []string{"Home with big: work here: stays ask, also when its account changes"}},
+		{who("o", "big", ""), []string{"Home with big: work here: follows its account again", "Home with big" + reads}},
+		{who("c", "opus-1", wire.Asks), []string{"Claude with opus-1: work here: stays ask, also when its account changes"}},
+		{who("c", "opus-1", ""), []string{"Claude with opus-1: work here: follows its account again"}},
+		{who("o", "", wire.Asks), []string{"Home: work here: stays ask, also when the setting changes"}},
+		{wire.Change{Folder: inner, What: wire.Link, To: wire.No}, []string{"no own rules any more; those of " + outer + " count", "Home" + reads}},
+	} {
+		for i := range x.want {
+			x.want[i] = inner + ": " + x.want[i]
+		}
+		_, text, _, err := a.plan([]wire.Change{x.c})
+		if err != nil || !slices.Equal(text, x.want) {
+			t.Errorf("%+v: %v\n%s\nwant\n%s", x.c, err, strings.Join(text, "\n"), strings.Join(x.want, "\n"))
+		}
+		let(t, a, x.c)
 	}
 }
 

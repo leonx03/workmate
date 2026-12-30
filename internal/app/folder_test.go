@@ -226,6 +226,45 @@ func TestAProposalToUnlinkWaitsForWork(t *testing.T) {
 	}
 }
 
+// A yes is for what the question showed, and for whether that gave more. If it does by then,
+// the setup changed.
+func TestAProposalThatGivesMoreByThen(t *testing.T) {
+	for _, more := range []bool{false, true} {
+		m := newMemoryTest(t, 16<<30)
+		id, other := m.cfg.Accounts[0].ID, t.TempDir()
+		outer := folder(t, t.TempDir(), "all")
+		inner := folder(t, outer, "client")
+		never := map[string]wire.Rule{id: {Use: wire.No, Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}}
+		m.cfg.Folders = append(m.cfg.Folders, wire.Folder{Path: other, Direct: true, Who: map[string]wire.Rule{id: {}}},
+			wire.Folder{Path: outer, Direct: true, Who: never, Set: map[string][]string{id: {wire.Who}}}, wire.Folder{Path: inner, Direct: true, Who: never, Set: map[string][]string{id: {wire.Who}}})
+		m.prepare(t.Context(), wire.Command{Session: "asker", Folder: other, Account: id, Place: wire.Direct, Text: "think"}, agent.Job{Session: "asker", Folder: other, Account: m.cfg.Accounts[0]})
+		m.until("the asker is at work", func() bool { return slices.Contains(m.opt.Agent.Live(), "asker") })
+		input, _ := json.Marshal(map[string]any{"changes": []wire.Change{{Folder: inner, What: wire.Link, To: wire.No}}})
+		out := make(chan string, 1)
+		go func() { text, _ := m.propose("asker", m.works.get("asker"), input); out <- text }()
+		m.until("the question", func() bool { return m.has("asker", wire.Ask) })
+		if more {
+			let(t, m.App, wire.Change{Folder: outer, Account: id, What: wire.Who, To: wire.Yes})
+		}
+		for _, ev := range m.events("asker") {
+			if ev.Kind == wire.Ask {
+				if ev.Here {
+					t.Error("at first it gives nobody more")
+				}
+				m.opt.Agent.Answer("asker", ev.ID, true, false)
+			}
+		}
+		select {
+		case text := <-out:
+			if stays := rights.Find(m.Config().Folders, inner) != nil; stays != more || strings.Contains(text, "in the meantime") != more {
+				t.Errorf("more %v: %s", more, text)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no answer")
+		}
+	}
+}
+
 func TestPuttingBackTheSetupKeepsAFolderWhoseDiskIsAway(t *testing.T) {
 	a, home := newApp(t)
 	disk, work := folder(t, home, "disk"), folder(t, home, "work")

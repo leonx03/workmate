@@ -82,6 +82,31 @@ func TestAKilledProgramLetsGo(t *testing.T) {
 	unlock()
 }
 
+// On Unix a program that starts another one shares its handles with that for a moment. A
+// server that closed just then has to let go all the same, or the next one cannot start.
+func TestLettingGoWhileAProgramStarts(t *testing.T) {
+	was := lockFile
+	defer func() { lockFile = was }()
+	lockFile = func(f *os.File) error {
+		twin(t, f)
+		return was(f)
+	}
+	dir := t.TempDir()
+	unlock, err := Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(dir); !errors.Is(err, ErrTaken) {
+		t.Errorf("before it lets go: %v", err)
+	}
+	unlock()
+	again, err := Lock(dir)
+	if err != nil {
+		t.Fatalf("after it let go: %v", err)
+	}
+	again()
+}
+
 func TestADiskWithoutLocks(t *testing.T) {
 	was := lockFile
 	defer func() { lockFile = was }()

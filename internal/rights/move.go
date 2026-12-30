@@ -436,7 +436,7 @@ func (d *differ) works(to string, was, f *wire.Folder, id string, own bool) {
 		return
 	}
 	d.perModel(wire.Change{Folder: to, Account: id, What: Reads}, func(m string) one {
-		a, b := Level(was, id, m) == wire.Yes || JustAsks(d.old, was, id), Level(f, id, m) == wire.Yes || JustAsks(d.now, f, id)
+		a, b := Level(was, id, m) == wire.Yes || JustAsks(d.old, was, id, m), Level(f, id, m) == wire.Yes || JustAsks(d.now, f, id, m)
 		x, y := Reach(was, id, m), Reach(f, id, m) // as in the row above it
 		return one{was: yesNo(a), now: yesNo(b), more: b && !a, say: b && x != y && y != wire.Yes}
 	})

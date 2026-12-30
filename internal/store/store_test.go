@@ -1898,6 +1898,33 @@ func TestAStepNamesNothingPrivate(t *testing.T) {
 	}
 }
 
+// An own model hears the whole of a step, when its turn goes on and in what was left out.
+func TestAnOwnModelHearsTheWholeStep(t *testing.T) {
+	for _, x := range []struct{ tool, text string }{{"Sessions", "Send a message to the session \"the shop\""}, {wire.PrivateFile, "plan.txt"}} {
+		want, ask := x.tool+": "+x.text, wire.Event{Kind: wire.Ask, ID: "q", Tool: x.tool, Text: x.text}
+		begin := func() (*Store, string) {
+			s := open(t, t.TempDir())
+			id, evs, err := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Own: true}, "one", "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, ask)
+			return s, id
+		}
+		s, id := begin()
+		s.Append(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+		s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
+		if got, err := s.GoOnParked(id); err != nil || len(got) != 1 || !strings.Contains(got[0].Text, "\n- "+want) {
+			t.Errorf("%s, a turn that goes on: %+v %v", want, got, err)
+		}
+		s, id = begin()
+		s.Append(id, wire.Event{Kind: wire.Answer, ID: "q", Nobody: true})
+		if got, _ := s.LeftOut(id, 0); len(got) != 1 || got[0].Step != want || !got[0].Own {
+			t.Errorf("%s, left out: %+v", want, got)
+		}
+	}
+}
+
 // A mark is kept, also after a restart, and changes nothing but the number of the last step.
 func TestMarksOfQuestions(t *testing.T) {
 	dir := t.TempDir()
