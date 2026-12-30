@@ -957,6 +957,21 @@ const taken = [wrote('m1', 'How is it?', 3000), begun('m1'), ...tool('u1', 'Read
   came('r5', 's3', 1500), wrote('m2', 'And now?', 1499), begun('r5'), came('r6', 's1', 1490), ...ends('Sixth.', 1400), begun('m2'), ...ends('Seventh.', 1300), begun('r6'), ...tool('u6', 'Read', 'c.md', true), came('r7', 's2', 1290), ['done', {text: 'This model may not work here', ...ago1(1289)}], ...ends('Half of it.', 1200), // r7 gets no turn
   came('r8', 's4', 900), begun('r8'), ...ends('Ninth.', 800), ...ends('Tenth.', 700), ...ends('Eleventh.', 600)]; // the last two began by themselves
 const takenAre = async (p, ...none) => { for (const [text, ...want] of [['First.'], ['Second.', 'Look at the slow start page'], ['Third.', CART], ['Fourth.', 'Write a file hello.txt'], ['Fifth.', 'Update the packages'], ['Sixth.', 'Look at the slow start page'], ['Seventh.'], ['Half of it.'], ['Ninth.', 'Update the packages'], ['Tenth.'], ['Eleventh.']]) await aboutIs(p, text, ...none.includes(text) ? [] : want) };
+// ---- A turn with nothing for the user ----
+// fine1 is a turn of a coordinator on a good report, that it finds to have nothing for the user, and bare1 the
+// same turn when the server does not agree. sealed puts in the step of the server which steps it is about.
+const saysNone = id => [['tool', {id, tool: 'mcp__workmate__nothing_for_user', text: '', detail: 'why: its checks run'}], ['result', {id, ok: true, text: 'Noted.'}]];
+const bare1 = (id, who, text, s) => [came(id, who, s), begun(id), ...tool('n' + id, 'mcp__workmate__read_session', '', true), ...saysNone('z' + id), ...ends(text, s - 20)], fine1 = (id, who, text, s) => [...bare1(id, who, text, s), ['quiet', {...ago1(s - 20), threads: [who]}]];
+const sealed = list => list.map(([kind, more], i) => kind === 'quiet' ? [kind, {...more, quiet: {last: i, first: list.slice(0, i).findLastIndex(x => x[0] === 'got') + 1}}] : [kind, more]);
+const calmTalk = sealed([wrote('m1', 'How is everything?', 9000), begun('m1'), ...tool('p1', 'Read', 'plan.md', true), ...ends('I look at it.', 8900), ...fine1('r1', 's3', 'HIDDEN one: its checks run now.', 7200), came('r2', 's1', 5000), begun('r2'), ...tool('p2', 'Read', 'cart.md', true), ...ends(tall('The cart'), 4900), ...fine1('r3', 's2', 'HIDDEN two: it goes on.', 3000), ...fine1('r4', 's3', 'HIDDEN three: it is under review.', 1500)]);
+const PAGE2 = 'Look at the slow start page', CART2 = 'Make the order button work on small screens and check that the cart keeps its contents', FILE1 = 'Write a file hello.txt';
+// showsAre looks at all that shows in the conversation, from the top, but for what threads ask.
+const showsAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log').evaluate(l => [...l.children].filter(e => e.checkVisibility() && !e.matches('.askq, .more')).map(e => e.matches('.a') ? e.textContent.slice(0, 12).trim() : e.matches('.quiet') ? e.firstChild.textContent : e.matches('.turnline') ? 'steps' : e.matches('.tls') ? 'about' : e.matches('.u') ? 'you' : e.matches('.ln') ? e.querySelector('.o')?.textContent || 'line' : e.className)); if (is.join('\n') !== want.join('\n')) throw new Error(`in sight are “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const menu = async p => { await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click(); await p.locator('dialog.put').waitFor() }, menuKey = async (p, name) => { await menu(p); await p.locator('dialog.put').getByRole('button', {name, exact: true}).click(); await calm(p) };
+const SHOW0 = 'Show turns with nothing for you', HIDE0 = 'Hide them again', rest0 = ['you', 'I look at it', 'steps', 'about', 'The cart beg', 'steps'];
+// comesCalm lets such a turn come in live, up to its last step with upTo, and quiet says whether the server hides it.
+const comesCalm = (p, list, upTo = list.length) => p.evaluate(([list, upTo]) => { const last = window.lastSeq ??= ses.last, from = window.gaveNow ||= 0, all = list.map(([kind, more], i) => ({seq: last + i + 1, at: Date.now(), kind, ...more, ...(kind === 'quiet' && {quiet: {first: last + 2, last: last + i}})})); window.gaveNow = upTo; moves(() => on.steps({session: 's0', events: all.slice(from, upTo)})) }, [list, upTo]);
+const working0 = (...own) => d => { crew(...own)(d); lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) };
 // ---- A reply to a thread ----
 // told and its end are the two steps that the server keeps of one, each with a time of its own.
 const PAGE3 = 'Look at the slow start page', FILE2 = 'Write a file hello.txt', PACK4 = 'Update the packages';
@@ -2476,6 +2491,15 @@ const states = {
     if (await p.locator('.att .chip').count() !== 1) throw new Error('the files are not in the box');
     if (await p.evaluate(() => JSON.parse(localStorage.getItem('draft/s3'))) !== WISH[1].text + '\n\nOnly on a small one.') throw new Error('the device does not keep it');
   }},
+  // With too many files in the box already, the line under the message names those that did not come back.
+  'undone-edit-full': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [1, 2, 3, 4].map(n => ({id: 'f' + n, name: `list-${n}.txt`, size: 7}))}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f\d$/.test(u) ? new Response('made up') : real(u, o) });
+    await p.getByLabel('Files to add').setInputFiles([1, 2, 3, 4, 5, 6, 7, 8].map(n => ({name: `note-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('made up')})));
+    const edit = p.getByRole('button', {name: 'Edit', exact: true}), says = p.locator('.fell [role=alert]'); await edit.click();
+    await says.filter({hasText: 'Left out: list-3.txt, list-4.txt, because a message takes at most 10 files. The rest is in the box.'}).waitFor();
+    await p.getByRole('button', {name: 'Remove note-1.txt'}).click(); await edit.click();
+    await says.filter({hasText: 'Left out: list-4.txt, because'}).waitFor(); await inBox(p, WISH[1].text);
+  }},
   // What is typed and does not get there says the same kind of words, and stays in the box.
   'unsent-refused': {at: 's/s3', both: true, act: async p => { await listens(p, 'this computer is not reachable'); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await inBox(p, 'Is it done?') }},
   'unsent-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, 'Is it done?') }},
@@ -3695,6 +3719,82 @@ const states = {
     const now = await all(); if (now !== 'you | plan.md | One m | by | git log | about | One b | end | a.md | about | Two i | end') throw new Error('without Focus it has ' + now); await wholeIs(p, 'One begins', true);
     await p.evaluate(() => setFocus(true)); await calm(p); const again = await all(); if (again.replace('Show less', 'more') !== was) throw new Error('with Focus again it has ' + again); await p.evaluate(() => setFocus(false)); await calm(p);
   }},
+  // A turn with nothing for the user leaves no trace, before, between and after others. The newest answer that
+  // shows is whole, also with such turns after it, and what a thread was asked keeps its name.
+  'nothing': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await showsAre(p, ...rest0); await wholeIs(p, 'The cart begins', true); await aboutIs(p, 'The cart begins', CART2);
+    if (await p.getByText('HIDDEN').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('a hidden turn shows');
+  }},
+  'nothing-menu': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => { await p.getByText('The cart begins').waitFor(); await menu(p); await p.getByRole('button', {name: SHOW0}).waitFor() }},
+  'nothing-menu-none': {at: 's/s0', data: crew('s1', 's3'), talk: replyTalk, act: async p => { await menu(p); await says(p, 'dialog.put', 'This conversation has none.'); if (await p.getByRole('button', {name: SHOW0}).isEnabled()) throw new Error('it can be pressed') }},
+  // Only a coordinator has such turns.
+  'nothing-menu-thread': {at: 's/s3', data: crew('s1', 's3'), act: async p => { await menu(p); if (await p.getByRole('button', {name: SHOW0}).count()) throw new Error('a thread has it too') }},
+  // Behind the three dots they show, each as one grey line, that unfolds. That stays so for who comes back.
+  'nothing-shown': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await menuKey(p, SHOW0); const of = (at, title) => `${at} · nothing for you: ${title}`, all = [...rest0.slice(0, 3), of('10:00', PAGE2), ...rest0.slice(3), of('11:10', FILE1), of('11:35', PAGE2)];
+    await showsAre(p, ...all); await wholeIs(p, 'The cart begins', true); const last = p.locator('#log > .quiet').last(); await inSight(p, 'the newest one', last); if (!await last.locator('button').first().evaluate(e => e === document.activeElement)) throw new Error('the focus is not on it');
+    await last.locator('button').first().click(); await p.getByText('HIDDEN three').waitFor(); const now = [...all.slice(0, -1), '11:35 · ' + PAGE2];
+    const box = await last.locator('.stepsin').evaluate(b => [...b.children].filter(e => e.checkVisibility()).map(e => e.matches('.a') ? 'text' : e.querySelector('.o').textContent)); if (box.join() !== 'read session,nothing for user,text') throw new Error('in the line are ' + box.join());
+    await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: PAGE2}).waitFor(); await p.locator('main .upto').click(); await p.getByText('HIDDEN three').waitFor(); await calm(p);
+    const back = await last.locator('button').first().textContent(); if (back !== now.at(-1)) throw new Error('after coming back its line says ' + back);
+  }},
+  'nothing-hides-again': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await menuKey(p, SHOW0); await p.locator('#log > .quiet > button').last().click(); await menuKey(p, HIDE0); await showsAre(p, ...rest0);
+    await p.reload(); await p.getByText('The cart begins').waitFor(); await showsAre(p, ...rest0); // and after loading again
+  }},
+  // The line names the threads as they are called now: of a private one no title, and a deleted one has none.
+  'nothing-names': {at: 's/s0', both: true, data: d => { crew('s1', 's2')(d); Object.assign(one(d, 's2'), {title: 'SECRET plum cart', own: true}); one(d, 's1').title = long }, talk: sealed([wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...fine1('r1', 's2', 'HIDDEN one.', 7000), ...fine1('r2', 'gone', 'HIDDEN two.', 5000), ...fine1('r3', 's1', 'HIDDEN three.', 3000)]), act: async p => {
+    await p.getByText('Well.').waitFor(); await menuKey(p, SHOW0); await showsAre(p, 'you', 'Well.', 'end', '10:03 · nothing for you: A session on a local model', '10:37 · nothing for you: A deleted thread', '11:10 · nothing for you: ' + long);
+  }},
+  // With Focus off all shows as it was, and with Focus on again it is gone.
+  'nothing-focus-off': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await p.evaluate(() => setFocus(false)); await calm(p); for (const n of ['one', 'two', 'three']) if (!await p.locator('#log > .a', {hasText: 'HIDDEN ' + n}).isVisible()) throw new Error(n + ' does not show'); await aboutIs(p, 'HIDDEN two', FILE1);
+    if (await p.locator('#log .quiet').count()) throw new Error('there are lines for them'); await p.evaluate(() => setFocus(true)); await showsAre(p, ...rest0);
+    await p.evaluate(() => setFocus(false)); await menu(p); await says(p, 'dialog.put', 'Focus is off, so turns with nothing for you show too.');
+  }},
+  // While it works its steps show. A text after the word that there is nothing waits, and then all of it goes.
+  'nothing-live': {at: 's/s0', data: working0('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await showsAre(p, ...rest0); const turn = fine1('n1', 's2', 'HIDDEN now.', 60), gone = () => p.getByText('HIDDEN now.').evaluateAll(l => !l.some(e => e.checkVisibility()));
+    await comesCalm(p, turn, 6); await calm(p); if (!await p.locator('#log > .ln', {hasText: 'read session'}).isVisible()) throw new Error('its steps do not show while it works');
+    await p.evaluate(() => moves(() => partial('HIDDEN now'))); await calm(p); if (await p.getByText('HIDDEN now').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('what it writes shows');
+    await comesCalm(p, turn, 7); await calm(p); if (!await gone()) throw new Error('its text shows before the end'); if (!await asEnd(p)) throw new Error('it left the end');
+    await comesCalm(p, turn); await showsAre(p, ...rest0); if (!await asEnd(p)) throw new Error('it left the end after that');
+  }},
+  // If the server does not agree, the text comes at the end. So it does when the turn stops, or asks something.
+  'nothing-live-shows': {at: 's/s0', data: working0('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); const turn = bare1('n1', 's2', 'It is worth a look.', 60), text = p.locator('#log > .a', {hasText: 'It is worth'}); await comesCalm(p, turn, 7); await calm(p); if (await text.isVisible()) throw new Error('its text shows before the end');
+    await p.evaluate(() => on.session({...rowOf('s0'), state: 'asking'})); await calm(p); if (!await text.isVisible()) throw new Error('its text does not show with a question'); await p.evaluate(() => on.session({...rowOf('s0'), state: 'running'})); await calm(p);
+    await comesCalm(p, turn); await showsAre(p, ...rest0, 'about', 'It is worth', 'steps'); await wholeIs(p, 'It is worth', true); await aboutIs(p, 'It is worth', FILE1);
+  }},
+  // Who has a step of it open, selected or in focus keeps the whole turn, until the conversation is drawn again.
+  'nothing-inhand': {at: 's/s0', both: true, data: working0('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); const turn = fine1('n1', 's2', 'HIDDEN now.', 60), step = p.locator('#log > .ln > button', {hasText: 'read session'}); await comesCalm(p, turn, 6); await calm(p); await p.locator('#log > .run > button').last().click().catch(() => {}); await step.last().click(); await calm(p);
+    const top = () => step.last().evaluate(b => [b === document.activeElement, b.getAttribute('aria-expanded'), b.checkVisibility()].join()), was = await top(); if (was !== 'true,true,true') throw new Error('it is not open: ' + was);
+    await comesCalm(p, turn); await calm(p); if (await top() !== was) throw new Error(`the end made ${was} into ${await top()}`); if (!await p.locator('#log > .a', {hasText: 'HIDDEN now.'}).isVisible()) throw new Error('its text is gone');
+    await comes(p, [30, ...wrote('m9', 'Thanks', 0)], [31, ...begun('m9')], [32, 'text', {text: 'You are welcome.'}], [33, 'done', {ms: 1000}]); await calm(p); if (await top() !== was) throw new Error('the next turn took it away');
+  }},
+  // It vanishes above nobody: who reads further up sees nothing move.
+  'nothing-still': {at: 's/s0', data: working0('s1', 's2', 's3'), talk: sealed([...much.slice(0, 119), came('r1', 's3', 5000), begun('r1'), ...tool('v0', 'Read', 'a.md', true), ...ends(tall('Old', 60), 4900)]), act: async p => {
+    await p.getByText('Old begins here').waitFor(); await scrolls(p, 'Old begins', 80); await calm(p); const at = await topOf(p, 'Old begins'), turn = fine1('n1', 's2', 'HIDDEN now.', 60);
+    for (let n = 1; n <= turn.length; n++) { if (n === turn.length - 1) continue; await comesCalm(p, turn, n); await calm(p); const now = await topOf(p, 'Old begins'); if (Math.abs(now - at) > 1) throw new Error(`step ${n} moved it from ${at} to ${now}`) }
+    if (await p.getByText('HIDDEN now.').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('it shows'); await wholeIs(p, 'Old begins', true);
+  }},
+  // What a person wrote never goes with it, whatever the server says.
+  'nothing-person': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: sealed([wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...fine1('r1', 's3', 'HIDDEN one.', 7000).toSpliced(4, 0, wrote('m2', 'And the cart?', 6990)), begun('m2'), ...ends('It is next.', 6000)]), act: async p => {
+    await p.getByText('It is next.').waitFor(); await showsAre(p, 'you', 'Well.', 'end', 'you', 'It is next.', 'end'); await aboutIs(p, 'It is next.');
+  }},
+  // An older server hides nothing: then the turn shows as any other.
+  'nothing-older-server': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: [wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...bare1('r1', 's3', 'Its checks run now.', 7000)], act: async p => { await p.locator('#log > .a', {hasText: 'Its checks run'}).waitFor(); await showsAre(p, 'you', 'Well.', 'end', 'about', 'Its checks r', 'steps') }},
+  // Two hundred in a row: the page reads back until something shows, stops there, and can go on to the first message.
+  'nothing-many': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: sealed([wrote('m1', 'The very first message', 90000), begun('m1'), ...ends(tall('First', 40), 89000), ...[...Array(200)].flatMap((_, i) => fine1('h' + i, ['s1', 's2', 's3'][i % 3], `HIDDEN ${i}.`, 80000 - i * 300))]), act: async p => {
+    await p.waitForFunction(() => ses.first <= 1 && !ses.busy); await calm(p); await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p); await p.getByText('The very first message').waitFor(); await showsAre(p, 'you', 'First begins', 'end');
+    const read = await p.evaluate(() => window.readSteps); await p.waitForTimeout(400); if (await p.evaluate(() => window.readSteps) !== read || read > 40) throw new Error(`it asked ${read} times, and goes on`);
+  }},
+  // The way to them reads back too, and not further than the newest one.
+  'nothing-far': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: sealed([...much.slice(0, 203), ...fine1('r1', 's3', 'HIDDEN one.', 7000), ...much.slice(203)]), act: async p => {
+    await p.getByText('Answer 89.').waitFor(); await calm(p); if (await p.evaluate(() => ses.quiet.size)) throw new Error('it is there already'); await menuKey(p, SHOW0); const d = p.locator('#log > .quiet'); await d.waitFor(); await calm(p); await inSight(p, 'it', d); if (await p.evaluate(() => ses.first <= 1)) throw new Error('it read all');
+  }},
+  'nothing-far-none': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: [...much, ...much, ...much], act: async p => { await p.getByText('Answer 89.').last().waitFor(); await menuKey(p, SHOW0); await p.locator('#note:visible').waitFor(); await says(p, '#note', 'The last part of this conversation has none.'); if (await p.evaluate(() => ses.first <= 1)) throw new Error('it read all') }},
   // A lead under a coordinator has none of this.
   // Behind the title of each thread stands a small arrow without a word, also behind a long title. It opens one
   // box, which says to whom the text goes.
@@ -5722,6 +5822,7 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       const now = all.filter(e => e.seq < before), some = now.slice(-(page || 60)), first = now.length > some.length ? some[0].seq : 1;
       return answer({first, last: events.length, events: first > 1 && of && !q.has('before') ? [all[0], ...some] : some, partial: ''});
     }
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) window.readSteps = (window.readSteps || 0) + 1;
     if (page && /^\/api\/sessions\/\w+\/events$/.test(at)) { // as the server does it: so many steps at a time
       const end = +(/before=(\d+)/.exec(url)?.[1] || events.length + 1) - 1, from = Math.max(0, end - page);
       return answer({first: from + 1, last: end, events: events.slice(from, end), partial: ''});
