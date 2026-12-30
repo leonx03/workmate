@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"path"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -1361,14 +1362,26 @@ func TestMoveLeavesAnUnlinkedRepository(t *testing.T) {
 		has                   bool // it is still in the list of the folder
 		sandbox, direct, auto bool
 		always                []string
+		land                  bool // merging in it was approved for good
 		want                  []string
 	}{
-		{"auto mode", true, false, true, true, nil, []string{"auto yes yes more" + hubKinds, "github no yes more", "repo me/one yes no", "merge me/one no ask more"}},
-		{"a command that was approved", true, false, true, false, []string{gh}, []string{"github no ask more", "always run:gh:pr:view yes yes more", "repo me/one yes no", "merge me/one no ask more"}},
-		{"each command asks", true, false, true, false, nil, []string{"github no ask more", "repo me/one yes no", "merge me/one no ask more"}},
-		{"only the sandbox", true, true, false, false, nil, []string{"repo me/one yes no", "merge me/one no ask more"}},
-		{"it is in no list any more", false, true, true, false, nil, []string{"merge one no ask more"}},
+		{"auto mode", true, false, true, true, nil, false, []string{"auto yes yes more" + hubKinds, "github no yes more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"a command that was approved", true, false, true, false, []string{gh}, false, []string{"github no ask more", "always run:gh:pr:view yes yes more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"each command asks", true, false, true, false, nil, false, []string{"github no ask more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"only the sandbox", true, true, false, false, nil, false, []string{"repo me/one yes no", "merge me/one no ask more"}},
+		{"it is in no list any more", false, true, true, false, nil, false, []string{"merge one no ask more"}},
+		{"merging was approved, and commands ask", true, false, true, false, nil, true, []string{"github no ask more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"merging was approved, with auto mode", true, false, true, true, nil, true,
+			[]string{"auto yes yes more" + hubKinds, "github no yes more", "always land:me/one yes yes more", "repo me/one yes no", "merge me/one no yes more"}},
+		{"approved, and in no list any more", false, true, false, false, nil, true, []string{"merge me/one no ask more"}},
 	} {
+		list := func(at string, has, shut, sandbox, direct, auto bool, always ...string) []wire.Folder {
+			out := list(at, has, shut, sandbox, direct, auto, always...)
+			if c.land {
+				Find(out, "/w").Always[""] = []string{kinds.Land + "me/one"}
+			}
+			return out
+		}
 		if _, got := look(list("/w/old", c.has, true, c.sandbox, c.direct, c.auto, c.always...)); !slices.Equal(got, c.want) {
 			t.Errorf("%s:\n%s\nwant\n%s", c.what, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
 		}
@@ -1382,6 +1395,49 @@ func TestMoveLeavesAnUnlinkedRepository(t *testing.T) {
 			if fresh, got := look(then); !Unseen(shown, fresh) || Unseen(fresh, fresh) {
 				t.Errorf("%s: it is %s, and that is not noticed: %q", c.what, what, got)
 			}
+		}
+	}
+
+	// From directly on the computer, where one copy holds back all of them, to the sandbox, where
+	// the other one goes to GitHub.
+	l := list("/w/old", true, true, false, true, true)
+	Find(l, "/w/old").Repos, Find(l, "/w/new").Repos = []string{"me/one", "me/two"}, []string{"me/two"}
+	put(Find(l, "/w/new"), true, false, true)
+	if _, got := look(Fill(l, s)); !slices.Contains(got, "auto yes yes more"+hubKinds) {
+		t.Errorf("auto mode begins in the sandbox: %q", got)
+	}
+
+	// Where pushing or commands end, that row says it.
+	for _, what := range []string{wire.Push, wire.Run} {
+		l := list("/w/old", true, false, false, true, false)
+		set(Find(l, "/w/new"), "a", what, wire.No)
+		mark(Find(l, "/w/new"), "a", what)
+		if _, got := look(Fill(l, s)); slices.ContainsFunc(got, func(r string) bool {
+			return strings.HasPrefix(r, map[string]string{wire.Push: Merge, wire.Run: Hub}[what])
+		}) {
+			t.Errorf("%s ends: %q", what, got)
+		}
+	}
+
+	// Which copies count: only those that the account gets, and also by the folder that they are
+	// linked to. A folder that opens says itself that GitHub comes back.
+	for _, c := range []struct {
+		what   string
+		change func(old, in, clone *wire.Folder)
+		github bool
+		opens  bool
+	}{
+		{"its clone is closed to the account", func(old, in, clone *wire.Folder) { set(clone, "a", wire.Who, wire.No) }, false, false},
+		{"only its folder is unlinked", func(old, in, clone *wire.Folder) { old.Local, clone.Local = true, false }, true, false},
+		{"the folder itself was closed", func(old, in, clone *wire.Folder) { old.Local, in.Local, in.LocalAround = true, true, true }, false, true},
+	} {
+		l := append(list("/w/old", true, true, false, true, false), wire.Folder{Path: "/w/old/in", Who: map[string]wire.Rule{}, Always: map[string][]string{}})
+		put(&l[len(l)-1], false, true, false)
+		c.change(Find(l, "/w/old"), Find(l, "/w/old/in"), Find(l, "/w/old/one"))
+		table, got := look(Fill(l, s))
+		opens := slices.ContainsFunc(table.Rows, func(r Row) bool { return r.What == wire.Local && r.More })
+		if slices.Contains(got, "github no ask more") != c.github || opens != c.opens {
+			t.Errorf("%s: %q", c.what, said(table.Rows))
 		}
 	}
 
@@ -1488,6 +1544,13 @@ func TestUnseenWhatIsApprovedMeanwhile(t *testing.T) {
 	can := func(folder, model, net string) Count {
 		return Count{Folder: folder, Account: "a", Model: model, Can: map[string]string{wire.Net: net}}
 	}
+	merge := func(each, one string) Count { // each repository, and one with a name of its own in the table
+		x := Count{Folder: "/w/x", Account: "a", Model: later, Can: map[string]string{Merge: each}}
+		if one != "" {
+			x.Can[Merge+" me/one"] = one
+		}
+		return x
+	}
 	all := []Count{can("/w/x", later, wire.Asks), {Folder: "/w/x", Model: later, Later: true}}
 	for _, c := range []struct {
 		what       string
@@ -1500,6 +1563,10 @@ func TestUnseenWhatIsApprovedMeanwhile(t *testing.T) {
 		{"one with more", all, append(slices.Clone(all), can("/w/x", "m", wire.Yes)), true},
 		{"a folder in it that has no rules now, and had less", append(slices.Clone(all), can("/w/x/in", later, wire.No)), all, true},
 		{"one that has rules now, and less", all, append(slices.Clone(all), can("/w/x/in", later, wire.No)), false},
+		{"merging in a repository that nobody names now, and it was refused", []Count{merge(wire.Asks, wire.No)}, []Count{merge(wire.Asks, "")}, true},
+		{"in one that has a name now, and it is refused", []Count{merge(wire.Asks, "")}, []Count{merge(wire.Asks, wire.No)}, false},
+		{"in one that has a name now, and it asks as each one did", []Count{merge(wire.Asks, "")}, []Count{merge(wire.Asks, wire.Asks)}, false},
+		{"in one that has a name now, and each other one was refused", []Count{merge(wire.No, "")}, []Count{merge(wire.No, wire.Asks)}, true},
 		{"an account that is new, with more than a later one", all, append(slices.Clone(all), Count{Folder: "/w/x", Account: "b", Model: later, Can: map[string]string{wire.Net: wire.Asks}}), true},
 	} {
 		if got := Unseen(Table{Counts: c.shown}, Table{Counts: c.now}); got != c.unseen {
@@ -1655,6 +1722,9 @@ func places(r *rand.Rand) ([]wire.Folder, Setting) {
 	for i := range list {
 		f := &list[i]
 		f.NoVPN = r.IntN(4) == 0
+		if (path.Base(f.Path) == "a" || path.Base(f.Path) == "d") && r.IntN(4) == 0 { // the clone of a repository, unlinked
+			f.Local = true
+		}
 		if f.Local {
 			f.LocalAround = r.IntN(2) == 0
 		}
@@ -1706,6 +1776,8 @@ var ways = [][2]string{{"/w/a", "/x/a"}, {"/w/a/b", "/w/d/b"}, {"/w/a/b", "/x/b"
 
 // Over many of those lists, moved with one of the buttons.
 func TestMoveByChance(t *testing.T) {
+	// It makes much that is gone at once, and keeps little: that way half of the time was for that.
+	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	kept, seen := 0, map[string]int{}
 	var mu sync.Mutex
 	t.Run("lists", func(t *testing.T) {
@@ -1843,7 +1915,7 @@ const home = "me/shop"
 var everywhere = []string{"me/one", "me/two", "me/a", "me/b", "me/d", "me/shop", "me/other"}
 
 // others are in no list, and have a name that a clone in these lists can have.
-var others = []string{"you/a", "you/b", "you/d"}
+var others = []string{"you/a", "you/b", "you/c", "you/d", "you/new", "you/w", "you/x"}
 
 // written gives what counts for an account in a folder with a model, as it is written, by the functions that decide it.
 // Those about an own model are hides and reposFor in the app; see Reads and ReposFor.
@@ -2028,7 +2100,12 @@ func (p *person) may(direct bool, act string, only ...string) string {
 	case makes:
 		return command(kinds.Run + "make")
 	case looks, itself:
-		if direct && (p.f.Local || p.away && act == looks) || !direct && p.push == no {
+		// With copies the sandbox reaches those, and else the folder if that is a repository.
+		reach := p.push != no
+		if act == looks {
+			reach = slices.ContainsFunc(slices.Collect(maps.Values(p.copies)), func(to string) bool { return to != no })
+		}
+		if direct && (p.f.Local || p.away && act == looks) || !direct && !reach {
 			return no
 		}
 		return command(kinds.Run + "gh pr view")
@@ -2086,8 +2163,8 @@ func (p *person) may(direct bool, act string, only ...string) string {
 			repo = home
 		} else if copy {
 			level = to
-		} else if repo != home {
-			return no // it is not of this folder
+		} else {
+			return no // it is not of this session
 		}
 		if level == no {
 			return no
@@ -2478,8 +2555,8 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 						if !gains(a, b) {
 							continue
 						}
-						for _, thing := range why { // nothing else says what these two are about
-							if i := find(id, model, thing); i >= 0 && (thing == Hub || strings.HasPrefix(thing, Merge)) && a == wire.No && rows[i].More {
+						for _, thing := range why { // of these two the acts say whether somebody gets more
+							if i := find(id, model, thing); i >= 0 && (thing == Hub || strings.HasPrefix(thing, Merge)) && rows[i].More {
 								real[i] = true
 								seen[rows[i].What+" from now on"]++
 							}

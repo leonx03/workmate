@@ -445,7 +445,6 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	all := out && !keepsAway(list, path, account, model)                      // the same with the copies of a session
 	c.put(wire.Auto, atHub, yesNo(goes && hub(push) || free && out))
 	c.put(wire.Auto, atHub+" anywhere", yesNo(free && out))
-	c.put(wire.Auto, atHub+" "+ofLinked, yesNo(free && all))
 	if free && all {
 		c.put(Hub, "", yes)
 	} else if all {
@@ -487,11 +486,10 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 			does(directly, out)
 			does(allOfIt, out && whole)
 			does(directly+", "+ofLinked, all)
-			does(allOfIt+", "+ofLinked, all && whole)
 			for r, to := range copies {
 				does(ofCopy+" "+r, there && hub(to))
 			}
-		case about(atGitHub...): // commands in the sandbox; directly on the computer they have no such kind
+		case about(atGitHub...): // for commands in the sandbox
 			does("", hub(push))
 			does(ofCopy, hub(cmp.Or(copies[strings.ToLower(k[strings.Index(k, " ")+1:])], no)))
 		case k == kinds.Search || about(kinds.Site): // each place has a part, so that each has a row
@@ -668,18 +666,19 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 		c.What = wire.Auto
 		d.right(c, was, f, func(g *wire.Folder) string { return auto(g, id) })
 		// These two have a row where it was refused or is from now on, and no row says so by itself:
-		// the one of the folder, of commands or of pushing.
+		// the one of the folder, of commands or of pushing, or one about also.
 		turns := func(c wire.Change, by string, also ...string) {
 			d.perModel(c, func(m string) one {
 				had, has, more := d.gets(c, m)
-				both := d.had[id][m].level(by) != wire.No && d.has[id][m].level(by) != wire.No
-				said := slices.ContainsFunc(also, func(r string) bool {
+				same := func(r string) bool {
 					c := c
 					c.Repo = r
 					a, b, _ := d.gets(c, m)
-					return a == had && b == has
-				})
-				return one{was: had, now: has, more: len(more) > 0, none: !both || said || (had == wire.No) == (has == wire.No), gone: Reach(f, id, m) == wire.No}
+					return (a == wire.No) == (had == wire.No) && (b == wire.No) == (has == wire.No)
+				}
+				none := (had == wire.No) == (has == wire.No) || slices.ContainsFunc(also, same) ||
+					d.had[id][m].level(by) == wire.No || d.has[id][m].level(by) == wire.No
+				return one{was: had, now: has, more: len(more) > 0, none: none, gone: Reach(f, id, m) == wire.No}
 			})
 		}
 		if was.Direct && f.Direct && !was.Local && !f.Local {
@@ -720,9 +719,9 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 	}
 }
 
-// merged gives the repositories to look at for merging: each one that a folder has or was open
-// for, those where it was approved for good, and by the name of its clone each one that was
-// unlinked by itself in a folder around one of the two places.
+// merged gives the repositories to look at for merging: each one that a folder has, those where
+// it was approved for good, and by the name of its clone each one that was unlinked by itself in
+// a folder around one of the two places.
 func (d *differ) merged(from, to string, lands []string) []string {
 	out := slices.Clone(lands)
 	add := func(r string) {
@@ -735,7 +734,6 @@ func (d *differ) merged(from, to string, lands []string) []string {
 		path string
 	}{{d.old, from}, {d.now, to}} {
 		for _, f := range x.list {
-			add(f.OnlyFor)
 			for _, r := range f.Repos {
 				add(r)
 			}
