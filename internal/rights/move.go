@@ -116,10 +116,21 @@ type Count struct {
 // Later it is an own model that comes later. With a Repo, a row about Push is about the copy
 // that a session gets of that repository.
 //
+// Hub is the What of a row about commands directly on the computer that use GitHub: whether
+// they are refused, ask or go on. That goes by the folder, and by each repository of which a
+// session gets a copy. Merge is that of a row about merging a pull request in a repository.
+// One that was unlinked by itself is in no list any more, so of that the Repo is only the name
+// of its clone. Both have a row if it was refused and is not any more, or the other way round,
+// and nothing else says that.
+//
 // With an Account, a row about Direct, VPN or merging is about one that could not do that
 // until now, where the folder itself stays the same. A model that may not work in the folder
 // has a row that says so, and none about the rights there.
-const Reads = "read"
+const (
+	Reads = "read"
+	Hub   = "github"
+	Merge = "merge"
+)
 
 // Move gives the rules after a folder got a place in another linked folder, and what is
 // something else there, for the folder and for each one in it with rules of its own. It does
@@ -367,6 +378,7 @@ const (
 	boxed    = "sandbox"   // the same in the sandbox
 	atHub    = "github"    // for auto mode; with a name of a repository behind it, in a copy of that one
 	ofCopy   = "copy"      // for a repository of which the session gets a copy
+	ofLinked = "linked"    // directly on the computer, in a session with copies: all of those are linked too
 )
 
 // thing gives the words of a row under which able has what it says. In the name of a
@@ -385,8 +397,12 @@ func thing(c wire.Change) string {
 // to come in here too.
 //
 // F has the rules that count at that path. The repositories are those of which a session may
-// get a copy, and lands those where merging was approved for good.
-func able(list []wire.Folder, path string, f *wire.Folder, account, model string, own bool, repos, lands []string) can {
+// get a copy, lands those where merging was approved for good, and merged all those to look at
+// for merging.
+//
+// A folder that is a repository itself has no copies, and the list does not say which one is.
+// So what copies change is a part of its own, beside what the folder says.
+func able(list []wire.Folder, path string, f *wire.Folder, account, model string, own bool, repos, lands, merged []string) can {
 	c, no, yes := can{}, wire.No, wire.Yes
 	c.put(Reads, "", yesNo(own && readsIn(list, path, f, account, model)))
 	if Reach(f, account, model) == no || !f.Sandbox && !f.Direct {
@@ -425,9 +441,16 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	c.put(wire.Auto, wire.Net, yesNo(goes && net == yes))
 	c.put(wire.Auto, directly, yesNo(free))
 	hub := func(to string) bool { return f.Sandbox && run != no && to != no } // only its commands go there
-	out := free && !f.Local                                                   // directly on the computer, wherever they go
-	c.put(wire.Auto, atHub, yesNo(goes && hub(push) || out))
-	c.put(wire.Auto, atHub+" anywhere", yesNo(out))
+	out := f.Direct && run != no && !f.Local                                  // directly on the computer, wherever they go
+	all := out && !keepsAway(list, path, account, model)                      // the same with the copies of a session
+	c.put(wire.Auto, atHub, yesNo(goes && hub(push) || free && out))
+	c.put(wire.Auto, atHub+" anywhere", yesNo(free && out))
+	c.put(wire.Auto, atHub+" "+ofLinked, yesNo(free && all))
+	if free && all {
+		c.put(Hub, "", yes)
+	} else if all {
+		c.put(Hub, "", wire.Asks)
+	}
 	copies := map[string]string{} // what may go to GitHub from each
 	for _, r := range repos {
 		to, got := pushes(list, path, account, model, r)
@@ -435,7 +458,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		copies[r] = to
 		c.put(wire.Repo+" "+r, "", yesNo(got))
 		c.put(wire.Push+" "+r, "", to)
-		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || out))
+		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
 	}
 
 	// Directly on the computer an approved command still asks in a folder with one in it that the
@@ -456,17 +479,22 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 			does("", free)
 		case about(kinds.Run):
 			there := sleeps(k)
-			out := f.Direct && run != no && !(there && f.Local)
+			out, all := out, all
+			if !there {
+				out, all = f.Direct && run != no, f.Direct && run != no
+			}
 			does("", out || f.Sandbox && run != no && !there || hub(push))
 			does(directly, out)
 			does(allOfIt, out && whole)
+			does(directly+", "+ofLinked, all)
+			does(allOfIt+", "+ofLinked, all && whole)
 			for r, to := range copies {
 				does(ofCopy+" "+r, there && hub(to))
 			}
 		case about(atGitHub...): // commands in the sandbox; directly on the computer they have no such kind
 			does("", hub(push))
 			does(ofCopy, hub(cmp.Or(copies[strings.ToLower(k[strings.Index(k, " ")+1:])], no)))
-		case k == kinds.Search || about(kinds.Site):
+		case k == kinds.Search || about(kinds.Site): // each place has a part, so that each has a row
 			does("", net != no)
 			does(commands, net != no && run != no)
 			does(boxed, net != no && run != no && f.Sandbox)
@@ -486,7 +514,17 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	for _, r := range lands {
 		k := wire.Always + " " + kinds.Land + strings.ToLower(r)
 		c.put(k, "", yesNo(free && push == yes))
+		c.put(k, ofLinked, yesNo(free && push == yes && all))
 		c.put(k, ofCopy, yesNo(free && merges(list, path, account, model, r) == yes))
+	}
+	// Merging asks, but for what was approved for good. Here a no is written too: a repository
+	// that is not in it goes by the one without a name; see newCount.
+	for _, r := range append([]string{""}, merged...) {
+		l := merges(list, path, account, model, r)
+		if !free || !holds(lands, r) {
+			l = Least(l, wire.Asks)
+		}
+		c[thing(wire.Change{What: Merge, Repo: r})] = map[string]string{"": l}
 	}
 	return c
 }
@@ -537,13 +575,14 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 			repos = append(repos, r)
 		}
 	}
+	merged := d.merged(from, to, lands)
 	d.had, d.has = map[string]map[string]can{}, map[string]map[string]can{}
 	some := false // whether anybody can work here
 	for _, id := range sorted {
 		d.had[id], d.has[id] = map[string]can{}, map[string]can{}
 		for _, m := range d.models(id) {
-			d.had[id][m] = able(d.old, from, was, id, m, ids[id], repos, lands)
-			d.has[id][m] = able(d.now, to, f, id, m, ids[id], repos, lands)
+			d.had[id][m] = able(d.old, from, was, id, m, ids[id], repos, lands, merged)
+			d.has[id][m] = able(d.now, to, f, id, m, ids[id], repos, lands, merged)
 			some = some || d.has[id][m].level(wire.Who) != wire.No
 			d.count(to, id, m, d.has[id][m])
 		}
@@ -628,6 +667,24 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 		}
 		c.What = wire.Auto
 		d.right(c, was, f, func(g *wire.Folder) string { return auto(g, id) })
+		// These two have a row where it was refused or is from now on, and no row says so by itself:
+		// the one of the folder, of commands or of pushing.
+		turns := func(c wire.Change, by string, also ...string) {
+			d.perModel(c, func(m string) one {
+				had, has, more := d.gets(c, m)
+				both := d.had[id][m].level(by) != wire.No && d.has[id][m].level(by) != wire.No
+				said := slices.ContainsFunc(also, func(r string) bool {
+					c := c
+					c.Repo = r
+					a, b, _ := d.gets(c, m)
+					return a == had && b == has
+				})
+				return one{was: had, now: has, more: len(more) > 0, none: !both || said || (had == wire.No) == (has == wire.No), gone: Reach(f, id, m) == wire.No}
+			})
+		}
+		if was.Direct && f.Direct && !was.Local && !f.Local {
+			turns(wire.Change{Folder: to, Account: id, What: Hub}, wire.Run)
+		}
 		c.What = wire.Always
 		for _, k := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(was.Always[id], f.Always[id])))) {
 			if k != kinds.Auto {
@@ -651,7 +708,49 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 			}
 		}
 		d.copies(to, id, repos)
+		for _, r := range merged {
+			also := []string{} // the name of a clone says nothing new beside its repository
+			for _, x := range merged {
+				if i := strings.IndexByte(x, '/'); i >= 0 && strings.EqualFold(x[i+1:], r) {
+					also = append(also, x)
+				}
+			}
+			turns(wire.Change{Folder: to, Account: id, What: Merge, Repo: r}, wire.Push, also...)
+		}
 	}
+}
+
+// merged gives the repositories to look at for merging: each one that a folder has or was open
+// for, those where it was approved for good, and by the name of its clone each one that was
+// unlinked by itself in a folder around one of the two places.
+func (d *differ) merged(from, to string, lands []string) []string {
+	out := slices.Clone(lands)
+	add := func(r string) {
+		if r != "" && !holds(out, r) {
+			out = append(out, r)
+		}
+	}
+	for _, x := range []struct {
+		list []wire.Folder
+		path string
+	}{{d.old, from}, {d.now, to}} {
+		for _, f := range x.list {
+			add(f.OnlyFor)
+			for _, r := range f.Repos {
+				add(r)
+			}
+			if !Within(f.Path, x.path) {
+				continue
+			}
+			for _, g := range x.list {
+				name := g.Path[strings.LastIndexAny(g.Path, `/\`)+1:]
+				if g.Local && small(cloneIn(f.Path, name)) == small(g.Path) {
+					add(name)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // count keeps what somebody can do, in one list.
@@ -821,12 +920,21 @@ func newCount(shown, now []Count) bool {
 			return nil
 		}
 	}
+	level := func(can map[string]string, thing string) string {
+		if l, in := can[thing]; !in && strings.HasPrefix(thing, Merge+" ") {
+			return cmp.Or(can[Merge], wire.No) // as for any repository
+		} else {
+			return cmp.Or(l, wire.No)
+		}
+	}
 	before, after := finds(shown), finds(now)
 	for _, x := range slices.Concat(shown, now) {
-		a := before(x)
-		for thing, l := range after(x) {
-			if gains(cmp.Or(a[thing], wire.No), l) {
-				return true
+		a, b := before(x), after(x)
+		for _, can := range []map[string]string{a, b} {
+			for thing := range can {
+				if gains(level(a, thing), level(b, thing)) {
+					return true
+				}
 			}
 		}
 	}

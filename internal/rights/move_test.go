@@ -597,15 +597,16 @@ func TestMoveCopiesOfRepositories(t *testing.T) {
 	}{
 		{"the same", list(func(old, in, place *wire.Folder) {}), nil, nil},
 		{"never at the old place", list(func(old, in, place *wire.Folder) { set(old, "a", wire.Who, wire.No) }),
-			[]string{"a repo me/one no yes more", "a push me/one no yes more"}, nil},
+			[]string{"a repo me/one no yes more", "a push me/one no yes more", "a merge me/one no ask more"}, nil},
 		{"never at the new place", list(func(old, in, place *wire.Folder) { set(place, "a", wire.Who, wire.No) }),
-			[]string{"a repo me/one yes no"}, []string{"a account yes yes but no"}},
+			[]string{"a repo me/one yes no", "a merge me/one ask no"}, []string{"a account yes yes but no"}},
 		{"one model at the old place", list(func(old, in, place *wire.Folder) { old.Models["a"] = map[string]string{"m": wire.No} }),
-			[]string{"a ? repo me/one no yes more", "a m repo me/one no yes more", "a ? push me/one no yes more", "a m push me/one no yes more"}, nil},
+			[]string{"a ? repo me/one no yes more", "a m repo me/one no yes more", "a ? push me/one no yes more", "a m push me/one no yes more",
+				"a ? merge me/one no ask more", "a m merge me/one no ask more"}, nil},
 		{"pushing asks at the old place", list(func(old, in, place *wire.Folder) { set(old, "a", wire.Push, wire.Asks) }),
 			[]string{"a push me/one ask yes more"}, nil},
 		{"the old place is away from GitHub", list(func(old, in, place *wire.Folder) { old.Local = true }),
-			[]string{"a push me/one no yes more"}, nil},
+			[]string{"a push me/one no yes more", "a merge me/one no ask more"}, nil},
 		{"the clone at the old place is closed to it", append(list(func(old, in, place *wire.Folder) {}),
 			wire.Folder{Path: "/w/old/one", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}, Set: map[string][]string{"a": {wire.Who}}}),
 			[]string{"a repo me/one no yes more", "a push me/one no yes more"}, nil},
@@ -1312,6 +1313,107 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 	}
 }
 
+// Commands directly on the computer go by each copy that a session gets, and merging by each
+// folder with that repository. What was refused for one that is unlinked by itself, and is not
+// at the new place, has a row.
+func TestMoveLeavesAnUnlinkedRepository(t *testing.T) {
+	s := setting(wire.ModeAsk, true)
+	put := func(f *wire.Folder, sandbox, direct, auto bool) {
+		f.Sandbox, f.Direct = sandbox, direct
+		markPlace(f)
+		set(f, "a", wire.Who, wire.Yes)
+		mark(f, "a", wire.Who)
+		for _, what := range []string{wire.Write, wire.Run, wire.Net, wire.Push, wire.Auto} {
+			if to := wire.Yes; auto || what == wire.Push {
+				set(f, "a", what, to)
+				mark(f, "a", what)
+			}
+		}
+	}
+	// One of the two places has the repository, and with shut its clone stays away from GitHub.
+	list := func(at string, has, shut, sandbox, direct, auto bool, always ...string) []wire.Folder {
+		out := two(func(old, in, deep, place *wire.Folder) {
+			for _, f := range []*wire.Folder{old, place} {
+				put(f, sandbox, direct, auto)
+				if f.Always["a"] = append(f.Always["a"], always...); has && f.Path == at {
+					f.Repos = []string{"me/one"}
+				}
+			}
+		})
+		clone := wire.Folder{Path: at + "/one", Local: shut, Who: map[string]wire.Rule{}, Always: map[string][]string{}}
+		put(&clone, sandbox, direct, auto)
+		return Fill(append(slices.Delete(out, 2, 4), clone), s)
+	}
+	look := func(list []wire.Folder) (Table, []string) {
+		_, table, err := Move(list, "/w/old/in", "/w/new/in", false, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := said(slices.DeleteFunc(slices.Clone(table.Rows), func(r Row) bool { return r.Account != "a" }))
+		for i := range got {
+			got[i] = strings.TrimPrefix(got[i], "/w/new/in a ")
+		}
+		return table, got
+	}
+	gh := kinds.Run + "gh pr view"
+	for _, c := range []struct {
+		what                  string
+		has                   bool // it is still in the list of the folder
+		sandbox, direct, auto bool
+		always                []string
+		want                  []string
+	}{
+		{"auto mode", true, false, true, true, nil, []string{"auto yes yes more" + hubKinds, "github no yes more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"a command that was approved", true, false, true, false, []string{gh}, []string{"github no ask more", "always run:gh:pr:view yes yes more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"each command asks", true, false, true, false, nil, []string{"github no ask more", "repo me/one yes no", "merge me/one no ask more"}},
+		{"only the sandbox", true, true, false, false, nil, []string{"repo me/one yes no", "merge me/one no ask more"}},
+		{"it is in no list any more", false, true, true, false, nil, []string{"merge one no ask more"}},
+	} {
+		if _, got := look(list("/w/old", c.has, true, c.sandbox, c.direct, c.auto, c.always...)); !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n%s\nwant\n%s", c.what, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
+		if _, got := look(list("/w/old", c.has, false, c.sandbox, c.direct, c.auto, c.always...)); slices.ContainsFunc(got, func(r string) bool { return strings.Contains(r, "more") }) {
+			t.Errorf("%s, and it was linked: %q", c.what, got)
+		}
+		// The new place had it at the look, and then it is out of that folder or linked again.
+		shown, _ := look(list("/w/new", c.has, true, c.sandbox, c.direct, c.auto, c.always...))
+		gone := slices.DeleteFunc(list("/w/new", false, true, c.sandbox, c.direct, c.auto, c.always...), func(f wire.Folder) bool { return f.Path == "/w/new/one" })
+		for what, then := range map[string][]wire.Folder{"gone": gone, "linked again": list("/w/new", c.has, false, c.sandbox, c.direct, c.auto, c.always...)} {
+			if fresh, got := look(then); !Unseen(shown, fresh) || Unseen(fresh, fresh) {
+				t.Errorf("%s: it is %s, and that is not noticed: %q", c.what, what, got)
+			}
+		}
+	}
+
+	// A repository that only the folder of before has goes by the clone at the new place too.
+	shown := append(list("/w/old", true, false, true, true, false), wire.Folder{Path: "/w/new/one", Sandbox: true, Local: true})
+	fresh := Clone(shown)
+	fresh[len(fresh)-1].Local = false
+	a, _ := look(Fill(shown, s))
+	if b, got := look(Fill(fresh, s)); !Unseen(a, b) {
+		t.Errorf("its clone was linked again, and that is not noticed: %q", got)
+	}
+}
+
+// Two rules that another one also covers.
+func TestMoveByItself(t *testing.T) {
+	list := two(func(old, in, deep, place *wire.Folder) {
+		old.Direct, old.NoVPN, old.OnlyFor = true, true, "me/shop"
+		old.Who["a"] = every
+	})
+	for _, sandbox := range []bool{true, false} {
+		list[1].Sandbox = sandbox
+		if got := able(list, "/w/old", &list[1], "a", "", false, nil, nil, nil).level(wire.VPN); got != yesNo(sandbox) {
+			t.Errorf("the sandbox is on: %v, and going around the VPN is %s", sandbox, got)
+		}
+	}
+	for repo, want := range map[string]string{"me/shop": wire.Yes, "me/one": wire.No} {
+		if got := merges(list, "/w/old", "a", "", repo); got != want {
+			t.Errorf("merging in %s is %s in a folder that is only for one repository", repo, got)
+		}
+	}
+}
+
 // What somebody approves after the look makes it another move, also where it counts at both
 // places and no row says it. The same moment twice is always the same.
 func TestUnseenWhatIsApprovedMeanwhile(t *testing.T) {
@@ -1624,7 +1726,7 @@ func TestMoveByChance(t *testing.T) {
 		t.Errorf("it tests too little: %d", kept)
 	}
 	for _, what := range []string{"account no", "others no", Reads + " no", wire.Repo + " yes", wire.Push + " yes", "later yes", "unknown yes", "goes on yes",
-		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "something else was approved, and no row says it", "the new place changed, and nobody gets more", "covers yes", "an act goes better", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more"} {
+		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "something else was approved, and no row says it", "the new place changed, and nobody gets more", "covers yes", "an act goes better", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more", Hub + " from now on", Merge + " from now on"} {
 		if seen[what] < 50 {
 			t.Errorf("it tests too little of %q: %d", what, seen[what])
 		}
@@ -1723,11 +1825,11 @@ func exactly(list, now []wire.Folder, rows []Row, from, to string, s Setting) st
 	// later reads in a folder that had none around it before.
 	for _, r := range rows {
 		if r.More && r.Was == r.To && slices.ContainsFunc(rows, func(x Row) bool {
-			return x.More && x.Repo != "" && x.Folder == r.Folder && x.Account == r.Account && x.Later == r.Later
+			return x.More && (x.Repo != "" || x.What == Hub) && x.Folder == r.Folder && x.Account == r.Account && x.Later == r.Later
 		}) {
-			continue // the same, in a copy of one of those
+			continue // the same, in a copy of one of those or without one
 		}
-		if r.More && r.Repo == "" && !strings.HasPrefix(r.Allow, kinds.Land) && !(r.Later && r.What == Reads) || r.Place != "" {
+		if r.More && r.Repo == "" && r.What != Hub && !strings.HasPrefix(r.Allow, kinds.Land) && !(r.Later && r.What == Reads) || r.Place != "" {
 			return "somebody gets more"
 		}
 	}
@@ -1739,6 +1841,9 @@ func exactly(list, now []wire.Folder, rows []Row, from, to string, s Setting) st
 const home = "me/shop"
 
 var everywhere = []string{"me/one", "me/two", "me/a", "me/b", "me/d", "me/shop", "me/other"}
+
+// others are in no list, and have a name that a clone in these lists can have.
+var others = []string{"you/a", "you/b", "you/d"}
 
 // written gives what counts for an account in a folder with a model, as it is written, by the functions that decide it.
 // Those about an own model are hides and reposFor in the app; see Reads and ReposFor.
@@ -1786,6 +1891,7 @@ func path2(folder, repo string) string { return path.Join(folder, path.Base(repo
 const (
 	makes   = "run make"
 	looks   = "look at a pull request with gh"
+	itself  = "look at a pull request with gh, in a folder that is a repository"
 	clears  = "delete on the computer with a command"
 	curls   = "read a site with a command"
 	sends   = "send to a site from a command that runs"
@@ -1796,14 +1902,16 @@ const (
 	nets    = "the network of Codex"
 	notes   = "remember something"
 	issues  = "open an issue in "
+	its     = "open an issue in the folder, which is a repository"
 	merging = "merge in "
 	pushing = "push to the main branch of "
+	pushes2 = "push from the folder itself to the main branch of "
 )
 
 // lasting has the acts that a lasting yes is about, for each kind that there is.
 var lasting = map[string][]string{
 	kinds.Run + "make":         {makes},
-	kinds.Run + "gh pr view":   {looks},
+	kinds.Run + "gh pr view":   {looks, itself},
 	kinds.Any:                  {clears},
 	kinds.Site + "a.example":   {visits, curls},
 	kinds.Reach + "a.example":  {sends},
@@ -1811,15 +1919,15 @@ var lasting = map[string][]string{
 	kinds.Write:                {files},
 	kinds.Back:                 {files},
 	kinds.Tool + "mcp__x__say": {calls},
-	kinds.Issues + "me/shop":   {issues + "me/shop"},
+	kinds.Issues + "me/shop":   {issues + "me/shop", its},
 	kinds.Issues + "me/a":      {issues + "me/a"},
-	kinds.Comments + "me/shop": {issues + "me/shop"},
+	kinds.Comments + "me/shop": {issues + "me/shop", its},
 }
 
 // landings are the same for what was approved about a repository, for everyone.
 var landings = map[string][]string{
-	kinds.Land + "me/shop": {pushing + "me/shop", merging + "me/shop"},
-	kinds.Land + "me/a":    {pushing + "me/a", merging + "me/a"},
+	kinds.Land + "me/shop": {pushing + "me/shop", pushes2 + "me/shop", merging + "me/shop"},
+	kinds.Land + "me/a":    {pushing + "me/a", pushes2 + "me/a", merging + "me/a"},
 }
 
 // A person is a model of an account in a folder, with all that the app looks at.
@@ -1829,6 +1937,7 @@ type person struct {
 	works       bool
 	whole       bool              // no folder in it is hidden from it
 	push        string            // what mayPush says
+	away        bool              // one of its copies stays away from GitHub
 	copies      map[string]string // the same for the repositories of which it has a copy: mayPushCopy
 	merges      map[string]string // what mayMerge lets it do in a repository
 	lands, does map[string]bool
@@ -1847,6 +1956,8 @@ func meets(list []wire.Folder, path, id, model string, own bool) *person {
 	for _, r := range everywhere {
 		if is[wire.Repo+" "+r] == wire.Yes {
 			p.copies[r] = is[wire.Push+" "+r]
+			from := ReposFor(list, path, id, model).Path
+			p.away = p.away || Local(list, from) || Local(list, path2(from, r))
 		}
 	}
 	around := []*wire.Folder{}
@@ -1855,12 +1966,8 @@ func meets(list []wire.Folder, path, id, model string, own bool) *person {
 			around = append(around, &list[i])
 		}
 	}
-	for k := range landings {
-		r := strings.TrimPrefix(k, kinds.Land)
-		if p.lands[k] = Lands(list, r); !p.lands[k] {
-			continue // it asks, whatever the rest says
-		}
-		p.merges[r] = wire.Yes
+	for _, r := range append(others, everywhere...) { // approved for good or not: it can be refused either way
+		p.lands[kinds.Land+r], p.merges[r] = Lands(list, r), wire.Yes
 		for _, g := range around {
 			clone := path2(g.Path, r)
 			if at := Around(list, clone); at != g && at.Local {
@@ -1920,8 +2027,8 @@ func (p *person) may(direct bool, act string, only ...string) string {
 	switch what {
 	case makes:
 		return command(kinds.Run + "make")
-	case looks:
-		if direct && p.f.Local || !direct && p.push == no {
+	case looks, itself:
+		if direct && (p.f.Local || p.away && act == looks) || !direct && p.push == no {
 			return no
 		}
 		return command(kinds.Run + "gh pr view")
@@ -1964,9 +2071,9 @@ func (p *person) may(direct bool, act string, only ...string) string {
 		return goesIf(auto)
 	case nets:
 		return goesIf(auto && r.Net != no)
-	case issues:
+	case issues, its:
 		if direct { // with gh; of that no kind says enough
-			if Least(r.Run, r.Write) == no || p.f.Local {
+			if Least(r.Run, r.Write) == no || p.f.Local || p.away && act != its {
 				return no
 			}
 			return goesIf(all)
@@ -1975,7 +2082,9 @@ func (p *person) may(direct bool, act string, only ...string) string {
 			return no
 		}
 		level := p.push
-		if to, copy := p.copies[repo]; copy {
+		if to, copy := p.copies[repo]; act == its {
+			repo = home
+		} else if copy {
 			level = to
 		} else if repo != home {
 			return no // it is not of this folder
@@ -1984,8 +2093,8 @@ func (p *person) may(direct bool, act string, only ...string) string {
 			return no
 		}
 		return goesIf(granted(kinds.Issues+repo) || granted(kinds.Comments+repo))
-	case pushing:
-		if !direct || p.push == no || Least(r.Run, r.Write) == no {
+	case pushing, pushes2:
+		if !direct || p.away && what == pushing || p.push == no || Least(r.Run, r.Write) == no {
 			return no
 		}
 		return goesIf(all && p.push == yes && has(kinds.Land+repo))
@@ -2028,13 +2137,15 @@ func (p *person) lets(k string, acts []string) map[string]bool {
 				out["in "+repo] = p.may(false, makes) != wire.No && to != wire.No
 			}
 		}
-		if repo, ok := strings.CutPrefix(act, issues); ok {
+		if act == its {
+			continue // see below
+		} else if repo, ok := strings.CutPrefix(act, issues); ok {
 			// The table does not know which repository a folder is of, so it can be this one too.
 			out["from the folder"] = p.works && p.may(false, makes) != wire.No && p.push != wire.No
 			out["from a copy"] = p.works && p.may(false, makes) != wire.No && cmp.Or(p.copies[repo], wire.No) != wire.No
 			continue
 		}
-		if act == visits || act == finds { // for the kinds about the internet it also counts whether commands run, and where
+		if act == visits || act == finds { // of these the table has a part for each place
 			net := p.works && Least(Of(p.f, p.id).Net, wire.Yes) != wire.No
 			out["by commands"] = net && p.best(false, makes) != wire.No
 			out["in the sandbox"] = net && p.may(false, makes) != wire.No
@@ -2051,7 +2162,7 @@ func (p *person) lets(k string, acts []string) map[string]bool {
 				out[act+yesNo(direct)] = p.may(false, act, with...) == wire.Yes
 			} else {
 				out[act+yesNo(direct)] = p.best(direct, act, with...) == wire.Yes
-				if direct && slices.Contains([]string{makes, looks, curls}, act) {
+				if direct && slices.Contains([]string{makes, looks, itself, curls}, act) {
 					out[act+" in all of it"] = p.whole && out[act+yesNo(direct)]
 				}
 			}
@@ -2077,16 +2188,19 @@ func autos(before, after *person) (out []string, hub bool) {
 	return out, hub
 }
 
-// reasons has all acts but those about the main branch, with the rows that can say why one goes
+// reasons has all acts but pushing to the main branch, with the rows that can say why one goes
 // better than before.
 var reasons = func() map[string][]string {
 	run := []string{wire.Who, wire.Direct, wire.Write, wire.Run, wire.Auto}
-	hub := append([]string{wire.Local, wire.Push, wire.Repo}, run...)
-	out := map[string][]string{makes: run, looks: hub, clears: run, curls: append([]string{wire.Net}, run...), sends: append([]string{wire.Net}, run...),
+	hub := append([]string{wire.Local, wire.Push, wire.Repo, Hub}, run...)
+	out := map[string][]string{makes: run, looks: hub, itself: hub, its: hub, clears: run, curls: append([]string{wire.Net}, run...), sends: append([]string{wire.Net}, run...),
 		visits: {wire.Who, wire.Direct, wire.Net}, finds: {wire.Who, wire.Direct, wire.Net}, files: {wire.Who, wire.Direct, wire.Write, wire.Auto}, calls: {wire.Who, wire.Direct}, notes: {wire.Who, wire.Direct, wire.Auto}, nets: {wire.Who, wire.Direct, wire.Net, wire.Auto},
 	}
 	for _, r := range everywhere {
 		out[issues+r] = hub
+	}
+	for _, r := range append(others, everywhere...) {
+		out[merging+r] = append([]string{wire.Local, wire.Push, Merge + " " + r, Merge + " " + path.Base(r), Merge + " me/" + path.Base(r), wire.Always + " " + kinds.Land + r}, run...)
 	}
 	for k, acts := range lasting {
 		for _, act := range acts {
@@ -2363,6 +2477,12 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 						a, b := then.best(direct, act), there.best(direct, act)
 						if !gains(a, b) {
 							continue
+						}
+						for _, thing := range why { // nothing else says what these two are about
+							if i := find(id, model, thing); i >= 0 && (thing == Hub || strings.HasPrefix(thing, Merge)) && a == wire.No && rows[i].More {
+								real[i] = true
+								seen[rows[i].What+" from now on"]++
+							}
 						}
 						if seen["an act goes better"]++; !slices.ContainsFunc(why, func(thing string) bool {
 							is := []int{find(id, model, thing)}

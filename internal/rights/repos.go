@@ -74,6 +74,17 @@ func pushes(list []wire.Folder, path, account, model, repo string) (level string
 	return level, true
 }
 
+// keepsAway reports whether a session in a folder gets a copy of a repository that stays away from
+// GitHub, by the folder that it is linked to or by its own clone. Directly on the computer no
+// command of that session uses GitHub then.
+func keepsAway(list []wire.Folder, path, account, model string) bool {
+	from := ReposFor(list, path, account, model)
+	return from != nil && slices.ContainsFunc(from.Repos, func(r string) bool {
+		clone := cloneIn(from.Path, r)
+		return LetsClone(list, clone, path, account, model) && (Local(list, from.Path) || Local(list, clone))
+	})
+}
+
 // merges gives what an account may do in a folder with a pull request of a repository, as
 // mayMerge does in the app: that goes by each folder around it that the repository is linked
 // to as well. Yes is without a question, for who does not have to ask for commands.
