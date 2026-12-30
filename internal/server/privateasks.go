@@ -1,0 +1,1006 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// Who starts a private thread, who reads it, and what the thread that asked for it hears: see "Who
+// reads, who asks, who hears" in the plan. All of it stands behind wire.PrivateDoor.
+//
+//   - A person starts, reads, stops and deletes one, on a device that may approve, or in the window of
+//     the computer that the thread is on. Nobody can while a session uses the desktop there.
+//   - A thread that leads can ask for one. It hears how that is, and at the end the choices that it laid
+//     down. Everything else, also why something went wrong, is only for a person.
+//
+// What a thread asked is in a file of its own. Once a person said yes, the task and the questions are
+// only in the locked store, with what came of them.
+
+const (
+	privateAsksFile  = "asks.json"
+	mostPrivateAsks  = 50        // open ones together; each thread has one at most
+	mostPrivateText  = 100 << 10 // bytes of one message
+	mostPrivatePage  = 200       // steps
+	mostPrivateEnds  = 50
+	mostPrivateTries = 3
+)
+
+// askAgain is how long it takes until a thread that could not hear something gets it again.
+var askAgain = time.Minute
+
+type privateAsk struct {
+	ID       string          `json:"id"`
+	Session  string          `json:"session"` // that asked
+	Computer string          `json:"computer"`
+	At       int64           `json:"at"`
+	Task     string          `json:"task,omitempty"` // only until a person said something
+	Form     []laid.Question `json:"form,omitempty"`
+
+	Parts  int   `json:"parts,omitempty"`  // how many threads it became; 0 is that it waits for a person
+	Files  bool  `json:"files,omitempty"`  // each of them has a file
+	Failed []int `json:"failed,omitempty"` // those that did not start
+	Began  bool  `json:"began,omitempty"`  // the one that asked heard that it is at work
+	No     bool  `json:"no,omitempty"`     // it does not start any more
+}
+
+// privateEnd is why one did not start or ended by itself, for a person. It is in memory alone, and has
+// nothing of the thread in it.
+type privateEnd struct {
+	Computer string `json:"computer"`
+	Session  string `json:"session,omitempty"` // that asked for it
+	Part     int    `json:"part,omitempty"`
+	At       int64  `json:"at"`
+	Why      string `json:"why"`
+
+	thread string
+}
+
+type privateAsks struct {
+	path string
+	loop sync.Once
+	wake chan struct{}
+
+	mu    sync.Mutex // held for one word about an ask or a thread, from the first look until all of it is stored
+	known bool       // the file was read
+	all   []privateAsk
+	did   []privateDid
+	ends  []privateEnd
+}
+
+// privateDid is a word that a page can send again, because its answer got lost.
+type privateDid struct {
+	once    string
+	threads []string
+}
+
+var (
+	errPrivateShut   = errors.New("this version cannot do that yet")
+	errPrivatePerson = errors.New("a computer that runs agents cannot see or do this; use a phone, or the Workmate window of the computer that it is on")
+	errPrivateSeen   = errors.New("a session uses the screen of this computer now, so this is not shown and nothing is done; use another device, or stop it first")
+	errPrivateWord   = errors.New("unreadable request")
+	errPrivateOther  = errors.New("this is not what was asked, or it was answered already; look at it again")
+	errPrivateFiles  = fmt.Errorf("at most %d files can go with one task", wire.MostPrivateFiles)
+	errPrivateSoon   = errors.New("this thread did not begin yet")
+)
+
+func privatesShut(w http.ResponseWriter) bool {
+	if wire.PrivatesOpen(wire.PrivateReading) {
+		return false
+	}
+	http.Error(w, errPrivateShut.Error(), http.StatusForbidden)
+	return true
+}
+
+// ---- The list on disk ----
+
+// ready reads it the first time. The caller has the lock, as for all here.
+func (p *privateAsks) ready() error {
+	if p.known {
+		return nil
+	}
+	b, err := os.ReadFile(p.path)
+	if err == nil {
+		err = json.Unmarshal(b, &p.all)
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		p.all = nil
+		return errPrivateWait
+	}
+	p.known = true
+	return nil
+}
+
+// keep writes down how it is after f, or leaves all as it was.
+func (p *privateAsks) keep(f func(all []privateAsk) []privateAsk) error {
+	was := p.all
+	if err := p.told(f); err != nil {
+		p.all = was
+		return err
+	}
+	return nil
+}
+
+// told is keep for what happened already, so it counts also if the disk does not take it.
+func (p *privateAsks) told(f func(all []privateAsk) []privateAsk) error {
+	all := slices.Clone(p.all)
+	for i := range all {
+		all[i].Failed = slices.Clone(all[i].Failed)
+	}
+	p.all = f(all)
+	b, err := json.Marshal(p.all)
+	if err != nil {
+		return err
+	}
+	return store.WriteFile(p.path, b)
+}
+
+func (p *privateAsks) at(id string) int {
+	return slices.IndexFunc(p.all, func(x privateAsk) bool { return x.ID == id })
+}
+
+func (p *privateAsks) ended(x privateEnd) {
+	x.At = time.Now().UnixMilli()
+	if i := slices.IndexFunc(p.ends, func(y privateEnd) bool { return y.thread == x.thread }); i >= 0 {
+		if x.Why != "" {
+			p.ends[i].Why = x.Why
+		}
+		return
+	}
+	p.ends = append(p.ends, x)
+	p.ends = p.ends[max(0, len(p.ends)-mostPrivateEnds):]
+}
+
+func (p *privateAsks) twice(once string) ([]string, bool) {
+	i := slices.IndexFunc(p.did, func(x privateDid) bool { return x.once == once })
+	if i < 0 {
+		return nil, false
+	}
+	return p.did[i].threads, true
+}
+
+func (p *privateAsks) does(once string, threads []string) {
+	p.did = append(p.did, privateDid{once, threads})
+	p.did = p.did[max(0, len(p.did)-200):]
+}
+
+// ---- Private or Shielded ----
+
+// privateWord says which of the two a thread on that computer is now. It is worked out each time and
+// kept nowhere. It is only Private if no agent can work directly on that computer, and also not where
+// the server is. A server knows that second one only if it is in the app of that same computer.
+func (s *Server) privateWord(computer string) string {
+	l := s.linkOf(computer)
+	if l == nil || !l.hello.Closed || s.opt.Own == "" || !s.devices.is(computer, s.opt.Own) {
+		return wire.WordShielded
+	}
+	return wire.WordPrivate
+}
+
+// ---- What a thread asks ----
+
+// asksPrivate takes what a thread that leads wants. Its errors are for that thread, so they only say
+// what is wrong with its own words.
+func (s *Server) asksPrivate(me wire.Session, q wire.SupervisorAsk) error {
+	p := &s.asks
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ready() != nil {
+		return errors.New(laid.DidNotStart.String())
+	}
+	mine := slices.IndexFunc(p.all, func(x privateAsk) bool { return x.Session == me.ID })
+	if q.Do == wire.StopPrivate {
+		if mine >= 0 {
+			s.stopAsk(p.all[mine])
+		}
+		return nil
+	}
+	form, err := laid.Read(q.Form)
+	task := strings.TrimSpace(q.Text)
+	switch {
+	case err != nil:
+		return fmt.Errorf("nothing was asked, because of the questions: %w", err)
+	case task == "":
+		return errors.New("nothing was asked, because there is no task")
+	case utf8.RuneCountInString(task) > wire.MostPrivateTask:
+		return fmt.Errorf("nothing was asked: a task can have at most %d characters", wire.MostPrivateTask)
+	case mine >= 0:
+		return errors.New("you asked for one already, and that did not end yet")
+	case len(p.all) >= mostPrivateAsks:
+		return errors.New(laid.DidNotStart.String())
+	}
+	if p.keep(func(all []privateAsk) []privateAsk {
+		return append(all, privateAsk{ID: store.NewID(), Session: me.ID, Computer: me.Computer, At: time.Now().UnixMilli(), Task: task, Form: form.Questions()})
+	}) != nil {
+		return errors.New(laid.DidNotStart.String())
+	}
+	s.privateNews(me.Computer)
+	return nil
+}
+
+// stopAsk ends what a thread asked for. What a person can read of it stays.
+func (s *Server) stopAsk(x privateAsk) {
+	defer s.privateNews(x.Computer)
+	if x.Parts == 0 {
+		s.asks.told(func(all []privateAsk) []privateAsk { return noTo(all, x.ID) })
+		return
+	}
+	threads, _ := s.askThreads(x.ID)
+	for _, t := range threads {
+		if t.Waits {
+			s.EndPrivate(t.ID)
+		} else if !t.Ask.Over() {
+			s.haltPrivate(t)
+		}
+	}
+}
+
+// noTo is after a person or the thread itself said no: nothing of what it asked is kept.
+func noTo(all []privateAsk, id string) []privateAsk {
+	for i := range all {
+		if all[i].ID == id {
+			all[i].No, all[i].Task, all[i].Form = true, "", nil
+		}
+	}
+	return all
+}
+
+// haltPrivate stops the answer that a thread works on. The one that asked gets no answer then.
+func (s *Server) haltPrivate(t store.PrivateThread) error {
+	st, err := s.privates.open(false)
+	if err != nil {
+		return err
+	}
+	if !t.Ask.Over() {
+		if err := st.Change(t.ID, func(a *store.PrivateAbout) { a.Ask.Done = true }); err != nil {
+			return err
+		}
+	}
+	return s.orders(t, wire.PrivateOrder{Do: wire.PrivateStop})
+}
+
+// orders sends the app of a thread what a person wants of it.
+func (s *Server) orders(t store.PrivateThread, o wire.PrivateOrder) error {
+	l := s.linkOf(t.Computer)
+	if l == nil || !l.hello.Orders {
+		return errPrivateApp
+	}
+	o.Thread = t.ID.String()
+	l.send(wire.Command{Type: wire.DoPrivate, Order: &o})
+	return nil
+}
+
+// asker says whether the thread that asked can still hear something of it.
+func (s *Server) asker(x privateAsk) bool {
+	me, err := s.store.Session(x.Session)
+	return err == nil && me.Computer == x.Computer && me.Role != "" && !me.Archived && me.Halter != wire.Coordinator && s.devices.has(x.Computer)
+}
+
+// askThreads gives the threads that an ask became, by their number. Without sure one of them can be
+// there and cannot be opened now.
+func (s *Server) askThreads(id string) (threads map[int]store.PrivateThread, sure bool) {
+	threads = map[int]store.PrivateThread{}
+	st, err := s.privates.open(false)
+	if err != nil || st == nil {
+		return threads, err == nil
+	}
+	list, refused := st.List()
+	for _, x := range list {
+		if word, _ := s.privates.ended(x.ID); word == "" && x.Ask != nil && x.Ask.ID == id {
+			threads[x.Ask.Part] = x
+		}
+	}
+	return threads, !slices.ContainsFunc(refused, func(x store.PrivateRefused) bool {
+		word, _ := s.privates.ended(x.ID)
+		return word == ""
+	})
+}
+
+const (
+	noAnswer = "finished without an answer"
+	finished = "finished"
+)
+
+// askNews is what the thread that asked has to hear now: a fixed line, or the texts that were laid
+// down. It names no file and gives no reason. over is that nothing comes after it.
+func (s *Server) askNews(x privateAsk) (text string, over, sure bool) {
+	if x.No {
+		return laid.DidNotStart.String(), true, true
+	} else if x.Parts == 0 {
+		return "", false, true
+	}
+	threads, sure := s.askThreads(x.ID)
+	lines, open, began := []string{finished}, false, false
+	for i := 1; i <= x.Parts; i++ {
+		t, there := threads[i]
+		line := noAnswer
+		switch {
+		case slices.Contains(x.Failed, i):
+			line = laid.DidNotStart.String()
+		case !there && !sure:
+			return "", false, false
+		case !there:
+		case len(t.Ask.Answer) > 0:
+			said := []string{}
+			for _, a := range t.Ask.Answer {
+				said = append(said, a.Question+": "+a.Choice)
+			}
+			line = strings.Join(said, "; ") // no choice can have one of these in it
+		case !t.Ask.Done:
+			open = true
+		}
+		began = began || there && !t.Waits
+		if x.Files {
+			line = "file " + strconv.Itoa(i) + ": " + line
+		}
+		lines = append(lines, line)
+	}
+	switch {
+	case !open && len(x.Failed) == x.Parts:
+		return laid.DidNotStart.String(), true, sure
+	case !open:
+		return strings.Join(lines, "\n"), true, sure
+	case began && !x.Began:
+		return laid.AtWork.String(), false, sure
+	}
+	return "", false, sure
+}
+
+// privateNews is after each change: the threads that asked hear what is for them, and the pages that
+// may see it look again. Those get no word of what it is.
+func (s *Server) privateNews(computer string) {
+	if !wire.PrivatesOpen(wire.PrivateAny) {
+		return
+	}
+	s.mu.Lock()
+	for w := range s.watchers {
+		if w.approves || w.id == computer {
+			select {
+			case w.out <- []byte("event: privates\ndata: 0\n\n"):
+			default:
+				w.close()
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.asks.loop.Do(func() { s.beside(s.tellsAsks) })
+	select {
+	case s.asks.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) tellsAsks() {
+	for {
+		var again <-chan time.Time
+		if s.tellAsks() {
+			again = time.After(askAgain)
+		}
+		select {
+		case <-s.asks.wake:
+		case <-again:
+		case <-s.closing.life.Done():
+			return
+		}
+	}
+}
+
+// tellAsks tells what can be told now, and says whether it has to try again.
+func (s *Server) tellAsks() (left bool) {
+	p := &s.asks
+	p.mu.Lock()
+	if p.ready() != nil {
+		p.mu.Unlock()
+		return true
+	}
+	all := slices.Clone(p.all)
+	p.mu.Unlock()
+	for _, x := range all {
+		text, over, sure := "", !s.asker(x), true
+		if !over {
+			if text, over, sure = s.askNews(x); text == "" {
+				left = left || !sure
+				continue
+			} else if !s.tellAsker(x, text) {
+				left = true
+				continue
+			}
+		}
+		p.mu.Lock()
+		p.told(func(all []privateAsk) []privateAsk {
+			if over {
+				return slices.DeleteFunc(all, func(y privateAsk) bool { return y.ID == x.ID })
+			}
+			for i := range all {
+				all[i].Began = all[i].Began || all[i].ID == x.ID
+			}
+			return all
+		})
+		p.mu.Unlock()
+	}
+	return left
+}
+
+func (s *Server) tellAsker(x privateAsk, text string) bool {
+	s.reports.Lock()
+	defer s.reports.Unlock()
+	defer s.pushHeard()
+	me, err := s.store.Session(x.Session)
+	l := s.linkOf(x.Computer)
+	if err != nil || l == nil || me.Alone >= maxAlone { // the last one until a person wrote something there
+		return false
+	}
+	evs, err := s.write(me.ID, l, func(wire.Session) wire.Event { return wire.Event{Text: "The private task that you asked for: " + text} })
+	if err != nil || evs == nil {
+		return false
+	}
+	s.pushEvents(me.ID, evs)
+	s.deliver(me.ID, evs)
+	return true
+}
+
+// ---- What a person says and sees ----
+
+// privateSays is one word of a person. A place for another model, for an account of a service or for
+// giving it to others is not there.
+type privateSays struct {
+	Do     string `json:"do"`             // start, refuse, say, stop or delete
+	Once   string `json:"once,omitempty"` // of its own for each start and message, so that one that is sent again counts once
+	Ask    string `json:"ask,omitempty"`
+	Thread string `json:"thread,omitempty"`
+	Text   string `json:"text,omitempty"`
+
+	// For a start. With Ask the computer, the task and the questions are those that the person saw.
+	Computer string          `json:"computer,omitempty"`
+	Account  string          `json:"account,omitempty"`
+	Model    string          `json:"model,omitempty"`
+	Task     string          `json:"task,omitempty"`
+	Form     []laid.Question `json:"form,omitempty"`
+	Files    []string        `json:"files,omitempty"` // each of them gets a thread of its own
+}
+
+// privateLooks asks for the list, or with a Thread for that one and its steps.
+type privateLooks struct {
+	Thread string `json:"thread,omitempty"`
+	After  int64  `json:"after,omitempty"`
+	Before int64  `json:"before,omitempty"`
+}
+
+// mayPrivates lets a person through on a device that may approve, unless a session has its screen.
+func (s *Server) mayPrivates(w http.ResponseWriter, c caller) bool {
+	switch {
+	case privatesShut(w):
+		return false
+	case !c.mayApprove:
+		http.Error(w, errPrivatePerson.Error(), http.StatusForbidden)
+		return false
+	}
+	return s.unwatched(w, c)
+}
+
+func (s *Server) unwatched(w http.ResponseWriter, c caller) bool {
+	if s.desks.usedOn(c.id) {
+		http.Error(w, errPrivateSeen.Error(), http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (s *Server) seePrivates(w http.ResponseWriter, r *http.Request, c caller) {
+	if !s.mayPrivates(w, c) {
+		return
+	}
+	q := privateLooks{Thread: r.URL.Query().Get("thread")}
+	q.After, _ = strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	q.Before, _ = strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	s.showPrivates(w, q, "")
+}
+
+func (s *Server) sayPrivates(w http.ResponseWriter, r *http.Request, c caller) {
+	var q privateSays
+	if s.mayPrivates(w, c) && strictly(w, r, 1<<20, &q) {
+		s.doPrivates(w, q, c.name, "")
+	}
+}
+
+// These two are for the window of the computer that a thread is on, which goes by its app. It gets
+// what is on that computer and nothing else.
+func (s *Server) seePrivatesHere(w http.ResponseWriter, r *http.Request, c caller) {
+	var q privateLooks
+	if !privatesShut(w) && s.unwatched(w, c) && readPrivate(w, r, c, 4<<10, &q) {
+		s.showPrivates(w, q, c.id)
+	}
+}
+
+func (s *Server) sayPrivatesHere(w http.ResponseWriter, r *http.Request, c caller) {
+	var q privateSays
+	if !privatesShut(w) && s.unwatched(w, c) && readPrivate(w, r, c, 1<<20, &q) {
+		s.doPrivates(w, q, c.name, c.id)
+	}
+}
+
+// privateFor looks up a thread for a person: any one, or only those of one computer.
+func (s *Server) privateFor(raw, only string) (*store.Private, store.PrivateThread, error) {
+	id, ok := store.ReadPrivateID(raw)
+	st, err := s.privates.open(false)
+	switch {
+	case err != nil:
+		return nil, store.PrivateThread{}, errPrivateWait
+	case !ok || st == nil:
+		return nil, store.PrivateThread{}, errNoPrivate
+	}
+	if word, computer := s.privates.ended(id); word != "" && (only == "" || computer == only) {
+		return nil, store.PrivateThread{}, errPrivateGone
+	}
+	x, err := st.Thread(id)
+	if errors.Is(err, store.ErrUnknown) || err == nil && only != "" && x.Computer != only {
+		return nil, store.PrivateThread{}, errNoPrivate
+	} else if err != nil {
+		return nil, store.PrivateThread{ID: id}, errPrivateHeld
+	}
+	return st, x, nil
+}
+
+type shownAsk struct {
+	ID       string          `json:"id"`
+	Session  string          `json:"session"`
+	Title    string          `json:"title"` // of that session
+	Computer string          `json:"computer"`
+	At       int64           `json:"at"`
+	Task     string          `json:"task"`
+	Form     []laid.Question `json:"form"`
+}
+
+func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string) {
+	if q.Thread != "" {
+		st, x, err := s.privateFor(q.Thread, only)
+		if err != nil {
+			refusePrivate(w, err)
+			return
+		}
+		evs, err := st.Events(x.ID, q.After, q.Before, mostPrivatePage)
+		if err != nil {
+			refusePrivate(w, err)
+			return
+		}
+		b, err := store.PrivateJSON(x, evs)
+		if err != nil {
+			refusePrivate(w, err)
+			return
+		}
+		reply(w, json.RawMessage(b))
+		return
+	}
+	out := struct {
+		Asks    []shownAsk        `json:"asks"`
+		Threads []json.RawMessage `json:"threads"`
+		Refused []string          `json:"refused"` // that cannot be opened now; they can be deleted
+		Words   map[string]string `json:"words"`   // Private or Shielded, by computer
+		Ends    []privateEnd      `json:"ends"`
+	}{[]shownAsk{}, []json.RawMessage{}, []string{}, map[string]string{}, []privateEnd{}}
+	st, err := s.privates.open(false)
+	p := &s.asks
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil || p.ready() != nil {
+		refusePrivate(w, errPrivateWait)
+		return
+	}
+	for _, x := range p.all {
+		if x.Parts == 0 && !x.No && s.asker(x) && (only == "" || x.Computer == only) {
+			me, _ := s.store.Session(x.Session)
+			out.Asks = append(out.Asks, shownAsk{x.ID, x.Session, me.Title, x.Computer, x.At, x.Task, x.Form})
+		}
+	}
+	for _, x := range p.ends {
+		if only == "" || x.Computer == only {
+			out.Ends = append(out.Ends, x)
+		}
+	}
+	for _, d := range s.devices.list() {
+		if d.Computer && (only == "" || d.ID == only) {
+			out.Words[d.ID] = s.privateWord(d.ID)
+		}
+	}
+	if st != nil {
+		list, refused := st.List()
+		for _, x := range list {
+			if word, _ := s.privates.ended(x.ID); word != "" || only != "" && x.Computer != only {
+				continue
+			}
+			b, err := store.PrivateJSON(x, nil)
+			if err != nil {
+				refusePrivate(w, err)
+				return
+			}
+			out.Threads = append(out.Threads, b)
+		}
+		for _, x := range refused {
+			if word, _ := s.privates.ended(x.ID); word == "" && only == "" { // it does not say where it is
+				out.Refused = append(out.Refused, x.ID.String())
+			}
+		}
+	}
+	reply(w, out)
+}
+
+func (s *Server) doPrivates(w http.ResponseWriter, q privateSays, by, only string) {
+	p := &s.asks
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	threads, err := []string{}, p.ready()
+	if err == nil && (q.Do == "start" || q.Do == "say") {
+		if q.Once == "" || len(q.Once) > 100 {
+			err = errPrivateWord
+		} else if ids, was := p.twice(q.Once); was {
+			reply(w, map[string][]string{"threads": ids})
+			return
+		}
+	}
+	if err == nil {
+		switch q.Do {
+		case "start":
+			threads, err = s.startPrivates(q, by, only)
+		case "refuse":
+			err = s.refuseAsk(q.Ask, only)
+		case "say", "stop", "delete":
+			err = s.onPrivate(q, by, only)
+		default:
+			err = errPrivateWord
+		}
+	}
+	switch {
+	case err == nil:
+		if q.Once != "" {
+			p.does(q.Once, threads)
+		}
+		reply(w, map[string][]string{"threads": threads})
+	case errors.Is(err, errPrivateWord):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case slices.ContainsFunc([]error{errPrivateOther, errPrivateFiles, errPrivateSoon, errPrivateApp, errPrivateNo}, func(x error) bool { return errors.Is(err, x) }):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		refusePrivate(w, err)
+	}
+}
+
+func (s *Server) refuseAsk(id, only string) error {
+	p := &s.asks
+	i := p.at(id)
+	if i < 0 || p.all[i].Parts > 0 || p.all[i].No || only != "" && p.all[i].Computer != only {
+		return errPrivateOther
+	}
+	computer := p.all[i].Computer
+	defer s.privateNews(computer)
+	return p.keep(func(all []privateAsk) []privateAsk { return noTo(all, id) })
+}
+
+// startPrivates is the yes of a person: for one task and each file that they chose with it.
+func (s *Server) startPrivates(q privateSays, by, only string) (ids []string, err error) {
+	p := &s.asks
+	task, ask := strings.TrimSpace(q.Task), privateAsk{}
+	switch {
+	case task == "" || len(task) > mostPrivateText || q.Computer == "" || q.Thread != "" || q.Text != "" || q.Ask == "" && len(q.Form) > 0:
+		return nil, errPrivateWord
+	case len(q.Files) > wire.MostPrivateFiles:
+		return nil, errPrivateFiles
+	case slices.ContainsFunc(q.Files, func(f string) bool { return f == "" || len(f) > 4<<10 || strings.ContainsRune(f, 0) }):
+		return nil, errPrivateWord
+	case only != "" && q.Computer != only:
+		return nil, errPrivateOther
+	}
+	if q.Ask != "" {
+		i := p.at(q.Ask)
+		if i < 0 {
+			return nil, errPrivateOther
+		}
+		if ask = p.all[i]; ask.Parts > 0 || ask.No || !s.asker(ask) || q.Computer != ask.Computer || q.Task != ask.Task || !reflect.DeepEqual(q.Form, ask.Form) {
+			return nil, errPrivateOther
+		}
+	}
+	if l := s.linkOf(q.Computer); l == nil || !l.hello.Orders {
+		return nil, errPrivateApp
+	}
+	text := task
+	if len(ask.Form) > 0 {
+		text += "\n\n" + answerText(ask.Form)
+	}
+	made, paths := []store.PrivateThread{}, q.Files
+	if len(paths) == 0 {
+		paths = []string{""}
+	}
+	defer func() {
+		if err != nil {
+			for _, x := range made {
+				s.EndPrivate(x.ID)
+			}
+		}
+	}()
+	for i, path := range paths {
+		about := store.PrivateAbout{Title: clip(task, 80), Computer: q.Computer, Account: q.Account, Model: q.Model, Choices: ask.Form, Waits: true}
+		if path != "" {
+			name := path[strings.LastIndexAny(path, `/\`)+1:]
+			about.Title, about.Files = clip(name, 80), []string{name}
+		}
+		if q.Ask != "" {
+			about.Ask = &store.PrivateAsk{ID: q.Ask, Part: i + 1}
+		}
+		x, err := s.NewPrivate(about, wire.Event{Kind: wire.User, ID: store.NewID(), At: time.Now().UnixMilli(), By: by, Text: text})
+		if err != nil {
+			return nil, err
+		}
+		made, ids = append(made, x), append(ids, x.ID.String())
+	}
+	if q.Ask != "" {
+		if err := p.keep(func(all []privateAsk) []privateAsk {
+			x := &all[slices.IndexFunc(all, func(x privateAsk) bool { return x.ID == q.Ask })]
+			x.Parts, x.Files, x.Task, x.Form = len(made), len(q.Files) > 0, "", nil
+			return all
+		}); err != nil {
+			return nil, err
+		}
+	}
+	for i, x := range made { // if the connection broke just now, the app is asked about them with the next one
+		s.orders(x, wire.PrivateOrder{Do: wire.PrivateStart, Account: x.Account, Model: x.Model, Path: paths[i], Text: text, Form: ask.Form})
+	}
+	s.privateNews(q.Computer)
+	return ids, nil
+}
+
+func answerText(form []laid.Question) string {
+	text := "Give your answer with the tool " + wire.AnswerTool + ", and choose for each question one of its choices:"
+	for _, q := range form {
+		text += "\n- " + q.Name + ": " + strings.Join(append(slices.Clone(q.Choices), laid.CannotTell), " | ")
+	}
+	return text
+}
+
+// onPrivate is a word about one thread.
+func (s *Server) onPrivate(q privateSays, by, only string) error {
+	_, x, err := s.privateFor(q.Thread, only)
+	if q.Do == "delete" && (err == nil || only == "" && errors.Is(err, errPrivateHeld)) {
+		return s.EndPrivate(x.ID) // also one that cannot be opened
+	} else if err != nil {
+		return err
+	}
+	defer s.privateNews(x.Computer)
+	text := strings.TrimSpace(q.Text)
+	switch {
+	case x.Waits:
+		return errPrivateSoon
+	case q.Do == "stop":
+		return s.haltPrivate(x)
+	case text == "" || len(text) > mostPrivateText:
+		return errPrivateWord
+	}
+	return s.tellThread(x, by, text)
+}
+
+// tellThread gives a thread a message, and keeps it in its conversation first.
+func (s *Server) tellThread(x store.PrivateThread, by, text string) error {
+	if l := s.linkOf(x.Computer); l == nil || !l.hello.Orders {
+		return errPrivateApp
+	}
+	st, err := s.privates.open(false)
+	if err != nil {
+		return err
+	}
+	if _, err := st.Append(x.ID, wire.Event{Kind: wire.User, ID: store.NewID(), At: time.Now().UnixMilli(), By: by, Text: text}); err != nil {
+		return err
+	}
+	return s.orders(x, wire.PrivateOrder{Do: wire.PrivateSay, Account: x.Account, Model: x.Model, Talk: x.Talk, Text: text, Form: x.Choices})
+}
+
+// ---- What the app says ----
+
+// privateAnswer takes what a thread answers. What it wrote is compared and kept nowhere, and only the
+// thread itself hears what is wrong with it.
+func (s *Server) privateAnswer(w http.ResponseWriter, r *http.Request, c caller) {
+	var q wire.PrivateAnswer
+	if privatesShut(w) || !readPrivate(w, r, c, 64<<10, &q) {
+		return
+	}
+	id, st, err := s.privateOf(q.Thread, c)
+	if err != nil {
+		refusePrivate(w, err)
+		return
+	}
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	x, err := st.Thread(id)
+	if err != nil {
+		refusePrivate(w, errPrivateWait)
+		return
+	}
+	no := func(text string) { reply(w, wire.PrivateAnswered{Text: text}) }
+	switch {
+	case x.Ask == nil:
+		no("Nobody asked for an answer.")
+		return
+	case len(x.Ask.Answer) > 0:
+		no("You gave your answer already, and it cannot change.")
+		return
+	case x.Ask.Done:
+		no("No answer is taken any more.")
+		return
+	}
+	form, err := laid.Read(x.Choices)
+	var got []laid.Answer
+	if err == nil {
+		got, err = form.Compare(q.Answers)
+	}
+	tries := x.Ask.Tries
+	if err != nil {
+		tries++
+	}
+	if no := st.Change(id, func(a *store.PrivateAbout) {
+		a.Ask.Answer, a.Ask.Tries, a.Ask.Done = got, tries, tries >= mostPrivateTries
+	}); no != nil {
+		refusePrivate(w, no)
+		return
+	}
+	defer s.privateNews(c.id)
+	if err == nil {
+		reply(w, wire.PrivateAnswered{Text: "Your answer is given.", OK: true})
+	} else if left := mostPrivateTries - tries; left > 0 {
+		no(fmt.Sprintf("This is not taken: %v. Tries that are left: %d.", err, left))
+	} else {
+		no(fmt.Sprintf("This is not taken: %v. No answer is taken any more.", err))
+	}
+}
+
+// privateTurn is after a thread came to rest. One that owes an answer is asked for it, a few times.
+func (s *Server) privateTurn(id store.PrivateID) {
+	st, err := s.privates.open(false)
+	if err != nil || st == nil || !wire.PrivatesOpen(wire.PrivateAny) {
+		return
+	}
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	x, err := st.Thread(id)
+	if err != nil {
+		return
+	}
+	defer s.privateNews(x.Computer)
+	if x.Ask.Over() {
+		return
+	}
+	over := x.Ask.Tries+1 >= mostPrivateTries
+	if st.Change(id, func(a *store.PrivateAbout) { a.Ask.Tries++; a.Ask.Done = over }) == nil && !over {
+		s.tellThread(x, "Workmate", "You did not give your answer yet. "+answerText(x.Choices))
+	}
+}
+
+// privateIs takes how a thread is at the app.
+func (s *Server) privateIs(w http.ResponseWriter, r *http.Request, c caller) {
+	var q wire.PrivateState
+	if privatesShut(w) || !readPrivate(w, r, c, 16<<10, &q) {
+		return
+	}
+	id, st, err := s.privateOf(q.Thread, c)
+	why := privateEnd{thread: q.Thread, Computer: c.id, Why: q.Why}
+	if errors.Is(err, errPrivateGone) && (q.Word == wire.PrivateFailed || q.Word == wire.PrivateEnded) {
+		s.asks.mu.Lock()
+		s.asks.ended(why)
+		s.asks.mu.Unlock()
+		s.privateNews(c.id)
+	}
+	if err != nil {
+		refusePrivate(w, err)
+		return
+	}
+	turn := false
+	defer func() {
+		if turn {
+			s.privateTurn(id)
+		} else {
+			s.privateNews(c.id)
+		}
+	}()
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	x, err := st.Thread(id)
+	if err != nil {
+		refusePrivate(w, errPrivateWait)
+		return
+	}
+	switch q.Word {
+	case wire.PrivateBegins:
+		l := s.linkOf(c.id)
+		if l == nil || !s.privateOn(l, x) {
+			err = errPrivateGone
+		}
+	case wire.PrivateBegan, wire.PrivateRests:
+		if x.Waits {
+			err = st.Change(id, func(a *store.PrivateAbout) { a.Waits = false })
+		}
+		turn = q.Word == wire.PrivateRests && err == nil
+	case wire.PrivateFailed:
+		s.notBegun(x, q.Why)
+		err = s.EndPrivate(id)
+	case wire.PrivateSilent:
+		_, err = st.Append(id, wire.Event{Kind: wire.Stopped, At: time.Now().UnixMilli(), Text: q.Why})
+		turn = err == nil
+	case wire.PrivateEnded:
+		if x.Ask != nil {
+			why.Part = x.Ask.Part
+		}
+		s.asks.ended(why)
+	default:
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		refusePrivate(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) privateOn(l *link, x store.PrivateThread) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return mayPrivately(l.hello.Accounts, x.Account, x.Model)
+}
+
+// notBegun keeps that a thread did not start. Only a person gets the reason.
+func (s *Server) notBegun(x store.PrivateThread, why string) {
+	p := &s.asks
+	end := privateEnd{thread: x.ID.String(), Computer: x.Computer, Why: why}
+	if x.Ask != nil && p.ready() == nil {
+		if i := p.at(x.Ask.ID); i >= 0 && p.all[i].Parts > 0 {
+			end.Session, end.Part = p.all[i].Session, x.Ask.Part
+			if !slices.Contains(p.all[i].Failed, x.Ask.Part) {
+				p.told(func(all []privateAsk) []privateAsk {
+					all[i].Failed = append(all[i].Failed, x.Ask.Part)
+					return all
+				})
+			}
+		}
+	}
+	p.ended(end)
+}
+
+// privateLeaves is before the app of a thread ends it. One that never began did not start.
+func (s *Server) privateLeaves(id store.PrivateID, st *store.Private) {
+	if st == nil || !wire.PrivatesOpen(wire.PrivateAny) {
+		return
+	}
+	if x, err := st.Thread(id); err == nil && x.Waits {
+		s.asks.mu.Lock()
+		defer s.asks.mu.Unlock()
+		s.notBegun(x, "")
+	}
+}
+
+// askAfterPrivates asks an app that linked how its threads are that did not begin yet or owe an
+// answer. A word about those can have been lost with the connection before.
+func (s *Server) askAfterPrivates(l *link) {
+	if !wire.PrivatesOpen(wire.PrivateAny) || !l.hello.Orders {
+		return
+	}
+	if st, err := s.privates.open(false); err == nil && st != nil {
+		list, _ := st.List()
+		for _, x := range list {
+			if x.Computer == l.id && (x.Waits || !x.Ask.Over()) {
+				s.orders(x, wire.PrivateOrder{Do: wire.PrivateLook})
+			}
+		}
+	}
+	s.privateNews(l.id)
+}

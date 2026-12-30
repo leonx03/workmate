@@ -73,6 +73,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 	if wire.KeyChangesOpen() && slices.Contains([]string{wire.AskKey, wire.HintKey, wire.StopKey}, q.Do) {
 		return wire.SupervisorAnswer{}, fitsKey(q)
 	}
+	if wire.PrivatesOpen(wire.PrivateReading) && (q.Do == wire.AskPrivate || q.Do == wire.StopPrivate) {
+		return wire.SupervisorAnswer{}, s.asksPrivate(me, q)
+	}
 	switch q.Do {
 	case "look":
 		return s.superviseLook(me, l)
