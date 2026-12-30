@@ -2199,7 +2199,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
 | App on Windows | 34.0 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 2.0 MB | 40 MB |
-| App on Linux | 38.3 MB, measured on 30 December 2026, just before `logtail` below was left out too. That makes it about 38.0 MB. The parts below would add 2.4 MB | 40 MB |
+| App on Linux | About 31.5 MB on 30 December 2026: 38.0 MB was measured before the lookup of methods below was left out here too, and that saves 6.6 MB in a build without C. The parts below would add 1.9 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -2222,7 +2222,12 @@ Two options of the compiler and the linker in that script make the app smaller t
 | `-gcflags=…/internal/...=-l`: our own small functions are called, and not copied to each place that uses them | 0.66 MB | 0.89 MB | A loop over each letter gets slower. So `internal/sift` is built as usual: it would take 1.7 times as long. Looking at commands (`internal/kinds`) took as long as before. A stack trace still names each function and line. The libraries are built as usual. `go version -m` shows only the last `-gcflags`, and not `-funcalign`, so look in the script for how a program was built |
 | `-funcalign=16`: a function begins at a multiple of 16 bytes and not 32 | 0.39 MB | 0.27 MB | Nothing that was measured: JSON and TLS differed by 4% or less, in both directions |
 
-On Windows that script also leaves out one lookup of Wails, which saves 6.9 MB. Wails asks by reflection for the methods of each service that an app hands it. Workmate hands it none, but because of that one lookup the linker keeps every exported method of every type in the app. The script builds with the files of Wails as they are, but for that line; nothing of it is unpacked or slower at the start. Whoever hands Wails a service gets an error at the start of the app, and has to take `drop_methods` out of the script. The script stops if Wails changed that line, or if something else in the app looks up methods like this. On Linux it saves nothing, as the library for D-Bus has the same lookup.
+That script also leaves out the lookup of methods by reflection, which saves 6.9 MB on Windows and 6.6 MB on Linux. Because of one such lookup the linker keeps every exported method of every type in the app. Two libraries have one:
+
+- **Wails** asks for the methods of each service that an app hands it. Workmate hands it none. Whoever does gets an error at the start of the app, and has to take that out of `drop_methods` in the script.
+- **The library for D-Bus**, on Linux, asks for the methods of what other programs may call: the icon in the tray and its menu, and the first app when a second one starts. The script gives it those by name, with a function that the library has for that. For anything else the library gives an error.
+
+The script builds with the files of both as they are, in the versions of `go.mod`, but for those lines. The changed files are only there while it builds, and nothing of it is unpacked or slower at the start. It stops if one of those lines changed, if Wails hands D-Bus something new, or if something else in the app looks up methods like this. `TestTheNamesForDBus` compares the names with what the library would find. `TestWhatOthersCall` calls all of them in the real app for Linux, also Quit in the menu, and starts it a second time. What it cannot see is a real desktop: how the icon looks, and whether the window really comes to the front.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
 | --- | --- |

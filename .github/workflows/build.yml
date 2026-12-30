@@ -92,6 +92,13 @@ jobs:
           ls -A "$RUNNER_TEMP/alone"
           grep -q usable alone.txt
           test -f "$RUNNER_TEMP/alone/config.json" && test ! -e "$RUNNER_TEMP/alone/network"
+      - name: What other programs call in it
+        if: needs.green.outputs.run == ''
+        # The app is built without the lookup of these methods, see drop_methods in check/build.sh.
+        run: |
+          go test -c -tags "check,$(cat cmd/workmate/tags)" -o "$RUNNER_TEMP/others.test" ./check
+          WORKMATE_TEST_APP=$PWD/bin/workmate timeout 180 xvfb-run -a dbus-run-session "$RUNNER_TEMP/others.test" -test.run '^TestWhatOthersCall$' -test.v | tee others.txt
+          grep -q -- '--- PASS: TestWhatOthersCall' others.txt
       - uses: actions/upload-artifact@v4
         with: {name: workmate-linux, path: bin/}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
