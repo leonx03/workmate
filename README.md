@@ -47,7 +47,7 @@ Tailscale signs devices out after a while. For the server, choose **Disable key 
 
 ### Administrator rights on Windows
 
-Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same download. Read [what it does not stop](docs/plan.md#safety) first.
+Off, unless you switch it on. With **Admin** in the bar of a session, that session runs commands as administrator without the prompt of Windows. The first time you do that at the computer, and Windows asks once. Keep `workmate-admin.exe` in the same folder as `workmate.exe`; it is in the same download, and Workmate takes no other one. Read [what it does not stop](docs/plan.md#safety) first.
 
 ### Get the app
 
@@ -56,7 +56,7 @@ The app is not released yet. Take it from the latest [build of `main` that succe
 | | Command |
 | --- | --- |
 | Windows, in PowerShell | `go generate ./cmd/workmate; $env:CGO_ENABLED=0; go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui" ./cmd/workmate` |
-| Windows, for Admin | `$env:CGO_ENABLED=0; go build -trimpath -ldflags="-s -w -H windowsgui" ./cmd/workmate-admin` |
+| Windows, for Admin | `$env:CGO_ENABLED=0; go build -trimpath -ldflags="-s -w -H windowsgui" ./cmd/workmate-admin`. Do this first, and give the app its hash: put ` -X github.com/leonx03/workmate/internal/admin.Mark=workmate-admin-sha256:$((Get-FileHash workmate-admin.exe).Hash.ToLower())` behind `windowsgui` above. Without that the app works, but does not set up Admin |
 | Linux | `go build -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w" ./cmd/workmate`, with the development files of GTK 4 and WebKitGTK 6 |
 
 `sh check/build.sh windows` and `sh check/build.sh linux` do the same with the page packed, with [two options](docs/plan.md#size) that make the app smaller, and without [the methods that nothing calls](docs/plan.md#size), and with `workmate-update` and [`workmate-release`](#release-it) beside it, for Windows also `workmate-admin`, on that system, and look whether the result is right and small enough. The checks and [the releases](docs/plan.md#the-draft-of-a-release) are built with that script.

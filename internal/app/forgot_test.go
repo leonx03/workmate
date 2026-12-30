@@ -18,9 +18,11 @@ import (
 // A server that lost a move is asked to hold the folder once more. However that is cut off, the folder does
 // not stay held, and what a phone took away meanwhile, by the old name, counts.
 func TestAForgottenMoveAlwaysEnds(t *testing.T) {
+	sideBySide(t)
 	for _, back := range []bool{false, true} {
 		for _, how := range []string{"the app closes while it waits", "the answer is lost", "it forgets that too", "another hold is in the way", "the computer is removed"} {
 			t.Run(strings.ReplaceAll(how, " ", "-")+map[bool]string{true: "-back"}[back], func(t *testing.T) {
+				t.Parallel()
 				x := newRenaming(t)
 				if back {
 					if code, _ := x.moves(); code != 200 {

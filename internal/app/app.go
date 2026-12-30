@@ -189,7 +189,7 @@ func Open(opt Options) (*App, error) {
 		opt.Desk = realDesk{filepath.Join(opt.Dir, "deskdive")}
 	}
 	if opt.Admin == nil {
-		opt.Admin = realAdmin{}
+		opt.Admin = realAdmin{opt.Dir}
 	}
 	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
@@ -374,7 +374,7 @@ func (a *App) keep(f func(*Config)) error {
 	old := a.cfg
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
-	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders)
+	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders, a.settingOf(a.cfg))
 	a.cfg.Vaults = vaultsAfter(old, a.cfg)
 	a.cfg.Privates = privatesAfter(a.cfg)
 	if err := a.save(); err != nil {

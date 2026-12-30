@@ -2,7 +2,6 @@ package app
 
 import (
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,7 +66,13 @@ func TestAFolderGetsItsOldNameBack(t *testing.T) {
 			t.Fatalf("back: %d %+v", code, out)
 		}
 		x.is(x.from, x.to)
-		if now := x.app.Config().Folders; !rights.Same(was, now) || rights.Find(now, x.from).Who["c"].Net != wire.No {
+		now := x.app.Config().Folders
+		for i := range now { // what it kept there was written in it, and that goes away again
+			if x.keep {
+				was[i].Set, now[i].Set = nil, nil
+			}
+		}
+		if !rights.Same(was, now) || rights.Find(now, x.from).Who["c"].Net != wire.No {
 			t.Errorf("the rules are %s\nand were %s", asText(now, ""), asText(was, ""))
 		}
 		x.goesOnIn(x.from, 2*i+2)
@@ -102,6 +107,9 @@ func TestPuttingBackThatStops(t *testing.T) {
 		t.Fatal(code)
 	}
 	for _, s := range moveSteps {
+		if x.outer && !slices.Contains([]string{"rules", "renamed", "works", "setup", "there", "server"}, s.name) {
+			continue // the others are the same with a folder around it
+		}
 		x.cuts(s.name)
 		if code, _ := x.back(); code == 200 {
 			t.Fatalf("after %q it did not stop", s.name)
@@ -147,20 +155,20 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	ok(t, os.Remove(x.from))
 
 	// Somebody wrote another text under the old name meanwhile. Nothing is written over.
-	x.writes(wire.Note{Kind: wire.Instructions, Folder: "work", Text: "be strict"})
-	stays("another text", "note", "There are other instructions for work already")
+	x.writes(wire.Note{Kind: wire.Instructions, Folder: x.called(x.from), Text: "be strict"})
+	stays("another text", "note", "There are other instructions for "+x.called(x.from)+" already")
 	texts := map[string]string{}
 	for _, n := range x.notes() {
 		if n.Kind == wire.Instructions && !n.Gone {
 			texts[n.Folder] = n.Text
 		}
 	}
-	if texts["work"] != "be strict" || texts["job"] != "be kind" {
+	if texts[x.called(x.from)] != "be strict" || texts[x.called(x.to)] != "be kind" {
 		t.Errorf("the texts are %q", texts)
 	}
 	for _, n := range x.notes() {
-		if n.Folder == "work" && !n.Gone {
-			if code, text := x.do(x.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: n.Kind, Folder: "work", Gone: true}, Was: n.N}, nil); code != 200 {
+		if n.Folder == x.called(x.from) && !n.Gone {
+			if code, text := x.do(x.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: n.Kind, Folder: n.Folder, Gone: true}, Was: n.N}, nil); code != 200 {
 				t.Fatal(code, text)
 			}
 		}
@@ -173,7 +181,8 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	x.app.halt(x.id)
 	x.app.opt.Agent.End(x.id, "a person stopped it")
 	eventually(t, "nothing is in the way", func() bool {
-		return len(x.app.LookAtMove(t.Context(), x.to, "", "work").InWay) == 0
+		look, err := x.app.LookAtBack(t.Context(), offered(t, x.app)[0].ID)
+		return err == nil && len(look.InWay) == 0
 	})
 
 	// The folder was deleted. Once it is back it can still get its name.
@@ -188,7 +197,7 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	bin := x.app.Config().Deleted
 	_, err := x.app.PutBack(bin[len(bin)-1].ID)
 	ok(t, err)
-	x.work = x.seen(x.to)
+	x.seenWork = x.seen(x.to)
 	if code, out := x.back(); code != 200 || !out.Done {
 		t.Fatalf("%d %+v", code, out)
 	}
@@ -256,11 +265,12 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 	}{{"on", false, false}, {"off meanwhile", true, false}, {"with the new name too", false, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newTwoApps(t)
-			shop, store, theirs := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store"), filepath.Join(x.there, "store")
+			shop, store, theirs := filepath.Join(x.home, "shop"), x.storeOf(x.home), x.storeOf(x.there)
+			name := map[bool]string{false: "work/store", true: "work/shopping/shop"}[movesElsewhere]
 			if c.both {
 				ok(t, x.laptop.LinkFolder(folder(t, theirs)))
-				x.writes(wire.Note{Kind: wire.Instructions, Folder: "work/store", Text: "be kind"}) // the same as in shop
-				x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work/store", Name: "size", About: "the size", Text: "large"})
+				x.writes(wire.Note{Kind: wire.Instructions, Folder: name, Text: "be kind"}) // the same as in shop
+				x.writes(wire.Note{Kind: wire.MemoryNote, Folder: name, Name: "size", About: "the size", Text: "large"})
 			}
 			x.drafts(x.pc, 0)
 			x.drafts(x.laptop, 0)
@@ -279,7 +289,7 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 				x.stop()
 			}
 			var out Moved
-			if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done {
+			if code, text := looksAndGoes(t, x.pc, shop, store, &out); code != 200 || !out.Done {
 				t.Fatal(code, text)
 			}
 			x.drafts(x.pc, 0)
@@ -293,7 +303,7 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 			if code, text := inWindow(x.pc, "GET", "/app/folder/move?back="+out.ID, nil, &look); code != 200 {
 				t.Fatal(code, text)
 			}
-			if stays := []wire.Stays{{Kind: wire.MemoryNote, Name: "size", Folder: "work/store"}}; c.both != slices.Equal(look.Stays, stays) || !c.both && len(look.Stays) > 0 {
+			if stays := []wire.Stays{{Kind: wire.MemoryNote, Name: "size", Folder: name}}; c.both != slices.Equal(look.Stays, stays) || !c.both && len(look.Stays) > 0 {
 				t.Errorf("the look says that %+v stays", look.Stays)
 			}
 			if code, out, text := goesBack(t, x.pc, out.ID); code != 200 || !out.Done || out.Along.Instructions != map[bool]int{false: 1, true: 0}[c.both] {
@@ -678,7 +688,7 @@ func TestEachConversationHearsOfTheNewPlace(t *testing.T) {
 		return strings.Contains(text, "It was "+old+" and it is "+now)
 	}
 	goes := func(from, to string) {
-		ok(t, a.works.rebase(func(p string) string { return rights.Rebase(from, to, p) }))
+		ok(t, a.works.rebase(func(p string) string { return rights.Rebase(from, to, p) }, func(_ string, w *work) *work { return w }))
 	}
 	goes(old, now)
 	for _, c := range []struct {
@@ -816,7 +826,7 @@ func TestAListOfNamesThatCannotBeRead(t *testing.T) {
 	for _, bad := range []string{"\x00\x00\x00\x00", "", `[1,`} {
 		ok(t, os.WriteFile(x.app.namesFile(), []byte(bad), 0o600))
 		var look ToMove
-		if code, text := inWindow(x.app, "GET", "/app/folder/move?name=job&path="+url.QueryEscape(x.from), nil, &look); code != 200 {
+		if code, text := inWindow(x.app, "GET", "/app/folder/move?"+x.query(), nil, &look); code != 200 {
 			t.Fatal(code, text)
 		}
 		code, out := x.moves()

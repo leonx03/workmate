@@ -58,12 +58,12 @@ func (s *Server) lookToRename(w http.ResponseWriter, r *http.Request, c caller) 
 		return
 	}
 	x, err := s.asksDisk(r.Context(), l.id, wire.Command{Type: wire.Look, Folder: q.Get("folder"), Text: wire.AskRename, Rename: &ask})
-	if err != nil {
-		refuse(w, err)
+	if !s.mayApproveNow(c) { // the app can look for minutes, and says what is in the way, also with an error
+		http.Error(w, notRenamedHere, http.StatusForbidden)
 		return
 	}
-	if !s.mayApproveNow(c) { // the app can look for minutes, and says what is in the way
-		http.Error(w, notRenamedHere, http.StatusForbidden)
+	if err != nil {
+		refuse(w, err)
 		return
 	}
 	reply(w, x)

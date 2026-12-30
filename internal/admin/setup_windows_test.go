@@ -70,11 +70,17 @@ func TestForReal(t *testing.T) {
 	if err := Ready(exe, pub); !errors.Is(err, ErrNotSet) {
 		t.Fatalf("there is a helper already: %v", err)
 	}
-	if err := Setup(helper, exe, pub); err != nil {
+	b, err := os.ReadFile(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Mark = MarkOf(b)
+	defer func() { Mark = "" }()
+	if err := Setup(helper, t.TempDir(), exe, pub); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := Remove(helper); err != nil {
+		if err := Remove(helper, t.TempDir()); err != nil {
 			t.Error(err)
 		}
 		dir, _ := place()

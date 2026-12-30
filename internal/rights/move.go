@@ -92,7 +92,8 @@ type Row struct {
 	Covers []string `json:"covers,omitempty"`
 
 	// What the row says, in words for a person. Only where What and To do not say it: whether a
-	// session can begin, and what it has of a repository.
+	// session can begin, what it has of a repository, and what a person allowed since a move that
+	// is put back. Of that Was can be what it was before the move; see withSince.
 	Text string `json:"text,omitempty"`
 }
 
@@ -187,7 +188,7 @@ func Move(list []wire.Folder, from, to string, keep bool, s Setting) (now []wire
 	}
 	now = Rename(old, from, to)
 	if !keep {
-		follows(old, now, from, place, s)
+		follows(old, now, from, place, s, nil)
 	}
 	// Being open for one repository never comes along, also not from the folder around it. So
 	// a folder without rules of its own gets them, and closes.
@@ -216,12 +217,7 @@ func Move(list []wire.Folder, from, to string, keep bool, s Setting) (now []wire
 		f.OnlyFor = cmp.Or(up.OnlyFor, f.OnlyFor)
 	}
 
-	more := s
-	if more.Accounts = maps.Clone(s.Accounts); more.Accounts == nil {
-		more.Accounts = map[string]bool{}
-	}
-	more.Accounts[comes] = false
-	d := differ{old: Fill(list, more), now: Fill(now, more), accounts: s.Accounts, first: s.Mode != wire.ModeAuto && s.Mode != wire.ModeSandbox}
+	d := newDiffer(list, now, s)
 	if !keep {
 		d.place = Around(d.now, place.Path)
 	}
@@ -281,7 +277,10 @@ func hold(list []wire.Folder, from string, s Setting) {
 // follows gives the folders that moved what the new place has, where they had it from the
 // folders around the old one. Fill does not do all of that before a person confirmed the
 // setting. Which models a yes is for goes with that yes, unless it was given here.
-func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting) {
+//
+// before are those of old that have what they had at the new place already, because they go
+// back there. Where no rule says something there, that stays as it is.
+func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting, before map[string]bool) {
 	up := Around(slices.DeleteFunc(slices.Clone(old), func(f wire.Folder) bool { return Within(from, f.Path) }), from)
 	comes := func(f *wire.Folder, account, what string) bool {
 		src, yes := outside(old, f, from, account, what)
@@ -292,12 +291,15 @@ func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting)
 		if !Within(from, was.Path) {
 			continue
 		}
-		if comes(was, "", wire.Place) {
+		stays := func(account, what string) bool {
+			return before[was.Path] && RuleOf(now, place, account, what) == nil
+		}
+		if comes(was, "", wire.Place) && !stays("", wire.Place) {
 			f.Sandbox, f.Direct = place.Sandbox, place.Direct
 		}
 		for id := range s.Accounts {
 			for _, what := range marks { // auto is the last, because it goes by the others
-				if !comes(was, id, what) {
+				if !comes(was, id, what) || stays(id, what) {
 					continue
 				}
 				to := level(place, id, what)
@@ -307,6 +309,9 @@ func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting)
 				set(f, id, what, to)
 				f.Who[id] = tidy(f.Who[id])
 				if what != wire.Who {
+					continue
+				}
+				if before[was.Path] { // it has the models of before the move; those around it do not change them either
 					continue
 				}
 				if had := f.Known[id]; len(had) == 0 || up != nil && slices.Equal(had, up.Known[id]) {
@@ -325,6 +330,9 @@ func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting)
 // gains reports whether a level is more than another one.
 func gains(was, now string) bool { return Least(was, now) != now }
 
+// falls reports whether a level is less than another one. What is not a level counts as no.
+func falls(was, now string) bool { return Least(was, now) != Least(was, was) }
+
 // comes is an account that comes later. It is in the lists that a differ looks at, to know
 // what it would get.
 const comes = "\x00later"
@@ -340,6 +348,18 @@ type differ struct {
 
 	had, has map[string]map[string]can // in the folder that it looks at, for each account and model
 }
+
+func newDiffer(old, now []wire.Folder, s Setting) differ {
+	more := s
+	if more.Accounts = maps.Clone(s.Accounts); more.Accounts == nil {
+		more.Accounts = map[string]bool{}
+	}
+	more.Accounts[comes] = false
+	return differ{old: Fill(old, more), now: Fill(now, more), accounts: s.Accounts, first: s.asks()}
+}
+
+// asks reports whether agents ask first on this computer; see able.
+func (s Setting) asks() bool { return s.Mode != wire.ModeAuto && s.Mode != wire.ModeSandbox }
 
 // add writes a row, if there is something to say.
 func (d *differ) add(r Row) {
