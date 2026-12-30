@@ -3,10 +3,13 @@ package agent
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/leonx03/workmate/internal/memory"
 	"golang.org/x/sys/windows"
@@ -70,6 +73,36 @@ func TestWindowsHoldsTheLimit(t *testing.T) {
 	}
 	if use < got {
 		t.Errorf("it counts as %d MB", use>>20)
+	}
+}
+
+// What an agent starts at once is in its job too, also if this program is late to make that.
+// Codex and Claude Code from npm are scripts, that do nothing but start the real program.
+func TestWhatStartsAtOnceEndsToo(t *testing.T) {
+	c := exec.Command(os.Args[0], "-test.run", "^TestAProcess$")
+	c.Env = append(os.Environ(), "WORKMATE_TEST_PROCESS=parent")
+	g := newGroup(c, "")
+	if err := g.start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second) // a busy computer
+	g.started()
+	defer g.kill()
+	out := bufio.NewReader(g)
+	if got, err := out.ReadString('\n'); strings.TrimSpace(got) != "here" {
+		t.Fatalf("the child said %q, %v", got, err)
+	}
+	g.kill()
+	end := make(chan struct{})
+	go func() { // the child holds this open as long as it is there
+		io.Copy(io.Discard, out)
+		close(end)
+	}()
+	select {
+	case <-end:
+		g.wait()
+	case <-time.After(10 * time.Second):
+		t.Error("what it started goes on after its end")
 	}
 }
 
