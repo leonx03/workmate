@@ -2,6 +2,7 @@ package rights
 
 import (
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -188,6 +189,46 @@ func TestTakingOwnRulesAwayCanGiveMore(t *testing.T) {
 		c.outer.Path, c.inner.Path = "/a", "/a/b"
 		if _, wider, err := Apply([]wire.Folder{c.outer, c.inner}, wire.Change{Folder: "/a/b", What: wire.Link, To: wire.No}); err != nil || wider != c.wider {
 			t.Errorf("%s: wider is %v, %v", name, wider, err)
+		}
+	}
+}
+
+// A folder that is only for the accounts of now keeps an account that comes later out. Its
+// rules go away from elsewhere only if the folder around it says the same.
+func TestTheRulesOfAFolderAfterTheyWereTakenAway(t *testing.T) {
+	kept, open := map[string][]string{"": {wire.Others}}, map[string][]string(nil)
+	for name, c := range map[string]struct {
+		top, outer, inner map[string][]string
+		wider             bool
+	}{
+		"only for these accounts":     {open, open, kept, true},
+		"the one around it too":       {open, kept, kept, false},
+		"the one around that one too": {kept, open, kept, false},
+		"only the one around it":      {open, kept, open, false},
+		"later ones may come":         {open, open, open, false},
+	} {
+		for _, mode := range []string{wire.ModeAsk, wire.ModeAuto, wire.ModeSandbox} {
+			list := []wire.Folder{}
+			for path, set := range map[string]map[string][]string{"/a": c.top, "/a/b": c.outer, "/a/b/c": c.inner} {
+				list = append(list, wire.Folder{Path: path, Sandbox: true, Who: map[string]wire.Rule{}, Set: set})
+			}
+			s := Setting{Mode: mode, Chosen: true, Accounts: map[string]bool{"x": false}}
+			for i := range list { // those of now may work everywhere
+				list[i].Who["x"] = wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}
+				list[i].Set = maps.Clone(list[i].Set)
+				mark(&list[i], "x", wire.Who)
+			}
+			list = Fill(list, s)
+			now, wider, err := Apply(list, wire.Change{Folder: "/a/b/c", What: wire.Link, To: wire.No})
+			if err != nil || wider != c.wider {
+				t.Errorf("%s, %s: wider is %v, %v", name, mode, wider, err)
+			}
+			s.Accounts = map[string]bool{"x": false, "later": false}
+			was, is := Fill(list, s), Fill(now, s)
+			a, b := Level(Around(was, "/a/b/c"), "later", "m"), Level(Around(is, "/a/b/c"), "later", "m")
+			if more := Least(a, b) != b; more != c.wider {
+				t.Errorf("%s, %s: a later account goes from %s to %s", name, mode, a, b)
+			}
 		}
 	}
 }

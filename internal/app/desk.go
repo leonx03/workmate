@@ -185,6 +185,7 @@ type task struct {
 	timer *time.Timer
 	poke  chan string // from a person: wire.DeskResume or wire.DeskSkip
 	mute  atomic.Bool // the server gives no answer, or it is not certain yet that a new line works
+	held  atomic.Bool // for tests: a call of the agent waited for the server
 	why   string      // it ended; desks.mu guards it
 
 	call sync.Mutex // held during a call of the agent
@@ -1070,6 +1071,7 @@ func (a *App) beat(t *task, asked time.Time, mark bool, limit time.Duration) (st
 // Windows only tells of the last time that they were used.
 func (a *App) hold(t *task) error {
 	for a.alone(t) && !t.midway() {
+		t.held.Store(true)
 		select {
 		case <-t.done:
 			return a.whyEnded(t)

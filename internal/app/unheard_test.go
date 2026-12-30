@@ -99,10 +99,10 @@ var takes = []struct {
 // However a hold ends, nothing begins in the folder before this app knows all that a phone took away
 // while it was held. Here that is held up each time, and lost with the connection.
 func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
-	wait := shiftWait
-	t.Cleanup(func() { shiftWait, oneHome = wait, false })
-	shiftWait = 5 * time.Second // some of these wait that long
-	quickShifts(t)              // this and the home are set before they begin, as they go at the same time
+	wait, turn := shiftWait, shiftTurn
+	t.Cleanup(func() { shiftWait, shiftTurn, oneHome = wait, turn, false })
+	shiftWait, shiftTurn = 5*time.Second, 5*time.Second // some of these wait that long
+	quickShifts(t)                                      // this and the home are set before they begin, as they go at the same time
 	ownHome(t)
 	oneHome = true
 	for _, c := range []struct {

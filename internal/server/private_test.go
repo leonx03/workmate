@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -215,6 +216,111 @@ func TestLookingBackKeepsOlderQuestionsPrivate(t *testing.T) {
 	w := httptest.NewRecorder()
 	p.srv.remembers(w, r, caller{})
 	with(t, "for a person", w.Body.String(), "SECRET too", "PLUM.txt")
+}
+
+// keptSteps are steps as the text of a message can have them, and toldSteps as an outside model
+// hears those.
+const (
+	keptSteps = "\n- Sessions: Send a message to the session \"SECRET\", in /w\n- Private file: SECRET.txt (in its session s9)\n- Private file: a file from a session on a local model, private-f1\n- Bash: make a"
+	toldSteps = "\n- Sessions: a message to another session, and which one is not told\n- Private file: a file from a session on a local model (in its session s9)\n- Private file: a file from a session on a local model, private-f1\n- Bash: make a"
+	itsWords  = "- Private file: the size is checked now"
+)
+
+func reportWith(steps string) string {
+	return store.FromWorkmate + " A session that you gave work has ended its turn:\n\nLeft out, because nobody answered in 10 minutes:" + steps + "\n\n" + store.ItSaid + ":\n\n" + itsWords
+}
+
+func goesOnWith(steps string) string {
+	return store.FromWorkmate + " Go on where you were.\n\nThe user refused this:" + steps
+}
+
+// keepsSteps gives a session a turn that goes on and a report, with steps in both.
+func (p *past) keepsSteps(kid, account string) {
+	own := account == "o"
+	p.add(wire.Event{Kind: wire.User, Cut: wire.CutUpdate, By: wire.Self, Text: goesOnWith(keptSteps), Account: account, Model: "big", Own: own}, wire.Event{Kind: wire.Done},
+		wire.Event{Kind: wire.User, From: kid, About: 2, By: "Workmate", Text: reportWith(keptSteps), Account: account, Model: "big", Own: own})
+	p.got()
+	p.add(wire.Event{Kind: wire.Agent, ID: "t" + account, Account: account}, wire.Event{Kind: wire.Done})
+}
+
+func home(text string) wire.Event {
+	ev := at("o", "big", text)
+	ev.Own = true
+	return ev
+}
+
+// An outside model hears the steps in a message as it hears a question, whatever words they were
+// kept in. A local model hears them whole, and so does everybody what a session or a person said.
+func TestLookingBackKeepsStepsInAMessagePrivate(t *testing.T) {
+	p := newMover(t)
+	kid := p.session(wire.Session{Title: "the shop", Account: "c", Parent: p.id}, "x")
+	p.turn(p.send(at("c", "big", "- Private file: my own words")), "t0")
+	p.add(wire.Event{Kind: wire.Done})
+	p.keepsSteps(kid, "c")
+	quoted := strings.ReplaceAll(toldSteps, "\n", "\n> ")
+	got := p.back(wire.SupervisorAsk{From: 1})
+	lacks(t, "looking back", got, "SECRET")
+	with(t, "looking back", got, "refused this:"+quoted, "10 minutes:"+quoted, "> "+itsWords, "- Private file: my own words")
+	if got := p.back(wire.SupervisorAsk{Find: "secret"}); !strings.HasPrefix(got, "Nothing") {
+		t.Errorf("it can be searched for:\n%s", got)
+	}
+	c := p.send(at("d", "big", "go on"))
+	lacks(t, "a new conversation", c.History, "SECRET")
+	with(t, "a new conversation", c.History, quoted, itsWords)
+	with(t, "a local model", p.send(home("now at home")).History, `session "SECRET"`, "SECRET.txt")
+}
+
+// So it is for a lead and an ordinary session that begin a new conversation.
+func TestANewConversationKeepsStepsInAMessagePrivate(t *testing.T) {
+	for _, role := range []string{wire.Lead, ""} {
+		p := newMover(t)
+		p.id = p.session(wire.Session{Title: "goal", Role: role, Account: "c", Model: "big"}, "- Private file: my own words")
+		p.got()
+		p.add(wire.Event{Kind: wire.Agent, ID: "t0", Account: "c"}, said("Fine."), wire.Event{Kind: wire.Done})
+		p.keepsSteps("kid", "c")
+		c := p.send(at("d", "big", "go on"))
+		lacks(t, "outside "+role, c.History, "SECRET")
+		with(t, "outside "+role, c.History, "refused this:"+toldSteps, "10 minutes:"+toldSteps, itsWords, "User: - Private file: my own words")
+		with(t, "a local model "+role, p.send(home("now at home")).History, "refused this:"+keptSteps, "10 minutes:"+keptSteps)
+	}
+}
+
+// And for a message on its way to the computer, also with one before it that comes along once
+// more. What is kept stays as it is.
+func TestAMessageOnItsWayKeepsStepsPrivate(t *testing.T) {
+	const mine = "\n- Private file: my own words"
+	again := goesOnWith(keptSteps) + store.AskedText + "look at this:" + mine + store.AskedText + reportWith(keptSteps)
+	for what, x := range map[string]struct {
+		ev   wire.Event
+		want string
+	}{
+		"a report":            {wire.Event{From: "kid", About: 2, By: "Workmate", Text: reportWith(keptSteps)}, reportWith(toldSteps)},
+		"a turn that goes on": {wire.Event{Cut: wire.CutUpdate, By: wire.Self, Text: goesOnWith(keptSteps)}, goesOnWith(toldSteps)},
+		"one that comes along": {wire.Event{Cut: wire.CutOff, By: wire.Self, Text: again},
+			goesOnWith(toldSteps) + store.AskedText + "look at this:" + mine + store.AskedText + reportWith(toldSteps)},
+		"a message of a person":      {wire.Event{By: "phone", Text: "look:" + mine}, "look:" + mine},
+		"a message of a coordinator": {wire.Event{From: "boss", By: "boss", Text: "look:" + mine}, "look:" + mine},
+	} {
+		for _, own := range []bool{false, true} {
+			p := newMover(t)
+			ev, want := x.ev, x.want
+			if ev.Kind, ev.Account, ev.Model = wire.User, "c", "big"; own {
+				ev.Account, ev.Own, want = "o", true, ev.Text
+			}
+			if got := p.send(ev).Text; got != want {
+				t.Errorf("%s, local model %t:\n%s\nand not\n%s", what, own, got, want)
+			}
+			kept := ""
+			p.srv.store.Walk(p.id, func(y wire.Event) {
+				if y.Kind == wire.User {
+					kept = y.Text
+				}
+			})
+			if kept != ev.Text {
+				t.Errorf("%s, local model %t: what is kept changed:\n%s", what, own, kept)
+			}
+		}
+	}
 }
 
 // A session on a local model was called private once. A yes in the words of now takes back a

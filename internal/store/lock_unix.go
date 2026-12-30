@@ -20,3 +20,6 @@ func systemLock(f *os.File) error {
 		}
 	}
 }
+
+// unlockFile lets go at once, also if another program still has the handle.
+func unlockFile(f *os.File) { unix.Flock(int(f.Fd()), unix.LOCK_UN) }

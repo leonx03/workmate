@@ -14,3 +14,8 @@ func systemLock(f *os.File) error {
 	}
 	return err
 }
+
+// unlockFile lets go at once, also if another program still has the handle.
+func unlockFile(f *os.File) {
+	windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &windows.Overlapped{})
+}

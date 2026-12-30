@@ -340,7 +340,7 @@ func (a *App) hidden(list []wire.Folder, folder, account, model string) []string
 // hides is hidden for one linked folder. What an own model reads is only what a
 // person linked there, and not what leads there from another place.
 func hides(list []wire.Folder, folder string, own bool, f *wire.Folder, account, model string) bool {
-	return rights.Level(f, account, model) != wire.Yes && !(own && within(folder, f.Path) && rights.JustAsks(list, f, account))
+	return rights.Level(f, account, model) != wire.Yes && !(own && within(folder, f.Path) && rights.JustAsks(list, f, account, model))
 }
 
 // own reports whether an account is an own model.

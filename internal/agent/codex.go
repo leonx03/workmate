@@ -138,7 +138,7 @@ func (c *codex) begin(t turn) error {
 }
 
 func (c *codex) interrupt() error {
-	if c.turn == "" {
+	if c.r.callsOff() || c.turn == "" {
 		return nil
 	}
 	return c.call("turn/interrupt", map[string]any{"threadId": c.thread, "turnId": c.turn})
