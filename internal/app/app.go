@@ -139,6 +139,7 @@ type App struct {
 	desks   desks
 	aims    aims
 	clicks  clicks
+	halts   halts
 	runs    runs
 	update  updating
 	lands   landings
@@ -301,6 +302,7 @@ func Open(opt Options) (*App, error) {
 		a.keys.open(filepath.Join(opt.Dir, keyChangesFile), a.vaults.keepers.running())
 	}
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
+	a.halts.path = filepath.Join(opt.Dir, "halts.jsonl")
 	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))

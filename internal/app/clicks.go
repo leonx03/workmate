@@ -56,15 +56,20 @@ type point struct {
 	Outcome string  `json:"outcome"`
 }
 
-// clicks keeps those in a file on this computer. The server never gets them.
-type clicks struct {
+func (p point) when() int64 { return p.At }
+
+// clicks keeps those.
+type clicks struct{ filed[point] }
+
+// filed is a file with lines on this computer. The server never gets them.
+type filed[T interface{ when() int64 }] struct {
 	mu   sync.Mutex
 	path string
 	n    int // lines in the file
 }
 
 // add keeps one. That it does not work never stops a step.
-func (c *clicks) add(p point) {
+func (c *filed[T]) add(p T) {
 	b, err := json.Marshal(p)
 	if err != nil {
 		return
@@ -72,7 +77,7 @@ func (c *clicks) add(p point) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.n >= clicksMost {
-		c.trim(time.UnixMilli(p.At), clicksMost-clicksMost/10)
+		c.trim(time.UnixMilli(p.when()), clicksMost-clicksMost/10)
 	}
 	f, err := os.OpenFile(c.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -85,14 +90,14 @@ func (c *clicks) add(p point) {
 }
 
 // read gives all that can be read. The caller holds the lock.
-func (c *clicks) read() (all []point) {
+func (c *filed[T]) read() (all []T) {
 	b, err := os.ReadFile(c.path)
 	if err != nil {
 		return nil
 	}
 	for lines := bufio.NewScanner(bytes.NewReader(b)); lines.Scan(); {
-		var p point
-		if json.Unmarshal(lines.Bytes(), &p) == nil && p.At > 0 {
+		var p T
+		if json.Unmarshal(lines.Bytes(), &p) == nil && p.when() > 0 {
 			all = append(all, p)
 		}
 	}
@@ -101,14 +106,14 @@ func (c *clicks) read() (all []point) {
 
 // trim takes away what is too old, and the oldest above most. The caller holds
 // the lock.
-func (c *clicks) trim(now time.Time, most int) {
+func (c *filed[T]) trim(now time.Time, most int) {
 	if _, err := os.Stat(c.path); err != nil {
 		c.n = 0
 		return
 	}
 	all := c.read()
 	old := now.Add(-clicksFor).UnixMilli()
-	left := slices.DeleteFunc(all, func(p point) bool { return p.At < old })
+	left := slices.DeleteFunc(all, func(p T) bool { return p.when() < old })
 	left = left[max(len(left)-most, 0):]
 	var b bytes.Buffer
 	for _, p := range left {
@@ -120,13 +125,13 @@ func (c *clicks) trim(now time.Time, most int) {
 	}
 }
 
-func (c *clicks) sweep(now time.Time) {
+func (c *filed[T]) sweep(now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.trim(now, clicksMost)
 }
 
-func (c *clicks) clear() error {
+func (c *filed[T]) clear() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := os.Remove(c.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -181,6 +186,7 @@ func (c *clicks) sums(now time.Time) []clickSum {
 func (a *App) watchClicks(ctx context.Context) {
 	for ctx.Err() == nil {
 		a.clicks.sweep(time.Now())
+		a.halts.sweep(time.Now())
 		pause(ctx, 24*time.Hour)
 	}
 }

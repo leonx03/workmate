@@ -2473,18 +2473,19 @@ function deskCard() {
     const button = (what, text, main) => el('button', {class: main ? 'b main' : 'b', onclick: tellDesk(id, what)}, text), from = may ? '' : ' on your phone', only = alone();
     title.textContent = deskSays(id);
     box.classList.toggle('waits', d.state !== 'live');
-    const now = JSON.stringify([d.state, d.by, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
+    const now = JSON.stringify([d.state, d.card, d.by, here, may, d.by && rowOf(d.by)?.title, d.state === 'ended' && d.now]);
     if (now !== said) {
       said = now;
       const [text, ...keys] = {
         live: [here ? 'You see it happen on this screen. Escape, pressed twice, stops it too.' : may ? '' : 'The live picture only shows on a device that may approve, such as your phone.'],
         paused: [only ? 'It does nothing more here. Stop it, and say in a message that it may ask again.' : `It does nothing until ${may ? 'you let it go on' : 'you press Go on at your phone'}. Then it looks again first.`, may && button('resume', 'Go on', true)],
+        card: [only ? 'Press Resume in the panel of DeskDive on this screen, or stop it. If the card comes again, click it there within 10 seconds.' : `Go to ${deskAt(id)} first, and then ${may ? 'press Go on' : 'press Go on at your phone'}. If the card comes again, click it there within 10 seconds.`, may && button('resume', 'Go on', true), may && button('skip', 'Skip this step')],
         stuck: ['The last steps changed nothing on the screen.' + (may ? '' : only ? ' Stop it, and say in a message what it can do instead.' : ' You can let it try again on your phone.'), may && button('resume', 'Let it try again', true)],
         review: ['It asks that for keys such as Enter and Delete, and for text that looks like a command. ' + (only ? 'Give it that click on this screen, or stop it.' : 'This cannot be done from a phone, but you can skip the step' + from + '.'), may && button('skip', 'Skip this step')],
         taken: [`“${rowOf(d.by)?.title || 'A session'}” has it. This one waits until it is free, and then asks you.${may || only ? '' : ' You can take over on your phone.'}`, button('stop', 'Go on without it'), may && button('take', 'Take over')],
         over: ['The model does nothing on the screen any more. It asks again if it still needs it.'],
         ended: [(d.now ? d.now + ' ' : '') + 'The conversation goes on without it. Say so in a message if it may ask again.'],
-      }[d.state] || [''];
+      }[d.card ? 'card' : d.state] || [''];
       more.replaceChildren(text.trim() ? el('p', {class: 'dim'}, text) : '');
       ops.className = 'ops' + (keys.some(Boolean) ? '' : ' big');
       ops.replaceChildren(...keys.filter(Boolean), using && !here && may ? el('button', {class: 'b big', onclick: () => fullDesk(true)}, 'Full screen') : '');
@@ -5516,10 +5517,12 @@ function sandboxStep(a) {
 }
 // aimPart shows how well own models point at the desktop, and what came of the
 // clicks there. All of it is only on this computer, so only its window has it.
-let clicked = null, clearSure = false; // the sums, once they are unfolded
-const askClicks = async () => { try { clicked = await call('GET', '/app/desk/clicks') } catch { clicked = 'bad' } redraw() };
+const deskSums = {clicks: null, halts: null}; let clearSure = ''; // the sums, once they are unfolded, and which of them a person is about to clear
+const askSums = async key => { try { deskSums[key] = await call('GET', '/app/desk/' + key) } catch { deskSums[key] = 'bad' } redraw() };
+// haltSays are the reasons why a task waited or stopped, as the app keeps them.
+const haltSays = {question: 'Asked you for a yes', taken: 'Another session had the desktop', card: 'Waited for a click at the computer', expired: 'Nobody clicked at the computer in time', 'called-off': 'DeskDive called off a step that waited', person: 'Somebody used the mouse or keyboard', unchanged: 'Its steps changed nothing', window: 'Another window came to the front', behind: 'The program did not come to the front', 'no-answer': 'DeskDive gave no answer', server: 'The connection broke', time: 'The approved time was over', stopped: 'Somebody stopped it', 'not-allowed': 'It was not allowed any more'};
 function aimPart() {
-  const aims = app.desk?.aims, key = 'clicks', n = x => x.toLocaleString('en-US');
+  const aims = app.desk?.aims, n = x => x.toLocaleString('en-US');
   if (!app.desk?.on || !aims) return '';
   const line = x => {
     const says = x.busy ? el('div', {class: 'spin sm'}, 'Points at 24 drawn buttons. This can take some minutes.')
@@ -5532,13 +5535,22 @@ function aimPart() {
   };
   const sum = x => el('li', {}, el('div', {}, el('b', {}, x.program), el('div', {class: 'dim sm'}, x.model)),
     el('div', {class: 'sm num'}, el('div', {class: x.clicks > 9 && x.same * 10 > x.clicks ? 'bad' : ''}, `${n(x.clicks)} ${x.clicks === 1 ? 'click' : 'clicks'}, ${x.clicks ? Math.round(100 * x.same / x.clicks) : 0}% changed nothing`), el('div', {class: 'dim'}, `looked closer ${n(x.closer)} ${x.closer === 1 ? 'time' : 'times'}`)));
-  const d = el('details', {ontoggle: () => { if (d.open === unfolded.has(key)) return; if (d.open) { unfolded.add(key); clicked = null; askClicks() } else { unfolded.delete(key); clearSure = false } }}, el('summary', {}, el('b', {}, 'Clicks in the last 30 days')),
-    !clicked ? el('p', {class: 'dim sm'}, 'Loading…') : clicked === 'bad' ? el('p', {class: 'bad sm'}, 'This could not be read.') : !clicked.length ? el('p', {class: 'dim sm'}, 'No clicks in the last 30 days.') : el('ul', {class: 'aims'}, ...clicked.map(sum)),
-    el('p', {class: 'dim sm'}, 'Only numbers, and the names of the model and the program. No pictures and no typed text. They stay on this computer and go after 30 days.'),
-    !clicked?.length || clicked === 'bad' ? '' : clearSure ? el('div', {class: 'sure'}, el('b', {}, 'Clear all of it?'), el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: e => attempt(async () => { await call('DELETE', '/app/desk/clicks'); clearSure = false; await askClicks() }, e.currentTarget)}, 'Clear'), el('button', {class: 'b', onclick: () => { clearSure = false; redraw() }}, 'Cancel')))
-      : el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { clearSure = true; redraw() }}, 'Clear')));
-  d.open = unfolded.has(key);
-  return el('div', {class: 'step'}, aims.length ? el('b', {}, 'How well your local models point') : '', aims.length ? el('ul', {class: 'aims'}, ...aims.map(line)) : '', d);
+  const took = ms => ms < 1000 ? '' : ms < MIN ? `waited ${many(Math.round(ms / 1000), 'second')}` : `waited ${many(Math.round(ms / MIN), 'minute')}`;
+  const halt = x => el('li', {}, el('div', {}, el('b', {}, haltSays[x.why] || 'Another reason')),
+    el('div', {class: 'sm num'}, el('div', {}, `${n(x.times)} ${x.times === 1 ? 'time' : 'times'}`), el('div', {class: 'dim'}, [took(x.took), x.ends ? `ended ${many(x.ends, 'task')}` : ''].filter(Boolean).join(', '))));
+  const part = (key, name, none, what, line) => {
+    const list = deskSums[key];
+    const d = el('details', {ontoggle: () => { if (d.open === unfolded.has(key)) return; if (d.open) { unfolded.add(key); deskSums[key] = null; askSums(key) } else { unfolded.delete(key); if (clearSure === key) clearSure = '' } }}, el('summary', {}, el('b', {}, name)),
+      !list ? el('p', {class: 'dim sm'}, 'Loading…') : list === 'bad' ? el('p', {class: 'bad sm'}, 'This could not be read.') : !list.length ? el('p', {class: 'dim sm'}, none) : el('ul', {class: 'aims'}, ...list.map(line)),
+      el('p', {class: 'dim sm'}, what + ' They stay on this computer and go after 30 days.'),
+      !list?.length || list === 'bad' ? '' : clearSure === key ? el('div', {class: 'sure'}, el('b', {}, 'Clear all of it?'), el('div', {class: 'ops'}, el('button', {class: 'b main', onclick: e => attempt(async () => { await call('DELETE', '/app/desk/' + key); clearSure = ''; await askSums(key) }, e.currentTarget)}, 'Clear'), el('button', {class: 'b', onclick: () => { clearSure = ''; redraw() }}, 'Cancel')))
+        : el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { clearSure = key; redraw() }}, 'Clear')));
+    d.open = unfolded.has(key);
+    return d;
+  };
+  return el('div', {class: 'step'}, aims.length ? el('b', {}, 'How well your local models point') : '', aims.length ? el('ul', {class: 'aims'}, ...aims.map(line)) : '',
+    part('clicks', 'Clicks in the last 30 days', 'No clicks in the last 30 days.', 'Only numbers, and the names of the model and the program. No pictures and no typed text.', sum),
+    part('halts', 'Why tasks waited or stopped in the last 30 days', 'No task waited or stopped in the last 30 days.', 'Only the reason, when it was and how long it took. No names, no pictures and no text.', halt));
 }
 // deskSwitch is the switch of this computer. It is on after a second press.
 let deskSure = false;

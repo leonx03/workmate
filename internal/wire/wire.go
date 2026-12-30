@@ -1258,6 +1258,7 @@ type Desktop struct {
 	State   string `json:"state"`          // one of the states below; empty means that it is over
 	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
 	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
+	Card    bool   `json:"card,omitempty"` // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
 	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
 	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
 	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
