@@ -90,6 +90,7 @@ var allowed = []struct{ file, text, why string }{
 	{"internal/server/server.go", "POST /api/app/private/look", "a request about those"},
 	{"internal/server/server.go", "POST /api/app/private/out", "a request about those"},
 	{"internal/server/server.go", "POST /api/app/private/word", "a request about those"},
+	{"internal/server/server.go", "POST /api/app/private/site", "a request about those"},
 	{"internal/server/server.go", "POST /api/app/private/key", "a request about those"},
 	{"internal/server/server.go", "GET /api/privates", "a request about those"},
 	{"internal/server/server.go", "POST /api/privates", "a request about those"},

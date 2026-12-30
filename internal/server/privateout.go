@@ -137,6 +137,14 @@ func refuseWord(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusGatewayTimeout)
 	case is(errOutWork), is(errPrivateOther), is(errPrivateFiles), is(errPrivateWindow), is(errPrivateSoon), is(errPrivateApp), is(errPrivateNo), is(errPrivateOpen), is(errPrivateClosed):
 		http.Error(w, err.Error(), http.StatusConflict)
+	case is(errSiteName):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case is(errSiteWho):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case is(errSiteLost):
+		http.Error(w, err.Error(), http.StatusGatewayTimeout)
+	case is(errSiteBusy), is(errSiteKept), errors.As(err, new(errSiteApp)):
+		http.Error(w, err.Error(), http.StatusConflict)
 	default:
 		refusePrivate(w, err)
 	}

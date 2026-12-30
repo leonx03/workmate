@@ -67,6 +67,7 @@ type Server struct {
 	privates privateShelf
 	asks     privateAsks
 	outs     sync.Map // of what a person takes out of a private thread: an asksOut by its ID
+	sites    privateSites
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
@@ -377,6 +378,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
 	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
 	s.mux.HandleFunc("POST /api/app/private/out", s.computer(s.privateTook))
+	s.mux.HandleFunc("POST /api/app/private/site", s.computer(s.privateSited))
 	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))
 	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
 	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
@@ -569,7 +571,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "sites": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
