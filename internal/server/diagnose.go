@@ -57,6 +57,11 @@ func (d *diagnosis) add(ev wire.Event) {
 			delete(d.ids, d.open[i])
 			d.open = slices.Delete(d.open, i, i+1)
 		}
+	case wire.TakeBack: // no agent got it
+		if i := slices.IndexFunc(d.open, func(x *wire.Diagnosis) bool { return d.ids[x] == ev.ID }); i >= 0 && ev.OK {
+			delete(d.ids, d.open[i])
+			d.open = slices.Delete(d.open, i, i+1)
+		}
 	case wire.Tool:
 		d.names[ev.ID] = ev.Tool
 	case wire.Result:
