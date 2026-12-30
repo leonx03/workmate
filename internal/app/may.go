@@ -89,6 +89,9 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got a
 			// What follows can need that the agent rests, and it can have begun a turn by itself.
 			return got, answered && a.rests(ctx, session)
 		case <-ctx.Done():
+			if context.Cause(ctx) == errDropped { // nobody asks this any more
+				a.record(session, wire.Event{Kind: wire.Answer, ID: ev.ID, By: "cancelled", At: time.Now().UnixMilli()})
+			}
 			return got, false
 		case <-look.C:
 		}
@@ -487,7 +490,7 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	got := a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who), Detail: a.startDetail(w, name)})
 	if !got.OK {
 		if ctx.Err() != nil {
-			return errors.New("Workmate stopped before there was an answer")
+			return ctx.Err()
 		} else if got.Nobody {
 			return errors.New("Nobody answered within 10 minutes whether " + name + " may work in this folder, so this did not begin. The user did not refuse it, and did not approve it")
 		}

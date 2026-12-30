@@ -462,17 +462,20 @@ func TestAnOrderWhateverStops(t *testing.T) {
 	}
 }
 
+// otherAsks lets the model "other" ask first in the folder.
+func otherAsks(c *chain, work string) {
+	c.a.mu.Lock()
+	c.a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "", Real: "first-1"}, {ID: "other", Real: "other-1"}}}
+	c.a.mu.Unlock()
+	let(c.t, c.a, wire.Change{Folder: work, Account: "c", Model: "other-1", What: wire.Who, To: wire.Asks})
+}
+
 // A message for a model that asks first in the folder waits for the end of the turn before it
 // asks. What a person presses for the message before it does not wait along.
 func TestAPressWhileALaterMessageWaitsToAsk(t *testing.T) {
 	for _, does := range []string{"now", "back"} {
 		t.Run(does, func(t *testing.T) {
-			c := newChainOf(t, wire.Claude, func(c *chain, work string) {
-				c.a.mu.Lock()
-				c.a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "", Real: "first-1"}, {ID: "other", Real: "other-1"}}}
-				c.a.mu.Unlock()
-				let(t, c.a, wire.Change{Folder: work, Account: "c", Model: "other-1", What: wire.Who, To: wire.Asks})
-			})
+			c := newChainOf(t, wire.Claude, otherAsks)
 			c.says("b", "b (ends)")
 			c.given("b")
 			c.saysTo("other", "c", "c (ends)")
@@ -512,6 +515,83 @@ func TestAPressWhileALaterMessageWaitsToAsk(t *testing.T) {
 			if got := c.lines("")[1:]; !slices.EqualFunc(got, want, strings.HasSuffix) {
 				t.Errorf("the models read %q, not %q", got, want)
 			}
+		})
+	}
+}
+
+// Such a message can be taken back itself, and stopped: before it asks, and also just after. Then its
+// question goes with it, no model gets it, and the model is not let in.
+func TestAMessageThatWaitsToAskGoesAway(t *testing.T) {
+	for _, does := range []string{"back", "back, and it asks", "stop", "stop, and it asks"} {
+		t.Run(does, func(t *testing.T) {
+			c := newChainOf(t, wire.Claude, otherAsks)
+			c.saysTo("other", "c", "c (ends)")
+			eventually(t, "it is on its way", func() bool { return len(c.a.preparing()) == 1 })
+			eventually(t, "it can be taken back", func() bool {
+				return slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.ID == long("c") && x.Back })
+			})
+			time.Sleep(100 * time.Millisecond) // so that it surely waits for the turn
+			open := func() int {
+				c.a.mu.Lock()
+				defer c.a.mu.Unlock()
+				return len(c.a.asks)
+			}
+			what, asks := strings.CutSuffix(does, ", and it asks")
+			if what == "back" {
+				if asks { // the press comes to the app once the turn is over
+					c.breaks()
+				}
+				if code := c.asks("phone", "back", "c"); code != 202 {
+					t.Fatal(code)
+				}
+			}
+			if asks {
+				c.does(".goes")
+				eventually(t, "it asks", func() bool { return open() == 1 })
+				c.heals()
+			}
+			if what == "stop" {
+				eventually(t, "the Stop is taken", func() bool { return c.press("phone", "/api/sessions/"+c.id+"/stop", map[string]any{}, nil) == 204 })
+			} else {
+				c.sees(wire.TakeBack, "c")
+				eventually(t, "it is answered", func() bool {
+					ev, _ := c.finds(wire.TakeBack, "c")
+					return ev.OK || ev.Why != ""
+				})
+				if ev, _ := c.finds(wire.TakeBack, "c"); !ev.OK {
+					t.Errorf("it was not taken back: %s", ev.Why)
+				}
+			}
+			if !asks && what == "back" {
+				if c.row().State != wire.Running || !c.a.opt.Agent.Working(c.id) {
+					t.Error("the turn did not go on")
+				}
+				c.does(".goes")
+			}
+			eventually(t, "it is at rest", func() bool { s := c.row().State; return s == wire.Idle || s == wire.Failed })
+			c.a.works.pending.Wait()
+
+			row := c.row()
+			msg, _ := c.finds(wire.User, "c")
+			again := slices.ContainsFunc(row.Undone, func(x wire.Undone) bool { return x.Seq == msg.Seq })
+			if again != (what == "stop") || open() > 0 || row.Asks > 0 || len(row.Unread) > 0 {
+				t.Errorf("again %v, %d open, the row has %d and %+v", again, open(), row.Asks, row.Unread)
+			}
+			for _, ev := range c.log() {
+				if ev.OK && ev.Kind == wire.Answer || ev.Kind == wire.Ask && !asks || strings.Contains(ev.Text, "before there was an answer") {
+					t.Errorf("%+v", ev)
+				}
+			}
+			if w := c.a.works.get(c.id); len(w.Uses) > 0 {
+				t.Errorf("it let in %q", w.Uses)
+			}
+			c.never(does, "c (ends)")
+
+			c.saysTo("other", "d", "d (ends)") // and the next one asks as if nothing was said
+			eventually(t, "the next one asks", func() bool { return c.row().State == wire.Asking })
+			c.never(does, "(ends)")
+			c.press("phone", "/api/sessions/"+c.id+"/stop", map[string]any{}, nil)
+			eventually(t, "that is stopped too", func() bool { s := c.row().State; return s == wire.Idle || s == wire.Failed })
 		})
 	}
 }

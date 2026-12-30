@@ -320,6 +320,10 @@ func (a *App) working() []string {
 	return slices.Compact(all)
 }
 
+// errDropped is why the preparation of a message ends when a person takes it back or stops it, and
+// not because the app stops.
+var errDropped = errors.New("a person took this back or stopped it")
+
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
@@ -350,7 +354,8 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 // prepareSince is that for a message that came when so many folders had got another name. With
 // later nobody looked yet whether it may start in its folder.
 func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, woke func(error), since int, later bool) {
-	ctx, cancel := context.WithCancel(life)
+	ctx, ends := context.WithCancelCause(life)
+	cancel := func() { ends(errDropped) }
 	mine := &halting{session: c.Session, message: job.Message, folder: c.Folder, apart: c.Apart, cancel: cancel, over: make(chan struct{})}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
@@ -481,7 +486,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if woke != nil { // a person is not asked for this
 			letIn = func(_ context.Context, _ string, w work) error { return may(a.rules(w), w) }
 		}
-		if err := letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
+		if err := letIn(ctx, c.Session, then()); err != nil && ctx.Err() != nil {
 			halted()
 			return
 		} else if err != nil {
