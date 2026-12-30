@@ -1125,7 +1125,7 @@ func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.S
 		return wire.SupervisorAnswer{Text: "It was not at work."}, nil
 	}
 	if busy(x) || x.Limit != nil {
-		if s.halt(l, x.ID, me.Role) != nil {
+		if s.haltTurn(l, x.ID, me.Role) != nil {
 			return wire.SupervisorAnswer{}, errStorage
 		}
 	} else { // it waits, and has to stay so
@@ -1137,7 +1137,7 @@ func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.S
 	}
 	s.unland(x)
 	for _, y := range list {
-		if s.halt(l, y.ID, me.Role) != nil {
+		if s.haltTurn(l, y.ID, me.Role) != nil {
 			return wire.SupervisorAnswer{}, errStorage
 		}
 	}

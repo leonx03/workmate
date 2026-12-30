@@ -1983,6 +1983,7 @@ func TestHowAQuestionEnded(t *testing.T) {
 	for i := range filler {
 		filler[i] = wire.Event{Kind: wire.Text, Text: "x"}
 	}
+	gone := wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled", Src: "app", N: 9} // from the app
 	for what, x := range map[string]struct {
 		evs     []wire.Event
 		how, by string
@@ -1990,6 +1991,10 @@ func TestHowAQuestionEnded(t *testing.T) {
 		"approved":           {[]wire.Event{yes, no}, wire.AskApproved, "phone"},
 		"refused":            {[]wire.Event{no, yes}, wire.AskRefused, "tablet"},
 		"nobody":             {[]wire.Event{Nobody("q"), no}, wire.AskLeft, ""},
+		"a yes too late":     {[]wire.Event{yes, gone, {Kind: wire.Done}}, wire.AskGone, ""},
+		"a no too late":      {[]wire.Event{no, gone}, wire.AskGone, ""},
+		"a yes that it got":  {[]wire.Event{yes, {Kind: wire.Answer, ID: "q", OK: true, Src: "app", N: 1}, gone}, wire.AskApproved, "phone"},
+		"of the next turn":   {[]wire.Event{yes, {Kind: wire.Done}, {Kind: wire.Ask, ID: "q"}, gone}, wire.AskApproved, "phone"},
 		"nobody, then a yes": {[]wire.Event{Nobody("q"), yes}, wire.AskApproved, "phone"},
 		"taken back":         {[]wire.Event{{Kind: wire.Answer, ID: "q", By: "cancelled"}}, wire.AskGone, ""},
 		"another one":        {[]wire.Event{{Kind: wire.Answer, ID: "p", OK: true}, {Kind: wire.Done}, yes}, wire.AskGone, ""},

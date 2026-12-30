@@ -425,7 +425,7 @@ func TestLookingBackLeavesOutWhatCameMeanwhile(t *testing.T) {
 }
 
 // A message that the user stopped is no order any more, and one that the agent finished
-// stays what it was.
+// stays what it was. Of one that was stopped before its turn nobody gets the words.
 func TestLookingBackAtWhatWasStopped(t *testing.T) {
 	const before = "the user (the user stopped this before you began with it, so it is no order any more): "
 	for what, x := range map[string]struct {
@@ -448,7 +448,17 @@ func TestLookingBackAtWhatWasStopped(t *testing.T) {
 		msg.ID = "m"
 		p.add(append([]wire.Event{msg}, x.after...)...)
 		for _, when := range []string{"now", "after the server started again"} {
-			if got := p.back(wire.SupervisorAsk{Find: "merge"}); !strings.Contains(got, ", "+x.says+"merge number 12") {
+			find, words := "merge", "merge number 12"
+			if what == "while it waits" || what == "no computer ever got it" {
+				find, words = "never got this", neverTold
+				if got := p.back(wire.SupervisorAsk{From: 1}); strings.Contains(got, "merge number 12") {
+					t.Errorf("%s, %s:\n%s", what, when, got)
+				}
+				if why := p.decide("merging", "merge number 12"); why != "no: "+errNotWords.Error() {
+					t.Errorf("%s, %s: it is kept as a decision: %s", what, when, why)
+				}
+			}
+			if got := p.back(wire.SupervisorAsk{Find: find}); !strings.Contains(got, ", "+x.says+words) {
 				t.Errorf("%s, %s:\n%s", what, when, got)
 			}
 			p.open()

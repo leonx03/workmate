@@ -23,6 +23,7 @@ type Choice struct {
 	wire.Choice
 	With bool    `json:"-"` // of the answer: see wire.AnswerTo
 	In   []int64 `json:"-"` // each message with that answer: more than one if it was sent again
+	Anew []int64 `json:"-"` // the steps with which it opened again, because a person took their answer back
 }
 
 // Choices gives all of them, the oldest first, as they are now. The words of an answer are
@@ -119,6 +120,29 @@ func (s *session) choose(ev wire.Event) {
 	default:
 		return
 	}
+	s.choicesInRow()
+}
+
+// reopens is for a message that a person took back with the step at. If that was the answer to a
+// choice, and no model got the same one with another message, the choice waits again.
+func (s *session) reopens(seq, at int64) {
+	i := slices.IndexFunc(s.choices, func(c Choice) bool { return slices.Contains(c.In, seq) })
+	if i < 0 {
+		return
+	}
+	s.choices = slices.Clone(s.choices)
+	x := &s.choices[i]
+	x.In = slices.DeleteFunc(slices.Clone(x.In), func(in int64) bool { return in == seq })
+	if j := slices.IndexFunc(x.In, func(in int64) bool { return !s.never[in] }); j >= 0 {
+		x.Answer = x.In[j]
+		return
+	}
+	x.In, x.Anew = nil, append(slices.Clone(x.Anew), at)
+	x.How, x.By, x.Answer, x.Option, x.Words, x.With = "", "", 0, 0, "", false
+	s.choicesInRow()
+}
+
+func (s *session) choicesInRow() {
 	s.sum.Choices, s.sum.Chosen = nil, 0
 	for _, c := range s.choices {
 		if c.How == "" {

@@ -636,6 +636,9 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.pushRow(id)
 	s.updateMoved(evs)
 	s.asksMoved(id, evs)
+	if slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.TakeBack && ev.OK && ev.Why == "" }) {
+		s.choicesGone() // a choice that opened again can be about a session that was deleted meanwhile
+	}
 }
 
 // visible leaves out what is only for Workmate itself. The page still learns
@@ -1266,6 +1269,18 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 func (s *Server) halt(l *link, id, by string) error {
 	was, _ := s.store.Session(id)
 	evs, err := s.haltFor(was, by)
+	return s.halted(l, was, evs, err)
+}
+
+// haltTurn is that for another session that leads this one. What a person wrote there stays.
+func (s *Server) haltTurn(l *link, id, by string) error {
+	was, _ := s.store.Session(id)
+	evs, err := s.store.HaltTurn(id, by)
+	return s.halted(l, was, evs, err)
+}
+
+func (s *Server) halted(l *link, was wire.Session, evs []wire.Event, err error) error {
+	id := was.ID
 	if err != nil {
 		return err
 	}

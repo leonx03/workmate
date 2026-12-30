@@ -574,13 +574,17 @@ func TestNothingIsDoneTwice(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 
-	// What the user stopped is no order any more.
+	// What the user stopped is no order any more, and what never got to a model keeps its words.
 	p = newMover(t)
 	p.turn(p.send(at("c", "big", "begin")), "t0", wire.Event{Kind: wire.Done})
 	c = p.send(at("c", "big", "merge all of it"))
 	p.add(wire.Event{Kind: wire.Halt, By: "phone"})
 	p.app(wire.Event{Kind: wire.Got, ID: "user:" + c.ID}, wire.Event{Kind: wire.Done})
-	with(t, "stopped", p.send(at("d", "big", "go on")).History, "the user (the user stopped this before you began with it, so it is no order any more):\nmerge all of it")
+	got := p.send(at("d", "big", "go on")).History
+	with(t, "stopped", got, "the user (the user stopped this before you began with it, so it is no order any more):\n"+neverTold)
+	if strings.Contains(got, "merge all of it") {
+		t.Errorf("a later model gets what was stopped before its turn:\n%s", got)
+	}
 }
 
 // A report can move a coordinator, while the server holds the lock on reports. It comes

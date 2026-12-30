@@ -167,11 +167,11 @@ func (s *Server) saidBy(me wire.Session, words string) (d wire.Decision, err err
 	if err != nil {
 		return d, errNotWords
 	}
-	waits := s.waits(me.ID)
+	waits, never := s.waits(me.ID), s.store.Never(me.ID)
 	twice := false
 	err = s.store.Walk(me.ID, func(ev wire.Event) {
 		text, _, is := s.saidFor(me, ev)
-		if !is || waits[ev.Seq] || s.unseen(me, ev.Answers) {
+		if !is || waits[ev.Seq] || never[ev.Seq] || s.unseen(me, ev.Answers) {
 			return
 		}
 		find := find
@@ -349,10 +349,12 @@ type remembered struct {
 	decided map[int64][]wire.Decision
 	waits   map[int64]bool // messages that still come by themselves
 	stops   map[int64]bool
-	before  int64   // the message for which this is
-	along   int64   // a message of which the text comes with that one
-	hide    []int64 // the same, and texts that only say that there was a limit
-	full    int64   // hold whole texts from this number on, for reading; or 0
+	never   map[int64]bool  // of those, the ones that no model gets the words of
+	void    map[int64]int64 // answers that came after their question was withdrawn
+	before  int64           // the message for which this is
+	along   int64           // a message of which the text comes with that one
+	hide    []int64         // the same, and texts that only say that there was a limit
+	full    int64           // hold whole texts from this number on, for reading; or 0
 	who     func(me wire.Session, ev wire.Event) (who, text string)
 	said    func(ev wire.Event) (text string, before spokenTo, is bool) // what a person wrote
 	unseen  func(*wire.AnswerTo) bool
@@ -384,7 +386,7 @@ func (s *Server) remember(me wire.Session, before, along, full int64, skip int, 
 // rememberFor has the words of choices as they are for another one than me: a person who reads
 // this is told more than the model, but not of a choice about a session that is private for it.
 func (s *Server) rememberFor(me, choices wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
-	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, hide: hide, held: -skip, who: s.backMessage,
+	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), never: s.store.Never(me.ID), void: s.store.Withdrawn(me.ID), before: before, along: along, full: full, hide: hide, held: -skip, who: s.backMessage,
 		asks: map[string]wire.Event{}, merged: s.merged(), names: map[string]int64{}, broken: map[int64]bool{}}
 	r.said = func(ev wire.Event) (string, spokenTo, bool) { return s.saidFor(choices, ev) }
 	r.unseen = func(a *wire.AnswerTo) bool { return s.unseen(choices, a) }
@@ -457,7 +459,7 @@ func (r *remembered) add(ev wire.Event) {
 		r.asks[ev.ID] = ev
 	case wire.Answer:
 		ask, open := r.asks[ev.ID]
-		if delete(r.asks, ev.ID); open {
+		if delete(r.asks, ev.ID); open && r.void[ev.Seq] == 0 {
 			r.answer(ask, ev)
 		}
 	case wire.Got:
@@ -499,6 +501,11 @@ func (r *remembered) does() {
 }
 
 func (r *remembered) message(ev wire.Event) {
+	if r.never[ev.Seq] {
+		who, _ := r.who(r.me, ev)
+		r.speak(told{seq: ev.Seq, at: ev.At, who: who, text: neverTold})
+		return
+	}
 	text, choice, is := r.said(ev)
 	if !is {
 		if ev.Kind == wire.User && ev.Cut == "" {
