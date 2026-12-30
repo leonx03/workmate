@@ -1482,6 +1482,9 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				continue
 			}
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: s.wordsFor(sum, ev), OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
+			if !ev.Own {
+				c.Text = store.ToldOutside(ev, c.Text)
+			}
 			if store.ForAgent(ev.Kind) {
 				c.Joins = l.hello.Joins && store.MayJoin(ev) && !store.IsCommand(c.Text)
 				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
@@ -1493,7 +1496,7 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 					c.History = s.recall(l, sum, ev).text
 				} else if c.Agent == "" {
 					before, skip := s.store.CutFrom(id, ev) // the text of that message comes along
-					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
+					c.History = s.store.HistoryFor(ev.Own, id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
