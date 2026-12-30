@@ -897,6 +897,26 @@ func TestAYesThatCannotBeWrittenDown(t *testing.T) {
 	}
 }
 
+// Off by a person is off for what goes on now, also if the disk does not take that.
+func TestOffThatCannotBeWrittenDown(t *testing.T) {
+	a, home := newApp(t)
+	withLocal(t, a, home)
+	mustTick(t, a, local, false)
+	way, _, err := a.privateWay("o", local)
+	ok(t, err)
+	settings := filepath.Join(a.opt.Dir, "config.json")
+	ok(t, os.Remove(settings))
+	ok(t, os.MkdirAll(filepath.Join(settings, "x"), 0o700))
+	if err := a.SetPrivate(t.Context(), "o", local, false, false, ""); err == nil {
+		t.Fatal("it was written down, so this tests nothing")
+	}
+	select {
+	case <-way.Over:
+	default:
+		t.Error("the way goes on")
+	}
+}
+
 // Its gate has the mark, its own path and only its model, and gives the agent no address or key.
 func TestTheGateOfAPrivateThread(t *testing.T) {
 	p := newPrivateTest(t)

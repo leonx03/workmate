@@ -354,7 +354,12 @@ func (a *App) whereIs(ctx context.Context, address string) (name, network, devic
 func (a *App) SetPrivate(ctx context.Context, account, model string, on, mine bool, seen string) error {
 	defer func() { go a.tellAccounts(context.Background()) }()
 	if !on {
-		return a.keep(func(c *Config) { c.Privates = c.Privates.without(account, model) })
+		p, was := a.Config().Privates.of(account, model)
+		err := a.keep(func(c *Config) { c.Privates = c.Privates.without(account, model) })
+		if was {
+			a.yeses.end(p) // also if that could not be written down
+		}
+		return err
 	}
 	x, err := a.accountOf(account)
 	if err != nil {
