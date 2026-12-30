@@ -8,7 +8,9 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -1367,7 +1369,12 @@ func (x *asked) chance(stream uint64, moves int, seen map[string]int) string {
 // Whatever of these acts goes better after a move, by what the app decides, has a row that says more of it. And
 // what changes between the look and the press, so that something goes better than it was shown, is
 // noticed.
+//
+// Most of the time goes to looks at the disk, and on Windows those are slow. So there it goes over about a
+// third: fewer rights, with each stop and each place still in it. The rest runs elsewhere, or with
+// WORKMATE_TEST_ALL set.
 func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
+	aThird := runtime.GOOS == "windows" && os.Getenv("WORKMATE_TEST_ALL") == ""
 	defer debug.SetGCPercent(debug.SetGCPercent(400)) // many short lists
 	first, home := newApp(t)
 	for _, p := range []string{"y", "else", ".ssh"} {
@@ -1414,6 +1421,25 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	in := func(list []spot, places ...string) []spot {
 		return slices.DeleteFunc(slices.Clone(list), func(s spot) bool { return !slices.Contains(places, s.place) })
 	}
+	parts := uint64(8) // of the moves by chance
+	if aThird {
+		keep := func(list []spot, is func(s spot) bool) []spot {
+			return slices.DeleteFunc(list, func(s spot) bool { return !is(s) })
+		}
+		rows = keep(rows, func(s spot) bool {
+			d, b, two := wire.Direct, wire.Sandbox, "both" // of each right one that asks and one that never may
+			return s.level < 2 || slices.Contains(map[int][]string{2: {two}, 3: {two}, 4: {d, b}, 5: {b}, 6: {two}, 7: {d}, 8: {d}, 9: {d, b}, 10: {two}, 13: {d}}[s.level], s.place)
+		})
+		less = keep(less, func(s spot) bool { return s.level < 2 || s.level == 7 && s.place == wire.Sandbox })
+		few = keep(few, func(s spot) bool {
+			return s.level < 2 && s.place != wire.Sandbox || s.level == 7 && s.place == wire.Sandbox || s.level == 4 && s.place == wire.Direct || s.level == 1
+		})
+		copies = keep(copies, func(s spot) bool {
+			return s.place == "both" && (s.level == 1 || s.closed != "" || slices.Contains([]int{1, 2, 5}, s.owner)) || s == spot{wire.Direct, 0, "", 2}
+		})
+		clones = keep(clones, func(s spot) bool { return s.place == "both" && (s.level > 0 || s.owner < 2) })
+		parts = 1
+	}
 	type job func(x *asked, seen map[string]int) string
 	jobs := [4][]job{} // one after the other: those of one kind look at the same rules, and would wait for each other
 	add := func(mode string, chosen bool, about string, list []spot, fits func(a, b spot) bool, yeses []string, deep int, itself bool, ids ...string) {
@@ -1436,6 +1462,11 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	add(wire.ModeAsk, true, "rights", rows, func(a, b spot) bool { return a.place == b.place || a.level == b.level }, without, 1, false, "a")
 	add(wire.ModeAsk, true, "rights", less, every, lastingYeses, 0, false, "a")
 	inner, copiesAuto, clonesAuto := few, in(copies, "both"), in(clones, "both")
+	if aThird {
+		copiesAuto = slices.DeleteFunc(copiesAuto, func(s spot) bool { return s.level == 1 && !slices.Contains([]int{0, 1, 3, 5}, s.owner) })
+		clonesAuto = slices.DeleteFunc(clonesAuto, func(s spot) bool { return s.level > 1 || s.owner > 1 })
+		inner = []spot{{"both", 0, "", 0}, {"both", 1, "", 0}, {wire.Direct, 1, "", 0}, {wire.Direct, 4, "", 0}, {wire.Sandbox, 1, "", 0}}
+	}
 	for deep := range len(deeps) - 1 {
 		list := inner
 		if use := deeps[deep].use; use == wire.Yes { // so what it has less only counts directly on the computer
@@ -1468,7 +1499,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	add(wire.ModeAsk, true, "github", clones, near, without, 4, true, "a")
 	add(wire.ModeAuto, true, "github", clonesAuto, near, nil, 5, true, "a")
 	jobs[0] = append(jobs[0], func(x *asked, seen map[string]int) string { return x.around(seen) })
-	for i := range uint64(8) {
+	for i := range parts {
 		jobs[0] = append(jobs[0], func(x *asked, seen map[string]int) string { return x.chance(i, 4, seen) })
 	}
 	list := slices.Concat(jobs[:]...)
