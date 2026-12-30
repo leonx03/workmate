@@ -413,6 +413,40 @@ func TestACoordinatorLeavesAChoice(t *testing.T) {
 	}
 }
 
+// A coordinator can say that a turn has nothing for the user. It hears only what the server says of that.
+func TestACoordinatorSaysThatThereIsNothing(t *testing.T) {
+	a, _ := newApp(t)
+	a.keep(func(c *Config) { c.Server = "server" })
+	var asked wire.SupervisorAsk
+	code, says := http.StatusOK, `{"text":"Noted."}`
+	a.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		asked = wire.SupervisorAsk{}
+		json.NewDecoder(r.Body).Decode(&asked)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(says)), Request: r}, nil
+	})
+	in := json.RawMessage(`{"why":"its checks run"}`)
+	if text, ok := a.supervise("s", "nothing_for_user", in); !ok || text != "Noted." || !reflect.DeepEqual(asked, wire.SupervisorAsk{Session: "s", Do: "nothing", Why: "its checks run"}) {
+		t.Errorf("%v %q %+v", ok, text, asked)
+	}
+	// An older server looks for a session first, or does not know what is asked.
+	code = http.StatusBadRequest
+	for _, says = range []string{"there is no such session under this one\n", "unknown request\n"} {
+		if text, ok := a.supervise("s", "nothing_for_user", in); ok || text != "The server is older than Workmate on this computer and does not keep this yet. Go on without it." {
+			t.Errorf("%q: %v %q", says, ok, text)
+		}
+	}
+	says = "why can have at most 200 characters\n"
+	if text, ok := a.supervise("s", "nothing_for_user", in); ok || text != strings.TrimSpace(says) {
+		t.Errorf("%v %q", ok, text)
+	}
+	for role, want := range map[string]bool{wire.Coordinator: true, wire.Lead: false, "": false} {
+		has := slices.ContainsFunc(append(roleTools(role), tools...), func(x agent.Tool) bool { return x.Name == "nothing_for_user" })
+		if has != want || strings.Contains(roleNote(role), "nothing_for_user") != want {
+			t.Errorf("with the role %q: %v", role, has)
+		}
+	}
+}
+
 func TestACoordinatorLooksBack(t *testing.T) {
 	a, _ := newApp(t)
 	a.keep(func(c *Config) { c.Server = "server" })
@@ -683,7 +717,8 @@ func TestNoNewsOfNotesGetsLost(t *testing.T) {
 			os.WriteFile(n.file()+".ends", nil, 0o600)
 			n.room = &wire.Room{Limit: 1000} // so Workmate itself wants one after this turn
 			n.says("b (fills)")
-			eventually(n.t, "the agent is gone", func() bool { return noAgents(n.a) })
+			host := n.a.opt.Agent
+			eventually(n.t, "the agent is gone", func() bool { return host.Busy()+host.Idle() == 0 && len(host.Memory()) == 0 })
 			n.says("c (ends)")
 			n.got("c", "one>two")
 			n.says("d (ends)")

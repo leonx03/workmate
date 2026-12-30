@@ -18,6 +18,7 @@ type begun struct {
 	msg  wire.Event // with which it began
 	text string     // what the person asked, also when it goes on after a cut
 	seq  int64      // of that
+	got  int64      // the step with which it began
 	// turns are the messages with which it really began: its own first, and then those of the turns
 	// that it finishes too. It is empty for what no message began, such as a note of Workmate or what
 	// the agent does by itself, and 0 stands for that in a list.

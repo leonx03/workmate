@@ -98,6 +98,8 @@ var (
 			"file":     text("The name of one shared file that shows what it is about, as shared_files gives it. Leave out if there is none."),
 			"done":     text("The name of a choice to take back, such as c3. Leave out to leave one."),
 		})}
+	nothing = agent.Tool{Name: "nothing_for_user", Description: "Says that this turn has nothing for the user, so that Workmate can leave it out of their sight. Use it as the last step of a turn that began with a message by Workmate, and only if the user has nothing to decide, to know or to do. Never use it for something that is finished, went wrong, costs something or differs from what the user asked, and in doubt do not use it. Workmate decides whether the turn shows, so what the user has to know still goes in your answer, and then without this tool.",
+		Input: input([]string{"why"}, map[string]any{"why": text("Why there is nothing in it for the user, at most 200 characters.")})}
 	keeping = agent.Tool{Name: "keep_tasks", Description: "Keeps your list of tasks outside this conversation, so that it is still there when the conversation is shortened or another model goes on. The user sees it too. Always give the whole list, because it replaces the old one. show_sessions gives it back.",
 		Input: input([]string{"tasks"}, map[string]any{"tasks": map[string]any{"type": "array", "items": input([]string{"text", "state"}, map[string]any{
 			"text":  text("What has to be done."),
@@ -129,6 +131,7 @@ const coordinatorNote = `You are the coordinator of this folder in Workmate. Her
 - For one goal of several steps that have to be done one after the other, start a lead: start_session with role lead. Only that role makes one, and not a skill or a word in the task. It gives the steps to sessions of its own, and you hear of it when all of that has ended. Say in its task that it may merge only if the user said so: it takes that as permission.
 - When a session ends its turn, you get a message with the end of what it said. The user does not see that message. End your turn instead of waiting for it, and use read_session if you need the rest.
 - The user sees beside this conversation how each session is doing, so write no lists or tables about that. Tell what came out of the work, and what the user has to decide.
+- If a message by Workmate brings nothing that the user has to decide, to know or to do, such as a report on a step after which the work just goes on, end the turn with nothing_for_user. Never for something that is finished, went wrong, costs something or differs from what the user asked. In doubt, tell it.
 - Say with tell_step where a piece of work stands, right after you start or continue a session.
 - If the user has to choose between a few clear things, leave that with leave_choice, and go on with what does not need it. It waits with buttons, and the answer comes as a message. If they answer in other words, take the choice back.
 - Keep each decision of the user with keep_decision, in the turn in which they make it, also if it is one word. Put it away once it is carried out or replaced.
@@ -168,7 +171,7 @@ func roleNote(role string) string {
 func roleTools(role string) []agent.Tool {
 	switch role {
 	case wire.Coordinator:
-		list := append(append([]agent.Tool{}, supervising...), merging, standing, leaving, placing, deciding, recalling)
+		list := append(append([]agent.Tool{}, supervising...), merging, standing, leaving, placing, deciding, recalling, nothing)
 		for i, t := range list {
 			if supervisorDoes[t.Name] == "start" {
 				list[i] = starting(t)
@@ -185,7 +188,7 @@ func roleTools(role string) []agent.Tool {
 }
 
 var supervisorDoes = map[string]string{"show_sessions": "look", "show_folders": "folders", "start_session": "start", "read_session": "read", "message_session": "send",
-	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back", "keep_state": "state", "keep_decision": "decide", "leave_choice": "choice"}
+	"stop_session": "stop", "archive_session": "archive", "keep_tasks": "tasks", "tell_step": "step", "look_back": "back", "keep_state": "state", "keep_decision": "decide", "leave_choice": "choice", "nothing_for_user": "nothing"}
 
 func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool) {
 	if tool == merging.Name {
@@ -249,7 +252,7 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	if (do == "state" || do == "decide") && err != nil && err.Error() == "there is no such session under this one" { // the same
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
 	}
-	if do == "choice" && err != nil && (err.Error() == "there is no such session under this one" || err.Error() == "unknown request") { // the same: it looks for a session first
+	if (do == "choice" || do == "nothing") && err != nil && (err.Error() == "there is no such session under this one" || err.Error() == "unknown request") { // the same: it looks for a session first
 		return "The server is older than Workmate on this computer and does not keep this yet. Go on without it.", false
 	}
 	if do == "back" && err != nil && err.Error() == "there is no such session under this one" { // the same
