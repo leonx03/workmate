@@ -218,7 +218,7 @@ const repliesBelow = async (page, must, shot, where) => {
     return it.length === 1 && rest.some(e => e.kind === 'text' && e.text.includes(text)) && rest.some(e => e.kind === 'done') && up.some(e => e.told?.seq === it[0].seq && e.told.how === 'done') && up.some(e => e.kind === 'user' && e.from === thread && e.text.split(text).length > 2 && up.some(x => x.kind === 'done' && x.seq > e.seq));
   }, [thread, boss, text]);
   page.off('request', listen);
-  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
+  must(sent.length === 1 && sent[0][0] && sent[0][1].via === boss && sent[0][1].shows === 'answers' && sent[0][1].text === text, 'the thread gets it once, and the coordinator hears the words and the answer');
   await page.reload();
   const mine = line.filter({hasText: 'You wrote there'}), back = line.filter({hasText: 'The thread answered'});
   await back.waitFor();

@@ -3014,7 +3014,7 @@ func TestAStartWithoutAModelIsForTheApp(t *testing.T) {
 // reply sends that, and gives what the server said.
 func (p *pier) reply(boss, id, text string) (int, string) {
 	p.t.Helper()
-	return p.do("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text, "via": boss})
+	return p.do("phone", "POST", "/api/sessions/"+id+"/messages", map[string]string{"text": text, "via": boss, "shows": "answers"})
 }
 
 func (p *pier) replies(boss, id, text string) {

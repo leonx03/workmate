@@ -295,7 +295,8 @@ func TestAnAnswerGoesAway(t *testing.T) {
 	boss := n.begin(pc, "/w", "o", "qwen", wire.Coordinator)
 	kid := n.thread(pc, boss, "", "o", "qwen")
 	n.finish(boss, "I wait")
-	n.finish(kid, "THEWORK")
+	n.takes(kid) // finish would say that it was refused, and then a turn that began by itself can still go on
+	n.happen(kid, wire.Event{Kind: wire.Text, Text: "THEWORK"}, wire.Event{Kind: wire.Done})
 	say := func(id string, body map[string]any) {
 		if code, why := n.text("phone", "POST", "/api/sessions/"+id+"/messages", body); code != 204 {
 			t.Fatal(code, why)
@@ -303,7 +304,16 @@ func TestAnAnswerGoesAway(t *testing.T) {
 	}
 	say(kid, map[string]any{"text": "red?", "via": boss})
 	n.happen(kid, wire.Event{Kind: wire.Got, ID: store.CommandID(n.srv.store.Pending(kid)[0]), OK: true}, wire.Event{Kind: wire.Text, Text: "SECRETANSWER"}, wire.Event{Kind: wire.Done})
-	page := func() string { _, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/events", nil); return raw }
+	// Only the marks: the report itself came when the coordinator was still at home.
+	page := func() string {
+		_, raw := n.text("phone", "GET", "/api/sessions/"+boss+"/events", nil)
+		var got struct{ Events []wire.Event }
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := json.Marshal(slices.DeleteFunc(got.Events, func(ev wire.Event) bool { return ev.Kind != wire.Told }))
+		return string(out)
+	}
 	if !strings.Contains(page(), "SECRETANSWER") {
 		t.Error("a coordinator at home does not show it")
 	}
@@ -397,12 +407,27 @@ func TestAnAnswerSoundsOnce(t *testing.T) {
 	for name, x := range map[string]struct {
 		hides bool
 		text  string
-	}{"a turn that shows": {false, "It is red."}, "a turn that does not": {true, "It is red."}, "it asks something": {false, "Is it red?"}} {
+		waits bool // a choice does, since before the reply
+	}{
+		"a turn that shows":                   {false, "It is red.", false},
+		"a turn that does not":                {true, "It is red.", false},
+		"it asks something":                   {false, "Is it red?", false},
+		"a choice waits, and it shows":        {false, "It is red.", true},
+		"a choice waits, and it does not":     {true, "It is red.", true},
+		"a choice waits, and it asks as well": {false, "Is it red?", true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := newCalm(t)
 			c.happen(c.kid, well("I painted it.")...)
 			c.takes(c.boss)
+			choice := ""
+			if x.waits {
+				if code, text := c.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: c.boss, Do: "choice", Question: "Which one?", Options: []string{"a", "b"}}); code != http.StatusOK {
+					t.Fatal(code, text)
+				}
+				choice = c.s.store.Choices(c.boss)[0].ID
+			}
 			c.happen(c.boss, well("It is painted.")...)
 			c.replies(c.boss, c.kid, "make it red")
 			c.takes(c.kid)
@@ -420,7 +445,7 @@ func TestAnAnswerSoundsOnce(t *testing.T) {
 			if c.hidden() != x.hides {
 				t.Errorf("hidden: %v", c.hidden())
 			}
-			if !x.hides {
+			if !x.hides && !x.waits { // behind a choice that waits only the answer is news
 				want = c.session(c.boss).Ended
 			}
 			if got := slices.DeleteFunc(c.ready(), func(n int64) bool { return n <= was }); !slices.Equal(got, []int64{want}) {
@@ -430,8 +455,174 @@ func TestAnAnswerSoundsOnce(t *testing.T) {
 			if got := c.needsNow(); got != fmt.Sprintf("ready %d", want) {
 				t.Errorf("after a new start: %q", got)
 			}
+			if !x.waits {
+				return
+			}
+			// Nothing old is news once the choice is answered, and what the coordinator says to it is.
+			was = want
+			c.ready()
+			c.must("phone", "POST", "/api/sessions/"+c.boss+"/messages", map[string]any{"answers": choice, "text": "a"})
+			c.takes(c.boss)
+			c.happen(c.boss, well("Then I take a.")...)
+			if got, want := slices.DeleteFunc(c.ready(), func(n int64) bool { return n <= was }), c.session(c.boss).Ended; !slices.Equal(got, []int64{want}) {
+				t.Errorf("after the choice: ready at %v, not at %d", got, want)
+			}
 		})
 	}
+}
+
+// A page from before this does not say with a reply that it shows the answer, and then the coordinator tells it,
+// in a turn that shows. What a page says and the server does not know counts as that.
+func TestAPageThatShowsNoAnswers(t *testing.T) {
+	for name, says := range map[string]any{"it says nothing": nil, "something newer": "answers and more", "nothing in it": ""} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, ", a choice waits: ", waits), func(t *testing.T) {
+				t.Parallel()
+				c := newCalm(t)
+				c.happen(c.kid, well("I painted it.")...)
+				c.takes(c.boss)
+				if waits {
+					if code, text := c.do("pc", "POST", "/api/app/lead", wire.SupervisorAsk{Session: c.boss, Do: "choice", Question: "Which one?", Options: []string{"a", "b"}}); code != http.StatusOK {
+						t.Fatal(code, text)
+					}
+				}
+				c.happen(c.boss, well("It is painted.")...)
+				body := map[string]any{"text": "make it red", "via": c.boss}
+				if says != nil {
+					body["shows"] = says
+				}
+				before := c.needsNow()
+				c.must("phone", "POST", "/api/sessions/"+c.kid+"/messages", body)
+				c.takes(c.kid)
+				c.happen(c.kid, well("It is red.")...)
+				if got := c.lastReport(c.boss, c.kid); strings.Contains(got, userSees) || !strings.Contains(got, "It is red.") {
+					t.Errorf("the report: %s", got)
+				}
+				if c.finds(); c.hidden() {
+					t.Error("nobody sees the answer, and the turn on it is hidden")
+				}
+				want := fmt.Sprintf("ready %d", c.session(c.boss).Ended)
+				if waits {
+					want = before
+				}
+				if got := c.needsNow(); got != want {
+					t.Errorf("it needs %q, not %q", got, want)
+				}
+				// A page that does show them gets it all the same.
+				if ev := c.endMarks(c.boss)[0]; ev.Told.Says != wire.SaysAll || ev.Text != "It is red." {
+					t.Errorf("%+v %q", ev.Told, ev.Text)
+				}
+				// And a turn after that which does not show does not make the answer news.
+				if waits {
+					return
+				}
+				c.goesOn()
+				want = fmt.Sprintf("ready %d", c.session(c.boss).Ended)
+				c.happen(c.kid, well("I went on.")...)
+				if c.finds(); !c.hidden() || c.needsNow() != want {
+					t.Errorf("hidden %v, and it needs %q, not %q", c.hidden(), c.needsNow(), want)
+				}
+			})
+		}
+	}
+}
+
+// A turn goes on when the reply comes, and an older app says that it has the reply before that ends. Its last
+// step before the reply has no words, so from the reply on nothing shows that this turn was there.
+func TestATurnThatWentOnIsNoAnswer(t *testing.T) {
+	step := []wire.Event{{Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "ls"}, {Kind: wire.Result, ID: "t", OK: true}}
+	for name, begins := range map[string]func(q *quiet, id string){
+		"typed": func(q *quiet, id string) { q.write(id, "SECRET"); q.takes(id) },
+		"work of another one": func(q *quiet, id string) {
+			if _, err := q.s.store.Append(id, wire.Event{Kind: wire.User, ID: store.NewID(), From: q.begin("", wire.Coordinator, "/w", "c"), By: wire.Coordinator, Text: "SECRET", Account: "c", Model: "m"}); err != nil {
+				q.t.Fatal(err)
+			}
+			q.takes(id)
+		},
+		"by itself": func(q *quiet, id string) { q.write(id, "SECRET"); q.takes(id); q.speaks(id, "SECRET") },
+		"a refusal in it": func(q *quiet, id string) {
+			q.write(id, "SECRET")
+			q.takes(id)
+			q.write(id, "SECRET")
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(q.s.store.Pending(id)[0])}, wire.Event{Kind: wire.Done, Text: "not here"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			q := newQuiet(t)
+			id := q.begin(q.boss, "", "/w", "c")
+			q.speaks(id, "THEWORK")
+			begins(q, id)
+			q.happen(id, append([]wire.Event{{Kind: wire.Text, Text: "SECRETBEGIN"}}, step...)...)
+			q.replies(q.boss, id, "make it red")
+			list := q.s.store.Pending(id)
+			q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(list[len(list)-1]), OK: true}, wire.Event{Kind: wire.Text, Text: "SECRETANSWER"}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Done})
+			for _, ev := range q.endMarks(q.boss) {
+				if ev.Told.Says != wire.SaysUnsure || ev.Text != "" {
+					t.Errorf("a page gets %+v %q", ev.Told, ev.Text)
+				}
+			}
+			lacks(t, name, strings.Join(q.reports(q.boss, id), "\n"), "SECRET")
+		})
+	}
+}
+
+// An older app can begin a message before the end of the turn before it. Then two ends come, and after the first one
+// the other turn still goes on, also if a reply comes in between.
+func TestAnOlderAppStillHasAnotherTurn(t *testing.T) {
+	q := newQuiet(t)
+	id := q.begin(q.boss, "", "/w", "c")
+	q.speaks(id, "THEWORK")
+	begins := func() {
+		q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(q.s.store.Pending(id)[0]), OK: true})
+	}
+	done := wire.Event{Kind: wire.Done}
+	q.write(id, "SECRETONE")
+	begins()
+	q.write(id, "SECRETTWO")
+	begins()
+	q.happen(id, done)
+	q.replies(q.boss, id, "make it red")
+	begins()
+	q.happen(id, wire.Event{Kind: wire.Text, Text: "SECRETANSWER"}, done, done)
+	marks := q.endMarks(q.boss)
+	if len(marks) != 1 || marks[0].Told.Says != wire.SaysUnsure || marks[0].Text != "" {
+		t.Errorf("a page gets %+v", marks)
+	}
+	lacks(t, "the report", strings.Join(q.reports(q.boss, id), "\n"), "SECRET")
+
+	// Once both ended, the next answer is certain again.
+	q.replies(q.boss, id, "and the door?")
+	begins()
+	q.happen(id, wire.Event{Kind: wire.Text, Text: "it is open"}, done)
+	if marks = q.endMarks(q.boss); len(marks) != 2 || marks[1].Told.Says != wire.SaysAll || marks[1].Text != "it is open" {
+		t.Errorf("a page gets %+v", marks)
+	}
+}
+
+// leftOut gives each word that a page gets as an answer while the report on that reply does not have it. A turn that
+// went on since is told with the last thing it said, so then the page can have an earlier one of those in went.
+func (p *pier) leftOut(boss, id string, wrote func(seq int64) string, went func(seq int64) []string) (list []string) {
+	p.t.Helper()
+	reports := p.reports(boss, id)
+	for _, ev := range p.endMarks(boss) {
+		on, tells := wrote(ev.Told.Seq), false
+		for _, w := range strings.Fields(ev.Text + " " + ev.Told.Why) {
+			is := false
+			for _, text := range reports {
+				_, of, told := strings.Cut(text, on)
+				of, _, _ = strings.Cut(of, "The user wrote there, from this conversation:")
+				if tells = tells || told; strings.Contains(of, "It finished this together with a later message") {
+					is = true // it went on after that end, so the report tells of the later one
+				}
+				is = is || strings.Contains(text, w) || slices.ContainsFunc(went(ev.Told.Seq), func(w string) bool { return strings.Contains(text, w) })
+			}
+			if tells && !is {
+				list = append(list, fmt.Sprintf("%q, on %q", w, on))
+			}
+		}
+	}
+	return list
 }
 
 // The refusal of a message that waits can come between what a turn took and its end. Then nobody knows
@@ -511,6 +702,8 @@ type wordPlay struct {
 	ends     map[string][]string // by reply: the last word of its turn and what went wrong, each time that it ended
 	plain    map[string]bool     // by reply: only that was ever in its turn, so it has to be told
 	turn     *wordTurn
+	texts    map[int64]string // of each reply
+	seed     uint64
 	cut      []string // whose turn was cut off last, and can go on
 	limit    []string // whose turns ended on a limit since one ended otherwise
 	steps    []string
@@ -520,10 +713,11 @@ type wordTurn struct {
 	owners []string
 	last   string
 	odd    bool
+	behind bool // an older app has the next message too, so another end comes
 }
 
 func newWordPlay(t *testing.T, seed uint64) *wordPlay {
-	p := &wordPlay{tide: newTide(t), rnd: rand.New(rand.NewPCG(seed, 7)), owner: map[string][]string{}, ends: map[string][]string{}, plain: map[string]bool{}}
+	p := &wordPlay{tide: newTide(t), rnd: rand.New(rand.NewPCG(seed, 7)), owner: map[string][]string{}, ends: map[string][]string{}, plain: map[string]bool{}, texts: map[int64]string{}, seed: seed}
 	p.boss, p.other = p.gives("", wire.Coordinator, "d"), p.gives("", wire.Coordinator, "d")
 	p.id = p.gives(p.boss, "", "c")
 	p.pier.ends(p.boss)
@@ -562,7 +756,11 @@ func (p *wordPlay) over(good bool, why string) {
 		p.ends[o] = append(p.ends[o], p.turn.last+"|"+why)
 		p.plain[o] = good && !p.turn.odd && len(p.turn.owners) == 1 && p.turn.last != "" && len(p.ends[o]) == 1
 	}
-	p.turn = nil
+	if was := p.turn; was.behind { // nobody knows what is of which of the two
+		p.turn = &wordTurn{owners: was.owners, odd: true}
+	} else {
+		p.turn = nil
+	}
 }
 
 func (p *wordPlay) step() bool {
@@ -578,10 +776,16 @@ func (p *wordPlay) step() bool {
 		p.steps = append(p.steps, "there is room again")
 		return true
 	}
-	switch r := p.rnd.IntN(32); {
+	switch r := p.rnd.IntN(43); {
 	case r < 6:
-		if code, _ := p.reply(p.boss, p.id, p.word("the user")); code != http.StatusNoContent {
+		w := p.word("the user")
+		if code, _ := p.reply(p.boss, p.id, w); code != http.StatusNoContent {
 			return false
+		}
+		for _, r := range p.s.store.Replies(p.id) {
+			if p.texts[r.Seq] == "" {
+				p.texts[r.Seq] = w
+			}
 		}
 		what = "a reply"
 	case r < 8:
@@ -618,7 +822,8 @@ func (p *wordPlay) step() bool {
 	case r < 21 && p.turn != nil:
 		w := p.word(p.turn.owners...)
 		what, p.turn.last = "it says", w
-		p.happen(p.id, wire.Event{Kind: wire.Text, Text: w})
+		// An app from before that does not say that a message waited behind what the agent began by itself.
+		p.happen(p.id, wire.Event{Kind: wire.Text, Text: w, Alone: p.seed%2 == 0 && p.turn.owners[0] == "itself" && len(p.waiting()) > 0})
 	case r < 22 && p.turn != nil:
 		what, p.turn.odd = "of its own", true
 		p.happen(p.id, wire.Event{Kind: wire.Text, Text: p.word("itself"), Alone: true})
@@ -648,6 +853,8 @@ func (p *wordPlay) step() bool {
 		what = "one is refused"
 		if p.turn != nil {
 			p.turn.odd = true
+		} else { // an end that is no limit: what waited for room is not in what goes on later
+			p.limit = nil
 		}
 		p.happen(p.id, name, no)
 	case r < 25 && p.turn == nil && p.session(p.id).State == wire.Idle:
@@ -676,10 +883,22 @@ func (p *wordPlay) step() bool {
 			p.turn.last = fmt.Sprintf("WORD%d.", p.n)
 			p.happen(p.id, wire.Event{Kind: wire.Stopped, Cut: wire.CutOpen, Text: "the computer stopped"})
 		}
+		if p.turn.behind = p.turn.behind && r >= 29; p.turn.behind { // that one still has to end
+			p.limit = nil
+		}
 		p.over(false, anyWhy)
 		if len(p.waiting()) == 0 {
 			p.do("phone", "POST", "/api/sessions/"+p.id+"/go-on", nil)
 		}
+	case r >= 32 && r < 35 && p.turn != nil:
+		id := p.word("nobody")
+		what = "a step without words"
+		p.happen(p.id, wire.Event{Kind: wire.Tool, ID: id, Tool: "Bash", Text: "ls"}, wire.Event{Kind: wire.Result, ID: id, OK: true})
+	case r >= 35 && p.turn != nil && !p.turn.behind && p.turn.owners[0] != "itself" && p.seed%2 == 1 && len(p.waiting()) > 0 && p.waiting()[0].Cut == "":
+		ev := p.waiting()[0]
+		what, p.turn.odd, p.turn.behind = "an older app has one before the turn ends", true, true
+		p.turn.owners = append(p.turn.owners, who(ev))
+		p.happen(p.id, wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true})
 	default:
 		return false
 	}
@@ -713,11 +932,21 @@ func (p *wordPlay) checksPage() (told int) {
 			p.t.Errorf("the answer to %s is certain, and not there: %+v", of, m)
 		}
 	}
+	for _, x := range p.leftOut(p.boss, p.id, func(seq int64) string { return p.texts[seq] }, func(seq int64) (list []string) {
+		for _, e := range p.ends["reply "+strconv.FormatInt(seq, 10)] {
+			if w, _, _ := strings.Cut(e, "|"); w != "" {
+				list = append(list, w)
+			}
+		}
+		return list
+	}) {
+		p.t.Errorf("a page gets what the report leaves out: %s", x)
+	}
 	return told
 }
 
 // wordSeeds are only a few orders, because each writes a lot to the disk.
-var wordSeeds = []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20}
+var wordSeeds = []uint64{1, 2, 3, 4, 5, 6, 7, 20, 1001, 1021, 1023, 1027}
 
 // Two replies that both reached a limit go on as one turn. What that says can be about either of them.
 func TestOneTurnForTwoReplies(t *testing.T) {

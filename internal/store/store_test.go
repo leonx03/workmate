@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -2090,7 +2091,7 @@ func TestHowAReplyEnds(t *testing.T) {
 		for range 2 {
 			list := s.Replies(id)
 			if len(list) == 1 {
-				list[0].At = 0
+				list[0].At, list[0].From = 0, 0 // see TestWhereAReplyComes
 			}
 			if len(list) != 1 || list[0] != want {
 				t.Errorf("%s: %+v, not %+v", what, list, want)
@@ -2148,6 +2149,57 @@ func TestAReplyStaysWithWhoLeads(t *testing.T) {
 		}
 		if sum, _ := s.Session(id); sum.Asker != x.asker || sum.Aside != x.aside || sum.Wrote != x.wrote {
 			t.Errorf("%s: %q, aside %v, wrote %v", what, sum.Asker, sum.Aside, sum.Wrote)
+		}
+	}
+}
+
+// Whoever wants to know what a turn was about begins to read where that began, also if the last step before the
+// reply does not show it. In doubt that is earlier, and never later.
+func TestWhereAReplyComes(t *testing.T) {
+	const boss = "bossbossboss"
+	got, done := wire.Event{Kind: wire.Got, OK: true}, wire.Event{Kind: wire.Done}
+	text, result := wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Result, ID: "t"}
+	next := wire.Event{Kind: wire.User, ID: "next", Text: "and this", Account: "c", Model: "m"}
+	first := func(evs ...wire.Event) []wire.Event { return evs }
+	for what, x := range map[string]struct {
+		evs  []wire.Event // an ID that is missing is that of the first message
+		from int64        // 0 is the reply itself
+	}{
+		"nothing began":                {first(), 0},
+		"at rest":                      {first(got, text, done), 0},
+		"a turn goes on":               {first(got, text, result), 3},
+		"it only has a message":        {first(got, done, wire.Event{Kind: wire.Got, ID: wire.Has + "user:x"}), 0},
+		"by itself":                    {first(got, done, text, result), 5},
+		"after a result that was late": {first(got, done, result), 5},
+		"one was refused in it":        {first(got, text, wire.Event{Kind: wire.Got, ID: "user:x"}, done), 3},
+		"and then it ended":            {first(got, text, wire.Event{Kind: wire.Got, ID: "user:x"}, done, done), 0},
+		"an older app has one more":    {first(got, text, next, wire.Event{Kind: wire.Got, ID: "user:next", OK: true}, done), 3},
+		"and that ended too":           {first(got, text, next, wire.Event{Kind: wire.Got, ID: "user:next", OK: true}, done, done), 0},
+		"the app stopped":              {first(got, wire.Event{Kind: wire.Got, ID: "user:x"}, wire.Event{Kind: wire.Stopped}), 0},
+	} {
+		s, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, evs, err := s.Create(wire.Session{Computer: "pc", Account: "c", Model: "m", Parent: boss}, "go", boss)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range x.evs {
+			if ev.Kind == wire.Got && ev.ID == "" {
+				ev.ID = CommandID(evs[len(evs)-1])
+			}
+			if _, err := s.Append(id, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := s.Append(id, wire.Event{Kind: wire.User, ID: NewID(), Text: "red?", Via: boss, Shows: true, Account: "c", Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := cmp.Or(x.from, out[0].Seq)
+		if r := s.Replies(id)[0]; r.From != want || !r.Shows {
+			t.Errorf("%s: %+v, not from %d", what, r, want)
 		}
 	}
 }

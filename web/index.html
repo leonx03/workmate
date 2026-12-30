@@ -2546,7 +2546,7 @@ function choiceOf(s) {
 async function repliesTo(mine, id, text, body) {
   const s = rowOf(id); if (!s) throw new Error('Not sent. This thread is not there any more.');
   const who = choiceOf(s); if (!who.now().model) throw new Error('Not sent. The model of this thread cannot be used now. Open the thread to choose another one.');
-  return givesTo(id, who, text, give => give({...body, via: mine.id}));
+  return givesTo(id, who, text, give => give({...body, via: mine.id, shows: 'answers'}));
 }
 function replyBox(mine, id) {
   const fine = matchMedia('(pointer:fine)').matches, key = 'draft/' + id, to = el('p', {class: 'to'}), says = el('p', {class: 'dim sm'}), out = el('p', {class: 'dim sm'}), wrong = el('p', {class: 'bad sm', role: 'alert', hidden: true});

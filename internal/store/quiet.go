@@ -59,7 +59,7 @@ func (s *session) hide(ev wire.Event) {
 		return
 	}
 	s.shows = s.showed
-	s.sum.Shown = max(s.shows.end, s.tellAt)
+	s.sum.Shown = max(s.shows.end, s.sum.Answered)
 }
 
 // AppendHiding is Append for steps of an app of which only the last one can end a turn. It asks

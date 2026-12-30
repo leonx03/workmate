@@ -278,7 +278,8 @@ func (s *Server) answerTold(me, x wire.Session, m wire.ReplyMark) (*wire.ReplyMa
 }
 
 // seen reports whether the user sees the answer to each reply that a report tells of in the conversation
-// that gets the report: the same words, and no other turn of that reply since.
+// that gets the report: the same words, and no other turn of that reply since. A page from before that
+// was possible does not say with a reply that it shows the answer.
 func (s *Server) seen(me wire.Session, r ending) bool {
 	x, err := s.store.Session(r.work.ID)
 	if err != nil || me.Role != wire.Coordinator || private(me, x) {
@@ -290,7 +291,7 @@ func (s *Server) seen(me wire.Session, r ending) bool {
 			continue
 		}
 		m := s.store.TellOf(me.ID, x.ID, t.first.Seq)
-		if t.again || t.via != me.ID || m.How == "" {
+		if t.again || t.via != me.ID || !t.first.Shows || m.How == "" {
 			return false
 		}
 		n++

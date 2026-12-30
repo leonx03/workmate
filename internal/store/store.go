@@ -107,7 +107,7 @@ type session struct {
 	onward  map[int64][]int64           // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
 	wrote   []Writer                    // everybody who gave work here, each with the first message
 	tells   map[replyKey]wire.ReplyMark // of a coordinator: how each of those ended, as its conversation says
-	tellAt  int64                       // of a coordinator: the place of the last of those that brought an answer, or an error
+	stirs   stirs                       // since when something goes on here
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -302,6 +302,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.parted(ev)
 	s.goesOn(ev)
 	s.choose(ev)
+	s.stir(ev)
 	state := s.sum.State
 	s.ending = nil
 	switch ev.Kind {
@@ -376,7 +377,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 			}
 			s.sum.Account, s.sum.Model, s.sum.Effort, s.sum.Auto, s.sum.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
 			if ev.Reply() {
-				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via})
+				s.replies = append(s.replies, &Reply{Seq: ev.Seq, At: ev.At, Via: ev.Via, Shows: ev.Shows, From: s.going(ev.Seq)})
 				// Only who is between this session and that coordinator hears of it. The coordinator
 				// can have given this work itself, and else it is who started the session.
 				if s.sum.Alone = 0; s.sum.Asker != ev.Via {
@@ -567,8 +568,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 				s.tells = map[replyKey]wire.ReplyMark{}
 			}
 			s.tells[replyKey{m.Session, m.Seq}] = *m
-			if m.How == wire.ReplyDone || m.How == wire.ReplyFailed {
-				s.tellAt = ev.Seq
+			if m.Shows && (m.How == wire.ReplyDone || m.How == wire.ReplyFailed) {
+				s.sum.Answered = ev.Seq
 			}
 		}
 	case wire.PRs:
@@ -1503,8 +1504,49 @@ func (s *Store) EndOfAsk(m wire.AskMark) (how, by string) {
 type Reply struct {
 	Seq, At int64
 	Via     string // that coordinator
+	Shows   bool   // the page that sent it shows the answer
+	From    int64  // where what went on when it came began, or its own place
 	End     int64  // the step that ended its turn, or 0 as long as that goes on, or can by itself
 	How     string // and how, as in wire.ReplyMark
+}
+
+// stirs is what goes on in a session, as far as its steps say. In doubt it began earlier.
+type stirs struct {
+	from    int64 // the first step of it; 0 if nothing goes on
+	refused int   // messages that no turn began with, of which the end did not come yet
+}
+
+// stir comes with every step.
+func (s *session) stir(ev wire.Event) {
+	x := &s.stirs
+	switch ev.Kind {
+	case wire.Got, wire.Read, wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Turned:
+		if strings.HasPrefix(ev.ID, wire.Has) && ev.Kind == wire.Got {
+			return
+		}
+		if x.from == 0 {
+			x.from = ev.Seq
+		}
+		if ev.Kind == wire.Got && !ev.OK {
+			x.refused++
+		}
+	case wire.Stopped:
+		*x = stirs{}
+	case wire.Done: // the end of a refused message is not that of what went on beside it
+		if x.refused > 0 {
+			x.refused--
+		} else if s.turns < 2 { // else an older app has the next message already
+			*x = stirs{}
+		}
+	}
+}
+
+// going gives where what goes on now began, and else the step that is given.
+func (s *session) going(seq int64) int64 {
+	if s.stirs.from > 0 {
+		return s.stirs.from
+	}
+	return seq
 }
 
 // replyKey names one: the session that got it, and its place there.
@@ -1660,7 +1702,7 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 			if r.Via != id {
 				continue
 			}
-			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq}, replyKey{thread, r.Seq}
+			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq, Shows: r.Shows}, replyKey{thread, r.Seq}
 			was, is := tells[key]
 			if !is {
 				list = append(list, told{m, r.At})
