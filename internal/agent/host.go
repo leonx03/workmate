@@ -102,6 +102,8 @@ type Host struct {
 	// Private says that these are the agents of private threads. They hear what their sandbox
 	// is, and nothing that they say goes to the log.
 	Private bool
+	// Bare agents have the tools of Workmate and none of their own: no commands and no files.
+	Bare bool
 
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
@@ -607,6 +609,9 @@ func (h *Host) start(j Job) (*run, error) {
 		}
 		r.p = c
 		args = claudeArgs(j)
+		if h.Bare {
+			args = append(args, "--tools", "")
+		}
 		if j.Account.Kind == wire.Own {
 			more, size := ownModel(j.Account, j.Model, j.Room.Size)
 			env = append(env, more...)
@@ -1907,13 +1912,20 @@ const privateNote = `You work in a closed sandbox that Workmate made: a containe
 	`If the user chose files, they are in ` + box.Files + `, each in a folder with its number. ` +
 	`Do not try to install, download, push or share something: that cannot work here.`
 
+// bareNote is for one without tools of its own.
+const bareNote = `You work in a closed sandbox that Workmate made. You have only the tools of Workmate that you see, and no files, no commands and no internet. ` +
+	`Do what the first message asks with those tools, and nothing else.`
+
 // brief is what an agent gets to know on top of what it knows itself.
 func (r *run) brief() string {
 	if r.box == nil {
 		return r.notes
 	}
 	note := boxNote
-	if r.host.Private {
+	switch {
+	case r.host.Bare:
+		note = bareNote
+	case r.host.Private:
 		note = privateNote
 	}
 	return strings.TrimSpace(note + "\n\n" + r.notes)

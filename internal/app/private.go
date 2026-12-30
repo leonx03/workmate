@@ -48,6 +48,9 @@ type PrivateStart struct {
 	Tools []agent.Tool
 	Call  func(tool string, input json.RawMessage) agent.Reply
 
+	// Key is for a key change. Then the tools are all that its agent has, and there are no files.
+	Key bool
+
 	// Hear can hear what happens in it, besides the server. The app writes none of that down.
 	Hear func(wire.Event)
 	// Over hears why it ended for good, once. By then it is written down that all of it has to go.
@@ -161,10 +164,14 @@ func (p *privateThreads) close() {
 // off, and waits until it answers. If a new one fails halfway, it is over and all of it goes; before
 // that point nothing is here, and who made it at the server tries again or calls DropPrivate.
 func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread, error) {
-	if !wire.PrivatesOpen(wire.PrivateAny) {
+	kind := wire.PrivateReading
+	if s.Key {
+		kind = wire.PrivateKeys
+	}
+	if !wire.PrivatesOpen(kind) {
 		return nil, errPrivateShut
 	}
-	if s.ID.String() == "" || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
+	if s.Key && (len(s.Files) > 0 || s.Again || len(s.Tools) == 0) || s.ID.String() == "" || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
 		return nil, errPrivateBegin
 	}
 	x, err := a.accountOf(s.Account)
@@ -200,7 +207,7 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 	// The agent asks for its model at the gate, which knows where that is. So what runs it
 	// gets no address to ask something at by itself, and no key.
 	t.account = agent.Account{ID: x.ID, Name: x.Name, Kind: wire.Own, URL: at.Path}
-	t.host = &agent.Host{Private: true, Mark: a.opt.Agent.Mark, Tools: s.Tools, Decide: t.decide, Emit: t.heard,
+	t.host = &agent.Host{Private: true, Bare: s.Key, Mark: a.opt.Agent.Mark, Tools: s.Tools, Decide: t.decide, Emit: t.heard,
 		Call: func(_, tool string, input json.RawMessage) agent.Reply {
 			if !slices.ContainsFunc(s.Tools, func(x agent.Tool) bool { return x.Name == tool }) {
 				return agent.Reply{Text: noTool(tool)}
@@ -506,6 +513,9 @@ func (t *PrivateThread) heard(_ string, ev wire.Event) {
 // decide says what its agent may do. In the sandbox that is all, except where the agent keeps
 // its own things. Nobody is asked anything: what would need that is refused.
 func (t *PrivateThread) decide(_ string, act agent.Action) string {
+	if t.host.Bare {
+		return wire.No
+	}
 	switch act.What {
 	case wire.Run:
 		return wire.Yes

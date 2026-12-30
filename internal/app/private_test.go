@@ -162,6 +162,12 @@ const (
 
 func newPrivateTest(t *testing.T) *privateTest {
 	wire.OpenPrivates(t)
+	return newPrivateWorld(t)
+}
+
+// newPrivateWorld has the door as it is.
+func newPrivateWorld(t *testing.T) *privateTest {
+	t.Helper()
 	d := newDockerTest(t)
 	d.put("image")
 	home := t.TempDir()
@@ -183,7 +189,7 @@ func newPrivateTest(t *testing.T) *privateTest {
 // about private threads. Of all else it knows nothing.
 func (p *privateTest) serve() {
 	p.t.Helper()
-	srv, err := server.New(server.Options{Dir: p.data, HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: p.data, Own: "pc", HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
 		return wire.Peer{ID: "pc", Name: "pc", Owner: "me", Addr: "pc"}, nil
 	}})
 	ok(p.t, err)
@@ -231,6 +237,11 @@ func (p *privateTest) serve() {
 	else404 := p.opt.Client.Transport
 	p.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
 		what, private := strings.CutPrefix(r.URL.Path, "/api/app/private/")
+		if r.URL.Path == "/api/app/keychanges" && !p.away.Load() {
+			w := httptest.NewRecorder()
+			p.srv.ServeHTTP(w, r)
+			return w.Result(), nil
+		}
 		if !private {
 			return else404.RoundTrip(r)
 		}

@@ -450,6 +450,9 @@ func (a *App) mayOpen(old, now Config) (changed func(), err error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if slices.ContainsFunc(ids, func(id string) bool { return !x.seen[id] }) {
+		if !wire.PrivatesOpen(wire.PrivateReading) { // there are no others, and the window shows none
+			return nil, errHelpBusy
+		}
 		return nil, fmt.Errorf("private threads on this computer: %d. Once agents may work directly here, those are only shielded: such an agent could read what is in them. Delete them first, or confirm that in the Workmate window on this computer", len(ids))
 	}
 	x.seen = nil // that was for this time
