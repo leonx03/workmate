@@ -23,6 +23,7 @@ var statePlaces = map[string]string{
 	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
+	"gave":    isAgain, // it is about one line, and the next app has its own: what was given back is not in taken, so the server sends all of it there
 	"lookUp":  isAgain, // only a test has one
 	"through": isAgain, // the switch is on disk
 	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
