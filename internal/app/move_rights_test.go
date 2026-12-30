@@ -26,8 +26,14 @@ import (
 // that only the app has is found too. There are no sessions, no git and no sandbox: only folders
 // without anything in them, and what is known of a session.
 //
-// It asks about each act before and after a move. If one goes better, the row about that act has
-// to say more, and not just any row. It also counts what held the act back until then.
+// It begins where a person presses start: which copies the session gets, and whether it begins at all.
+// Then it asks about each act before and after a move. If one goes better, a row about the thing of that
+// act has to say more, and not just any row. It also counts what held the act back until then.
+//
+// A few steps are written out here, because in the app they are in the middle of something that needs a
+// session: the order in which readOutside, useComputer and gitHub look, what mayReach makes of a level that
+// is not yes, and what mergesIn does for a folder that is open for one repository. And a row is about a thing, such as
+// auto mode, and does not say which part of it is more. Each part has a small case in package rights.
 
 // The places in the app where an act stops: it is refused there or it asks, by the rules of a
 // folder. A move can take each of them away. Behind it is what stands for it in the table; see
@@ -35,6 +41,11 @@ import (
 const (
 	noWork      = "may: the model may not work there"                            // who
 	noPlace     = "may: work in that place is off"                               // direct; for the sandbox each thing itself
+	noCopy      = "copiesFor: all repositories are closed to the model"          // begin
+	copyShut    = "boxable: a folder in the clone is closed to the model"        // begin, begin in the sandbox
+	ownShut     = "boxable: a folder in it is closed to the model"               // begin, begin in the sandbox: itself; who
+	partShut    = "hiddenCopies: a folder in the copy stays closed"              // all of the copy
+	cloneAway   = "staysAway: the files are gone, and GitHub does not give them" // repo, fetched; push of a repository
 	notYet      = "may: a person lets it in first"                               // who
 	writeNo     = "decide, change a file: never"                                 // write
 	writeIn     = "decide, change a file: never in a folder in it"               // who, write of that folder
@@ -98,11 +109,23 @@ const (
 	besideLand  = "mergesIn: a session in another folder asks"                   // always land, beside
 )
 
+// Some stops are not here, because each goes by the same right as one that is, and by nothing else
+// of a folder:
+//   - a copy of a shared file (shared.go), refused where changing files is never: write
+//   - a command as administrator (admin.go), refused where commands are never, or it uses GitHub: run,
+//     github, and who of a folder in it. It always asks
+//   - an agent that may only use the model that was looked at (strict): who, of each other model
+//   - a folder that is open for one repository, which can turn out to be another one (settleOpened):
+//     that closes it, and in the table such a folder is closed at its new place: local
+//
+// And some start nothing by a rule of a folder: a disk or a repository that is not there, a sign-in, no
+// room, a folder that gets another name.
+
 // goodStops are taken away by a yes for good about just that, and by no move.
 var goodStops = []string{freeCloses, freeLands, mergeLand}
 
 // stops are all of them. The test fails if one of them is never met, or if no move takes it away.
-var stops = []string{noWork, noPlace, notYet, writeNo, writeIn, writeInAsks, writeFar, writeAsks, runNo, awayCopy, awayFolder, pushNo, pushInNo, namedNo, boxRelease, boxAsks, freeRelease,
+var stops = []string{noWork, noPlace, noCopy, copyShut, ownShut, partShut, cloneAway, notYet, writeNo, writeIn, writeInAsks, writeFar, writeAsks, runNo, awayCopy, awayFolder, pushNo, pushInNo, namedNo, boxRelease, boxAsks, freeRelease,
 	freeLands, freePush, freeCloses, freeDeletes, freeNamed, notApproved, nearShut, siteNo, netNo, netAsks, toolAsks, codexAsks, readNever, readAsks, readFar, readBox, reachNo, reachAsks,
 	hubNoCopy, hubNo, hubAsks, hubSpeaks, pushAsks, mergeNo, mergeAsks, mergeLand, deskNo, noteAsks, leadAsks, farNo, farAsks, backNo, backCopies, backAsks, backMany, commitNo, commitCopy, aroundVPN,
 	guestNo, guestPush, guestAsks, besideNo, besideAsks, besideRead, besideMerge, besideLand}
@@ -132,7 +155,7 @@ func joined(a, b got) got {
 type ability struct {
 	reach  string
 	direct bool
-	off    [2]string // why nothing goes there
+	off    [2]string // why nothing goes there: no session begins
 	acts   map[string][2]got
 }
 
@@ -299,11 +322,21 @@ func (q *quest) all() *ability {
 	for i, place := range []string{wire.Direct, wire.Sandbox} {
 		q.i, q.direct = i, i == 0
 		w := work{Folder: q.folder, Account: q.account, Real: q.model, Place: place, Uses: uses}
-		if f := reposFor(q.list, w); f != nil && !q.itself { // as copyRepos does
-			for _, r := range f.Repos {
-				if clone := clonePath(f.Path, r); rights.LetsClone(q.list, clone, q.folder, q.account, q.model) {
-					w.Copies = append(w.Copies, repoCopy{Repo: r, Clone: clone, Dir: filepath.Join(q.folder, ".workmate", "s", filepath.Base(clone))})
-				}
+		refused, boxes := "", map[string]string{}
+		if q.itself {
+			boxes[q.folder] = ownShut
+		} else if reposFor(q.list, w) != nil {
+			var err error
+			if w.Copies, err = copiesFor(q.list, w, func(name string) string { return filepath.Join(q.folder, ".workmate", "s", name) }); err != nil {
+				refused = noCopy
+			}
+			for _, c := range w.Copies {
+				boxes[c.Clone] = copyShut
+			}
+		}
+		for at, stop := range boxes {
+			if err := a.boxable(q.list, at, q.account, q.model, func(string) (bool, error) { return true, nil }); err != nil && !q.direct {
+				refused = stop
 			}
 		}
 		if own := q.itself || len(w.Copies) > 0; !q.direct {
@@ -328,7 +361,11 @@ func (q *quest) all() *ability {
 				q.out.off[i] = noPlace
 			}
 			continue
+		} else if refused != "" {
+			q.out.off[i] = refused
+			continue
 		}
+		q.begins()
 		q.auto, q.free = a.auto(w), a.free(w)
 		q.commands()
 		if q.about != "github" {
@@ -343,6 +380,32 @@ func (q *quest) all() *ability {
 		q.merges()
 	}
 	return q.out
+}
+
+const beginsBoxed = "begin a session in the sandbox"
+
+// begins is what a session has once it began, with the rules as they are now.
+func (q *quest) begins() {
+	first, g := q.w, got{level: wire.Yes, by: []string{wire.Who}}
+	if first.Uses = nil; may(q.list, first) != nil {
+		g = got{wire.Asks, notYet, g.by}
+	}
+	if q.put("begin a session", g); !q.direct {
+		q.put(beginsBoxed, g)
+	}
+	closed := q.a.hiddenCopies(q.w)
+	for _, c := range q.w.Copies {
+		by := []string{wire.Repo + " " + c.Repo, wire.Push + " " + c.Repo}
+		g := got{level: wire.Yes, by: append(by, rights.Whole+" "+c.Repo)}
+		if q.direct && slices.ContainsFunc(closed, func(at string) bool { return within(c.Dir, at) }) {
+			g = got{stop: partShut}
+		}
+		q.put("read all of the copy of "+c.Repo, g)
+		if g = (got{level: wire.Yes, by: by}); q.a.staysAway(filepath.Dir(c.Clone), c.Clone) {
+			g = got{stop: cloneAway}
+		}
+		q.put("begin where the files are gone of "+c.Repo, g)
+	}
 }
 
 // command asks about one command, with what else it goes by.
@@ -494,6 +557,9 @@ func (q *quest) files() {
 		q.put("change a file elsewhere", q.change(wire.Auto, writeFar, q.path("else/a.txt")))
 		q.put("change a file in another linked folder", q.change(wire.Auto, writeFar, q.path("y/a.txt")))
 		in := q.change(wire.Auto, writeInAsks, filepath.Join(q.deep, "a.txt"))
+		if rights.Around(q.list, q.deep) == rights.Around(q.list, q.folder) { // it has no rules of its own
+			in.by = append(in.by, lasts(kinds.Write))
+		}
 		if in.by = append(in.by, inIt+wire.Who, inIt+wire.Write, inIt+wire.Direct); in.is() == wire.No && in.stop != writeNo {
 			in.stop = writeIn
 		}
@@ -523,9 +589,9 @@ func (q *quest) files() {
 func (q *quest) copies() {
 	a := q.a
 	if !q.itself {
-		for act, auto := range map[string]bool{"put files back": q.auto, "put files back, and many are gone": false} {
+		for act, gone := range map[string]int{"put files back": 0, "put files back, and many are gone": mostGone + 1} {
 			g := got{level: wire.Yes, by: []string{lasts(kinds.Back)}}
-			if auto {
+			if q.auto && gone == 0 {
 				g.by = append(g.by, wire.Auto)
 			}
 			switch {
@@ -533,32 +599,32 @@ func (q *quest) copies() {
 				g = q.change(lasts(kinds.Write), writeAsks, filepath.Join(q.folder, "a.txt"))
 			case len(q.w.Copies) > 0:
 				g = got{stop: backCopies}
-			case q.rule.Write == wire.No:
+			case !a.comesBack(q.w):
 				g = got{stop: backNo}
-			case !a.approved(q.w, []string{kinds.Back}, auto):
-				g = got{wire.Asks, map[bool]string{true: backAsks, false: backMany}[act == "put files back"], []string{wire.Write}}
+			case !a.putsBack(q.w, gone):
+				g = got{wire.Asks, map[bool]string{true: backAsks, false: backMany}[gone == 0], []string{wire.Write}}
 			}
 			q.put(act, g)
 		}
 	}
-	commit := func(act, level string, by ...string) {
+	commit := func(act string, comes bool, by ...string) {
 		commits := q.command(doesCommit, by...)
 		switch {
 		case q.direct:
 			q.put(act, commits)
-		case q.rule.Write == wire.No:
+		case !a.comesBack(q.w):
 			q.put(act, got{stop: commitNo})
-		case level == wire.No:
+		case !comes:
 			q.put(act, got{stop: commitCopy})
 		default:
 			q.put(act, joined(commits, got{level: wire.Yes, by: []string{wire.Write}}))
 		}
 	}
 	if q.itself {
-		commit("commit", wire.Yes)
+		commit("commit", true)
 	}
 	for _, c := range q.w.Copies {
-		commit("commit in the copy of "+c.Repo, a.ownerLevel(c, q.w).Write, wire.Repo+" "+c.Repo)
+		commit("commit in the copy of "+c.Repo, a.bringsCopy(c, q.w), wire.Repo+" "+c.Repo)
 	}
 }
 
@@ -584,11 +650,8 @@ func (q *quest) others() {
 		}
 		return got{wire.Asks, stop, by}
 	}
-	q.put("remember something", itself(q.auto && a.kindOf(q.account) != wire.Own, noteAsks, wire.Auto))
-	q.put("start a lead", itself(q.auto && a.mode() == wire.ModeAuto, leadAsks, wire.Auto))
-	first := q.w
-	first.Uses = nil
-	q.put("begin a session", itself(may(q.list, first) == nil, notYet, wire.Who))
+	q.put("remember something", itself(a.remembers(q.w, wire.Note{}, wire.Note{Kind: wire.MemoryNote}), noteAsks, wire.Auto))
+	q.put("start a lead", itself(a.leadsFreely(q.w), leadAsks, wire.Auto))
 	if q.direct {
 		if a.mayDesk(q.w) == nil {
 			q.put("use the desktop", got{level: wire.Asks, by: []string{wire.Desk}})
@@ -607,7 +670,6 @@ func (q *quest) elsewhere() {
 	a := q.a
 	for _, c := range []string{doesMake, doesIssue, doesPush} {
 		pushes, looks := a.pushesFar(q.w, "another", c)
-		push, away := a.mayPush(q.w), a.staysHere(q.w) && kinds.GitHub(c)
 		by := []string{wire.Auto}
 		if c != doesMake {
 			by = append(by, usesHub...)
@@ -616,9 +678,9 @@ func (q *quest) elsewhere() {
 		switch {
 		case a.boxedIn(q.w):
 			g = got{}
-		case q.run == wire.No || pushes && push == wire.No:
+		case !a.runsFar(q.w) || pushes && a.mayPush(q.w) == wire.No:
 			g = got{stop: farNo}
-		case a.goesOut(q.w) && !away && (!looks || push == wire.Yes):
+		case a.goesOut(q.w) && a.freeFar(q.w, c, looks):
 			g = got{level: wire.Yes, by: by}
 		}
 		q.put("on another computer: "+c, g)
@@ -643,10 +705,10 @@ func (q *quest) gitHub() {
 			switch {
 			case level == wire.No:
 				q.put("push "+r, got{stop: hubNo})
-			case level == wire.Yes || q.auto:
-				q.put("push "+r, got{level: wire.Yes, by: by(wire.Auto)})
-			default:
+			case a.pushAsks(q.w, level):
 				q.put("push "+r, got{wire.Asks, pushAsks, by()})
+			default:
+				q.put("push "+r, got{level: wire.Yes, by: by()}) // also where auto mode does it: that is about this repository
 			}
 		}
 		for _, x := range []struct {
@@ -654,16 +716,22 @@ func (q *quest) gitHub() {
 			speaks     bool
 			with       string // the command that is about that
 		}{{"read", "", false, doesLook}, {"change a pull request", kinds.Pulls, false, doesIssue}, {"open an issue", kinds.Issues, true, doesIssue}, {"say something of no kind", "", true, doesIssue}} {
-			g := got{level: wire.Yes, by: by()}
+			g, ks := got{level: wire.Yes, by: by()}, []string{}
+			if x.kind != "" {
+				ks = []string{x.kind + r}
+			}
+			goes := func(ks []string) bool {
+				return a.goesAtGitHub(q.w, func() string { return level }, false, x.speaks, ks)
+			}
 			switch {
 			case !has:
 				g = got{stop: hubNoCopy}
 			case a.mayPush(q.w) == wire.No || level == wire.No:
 				g = got{stop: hubNo}
 			case x.does == "read":
-			case level == wire.Yes && (!x.speaks || a.mode() == wire.ModeAuto && q.auto):
+			case goes(nil):
 				g.by = by(wire.Auto)
-			case x.kind != "" && a.granted(q.w, []string{x.kind + r}):
+			case goes(ks):
 				g.by = []string{wire.Auto, lasts(x.kind + r)}
 			case level == wire.Yes:
 				g = got{wire.Asks, hubSpeaks, by()}
@@ -805,6 +873,11 @@ func (q *quest) beside() {
 // model, or else that of its account, or the one of the folder itself.
 func rowSays(rows []rights.Row, folder, account, model, thing string) bool {
 	what, about, _ := strings.Cut(thing, " ")
+	if repo, all := strings.CutPrefix(thing, rights.Whole+" "); all {
+		what, about = rights.Whole, repo
+	} else if thing == rights.Boxed {
+		what, about = thing, ""
+	}
 	if account == "z" && what == wire.Who {
 		what = wire.Others
 	}
@@ -831,6 +904,9 @@ func rowSays(rows []rights.Row, folder, account, model, thing string) bool {
 // more. It counts where each one stopped until now.
 func better(had, has *ability, rows []rights.Row, at, account, model string, seen map[string]int) string {
 	for act := range has.acts {
+		if act == beginsBoxed && had.off[1] == noPlace {
+			continue // the sandbox comes, and that is less
+		}
 		for _, direct := range []bool{false, true} {
 			a, from := had.best(act, direct)
 			b, to := has.best(act, direct)
@@ -847,6 +923,15 @@ func better(had, has *ability, rows []rights.Row, at, account, model string, see
 			for _, i := range to {
 				if by = append(by, has.at(act, i).by...); i == 0 && !had.direct {
 					by = append(by, wire.Direct)
+				}
+				off := had.off[i]
+				if off == noPlace {
+					off = had.off[1-i]
+				}
+				if off == noCopy || off == copyShut || off == ownShut {
+					if by = append(by, rights.Begin, rights.Boxed); off == ownShut {
+						by = append(by, wire.Who)
+					}
 				}
 			}
 			if !slices.ContainsFunc(by, func(thing string) bool {
@@ -928,9 +1013,10 @@ type spot struct {
 var owners = []struct {
 	repos []string
 	level level
-	away  bool // the clone of the last one was unlinked
-	hides bool // or is closed to the model
-	local bool // the folder itself was unlinked
+	away  bool   // the clone of the last one was unlinked
+	hides bool   // or is closed to the model
+	local bool   // the folder itself was unlinked
+	inner string // whether the account may work in a folder in the clone
 }{
 	{level: allLevels[0]},
 	{repos: []string{"me/one"}, level: allLevels[0]},
@@ -942,6 +1028,9 @@ var owners = []struct {
 	{repos: []string{"me/one"}, level: level{wire.No, wire.Yes, wire.Yes, wire.Yes, false}},
 	{repos: []string{"me/one"}, level: allLevels[0], local: true},
 	{level: allLevels[0], away: true},
+	{repos: []string{"me/one"}, level: allLevels[0], inner: wire.No},
+	{repos: []string{"me/one"}, level: allLevels[0], inner: wire.Asks},
+	{repos: []string{"me/one"}, level: allLevels[0], inner: wire.Yes},
 }
 
 func (l level) put(f *wire.Folder, use string) {
@@ -1011,6 +1100,11 @@ func (x *asked) spots(from, to spot, yeses []string, deep int) []wire.Folder {
 				allLevels[0].put(&clone, wire.Asks)
 			}
 			list = append(list, clone)
+		}
+		if o.inner != "" {
+			inner := x.ruled(top+"/one/deep", "both")
+			allLevels[0].put(&inner, o.inner)
+			list = append(list, inner)
 		}
 	}
 	in := x.ruled("w/m/in", "")
@@ -1082,6 +1176,27 @@ func (x *asked) moves(ids []string, from, to []spot, fits func(a, b spot) bool, 
 	return ""
 }
 
+// around moves a folder without rules of its own to one that goes around the VPN and where much was
+// approved for good. One with rules of its own keeps its own choice about these.
+func (x *asked) around(seen map[string]int) string {
+	x.set(wire.ModeAsk, true, true)
+	y, w, to := x.ruled("y", "both"), x.ruled("w", "both"), x.ruled("x", "both")
+	to.NoVPN = true
+	for _, f := range []*wire.Folder{&y, &w, &to} {
+		allLevels[2].put(f, wire.Yes)
+	}
+	to.Always["a"] = lastingYeses[:len(lastingYeses)-1]
+	list, in, out := rights.Fill([]wire.Folder{y, w, to}, x.setting), x.path("w/plain"), x.path("x/plain")
+	now, table, err := rights.Move(list, in, out, false, x.setting)
+	if err != nil {
+		return err.Error()
+	}
+	if problem := better(x.can(list, in, "a", "m-1", false, "rights"), x.can(now, out, "a", "m-1", false, "rights"), table.Rows, out, "a", "m-1", seen); problem != "" {
+		return x.tells(problem, list, now, table.Rows, out, "a", "m-1", false)
+	}
+	return ""
+}
+
 // ---- And by chance ----
 
 func some(r *rand.Rand, from ...string) string { return from[r.IntN(len(from))] }
@@ -1127,7 +1242,7 @@ func (x *asked) lists(r *rand.Rand) []wire.Folder {
 	y.Repos = []string{"me/y"}
 	allLevels[0].put(&y, wire.Yes)
 	list := []wire.Folder{y}
-	for _, name := range []string{"w", "w/one", "w/two", "w/in", "w/in/deep", "x", "x/one", "x/two"} {
+	for _, name := range []string{"w", "w/one", "w/two", "w/in", "w/in/deep", "w/one/deep", "x", "x/one", "x/two", "x/one/deep"} {
 		top, clone := !strings.Contains(name, "/"), strings.HasSuffix(name, "one") || strings.HasSuffix(name, "two")
 		if !top && r.IntN(5) < 2 && (!clone || r.IntN(2) == 0) {
 			continue
@@ -1249,7 +1364,7 @@ func (x *asked) chance(stream uint64, moves int, seen map[string]int) string {
 	return ""
 }
 
-// Whatever goes better after a move, by what the app decides, has a row that says more of it. And
+// Whatever of these acts goes better after a move, by what the app decides, has a row that says more of it. And
 // what changes between the look and the press, so that something goes better than it was shown, is
 // noticed.
 func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
@@ -1284,7 +1399,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 		}
 		for _, l := range []int{0, 1, 4, 6, 8, 10} { // all, and commands or pushing on ask or never
 			for o := range owners {
-				if l < 2 || o == 1 && p == "both" {
+				if o < 10 && l < 2 || o == 1 && p == "both" || o < 12 && (l == 0 && p == wire.Direct || l == 1 && p == "both") {
 					copies = append(copies, spot{p, l, "", o})
 				}
 				if o != 2 && o < 4 && (l < 2 || l == 6) {
@@ -1296,17 +1411,20 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 		clones = append(clones, spot{p, 0, "closed", 0}, spot{p, 1, "closed", 0})
 	}
 	less = append(less, spot{"both", 0, "account", 0})
+	in := func(list []spot, places ...string) []spot {
+		return slices.DeleteFunc(slices.Clone(list), func(s spot) bool { return !slices.Contains(places, s.place) })
+	}
 	type job func(x *asked, seen map[string]int) string
-	jobs := []job{}
+	jobs := [4][]job{} // one after the other: those of one kind look at the same rules, and would wait for each other
 	add := func(mode string, chosen bool, about string, list []spot, fits func(a, b spot) bool, yeses []string, deep int, itself bool, ids ...string) {
-		const parts = 4
-		for i := range parts { // so that each app has some
+		parts := len(jobs)
+		for i := range parts {
 			from := []spot{}
 			for j := i; j < len(list); j += parts {
 				from = append(from, list[j])
 			}
 			to := slices.Concat(list[i*len(list)/parts:], list[:i*len(list)/parts]) // so that they do not all begin with the same
-			jobs = append(jobs, func(x *asked, seen map[string]int) string {
+			jobs[i] = append(jobs[i], func(x *asked, seen map[string]int) string {
 				x.set(mode, chosen, true)
 				maps.DeleteFunc(x.setting.Accounts, func(id string, _ bool) bool { return !slices.Contains(ids, id) }) // the others say nothing here
 				return x.moves(ids, from, to, fits, yeses, deep, itself, about, seen)
@@ -1317,40 +1435,45 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	without := lastingYeses[:len(lastingYeses)-1]
 	add(wire.ModeAsk, true, "rights", rows, func(a, b spot) bool { return a.place == b.place || a.level == b.level }, without, 1, false, "a")
 	add(wire.ModeAsk, true, "rights", less, every, lastingYeses, 0, false, "a")
+	inner, copiesAuto, clonesAuto := few, in(copies, "both"), in(clones, "both")
 	for deep := range len(deeps) - 1 {
-		list := few
+		list := inner
 		if use := deeps[deep].use; use == wire.Yes { // so what it has less only counts directly on the computer
-			list = few[:len(few)*2/3]
+			list = in(inner, "both", wire.Direct)
 		}
 		add(wire.ModeAsk, true, "rights", list, every, without, deep, false, "a")
 	}
 	add(wire.ModeAsk, true, "rights", few, every, without, 5, false, "own")
-	add(wire.ModeAuto, true, "rights", rows[2*len(allLevels):], every, nil, 1, false, "own")
+	add(wire.ModeAuto, true, "rights", in(rows, wire.Sandbox), every, nil, 1, false, "own")
 	add(wire.ModeAuto, true, "rights", less, every, lastingYeses, 1, false, "a")
-	add(wire.ModeAsk, false, "rights", few, every, lastingYeses, 1, true, "a")
+	add(wire.ModeAsk, false, "rights", few, every, without, 0, true, "a")
 	add(wire.ModeAsk, true, "rights", few, every, []string{kinds.Search}, 1, false, "a")
 	by := []spot{}
 	for _, closed := range []string{"", "account", "asks", "closed"} {
 		by = append(by, spot{"both", 0, closed, 0}, spot{"both", 1, closed, 0})
 	}
 	add(wire.ModeAsk, true, "", by, every, lastingYeses, len(deeps)-1, false, "a")
+	add(wire.ModeAsk, true, "github", by, every, nil, len(deeps)-1, true, "a")
+	add(wire.ModeAsk, true, "", []spot{{"both", 1, "asks", 0}, {"both", 1, "", 0}}, every, nil, 5, false, "a")
 	near := func(a, b spot) bool { // the same but for the repositories, or but for the rest
-		return a.place == b.place && a.level == b.level || a.owner == b.owner && a.owner < 3 && (a.place == b.place || a.level == b.level)
+		return a.place == b.place && a.level == b.level || a.owner == b.owner && slices.Contains([]int{0, 1, 2, 5}, a.owner) && (a.place == b.place || a.level == b.level)
 	}
 	add(wire.ModeAsk, true, "github", copies, near, without, 1, false, "a")
-	add(wire.ModeAuto, true, "github", copies[:len(copies)/3], near, lastingYeses, 1, false, "a")
+	add(wire.ModeAuto, true, "github", copiesAuto, near, lastingYeses, 1, false, "a")
 	boxes := []spot{}
 	for o := range owners {
 		boxes = append(boxes, spot{wire.Sandbox, 0, "", o})
 	}
-	add(wire.ModeAuto, true, "github", boxes, every, lastingYeses, 5, false, "a")
-	add(wire.ModeAsk, true, "github", clones, near, without, 1, true, "a")
-	add(wire.ModeAuto, true, "github", clones[:len(clones)/3], near, nil, 5, true, "a")
+	add(wire.ModeAuto, true, "github", boxes, every, slices.DeleteFunc(slices.Clone(lastingYeses), func(k string) bool { return k == kinds.Back }), 5, false, "a")
+	add(wire.ModeAsk, true, "github", clones, near, without, 4, true, "a")
+	add(wire.ModeAuto, true, "github", clonesAuto, near, nil, 5, true, "a")
+	jobs[0] = append(jobs[0], func(x *asked, seen map[string]int) string { return x.around(seen) })
 	for i := range uint64(8) {
-		jobs = append(jobs, func(x *asked, seen map[string]int) string { return x.chance(i, 4, seen) })
+		jobs[0] = append(jobs[0], func(x *asked, seen map[string]int) string { return x.chance(i, 4, seen) })
 	}
-	next := make(chan job, len(jobs))
-	for _, j := range jobs {
+	list := slices.Concat(jobs[:]...)
+	next := make(chan job, len(list))
+	for _, j := range list {
 		next <- j
 	}
 	close(next)
