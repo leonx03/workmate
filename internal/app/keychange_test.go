@@ -957,6 +957,113 @@ func TestAYesWaitsForAnAgentAtWork(t *testing.T) {
 	}
 }
 
+// As long as a yes waits for an agent at work, the sign-in to the vault is not open beside that
+// agent. A wrong password is told before the wait, and what changed meanwhile is told after it:
+// then the question is still there, and nothing was done.
+func TestNoVaultIsOpenWhileAYesWaits(t *testing.T) {
+	const otherWord = "another made-up password"
+	for how, want := range map[string]error{"nothing changes": nil, "another password": seal.ErrPassword, "the vault is removed": errVaultGone} {
+		times := quickKeys
+		times.Kept = time.Minute
+		k := newKeyTest(t, true, times)
+		k.plays(plays{speak.Change: {goodChange()}, speak.Revoke: {goodRevoke()}})
+		k.asked("the key of the shop")
+		k.must(wire.KeyStart, k.starting())
+		c := k.until(wire.KeyRevokes)
+		id := k.a.Config().Vaults[0].ID
+
+		var mu sync.Mutex
+		var all [][]byte
+		k.a.vaults.opened = func(token []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			all = append(all, token)
+		}
+		opened := func() (times int, still bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(all), slices.ContainsFunc(all, func(token []byte) bool {
+				return slices.ContainsFunc(token, func(b byte) bool { return b != 0 })
+			})
+		}
+		leave, err := k.a.vaults.enter(t.Context()) // an agent works
+		ok(t, err)
+
+		type answer struct {
+			code int
+			text string
+		}
+		yes := func(word string) chan answer {
+			got := make(chan answer, 1)
+			go func() {
+				code, text := press(k.a, http.MethodPost, "/app/keychanges", map[string]any{"id": c.ID, "n": c.N, "do": wire.KeyRevoke, "yes": c.Old, "password": word})
+				got <- answer{code, text}
+			}()
+			return got
+		}
+		select {
+		case got := <-yes("not the password"):
+			if want := (answer{http.StatusBadRequest, seal.ErrPassword.Error()}); got != want {
+				t.Errorf("%s: a wrong password: %+v", how, got)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: a wrong password waits", how)
+		}
+		if n, _ := opened(); n != 0 {
+			t.Errorf("%s: a wrong password opened it", how)
+		}
+
+		first := yes(vaultWord)
+		eventually(t, "the yes is there", func() bool { return vaultsIn(t, k.a).Busy == "changing" })
+		for range 10 { // over more than one look whether that agent is done
+			if n, still := opened(); n != 1 || still {
+				t.Errorf("%s: during the wait it was opened %d times, and is open: %v", how, n, still)
+				break
+			}
+			time.Sleep(gateLook / 2)
+		}
+		if len(first) > 0 {
+			t.Errorf("%s: it does not wait: %+v", how, <-first)
+		}
+		switch how {
+		case "another password":
+			locked, err := seal.LockWithPassword([]byte(goodToken), otherWord)
+			ok(t, err)
+			ok(t, k.a.noteVault(id, func(v *Vault) { v.Token = locked }))
+		case "the vault is removed":
+			ok(t, k.a.RemoveVault(id))
+		}
+		leave()
+		got := <-first
+		if want == nil {
+			if got != (answer{http.StatusNoContent, ""}) {
+				t.Errorf("%s: %+v", how, got)
+			}
+		} else {
+			if got != (answer{http.StatusBadRequest, want.Error()}) {
+				t.Errorf("%s: %+v", how, got)
+			}
+			if x := k.now(); x.State != wire.KeyRevokes || x.N != c.N || strings.Contains(k.said(), "task revoke") {
+				t.Errorf("%s: the question is gone: %+v\n%s", how, x, k.said())
+			}
+			if !k.directly() {
+				t.Errorf("%s: agents still wait", how)
+			}
+		}
+		if how == "another password" { // and with that one it goes on
+			if got := <-yes(otherWord); got != (answer{http.StatusNoContent, ""}) {
+				t.Errorf("%s: %+v", how, got)
+			}
+		}
+		if how != "the vault is removed" {
+			if c := k.until(wire.KeyOver); c.End != laiddown.Revoked || strings.Count(k.said(), "task revoke") != 1 {
+				t.Errorf("%s: %+v\n%s", how, c, k.said())
+			}
+		}
+		eventually(t, "nothing is open", func() bool { _, still := opened(); return !still })
+	}
+}
+
 // However a keeper goes that did not say its end, the next one needs the password again, and
 // nobody who works directly.
 func TestEndingALiveKeeperStartsNoOther(t *testing.T) {
