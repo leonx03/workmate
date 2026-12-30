@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -201,6 +203,65 @@ func TestAnOlderModelKeepsItsRule(t *testing.T) {
 	if err := may(list, at("claude-opus-4-7")); err == nil || err == errNotYet {
 		t.Errorf("one that never may: %v", err)
 	}
+}
+
+// An own model reads a folder in its own one where nobody set anything. What is set there
+// for one model counts for that model.
+func TestAnOwnModelKeepsToTheRuleOfAModel(t *testing.T) {
+	a, home := newApp(t)
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	put1(t, filepath.Join(inner, "x.txt"), "plum")
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "-qm", "x"}} {
+		c := exec.Command("git", args...)
+		c.Dir, c.Env = outer, append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	a.LinkFolder(outer)
+	if err := a.SetMode(wire.ModeAsk, nil); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, wire.Change{Folder: outer, Account: "o", What: wire.Who}, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes})
+	look := func(what string, shut map[string]bool) {
+		t.Helper()
+		list := a.Config().Folders
+		for model, want := range shut {
+			w := work{Folder: outer, Account: "o", Model: model, Real: model, Place: wire.Direct}
+			if got := slices.Contains(a.toldClosed(w), inner); got != want {
+				t.Errorf("%s, %q: told that it is closed: %v", what, model, got)
+			}
+			if got := !a.mayRead(w, filepath.Join(inner, "x.txt")); got != want {
+				t.Errorf("%s, %q: closed for reading: %v", what, model, got)
+			}
+			if got := a.nearby(list, w, "s", outer)(filepath.Join(inner, "x.txt")); got == want {
+				t.Errorf("%s, %q: a command may name it: %v", what, model, got)
+			}
+			if !want {
+				continue // the copy is made then, and that needs a sandbox
+			}
+			func() {
+				defer func() {
+					if recover() != nil {
+						t.Errorf("%s, %q: it goes into the copy", what, model)
+					}
+				}()
+				if _, err := a.fill(t.Context(), nil, outer, "o", model, "x", "x"); err == nil || !strings.Contains(err.Error(), "may not work in") {
+					t.Errorf("%s, %q: the copy: %v", what, model, err)
+				}
+			}()
+		}
+	}
+	if list := a.Config().Folders; !rights.JustAsks(list, rights.Find(list, inner), "o", "big") {
+		t.Fatalf("it does not ask by the setting: %+v", list)
+	}
+	look("nothing set", map[string]bool{"big": false, "small": false, "": false})
+	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.No})
+	look("one on never", map[string]bool{"big": true, "small": false, "": true})
+	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.Asks})
+	look("one asks first", map[string]bool{"big": true, "small": false, "": false})
+	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.Yes})
+	look("one may", map[string]bool{"big": false, "small": false, "": false})
 }
 
 func TestNeverIsAlsoNeverFromAbove(t *testing.T) {

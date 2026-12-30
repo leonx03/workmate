@@ -942,7 +942,7 @@ func can(list []wire.Folder, path, id, model string, own bool) map[string]string
 	f := Around(list, path)
 	out := map[string]string{wire.Who: Reach(f, id, model)}
 	if own {
-		out[Reads] = yesNo(Level(f, id, model) == wire.Yes || JustAsks(list, f, id))
+		out[Reads] = yesNo(Level(f, id, model) == wire.Yes || JustAsks(list, f, id, model))
 	}
 	for _, r := range []string{"me/one", "me/two", "me/a", "me/b", "me/d"} {
 		out[wire.Repo+" "+r], out[wire.Push+" "+r] = wire.No, wire.No

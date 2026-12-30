@@ -242,6 +242,34 @@ func TestUnlinkingAFolder(t *testing.T) {
 	}
 }
 
+// Rules of its own that keep a folder for the accounts of now are for the window of the
+// computer. Those that say the same as the ones around it go from a phone too.
+func TestTheRulesOfAFolderInsideAnother(t *testing.T) {
+	for name, x := range map[string]struct {
+		set  map[string][]string
+		want int
+	}{
+		"only for the accounts of now": {map[string][]string{"": {wire.Others}}, 403},
+		"the same as around it":        {nil, 204},
+	} {
+		n := newNet(t)
+		pc := n.join("pc", "key")
+		n.join("phone", "")
+		zero := int64(0)
+		h := withFolder(&zero)
+		in := rights.Clone(h.Rights)[0]
+		in.Path, in.Set = "/home/me/Shop/in", x.set
+		h.Rights, h.Folders = append(h.Rights, in), append(h.Folders, in.Path)
+		n.connect("pc", "key", h)
+		if got := n.do("phone", "", "POST", "/api/folders", map[string]string{"computer": pc, "folder": in.Path, "what": wire.Link, "to": wire.No}); got != x.want {
+			t.Errorf("%s: %d, want %d", name, got, x.want)
+		}
+		if cuts := cutsOf(n.srv); (len(cuts) > 0) != (x.want == 204) {
+			t.Errorf("%s: %+v", name, cuts)
+		}
+	}
+}
+
 // forModels is what a computer tells of a folder with others in it: one that follows, one
 // with the same rules, and one where another model may. The third account is on Never.
 func forModels(cut *int64, how string) wire.Hello {
