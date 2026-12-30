@@ -24,7 +24,7 @@ const lookBack = "look_back"
 // ownUse is the use of a tool that is not told: it is a search in the conversation, or
 // what came of it is a step of its own.
 func ownUse(name string) bool {
-	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice
+	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice || name == nothingForUser
 }
 
 var errNotRead = errors.New("this conversation could not be read now; try it again later, and tell the user if it stays so")
@@ -292,6 +292,9 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 		text = before.tell() + said
 	} else {
 		text = s.wordsFor(me, ev)
+	}
+	if !me.Own {
+		text = store.ToldOutside(ev, text)
 	}
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"

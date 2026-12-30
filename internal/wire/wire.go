@@ -63,6 +63,77 @@ const Moved = "moved"
 // to wait there. The server keeps it until its turn begins.
 const Has = "has:"
 
+// How far a message of a person is that comes while the agent works. The app tells it, with the
+// ID of the message as in a Got, and only of one that came with Joins. Until Read, or the Got
+// with which a turn of its own begins, the server keeps the message and sends it again.
+const (
+	// Given is written before the agent gets the message. OK says that it can still be taken
+	// back, and Cuts that Send now can. The last one counts, so the app says it again when that
+	// changes. From here on an agent can have read it, so after a cut it comes with Twice.
+	Given = "given"
+
+	// Read is where the model read the message, in the turn that runs: its place in the
+	// conversation. That turn has one end, however many messages joined it.
+	Read = "read"
+)
+
+// What a person asks about messages that wait, in the log and as a Command. The server writes it
+// down first. As a Command it has an ID of its own, and Only names the messages. The app answers
+// with a Got: that kind, a colon and that ID, and OK if it did it. The server asks it again over
+// each new line until then, so the app does it once for each ID. It comes after those messages.
+const (
+	// TakeBack takes the message ID back. In the log it is asked with an Order, and ends with OK, or
+	// with OrderLate as Why. Of a message that a person stopped, the app says it by itself, with the
+	// ID of the message: the model never gets that.
+	TakeBack = "back"
+
+	// SendNow lets the model read the messages in Names at once.
+	SendNow = "now"
+)
+
+// Why of a TakeBack or SendNow.
+const (
+	OrderLate    = "late"    // the app did not do it: the model read the message just before, or it was not there
+	OrderStopped = "stopped" // nobody took the message back by itself: a Stop did, so it can be sent again
+)
+
+// Past is what a step is to this version that only a server from before Read has to see; see
+// Event.Past. It is also what stays of a message that a person took back: nobody gets its words.
+const Past = "past"
+
+// Unread is a waiting message, as the glossary calls it: a person sent it while the session is
+// at work, and the model has not read it yet. The server makes the list, in the order in which they are read.
+type Unread struct {
+	ID    string `json:"id"` // of the message, as its step has it
+	Seq   int64  `json:"seq"`
+	Why   string `json:"why,omitempty"`   // it waits for the end of the turn: one of the words below. Empty if it is read right after the step that runs
+	Given bool   `json:"given,omitempty"` // the agent has it
+	Back  bool   `json:"back,omitempty"`  // it can be taken back, so also changed
+	Now   bool   `json:"now,omitempty"`   // Send now can let the model read it at once
+
+	// Somebody pressed already, on whatever device, so Back and Now are off.
+	Taking  bool `json:"taking,omitempty"`  // it is being taken back, and the app has to say whether that is in time
+	Sending bool `json:"sending,omitempty"` // Send now was asked, and the model did not read it yet
+	Late    bool `json:"late,omitempty"`    // the app should have answered that by now; the server goes on trying
+
+	Order string `json:"-"` // of the two, what the app did not answer yet
+}
+
+// Why a message waits for the end of the turn, for Unread.Why. The app can say it too, in the
+// Why of a Got with Has or a Given, because it knows more of its agent. That goes before what
+// the server thinks.
+const (
+	UnreadModel   = "model"   // it is for another account, model or effort
+	UnreadCommand = "command" // it begins with a /
+	UnreadCompact = "compact" // a person asked for a summary, and that is being made
+	UnreadBehind  = "behind"  // one before it waits for a turn of its own, and the order stays
+	UnreadOlder   = "older"   // Workmate or the agent on that computer is older
+	UnreadUpdate  = "update"  // Workmate is being updated there
+)
+
+// UnreadWhys are those words.
+var UnreadWhys = []string{UnreadModel, UnreadCommand, UnreadCompact, UnreadBehind, UnreadOlder, UnreadUpdate}
+
 // How a turn was cut off, for Event.Cut.
 const (
 	CutOff  = "cut"  // between two steps
@@ -242,6 +313,17 @@ type AnswerTo struct {
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
 }
 
+// Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
+// user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
+// and only the server makes this step. No model gets it, and nothing of the turn changes.
+const Quiet = "quiet"
+
+// QuietTurn says which turn that is.
+type QuietTurn struct {
+	First int64 `json:"first"` // the Got with which it began
+	Last  int64 `json:"last"`  // its Done
+}
+
 // Decision is what a person decided, in their own words.
 type Decision struct {
 	ID    string   `json:"id"`              // d1, d2 and so on, by the server
@@ -302,7 +384,7 @@ type Event struct {
 	Apart    bool     `json:"apart,omitempty"`  // of a Created: the session has no linked folder
 	Here     bool     `json:"here,omitempty"`   // only a person at the computer itself may approve this
 	Kinds    []string `json:"kinds,omitempty"`  // of an Ask: what a person can approve with it for later, as in package kinds
-	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence
+	Why      string   `json:"why,omitempty"`    // of an Ask: the reason that it asks, in one plain sentence; of a Got with Has or a Given: see Unread
 	Keep     string   `json:"keep,omitempty"`   // of an Answer: how long the kinds are approved, if not once; of an Ask: how long a person can choose
 	Nobody   bool     `json:"nobody,omitempty"` // of an Answer: the time was over before a person said anything, so the step was left out
 	Turn     *Turn    `json:"turn,omitempty"`
@@ -315,11 +397,12 @@ type Event struct {
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
+	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
-	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update: the questions that this does not close
+	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on
 	Under    []Ending `json:"under,omitempty"`   // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
@@ -334,6 +417,18 @@ type Event struct {
 	Told     *ReplyMark `json:"told,omitempty"`
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
+	Quiet    *QuietTurn `json:"quiet,omitempty"`
+
+	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
+	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
+	Fine bool `json:"fine,omitempty"`
+
+	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
+	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
+
+	// Past is of a Got and a Done that follow a Read or a TakeBack in the same write. A server from
+	// before those knows only so that the message was dealt with, and does not send it again.
+	Past bool `json:"past,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -437,9 +532,16 @@ type Session struct {
 	// first. Never changed, only replaced.
 	Undone []Undone `json:"undone,omitempty"`
 
+	// Unread are the messages of a person that wait while it is at work. Never changed, only
+	// replaced. An older server has none, also if there are.
+	Unread []Unread `json:"unread,omitempty"`
+
 	// Choices has the thread of each open Choice of a Coordinator, or an empty text for one
 	// that is about none. Never changed, only replaced.
 	Choices []string `json:"choices,omitempty"`
+
+	// Shown is the end of the last turn of a Coordinator that shows, if one after it is Quiet.
+	Shown int64 `json:"shown,omitempty"`
 
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
@@ -587,7 +689,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, or AskKey, HintKey or StopKey (with Text)
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), or AskKey, HintKey or StopKey (with Text)
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -925,7 +1027,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Rename, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Rename, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate, TakeBack, SendNow or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -946,11 +1048,13 @@ type Command struct {
 	Cut     *Cut     `json:"cut,omitempty"`
 	Far     *Far     `json:"far,omitempty"`
 	Role    string   `json:"role,omitempty"`  // of the session
-	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
+	Only    []string `json:"only,omitempty"`  // of a stop, a TakeBack or a SendNow: the messages that it is about, each as in a Got; of a stop, empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
 	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
 	Apart   bool     `json:"apart,omitempty"` // the session has no linked folder; Folder is then its own one, as Apart says
+	Joins   bool     `json:"joins,omitempty"` // of a message: a person sent it, so it may join the turn that runs, if that has its account, model and effort. Only the server knows who sent it. Without this it waits for the turn
+	Twice   bool     `json:"twice,omitempty"` // of a message: an agent had it before and did not say that it read it. Text begins with a line about that
 	About   int64    `json:"about,omitempty"` // of UseDesk: the Run that a DeskStop is about, or the Wait of another word; an older server gives none
 
 	Arrive *Arriving `json:"arrive,omitempty"`
@@ -1571,6 +1675,10 @@ type Hello struct {
 	Admin *Admin `json:"admin,omitempty"` // nothing where it cannot be, or from an app that does not know it
 
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
+
+	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
+
+	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read. It knows TakeBack and SendNow
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -1972,6 +2080,10 @@ type Account struct {
 	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
 
+	// Here says of an own server that it is on the computer of this app itself. Without it nobody
+	// knows, also not from an older app.
+	Here bool `json:"here,omitempty"`
+
 	Private []Privately `json:"private,omitempty"` // the local models that may work privately; only the window of that computer changes it
 }
 
@@ -2103,6 +2215,58 @@ func OpenKeyChanges(t interface {
 
 // ChangeKey is the kind of Command with a word of a person about a key change: Key.
 const ChangeKey = "key change"
+
+// LookPrivate is the kind of Command after which an app asks which of its private threads are over,
+// with PrivateHere. It names none itself, and only an app with Hello.Private gets it.
+const LookPrivate = "look private"
+
+// What an app tells about a private thread goes by requests of its own. They say "thread", so that
+// one of these is never taken for a request about an ordinary session, or the other way around.
+
+// PrivateSteps are finished steps for the store of private threads.
+type PrivateSteps struct {
+	Thread string  `json:"thread"`
+	Steps  []Event `json:"steps"`
+}
+
+// PrivateOver asks to delete what the server has of a thread. The answer is a PrivateDone. With
+// Last the app has cleared up all of its own, and the server forgets the ID too.
+type PrivateOver struct {
+	Thread string `json:"thread"`
+	Last   bool   `json:"last,omitempty"`
+}
+
+// PrivateDone says whether all is gone. If not, the server goes on with it, and the app asks again.
+// Later is the answer about each thread that the server does not know, as long as there is one whose
+// key is away: if it is that one, and of this computer, the server deletes it once the key is there.
+type PrivateDone struct {
+	Done  bool `json:"done"`
+	Later bool `json:"later,omitempty"`
+}
+
+// PrivateHere names the threads that an app still has something of. The answer is a PrivateHere with
+// those that are over.
+type PrivateHere struct {
+	Threads []string `json:"threads"`
+}
+
+// PrivateUses asks whether an ordinary session uses the server of a model, or is about to: one on that
+// computer with one of these accounts, or one on another computer whose model can be there.
+type PrivateUses struct {
+	Accounts []string `json:"accounts"` // all of that computer that have this server
+}
+
+// PrivateUsed is the answer to that.
+type PrivateUsed struct {
+	Used bool `json:"used"`
+}
+
+// The step for which an update waits as long as a private thread is at work or is being cleared up.
+// It is the same for one and for more, and says nothing else.
+const (
+	PrivateStepID   = StepTidying + "-private"
+	PrivateStepText = "finish a private thread. The update waits until that rests, or a person stops it"
+)
 
 // What a thread can ask about a key change, as the Do of a SupervisorAsk. An older server
 // does not know them, and refuses.

@@ -83,6 +83,16 @@ type Host struct {
 	// went away.
 	Dropped func(session string, ids []string)
 
+	// Reach lets messages of a person join the turn that runs; see join.go. Without it each one
+	// waits for the end of that. It is told how far such a message is, before the agent gets it
+	// and each time that this changes. With an error the agent does not get it, as with Begin.
+	// Read says that the model reads one now, between the events around that. If the turn had no
+	// message it is about this one from there on. Back says that the model never gets one that a
+	// person stopped, if Interrupt could not say so yet. None of these three may call the Host.
+	Reach func(session, id string, r Reach) error
+	Read  func(session, id string)
+	Back  func(session, id string)
+
 	// Mark is the same at each start of the app, and differs from that of
 	// other apps. What an earlier one left behind is found by it.
 	Mark string
@@ -190,7 +200,10 @@ type Job struct {
 	Notes        string        // what the user wants it to know
 	Latest       func() string // if set, Notes as they are by now, for when a new agent gets them
 	// Files puts the files of its skills ready, in that sandbox if it is in one.
-	Files   func(context.Context, Place) error
+	Files func(context.Context, Place) error
+	// Unsent hears that the message did not go out after that, before the end of its turn is
+	// told. It may not call the Host.
+	Unsent  func()
 	Tools   []Tool    // of Workmate, on top of those that every session has
 	Boxed   bool      // it works in a sandbox, and never outside one
 	Box     Place     // that sandbox, if the agent has to start; Send takes it over
@@ -201,6 +214,7 @@ type Job struct {
 	Hidden  []string  // files and folders that the agent may not read; a name in it can be a pattern
 	Only    bool      // it works with Model and no other; that is its full name then. See only.go
 	Since   time.Time // when the message came in, to measure from
+	Joins   bool      // a person sent the message, so it may join the turn that runs
 }
 
 // ErrNoBox says that the agent has to start in a sandbox, but got none.
@@ -234,6 +248,7 @@ type run struct {
 	feed    *feed               // the same, also once stdin is closed; never changes
 	upto    int64               // of the feed: where the message of this turn ends
 	again   *turn               // this turn, as long as a new agent could get it
+	laying  *laying             // what has to be ready before the message of this turn goes out
 	asks    map[string]question // that are open
 	stale   bool                // its next message needs a new agent
 	leaves  string              // why it goes as soon as it is at rest, if it does; see Bind
@@ -241,6 +256,7 @@ type run struct {
 	begun   bool                // the current turn is going on
 	ending  atomic.Bool         // Workmate ends it now
 	queue   []turn              // of those, the ones that wait for the current turn
+	joined  []*waiting          // messages for the current turn that the model did not read yet; not in turns
 	now     turn                // the current or last one
 	context wire.Context        // how full the conversation is
 	told    int                 // what the server knows of that
@@ -285,6 +301,7 @@ type question struct {
 	name  string          // what the agent calls it, if it was asked anew
 	no    string          // what the agent hears of a tool of Workmate after a no, if that is all that the tool does then
 
+	helper bool   // a tool asks it that a subagent uses
 	step   string // of the agent that waits for it, if it is not one of Workmate itself
 	within bool   // it is in the middle of a step that runs
 	text   string
@@ -313,6 +330,10 @@ type turn struct {
 	wakes               bool      // no turn at all: the agent only has to be there
 	job                 *Job      // to start a new agent with, if this one ends before it got the message
 	since, said         time.Time // when the message came in, and when the agent could have it
+	joins               bool      // it may join the turn that runs
+	told                *Reach    // what the app knows of that
+	with                []string  // the messages that the model read halfway this turn
+	shut                bool      // no message joins this turn any more
 }
 
 // protocol is what differs between the agents. All but handle are called with
@@ -478,7 +499,7 @@ func (h *Host) Send(j Job, text string) error {
 		}
 		return err
 	}
-	return h.give(j, turn{id: j.Message, text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since})
+	return h.give(j, turn{id: j.Message, text: text, images: images, model: j.Model, effort: j.Effort, room: j.Room, since: j.Since, joins: j.Joins && j.Message != ""})
 }
 
 func (h *Host) give(j Job, t turn) error {
@@ -641,6 +662,9 @@ func (r *run) say(t *turn) error {
 		t.since = t.said
 	}
 	if r.turns > 0 {
+		if t.joins && r.host.joins() {
+			return r.comes(t)
+		}
 		r.queue = append(r.queue, *t)
 		r.turns++
 		return nil
@@ -663,7 +687,10 @@ func (e notBegun) Unwrap() error { return e.error }
 
 // Refused is what Begin gives if only this message may not begin. The agent stays then, with
 // all that it still runs.
-type Refused struct{ Why error }
+type Refused struct {
+	Why  error
+	Tell func() // for a message that waited: it does not come again, and this tells why. Called without a lock
+}
 
 func (e Refused) Error() string { return e.Why.Error() }
 func (e Refused) Unwrap() error { return e.Why }
@@ -704,15 +731,9 @@ func (r *run) begin(t *turn) error {
 		}
 		t.text, t.before = before+t.text, before
 	}
+	r.laying = nil
 	if r.box != nil && t.job != nil && t.job.Files != nil { // a new sandbox has them already
-		files := t.job.Files
-		r.feed.first(func() error { // it can take a while, and holds up only this turn
-			err := files(context.Background(), r.box)
-			if err != nil {
-				go r.stop(err.Error())
-			}
-			return err
-		})
+		r.lays(t.job.Files, t.job.Unsent)
 	}
 	r.latest = nil
 	return nil
@@ -722,6 +743,7 @@ func (r *run) startLocked(t *turn) error {
 	if r.host.stage.Load() == holds {
 		r.queue = append(r.queue, *t)
 		r.turns++
+		r.reaches()
 		return nil
 	}
 	if err := r.begin(t); err != nil {
@@ -752,7 +774,12 @@ func (r *run) gives(t turn) {
 
 // sendTurn sends the message of a turn itself. The caller holds the lock.
 func (r *run) sendTurn(v any) error {
-	err := r.sendLocked(v)
+	var err error
+	if x := r.laying; x != nil {
+		err = r.sendAfter(x, v)
+	} else {
+		err = r.sendLocked(v)
+	}
 	if r.feed != nil {
 		r.upto = r.feed.came()
 	}
@@ -785,7 +812,9 @@ func (r *run) rested() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.turns == 0 && r.stdin != nil {
+		since := r.began
 		r.restLater()
+		r.began = since // it goes on resting: the longest idle one goes first
 	}
 }
 
@@ -806,11 +835,16 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		r.turns = max(r.turns-1, 0)
 	}
 	r.again = nil
-	r.dropAsks()
-	r.forget()
+	r.aside(func() {
+		r.dropAsks()
+		r.forget()
+	})
+	for _, x := range slices.Clone(r.joined) {
+		r.returns(x)
+	}
 	spent, took := r.gauge.end()
 	spent.Halted, r.halted = r.halted, false
-	r.begun = false
+	r.begun, r.now.shut = false, false
 	// Told before the next turn begins, and with the lock held: the end closes
 	// the questions before it, so none of the next turn may come first.
 	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
@@ -823,6 +857,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 		go r.host.Trim(mostIdle)
 	} else {
 		r.next()
+		r.more()
 	}
 }
 
@@ -1084,10 +1119,11 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (g
 		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
 	}
 	r.mu.Lock()
-	if r.turns == 0 || r.stdin == nil {
+	if r.stdin == nil || r.turns == 0 && (within || !h.joins() || !r.helped()) {
 		r.mu.Unlock()
 		return Said{}, false
 	}
+	q.helper = h.joins() && !within && r.helperAsks()
 	if got, ok := r.said(q.hash); ok {
 		r.mu.Unlock()
 		return got, true
@@ -1187,6 +1223,11 @@ var ErrOther = errors.New("the other account is still busy with this session")
 func (h *Host) Has(session, account string) bool {
 	r := h.get(session)
 	return r != nil && r.account.ID == account
+}
+
+// Uses reports whether an agent of this account is there, at work or not.
+func (h *Host) Uses(account string) bool {
+	return slices.ContainsFunc(h.runs(), func(r *run) bool { return r.account.ID == account })
 }
 
 // Beside tells whether a session has an agent of another account, and whether that is at work,
@@ -1356,7 +1397,8 @@ func (r *run) withdraw(id string, emit func(wire.Event)) {
 //
 // With names, only the turns of those messages end. The ones that still wait for
 // their turn are given back. If there are any, a turn that the agent began by itself ends
-// too: who pressed Stop then saw only that it was at work.
+// too: who pressed Stop then saw only that it was at work. Of those that the agent has
+// already, Back tells it.
 func (h *Host) Interrupt(session string, only ...string) (back []string) {
 	if r := h.locked(session); r != nil {
 		defer r.mu.Unlock()
@@ -1369,8 +1411,14 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 				return true
 			})
 			r.turns -= len(back)
-			its := r.begun && r.now.id == "" && !r.now.own && len(back) > 0
-			if r.turns == 0 || !its && !slices.Contains(only, r.now.id) {
+		}
+		kept, has := r.stops(only)
+		back = append(kept, back...)
+		if len(only) > 0 {
+			its := r.begun && r.now.id == "" && !r.now.own && (len(back) > 0 || has)
+			if r.turns == 0 || !its && !r.now.about(only) {
+				r.unjoins()
+				r.more() // what came after those
 				return back
 			}
 		}
@@ -1383,21 +1431,27 @@ func (h *Host) Interrupt(session string, only ...string) (back []string) {
 			r.queue, r.turns = nil, 0
 			return back
 		}
-		if r.halted = r.turns > 0; r.halted {
-			r.halts++
-			n := r.halts
-			time.AfterFunc(haltTime, func() {
-				r.mu.Lock()
-				still := r.halted && r.halts == n
-				r.mu.Unlock()
-				if still {
-					r.stop("The agent did not stop by itself, so Workmate ended it. Send a message to go on.")
-				}
-			})
-		}
-		r.p.interrupt()
+		r.halt()
 	}
 	return back
+}
+
+// halt stops the current turn. The caller holds the lock.
+func (r *run) halt() {
+	if r.halted = r.turns > 0; r.halted {
+		r.halts++
+		n := r.halts
+		time.AfterFunc(haltTime, func() {
+			r.mu.Lock()
+			still := r.halted && r.halts == n
+			r.mu.Unlock()
+			if still {
+				r.stop("The agent did not stop by itself, so Workmate ended it. Send a message to go on.")
+			}
+		})
+	}
+	r.p.interrupt()
+	r.reaches()
 }
 
 // Knows reports whether one of these messages waits for the agent of a session, or is
@@ -1408,7 +1462,8 @@ func (h *Host) Knows(session string, ids ...string) bool {
 		return false
 	}
 	defer r.mu.Unlock()
-	return r.turns > 0 && slices.Contains(ids, r.now.id) || slices.ContainsFunc(r.queue, func(t turn) bool { return slices.Contains(ids, t.id) })
+	return r.turns > 0 && r.now.about(ids) || slices.ContainsFunc(r.queue, func(t turn) bool { return slices.Contains(ids, t.id) }) ||
+		r.waiter(func(x *waiting) bool { return slices.Contains(ids, x.id) }) != nil
 }
 
 // Stop ends the agent of a session, and waits until it is gone.
@@ -1456,6 +1511,7 @@ func (r *run) stop(why string) {
 
 // endLocked says that the agent ends now, and why.
 func (r *run) endLocked(why string) {
+	r.leavesOff()
 	r.loses(why)
 	r.ended = why
 	r.ending.Store(true)
@@ -1698,6 +1754,7 @@ func (r *run) read(out io.Reader) {
 		r.box.Close()
 	}
 	r.mu.Lock()
+	r.leavesOff()
 	upto := r.upto
 	r.mu.Unlock()
 	lacks := r.feed.lacks(upto) // without the lock, because it can take a moment
@@ -1719,6 +1776,16 @@ func (r *run) read(out io.Reader) {
 		r.host.mu.Unlock() // what is told now holds up no other session
 	}
 	left := []string{}
+	for _, x := range r.joined { // it can have read one of these and not said so, and then the app does
+		switch {
+		case x.settles(true):
+		case !x.stop:
+			left = append(left, x.id)
+		case r.host.Back != nil:
+			r.host.Back(r.session, x.id)
+		}
+	}
+	r.joined = nil
 	for _, t := range r.queue {
 		if t.id != "" {
 			left = append(left, t.id)
@@ -1732,8 +1799,13 @@ func (r *run) read(out io.Reader) {
 			cut = wire.CutOpen
 		}
 	}
-	spent, _ := r.gauge.end()
+	spent, took := r.gauge.end()
 	spent.Halted = r.halted
+	if c, ok := r.p.(*claude); ok && busy && c.over && !r.halted { // the turn was over, but for what it did not read
+		emit(wire.Event{Kind: wire.Turned, Turn: &spent})
+		emit(wire.Event{Kind: wire.Done, MS: took, Text: c.problem})
+		busy = false
+	}
 	if busy && r.pause.parking && !r.halted && !r.now.compact {
 		r.parked(&spent)
 		busy = false

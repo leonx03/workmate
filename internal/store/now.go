@@ -49,9 +49,14 @@ func (s *session) keepNow(ev wire.Event) {
 		if !began {
 			return
 		}
+		s.did = *d // for a turn that turns out to bring nothing
 		if cut := s.now != nil && s.now.msg.Cut != ""; cut && d.now != nil {
 			d.now = &wire.Now{Since: d.now.Since}
 		} else {
+			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+		}
+	case wire.Read:
+		if began && (d.now == nil || d.now.Ended != 0) { // else it joined what the agent did by itself, and that goes on
 			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
 		}
 	case wire.Text, wire.Tool:
@@ -80,6 +85,11 @@ func (s *session) keepNow(ev wire.Event) {
 		d.end(ev, was > 0)
 		if s.turns > 0 { // an older app took the next message already
 			*d = doing{turns: s.turns, now: &wire.Now{Since: ev.At}}
+		}
+	case wire.Quiet: // the row says again what it said before that turn
+		if s.sum.Shown != 0 {
+			*d = s.did
+			d.turns = s.turns
 		}
 	case wire.Ask, wire.Answer, wire.Archive, wire.User:
 	default:

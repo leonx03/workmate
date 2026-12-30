@@ -64,10 +64,12 @@ type step struct {
 	id, tool, text string
 	since          time.Time
 	state          int
-	parent         string   // the use of the tool that started the helper it is of
-	helper         string   // that helper itself, as a task
-	outer          string   // the use of the tool that started the outermost helper around it
-	left           *remains // what it may leave running; that counts once it has ended
+	parent         string    // the use of the tool that started the helper it is of
+	helper         string    // that helper itself, as a task
+	outer          string    // the use of the tool that started the outermost helper around it
+	left           *remains  // what it may leave running; that counts once it has ended
+	ran            time.Time // since when it runs; only known if messages can join
+	moved          bool      // Send now put it in the background
 	output
 }
 
@@ -148,6 +150,13 @@ func (h *Host) Lift() { h.lift(goes) }
 func (h *Host) Pause() {
 	h.since.Store(time.Now().UnixNano())
 	h.stage.Store(holds)
+	if h.joins() {
+		for _, r := range h.runs() {
+			r.mu.Lock()
+			r.reaches()
+			r.mu.Unlock()
+		}
+	}
 }
 
 func (h *Host) runs() []*run {
@@ -189,6 +198,7 @@ func (r *run) lifted(to int32) {
 	}
 	r.mu.Lock()
 	r.next()
+	r.more()
 	r.mu.Unlock()
 }
 
@@ -571,6 +581,9 @@ func (r *run) track(ev *wire.Event) {
 			x.state = stepGoes // it asks for some and not for others, and only says so after this
 		}
 		p.steps[ev.ID] = x
+		if x.state == stepGoes {
+			r.goes(x)
+		}
 		for _, t := range p.tasks {
 			if ev.Parent != "" && t.use == ev.Parent {
 				t.did(named(ev.Tool, ev.Text))
@@ -623,6 +636,9 @@ func (p *pausing) leaves(x *step) {
 // mark says how far a step is. The caller holds the lock.
 func (r *run) mark(id string, state int) {
 	if x := r.pause.steps[id]; x != nil {
+		if x.state != stepGoes && state == stepGoes {
+			r.goes(x)
+		}
 		x.state = state
 	}
 }
@@ -708,7 +724,7 @@ func firstLine(text string) string {
 // behind reports whether a command of Codex goes on beside the conversation.
 func (r *run) behind(x *step) bool {
 	return r.account.Kind == wire.OpenAI && x.tool == "Command" && x.state == stepGoes &&
-		(!r.begun || time.Since(x.since) > behindAt)
+		(!r.begun || x.moved || time.Since(x.since) > behindAt)
 }
 
 // going lists the steps that run, and the questions in the middle of those. The
@@ -821,9 +837,9 @@ func (r *run) next() {
 	if r.begun || len(r.queue) == 0 || r.stdin == nil || r.host.stage.Load() == holds {
 		return
 	}
-	next := r.queue[0]
-	if err := r.begin(&next); errors.As(err, &Refused{}) {
-		r.givesBack()
+	next, no := r.queue[0], Refused{}
+	if err := r.begin(&next); errors.As(err, &no) {
+		r.givesBack(no.Tell)
 		return
 	} else if err != nil {
 		go r.stop(err.Error())
@@ -840,10 +856,13 @@ func (r *run) next() {
 }
 
 // givesBack gives back all that waits, because the first of it may not begin. It comes again in
-// the same order, and then who sent the first one hears why. The agent rests meanwhile. The
-// caller holds the lock, and no turn is at work.
-func (r *run) givesBack() {
+// the same order, and then who sent the first one hears why. If tell does that already, the first
+// one stays away. The agent rests meanwhile. The caller holds the lock, and no turn is at work.
+func (r *run) givesBack(tell func()) {
 	back := []string{}
+	if tell != nil {
+		r.queue = r.queue[1:]
+	}
 	for _, t := range r.queue {
 		if t.id != "" {
 			back = append(back, t.id)
@@ -852,8 +871,13 @@ func (r *run) givesBack() {
 	r.queue, r.turns = nil, 0
 	r.restLater()
 	go func() {
-		if r.host.Dropped != nil && !r.host.closing.Load() {
-			r.host.Dropped(r.session, back)
+		if !r.host.closing.Load() {
+			if tell != nil {
+				tell()
+			}
+			if r.host.Dropped != nil && len(back) > 0 {
+				r.host.Dropped(r.session, back)
+			}
 		}
 		r.host.Trim(mostIdle)
 	}()

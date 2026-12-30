@@ -10,6 +10,7 @@ The words of Workmate, and what each one means here. How it all works is in [the
 | **Workflow** | The layer that a user builds on top: instructions, skills and memory. It is text that a model follows, so not a wall. For a workflow of GitHub Actions, write "GitHub workflow". |
 | **Starter pack** | Planned, it does not exist yet: the base workflow that a new user can get, to choose and change. How it works is not decided. |
 | **Session** | A conversation with an agent and the work that it does. The server keeps it, so another computer or model can go on with it. |
+| **Waiting message** | A message that a person sent while the agent works, and that the model has not read yet. It can be changed or removed until then. **Send now** lets the model read it at once: the agent lets go of its step. This is being built, and no app has it yet. |
 | **Coordinator** | The session that leads all work in a folder and the folders in it, through other sessions. Only a person starts one. |
 | **Lead** | The session that brings one goal to its end, step by step, with a list of tasks and a session for each. It was called manager before, and is still stored under that name. |
 | **Supervisor** | A session that has other sessions work for it: a coordinator or a lead. Those sessions are its threads. The page does not use this word; it names the role. |

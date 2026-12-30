@@ -374,12 +374,12 @@ func TestASessionWithoutAFolderStaysOne(t *testing.T) {
 	older := allows()
 	older.Apart, older.Rights = nil, []wire.Folder{{Path: "/home/me", Direct: true}}
 	l := d.on(d.pc, older)
-	d.srv.deliver(x.ID, d.srv.store.Pending(x.ID))
+	d.srv.deliverAgain(x.ID) // as a link does
 	if got := l.got(); len(got) > 0 {
 		t.Errorf("an older app gets %+v", got)
 	}
 	l = d.on(d.pc, allows())
-	d.srv.deliver(x.ID, d.srv.store.Pending(x.ID))
+	d.srv.deliverAgain(x.ID) // as a link does
 	if got := l.got(); len(got) != 1 || !got[0].Apart {
 		t.Errorf("once it was updated it gets %+v", got)
 	}

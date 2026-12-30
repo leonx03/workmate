@@ -673,7 +673,7 @@ func TestANoFromElsewhereArrives(t *testing.T) {
 				if Wider(list, now) {
 					held++
 				}
-				if now = Hold(list, now); wider || Wider(list, now) {
+				if now = Hold(list, now); wider || Wider(list, now) || ReadsMore(list, now, s.Accounts) {
 					t.Fatalf("%d: %+v counts as more:\n%s\n%s", i, c, shown(list), shown(now))
 				}
 				if g := Find(now, f.Path); c.What == wire.Who && Level(g, id, c.Model) != wire.No || field(&wire.Rule{}, c.What) != nil && level(g, id, c.What) != wire.No {

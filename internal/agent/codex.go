@@ -54,6 +54,10 @@ type codex struct {
 	woken   bool                // it began without a message
 	own     string              // the turn that it was in by itself when the last message came
 	asides  []*aside            // what was asked beside the work
+
+	// For messages that join a turn; see join.go. The lock of the run is for these.
+	open    string // what the message of this turn is called, until it is in the conversation
+	cutting int    // how far a Send now is
 }
 
 // alone reports whether it began this turn by itself, before the message came.
@@ -105,6 +109,9 @@ func (c *codex) where() map[string]any {
 	}
 	m := map[string]any{"cwd": c.job.Folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": sandbox,
 		"config": map[string]any{"web_search": "disabled"}}
+	if c.r.host.joins() { // else a message would break off the step that runs
+		m["config"] = map[string]any{"web_search": "disabled", "features.instant_interrupt": false}
+	}
 	if b := c.r.brief(); b != "" {
 		m["developerInstructions"] = b
 	}
@@ -127,23 +134,11 @@ func (c *codex) begin(t turn) error {
 	if t.compact {
 		return c.r.sendTurn(c.asks("thread/compact/start", map[string]any{"threadId": c.thread}))
 	}
-	input := []any{map[string]any{"type": "text", "text": t.text}}
-	for _, url := range t.images {
-		input = append(input, map[string]any{"type": "image", "url": url})
-	}
-	p := map[string]any{"threadId": c.thread, "input": input}
-	if t.model != "" {
-		c.r.gauge.who(t.model, "")
-		p["model"] = t.model
-	}
-	if t.effort != "" {
-		p["effort"] = t.effort
-	}
-	return c.r.sendTurn(c.asks("turn/start", p))
+	return c.r.sendTurn(c.starts(newName(), input(t), t.model, t.effort))
 }
 
 func (c *codex) interrupt() error {
-	if c.turn == "" {
+	if c.r.callsOff() || c.turn == "" {
 		return nil
 	}
 	return c.call("turn/interrupt", map[string]any{"threadId": c.thread, "turnId": c.turn})
@@ -210,6 +205,7 @@ type codexLine struct {
 }
 
 type codexItem struct {
+	Client  string `json:"clientId"` // of a message: what Workmate called it
 	Type    string `json:"type"`
 	ID      string `json:"id"`
 	Text    string `json:"text"`
@@ -278,7 +274,11 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 			}
 			return
 		}
-		c.item(p.Item, l.Method == "item/completed", main, emit)
+		done := l.Method == "item/completed"
+		c.item(p.Item, done, main, emit)
+		if main && c.r.host.joins() {
+			c.follows(p.Item, done)
+		}
 	case "item/commandExecution/requestApproval":
 		detail := "command: " + p.Command
 		if p.Cwd != "" && p.Cwd != c.r.folder {
@@ -326,6 +326,9 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		if main {
 			c.r.mu.Lock()
 			c.turn = p.Turn.ID
+			if c.r.halted && c.r.host.joins() { // it could not be told before
+				c.interrupt()
+			}
 			c.r.mu.Unlock()
 		}
 	case "turn/completed":
@@ -345,7 +348,20 @@ func (c *codex) handle(raw []byte, emit func(wire.Event)) {
 		clear(c.edits)
 		clear(c.paths)
 		c.summary = nil
+		if goesOn, broke := c.goesOn(p.Turn.Status == "interrupted", emit); goesOn {
+			return
+		} else if broke {
+			problem = ""
+		}
+		ends := c.endMoved()
 		c.ended(problem, emit)
+		if ends { // else that was asked with the end of the turn
+			c.r.mu.Lock()
+			if c.r.turns > 0 {
+				c.call(listCommands, map[string]any{"threadId": c.thread})
+			}
+			c.r.mu.Unlock()
+		}
 	default:
 		if len(l.ID) > 0 {
 			c.r.send(map[string]any{"id": l.ID, "error": map[string]any{"code": -32601, "message": "not supported"}})
@@ -361,6 +377,14 @@ func (c *codex) result(l codexLine, emit func(wire.Event)) error {
 	if l.Error != nil {
 		if method == forkThread || method == askFork {
 			c.forked(method, string(l.ID), "")
+		}
+		switch method {
+		case "turn/steer":
+			c.steered(string(l.ID))
+		case "turn/interrupt":
+			c.uncut()
+		case "turn/start":
+			c.cutting, c.open = cutNone, ""
 		}
 		c.r.mu.Unlock()
 		switch method {

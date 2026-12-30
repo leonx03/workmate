@@ -86,3 +86,36 @@ func TestWhoHangsIsNotWaitedFor(t *testing.T) {
 		})
 	}
 }
+
+// The program that updates needs to know how a command ended, and whether it began at all.
+func TestOneCommandOfDocker(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	here := t.TempDir()
+	name := "docker"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(here, name), program, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", here)
+	e := &Engine{}
+	var out strings.Builder
+	if code, err := e.Docker(t.Context(), nil, &out, "version"); code != 0 || err != nil || out.String() != "linux\n" {
+		t.Errorf("%d %v %q", code, err, &out)
+	}
+	if code, err := e.Docker(t.Context(), nil, nil, "load"); code != 1 || err == nil {
+		t.Errorf("%d %v", code, err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if code, err := (&Engine{}).Docker(t.Context(), nil, nil, "version"); code != -1 || !errors.Is(err, ErrNone) {
+		t.Errorf("%d %v", code, err)
+	}
+}

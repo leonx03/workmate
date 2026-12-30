@@ -15,8 +15,8 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// asks is what a person on a phone sends for another name of the shop.
-type asks struct {
+// asksName is what a person on a phone sends for another name of the shop.
+type asksName struct {
 	ID       string `json:"id"`
 	Computer string `json:"computer"`
 	Folder   string `json:"folder"`
@@ -33,11 +33,11 @@ func phoned(t *testing.T) (*moving, *bufio.Reader) {
 	return m, cmds
 }
 
-func (m *moving) asks(id string) asks {
-	return asks{ID: id, Computer: m.pc, Folder: shop, Renaming: wire.Renaming{Name: "store"}}
+func (m *moving) asks(id string) asksName {
+	return asksName{ID: id, Computer: m.pc, Folder: shop, Renaming: wire.Renaming{Name: "store"}}
 }
 
-func (m *moving) wishes(by, key string, q asks) (int, string) {
+func (m *moving) wishes(by, key string, q asksName) (int, string) {
 	m.t.Helper()
 	resp := m.request(m.t.Context(), by, key, "POST", "/api/folders/rename", q)
 	defer resp.Body.Close()
@@ -87,25 +87,25 @@ func TestWhoMayAskAnotherName(t *testing.T) {
 	}
 	for what, x := range map[string]struct {
 		code int
-		is   func(*asks)
+		is   func(*asksName)
 	}{
-		"no name":                {400, func(q *asks) { q.Name = "" }},
-		"up":                     {400, func(q *asks) { q.Name = ".." }},
-		"itself":                 {400, func(q *asks) { q.Name = "." }},
-		"a path":                 {400, func(q *asks) { q.Name = "other/store" }},
-		"a path up":              {400, func(q *asks) { q.Name = "../store" }},
-		"a path of Windows":      {400, func(q *asks) { q.Name = `..\store` }},
-		"a whole path":           {400, func(q *asks) { q.Name = "/w/other/store" }},
-		"a disk":                 {400, func(q *asks) { q.Name = "C:store" }},
-		"two lines":              {400, func(q *asks) { q.Name = "a\nb" }},
-		"too long":               {400, func(q *asks) { q.Name = strings.Repeat("a", 101) }},
-		"a name and a way back":  {400, func(q *asks) { q.Back = id1 }},
-		"no ID":                  {400, func(q *asks) { q.ID = "" }},
-		"a bad ID":               {400, func(q *asks) { q.ID = "../x" }},
-		"a folder elsewhere":     {400, func(q *asks) { q.Folder = "/other" }},
-		"a folder up":            {400, func(q *asks) { q.Folder = "/w/../other" }},
-		"back to an unknown one": {409, func(q *asks) { q.Name, q.Back = "", "unknown" }},
-		"a computer that is off": {409, func(q *asks) { q.Computer = m.old }},
+		"no name":                {400, func(q *asksName) { q.Name = "" }},
+		"up":                     {400, func(q *asksName) { q.Name = ".." }},
+		"itself":                 {400, func(q *asksName) { q.Name = "." }},
+		"a path":                 {400, func(q *asksName) { q.Name = "other/store" }},
+		"a path up":              {400, func(q *asksName) { q.Name = "../store" }},
+		"a path of Windows":      {400, func(q *asksName) { q.Name = `..\store` }},
+		"a whole path":           {400, func(q *asksName) { q.Name = "/w/other/store" }},
+		"a disk":                 {400, func(q *asksName) { q.Name = "C:store" }},
+		"two lines":              {400, func(q *asksName) { q.Name = "a\nb" }},
+		"too long":               {400, func(q *asksName) { q.Name = strings.Repeat("a", 101) }},
+		"a name and a way back":  {400, func(q *asksName) { q.Back = id1 }},
+		"no ID":                  {400, func(q *asksName) { q.ID = "" }},
+		"a bad ID":               {400, func(q *asksName) { q.ID = "../x" }},
+		"a folder elsewhere":     {400, func(q *asksName) { q.Folder = "/other" }},
+		"a folder up":            {400, func(q *asksName) { q.Folder = "/w/../other" }},
+		"back to an unknown one": {409, func(q *asksName) { q.Name, q.Back = "", "unknown" }},
+		"a computer that is off": {409, func(q *asksName) { q.Computer = m.old }},
 	} {
 		q := m.asks(wish1)
 		x.is(&q)
@@ -216,7 +216,7 @@ func TestAWishOfAPhone(t *testing.T) {
 	if len(look.Before) != 2 || !sameOthers(look.JoinedBy, look.Before) || look.Joins != (wire.Along{}) {
 		t.Errorf("who had it before: %+v, and who has it: %+v %+v", look.Before, look.JoinedBy, look.Joins)
 	}
-	back := asks{ID: wish2, Computer: m.pc, Folder: shopNow, Renaming: wire.Renaming{Back: wish1}}
+	back := asksName{ID: wish2, Computer: m.pc, Folder: shopNow, Renaming: wire.Renaming{Back: wish1}}
 	if code, text := m.wishes("tablet", "", back); code != 200 || m.wish(wish2).Name != "shop" {
 		t.Fatalf("%d %s %+v", code, text, m.wish(wish2))
 	}
@@ -312,7 +312,7 @@ func TestAWishThatStops(t *testing.T) {
 	m.link()
 	m.hello.Folders, m.hello.Rights = []string{"/w"}, []wire.Folder{{Path: "/w"}}
 	m.link()
-	if code, text := m.wishes("phone", "", asks{ID: "thewishofatest4", Computer: m.pc, Folder: shopNow, Renaming: wire.Renaming{Name: "x"}}); code != 200 {
+	if code, text := m.wishes("phone", "", asksName{ID: "thewishofatest4", Computer: m.pc, Folder: shopNow, Renaming: wire.Renaming{Name: "x"}}); code != 200 {
 		t.Fatal(code, text)
 	}
 	if err := m.srv.Remove(m.pc); err != nil {

@@ -18,6 +18,7 @@ type begun struct {
 	msg  wire.Event // with which it began
 	text string     // what the person asked, also when it goes on after a cut
 	seq  int64      // of that
+	got  int64      // the step with which it began
 	// turns are the messages with which it really began: its own first, and then those of the turns
 	// that it finishes too. It is empty for what no message began, such as a note of Workmate or what
 	// the agent does by itself, and 0 stands for that in a list.
@@ -44,6 +45,46 @@ type begun struct {
 	moves   bool          // the account that goes on does not know the conversation
 	words   words         // the last text, if nothing came after it
 	hide    []int64       // steps that only say that there was a limit
+
+	joined []joined // messages that the model read while this went on, in that order. Replaced, never changed
+}
+
+// joined is a message that the model read in the turn of another one.
+type joined struct {
+	msg   wire.Event
+	fresh bool // the agent did nothing since, so after a cut it goes along once more
+}
+
+// holds reports whether this is the turn of a message: it began with it, or that joined it.
+func (b *begun) holds(seq int64) bool {
+	return b.seq == seq || slices.ContainsFunc(b.joined, func(j joined) bool { return j.msg.Seq == seq })
+}
+
+// worked gives the joined messages once the agent did something after them.
+func worked(list []joined) []joined {
+	if !slices.ContainsFunc(list, func(j joined) bool { return j.fresh }) {
+		return list
+	}
+	list = slices.Clone(list)
+	for i := range list {
+		list[i].fresh = false
+	}
+	return list
+}
+
+// unheard gives the messages of a turn with which the agent did nothing yet.
+func (b *begun) unheard() (list []wire.Event) {
+	if !b.said {
+		m := b.msg
+		m.Text, m.Seq = b.text, b.seq
+		list = append(list, m)
+	}
+	for _, j := range b.joined {
+		if j.fresh {
+			list = append(list, j.msg)
+		}
+	}
+	return list
 }
 
 // words is a text of the agent, with said and did from before it.
@@ -51,6 +92,7 @@ type words struct {
 	text      string
 	seq       int64
 	said, did bool
+	joined    []joined
 }
 
 // told is an answer that a person gave, for an agent that was stopped before it
@@ -90,6 +132,7 @@ func (s *session) begin(msg wire.Event, sure bool) {
 	if msg.Cut != "" && was != nil {
 		s.now.held, s.now.at = was.held, was.at
 		s.now.text, s.now.seq, s.now.own, s.now.said, s.now.limited = was.text, was.seq, was.own, was.said, was.limited
+		s.now.joined = was.joined
 		s.now.idle = msg.By == wire.Self && (msg.Cut == wire.CutLimit || was.idle && !was.did)
 		if !was.did {
 			s.now.tells = was.tells
@@ -108,6 +151,9 @@ func (b *begun) earlier() (list []*begun) {
 		one.said = one.said || b.did  // it got that message with this turn
 		if b.did && b.msg.Cut != "" { // and it went on after it heard the rest
 			one.did, one.held = true, false
+		}
+		if b.did {
+			one.joined = worked(one.joined)
 		}
 		list = append(list, &one)
 	}
@@ -140,7 +186,7 @@ func (s *session) follow(ev wire.Event) {
 		if s.alone == nil && s.last != nil && ev.Kind != wire.Result {
 			own := *s.last
 			own.said, own.did, own.halt, own.desk, own.idle, own.note, own.told = true, false, false, false, false, "", nil
-			own.turns, own.prior, own.words, own.open, own.held = nil, nil, words{}, map[string]string{}, false
+			own.turns, own.prior, own.words, own.open, own.held, own.joined = nil, nil, words{}, map[string]string{}, false, nil
 			s.alone = &own
 		}
 		if b = s.alone; b == nil {
@@ -155,9 +201,12 @@ func (s *session) follow(ev wire.Event) {
 		delete(b.open, ev.ID)
 	default:
 		if b.words.seq == 0 || ev.Text != b.words.text {
-			b.words = words{ev.Text, ev.Seq, b.said, b.did}
+			b.words = words{ev.Text, ev.Seq, b.said, b.did, b.joined}
 		}
 		b.said, b.did = true, true
+	}
+	if ev.Kind != wire.Result && ev.Parent == "" { // a subagent did not read them
+		b.joined = worked(b.joined)
 	}
 }
 
@@ -230,7 +279,7 @@ func (b *begun) tell(note string) *begun {
 	own := *b
 	own.said, own.did, own.tells, own.note = true, false, true, note
 	own.told, own.prior, own.held, own.halt, own.idle = nil, nil, false, false, false
-	own.turns = nil
+	own.turns, own.joined = nil, nil
 	return &own
 }
 
@@ -261,9 +310,11 @@ func (s *session) stopped(b *begun) {
 	if s.stops == nil {
 		s.stops = map[int64]bool{}
 	}
-	s.stops[b.seq] = !b.said
-	for _, p := range b.prior {
+	for _, p := range append([]*begun{b}, b.prior...) {
 		s.stops[p.seq] = !p.said
+		for _, j := range p.joined {
+			s.stops[j.msg.Seq] = j.fresh
+		}
 	}
 }
 
@@ -295,7 +346,7 @@ func (s *session) park(note string, asks []string) bool {
 		b.turns = append(slices.Clone(b.turns), 0)
 	} else if b == nil && s.last != nil {
 		own := *s.last
-		own.turns = nil
+		own.turns, own.joined = nil, nil
 		own.said, own.did, own.note, own.halt, own.held = true, true, "", false, false
 		b = &own
 	} else if b != nil {
@@ -421,10 +472,7 @@ func (s *session) stop() {
 	}
 	for _, p := range s.pending {
 		if ForAgent(p.Kind) {
-			if s.halts == nil {
-				s.halts = map[string]bool{}
-			}
-			s.halts[CommandID(p)] = true
+			s.halting(CommandID(p))
 		}
 	}
 }
@@ -432,26 +480,33 @@ func (s *session) stop() {
 // Halt keeps that a person stopped what a session does, if it does something
 // that was not stopped yet. A pull request that waits for its checks counts too, and
 // so does one that may begin to.
-func (s *Store) Halt(id, by string) ([]wire.Event, error) {
+func (s *Store) Halt(id, by string) ([]wire.Event, error) { return s.halt(id, by, false) }
+
+// HaltAll is that for an app that lets messages join. It also takes back what waits for the
+// turn: with an older app each of those has a turn of its own, that nobody stopped.
+func (s *Store) HaltAll(id, by string) ([]wire.Event, error) { return s.halt(id, by, true) }
+
+func (s *Store) halt(id, by string, all bool) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
+	halt := wire.Event{Kind: wire.Halt, By: by, Names: ses.stoppable(all)}
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
-		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}, {Kind: wire.Done}})
+		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}
 	if ses.wait != nil || slices.ContainsFunc(ses.lands, landed.open) {
-		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
+		return ses.addLocked([]wire.Event{halt})
 	} else if ses.turns > 0 {
-		if ses.now == nil || ses.now.halt {
+		if (ses.now == nil || ses.now.halt) && len(halt.Names) == 0 {
 			return nil, nil
 		}
 	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
 		return nil, nil
 	}
-	return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
+	return ses.addLocked([]wire.Event{halt})
 }
 
 // Halting names the messages that were stopped, and of which the end did not
@@ -484,8 +539,10 @@ func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 		if name := CommandID(p); !(known && ses.there[name]) {
 			delete(ses.gave, name)
 			delete(ses.there, name)
+			ses.lets(name)
 		}
 	}
+	ses.sum.Unread = ses.unread()
 	return ses.settle(func(name string) bool { return !ses.there[name] })
 }
 
@@ -494,7 +551,11 @@ func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 func (s *session) settle(rule func(name string) bool) ([]wire.Event, error) {
 	var evs []wire.Event
 	for _, p := range s.pending {
-		if name := CommandID(p); s.halts[name] && rule(name) {
+		if name := CommandID(p); !s.halts[name] || !rule(name) {
+			continue
+		} else if p.Kind == wire.User && (s.turns > 0 || s.sum.Parked) { // an end would be that of the turn
+			evs = append(evs, wire.Event{Kind: wire.TakeBack, ID: name, OK: true, Why: wire.OrderStopped})
+		} else {
 			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
 		}
 	}
@@ -505,7 +566,8 @@ func (s *session) settle(rule func(name string) bool) ([]wire.Event, error) {
 }
 
 // Leaves reports whether a message may go to the computer now, and keeps that it does, so
-// that the agent can get it. One that a person stopped never goes.
+// that the agent can get it. One that a person stopped, or
+// takes back, never goes.
 func (s *Store) Leaves(id, name string) bool {
 	ses, err := s.get(id)
 	if err != nil {
@@ -513,7 +575,7 @@ func (s *Store) Leaves(id, name string) bool {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if ses.halts[name] || !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return CommandID(p) == name }) {
+	if _, takes := ses.taking[name]; takes || ses.halts[name] || !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return CommandID(p) == name }) {
 		return false
 	}
 	if _, is := ses.gave[name]; !is { // else it went before, and the app tells of it only once
@@ -538,8 +600,7 @@ func (s *Store) SettleHere(id string) ([]wire.Event, error) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.settle(func(name string) bool {
-		_, gave := ses.gave[name]
-		return !gave && !ses.there[name]
+		return ses.here(name)
 	})
 }
 
@@ -595,7 +656,7 @@ func (s *session) overLimit(problem string) *begun {
 	}
 	over := *b
 	if w := over.words; w.seq > 0 && sameError(w.text, problem) {
-		over.said, over.did = w.said, w.did
+		over.said, over.did, over.joined = w.said, w.did, w.joined
 		over.hide = append(slices.Clone(over.hide), w.seq)
 	}
 	over.held = s.loose(b) || over.unlooked()
@@ -864,8 +925,8 @@ func (s *Store) CutFrom(id string, ev wire.Event) (before int64, skip []int64) {
 	// Another account can have done a part of this turn, so that has to be in it.
 	skip = slices.Clone(b.hide)
 	for _, p := range append(b.earlier(), b) {
-		if !p.said {
-			skip = append(skip, p.seq)
+		for _, m := range p.unheard() {
+			skip = append(skip, m.Seq)
 		}
 	}
 	return ev.Seq, skip
@@ -958,9 +1019,13 @@ func (b *begun) goOn(by, cut string) wire.Event {
 	}
 	files := []wire.File{}
 	for _, p := range append(b.earlier(), b) {
-		if !p.said {
-			text += AskedText + p.text
-			files = append(files, p.msg.Files...) // the agent did not see those either
+		for _, m := range p.unheard() {
+			text += AskedText + m.Text
+			for _, f := range m.Files { // the agent did not see those either
+				if !slices.ContainsFunc(files, func(x wire.File) bool { return x.ID == f.ID }) { // a turn that went on before has them already
+					files = append(files, f)
+				}
+			}
 		}
 	}
 	m := b.msg

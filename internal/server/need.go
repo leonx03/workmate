@@ -45,6 +45,9 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 	case x.State == wire.Failed && (!supervised || untold):
 		return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
 	case x.State == wire.Idle && !supervised && !supervises:
+		if x.Shown > 0 { // what came after that does not show, so it asks for nobody, and takes nothing away
+			return &wire.Need{Kind: wire.NeedReady, Seq: x.Shown}
+		}
 		return &wire.Need{Kind: wire.NeedReady, Seq: x.Ended}
 	}
 	return nil
@@ -53,13 +56,18 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 // withNeeds adds to rows that go to a page what each needs. supervises says which of
 // them have work out. A computer that is off can do nothing with an answer.
 func (s *Server) withNeeds(list []wire.Session, supervises map[string]bool) {
-	screens := s.desks.waits()
+	screens, update := s.desks.waits(), s.updates.get()
 	for i := range list {
 		list[i].Unheard = s.unstopped(list[i].ID)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range list {
+		list[i].Unread = unread(list[i], s.joiners[list[i].Computer], update.holds() && update.Computer == list[i].Computer)
+		for j := range list[i].Unread {
+			x := &list[i].Unread[j]
+			x.Late = x.Order != "" && !s.fresh[x.Order]
+		}
 		if x := &list[i]; s.computers[x.Computer] != nil {
 			quiet := hush{}
 			if h := s.hushed[x.ID]; h != nil && !h.over && h.by == s.computers[x.Computer] {
@@ -133,6 +141,23 @@ func (s *Server) unstall(over func(id string, x *stall) bool) {
 			s.again = append(s.again, id)
 		}
 	}
+}
+
+// unread gives what waits in a session, for a page. The steps say most of it. Whether the app
+// lets a message join a turn is as it said when it last linked: without that nothing can be
+// taken back or sent now, as with an app that nobody heard of since this server began.
+func unread(x wire.Session, joins, held bool) []wire.Unread {
+	list := slices.Clone(x.Unread) // the one in the store can be in use
+	for i := range list {
+		y := &list[i]
+		switch {
+		case !joins:
+			y.Why, y.Back, y.Now = wire.UnreadOlder, false, false
+		case held || x.Parked:
+			y.Why, y.Now = wire.UnreadUpdate, false
+		}
+	}
+	return list
 }
 
 // allWithNeeds does it for every session there is.
@@ -335,7 +360,7 @@ func (s *Server) silent(computer string, now map[string]int64) {
 }
 
 // bySelf are the steps that an app adds by itself, so they are no sign of the agent.
-var bySelf = []string{wire.Got, wire.Branch, wire.PRs, wire.Measured}
+var bySelf = []string{wire.Got, wire.Given, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured}
 
 // signs ends the silence of the sessions of which an app sends steps.
 func (s *Server) signs(computer string, batch []wire.Posted) {

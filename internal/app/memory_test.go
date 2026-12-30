@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/filetest"
 	"github.com/leonx03/workmate/internal/github"
 	"github.com/leonx03/workmate/internal/memory"
 	"github.com/leonx03/workmate/internal/wire"
@@ -67,10 +68,13 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if os.Getenv(actsAsAgent) == "" {
-		clean := noDocker()
-		code := m.Run()
-		clean()
-		os.Exit(code)
+		// An app updates its agents when it starts, and lets that go on after its own end. In
+		// the empty home folder of a test that is a whole new Claude Code.
+		os.Setenv("DISABLE_UPDATES", "1")
+		os.Exit(filetest.Own(func() int {
+			defer noDocker()()
+			return m.Run()
+		}))
 	}
 	if slices.Contains(os.Args, "app-server") {
 		answersAsCodex(os.Getenv(actsAsAgent))

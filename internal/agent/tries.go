@@ -44,7 +44,7 @@ type Tried struct {
 var tryKinds = map[string]string{
 	notSummary: TrySummary, notTool: TryTool,
 	notLook: TryQuestion, notBeside: TryQuestion, notWithin: TryQuestion, notAlike: TryQuestion, notWords: TryQuestion,
-	notSent: TryOther, notKind: TryOther, notBox: TryOther, notThere: TryOther, notReady: TryOther, notHeld: TryOther, notHalted: TryOther, notNamed: TryOther,
+	notSent: TryOther, notKind: TryOther, notBox: TryOther, notThere: TryOther, notReady: TryOther, notHeld: TryOther, notHalted: TryOther, notNamed: TryOther, notBack: TryOther,
 }
 
 // TryNowAndThen takes those tries until ctx ends. Each moment that a session works has the
