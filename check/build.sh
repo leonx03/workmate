@@ -88,7 +88,9 @@ windows)
   mkdir -p "$out"
   # The helper first: the app names the one that belongs to it, and takes no other.
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
-  mark=workmate-admin-sha256:$(sha256sum < "$out/workmate-admin.exe" | cut -c1-64)
+  sum=$(sha256sum < "$out/workmate-admin.exe" | cut -c1-64)
+  [ ${#sum} -eq 64 ] || { echo "$out/workmate-admin.exe has no hash" >&2; exit 1; }
+  mark=workmate-admin-sha256:$sum
   name="$name -X $our/admin.Mark=$mark"
   pack_page
   drop_methods
