@@ -89,7 +89,7 @@ func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 	place, outer := movesElsewhere, movesInside
 	k := newKeeper(t, append(change, func(k *keeper) {
 		k.before = func(a *App) { a.update.times = quick }
-		if k.places = place; place && !outer {
+		if place && !outer {
 			k.work = filepath.Join(k.dir, "one", "work")
 		}
 	})...)
@@ -288,7 +288,7 @@ func looksAndGoes(t *testing.T, a *App, path, to string, out *Moved) (int, strin
 // storeOf is what the tests with two computers give their folder shop: another name, or a place in the
 // folder shopping.
 func (x *twoApps) storeOf(home string) string {
-	if x.pc.moves.places = movesElsewhere; movesElsewhere {
+	if movesElsewhere {
 		return filepath.Join(home, "shopping", "shop")
 	}
 	return filepath.Join(home, "store")

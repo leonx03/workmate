@@ -258,6 +258,67 @@ const renames = async (w, other, folder, shot, talks) => {
   await is('f', was)(w); await is('f', was)(other); await until(w, 'the instructions under the old name', () => state.notes.some(n => /(^|\/)orchard$/.test(n.folder)) && !state.notes.some(n => /kitchen garden$/.test(n.folder)));
   must(!fs.existsSync(now) && fs.readFileSync(path.join(was, 'apples.txt'), 'utf8') === 'nine', 'and puts it back, with its instructions'); await shot(w, 'window-put-back');
 };
+// moves gives a folder a place in another linked folder and puts it back, in the window. What is in it is a
+// repository with work that is in no commit, and that has to be there each time, with what was staged. The
+// folder around the new place lets an account in without a question, and the one around it now does not.
+const moves = async (w, folder, shot) => {
+  const path = require('path'), valley = path.join(folder, 'valley'), hill = path.join(folder, 'hill'), was = path.join(valley, 'well'), now = path.join(hill, 'well');
+  const git = (at, ...args) => require('child_process').execFileSync('git', ['-C', at, '-c', 'user.name=Somebody', '-c', 'user.email=somebody@localhost', ...args], {encoding: 'utf8'});
+  const change = q => w.evaluate(q => call('POST', '/app/folder/change', q), q), is = at => w.waitForFunction(at => { const x = whereIn(view); return view.startsWith('f/') && plain(x.path) === plain(at) }, at, {timeout: 30000});
+  const account = await w.evaluate(async ([folder, valley]) => {
+    for (const [at, name] of [[folder, 'valley'], [folder, 'hill'], [valley, 'well']]) await call('POST', '/api/folders/new', {computer: me.id, folder: at, name});
+    return allowedIn(computer(me.id), folder).accounts[0].id;
+  }, [folder, valley]);
+  for (const [at, use] of [[valley, 'ask'], [hill, 'yes']]) {
+    await change({folder: at, what: 'link', to: 'yes'});
+    for (const [what, to] of [['account', use], ['run', 'ask'], ['net', 'ask']]) await change({folder: at, account, what, to});
+  }
+  git(was, 'init', '-q', '-b', 'main'); fs.writeFileSync(path.join(was, 'depth.txt'), 'nine\n'); git(was, 'add', 'depth.txt'); git(was, 'commit', '-q', '-m', 'Measure it');
+  fs.writeFileSync(path.join(was, 'depth.txt'), 'ten\n'); fs.writeFileSync(path.join(was, 'staged.txt'), 'a bucket\n'); git(was, 'add', 'staged.txt'); fs.writeFileSync(path.join(was, 'loose.txt'), 'a rope\n');
+  // work is all that is not in a commit, as git tells it, and the files themselves.
+  const work = at => JSON.stringify([git(at, 'status', '--porcelain').split('\n').filter(l => !l.includes('.workmate')), git(at, 'diff'), git(at, 'diff', '--cached'), git(at, 'log', '--format=%H %s'), ...['depth.txt', 'staged.txt', 'loose.txt'].map(f => fs.readFileSync(path.join(at, f), 'utf8'))]), had = work(was);
+  const whole = (at, gone) => fs.existsSync(at) && !fs.existsSync(gone) && work(at) === had;
+  const yes = w.locator('main [data-k=ok]:enabled'), list = w.getByRole('combobox', {name: 'Into', exact: true}), option = list.locator('option', {hasText: /(^| )hill( \(|$)/});
+  // begins opens the page from the button of the folder, and waits until the app said why a place cannot be.
+  const begins = async at => { const said = w.waitForResponse(r => r.url().endsWith('/app/folder/move/places')); await w.evaluate(at => { go(''); go(spotAt('f', me.id, at)) }, at); await w.getByRole('button', {name: 'Move', exact: true}).click(); await said; await option.waitFor({state: 'attached'}); await w.waitForTimeout(300) };
+  const into = async () => { await list.selectOption(await option.getAttribute('value')); await w.getByRole('heading', {name: 'Goes along', exact: true}).waitFor({timeout: 30000}) };
+
+  // A session that waits for an answer is at work there.
+  const id = await w.evaluate(async ([folder, account]) => { const c = computer(me.id), a = accounts(c).find(a => a.id === account); return (await call('POST', '/api/sessions', {computer: c.id, folder, account, model: a.models[0].id, place: 'direct', text: 'hello from the well'})).id }, [was, account]);
+  await w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'asking', id, {timeout: 60000});
+  await begins(was); await into(); await w.getByText('This is in the way').waitFor(); await shot(w, 'window-move-in-the-way');
+  must(await w.locator('main [data-k=ok]').isDisabled() && await w.locator('main .lost').getByRole('button', {name: 'Stop it'}).count() === 1 && whole(was, now), 'a session at work keeps its folder where it is, and the page says which');
+  await w.evaluate(id => go('s/' + id), id); await w.locator('.ask').getByText('May this model work here?').waitFor({timeout: 60000}); await w.getByRole('button', {name: 'Approve', exact: true}).click();
+  await w.getByText('You said: hello from the well', {exact: true}).waitFor({timeout: 60000}); await w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000});
+
+  fs.mkdirSync(now); fs.writeFileSync(path.join(now, 'other.txt'), 'not this one'); await begins(was);
+  must(await option.evaluate(o => o.disabled && o.textContent.includes('has something with this name')), 'a place that has the name already cannot be chosen, and the list says why');
+  must(whole(was, path.join(hill, 'nothing')) && fs.readFileSync(path.join(now, 'other.txt'), 'utf8') === 'not this one', 'and what is there stays as it is'); fs.rmSync(now, {recursive: true});
+
+  // Follow, while a rule of the new place changes between the look and the press.
+  await begins(was); await into(); await yes.waitFor({timeout: 30000}); await shot(w, 'window-move');
+  const row = w.locator('.then tr', {hasText: 'May work here'}).first(); must(/asks first[\s\S]*yes, more/.test(await row.innerText()) && await yes.innerText() === 'Move, and allow more', 'the page shows what is more at the new place, and its button says so');
+  await change({folder: hill, account, what: 'net', to: 'yes'}); await yes.click();
+  await w.getByText('so nothing was moved').waitFor({timeout: 30000}); must(whole(was, now), 'what changed after the look keeps the folder where it is');
+  must(await w.locator('.then tr', {hasText: 'Use the internet'}).first().isVisible(), 'and the page shows the new table'); await shot(w, 'window-move-changed');
+  await yes.click(); await w.getByText('well was moved from valley to hill.').waitFor({timeout: 60000}); await is(now); await shot(w, 'window-moved');
+  must(whole(now, was), 'a folder moves into another one, with the work that is in no commit, also what was staged');
+  must(await w.evaluate(([id, now]) => plain(state.sessions.find(s => s.id === id).folder) === plain(now), [id, now]), 'and its session goes along');
+  await w.evaluate(id => go('s/' + id), id); await w.getByRole('textbox', {name: 'Message'}).fill('hello from the hill'); await w.getByRole('button', {name: 'Send', exact: true}).click();
+  await w.waitForFunction(now => [...document.querySelectorAll('#log *')].map(e => e.textContent).some(t => t.startsWith('You said: The user gave the folder of this session another name or place.') && t.includes('it is ' + now + ' now') && t.trim().endsWith('hello from the hill')), now, {timeout: 60000});
+  await w.waitForFunction(id => state.sessions.find(s => s.id === id)?.state === 'idle', id, {timeout: 60000}); must(true, 'it goes on there, and hears of the new place');
+
+  await w.evaluate(at => go(spotAt('f', me.id, at)), now); await w.getByRole('button', {name: 'Put it back', exact: true}).click(); await w.getByRole('columnheader', {name: 'After, in valley'}).waitFor({timeout: 30000}); await yes.waitFor({timeout: 30000}); await shot(w, 'window-move-back');
+  await yes.click(); await is(was); must(whole(was, now), 'it goes back with a table of its own, and all work is still there');
+
+  // Keep: the account asks at the new place too, where another folder does not.
+  await begins(was); await into(); await w.getByRole('button', {name: /^Keep what counts now/}).click(); await w.getByRole('button', {name: /^Keep what counts now/, pressed: true}).waitFor(); await yes.waitFor({timeout: 30000}); await shot(w, 'window-move-keep');
+  await yes.click(); await w.getByText('well was moved from valley to hill.').waitFor({timeout: 60000}); await is(now); must(whole(now, was), 'with the rules that count now it moves too, with all work');
+  await w.waitForFunction(at => plain(rightsOf(computer(me.id), at).path) === plain(at), now, {timeout: 30000});
+  must(await w.evaluate(([hill, now, account]) => { const use = at => ruleOf(rightsOf(computer(me.id), at), account).use || 'yes'; return use(now) === 'ask' && use(hill) === 'yes' }, [hill, now, account]), 'and then those count there, whatever the folder around it has');
+  await w.getByRole('button', {name: 'Leave it here', exact: true}).click(); await w.getByRole('button', {name: 'Put it back', exact: true}).waitFor({state: 'detached'});
+  must(await w.evaluate(async at => !(await call('GET', '/app/status')).renamed?.some(e => plain(e.path) === plain(at)), now) && whole(now, was), 'and after “Leave it here” it stays');
+};
 // renamesOnPhone gives a folder another name on a phone and puts that back. Then the app closes when the
 // folder has its new name and the server does not know that yet, and finishes it once it is open again.
 const renamesOnPhone = async (p, folder, shot, app) => {
@@ -1076,6 +1137,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       must(await w.evaluate(([id, now]) => plain(state.sessions.find(s => s.id === id).folder) === plain(now), [id, now]), 'a session in it goes on at the new place, and hears of it');
     };
   });
+  await moves(w, linked, shot);
   await renamesOnPhone(q, linked, shot, what => fetch(appURL + '/' + what));
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

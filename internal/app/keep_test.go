@@ -23,7 +23,6 @@ type keeper struct {
 	app     *App
 	dir     string
 	work    string // the linked folder
-	places  bool   // a folder can get another place too
 	id      string // of the session
 	stopApp func()
 	before  func(*App) // to change the app before it runs
@@ -64,7 +63,6 @@ func (k *keeper) boot() {
 		k.t.Fatal(err)
 	}
 	a.boxes.ready = true // no Docker
-	a.moves.places = k.places
 	opened(a)
 	a.keep(func(c *Config) {
 		c.Name, c.Accounts = "pc", []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(k.t, k.dir, "seat")}}

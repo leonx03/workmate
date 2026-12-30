@@ -28,7 +28,6 @@ func newMover(t *testing.T) *mover {
 	t.Helper()
 	quickShifts(t)
 	k := newKeeper(t, func(k *keeper) {
-		k.places = true
 		k.before = func(a *App) {
 			a.update.times = quick
 			a.keep(func(c *Config) {
@@ -1113,8 +1112,8 @@ func TestWhatIsClosedAtTheNewPlace(t *testing.T) {
 	}
 }
 
-// Nothing leads to a move: this app does not take one, also not from its own window. With it on, still no
-// phone, agent, proposal or other computer can ask one.
+// The window of the computer moves a folder, for a person. No phone, agent, proposal or other computer can
+// ask it, and nobody while a session has the mouse, because it could press the button itself.
 func TestNobodyElseMovesAFolder(t *testing.T) {
 	x := newMover(t)
 	one, two := x.links("one"), x.links("two")
@@ -1127,20 +1126,11 @@ func TestNobodyElseMovesAFolder(t *testing.T) {
 		}
 	}
 	saw := x.looks(shop, two, false)
-	x.app.moves.places = false
-	for _, keep := range []bool{false, true} {
-		if code, out := x.press(shop, two, keep, saw); code != 409 || out.Done {
-			t.Errorf("it is off: %d %+v", code, out)
-		}
-	}
-	if stays("the window"); (&App{}).moves.places {
-		t.Error("it is on by itself")
-	}
-
-	x.app.moves.places = true
 	x.app.guard(1) // a session has the mouse
-	if code, _ := x.press(shop, two, false, saw); code != 403 {
-		t.Errorf("while a session has the mouse: %d", code)
+	for _, keep := range []bool{false, true} {
+		if code, _ := x.press(shop, two, keep, saw); code != 403 {
+			t.Errorf("while a session has the mouse: %d", code)
+		}
 	}
 	x.app.guard(-1)
 	stays("a session with the mouse")
@@ -1169,8 +1159,14 @@ func TestNobodyElseMovesAFolder(t *testing.T) {
 	}
 	stays("a proposal")
 
-	// What was moved is only put back here.
-	out := x.goes(shop, two, false)
+	// The window does, and says to the other pages that it can. What was moved is only put back here.
+	eventually(t, "the server says that this computer moves folders", func() bool {
+		return slices.ContainsFunc(liveState(t, x.phone).Computers, func(c wire.Computer) bool { return c.Name == "pc" && c.Moves })
+	})
+	code, out := x.press(shop, two, false, saw)
+	if code != 200 || !out.Done || there(shop) || !there(filepath.Join(two, "shop")) {
+		t.Fatalf("the window: %d %+v", code, out)
+	}
 	for _, c := range offered(t, x.app) {
 		if look, err := x.app.LookAtBack(t.Context(), c.ID); err != nil || len(x.app.onlyHere(look, c.ID)) == 0 {
 			t.Errorf("a phone may put it back: %+v %v", look, err)
