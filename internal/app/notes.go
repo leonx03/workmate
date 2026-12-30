@@ -262,7 +262,7 @@ func (a *App) news(t telling, first *string) string {
 	if news == "" {
 		news = "---\n\nThe message:\n\n" // as notes.News ends
 	}
-	return "The user gave the folder of this session another name or place. It was " + was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news
+	return "The user gave the folder of this session " + shift{From: was, To: w.Folder}.gets() + ". It was " + was + " and it is " + w.Folder + " now. All that is in it went along, also your own copy if you work in one. What was said before can still name the old place: from now on use the new one.\n\n" + news
 }
 
 // been gives where the conversation of an account thinks that the folder is, if that is not where it
