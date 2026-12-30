@@ -277,6 +277,8 @@ func goodName(name string) error {
 		return errors.New("a name has 1 to 100 characters")
 	case strings.ContainsAny(name, `/\:*?"<>|`) || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f }):
 		return errors.New(`a name cannot have / \ : * ? " < > or | in it`)
+	case !wire.Readable(name):
+		return errors.New("a name needs a sign that you can see, and none that turns the text around")
 	case strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.TrimSpace(name) != name:
 		return errors.New("a name cannot begin or end with a dot or a space")
 	case strings.HasPrefix(name, "$") || strings.EqualFold(name, "node_modules") || slices.Contains([]string{"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}, first) ||

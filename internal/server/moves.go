@@ -986,7 +986,7 @@ func slashOf(path string) string {
 // plainName reports whether something is a name and no way to another place. The app looks at
 // more than that, because it knows its system.
 func plainName(name string) bool {
-	return name != "" && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
+	return wire.Readable(name) && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
 }
 
 // rename takes the wish of a person on a phone for another name of a folder, or for its old one. The
