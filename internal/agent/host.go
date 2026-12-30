@@ -80,7 +80,8 @@ type Host struct {
 	Begin func(session, id string, first *string) (before string, err error)
 
 	// Dropped gives back the messages that waited for a turn of an agent that
-	// went away.
+	// went away. A newer one may not begin before them, so it is called before any can. It may
+	// not call the Host.
 	Dropped func(session string, ids []string)
 
 	// Reach lets messages of a person join the turn that runs; see join.go. Without it each one
@@ -1857,6 +1858,9 @@ func (r *run) read(out io.Reader) {
 	if busy && again == nil && (r.halted || !r.host.closing.Load()) { // told with the lock held, as in finish
 		tell()
 	}
+	if len(left) > 0 && r.host.Dropped != nil && !r.host.closing.Load() {
+		r.host.Dropped(r.session, left) // with the lock, as in givesBack: a newer message may not begin before that
+	}
 	r.mu.Unlock()
 	if again == nil {
 		r.host.mu.Lock()
@@ -1873,9 +1877,6 @@ func (r *run) read(out io.Reader) {
 		}
 	}
 	r.host.mu.Unlock()
-	if len(left) > 0 && r.host.Dropped != nil && !r.host.closing.Load() {
-		r.host.Dropped(r.session, left)
-	}
 	close(r.gone)
 }
 

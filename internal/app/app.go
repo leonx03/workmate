@@ -108,8 +108,9 @@ type App struct {
 	problem *Problem  // why, if that is known
 	journal journal
 	relink  context.CancelFunc
-	line    *downlink       // the last one from the server
-	taken   map[string]bool // commands that were carried out
+	line    *downlink            // the last one from the server
+	taken   map[string]bool      // commands that were carried out
+	gave    map[string]*downlink // by session, the line on which messages were given back; see App.dropped
 	held    held
 	lives   map[string]*liveFeed
 	asks    map[string]question     // of Workmate itself, that are open
@@ -771,6 +772,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	id, keys := c.Type+":"+c.ID, append(a.keyTools(c.Role), a.privateTools(c.Role)...)
 	a.mu.Lock()
+	if store.ForAgent(c.Type) && a.comesAnew(c.Session) {
+		a.mu.Unlock()
+		return // it comes again on the next line, behind what was given back
+	}
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
 	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins}

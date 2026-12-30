@@ -69,8 +69,12 @@ func marks(all map[string]bool, key string) map[string]bool {
 
 // reaches is told how far a message is that waits. Before an agent gets it, the rules are looked
 // at as they are for a turn, because they can have changed since the message came. With an error
-// the agent does not get it.
+// the agent does not get it. That is also so for a message that the server has again: the older
+// ones that went back with it come first.
 func (a *App) reaches(session, id string, r agent.Reach) error {
+	if a.works.comesAgain(session, id) {
+		return agent.Refused{Why: errComesAgain}
+	}
 	if !r.Given {
 		a.held.gives(session, id, false)
 		return a.record(session, wire.Event{Kind: wire.Got, ID: wire.Has + id, Cuts: r.Cuts, Why: r.Why, At: time.Now().UnixMilli()})
@@ -210,11 +214,11 @@ func (a *App) givesBack(ctx context.Context, session, id string) (ok bool) {
 }
 
 // takes wants a message back that is on its way to an agent. One whose turn did not come yet is
-// back at once.
+// back at once. One that the server has again is not on its way any more.
 func (w *works) takes(session, id string) *halting {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	i := slices.IndexFunc(w.halts, func(h *halting) bool { return h.session == session && h.message == id })
+	i := slices.IndexFunc(w.halts, func(h *halting) bool { return h.session == session && h.message == id && !h.again })
 	if i < 0 {
 		return nil
 	}

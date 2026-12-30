@@ -677,3 +677,77 @@ func TestAQuestionAtRestWhateverHappens(t *testing.T) {
 		})
 	}
 }
+
+// When a message is refused, those behind it go back to the server and come again. What a person
+// presses in between counts: what they remove or change is gone and never comes back, wherever it was
+// by then, and Send now changes no order. "c" waited with the agent, "d" was still on its way because
+// a person has to be asked, and "e" comes on the line that is there still.
+func TestAPressWhileMessagesComeAgain(t *testing.T) {
+	for _, x := range [][2]string{{"back", "c"}, {"back", "d"}, {"back", "e"}, {"now", "e"}} {
+		t.Run(x[0]+" "+x[1], func(t *testing.T) {
+			c := newChainOf(t, wire.Claude, func(c *chain, work string) {
+				otherAsks(c, work)
+				c.a.mu.Lock()
+				c.a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: append(slices.Clone(c.a.usage["c"].Models), wire.Model{ID: "third", Real: "third-1"})}
+				c.a.mu.Unlock()
+			})
+			c.saysTo("third", "b", "b (ends)")
+			c.says("c", "c (ends)")
+			c.saysTo("other", "d", "d (ends)")
+			eventually(t, "the agent has two of them", func() bool {
+				return c.a.opt.Agent.Knows(c.id, "user:"+long("c")) && len(c.a.preparing()) == 1
+			})
+			ok(t, c.a.Change("me", true, false, wire.Change{Folder: filepath.Join(c.dir, "work"), Account: "c", Model: "third-1", What: wire.Who, To: wire.No}))
+			eventually(t, "it is linked", func() bool { return c.a.LinkState() == Linked })
+
+			done, first := make(chan struct{}), true
+			c.a.mu.Lock()
+			relink := c.a.relink
+			c.a.relink = func() {
+				if first {
+					first = false
+					go func() {
+						defer close(done)
+						c.says("e", "e (ends)")
+						if code := c.asks("phone", x[0], x[1]); x[0] == "back" && code != 202 {
+							t.Errorf("the press: %d", code)
+						}
+						time.Sleep(200 * time.Millisecond)
+						relink()
+					}()
+				}
+			}
+			c.a.mu.Unlock()
+			c.does(".goes")
+			select {
+			case <-done:
+			case <-time.After(inTime):
+				t.Fatal("nothing went back")
+			}
+			want := []string{"a (joins)"}
+			for _, id := range []string{"c", "d", "e"} {
+				if x[0] == "now" || id != x[1] {
+					want = append(want, id+" (ends)")
+				}
+			}
+			if x[1] != "d" {
+				eventually(t, "it asks about d", func() bool { return c.row().State == wire.Asking })
+				c.a.answered(c.id, asking(t, c.a), true, true)
+			}
+			eventually(t, "the models read them all", func() bool { return len(c.lines("")) >= len(want) })
+			c.settles("all")
+			if got := c.lines(".all"); !slices.Equal(got, want) {
+				t.Errorf("the agents got %q, want %q", got, want)
+			}
+			backs := 0
+			for _, ev := range c.log() {
+				if ev.Kind == wire.TakeBack && ev.OK {
+					backs++
+				}
+			}
+			if row := c.row(); x[0] == "back" && backs != 1 || x[0] == "now" && backs != 0 || len(row.Unread) > 0 {
+				t.Errorf("%d are back, and the row has %+v", backs, row.Unread)
+			}
+		})
+	}
+}

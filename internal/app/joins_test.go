@@ -707,3 +707,109 @@ func TestAYesForTheDesktopStays(t *testing.T) {
 		t.Error("the yes is gone")
 	}
 }
+
+// ---- What went back to the server ----
+
+// goesBack lets a message go back to the server that came before all that is made ready now, as
+// when the one before it is refused.
+func (n *noted) goesBack(id string) {
+	n.a.held.join("s", "user:"+id, false)
+	n.a.mu.Lock()
+	n.a.taken["suser:"+id] = true
+	n.a.mu.Unlock()
+	n.a.dropped("s", []string{"user:" + id})
+}
+
+// links is a new line to the server.
+func (n *noted) links() {
+	n.a.mu.Lock()
+	defer n.a.mu.Unlock()
+	n.a.line = &downlink{}
+}
+
+// An agent can begin a turn by itself while older messages are with the server again. A newer one
+// does not join it, and Send now does not let the model read it: it comes after those.
+func TestNoMessageJoinsBeforeAnOlderOne(t *testing.T) {
+	n := joinable(t)
+	n.links()
+	first := true
+	n.a.opt.Agent.Reach = func(session, id string, r agent.Reach) error {
+		if first && id == "user:c" { // just before its agent gets it
+			first = false
+			n.goesBack("b")
+		}
+		return n.a.reaches(session, id, r)
+	}
+	n.sends("c", "c (ends)")
+	n.a.works.pending.Wait()
+	n.sends("d", "d (ends)") // on the line that is there still
+	n.orders(wire.SendNow, "one", "user:c", "user:d")
+	n.hears("got now:one")
+	if got := n.lines(".all"); !slices.Equal(got, []string{"a (joins)"}) {
+		t.Errorf("before the older one the agent got %q", got)
+	}
+
+	n.links()
+	for _, id := range []string{"b", "c", "d"} {
+		n.sends(id, id+" (ends)")
+	}
+	n.hears("given d ok cuts")
+	n.does(".reads")
+	n.hears("read d")
+	if got := n.heard(); !slices.Equal(got, []string{"a (joins)", "b (ends)", "c (ends)", "d (ends)"}) {
+		t.Errorf("the model read %q", got)
+	}
+}
+
+// Who removes or changes a message that went back to the server has it back once, also if it is
+// here twice for a moment: the old one that ends, and the one that came again.
+func TestAMessageThatCameAgainIsTakenBack(t *testing.T) {
+	n := joinable(t)
+	n.links()
+	free := make(chan struct{})
+	n.a.works.inOrder("s", func() { <-free })
+	n.sends("c", "c (ends)")
+	n.goesBack("b")
+	n.links()
+	n.sends("b", "b (ends)")
+	n.sends("c", "c (ends)")
+	n.orders(wire.TakeBack, "one", "user:c")
+	n.hears("got back:one ok")
+	close(free)
+	n.hears("given b ok cuts")
+	n.a.works.pending.Wait()
+	n.does(".reads")
+	n.hears("read b")
+	n.does(".goes")
+	n.rests()
+	if got := n.lines(".all"); !slices.Equal(got, []string{"a (joins)", "b (ends)"}) {
+		t.Errorf("the agent got %q", got)
+	}
+	if got := n.steps(); slices.ContainsFunc(got, func(s string) bool { return s == "back c ok" || s == "got c" || s == "read c" }) {
+		t.Errorf("told of it: %q", got)
+	}
+}
+
+// A message can go back to the server at the last moment, when its agent already gets it for the
+// end of the turn. It does not stay there: it would begin beside the one that comes again.
+func TestAMessageThatWentBackDoesNotWait(t *testing.T) {
+	n := joinable(t)
+	free := make(chan struct{})
+	n.a.works.inOrder("s", func() { <-free })
+	n.a.do(t.Context(), n.command(wire.User, "c", "c (ends)")) // it may not join
+	n.a.works.mu.Lock()
+	for _, h := range n.a.works.halts { // sendsBack, but nobody looked after it any more
+		h.again = n.a.held.leave("s", h.message)
+	}
+	n.a.works.mu.Unlock()
+	close(free)
+	n.a.works.pending.Wait()
+	if n.a.opt.Agent.Knows("s", "user:c") {
+		t.Error("it waits for the turn")
+	}
+	n.does(".goes")
+	n.rests()
+	if got := n.lines(".all"); !slices.Equal(got, []string{"a (joins)"}) {
+		t.Errorf("the agent got %q", got)
+	}
+}

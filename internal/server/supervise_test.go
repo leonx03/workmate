@@ -3159,7 +3159,7 @@ func TestAReplyKeepsTheThread(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				lacks(t, what, got.Text, "red")
+				lacks(t, what, strings.ReplaceAll(got.Text, id, ""), "red") // the name of a session is random, and can have it
 				return got.Text
 			}
 			const says = "\n  the user wrote there from this conversation, and the report will say what"
