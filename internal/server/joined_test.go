@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -178,7 +179,11 @@ func TestAMessageIsNeverLostOrTwiceWithoutAWord(t *testing.T) {
 }
 
 func (p *pier) lets(joins bool) {
-	p.l.hello.Joins, p.s.joiners[p.pc] = joins, joins
+	p.t.Helper()
+	p.l.hello.Joins = joins
+	if err := p.s.devices.joins(p.pc, joins); err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 // The first of two messages can be the last to come to deliver. The order of the log counts.
@@ -288,7 +293,7 @@ func TestAnAppThatDoesNotJoin(t *testing.T) {
 			break
 		}
 	}
-	list := unread(r.row(), r.srv.joiners[r.pc], false)
+	list := unread(r.row(), r.srv.letsJoin(r.pc), false)
 	if len(list) != 2 || slices.ContainsFunc(list, func(x wire.Unread) bool { return x.Why != wire.UnreadOlder || x.Back || x.Now }) {
 		t.Errorf("a page could show a button that does nothing: %+v", list)
 	}
@@ -303,6 +308,41 @@ func TestAnAppThatDoesNotJoin(t *testing.T) {
 	r.tells(wire.Event{Kind: wire.Done})
 	if x := r.row(); x.State != wire.Idle || x.Unread != nil {
 		t.Errorf("%s %+v", x.State, x.Unread)
+	}
+}
+
+// The computer is away and the server starts anew: a message that waits for it has the same reason as
+// before, and can be taken back. Of an app that is older it still says so.
+func TestWhyAMessageWaitsStaysOverANewStartOfTheServer(t *testing.T) {
+	for _, joins := range []bool{true, false} {
+		r := newRider(t, joins)
+		r.writes("text of two")
+		two := r.next().ID
+		r.tells(wire.Event{Kind: wire.Got, ID: wire.Has + wire.User + ":" + two, Cuts: joins})
+		looks := func(when string) {
+			t.Helper()
+			list := r.srv.allWithNeeds()
+			if len(list) != 1 || len(list[0].Unread) != 1 {
+				t.Fatalf("%s: %+v", when, list)
+			}
+			if x := list[0].Unread[0]; (x.Why == wire.UnreadOlder) == joins || x.Back != joins || x.Now != joins {
+				t.Errorf("joins %v, %s: %+v", joins, when, x)
+			}
+		}
+		looks("before")
+		r.serverStops()
+		looks("after")
+		want := map[bool]int{true: http.StatusAccepted, false: http.StatusConflict}[joins]
+		if code := r.do("phone", "", "POST", "/api/sessions/"+r.id+"/back", map[string]any{"ids": []string{two}}); code != want {
+			t.Errorf("joins %v: taken back: %d", joins, code)
+		}
+		// Another app there is as that one says.
+		r.joins = !joins
+		r.run, r.n, r.taken = "second", 0, map[string]bool{}
+		r.links()
+		if r.srv.letsJoin(r.pc) == joins {
+			t.Errorf("joins %v: what the next app says does not count", joins)
+		}
 	}
 }
 

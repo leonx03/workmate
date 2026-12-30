@@ -519,7 +519,7 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 			a.narrow(wire.Cut{N: 99, By: "phone", Folder: "work/p", Kind: wire.OpenAI, Account: "B", What: what, To: to})
 			c.Account = "B"
 			in, _ := json.Marshal(map[string]any{"reason": "x", "changes": []wire.Change{c}})
-			if got := a.call("s", "propose_setup", in); got.OK && !strings.Contains(got.Text, "already") {
+			if got := a.call("s", "", "propose_setup", in); got.OK && !strings.Contains(got.Text, "already") {
 				t.Errorf("an agent: %+v: %s", c, got.Text)
 			}
 		}
@@ -530,7 +530,7 @@ func TestOnlyAPersonHereChooses(t *testing.T) {
 	// Even one that a person approves in a session cannot name it.
 	for _, c := range []wire.Change{{Folder: p, What: wire.Rules}, {Folder: p, What: wire.Others}, {Folder: p, Account: "B", What: wire.Who}, {Folder: p, What: "mode", To: wire.ModeAuto}, {What: "mode", To: wire.ModeAsk}} {
 		in, _ := json.Marshal(map[string]any{"reason": "x", "changes": []wire.Change{c}})
-		if got := a.call("s", "propose_setup", in); got.OK || strings.Contains(got.Text, "did not approve") {
+		if got := a.call("s", "", "propose_setup", in); got.OK || strings.Contains(got.Text, "did not approve") {
 			t.Errorf("it asks a person about %+v: %s", c, got.Text)
 		}
 	}

@@ -89,6 +89,9 @@ func (a *App) askOnce(ctx context.Context, session string, ev wire.Event) (got a
 			// What follows can need that the agent rests, and it can have begun a turn by itself.
 			return got, answered && a.rests(ctx, session)
 		case <-ctx.Done():
+			if context.Cause(ctx) == errDropped { // nobody asks this any more
+				a.record(session, wire.Event{Kind: wire.Answer, ID: ev.ID, By: "cancelled", At: time.Now().UnixMilli()})
+			}
 			return got, false
 		case <-look.C:
 		}
@@ -152,10 +155,10 @@ func (a *App) wasLate(id string) bool {
 	return a.missed.ids[id]
 }
 
-// asksOr puts a question of a tool in a session, and gives the answer. Without a yes,
+// asksOr puts a question of a tool in a session, and gives the answer. Use is that of the tool, if known. Without a yes,
 // why is what the agent hears: no if a person refused it, else that nobody answered.
-func (a *App) asksOr(session string, ev wire.Event, no string) (got agent.Said, why string) {
-	if got, _ = a.opt.Agent.AnsweredOr(session, ev, no); got.OK {
+func (a *App) asksOr(session, use string, ev wire.Event, no string) (got agent.Said, why string) {
+	if got, _ = a.opt.Agent.AnsweredOr(session, use, ev, no); got.OK {
 		return got, ""
 	} else if got.Nobody {
 		return got, wire.NobodyText
@@ -326,8 +329,7 @@ func (a *App) interruptIf(session string, has bool, only ...string) {
 	a.forgetAsked(session)
 	if len(only) > 0 {
 		for _, id := range a.opt.Agent.Interrupt(session, only...) {
-			a.settle(session, id)
-			a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+			a.stopped(session, id)
 		}
 		return
 	}
@@ -340,8 +342,7 @@ func (a *App) interruptIf(session string, has bool, only ...string) {
 	}
 	a.mu.Unlock()
 	for _, id := range a.opt.Agent.Interrupt(session) { // they only waited for an update
-		a.settle(session, id)
-		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		a.endsBeside(session, id, "")
 	}
 }
 
@@ -489,7 +490,7 @@ func (a *App) letIn(ctx context.Context, session string, w work) error {
 	got := a.ask(ctx, session, wire.Event{Tool: "Start", Text: name, Why: a.whyAsks(w, wire.Who), Detail: a.startDetail(w, name)})
 	if !got.OK {
 		if ctx.Err() != nil {
-			return errors.New("Workmate stopped before there was an answer")
+			return ctx.Err()
 		} else if got.Nobody {
 			return errors.New("Nobody answered within 10 minutes whether " + name + " may work in this folder, so this did not begin. The user did not refuse it, and did not approve it")
 		}

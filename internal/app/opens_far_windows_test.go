@@ -101,7 +101,7 @@ func TestARepositoryOnTheNetworkIsNotOpened(t *testing.T) {
 	opened := opensNothing(t)
 	propose := func(repo string) string {
 		in, _ := json.Marshal(map[string]any{"reason": "x", "changes": []any{map[string]string{"what": wire.Link, "to": wire.Yes, "folder": `P:\shop`}, map[string]string{"what": wire.Repo, "to": wire.Yes, "folder": `P:\shop`, "repo": repo}}})
-		return a.call("s", "propose_setup", in).Text
+		return a.call("s", "", "propose_setup", in).Text
 	}
 	if got := propose("me/shop"); !strings.HasPrefix(got, "The user did not approve") {
 		t.Error(got)

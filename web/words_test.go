@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // allowed is where "private" may stand in what the server, the app and the page say, and why.
@@ -59,6 +60,7 @@ var allowed = []struct{ file, text, why string }{
 	{"internal/app/privateorders.go", "ask_private", "the tool that asks for a private thread, which no agent gets yet"},
 	{"internal/app/privateorders.go", "Asks for a private task: something with files of the user that you may not see, such as sorting letters. It goes to a thread of its own, on a local model and in a closed sandbox without internet. The user chooses the files and the model, and says whether it starts. You lay down the questions and their choices beforehand, and at the end you get for each file only which of those choices it took. You never get a file, its name or what that thread said. do ask: with task and questions. do stop: you do not need it any more. You get a message when it is at work and when it ended, so end your turn instead of waiting.", "the same"},
 	{"internal/app/privateorders.go", "private threads on this computer: %d. Once agents may work directly here, those are only shielded: such an agent could read what is in them. Delete them first, or confirm that in the Workmate window on this computer", "private threads"},
+	{"internal/app/privateorders.go", "private threads on this computer in which a local model chose a key, and that are not cleared up yet: %d. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer", "private threads, in which a local model chose a key"},
 	{"internal/app/privateorders.go", "GET /app/privates", "a request about those"},
 	{"internal/app/privateorders.go", "POST /app/privates", "a request about those"},
 	{"internal/app/privateorders.go", "GET /app/privates/shielded", "a request about those"},
@@ -66,12 +68,19 @@ var allowed = []struct{ file, text, why string }{
 	{"internal/app/privateorders.go", "/api/privates", "a request about those"},
 	{"internal/app/privateorders.go", "the window asks its own computer: /app/privates", "a request about those"},
 	{"internal/app/privateorders.go", "/api/app/private/", "a request about those"},
+	{"internal/app/keyhelp.go", "its private thread ended", "a private thread, in which a local model chooses a key"},
+	{"internal/app/keyhelp.go", "its private thread did not start; look whether Docker runs on that computer", "the same"},
+	{"internal/app/keyhelp.go", "the server of Workmate made no private thread for it", "the same"},
+	{"internal/app/keyhelp.go", "it may not work privately any more, so Workmate stopped this", "the setting which local models may work privately"},
+	{"internal/app/keyhelp.go", "whether that is private or shielded changed since you looked; look at it again", "what a private thread is called on that computer"},
+	{"internal/app/keyhelp.go", "a local model chooses a key in a private thread on this computer now, or that thread is being cleared up. It would only be shielded once agents may work directly here. Wait until it is done, or choose the key yourself", "a private thread, in which a local model chooses a key"},
 	{"internal/server/privateasks.go", "event: privates\ndata: 0\n\n", "the sign that there is news of those"},
 	{"internal/server/privateasks.go", "The private task that you asked for: ", "what the thread that asked for one hears"},
 	{"internal/server/server.go", "POST /api/app/private/state", "a request about those"},
 	{"internal/server/server.go", "POST /api/app/private/answer", "a request about those"},
 	{"internal/server/server.go", "POST /api/app/private/look", "a request about those"},
 	{"internal/server/server.go", "POST /api/app/private/word", "a request about those"},
+	{"internal/server/server.go", "POST /api/app/private/key", "a request about those"},
 	{"internal/server/server.go", "GET /api/privates", "a request about those"},
 	{"internal/server/server.go", "POST /api/privates", "a request about those"},
 	{"internal/server/server.go", "privates", "the field that says whether one can start"},
@@ -86,13 +95,17 @@ var allowed = []struct{ file, text, why string }{
 	{"web/index.html", "So this is shielded and not private.", "the sign-in of a vault"},
 	{"web/index.html", "e.tool === 'Private file'", "the code of that question"},
 	{"web/index.html", "/^(Private file|", "the same"},
+	{"web/index.html", "'private threads on this computer'", "how that text about those begins"},
+	{"web/index.html", "'/app/privates/shielded'", "a request about those"},
 	{"web/index.html", "Local models that may work privately", "the setting which local models may work privately, which is about no session of now"},
-	{"web/index.html", "this version has no private threads", "the same"},
 	{"web/index.html", "All that a private thread says would go there.", "the same"},
 	{"web/index.html", "It may not work privately now: ", "the same"},
 	{"web/index.html", "' may work privately'", "the same"},
 	{"web/index.html", "work privately?`", "the same"},
 	{"web/index.html", "/private`", "the address of that setting in the app"},
+	{"web/index.html", "word === 'private'", "what a private thread is called on that computer, and why"},
+	{"web/index.html", "'Private: ' : 'Shielded, not private: '", "the same"},
+	{"web/index.html", "looks at the names and dates of the keys in a private thread.", "a private thread, in which a local model chooses a key"},
 }
 
 var (
@@ -169,6 +182,24 @@ func TestNoSessionIsCalledPrivate(t *testing.T) {
 	for i, x := range allowed {
 		if !used[i] {
 			t.Errorf("%s does not say %q any more, so take it off the list", x.file, x.text)
+		}
+	}
+}
+
+// Each character without width shows by its number, so that no two names look the same.
+func TestWhatNobodySeesShows(t *testing.T) {
+	b, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`const ODD = /(\[[^\]]+\])\|`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("the page has no list of them")
+	}
+	odd := regexp.MustCompile(regexp.MustCompile(`\\u([0-9a-f]{4})`).ReplaceAllString(string(m[1]), `\x{$1}`))
+	for r := rune(0x80); r < 0x10000; r++ {
+		if unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) && !odd.MatchString(string(r)) {
+			t.Errorf("%U does not show", r)
 		}
 	}
 }

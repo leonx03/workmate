@@ -31,19 +31,47 @@ The app can also be the server, for someone with one computer. It is the same se
 
 | | How | Needs |
 | --- | --- | --- |
-| App on Windows | Installer | Nothing else. The window uses WebView2, which is part of Windows 11 |
+| App on Windows | Download `workmate.exe` and open it. It [asks once](#the-first-install-on-windows) whether it may be put on the computer | Nothing else. The window uses WebView2, which is part of Windows 11 |
 | App on Linux | Package or one file | WebKitGTK 6, or use the page in a browser instead |
 | Server with Docker | One container with one data volume. No published port | Docker, on Windows or Linux |
 | Server without Docker | One file, started as a background service | Nothing else |
 | macOS | Later. The server part builds for it, but nothing is tested there | |
-
-The installer on Windows also puts Workmate in the Start menu and under App Paths, both for the one user. Then `start workmate` in a terminal opens it too, and no path needs to change.
 
 The app runs directly on the computer and not in a container, because it has to reach the linked folders and the sign-ins of the agents. The server fits well in a container: it only needs its own data folder.
 
 Someone who works on one computer needs only the app. The two rows for a server are for more computers, or for a phone.
 
 A container stops with the computer it runs on. While that computer is off, the page cannot be opened and nothing can be taken over. For taking over at any time, the server belongs on a computer that is always on.
+
+### The first install on Windows
+
+There is no installer. The program that somebody downloaded asks **Put Workmate on this computer?**, with **Install** and **Only open it**. The code is in `cmd/workmate/install.go`, and what Windows does for it in `install_windows.go`.
+
+**Who gets the question:** only a program that does not stand in its place, on a computer without settings, and without `WORKMATE_DIR`. Anything in the folder of the settings counts, also what cannot be read. So who used Workmate before is never asked, and neither is an app that an update starts. Who closes the window is asked again the next time, and nothing was kept until then: the question comes before any setting is made and before anything of the network begins.
+
+**Install**, for the one user and without an administrator:
+
+| What | Where |
+| --- | --- |
+| The program | `%LocalAppData%\Programs\Workmate\workmate.exe`, whatever the download was called |
+| Start menu | `Workmate` |
+| App Paths | So `start workmate` in a terminal opens it too, and no path needs to change |
+| List of installed apps | Without a version or a size, because an update replaces only the program and would leave a wrong one there. Settings shows the version |
+
+- **Whole or not at all.** The files are first copied under another name. What fails is taken back, and one sentence says why: the disk is full, the Workmate in that place is in use, or the Start menu cannot be written. After a cut the question comes again, and Install makes it whole.
+- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update from a release lays the proved one beside the app.
+- **The mark of a download stays behind**, so Windows warns at the first start and not at each one from the Start menu.
+- **One at a time.** The window of the question opens the other program with `-open` and closes. That one waits until the first has ended.
+- **Only open it** does the same with the program where it is, and installs nothing. After that there are settings, so the question does not come back.
+
+**Remove** is in the list of installed apps, which starts the program with `-remove`. It asks once and says where the settings, sign-ins, sessions and files stay: `%AppData%\workmate`. It takes away the entries, the program, and what updates left there, such as the helper for Admin. Other files in that folder stay, and so does what the browser engine keeps of the window, in `%AppData%\workmate.exe`.
+
+- It refuses while Workmate is open, while an update is not over, and while the helper for Admin is set up: only the app can take that off, with **Remove the helper** in Settings.
+- Windows does not let a program delete itself. So it moves to the folder for temporary files, and `cmd.exe` deletes it there once it has ended.
+
+**What this does not do.** After removing, the settings are still there, and after **Only open it** there are settings too. So in both cases a download opens without the question, and is not installed. There is no way yet to install a program that has settings already.
+
+The tests use a made-up place and registry. Only `TestRealInstall` does it for real: it presses the buttons of the program that people download, updates it with `workmate-update` and removes it. It runs in `windows-build` at GitHub, and nowhere without `WORKMATE_TEST_INSTALL=1`.
 
 ### The intended setup
 
@@ -81,7 +109,7 @@ The page and the connection use the same path in both places, because the server
 
 ### The first start
 
-An app that nobody used yet asks three things, one on each page.
+An app that nobody used yet asks three things, one on each page. On Windows [another question](#the-first-install-on-windows) can come before these.
 
 1. **Where do you want to work?** On this computer, or with a Workmate server that you already have.
 2. **Where is your work?** The work folder. **Back** goes to the first question, as long as [the choice can change](#the-server-inside-the-app).
@@ -408,7 +436,7 @@ You set this per account, for example your Claude account. Under **Per model** y
 
 **A turn keeps its account and model.** The rights of a session follow the account and model of the turn at work. A message for another model waits for that turn, and the rights change when its own turn begins, by the rules of that moment. A message for another account is refused while an agent is at work, and then nothing changes. One at rest goes only once it is clear that this account may work there, and that the message is not refused for another reason: the server gives no instructions, the account did not sign in for the sandbox, or git takes the copy of the session for another one. Until then, and after a no, it stays with all that it left running. If a message that waited may not begin any more, only that one is refused, with the reason. What waited behind it goes on in the same order, and the agent keeps what it runs in the background.
 
-**Subagents get no other model.** Claude Code gives each subagent the model of the session, whatever is asked for it, and does not go to another model by itself when one refuses. Codex cannot hold its subagents to a model, so there they are off. Some small things are left: Claude Code can let the smallest model of the same account summarize a web page or make a title, and in a session with Fable the helper that explores can work with Opus. If a whole provider has to stay out, set the account to never.
+**Subagents get no other model.** Claude Code gives each subagent the model of the session, whatever is asked for it, and does not go to another model by itself when one refuses. To keep that order, the app leaves what waited with the server, and also all that is newer and has not begun. All of it then comes again as it was sent. Until then none of it joins a turn, also not with **Send now**, and what a person removes or changes meanwhile does not come again. Codex cannot hold its subagents to a model, so there they are off. Some small things are left: Claude Code can let the smallest model of the same account summarize a web page or make a title, and in a session with Fable the helper that explores can work with Opus. If a whole provider has to stay out, set the account to never.
 
 In a folder that is kept for some models those are held too, for an account of Claude, on the computer and in the sandbox. Claude Code then starts with these variables (`internal/agent/only.go`; the names are from [its documentation](https://code.claude.com/docs/en/env-vars), 2026-12-28):
 
@@ -913,11 +941,33 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | `alone` | The app started again, and a keeper of before is still busy. Agents that work directly there wait for it | `drop`, which ends it |
 | `clears` | Something may be left at the service or in the vault. The app tries again by itself, unless something has to be typed: then it waits, and `needs` says what | `clear`, `leave` |
 | `revokes` | The new key is ready, and the old one was not seen to go. This waits for days if need be | `revoke` with the old key exactly as it was shown, or where a person revokes it with the old key itself, or `keep` |
-| `over` | One line stays: the service, when, how it ended, and the number of the new key. The app keeps 200. The first to go are those that did not start, because a session can make those by itself. One that says that something may be left goes only by a person | `forget` |
+| `over` | One line stays: the service, when, how it ended, and the number of the new key. If a model could choose the old key and it came to that, also which model, the word Private or Shielded that the person saw, and that it chose or why not. The app keeps 200. The first to go are those that did not start, because a session can make those by itself. One that says that something may be left goes only by a person | `forget` |
 
 **At step 8** only a refusal of the service means that the new key does not work. If the service is busy or away, the end says that it could not be seen, and the question about revoking stays.
 
 **How many can wait for a yes:** 5 of the sessions in one folder, and 20 on a computer.
+
+#### A local model that chooses the old key
+
+At the start a person says who chooses the old key, if more than one fits: they do, or a local model that is [on for private work](#which-local-models-may-work-privately). Without such a model nobody is asked, and where a person makes the key there is nothing to choose. The model does nothing else: the keeper keeps the order, and makes, stores, tries and revokes as without one.
+
+It works in a [private thread](#the-sandbox-of-a-private-thread) of its own, only when the keeper asks which key it is. The app holds that question back. So the keeper does not know who chose, and still asks no more than one question at a time. The thread has exactly three tools, and none of the agent itself:
+
+| Tool | What it does | What it can give along |
+| --- | --- | --- |
+| `list_keys` | Gives the keys: a number from 1 on, the name, and when each was made and last used | Nothing |
+| `choose_key` | Chooses one of that list | That number |
+| `ask_question` | Asks one of the eight fixed questions of `internal/laid`. The person sees it, and the session that asked for the key can give a hint | The number of the question |
+
+- **It never gets** a key or a part of one, a sign-in, an address, or the number that the service has for a key. What looks like a code in the name of a key does not go to it either, because somebody can have typed a key there. A long name of words and numbers does. In doubt it is hidden: of 32 bytes or more only a name of words and short numbers with a mark between them shows, without two words of one size beside each other, so some ordinary names are hidden too. Characters without width are left out before that look. What stays possible is a code that looks like a few words, such as one of only letters in groups of unequal size. The key that signs in at the service is not in its list: only a person can choose that.
+- **What it says counts for nothing**, also not that something worked. Nobody reads it, and it is deleted with the thread. Names of keys, and what a session wrote, are given to it as text that is no order.
+- **It has three turns and 8 minutes**, and at most two questions, together with those of the keeper. Its thread ends after those 8 minutes, also if a question of it is open: that one stays, and the person chooses. If it chooses nothing in that time, breaks off or does not start, the person gets the question as without a model, with a fixed reason beside it. That is also so if its [gate](#the-sandbox-of-a-private-thread) does not let a question of the agent through. The reason then says that and nothing of the question. `myself` takes the choice away from it at any moment, and `stop` ends the key change.
+- **If its tick goes away before it chose**, the key change stops and clears up, and the old key stays. A change of the model or its address does the same.
+- **The person sees what it chose**, and that nobody looked whether it is right, at the question about revoking. Until then both keys work. Its choice is never a yes to revoke.
+- **After a stop or a crash of the app** its thread is cleared up at the next start, and the key change goes on as any other.
+- **While it chooses, nobody can let agents work directly on that computer**, if the person was told that it is Private. That also holds for the clearing up, until its sandbox and both volumes are gone. If the clearing up cannot be done now, because Docker is off for example, the setting is refused with how many there are, and a person can confirm in the window there that what is left becomes Shielded, as for [other private threads](#who-reads-who-asks-who-hears). The list of private threads on that computer keeps which ones were told to be Private, so it also holds after a new start and once the line of the key change is gone.
+
+`GET /app/keychanges` and what the server knows name the model, how far it is (`waits`, `chooses`, `asks`, `chose`, `left`) and that reason. The ID of its thread is in neither, and a person cannot open that thread. The code is in `internal/app/keyhelp.go` and `internal/server/keyhelp.go`.
 
 **Who gets what.** Nobody gets a key.
 
@@ -926,12 +976,13 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | The window of that computer, and a device that may approve | The states, and the names, dates and numbers of keys. The window shows nothing while a session uses the desktop |
 | Another computer that runs agents | Nothing |
 | The session that asked | That it began, at most two of three fixed questions, and one end, all from `internal/laid`. If the person did not say within an hour whether the old key goes, or something is still left then, it hears how it is at that moment, and nothing after that |
+| A local model that a person lets choose | The names of the keys, when each was made and last used, the name that the person gave, and what the session wrote |
 | Diagnostics | How many are not over |
 | The server | The same as a device that may approve, only in memory. It forgets that when the computer goes. While a device has [notices](#a-notice-on-a-phone) on, it writes down the random number of each key change, when it began, and which notice was given |
 | The push service of a browser that has notices on | That this server sent a notice, and when |
 | The disk of that computer | The state. Names and numbers of keys, and what the session wrote, are locked with the account of Windows |
 
-**What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it.
+**What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it. If a person lets a local model choose, that model reads it too, as a hint.
 
 **What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it. `needs` says what the next yes needs. `may` says what it can take too: at clearing up that is the key that may make keys, if it was typed, because it is needed only if the new key has to go.
 
@@ -952,6 +1003,7 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | The sign-in to the vault | Nothing: it stays locked for the next time, and **Remove** takes it away | - |
 | Connections | They are closed | What the service and the password manager log themselves |
 | What the session heard | Nothing | It stays in its conversation: fixed words only |
+| The private thread of a model that chose | [All of it](#what-happens-at-the-end-of-a-private-thread), as soon as it chose or stopped | What the program that runs the model keeps itself |
 
 **What it does not promise**, and the page says so where it matters:
 
@@ -1195,43 +1247,63 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - What an agent notes for itself never shows, also not in conversations from before: it is left out when they are read, and stays on disk as it was.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more was cut off. What happens then is under [Never lose anything](#never-lose-anything).
-- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended. One of a subagent that goes on stays open, if the end names it: then the session is at rest once that has an answer too.
+- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended. One of a subagent that goes on stays open, if the end names it: then the session is at rest once that has an answer too. The end of a message that no agent got closes none of what goes on beside it, and names those too.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
 
 ### A message while the agent works
 
-**The server can take that the model reads a message in the turn that runs.** That is only so with an app that says `joins` when it links. No app does that yet ([#211](https://github.com/leonx03/workmate/issues/211)), so for now each message still waits for a turn of its own, and nothing of this shows. The page has its part already, behind one switch that is off: `WAITS` in `web/index.html`. Nothing outside that line turns it on. The last task of #211 makes it true and then takes it out.
+**The model reads a message in the turn that runs**, after the step that it is doing, or at once with **Send now**. The app says `joins` when it links. With an app from before that each message waits for a turn of its own.
 
 - **Who may join.** The server says `joins` with a message if a person sent it and it is no `/` command. Only the server knows who sent it, so no step of an app and no tool of an agent can say it. The app lets it join only a turn with the same account, model and effort. All else waits for a turn of its own, as does what comes after it, because the order stays.
 - **How far it is** the app tells in steps, each with the name of the message. `given` comes before the agent gets it, and says whether it can still be taken back and whether the agent can let go of its step for it. `read` is where the model read it, and that is its place in the conversation. The server cuts all else off these steps.
 - **One end.** A message that was read belongs to the turn that runs. The session is at rest after the one end of that turn, however many joined it. If a message is read in what the agent does by itself, that becomes its turn.
 - **Until `read`** or the begin of its own turn the server keeps the message. What happens if something stops in between stands under [Never lose anything](#never-lose-anything).
-- **What waits** is in the row of the session as `unread`: of each message of a person its name, why it waits for the end of the turn if it does, whether it can be taken back, and whether Send now can. The first message of a session at rest does not wait: its turn begins. With an older app the reason is `older`, and it can do neither. What the app said last also holds while it is away.
+- **What waits** is in the row of the session as `unread`: of each message of a person its name, why it waits for the end of the turn if it does, whether it can be taken back, and whether Send now can. The first message of a session at rest does not wait: its turn begins. With an older app the reason is `older`, and it can do neither. What the app said last also holds while it is away, and after a new start of the server, which keeps `joins` with the computer. When an update begins or ends to hold messages back, the pages get those rows again.
 - **A page** gets the step `read` with the name of the message, and `given` not. That a message began a turn of its own it gets as `got`, in every session.
 - **Take back and Send now** are two requests of the page, `back` and `now`, that name the messages. The server decides which press was first and writes it in the log before the app hears of it. Who comes later gets a 409 with the reason, and nothing happens.
   - A message that never left the server, or is there again, is back at once. For what the app has, it gets an order with an ID of its own, again over each new link, until it answered. It does each order once. Until then the row says `taking` or `sending`, and after three seconds `late`, as with a [Stop](#stopping).
   - The app can say no: the model read it just before, or it could not. Then the message waits as before.
-  - Of a message that was taken back the words stay in the log on the disk of the server. No model and no page gets them any more.
-  - Send now is no Stop and no answer: it ends no turn and approves nothing. A question that the agent lets go of for it is withdrawn. That is never a yes, also if somebody said yes just before.
+  - Of a message that was taken back the words stay in the log on the disk of the server. No model and no page gets them any more. What it changed in the row goes back too, unless a newer message changed that: the account, the model and the effort, and who hears how the work ends. If it was the answer to a [choice](#coordinator-and-lead), that waits again. So it does when a Stop took the answer back.
+  - Send now is no Stop and no answer: it ends no turn, stops nothing that runs in the background and approves nothing. A question that the agent lets go of for it is withdrawn. That is never a yes, also if somebody said yes just before: then its mark at the coordinator, and what an agent looks back at, say that it was withdrawn.
   - Who may: a person on a phone, or in the window of a computer that no session uses the desktop of. No agent and no app has it.
-- **A Stop takes back all that waits** too, with such an app, and wins over a Send now, whichever was first. Those messages can be [sent again](#a-message-that-was-not-carried-out). In a session that was stopped for an update it does so for each app, with what the server holds.
+- **A Stop of a person takes back all that waits** too, with such an app, and wins over a Send now, whichever was first. Those messages can be [sent again](#a-message-that-was-not-carried-out). In a session that was stopped for an update it does so for each app, with what the server holds. A Stop of a coordinator or a lead is only about the turn that runs: what a person wrote there waits for a turn of its own.
+- **What was stopped before a model got it** goes to no later model, also not with another account. That includes the report on a reply that a person wrote to a thread from the conversation of a coordinator, and what had to stay in a summary. A coordinator only sees that there was such a message.
 - **The order.** Messages go to the app in the order of the log, also if two devices send at the same moment. A new link first gets what was cut off and what waited, and then what is new.
 
-**On the page**, once that switch is on, what waits stands in one strip above the bar of what the session does, always in sight, and not in the conversation. It says "Not sent yet" or how many, and in one line when it goes.
+**How an agent lets a message join** (`internal/agent/join.go`). A turn with a message that was not read does not end for Workmate, also if the agent ends its own: the agent begins with that message, and all of it is one turn with one end. If the agent does not say which message it reads, nothing joins, because then nobody could confirm it.
+
+- **Claude Code** gets a message at once, because it can give it back until the model reads it. With Send now it moves a running command to the background and goes on with a new request.
+- **Codex** cannot give a message back, so the app keeps it, and Codex gets it just before its next request: after a step, or once a step runs for 8 seconds. Codex lets the model go on by itself after 10 seconds, and says nothing of that. With Send now the app breaks off the turn of Codex and begins the next one with the message. The command goes on in the background. `features.instant_interrupt` is off, so that Codex itself never breaks off a step for a message.
+- **A change to files** that is under way at Send now can be done in part: some files changed and others not, but each file is whole. The model hears that.
+- **At Send now** the model hears of each step that was let go that it did not end, or that it goes on in the background. A subagent of Claude Code goes on, and its result still comes.
+- **A session cannot be [packed](#memory)** while a message in it is being taken back.
+
+**What is stored, and older versions.**
+
+| Where | What is new | What an older version does with it |
+| --- | --- | --- |
+| Log of a session, on the server | The steps `given`, `read`, `back` and `now`, and `asks` with the end of a message that no agent got | An older server keeps them and does not know them. What that means stands under [Never lose anything](#never-lose-anything), at "Between versions". An older page does not draw them: a message stands where it was sent |
+| Devices, on the server | `joins`, whether the app of a computer lets a message join | An older server leaves it out when it saves. The app says it again at its next link |
+| Computer, with the steps on their way | The same steps | An older app does not get `joins` for anything, so after going back to it each message waits for a turn of its own. What was read is not sent to it again |
+| State of a session of Codex that is packed | `Names` and `Older`: whether Codex says which message it reads | Nothing in the app hands on such a state yet |
+| Browser | `out/`, the messages that are only on that device, with a mark for what was removed, changed or sent; `change/`, what is being changed, with the page that does it; `joins`, per computer | An older page does not read them, so a message that did not go yet is not in sight until there is a newer page again. It then goes only after **Send again** |
+
+**On the page** what waits stands in one strip above the bar of what the session does, always in sight, and not in the conversation. It says "Not sent yet" or how many, and in one line when it goes.
 
 - **Once, at its place.** With the step `read`, or `got` for a turn of its own, a message leaves the strip and stands in the conversation where that step is. That is so on each device and after loading again. The steps count for more than the row, so nothing shows twice or as read too early. If the words of a message are further back than what is loaded, the page fetches them.
-- **Send now** is one button for all that can go. While a question is open, the line says before the press that Send now withdraws it. **Change** and **Remove** stand with each message. Change puts the words, the files and the model at the message box, but only once the server says that the message is back. Until then the device keeps the words, because after that nobody gives them any more.
-- **What cannot be done has no button**, and the line says why: another model, a command, an update, or that the agent has it already. With an older app it only says that the message is read when the turn ends. An older server has no `unread`: then the message stands in the conversation at once, as before.
-- **Who was too late** sees that, and what is true. Right after the strip moved a tap does nothing, in the strip and on a question above it: it was meant for what stood there.
-- **On a phone** the messages take at most a fifth of the height. On a low screen, or with a reply to a thread open, the strip is one line with Send now, and unfolds.
+- **Send now** is one button for all that can go. While a question is open, the line says before the press that Send now withdraws it. **Change** and **Remove** stand with each message. Change puts the words, the files and the model at the message box, but only once the server says that the message is back. Until then the device keeps the words, because after that nobody gives them any more. They also work while the app still has to ask whether the model of that message may work in the folder: a question that stood there already goes away with it, and nobody is let in.
+- **What cannot be done has no button**, and the line says why: another model, a command, an update, or that the agent has it already. With an older app it only says that the message is read when the turn ends, and has no Send now, Change or Remove. An older server has no `unread`: then the message stands in the conversation at once, as before.
+- **Who was too late** sees that, and what is true. Right after the strip or the line above it moved a tap does nothing, in the strip and on a question above it: it was meant for what stood there.
+- **On a phone** the messages take at most a fifth of the height. On a low screen, or with a reply to a thread open, the strip is one line with Send now, and unfolds. Why a message was refused, or that it is only on this device, stays in sight there.
 - **After a Stop** what waited stands at the end of the conversation, each with [Send again](#a-message-that-was-not-carried-out).
 
-**Without a connection**, also once that switch is on, a message stands in the same strip, and is only on that device.
+**Without a connection** a message stands in the same strip, and is only on that device.
 
 - It gets its name when it is written, and goes with that name each time. So the server takes it once, also if only the answer got lost. They go one by one, in their order, once there is a connection. What is written meanwhile goes behind them.
 - After loading the page again it is still there, and goes only after **Send again**. Its files do not outlive the page: the strip names what has to be added again.
 - If the server refuses one, it says why, and what came behind it waits for a person too.
 - While it is not known whether one arrived, it cannot be changed or removed. The page knows that as soon as it has all steps since it was written, and reads back for that.
+- Two pages of one browser share what the device keeps. What was removed, changed or sent in one leaves a mark there, so it does not go from the other. The page where Change was pressed gets the words, and another one only if that is gone. If the device could not keep a message, only the page that has it knows it.
 
 ### A message that was not carried out
 
@@ -1247,9 +1319,9 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - **All of it follows from the steps** (`Undone` in the row of a session), so it is there on each device, after an update and after a restart, and for conversations from before. A step from before or after this version reads the same in both.
 - **Send again** is an ordinary message with the text and the files of that one, to the model that is chosen now. The server takes it once: whoever presses second hears that it went already. If a file is gone, it names that file and sends nothing.
 - **Edit** puts the text in the box, before what is typed there already, and adds the files that are still there. If they do not all fit, the line under the message names those that were left out. It sends nothing.
-- **It goes away** once the message is sent again or the conversation goes on. One that no agent got stays when only a report or another session writes, and when another one that was not sent goes first. Then the ordinary line of an end is left.
+- **It goes away** once the message is sent again or the conversation goes on. One that no agent got stays when only a report or another session writes, and when another one that was not sent goes first. If more messages ended with one turn, each has its own line with its words, and sending one again leaves the others until a person writes something else. Then the ordinary line of an end is left.
 - **A turn that can go on has its own button**: after a [cut](#never-lose-anything), an update or a [usage limit](#a-usage-limit) there is no Send again beside it.
-- **What the server refuses at once** stays in the box, and the page says **Not sent** with the reason. Without an answer of the server nobody knows whether it is there; then the page says that, and the same message sent once more goes only once. Once [the strip](#a-message-while-the-agent-works) is switched on, a message goes there instead and is sent once more by itself. A reply to a thread, an answer to a choice and Send again stay where they are.
+- **What the server refuses at once** stays in the box, and the page says **Not sent** with the reason. Without an answer of the server nobody knows whether it is there; then the page says that, and the same message sent once more goes only once. A message without an answer goes to [the strip](#a-message-while-the-agent-works), and is sent once more by itself. A reply to a thread, an answer to a choice and Send again stay where they are.
 - **One that you sent from the conversation of a coordinator** has a line there too. It says that the thread never got to it, with Send again, as long as that is so in the thread.
 - **Only a person sends again**: it goes the way of a message from the page. No tool of an agent has it, and a step of an app cannot say it.
 - **A stop during an update** also ends a message that waits at the server: one that never left, and one that the app gave back. It is not sent when the update is over or called off, also if the server started again meanwhile.
@@ -1259,7 +1331,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 **When the app, the server or the computer stops, no message, step or report is lost, and none comes twice.**
 
 - **Steps.** The app writes each finished step to its disk before it counts, and sends it until the server has it. A tool is written down before Workmate lets it do anything. If the disk is full, the session stops, because nobody would know later what its agent did. Only pieces of an answer that is not finished can get lost.
-- **Messages.** A message stays with the server until its turn begins, or until it was read in [the turn of another one](#a-message-while-the-agent-works). That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time without a word about it. One that was given to an agent and that nobody saw it read, goes once more with a line for the model that it may have read it already. One that was read just before a cut goes along with the turn that goes on. If an agent ends before it got all of a message, it did nothing with it, so a new agent gets it. In a sandbox, or if what holds for the session changed meanwhile, the turn is cut off then. The page gives each message a name; sent again because the reply got lost, it is there once.
+- **Messages.** A message stays with the server until its turn begins, or until it was read in [the turn of another one](#a-message-while-the-agent-works). That is on the disk of the computer before the agent gets the message, so after a crash a message is never carried out a second time without a word about it to the model. One that was given to an agent and that nobody saw it read, goes once more with a line for the model that it may have read it already. One that was read just before a cut goes along with the turn that goes on. If an agent ends before it got all of a message, it did nothing with it, so a new agent gets it. In a sandbox, or if what holds for the session changed meanwhile, the turn is cut off then. The page gives each message a name; sent again because the reply got lost, it is there once.
 - **Reports.** After each link the server looks whether a supervisor still has to hear that work has ended. That is not about archived sessions, nor about work that had ended before the server had this version. Whoever goes back to the version before this one and forward again can get the reports from in between twice.
 - **A turn that was cut off** by a restart, other than for [an update](#with-sessions-at-work), goes on by itself if nothing was open, and not twice in a row. If a command, a change or a question was open, or something ran in the background, or the turn used the [desktop](#the-desktop), or if only the agent died, it waits for the button **Go on**. The agent hears that it was cut off, and that it has to look before it runs something again. Reading a file is not something open. With an older app nobody knows what was open, so it waits too.
 - **A turn that Workmate would let go on** while its account is used up waits as one that ended on that limit: after an update, a restart of the app, or the last answer to a question.
@@ -1269,9 +1341,13 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
 - **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
 - **One server for one folder.** Two would write over each other. So a server first takes a lock in its data folder, before it reads or repairs anything, and a second one is refused: in the same program, in another one, or in a container and beside it on Linux. The system holds that lock, so a crash or a power cut leaves nothing to clean up. `workmate-server` waits ten seconds for the one before it, and then stops with the reason. When a server stops in order, it lets go only after its last request. A disk that has no locks gets a line in the log, and the server starts as before. No lock can see a copy of the folder that runs elsewhere.
-- **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know. A server from before `read` would send a message again that was read or taken back. So with such a step the log also gets the two that it knows: that a turn began with it or none did, and an end. Each is marked `past`, and this version skips them. Two cases are left. In a session that is stopped for an update they are not written, because that server would end its turn, so it sends that message again. And a server that knows `read` but not `past` takes the end for that of the turn that runs.
+- **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know. A server from before `read` would send a message again that was read or taken back. So with such a step the log also gets the two that it knows: that a turn began with it or none did, and an end. Each is marked `past`, and this version skips them. What is left, after going back to such a server:
+  - In a session that is stopped for an update the two are not written, because that server would end its turn. So it sends that message again.
+  - So it does with a message that was asked back, or stopped, and of which the app did not confirm that yet.
+  - A message that was taken back has its words again, on the page and for a model, because only this version knows `back`.
+  - A server that knows `read` but not `past` takes the end for that of the turn that runs.
 
-**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, no message waits for a connection (once [that](#a-message-while-the-agent-works) is switched on), and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes. While it waits for a message, a file or a field, one line on top says so, with a button that loads it at once and what that loses.
+**An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, no message [waits for a connection](#a-message-while-the-agent-works), and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes. While it waits for a message, a file or a field, one line on top says so, with a button that loads it at once and what that loses.
 
 **Private threads are the exception**, because what they say is never on the disk of the app: see [what can be lost](#what-happens-at-the-end-of-a-private-thread).
 
@@ -1367,7 +1443,7 @@ What is set on the computer outside the script, such as in the firmware or the d
 
 ### Which local models may work privately
 
-A setting for private threads. Nothing can start one of those yet, and the page says so. It changes nothing for an ordinary session on a local model.
+A setting for private threads. A model that is on can [choose the old key in a key change](#a-local-model-that-chooses-the-old-key), which needs a vault. Nothing else uses it yet, and the page says so. It changes nothing for an ordinary session on a local model.
 
 **Each local model is off until a person switches it on**, in Settings of the window of the computer that has its account. Other devices only read it: which ones are on, and on which computer. The app refuses it while a session uses the desktop or a browser there, and no session, phone or server can ask for it.
 
@@ -1413,7 +1489,7 @@ In the code `privateWay` in `internal/app/privatemodels.go` gives the only way t
 
 ### The sandbox of a private thread
 
-**Not in use yet.** It is built, in `internal/app/private.go`. What leads to it stands behind [a door that is shut](#who-reads-who-asks-who-hears).
+The code is in `internal/app/private.go`. A thread that chooses a key works in it. One that reads files does not begin yet: that stands behind [a door that is shut](#who-reads-who-asks-who-hears).
 
 A private thread works in a [sandbox](#sandbox) with the same image, limits and users as others. The differences:
 
@@ -1423,16 +1499,18 @@ A private thread works in a [sandbox](#sandbox) with the same image, limits and 
 | Volumes | One for the work of the session, one for the sign-in that sandboxes of an account share | Two of its own, for the work and for what the agent keeps |
 | Way out | Each host by its rules, GitHub, the provider, the VPN | Only answers of its own model |
 | Tools of Workmate | Those of the session | Only the ones that it was started with, carried out by who started it |
+| Tools of the agent | All | All that work inside. In a key change none |
 | Questions | A person answers | None. What would need one is refused. In the sandbox its commands run without one |
 | Instructions, skills, memory, rules | Those of the folder and the account | None |
 
 **Its gate has a mark of its own** (`box.Gate.Private`), and a gate with that mark goes another path in the code from the first line. If something is missing there, the answer is no: without a way, a yes, a model, or the channel that cuts it off. A sandbox for a private thread does not start with a gate that has no such mark. What it lets through:
 
 - Only `POST` to `/v1/messages` under the address of the account, written in exactly that way, and only from the agent itself. Nothing that lists, loads, fetches or counts, and no other host.
-- Only a question that names the one model, once. Names that are there twice, or that differ only in capitals, are refused, because servers differ in which one they take. So are fields that Workmate does not know, pictures and documents behind an address, and tools that run at the server.
+- Only a question that names the one model, once. Names that are there twice, or that differ only in capitals, are refused, because servers differ in which one they take. So are fields that Workmate does not know, at each level of the question, pictures and documents behind an address, and tools that run at the server. Only the input of a tool and the schema of that are free, and a schema cannot point to an address.
+- At most 64 levels deep, and four questions of one thread at a time.
 - Workmate writes the request anew: the address, the headers and the key come from the app. The agent never has the address or the key.
 
-An agent of a newer version can send a field that is not in the list. Then the thread does not get an answer, and the list needs that field.
+An agent of a newer version can send a field that is not in the lists. Then the thread does not get an answer, the app hears that a question was refused and nothing of what was in it, and the list in `internal/box/gate.go` needs that field.
 
 **Files that a person chose** go through a pipe into the sandbox, up to 20 of at most 100 MB each, without a copy on the computer. Workmate keeps a fingerprint of what the person chose and compares it while the file goes in. A link, a folder, or a file that changed since is refused, and then nothing of the thread stays. An error says which file by its number, never its name.
 
@@ -1440,17 +1518,24 @@ An agent of a newer version can send a field that is not in the list. Then the t
 
 The list of processes of the computer shows what runs in the sandbox as long as it runs, for who may see all processes: the name of the model and that of the conversation in the arguments of the agent, and the text of a command that the agent gives. Names of files, messages and answers are in no name, label, environment, event or log of Docker, and in no log or file of the app.
 
+**What the sandbox does not stop:**
+
+- **Its volumes are not locked.** Who may use Docker on that computer can read the chosen files and the conversation of the agent in them, until they are deleted.
+- **Old blocks can stay on the disk** after deleting. There is no key to throw away, as there is in [the store](#where-private-threads-are-kept).
+- **Sandboxes share a kernel.** Two that work together can give each other signs with load, memory and the limits for a user number. So what a private thread read could go that way to another sandbox on that computer, if the agents in both want it.
+- **The model server is shared.** How fast it answers can tell another who uses it something about what it had before.
+
 **The name of a conversation** comes from the agent. Workmate takes it only in the form of a UUID, and does not pass on or use another one.
 
 **When something breaks off.** A new thread gets a mark in its own volume once all of it is there. Without that mark it never goes on, and a new thread never takes what is there under its ID. Only the test for that mark can say that it is not there: when Docker gives an error, nobody knows, and nothing is removed for it. If the start fails, the thread is over and [all of it goes](#what-happens-at-the-end-of-a-private-thread). `PrivatePlaces` names all that belongs to one thread. `PrivatesLeft` names each thread of this app that is not open and of which Docker still has something, also after a crash. A sandbox that a crash left running is taken away before its thread goes on. Without Docker each of these is an error, never "there is nothing".
 
 It is never handed on to another app, as a session is at an update: the code that packs a session refuses it. Workmate does not start the server of a model for it.
 
-`go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate. It also looks in the events of Docker for made-up words from the name of a file and a path, during the work and after the deleting.
+`go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate. It also looks in the events of Docker for made-up words from the name of a file and a path, during the work and after the deleting. `TestPrivateThreadForAKey` beside it does that with the door as it is in a release: the model is offered three tools, and none of the agent.
 
 ### What happens at the end of a private thread
 
-**Not in use yet**, as the rest of private threads. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
+This holds for each private thread, also one that chooses a key. That one never rests: it is over once it chose or stopped. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
 
 **What it says goes to its own store, by requests of their own** (`/api/app/private/…`). Only the app on the computer that the thread runs on may send them, and only for that thread. A page and a window get a refusal; how a person reads one is [below](#who-reads-who-asks-who-hears). Another computer and an ordinary session get the same answer as for an ID that was never given, also after the end of the thread. As long as the disk holds on to a thread of which nobody knows the computer, each of them hears that it has to wait. Of a thread that is damaged nobody knows the computer: whoever is linked and knows its random ID can delete it, and do nothing else with it. That does not hold for [a key that is away](#where-private-threads-are-kept), because that can come back. The requests name a `thread` and refuse one that names a `session`; those for sessions do not know a private thread. The app takes no command for a session whose ID is that of a private thread, and sends only to the server that had the thread at its start.
 
@@ -1471,8 +1556,9 @@ It is never handed on to another app, as a session is at an update: the code tha
 | --- | --- | --- |
 | The app | Writes down that it has to go, with nothing but the ID. What waited in memory is dropped, its agent and sandbox end | If the disk is full, the app knows it as long as it runs |
 | The conversation at the server | Deleted, [its key first](#where-private-threads-are-kept) | The server writes down the ID and tries again each minute, also after a new start |
-| The sandbox and both volumes | Removed | Tried again: after 5 seconds, then ever less often up to 5 minutes, when the line is back, and at the next start |
-| The server of its model | Stopped if Workmate started it and nobody else uses it, also while another private thread rests that is not open | It stays on as long as nobody knows, and that is asked again |
+| The sandbox and both volumes | Removed. The volumes are not locked before that, and old blocks of them can stay on the disk after it | Tried again: after 5 seconds, then ever less often up to 5 minutes, when the line is back, and at the next start |
+| What another sandbox could notice meanwhile | Nothing: [they share a kernel](#the-sandbox-of-a-private-thread) | It stays with who noticed it |
+| The server of its model | Stopped if Workmate started it and nobody else uses it, also while another private thread rests that is not open. If others use it, how fast it answers them can tell something of what it had | It stays on as long as nobody knows, and that is asked again |
 | The IDs | The server forgets its ID when the app says that all is gone, and then the app does too | Both keep it |
 
 - **It is only told as done when it is.** `DropPrivate` gives an error as long as something is left, and `PrivatesToClear` says of how many threads. A thread that did not begin on this computer is written down in the same way, and then only its conversation has to go: Docker is not needed for that, and what that has under the same ID is of another app. A server that says that it does not know a thread which did begin here is no proof that it was deleted, so that stays an error. If a key is away at the server, one that did not begin here gives an error once, and then only the server goes on with it. After the data of the server was put back to an older time or thrown away, such an ID can stay in the file of the app.
@@ -1486,9 +1572,11 @@ It is never handed on to another app, as a session is at an update: the code tha
 
 ### Who reads, who asks, who hears
 
-**Not in use yet.** All of this is built, and `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for a key change, `PrivateReading` for reading files. Now it has neither. So the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page has nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`.
+**Not in use yet, but for a key change.** `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for [choosing a key](#a-local-model-that-chooses-the-old-key), `PrivateReading` for reading files. It has only the first. That one needs a key change, so without a keeper there is nothing of it either. What this section says of tasks with files is built and shut: the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page has nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`.
 
-**A person says yes each time**, for one task and at most 20 files. Each file gets a thread of its own, and the app starts them one after the other. What still waits when the app stops did not start: the server hears that when the app is back. Another task, or other choices, is a new yes: the request has the task and the questions that the person saw in it, and the server refuses it if they are not the ones that were asked. It also has the word that the person saw, Private or Shielded, and the server refuses it if that is another one by now. The same press that comes twice starts once, also after a new start of the server: each thread keeps the mark of its press. For a message that holds until the server stops.
+**A thread that chooses a key** is made by a request of its own (`/api/app/private/key`), only for a key change that is under way on the computer that asks, with the model that the person chose. Nobody can read it, write to it or ask for it, not even a person: `/api/privates` and `/app/privates` do not have it, whether the door is open or not.
+
+**A person says yes each time**, for one task and at most 20 files. If a thread asked, the first yes closes that ask: the files that the person chose then are all of them, and a second yes for more files is refused as answered already. The thread that asked gets one answer for each file and then goes on, so it has to know how many come, and nobody would tell it that an ask that stays open is done. For more files it asks again, or a person starts them without an ask. Each file gets a thread of its own, and the app starts them one after the other. What still waits when the app stops did not start: the server hears that when the app is back. Another task, or other choices, is a new yes: the request has the task and the questions that the person saw in it, and the server refuses it if they are not the ones that were asked. It also has the word that the person saw, Private or Shielded, and the server refuses it if that is another one by now. The same press that comes twice starts once, also after a new start of the server: each thread keeps the mark of its press. For a message that holds until the server stops.
 
 **The yes is for the files as they were.** When the orders come in, the app takes a fingerprint of each file, before the first thread begins, and keeps those in memory with the orders that wait. A file that changed before its turn is refused: the thread that asked hears that this one did not start, and the person sees which file and why. What stays open is a change between the press and that moment. To close that too, the window has to send the size and the time of each file along with the yes, which is for task 16.
 
@@ -1516,17 +1604,64 @@ It never hears the name of a file, what the private thread said, or why somethin
 
 **The private thread answers with a tool of its own**, `give_answer`: one choice for each question, all in one call. The server compares it with what was laid down and passes on its own text, never what came in. What is wrong is only told to the private thread. It has three tries. An answer that is not taken is one, and so is a turn that Workmate asked for and that the model ended without an answer: then Workmate asks for it. A turn that a person asked for is none. Neither is what broke off or did not arrive, for example because of an update: Workmate asks for that again a minute later, and gives up after 60 of those in a row. After a good answer no second one is taken. If a person deletes a thread before its answer was told, that answer is gone too.
 
-**Private or Shielded.** Workmate works that out each time and keeps it nowhere. A thread is only Private if nothing lets an agent work directly on its computer, and also not on that of the server. What is not known counts as not. The server knows its own computer only when it is in the app there. So with a server in Docker or on another computer, a thread is always Shielded.
+**When it is called Private, and when Shielded.** Both work in the same closed sandbox. The difference is who else could read along on the computer itself.
 
-Switching direct work on connects the app anew, so the word changes at once. **Before that, with private threads on the computer,** Workmate refuses it with how many there are, until a person deletes them or confirms in the window there that they become Shielded (`/app/privates/shielded`, with that number). That holds for each setting that lets agents work directly, also if an agent proposed it; that agent only hears that it has to be done in the window.
+| Direct work on the computer of the thread | The server | The word |
+| --- | --- | --- |
+| Off: every agent works in a sandbox | In the app on that same computer | Private |
+| On, or it is not known | Anywhere | Shielded, because such an agent has the rights of the person |
+| Off | In Docker, on another computer, or not known | Shielded, because the server has what the thread says and does not know who works beside it |
+
+Workmate works that out each time. It keeps it nowhere, but for a model that chooses a key: there the word that the person saw stays with the key change, also in the line that is kept. The page says Private only for this, and names the reason if it says Shielded. It never calls an ordinary session on a local model private: `TestNoSessionIsCalledPrivate` reads all texts of the page and the program for that. The yes of a person has the word that they saw. If it is another one by now, nothing starts, and they look again.
+
+Switching direct work on connects the app anew, so the word changes at once. **Before that, with private threads on the computer,** Workmate refuses it with how many there are, until a person deletes them or confirms in the window there that they become Shielded (`/app/privates/shielded`, with that number). As long as only the door for keys is open, that request is there for what is left of a model that chose a key, and else refused. That holds for each setting that lets agents work directly, also if an agent proposed it; that agent only hears that it has to be done in the window.
 
 **What the server keeps of it** is `asks.json`: the session that asked, the computer, the task and the questions. Once a person said yes or no, the task and the questions go out of it, and only how many files there were and which did not start stays, and which ones were deleted, until the last line was told. So a thread that cannot be opened holds up only the one that asked for it. The answer is in the locked store alone. If the file is damaged, no private thread starts and the rest of the server works.
 
 **The app does one start after the other**, so 20 files are not 20 sandboxes at once: the next one begins when the one before rests and has no message on its way, and that one is closed then. It opens again for a message, and one that comes while it closes waits for that. An order that got lost with the connection is settled when the app is back: the server asks how those threads are, and one that the app does not know did not start.
 
+#### Every way out of a private thread
+
+What closes each way, who holds it, and the test that tries it. The tests with a real Docker are in `check/private_test.go`.
+
+| Way | What closes it | Held by | Test |
+| --- | --- | --- | --- |
+| Reading it, its title, search, looking back, the lists and tools of a thread that leads | It is not where these look. Asked by its ID it does not exist | Server, compiler | `TestWhoReadsAPrivateThread`, `TestNoToolOfALeadTellsOfAPrivateThread`, `TestOrdinarySessionsKnowNoPrivateOnes`, `TestTheCompilerKeepsPrivateApart` |
+| A thread that chooses a key | As above, and no person can open it either | Server | `TestWhoGetsAPrivateThreadForAKey`, `TestNoOtherThreadGetsTheToolsOfTheModel` |
+| What it hands to the thread that asked | Only choices that were laid down before. In a key change a fixed question and a fixed end | Server | `TestAPrivateTaskGivesOnlyItsChoices`, `TestAModelThatAsks` |
+| Its words in a key change | Only its tools count, and those take a number | App | `TestAModelThatDoesNotChoose` |
+| Its files, commits, branches and stash, and what its agent keeps | Two volumes of its own. The app fetches nothing | Sandbox, app | `TestPrivateThread` |
+| Internet, GitHub, a page, another model | No network, and a gate that lets only questions for its one model through | Sandbox, app | `TestPrivateThread`, `TestAPrivateGateIsClosed`, `TestAPrivateGateAsksOneModel` |
+| Other tools: shared files, notes, setup, pushing, the desktop, other threads | It does not have them, and a call is refused. In a key change the agent has none of its own | App, agent | `TestPrivateThread`, `TestPrivateThreadForAKey` |
+| Handing it to another app, account or model | There is no request for it, and packing it is refused | App, server | `TestAPrivateThreadIsNotPacked` |
+| Docker, logs, errors, diagnostics, the state of an update | They have at most its random ID, or that one is at work | App, server | `TestDockerHearsOnlyFixedWordsOfAPrivateThread`, `TestAPrivateGateLogsNothing`, `TestAnUpdateSaysNothingOfAPrivateThread` |
+| The disk of the app and the server | Locked with a key for each thread. What waits to be sent is only in memory | App, server | `TestPrivateTextIsNowhereInTheFolder`, `TestWhatAPrivateThreadSaysGoesToItsStore` |
+| Another computer or device | Only a device that may approve gets it, and the window of its own computer | Server | `TestAnotherComputerHearsNothingOfAPrivateThread`, `TestWhoReadsAPrivateThread` |
+| A session that uses the desktop | Meanwhile that computer gets nothing of it | Server, app | `TestWhoReadsAPrivateThread`, `TestAPersonStartsPrivateThreads` |
+| What is left after its end | All of it goes, also after a crash | App, server | `TestEveryEndOfAPrivateThread`, `TestPrivateThread`, `TestAModelThatChoosesWhenTheAppStops` |
+| An agent that works directly on the same computer | Nothing in Workmate. That is why it is called Shielded then | Operating system | `TestPrivateOrShielded`, `TestDirectWorkBesidePrivateThreads`, `TestAModelThatChoosesBesideDirectWork` |
+
+And for the keeper, in a key change:
+
+| Way | What closes it | Held by | Test |
+| --- | --- | --- | --- |
+| Asking it for a key | It has no such answer: only a step, a fixed reason, and the names, dates and numbers of keys | Keeper | `TestAChange`, `TestASecretDoesNotShow` |
+| Another site, a redirect, an address in the own network | It knows only the requests of the card of the service | Keeper | `TestReach`, `TestPublic` |
+| An error, a log, the command line, a crash report | A fixed reason. Keys come over its input, and crash reports are off | Keeper | `TestACrashShowsNothing` |
+| Another item or vault | Its sign-in opens only the vaults of Workmate, and it reads only what it made and the item that a person named | Password manager, keeper | `TestVaults`, `TestASignInThatReachesMore` |
+| A model or thread that widens the task | It can give a number of a list, or a hint. Service, vault and revoking are not in what it can say | Keeper, app, server | `TestAModelThatDoesNotChoose`, `TestWhatAThreadCanAsk` |
+| A sandbox that reaches the keeper | There is no way to it from any sandbox, and here no tool that could try | Sandbox, app | `TestPrivateThread`, `TestPrivateThreadForAKey` |
+
+**What this does not close:**
+
+- An agent that works directly has the rights of the person.
+- Sandboxes share the kernel of the computer. A fault in that or in Docker can be a way out.
+- The program that runs the model sees all that the model sees, and can keep it or pass it on. In a key change that is names, dates, and what a session wrote about the key.
+- The original of a file stays where it was, for each agent that may work in that folder.
+
 ### Where private threads are kept
 
-**Not in use yet.** The store is in `internal/store/private.go`. The server opens it with the first private thread. If it cannot be opened, the rest of the server works.
+The store is in `internal/store/private.go`. The server opens it with the first private thread. If it cannot be opened, the rest of the server works.
 
 Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. Nor do they become JSON by accident: one function writes them out for a page. Where Workmate looks whether there is still work in a data folder, private threads count, also those that are refused or half deleted. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
 
@@ -1545,16 +1680,16 @@ The keys are in a folder that the code is given apart from that of the text. For
 
 | The server runs | What opens a key | What that does not stop |
 | --- | --- | --- |
-| On Windows | The sign-in of the user of that program, as for a [vault](#vaults) | Another program of the same user |
+| On Windows | The sign-in of the user of that program, as for a [vault](#vaults). If somebody else reset the password of that user, they do not open any more | Another program of the same user, and an administrator |
 | On Linux, or in Docker | A random key in `keys/user`, which only that user may read. If others may read it, it is not used | Another program of the same user, an administrator, and who has a copy of the whole folder. Docker has one place to keep things, so this file is in the same volume as the text |
 
-- **A key that does not open**, for example for another user of Windows, refuses that thread. The others go on. Nothing is removed or made anew over it, so it works again if the sign-in does. A person can delete it.
+- **A key that does not open**, for example for another user of Windows, refuses that thread. The others go on. Nothing is removed or made anew over it, so it works again if the sign-in does, from the next start of the server. A person can delete it.
 - **A key file that is gone** refuses that thread too, and nothing of it is removed. From the next start of the server after the file came back, the thread is there again.
 - **What the disk could not give for a moment** is tried again at each question. What is damaged stays refused until a start.
 - **Without `keys/user`** all threads are refused, and no new file is made as long as there is one that needs the old one.
 - **Moving the server:** private threads that were locked on Windows open only there. Those of Linux come along with the whole folder.
 
-**What is noticed.** A part that was changed, swapped, repeated, left out, cut off, put back to an earlier text, or moved to another thread refuses the whole thread. So does a file that is gone, and a part that a newer version wrote. It is never shown as empty. What Workmate cannot see is that all files of a thread were put back together, to one earlier moment.
+**What is noticed.** A part that was changed, swapped, repeated, left out, cut off, put back to an earlier text, or moved to another thread refuses the whole thread. So does a file that is gone, and a part that a newer version wrote. It is never shown as empty. What Workmate cannot see is that a thread was put back to an earlier moment as a whole. For that an older `<id>.now` alone is enough: what came behind that place then counts as a write that broke off.
 
 **A write that breaks off.** A step counts once it and `<id>.now` are on disk. What came behind that and is not whole never counted, and the next step goes over it. A new thread is there only once its key is, which is written last, over a mark that says that the rest may go. If the disk is full, that step is taken back. Only if the disk refuses that too, it can be there after the next start, although it was said to have failed. One program at a time has the folder, by the same lock as [the data folder](#never-lose-anything).
 
@@ -1783,7 +1918,7 @@ At most 60 decisions and 16 KB fit. If it is full the tool says so and names the
 3. What you wrote that no decision covers: the newest 8 KB whole, the begin of older messages, and how many there are besides. The server decides that by comparing words, and no model can mark a message as unimportant. Of a message from which a part was kept the rest comes along. A short answer has the end of what the coordinator said just before it, and says if that was more. What you refused when Workmate asked is there too, until you approve the same thing: a question that differs in anything, such as another commit of the same pull request, does not take a no away. A no to a merge also goes once that pull request is merged, whoever did that.
 4. The last messages, and which tools the last turn used. A short answer of which the question is not among these has it with it.
 
-A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. A cut is never within a character, and what is left out is counted, with the way to read it. If the server cannot read the conversation at that moment, the decisions, the state and the sessions come along all the same, because those are in memory, and the text and the row say what is missing. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What is held back after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A lead and an ordinary session get the plain history, as before.
+A message that still waits for the agent is not in it, because that comes by itself. A message that you stopped, and one of which the turn ended with an error, says so. One that was stopped before a model got it says only that, without its words. A cut is never within a character, and what is left out is counted, with the way to read it. If the server cannot read the conversation at that moment, the decisions, the state and the sessions come along all the same, because those are in memory, and the text and the row say what is missing. Together it is at most 60 KB, or less for a small window: then decisions go before the state, and the newest ones first. With `open`, `look_back` reads all that no decision covers from the oldest on. The app puts your skill `coordinator` before it, if you wrote one. What is held back after a move to an outside model is the same as with looking back, and a question that you refused is then only named if it was about merging. A lead and an ordinary session get the plain history, as before.
 
 **What it remembers**, behind the three dots of a coordinator, shows a person the same: the decisions, the state with its date, and what they wrote or refused that is in no decision, the newest first, with how many did not fit. The words stand there as plain text, so nothing in them becomes a link or a picture. A tap on a decision opens the conversation at the message it comes from, however far back. Every linked device may read it, as it may read the conversation. Nothing can be changed there: you say it to the coordinator.
 
@@ -2055,7 +2190,7 @@ The time a model takes to think is not in these numbers. It is far larger than a
 
 ## Look
 
-The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It takes about ten seconds and needs no server. It measures the first list, and leaves pictures in `look/` for the second. All of it runs only in the checks of the pull request. Whoever makes a change runs `node check/look.js NAME`, for only the states with `NAME` in their name, and looks at those pictures.
+The page is one style everywhere, and every change to it is checked against these rules. `node check/look.js` opens every screen and every state in between on made-up data, on a phone and in the window. It needs no server. It measures the first list, and leaves pictures in `look/` for the second. All of it runs only in the checks of the pull request, in two parts beside each other. A new state is in one of them by itself. Whoever makes a change runs `node check/look.js NAME`, for only the states with `NAME` in their name, and looks at those pictures.
 
 Measured, and a mistake stops the build:
 
@@ -2306,8 +2441,14 @@ Under the list, with New session and Settings, there is a button **Update** as l
 - **It asks the server first**, as the start of an update does, because a button that can only fail is none. Nothing is written if there is no way to the server, if that does not answer, or if the app of this computer is not linked to it, also not within 15 seconds. It then says why, and what was put ready before is not touched. An app that is its own server is asked through its socket, so that one needs no `-server`.
 - **The hash is looked at again** when the button is shown, when the program starts, on the copy that is laid beside the app, and on that copy just before it takes the place of the app. The files that the commands name are looked at once more when all sessions of that computer are stopped. If anything changed, nothing is replaced, and it has to be put ready again. What a command itself fetches or starts, such as an image of a container, has no hash here.
 - **No button** if the version that is ready runs already, if it is for another app, if anything in it changed, or without the program. A file that cannot be read for a moment, because a virus scanner has it, says none of that: it is looked at again every few seconds.
-- **Two choices.** "Update when the steps are done" is the update as above. "Update now" waits for nothing. Above them stands how many sessions are at work now, and that their step is cut off.
-- **Only in the window of the app on that computer**, and not while a session uses the desktop there. Every other device sees that there is a version, and where it can be started. The server has no way to begin one: it refuses that for everybody, also for the window. So no phone, no computer that runs agents and no session can do it through the server.
+- **Two choices.** "Update when the steps are done" is the update as above. "Update now" waits for nothing. Above them stands how many sessions are at work now, and that their step is cut off. With nobody at work both would do the same, so there is one button, **Update**. It is the first of the two: a session that begins meanwhile still ends its step.
+- **Of a release they say more**, out of its signed list and only once that is proved: its name, three lines of what is new, how many more there are, and whether the server in Docker is replaced too. An own build has none of that, and its choices look as before.
+  - What is new is counted from the version that runs, so who skipped some sees those too. First comes all that is new, then what was repaired. An own build has no number, only the time of its commit: a release of that same day counts as new.
+  - **"The server in Docker on this computer is replaced too"** stands right above the buttons, each time that an update can be started from there, and only if `offer.json` says that `workmate-update` will do so. The owner allowed that replacing on this condition.
+  - The lines are text of others. They go in as text, never as HTML or Markdown. The app sends at most 3 of at most 160 letters, and the server cuts what a computer sends to the same.
+  - The link goes to the page of that release at GitHub. The page makes it from the name, and only if that has the form of one.
+- **If the app says no** to a press, its sentence stands in the choices, and stays there if the version is gone meanwhile.
+- **Only in the window of the app on that computer**, and not while a session uses the desktop there. Every other device sees that there is a version, what is new in it, whether the server there is replaced too, and where it can be started. The server has no way to begin one: it refuses that for everybody, also for the window. So no phone, no computer that runs agents and no session can do it through the server.
 - **The app starts the program**, which goes on when the app closes. It looks itself whether a session started it, so the button is no way around that.
 - **Pressed twice** does nothing more. A version that is put ready while an update goes on stays ready for the next one.
 - **If it went back**, the line says "The old version is back" and why, and the choices say why the last try did not work. The version stays ready, so that a person can try again or put another one ready.

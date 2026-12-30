@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -145,6 +146,108 @@ func TestARefusedMessageThatWaitedEndsNoWork(t *testing.T) {
 			return ev.Kind == wire.Done && strings.Contains(ev.Text, "this account may not work in this folder")
 		})
 	})
+}
+
+// After a refused message those behind it come again. Meanwhile the agent rests, and what is
+// newer may not take that place: neither a message that was still being made ready, here because a
+// person has to be asked, nor one that comes before the app has a new link.
+func TestWhatIsBehindARefusedMessageKeepsItsOrder(t *testing.T) {
+	models := func(a *App) {
+		a.mu.Lock()
+		a.usage["c"] = wire.Account{SignedIn: true, Models: []wire.Model{{ID: "", Real: "first-1"}, {ID: "other", Real: "other-1"}, {ID: "third", Real: "third-1"}}}
+		a.mu.Unlock()
+	}
+	again := func(k *keeper) {
+		k.stopApp()
+		k.before = models
+		k.boot()
+	}
+	for name, meanwhile := range map[string]func(k *keeper, relink func()){
+		"nothing else":          func(_ *keeper, relink func()) { relink() },
+		"the connection breaks": func(k *keeper, relink func()) { k.hs.CloseClientConnections(); relink() },
+		"the server restarts":   func(k *keeper, relink func()) { k.open(); k.hs.CloseClientConnections(); relink() },
+		"the app restarts":      func(k *keeper, _ func()) { again(k) },
+		"the app restarts late": func(k *keeper, relink func()) { relink(); again(k) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := busyBehind(t)
+			models(k.app)
+			say := func(text, model string) {
+				t.Helper()
+				if code, why := k.do(k.phone, "POST", "/api/sessions/"+k.id+"/messages", map[string]string{"text": text, "account": "c", "model": model}, nil); code != 204 {
+					t.Fatal(code, why)
+				}
+			}
+			rule := func(model, to string) {
+				t.Helper()
+				ok(t, k.app.Change("me", true, false, wire.Change{Folder: filepath.Join(k.dir, "work"), Account: "c", Model: model, What: wire.Who, To: to}))
+			}
+			rule("third-1", wire.Asks)
+			say("two (waits)", "")
+			eventually(t, "the second is at work", func() bool { return k.times("two") == 1 })
+			say("answer three", "other")
+			say("answer four", "")
+			four := store.CommandID(k.last(wire.User))
+			say("answer five", "third")
+			eventually(t, "the agent has the fourth", func() bool { return k.app.opt.Agent.Knows(k.id, four) })
+			eventually(t, "the fifth waits", k.waits(5))
+			rule("other-1", wire.No)
+			eventually(t, "it is linked", func() bool { return k.app.LinkState() == Linked })
+
+			done, first := make(chan struct{}), true
+			k.app.mu.Lock()
+			relink := k.app.relink
+			k.app.relink = func() {
+				if first {
+					first = false
+					go func() {
+						defer close(done)
+						say("answer six", "") // on the link that is there still
+						time.Sleep(200 * time.Millisecond)
+						meanwhile(k, relink)
+					}()
+				}
+			}
+			k.app.mu.Unlock()
+			ok(t, os.WriteFile(filepath.Join(k.dir, "heard.goes"), nil, 0o600))
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("nothing was given back")
+			}
+			eventually(t, "the fourth is answered", func() bool { return k.times("four") == 1 })
+			eventually(t, "the fifth is asked about", func() bool { return k.asks() == 1 })
+			if n := k.times("five") + k.times("six"); n != 0 {
+				t.Errorf("before the answer: heard %q", k.heard())
+			}
+			k.app.answered(k.id, asking(t, k.app), true, true)
+			eventually(t, "the last is answered", func() bool {
+				return k.times("six") == 1 && !k.app.opt.Agent.Working(k.id) && len(k.app.preparing()) == 0
+			})
+			if got, want := k.heard(), []string{"answer four", "answer five", "answer six"}; !slices.Equal(got[len(got)-3:], want) || k.times("answer") != 3 {
+				t.Errorf("heard %q", got)
+			}
+			told := func() (n int) {
+				for _, ev := range k.events(k.phone, k.id) {
+					if strings.Contains(ev.Text, "this account may not work in this folder") {
+						n++
+					}
+				}
+				return n
+			}
+			eventually(t, "the reason is told", func() bool { return told() == 1 })
+			if n := k.count(wire.User); n != 6 {
+				t.Errorf("the conversation has %d messages", n)
+			}
+		})
+	}
+}
+
+// asks counts what the app asks a person now.
+func (k *keeper) asks() int {
+	k.app.mu.Lock()
+	defer k.app.mu.Unlock()
+	return len(k.app.asks)
 }
 
 // ---- A copy that git takes for another one ----

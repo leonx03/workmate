@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -176,6 +177,12 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 			mark(m)
 		}
 	}
+	for _, m := range s.store.MarksDone(id) {
+		if slices.Contains(slices.Collect(maps.Values(s.store.Withdrawn(m.Session))), m.Seq) { // that answer came too late
+			m.How, m.By = wire.AskGone, ""
+			mark(m)
+		}
+	}
 	for _, m := range fresh {
 		mark(m)
 	}
@@ -189,13 +196,14 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 // question or its message, or only that it was on a local model. How such a one ended is not
 // told either. The mark that ends a reply gets the answer. It
 // also gets with which message a turn begins, and no more of that than the ID: a message that
-// waited has its place there, and not where it was sent.
+// waited has its place there, and not where it was sent. That none begins, because somebody stopped
+// it, a page gets as the step back if a choice waits again since then.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
-	begins := func(ev wire.Event) bool {
-		return ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":")
+	ofMessage := func(ev wire.Event) bool {
+		return ev.Kind == wire.Got && strings.HasPrefix(ev.ID, wire.User+":")
 	}
 	if !slices.ContainsFunc(evs, func(ev wire.Event) bool {
-		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || begins(ev)
+		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || ev.Kind == wire.TakeBack || ofMessage(ev)
 	}) {
 		return visible(evs)
 	}
@@ -205,11 +213,18 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	}
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if begins(ev) {
+		if ofMessage(ev) && !ev.OK {
+			if c := s.openedBy(me, ev.Seq); c != nil {
+				out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: wire.TakeBack, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true, Why: wire.OrderStopped, Choice: c})
+			}
+		} else if ofMessage(ev) {
 			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true})
 		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
 			out = append(out, s.choiceStep(me, ev)...)
 		} else {
+			if ev.Kind == wire.TakeBack {
+				ev.Choice = s.openedBy(me, ev.Seq)
+			}
 			out = append(out, visible([]wire.Event{ev})...)
 		}
 	}

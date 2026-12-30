@@ -1812,6 +1812,34 @@ func TestAReplyAtALimit(t *testing.T) {
 	}
 }
 
+// While a report waits for an account, a reply is stopped before its turn. The report that comes then has
+// none of its words.
+func TestAStoppedReplyWhileAReportWaits(t *testing.T) {
+	p, boss, kid := newSupervised(t, wire.Coordinator)
+	p.spends("d")
+	p.spends("c")
+	p.happen(kid, wire.Event{Kind: wire.Text, Text: "the work is done"}, wire.Event{Kind: wire.Done})
+	ev := wire.Event{Kind: wire.User, ID: store.NewID(), Text: "SECRET words", By: "phone", Via: boss, Account: "c", Model: "m"}
+	if _, err := p.s.store.Append(kid, ev); err != nil {
+		t.Fatal(err)
+	}
+	p.happen(kid, wire.Event{Kind: wire.Got, ID: wire.Has + store.CommandID(ev)})
+	p.must("phone", "POST", "/api/sessions/"+kid+"/stop", nil)
+	p.happen(kid, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
+	p.hears("no account has room", boss, 0, 0)
+	if len(p.s.held) != 1 {
+		t.Fatalf("%+v", p.s.held)
+	}
+	p.later(4 * time.Hour)
+	p.used("c", "five_hour", 1, 5*time.Hour)
+	p.used("d", "five_hour", 1, 5*time.Hour)
+	p.news()
+	if ends, _ := p.hears("once there is room", boss, 1, 0); len(ends) == 1 {
+		inOrder(t, "the report", ends[0], "the work is done", stoppedThere)
+		lacks(t, "the report", ends[0], "SECRET")
+	}
+}
+
 // While a report waits for an account, a reply follows. One report comes then, with all of it.
 func TestAReplyWhileAReportWaits(t *testing.T) {
 	p, boss, kid := newSupervised(t, wire.Coordinator)

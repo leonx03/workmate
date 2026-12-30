@@ -323,7 +323,7 @@ func (h *Host) park(ended map[string][]string, atOnce bool) []*run {
 // that wants to reach something waits for it. The command gets the whole answer,
 // because it has to hear whether a person refused it or nobody answered.
 func (h *Host) AskWithin(session string, ev wire.Event) Said {
-	got, _ := h.askedIn(session, ev, true, "")
+	got, _ := h.askedIn(session, "", ev, true, "")
 	got.OK = got.OK && !got.Nobody
 	return got
 }
@@ -444,7 +444,7 @@ func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply)
 	y.begin = func(no *Reply) {
 		go func() {
 			if no == nil {
-				got := r.host.Call(r.session, tool, input)
+				got := r.host.Call(r.session, stepOf(x.line), tool, input)
 				no = &got
 			}
 			r.mu.Lock()
@@ -858,6 +858,8 @@ func (r *run) next() {
 // givesBack gives back all that waits, because the first of it may not begin. It comes again in
 // the same order, and then who sent the first one hears why. If tell does that already, the first
 // one stays away. The agent rests meanwhile. The caller holds the lock, and no turn is at work.
+// Dropped is called with that lock: what comes later finds the agent at rest, and may not begin
+// before the app knows that it has to wait for these.
 func (r *run) givesBack(tell func()) {
 	back := []string{}
 	if tell != nil {
@@ -870,14 +872,12 @@ func (r *run) givesBack(tell func()) {
 	}
 	r.queue, r.turns = nil, 0
 	r.restLater()
+	if r.host.Dropped != nil && len(back) > 0 && !r.host.closing.Load() {
+		r.host.Dropped(r.session, back)
+	}
 	go func() {
-		if !r.host.closing.Load() {
-			if tell != nil {
-				tell()
-			}
-			if r.host.Dropped != nil && len(back) > 0 {
-				r.host.Dropped(r.session, back)
-			}
+		if tell != nil && !r.host.closing.Load() {
+			tell()
 		}
 		r.host.Trim(mostIdle)
 	}()

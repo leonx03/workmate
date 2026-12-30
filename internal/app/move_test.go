@@ -1099,7 +1099,7 @@ func TestWhoMayLookAtAMove(t *testing.T) {
 		}
 	}
 	for _, tool := range []string{"move_folder", "rename_folder", "look_at_move"} {
-		if got := x.pc.call("agent-one", tool, []byte(fmt.Sprintf(`{"path":%q,"name":"store"}`, filepath.Join(x.home, "shop")))); got.OK {
+		if got := x.pc.call("agent-one", "", tool, []byte(fmt.Sprintf(`{"path":%q,"name":"store"}`, filepath.Join(x.home, "shop")))); got.OK {
 			t.Errorf("an agent uses %s: %+v", tool, got)
 		}
 	}

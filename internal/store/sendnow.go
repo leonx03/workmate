@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -24,7 +25,128 @@ type presses struct {
 	sends   map[string]pressed // of pending, those of which a person pressed Send now
 	removed map[int64]bool     // by place: messages that a person took back; see wire.Past
 	fell    bool               // the last end of a turn was no good one
-	stayed  bool               // that end left a question open
+	stayed  bool               // nothing is left to do but a question that is still open
+
+	never  map[int64]bool  // by place: messages that were stopped before a model got them; see Never
+	whose  []addressed     // who the row was of before each of the last messages; see turnsTo
+	ofSubs map[string]bool // of once, whether that question can outlive its turn
+
+	heardYet map[string][2]int64 // by its question, an answer from a phone that the agent may not have heard yet: the place of that, and of the question
+	void     map[int64]int64     // of those that it never heard; see Withdrawn
+}
+
+// addressed is a message, and what the row said before it that a message changes.
+type addressed struct {
+	msg          wire.Event
+	aside, wrote bool
+	asker        string
+	alone        int
+	asked        int64
+	account      string
+	model        string
+	effort       string
+	auto, own    bool
+	context      *wire.Context
+}
+
+// turnsTo takes from a message whose work this is now, and which model does it.
+func (s *session) turnsTo(ev wire.Event) {
+	x := &s.sum
+	if ev.Cut == "" {
+		// A reply is a part of the work that goes on here, and gives a session that a
+		// person had taken over back to who led it.
+		x.Aside = ev.From == "" && !ev.Reply() && x.Role != "" && x.Parent != ""
+		x.Wrote = !ev.Reply() && (ev.From == "" || x.Wrote && !s.givesWork(ev))
+	}
+	if !x.Aside { // else the end of the work before it still has to be told
+		s.asked = ev.Seq
+	}
+	if (ev.Cut == "" || ev.Cut == wire.CutLimit) && ev.Account != x.Account {
+		x.Context = nil // the other one starts anew
+	}
+	switch {
+	case ev.Cut == wire.CutLimit: // it can go on with another account, that stays from now on
+		x.Account, x.Auto = ev.Account, ev.Auto
+		return
+	case ev.Cut != "":
+		return
+	}
+	x.Account, x.Model, x.Effort, x.Auto, x.Own = ev.Account, ev.Model, ev.Effort, ev.Auto, ev.Own
+	if ev.Reply() {
+		// Only who is between this session and that coordinator hears of it. The coordinator
+		// can have given this work itself, and else it is who started the session.
+		if x.Alone = 0; x.Asker != ev.Via {
+			x.Asker = x.Parent
+		}
+	} else if x.Asker = ev.From; ev.From == "" {
+		x.Alone = 0
+	} else {
+		x.Alone++
+	}
+	if x.Role != "" && (ev.From == "" || ev.ByWorkmate()) { // who leads answers to who started it, not to who else writes in it
+		x.Asker = x.Parent
+	}
+}
+
+// keepsWhose comes before turnsTo. It only goes back to the oldest message that still waits,
+// because one that does not is never taken back.
+func (s *session) keepsWhose(ev wire.Event) {
+	waits := func(a addressed) bool { _, is := s.waitsFor(CommandID(a.msg)); return is }
+	if s.whose = s.whose[max(slices.IndexFunc(s.whose, waits), 0):]; len(s.whose) > 0 && !waits(s.whose[0]) {
+		s.whose = nil
+	}
+	x := s.sum
+	s.whose = append(slices.Clone(s.whose), addressed{ev, x.Aside, x.Wrote, x.Asker, x.Alone, s.asked, x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context})
+}
+
+// asIfNever puts the row back as it was before a message that no model gets, with what the
+// messages after it changed.
+func (s *session) asIfNever(seq int64) {
+	i := slices.IndexFunc(s.whose, func(a addressed) bool { return a.msg.Seq == seq })
+	if i < 0 {
+		return
+	}
+	a, x, after, measured := s.whose[i], &s.sum, s.whose[i+1:], s.sum.Context
+	s.whose = slices.Clone(s.whose[:i])
+	x.Aside, x.Wrote, x.Asker, x.Alone, s.asked = a.aside, a.wrote, a.asker, a.alone, a.asked
+	x.Account, x.Model, x.Effort, x.Auto, x.Own, x.Context = a.account, a.model, a.effort, a.auto, a.own, a.context
+	for _, b := range after {
+		s.keepsWhose(b.msg)
+		s.turnsTo(b.msg)
+	}
+	if measured != nil { // that is newer
+		x.Context = measured
+	}
+}
+
+// outlives reports whether a question can stay open after the end of its turn: only one of a
+// subagent, that goes on. What is asked about another computer ends with the turn.
+func outlives(ask wire.Event) bool { return ask.Parent != "" && ask.Computer == "" }
+
+func (s *session) neverGot(seq int64) {
+	if s.never == nil {
+		s.never = map[int64]bool{}
+	}
+	s.never[seq] = true
+}
+
+// Never gives the messages, by their place, that were stopped before a model got them. No later
+// model gets their words either.
+func (s *Store) Never(id string) map[int64]bool {
+	out := map[int64]bool{}
+	ses, err := s.get(id)
+	if err != nil {
+		return out
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	maps.Copy(out, ses.never)
+	for _, p := range ses.pending {
+		if ses.halts[CommandID(p)] {
+			out[p.Seq] = true
+		}
+	}
+	return out
 }
 
 // Why a press does nothing.
@@ -126,6 +248,8 @@ func (s *session) isBack(msg, ev wire.Event) {
 			s.removed = map[int64]bool{}
 		}
 		s.removed[msg.Seq] = true
+		s.asIfNever(msg.Seq)
+		s.reopens(msg.Seq, ev.Seq)
 	} else if !s.halts[name] {
 		return
 	} else {
@@ -133,6 +257,8 @@ func (s *session) isBack(msg, ev wire.Event) {
 		if s.stops == nil {
 			s.stops = map[int64]bool{}
 		}
+		s.neverGot(msg.Seq)
+		s.reopens(msg.Seq, ev.Seq)
 		if s.stops[msg.Seq] = true; fromPerson(msg) {
 			s.addUndone(wire.Undone{Seq: msg.Seq, End: ev.Seq, Sent: sent, By: s.sum.Halter})
 		}
@@ -146,7 +272,11 @@ func (s *session) isBack(msg, ev wire.Event) {
 			}
 		}
 	}
-	if s.rests() {
+	// A question can still be open without a turn: it was asked for this message, or the last end
+	// left it. Then it is the answer to that which brings the session to rest.
+	if s.sum.State == wire.Asking && s.turns == 0 && s.alone == nil && !s.sum.Parked && !s.atWork() {
+		s.stayed, s.sum.Ended = true, ev.Seq
+	} else if s.rests() {
 		s.sum.Ended = ev.Seq
 	}
 }
@@ -197,11 +327,30 @@ func (s *session) sendsNow(ev wire.Event) {
 // withdrawn takes that a question was gone before the agent heard what a person said to it. So
 // that counts for nothing, and the next agent does not hear of a yes or a no.
 func (s *session) withdrawn(id string) {
+	if x, is := s.heardYet[id]; is {
+		if s.void == nil {
+			s.void = map[int64]int64{}
+		}
+		s.void[x[0]] = x[1]
+		delete(s.heardYet, id)
+	}
 	for _, b := range []*begun{s.now, s.cut, s.last} {
 		if b != nil {
 			b.told = slices.DeleteFunc(slices.Clone(b.told), func(x told) bool { return x.id == id })
 		}
 	}
+}
+
+// Withdrawn gives the answers, by their place, that count for nothing: their question was
+// withdrawn before the agent heard them. With each stands the place of that question.
+func (s *Store) Withdrawn(id string) map[int64]int64 {
+	ses, err := s.get(id)
+	if err != nil {
+		return nil
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return maps.Clone(ses.void)
 }
 
 func find(list []wire.Unread, id string) (wire.Unread, error) {
