@@ -253,7 +253,7 @@ func TestTheNoticesOfPrivateThreads(t *testing.T) {
 	k.says(map[string]any{"do": "delete", "thread": ids[0]}, 200)
 	k.is(ids[1], wire.PrivateEnded, "zebrareason")
 	next("one that ended", fails)
-	id := k.begun(wire.Event{Kind: wire.Agent, ID: "talk"}, wire.Event{Kind: wire.Done})
+	id := k.begun(wire.Event{Kind: wire.Agent, ID: "talk"}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Measured}) // as the app sends it after the end
 	next("one without an ask", works)
 	if x, _ := k.reads(id, ""); x.Busy {
 		t.Error("a turn that ended goes on")

@@ -454,10 +454,19 @@ func goesAt(x store.PrivateThread) int64 {
 	return x.Updated + privateStays.Milliseconds()
 }
 
-// atWork says whether a turn of a thread goes on: its last step is not the end of one.
+// atWork says whether a turn of a thread goes on. After its end the app can still send what was
+// measured and the like, so only a step of the turn itself or its end counts.
 func atWork(st *store.Private, x store.PrivateThread) bool {
-	evs, err := st.Events(x.ID, 0, 0, 1)
-	return err == nil && !x.Waits && len(evs) > 0 && evs[0].Kind != wire.Done && evs[0].Kind != wire.Stopped
+	evs, err := st.Events(x.ID, 0, 0, 20)
+	for _, ev := range slices.Backward(evs) {
+		switch ev.Kind {
+		case wire.Done, wire.Stopped:
+			return false
+		case wire.User, wire.Text, wire.Tool, wire.Result:
+			return err == nil && !x.Waits
+		}
+	}
+	return false
 }
 
 // clearOld ends the threads whose day is over, also those that gave no answer, and says when to look
