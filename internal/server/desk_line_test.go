@@ -670,6 +670,19 @@ func TestAStopOfATurnOfItsOwnIsToldAgain(t *testing.T) {
 		}
 		marks(t, p.line(h))
 	})
+	t.Run("not once the app started again", func(t *testing.T) {
+		p, _, h, _ := itself(t, wire.Hello{Presses: true})
+		if _, err := p.srv.store.Append(p.id, wire.Event{Kind: wire.User, ID: "next", Text: "and this", By: "phone"}); err != nil {
+			t.Fatal(err)
+		}
+		h.Live = nil
+		marks(t, p.line(h))
+		if x := p.srv.store.Pending(p.id); len(x) != 1 || x[0].ID != "next" || p.row().Unheard {
+			t.Errorf("the message after it: %+v, late %v", x, p.row().Unheard)
+		}
+		h.Live = []string{p.id} // that message is made ready
+		marks(t, p.line(h))
+	})
 	t.Run("an older app hears it once", func(t *testing.T) {
 		p, _, h, _ := itself(t, wire.Hello{})
 		marks(t, p.line(h))
