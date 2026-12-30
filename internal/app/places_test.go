@@ -75,6 +75,21 @@ func TestWhatCanHoldANewFolder(t *testing.T) {
 	}
 }
 
+// The outermost linked folder can go back to a place where nothing is linked. That is no place that is
+// closed for agents, and no repository.
+func TestWhereTheOutermostFolderGoesBack(t *testing.T) {
+	a, home := newApp(t)
+	list, repo := folder(t, home, "list"), folder(t, home, "repo")
+	folder(t, repo, ".git")
+	write(t, "x", repo, ".git", "HEAD")
+	for in, says := range map[string]string{list: "", folder(t, a.opt.Dir, "in"): "closed for agents", folder(t, repo, "src"): "is a repository, or in one"} {
+		path, err := a.canHoldAgain(in, "shop")
+		if says == "" && (err != nil || path != filepath.Join(in, "shop")) || says != "" && (err == nil || !strings.Contains(err.Error(), says)) {
+			t.Errorf("%s: %q %v", in, path, err)
+		}
+	}
+}
+
 func TestWhichFolderHasWhichRepository(t *testing.T) {
 	a, home := newApp(t)
 	withGitHub(t, a, home, "me/linked")

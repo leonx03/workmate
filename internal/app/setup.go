@@ -102,6 +102,11 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 	}
 	s := a.setting()
 	s.Wide = wide
+	for _, c := range changes {
+		if c.What != wire.Link && !unsets(c) {
+			cfg.Folders = a.moves.own(cfg.Folders, c.Folder, s)
+		}
+	}
 	now = cfg.Folders
 	for _, c := range changes {
 		to, shut := held(c.Folder)
@@ -383,6 +388,7 @@ func (a *App) ChooseModels(q ModelChoice) error {
 	defer a.setup.Unlock()
 	cfg := a.Config()
 	q.Folder = a.moves.ruled(cfg.Folders, q.Folder)
+	cfg.Folders = a.moves.own(cfg.Folders, q.Folder, a.setting())
 	if q.Every {
 		if len(q.Picks) > 0 {
 			return errors.New("choose some models or every model, not both")
@@ -439,6 +445,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 	}
 	cuts, accounts := []wire.Cut{}, a.settingOf(cfg).Accounts
 	for _, c := range changes {
+		list = a.moves.own(list, c.Folder, a.settingOf(cfg))
 		next, wider, err := rights.Apply(list, c)
 		if err != nil {
 			continue
@@ -557,14 +564,15 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
 	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
-	now = a.moves.beside(old.Folders, now)
+	to := old
+	to.Mode, to.Chosen, to.Direct = next.Mode, next.Chosen, next.Direct
+	now = a.moves.beside(old.Folders, now, a.settingOf(to))
 	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
-	to := old
-	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	to.Far, to.Apart, to.Folders = next.Far, next.Apart, now
 	changed, err := a.mayOpen(old, to)
 	if err != nil && session != "" { // its agent hears this, and not why
 		return errWider

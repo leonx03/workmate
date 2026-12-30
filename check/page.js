@@ -1072,7 +1072,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
     return async now => {
       await w.evaluate(id => go('s/' + id), id); await w.getByRole('textbox', {name: 'Message'}).fill('hello from the kitchen garden'); await w.getByRole('button', {name: 'Send', exact: true}).click();
       // In front of that message it hears where its folder is now, and the made-up model says all of it again.
-      await w.waitForFunction(now => { const said = [...document.querySelectorAll('#log *')].map(e => e.textContent).filter(t => t.startsWith('You said: The user gave the folder of this session another name.')); return said.some(t => t.includes('it is ' + now + ' now') && t.trim().endsWith('hello from the kitchen garden')) }, now, {timeout: 60000}); await ends();
+      await w.waitForFunction(now => { const said = [...document.querySelectorAll('#log *')].map(e => e.textContent).filter(t => t.startsWith('You said: The user gave the folder of this session another name or place.')); return said.some(t => t.includes('it is ' + now + ' now') && t.trim().endsWith('hello from the kitchen garden')) }, now, {timeout: 60000}); await ends();
       must(await w.evaluate(([id, now]) => plain(state.sessions.find(s => s.id === id).folder) === plain(now), [id, now]), 'a session in it goes on at the new place, and hears of it');
     };
   });

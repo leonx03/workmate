@@ -98,6 +98,9 @@ func TestWhoMayAskAnotherName(t *testing.T) {
 		"a whole path":           {400, func(q *asksName) { q.Name = "/w/other/store" }},
 		"a disk":                 {400, func(q *asksName) { q.Name = "C:store" }},
 		"two lines":              {400, func(q *asksName) { q.Name = "a\nb" }},
+		"nothing to see":         {400, func(q *asksName) { q.Name = "\u200b" }},
+		"a filler":               {400, func(q *asksName) { q.Name = "\u3164" }},
+		"turned round":           {400, func(q *asksName) { q.Name = "a\u202eb" }},
 		"too long":               {400, func(q *asksName) { q.Name = strings.Repeat("a", 101) }},
 		"a name and a way back":  {400, func(q *asksName) { q.Back = id1 }},
 		"no ID":                  {400, func(q *asksName) { q.ID = "" }},
@@ -228,6 +231,60 @@ func TestAWishOfAPhone(t *testing.T) {
 	back.ID = "thewishofatest3"
 	if code, _ := m.wishes("tablet", "", back); code != 409 || !m.srv.moves.shown()[0].Over {
 		t.Errorf("after somebody left it: %d", code)
+	}
+}
+
+// A phone that is unlinked right after the press asks nothing any more. What the app began with, and what
+// another phone asks, goes on.
+func TestAWishOfAPhoneThatIsUnlinked(t *testing.T) {
+	m, _ := phoned(t)
+	tablet := m.join("tablet", "")
+	hold := func(id string) wire.MoveAsk {
+		return wire.MoveAsk{Do: wire.MoveHold, ID: id, From: shop, To: shopNow, Knows: true, Wish: true}
+	}
+	if code, text := m.wishes("tablet", "", m.asks(wish1)); code != 200 {
+		t.Fatal(code, text)
+	}
+	if err := m.srv.Remove(tablet); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.wish(wish1); w.Phase != wire.WishNot || w.Why != "tablet is not linked any more. Nothing was renamed." {
+		t.Errorf("%+v", w)
+	}
+	for _, q := range []wire.MoveAsk{{Do: wire.MoveBusy, ID: wish1}, hold(wish1)} {
+		if code, x, _ := m.says("pc", "key", q); code != 409 || x.Held {
+			t.Errorf("%s after that: %d %+v", q.Do, code, x)
+		}
+	}
+	if len(m.srv.moves.shown()) > 0 {
+		t.Errorf("it is held: %+v", m.srv.moves.shown())
+	}
+
+	// And if that happens while the server looks at what it asks.
+	c := caller{id: tablet, name: "tablet", mayApprove: true}
+	if _, err := m.srv.wish(c, wire.Wish{ID: wish2, Computer: m.pc, Folder: shop, Name: "store"}, ""); err == nil || err.Error() != notRenamedHere || m.wish(wish2).ID != "" {
+		t.Errorf("a device that is not linked any more: %v, %+v", err, m.wish(wish2))
+	}
+
+	tablet = m.join("tablet", "")
+	if code, text := m.wishes("phone", "", m.asks(wish2)); code != 200 {
+		t.Fatal(code, text)
+	}
+	if err := m.srv.Remove(tablet); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.wish(wish2); w.Phase != wire.WishAsked {
+		t.Errorf("that of another phone: %+v", w)
+	}
+	if x := m.must(hold(wish2)); !x.Held {
+		t.Fatalf("%+v", x)
+	}
+	if err := m.srv.Remove(m.wish(wish2).Device); err != nil {
+		t.Fatal(err)
+	}
+	m.must(done(wish2, shopNow))
+	if w := m.wish(wish2); w.Phase != wire.WishDone {
+		t.Errorf("the app was at work on it: %+v", w)
 	}
 }
 
@@ -463,17 +520,22 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 		code int
 		text string
 	}
-	looked := make(chan answer, 1)
-	go func() {
-		resp := m.request(t.Context(), "tablet", "", "GET", look+"&name=store", nil)
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		looked <- answer{resp.StatusCode, string(b)}
-	}()
-	c := command(t, cmds)
-	for c.Type != wire.Look {
-		c = command(t, cmds)
+	looks := func() (string, chan answer) {
+		looked := make(chan answer, 1)
+		go func() {
+			resp := m.request(t.Context(), "tablet", "", "GET", look+"&name=store", nil)
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			looked <- answer{resp.StatusCode, string(b)}
+		}()
+		c := command(t, cmds)
+		for c.Type != wire.Look {
+			c = command(t, cmds)
+		}
+		return c.ID, looked
 	}
+	fine, looked := looks()
+	wrong, failed := looks()
 	addrs := func(list ...string) {
 		t.Helper()
 		if err := m.srv.devices.addrs(m.pc, list); err != nil {
@@ -488,9 +550,12 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 		return strings.Contains(text, "event: me\n") && strings.Contains(text, named)
 	})
 	all("the tablet that may not approve", ended(tablet, wish1))
-	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID, Rename: json.RawMessage(`{"inWay":[{"what":"window","text":"` + named + `"}]}`)})
-	if x := <-looked; x.code != 403 || strings.Contains(x.text, "secret") {
-		t.Errorf("a look that was going on: %d %s", x.code, x.text)
+	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: fine, Rename: json.RawMessage(`{"inWay":[{"what":"window","text":"` + named + `"}]}`)})
+	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: wrong, Problem: named + " cannot be looked at"})
+	for what, got := range map[string]chan answer{"a look": looked, "one that ends with a problem": failed} {
+		if x := <-got; x.code != 403 || strings.Contains(x.text, "secret") {
+			t.Errorf("%s that was going on: %d %s", what, x.code, x.text)
+		}
 	}
 	was = len(tablet.all())
 	addrs("addr-of-browser")

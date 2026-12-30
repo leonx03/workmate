@@ -4338,6 +4338,7 @@ function homeFor(c, path) {
 function badName(name) {
   const first = name.toUpperCase().split('.')[0].trimEnd();
   return new TextEncoder().encode(name).length > 100 ? 'A name has 1 to 100 characters.' : /[/\\:*?"<>|\u0000-\u001f\u007f]/.test(name) ? 'A name cannot have / \\ : * ? " < > or | in it.'
+    : !/[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(/[\u115f\u1160\u2800\u3164\uffa0]/g, '')) || /\p{Bidi_Control}/u.test(name) ? 'A name needs a sign that you can see, and none that turns the text around.'
     : /^\.|\.$/.test(name) || name.trim() !== name ? 'The name of a folder cannot begin or end with a dot or a space.'
     : name[0] === '$' || name.toLowerCase() === 'node_modules' || /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³])$/.test(first) ? 'This name has a meaning of its own. Choose another one.' : '';
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +150,41 @@ func TestAPhoneRenamesAFolder(t *testing.T) {
 		t.Errorf("a look at one that somebody left: %d %s", code, text)
 	}
 	x.is(x.to, x.from)
+}
+
+// Who leaves a name while there is no connection leaves it for the phones too: the server hears it with
+// the next one, also of an app that starts again.
+func TestANameIsLeftWithoutAConnection(t *testing.T) {
+	x := newRenaming(t)
+	code, out := x.moves()
+	if code != 200 || !out.Done {
+		t.Fatalf("%d %+v", code, out)
+	}
+	x.is(x.to, x.from)
+	f := &flaky{next: x.app.opt.Client.Transport}
+	var tries atomic.Int32
+	x.by(f, func(do string, came bool) error {
+		if do == wire.MoveLeft && !came {
+			tries.Add(1)
+			return errors.New("no connection")
+		}
+		return nil
+	})
+	ok(t, x.app.LeaveName(out.ID))
+	eventually(t, "it tries it again", func() bool { return tries.Load() > 1 })
+	left := func() bool {
+		return slices.ContainsFunc(x.state().Moves, func(m wire.Move) bool { return m.ID == out.ID && m.Over })
+	}
+	if left() || len(offered(t, x.app)) > 0 {
+		t.Fatal("the test proves nothing")
+	}
+	x.stopApp()
+	f.hook.Store(nil)
+	x.boot()
+	eventually(t, "the server hears it", left)
+	eventually(t, "it is said once", func() bool {
+		return !slices.ContainsFunc(x.app.Config().Went, func(w Went) bool { return w.Tell })
+	})
 }
 
 // Whenever the app stops, the phone hears in the end what became of it, and that is true.
@@ -332,7 +369,7 @@ func TestAPhoneAndTheNamesOfAnotherComputer(t *testing.T) {
 	shop, now := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
 	theirs := x.files(x.there)
 	ok(t, x.laptop.LinkFolder(folder(t, x.there, "taken")))
-	eventually(t, "the server knows it", func() bool { return len(x.pc.LookAtMove(t.Context(), shop, "", "taken").Joined) > 0 })
+	eventually(t, "the server knows it", func() bool { return len(x.pc.LookAtMove(t.Context(), shop, "", "taken", false).Joined) > 0 })
 	p.refuses("a folder elsewhere", x.pc, shop, wire.Renaming{Name: "taken"}, "there is a folder with the name taken already")
 	x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work/left", Name: "size", About: "the size", Text: "small"})
 	p.refuses("a note from before", x.pc, shop, wire.Renaming{Name: "left"}, "there is a folder with the name left already")
@@ -493,7 +530,7 @@ func TestAPhoneAndTheWindowAtOnce(t *testing.T) {
 	for i, first := range []string{"phone", "window", "both"} {
 		phoneName, windowName := "p"+string(rune('0'+i)), "w"+string(rune('0'+i))
 		_, look, _ := p.looks(at, wire.Renaming{Name: phoneName})
-		saw := x.pc.LookAtMove(t.Context(), at, "", windowName)
+		saw := x.pc.LookAtMove(t.Context(), at, "", windowName, false)
 		if first == "phone" { // the window comes while the server holds the folder for the phone
 			x.pc.moves.step = func(step string) error {
 				if step == "held" {
