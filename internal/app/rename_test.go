@@ -1349,8 +1349,10 @@ func TestAMessageInAMove(t *testing.T) {
 
 // A right that somebody takes away on a phone meanwhile is not lost under the old name.
 func TestANarrowingInAMove(t *testing.T) {
+	sideBySide(t)
 	for _, step := range []string{"before", "held", "marked", "there"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			x := newRenaming(t)
 			x.less = true
 			pc := x.state().Computers[0].ID
