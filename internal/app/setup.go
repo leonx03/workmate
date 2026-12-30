@@ -184,7 +184,8 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 
 // describes says in words what changes. A folder that gets another name is in it once.
 func (a *App) describes(old, now []wire.Folder) []string {
-	return rights.Describe(a.moves.here(old), a.moves.here(now), a.accountName)
+	old, now = a.moves.here(old), a.moves.here(now)
+	return append(rights.Describe(old, now, a.accountName), rights.DescribeReads(old, now, a.setting().Accounts, a.accountName)...)
 }
 
 // once remembers what a look at a folder found, for as long as one change takes.

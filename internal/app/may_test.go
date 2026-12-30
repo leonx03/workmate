@@ -361,6 +361,41 @@ func TestARuleThatAsksInAFolderInside(t *testing.T) {
 	}
 }
 
+// Where the level stays the same, the words of a change say what is different.
+func TestWhatIsSaidOfARuleThatAsks(t *testing.T) {
+	a, home := newApp(t)
+	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
+	a.LinkFolder(outer)
+	if err := a.SetMode(wire.ModeAsk, nil); err != nil {
+		t.Fatal(err)
+	}
+	let(t, a, wire.Change{Folder: outer, Account: "o", What: wire.Who}, wire.Change{Folder: outer, Account: "c", What: wire.Who}, wire.Change{Folder: inner, What: wire.Link, To: wire.Yes})
+	who := func(account, model, to string) wire.Change {
+		return wire.Change{Folder: inner, Account: account, Model: model, What: wire.Who, To: to}
+	}
+	reads := " reads here without a question, from a folder around it"
+	for _, x := range []struct {
+		c    wire.Change
+		want []string
+	}{
+		{who("o", "big", wire.Asks), []string{"Home with big: work here: stays ask, also when its account changes"}},
+		{who("o", "big", ""), []string{"Home with big: work here: follows its account again", "Home with big" + reads}},
+		{who("c", "opus-1", wire.Asks), []string{"Claude with opus-1: work here: stays ask, also when its account changes"}},
+		{who("c", "opus-1", ""), []string{"Claude with opus-1: work here: follows its account again"}},
+		{who("o", "", wire.Asks), []string{"Home: work here: stays ask, also when the setting changes"}},
+		{wire.Change{Folder: inner, What: wire.Link, To: wire.No}, []string{"no own rules any more; those of " + outer + " count", "Home" + reads}},
+	} {
+		for i := range x.want {
+			x.want[i] = inner + ": " + x.want[i]
+		}
+		_, text, _, err := a.plan([]wire.Change{x.c})
+		if err != nil || !slices.Equal(text, x.want) {
+			t.Errorf("%+v: %v\n%s\nwant\n%s", x.c, err, strings.Join(text, "\n"), strings.Join(x.want, "\n"))
+		}
+		let(t, a, x.c)
+	}
+}
+
 func TestNeverIsAlsoNeverFromAbove(t *testing.T) {
 	a, home := newApp(t)
 	outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
