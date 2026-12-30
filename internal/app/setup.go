@@ -172,7 +172,7 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 		now = rights.Hold(cfg.Folders, now)
 	}
 	now = a.shutClones(cfg.Folders, now, s)
-	wider = wider || rights.Wider(cfg.Folders, now)
+	wider = wider || rights.Wider(cfg.Folders, now) || rights.ReadsMore(cfg.Folders, now, s.Accounts)
 	text = a.describes(cfg.Folders, now)
 	for _, f := range a.moves.here(now) {
 		if was := rights.Find(cfg.Folders, f.Path); wide(f.Path) && (was == nil || f.Direct && !was.Direct) {
@@ -436,12 +436,13 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 	if err != nil {
 		return
 	}
-	cuts := []wire.Cut{}
+	cuts, accounts := []wire.Cut{}, a.settingOf(cfg).Accounts
 	for _, c := range changes {
 		next, wider, err := rights.Apply(list, c)
 		if err != nil {
 			continue
 		}
+		wider = wider || rights.ReadsMore(list, next, accounts)
 		if !wider && c.What != wire.Link && c.What != wire.Sandbox && c.What != wire.VPN && c.What != wire.Repo && c.What != wire.Local && c.What != wire.Others && !rights.Alike(list, next) {
 			cut := wire.Cut{At: time.Now().UnixMilli(), By: cfg.Name, Folder: rights.Name(list, c.Folder), Model: c.Model, Allow: c.Allow, What: c.What, To: c.To}
 			for _, x := range cfg.Accounts {

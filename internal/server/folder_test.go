@@ -270,6 +270,49 @@ func TestTheRulesOfAFolderInsideAnother(t *testing.T) {
 	}
 }
 
+// The same for what asks in a folder inside because a person set that. For an own model it
+// also counts where only that model asks.
+func TestARuleThatAsksInAFolderInsideAnother(t *testing.T) {
+	asks := wire.Rule{Use: wire.Asks, Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}
+	for name, x := range map[string]struct {
+		kind, what, model string
+		set               map[string][]string
+		want              int
+	}{
+		"own, one model":                 {wire.Own, wire.Who, "small-1", nil, 403},
+		"own, one model, own rules":      {wire.Own, wire.Link, "small-1", nil, 403},
+		"own, the account, own rules":    {wire.Own, wire.Link, "", map[string][]string{"a": {wire.Who}}, 403},
+		"claude, the account, own rules": {wire.Claude, wire.Link, "", map[string][]string{"a": {wire.Who}}, 403},
+		"claude, one model":              {wire.Claude, wire.Who, "small-1", nil, 204},
+		"own, nothing set":               {wire.Own, wire.Link, "", nil, 204},
+	} {
+		n := newNet(t)
+		pc := n.join("pc", "key")
+		n.join("phone", "")
+		zero := int64(0)
+		h := withFolder(&zero)
+		h.Accounts[0].Kind = x.kind
+		h.Rights[0].Models, h.Rights[0].Who["a"] = nil, asks
+		in := rights.Clone(h.Rights)[0]
+		in.Path, in.Set = "/home/me/Shop/in", x.set
+		to := wire.No
+		if x.model != "" {
+			in.Models = map[string]map[string]string{"a": {x.model: wire.Asks}}
+		}
+		if x.what == wire.Who {
+			to = ""
+		}
+		h.Rights, h.Folders = append(h.Rights, in), append(h.Folders, in.Path)
+		n.connect("pc", "key", h)
+		if got := n.do("phone", "", "POST", "/api/folders", map[string]string{"computer": pc, "folder": in.Path, "account": "a", "model": x.model, "what": x.what, "to": to}); got != x.want {
+			t.Errorf("%s: %d, want %d", name, got, x.want)
+		}
+		if cuts := cutsOf(n.srv); (len(cuts) > 0) != (x.want == 204) {
+			t.Errorf("%s: %+v", name, cuts)
+		}
+	}
+}
+
 // forModels is what a computer tells of a folder with others in it: one that follows, one
 // with the same rules, and one where another model may. The third account is on Never.
 func forModels(cut *int64, how string) wire.Hello {

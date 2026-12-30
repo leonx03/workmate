@@ -256,7 +256,7 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	case wider:
+	case wider || rights.ReadsMore(folders, next, ownModels(accounts)):
 		http.Error(w, givesMore, http.StatusForbidden)
 		return
 	case rights.Same(folders, next):
@@ -291,6 +291,15 @@ func (s *Server) narrow(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ownModels gives the accounts of a computer, and whether each is an own model.
+func ownModels(accounts []wire.Account) map[string]bool {
+	own := map[string]bool{}
+	for _, a := range accounts {
+		own[a.ID] = a.Kind == wire.Own
+	}
+	return own
 }
 
 // picked is a choice of models that another device made for a folder of a computer.
