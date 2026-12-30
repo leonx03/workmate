@@ -1704,6 +1704,7 @@ type Hello struct {
 	Looks    bool      `json:"looks"`             // it knows Look and Make
 	Gets     bool      `json:"gets"`              // it knows Repos, Arrive and Arrivals
 	Renames  bool      `json:"renames,omitempty"` // it knows Rename and AskRename
+	Moves    bool      `json:"moves,omitempty"`   // a person can move a folder in its window, and nowhere else
 	Files    bool      `json:"files"`             // it takes files with a message; an older app would drop them
 	VPN      bool      `json:"vpn"`               // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
@@ -2200,6 +2201,7 @@ type Computer struct {
 	Looks    bool      `json:"looks,omitempty"`   // it can tell which folders are on its disk
 	Gets     bool      `json:"gets,omitempty"`    // it can begin a session in a repository from GitHub
 	Renames  bool      `json:"renames,omitempty"` // a phone can ask it for another name of a folder
+	Moves    bool      `json:"moves,omitempty"`   // a person can move a folder in its window; another device only says so
 	VPN      bool      `json:"vpn,omitempty"`     // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own

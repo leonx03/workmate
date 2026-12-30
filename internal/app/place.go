@@ -2,11 +2,14 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -435,6 +438,76 @@ func staysInGit(path, to string) error {
 		return nil
 	}
 	return errors.New("git keeps this folder in the repository " + cmp.Or(is, was) + " at only one of the two places, so its files would come in another repository, or leave one. Make it a repository of its own first")
+}
+
+// noPlaces says in some words why a folder cannot go in each of these other ones, for the list to choose
+// from. One without a reason can still have something in the way: the look says that. What a disk does
+// not tell in time has none either.
+func (a *App) noPlaces(ctx context.Context, path string, in []string) map[string]string {
+	ctx, cancel := context.WithTimeout(ctx, aboutTime)
+	defer cancel()
+	type answer struct{ at, why string }
+	next, done := make(chan string, len(in)), make(chan answer, len(in))
+	for _, at := range in {
+		next <- at
+	}
+	close(next)
+	for range min(8, len(in)) { // nobody waits for one that a silent disk holds up
+		go func() {
+			for at := range next {
+				if ctx.Err() != nil {
+					return
+				}
+				done <- answer{at, a.noPlace(path, at)}
+			}
+		}()
+	}
+	out := map[string]string{}
+	for range in {
+		select {
+		case x := <-done:
+			if x.why != "" {
+				out[x.at] = x.why
+			}
+		case <-ctx.Done():
+			return out
+		}
+	}
+	return out
+}
+
+func (a *App) noPlace(path, in string) string {
+	switch {
+	case sameRuled(in, path):
+		return "the folder itself"
+	case rights.Within(path, in):
+		return "in the folder itself"
+	case sameRuled(in, filepath.Dir(path)):
+		return "it is here now"
+	case rights.Around(a.Config().Folders, in) == nil:
+		return "not linked"
+	}
+	if _, err := os.Lstat(in); errors.Is(err, fs.ErrNotExist) {
+		return "not found"
+	}
+	to, err := a.newPlaceOf(goal{path: path, in: filepath.Clean(in), name: filepath.Base(path)})
+	switch {
+	case err == nil && len(a.keptAt(path, to)) > 0:
+		return "Workmate still has something of this name there"
+	case err == nil:
+		return ""
+	case errors.Is(err, errTaken):
+		return "has something with this name"
+	case errors.Is(err, errOtherDisk):
+		return "on another disk"
+	case a.anyRepoAround(in) != "":
+		return "a repository, or in one"
+	case staysInGit(path, to) != nil:
+		return "git keeps this folder in a repository"
+	case straight(in) != nil:
+		return "leads elsewhere by a link"
+	}
+	return "not possible: " + err.Error()
 }
 
 // restsIn gives the deleted folders in a folder that have rules of their own. They are no linked folders

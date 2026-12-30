@@ -503,6 +503,22 @@ func (a *App) Window(d Desktop) http.Handler {
 		}
 		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name"), q.Has("keep")))
 	})
+	// It only looks too, and it can be asked about many places at once.
+	mux.HandleFunc("POST /app/folder/move/places", func(w http.ResponseWriter, r *http.Request) {
+		if a.guarded() {
+			http.Error(w, a.guardedText("stop it first"), http.StatusForbidden)
+			return
+		}
+		var q struct {
+			Path string
+			In   []string
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&q) != nil || q.Path == "" || len(q.In) > maxFolders {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"why": a.noPlaces(r.Context(), q.Path, q.In)})
+	})
 	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			Path, In, Name string

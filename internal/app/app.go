@@ -593,6 +593,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
+	hello.Moves = a.moves.places
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
 	hello.Takes = hello.Orders
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()

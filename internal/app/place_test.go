@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -1032,6 +1033,37 @@ func TestWhereAFolderCannotGo(t *testing.T) {
 			}
 		}
 	}
+	// The list to choose from says it in some words, for all of them at once, and that changes nothing.
+	diskOf = func(path string) (string, error) {
+		if within(filepath.Join(two, "file"), path) {
+			return "another", nil
+		}
+		return disk(path)
+	}
+	list := map[string]string{shop: "the folder itself", filepath.Join(shop, "in"): "in the folder itself", one: "it is here now", loose: "not linked",
+		filepath.Join(two, "gone"): "not found", filepath.Join(two, "full"): "has something with this name", filepath.Join(two, "repo"): "a repository, or in one", two: ""}
+	os.Remove(filepath.Join(two, "file", "shop"))
+	list[filepath.Join(two, "file")] = "on another disk"
+	var got struct{ Why map[string]string }
+	if code, text := inWindow(x.app, "POST", "/app/folder/move/places", map[string]any{"path": shop, "in": slices.Collect(maps.Keys(list))}, &got); code != 200 {
+		t.Fatal(code, text)
+	}
+	for at, why := range list {
+		if got.Why[at] != why {
+			t.Errorf("%s: the list says %q, and not %q", at, got.Why[at], why)
+		}
+	}
+	if inWindow(x.app, "POST", "/app/folder/move/places", map[string]any{"path": inWork, "in": []string{two}}, &got); !strings.Contains(got.Why[two], "git keeps") {
+		t.Errorf("a part of a repository: %q", got.Why[two])
+	}
+	x.app.guard(1)
+	if code, _ := inWindow(x.app, "POST", "/app/folder/move/places", map[string]any{"path": shop, "in": []string{two}}, nil); code != 403 {
+		t.Errorf("while a session has the mouse: %d", code)
+	}
+	x.app.guard(-1)
+	if asJSON(t, x.app.Config()) != was {
+		t.Error("asking which places there are changed something")
+	}
 	diskOf = disk
 
 	// Rules of a deleted folder are in no table. Without them it is no hurdle.
@@ -1114,7 +1146,7 @@ func TestNobodyElseMovesAFolder(t *testing.T) {
 	stays("a session with the mouse")
 	body := map[string]any{"path": shop, "in": two, "name": "shop", "saw": saw}
 	for _, name := range []string{"phone", "pc", "laptop", "stranger"} {
-		for _, at := range []string{"/app/folder/move", "/api/app/folder/move"} {
+		for _, at := range []string{"/app/folder/move", "/api/app/folder/move", "/app/folder/move/places"} {
 			if code, text := x.do(&http.Client{Transport: peer{name, x.url}}, "POST", at, body, nil); code < 300 {
 				t.Errorf("%s, %s: %d %s", name, at, code, text)
 			}

@@ -445,7 +445,7 @@ func (a *App) newPlaceOf(g goal) (string, error) {
 		if err := cmp.Or(err, err2, err3); err != nil {
 			return "", err
 		} else if here != there || mountOf(list, path) != mountOf(list, in) {
-			return "", errors.New("this place is on another disk")
+			return "", errOtherDisk
 		}
 	} else if err := goodName(name); err != nil {
 		return "", err
@@ -466,6 +466,8 @@ func (a *App) newPlaceOf(g goal) (string, error) {
 	}
 	return to, nil
 }
+
+var errOtherDisk = errors.New("this place is on another disk")
 
 // diskOf tells apart what one step of the disk cannot reach. A test has another one.
 var diskOf = diskAt
