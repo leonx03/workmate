@@ -6354,6 +6354,7 @@ async function openFleet() {
 let intro = {}; // naming: the page for a server is open; busy and wrong: by what was pressed; key: what is drawn
 const hasRoot = () => app.folders?.some(f => f.root);
 function firstPage() {
+  if (APP && app?.place) return 'place';
   if (!APP || !app?.home) return '';
   if (app.again && intro.naming) return 'name';
   if (app.home === 'ask') return 'where';
@@ -6367,7 +6368,16 @@ const tries = (what, f) => async () => {
   let wrong = ''; try { wrong = await f() } catch (e) { wrong = sentence(e.message) }
   await askApp(); introduce({busy: {...intro.busy, [what]: false}, wrong: wrong ? {[what]: wrong} : {}});
 };
+// place puts the program where it belongs, or only opens it. Either way another window comes, and this one closes.
+const place = install => async () => {
+  introduce({busy: {install: true, open: true}, wrong: {}, does: install ? 'Installing…' : ''});
+  try { await call('POST', '/app/place', {install}); introduce({does: install ? 'It is in the Start menu now, and opens by itself.' : 'Workmate opens…'}) } catch (e) { introduce({busy: {}, wrong: {place: sentence(e.message)}, does: ''}) }
+};
 const FIRST = {
+  place: () => ['', 'Put Workmate on this computer?', el('p', {}, 'It comes in the Start menu. Only for you, so Windows asks for no administrator.'),
+    el('div', {class: 'ops'}, firstKey('install', 'Install', place(true), true), firstKey('open', 'Only open it', place(false))),
+    el('p', {class: 'dim', role: 'status'}, intro.does || ''), saysWrong('place'),
+    el('p', {class: 'dim sm'}, `It goes in ${app.place}. The list of installed apps in Windows can remove it again.`)],
   where: () => [step1(1), 'Where do you want to work?',
     todoRow('On this computer', 'Your sessions, notes and shared files stay here. You need no server.', firstKey('here', 'Work here', tries('here', () => call('POST', '/app/home', {home: 'here'})), true)),
     todoRow('With my Workmate server', 'Only if you already have one. This computer joins it, and your sessions are kept there.', firstKey('name', 'Use my server', () => introduce({naming: true, wrong: {}}))), saysWrong('here')],
@@ -6418,7 +6428,7 @@ function drawFirst() {
   const page = firstPage(), was = intro.page;
   document.body.classList.toggle('first', !!page);
   if (!page) { if (was) { intro = {}; view = null } return false }
-  const {accounts, server, link, login, lacks, again, name} = app, key = JSON.stringify([page, intro.busy, intro.wrong, ...page === 'name' ? [] : [server, link, login, lacks, again, name, whyNot(), accounts.map(a => [a.id, a.kind, a.signedIn])]]);
+  const {accounts, server, link, login, lacks, again, name} = app, key = JSON.stringify([page, intro.busy, intro.wrong, intro.does, ...page === 'name' ? [] : [server, link, login, lacks, again, name, whyNot(), accounts.map(a => [a.id, a.kind, a.signedIn])]]);
   if (intro.key === key) return true;
   const on = document.activeElement, at = on && on !== document.body ? on.dataset.k : intro.at; // a key that is busy loses it
   const heard = was !== page || !!on?.matches('.first > h1'); // the title of a new page keeps the focus when that page is drawn once more
