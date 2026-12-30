@@ -83,7 +83,6 @@ func logTo(dir, name string) {
 func realServer(dir, version string) {
 	logTo(dir, "server")
 	log.Print("server ", version)
-	os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 	if version == "silent" {
 		return
 	}
@@ -125,6 +124,9 @@ func realServer(dir, version string) {
 	}()
 }
 
+// realRenew ends the server that is there and starts another one, as Docker does with a
+// container. Which process that is stands in "pid" before this returns. The server itself
+// would write it later, and who ends the server just before that would end the one before it.
 func realRenew(dir, version string) int {
 	b, _ := os.ReadFile(filepath.Join(dir, "pid"))
 	if pid, err := strconv.Atoi(string(b)); err == nil {
@@ -132,10 +134,12 @@ func realRenew(dir, version string) int {
 	}
 	time.Sleep(200 * time.Millisecond)
 	self, _ := os.Executable()
-	if _, err := startApart(func() *exec.Cmd { return exec.Command(self, "realserver", dir, version) }); err != nil {
+	c, err := startApart(func() *exec.Cmd { return exec.Command(self, "realserver", dir, version) })
+	if err != nil {
 		fmt.Println(err)
 		return 1
 	}
+	whole(filepath.Join(dir, "pid"), []byte(strconv.Itoa(c.Process.Pid)))
 	return 0
 }
 
