@@ -326,6 +326,61 @@ type halting struct {
 	folder  string // where it will work; a new session has nothing else yet
 	apart   bool   // that is no linked folder
 	cancel  context.CancelFunc
+	remains bool // it is never given back
+	back    bool // it was given back, so it comes again and nothing of this one counts
+}
+
+// errGivenBack is for a message that was given back while it was made ready. Nobody hears it.
+var errGivenBack = errors.New("this message comes again")
+
+// givesBack gives back the messages of a session that are still being made ready, and names them.
+func (w *works) givesBack(all *held, session string) (ids []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, h := range w.halts {
+		if h.session == session && !h.remains && all.leave(session, h.message) {
+			h.back = true
+			h.cancel()
+			ids = append(ids, h.message)
+		}
+	}
+	return ids
+}
+
+// takes takes a message off the list of what waits here, unless it was given back. The same one
+// can be there twice then; the first is the one that is being made ready now.
+func (w *works) takes(all *held, session, id string) (was, back bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if h := w.first(session, id); h != nil && h.back {
+		return false, true
+	}
+	return all.leave(session, id), false
+}
+
+// remains keeps a message from being given back.
+func (w *works) remains(session, id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if h := w.first(session, id); h != nil {
+		h.remains = true
+	}
+}
+
+// first finds who makes a message ready now. The caller holds the lock.
+func (w *works) first(session, id string) *halting {
+	for _, h := range w.halts {
+		if h.session == session && h.message == id {
+			return h
+		}
+	}
+	return nil
+}
+
+func (w *works) wentBack(h *halting) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return h.back
 }
 
 // prepare gives the session its own copy of the folder, and then the message to
@@ -345,10 +400,15 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 // later nobody looked yet whether it may start in its folder.
 func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, woke func(error), since int, later bool) {
 	ctx, cancel := context.WithCancel(life)
-	mine := &halting{c.Session, job.Message, c.Folder, c.Apart, cancel}
+	mine := &halting{session: c.Session, message: job.Message, folder: c.Folder, apart: c.Apart, cancel: cancel}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
+	a.mu.Lock()
+	if a.comesAnew(c.Session) { // others were given back just when this one came
+		a.returns(c.Session)
+	}
+	a.mu.Unlock()
 	a.works.inOrder(c.Session, func() {
 		defer func() {
 			a.works.mu.Lock()
@@ -362,8 +422,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		halted := func() {
 			if woke != nil {
 				woke(context.Canceled)
-			} else if life.Err() == nil {
-				a.settle(c.Session, job.Message)
+			} else if life.Err() == nil && a.settles(mine) {
 				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
 			}
 		}
@@ -372,7 +431,9 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				woke(errors.New(why))
 				return
 			}
-			a.refuse(c.Session, job.Message, why)
+			if a.settles(mine) {
+				a.refuse(c.Session, job.Message, why)
+			}
 		}
 		defer a.update.leave(c.Session)
 		if a.update.enter(ctx, c.Session) != nil {
@@ -618,7 +679,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			woke(nil)
 			return
 		}
-		if ctx.Err() != nil && life.Err() == nil { // stopped just as the agent got it
+		if ctx.Err() != nil && life.Err() == nil && !a.works.wentBack(mine) { // stopped just as the agent got it
 			a.interrupt(c.Session, job.Message)
 		}
 	})

@@ -128,6 +128,7 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 	}
 	if still != nil {
 		if err := still(first); errors.As(err, &errRemoved{}) { // without the skill it would come again as plain text
+			a.works.remains(session, id)
 			return "", agent.Refused{Why: err, Tell: func() { a.refuse(session, id, err.Error()) }}
 		} else if err != nil {
 			return "", agent.Refused{Why: err}
@@ -138,7 +139,9 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 			return "", err
 		}
 	}
-	if !a.held.leave(session, id) {
+	if was, back := a.works.takes(&a.held, session, id); back {
+		return "", agent.Refused{Why: errGivenBack}
+	} else if !was {
 		// The agent before this one stopped just when it got it.
 		if x, is := a.hears.Load(session); is && x.(hearing).id == id {
 			return x.(hearing).again(first)
@@ -166,6 +169,19 @@ func (a *App) settle(session, id string) {
 	}
 }
 
+// settles is settle for who makes a message ready. It says no if no end may follow, because the
+// message was given back and comes again.
+func (a *App) settles(mine *halting) bool {
+	a.works.mu.Lock()
+	was := !mine.back && a.held.leave(mine.session, mine.message)
+	back := mine.back
+	a.works.mu.Unlock()
+	if was {
+		a.confirm(mine.session, mine.message, false)
+	}
+	return !back
+}
+
 // refuse ends a message that no agent gets. A turn before it goes on, and so does what runs in
 // the background: with a Stopped the server would count that as gone.
 func (a *App) refuse(session, id, why string) {
@@ -177,13 +193,36 @@ func (a *App) refuse(session, id, why string) {
 	a.record(session, end)
 }
 
+// comesAnew reports whether messages of a session were given back on this line, so that all that
+// is newer waits for the next one. The caller holds the lock.
+func (a *App) comesAnew(session string) bool {
+	on := a.gave[session]
+	return on != nil && on == a.line
+}
+
+// returns gives back what is still being made ready. The caller holds the lock.
+func (a *App) returns(session string) {
+	for _, id := range a.works.givesBack(&a.held, session) {
+		delete(a.taken, session+id)
+	}
+}
+
 // dropped asks the server once more for messages that waited for an agent that
 // went away. They come with the conversation as it is by then. While an update holds
 // all, the server sends nothing, so that waits until all goes on: without a link nobody
 // could write to a session here, or ask this app to close.
+//
+// What came after them may not go first. So what is still being made ready goes back too, and
+// what comes on this line from now on is left with the server: all of it comes on the next line,
+// in the order in which it was sent.
 func (a *App) dropped(session string, ids []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.gave == nil {
+		a.gave = map[string]*downlink{}
+	}
+	a.gave[session] = a.line
+	a.returns(session)
 	for _, id := range ids {
 		if a.held.leave(session, id) {
 			delete(a.taken, session+id)
