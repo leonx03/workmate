@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -126,7 +127,9 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 		}
 	}
 	if still != nil {
-		if err := still(first); err != nil {
+		if err := still(first); errors.As(err, &errRemoved{}) { // without the skill it would come again as plain text
+			return "", agent.Refused{Why: err, Tell: func() { a.refuse(session, id, err.Error()) }}
+		} else if err != nil {
 			return "", agent.Refused{Why: err}
 		}
 	}

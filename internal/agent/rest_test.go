@@ -494,3 +494,26 @@ func TestWhatACommandLeftKeepsItsAgent(t *testing.T) {
 	}
 	x.there("no program is new", false)
 }
+
+// Work in the background keeps an agent, and its time begins anew each time. Since when it
+// rests stays what it was: when memory is short, the one that rested longest goes first.
+func TestTheOneThatRestedLongestGoesFirst(t *testing.T) {
+	x := newHeld(t, wire.Claude, wire.Yes)
+	x.hasProgram()
+	x.says(serves, turned)
+	other := x.more(1)[0]
+	other.says(serves)
+	x.r.rested() // its ten minutes are over once more
+	x.r.mu.Lock()
+	if x.r.idle == nil || !x.r.idle.Stop() {
+		t.Error("nobody looks at it again")
+	}
+	x.r.mu.Unlock()
+	close(x.r.gone)
+	close(other.r.gone)
+	if !x.h.MakeRoom(t.Context(), true) {
+		t.Fatal("nothing made room")
+	}
+	x.there("the one that rested an hour", false)
+	other.there("the one that rested a minute less", true)
+}

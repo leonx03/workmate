@@ -48,7 +48,7 @@ var places = map[reflect.Type]map[string]string{
 		"host":   again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
 		"upto": empty, "again": empty, // of no use any more, once the agent took all of the message
 		"latest": empty, // once the agent has its notes
-		"ending": empty, "ended": empty, "wrong": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
+		"ending": empty, "ended": empty, "wrong": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty, "laying": empty,
 	},
 	reflect.TypeFor[turn](): {
 		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored, "with": stored,
