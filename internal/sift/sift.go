@@ -131,8 +131,15 @@ func both(a, b []Found) []Found {
 	if len(b) == 0 {
 		return a
 	}
-	all := append(a, b...)
-	slices.SortStableFunc(all, func(x, y Found) int { return x.Line - y.Line })
+	all := make([]Found, 0, len(a)+len(b))
+	for len(a) > 0 && len(b) > 0 { // each of them is in the order of its lines
+		from := &a
+		if b[0].Line < a[0].Line {
+			from = &b
+		}
+		all, *from = append(all, (*from)[0]), (*from)[1:]
+	}
+	all = append(append(all, a...), b...)
 	n := 0
 next:
 	for _, f := range all {
