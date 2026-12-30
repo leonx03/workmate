@@ -2,6 +2,7 @@ package box
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -172,6 +173,18 @@ func TestASiteLeadsNowhereNearby(t *testing.T) {
 	if came.Load() != 0 {
 		t.Errorf("%d came", came.Load())
 	}
+	for what, own := range map[string]func() ([]net.Addr, error){
+		"a network of this computer": func() ([]net.Addr, error) {
+			return []net.Addr{&net.IPNet{IP: net.ParseIP("203.0.113.1"), Mask: net.CIDRMask(24, 32)}}, nil
+		},
+		"nobody knows its networks": func() ([]net.Addr, error) { return nil, errors.New("no list") },
+	} {
+		g, _, _, _ := opened(t, to, map[string][]netip.Addr{"shop.example": addrs(far)})
+		g.Site().Net.Own = own
+		if _, err := g.Site().Leads(t.Context()); !errors.Is(err, ErrNear) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
 	home := []net.Addr{&net.IPNet{IP: net.ParseIP("203.0.113.1"), Mask: net.CIDRMask(24, 32)}, &net.IPNet{IP: net.ParseIP("2001:db8:1:2::1"), Mask: net.CIDRMask(128, 128)}}
 	for a, want := range map[string]bool{far: true, "203.0.114.7": false, "2001:db8:1:2:3::9": true, "2001:db8:1:3::9": false} {
 		if linked(netip.MustParseAddr(a), home) != want {
@@ -282,7 +295,72 @@ func TestASiteThatIsOverIsCutOff(t *testing.T) {
 	}
 }
 
-// One that connects and says nothing, or something else than a greeting, gets nothing through.
+// hello is what a client says first.
+func hello(t *testing.T, name string) []byte {
+	t.Helper()
+	a, b := net.Pipe()
+	defer b.Close()
+	go func() {
+		tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+		a.Close()
+	}()
+	head := make([]byte, 5)
+	if _, err := io.ReadFull(b, head); err != nil {
+		t.Fatal(err)
+	}
+	rest := make([]byte, long(head[3:]))
+	if _, err := io.ReadFull(b, rest); err != nil {
+		t.Fatal(err)
+	}
+	return append(head, rest...)
+}
+
+// The name counts only if nobody can read the greeting in another way.
+func TestTheNameInAGreeting(t *testing.T) {
+	good := hello(t, "shop.example")
+	reads := func(what string, b []byte, want string) {
+		t.Helper()
+		if name, read := greeting(bytes.NewReader(b)); name != want || want != "" && !bytes.Equal(read, b) {
+			t.Errorf("%s: %q, and %d of %d bytes", what, name, len(read), len(b))
+		}
+	}
+	record := func(b []byte) []byte { return append([]byte{22, 3, 1, byte(len(b) >> 8), byte(len(b))}, b...) }
+	// with makes a greeting with other parts after the first one.
+	with := func(change func(ext []byte) []byte) []byte {
+		said := bytes.Clone(good[5:])
+		at := 4 + 34
+		at += 1 + int(said[at])
+		at += 2 + long(said[at:at+2])
+		at += 1 + int(said[at])
+		ext := change(bytes.Clone(said[at+2:]))
+		said = append(append(said[:at:at], byte(len(ext)>>8), byte(len(ext))), ext...)
+		n := len(said) - 4
+		said[1], said[2], said[3] = byte(n>>16), byte(n>>8), byte(n)
+		return record(said)
+	}
+	named := func(names ...string) (b []byte) {
+		for _, n := range names {
+			b = append(append(b, 0, 0, byte(len(n))), n...)
+		}
+		b = append([]byte{0, byte(len(b))}, b...)
+		return append([]byte{0, 0, 0, byte(len(b))}, b...)
+	}
+	reads("as it is", good, "shop.example")
+	reads("in pieces", append(record(good[5:9]), record(good[9:])...), "shop.example")
+	reads("made anew", with(func([]byte) []byte { return named("other.example") }), "other.example")
+	reads("without a name", hello(t, "127.0.0.1"), "")
+	reads("two names in one", with(func([]byte) []byte { return named("shop.example", "other.example") }), "")
+	reads("one name twice", with(func(ext []byte) []byte { return append(ext, named("other.example")...) }), "")
+	reads("an empty name", with(func([]byte) []byte { return named("") }), "")
+	reads("another kind of name", with(func([]byte) []byte { b := named("shop.example"); b[6] = 1; return b }), "")
+	reads("more behind it", record(append(bytes.Clone(good[5:]), 0)), "")
+	for i := range good {
+		reads("a part of it", good[:i], "")
+		reads("a part of it that says that it is whole", record(good[5:max(5, i)]), "")
+	}
+}
+
+// One that says something else than a greeting gets nothing through.
 func TestASiteWantsAGreeting(t *testing.T) {
 	var got lockedText
 	l, err := net.Listen("tcp", "127.0.0.1:0")

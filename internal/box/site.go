@@ -1,9 +1,7 @@
 package box
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -31,6 +29,7 @@ type Site struct {
 type Net struct {
 	Look func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial func(ctx context.Context, to netip.Addr) (net.Conn, error)
+	Own  func() ([]net.Addr, error) // the addresses of this computer, with their networks
 }
 
 var (
@@ -86,7 +85,11 @@ func (s *Site) Leads(ctx context.Context) ([]netip.Addr, error) {
 	if err != nil || len(list) == 0 {
 		return nil, errNoSite
 	}
-	nets, err := net.InterfaceAddrs()
+	own := s.Net.Own
+	if own == nil {
+		own = net.InterfaceAddrs
+	}
+	nets, err := own()
 	if err != nil {
 		return nil, ErrNear
 	}
@@ -132,26 +135,81 @@ func (s *Site) connect(ctx context.Context) (net.Conn, error) {
 	return nil, errNoSite
 }
 
-// greeting reads the begin of an encrypted connection and gives the name in it, with all that
-// was read. Nothing is answered.
-func greeting(c net.Conn, from io.Reader) (name string, read []byte) {
-	var b bytes.Buffer
-	enough := errors.New("enough")
-	tls.Server(&heard{c, io.TeeReader(from, &b)}, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-		name = h.ServerName
-		return nil, enough
-	}}).Handshake()
-	return name, b.Bytes()
+// greeting reads the first message of an encrypted connection, a ClientHello, and gives the one name in
+// it with all that was read. Without a name it is not in the only form that counts here. That is read by
+// hand, as the package for it brings along all of a server, which is much more than the app has room for.
+func greeting(from io.Reader) (name string, read []byte) {
+	var said []byte
+	for len(said) < 4 || len(said) < 4+long(said[1:4]) {
+		head := make([]byte, 5)
+		if _, err := io.ReadFull(from, head); err != nil || head[0] != 22 || head[1] != 3 {
+			return "", nil
+		}
+		n := long(head[3:])
+		if n == 0 || n > 1<<14 || len(said)+n > 1<<16 {
+			return "", nil
+		}
+		piece := make([]byte, n)
+		if _, err := io.ReadFull(from, piece); err != nil {
+			return "", nil
+		}
+		said, read = append(said, piece...), append(append(read, head...), piece...)
+		if said[0] != 1 {
+			return "", nil
+		}
+	}
+	x := parts{b: said[4:]}
+	if len(x.b) != long(said[1:4]) {
+		return "", nil
+	}
+	x.take(2 + 32) // the version and what is random
+	x.next(1)
+	x.next(2)
+	x.next(1)
+	all := parts{b: x.next(2)}
+	for !all.bad && len(all.b) > 0 {
+		kind := long(all.take(2))
+		if in := all.next(2); kind == 0 && !all.bad {
+			list := parts{b: in}
+			names := parts{b: list.next(2)}
+			host := long(names.take(1)) == 0
+			one := string(names.next(2))
+			if name != "" || !host || one == "" || list.bad || names.bad || len(list.b)+len(names.b) > 0 {
+				return "", nil // more than one, so nobody knows which one the site takes
+			}
+			name = one
+		}
+	}
+	if x.bad || all.bad || len(x.b) > 0 {
+		return "", nil
+	}
+	return name, read
 }
 
-// heard is a connection to which nothing is written.
-type heard struct {
-	net.Conn
-	r io.Reader
+func long(b []byte) (n int) {
+	for _, c := range b {
+		n = n<<8 | int(c)
+	}
+	return n
 }
 
-func (h *heard) Read(p []byte) (int, error)  { return h.r.Read(p) }
-func (h *heard) Write(p []byte) (int, error) { return len(p), nil }
+// parts takes one part after the other. Once one is not whole, it is bad and gives nothing more.
+type parts struct {
+	b   []byte
+	bad bool
+}
+
+func (p *parts) take(n int) []byte {
+	if p.bad = p.bad || n > len(p.b); p.bad {
+		return nil
+	}
+	x := p.b[:n]
+	p.b = p.b[n:]
+	return x
+}
+
+// next takes a part with its length before it, in so many bytes.
+func (p *parts) next(size int) []byte { return p.take(long(p.take(size))) }
 
 // serve makes the connection of one command to the site.
 func (s *Site) serve(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +250,7 @@ func (s *Site) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	slow := time.AfterFunc(20*time.Second, func() { in.Close() })
-	name, read := greeting(in, from)
+	name, read := greeting(from)
 	if !slow.Stop() || !strings.EqualFold(name, s.Name) || !s.Open() {
 		return
 	}
