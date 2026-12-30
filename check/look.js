@@ -1728,7 +1728,6 @@ const moving = {
   // What only the window can do has no button on a phone that would always be refused.
   ...Object.fromEntries(['phone', 'window'].map(on => ['folder-own-model-same-' + on, {at: at(shop), on, data: d => { const l = clone(rights); l[1].who.a4.use = 'ask'; l[1].models = {a4: {'own-model': 'ask'}}; d.app.folders = l; d.state.computers[0].rights = l }, act: async p => {
     const same = p.locator('main select option', {hasText: /^Same \(only in the window\)$/}), n = await same.count(); if (n !== (on === 'phone' ? 1 : 0) || n && !await same.evaluate(o => o.disabled)) throw new Error(`${n} choices say that only the window can do it`) }}])),
-  'folder-lost-inside-phone': {at: at(shop), on: 'phone', data: d => { Object.assign(d.state.computers[0], {linked: [root, shop, notes], missing: [shop]}) }, act: async p => { await p.locator('main').getByText('You unlink it in the Workmate window on desktop.').waitFor(); if (await p.locator('main .none').getByRole('button').count()) throw new Error('it can be unlinked from a phone') }},
 };
 
 const states = {

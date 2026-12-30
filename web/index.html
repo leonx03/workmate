@@ -796,7 +796,7 @@ function follow() {
 // Workmate never does that by itself: a disk can be away for a while.
 function notFound(id, path) {
   const c = computer(id); if (!c.online || !missingOn(c, path)) return [];
-  const f = rightsOf(c, path), own = ownLink(c, path), root = own && f?.root, here = APP && c.id === me.id, inOne = own && !here && linksOf(c).some(x => plain(x) !== plain(path) && holds(x, path)), key = `gone/${c.id}/${own}/${plain(path)}`;
+  const f = rightsOf(c, path), own = ownLink(c, path), root = own && f?.root, here = APP && c.id === me.id, key = `gone/${c.id}/${own}/${plain(path)}`;
   const left = () => state.sessions.filter(s => s.computer === c.id && !s.apart && holds(path, s.folder) && !s.archived);
   const out = el('button', {class: 'b', 'data-k': 'do-' + key, onclick: () => confirm(own ? `Unlink ${path}? Its sessions are archived. They stand in Settings, under Archived sessions.` : `Archive the sessions of ${path}? They stand in Settings, under Archived sessions.`) && attempt(async () => {
     const q = {folder: path, what: 'link', to: 'no'};
@@ -805,7 +805,7 @@ function notFound(id, path) {
     if (linksOf(computer(c.id)).some(x => plain(x) !== plain(path) && holds(x, path))) for (const s of left()) await call('POST', `/api/sessions/${s.id}/archive`, {ok: true});
     if (here) await askApp();
   }, out)}, own ? 'Unlink' : 'Archive its sessions');
-  return [el('div', {class: 'none sm', 'data-k': key}, el('p', {class: 'bad'}, lostOn(c)), inOne ? el('p', {class: 'dim sm'}, `You unlink it in the Workmate window on ${c.name}.`) : !root && (own ? here || me.mayApprove : left().length) ? el('div', {class: 'ops'}, out) : '')];
+  return [el('div', {class: 'none sm', 'data-k': key}, el('p', {class: 'bad'}, lostOn(c)), !root && (own ? here || me.mayApprove : left().length) ? el('div', {class: 'ops'}, out) : '')];
 }
 // leftOut says how many steps a session left out, because nobody answered in time.
 const leftOut = s => s.leftOut ? el('small', {class: 'hott'}, s.leftOut + ' left out') : '';
