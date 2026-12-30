@@ -66,7 +66,12 @@ const orderAgain = 2 * time.Second // until what the server did not take is told
 // orderPrivate takes an order of the server.
 func (a *App) orderPrivate(o wire.PrivateOrder) {
 	id, ok := store.ReadPrivateID(o.Thread)
-	if !ok || !wire.PrivatesOpen(wire.PrivateReading) {
+	if !wire.PrivatesOpen(wire.PrivateReading) {
+		return
+	} else if o.Do == wire.PrivateOnly {
+		a.onlySites(o.Sites)
+		return
+	} else if !ok {
 		return
 	}
 	x := &a.orders
@@ -77,7 +82,15 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 		if o.Out != nil {
 			go a.orderOut(id, *o.Out)
 		}
+	case wire.PrivateOpen:
+		a.asksSite(id, o)
+	case wire.PrivateShut:
+		a.shutSitesOf(o.Thread)
+		if o.Site != nil {
+			go a.tellShut(o.Thread, o.Site.ID, a.privateServer()) // also if it was shut already
+		}
 	case wire.PrivateStop:
+		a.shutSitesOf(o.Thread)
 		if t := a.threads.get(o.Thread); t != nil {
 			go t.Stop()
 		}

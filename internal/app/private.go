@@ -338,8 +338,12 @@ func (t *PrivateThread) start(ctx context.Context) (*box.Box, error) {
 
 // gate is the only way out of its sandbox: the answers of its model.
 func (t *PrivateThread) gate() *box.Gate {
-	return &box.Gate{Private: &box.Answers{Path: t.path, Model: t.model}, Own: t.way.To, OwnKey: t.key, OwnWay: t.way,
+	g := &box.Gate{Private: &box.Answers{Path: t.path, Model: t.model}, Own: t.way.To, OwnKey: t.key, OwnWay: t.way,
 		Refused: func() { t.refused.Store(true) }}
+	if !t.host.Bare {
+		g.Site = func() *box.Site { return t.app.siteOf(t.id) }
+	}
+	return g
 }
 
 // end ends its sandbox, and waits until it is gone. Its files stay.
@@ -371,7 +375,7 @@ func (t *PrivateThread) closed() bool {
 
 // Say gives it a message. What comes of that goes to its store at the server, and to Hear. During an
 // update it is refused.
-func (t *PrivateThread) Say(ctx context.Context, text string) error {
+func (t *PrivateThread) Say(ctx context.Context, text string) (err error) {
 	t.saying.Lock()
 	defer t.saying.Unlock()
 	if t.closed() {
@@ -389,6 +393,12 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 	if err := t.begins(); err != nil { // after a crash nobody would know that its answer is not whole
 		return err
 	}
+	t.app.siteTurn(t.id, true)
+	defer func() {
+		if err != nil {
+			t.app.siteTurn(t.id, false)
+		}
+	}()
 	t.app.runs.private(t.account.ID, true)
 	job := agent.Job{Session: t.id, Message: store.NewID(), Folder: box.Work + "/" + box.PrivateFolder, Account: t.account, Model: t.model,
 		Conversation: t.Talk(), Boxed: true, Room: wire.Room{Size: t.size}}
@@ -414,7 +424,10 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 }
 
 // Stop ends the answer that it works on.
-func (t *PrivateThread) Stop() { t.host.Interrupt(t.id) }
+func (t *PrivateThread) Stop() {
+	t.app.shutSitesOf(t.id)
+	t.host.Interrupt(t.id)
+}
 
 // Talk is how its agent calls the conversation, always in the form of aTalk.
 func (t *PrivateThread) Talk() string {
@@ -439,6 +452,7 @@ func (t *PrivateThread) close(stops bool) {
 			pause(short, 5*time.Millisecond)
 		}
 		t.shuts(true)
+		t.app.siteTurn(t.id, false)
 		t.app.threads.mu.Lock()
 		delete(t.app.threads.all, t.id)
 		t.app.threads.mu.Unlock()
@@ -492,6 +506,9 @@ func (t *PrivateThread) wakes(ctx context.Context) error {
 }
 
 func (t *PrivateThread) heard(_ string, ev wire.Event) {
+	if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+		t.app.siteTurn(t.id, false)
+	}
 	if ev.Kind == wire.Agent {
 		if !aTalk.MatchString(ev.ID) {
 			return

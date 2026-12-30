@@ -483,7 +483,9 @@ func (a *App) guarded() bool { return a.desks.on.Load() > 0 }
 
 func (a *App) guard(by int32) {
 	d := &a.desks
-	d.on.Add(by)
+	if d.on.Add(by); by > 0 {
+		a.shutAllSites()
+	}
 	d.mu.Lock()
 	f := d.shield
 	d.mu.Unlock()
