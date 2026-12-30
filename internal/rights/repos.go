@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -51,10 +52,15 @@ func cloneIn(folder, repo string) string {
 // repository is linked to. Whether it gets a copy at all is got.
 func pushes(list []wire.Folder, path, account, model, repo string) (level string, got bool) {
 	f, from := Around(list, path), ReposFor(list, path, account, model)
-	if f == nil || from == nil || Reach(f, account, model) == wire.No || !holds(from.Repos, repo) {
+	if f == nil || from == nil || Reach(f, account, model) == wire.No {
 		return wire.No, false
 	}
-	clone := cloneIn(from.Path, repo)
+	// The clone has the name as it is there, which can have other capitals.
+	i := slices.IndexFunc(from.Repos, func(r string) bool { return strings.EqualFold(r, repo) })
+	if i < 0 {
+		return wire.No, false
+	}
+	clone := cloneIn(from.Path, from.Repos[i])
 	if !LetsClone(list, clone, path, account, model) {
 		return wire.No, false
 	}
