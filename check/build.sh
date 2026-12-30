@@ -86,6 +86,12 @@ drop_methods() {
 case ${1:-} in
 windows)
   mkdir -p "$out"
+  # The helper first: the app names the one that belongs to it, and takes no other.
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
+  sum=$(sha256sum < "$out/workmate-admin.exe" | cut -c1-64)
+  [ ${#sum} -eq 64 ] || { echo "$out/workmate-admin.exe has no hash" >&2; exit 1; }
+  mark=workmate-admin-sha256:$sum
+  name="$name -X $our/admin.Mark=$mark"
   pack_page
   drop_methods
   go generate ./cmd/workmate
@@ -93,9 +99,9 @@ windows)
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$out/workmate-admin.exe" ./cmd/workmate-admin
   right_app "$out/workmate.exe" "$out/workmate-release.exe"
   below "$out/workmate-admin.exe" 8000000
+  grep -aqF "$mark" "$out/workmate.exe" || { echo "$out/workmate.exe does not name its workmate-admin.exe" >&2; exit 1; }
   ! grep -aqF 'reflect.Value.Method' "$out/workmate.exe" ||
     { echo "$out/workmate.exe looks up methods by reflection, which costs 7 MB: see drop_methods" >&2; exit 1; }
   ;;

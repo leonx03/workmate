@@ -59,7 +59,7 @@ There is no installer. The program that somebody downloaded asks **Put Workmate 
 | List of installed apps | Without a version or a size, because an update replaces only the program and would leave a wrong one there. Settings shows the version |
 
 - **Whole or not at all.** The files are first copied under another name. What fails is taken back, and one sentence says why: the disk is full, the Workmate in that place is in use, or the Start menu cannot be written. After a cut the question comes again, and Install makes it whole.
-- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update from a release lays the proved one beside the app.
+- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update lays the one beside the app that matches it.
 - **The mark of a download stays behind**, so Windows warns at the first start and not at each one from the Start menu.
 - **One at a time.** The window of the question opens the other program with `-open` and closes. That one waits until the first has ended.
 - **Only open it** does the same with the program where it is, and installs nothing. After that there are settings, so the question does not come back.
@@ -877,10 +877,12 @@ A step that needs administrator rights shows a prompt of Windows, and all waits 
 **The helper** is a program of its own, `workmate-admin.exe`, so that neither the window nor the network part ever has these rights (`internal/admin`).
 
 - The setup copies it to `Program Files`, where only an administrator can write and no other user can read, with the user, the place of Workmate and a public key. It makes one scheduled task without a time of its own, `\Workmate\Admin`. Starting that task needs no prompt.
+- **The helper has to match the app.** `check/build.sh` builds the helper first and puts its SHA-256 in the app (`admin.Mark`), in an own build as well as in a release. The setup reads the `workmate-admin.exe` beside the app once and compares that. Another one is not started, and the page says why. What was read is started from a new folder in the settings, by its real path, and held there so that nobody can write or move it until the setup is over.
+- An app that was built in another way has no such hash. It works, also with a helper that was set up before, but sets none up.
 - It starts with the first switch that goes on and ends with the last that goes off, or when Workmate ends.
 - It takes one connection on a named pipe: from this computer, from the same user, from the program file that was given at the setup, and with an answer to a new challenge that is signed with the key. The app looks in turn whether the other end is the helper in `Program Files`.
 - **An update** lays the new helper beside the app, once the new app works. The copy that was set up stays, until a version speaks another language with it. Then the next switch asks for the setup again, at the computer. A copy of Workmate in another place asks for that too.
-- **Remove the helper** in Settings takes the task, the program and the log away, after one prompt.
+- **Remove the helper** in Settings takes the task, the program and the log away, after one prompt. If the helper beside the app does not match, the copy in `Program Files` does it itself, which a person approved and only an administrator can change.
 
 What it does not stop is under [Safety](#safety).
 
@@ -2430,7 +2432,7 @@ The app from before this version cannot do this, so that one is replaced once wi
 - **Only its own computer.** More than one can be linked to the server, and the server leads one update at a time. The program takes the name of this computer from the settings of the app, and only an update of that one counts for it. As long as another computer is being updated, it does not begin, and it never ends or calls off something there.
 - **Cut off at any moment**, it goes on after a next start: each step is in `replace.json` in the settings before it is done. That file also says afterwards how it went. No command that a person gave and no output of one is in it. Only one runs at a time.
 - **Without a person** it goes on too, with `-apart` also without its window. What takes long is then for the page: it never says to wait on in the name of a person.
-- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along.
+- **The helper for [Admin](#administrator-rights-on-windows)** beside the new app comes along, once that app works. Its hash is kept with a version that was put ready, like that of the app. Of [a release](#the-draft-of-a-release) only the one that its signed list names comes along. Of any other version only the one that the new app names: with another one nothing is replaced or put ready, and if the app names none, it is replaced without its helper.
 - **A version can be put ready** with `-ready`. That replaces nothing, and is what [the button](#the-update-button) starts with `-go`.
 - **Never from a session**, also not to put a version ready. A command that names it asks a person, also where commands [go on by themselves](#who-goes-on-by-themselves). If it is started all the same, it refuses when it sees that a session did so:
   - All that a session starts carries a sign: whatever agent it has, on Windows and Linux, and also a command that it gives to another computer. The app does not carry it, so what the app itself starts for a person can go on. There is no word or setting that lets a session through.
