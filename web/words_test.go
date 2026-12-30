@@ -94,7 +94,6 @@ var allowed = []struct{ file, text, why string }{
 	{"web/index.html", "e.tool === 'Private file'", "the code of that question"},
 	{"web/index.html", "/^(Private file|", "the same"},
 	{"web/index.html", "Local models that may work privately", "the setting which local models may work privately, which is about no session of now"},
-	{"web/index.html", "this version has no private threads", "the same"},
 	{"web/index.html", "All that a private thread says would go there.", "the same"},
 	{"web/index.html", "It may not work privately now: ", "the same"},
 	{"web/index.html", "' may work privately'", "the same"},
