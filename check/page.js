@@ -288,6 +288,45 @@ const choicesBelow = async (page, must, shot, where) => {
   await line.getByText('You said: Blue').waitFor();
   must(await line.count() === 1 && !await line.getByRole('button').count(), 'and its line stays, also when the page loads again');
 };
+// withStrip has the switch WAITS on while f runs: what #211 changes on the page is off until its task 5. This page
+// gets its own copy with that line changed. The policy of the server names each script by its hash, so that one goes along.
+const withStrip = async (page, must, f) => {
+  const root = url => url.pathname === '/', hash = text => require('crypto').createHash('sha256').update(text).digest('base64'), off = 'const WAITS = false;';
+  await page.route(root, async r => {
+    const got = await r.fetch(), html = await got.text(), script = [...html.matchAll(/<script>([^]*?)<\/script>/g)].map(m => m[1]).find(x => x.includes(off)) || '', on = script.replace(off, () => 'const WAITS = true;');
+    await r.fulfill({status: got.status(), contentType: 'text/html; charset=utf-8', headers: {'Cache-Control': 'no-store', 'Content-Security-Policy': got.headers()['content-security-policy'].replace(hash(script), () => hash(on))}, body: html.replace(script, () => on)});
+  });
+  const loads = async () => { await page.reload(); await page.waitForFunction(() => online && ses?.synced); return page.evaluate(() => WAITS) };
+  must(await loads(), 'the check turns the strip on for its own page'); await f();
+  await page.unroute(root); must(!await loads(), 'and without that it is off');
+};
+// withoutLine sends messages while the answer gets lost, without a connection, and with a page that loads again
+// in between. The server gets each once and in order, and the page shows each once.
+const withoutLine = async (page, must, shot, errors) => {
+  const box = page.getByRole('textbox', {name: 'Message'}), strip = page.locator('.wm'), send = async text => { await box.fill(text); await page.getByRole('button', {name: 'Send', exact: true}).click(); await page.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
+  const posts = /\/api\/sessions\/\w+\/messages$/, all = url => url.pathname.startsWith('/api/'), names = [];
+  // is waits until the session rests, and compares what the server has and what the page shows of these.
+  const is = async (what, ...texts) => {
+    await until(page, what, async texts => rowOf(ses.id).state === 'idle' && (await call('GET', `/api/sessions/${ses.id}/events`)).events.some(e => e.kind === 'user' && e.text === texts.at(-1)) && !document.querySelector('.wm').checkVisibility(), texts);
+    const [kept, shown] = await page.evaluate(async texts => [(await call('GET', `/api/sessions/${ses.id}/events`)).events.filter(e => e.kind === 'user' && texts.includes(e.text)).map(e => e.text), [...document.querySelectorAll('#log > .u')].filter(e => e.checkVisibility()).map(e => e.textContent).filter(t => texts.includes(t))], texts);
+    must(kept.join('|') === texts.join('|') && shown.join('|') === texts.join('|'), `${what}: the server has ${kept.join(', ')}, and the page shows ${shown.join(', ')}`);
+  };
+  const cut = async () => { await page.route(all, r => r.abort()); await page.evaluate(() => { connect() }); await page.waitForFunction(() => !online) }, back = async () => { await page.unroute(all); await page.waitForFunction(() => online && ses.synced) };
+  // It arrives, and only the answer gets lost. So it goes once more, under the same name.
+  let lose = true; await page.route(posts, async r => { names.push(r.request().postDataJSON().id); if (!lose) return r.continue(); lose = false; await r.fetch(); await r.abort() });
+  await send('the answer to this gets lost'); await is('a message of which only the answer got lost arrives once', 'the answer to this gets lost'); await page.unroute(posts);
+  must(new Set(names).size === 1, 'and it goes under one name');
+  const three = ['the first without a line', 'the second without a line', 'the third without a line'];
+  await cut(); for (const text of three) await send(text);
+  await strip.getByText('3 not sent yet').waitFor(); await strip.getByText('No connection. They are only on this device.').waitFor();
+  must(await strip.getByRole('button', {name: 'Send now'}).count() === 0 || !await strip.getByRole('button', {name: 'Send now'}).isVisible(), 'without a connection nothing can be sent now'); await shot(page, 'without-line');
+  await back(); await is('three without a connection arrive once and in order', ...three);
+  await cut(); await send('this one waits for a person'); await page.reload(); await strip.getByText('Not sent yet').waitFor(); await back(); await page.waitForTimeout(1500);
+  must(!await page.evaluate(async () => (await call('GET', `/api/sessions/${ses.id}/events`)).events.some(e => e.text === 'this one waits for a person')), 'after loading again it does not go by itself');
+  await strip.getByRole('button', {name: 'Send again'}).click(); await is('after Send again it arrives once', 'this one waits for a person');
+  await page.reload(); await is('and the page shows them so after loading again', ...three, 'this one waits for a person');
+  for (let i = errors.length; i--;) if (/ERR_FAILED/.test(errors[i])) errors.splice(i, 1); // these were meant to be
+};
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
 (async () => {
@@ -398,6 +437,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'too-long');
   await p.getByRole('textbox', {name: 'Message'}).fill('');
   must(await p.locator('.fits').isHidden(), 'and says nothing when it fits');
+  await withStrip(p, must, async () => { await choose(p, 'Local', 'own-model'); await withoutLine(p, must, shot, errors) });
   await require('./files.js')(p, must, shot);
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
