@@ -23,6 +23,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/seal"
+	"github.com/leonx03/workmate/internal/sift"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -88,6 +89,7 @@ type PrivateAbout struct {
 	Ask      *PrivateAsk     `json:"ask,omitempty"`     // if another thread asked for it
 	Key      string          `json:"key,omitempty"`     // the key change in which it chooses, if it is for that
 	Once     string          `json:"once,omitempty"`    // of the press that started it, so that one that is sent again does not
+	Keep     bool            `json:"keep,omitempty"`    // a person wants it to stay, also a day after its end
 }
 
 // PrivateAsk is what a private thread has to do with the one that asked for it.
@@ -116,21 +118,31 @@ func (PrivateID) MarshalJSON() ([]byte, error)    { return nil, errPrivateJSON }
 func (PrivateAbout) MarshalJSON() ([]byte, error) { return nil, errPrivateJSON }
 func (PrivateEvent) MarshalJSON() ([]byte, error) { return nil, errPrivateJSON }
 
-// PrivateJSON writes a private thread and steps of it for the page of a person who may read it.
-func PrivateJSON(x PrivateThread, evs []PrivateEvent) ([]byte, error) {
-	steps := []wire.Event{}
-	for _, ev := range evs {
-		steps = append(steps, ev.Event)
-	}
-	x.Once = ""
+// PrivateStep is a step on its way to a person, after the check. With a Stop it has none of its words.
+type PrivateStep struct {
+	wire.Event
+	Stop *PrivateStop `json:"stop,omitempty"`
+}
+
+// PrivateStop is why the check held a step back: what it found, or that it could not look.
+type PrivateStop struct {
+	Found []sift.Found `json:"found,omitempty"`
+	Blind bool         `json:"blind,omitempty"`
+}
+
+// PrivateJSON writes a private thread and steps of it for the page of a person who may read it. goes
+// is when it clears itself up, in Unix milliseconds, or nothing.
+func PrivateJSON(x PrivateThread, steps []PrivateStep, goes int64) ([]byte, error) {
+	x.Once, x.Talk = "", ""
 	return json.Marshal(struct {
 		ID string `json:"id"`
 		keptAbout
-		Began   int64        `json:"began"`
-		Updated int64        `json:"updated"`
-		Last    int64        `json:"last"`
-		Steps   []wire.Event `json:"steps"`
-	}{x.ID.id, keptAbout(x.PrivateAbout), x.Began, x.Updated, x.Last, steps})
+		Began   int64         `json:"began"`
+		Updated int64         `json:"updated"`
+		Last    int64         `json:"last"`
+		Goes    int64         `json:"goes,omitempty"`
+		Steps   []PrivateStep `json:"steps,omitempty"`
+	}{x.ID.id, keptAbout(x.PrivateAbout), x.Began, x.Updated, x.Last, goes, steps})
 }
 
 // keptAbout is PrivateAbout as it is written in a part, before that is locked.

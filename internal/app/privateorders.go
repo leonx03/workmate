@@ -95,8 +95,8 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 			defer x.reads.Unlock()
 			if opened {
 				w.err = errPrivateOpen
-			} else if o.Path != "" {
-				f, err := ChoosePrivateFile(o.Path)
+			} else if o.File != nil {
+				f, err := choseThen(*o.File)
 				w.files, w.err = []box.Chosen{f}, err
 			}
 		}()
@@ -105,6 +105,37 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 		default:
 		}
 	}
+}
+
+// choseThen takes a file only if it is still as it was when the person chose it in the window. It looks
+// after the fingerprint is taken, so that covers no later one either.
+func choseThen(was wire.PrivateChosen) (box.Chosen, error) {
+	f, err := ChoosePrivateFile(was.Path)
+	if err != nil {
+		return f, err
+	}
+	now, err := lookPrivateFile(was.Path)
+	if err != nil {
+		return box.Chosen{}, err
+	} else if now != was || f.Size != was.Size {
+		return box.Chosen{}, errAnotherFile
+	}
+	return f, nil
+}
+
+func lookPrivateFile(path string) (wire.PrivateChosen, error) {
+	in, err := openChosen(path)
+	if err != nil {
+		return wire.PrivateChosen{}, err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return wire.PrivateChosen{}, errNoFile
+	} else if st.Size() > box.MaxChosen {
+		return wire.PrivateChosen{}, errLargeFile
+	}
+	return wire.PrivateChosen{Path: path, Size: st.Size(), At: st.ModTime().UnixNano()}, nil
 }
 
 func (x *privateOrders) lives() context.Context {
@@ -484,7 +515,7 @@ func (a *App) saw(number int) error {
 
 // orderRoutes are the requests of the window here about the threads on this computer. The app passes
 // them on with its own name, because the server refuses the browser of a computer with agents.
-func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error)) {
+func (a *App) orderRoutes(mux *http.ServeMux, d Desktop, fail func(http.ResponseWriter, error)) {
 	open := func(w http.ResponseWriter, kinds int) bool {
 		if !wire.PrivatesOpen(kinds) {
 			http.Error(w, errPrivateShut.Error(), http.StatusForbidden)
@@ -501,8 +532,9 @@ func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, err
 				Thread string          `json:"thread,omitempty"`
 				After  json.RawMessage `json:"after,omitempty"`
 				Before json.RawMessage `json:"before,omitempty"`
+				Show   json.RawMessage `json:"show,omitempty"`
 			}{Thread: r.URL.Query().Get("thread")}
-			for name, to := range map[string]*json.RawMessage{"after": &q.After, "before": &q.Before} {
+			for name, to := range map[string]*json.RawMessage{"after": &q.After, "before": &q.Before, "show": &q.Show} {
 				if s := r.URL.Query().Get(name); s != "" && json.Valid([]byte(s)) {
 					*to = json.RawMessage(s)
 				}
@@ -521,6 +553,29 @@ func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, err
 			return
 		}
 		a.passPrivate(w, r, "word", b)
+	})
+	// The person picks a file in the window of the system. Its size and time go along with the yes.
+	mux.HandleFunc("POST /app/privates/file", func(w http.ResponseWriter, r *http.Request) {
+		if !open(w, wire.PrivateReading) {
+			return
+		}
+		path, err := d.PickFile("Choose a file for the private thread")
+		if err != nil || path == "" {
+			fail(w, err)
+			return
+		}
+		f, err := lookPrivateFile(path)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(f)
+	})
+	mux.HandleFunc("POST /app/privates/clear", func(w http.ResponseWriter, r *http.Request) {
+		if open(w, wire.PrivateReading) {
+			fail(w, a.clearLeft(r.Context()))
+		}
 	})
 	// With only the door for keys open, this is there for what is left of a model that chose one.
 	left := func() int {

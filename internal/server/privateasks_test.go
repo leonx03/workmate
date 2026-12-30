@@ -116,7 +116,16 @@ func (k *askNet) sees(peer string) (x seen) {
 }
 
 func (k *askNet) starts(x shownAsk, files ...string) map[string]any {
-	return map[string]any{"do": "start", "once": store.NewID(), "ask": x.ID, "computer": k.pc, "account": "o", "model": "zebramodel", "task": x.Task, "form": x.Form, "files": files, "word": wire.WordPrivate}
+	return map[string]any{"do": "start", "once": store.NewID(), "ask": x.ID, "computer": k.pc, "account": "o", "model": "zebramodel", "task": x.Task, "form": x.Form, "files": filesAt(files...), "word": wire.WordPrivate}
+}
+
+const aTime = 1<<60 + 1 // a page cannot hold this one as a number
+
+func filesAt(paths ...string) (files []wire.PrivateChosen) {
+	for i, path := range paths {
+		files = append(files, wire.PrivateChosen{Path: path, Size: int64(i), At: aTime})
+	}
+	return files
 }
 
 func (k *askNet) says(body map[string]any, want int) (threads []string) {
@@ -193,7 +202,7 @@ func TestAPrivateTaskGivesOnlyItsChoices(t *testing.T) {
 	}
 	for i, id := range ids {
 		o := k.order(wire.PrivateStart)
-		if o.Thread != id || o.Account != "o" || o.Model != "zebramodel" || !strings.HasPrefix(o.Text, theTask) || !strings.Contains(o.Text, "invoice | letter | cannot tell") || len(o.Form) != 2 || (i == 0) != strings.HasPrefix(o.Path, "C:") {
+		if o.Thread != id || o.Account != "o" || o.Model != "zebramodel" || !strings.HasPrefix(o.Text, theTask) || !strings.Contains(o.Text, "invoice | letter | cannot tell") || len(o.Form) != 2 || (i == 0) != strings.HasPrefix(o.File.Path, "C:") || o.File.Size != int64(i) || o.File.At != aTime {
 			t.Errorf("order %d is %+v", i, o)
 		}
 		k.is(id, wire.PrivateBegins, "")
@@ -280,7 +289,7 @@ func TestWhatAPersonCannotStart(t *testing.T) {
 		body map[string]any
 		want int
 	}{
-		"21 files":                        {with("files", many), 409},
+		"21 files":                        {with("files", filesAt(many...)), 409},
 		"another task":                    {with("task", theTask+" now"), 409},
 		"other questions":                 {with("form", letters[:1]), 409},
 		"no questions":                    {with("form", nil), 409},
@@ -289,7 +298,9 @@ func TestWhatAPersonCannotStart(t *testing.T) {
 		"questions without an ask":        {with("ask", nil), 400},
 		"no mark of its own":              {with("once", nil), 400},
 		"no task":                         {with("task", " "), 400},
-		"an empty file":                   {with("files", []string{""}), 400},
+		"an empty file":                   {with("files", filesAt("")), 400},
+		"a file without its time":         {with("files", []wire.PrivateChosen{{Path: "/f/1", Size: 1}}), 400},
+		"a file as an older page says it": {with("files", []string{"/f/1"}), 400},
 		"a model of a service":            {with("account", "c"), 409},
 		"a model that nobody said yes to": {with("model", "qwen"), 409},
 		"a place for another thing":       {with("share", true), 400},
@@ -674,7 +685,7 @@ func TestAPartThatNeverBegan(t *testing.T) {
 // The same press starts once, also if the server started anew in between.
 func TestTheSamePressAfterANewStart(t *testing.T) {
 	k := newAskNet(t)
-	own := map[string]any{"do": "start", "once": "zebraonce", "word": wire.WordPrivate, "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x", "files": []string{"/f/1", "/f/2"}}
+	own := map[string]any{"do": "start", "once": "zebraonce", "word": wire.WordPrivate, "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x", "files": filesAt("/f/1", "/f/2")}
 	ids := k.says(own, 200)
 	k.srv.asks.mu.Lock()
 	k.srv.asks.did = nil
@@ -738,6 +749,7 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 		{"a phone", "phone", "", "POST", "/api/privates"}, {"a phone reads", "phone", "", "GET", "/api/privates"}, {"a page on that computer", "browser", "", "POST", "/api/privates"},
 		{"the app", "pc", "key", "POST", "/api/privates"}, {"its window", "pc", "key", "POST", "/api/app/private/word"}, {"its window looks", "pc", "key", "POST", "/api/app/private/look"},
 		{"another computer", "other", "key2", "POST", "/api/privates"}, {"another window", "other", "key2", "POST", "/api/app/private/word"},
+		{"notices", "phone", "", "POST", "/api/notices"},
 		{"a state", "pc", "key", "POST", "/api/app/private/state"}, {"an answer", "pc", "key", "POST", "/api/app/private/answer"},
 	} {
 		if code := n.do(c.peer, c.key, c.method, c.path, start); code != http.StatusForbidden {

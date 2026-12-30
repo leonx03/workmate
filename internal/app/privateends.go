@@ -59,6 +59,8 @@ var (
 	errPrivateEnded  = errors.New("the server does not have this thread any more")
 	errPrivateHalt   = errors.New("a person stopped it")
 	errPrivateBook   = errors.New("Workmate cannot read its list of these threads on this computer, so it does not know what is left of them")
+	errPrivateLinked = errors.New("this computer is linked, so Workmate clears these up by itself")
+	errPrivateStays  = errors.New("their sandboxes could not be removed now; start Docker and try it again")
 	errPrivateRest   = errors.New("not all of this thread is gone yet; Workmate goes on with it")
 )
 
@@ -633,6 +635,59 @@ func (a *App) DropPrivate(ctx context.Context, id store.PrivateID) error {
 	}
 	defer a.update.leave(privateStep)
 	return a.clearPrivate(ctx, id)
+}
+
+// privatesLeftHere counts the threads that this computer still has something of after it was removed at
+// its server. That one deletes their conversations, and cannot say here any more which are over.
+func (a *App) privatesLeftHere() int {
+	if a.LinkState() != Waiting || a.privateBook() != nil {
+		return 0
+	}
+	return len(a.ends.book.Of(privateRests, privateWorks, privateOver))
+}
+
+// clearLeft is a person who clears those up. If this computer is let in again, the server hears that
+// they are over.
+func (a *App) clearLeft(ctx context.Context) error {
+	e := &a.ends
+	if err := a.privateBook(); err != nil {
+		return err
+	} else if a.LinkState() != Waiting {
+		return errPrivateLinked
+	}
+	ids := e.book.Of(privateRests, privateWorks, privateOver)
+	for _, id := range ids {
+		if t := a.threads.get(id.String()); t != nil {
+			t.over(errPrivateHalt)
+		}
+		a.privateOver(id)
+	}
+	defer e.rings()
+	e.clearing.Lock()
+	defer e.clearing.Unlock()
+	if !a.update.passes(a.opt.Dir, privateStep) {
+		return errPrivateUpdate
+	}
+	defer a.update.leave(privateStep)
+	for _, id := range ids {
+		if e.book.Is(id) != privateOver { // that was done meanwhile
+			continue
+		}
+		a.runs.ends()
+		if t := a.threads.get(id.String()); t != nil {
+			t.Close()
+		}
+		if err := a.clearHere(ctx, id); err != nil {
+			return errPrivateStays
+		}
+		if err := e.book.Put(id, privateNever); err != nil {
+			return errPrivateNote
+		}
+		e.mu.Lock()
+		delete(e.here, id.String())
+		e.mu.Unlock()
+	}
+	return nil
 }
 
 // ---- The server of a model ----

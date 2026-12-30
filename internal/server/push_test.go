@@ -285,10 +285,12 @@ func over(id string, end laid.End, why talk.Reason) wire.KeyChange {
 
 var threeTexts = []string{"A key change worked.", "A key change did not work.", "A key change needs you."}
 
+var threadTexts = []string{"A thread worked.", "A thread did not work.", "A thread needs you."}
+
 // Whatever a computer says of a key change, only these texts can come of it, and nothing that goes
 // out tells one key change from another.
 func TestOnlyThreeTextsGoOut(t *testing.T) {
-	if got := noticeTexts[1:]; !slices.Equal(got, threeTexts) {
+	if got := noticeTexts[1:]; !slices.Equal(got, slices.Concat(threeTexts, threadTexts)) {
 		t.Fatalf("%q", got)
 	}
 	states := []string{wire.KeyAsked, wire.KeyAtWork, wire.KeyWaits, wire.KeyHolds, wire.KeyAlone, wire.KeyClears, wire.KeyRevokes, wire.KeyOver, "", "a state that nobody made"}
@@ -296,7 +298,7 @@ func TestOnlyThreeTextsGoOut(t *testing.T) {
 	for _, state := range states {
 		for end := laid.End(-1); end < 20; end++ {
 			for _, why := range whys {
-				if n, _ := noticeOf(wire.KeyChange{State: state, End: end, Why: why, Needs: []string{"x"}}); n < 0 || int(n) >= len(noticeTexts) {
+				if n, _ := noticeOf(wire.KeyChange{State: state, End: end, Why: why, Needs: []string{"x"}}); n < 0 || n > noticeNeeds {
 					t.Fatalf("%s %d %s gives %d", state, end, why, n)
 				}
 			}
@@ -349,17 +351,17 @@ func TestOnlyThreeTextsGoOut(t *testing.T) {
 		}
 	}
 
-	// The worker in the browser knows the same three and no other.
+	// The worker in the browser knows the same ones and no other.
 	b, err := os.ReadFile("../../web/worker.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range threeTexts {
+	for _, text := range noticeTexts[1:] {
 		if !strings.Contains(string(b), "'"+text+"'") {
 			t.Errorf("the worker does not know %q", text)
 		}
 	}
-	if n := strings.Count(string(b), "'A key"); n != 3 {
+	if n := strings.Count(string(b), "'A "); n != 6 {
 		t.Errorf("the worker has %d texts", n)
 	}
 }

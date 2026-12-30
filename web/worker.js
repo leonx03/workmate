@@ -1,7 +1,8 @@
-// What a browser does with a notice while Workmate is closed: it shows one of these three texts,
-// and a click opens Workmate. The same three are in internal/server/push.go. It asks nothing, keeps
+// What a browser does with a notice while Workmate is closed: it shows one of these texts,
+// and a click opens Workmate. The same ones are in internal/server/push.go. It asks nothing, keeps
 // nothing, and has no part in how the page loads, so no old page can stay because of it.
-const TEXTS = ['A key change worked.', 'A key change did not work.', 'A key change needs you.'];
+const TEXTS = ['A key change worked.', 'A key change did not work.', 'A key change needs you.',
+  'A thread worked.', 'A thread did not work.', 'A thread needs you.'];
 
 // A new version takes over at once.
 addEventListener('install', () => skipWaiting());

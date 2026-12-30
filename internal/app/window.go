@@ -160,6 +160,9 @@ func (a *App) Window(d Desktop) http.Handler {
 		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "admin": a.AdminState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		out["ticks"] = a.privateState()
+		if wire.PrivatesOpen(wire.PrivateReading) {
+			out["privates"], out["privatesLeft"] = a.orders.knows.Load(), a.privatesLeftHere()
+		}
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)
 	})
@@ -661,7 +664,7 @@ func (a *App) Window(d Desktop) http.Handler {
 	})
 	a.keyRoutes(mux, fail)
 	a.privateRoutes(mux, fail)
-	a.orderRoutes(mux, fail)
+	a.orderRoutes(mux, d, fail)
 	mux.HandleFunc("POST /app/keepers/{id}/end", func(w http.ResponseWriter, r *http.Request) { fail(w, a.EndKeeper(r.PathValue("id"))) })
 	mux.HandleFunc("DELETE /app/vaults/{id}", func(w http.ResponseWriter, r *http.Request) { fail(w, a.RemoveVault(r.PathValue("id"))) })
 	mux.HandleFunc("POST /app/sandbox", func(w http.ResponseWriter, r *http.Request) {
