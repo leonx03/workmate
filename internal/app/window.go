@@ -27,9 +27,10 @@ import (
 
 // Desktop is what only the window can do.
 type Desktop struct {
-	PickFolder func(title string) (string, error) // empty if the person changed their mind
-	PickFile   func(title string) (string, error) // the same
-	LoginURL   func() string                      // of the network, while it needs one
+	PickFolder func(title string) (string, error)       // empty if the person changed their mind
+	PickFile   func(title string) (string, error)       // the same
+	SaveFile   func(title, name string) (string, error) // the same, for a new file
+	LoginURL   func() string                            // of the network, while it needs one
 	OpenLogin  func()
 	Shield     func(on bool)    // leaves the window out of pictures of the screen, as far as the system does that
 	Open       func(url string) // in the browser

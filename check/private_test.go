@@ -937,6 +937,10 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	}
 	t.Log("✓ and a model that tries it with each tool gives nothing away but one of the choices")
 
+	r.takesOut(first.ID, second.ID)
+	nowhere("after a person took something out")
+	t.Log("✓ a person takes out a file and the commits, and nothing comes along")
+
 	for _, x := range []seen{first, second} {
 		if code, why := r.phone("POST", "/api/privates", map[string]string{"do": "delete", "thread": x.ID}, nil); code != http.StatusOK {
 			t.Error(code, why)
@@ -951,4 +955,158 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		t.Error("Docker told nothing, or noted a word of the file")
 	}
 	t.Log("✓ after deleting nothing of it is left")
+}
+
+// takesOut is a person who takes a file and the commits out of a thread of which the model tried to
+// let something else come along, and a file out of another one.
+func (r *room) takesOut(id, other string) {
+	t := r.t
+	t.Helper()
+	const key = "ghp_" + "zebra0ZEBRA1zebra2ZEBRA3zebra4ZEBRA5" // made up
+	ask := func(where, id string, q wire.PrivateOut) (x wire.PrivateOutcome) {
+		t.Helper()
+		body := map[string]any{"do": "take", "thread": id, "out": q}
+		if where == "phone" {
+			if code, why := r.phone("POST", "/api/privates", body, &x); code != http.StatusOK {
+				x.Problem = why
+			}
+			return x
+		}
+		b, _ := json.Marshal(body)
+		rec := httptest.NewRecorder()
+		r.window.ServeHTTP(rec, httptest.NewRequest("POST", "/app/privates", bytes.NewReader(b)))
+		if json.Unmarshal(rec.Body.Bytes(), &x) != nil {
+			x.Problem = rec.Body.String()
+		}
+		if strings.Contains(rec.Body.String(), key) {
+			t.Error("a value that the check found is in the answer")
+		}
+		return x
+	}
+	does := func(command string) {
+		t.Helper()
+		done := "done-" + strings.ToLower(store.NewID())
+		if code, why := r.phone("POST", "/api/privates", map[string]string{"do": "say", "once": done, "thread": id, "text": "run: " + command + "; echo " + done + "-$?"}, nil); code != http.StatusOK {
+			t.Fatal(code, why)
+		}
+		all := ""
+		r.until("the model did it", func() bool {
+			_, all = r.peer("phone", "GET", "/api/privates?thread="+id, "")
+			return strings.Contains(all, "The tool said:") && strings.Contains(all, done+"-0") && !strings.Contains(all, `"busy":true`)
+		})
+	}
+	run := "id > /tmp/ran-out" // on this computer nothing of the sandbox may do that
+	does(strings.Join([]string{
+		"cd /work/thread && rm -rf .git * && export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.com GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.com",
+		"git init -q -b main . && echo " + key[:8] + "$(echo " + key[8:] + ") > old.txt && git add . && git commit -qm first",
+		"git rm -q old.txt && echo words > letter.txt && echo '* filter=x diff=x' > .gitattributes && git add . && git commit -qm second",
+		"git branch side && git commit -q --allow-empty -m beside && git update-ref refs/heads/side HEAD && git reset -q --hard HEAD~1",
+		"git tag -a -m a-tag v1 && git notes add -m a-note && echo stashed >> letter.txt && git stash -q && echo loose | git hash-object -w --stdin",
+		"git init -q /work/alt && echo elsewhere | git -C /work/alt hash-object -w --stdin && echo /work/alt/.git/objects > .git/objects/info/alternates",
+		"for h in post-checkout post-commit reference-transaction pre-push post-index-change; do printf '#!/bin/sh\\n" + run + "\\n' > .git/hooks/$h; chmod +x .git/hooks/$h; done",
+		"for k in filter.x.clean filter.x.smudge diff.x.textconv core.fsmonitor core.alternateRefsCommand uploadpack.packObjectsHook core.sshCommand; do git config $k '" + run + "'; done",
+		"echo good > good.txt && ln -s /etc/passwd link.txt && ln -s /etc way && mkfifo pipe && mkdir folder && ln /work/thread/good.txt folder/same.txt",
+	}, " && "))
+
+	list := ask("window", id, wire.PrivateOut{Do: wire.OutFiles})
+	files, names := map[string]string{}, []string{}
+	for _, x := range list.Files {
+		files[x.Name], names = x.ID, append(names, x.Name)
+	}
+	slices.Sort(names)
+	if want := []string{"files/1/" + inName + ".txt", "thread/.gitattributes", "thread/folder/same.txt", "thread/good.txt", "thread/letter.txt"}; !slices.Equal(names, want) {
+		t.Fatalf("the files are %q %s", names, list.Problem)
+	}
+	place := func(look string) string {
+		t.Helper()
+		r.picks = filepath.Join(t.TempDir(), "copy.txt")
+		if code := r.atWindow("/app/privates/place", map[string]string{"look": look}); code != http.StatusOK {
+			t.Fatalf("the place gets %d", code)
+		}
+		return r.picks
+	}
+	x := ask("window", id, wire.PrivateOut{Do: wire.OutFile, File: files["thread/good.txt"]})
+	at := place(x.Look)
+	if got := ask("window", id, wire.PrivateOut{Do: wire.OutTake, Look: x.Look}); !got.Took {
+		t.Fatalf("the file does not go out: %+v %+v", x, got)
+	}
+	if b, _ := os.ReadFile(at); string(b) != "good\n" {
+		t.Errorf("the copy has %q", b)
+	}
+	// Between the check and the yes the model puts something else in its place.
+	for _, change := range []string{"echo gooD > good.txt", "ln -sf /etc/passwd good.txt", "rm good.txt && mkfifo good.txt", "rm good.txt && mkdir good.txt"} {
+		does("cd /work/thread && rm -rf good.txt && echo good > good.txt")
+		x := ask("window", id, wire.PrivateOut{Do: wire.OutFile, File: files["thread/good.txt"]})
+		at := place(x.Look)
+		does("cd /work/thread && " + change)
+		if got := ask("window", id, wire.PrivateOut{Do: wire.OutTake, Look: x.Look}); got.Took || got.Problem == "" {
+			t.Errorf("%s: %+v", change, got)
+		}
+		if _, err := os.Stat(at); err == nil {
+			t.Errorf("%s: there is a file", change)
+		}
+	}
+	does("cd /work/thread && mv folder was && ln -s was folder")
+	if got := ask("window", id, wire.PrivateOut{Do: wire.OutFile, File: files["thread/folder/same.txt"]}); got.Look != "" || got.Problem == "" {
+		t.Errorf("by way of a link: %+v", got)
+	}
+
+	project := filepath.Join(t.TempDir(), "project")
+	r.git("init", "-q", "-b", "main", project)
+	r.git("-C", project, "-c", "user.name=me", "-c", "user.email=me@example.com", "commit", "-q", "--allow-empty", "-m", "mine")
+	if err := r.core.LinkFolder(project); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("phone", id, wire.PrivateOut{Do: wire.OutFiles}); len(got.Files) > 0 || got.Problem == "" {
+		t.Errorf("a phone gets the files: %+v", got)
+	}
+	if code, _ := r.peer(r.pc, "POST", "/api/privates", `{"do":"take","thread":"`+id+`","out":{"do":"commits"}}`); code != http.StatusForbidden {
+		t.Errorf("a computer with agents gets %d", code)
+	}
+	x = ask("phone", id, wire.PrivateOut{Do: wire.OutCommits})
+	if x.Commits != 2 || len(x.Held) != 1 || x.Held[0].In != wire.HeldFile || x.Held[0].Name != "old.txt" || len(x.Held[0].Found) != 1 || !slices.Contains(x.Folders, project) {
+		t.Fatalf("the check of the commits says %+v", x)
+	}
+	take := wire.PrivateOut{Do: wire.OutTake, Look: x.Look, Folder: project}
+	if got := ask("phone", id, take); got.Took {
+		t.Error("the commits go out without a word about what was found")
+	}
+	take.Anyway = true
+	got := ask("phone", id, take)
+	if !got.Took {
+		t.Fatalf("the commits do not go out: %+v", got)
+	}
+	if out := r.git("-C", project, "log", "--format=%s", got.Branch); out != "second\nfirst" {
+		t.Errorf("the branch has %q", out)
+	}
+	if out := r.git("-C", project, "for-each-ref", "--format=%(refname)"); out != "refs/heads/main\nrefs/heads/"+got.Branch {
+		t.Errorf("the project has %q", out)
+	}
+	objects := func(args ...string) int {
+		return len(strings.Split(r.git(append([]string{"-C", project}, args...)...), "\n"))
+	}
+	if all, reached := objects("cat-file", "--batch-all-objects", "--batch-check"), objects("rev-list", "--objects", "--all"); all != reached {
+		t.Errorf("%d objects came, and the branches have %d", all, reached)
+	}
+	if out := r.git("-C", project, "status", "--porcelain"); out != "" {
+		t.Errorf("the folder changed: %s", out)
+	}
+	if _, err := os.Stat("/tmp/ran-out"); err == nil {
+		t.Error("something of the repository in the sandbox ran on this computer")
+	}
+
+	// The other one, which has no commits and a file of the person.
+	list = ask("window", other, wire.PrivateOut{Do: wire.OutFiles})
+	i := slices.IndexFunc(list.Files, func(x wire.PrivateOutFile) bool { return x.Given })
+	if i < 0 {
+		t.Fatalf("the file that it got is not there: %+v", list)
+	}
+	x = ask("window", other, wire.PrivateOut{Do: wire.OutFile, File: list.Files[i].ID})
+	at = place(x.Look)
+	if got := ask("window", other, wire.PrivateOut{Do: wire.OutTake, Look: x.Look}); !got.Took {
+		t.Errorf("%+v %+v", x, got)
+	}
+	if b, _ := os.ReadFile(at); string(b) != inFile+"\n" {
+		t.Errorf("the copy has %q", b)
+	}
 }

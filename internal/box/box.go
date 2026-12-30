@@ -151,19 +151,33 @@ func run(c *exec.Cmd, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out, problem bytes.Buffer
+	var out bytes.Buffer
+	var problem ending
 	if c.Stdout == nil {
 		c.Stdout = &out
 	}
 	c.Stderr = &problem
 	if err := c.Run(); err != nil {
-		text := strings.TrimSpace(problem.String())
-		if len(text) > 1500 {
-			text = "… " + strings.ToValidUTF8(text[len(text)-1500:], "")
+		text := strings.TrimSpace(string(problem))
+		if len(text) > mostSaid {
+			text = "… " + strings.ToValidUTF8(text[len(text)-mostSaid:], "")
 		}
 		return nil, fmt.Errorf("%s (%w)", text, err)
 	}
 	return out.Bytes(), nil
+}
+
+// mostSaid is how much of an error shows.
+const mostSaid = 1500
+
+// ending keeps the end of what is written to it, with room for the white space around it.
+type ending []byte
+
+func (e *ending) Write(b []byte) (int, error) {
+	const most = 2 * mostSaid
+	*e = append(*e, b[max(0, len(b)-most):]...)
+	*e = append((*e)[:0], (*e)[max(0, len(*e)-most):]...)
+	return len(b), nil
 }
 
 // Docker carries out one command of the Docker that is found for the sandbox. It gives how
@@ -401,7 +415,7 @@ var privateWords = func() map[string]bool {
 		--rm --interactive --name --pull --log-driver --network --cap-drop --cap-add --security-opt --pids-limit --memory --memory-swap --read-only --tmpfs --volume --env
 		--user --workdir --all --force --filter --format {{.Name}} {{.Names}} /tmp:exec,mode=1777,size=2g
 		/opt/box/enter mkdir -p /bin/bash -c /usr/bin/touch /usr/bin/test -f /usr/bin/python3 -I hand`),
-		processes, memory, Work+"/"+PrivateFolder, begun, takeFiles, realPath, handIn, handOut), noProxies...) {
+		processes, memory, Work+"/"+PrivateFolder, begun, takeFiles, realPath, handIn, handOut, listOut, fileOut, commitsOut), noProxies...) {
 		all[w] = true
 	}
 	return all

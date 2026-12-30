@@ -592,7 +592,7 @@ func (s *Server) tellAsker(x privateAsk, text string) bool {
 // privateSays is one word of a person. A place for another model, for an account of a service or for
 // giving it to others is not there.
 type privateSays struct {
-	Do     string `json:"do"`             // start, refuse, say, stop, keep or delete
+	Do     string `json:"do"`             // start, refuse, say, stop, keep, delete or take
 	Once   string `json:"once,omitempty"` // of its own for each start and message, so that one that is sent again counts once
 	Ask    string `json:"ask,omitempty"`
 	Thread string `json:"thread,omitempty"`
@@ -608,6 +608,8 @@ type privateSays struct {
 	Word     string               `json:"word,omitempty"`  // Private or Shielded, as the person saw it
 
 	Keep bool `json:"keep,omitempty"` // for keep: whether it stays
+
+	Out *wire.PrivateOut `json:"out,omitempty"` // for take
 }
 
 // privateLooks asks for the list, or with a Thread for that one and its steps.
@@ -652,7 +654,7 @@ func (s *Server) seePrivates(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) sayPrivates(w http.ResponseWriter, r *http.Request, c caller) {
 	var q privateSays
 	if s.mayPrivates(w, c) && strictly(w, r, 1<<20, &q) {
-		s.doPrivates(w, q, c.name, "")
+		s.doesPrivates(w, r, q, c, "")
 	}
 }
 
@@ -668,7 +670,16 @@ func (s *Server) seePrivatesHere(w http.ResponseWriter, r *http.Request, c calle
 func (s *Server) sayPrivatesHere(w http.ResponseWriter, r *http.Request, c caller) {
 	var q privateSays
 	if !privatesShut(w) && s.unwatched(w, c) && readPrivate(w, r, c, 1<<20, &q) {
-		s.doPrivates(w, q, c.name, c.id)
+		s.doesPrivates(w, r, q, c, c.id)
+	}
+}
+
+// doesPrivates keeps apart what an app has to look up first: nothing else waits for that.
+func (s *Server) doesPrivates(w http.ResponseWriter, r *http.Request, q privateSays, c caller, only string) {
+	if q.Do == "take" {
+		s.takeOut(w, r, q, c, only)
+	} else {
+		s.doPrivates(w, q, c.name, only)
 	}
 }
 
@@ -773,8 +784,9 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 		Words   map[string]string `json:"words"`   // Private or Shielded, by computer
 		Closed  []string          `json:"closed"`  // the computers on which no agent may work directly, to say why it is Shielded
 		On      []string          `json:"on"`      // those where one can start now
+		Out     []string          `json:"out"`     // those where a person can take something out of one
 		Ends    []privateEnd      `json:"ends"`
-	}{[]shownAsk{}, []json.RawMessage{}, []string{}, map[string]string{}, []string{}, []string{}, []privateEnd{}}
+	}{[]shownAsk{}, []json.RawMessage{}, []string{}, map[string]string{}, []string{}, []string{}, []string{}, []privateEnd{}}
 	st, err := s.privates.open(false)
 	p := &s.asks
 	p.mu.Lock()
@@ -807,7 +819,9 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 		if d.Computer && (only == "" || d.ID == only) {
 			out.Words[d.ID] = s.privateWord(d.ID)
 			if l := s.linkOf(d.ID); l != nil && l.hello.Orders {
-				out.On = append(out.On, d.ID)
+				if out.On = append(out.On, d.ID); l.hello.Takes {
+					out.Out = append(out.Out, d.ID)
+				}
 				if l.hello.Closed {
 					out.Closed = append(out.Closed, d.ID)
 				}
@@ -862,20 +876,15 @@ func (s *Server) doPrivates(w http.ResponseWriter, q privateSays, by, only strin
 			err = errPrivateWord
 		}
 	}
-	switch {
-	case err == nil:
-		if q.Once != "" {
-			p.does(q.Once, threads)
-		}
-		s.notices.said() // who does something here saw what there is
-		reply(w, map[string][]string{"threads": threads})
-	case errors.Is(err, errPrivateWord):
-		http.Error(w, err.Error(), http.StatusBadRequest)
-	case slices.ContainsFunc([]error{errPrivateOther, errPrivateFiles, errPrivateWindow, errPrivateSoon, errPrivateApp, errPrivateNo, errPrivateOpen, errPrivateClosed}, func(x error) bool { return errors.Is(err, x) }):
-		http.Error(w, err.Error(), http.StatusConflict)
-	default:
-		refusePrivate(w, err)
+	if err != nil {
+		refuseWord(w, err)
+		return
 	}
+	if q.Once != "" {
+		p.does(q.Once, threads)
+	}
+	s.notices.said() // who does something here saw what there is
+	reply(w, map[string][]string{"threads": threads})
 }
 
 // twice gives what came of the same press before. Of a start each thread knows that by itself, so that
