@@ -1611,6 +1611,7 @@ func TestMoveSaysWhetherASessionBegins(t *testing.T) {
 		{"a folder in the clone is open", true, true, rules{repos: one, closed: map[string]string{"one/secret": wire.Yes}}, rules{repos: one}, "", nil, nil},
 		{"the files of the repository are gone", true, false, rules{repos: one, away: true, change: func(f *wire.Folder) { set(f, "a", wire.Push, wire.No) }}, rules{repos: one, change: func(f *wire.Folder) { set(f, "a", wire.Push, wire.No) }}, "",
 			[]string{"repo me/one yes yes more"}, []string{"If the files of this repository are gone here, a session gets them from GitHub again now."}},
+		{"commits, and the folder never lets files change", true, false, rules{repos: one, change: func(f *wire.Folder) { set(f, "a", wire.Write, wire.No) }}, rules{repos: one}, wire.Write, nil, nil},
 	} {
 		s := setting(wire.ModeAsk, true)
 		look := func(now rules) (Table, []Row) {
@@ -2321,7 +2322,7 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 			p.copies[r] = is[wire.Push+" "+r]
 			from := ReposFor(list, path, id, model)
 			p.away = p.away || Local(list, from.Path) || Local(list, path2(from.Path, r))
-			p.whole, p.commits[r] = true, Least(Of(from, id).Write, wire.Yes) != wire.No
+			p.whole, p.commits[r] = true, Least(Of(from, id).Write, wire.Yes) != wire.No && Least(Of(f, id).Write, wire.Yes) != wire.No
 			clone := path2(from.Path, r)
 			p.open[r], p.near[r] = all(clone), !Local(list, from.Path) && !Local(list, clone)
 		}

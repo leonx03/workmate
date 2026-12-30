@@ -402,7 +402,7 @@ const (
 	asRepo   = "itself"    // for a session in a folder that is a repository, so without copies of others
 	ofOwn    = "own model" // for an account that comes later, if that is one
 	fetched  = "fetched"   // for a repository of which the files are gone here: it comes from GitHub again
-	byKind   = "by kind"   // an approved command that goes by its kind alone: auto mode looks at what it does too
+	byKind   = "by kind"   // a command that goes by its kind alone: auto mode looks at what it does too
 )
 
 // thing gives the words of a row under which able has what it says. In the name of a
@@ -482,7 +482,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		c.put(wire.Repo+" "+r, "", yesNo(got))
 		c.put(wire.Push+" "+r, "", to)
 		c.put(wire.Push+" "+r, commands, yesNo(all && to != no || hub(to)))
-		c.put(wire.Repo+" "+r, commits, yesNo(got && (f.Direct || Least(Of(from, account).Write, yes) != no)))
+		c.put(wire.Repo+" "+r, commits, yesNo(got && (f.Direct || write != no && Least(Of(from, account).Write, yes) != no)))
 		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
 		if c.put(wire.Push+" "+r, sending, to); goes && to != no {
 			c.put(wire.Push+" "+r, sending, yes)
@@ -560,7 +560,6 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 			does(allOfIt, elsewhere)
 			does(some, elsewhere || box)
 			if !there {
-				does(byKind, itself && !free || box && !looks)
 				does(directly+", "+byKind, itself && !free)
 				does(allOfIt+", "+byKind, elsewhere && !free)
 				does(some+", "+byKind, elsewhere && !free || box && !looks)
