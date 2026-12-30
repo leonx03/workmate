@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1815,7 +1816,7 @@ func sameRules(list []wire.Folder, from, to string) bool {
 	for i := range want {
 		want[i].Path = rights.Rebase(from, to, want[i].Path)
 	}
-	if !rights.Same(want, now) || slices.ContainsFunc(list, func(f wire.Folder) bool { return !rights.Within(from, f.Path) && under(to, f.Path) }) {
+	if !rights.Same(want, now) || !slices.EqualFunc(want, now, sameOff) || slices.ContainsFunc(list, func(f wire.Folder) bool { return !rights.Within(from, f.Path) && under(to, f.Path) }) {
 		return false
 	}
 	// If it has none of its own, those of the folder around it count, and that has to be the same one.
@@ -1823,6 +1824,10 @@ func sameRules(list []wire.Folder, from, to string) bool {
 	old := rights.Around(list, from)
 	return was != nil && is != nil && old != nil && is.Path == was.Path && was.Path == rights.Rebase(from, to, old.Path)
 }
+
+// sameOff compares what rights.Same leaves out, because it gives no right by itself: where auto
+// mode is off. If that got lost, agents would go on by themselves again.
+func sameOff(f, g wire.Folder) bool { return maps.Equal(f.Off, g.Off) }
 
 // onlyHere says why a person cannot give this name on a phone: it would change a rule, or
 // something would count here that did not. back is the ID of the one that is put back.

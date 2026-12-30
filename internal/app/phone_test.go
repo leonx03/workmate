@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -248,6 +249,7 @@ func TestAPhoneChangesNoRule(t *testing.T) {
 		"a repository":      func(f *wire.Folder) { f.Repos = append(f.Repos, "me/other") },
 		"who unlinked it":   func(f *wire.Folder) { f.LocalAround = !f.LocalAround },
 		"a yes for good":    func(f *wire.Folder) { f.Always = map[string][]string{"c": {"git push"}} },
+		"auto mode":         func(f *wire.Folder) { f.Off = map[string]wire.Off{"c": {By: "phone", At: 1}} },
 		"the folder itself": func(f *wire.Folder) { f.Path += "2" },
 	} {
 		renameRules = func(list []wire.Folder, from, to string) []wire.Folder {
@@ -277,6 +279,47 @@ func TestAPhoneChangesNoRule(t *testing.T) {
 	renameRules = rights.Rename
 	if w := p.renames(shop, wire.Renaming{Name: "store"}); w.Phase != wire.WishDone {
 		t.Errorf("without a change: %+v", w)
+	}
+}
+
+// A field that comes later has to be in the comparison too, or a new name could change it unseen.
+func TestTheRulesAreComparedWhole(t *testing.T) {
+	top := t.TempDir()
+	list := []wire.Folder{{Path: top}, {Path: filepath.Join(top, "shop")}}
+	t.Cleanup(func() { renameRules = rights.Rename })
+	from, to := list[1].Path, filepath.Join(top, "store")
+	if !sameRules(list, from, to) {
+		t.Fatal("it is not the same without a change")
+	}
+	for f := range reflect.TypeFor[wire.Folder]().Fields() {
+		renameRules = func(list []wire.Folder, from, to string) []wire.Folder {
+			out := rights.Rename(list, from, to)
+			x := reflect.ValueOf(&out[1]).Elem().FieldByIndex(f.Index)
+			switch x.Kind() {
+			case reflect.Bool:
+				x.SetBool(!x.Bool())
+			case reflect.String:
+				x.SetString(x.String() + "2")
+			case reflect.Slice:
+				x.Set(reflect.MakeSlice(x.Type(), 1, 1))
+			case reflect.Map:
+				x.Set(reflect.MakeMap(x.Type()))
+				v := reflect.New(x.Type().Elem()).Elem()
+				if v.Kind() == reflect.Map { // of an account, one thing in it
+					v.Set(reflect.MakeMap(v.Type()))
+					v.SetMapIndex(reflect.ValueOf("x"), reflect.Zero(v.Type().Elem()))
+				} else if v.Kind() == reflect.Slice {
+					v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+				}
+				x.SetMapIndex(reflect.ValueOf("c"), v)
+			default:
+				t.Fatalf("%s is a %s, which this test does not know", f.Name, x.Kind())
+			}
+			return out
+		}
+		if sameRules(list, from, to) {
+			t.Errorf("%s can change unseen", f.Name)
+		}
 	}
 }
 
