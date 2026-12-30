@@ -2203,6 +2203,8 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 
 Agents come on top, see [Memory](#memory). The server gets at most 256 MB from Docker, whatever goes wrong in it. With 1,000 sessions of 1,000 steps it takes 60 MB, just after starting.
 
+Lists of large values, such as sessions and events, are sorted with `internal/inorder` and not with `slices.SortFunc` or `slices.SortStableFunc`. Those put a copy of all their sorting code in the program for each type, of 4 to 30 kB. The order is the same. It saved 0.3 MB on Windows.
+
 The app is built without the parts of Tailscale's library that it cannot reach. The list is `cmd/workmate/tags`, the only one: `check/build.sh`, with which the checks and the releases are built, the README and the tests at GitHub use it, and a test fails if one of them does not, or if a name in the list does not exist. Without tags the app works the same and is larger. The server has all parts, because it fits its own limit with them, so its connection is also tested without the list.
 
 `check/build.sh` also packs the page in the app, which saves 0.4 MB. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.

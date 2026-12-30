@@ -19,6 +19,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -1219,7 +1220,7 @@ func merge(found, was []wire.PR, unsure bool) []wire.PR {
 			out = append(out, p)
 		}
 	}
-	slices.SortFunc(out, func(p, q wire.PR) int {
+	inorder.Sort(out, func(p, q wire.PR) int {
 		if c := strings.Compare(p.Repo, q.Repo); c != 0 {
 			return c
 		}

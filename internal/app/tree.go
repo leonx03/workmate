@@ -14,6 +14,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -261,7 +262,7 @@ func foldersIn(path string) ([]wire.Entry, error) {
 		}
 		out = append(out, wire.Entry{Name: name})
 	}
-	slices.SortFunc(out, func(a, b wire.Entry) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	inorder.Sort(out, func(a, b wire.Entry) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
 	return out, nil
 }
 
