@@ -84,7 +84,7 @@ func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 			k.work = filepath.Join(k.dir, "one", "work")
 		}
 	})...)
-	x := &renaming{keeper: k, from: k.work, to: filepath.Join(k.dir, "job"), apart: filepath.Join(k.dir, "by-hand"), place: place, outer: outer}
+	x := &renaming{keeper: k, from: k.work, to: filepath.Join(k.dir, "job"), apart: filepath.Join(k.dir, "by-hand"), place: place, outer: outer, keep: outer}
 	if place {
 		x.to = filepath.Join(k.dir, "two", "work")
 		if !outer {

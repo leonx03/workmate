@@ -66,7 +66,13 @@ func TestAFolderGetsItsOldNameBack(t *testing.T) {
 			t.Fatalf("back: %d %+v", code, out)
 		}
 		x.is(x.from, x.to)
-		if now := x.app.Config().Folders; !rights.Same(was, now) || rights.Find(now, x.from).Who["c"].Net != wire.No {
+		now := x.app.Config().Folders
+		for i := range now { // what it kept there was written in it, and that goes away again
+			if x.keep {
+				was[i].Set, now[i].Set = nil, nil
+			}
+		}
+		if !rights.Same(was, now) || rights.Find(now, x.from).Who["c"].Net != wire.No {
 			t.Errorf("the rules are %s\nand were %s", asText(now, ""), asText(was, ""))
 		}
 		x.goesOnIn(x.from, 2*i+2)
