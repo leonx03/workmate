@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,21 +199,9 @@ func TestAloneATaskEndsForAPerson(t *testing.T) {
 	// A desktop that waits again in the same call is news for a page, also when no step
 	// of the session came in between.
 	needs := func(state string) *wire.Need {
-		var got struct {
-			Sessions []wire.Session
-			Desktops map[string]wire.Desktop
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // it goes on without an end
-		defer cancel()
-		r := httptest.NewRequestWithContext(ctx, "GET", "/api/live", nil)
-		r.Header.Set("X-Workmate", "1")
-		page := httptest.NewRecorder()
-		a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(page, r)
-		_, list, _ := strings.Cut(page.Body.String(), "event: state\ndata: ")
-		list, _, _ = strings.Cut(list, "\n")
-		json.Unmarshal([]byte(list), &got)
-		for _, s := range got.Sessions {
-			if s.ID == id && got.Desktops[id].State == state {
+		list, desktops := live(t, a)
+		for _, s := range list {
+			if s.ID == id && desktops[id].State == state {
 				return s.Need
 			}
 		}

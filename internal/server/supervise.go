@@ -264,12 +264,16 @@ func (s *Server) away(computer string) bool {
 func (s *Server) onlyWaits(id string, q wire.SupervisorAsk) bool {
 	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
 	open, behind := false, false    // a turn goes on; something may run in the background
+	opener := ""                    // the message that opened it, until the agent does something
 	steps, asks := map[string]wire.Event{}, map[string]wire.Event{}
 	err := s.store.Walk(id, func(ev wire.Event) {
 		if !open && (ev.Kind == wire.Ask || (ev.Kind == wire.Text || ev.Kind == wire.Tool) && ev.Tool != wire.Self) {
 			// A turn without a new message: that one waited already, or the agent
 			// began by itself.
 			open, began = true, known
+		}
+		if ev.Kind == wire.Text || ev.Kind == wire.Tool {
+			opener = ""
 		}
 		behind = behind || ev.Behind
 		switch ev.Kind {
@@ -284,8 +288,12 @@ func (s *Server) onlyWaits(id string, q wire.SupervisorAsk) bool {
 			if open {
 				break
 			}
-			if open, began = true, known; ev.Cut != "" { // the turn before goes on
+			if open, began, opener = true, known, store.CommandID(ev); ev.Cut != "" { // the turn before goes on
 				began = before
+			}
+		case wire.TakeBack:
+			if ev.OK && ev.ID == opener { // no turn began with it, so none ends
+				open, opener = false, ""
 			}
 		case wire.Tool:
 			steps[ev.ID] = ev

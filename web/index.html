@@ -2373,10 +2373,12 @@ function goWith(s) {
 const endOf = (of, w) => { const e = of.next.filter(e => e.seq > w.seq).sort((a, b) => a.seq - b.seq)[0]; return e && ![...of.waits.values()].some(x => x.seq > w.seq && x.seq < e.seq) ? e : null };
 // wasStopped says whether a person, or the supervisor, stopped the turn that ends with
 // this step. A stop can also be about a pull request that waits, with no turn at work. Then
-// the next end is of a message that came after it.
+// the next end is of a message that came after it. The same goes for a stop of a message before its
+// turn began: that comes back, and has no end of its own.
 function wasStopped(e) {
   const from = Math.max(0, ...ses.over.filter(n => n < e.seq)), all = ses.next.filter(x => x.seq > from && x.seq < e.seq).sort((a, b) => a.seq - b.seq), sent = x => x.kind === 'user';
-  return all.some((h, i) => h.kind === 'halt' && (all.slice(0, i).some(sent) || !all.slice(i).some(sent)));
+  const later = h => ses.flow.some(g => g.got && g.seq > h.seq && g.seq < e.seq && ses.said.get(g.got)?.seq > h.seq); // the turn of a message from after it
+  return all.some((h, i) => h.kind === 'halt' && !later(h) && (all.slice(0, i).some(sent) || !all.slice(i).some(sent)));
 }
 // endLine is the line at the end of a turn. Its stop can come in later, with older steps.
 // how says how it ended if nobody stopped it.

@@ -185,4 +185,5 @@ func (s *Server) rested(id string) {
 		}
 	}
 	s.report(id)
+	s.newFaults(x.Computer) // after the report, which can say the same
 }

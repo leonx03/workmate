@@ -2607,6 +2607,11 @@ const states = {
   }},
   // A message that no agent carried out says so under it, in quiet words, and never in those of the agent.
   'undone-not-sent': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => { await undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit'); await bar(p, 'Not sent | Send it again, or change it first |  | 12m ago') }},
+  // Stopped before a turn began with it: it comes back, and no turn ends. The turn after that is a good one.
+  'undone-came-back': {...undone([...talk, WISH, byPhone, ['back', {id: 'm1', ok: true, why: 'stopped'}]], {by: 'phone', end: talk.length + 3}), act: p => undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit')},
+  'undone-came-back-then-done': {at: 's/s3', talk: [...talk, WISH, byPhone, ['back', {id: 'm1', ok: true, why: 'stopped'}], ['user', {id: 'm2', text: 'Only make it larger.'}], ['got', {id: 'm2', ok: true}], ['text', {text: 'It is larger now.'}], ['done', {ms: 9000}]], data: d => { Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended('')}) }, act: async p => {
+    await p.locator('#log .end').last().waitFor({state: 'attached'}); const is = await p.locator('#log .end').last().textContent(); if (is !== 'Done in 9s') throw new Error('the turn after it ends with ' + is);
+  }},
   'undone-refused': {...undone([...talk, WISH, ['stopped', {text: 'this account is not on this computer any more'}]], {}, d => { d.state.sessions[2].state = 'failed' }), act: p => undoneSaid(p, 'Not sent. This account is not on this computer any more.', 'Send again', 'Edit')},
   'undone-no-answer': {...undone([...talk, WISH, byPhone, ['done', {ms: 3000}]], {sent: true, by: 'phone'}), act: p => undoneSaid(p, 'Stopped by you before there was an answer.', 'Send again', 'Edit')},
   'undone-halfway': {...undone([...talk, WISH, ['text', {text: 'I look at the button first.'}], ...tool('h1', 'Read', 'button.css', true), byPhone, ['done', {ms: 12000}]], {sent: true, did: true, by: 'phone'}), act: p => undoneSaid(p, 'Stopped by you after 12s. Part of the work can be done.', 'Send again', 'Edit')},

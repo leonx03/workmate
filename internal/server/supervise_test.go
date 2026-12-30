@@ -2349,6 +2349,25 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 		}, func(m withLead, one string) {
 			m.finish(m.session(one).Work.With[0].ID, "looks good")
 		}},
+		"a helper has a message that comes back after its turn": {func(m withLead, one string) {
+			id := helper(m, one)
+			begins(m, id)
+			m.srv.devices.joins(m.pc, true)
+			m.write(id, "and me?")
+			if got := m.do("phone", "", "POST", "/api/sessions/"+id+"/back", map[string]any{"ids": []string{m.srv.store.Pending(id)[0].ID}}); got != 202 {
+				m.t.Fatal(got)
+			}
+			m.happen(id, wire.Event{Kind: wire.Done})
+			fail(m, one)
+		}, func(m withLead, one string) { // no turn ends with this
+			id := m.session(one).Work.With[0].ID
+			for _, x := range m.srv.store.Orders(id) {
+				m.happen(id, wire.Event{Kind: wire.Got, ID: x.Type + ":" + x.ID, OK: true})
+			}
+			if x := m.session(id); x.State != wire.Idle {
+				m.t.Errorf("it is %s", x.State)
+			}
+		}},
 		"a helper stopped": {func(m withLead, one string) {
 			id := helper(m, one)
 			begins(m, id)

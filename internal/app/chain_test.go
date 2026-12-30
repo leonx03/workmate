@@ -35,6 +35,7 @@ type chain struct {
 	conns []net.Conn // of the app
 	down  bool       // the line
 	apps  int        // how many there were
+	died  bool       // an agent was made to end
 
 	ln   *memnet.Listener
 	ends *http.Transport // of the phone and the tablet
@@ -318,8 +319,8 @@ func (c *chain) delivered(when, id, text string) {
 	}
 	for _, x := range c.lines(".all") {
 		if strings.Contains(x, text) {
-			// An app that ends notes that an agent has it just before that is so, so the line can be there too early.
-			if got++; strings.Contains(x, "This comes from Workmate, not from the user.") != (got > 1) && (got > 1 || c.apps == 1) {
+			// An app notes that an agent has it just before that is so. If one of the two ends in between, the line is there too early.
+			if got++; strings.Contains(x, "This comes from Workmate, not from the user.") != (got > 1) && (got > 1 || c.apps == 1 && !c.died) {
 				c.t.Errorf("%s: the %d. time an agent got %q", when, got, x)
 			}
 		}
@@ -355,7 +356,7 @@ func (c *chain) never(when, text string) {
 func TestAMessageWhateverStops(t *testing.T) {
 	for what, stops := range map[string]func(c *chain){
 		"the app":    func(c *chain) { c.stop(); c.starts() },
-		"the agent":  func(c *chain) { c.does(".dies") },
+		"the agent":  func(c *chain) { c.died = true; c.does(".dies") },
 		"the line":   func(c *chain) { c.breaks(); c.heals() },
 		"the server": func(c *chain) { c.srv.Close(); c.opens() },
 	} {
