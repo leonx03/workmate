@@ -2478,7 +2478,7 @@ function deskCard() {
       said = now;
       const [text, ...keys] = {
         live: [here ? 'You see it happen on this screen. Escape, pressed twice, stops it too.' : may ? '' : 'The live picture only shows on a device that may approve, such as your phone.'],
-        paused: [only ? 'It does nothing more here. Stop it, and say in a message that it may ask again.' : `It does nothing until ${may ? 'you let it go on' : 'you press Go on at your phone'}. Then it looks again first.`, may && button('resume', 'Go on', true)],
+        paused: [only ? 'It does nothing until you press Resume in the panel of DeskDive on this screen. Then it looks again first. You can also stop it.' : `It does nothing until ${may ? 'you let it go on' : 'you press Go on at your phone'}. Then it looks again first.`, may && button('resume', 'Go on', true)],
         card: [only ? 'Press Resume in the panel of DeskDive on this screen, or stop it. If the card comes again, click it there within 10 seconds.' : `Go to ${deskAt(id)} first, and then ${may ? 'press Go on' : 'press Go on at your phone'}. If the card comes again, click it there within 10 seconds.`, may && button('resume', 'Go on', true), may && button('skip', 'Skip this step')],
         stuck: ['The last steps changed nothing on the screen.' + (may ? '' : only ? ' Stop it, and say in a message what it can do instead.' : ' You can let it try again on your phone.'), may && button('resume', 'Let it try again', true)],
         review: ['It asks that for keys such as Enter and Delete, and for text that looks like a command. ' + (only ? 'Give it that click on this screen, or stop it.' : 'This cannot be done from a phone, but you can skip the step' + from + '.'), may && button('skip', 'Skip this step')],

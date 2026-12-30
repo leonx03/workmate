@@ -159,6 +159,36 @@ func TestATextThatMayBeComplete(t *testing.T) {
 	}
 }
 
+// TestATextThatBreaksOffMayBeComplete: after the click the model hears that when the
+// connection breaks too, and before the click it does not.
+func TestATextThatBreaksOffMayBeComplete(t *testing.T) {
+	const half = 100
+	for _, home := range []string{"", HomeHere} {
+		for _, click := range []bool{true, false} {
+			c, out, _ := waits(t, command)
+			c.app.mu.Lock()
+			c.app.cfg.Home = home
+			c.app.mu.Unlock()
+			letters := 0
+			if c.set(func() { c.upto = half }); click {
+				letters = half
+				c.yes <- true
+				soon(t, "it is typing", func() bool { return c.shows() == wire.DeskLive && c.typed() == half })
+			}
+			c.links("")
+			soon(t, "it ends", func() (yes bool) { c.set(func() { yes = c.ends == 1 }); return })
+			if home == "" {
+				c.app.desks.of("s").poke <- wire.DeskResume
+			}
+			c.links(Linked)
+			text := modelHears(t, out)
+			if strings.Contains(text, "The text may be complete.") != click || !strings.Contains(text, "so the last step was called off") || !strings.Contains(text, partThere) || c.typed() != letters {
+				t.Errorf("%q, a click: %v, %d letters: %s", home, click, c.typed(), text)
+			}
+		}
+	}
+}
+
 // TestWhyATaskEnded goes through the ends that are kept, and looks for what may not be in
 // the file.
 func TestWhyATaskEnded(t *testing.T) {

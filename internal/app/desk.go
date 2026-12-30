@@ -2027,6 +2027,9 @@ func (a *App) halted(ctx context.Context, t *task, x DeskDriver, err error, befo
 		if !part {
 			text += a.says(" Somebody can have approved it just before, so it is not known whether it was done.", "")
 		}
+		if e != nil && e.text && e.all {
+			text += " The text may be complete."
+		}
 		return text
 	}
 	clicked := false // a person did, so the step does not wait any more
