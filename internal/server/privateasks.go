@@ -202,11 +202,15 @@ func (p *privateAsks) does(once string, threads []string) {
 // kept nowhere. It is only Private if no agent can work directly on that computer, and also not where
 // the server is. A server knows that second one only if it is in the app of that same computer.
 func (s *Server) privateWord(computer string) string {
-	l := s.linkOf(computer)
-	if l == nil || !l.hello.Closed || s.opt.Own == "" || !s.devices.is(computer, s.opt.Own) {
+	if l := s.linkOf(computer); l == nil || !l.hello.Closed || !s.isHere(computer) {
 		return wire.WordShielded
 	}
 	return wire.WordPrivate
+}
+
+// isHere says whether this server is in the app of that computer.
+func (s *Server) isHere(computer string) bool {
+	return s.opt.Own != "" && s.devices.is(computer, s.opt.Own)
 }
 
 // ---- What a thread asks ----
@@ -392,7 +396,7 @@ func (s *Server) askNews(x privateAsk) (text string, over, sure bool) {
 // privateNews is after each change: the threads that asked hear what is for them, and the pages that
 // may see it look again. Those get no word of what it is.
 func (s *Server) privateNews(computer string) {
-	if !wire.PrivatesOpen(wire.PrivateAny) {
+	if !wire.PrivatesOpen(wire.PrivateReading) {
 		return
 	}
 	s.mu.Lock()
@@ -583,7 +587,7 @@ func (s *Server) privateFor(raw, only string) (*store.Private, store.PrivateThre
 		return nil, store.PrivateThread{}, errPrivateGone
 	}
 	x, err := st.Thread(id)
-	if errors.Is(err, store.ErrUnknown) || err == nil && only != "" && x.Computer != only {
+	if errors.Is(err, store.ErrUnknown) || err == nil && (only != "" && x.Computer != only || x.Key != "") { // that of a key change is not for reading
 		return nil, store.PrivateThread{}, errNoPrivate
 	} else if err != nil {
 		return nil, store.PrivateThread{ID: id}, errPrivateHeld
@@ -661,7 +665,7 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 	if st != nil {
 		list, refused := st.List()
 		for _, x := range list {
-			if word, _ := s.privates.ended(x.ID); word != "" || only != "" && x.Computer != only {
+			if word, _ := s.privates.ended(x.ID); word != "" || only != "" && x.Computer != only || x.Key != "" {
 				continue
 			}
 			b, err := store.PrivateJSON(x, nil)
@@ -942,7 +946,7 @@ func (s *Server) privateAnswer(w http.ResponseWriter, r *http.Request, c caller)
 // nothing of a turn: the server heard of those before, but the last order can be lost.
 func (s *Server) privateTurn(id store.PrivateID, how string) {
 	st, err := s.privates.open(false)
-	if err != nil || st == nil || !wire.PrivatesOpen(wire.PrivateAny) {
+	if err != nil || st == nil || !wire.PrivatesOpen(wire.PrivateReading) {
 		return
 	}
 	s.asks.mu.Lock()
@@ -1154,7 +1158,7 @@ func (s *Server) partGoes(x store.PrivateThread) {
 
 // privateLeaves is before the app of a thread ends it.
 func (s *Server) privateLeaves(id store.PrivateID, st *store.Private) {
-	if st == nil || !wire.PrivatesOpen(wire.PrivateAny) {
+	if st == nil || !wire.PrivatesOpen(wire.PrivateReading) {
 		return
 	}
 	if x, err := st.Thread(id); err == nil {
@@ -1169,7 +1173,7 @@ func (s *Server) privateLeaves(id store.PrivateID, st *store.Private) {
 // askAfterPrivates asks an app that linked how its threads are that did not begin yet or owe an
 // answer. A word about those can have been lost with the connection before.
 func (s *Server) askAfterPrivates(l *link) {
-	if !wire.PrivatesOpen(wire.PrivateAny) || !l.hello.Orders {
+	if !wire.PrivatesOpen(wire.PrivateReading) || !l.hello.Orders {
 		return
 	}
 	if st, err := s.privates.open(false); err == nil && st != nil {

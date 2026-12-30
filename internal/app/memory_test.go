@@ -127,6 +127,12 @@ func answersAsAgent() {
 			fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", cmp.Or(os.Getenv(actsAsAgent+"_TALK"), "talk"))
 			hears(file, text)
 			if _, err := os.Stat(file + ".hangs"); err == nil {
+				go func() { // until a test lets it end its turn
+					for !gone(file + ".turn") {
+						time.Sleep(10 * time.Millisecond)
+					}
+					fmt.Println(`{"type":"result"}`)
+				}()
 				continue
 			}
 		}

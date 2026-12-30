@@ -381,7 +381,7 @@ func (a *App) keep(f func(*Config)) error {
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
 	a.yeses.only(a.cfg.Privates)
-	if wire.PrivatesOpen(wire.PrivateAny) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
+	if wire.PrivatesOpen(wire.PrivateReading) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
 		a.relink()
 	}
 	return nil
@@ -587,7 +587,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Private = true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
-	hello.Closed = wire.PrivatesOpen(wire.PrivateAny) && !cfg.worksHere()
+	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {

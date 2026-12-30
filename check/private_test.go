@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/store"
@@ -35,6 +36,7 @@ import (
 type asked struct {
 	mu   sync.Mutex
 	list []string
+	have [][]string    // the tools in each question
 	cut  chan struct{} // gets one when such an answer is cut off
 	hung chan struct{} // and one when it begins
 }
@@ -47,9 +49,18 @@ func (a *asked) before(t *testing.T) func(string) string {
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			if !strings.HasPrefix(r.UserAgent(), "Go-http-client") { // the app itself looks which models there are
-				var q struct{ Model string }
+				var q struct {
+					Model string
+					Tools []struct{ Name string }
+				}
 				json.Unmarshal(body, &q)
+				names := []string{}
+				for _, x := range q.Tools {
+					names = append(names, x.Name)
+				}
+				slices.Sort(names)
 				a.mu.Lock()
+				a.have = append(a.have, names)
 				a.list = append(a.list, r.Method+" "+r.URL.Path+" "+q.Model)
 				a.mu.Unlock()
 			}
@@ -574,4 +585,112 @@ func TestPrivateThread(t *testing.T) {
 		}
 	}
 	t.Log("✓ after deleting nothing of it is left, also not in what Docker noted")
+}
+
+// TestPrivateThreadForAKey runs a private thread that chooses a key in a real Docker with the
+// real agent, behind the door as a release has it: here nothing opens that. The tools have the
+// names of the real ones. What those do is tested in internal/app, with the change itself.
+func TestPrivateThreadForAKey(t *testing.T) {
+	model := &asked{cut: make(chan struct{}, 9), hung: make(chan struct{}, 9)}
+	r := newRoom(t, model.before(t))
+	r.set("own", wire.Net, wire.Yes) // for ordinary sessions, and so not for this one
+	r.until("the model is switched on", func() bool { return r.tick("own-model", true) })
+	about := store.PrivateAbout{Title: "Example", Computer: r.pc, Account: "own", Model: "own-model", Key: "example-change"}
+	var id store.PrivateID
+	r.until("the server knows that the model is on", func() bool {
+		x, err := r.srv.NewPrivate(about)
+		id = x.ID
+		return err == nil
+	})
+
+	reads := about
+	reads.Key = ""
+	if _, err := r.srv.NewPrivate(reads); err == nil {
+		t.Error("the server makes one that reads files")
+	}
+	if _, err := r.core.StartPrivate(t.Context(), app.PrivateStart{ID: id, Account: "own", Model: "own-model"}); err == nil {
+		t.Fatal("one that reads files begins")
+	}
+
+	none := map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}, "additionalProperties": false}
+	number := func(name string, more map[string]any) map[string]any {
+		more["type"], more["minimum"] = "integer", 1
+		return map[string]any{"type": "object", "properties": map[string]any{name: more}, "required": []string{name}, "additionalProperties": false}
+	}
+	var mu sync.Mutex
+	calls, over := []string{}, make(chan struct{})
+	a := &alone{t: t}
+	thread, err := r.core.StartPrivate(t.Context(), app.PrivateStart{ID: id, Account: "own", Model: "own-model", Key: true, Hear: a.hear,
+		Tools: []agent.Tool{
+			{Name: "list_keys", Always: true, Description: "Gives the keys.", Input: none},
+			{Name: "choose_key", Always: true, Description: "Chooses one.", Input: number("key", map[string]any{})},
+			{Name: "ask_question", Always: true, Description: "Asks a question.", Input: number("question", map[string]any{"maximum": 8})},
+		},
+		Call: func(tool string, in json.RawMessage) agent.Reply {
+			mu.Lock()
+			defer mu.Unlock()
+			calls = append(calls, tool+" "+string(in))
+			return agent.Reply{Text: "1. website-example", OK: true}
+		},
+		Over: func(error) { close(over) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.PrivateThread = thread
+	name, _ := r.core.PrivatePlaces(id)
+
+	if out := a.says("call: list_keys {}"); !strings.Contains(out, "website-example") {
+		t.Errorf("list_keys gives %q", out)
+	}
+	a.says(`call: choose_key {"key":1}`)
+	mu.Lock()
+	if want := []string{"list_keys {}", `choose_key {"key":1}`}; !slices.Equal(calls, want) {
+		t.Errorf("it called %q, want %q", calls, want)
+	}
+	calls = nil
+	mu.Unlock()
+	t.Log("✓ a private thread that chooses a key uses its tools")
+
+	for _, x := range []string{"run: echo ran-$((40+2))", "read: /etc/passwd", "write: /work/thread/made.txt", "search: /work", "find: *", "page: http://example.com/", "agent: general-purpose hello", "push",
+		`call: ask_private {}`, `call: share_file {"path":"/etc/passwd"}`, `call: start_session {}`} {
+		if out := a.says(x); strings.Contains(out, "The tool said") || strings.Contains(out, "ran-42") || strings.Contains(out, "root:") {
+			t.Errorf("%s: %s", x, out)
+		}
+	}
+	if out := r.docker("exec", name, "/bin/ls", "-A", "/work/thread"); strings.Contains(out, "made") {
+		t.Errorf("it wrote a file: %s", out)
+	}
+	mu.Lock()
+	if len(calls) > 0 {
+		t.Errorf("another tool came to the app: %q", calls)
+	}
+	mu.Unlock()
+	model.mu.Lock()
+	with, want := 0, []string{"mcp__workmate__ask_question", "mcp__workmate__choose_key", "mcp__workmate__list_keys"}
+	for _, x := range model.have {
+		if len(x) > 0 && !slices.Equal(x, want) {
+			t.Errorf("its model is offered %q", x)
+		} else if len(x) > 0 {
+			with++
+		}
+	}
+	model.mu.Unlock()
+	if with == 0 {
+		t.Error("its model is offered no tool, so this tests nothing")
+	}
+	t.Log("✓ it has those three tools, and none of the agent itself")
+
+	if !r.tick("own-model", false) {
+		t.Error("the model cannot be switched off")
+	}
+	select {
+	case <-over:
+	case <-time.After(time.Minute):
+		t.Error("it goes on without a yes for its model")
+	}
+	r.until("all is cleared up", func() bool {
+		n, err := r.core.PrivatesToClear()
+		return n == 0 && err == nil && !strings.Contains(r.docker("ps", "--all", "--format", "{{.Names}}")+r.docker("volume", "ls", "--format", "{{.Name}}"), id.String())
+	})
+	t.Log("✓ without a yes for its model it ends, and all of it is cleared up")
 }
