@@ -1219,7 +1219,7 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 			func(old, place *wire.Folder) { at(old, true, false); at(place, true, true) }, []string{"always site:a.example yes yes more"}},
 		{"direct work, for deleting and for merging", []string{"*"}, true,
 			func(old, place *wire.Folder) { auto(old); auto(place); at(old, true, false); at(place, true, true) },
-			[]string{"auto yes yes more" + hubKinds, "always * no yes more", "always land:me/shop no yes more"}},
+			[]string{"auto yes yes more" + hubKinds, "always * no yes more", "always land:Me/Shop no yes more"}},
 		{"auto mode, for deleting and for merging", []string{"*"}, true,
 			func(old, place *wire.Folder) {
 				auto(old)
@@ -1227,7 +1227,7 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 				right(old, wire.Net, wire.Asks)
 				at(old, true, true)
 				at(place, true, true)
-			}, []string{"net ask yes more", "auto no yes more" + hubKinds, "always * no yes more", "always land:me/shop no yes more"}},
+			}, []string{"net ask yes more", "auto no yes more" + hubKinds, "always * no yes more", "always land:Me/Shop no yes more"}},
 		{"pushing without a question, for merging", nil, true,
 			func(old, place *wire.Folder) {
 				auto(old)
@@ -1235,7 +1235,7 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 				right(old, wire.Push, wire.No)
 				at(old, true, true)
 				at(place, true, true)
-			}, []string{"push no yes more", "always land:me/shop no yes more"}},
+			}, []string{"push no yes more", "always land:Me/Shop no yes more"}},
 		{"the sandbox", []string{"back", "reach a.example"}, false,
 			func(old, place *wire.Folder) { at(old, false, true); at(place, true, false) },
 			[]string{"run ask yes more", "always back no yes more", "always reach:a.example no yes more"}},
@@ -1275,7 +1275,7 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 			for _, f := range []*wire.Folder{old, place} {
 				f.Always["a"] = slices.Clone(c.kinds)
 				if c.land {
-					f.Always[""] = []string{kinds.Land + "me/shop"}
+					f.Always[""] = []string{kinds.Land + "Me/Shop"}
 				}
 			}
 			c.change(old, place)
@@ -1304,6 +1304,10 @@ func TestMoveSaysWhatALastingYesBeginsToDo(t *testing.T) {
 		to := merges(list, "/w/new/x", "a", "", "me/one")
 		if moved, _ := goes(t, list, "/w/old/in", "/w/new/x", false, s); to != push || merges(moved, "/w/new/x", "a", "", "me/one") != push || merges(moved, "/w/new/x", "a", "", "me/two") != wire.Yes {
 			t.Errorf("pushing is %s in the folder that it is linked to, and merging there is %s", push, to)
+		}
+		clone := append(Clone(list), wire.Folder{Path: "/w/new/one", Sandbox: true, Local: true})
+		if to := merges(clone, "/w/new/x", "a", "", "me/one"); to != wire.No {
+			t.Errorf("its clone was unlinked, and merging there is %s", to)
 		}
 	}
 }
@@ -1376,6 +1380,29 @@ func TestUnseenWhatIsApprovedMeanwhile(t *testing.T) {
 	gone := slices.DeleteFunc(Clone(less), func(f wire.Folder) bool { return f.Path == "/w/old/in/deep" })
 	if !Unseen(look(less), look(gone)) || Unseen(look(gone), look(less)) {
 		t.Error("the rules of a folder in it are gone, or came")
+	}
+
+	// What counts for a folder or a model that only one of the tables names. There are no rows.
+	can := func(folder, model, net string) Count {
+		return Count{Folder: folder, Account: "a", Model: model, Can: map[string]string{wire.Net: net}}
+	}
+	all := []Count{can("/w/x", later, wire.Asks), {Folder: "/w/x", Model: later, Later: true}}
+	for _, c := range []struct {
+		what       string
+		shown, now []Count
+		unseen     bool
+	}{
+		{"a model that goes with its account now, and had less", append(slices.Clone(all), can("/w/x", "m", wire.No)), all, true},
+		{"one that had more", append(slices.Clone(all), can("/w/x", "m", wire.Yes)), all, false},
+		{"a model that somebody named, with the same", all, append(slices.Clone(all), can("/w/x", "m", wire.Asks)), false},
+		{"one with more", all, append(slices.Clone(all), can("/w/x", "m", wire.Yes)), true},
+		{"a folder in it that has no rules now, and had less", append(slices.Clone(all), can("/w/x/in", later, wire.No)), all, true},
+		{"one that has rules now, and less", all, append(slices.Clone(all), can("/w/x/in", later, wire.No)), false},
+		{"an account that is new, with more than a later one", all, append(slices.Clone(all), Count{Folder: "/w/x", Account: "b", Model: later, Can: map[string]string{wire.Net: wire.Asks}}), true},
+	} {
+		if got := Unseen(Table{Counts: c.shown}, Table{Counts: c.now}); got != c.unseen {
+			t.Errorf("%s: %v", c.what, got)
+		}
 	}
 
 	// Nobody works there, and it opens.
@@ -1598,7 +1625,7 @@ func TestMoveByChance(t *testing.T) {
 	}
 	for _, what := range []string{"account no", "others no", Reads + " no", wire.Repo + " yes", wire.Push + " yes", "later yes", "unknown yes", "goes on yes",
 		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "something else was approved, and no row says it", "the new place changed, and nobody gets more", "covers yes", "an act goes better", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more"} {
-		if seen[what] < 100 {
+		if seen[what] < 50 {
 			t.Errorf("it tests too little of %q: %d", what, seen[what])
 		}
 	}

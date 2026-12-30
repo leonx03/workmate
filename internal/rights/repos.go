@@ -79,7 +79,7 @@ func pushes(list []wire.Folder, path, account, model, repo string) (level string
 // to as well. Yes is without a question, for who does not have to ask for commands.
 func merges(list []wire.Folder, path, account, model, repo string) string {
 	at := Around(list, path)
-	if at == nil || Reach(at, account, model) == wire.No || !Reaches(list, repo, path) {
+	if at == nil || Reach(at, account, model) == wire.No {
 		return wire.No
 	}
 	to := Of(at, account).Write // of the session itself
