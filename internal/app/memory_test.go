@@ -226,6 +226,7 @@ func waitsFor(file string) {
 // answersAsCodex is answersAsAgent for the other kind of agent, as far as the tests of
 // notes need it.
 func answersAsCodex(file string) {
+	joins := &joiningCodex{joiningAgent: joiningAgent{file: file}}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
 	for in.Scan() {
@@ -238,6 +239,9 @@ func answersAsCodex(file string) {
 			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
+			continue
+		}
+		if joins.takes(in.Bytes()) {
 			continue
 		}
 		ends := func(more string) {

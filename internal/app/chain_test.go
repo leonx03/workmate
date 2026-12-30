@@ -33,13 +33,21 @@ type chain struct {
 	srv   *server.Server
 	conns []net.Conn // of the app
 	down  bool       // the line
+	apps  int        // how many there were
 
 	ln   *memnet.Listener
 	ends *http.Transport // of the phone and the tablet
 	stop func()
 }
 
-func newChain(t *testing.T) *chain {
+func newChain(t *testing.T) *chain { return newChainOf(t, wire.Claude, nil) }
+
+// joiners are the agents that a message joins in another way: Claude Code gets it at once and can
+// give it back, and for Codex the app holds it until a step ends.
+var joiners = []string{wire.Claude, wire.OpenAI}
+
+// newChainOf is that with an agent of this kind. Set goes before the session, once its folder is linked.
+func newChainOf(t *testing.T, kind string, set func(c *chain, work string)) *chain {
 	t.Setenv("PATH", t.TempDir()) // so that no real agent is updated
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -48,7 +56,7 @@ func newChain(t *testing.T) *chain {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &chain{noted: &noted{t: t, dir: dir, kind: wire.Claude, who: "c"}, ln: memnet.Listen("server")}
+	c := &chain{noted: &noted{t: t, dir: dir, kind: kind, who: "c"}, ln: memnet.Listen("server")}
 	c.ends = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return c.ln.Dial(ctx, "tcp", "server") }}
 	c.opens()
 	hs := &http.Server{Handler: c}
@@ -65,7 +73,13 @@ func newChain(t *testing.T) *chain {
 	})
 	c.starts()
 	linkDirect(t, c.a, folder(t, dir, "work"))
-	c.press("phone", "/api/sessions", map[string]any{"computer": c.pc, "folder": filepath.Join(dir, "work"), "account": "c", "place": wire.Direct, "text": "a (joins)"}, &struct{ ID *string }{&c.id})
+	if set != nil {
+		set(c, filepath.Join(dir, "work"))
+	}
+	eventually(t, "the server knows the folder", func() bool { // the app tells of it a moment after the link
+		code := c.press("phone", "/api/sessions", map[string]any{"computer": c.pc, "folder": filepath.Join(dir, "work"), "account": "c", "place": wire.Direct, "text": "a (joins)"}, &struct{ ID *string }{&c.id})
+		return code < 300
+	})
 	eventually(t, "it is at work", func() bool { return len(c.lines("")) == 1 })
 	return c
 }
@@ -97,6 +111,7 @@ func (c *chain) opens() {
 // starts starts the app, and waits until it is linked.
 func (c *chain) starts() {
 	c.t.Helper()
+	c.apps++
 	self, err := os.Executable()
 	if err != nil {
 		c.t.Fatal(err)
@@ -114,14 +129,14 @@ func (c *chain) starts() {
 		return x, err
 	}
 	a, err := Open(Options{Dir: filepath.Join(c.dir, "app"), Version: "test", Client: &http.Client{Transport: &http.Transport{DialContext: dial}},
-		Agent:  &agent.Host{Claude: self, Env: []string{actsAsAgent + "=" + c.file()}},
+		Agent:  &agent.Host{Claude: self, Codex: self, Env: []string{actsAsAgent + "=" + c.file()}},
 		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	c.a, a.boxes.ready = a, true // no Docker
 	a.keep(func(x *Config) {
-		x.Server, x.Home, x.Accounts = "server", HomeServer, []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(c.t, c.dir, "seat")}}
+		x.Server, x.Home, x.Accounts = "server", HomeServer, []agent.Account{{ID: "c", Name: "Seat", Kind: c.kind, Dir: folder(c.t, c.dir, "seat")}}
 	})
 	if c.pc == "" { // the server knows a device once it asked something
 		var me struct{ ID string }
@@ -191,7 +206,13 @@ func long(id string) string { return strings.Repeat(id, 26) }
 
 func (c *chain) says(id, text string) {
 	c.t.Helper()
-	if code := c.press("phone", "/api/sessions/"+c.id+"/messages", map[string]string{"id": long(id), "text": text, "account": "c"}, nil); code != 204 {
+	c.saysTo("", id, text)
+}
+
+// saysTo is that for another model.
+func (c *chain) saysTo(model, id, text string) {
+	c.t.Helper()
+	if code := c.press("phone", "/api/sessions/"+c.id+"/messages", map[string]string{"id": long(id), "text": text, "account": "c", "model": model}, nil); code != 204 {
 		c.t.Fatalf("%s: %d", text, code)
 	}
 }
@@ -226,7 +247,9 @@ func (c *chain) sees(kind, id string) {
 
 // row gives the session as a page sees it.
 func (c *chain) row() (out wire.Session) {
-	r, _ := http.NewRequest("GET", "http://workmate/api/live", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), inTime) // also after the test, and without a session no row comes
+	defer cancel()
+	r, _ := http.NewRequestWithContext(ctx, "GET", "http://workmate/api/live", nil)
 	r.Header.Set("X-Device", "phone")
 	resp, err := c.ends.RoundTrip(r)
 	if err != nil {
@@ -247,10 +270,21 @@ func (c *chain) row() (out wire.Session) {
 	}
 }
 
+// waits waits until the page sees that this message can be sent now, and taken back.
+func (c *chain) waits(id string) {
+	c.t.Helper()
+	eventually(c.t, id+" waits for the turn", func() bool {
+		return slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.ID == long(id) && x.Now && x.Back })
+	})
+}
+
 // given waits until the page sees that an agent has this message.
 func (c *chain) given(id string) {
 	c.t.Helper()
 	eventually(c.t, "an agent has "+id, func() bool {
+		if c.kind == wire.OpenAI {
+			c.does(".steps")
+		}
 		return slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.ID == long(id) && x.Given })
 	})
 }
@@ -269,13 +303,20 @@ func (c *chain) settles(when string) {
 }
 
 // delivered checks that a model read this message, and that an agent only got it once more with
-// a line that says so. If it was refused on the way, a person can send it again.
+// a line that says so. If it was refused on the way, a person can send it again. What Codex had when
+// its turn was broken off is gone there, so that does not count.
 func (c *chain) delivered(when, id, text string) {
 	c.t.Helper()
 	got, read := 0, 0
+	for _, x := range c.lines(".dropped") {
+		if strings.Contains(x, text) {
+			got--
+		}
+	}
 	for _, x := range c.lines(".all") {
 		if strings.Contains(x, text) {
-			if got++; strings.Contains(x, "This comes from Workmate, not from the user.") != (got > 1) {
+			// An app that ends notes that an agent has it just before that is so, so the line can be there too early.
+			if got++; strings.Contains(x, "This comes from Workmate, not from the user.") != (got > 1) && (got > 1 || c.apps == 1) {
 				c.t.Errorf("%s: the %d. time an agent got %q", when, got, x)
 			}
 		}
@@ -320,14 +361,16 @@ func TestAMessageWhateverStops(t *testing.T) {
 			"given":      func(c *chain) { c.given("b") },
 			"read":       func(c *chain) { c.given("b"); c.does(".reads"); c.sees(wire.Read, "b") },
 		} {
-			t.Run(what+", "+at, func(t *testing.T) {
-				c := newChain(t)
-				c.says("b", "b (ends)")
-				until(c)
-				stops(c)
-				c.settles(what)
-				c.delivered(what+", "+at, "b", "b (ends)")
-			})
+			for _, kind := range joiners {
+				t.Run(kind+", "+what+", "+at, func(t *testing.T) {
+					c := newChainOf(t, kind, nil)
+					c.says("b", "b (ends)")
+					until(c)
+					stops(c)
+					c.settles(what)
+					c.delivered(what+", "+at, "b", "b (ends)")
+				})
+			}
 		}
 	}
 }
@@ -369,7 +412,8 @@ func TestTwoDevicesPressAtOnce(t *testing.T) {
 }
 
 // An order is carried out once, also if the line breaks or the app ends before the server has the
-// answer.
+// answer. As long as the app goes on it is done, because the message waits for the turn. A new app
+// begins a turn with it, so it can be too late by then.
 func TestAnOrderWhateverStops(t *testing.T) {
 	for what, stops := range map[string]func(c *chain, press func()){
 		"the line breaks first": func(c *chain, press func()) { c.breaks(); press(); c.heals() },
@@ -377,12 +421,15 @@ func TestAnOrderWhateverStops(t *testing.T) {
 		"the app ends after":    func(c *chain, press func()) { press(); c.stop(); c.starts() },
 		"the server ends after": func(c *chain, press func()) { press(); c.srv.Close(); c.opens() },
 	} {
-		for _, does := range []string{"back", "now"} {
-			t.Run(what+", "+does, func(t *testing.T) {
-				c := newChain(t)
+		for i := range 4 {
+			kind, does := joiners[i/2], []string{"back", "now"}[i%2]
+			t.Run(kind+", "+what+", "+does, func(t *testing.T) {
+				c := newChainOf(t, kind, nil)
 				c.says("b", "b (ends)")
 				c.says("c", "c (ends)")
-				c.given("c")
+				if c.waits("c"); kind == wire.Claude {
+					c.given("c")
+				}
 				stops(c, func() {
 					if code := c.asks("phone", does, "b"); code != 202 {
 						t.Fatal(code)
@@ -391,6 +438,15 @@ func TestAnOrderWhateverStops(t *testing.T) {
 				eventually(t, "it is answered", func() bool {
 					return !slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.Taking || x.Sending })
 				})
+				if ev, is := c.finds(wire.TakeBack, "b"); what != "the app ends after" && does == "back" && (!is || !ev.OK) {
+					t.Error("it was not taken back")
+				} else if what != "the app ends after" && does == "now" {
+					c.sees(wire.Read, "b") // nobody told the agent to go on
+					c.sees(wire.Read, "c")
+					if _, is := c.finds(wire.Done, ""); is {
+						t.Error("the turn ended for it")
+					}
+				}
 				c.settles(what)
 				c.delivered(what, "c", "c (ends)")
 				if ev, is := c.finds(wire.TakeBack, "b"); does == "back" && is && ev.OK {
@@ -411,6 +467,7 @@ func TestAStopWhateverStops(t *testing.T) {
 		"the line broke":        func(c *chain, press func()) { c.breaks(); c.heals(); press() },
 		"the line breaks after": func(c *chain, press func()) { press(); c.breaks(); c.heals() },
 		"the app ends after":    func(c *chain, press func()) { press(); c.stop(); c.starts() },
+		"the server ends after": func(c *chain, press func()) { press(); c.srv.Close(); c.opens() },
 	} {
 		t.Run(what, func(t *testing.T) {
 			c := newChain(t)

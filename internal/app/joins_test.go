@@ -159,6 +159,120 @@ func (j *joiningAgent) works() {
 	}
 }
 
+// ---- A made-up Codex that lets messages join ----
+
+// joiningCodex is that for Codex, with the same files. It only gets a message after a step:
+//
+//	.steps    a step begins and ends
+//	.dropped  a list of what it had and the model did not read, when its turn was broken off
+type joiningCodex struct {
+	joiningAgent
+	turn int
+	cut  bool // its turn was broken off, so the next one is as long
+}
+
+func (j *joiningCodex) says(method, params string) {
+	fmt.Printf(`{"method":%q,"params":{"threadId":"talk",%s}}`+"\n", method, params)
+}
+
+// takes takes a request in such a turn, or one that begins one.
+func (j *joiningCodex) takes(line []byte) bool {
+	var m struct {
+		ID     json.RawMessage
+		Method string
+		Params struct {
+			Client string `json:"clientUserMessageId"`
+			Input  []struct{ Text string }
+		}
+	}
+	json.Unmarshal(line, &m)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	replies := func(result string) { fmt.Printf(`{"id":%s,"result":%s}`+"\n", m.ID, result) }
+	var got []sentTo
+	for _, x := range m.Params.Input {
+		got = append(got, sentTo{m.Params.Client, x.Text})
+	}
+	if m.Method == "turn/start" || m.Method == "turn/steer" {
+		for _, x := range got {
+			hears(j.file+".all", x.text)
+		}
+	}
+	switch {
+	case m.Method == "turn/start" && (j.did || strings.HasSuffix(got[0].text, "(joins)")):
+		long := j.cut || !j.did
+		j.on, j.did, j.cut = true, true, false
+		j.turn++
+		replies(fmt.Sprintf(`{"turn":{"id":"u%d"}}`, j.turn))
+		j.says("turn/started", fmt.Sprintf(`"turn":{"id":"u%d"}`, j.turn))
+		j.waits = got
+		if j.reads(); long {
+			go j.works()
+		} else {
+			j.ends("completed")
+		}
+	case !j.on:
+		return false
+	case m.Method == "turn/steer":
+		replies(fmt.Sprintf(`{"turnId":"u%d"}`, j.turn))
+		j.waits = append(j.waits, got...)
+	case m.Method == "turn/interrupt":
+		replies(`{}`)
+		for _, x := range j.waits {
+			hears(j.file+".dropped", x.text)
+		}
+		j.waits, j.cut = nil, true
+		j.ends("interrupted")
+	default:
+		return false
+	}
+	return true
+}
+
+func (j *joiningCodex) reads() {
+	last := ""
+	for _, x := range j.waits {
+		if x.name != last { // all that came in one request is one message
+			j.says("item/started", fmt.Sprintf(`"item":{"type":"userMessage","id":"m","clientId":%q}`, x.name))
+		}
+		last = x.name
+		hears(j.file, x.text)
+	}
+	j.waits = nil
+}
+
+func (j *joiningCodex) ends(how string) {
+	j.reads() // it does not end before that
+	j.on = false
+	j.says("turn/completed", fmt.Sprintf(`"turn":{"id":"u%d","status":%q}`, j.turn, how))
+}
+
+func (j *joiningCodex) works() {
+	j.mu.Lock()
+	mine := j.turn
+	j.mu.Unlock()
+	for on := true; on; time.Sleep(5 * time.Millisecond) {
+		j.mu.Lock()
+		if on = j.on && j.turn == mine; on {
+			if gone(j.file + ".dies") {
+				os.Exit(3)
+			}
+			if gone(j.file + ".steps") {
+				step := `"item":{"type":"commandExecution","id":"s","command":"make it","aggregatedOutput":"","exitCode":0}`
+				j.says("item/started", step)
+				j.says("item/completed", step)
+			}
+			if gone(j.file + ".reads") {
+				j.reads()
+			}
+			if gone(j.file + ".goes") {
+				j.ends("completed")
+			}
+		}
+		j.mu.Unlock()
+	}
+}
+
 // ---- With commands as the server gives them ----
 
 func (n *noted) does(what string) {
@@ -416,7 +530,10 @@ func TestAMessageIsTakenBackInPreparation(t *testing.T) {
 	if got := n.heard(); !slices.Equal(got, []string{"a (joins)", "d (ends)"}) {
 		t.Errorf("the model read %q", got)
 	}
-	n.are("taken back", append(began, "got has:b", "got has:c", "got has:d", "got back:third ok", "got back:second ok", "given d ok cuts", "read d")...)
+	got := n.steps() // that b is back and that d goes on is told at the same time
+	if want := append(slices.Clone(began), "got has:b", "got has:c", "got has:d", "got back:third ok", "got back:second ok", "given d ok cuts", "read d"); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
 }
 
 // The server is asked for a message that an agent took along when it went away. An order about it
