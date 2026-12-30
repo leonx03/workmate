@@ -2328,10 +2328,18 @@ type PrivateOrder struct {
 	Account string          `json:"account,omitempty"`
 	Model   string          `json:"model,omitempty"`
 	Talk    string          `json:"talk,omitempty"` // how its agent calls the conversation so far
-	Path    string          `json:"path,omitempty"` // for a start: the file that the person chose
+	File    *PrivateChosen  `json:"file,omitempty"` // for a start: what the person chose
 	Word    string          `json:"word,omitempty"` // for a start: Private or Shielded, as that person saw it
 	Text    string          `json:"text,omitempty"`
 	Form    []laid.Question `json:"form,omitempty"` // that it can answer
+	Last    int64           `json:"last,omitempty"` // to look: the number of the last step that the server has
+}
+
+// PrivateChosen is a file as it was when a person chose it in the window of its computer.
+type PrivateChosen struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	At   int64  `json:"at,string"` // when it was last written, in Unix nanoseconds: too large for a number of a page
 }
 
 const (
@@ -2345,7 +2353,8 @@ const (
 type PrivateState struct {
 	Thread string `json:"thread"`
 	Word   string `json:"word"`
-	Why    string `json:"why,omitempty"` // only for a person
+	Why    string `json:"why,omitempty"`  // only for a person
+	Last   int64  `json:"last,omitempty"` // that of the PrivateLook that it answers
 }
 
 const (

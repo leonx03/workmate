@@ -1213,17 +1213,22 @@ The sound starts from the message of the server and not from a timer, because ti
 
 ### A notice on a phone
 
-A [key change](#changing-a-key) can wait for a person who does not have Workmate open. A device can ask for notices, in Settings. They are off at first, and each device only chooses for itself. There are three, and no other text can be sent:
+A [key change](#changing-a-key) can wait for a person who does not have Workmate open. A device can ask for notices, in Settings. They are off at first, and each device only chooses for itself. There are three for that, and three for [private threads](#who-reads-who-asks-who-hears). No other text can be sent:
 
 | Notice | When |
 | --- | --- |
 | A key change worked. | The old key is revoked, and the keeper saw all of it |
 | A key change did not work. | It ended without a new key that works, or nobody answered the session within an hour |
 | A key change needs you. | A session asks for one, a question waits, the keeper holds the only copy, the old key can be revoked, or the new key is ready while the old one is already gone or got another value |
+| A thread worked. | The private threads of an ask gave their answers for all files, or one that owes no answer finished its turn |
+| A thread did not work. | One did not start, ended by itself, or gave no answer |
+| A thread needs you. | A thread asks for a private one |
+
+As long as private threads that read files are [not in use](#who-reads-who-asks-who-hears), the last three are never sent. They do not say private, because a notice shows on a locked screen. All of them can be caused by a session, so they count as that.
 
 What a person ended or refused gives none. Each thing is told once, also after a start of the server, and what was there before the first device asked is not told.
 
-- **What goes out:** the text, sealed for that browser (RFC 8291) and always equally long, and a signature of this server (RFC 8292). No name of a key, service, session, folder, person or computer is in it, nor in the headers, and those are the same for all three. A push service wants an address to ask about the sender. It gets `https://example.com`, from every server, because a real one would point to a person.
+- **What goes out:** the text, sealed for that browser (RFC 8291) and always equally long, and a signature of this server (RFC 8292). No name of a key, service, session, folder, person or computer is in it, nor in the headers, and those are the same for all of them. A push service wants an address to ask about the sender. It gets `https://example.com`, from every server, because a real one would point to a person.
 - **Where it goes:** only over https to `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com`. The server looks at that when a device asks and again each time that it sends, goes through no proxy, follows nothing, and refuses a name that points inward. A server that may not reach the internet can send none.
 - **What the company of the phone or browser sees:** that this server sent something, from which network address, to which browser, and when. Not the text. The page says so before it is switched on.
 - **Who can ask:** a device that may approve, from a page at the server. A computer that runs agents cannot ask, and cannot see or change who gets them. The window of the app has no such setting. A device that is removed or may not approve any more loses them at once, and so does one of which the push service says that it is gone.
@@ -1546,7 +1551,7 @@ This holds for each private thread, also one that chooses a key. That one never 
 - When the app stops or crashes while a thread is at work, or before the server has all that it said, that thread is over. What was not sent is lost, and the rest is cleared up at the next start. A thread that rests, with all of it at the server, goes on after a start.
 - Pieces of an answer that is not finished are not sent.
 
-**The app and the server each keep a small file**, `private.json`, with random IDs and one word for each: that it rests, is at work, has to go, never began here, or is gone. That of the server has the threads that are over, each with the ID of its computer, so that no other one hears of them. Besides those it has only the ones whose key is away and that a computer asked to delete, with who asked. It has nothing else in it, and it is there only as long as there is an ID in it. The app writes the ID down before it makes anything. So it knows after a crash what has to go, and it never touches a thread of another app that uses the same Docker. If such a file is damaged, nothing begins, nothing is deleted, and each question about these threads gives that as its error. A person has to put the file right or aside.
+**The app and the server each keep a small file**, `private.json`, with random IDs and one word for each: that it rests, is at work, has to go, never began here, or is gone. That of the app also has a mark of the server that each thread is of, made from its address, and for a model that chooses a key the word that the person saw. That of the server has the threads that are over, each with the ID of its computer, so that no other one hears of them. Besides those it has only the ones whose key is away and that a computer asked to delete, with who asked. It has nothing else in it, and it is there only as long as there is an ID in it. The app writes the ID down before it makes anything. So it knows after a crash what has to go, and it never touches a thread of another app that uses the same Docker. If such a file is damaged, nothing begins, nothing is deleted, and each question about these threads gives that as its error. A person has to put the file right or aside.
 
 **Besides that the app keeps**, in `servers.json`, of a model server that it started itself, that a private thread used it and whether one ended since then. That is under the account and names no thread, and it goes when that server stops.
 
@@ -1572,13 +1577,15 @@ This holds for each private thread, also one that chooses a key. That one never 
 
 ### Who reads, who asks, who hears
 
-**Not in use yet, but for a key change.** `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for [choosing a key](#a-local-model-that-chooses-the-old-key), `PrivateReading` for reading files. It has only the first. That one needs a key change, so without a keeper there is nothing of it either. What this section says of tasks with files is built and shut: the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page has nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`.
+**Not in use yet, but for a key change.** `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for [choosing a key](#a-local-model-that-chooses-the-old-key), `PrivateReading` for reading files. It has only the first. That one needs a key change, so without a keeper there is nothing of it either. What this section says of tasks with files is built and shut: the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page, Settings and the notices have nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`, and in the part "Private threads" of `web/index.html`.
 
 **A thread that chooses a key** is made by a request of its own (`/api/app/private/key`), only for a key change that is under way on the computer that asks, with the model that the person chose. Nobody can read it, write to it or ask for it, not even a person: `/api/privates` and `/app/privates` do not have it, whether the door is open or not.
 
 **A person says yes each time**, for one task and at most 20 files. If a thread asked, the first yes closes that ask: the files that the person chose then are all of them, and a second yes for more files is refused as answered already. The thread that asked gets one answer for each file and then goes on, so it has to know how many come, and nobody would tell it that an ask that stays open is done. For more files it asks again, or a person starts them without an ask. Each file gets a thread of its own, and the app starts them one after the other. What still waits when the app stops did not start: the server hears that when the app is back. Another task, or other choices, is a new yes: the request has the task and the questions that the person saw in it, and the server refuses it if they are not the ones that were asked. It also has the word that the person saw, Private or Shielded, and the server refuses it if that is another one by now. The same press that comes twice starts once, also after a new start of the server: each thread keeps the mark of its press. For a message that holds until the server stops.
 
-**The yes is for the files as they were.** When the orders come in, the app takes a fingerprint of each file, before the first thread begins, and keeps those in memory with the orders that wait. A file that changed before its turn is refused: the thread that asked hears that this one did not start, and the person sees which file and why. What stays open is a change between the press and that moment. To close that too, the window has to send the size and the time of each file along with the yes, which is for task 16.
+**The yes is for the files as they were.** When the orders come in, the app takes a fingerprint of each file, before the first thread begins, and keeps those in memory with the orders that wait. A file that changed before its turn is refused: the thread that asked hears that this one did not start, and the person sees which file and why. The window sends the size and the time of each file along with the yes, as they were when the person picked it, and the app looks at both again before it takes the fingerprint. So one that changed between the pick and that moment is refused too. What that does not see is a change that keeps the size and puts the time back, or one in the same tick of the clock of the disk.
+
+**Files are picked in the window** of the computer that has them, with the window of the system, one at a time. A phone has no such window, and a path typed there would be a yes for something that nobody looked at. So a phone can start a thread without a file, refuse an ask, and do all the rest. The page is not what holds this: the server refuses a start with files that does not come by the window of that computer, and the app takes only a file that a person picked in that window, just as it was then, and once for each pick. It keeps the last 200 that were picked, in memory alone, so after a new start of the app they have to be picked again. A file that a page, a phone, a session or the server names by itself goes into no thread, and the person sees that nobody chose it.
 
 **No start comes in between.** While direct work is switched on, the app lets no order to start in, from the count of the threads there until the setting is written down. After that it refuses one that a person said yes to as Private. The model has to be [on for private work](#which-local-models-may-work-privately). One of a service never is, and there is no request to switch a thread to another model or to give it to somebody else.
 
@@ -1592,6 +1599,8 @@ This holds for each private thread, also one that chooses a key. That one never 
 | Another thread, also one that leads | Nothing: for each of its tools the ID of a private thread is one that does not exist |
 
 A page that is open gets only a sign that there is news, and asks again. Nothing of a private thread is in what it gets of ordinary sessions.
+
+**What a person sees** is a list, reached from a row in the first column that is there as long as there is something to see, and from Settings: what waits for a yes, the threads, those that cannot be opened now, and what did not start or ended by itself with its file and reason. An ask shows who asks, the whole task, the questions with their choices, the files, the model, and Private or Shielded with the reason. A person can also start a thread without an ask. Then only they get what it says. What a private thread writes shows as plain text: no link, picture or formatting of it works, because a link could take a word along to a site.
 
 **A thread that leads can ask for one**, with the tool `ask_private`: a task of at most 4,000 characters, and 1 to 6 questions with 2 to 8 choices each. A person reads all of it before the yes, so a character in the task that is not there to see, or that puts the text in another order, is refused with its number. New lines are fine. In the title of the thread that asked such characters are left out. It cannot choose the files, the model or the moment. It has one open at a time. An older server refuses that word. What it hears is one of these, and at the end, for each file by its number:
 
@@ -1618,7 +1627,42 @@ Switching direct work on connects the app anew, so the word changes at once. **B
 
 **What the server keeps of it** is `asks.json`: the session that asked, the computer, the task and the questions. Once a person said yes or no, the task and the questions go out of it, and only how many files there were and which did not start stays, and which ones were deleted, until the last line was told. So a thread that cannot be opened holds up only the one that asked for it. The answer is in the locked store alone. If the file is damaged, no private thread starts and the rest of the server works.
 
-**The app does one start after the other**, so 20 files are not 20 sandboxes at once: the next one begins when the one before rests and has no message on its way, and that one is closed then. It opens again for a message, and one that comes while it closes waits for that. An order that got lost with the connection is settled when the app is back: the server asks how those threads are, and one that the app does not know did not start.
+**A day after its last step a thread clears itself up**, also without an answer, unless the person chose Keep. A message of a person begins the day anew, and so does taking Keep off. One that did not begin yet, or that is at work, stays. That holds however old its last step is, also while its computer is away: the list shows it as at work, and a person can delete it. Once that computer is back the server hears whether the turn goes on or is over, and the day begins at that end. **One with an answer that the thread that asked did not hear yet stays too**, for example while another file of the same task takes longer, or because that thread cannot take a message. Only the thread has that answer: `asks.json` is not locked. It goes once the answer was told, or once nobody waits for it any more. The page says when it goes, or for what it waits. The server looks when the next one is due and at least each ten minutes, because a timer stands still while a computer sleeps, and once at its start. So the day also counts while the server is off. What did not start or ended by itself goes from the list after a day too. The rest is as after [each other end](#what-happens-at-the-end-of-a-private-thread).
+
+**The app does one start after the other**, so 20 files are not 20 sandboxes at once: the next one begins when the one before rests and has no message on its way, and that one is closed then. It opens again for a message, and one that comes while it closes waits for that. An order that got lost with the connection is settled when the app is back: the server asks how the threads are that did not begin, owe an answer or are at work. One that waits and that the app does not know did not start. One that began and that the app does not know any more is over, and who asked hears that it finished without an answer. If one rests at the app and is at work for the server, its last message did not arrive: the thread says so, and the person can send it again. The question has the number of the last step that the server has, and the answer has it too. If something came in meanwhile, the server asks once more, so an answer of before that says nothing about a newer message.
+
+#### The check on the way out
+
+Before the server gives a page a step of a private thread, it looks in it (`internal/sift`) for private keys, tokens, and the numbers of cards and bank accounts. If there is one, the page gets no text of that step, but which kind, how many and on which lines, and the person can ask for that one step all the same. Of what a tool gave back it also gets to which call that belongs, if the check finds nothing in that either: else the call seems to wait. What a person wrote themselves is not looked at. If the server cannot look, that counts as found.
+
+- **In an answer to the thread that asked** it refuses, and there is nothing to press: a choice that has such a value in it is not taken. The private thread hears that, and it counts as a try.
+- **In the reason why a thread ended** it gives a fixed sentence, because that can have words of another program in it.
+- **It keeps nothing.** What it found is in no log, file or error, and not in the locked store either. It looks again each time.
+- **What it does not find:** passwords, the secret keys of AWS, old tokens of Cloudflare, values in an encoding such as base64, a token or bank account with a letter or digit right before it, and some cards with other text right against them. So free of these is not free of secrets, and each other word of a file goes as it is. The page says so.
+- **What it cannot look at:** more than 16 MB, a PDF, PostScript, an RTF, and what is not plain text in UTF-8. That is held back.
+
+The check helps a person who looks. It is no wall against a model that wants to hide something: the wall is that nobody but that person gets the words.
+
+#### What a page keeps of a private thread
+
+Nothing on the device. No draft, no message that was not sent or got no answer, no last steps, and nothing for use without a connection: all of that is only in the memory of the page. Its address has a number that means something to that page alone, and after the page loads again it shows the list. Without a connection it then shows nothing of a private thread. A page that was open keeps showing what it had until the connection is back or the person goes away from it.
+
+- It goes from the page when the person leaves that thread, when the thread ends, when a session begins to use the desktop of that computer, when the device may not approve any more, and when the page is put away by the browser.
+- A message that could not be sent stays in its field as long as the thread is open, and the page sends it again only on a press.
+- The [three notices](#a-notice-on-a-phone) for these threads name nothing.
+- **What this does not hold:** a picture of the screen, a password manager or extension that reads fields, and what the browser itself keeps in memory.
+
+`check/look.js` opens each state of these pages and looks for a word of the thread in every kind of storage that a page has, also after it was loaded again.
+
+#### After this computer was removed
+
+The server cannot clear up any more on a computer that it does not know. The app there still has the list of what is left, so its window says how many private threads something is left of, on the start page and in Settings, with a button that clears it up. It clears the sandboxes and volumes there. What the server had goes there, as with each removed computer.
+
+It counts and clears only the threads of the server that says now that it does not know this computer, by the mark in the list. A server where this computer still waits to be let in says the same, so without that the button would clear up what is of the server before it. A thread that an older app wrote down without a mark is never cleared by this button: nobody knows of which server it is. Neither is one from when the server had another address. Those go when their own server has this computer again, or by hand in Docker.
+
+#### Speech, later
+
+Reading a text aloud and dictating are not there yet. When they come, nothing of a private thread goes through them, unless both work on that computer itself and hold to all of this section: no service gets the words, no sound or text of it is kept, and the page offers it only then. Until somebody decides that, a private thread has no button for it.
 
 #### Every way out of a private thread
 
@@ -1628,17 +1672,22 @@ What closes each way, who holds it, and the test that tries it. The tests with a
 | --- | --- | --- | --- |
 | Reading it, its title, search, looking back, the lists and tools of a thread that leads | It is not where these look. Asked by its ID it does not exist | Server, compiler | `TestWhoReadsAPrivateThread`, `TestNoToolOfALeadTellsOfAPrivateThread`, `TestOrdinarySessionsKnowNoPrivateOnes`, `TestTheCompilerKeepsPrivateApart` |
 | A thread that chooses a key | As above, and no person can open it either | Server | `TestWhoGetsAPrivateThreadForAKey`, `TestNoOtherThreadGetsTheToolsOfTheModel` |
-| What it hands to the thread that asked | Only choices that were laid down before. In a key change a fixed question and a fixed end | Server | `TestAPrivateTaskGivesOnlyItsChoices`, `TestAModelThatAsks` |
+| What it hands to the thread that asked | Only choices that were laid down before, and none that looks like a key, token or number of a card or account. In a key change a fixed question and a fixed end | Server | `TestAPrivateTaskGivesOnlyItsChoices`, `TestAValueInALaidDownAnswer`, `TestPrivateThreadsThatRead`, `TestAModelThatAsks` |
+| A key or number that a person did not expect on the screen | [The check](#the-check-on-the-way-out) holds that step back until they ask for it | Server | `TestTheCheckBeforeAPersonReads` |
+| The device of the person: drafts, last steps, use without a connection | [The page writes nothing of it down](#what-a-page-keeps-of-a-private-thread) | Page | `check/look.js`, the states that begin with `privates-` |
+| The screen of a phone that is locked, and the company that brings a notice | Three fixed sentences without a name | Server | `TestTheNoticesOfPrivateThreads` |
+| A file that changed after the person picked it | Its size and time come along with the yes | App | `TestAFileAsThePersonPickedIt` |
+| A file that nobody picked, named by a page, a phone or the server | The server takes files only by the window of that computer, and the app only what was picked there, once | Server, app | `TestWhatAPersonCannotStart`, `TestAFileThatNobodyPicked` |
 | Its words in a key change | Only its tools count, and those take a number | App | `TestAModelThatDoesNotChoose` |
 | Its files, commits, branches and stash, and what its agent keeps | Two volumes of its own. The app fetches nothing | Sandbox, app | `TestPrivateThread` |
 | Internet, GitHub, a page, another model | No network, and a gate that lets only questions for its one model through | Sandbox, app | `TestPrivateThread`, `TestAPrivateGateIsClosed`, `TestAPrivateGateAsksOneModel` |
-| Other tools: shared files, notes, setup, pushing, the desktop, other threads | It does not have them, and a call is refused. In a key change the agent has none of its own | App, agent | `TestPrivateThread`, `TestPrivateThreadForAKey` |
+| Other tools: shared files, notes, setup, pushing, the desktop, other threads | It does not have them, and a call is refused. In a key change the agent has none of its own | App, agent | `TestPrivateThread`, `TestPrivateThreadsThatRead`, `TestPrivateThreadForAKey` |
 | Handing it to another app, account or model | There is no request for it, and packing it is refused | App, server | `TestAPrivateThreadIsNotPacked` |
 | Docker, logs, errors, diagnostics, the state of an update | They have at most its random ID, or that one is at work | App, server | `TestDockerHearsOnlyFixedWordsOfAPrivateThread`, `TestAPrivateGateLogsNothing`, `TestAnUpdateSaysNothingOfAPrivateThread` |
 | The disk of the app and the server | Locked with a key for each thread. What waits to be sent is only in memory | App, server | `TestPrivateTextIsNowhereInTheFolder`, `TestWhatAPrivateThreadSaysGoesToItsStore` |
 | Another computer or device | Only a device that may approve gets it, and the window of its own computer | Server | `TestAnotherComputerHearsNothingOfAPrivateThread`, `TestWhoReadsAPrivateThread` |
 | A session that uses the desktop | Meanwhile that computer gets nothing of it | Server, app | `TestWhoReadsAPrivateThread`, `TestAPersonStartsPrivateThreads` |
-| What is left after its end | All of it goes, also after a crash | App, server | `TestEveryEndOfAPrivateThread`, `TestPrivateThread`, `TestAModelThatChoosesWhenTheAppStops` |
+| What is left after its end | All of it goes, also after a crash, a day after its last step, and after its computer was removed | App, server | `TestEveryEndOfAPrivateThread`, `TestAThreadClearsItselfUp`, `TestAThreadWaitsUntilItsAnswerIsTold`, `TestAMessageThatGotLost`, `TestWhatIsLeftAfterARemoval`, `TestPrivateThread`, `TestAModelThatChoosesWhenTheAppStops` |
 | An agent that works directly on the same computer | Nothing in Workmate. That is why it is called Shielded then | Operating system | `TestPrivateOrShielded`, `TestDirectWorkBesidePrivateThreads`, `TestAModelThatChoosesBesideDirectWork` |
 
 And for the keeper, in a key change:
@@ -1658,6 +1707,7 @@ And for the keeper, in a key change:
 - Sandboxes share the kernel of the computer. A fault in that or in Docker can be a way out.
 - The program that runs the model sees all that the model sees, and can keep it or pass it on. In a key change that is names, dates, and what a session wrote about the key.
 - The original of a file stays where it was, for each agent that may work in that folder.
+- A choice is one of at most eight, so with every answer a model can say a little. Six questions for 20 files can carry a short word, if the task was made for that. That is why a person reads the whole task before the yes.
 
 ### Where private threads are kept
 

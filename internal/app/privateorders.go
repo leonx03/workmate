@@ -35,9 +35,11 @@ type privateOrders struct {
 	mu     sync.Mutex
 	life   context.Context // until the app stops; nothing before it runs
 	waits  []*privateWaits
-	busy   map[string]int  // orders that are under way or wait, by thread
-	closes string          // the thread that is closed now, because another one waits
-	seen   map[string]bool // the threads of which a person knows that they become Shielded
+	busy   map[string]int       // orders that are under way or wait, by thread
+	closes string               // the thread that is closed now, because another one waits
+	seen   map[string]bool      // the threads of which a person knows that they become Shielded
+	picked []wire.PrivateChosen // the files that a person picked in the window here and that no thread has yet
+	asked  map[string]int64     // the threads that the server asks after, with their last step there
 }
 
 // privateWaits is an order to start that waits for its turn, with its file as it was when it came in.
@@ -52,8 +54,11 @@ var (
 	errPrivateShut  = errors.New("this version cannot do that yet")
 	errPrivateLost  = errors.New("Workmate stopped on this computer before it could begin")
 	errPrivateCount = errors.New("the number of these threads changed since you looked; look again")
+	errNotPicked    = errors.New("nobody chose this file in the Workmate window of this computer; choose it there")
 	errPrivateOpen  = errors.New("agents may work directly on this computer since the yes, so this thread would only be shielded")
 )
+
+const mostPicked = 200 // files that wait for a yes; the oldest go first
 
 const orderAgain = 2 * time.Second // until what the server did not take is told again
 
@@ -66,7 +71,7 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 	x := &a.orders
 	switch o.Do {
 	case wire.PrivateLook:
-		go a.tellHow(id)
+		go a.tellHow(id, o.Last)
 	case wire.PrivateStop:
 		if t := a.threads.get(o.Thread); t != nil {
 			go t.Stop()
@@ -88,6 +93,7 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 		w := &privateWaits{PrivateOrder: o, read: make(chan struct{})}
 		x.count(o.Thread, 1)
 		x.waits = append(x.waits, w)
+		chosen := o.File == nil || x.takes(*o.File)
 		opened := o.Word == wire.WordPrivate && a.Config().worksHere()
 		go func() {
 			defer close(w.read)
@@ -95,8 +101,10 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 			defer x.reads.Unlock()
 			if opened {
 				w.err = errPrivateOpen
-			} else if o.Path != "" {
-				f, err := ChoosePrivateFile(o.Path)
+			} else if !chosen {
+				w.err = errNotPicked
+			} else if o.File != nil {
+				f, err := choseThen(*o.File)
 				w.files, w.err = []box.Chosen{f}, err
 			}
 		}()
@@ -105,6 +113,55 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 		default:
 		}
 	}
+}
+
+// pick keeps that a person picked a file here. Only the window gives one, so what a page, a phone or
+// the server names by itself goes into no thread.
+func (x *privateOrders) pick(f wire.PrivateChosen) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.picked = append(x.picked, f)
+	x.picked = slices.Clone(x.picked[max(0, len(x.picked)-mostPicked):])
+}
+
+// takes says whether a person picked this one, and takes it out. It needs the lock.
+func (x *privateOrders) takes(f wire.PrivateChosen) bool {
+	i := slices.Index(x.picked, f)
+	if i >= 0 {
+		x.picked = slices.Delete(x.picked, i, i+1)
+	}
+	return i >= 0
+}
+
+// choseThen takes a file only if it is still as it was when the person chose it in the window. It looks
+// after the fingerprint is taken, so that covers no later one either.
+func choseThen(was wire.PrivateChosen) (box.Chosen, error) {
+	f, err := ChoosePrivateFile(was.Path)
+	if err != nil {
+		return f, err
+	}
+	now, err := lookPrivateFile(was.Path)
+	if err != nil {
+		return box.Chosen{}, err
+	} else if now != was || f.Size != was.Size {
+		return box.Chosen{}, errAnotherFile
+	}
+	return f, nil
+}
+
+func lookPrivateFile(path string) (wire.PrivateChosen, error) {
+	in, err := openChosen(path)
+	if err != nil {
+		return wire.PrivateChosen{}, err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return wire.PrivateChosen{}, errNoFile
+	} else if st.Size() > box.MaxChosen {
+		return wire.PrivateChosen{}, errLargeFile
+	}
+	return wire.PrivateChosen{Path: path, Size: st.Size(), At: st.ModTime().UnixNano()}, nil
 }
 
 func (x *privateOrders) lives() context.Context {
@@ -327,22 +384,47 @@ func (a *App) tellState(ctx context.Context, x wire.PrivateState) (ok bool) {
 	return false
 }
 
-// tellHow answers what the server asks after a new connection. One with an order under way says by
-// itself how that goes, and one that is over does too.
-func (a *App) tellHow(id store.PrivateID) {
-	s := id.String()
-	a.orders.mu.Lock()
-	busy, ctx := a.orders.busy[s] > 0, a.orders.life
-	a.orders.mu.Unlock()
-	if busy || ctx == nil || a.privateBook() != nil {
+// tellHow answers what the server asks after a new connection, where last is the last step that it had
+// then. One with an order under way says by itself how that goes, and one that is over does too. One
+// that works or still has something to tell says that, and once more when it rests: a message that got
+// lost before counts at the server as if it is at work on that.
+func (a *App) tellHow(id store.PrivateID, last int64) {
+	s, o := id.String(), &a.orders
+	unread := a.privateBook()
+	o.mu.Lock()
+	ctx := o.life
+	_, under := o.asked[s]
+	if ctx == nil || unread != nil {
+		o.mu.Unlock()
+		return
+	}
+	if o.asked == nil {
+		o.asked = map[string]int64{}
+	}
+	o.asked[s] = last
+	o.mu.Unlock()
+	if under {
+		return
+	}
+	for began := false; ; pause(ctx, 200*time.Millisecond) {
+		o.mu.Lock()
+		if o.busy[s] > 0 || ctx.Err() != nil || a.ends.book.Is(id) != privateWorks {
+			break // with the lock
+		}
+		o.mu.Unlock()
+		if !began {
+			began = a.tellState(ctx, wire.PrivateState{Thread: s, Word: wire.PrivateBegan})
+		}
+	}
+	busy, last := o.busy[s] > 0, o.asked[s]
+	delete(o.asked, s)
+	o.mu.Unlock()
+	if busy || ctx.Err() != nil {
 		return
 	}
 	switch x := (wire.PrivateState{Thread: s}); a.ends.book.Is(id) {
-	case privateWorks:
-		x.Word = wire.PrivateBegan
-		a.tellState(ctx, x)
 	case privateRests:
-		x.Word = wire.PrivateRests
+		x.Word, x.Last = wire.PrivateRests, last
 		a.tellState(ctx, x)
 	case "":
 		x.Word, x.Why = wire.PrivateFailed, errPrivateLost.Error()
@@ -484,7 +566,7 @@ func (a *App) saw(number int) error {
 
 // orderRoutes are the requests of the window here about the threads on this computer. The app passes
 // them on with its own name, because the server refuses the browser of a computer with agents.
-func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error)) {
+func (a *App) orderRoutes(mux *http.ServeMux, d Desktop, fail func(http.ResponseWriter, error)) {
 	open := func(w http.ResponseWriter, kinds int) bool {
 		if !wire.PrivatesOpen(kinds) {
 			http.Error(w, errPrivateShut.Error(), http.StatusForbidden)
@@ -501,8 +583,9 @@ func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, err
 				Thread string          `json:"thread,omitempty"`
 				After  json.RawMessage `json:"after,omitempty"`
 				Before json.RawMessage `json:"before,omitempty"`
+				Show   json.RawMessage `json:"show,omitempty"`
 			}{Thread: r.URL.Query().Get("thread")}
-			for name, to := range map[string]*json.RawMessage{"after": &q.After, "before": &q.Before} {
+			for name, to := range map[string]*json.RawMessage{"after": &q.After, "before": &q.Before, "show": &q.Show} {
 				if s := r.URL.Query().Get(name); s != "" && json.Valid([]byte(s)) {
 					*to = json.RawMessage(s)
 				}
@@ -521,6 +604,30 @@ func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, err
 			return
 		}
 		a.passPrivate(w, r, "word", b)
+	})
+	// The person picks a file in the window of the system. Its size and time go along with the yes.
+	mux.HandleFunc("POST /app/privates/file", func(w http.ResponseWriter, r *http.Request) {
+		if !open(w, wire.PrivateReading) {
+			return
+		}
+		path, err := d.PickFile("Choose a file for the private thread")
+		if err != nil || path == "" {
+			fail(w, err)
+			return
+		}
+		f, err := lookPrivateFile(path)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		a.orders.pick(f)
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(f)
+	})
+	mux.HandleFunc("POST /app/privates/clear", func(w http.ResponseWriter, r *http.Request) {
+		if open(w, wire.PrivateReading) {
+			fail(w, a.clearLeft(r.Context()))
+		}
 	})
 	// With only the door for keys open, this is there for what is left of a model that chose one.
 	left := func() int {

@@ -40,6 +40,7 @@ type room struct {
 	phone  func(method, path string, body, out any) (int, string)
 	seen   func() wire.State // as the phone sees it now
 	window http.Handler
+	picks  string // the file that a person picks there
 	folder string
 	pc     string
 	model  string
@@ -170,7 +171,7 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }})
+		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return r.picks, nil }})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { core.Run(ctx); close(done) }()
@@ -410,7 +411,11 @@ func (r *room) gitHub() string {
 // fakeCodex gives Codex its fake model through the same way out as the real one.
 func (r *room) fakeCodex() (engine, image string) {
 	t := r.t
-	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + "/v1\"\nwire_api = \"responses\"\n"
+	at, err := url.Parse(r.model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := "model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"http://" + box.OwnHost + at.Path + "/v1\"\nwire_api = \"responses\"\n"
 	engine = "workmate-check-" + strings.ToLower(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(r.folder)))))
 	image = strings.Fields(r.docker("images", "--filter", "reference=workmate-check", "--format", "{{.Repository}}:{{.Tag}}"))[0]
 	c := exec.Command("docker", "run", "--rm", "-i", "--network", "none", "--user", "1001:1000", "-v", engine+"-login-gpt:/login", image, "sh", "-c", "cat > /login/config.toml && echo ESCAPED > /login/secret")
