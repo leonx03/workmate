@@ -194,7 +194,7 @@ func numbered(t *testing.T, sent, method string) string {
 // with a tool of Workmate, and the session shows nothing of it.
 func TestAQuestionBesideTheWorkOfCodex(t *testing.T) {
 	x := newHeld(t, wire.OpenAI, wire.Yes)
-	x.h.Call = func(string, string, json.RawMessage) Reply { t.Error("a tool was used"); return Reply{} }
+	x.h.Call = func(string, string, string, json.RawMessage) Reply { t.Error("a tool was used"); return Reply{} }
 	x.r.p.(*codex).turn = "main"
 	x.says(`{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"1","command":"make it"}}}`)
 	before := len(x.events)

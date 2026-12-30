@@ -420,7 +420,7 @@ type Event struct {
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
-	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on
+	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on, or if no agent got the message, of what goes on beside it
 	Under    []Ending `json:"under,omitempty"`   // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them

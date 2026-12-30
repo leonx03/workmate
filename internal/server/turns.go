@@ -32,7 +32,8 @@ import (
 type turnSaid struct {
 	reply  bool   // the user began it, from the conversation of the coordinator Via
 	via    string // that coordinator
-	wrote  string // what the user wrote
+	wrote  string // what the user wrote; empty with never
+	never  bool   // it was stopped before an agent got it, so no model gets its words
 	again  bool   // it began before the last report, so that has those words
 	self   bool   // no message of somebody began it, but one of Workmate, or the agent did it by itself
 	alone  bool   // the last of those
@@ -78,7 +79,7 @@ type span struct{ since, upto, last, from int64 }
 // turnsIn does it for another part than what came since the last report.
 func (s *Server) turnsIn(x wire.Session, part span) (list []turnSaid, asked func(leftStep) bool, left string) {
 	since, upto, onward, wrote := part.since, part.upto, s.store.Onward(x.ID), s.store.Wrote(x.ID)
-	undone, replied, replies := map[int64]bool{}, false, s.store.Replies(x.ID)
+	undone, never, replied, replies := map[int64]bool{}, s.store.Never(x.ID), false, s.store.Replies(x.ID)
 	leads := map[string]bool{x.Asker: true, x.Parent: true}
 	// The words of a reply are for who is between this session and the coordinator where they were typed.
 	hears := func(via string) bool { return x.Asker == via || x.Asker == x.Parent }
@@ -119,8 +120,8 @@ func (s *Server) turnsIn(x wire.Session, part span) (list []turnSaid, asked func
 	var doubt *turnSaid                     // a turn of which the end can be the next one, or the one before that
 	sent, news, own, questions := []*turnSaid{}, since == 0 || upto > 0, false, map[string]bool{}
 	begin := func(ev wire.Event) *turnSaid {
-		t := &turnSaid{first: ev, reply: ev.Reply() && hears(ev.Via), via: ev.Via, self: ev.ByWorkmate() || ev.Cut != "", own: ev.Own, undone: undone[ev.Seq], again: ev.Seq <= since}
-		if t.reply {
+		t := &turnSaid{first: ev, reply: ev.Reply() && hears(ev.Via), via: ev.Via, self: ev.ByWorkmate() || ev.Cut != "", own: ev.Own, undone: undone[ev.Seq], never: never[ev.Seq], again: ev.Seq <= since}
+		if t.reply && !t.never {
 			t.wrote = ev.Text
 		}
 		turns[ev.Seq] = t

@@ -75,7 +75,7 @@ var places = map[reflect.Type]map[string]string{
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
-		"shown": stored, "ends": stored, "woken": stored, "own": stored, "open": stored, "cutting": stored,
+		"shown": stored, "ends": stored, "woken": stored, "own": stored, "open": stored, "cutting": stored, "names": stored, "older": stored,
 		"asides": stored, // that have their answer: their copy of the conversation still gets a no to all it asks
 		"r":      again, "job": empty, "waiting": empty, "summary": empty,
 	},
@@ -679,8 +679,8 @@ func (p *player) app() *Host {
 		Real:  func(string, string) string { return "" },
 		Tools: []Tool{{Name: "push", Description: "Pushes.", Always: true, Input: map[string]any{"type": "object", "properties": map[string]any{"branch": map[string]any{"type": "string"}}}}},
 	}
-	h.Call = func(session, _ string, input json.RawMessage) Reply {
-		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
+	h.Call = func(session, _, _ string, input json.RawMessage) Reply {
+		if got, _ := h.AnsweredOr(session, "", wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return Reply{Text: "refused"}
 		}
 		if p.timed {
@@ -1162,8 +1162,8 @@ type handed struct {
 
 const notAny = "not allowed any more"
 
-func (p *handed) call(h *Host) func(string, string, json.RawMessage) Reply {
-	return func(session, _ string, input json.RawMessage) Reply {
+func (p *handed) call(h *Host) func(string, string, string, json.RawMessage) Reply {
+	return func(session, _, _ string, input json.RawMessage) Reply {
 		p.calls.Add(1)
 		ev := wire.Event{Tool: "Push", Text: string(input)}
 		switch p.rule {
@@ -1174,7 +1174,7 @@ func (p *handed) call(h *Host) func(string, string, json.RawMessage) Reply {
 			if p.rule != wire.Asks {
 				ev.Detail = p.rule
 			}
-			if got, _ := h.AnsweredOr(session, ev, "refused"); got.Nobody {
+			if got, _ := h.AnsweredOr(session, "", ev, "refused"); got.Nobody {
 				return Reply{Text: wire.NobodyText}
 			} else if !got.OK {
 				return Reply{Text: "refused"}
@@ -1460,8 +1460,8 @@ type gated struct {
 	works chan struct{}   // what it does takes until this, if there is one
 }
 
-func (g *gated) call(h *Host) func(string, string, json.RawMessage) Reply {
-	return func(session, _ string, _ json.RawMessage) Reply {
+func (g *gated) call(h *Host) func(string, string, string, json.RawMessage) Reply {
+	return func(session, _, _ string, _ json.RawMessage) Reply {
 		gate := make(chan struct{})
 		over := func() {}
 		if g.desk {
@@ -1476,7 +1476,7 @@ func (g *gated) call(h *Host) func(string, string, json.RawMessage) Reply {
 		rule, works, twice := g.rule, g.works, g.twice
 		g.mu.Unlock()
 		if rule == wire.Asks { // the same words, whatever its input is
-			if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}, "refused"); !got.OK {
+			if got, _ := h.AnsweredOr(session, "", wire.Event{Tool: "Push", Text: `{"branch":"main"}`}, "refused"); !got.OK {
 				return Reply{Text: "refused"}
 			}
 			if twice && !h.Ask(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}) {
@@ -2052,7 +2052,7 @@ func TestLettingGoWaits(t *testing.T) {
 	begin := func(lines ...string) (p *player, more chan struct{}) {
 		p, more = parted(t, delta), make(chan struct{})
 		h := p.h
-		h.Call = func(string, string, json.RawMessage) Reply { <-more; return Reply{Text: "done"} }
+		h.Call = func(string, string, string, json.RawMessage) Reply { <-more; return Reply{Text: "done"} }
 		for _, l := range lines {
 			p.tape.says(l + "\n")
 		}

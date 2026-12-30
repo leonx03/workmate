@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -56,6 +57,9 @@ type joining struct {
 	names  map[string]string
 	calls  map[string]string // the number of each request to Codex, by what it asks
 	refuse map[string]bool   // the messages that the app does not want to be given
+	never  bool              // it refuses those for good
+	tries  int               // how often it did
+	blind  bool              // a tool does not say which use of it asks
 }
 
 const conversation = "0bfe845a"
@@ -79,9 +83,14 @@ func (x *joining) app(may string) *Host {
 	h.Begin = func(_, id string, _ *string) (string, error) { x.hears("begin " + id); return "", nil }
 	h.Reach = func(_, id string, r Reach) error {
 		x.mu.Lock()
-		no := x.refuse[id] && r.Given
-		x.mu.Unlock()
+		no, never := x.refuse[id] && r.Given, x.never
 		if no {
+			x.tries++
+		}
+		x.mu.Unlock()
+		if no && never {
+			return Refused{Why: errors.New("this folder was closed"), Tell: func() { x.hears("refused " + id) }}
+		} else if no {
 			return errors.New("this folder was closed")
 		}
 		s := "has "
@@ -122,7 +131,9 @@ func (x *joining) app(may string) *Host {
 		case wire.Text:
 			s = "says " + ev.Text
 		case wire.Done:
-			s = strings.TrimSpace("done " + ev.Text)
+			if s = strings.TrimSpace("done " + ev.Text); len(ev.Asks) > 0 {
+				s += fmt.Sprint(" asks ", len(ev.Asks))
+			}
 		case wire.Stopped:
 			s = "cut " + ev.Cut
 		default:
@@ -552,11 +563,17 @@ func uses(id, tool string) string {
 // helps lets a tool of Workmate ask a person, and tells what came of it.
 func (x *joining) helps() chan string {
 	got := make(chan string, 10)
-	x.h.Tools = []Tool{{Name: "push"}}
-	x.h.Call = func(session, tool string, _ json.RawMessage) Reply {
-		ok := x.h.Ask(session, wire.Event{Tool: "Push", Text: "main"})
-		got <- fmt.Sprint(ok)
-		return Reply{Text: "asked", OK: ok}
+	x.h.Tools = []Tool{{Name: "push"}, {Name: "look"}}
+	x.h.Call = func(session, use, tool string, _ json.RawMessage) Reply {
+		if tool == "look" { // it asks nothing
+			<-x.t.Context().Done()
+			return Reply{}
+		} else if x.blind {
+			use = ""
+		}
+		said, _ := x.h.AnsweredOr(session, use, wire.Event{Tool: "Push", Text: "main"}, "")
+		got <- fmt.Sprint(said.OK)
+		return Reply{Text: "asked", OK: said.OK}
 	}
 	return got
 }
@@ -647,8 +664,10 @@ func TestSendNowWithASubagentThatAsks(t *testing.T) {
 	x, _ := apart(t, wire.Asks)
 	x.says(ofPart(hooked("2", "Bash", makeIt)), ofPart(mayI("2", "Bash", makeIt)))
 	x.letGo()
-	x.heard("its question stays", "begin a", "step 1", "step 2", "ask Bash", "given b back cuts", "end 1 behind", "read b", "done")
-	x.open(1)
+	x.heard("its question stays", "begin a", "step 1", "step 2", "ask Bash", "given b back cuts", "end 1 behind", "read b", "done asks 1")
+	if x.open(1); x.run().gauge.asks != 1 || !slices.Equal(x.h.Asking(), []string{"s"}) {
+		t.Errorf("waiting for a person counts as %d, asking: %q", x.run().gauge.asks, x.h.Asking())
+	}
 	x.mu.Lock()
 	x.in = nil
 	x.mu.Unlock()
@@ -671,7 +690,7 @@ func TestSendNowWithASubagentThatUsesWorkmate(t *testing.T) {
 	x.says(ofPart(use("2", ownTools+"push", `{}`)), uses("2", "push"))
 	id := x.open(1)[0]
 	x.letGo()
-	x.heard("its question stays", "begin a", "step 1", "step 2", "ask Push", "given b back cuts", "end 1 behind", "read b", "done")
+	x.heard("its question stays", "begin a", "step 1", "step 2", "ask Push", "given b back cuts", "end 1 behind", "read b", "done asks 1")
 	select {
 	case s := <-got:
 		t.Fatalf("somebody answered: %s", s)
@@ -690,9 +709,64 @@ func TestSendNowWithASubagentThatUsesWorkmate(t *testing.T) {
 	x.waits("the second", got, "true")
 }
 
+// Its agent ends at rest, so nobody can answer any more.
+func TestAnAgentEndsWithAQuestionOfASubagent(t *testing.T) {
+	x, got := apart(t, wire.Yes)
+	x.says(ofPart(use("2", ownTools+"push", `{}`)), uses("2", "push"))
+	x.open(1)
+	x.letGo()
+	x.heard("its question stays", "begin a", "step 1", "step 2", "ask Push", "given b back cuts", "end 1 behind", "read b", "done asks 1")
+	r := x.run()
+	x.agent.kill()
+	<-r.gone
+	x.waits("the subagent", got, "false")
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !slices.Contains(x.log, "answer cancelled") {
+		t.Errorf("the question is still open: %q", x.log)
+	}
+}
+
+// What asks in the middle of a command ends with the turn, as the server closes it then.
+func TestAQuestionWithinACommandEndsWithTheTurn(t *testing.T) {
+	x, _ := apart(t, wire.Yes)
+	got := make(chan string, 1)
+	go func() {
+		_, answered := x.h.askedIn("s", "", wire.Event{Tool: "Internet"}, true, "")
+		got <- fmt.Sprint(answered)
+	}()
+	x.open(1)
+	x.letGo()
+	x.waits("the command", got, "false")
+	x.heard("it does not stay", "begin a", "step 1", "ask Internet", "given b back cuts", "end 1 behind", "read b", "done")
+}
+
+// The agent itself has a tool under way that asks nothing.
+func TestSendNowKnowsWhichToolAsks(t *testing.T) {
+	x, got := apart(t, wire.Yes)
+	x.says(use("9", ownTools+"look", `{}`), uses("9", "look"), ofPart(use("2", ownTools+"push", `{}`)), uses("2", "push"))
+	id := x.open(1)[0]
+	if ev := x.run().asks[id].ev; ev.Parent != "1" {
+		t.Errorf("it asks as a part of %q", ev.Parent)
+	}
+	x.must("b")
+	x.h.Cut("s", "b")
+	if !x.h.Answer("s", id, true, true) {
+		t.Fatal("nobody can answer it any more")
+	}
+	x.waits("the subagent", got, "true")
+}
+
 // A tool of the agent itself and one of its subagent ask at the same time.
 func TestSendNowWithdrawsOnlyWhatIsItsOwn(t *testing.T) {
+	for _, blind := range []bool{false, true} {
+		withdrawsItsOwn(t, blind)
+	}
+}
+
+func withdrawsItsOwn(t *testing.T, blind bool) {
 	x, got := apart(t, wire.Yes)
+	x.blind = blind
 	x.says(use("9", ownTools+"push", `{}`), uses("9", "push"))
 	own := x.open(1)[0]
 	x.says(ofPart(use("2", ownTools+"push", `{}`)), uses("2", "push"))
@@ -986,11 +1060,157 @@ func TestTheAppRefusesAMessage(t *testing.T) {
 	x.heard("the turn goes on", "end 1", "done")
 
 	x = codexAtWork(t, wire.Yes)
-	x.refuse["b"] = true
+	x.refuse["b"], x.never = true, true
 	x.must("b", "c")
 	x.says(codexDone("1"))
 	x.got("only c", "steer c")
-	x.heard("b goes back", "has b back cuts", "has c back cuts", "end 1", "given c cuts", "dropped b")
+	x.heard("b does not come again", "has b back cuts", "has c back cuts", "end 1", "given c cuts", "refused b")
+}
+
+// It can also be that the app just cannot note it, such as with a full disk. Then the message waits
+// for the end of the turn, and what came after it too. Nothing of it goes round meanwhile.
+func TestTheAppCannotNoteAMessage(t *testing.T) {
+	x := codexAtWork(t, wire.Yes)
+	x.refuse["b"] = true
+	r := x.run()
+	r.mu.Lock()
+	r.pause.steps["1"].ran = time.Now().Add(-time.Hour)
+	r.mu.Unlock()
+	x.must("b", "c")
+	x.heard("each waits", "has b back cuts", "has b back", "has c back behind")
+	for _, n := range []string{"1", "2", "3"} {
+		x.says(codexDone(n), codexRuns(n+"0"))
+	}
+	x.must("d")
+	x.h.TakeBack(t.Context(), "s", "d") // after this what waits is looked at anew
+	time.Sleep(20 * time.Millisecond)
+	x.got("Codex hears nothing")
+	x.mu.Lock()
+	if x.tries != 1 {
+		t.Errorf("the app was asked %d times", x.tries)
+	}
+	x.log = nil
+	x.mu.Unlock()
+	x.says(codexEnds("u", "completed"))
+	x.got("then it has its own turn", "start b")
+	x.heard("in order", "done", "begin b", "has c back cuts")
+}
+
+// As long as the files of a message are put ready, the agent does not have it, and can still not get
+// it. So nothing joins its turn before that.
+func TestNothingJoinsWhileFilesArePutReady(t *testing.T) {
+	both(t, func(t *testing.T, kind string) {
+		for _, fails := range []bool{false, true} {
+			x := newJoining(t, kind, wire.Yes)
+			x.must("a")
+			ends := claudeEnds
+			if kind == wire.OpenAI {
+				x.says(codexThread...)
+				x.says(codexBegins("u"), codexReads("a"))
+				ends = codexEnds("u", "completed")
+			} else {
+				x.says(is("a", "started"), claudeBegins)
+			}
+			x.says(ends)
+			r, there := x.run(), make(chan error)
+			r.mu.Lock()
+			r.box = &box.Box{}
+			r.mu.Unlock()
+			x.heard("the first turn", "begin a", "done")
+			x.mu.Lock()
+			x.in = nil
+			x.mu.Unlock()
+			if err := x.gives(Job{Message: "b", Joins: true, Boxed: true, Files: func(context.Context, Place) error { return <-there }}); err != nil {
+				t.Fatal(err)
+			}
+			if err := x.gives(Job{Message: "c", Joins: true, Boxed: true}); err != nil {
+				t.Fatal(err)
+			}
+			x.got("the agent has nothing")
+			x.heard("c waits", "begin b", "has c back")
+			if x.h.Cut("s", "c") {
+				t.Error("it cuts for a message that did not join")
+			}
+			said, given := map[bool]string{true: "user c", false: "start c"}[kind != wire.OpenAI], []string{"user b", "user c"}
+			heard := "given c back cuts"
+			if kind == wire.OpenAI {
+				given, heard = []string{"start b"}, "has c back cuts"
+			}
+			if !fails {
+				there <- nil
+				x.got("the first one goes first", given...)
+				x.heard("then c joins", heard)
+			} else {
+				there <- errors.New("no room")
+				x.got("only c, and once", said)
+				x.heard("c has its own turn", "done no room", "begin c")
+				if r.mu.Lock(); r.turns != 1 || len(r.joined) > 0 {
+					t.Errorf("%d turns, and %d wait", r.turns, len(r.joined))
+				}
+				r.mu.Unlock()
+			}
+			r.mu.Lock()
+			r.box = nil
+			r.mu.Unlock()
+		}
+	})
+}
+
+// A Codex that does not say which message it read would carry one that joined out twice.
+func TestACodexThatDoesNotNameMessages(t *testing.T) {
+	for what, first := range map[string]string{
+		"without the name": `{"method":"item/started","params":{"item":{"type":"userMessage","id":"01a2","content":[]},"threadId":"t","turnId":"u"}}`,
+		"without a word":   codexRuns("1"),
+	} {
+		x := newJoining(t, wire.OpenAI, wire.Yes)
+		x.must("a")
+		x.says(codexThread...)
+		x.says(codexBegins("u"))
+		x.must("b")
+		x.heard(what+", not known yet", "begin a", "has b back")
+		x.says(first, codexDone("9"))
+		if x.h.Cut("s", "b") {
+			t.Errorf("%s: it cuts", what)
+		}
+		x.got(what+", b waits", "thread false", "start a")
+		if x.mu.Lock(); !slices.Contains(x.log, "has b back older") {
+			t.Errorf("%s: nobody hears why: %q", what, x.log)
+		}
+		x.mu.Unlock()
+		x.says(codexEnds("u", "completed"))
+		x.got(what+", its own turn", "start b")
+	}
+}
+
+// One that a person stopped does not go to Codex once more with a Send now.
+func TestSendNowWithoutWhatWasStopped(t *testing.T) {
+	x := codexAtWork(t, wire.Yes)
+	x.must("b")
+	x.says(codexDone("1"), codexRuns("2"))
+	x.must("c")
+	x.h.Interrupt("s", "b")
+	x.h.Cut("s", "c")
+	x.got("so far", "steer b", "interrupt")
+	x.says(codexEnds("u", "interrupted"))
+	x.got("only c", "start c")
+	x.says(codexBegins("v"), codexReads("c"), codexEnds("v", "completed"))
+	x.heard("b is told", "has b back cuts", "end 1", "given b cuts", "step 2", "has c back cuts", "stopped b", "end 2 behind", "given c cuts", "read c", "done")
+}
+
+// A copy of the conversation that does not stop says nothing about Send now.
+func TestARefusalOfACopy(t *testing.T) {
+	x := codexAtWork(t, wire.Yes)
+	x.must("b")
+	x.h.Cut("s", "b")
+	r := x.run()
+	c := r.p.(*codex)
+	r.mu.Lock()
+	c.asides = []*aside{{id: "q", thread: "copy", turn: "u2"}}
+	c.unlook("q")
+	n := c.n - 1 // the last one is its unsubscribe
+	r.mu.Unlock()
+	x.says(fmt.Sprintf(refused, fmt.Sprint(n)), codexEnds("u", "interrupted"))
+	x.heard("Send now goes on", "has b back cuts", "end 1 behind", "given b cuts")
 }
 
 // A message that the model reads in a turn that the agent began by itself is what that
@@ -1213,15 +1433,14 @@ func TestSendNowInCodex(t *testing.T) {
 
 // Codex refuses to be broken off before its turn began, and could lose the first message.
 func TestSendNowBeforeCodexBegan(t *testing.T) {
-	x := newJoining(t, wire.OpenAI, wire.Yes)
-	x.must("a")
-	x.says(codexThread...)
-	x.must("b")
+	x := codexAtWork(t, wire.Yes)
+	x.says(codexDone("1"), codexEnds("u", "completed"))
+	x.must("a", "b")
 	if !x.h.Cut("s", "b") {
 		t.Error("it does not cut")
 	}
 	x.says(codexBegins("u"))
-	x.got("not yet", "thread false", "start a")
+	x.got("not yet", "start a")
 	x.says(codexReads("a"))
 	x.got("now", "interrupt")
 	x.says(codexEnds("u", "interrupted"))

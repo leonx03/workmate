@@ -507,7 +507,7 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	// models something, so those ask.
 	free := n.Kind == wire.MemoryNote && (was.N == 0 || was.Kind == wire.MemoryNote) && a.kindOf(w.Account) != wire.Own && a.auto(w)
 	if !free {
-		if _, no := a.asksOr(session, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), Why: whyNotes, At: time.Now().UnixMilli()},
+		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), Why: whyNotes, At: time.Now().UnixMilli()},
 			"The user did not approve this. Do not propose it again unless they ask."); no != "" {
 			return no, false
 		}

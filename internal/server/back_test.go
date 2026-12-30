@@ -403,6 +403,22 @@ func TestLookingBackAtWhatWaits(t *testing.T) {
 	}
 }
 
+// What has to stay in a summary are words of a person too. Stopped before a model got them, they are
+// not told either.
+func TestLookingBackAtASummaryThatWasStopped(t *testing.T) {
+	p := newPast(t, false)
+	p.back(wire.SupervisorAsk{From: 1}) // the agent has the first message
+	p.waits = true
+	p.add(wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Compact, ID: "c", Text: "keep SECRET", By: "phone"}, wire.Event{Kind: wire.Halt, By: "phone"})
+	for _, when := range []string{"stopped just now", "ended"} {
+		got := p.back(wire.SupervisorAsk{From: 1})
+		if strings.Contains(got, "SECRET") || !strings.Contains(got, "asked for a summary (the user stopped this before you began with it, so it is no order any more):\n"+neverTold) {
+			t.Errorf("%s: %s", when, got)
+		}
+		p.add(wire.Event{Kind: wire.Got, ID: wire.Compact + ":c"}, wire.Event{Kind: wire.Done})
+	}
+}
+
 // Whether a message that came while it looks back still waits, is not known any more. So
 // it is not told, and never as one that the agent has to do something with.
 func TestLookingBackLeavesOutWhatCameMeanwhile(t *testing.T) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -422,6 +423,48 @@ func TestAPressDuringAnUpdate(t *testing.T) {
 	}
 }
 
+// A page that is open hears that an update begins to hold the computer, and that it lets go in vain:
+// why a message waits, and whether Send now can do something, comes with the row.
+func TestThePagesHearThatAnUpdateHoldsWhatWaits(t *testing.T) {
+	q := newQuiet(t)
+	q.lets(true)
+	id := q.begin("", "", "/w", "c")
+	q.waitingAtTheApp(id, "one")
+	q.s.updates.mu.Lock()
+	q.s.updates.now = update{ID: "u", Computer: q.pc, Run: "r1", Phase: wire.UpdateGathering}
+	q.s.updates.mu.Unlock()
+	for _, x := range []struct{ phase, why string }{{wire.UpdateHolding, wire.UnreadUpdate}, {wire.UpdateHolding, "none"}, {wire.UpdateGathering, ""}, {wire.UpdateGathering, "none"}, {wire.UpdateParked, wire.UnreadUpdate}} {
+		drainPage(q)
+		if code, text := q.do("pc", "POST", "/api/app/pause", wire.Paused{ID: "u", Run: "r1", Phase: x.phase}); code != http.StatusOK {
+			t.Fatal(code, text)
+		}
+		var rows []wire.Session
+		for _, part := range strings.Split(drainPage(q), "\n\n") {
+			if data, is := strings.CutPrefix(part, "event: session\ndata: "); is {
+				var row wire.Session
+				if err := json.Unmarshal([]byte(data), &row); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, row)
+			}
+		}
+		if x.why == "none" {
+			if len(rows) != 0 {
+				t.Errorf("%s again: %d rows, though nothing changed", x.phase, len(rows))
+			}
+			continue
+		}
+		if len(rows) == 0 { // of the coordinator, where nothing waits, none has to come
+			t.Errorf("%s: no row", x.phase)
+			continue
+		}
+		last := rows[len(rows)-1]
+		if last.ID != id || len(last.Unread) != 1 || last.Unread[0].Why != x.why || last.Unread[0].Now != (x.why == "") || !last.Unread[0].Back {
+			t.Errorf("%s: %+v", x.phase, last)
+		}
+	}
+}
+
 // Until the app answered, the row says that somebody pressed, and after a moment that it did not
 // arrive, also after a new start of the server. The page gets no order and no name of who pressed.
 func TestAnOrderIsLateUntilTheAppAnswers(t *testing.T) {
@@ -678,6 +721,53 @@ func TestAChoiceWaitsAgain(t *testing.T) {
 	}
 }
 
+// An answer that is stopped before the coordinator gets it: the choice waits again, and a page hears
+// that as with a take back, whether the message waited in a turn or for one of its own.
+func TestAChoiceWaitsAgainAfterAStop(t *testing.T) {
+	const name = "theanswer000001"
+	for _, own := range []bool{false, true} {
+		c := newChooser(t)
+		c.lets(true)
+		first := c.leaves(two("Paint it?"))
+		if own {
+			c.ends(c.boss)
+		}
+		if code, why := c.answers(first, "SECRET paint", "id", name); code != http.StatusNoContent {
+			t.Fatal(code, why)
+		}
+		seq := c.session(c.boss).Last
+		c.happen(c.boss, wire.Event{Kind: wire.Got, ID: wire.Has + wire.User + ":" + name, Cuts: true})
+		c.must("phone", "POST", "/api/sessions/"+c.boss+"/stop", nil)
+		drainPage(c.quiet)
+		if own {
+			c.happen(c.boss, wire.Event{Kind: wire.Got, ID: wire.User + ":" + name}, wire.Event{Kind: wire.Done})
+		} else {
+			c.happen(c.boss, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.TakeBack, ID: wire.User + ":" + name})
+		}
+		live := drainPage(c.quiet)
+		evs, _ := c.page()
+		i := slices.IndexFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.TakeBack })
+		if i < 0 || evs[i].ID != name || !evs[i].OK || evs[i].Why != wire.OrderStopped || evs[i].Choice == nil || evs[i].Choice.ID != first || evs[i].Choice.How != "" ||
+			strings.Count(live, `"kind":"back"`) != 1 || !strings.Contains(live, "Paint it?") || strings.Contains(live, "SECRET") {
+			t.Errorf("its own turn %v: the page hears %+v\n%s", own, evs, live)
+		}
+		if list, _ := c.waiting(""); len(list) != 1 || list[0].ID != first {
+			t.Errorf("its own turn %v: %+v waits", own, list)
+		}
+		if x := c.session(c.boss); busy(x) || !slices.ContainsFunc(x.Undone, func(u wire.Undone) bool { return u.Seq == seq && !u.Sent }) {
+			t.Errorf("its own turn %v: %s, %+v can be sent again", own, x.State, x.Undone)
+		}
+		c.write(c.boss, "something else")
+		if own {
+			if text, ok := c.ask(wire.SupervisorAsk{Do: "choice", Done: first, Why: "x"}); !ok {
+				t.Errorf("the coordinator cannot take it back: %s", text)
+			}
+		} else if code, why := c.answers(first, "No"); code != http.StatusNoContent {
+			t.Errorf("a new answer: %d %s", code, why)
+		}
+	}
+}
+
 // drainPage gives what a page got since the last time.
 func drainPage(q *quiet) (all string) {
 	for len(q.page.out) > 0 {
@@ -688,30 +778,37 @@ func drainPage(q *quiet) (all string) {
 
 // A choice about a thread that is deleted while its answer waits does not come back open.
 func TestAChoiceDoesNotWaitAgainForADeletedThread(t *testing.T) {
-	c := newChooser(t)
-	c.lets(true)
-	kid := c.kid("the shop")
-	one := two("Paint it?")
-	one.To = kid
-	first := c.leaves(one)
-	c.ends(kid)
-	if code, why := c.answers(first, "No", "id", "theanswer000001"); code != http.StatusNoContent {
-		t.Fatal(code, why)
-	}
-	c.happen(c.boss, wire.Event{Kind: wire.Given, ID: wire.User + ":theanswer000001", OK: true})
-	if evs, err := c.s.store.Append(kid, wire.Event{Kind: wire.User, ID: "home", Text: "x", By: "phone", Account: "o", Model: "qwen", Own: true}); err != nil || len(evs) != 1 {
-		t.Fatal(evs, err)
-	}
-	c.ends(kid)
-	c.must("phone", "DELETE", "/api/sessions/"+kid, nil) // it was on a local model, so nobody may see any more what this was
-	c.orders()
-	if code, why := c.press("phone", c.boss, "back", "theanswer000001"); code != http.StatusAccepted {
-		t.Fatal(code, why)
-	}
-	orders, _ := c.orders()
-	c.happen(c.boss, wire.Event{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true})
-	if x := c.s.store.Choice(c.boss, first); x.How != wire.ChoiceGone || c.session(c.boss).Choices != nil {
-		t.Errorf("%+v", x)
+	for _, stop := range []bool{false, true} {
+		c := newChooser(t)
+		c.lets(true)
+		kid := c.kid("the shop")
+		one := two("Paint it?")
+		one.To = kid
+		first := c.leaves(one)
+		c.ends(kid)
+		if code, why := c.answers(first, "No", "id", "theanswer000001"); code != http.StatusNoContent {
+			t.Fatal(code, why)
+		}
+		c.happen(c.boss, wire.Event{Kind: wire.Given, ID: wire.User + ":theanswer000001", OK: true})
+		if evs, err := c.s.store.Append(kid, wire.Event{Kind: wire.User, ID: "home", Text: "x", By: "phone", Account: "o", Model: "qwen", Own: true}); err != nil || len(evs) != 1 {
+			t.Fatal(evs, err)
+		}
+		c.ends(kid)
+		c.must("phone", "DELETE", "/api/sessions/"+kid, nil) // it was on a local model, so nobody may see any more what this was
+		c.orders()
+		if stop {
+			c.must("phone", "POST", "/api/sessions/"+c.boss+"/stop", nil)
+			c.happen(c.boss, wire.Event{Kind: wire.TakeBack, ID: wire.User + ":theanswer000001"})
+		} else {
+			if code, why := c.press("phone", c.boss, "back", "theanswer000001"); code != http.StatusAccepted {
+				t.Fatal(code, why)
+			}
+			orders, _ := c.orders()
+			c.happen(c.boss, wire.Event{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true})
+		}
+		if x := c.s.store.Choice(c.boss, first); x.How != wire.ChoiceGone || c.session(c.boss).Choices != nil {
+			t.Errorf("stopped %v: %+v", stop, x)
+		}
 	}
 }
 

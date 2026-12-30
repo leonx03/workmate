@@ -114,7 +114,7 @@ type result struct {
 func use(a *App, session, tool string, in map[string]any) chan result {
 	out := make(chan result, 1)
 	b, _ := json.Marshal(in)
-	go func() { got := a.call(session, tool, b); out <- result{got.Text, got.OK} }()
+	go func() { got := a.call(session, "", tool, b); out <- result{got.Text, got.OK} }()
 	return out
 }
 

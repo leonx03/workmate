@@ -100,6 +100,14 @@ func (g *gauge) asking(n int) {
 	g.asks = n
 }
 
+// still says how many questions stay open after a turn. They were counted in that.
+func (g *gauge) still(n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.tick()
+	g.asks = n
+}
+
 // loose says whether something is going on that may leave a change.
 func (g *gauge) loose() bool {
 	g.mu.Lock()

@@ -32,6 +32,9 @@ func (r *run) lays(files func(context.Context, Place) error, unsent func()) {
 			r.laying = nil
 		}
 		if err == nil && !(its && r.halted) || x.ends {
+			if its {
+				r.more() // the message goes out now, so others can join it
+			}
 			r.mu.Unlock()
 			return err
 		}

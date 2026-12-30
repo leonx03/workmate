@@ -124,7 +124,7 @@ func (h *helpTest) chooses() *PrivateThread {
 }
 
 func (h *helpTest) does(x *PrivateThread, tool, input string) agent.Reply {
-	return x.host.Call(x.id, tool, json.RawMessage(input))
+	return x.host.Call(x.id, "", tool, json.RawMessage(input))
 }
 
 // over wants that all of the thread is gone, and lets the next one begin.
