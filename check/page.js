@@ -140,8 +140,8 @@ const farBack = async (page, what) => {
 };
 // until asks the page again and again, also for what it has to fetch. waitForFunction does not wait
 // for that: a promise counts as a yes, so it goes on at once.
-const until = async (page, what, is, arg) => {
-  for (const end = Date.now() + 20000; !await page.evaluate(is, arg); await page.waitForTimeout(300)) if (Date.now() > end) throw new Error('it never came: ' + what);
+const until = async (page, what, is, arg, most = 20000) => {
+  for (const end = Date.now() + most; !await page.evaluate(is, arg); await page.waitForTimeout(300)) if (Date.now() > end) throw new Error('it never came: ' + what);
 };
 // answersBelow lets a person answer what a thread asks in the conversation of its coordinator: one
 // yes in the card, and one no in the list above the message box. The page stays with the coordinator:
@@ -314,22 +314,12 @@ const choicesBelow = async (page, must, shot, where) => {
   await line.getByText('You said: Blue').waitFor();
   must(await line.count() === 1 && !await line.getByRole('button').count(), 'and its line stays, also when the page loads again');
 };
-// withStrip has the switch WAITS on while f runs: what #211 changes on the page is off until its task 5. This page
-// gets its own copy with that line changed. The policy of the server names each script by its hash, so that one goes along.
-const withStrip = async (page, must, f) => {
-  const root = url => url.pathname === '/', hash = text => require('crypto').createHash('sha256').update(text).digest('base64'), off = 'const WAITS = false;';
-  await page.route(root, async r => {
-    const got = await r.fetch(), html = await got.text(), script = [...html.matchAll(/<script>([^]*?)<\/script>/g)].map(m => m[1]).find(x => x.includes(off)) || '', on = script.replace(off, () => 'const WAITS = true;');
-    await r.fulfill({status: got.status(), contentType: 'text/html; charset=utf-8', headers: {'Cache-Control': 'no-store', 'Content-Security-Policy': got.headers()['content-security-policy'].replace(hash(script), () => hash(on))}, body: html.replace(script, () => on)});
-  });
-  const loads = async () => { await page.reload(); await page.waitForFunction(() => online && ses?.synced); return page.evaluate(() => WAITS) };
-  must(await loads(), 'the check turns the strip on for its own page'); await f();
-  await page.unroute(root); must(!await loads(), 'and without that it is off');
-};
+// sends types a message, and waits until it left the box.
+const sends = async (page, text) => { await page.getByRole('textbox', {name: 'Message'}).fill(text); await page.getByRole('button', {name: 'Send', exact: true}).click(); await page.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
 // withoutLine sends messages while the answer gets lost, without a connection, and with a page that loads again
 // in between. The server gets each once and in order, and the page shows each once.
 const withoutLine = async (page, must, shot, errors) => {
-  const box = page.getByRole('textbox', {name: 'Message'}), strip = page.locator('.wm'), send = async text => { await box.fill(text); await page.getByRole('button', {name: 'Send', exact: true}).click(); await page.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
+  const strip = page.locator('.wm'), send = text => sends(page, text);
   const posts = /\/api\/sessions\/\w+\/messages$/, all = url => url.pathname.startsWith('/api/'), names = [];
   // is waits until the session rests, and compares what the server has and what the page shows of these.
   const is = async (what, ...texts) => {
@@ -352,6 +342,23 @@ const withoutLine = async (page, must, shot, errors) => {
   await strip.getByRole('button', {name: 'Send again'}).click(); await is('after Send again it arrives once', 'this one waits for a person');
   await page.reload(); await is('and the page shows them so after loading again', ...three, 'this one waits for a person');
   for (let i = errors.length; i--;) if (/ERR_FAILED/.test(errors[i])) errors.splice(i, 1); // these were meant to be
+};
+// whileItWorks sends two messages during a command, and takes one back. The model reads the other right after that
+// command, in the same turn, and the page shows it there. What the made-up model gets then is looked at in agents_test.go.
+const whileItWorks = async (page, must, shot) => {
+  const strip = page.locator('.wm'), reads = 'read this while you work', gone = 'this one is taken back', shown = text => page.locator('#log > .u:visible', {hasText: text}).count();
+  await sends(page, 'run: for i in $(seq 20); do sleep 1; done; echo held');
+  await page.locator('.ask').getByText('May I use Bash?').waitFor(); await page.getByRole('button', {name: 'Approve', exact: true}).click();
+  await page.waitForFunction(() => /^Bash: /.test(document.querySelector('.now.busy')?.children[1]?.textContent));
+  await sends(page, reads); await strip.getByText('Not sent yet').waitFor(); await sends(page, gone); await strip.getByText('2 not sent yet').waitFor(); await strip.getByText('The agent reads them when this step is done.').waitFor();
+  must(!await shown(reads) && !await shown(gone) && await strip.getByRole('button', {name: 'Send now'}).isVisible(), 'what a person sends while the agent works waits in the strip, with Send now'); await shot(page, 'waits');
+  await page.waitForTimeout(600); // a press right after something moved does nothing
+  await strip.getByRole('button', {name: 'Remove: ' + gone}).click(); await strip.getByText('Not sent yet').waitFor();
+  await until(page, 'the end of the turn that a message joined', async text => { const {events} = await call('GET', `/api/sessions/${ses.id}/events`); return rowOf(ses.id).state === 'idle' && events.slice(events.findLastIndex(e => e.kind === 'user' && e.text === text)).some(e => e.kind === 'done') }, reads, 60000);
+  const all = (await page.evaluate(() => call('GET', `/api/sessions/${ses.id}/events`))).events, turn = all.slice(all.findLastIndex(e => e.kind === 'user' && /echo held$/.test(e.text))), at = is => turn.findIndex(is), [id, back] = [reads, gone].map(text => turn.find(e => e.kind === 'user' && e.text === text).id);
+  must(at(e => e.kind === 'result') < at(e => e.kind === 'read' && e.id === id) && at(e => e.kind === 'read' && e.id === id) < at(e => e.kind === 'done') && turn.filter(e => e.kind === 'done').length === 1, 'the model reads it right after the step, in the same turn');
+  must(turn.some(e => e.kind === 'back' && e.id === back && e.ok) && !turn.some(e => /^(read|got)$/.test(e.kind) && e.id === back), 'and what was taken back is never read');
+  for (const again of [false, true]) { if (again) await page.reload(); await page.locator('#log > .u:visible', {hasText: reads}).waitFor(); must(await shown(reads) === 1 && !await shown(gone) && !await strip.isVisible(), 'it stands in the conversation once' + (again ? ', also when the page loads again' : '')) }
 };
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -463,7 +470,8 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'too-long');
   await p.getByRole('textbox', {name: 'Message'}).fill('');
   must(await p.locator('.fits').isHidden(), 'and says nothing when it fits');
-  await withStrip(p, must, async () => { await choose(p, 'Local', 'own-model'); await withoutLine(p, must, shot, errors) });
+  await withoutLine(p, must, shot, errors);
+  await whileItWorks(p, must, shot);
   await require('./files.js')(p, must, shot);
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
