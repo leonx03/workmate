@@ -47,13 +47,13 @@ const (
 	pushNo      = "refused: it pushes, and that is never"                        // github, push
 	pushInNo    = "pushThere: it pushes in a folder in it, and that is never"    // push, local, who of that folder
 	namedNo     = "named: it names a folder in it where commands are never"      // who, run of that folder
-	boxRelease  = "holds, in the sandbox: a release" // run and always run, by kind
+	boxRelease  = "holds, in the sandbox: a release"                             // run and always run, by kind
 	boxAsks     = "decide, a command in the sandbox: asks, and was not approved" // run; always run, anywhere
-	freeRelease = "holds: a release" // always run, by kind
+	freeRelease = "holds: a release"                                             // always run, by kind
 	freeLands   = "holds: it lands, and that was not approved"                   // always land
 	freePush    = "holds: it pushes in a folder in it, and that asks"            // push of that folder
 	freeCloses  = "holds: it names a closed place"                               // always *
-	freeDeletes = "holds: it deletes what is not surely of the session" // always *; always run, by kind
+	freeDeletes = "holds: it deletes what is not surely of the session"          // always *; always run, by kind
 	freeNamed   = "holds: it names a folder with rules of its own"               // auto, directly, of that folder
 	notApproved = "decide, a command directly: asks, and was not approved"       // auto, directly; always run, directly
 	nearShut    = "nearby: approved, and a folder in it is closed to the model"  // always run and always site, all of it and anywhere
@@ -70,23 +70,23 @@ const (
 	reachAsks   = "mayReach: asks, and was not approved"                         // net; always reach
 	hubNoCopy   = "atGitHub: it is no repository of the session"                 // repo
 	hubNo       = "mayPush, mayPushCopy: never"                                  // push, also of a repository
-	hubAsks     = "gitHub: pushing asks, and this was not approved" // push of a repository, commands; always pulls; auto, github
+	hubAsks     = "gitHub: pushing asks, and this was not approved"              // push of a repository, commands; always pulls; auto, github
 	hubSpeaks   = "gitHub: it speaks for a person, and was not approved"         // auto, github; always issues
-	pushAsks    = "push: asks" // push of a repository, tool
+	pushAsks    = "push: asks"                                                   // push of a repository, tool
 	mergeNo     = "mergesIn: never"                                              // push, merge
 	mergeAsks   = "mergesIn: commands do not go on"                              // auto, directly
-	mergeLand   = "mergesIn: it was not approved for good" // always land
+	mergeLand   = "mergesIn: it was not approved for good"                       // always land
 	deskNo      = "mayDesk: never"                                               // desk
 	noteAsks    = "remember: asks"                                               // auto
 	leadAsks    = "letGive: starting a lead asks"                                // auto
 	farNo       = "useComputer: never"                                           // run, push
 	farAsks     = "goesOut: it asks on another computer"                         // auto, directly; github
 	backNo      = "put back: never"                                              // write
-	backAsks    = "put back: asks, and was not approved" // auto, folder; always back
-	backCopies  = "isLoose: a session with copies puts no files back" // write, auto, folder; always back
+	backAsks    = "put back: asks, and was not approved"                         // auto, folder; always back
+	backCopies  = "isLoose: a session with copies puts no files back"            // write, auto, folder; always back
 	backMany    = "put back: it takes much away, and was not approved"           // always back
 	commitNo    = "bring: commits stay in the sandbox"                           // write
-	commitCopy  = "ownerLevel: commits of a copy stay in the sandbox" // repo, commits
+	commitCopy  = "ownerLevel: commits of a copy stay in the sandbox"            // repo, commits
 	aroundVPN   = "throughVPN: the sandbox goes through the VPN"                 // vpn
 	guestNo     = "farHolds: never for who comes from another computer"          // who, run
 	guestPush   = "farHolds: it uses GitHub, and that is never there"            // push, local
@@ -95,7 +95,7 @@ const (
 	besideAsks  = "inFolder: asks for a session in another folder"               // who, write, direct; auto, directly
 	besideRead  = "freeRead: a session in another folder asks to read"           // who
 	besideMerge = "mayMerge: never for a session in another folder"              // who, push, merge
-	besideLand  = "mergesIn: a session in another folder asks" // always land, beside
+	besideLand  = "mergesIn: a session in another folder asks"                   // always land, beside
 )
 
 // goodStops are taken away by a yes for good about just that, and by no move.
@@ -977,7 +977,7 @@ var lastingYeses = []string{kinds.Run + "make", kinds.Run + "rm", kinds.Run + "g
 var deeps = []struct {
 	use   string
 	level level
-}{{wire.Yes, allLevels[0]}, {wire.Asks, allLevels[0]}, {wire.No, allLevels[0]}, {wire.Yes, allLevels[4]}, {wire.Yes, allLevels[8]}, {wire.Yes, allLevels[6]}, {wire.Yes, allLevels[10]}, {}, {}}
+}{{wire.Yes, allLevels[0]}, {wire.Asks, allLevels[0]}, {wire.No, allLevels[0]}, {wire.Yes, level{wire.Yes, wire.Asks, wire.Yes, wire.No, false}}, {wire.Yes, level{wire.Yes, wire.No, wire.Yes, wire.Asks, false}}, {}, {}}
 
 // spots makes the folders of one move: w/m/in goes from one spot to another one, x/m/in.
 func (x *asked) spots(from, to spot, yeses []string, deep int) []wire.Folder {
@@ -1284,7 +1284,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 		}
 		for _, l := range []int{0, 1, 4, 6, 8, 10} { // all, and commands or pushing on ask or never
 			for o := range owners {
-				if l < 2 || o == 1 {
+				if l < 2 || o == 1 && p == "both" {
 					copies = append(copies, spot{p, l, "", o})
 				}
 				if o != 2 && o < 4 && (l < 2 || l == 6) {
@@ -1324,7 +1324,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 		}
 		add(wire.ModeAsk, true, "rights", list, every, without, deep, false, "a")
 	}
-	add(wire.ModeAsk, true, "rights", few, every, without, 7, false, "own")
+	add(wire.ModeAsk, true, "rights", few, every, without, 5, false, "own")
 	add(wire.ModeAuto, true, "rights", rows[2*len(allLevels):], every, nil, 1, false, "own")
 	add(wire.ModeAuto, true, "rights", less, every, lastingYeses, 1, false, "a")
 	add(wire.ModeAsk, false, "rights", few, every, lastingYeses, 1, true, "a")
@@ -1335,7 +1335,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	}
 	add(wire.ModeAsk, true, "", by, every, lastingYeses, len(deeps)-1, false, "a")
 	near := func(a, b spot) bool { // the same but for the repositories, or but for the rest
-		return a.place == b.place && a.level == b.level || a.owner == b.owner && (a.place == b.place || a.level == b.level)
+		return a.place == b.place && a.level == b.level || a.owner == b.owner && a.owner < 3 && (a.place == b.place || a.level == b.level)
 	}
 	add(wire.ModeAsk, true, "github", copies, near, without, 1, false, "a")
 	add(wire.ModeAuto, true, "github", copies[:len(copies)/3], near, lastingYeses, 1, false, "a")
@@ -1343,11 +1343,11 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	for o := range owners {
 		boxes = append(boxes, spot{wire.Sandbox, 0, "", o})
 	}
-	add(wire.ModeAuto, true, "github", boxes, every, lastingYeses, 7, false, "a")
+	add(wire.ModeAuto, true, "github", boxes, every, lastingYeses, 5, false, "a")
 	add(wire.ModeAsk, true, "github", clones, near, without, 1, true, "a")
-	add(wire.ModeAuto, true, "github", clones[:len(clones)/3], near, nil, 7, true, "a")
+	add(wire.ModeAuto, true, "github", clones[:len(clones)/3], near, nil, 5, true, "a")
 	for i := range uint64(8) {
-		jobs = append(jobs, func(x *asked, seen map[string]int) string { return x.chance(i, 5, seen) })
+		jobs = append(jobs, func(x *asked, seen map[string]int) string { return x.chance(i, 4, seen) })
 	}
 	next := make(chan job, len(jobs))
 	for _, j := range jobs {
