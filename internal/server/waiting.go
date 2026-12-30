@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -176,6 +177,12 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 			mark(m)
 		}
 	}
+	for _, m := range s.store.MarksDone(id) {
+		if slices.Contains(slices.Collect(maps.Values(s.store.Withdrawn(m.Session))), m.Seq) { // that answer came too late
+			m.How, m.By = wire.AskGone, ""
+			mark(m)
+		}
+	}
 	for _, m := range fresh {
 		mark(m)
 	}
@@ -195,7 +202,7 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 		return ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":")
 	}
 	if !slices.ContainsFunc(evs, func(ev wire.Event) bool {
-		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || begins(ev)
+		return ev.Kind == wire.Asked || ev.Kind == wire.Told || ev.Kind == wire.LeftChoice || ev.Kind == wire.User || ev.Kind == wire.TakeBack || begins(ev)
 	}) {
 		return visible(evs)
 	}
@@ -210,6 +217,9 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
 			out = append(out, s.choiceStep(me, ev)...)
 		} else {
+			if ev.Kind == wire.TakeBack {
+				ev.Choice = s.openedBy(me, ev.Seq)
+			}
 			out = append(out, visible([]wire.Event{ev})...)
 		}
 	}

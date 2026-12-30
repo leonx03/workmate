@@ -318,8 +318,8 @@ main>.awaynote,main>.who:has(.cmd),main>div:has(>#fill){flex-shrink:500;min-heig
 .cmp textarea{max-height:max(66px,22cqh);padding-inline:10px}.cmp .chips{flex-wrap:nowrap;overflow-x:auto}.cmp .chip{flex:none;max-width:75%}.cmp .att{max-height:max(88px,25cqh)}}
 @container page (max-width:350px){.who>.fill .mt{display:none}}
 @container page (max-height:700px){.who>.fill~span{display:none}}
-@container page (max-height:560px){.wl{max-height:98px}.wm:not(.tells) .why{display:none}}
-@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wt .why{line-height:1.3;padding-block:2px 4px}.wl{max-height:54px}.wm:not(.wide) .wl{display:none}}
+@container page (max-height:560px){.wl{max-height:98px}.wm:not(.tells,.lone) .why{display:none}}
+@container page (max-height:460px){.wt{padding-block:0;padding-right:0}.wt .why{line-height:1.3;padding-block:2px 4px}.wm.lone .why{max-height:4.2em;overflow-y:auto}.wl{max-height:54px}.wm:not(.wide) .wl{display:none}}
 @container page (max-height:460px){.now{margin-block:4px;min-height:44px;padding-block:0}.now span,.now .dur,#head:has(>.uses)~.now:not(.asks){display:none}main>.awaynote{margin-block:0 4px;padding-block:4px}.cmp{margin-bottom:8px}}
 @container page (max-height:380px){.now:not(.asks){display:none}.cmp textarea{max-height:66px}}
 </style>
@@ -1543,7 +1543,7 @@ function bag(key, text, chosen, near, go) {
     list.wrong = text && el('div', {class: 'no bad sm', role: 'alert'}, el('span', {}, text), again ? el('button', {class: 'b', type: 'button', onclick: () => { gone(); list.box.go() }}, 'Try again') : '', el('button', {class: 'i', type: 'button', 'aria-label': 'Remove this line', title: 'Remove', onclick: gone}, '✕'));
   };
   const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url && !x.id) URL.revokeObjectURL(x.url) }; // one with an ID is at the server already
-  const box = list.box = {list, row, input, go, open: () => input.click(), empty() { [...list].forEach(drop); wrong(); box.draw() },
+  const box = list.box = {list, row, input, go, open: () => input.click(), empty() { [...list].forEach(drop); wrong(); box.draw() }, without(some) { some.forEach(drop); list.box.draw() },
     add(files) {
       const no = [];
       for (const file of files) {
@@ -1914,7 +1914,7 @@ function step(e) {
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); ses.flow.push({seq: e.seq, halt: true}); return null;
   case 'got': ses.cut = after; ses.flow.push({seq: e.seq, got: e.id}); return hasPlace(e); // the turn of that message begins
-  case 'read': case 'back': if (!WAITS) return null; ses.cut = after; return e.kind === 'read' ? hasPlace(e) : cameBack(e);
+  case 'read': case 'back': if (!WAITS) return null; ses.cut = after; if (e.kind === 'read') return hasPlace(e); opensAgain(e); return cameBack(e);
   case 'turn': // only told of a folder that is kept for some models
     return e.turn?.others?.length ? el('div', {class: 'lost', role: 'note'}, el('b', {}, 'Another model also worked in this turn: ' + andAll(e.turn.others)), el('div', {}, 'Claude Code used it beside the model of this session, for example for a helper. Workmate only hears that after the turn, so nothing was stopped, and that model has seen what it was given.')) : null;
   case 'done': {
@@ -2010,7 +2010,7 @@ function puts(e, d) {
 function hasPlace(e) {
   if (!WAITS) return null;
   const w = ses.wm, d = ses.own.get(e.id), had = ses.places.has(e.id); ses.places.set(e.id, e.seq); w.change(e.id, null);
-  if (w.late === e.id) tooLate(e.id);
+  if (w.asked.delete(e.id) || w.late === e.id) tooLate(e.id); // nothing comes back any more, so it is said here
   if (ses.synced && !had && w.rows.has(e.id)) ses.below.heard.textContent = 'The agent reads your message now.';
   if (!d) return null;
   d.classList.remove('raw'); d.at = e.seq;
@@ -2019,7 +2019,7 @@ function hasPlace(e) {
 // cameBack takes in how a message was taken back. After a Stop it stays, with Send again under it. Of one that
 // a person took back nothing stays, and who pressed Change on this device gets it in the message box.
 function cameBack(e) {
-  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', {files, to = w.changes()[id]} = taken.get(id) || {};
+  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', there = w.changes()[id], had = taken.get(id), {files, to} = had && (there || !had.kept) ? had : {to: there};
   if (!e.ok) { w.change(id, null); if (w.asked.delete(id)) tooLate(id); return null }
   w.change(id, null); w.asked.delete(id); ses.places.set(id, stopped ? e.seq : -1); // so that the words of a stopped one are fetched, if they are further back
   if (stopped) { w.stopped.add(id); d?.classList.remove('raw'); return d || null }
@@ -2027,7 +2027,9 @@ function cameBack(e) {
   if (to && (!e.by || e.by === me.name)) setTimeout(() => inTheBox(mine, to, files));
   return null;
 }
-const taken = new Map; // what is being changed, with its files, as long as the page is open. So it is not lost if the device keeps nothing
+// taken is what is being changed, with its files, as long as the page is open. So it is not lost if the device
+// keeps nothing. If it was kept and is there no more, another page of this browser gave it back already.
+const taken = new Map;
 // inTheBox gives a message back to who wants to change it, also if they went to another session meanwhile.
 function inTheBox(mine, to, files) {
   if (ses?.id !== mine.id || !ses.inBox) { const now = load('draft/' + mine.id, ''); return now.includes(to.text) || keep('draft/' + mine.id, [to.text, now].filter(x => x.trim()).join('\n\n')) }
@@ -2071,24 +2073,28 @@ function stripOf(log) {
   w.early = ev => !!ev.detail && performance.now() - w.since < 500;
   // What somebody wants to change is kept until it is back, because after that nobody gives the words any more.
   w.changes = () => load(key, {}); w.change = (id, to) => { if (!to) taken.delete(id); const all = w.changes(); if (!to && !all[id]) return; if (to) all[id] = to; else delete all[id]; if (Object.keys(all).length) keep(key, all); else localStorage.removeItem(key) };
-  let high = 0; new ResizeObserver(() => { const now = w.box.offsetHeight; if (ses !== mine) return; if (now !== high) { high = now; movedAt.strip = w.since = performance.now() } w.t.setAttribute('aria-expanded', String(w.list.checkVisibility())) }).observe(w.box);
+  let high = 0; const sees = new ResizeObserver(() => { const now = w.box.offsetHeight + w.tell.offsetHeight; if (ses !== mine) return; if (now !== high) { high = now; movedAt.strip = w.since = performance.now() } w.t.setAttribute('aria-expanded', String(w.list.checkVisibility())) }); sees.observe(w.box); sees.observe(w.tell);
   new ResizeObserver(() => { w.since = performance.now() }).observe(log);
   return [w.tell, w.box];
 }
 const agentOf = s => ({claude: 'Claude', openai: 'Codex'})[accountOf(s)?.kind] || 'The agent';
 const barsPress = () => !(me.mayApprove || APP) ? 'Change it or send it now on a phone, or in the Workmate window of a computer.' : APP && deskHeld() ? 'A session uses the mouse on this computer now, so change it or send it now on another device.' : '';
-// whyWaits says when what waits at the server goes. A question that Send now takes away is said before the press.
+// whyWaits says when what waits at the server goes. A question that Send now takes away is said before the
+// press, whatever else there is to say. may says that the button is there.
 function whyWaits(s, list, may) {
   const c = computer(s.computer), who = agentOf(s), many = list.length > 1, it = many ? 'them' : 'this', first = list.filter(x => !x.why), late = list.some(x => x.late), pressed = id => ses.wm.pressed.get(id)?.what;
   const cards = [...ses.asks.values()].filter(d => d.matches('.ask')), asks = s.state === 'asking' && (!cards.length || cards.some(d => !d.helper)); // that of a subagent stays
-  if (list.some(x => x.sending || pressed(x.id) === 'now')) return late || !c.online ? `Send now did not arrive yet: ${c.name} does not answer. Workmate goes on trying.` : `One moment, ${who === 'The agent' ? 'the agent' : who} lets go of its step.`;
-  if (!online) return `This device has no connection, so ${many ? 'they' : 'it'} can have been read already.`;
-  if (list.every(x => x.taking)) return isTaken(list[0], c);
-  if (!first.length) return whyLater(list[0], who, it);
-  if (!c.online) return `${c.name} is not reachable. ${many ? 'They go' : 'It goes'} along when it is back.`;
-  if (asks) return `${who} reads ${it} after your answer to the question.` + (may && first.some(x => x.now) ? ' Send now withdraws that question.' : '');
-  if (first.every(x => x.given && !x.back && !x.taking)) return `${who} has ${it} already, and reads ${many ? 'them' : 'it'} after this step. ${many ? 'They' : 'It'} cannot be changed any more.`;
-  return `${who} reads ${it} when ${ses.text ? 'its answer' : 'this step'} is done.`;
+  const says = () => {
+    if (list.some(x => x.sending || pressed(x.id) === 'now')) return late || !c.online ? `Send now did not arrive yet: ${c.name} does not answer. Workmate goes on trying.` : `One moment, ${who === 'The agent' ? 'the agent' : who} lets go of its step.`;
+    if (!online) return `This device has no connection, so ${many ? 'they' : 'it'} can have been read already.`;
+    if (list.every(x => x.taking)) return isTaken(list[0], c);
+    if (!first.length) return whyLater(list[0], who, it);
+    if (!c.online) return `${c.name} is not reachable. ${many ? 'They go' : 'It goes'} along when it is back.`;
+    if (asks) return `${who} reads ${it} after your answer to the question.`;
+    if (first.every(x => x.given && !x.back && !x.taking)) return `${who} has ${it} already, and reads ${many ? 'them' : 'it'} after this step. ${many ? 'They' : 'It'} cannot be changed any more.`;
+    return `${who} reads ${it} when ${ses.text ? 'its answer' : 'this step'} is done.`;
+  };
+  return says() + (asks && may ? ' Send now withdraws the open question.' : '');
 }
 const isTaken = (x, c) => x.late ? `${c.name} does not answer, so this is not taken back yet. Workmate goes on trying.` : 'It is being taken back.';
 const whyLater = (x, who, it) => ({model: 'This is for another model, account or effort. It begins when this turn is done.', command: 'A command begins when this turn is done.', compact: `${who} reads ${it} when the summary of the conversation is done.`,
@@ -2110,7 +2116,7 @@ function drawWaits(s = ses && rowOf(ses.id)) {
   const no = barsPress(), may = !no && online, free = x => may && !w.pressed.has(x.id), now = all.filter(x => x.now && free(x)), again = here.filter(x => (x.held || x.no) && !wants(x).length), kinds = new Set(here.map(howOut));
   // One reason stands on top. What is different of one message stands with that one.
   const alike = !all.length && kinds.size === 1 && (here.length === 1 || !/^(no|files)$/.test([...kinds][0])), c = computer(s.computer);
-  const why = !all.length ? alike ? saysOut(here[0], here.length > 1) : 'They are only on this device.' : whyWaits(s, all, may) + (no && all.some(x => x.now || x.back) ? ' ' + no : '');
+  const why = !all.length ? alike ? saysOut(here[0], here.length > 1) : 'They are only on this device.' : whyWaits(s, all, now.length > 0) + (no && all.some(x => x.now || x.back) ? ' ' + no : '');
   const firsts = all.some(x => !x.why), wasAt = w.box.contains(document.activeElement) && document.activeElement, ids = [];
   const row = (id, more) => { ids.push(id); let r = w.rows.get(id); if (!r) w.rows.set(id, r = waitRow(id)); r.fill(more) };
   for (const x of all) {
@@ -2119,9 +2125,10 @@ function drawWaits(s = ses && rowOf(ses.id)) {
       change: e && x.back && free(x) && (() => changesIt(mine, x.id, e)), remove: x.back && free(x) && (() => { w.change(x.id, null); w.asked.add(x.id); return asksWait('back', [x.id]) })});
   }
   for (const x of here) {
-    const own = !x.busy && !x.went && (!x.tried || online && ses.synced > x.tried && showsOut(x)); // else it can be at the server
+    const mayOwn = () => !x.busy && !x.went && (!x.tried || online && ses.synced > x.tried && showsOut(x)), own = mayOwn(); // else it can be at the server
+    const takes = act => () => { hearsOut(mine.id); if (mayOwn()) { dropOut(mine.id, x); act?.() } drawWaits() };
     row(x.id, {text: x.body.text, files: x.files, bad: !!x.no || wants(x).length > 0, note: alike ? '' : saysOut(x), again: x === again[0] && now.length > 0 && againOut,
-      change: own && (() => { dropOut(mine.id, x); inTheBox(mine, {text: x.body.text, gone: x.files.filter(f => !f.file).map(f => f.name), pick: x.body}, x.files.filter(f => f.file).map(f => f.file)); drawWaits() }), remove: own && (() => { dropOut(mine.id, x); drawWaits() })});
+      change: own && takes(() => inTheBox(mine, {text: x.body.text, gone: x.files.filter(f => !f.file).map(f => f.name), pick: x.body}, x.files.filter(f => f.file).map(f => f.file))), remove: own && takes()});
   }
   for (const [id, r] of w.rows) if (!ids.includes(id)) { r.gone(); w.rows.delete(id) }
   ids.forEach((id, i) => { const d = w.rows.get(id).d; if (w.list.children[i] !== d) w.list.insertBefore(d, w.list.children[i] || null) });
@@ -2174,7 +2181,7 @@ async function changesIt(mine, id, e) {
   if (ses !== mine) return;
   if (ses.places.has(id)) { w.pressed.delete(id); return w.stopped.has(id) || tooLate(id) } // a stopped one says that itself
   const to = {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}};
-  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to);
+  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to); taken.get(id).kept = !!w.changes()[id];
   if (await asksWait('back', [id]) === false) w.change(id, null);
 }
 // ---- Messages without a connection ----
@@ -2186,21 +2193,33 @@ const wants = x => x.files.filter(f => !f.file && !f.given).map(f => f.name); //
 const howOut = x => x.no ? 'no' : wants(x).length ? 'files' : x.held ? 'held' : !online ? 'line' : x.lost > 1 ? 'lost' : 'way';
 const outLive = id => (id ? [outOf(id)] : [...outbox.values()]).flat().filter(x => !x.held && !x.no && !x.went);
 function outOf(id) {
-  if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).map(x => ({...x, held: !x.no, tried: x.tried && 1})));
+  if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).map(x => ({...x, held: !x.no, tried: x.tried && 1, seen: x.tried, kept: true})));
   return outbox.get(id);
 }
-// showsOut says that the page has all steps since this one was written. Only then it is sure that it did not arrive.
-const showsOut = x => ses.first <= (x.last || 0) + 1;
+// showsOut says that the page has all steps since this one was written. Only then it is sure that it did not
+// arrive. Before the first steps are there it has none.
+const showsOut = x => ses.last > 0 && ses.first <= (x.last || 0) + 1;
 function saysOut(x, more) {
   const it = more ? 'They are' : 'It is', files = wants(x);
   return {no: `Not sent. ${sentence(x.no)}`, files: `Only on this device. ${andAll(files)} ${files.length > 1 ? 'have' : 'has'} to be added again. Press Change for that.`, held: `${online ? '' : 'No connection. '}${it} only on this device, until you press Send again.`,
     line: `No connection. ${it} only on this device. ${more ? 'They go by themselves' : 'It goes by itself'} once there is one.`, lost: `The server gives no answer. ${it} only known to be on this device. Workmate goes on trying, and ${more ? 'each' : 'it'} goes only once.`, way: `${it} on ${more ? 'their' : 'its'} way.`}[howOut(x)];
 }
+// hearsOut takes in what another page of this browser did with them. One that is not kept any more was removed,
+// changed or sent there, so it does not go from here. One that this device could not keep is not missed.
+function hearsOut(id) {
+  const all = outOf(id), there = new Map(load('out/' + id, []).map(x => [x.id, x]));
+  for (const x of [...all]) {
+    const y = there.get(x.id);
+    if (!y) { if (x.kept && !x.went) { all.splice(all.indexOf(x), 1); x.went = true; sentOut.add(x.id) } }
+    else if (y.tried && y.tried !== x.seen) { x.seen = y.tried; x.tried = performance.now() } // it can be at the server since then
+  }
+}
 // saveOut keeps them as a draft is kept. Another page of this browser can have some of its own there.
 function saveOut(id) {
-  const all = outOf(id), theirs = load('out/' + id, []).filter(x => !sentOut.has(x.id) && !all.some(y => y.id === x.id));
+  hearsOut(id); const all = outOf(id), theirs = load('out/' + id, []).filter(x => !sentOut.has(x.id) && !all.some(y => y.id === x.id));
   const list = [...theirs, ...all.filter(x => !x.went).map(({id, body, at, last, tried, no, files}) => ({id, body, at, last, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
   if (list.length) keep('out/' + id, list); else localStorage.removeItem('out/' + id);
+  const there = new Set(load('out/' + id, []).map(x => x.id)); for (const x of all) { x.kept = there.has(x.id); x.seen = x.tried }
 }
 // wentOut leaves one that the server took in sight until the conversation has it, which can take a new connection.
 function wentOut(id, x) { x.went = true; sentOut.add(x.id); saveOut(id); setTimeout(() => { dropOut(id, x); if (ses?.id === id) drawWaits() }, ses?.id === id ? 5000 : 0) }
@@ -2220,13 +2239,14 @@ const inTime = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() 
 async function sendOut(id) {
   const all = outOf(id), draws = () => { if (ses?.id === id) drawWaits() }; if (all.going) return all.wake?.();
   all.going = true;
-  for (let wait = 1000, x; online && (x = all.find(x => !x.held && !x.no && !x.went));) {
+  for (let wait = 1000, x; online && (hearsOut(id), x = all.find(x => !x.held && !x.no && !x.went));) {
     let no = null, posts = false; x.busy = true; draws();
     try {
       for (const f of x.files) if (!f.given) {
         const stop = new AbortController, late = setTimeout(() => stop.abort(new TypeError('it takes too long')), patience(f.file));
         try { f.given = await bring(f.file, stop.signal) } finally { clearTimeout(late) }
       }
+      hearsOut(id); if (x.went) continue; // its files took a while
       x.tried = performance.now(); posts = true; saveOut(id);
       await inTime(call('POST', `/api/sessions/${id}/messages`, {...x.body, files: x.files.map(f => f.given), id: x.id, kept: true}), x.files.length ? 3e5 : 2e4);
     } catch (e) { no = e }
@@ -2240,6 +2260,7 @@ async function sendOut(id) {
   }
   all.going = false; draws();
 }
+addEventListener('storage', e => { const id = WAITS && /^out\/(\w+)$/.exec(e.key)?.[1]; if (id && outbox.has(id)) { hearsOut(id); if (ses?.id === id) drawWaits() } });
 // sweepOut forgets those of a session that is not there any more.
 function sweepOut(known) {
   if (!WAITS) return;
@@ -2608,7 +2629,7 @@ function drawBelow() {
   for (const [key, a] of now) {
     let x = b.all.get(key);
     if (x && x.a.event?.seq && a.event.seq && x.a.event.seq !== a.event.seq) { b.all.delete(key); b.all.set(key + '/' + x.a.event.seq, x); x = null } // another question with the same name
-    if (x && (x.over && !x.over.mine || !x.a.private !== !a.private)) { b.all.delete(key); leaves(x); x = null } // it waits again
+    if (x && (x.over && (!x.over.mine || x.left) || !x.a.private !== !a.private)) { b.all.delete(key); leaves(x); x = null } // it waits again
     if (x) { x.a = a; continue }
     b.all.set(key, x = {a, of: ses.id}); if (!a.choice) x.card = askBox(x, 'askq'); fresh.push(x);
   }
@@ -2662,6 +2683,14 @@ function learns(c) {
   if (c.how || !k.c.how) k.c = c; else if (c.private) k.c = {...c, how: 'gone'};
   return k;
 }
+// opensAgain is for the one step that lets an ended choice wait again: a person took their answer back.
+// A later answer counts for more, because older steps can come in after it.
+function opensAgain({seq, choice: c}) {
+  if (!WAITS || !c) return;
+  const k = learns(c); if (c.how || k.c === c || k.c.how !== 'answered' && !k.c.private || (k.c.answer || 0) > seq) return;
+  k.c = c; k.line?.fill(); for (const x of ses.below.all.values()) if (x.a.choice?.id === c.id) x.left = true;
+  lookBelow();
+}
 // unsaid: this conversation may not have its words. The server leaves them out, and what is here already goes.
 const unsaid = c => !!c.private || !!c.session && secret(rowOf(c.session));
 const LOCAL = ' (this is about a session on a local model, so its words are only there)';
@@ -2697,7 +2726,7 @@ function answerMark(e) {
   return d;
 }
 // learnsAll takes the newest of what a kept conversation had already.
-function learnsAll(events) { for (const e of events) if (e.choice) { const k = learns(e.choice); if (e.answers) k.answers.get(e.seq)?.anew(e) } }
+function learnsAll(events) { for (const e of events) if (e.kind === 'back') opensAgain(e); else if (e.choice) { const k = learns(e.choice); if (e.answers) k.answers.get(e.seq)?.anew(e) } }
 // choiceFile is the page or file that belongs to it. Shared again it is another one, in the same place.
 function choiceFile(c) {
   if (!c.name) return '';
@@ -2746,7 +2775,7 @@ function choiceBox(x, where) {
     const held = APP && deskHeld(), no = held ? 'A session uses the mouse on this computer now, so it could press this itself. ' + (alone() ? 'Stop that first, or wait until it is done.' : 'Answer it on another device.') : APP || me.mayApprove ? '' : 'Answer this on a phone or in the Workmate window of a computer.';
     const local = where !== 'tray' && secret(rowOf(a.session)); // words of their own go only where the coordinator may have them
     const file = choiceFile(c), now = JSON.stringify([hid, no, local, c, file && file.textContent, x.wrong]); if (drawn === now) return;
-    drawn = now; d.setAttribute('role', 'group'); d.setAttribute('aria-label', hid ? PRIVATE : c.question);
+    drawn = now; d.classList.remove('over'); d.setAttribute('role', 'group'); d.setAttribute('aria-label', hid ? PRIVATE : c.question);
     if (hid) return swaps(el('b', {}, 'Waits for you'), el('p', {class: 'sm'}, 'What it asks shows only in the session itself.'), el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'open', onclick: () => go('s/' + a.session)}, 'Open the session')));
     swaps(el('b', {}, ...honest(c.question)), file,
       no ? el('p', {}, no) : el('div', {class: 'opts'}, ...c.options.map((o, i) => el('button', {class: i + 1 === c.advice ? 'b main' : 'b', 'data-k': 'pick/' + i, onclick: press(o)}, el('span', {}, ...honest(o), i + 1 === c.advice ? el('small', {}, 'Advice') : ''))), local ? '' : el('button', {class: 'b own', 'data-k': 'own', onclick: own}, 'Something else…')),
@@ -2773,10 +2802,10 @@ function drawUnder() {
   const now = new Map(u.list.map(x => [x.boss + '/' + x.c.id, x]));
   for (const [key, {boss, c}] of now) {
     const a = {choice: c, session: ses.id, way: []}, x = u.all.get(key);
-    if (x) { x.a = a; if (!x.over?.mine) x.over = null; continue }
+    if (x) { x.a = a; if (!x.over?.mine || x.left) x.over = null; x.left = false; continue }
     const y = {a, of: boss}; u.all.set(key, y); u.box.append(y.row = choiceBox(y, 'under'));
   }
-  for (const [key, x] of u.all) { if (!now.has(key) && !x.over && !x.sent) x.over = {at: Date.now()}; x.row.fill() }
+  for (const [key, x] of u.all) { if (!now.has(key)) { x.left = true; if (!x.over && !x.sent) x.over = {at: Date.now()} } x.row.fill() } // one that is there again waits again
   u.box.hidden = !u.all.size; ses.drawAbout?.();
 }
 // ---- A reply to a thread ----
@@ -3478,7 +3507,7 @@ async function openSession(id, back, from) {
     } else {
       const now = [...files.list];
       try { if (!await gives(said, give => files.send(ids => give({text: said, files: ids, ...(to && {answers: to.id})})))) return }
-      catch (e) { if (!WAITS || to || !e.unsure) throw e; keepsOut(id, e.unsure, now, last, e.sent); files.empty() } // no answer came, so it goes once more, under the same name
+      catch (e) { if (!WAITS || to || !e.unsure) throw e; keepsOut(id, e.unsure, now, last, e.sent); files.without(now) } // no answer came, so it goes once more, under the same name
     }
     if (to) drops(to);
     for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
