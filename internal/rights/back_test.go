@@ -331,6 +331,79 @@ func TestBackKeepsWhatAPersonChanged(t *testing.T) {
 				t.Error("it does not follow the old place")
 			}
 		}, false},
+		{"only directly on the computer", func(old, in, deep, place *wire.Folder) {
+			open(old, in, deep, place)
+			markPlace(in) // it says already where it works
+		}, false, func(list []wire.Folder) []wire.Folder {
+			f := Find(list, to)
+			f.Sandbox, f.Direct = false, true
+			markPlace(f)
+			return list
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if f := Find(now, from); f.Sandbox || !f.Direct || !Marked(f, "", wire.Place) {
+				t.Errorf("%+v", f)
+			}
+		}, false},
+		{"where it works follows again", func(old, in, deep, place *wire.Folder) {
+			open(old, in, deep, place)
+			markPlace(in)
+			for _, f := range []*wire.Folder{old, place} {
+				f.Direct = true
+				markPlace(f)
+			}
+		}, false, func(list []wire.Folder) []wire.Folder {
+			unplace(Find(list, to))
+			return Fill(list, s)
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if f := Find(now, from); !f.Direct || Marked(f, "", wire.Place) {
+				t.Errorf("%+v", f)
+			}
+		}, false},
+		{"only for some accounts", open, false, func(list []wire.Folder) []wire.Folder {
+			mark(Find(list, to), "", wire.Others)
+			return list
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if !Marked(Find(now, from), "", wire.Others) {
+				t.Error("an account that comes later gets in")
+			}
+		}, false},
+		{"without a VPN", open, false, func(list []wire.Folder) []wire.Folder {
+			Find(list, to).NoVPN = true
+			return list
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if !Find(now, from).NoVPN {
+				t.Error("it is gone")
+			}
+		}, false},
+		{"a repository", open, false, func(list []wire.Folder) []wire.Folder {
+			Find(list, to).Repos = []string{"me/shop"}
+			return list
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if !slices.Equal(Find(now, from).Repos, []string{"me/shop"}) {
+				t.Error("it is not linked any more")
+			}
+		}, false},
+		{"who let auto mode go on", open, false, func(list []wire.Folder) []wire.Folder {
+			Find(list, to).Off = map[string]wire.Off{"a": {By: "phone", At: 5}}
+			return list
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if Find(now, from).Off["a"].By != "phone" {
+				t.Error("nobody knows it any more")
+			}
+		}, false},
+		{"rules since at a place that is closed", func(old, in, deep, place *wire.Folder) {
+			open(old, in, deep, place)
+			place.Local = true
+		}, false, func(list []wire.Folder) []wire.Folder {
+			f := Clone([]wire.Folder{*Find(list, "/w/new")})[0]
+			f.Path, f.LocalAround = to, true
+			f.Always["a"] = []string{kinds.Issues + "me/shop", kinds.Search} // the first one does nothing there
+			return Fill(append(list, f), s)
+		}, func(t *testing.T, now []wire.Folder, rows []Row) {
+			if f := Find(now, from); f == nil || f.Local || !slices.Equal(f.Always["a"], []string{kinds.Search}) {
+				t.Errorf("%+v", f)
+			}
+		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			list := begin(c.start)
@@ -358,6 +431,7 @@ func TestBackKeepsWhatAPersonChanged(t *testing.T) {
 		"not linked":       {there, "/y/in", from},
 		"into itself":      {there, to, to + "/x"},
 		"rules there":      {append(Clone(there), wire.Folder{Path: from}), to, from},
+		"the work folder":  {append(Clone(there), wire.Folder{Path: to + "/home", Root: true}), to, from},
 		"no place, and it": {Fill(slices.DeleteFunc(Clone(there), func(f wire.Folder) bool { return Within(to, f.Path) }), s), to, "/y/in"},
 	} {
 		if _, _, err := Back(x.list, nil, nil, x.from, x.to, s); err == nil {
@@ -413,6 +487,18 @@ func TestBackTakesTheLeast(t *testing.T) {
 			own(old, "a", wire.Run, wire.No)
 			own(deep, "a", wire.Net, wire.Asks)
 		}, say(wire.Run, "", wire.Asks), func(f, deep *wire.Folder) bool { return level(deep, "a", wire.Run) == wire.No }, ""},
+		{"commands that asked in auto mode", func(old, in, deep, place *wire.Folder) {
+			own(old, "a", wire.Run, wire.Asks)
+			own(old, "a", wire.Auto, wire.Yes)
+			own(place, "a", wire.Run, wire.No)
+			in.Path, deep.Path = "/w/other", "/w/other/deep"
+		}, func(list []wire.Folder) []wire.Folder { return say(wire.Run, "", wire.No)(Own(list, to, s)) },
+			func(f, deep *wire.Folder) bool { return level(f, "a", wire.Run) == wire.No && !GoesOn(f, "a") }, ""},
+		{"an own model that a person let ask", func(old, in, deep, place *wire.Folder) {
+			old.Models["own"] = map[string]string{"n": wire.Asks} // without that it reads there, as one that nobody set
+			in.Path, deep.Path = "/w/other", "/w/other/deep"
+		}, func(list []wire.Folder) []wire.Folder { return say(wire.Net, "", wire.No)(Own(list, to, s)) },
+			func(f, deep *wire.Folder) bool { return f.Models["own"]["n"] == wire.Asks }, ""},
 		{"a right that was no at the old place is made more", func(old, in, deep, place *wire.Folder) {
 			own(old, "a", wire.Run, wire.No)
 			own(place, "a", wire.Run, wire.Asks)
@@ -474,6 +560,7 @@ func TestWhichYesesWakeUp(t *testing.T) {
 	but := func(what, to string) wire.Rule { r := asksAll; *field(&r, what) = to; return r }
 	auto := func(f *wire.Folder) { f.Who["a"] = every; f.Always["a"] = []string{kinds.Auto} }
 	local := func(f *wire.Folder) { f.Who["a"] = asksAll; f.Local = true }
+	merges := func(f *wire.Folder) { auto(f); f.Direct = true }
 	for _, c := range []struct {
 		name, kind string
 		was, now   func(*wire.Folder)
@@ -489,6 +576,18 @@ func TestWhichYesesWakeUp(t *testing.T) {
 		{"the internet was closed", kinds.Reach + "example.com", rule(but(wire.Net, wire.No)), rule(asksAll), true},
 		{"files were closed", kinds.Write, rule(but(wire.Write, wire.No)), rule(asksAll), true},
 		{"it is a lasting one there", kinds.Search, rule(asksAll), func(f *wire.Folder) { f.Who["a"] = asksAll; f.Always["a"] = []string{kinds.Search} }, false},
+		{"a model was refused", kinds.Run + "make", func(f *wire.Folder) {
+			f.Who["a"], f.Models = asksAll, map[string]map[string]string{"a": {"m": wire.No}}
+		}, func(f *wire.Folder) {
+			f.Who["a"], f.Models = asksAll, map[string]map[string]string{"a": {"n": wire.No}}
+		}, true},
+		{"a session gets a copy of that repository", kinds.Issues + "me/shop", rule(asksAll), func(f *wire.Folder) { f.Who["a"], f.Repos = asksAll, []string{"me/shop"} }, true},
+		{"it got one there", kinds.Issues + "me/shop", func(f *wire.Folder) { f.Who["a"], f.Repos = asksAll, []string{"me/shop"} }, rule(asksAll), false},
+		{"merging was refused", kinds.Land + "me/shop", rule(but(wire.Push, wire.No)), merges, true},
+		{"merging is approved there already", kinds.Land + "me/shop", rule(but(wire.Push, wire.No)), func(f *wire.Folder) {
+			merges(f)
+			f.Always[""] = []string{kinds.Land + "me/shop"}
+		}, false},
 		{"it was a lasting one", kinds.Search, func(f *wire.Folder) { f.Who["a"] = asksAll; f.Always["a"] = []string{kinds.Search} }, rule(asksAll), true},
 	} {
 		if got := Wakes(at(c.was), at(c.now), "a", c.kind, s); got != c.want {
