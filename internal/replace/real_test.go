@@ -111,12 +111,14 @@ func realServer(dir, version string) {
 	go http.Serve(admin, srv.UpdateHandler())
 	go http.Serve(ln, srv)
 	go func() {
+		known := "" // written once and whole, because others read it at any moment
 		for ; ; time.Sleep(50 * time.Millisecond) {
 			for _, d := range srv.Devices() {
 				if d.Waiting {
 					srv.Approve(d.ID)
-				} else if d.Computer {
-					os.WriteFile(filepath.Join(dir, "computer"), []byte(d.ID), 0o600)
+				} else if d.Computer && d.ID != known {
+					known = d.ID
+					whole(filepath.Join(dir, "computer"), []byte(known))
 				}
 			}
 		}
