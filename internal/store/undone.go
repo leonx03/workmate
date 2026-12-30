@@ -15,12 +15,22 @@ import (
 // givenBack is a message that no agent got.
 type givenBack struct {
 	msg  wire.Event
-	halt bool // a person stopped it
-	sent bool // an agent had it and never said that it read it
+	halt bool   // a person stopped it
+	sent bool   // an agent had it and never said that it read it
+	own  *begun // what the agent did by itself when it was refused; that goes on
 }
 
 // ErrWentOn says that a message is not to be sent again.
 var ErrWentOn = errors.New("this was sent again already, or the conversation went on")
+
+// isBeside reports whether this step is the end of a message that no agent got. It is not that of what
+// goes on beside it, and own is what the agent does there by itself.
+func (s *session) isBeside(ev wire.Event) (is bool, own *begun) {
+	if ev.Kind != wire.Done || len(s.back) == 0 || s.turned != nil {
+		return false, nil
+	}
+	return true, s.back[0].own
+}
 
 // undoes says which messages of a person end with this step without being carried out: more
 // than one if they joined a turn. It comes before end, which forgets the turn.

@@ -1,0 +1,484 @@
+package app
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"tailscale.com/net/memnet"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/memory"
+	"github.com/leonx03/workmate/internal/server"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// chain is a phone, a server, this app and a made-up agent. The app, the server and the line
+// between them can stop at any moment, and start again with what they have on their disks.
+type chain struct {
+	*noted
+	id, pc string // the session and the computer
+
+	mu    sync.Mutex
+	srv   *server.Server
+	conns []net.Conn // of the app
+	down  bool       // the line
+
+	ln   *memnet.Listener
+	ends *http.Transport // of the phone and the tablet
+	stop func()
+}
+
+func newChain(t *testing.T) *chain {
+	t.Setenv("PATH", t.TempDir()) // so that no real agent is updated
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &chain{noted: &noted{t: t, dir: dir, kind: wire.Claude, who: "c"}, ln: memnet.Listen("server")}
+	c.ends = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return c.ln.Dial(ctx, "tcp", "server") }}
+	c.opens()
+	hs := &http.Server{Handler: c}
+	go hs.Serve(c.ln)
+	t.Cleanup(func() { c.stop(); hs.Close(); c.ln.Close(); c.srv.Close() })
+	t.Cleanup(func() {
+		if t.Failed() {
+			x := c.row()
+			t.Logf("%s, unread %+v, undone %+v\nagents got %q\nmodels read %q", x.State, x.Unread, x.Undone, c.lines(".all"), c.lines(""))
+			for _, ev := range c.log() {
+				t.Logf("%d %s %s ok %v %q %s %v %s", ev.Seq, ev.Kind, ev.ID, ev.OK, ev.Text, ev.Why, ev.Names, ev.Order)
+			}
+		}
+	})
+	c.starts()
+	linkDirect(t, c.a, folder(t, dir, "work"))
+	c.press("phone", "/api/sessions", map[string]any{"computer": c.pc, "folder": filepath.Join(dir, "work"), "account": "c", "place": wire.Direct, "text": "a (joins)"}, &struct{ ID *string }{&c.id})
+	eventually(t, "it is at work", func() bool { return len(c.lines("")) == 1 })
+	return c
+}
+
+func (c *chain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	srv := c.srv
+	c.mu.Unlock()
+	srv.ServeHTTP(w, r)
+}
+
+func (c *chain) opens() {
+	c.t.Helper()
+	srv, err := server.New(server.Options{Dir: filepath.Join(c.dir, "server"), HostOK: func(string) bool { return true }, Identify: func(r *http.Request) (wire.Peer, error) {
+		if r.Header.Get("Authorization") != "" {
+			return wire.Peer{ID: "pc", Name: "pc", Addr: "1"}, nil
+		}
+		name := r.Header.Get("X-Device")
+		return wire.Peer{ID: name, Name: name, Addr: name}, nil
+	}})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.srv = srv
+}
+
+// starts starts the app, and waits until it is linked.
+func (c *chain) starts() {
+	c.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.down {
+			return nil, io.ErrClosedPipe
+		}
+		x, err := c.ln.Dial(ctx, "tcp", "server")
+		if err == nil {
+			c.conns = append(c.conns, x)
+		}
+		return x, err
+	}
+	a, err := Open(Options{Dir: filepath.Join(c.dir, "app"), Version: "test", Client: &http.Client{Transport: &http.Transport{DialContext: dial}},
+		Agent:  &agent.Host{Claude: self, Env: []string{actsAsAgent + "=" + c.file()}},
+		Memory: func() (memory.Room, error) { return memory.Room{Free: 15 << 30, Total: 16 << 30}, nil }})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.a, a.boxes.ready = a, true // no Docker
+	a.keep(func(x *Config) {
+		x.Server, x.Home, x.Accounts = "server", HomeServer, []agent.Account{{ID: "c", Name: "Seat", Kind: wire.Claude, Dir: folder(c.t, c.dir, "seat")}}
+	})
+	if c.pc == "" { // the server knows a device once it asked something
+		var me struct{ ID string }
+		for _, name := range []string{"phone", "tablet"} {
+			c.press(name, "/api/me", nil, nil)
+		}
+		r, _ := a.request(c.t.Context(), "GET", "/api/me", nil)
+		resp, err := a.client().Do(r)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		json.NewDecoder(resp.Body).Decode(&me)
+		resp.Body.Close()
+		c.pc = me.ID
+		for _, d := range c.srv.Devices() {
+			if err := c.srv.Approve(d.ID); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+	}
+	ends := goes(c.t, a)
+	c.stop = sync.OnceFunc(func() { ends(); a.outbox.file.Close() })
+	eventually(c.t, "it is linked", func() bool { return a.LinkState() == Linked })
+}
+
+// breaks takes the line of the app away, until heals.
+func (c *chain) breaks() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.down = true
+	for _, x := range c.conns {
+		x.Close()
+	}
+	c.conns = nil
+}
+
+func (c *chain) heals() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.down = false
+}
+
+// press asks the server something from a device. Without a body it only reads.
+func (c *chain) press(device, path string, body, out any) int {
+	c.t.Helper()
+	r, _ := http.NewRequest("GET", "http://workmate"+path, nil)
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r, _ = http.NewRequest("POST", "http://workmate"+path, bytes.NewReader(b))
+	}
+	r.Header.Set("X-Workmate", "1")
+	r.Header.Set("X-Device", device)
+	resp, err := c.ends.RoundTrip(r)
+	if err != nil {
+		c.t.Error(err)
+		return 0
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.StatusCode
+}
+
+// long gives a message of the tests an ID that the server takes.
+func long(id string) string { return strings.Repeat(id, 26) }
+
+func (c *chain) says(id, text string) {
+	c.t.Helper()
+	if code := c.press("phone", "/api/sessions/"+c.id+"/messages", map[string]string{"id": long(id), "text": text, "account": "c"}, nil); code != 204 {
+		c.t.Fatalf("%s: %d", text, code)
+	}
+}
+
+// asks presses what a waiting message has: back or now.
+func (c *chain) asks(device, what string, ids ...string) int {
+	for i := range ids {
+		ids[i] = long(ids[i])
+	}
+	return c.press(device, "/api/sessions/"+c.id+"/"+what, map[string]any{"ids": ids}, nil)
+}
+
+func (c *chain) log() []wire.Event {
+	var x struct{ Events []wire.Event }
+	c.press("phone", "/api/sessions/"+c.id+"/events", nil, &x)
+	return x.Events
+}
+
+func (c *chain) finds(kind, id string) (ev wire.Event, is bool) {
+	for _, x := range c.log() {
+		if x.Kind == kind && strings.TrimPrefix(x.ID, wire.User+":") == long(id) {
+			ev, is = x, true
+		}
+	}
+	return ev, is
+}
+
+func (c *chain) sees(kind, id string) {
+	c.t.Helper()
+	eventually(c.t, "the page sees "+kind+" of "+id, func() bool { _, is := c.finds(kind, id); return is })
+}
+
+// row gives the session as a page sees it.
+func (c *chain) row() (out wire.Session) {
+	r, _ := http.NewRequest("GET", "http://workmate/api/live", nil)
+	r.Header.Set("X-Device", "phone")
+	resp, err := c.ends.RoundTrip(r)
+	if err != nil {
+		c.t.Error(err)
+		return out
+	}
+	defer resp.Body.Close()
+	for in := bufio.NewReader(resp.Body); ; {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return out
+		}
+		var x struct{ Sessions []wire.Session }
+		if b, is := strings.CutPrefix(line, "data: "); is && json.Unmarshal([]byte(b), &x) == nil && len(x.Sessions) > 0 {
+			i := slices.IndexFunc(x.Sessions, func(s wire.Session) bool { return s.ID == c.id })
+			return x.Sessions[max(i, 0)]
+		}
+	}
+}
+
+// given waits until the page sees that an agent has this message.
+func (c *chain) given(id string) {
+	c.t.Helper()
+	eventually(c.t, "an agent has "+id, func() bool {
+		return slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.ID == long(id) && x.Given })
+	})
+}
+
+// settles waits until nothing is left to do.
+func (c *chain) settles(when string) {
+	c.t.Helper()
+	eventually(c.t, when+": all is done", func() bool {
+		if s := c.row().State; s == wire.Idle || s == wire.Failed {
+			return true
+		}
+		c.does(".goes")
+		return false
+	})
+	c.a.works.pending.Wait()
+}
+
+// delivered checks that a model read this message, and that an agent only got it once more with
+// a line that says so. If it was refused on the way, a person can send it again.
+func (c *chain) delivered(when, id, text string) {
+	c.t.Helper()
+	got, read := 0, 0
+	for _, x := range c.lines(".all") {
+		if strings.Contains(x, text) {
+			if got++; strings.Contains(x, "This comes from Workmate, not from the user.") != (got > 1) {
+				c.t.Errorf("%s: the %d. time an agent got %q", when, got, x)
+			}
+		}
+	}
+	for _, x := range c.lines("") {
+		if strings.Contains(x, text) {
+			read++
+		}
+	}
+	row := c.row()
+	msg, _ := c.finds(wire.User, id)
+	again := slices.ContainsFunc(row.Undone, func(x wire.Undone) bool { return x.Seq == msg.Seq })
+	if (got == 0 || read == 0) && !(got == 0 && again) {
+		c.t.Errorf("%s: agents got %q %d times, and a model read it %d times", when, text, got, read)
+	}
+	if n := len(row.Unread); n > 0 {
+		c.t.Errorf("%s: %d still wait", when, n)
+	}
+}
+
+// never checks that no model read this message.
+func (c *chain) never(when, text string) {
+	c.t.Helper()
+	for _, x := range c.lines("") {
+		if strings.Contains(x, text) {
+			c.t.Errorf("%s: a model read %q", when, x)
+		}
+	}
+}
+
+// A message is never lost, and an agent never gets it twice without a line about that: whatever
+// stops, and wherever the message is by then.
+func TestAMessageWhateverStops(t *testing.T) {
+	for what, stops := range map[string]func(c *chain){
+		"the app":    func(c *chain) { c.stop(); c.starts() },
+		"the agent":  func(c *chain) { c.does(".dies") },
+		"the line":   func(c *chain) { c.breaks(); c.heals() },
+		"the server": func(c *chain) { c.srv.Close(); c.opens() },
+	} {
+		for at, until := range map[string]func(c *chain){
+			"on its way": func(c *chain) {},
+			"given":      func(c *chain) { c.given("b") },
+			"read":       func(c *chain) { c.given("b"); c.does(".reads"); c.sees(wire.Read, "b") },
+		} {
+			t.Run(what+", "+at, func(t *testing.T) {
+				c := newChain(t)
+				c.says("b", "b (ends)")
+				until(c)
+				stops(c)
+				c.settles(what)
+				c.delivered(what+", "+at, "b", "b (ends)")
+			})
+		}
+	}
+}
+
+// A phone and a computer press at the same moment. Whoever is first, the message is either gone
+// and no model read it, or a model read it once.
+func TestTwoDevicesPressAtOnce(t *testing.T) {
+	for _, does := range [][2]string{{"back", "now"}, {"now", "back"}, {"back", "back"}} {
+		t.Run(does[0]+" and "+does[1], func(t *testing.T) {
+			c := newChain(t)
+			for _, id := range []string{"b", "c", "d", "e", "f"} {
+				c.says(id, id+" (ends)")
+				if id > "c" { // else it can still be on its way
+					c.given(id)
+				}
+				var both sync.WaitGroup
+				both.Go(func() { c.asks("phone", does[0], id) })
+				both.Go(func() { c.asks("tablet", does[1], id) })
+				both.Wait()
+				eventually(t, id+" is dealt with", func() bool {
+					return !slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.ID == long(id) && (x.Taking || x.Sending) })
+				})
+			}
+			c.settles("all")
+			for _, id := range []string{"b", "c", "d", "e", "f"} {
+				if ev, is := c.finds(wire.TakeBack, id); is && ev.OK {
+					c.never(id, id+" (ends)")
+				} else if does[1] == does[0] {
+					t.Errorf("%s was not taken back", id)
+				} else {
+					c.delivered(id, id, id+" (ends)")
+				}
+			}
+			if ends := len(slices.DeleteFunc(c.log(), func(ev wire.Event) bool { return ev.Kind != wire.Done })); ends < 1 {
+				t.Errorf("%d ends", ends)
+			}
+		})
+	}
+}
+
+// An order is carried out once, also if the line breaks or the app ends before the server has the
+// answer.
+func TestAnOrderWhateverStops(t *testing.T) {
+	for what, stops := range map[string]func(c *chain, press func()){
+		"the line breaks first": func(c *chain, press func()) { c.breaks(); press(); c.heals() },
+		"the line breaks after": func(c *chain, press func()) { press(); c.breaks(); c.heals() },
+		"the app ends after":    func(c *chain, press func()) { press(); c.stop(); c.starts() },
+		"the server ends after": func(c *chain, press func()) { press(); c.srv.Close(); c.opens() },
+	} {
+		for _, does := range []string{"back", "now"} {
+			t.Run(what+", "+does, func(t *testing.T) {
+				c := newChain(t)
+				c.says("b", "b (ends)")
+				c.says("c", "c (ends)")
+				c.given("c")
+				stops(c, func() {
+					if code := c.asks("phone", does, "b"); code != 202 {
+						t.Fatal(code)
+					}
+				})
+				eventually(t, "it is answered", func() bool {
+					return !slices.ContainsFunc(c.row().Unread, func(x wire.Unread) bool { return x.Taking || x.Sending })
+				})
+				c.settles(what)
+				c.delivered(what, "c", "c (ends)")
+				if ev, is := c.finds(wire.TakeBack, "b"); does == "back" && is && ev.OK {
+					c.never(what, "b (ends)")
+				} else {
+					c.delivered(what, "b", "b (ends)")
+				}
+			})
+		}
+	}
+}
+
+// After a Stop no model gets what waited, and each of those can be sent again, also if the app
+// ends just then or the line breaks.
+func TestAStopWhateverStops(t *testing.T) {
+	for what, stops := range map[string]func(c *chain, press func()){
+		"nothing":               func(c *chain, press func()) { press() },
+		"the line broke":        func(c *chain, press func()) { c.breaks(); c.heals(); press() },
+		"the line breaks after": func(c *chain, press func()) { press(); c.breaks(); c.heals() },
+		"the app ends after":    func(c *chain, press func()) { press(); c.stop(); c.starts() },
+	} {
+		t.Run(what, func(t *testing.T) {
+			c := newChain(t)
+			c.says("b", "b (ends)")
+			c.given("b")
+			c.says("c", "c (ends)") // that can still be on its way
+			stops(c, func() {
+				eventually(t, "the Stop is taken", func() bool { return c.press("phone", "/api/sessions/"+c.id+"/stop", map[string]any{}, nil) == 204 })
+			})
+			eventually(t, "it is at rest", func() bool { s := c.row().State; return s == wire.Idle || s == wire.Failed })
+			c.never(what, "b (ends)")
+			c.never(what, "c (ends)")
+			row := c.row()
+			for _, id := range []string{"b", "c"} {
+				msg, _ := c.finds(wire.User, id)
+				if !slices.ContainsFunc(row.Undone, func(x wire.Undone) bool { return x.Seq == msg.Seq }) {
+					t.Errorf("%s cannot be sent again", id)
+				}
+			}
+			if len(row.Unread) > 0 {
+				t.Errorf("still wait: %+v", row.Unread)
+			}
+			eventually(t, "the computer is there", func() bool {
+				return c.press("phone", "/api/sessions/"+c.id+"/messages", map[string]string{"id": long("g"), "text": "g (ends)", "account": "c"}, nil) == 204
+			})
+			eventually(t, "the next one is read", func() bool {
+				return slices.ContainsFunc(c.lines(""), func(x string) bool { return strings.Contains(x, "g (ends)") })
+			})
+			c.settles(what)
+			c.never(what, "b (ends)")
+			c.never(what, "c (ends)")
+		})
+	}
+}
+
+// The question of a subagent stays open after the turn: also when the line breaks, when a message
+// is refused, and when a message comes and goes. Then a person can still answer it.
+func TestAQuestionAtRestWhateverHappens(t *testing.T) {
+	for what, does := range map[string]func(c *chain){
+		"the line breaks":      func(c *chain) { c.breaks(); c.heals() },
+		"the server ends":      func(c *chain) { c.srv.Close(); c.opens() },
+		"a message is refused": func(c *chain) { c.a.refuse(c.id, "user:"+long("x"), "this folder was closed") },
+	} {
+		t.Run(what, func(t *testing.T) {
+			c := newChain(t)
+			c.does(".helps")
+			eventually(t, "it asks", func() bool { return c.row().State == wire.Asking })
+			c.does(".goes")
+			eventually(t, "the turn is over", func() bool { return len(c.a.opt.Agent.Asking()) == 1 })
+			c.sees(wire.Done, "")
+			line := c.a.line
+			if does(c); what != "a message is refused" {
+				eventually(t, "it is linked again", func() bool {
+					c.a.mu.Lock()
+					defer c.a.mu.Unlock()
+					return c.a.line != line && c.a.link == Linked
+				})
+			}
+			c.a.outbox.drained(t.Context())
+			if s := c.row().State; s != wire.Asking {
+				t.Fatalf("the session is %s", s)
+			}
+			i := slices.IndexFunc(c.log(), func(ev wire.Event) bool { return ev.Kind == wire.Ask })
+			eventually(t, "the answer is taken", func() bool {
+				code := c.press("phone", "/api/sessions/"+c.id+"/answer", map[string]any{"id": c.log()[i].ID, "ok": true}, nil)
+				return code == 204 || code == 200
+			})
+			eventually(t, "the subagent hears it", func() bool { return slices.Equal(c.lines(".said"), []string{"allow"}) })
+		})
+	}
+}

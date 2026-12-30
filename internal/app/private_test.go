@@ -554,7 +554,7 @@ func TestAPrivateThread(t *testing.T) {
 			t.Errorf("its agent has %s: %+v", tool.Name, r)
 		}
 	}
-	if r := x.host.Call(id.String(), "choose", nil); !r.OK || called != "choose" {
+	if r := x.host.Call(id.String(), "", "choose", nil); !r.OK || called != "choose" {
 		t.Errorf("a tool of its own: %+v", r)
 	}
 	for _, kind := range []string{wire.User, wire.Forget, wire.Compact, "stop"} {

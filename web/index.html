@@ -1914,7 +1914,7 @@ function step(e) {
   case 'turn': // only told of a folder that is kept for some models
     return e.turn?.others?.length ? el('div', {class: 'lost', role: 'note'}, el('b', {}, 'Another model also worked in this turn: ' + andAll(e.turn.others)), el('div', {}, 'Claude Code used it beside the model of this session, for example for a helper. Workmate only hears that after the turn, so nothing was stopped, and that model has seen what it was given.')) : null;
   case 'done': {
-    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq); ses.flow.push({seq: e.seq, end: e, aside: after && !text});
+    const text = problem(e.text); ses.over.push(e.seq); ses.whys.set(e.seq, {text, ms: e.ms}); closeAsks(e.seq, e.asks); ses.flow.push({seq: e.seq, end: e, aside: after && !text});
     if (endsWait(e)) return null;
     if (!text) return after ? null : endLine(e);
     if (text === BROKE) return endLine(e, 'The agent stopped halfway');
@@ -3591,7 +3591,7 @@ async function openSub(id, of, back) {
 function isEdge(e) {
   if (e.id === ses.of && e.kind === 'tool') ses.began ||= e;
   else if (e.id === ses.of && e.kind === 'result') ses.report ||= e;
-  else if (e.kind === 'done' || e.kind === 'stopped') { closeAsks(e.seq, e.cut === 'update' ? e.asks : []); ses.ends.push(e) }
+  else if (e.kind === 'done' || e.kind === 'stopped') { closeAsks(e.seq, e.cut === 'update' || e.kind === 'done' ? e.asks : []); ses.ends.push(e) }
   else return false;
   return true;
 }

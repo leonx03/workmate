@@ -326,8 +326,7 @@ func (a *App) interruptIf(session string, has bool, only ...string) {
 	a.forgetAsked(session)
 	if len(only) > 0 {
 		for _, id := range a.opt.Agent.Interrupt(session, only...) {
-			a.settle(session, id)
-			a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+			a.stopped(session, id)
 		}
 		return
 	}
@@ -340,8 +339,7 @@ func (a *App) interruptIf(session string, has bool, only ...string) {
 	}
 	a.mu.Unlock()
 	for _, id := range a.opt.Agent.Interrupt(session) { // they only waited for an update
-		a.settle(session, id)
-		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		a.endsBeside(session, id, "")
 	}
 }
 

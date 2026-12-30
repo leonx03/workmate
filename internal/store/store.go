@@ -496,13 +496,14 @@ func (s *session) apply(ev wire.Event, size int64) {
 		delete(s.there, ev.ID)
 		delete(s.had, ev.ID)
 		delete(s.gave, ev.ID)
+		own := s.alone
 		keep := s.pending[:0]
 		for _, p := range s.pending {
 			if CommandID(p) != ev.ID {
 				keep = append(keep, p)
 			} else if ForAgent(p.Kind) {
 				if knows && !ev.OK {
-					s.back = append(s.back, givenBack{p, s.halts[ev.ID], sent})
+					s.back = append(s.back, givenBack{p, s.halts[ev.ID], sent, own})
 				}
 				halted, first := s.halts[ev.ID] && !ev.OK, s.turns == 0
 				if halted && (knows || first) {
@@ -622,6 +623,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.ending = s.endsForSure(ev)
 		halted := s.now != nil && s.now.halt
 		ends := s.endsReplies(ev)
+		beside, own := s.isBeside(ev)
 		undone := s.undoes(ev)
 		if s.now != nil && s.now.unsure { // now it is certain
 			s.reopens(s.now.msg.Seq, ev.Seq)
@@ -630,7 +632,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.turned = nil
 		s.ended = ev.Seq
 		stays := func(id string) bool {
-			return (s.sum.Parked || ev.Kind == wire.Done && s.ofSubs[id]) && slices.Contains(ev.Asks, id)
+			return (s.sum.Parked || beside || ev.Kind == wire.Done && s.ofSubs[id]) && slices.Contains(ev.Asks, id)
 		}
 		maps.DeleteFunc(s.asks, func(id string, _ wire.Event) bool { return !stays(id) })
 		maps.DeleteFunc(s.once, func(id string, _ bool) bool { return !stays(id) })
@@ -644,7 +646,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.pending = keep
 		s.fell, s.stayed = ev.Kind == wire.Stopped || ev.Text != "", len(s.asks) > 0
-		maps.DeleteFunc(s.sends, func(_ string, x pressed) bool { return x.done }) // for that turn
+		maps.DeleteFunc(s.sends, func(_ string, x pressed) bool { return x.done && !beside }) // for that turn
 		s.turns = max(s.turns-1, 0)
 		if ev.Kind == wire.Stopped {
 			s.turns = 0
@@ -661,8 +663,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 		s.behindIt = false
 		ends(undone)
-		s.sum.State = wire.Idle
-		if len(keep)+s.turns > 0 || s.sum.Parked {
+		s.sum.State, s.alone = wire.Idle, own
+		if len(keep)+s.turns > 0 || s.sum.Parked || own != nil {
 			s.sum.State = wire.Running
 		} else if ev.Kind == wire.Stopped || ev.Text != "" || s.wait != nil {
 			s.sum.State = wire.Failed
@@ -1527,7 +1529,7 @@ func (s *Store) AskText(m wire.AskMark) string {
 // withdrawn before the agent heard it counts for nothing.
 func (s *Store) EndOfAsk(m wire.AskMark) (how, by string) {
 	how = wire.AskGone
-	void, sub := s.Withdrawn(m.Session), false
+	void, sub, refused := s.Withdrawn(m.Session), false, 0
 	for after := m.Seq - 1; ; {
 		evs, err := s.Events(m.Session, after, 0, 500)
 		if err != nil || len(evs) == 0 {
@@ -1551,6 +1553,10 @@ func (s *Store) EndOfAsk(m wire.AskMark) (how, by string) {
 				default:
 					return wire.AskRefused, ev.By
 				}
+			case ev.Kind == wire.Got && !ev.OK && strings.HasPrefix(ev.ID, wire.User+":"):
+				refused++
+			case ev.Kind == wire.Done && refused > 0 && slices.Contains(ev.Asks, m.ID): // of that message alone
+				refused--
 			case ev.Kind == wire.Done && !(sub && slices.Contains(ev.Asks, m.ID)), ev.Kind == wire.Stopped && !slices.Contains(ev.Asks, m.ID):
 				return how, ""
 			}

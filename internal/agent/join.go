@@ -340,11 +340,12 @@ func (r *run) keepsFor(t turn) {
 	r.turns++
 }
 
-// stops takes a Stop for what waits for the turn: all of it, or only what has one of these
-// names. It gives back what the agent does not have, and says whether it has others.
+// stops takes a Stop for what waits for the turn and has one of these names. It gives back what
+// the agent does not have, and says whether it has others. A Stop without names is only about
+// the turn.
 func (r *run) stops(only []string) (back []string, has bool) {
 	for _, x := range slices.Clone(r.joined) {
-		if len(only) > 0 && !slices.Contains(only, x.id) {
+		if !slices.Contains(only, x.id) {
 			continue
 		}
 		if x.has {
@@ -532,7 +533,7 @@ func (r *run) aside(forget func()) {
 	r.gauge.still(r.waitsForPerson())
 }
 
-// stillAsks names the questions that stay open after the end of a turn, all of subagents.
+// stillAsks names the questions that are open. After the end of a turn all of those are of subagents.
 func (r *run) stillAsks() []string { return slices.Sorted(maps.Keys(r.asks)) }
 
 // Asking lists the sessions without a turn in which a subagent still waits for a person.
@@ -545,6 +546,18 @@ func (h *Host) Asking() (out []string) {
 		r.mu.Unlock()
 	}
 	return out
+}
+
+// Open gives tell the questions of a session that are open. None comes or goes until it returns.
+// It may not call the Host.
+func (h *Host) Open(session string, tell func(asks []string)) {
+	r := h.locked(session)
+	if r == nil {
+		tell(nil)
+		return
+	}
+	defer r.mu.Unlock()
+	tell(r.stillAsks())
 }
 
 // pick takes some out of a map.
