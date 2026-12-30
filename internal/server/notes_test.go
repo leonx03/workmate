@@ -162,6 +162,40 @@ func TestNotesGoAlongAndBack(t *testing.T) {
 	}
 }
 
+// A move writes two versions of each note, and nobody wrote those. So they take no place among the last
+// ones that the page gets to choose from.
+func TestAMoveTakesNoPlaceOfEarlierVersions(t *testing.T) {
+	b, _ := kept(t, aRule("shop", "first"))
+	write(t, b, aRule("shop", "second"))
+	for i := range versions {
+		write(t, b, wire.Note{Kind: wire.MemoryNote, Folder: "shop", Name: fmt.Sprint("n", i), About: "x", Text: "y"})
+	}
+	last := func() (out []string) {
+		for _, n := range b.last(versions + 2) {
+			out = append(out, fmt.Sprint(n.Kind, n.Name, n.Text))
+		}
+		return out
+	}
+	before := last()
+	for i, way := range [][2]string{{"shop", "work/shop"}, {"work/shop", "store"}} {
+		if err := b.move(way[0], way[1], nil, "pc", int64(5+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := last(); !slices.Equal(got, before) || got[len(got)-1] != "instructionsfirst" {
+		t.Errorf("after two moves the page gets %d versions, and before %d: %v", len(got), len(before), got)
+	}
+	// One that a person wrote after it is there, and what the notes are now does not go by this.
+	write(t, b, aRule("store", "third"))
+	if got := b.last(1); len(got) != 1 || got[0].Text != "third" {
+		t.Errorf("%+v", got)
+	}
+	b2, err := openNotes(b.path) // also after a new start
+	if err != nil || len(b2.last(versions+3)) != versions+3 {
+		t.Error(err, len(b2.last(versions+3)))
+	}
+}
+
 func sameLines(a, b string) bool {
 	x, y := strings.Split(a, "\n"), strings.Split(b, "\n")
 	slices.Sort(x)
