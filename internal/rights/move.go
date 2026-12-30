@@ -387,22 +387,22 @@ func (c can) level(thing string) string { return cmp.Or(c[thing][""], wire.No) }
 
 // The parts of a thing.
 const (
-	directly = "directly"  // on the computer
-	allOfIt  = "all of it" // directly in a folder that is no repository itself: that works in all of it, or in copies
-	some     = "anywhere"  // there or in the sandbox
-	commands = "commands"  // of that kind, wherever they run
-	boxed    = "sandbox"   // the same in the sandbox
-	atHub    = "github"    // for auto mode; with a name of a repository behind it, in a copy of that one
-	sending  = "tool"      // the tool for pushing, which auto mode lets go on
-	ofCopy   = "copy"      // for a repository of which the session gets a copy
-	ofLinked = "linked"    // directly on the computer, in a session with copies: all of those are linked too
-	ofFolder = "folder"    // files of the folder itself, which come back from the sandbox if a session has no copies
-	commits  = "commits"   // that the session makes in a copy, which come to the branch of the repository
-	beside   = "beside"    // for a session in another folder, which merges here wherever those of this one run
-	asRepo   = "itself"    // for a session in a folder that is a repository, so without copies of others
-	ofOwn    = "own model" // for an account that comes later, if that is one
-	fetched  = "fetched"   // for a repository of which the files are gone here: it comes from GitHub again
-	byKind   = "by kind"   // a command that goes by its kind alone: auto mode looks at what it does too
+	directly = "directly"    // on the computer
+	allOfIt  = "all of it"   // directly in a folder that is no repository itself: that works in all of it, or in copies
+	some     = "anywhere"    // there or in the sandbox
+	commands = "commands"    // of that kind, wherever they run
+	boxed    = "sandbox"     // the same in the sandbox
+	atHub    = "github"      // for auto mode; with a name of a repository behind it, in a copy of that one
+	sending  = "tool"        // the tool for pushing, which auto mode lets go on
+	ofCopy   = "copy"        // for a repository of which the session gets a copy
+	ofLinked = "linked"      // directly on the computer, in a session with copies: all of those are linked too
+	ofFolder = "folder"      // files of the folder itself, which come back from the sandbox if a session has no copies
+	commits  = "commits"     // that the session makes in a copy, which come to the branch of the repository
+	beside   = "beside"      // for a session in another folder, which merges here wherever those of this one run
+	asRepo   = "itself"      // for a session in a folder that is a repository, so without copies of others
+	ofOwn    = "local model" // for an account that comes later, if that is one
+	fetched  = "fetched"     // for a repository of which the files are gone here: it comes from GitHub again
+	byKind   = "by kind"     // a command that goes by its kind alone: auto mode looks at what it does too
 )
 
 // thing gives the words of a row under which able has what it says. In the name of a
@@ -943,7 +943,7 @@ func (d *differ) begins(to string, was, f *wire.Folder, id string) {
 		case gains(has, had):
 			x.text = "No session can begin here" + in + " any more, because of what is closed in the repositories that it gets a copy of."
 		case slices.Contains(more, ofOwn):
-			x.text = "An own model can begin a session here" + in + " now. Until now it could not, because of what is closed in the repositories that it gets a copy of."
+			x.text = "A local model can begin a session here" + in + " now. Until now it could not, because of what is closed in the repositories that it gets a copy of."
 		case x.more:
 			x.text = "If this folder is a repository itself, a session can begin here in the sandbox now. Until now it could not, because of a closed folder in it."
 		}
@@ -1011,7 +1011,7 @@ func (d *differ) copies(to, id string, repos []string) {
 			x.none = a == wire.No || b == wire.No // then the row about the copy says it
 			switch {
 			case x.was == x.now && x.more:
-				x.text = "An own model can use all of its copy of " + r + " now. Until now a folder in it was closed."
+				x.text = "A local model can use all of its copy of " + r + " now. Until now a folder in it was closed."
 			case x.was == x.now:
 			case a == wire.No:
 				x.text = "A session gets a copy of " + r + " now, and nothing in it is closed."
