@@ -400,7 +400,7 @@ func TestCommitsInWhichSomethingIsFound(t *testing.T) {
 	for _, c := range []struct {
 		message string
 		files   map[string]string
-	}{{"begins", map[string]string{"a.txt": "one\n" + zebraKey}}, {"without it", map[string]string{"a.txt": "one"}}, {"with " + zebraKey, nil}, {"a name", map[string]string{zebraKey + ".txt": "x"}}, {"a zip", map[string]string{"b.zip": "PK\x03\x04\xff"}}, {"the last", map[string]string{"b.zip": "", zebraKey + ".txt": ""}}} {
+	}{{"begins", map[string]string{"a.txt": "one\n" + zebraKey}}, {"without it", map[string]string{"a.txt": "one"}}, {"with " + zebraKey, nil}, {"a name", map[string]string{zebraKey + ".txt": "\xff"}}, {"a zip", map[string]string{"b.zip": "PK\x03\x04\xff"}}, {"the last", map[string]string{"b.zip": "", zebraKey + ".txt": ""}}} {
 		o.commit(from, c.message, c.files)
 	}
 	gitIn(t, from, "-c", "user.name="+zebraKey, "commit", "-q", "--allow-empty", "-m", "who")
@@ -414,7 +414,7 @@ func TestCommitsInWhichSomethingIsFound(t *testing.T) {
 		got = append(got, fmt.Sprint(h.In, " ", h.Name, " ", h.Blind))
 	}
 	slices.Sort(got)
-	if want := []string{"file a.txt false", "file b.zip true", "message  false", "name  false", "people  false"}; !slices.Equal(got, want) {
+	if want := []string{"file  true", "file a.txt false", "file b.zip true", "message  false", "name  false", "people  false"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
 	}
 	if b, _ := json.Marshal(x); strings.Contains(string(b), zebraKey) {

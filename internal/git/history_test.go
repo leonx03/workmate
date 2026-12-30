@@ -227,6 +227,11 @@ func TestAProjectThatDoesNotTakeThemStaysAsItWas(t *testing.T) {
 	if err := history(t, repo(t)).PutIn(t.Context(), to, "workmate/out-one", func(string) error { return no }); err != no {
 		t.Error(err)
 	}
+	fresh := repo(t)
+	in(t, fresh, "commit", "-q", "--allow-empty", "-m", "not in the project")
+	if err := history(t, fresh).PutIn(t.Context(), to, "main", nothing); !errors.Is(err, errPut) {
+		t.Errorf("it goes over a branch that is there: %v", err)
+	}
 	after := within(t, to)
 	for path, text := range after {
 		if before[path] != text {
