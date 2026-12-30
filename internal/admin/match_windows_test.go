@@ -161,3 +161,67 @@ func TestRemoveWithoutItsOwnHelper(t *testing.T) {
 		t.Errorf("it uses %q", got)
 	}
 }
+
+// Windows reads some names in another way than they are on the disk. Then a path does not
+// lead to the file that is held, and nothing starts.
+func TestAPathThatWindowsReadsInAnotherWay(t *testing.T) {
+	for _, name := range []string{"set.", "set ", "set. .", "set", "aux", "set~1"} {
+		t.Run(name, func(t *testing.T) {
+			top, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			long := `\\?\` + top + `\` + name
+			if err := os.Mkdir(long, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(long) })
+			other := filepath.Join(top, "set", "admin-setup") // where the short form leads
+			if err := os.MkdirAll(other, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			puts(t, filepath.Join(other, program), "something else")
+			ran := false
+			err = starts(long, []byte("helper 1"), func(file string) error {
+				ran = true
+				if b, err := os.ReadFile(file); err != nil || string(b) != "helper 1" {
+					t.Errorf("%s is %q: %v", file, b, err)
+				}
+				return nil
+			})
+			if ran != (err == nil) {
+				t.Errorf("it ran: %v, and ended with %v", ran, err)
+			}
+			if odd := name[len(name)-1] == '.' || name[len(name)-1] == ' '; odd && ran || !odd && name != "aux" && !ran {
+				t.Errorf("it ran: %v, and ended with %v", ran, err)
+			}
+			if _, err := os.Stat(long + `\admin-setup`); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("its folder is left: %v", err)
+			}
+		})
+	}
+}
+
+// Only the file itself counts, also where the way there is written well.
+func TestAPathToAnotherFile(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := filepath.Join(dir, "one.exe"), filepath.Join(dir, "two.exe")
+	puts(t, one, "x")
+	puts(t, two, "x")
+	f, path, err := hold(one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := leads(path, f); err != nil {
+		t.Error(err)
+	}
+	for _, other := range []string{two, one + ".", one + " ", one + "::$DATA", filepath.Join(dir, "NUL"), dir + `\x\..\one.exe`, filepath.Join(dir, "none.exe")} {
+		if leads(other, f) == nil {
+			t.Errorf("%q counts as %s", other, one)
+		}
+	}
+}

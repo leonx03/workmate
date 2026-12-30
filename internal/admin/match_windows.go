@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -38,7 +39,33 @@ func starts(dir string, helper []byte, do func(file string) error) error {
 	} else if !bytes.Equal(b, helper) {
 		return ErrNoMatch
 	}
+	if err := leads(path, f); err != nil {
+		return err
+	}
 	return do(path)
+}
+
+// leads says whether a path, as Windows reads it from a program, leads to the file that is
+// held and is written as Windows writes it. A folder can have a name that Windows only
+// takes in its long form: it leaves out a dot at the end, for one. A space there it keeps in
+// some places and not in others, so that is refused too.
+func leads(path string, held *os.File) error {
+	full, err := windows.FullPath(path)
+	if err != nil {
+		return err
+	}
+	is, err := held.Stat()
+	if err != nil {
+		return err
+	}
+	at, err := os.Stat(path)
+	odd := strings.Contains(path[min(2, len(path)):], ":") || slices.ContainsFunc(strings.Split(path, `\`), func(part string) bool {
+		return strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ")
+	})
+	if err != nil || odd || full != path || !os.SameFile(is, at) {
+		return fmt.Errorf("the folder of the settings has a name that Windows reads in another way, so the helper was not started: %s", filepath.Dir(filepath.Dir(path)))
+	}
+	return nil
 }
 
 // hold opens a file so that others can only read and start it, and says where it really is.
