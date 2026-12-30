@@ -34,6 +34,9 @@ const (
 	leaveTime = time.Second           // to let go of the mouse and keyboard
 )
 
+// CardTime is how long the card of DeskDive waits for a click. No setting changes it.
+const CardTime = 10 * time.Second
+
 var callTime = 30 * time.Second // for an answer
 
 // Rect is a part of the screen, in pixels of the whole desktop.
@@ -92,8 +95,15 @@ const (
 	Stuck     = "stuck"      // steps changed nothing, so it paused itself
 	Stopped   = "terminated" // Escape twice, or Stop
 	Reviewing = "reviewing"  // it wants a click on its own card at the computer
+	Expired   = "expired"    // nobody clicked there in time, so nothing of the step was done, and it paused itself
+	CalledOff = "called off" // it ended a step that waited there for another reason, and paused itself
 	Busy      = "busy"
 )
+
+// Halts reports whether DeskDive does nothing in a state until a person did something.
+func Halts(state string) bool {
+	return slices.Contains([]string{Paused, Stuck, Stopped, Reviewing, Expired, CalledOff}, state)
+}
 
 // Halt says that DeskDive does not go on by itself.
 type Halt struct{ State string }
@@ -108,6 +118,10 @@ func (h *Halt) Error() string {
 		return "stopped at the computer"
 	case Reviewing:
 		return "waiting for a click at the computer itself"
+	case Expired:
+		return "paused, because nobody clicked its card in time"
+	case CalledOff:
+		return "paused, because it called off the step that waited for a click"
 	}
 	return "busy with something else"
 }
@@ -329,8 +343,8 @@ func (d *Driver) tool(ctx context.Context, limit time.Duration, name string, arg
 func (d *Driver) toolNow(ctx context.Context, limit time.Duration, name string, args map[string]any) (answer, error) {
 	a, err := d.call(ctx, limit, "tools/call", map[string]any{"name": name, "arguments": args})
 	if h := (*Halt)(nil); errors.As(err, &h) && h.State == Paused && name != "session_status" {
-		if now, e := d.toolState(ctx); e == nil && now == Stuck {
-			h.State = Stuck
+		if now, e := d.toolState(ctx); e == nil && slices.Contains([]string{Stuck, Expired, CalledOff}, now) {
+			h.State = now
 		}
 	}
 	return a, err
@@ -342,16 +356,32 @@ func (d *Driver) toolState(ctx context.Context) (string, error) {
 		return "", err
 	}
 	var s struct {
-		State string `json:"state"`
-		Cause string `json:"pause_cause"`
+		State string          `json:"state"`
+		Cause json.RawMessage `json:"pause_cause"`
 	}
 	if err := a.text(&s); err != nil {
 		return "", err
 	}
-	if s.State == Paused && s.Cause == "no_progress" {
-		return Stuck, nil
+	if s.State == Paused {
+		return pausedBy(s.Cause), nil
 	}
 	return s.State, nil
+}
+
+// pausedBy tells a pause by its cause. That is a word, or for a card an object with one word
+// in it. A cause that nobody here knows is still a pause.
+func pausedBy(cause json.RawMessage) string {
+	var word string
+	var card struct{ Review string }
+	switch {
+	case json.Unmarshal(cause, &word) == nil && word == "no_progress":
+		return Stuck
+	case json.Unmarshal(cause, &card) != nil || card.Review == "":
+		return Paused
+	case card.Review == "expired":
+		return Expired
+	}
+	return CalledOff
 }
 
 // Owns reports whether a window that is there now is one of this DeskDive, such as

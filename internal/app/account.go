@@ -154,7 +154,7 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 	}
 	a.usage[x.ID] = u
 	if len(u.Models) > 0 {
-		go a.remember()
+		a.works.pending.Go(a.remember) // not here: who calls can hold what that needs
 	}
 }
 

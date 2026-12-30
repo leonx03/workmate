@@ -64,6 +64,7 @@ var apartFrom = map[string]any{
 	"what the server still has to hear goes there first":                                               wire.Posted{},
 	"it says how a replacement of the app went. One that was cut off ends at the place where it began": replace.Written{},
 	"a step on a screen names a program, and nothing goes by it":                                       point{},
+	"it has a word and times, and nothing of a folder":                                                 halt{},
 	"a server with own models is known by its process and its account":                                 map[string]proc{},
 }
 
@@ -71,7 +72,7 @@ var apartFrom = map[string]any{
 // what a move does with it. A new one fails the test until it stands here.
 var inSettings = map[string][]string{
 	"it is in tied, so rebase changes it":                                              {"config.json", "work.json", "files.json", "offer.json"},
-	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "servers.json"},
+	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json"},
 	"the server keeps it, and gets the new name too":                                   {"server"},
 	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts", "admin.json", "privateBookFile"},
 	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
