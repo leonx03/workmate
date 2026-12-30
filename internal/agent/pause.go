@@ -837,9 +837,9 @@ func (r *run) next() {
 	if r.begun || len(r.queue) == 0 || r.stdin == nil || r.host.stage.Load() == holds {
 		return
 	}
-	next := r.queue[0]
-	if err := r.begin(&next); errors.As(err, &Refused{}) {
-		r.givesBack()
+	next, no := r.queue[0], Refused{}
+	if err := r.begin(&next); errors.As(err, &no) {
+		r.givesBack(no.Tell)
 		return
 	} else if err != nil {
 		go r.stop(err.Error())
@@ -856,10 +856,13 @@ func (r *run) next() {
 }
 
 // givesBack gives back all that waits, because the first of it may not begin. It comes again in
-// the same order, and then who sent the first one hears why. The agent rests meanwhile. The
-// caller holds the lock, and no turn is at work.
-func (r *run) givesBack() {
+// the same order, and then who sent the first one hears why. If tell does that already, the first
+// one stays away. The agent rests meanwhile. The caller holds the lock, and no turn is at work.
+func (r *run) givesBack(tell func()) {
 	back := []string{}
+	if tell != nil {
+		r.queue = r.queue[1:]
+	}
 	for _, t := range r.queue {
 		if t.id != "" {
 			back = append(back, t.id)
@@ -868,8 +871,13 @@ func (r *run) givesBack() {
 	r.queue, r.turns = nil, 0
 	r.restLater()
 	go func() {
-		if r.host.Dropped != nil && !r.host.closing.Load() {
-			r.host.Dropped(r.session, back)
+		if !r.host.closing.Load() {
+			if tell != nil {
+				tell()
+			}
+			if r.host.Dropped != nil && len(back) > 0 {
+				r.host.Dropped(r.session, back)
+			}
 		}
 		r.host.Trim(mostIdle)
 	}()

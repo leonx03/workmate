@@ -2491,6 +2491,15 @@ const states = {
     if (await p.locator('.att .chip').count() !== 1) throw new Error('the files are not in the box');
     if (await p.evaluate(() => JSON.parse(localStorage.getItem('draft/s3'))) !== WISH[1].text + '\n\nOnly on a small one.') throw new Error('the device does not keep it');
   }},
+  // With too many files in the box already, the line under the message names those that did not come back.
+  'undone-edit-full': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [1, 2, 3, 4].map(n => ({id: 'f' + n, name: `list-${n}.txt`, size: 7}))}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f\d$/.test(u) ? new Response('made up') : real(u, o) });
+    await p.getByLabel('Files to add').setInputFiles([1, 2, 3, 4, 5, 6, 7, 8].map(n => ({name: `note-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('made up')})));
+    const edit = p.getByRole('button', {name: 'Edit', exact: true}), says = p.locator('.fell [role=alert]'); await edit.click();
+    await says.filter({hasText: 'Left out: list-3.txt, list-4.txt, because a message takes at most 10 files. The rest is in the box.'}).waitFor();
+    await p.getByRole('button', {name: 'Remove note-1.txt'}).click(); await edit.click();
+    await says.filter({hasText: 'Left out: list-4.txt, because'}).waitFor(); await inBox(p, WISH[1].text);
+  }},
   // What is typed and does not get there says the same kind of words, and stays in the box.
   'unsent-refused': {at: 's/s3', both: true, act: async p => { await listens(p, 'this computer is not reachable'); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await inBox(p, 'Is it done?') }},
   'unsent-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, 'Is it done?') }},

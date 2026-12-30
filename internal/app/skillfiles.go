@@ -42,6 +42,19 @@ func (a *App) laidOf(session string, b *box.Box) *laid {
 	return l.(*laid)
 }
 
+// lock waits until nobody else is at the files of this session, or until ends closes: who has
+// them can wait for Docker, and that can be silent for long.
+func (l *laid) lock(ends <-chan struct{}) bool {
+	for !l.mu.TryLock() {
+		select {
+		case <-ends:
+			return false
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return true
+}
+
 // opens reports whether a model may still have a note of an earlier list. Of one that came
 // from another server than that of now, the app hears nothing more, so that is closed.
 func (a *App) opens(from *newest, n wire.Note, kind, model string) bool {
@@ -54,7 +67,9 @@ func (a *App) opens(from *newest, n wire.Note, kind, model string) bool {
 // background can use them.
 func (a *App) layFiles(ctx context.Context, session string, b *box.Box, from *newest, kind, model string, skills []wire.Note) error {
 	l := a.laidOf(session, b)
-	l.mu.Lock()
+	if !l.lock(ctx.Done()) {
+		return ctx.Err()
+	}
 	defer l.mu.Unlock()
 	files, has := map[string]string{}, []wire.Note{}
 	for _, n := range skills {
@@ -75,6 +90,13 @@ func (a *App) layFiles(ctx context.Context, session string, b *box.Box, from *ne
 		defer cancel()
 		if err := b.Give(ctx, files); err != nil && !b.Over() {
 			log.Printf("the files of skills could not be put in a sandbox: %v", err)
+			// They can be there all the same, and so can those of before.
+			for _, n := range l.has {
+				if !slices.ContainsFunc(has, func(x wire.Note) bool { return x.Name == n.Name }) {
+					has = append(has, n)
+				}
+			}
+			l.from, l.kind, l.model, l.has = from, kind, model, has
 			return errors.New("the files of your skills could not be put in the sandbox; send this again")
 		}
 	} else if err := a.giveFiles(session, files); errors.Is(err, errAway) && len(files) == 0 {
@@ -114,7 +136,9 @@ func (a *App) closeFiles() {
 }
 
 func (a *App) closeFilesOf(l *laid) {
-	l.mu.Lock()
+	if !l.lock(a.desks.quit) { // the sandbox ends with the app, and its files with it
+		return
+	}
 	defer l.mu.Unlock()
 	if l.box != nil && l.box.Over() { // its files went with it
 		a.laid.Delete(l.box)

@@ -103,7 +103,7 @@ func (a *App) hasData() bool {
 		return false
 	}
 	_, unread := os.ReadDir(a.dataDir())
-	return unread != nil || !errors.Is(err, os.ErrNotExist)
+	return server.PrivateThere(a.dataDir()) || unread != nil || !errors.Is(err, os.ErrNotExist)
 }
 
 // host is the name by which this app asks its server.
@@ -283,6 +283,10 @@ func (a *App) choose(to, name string) error {
 	return err
 }
 
+// noPrivates says whether this app has no private thread, also none that still has to be cleared up:
+// that needs the server that has its conversation.
+func (a *App) noPrivates() bool { return a.privateBook() == nil && len(a.ends.book.Of()) == 0 }
+
 // wasLinked reports whether this computer was ever let in by its server. Then there can
 // be work of it.
 func (a *App) wasLinked(cfg Config) bool { return cfg.Cut != nil || a.LinkState() == Linked }
@@ -296,7 +300,7 @@ func (a *App) canChoose() bool {
 	switch cfg := a.Config(); cfg.Home {
 	case HomeHere:
 		h := a.homes.get()
-		return h != nil && h.Empty() && a.outbox.told()
+		return h != nil && h.Empty() && a.outbox.told() && a.noPrivates()
 	case HomeServer:
 		return !a.wasLinked(cfg)
 	}
@@ -320,7 +324,10 @@ func (a *App) leaveHere() error {
 	if x == nil { // nobody can tell what is in it
 		return errNotOpen
 	}
-	empty := func() bool { return x.Empty() && a.outbox.told() }
+	if err := a.privateBook(); err != nil {
+		return err // else nobody would know why it stays
+	}
+	empty := func() bool { return x.Empty() && a.outbox.told() && a.noPrivates() }
 	if !empty() {
 		return errHasWork
 	}

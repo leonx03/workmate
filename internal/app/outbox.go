@@ -3,11 +3,13 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -204,6 +206,116 @@ func (o *outbox) drained(ctx context.Context) {
 	for o.left > 0 && ctx.Err() == nil {
 		o.empty.Wait()
 	}
+}
+
+// unsent has what private threads said and the server does not have yet. It is in memory alone: when
+// the app stops it is gone, and then the thread is over.
+type unsent struct {
+	wake chan struct{}
+
+	mu    sync.Mutex
+	src   string // this run of the app
+	all   map[string]*unsentOf
+	turn  []string // the threads, the one that waits longest first
+	bytes int
+}
+
+type unsentOf struct {
+	n, sent int64
+	queue   []json.RawMessage
+}
+
+func (u *unsent) open() {
+	u.wake, u.src, u.all = make(chan struct{}, 1), store.NewID(), map[string]*unsentOf{}
+}
+
+func (u *unsent) rings() {
+	select {
+	case u.wake <- struct{}{}:
+	default:
+	}
+}
+
+// add takes a step, and says whether there is room for it.
+func (u *unsent) add(id string, ev wire.Event) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	x := u.all[id]
+	if x == nil {
+		x = &unsentOf{}
+		u.all[id], u.turn = x, append(u.turn, id)
+	}
+	x.n++
+	ev.Src, ev.N = u.src, x.n
+	b, err := json.Marshal(ev)
+	if err != nil || u.bytes+len(b) > privateRoom {
+		return false
+	}
+	x.queue = append(x.queue, b)
+	u.bytes += len(b)
+	u.rings()
+	return true
+}
+
+// next gives what is sent at once of one thread for which this holds. They take turns.
+func (u *unsent) next(may func(id string) bool) (id string, steps []json.RawMessage) {
+	u.mu.Lock()
+	turn := slices.Clone(u.turn)
+	u.mu.Unlock()
+	for _, id := range turn {
+		if !may(id) {
+			continue
+		}
+		u.mu.Lock()
+		x, size := u.all[id], 0
+		for x != nil && len(steps) < min(len(x.queue), maxBatch) && (len(steps) == 0 || size < maxBytes) {
+			size += len(x.queue[len(steps)])
+			steps = append(steps, x.queue[len(steps)])
+		}
+		if len(steps) > 0 {
+			u.turn = append(slices.DeleteFunc(u.turn, func(y string) bool { return y == id }), id)
+		}
+		u.mu.Unlock()
+		if len(steps) > 0 {
+			return id, steps
+		}
+	}
+	return "", nil
+}
+
+// took is after the server has the first n steps of a thread.
+func (u *unsent) took(id string, n int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	x := u.all[id]
+	if x == nil { // it was dropped meanwhile
+		return
+	}
+	for _, b := range x.queue[:n] {
+		u.bytes -= len(b)
+	}
+	x.queue, x.sent = slices.Clone(x.queue[n:]), x.sent+int64(n)
+}
+
+// drop forgets a thread.
+func (u *unsent) drop(id string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if x := u.all[id]; x != nil {
+		for _, b := range x.queue {
+			u.bytes -= len(b)
+		}
+		delete(u.all, id)
+		u.turn = slices.DeleteFunc(u.turn, func(y string) bool { return y == id })
+	}
+}
+
+// waits says whether something of a thread waits, and how many steps the server took.
+func (u *unsent) waits(id string) (waits bool, sent int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	x := u.all[id]
+	return x != nil && len(x.queue) > 0, cmp.Or(x, &unsentOf{}).sent
 }
 
 // record tells what happened in a session, to the server and after a crash. If

@@ -573,7 +573,7 @@ func (n *noted) boot() {
 func (n *noted) stop() {
 	n.a.works.pending.Wait()
 	n.a.opt.Agent.Close()
-	eventually(n.t, "the agents are gone", func() bool { return len(n.a.opt.Agent.Memory()) == 0 })
+	eventually(n.t, "the agents are gone", func() bool { return noAgents(n.a) })
 	n.a.outbox.file.Close()
 }
 

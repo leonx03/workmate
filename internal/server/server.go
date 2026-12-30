@@ -62,6 +62,7 @@ type Server struct {
 	arrivals *arrivals
 	updates  *updates
 	keys     keyBook
+	privates privateShelf
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
@@ -248,6 +249,7 @@ func New(opt Options) (_ *Server, err error) {
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}, joiners: map[string]bool{}}
 	s.closing.unlock = unlock
+	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
@@ -275,6 +277,7 @@ func New(opt Options) (_ *Server, err error) {
 	if x := last.get(); x.active() {
 		s.beside(func() { s.watchUpdate(x.ID) })
 	}
+	s.endRemoved() // and what a stop left halfway
 	return s, nil
 }
 
@@ -356,6 +359,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/keychanges", s.viewer(s.keyWord))
 	s.mux.HandleFunc("POST /api/app/keychanges", s.computer(s.appKeys))
 	s.mux.HandleFunc("POST /api/app/keychanges/tell", s.computer(s.tellKey))
+	s.mux.HandleFunc("POST /api/app/private/steps", s.computer(s.privateSteps))
+	s.mux.HandleFunc("POST /api/app/private/over", s.computer(s.privateOver))
+	s.mux.HandleFunc("POST /api/app/private/here", s.computer(s.privateHere))
+	s.mux.HandleFunc("POST /api/app/private/uses", s.computer(s.privateUses))
 	s.mux.HandleFunc("GET /api/notices", s.noticeGuard(s.readNotice))
 	s.mux.HandleFunc("POST /api/notices", s.noticeGuard(s.askNotices))
 	s.mux.HandleFunc("DELETE /api/notices", s.noticeGuard(s.endNotices))
@@ -505,7 +512,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -1418,6 +1425,7 @@ func (s *Server) Remove(id string) error {
 	if err := s.devices.remove(id); err != nil {
 		return err
 	}
+	s.endRemoved(id)
 	if err := s.arrivals.cleaned("", id); err != nil { // it never comes back to say so
 		log.Printf("storage: %v", err)
 	}
@@ -1438,10 +1446,10 @@ func (s *Server) Remove(id string) error {
 	return nil
 }
 
-// Empty reports whether there is no session, note or shared file, and no start that
-// waits for its folder.
+// Empty reports whether there is no session, private thread, note or shared file, and no start
+// that waits for its folder.
 func (s *Server) Empty() bool {
-	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0
+	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0 && s.privates.empty()
 }
 
 // Devices lists linked and waiting devices.
@@ -1618,6 +1626,7 @@ func (s *Server) close() {
 	s.closing.mu.Unlock()
 	s.closing.end()
 	defer s.closing.unlock()
+	defer s.privates.close() // after the last request
 	defer s.closing.work.Wait()
 	s.mu.Lock()
 	gone := []string{}
@@ -1639,7 +1648,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
-	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders)); err != nil {
+	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders), s.devices.afar(c.id, hello.Accounts)); err != nil {
 		fail(w, err)
 		return
 	}
@@ -1676,6 +1685,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.linkedFor(l)
+	s.privateAccounts(c.id, hello.Accounts)
 	for _, sum := range s.store.List() {
 		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
 			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {
@@ -1800,10 +1810,14 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 		l.hello.Accounts = list
 	}
 	s.mu.Unlock()
+	if err := s.devices.afar(c.id, list); err != nil {
+		log.Printf("storage: %v", err)
+	}
 	s.pushState()
 	s.lookLimits(c.id)
 	s.tellHeld(c.id)
 	s.startReady(c.id)
+	s.privateAccounts(c.id, list)
 	w.WriteHeader(http.StatusNoContent)
 }
 

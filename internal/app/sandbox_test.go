@@ -105,6 +105,9 @@ func actsAsDocker(name, here string, args []string) int {
 			os.MkdirAll(filepath.Dir(at), 0o700)
 			os.WriteFile(at, b, 0o600)
 		}
+		if there("unsure") { // it did it, and says that it did not
+			return 1
+		}
 	case strings.HasSuffix(all, "claude auth login"):
 		fmt.Println("Open https://claude.ai/made-up to sign in")
 	}
