@@ -3,10 +3,10 @@ package app
 import (
 	"cmp"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/leonx03/workmate/internal/desk"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -106,9 +106,6 @@ func (h *halts) sums(now time.Time) []haltSum {
 			out[i].Ends++
 		}
 	}
-	// Not slices.SortFunc: that makes a sort for this type alone, 12 kB for some ten lines.
-	sort.Slice(out, func(i, j int) bool {
-		return cmp.Or(out[j].Times-out[i].Times, cmp.Compare(out[i].Why, out[j].Why)) < 0
-	})
+	inorder.Sort(out, func(a, b haltSum) int { return cmp.Or(b.Times-a.Times, cmp.Compare(a.Why, b.Why)) })
 	return out
 }
