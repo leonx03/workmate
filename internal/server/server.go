@@ -42,6 +42,7 @@ type Options struct {
 	HostOK   func(host string) bool // whether the server goes by this name
 	Update   UpdateTimes            // for tests; empty means the usual ones
 	Nobody   NobodyTimes            // the same
+	Own      string                 // the peer of the computer that this server is in, if it is in the app there
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -63,6 +64,7 @@ type Server struct {
 	updates  *updates
 	keys     keyBook
 	privates privateShelf
+	asks     privateAsks
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
@@ -250,6 +252,7 @@ func New(opt Options) (_ *Server, err error) {
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}, joiners: map[string]bool{}}
 	s.closing.unlock = unlock
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
+	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
@@ -363,6 +366,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/over", s.computer(s.privateOver))
 	s.mux.HandleFunc("POST /api/app/private/here", s.computer(s.privateHere))
 	s.mux.HandleFunc("POST /api/app/private/uses", s.computer(s.privateUses))
+	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
+	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
+	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))
+	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
+	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
+	s.mux.HandleFunc("POST /api/privates", s.viewer(s.sayPrivates))
 	s.mux.HandleFunc("GET /api/notices", s.noticeGuard(s.readNotice))
 	s.mux.HandleFunc("POST /api/notices", s.noticeGuard(s.askNotices))
 	s.mux.HandleFunc("DELETE /api/notices", s.noticeGuard(s.endNotices))
@@ -512,7 +521,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
@@ -1690,6 +1699,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	s.linkedFor(l)
 	s.privateAccounts(c.id, hello.Accounts)
+	s.askAfterPrivates(l)
 	for _, sum := range s.store.List() {
 		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
 			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {

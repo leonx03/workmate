@@ -58,7 +58,7 @@ type isPerson struct{}
 // Open makes the server on dir and links the app with this key, which goes by name. It
 // gives store.ErrTaken if another server has the folder.
 func Open(dir, key, name string) (*Home, error) {
-	srv, err := server.New(server.Options{Dir: dir, HostOK: func(host string) bool { return host == Host },
+	srv, err := server.New(server.Options{Dir: dir, Own: Host, HostOK: func(host string) bool { return host == Host },
 		Identify: func(r *http.Request) (wire.Peer, error) {
 			person, known := r.Context().Value(isPerson{}).(bool)
 			if !known {

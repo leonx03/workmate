@@ -226,6 +226,7 @@ echo THE END`
 // TestPrivateThread runs private threads in a real Docker with the real agent, and tries to
 // get out. The model is made up and on this computer.
 func TestPrivateThread(t *testing.T) {
+	wire.OpenPrivates(t)
 	model := &asked{cut: make(chan struct{}, 9), hung: make(chan struct{}, 9)}
 	r := newRoom(t, model.before(t))
 	home := filepath.Dir(filepath.Dir(r.folder))
@@ -240,7 +241,7 @@ func TestPrivateThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newID := func() store.PrivateID { // no request leads to this yet
+	newID := func() store.PrivateID {
 		var x store.PrivateThread
 		r.until("the server knows that the model is on", func() (made bool) {
 			var err error

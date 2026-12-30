@@ -135,6 +135,7 @@ type privateTest struct {
 	uses   bool     // an ordinary session uses the server of the model
 	asked  string   // the last question about that
 	ended  []error  // why threads ended
+	orders func(wire.PrivateOrder)
 }
 
 type lockedText struct {
@@ -160,6 +161,7 @@ const (
 )
 
 func newPrivateTest(t *testing.T) *privateTest {
+	wire.OpenPrivates(t)
 	d := newDockerTest(t)
 	d.put("image")
 	home := t.TempDir()
@@ -199,15 +201,33 @@ func (p *privateTest) serve() {
 	line := httptest.NewServer(srv)
 	p.t.Cleanup(line.Close)
 	p.t.Cleanup(line.CloseClientConnections)
-	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
+	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
 	r, _ = ask("/api/app/link?hello=" + url.QueryEscape(string(hello)))
 	r.Host, r.URL.Host = r.URL.Host, strings.TrimPrefix(line.URL, "http://")
 	resp, err := http.DefaultClient.Do(r)
 	ok(p.t, err)
 	p.t.Cleanup(func() { resp.Body.Close() })
-	if first, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil { // by then it is on
+	from := bufio.NewReader(resp.Body)
+	if first, err := from.ReadString('\n'); err != nil { // by then it is on
 		p.t.Fatal(first, err)
 	}
+	go func() {
+		for {
+			l, err := from.ReadString('\n')
+			if err != nil {
+				return
+			}
+			var c wire.Command
+			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.DoPrivate {
+				p.mu.Lock()
+				do := p.orders
+				p.mu.Unlock()
+				if do != nil {
+					do(*c.Order)
+				}
+			}
+		}
+	}()
 	else404 := p.opt.Client.Transport
 	p.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
 		what, private := strings.CutPrefix(r.URL.Path, "/api/app/private/")
@@ -894,6 +914,26 @@ func TestAYesThatCannotBeWrittenDown(t *testing.T) {
 	}
 	if p, _ := a.Config().Privates.of("o", local); !p.On {
 		t.Error("it was written down, so this tests nothing")
+	}
+}
+
+// Off by a person is off for what goes on now, also if the disk does not take that.
+func TestOffThatCannotBeWrittenDown(t *testing.T) {
+	a, home := newApp(t)
+	withLocal(t, a, home)
+	mustTick(t, a, local, false)
+	way, _, err := a.privateWay("o", local)
+	ok(t, err)
+	settings := filepath.Join(a.opt.Dir, "config.json")
+	ok(t, os.Remove(settings))
+	ok(t, os.MkdirAll(filepath.Join(settings, "x"), 0o700))
+	if err := a.SetPrivate(t.Context(), "o", local, false, false, ""); err == nil {
+		t.Fatal("it was written down, so this tests nothing")
+	}
+	select {
+	case <-way.Over:
+	default:
+		t.Error("the way goes on")
 	}
 }
 
