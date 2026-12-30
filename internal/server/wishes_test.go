@@ -260,6 +260,12 @@ func TestAWishOfAPhoneThatIsUnlinked(t *testing.T) {
 		t.Errorf("it is held: %+v", m.srv.moves.shown())
 	}
 
+	// And if that happens while the server looks at what it asks.
+	c := caller{id: tablet, name: "tablet", mayApprove: true}
+	if _, err := m.srv.wish(c, wire.Wish{ID: wish2, Computer: m.pc, Folder: shop, Name: "store"}, ""); err == nil || err.Error() != notRenamedHere || m.wish(wish2).ID != "" {
+		t.Errorf("a device that is not linked any more: %v, %+v", err, m.wish(wish2))
+	}
+
 	tablet = m.join("tablet", "")
 	if code, text := m.wishes("phone", "", m.asks(wish2)); code != 200 {
 		t.Fatal(code, text)

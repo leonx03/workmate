@@ -566,6 +566,13 @@ func TestAMoveThatStops(t *testing.T) {
 	x.goesOnIn(x.from, x.times("the folder of this session another name or place")+min(1, len(x.app.works.get(x.id).been("c"))))
 }
 
+// olderReads reports whether an app of before folders could get another place takes a move.json for one it
+// knows. It goes by the same three as it did then. One that does not start says that it cannot read it.
+func olderReads(b []byte) bool {
+	var x struct{ ID, From, To string }
+	return json.Unmarshal(b, &x) == nil && x.ID != "" && filepath.IsAbs(x.From) && filepath.IsAbs(x.To)
+}
+
 // knownPlace checks that the disk says where the folder is, as long as move.json counts on that.
 func (x *renaming) knownPlace(when string) {
 	x.t.Helper()
@@ -574,9 +581,13 @@ func (x *renaming) knownPlace(when string) {
 		return
 	}
 	ok(x.t, err)
-	var m shift
-	if err := json.Unmarshal(b, &m); err != nil {
+	var s shifts
+	if err := s.open(filepath.Join(x.app.opt.Dir, "move.json")); err != nil || s.now == nil {
 		x.t.Fatalf("after %q move.json has %q: %v", when, b, err)
+	}
+	m := *s.now
+	if olderReads(b) == m.crosses() {
+		x.t.Errorf("after %q an older app can read it: %v, of a move to %s: %s", when, !m.crosses(), m.To, b)
 	}
 	if !m.Marked || m.There {
 		return
@@ -1338,8 +1349,10 @@ func TestAMessageInAMove(t *testing.T) {
 
 // A right that somebody takes away on a phone meanwhile is not lost under the old name.
 func TestANarrowingInAMove(t *testing.T) {
+	sideBySide(t)
 	for _, step := range []string{"before", "held", "marked", "there"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			x := newRenaming(t)
 			x.less = true
 			pc := x.state().Computers[0].ID

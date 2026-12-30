@@ -48,6 +48,7 @@ type shift struct {
 
 	// Only of one that gets another folder around it; see place.go.
 	Keep   bool                 `json:"keep,omitempty"`   // with the rules that counted at the old place
+	Bare   bool                 `json:"bare,omitempty"`   // it had no rules of its own when it began; see own
 	Wide   map[string]bool      `json:"wide,omitempty"`   // which folders hold a home folder or a whole disk
 	Before []wire.Folder        `json:"before,omitempty"` // of one that puts a move back: its rules just before that move, by the place where it goes
 	After  []wire.Folder        `json:"after,omitempty"`  // and just after it, by the place where it is
@@ -55,7 +56,36 @@ type shift struct {
 	Now    []wire.Folder        `json:"now,omitempty"`    // and those that it gets
 	Ends   map[string]lostYeses `json:"ends,omitempty"`   // yeses that sessions lose by it
 
-	set bool // the setup has the rules at the new place, and none at the old one
+	set  bool // the setup has the rules at the new place, and none at the old one
+	flat bool // move.json has it in the form of a rename; see readShift
+}
+
+// otherPlace is the form that move.json has for one that gets another folder around it. An app of before that
+// could be does not find what it looks for there, so it says that it cannot read the file, and does not
+// start. In the form of a rename it would take it for one, and give the folder the rules for that.
+type otherPlace struct {
+	Move *shift `json:"move"`
+}
+
+func (x shift) written() ([]byte, error) {
+	if x.crosses() {
+		return json.Marshal(otherPlace{&x})
+	}
+	return json.Marshal(x)
+}
+
+// readShift reads both forms. The first app that knew another place wrote that in the form of a rename.
+func readShift(b []byte) (x shift, err error) {
+	var y otherPlace
+	if err = json.Unmarshal(b, &y); err == nil && y.Move != nil {
+		x = *y.Move
+	} else if err == nil {
+		err, x.flat = json.Unmarshal(b, &x), true
+	}
+	if err == nil && (x.ID == "" || !filepath.IsAbs(x.From) || !filepath.IsAbs(x.To)) {
+		err = errors.New("it is not whole")
+	}
+	return x, err
 }
 
 // shifts is the one that goes on, if there is one.
@@ -133,10 +163,7 @@ func (m *shifts) open(path string) error {
 	} else if err != nil {
 		return err
 	}
-	var x shift
-	if err = json.Unmarshal(b, &x); err == nil && (x.ID == "" || !filepath.IsAbs(x.From) || !filepath.IsAbs(x.To)) {
-		err = errors.New("it is not whole")
-	}
+	x, err := readShift(b)
 	if err != nil {
 		// The mark goes last, when all is done or taken back. So without one nothing waits for this file.
 		return errors.New("Workmate does not start, because it cannot read " + path + " (" + err.Error() + "). That file says which folder was getting another name. " +
@@ -153,11 +180,12 @@ func (m *shifts) note(f func(*shift)) error {
 	defer m.mu.Unlock()
 	x := *m.now
 	f(&x)
-	b, err := json.Marshal(x)
+	b, err := x.written()
 	if err == nil {
 		err = store.WriteFile(m.path, b)
 	}
 	if err == nil {
+		x.flat = false
 		m.now = &x
 	}
 	return err
@@ -288,7 +316,7 @@ func (m *shifts) ruled(list []wire.Folder, path string) string {
 			return f.Path == top || strings.HasPrefix(f.Path, strings.TrimRight(top, `/\`)+string(filepath.Separator))
 		})
 	}
-	if x.There || !has(x.From) && has(x.To) {
+	if x.There || x.set || !x.crosses() && !has(x.From) && has(x.To) {
 		return rights.Rebase(x.From, x.To, path)
 	}
 	return rights.Rebase(x.To, x.From, path)
@@ -612,6 +640,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 			return free(hurdle(wayNew, err.Error()))
 		}
 		then, out.Table, out.Rules = now, &table, sum
+		x.Bare = x.itself(a.Config().Folders) == nil
 		if _, x.Wide = a.movingSetting(x); out.moreThan(saw) { // with all locked: nobody can change a rule any more
 			open()
 			return again()
@@ -1494,6 +1523,9 @@ func (a *App) resumes() {
 	}
 	if !is || x.There {
 		if is {
+			if err := a.takesOver(); err != nil {
+				log.Printf("the form of a move stays as an earlier app wrote it: %v", err)
+			}
 			a.moves.waitsFor("It waits for the server.")
 		}
 		return
@@ -1504,6 +1536,10 @@ func (a *App) resumes() {
 // settlesMove does that. The caller holds what closesFor holds, or is the start of the app.
 func (a *App) settlesMove(ctx context.Context) {
 	m := &a.moves
+	if err := a.takesOver(); err != nil { // before any rule is worked out again
+		m.waitsFor(err.Error())
+		return
+	}
 	x, _ := m.get()
 	there, err := m.whereIs(x)
 	if err == nil && !there {
