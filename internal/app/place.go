@@ -131,6 +131,31 @@ func (m *shifts) own(list []wire.Folder, path string, s rights.Setting) []wire.F
 	return rights.Own(list, x.From, withWide(s, x.Wide))
 }
 
+// takesOver goes on with a move to another place that the first app that knew those began. It did not say
+// whether the folder has rules of its own. If it had none, that app kept what a person took away in the
+// folder itself only in those for the new place; here that is kept apart, as own does. If this app is gone
+// between the two, that is so already, and only the first is left.
+func (a *App) takesOver() error {
+	m := &a.moves
+	x, _ := m.get()
+	if !x.flat || !x.crosses() {
+		return nil
+	}
+	list := a.Config().Folders
+	bare := x.Marked && !x.There && !x.set && x.itself(list) == nil
+	if rest := x.others(list); bare && !x.rules(rest) {
+		s := withWide(a.setting(), x.Wide)
+		had, now := rights.Find(list, x.To), rights.Find(x.placed(rest, rest, s), x.To)
+		next := rights.Own(rest, x.From, s)
+		if f := rights.Find(next, x.From); had != nil && now != nil && f != nil && rights.Lose(f, now, had, true) {
+			if err := a.keep(func(cfg *Config) { cfg.Folders = rights.Fill(next, s) }); err != nil {
+				return err
+			}
+		}
+	}
+	return m.note(func(x *shift) { x.Bare = x.Bare || bare })
+}
+
 // loses takes from the rules that own gave what the folder around the old place lost by a change. It would
 // have lost that too without them, and by itself it only follows a part of it. old is the list before the
 // change. If no folder is around it any more, nobody linked this one either.

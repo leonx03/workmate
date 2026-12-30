@@ -420,6 +420,104 @@ func TestWhatIsTakenAwayWhileAKeptMoveWaits(t *testing.T) {
 	}
 }
 
+// An app of before folders could get another place takes a move.json for one of another name, and would give
+// the folder the rules for that. So it has to stop at one of another place, and still read the others.
+func TestAnOlderAppStopsAtAMoveToAnotherPlace(t *testing.T) {
+	dir := t.TempDir()
+	one, two := filepath.Join(dir, "one"), filepath.Join(dir, "two")
+	x := shift{ID: "x", From: filepath.Join(one, "work"), To: filepath.Join(one, "job"), At: 5, Repos: []string{"me/shop"}, Made: true, Marked: true, There: true, Back: "y", Anew: true}
+	place := x
+	place.To, place.Keep, place.Bare, place.Wide = filepath.Join(two, "work"), true, true, map[string]bool{one: true}
+	for name, c := range map[string]struct {
+		is   shift
+		flat bool // as every version wrote it, before one with another place got a form of its own
+	}{"another name": {x, true}, "another place": {place, false}} {
+		var m shifts
+		path := filepath.Join(dir, "move.json")
+		ok(t, m.open(filepath.Join(dir, "none.json")))
+		m.path, m.now = path, &c.is
+		ok(t, m.note(func(x *shift) { x.Marked = true }))
+		b, err := os.ReadFile(path)
+		ok(t, err)
+		plain, err := json.Marshal(c.is)
+		ok(t, err)
+		if olderReads(b) != c.flat || (string(b) == string(plain)) != c.flat {
+			t.Errorf("%s is written as %s", name, b)
+		}
+		for how, b := range map[string][]byte{"now": b, "before": plain} {
+			ok(t, os.WriteFile(path, b, 0o600))
+			var m shifts
+			if err := m.open(path); err != nil {
+				t.Fatalf("%s, as it is written %s: %v", name, how, err)
+			}
+			if got, _ := json.Marshal(*m.now); string(got) != string(plain) {
+				t.Errorf("%s, as it is written %s, is read as %s", name, how, got)
+			}
+		}
+	}
+}
+
+// The first app that knew another place kept a change of a folder without own rules only in those for the
+// new place. An app that goes on with its file loses nothing of that, wherever the folder ends.
+func TestAMoveThatAnEarlierAppBegan(t *testing.T) {
+	sideBySide(t)
+	for _, there := range []bool{true, false} {
+		t.Run(map[bool]string{true: "there", false: "stays"}[there], func(t *testing.T) {
+			t.Parallel()
+			x := newMover(t)
+			one, two := x.links("one"), x.links("two")
+			from, to := folder(t, one, "plain"), filepath.Join(two, "plain")
+			for _, at := range []string{one, two} {
+				let(t, x.app, all(at, "c")...)
+			}
+			at, step, parked := from, "rules", filepath.Join(x.dir, "parked")
+			if there {
+				at, step = to, "renamed"
+			}
+			x.waitsAt(from, two, true, step, at, parked)
+
+			// As that app left it: a file without the form of its own, and a no that is only at the new place.
+			m, _ := x.app.moves.get()
+			x.stopApp()
+			m.Bare = false
+			b, err := json.Marshal(m)
+			ok(t, err)
+			ok(t, os.WriteFile(filepath.Join(x.app.opt.Dir, "move.json"), b, 0o600))
+			x.app.mu.Lock()
+			f := rights.Find(x.app.cfg.Folders, to)
+			r := f.Who["c"]
+			r.Push = wire.No
+			f.Who["c"], f.Set = r, map[string][]string{"c": {wire.Push}}
+			err = x.app.save()
+			x.app.mu.Unlock()
+			ok(t, err)
+			x.boot()
+
+			counts := func(when string, places ...string) {
+				t.Helper()
+				for _, p := range places {
+					if f := rights.Around(x.app.Config().Folders, p); f == nil || rights.Of(f, "c").Push != wire.No || rights.Of(f, "c").Net != wire.Asks {
+						t.Errorf("%s: it counts again at %s: %+v", when, p, f)
+					}
+				}
+			}
+			if code, text := inWindow(x.app, "POST", "/app/folder/change", wire.Change{Folder: one, Account: "c", What: wire.Net, To: wire.Asks}, nil); code != 204 {
+				t.Fatalf("%d %s", code, text)
+			}
+			counts("while it waits", from, to)
+			if b, err := os.ReadFile(filepath.Join(x.app.opt.Dir, "move.json")); err != nil || olderReads(b) {
+				t.Errorf("an older app can read %s: %v", b, err)
+			}
+			ok(t, os.Rename(parked, at))
+			x.over()
+			counts("at its end", at)
+			if f := x.find(one); rights.Of(f, "c").Push != wire.Yes {
+				t.Errorf("the folder around it has %+v", f)
+			}
+		})
+	}
+}
+
 // The folder around one of the two places can be unlinked while a move waits. At the new place the folder has
 // what counted for it then, and nothing goes to GitHub from there. What is taken away after that counts
 // too, and nothing is linked again that a person unlinked.
