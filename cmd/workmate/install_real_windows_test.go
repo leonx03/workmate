@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,7 +165,18 @@ func TestRealInstall(t *testing.T) {
 		c.whole(t, c.next)
 		c.ends(t)
 	})
-	before := all(t, c.data)
+	// The browser of the window ends a moment later, and may write until then.
+	var before map[string]string
+	c.until(t, "the settings are at rest", func() bool {
+		last := before
+		now, err := allOf(c.data)
+		before = now
+		if err != nil {
+			t.Log(err)
+		}
+		time.Sleep(2 * time.Second)
+		return err == nil && len(now) > 0 && maps.Equal(now, last)
+	})
 	step(t, "remove", func(t *testing.T) {
 		c.box(t, removes(t), "stay in "+c.data, no)
 		if now := c.entries(t); now != entries {
@@ -641,6 +653,23 @@ func TestInstallAsAPerson(t *testing.T) {
 	}
 	if windows.Token(who).IsElevated() {
 		t.Error("Windows counts it as an administrator")
+	}
+}
+
+// The settings have a socket, which nobody can read as a file.
+func TestInstallSeesASocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "s") // a short name, because that of a socket may not be long
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := net.Listen("unix", filepath.Join(dir, "a.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if now := all(t, dir); len(now) != 1 || now["a.sock"] != "(a socket)" {
+		t.Errorf("there is %q", now)
 	}
 }
 

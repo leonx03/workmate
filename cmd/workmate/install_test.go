@@ -86,19 +86,33 @@ func writes(t *testing.T, path, text string) {
 // all gives each file below a folder with what is in it.
 func all(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	out := map[string]string{}
-	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(path)
-		name, _ := filepath.Rel(dir, path)
-		out[filepath.ToSlash(name)] = string(b)
-		return err
-	}); err != nil && !errors.Is(err, os.ErrNotExist) {
+	out, err := allOf(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// allOf counts a socket as there, because nobody can read one.
+func allOf(dir string) (map[string]string, error) {
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		name, _ := filepath.Rel(dir, path)
+		if d.Type()&fs.ModeSocket != 0 {
+			out[filepath.ToSlash(name)] = "(a socket)"
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		out[filepath.ToSlash(name)] = string(b)
+		return err
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return out, err
 }
 
 func isWhole(t *testing.T, p *place, m *madeUp) {
