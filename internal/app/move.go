@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -268,7 +269,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 	}
 	out.Unseen = append(out.Unseen, open...)
 	slices.Sort(out.Unseen)
-	slices.SortStableFunc(out.InWay, func(x, y Hurdle) int {
+	inorder.SortStable(out.InWay, func(x, y Hurdle) int {
 		return cmp.Or(cmp.Compare(slices.Index(wayOrder, x.What), slices.Index(wayOrder, y.What)), strings.Compare(x.ID, y.ID))
 	})
 	// The server and the app can both know of one.

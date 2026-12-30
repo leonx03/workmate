@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/notes"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
@@ -323,7 +324,9 @@ func (s *Server) onlyWaits(id string, q wire.SupervisorAsk) bool {
 // subagents that ask.
 func allAsk(steps, asks map[string]wire.Event) bool {
 	of := map[string]bool{} // the subagents with a question
-	for _, ask := range slices.SortedFunc(maps.Values(asks), func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) }) {
+	open := slices.Collect(maps.Values(asks))
+	inorder.Sort(open, func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+	for _, ask := range open {
 		id := ""
 		for _, x := range steps {
 			if x.Tool == ask.Tool && x.Parent == ask.Parent && x.Seq < ask.Seq {
@@ -1509,7 +1512,7 @@ func (s *Server) leftOut(x wire.Session, replied bool) (list []leftStep) {
 			add(y.ID, y, s.store.LeftSince(y.ID, since))
 		}
 	}
-	slices.SortStableFunc(list, func(a, b leftStep) int { return cmp.Compare(a.At, b.At) })
+	inorder.SortStable(list, func(a, b leftStep) int { return cmp.Compare(a.At, b.At) })
 	return list
 }
 

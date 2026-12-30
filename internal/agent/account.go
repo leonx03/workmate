@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -187,7 +188,7 @@ func readClaude(line []byte, out *wire.Account) bool {
 			out.Limits = append(out.Limits, wire.Limit{Name: name, Used: *l.Used, Resets: l.Resets})
 		}
 	}
-	slices.SortFunc(out.Limits, func(a, b wire.Limit) int { return strings.Compare(a.Name, b.Name) })
+	inorder.Sort(out.Limits, func(a, b wire.Limit) int { return strings.Compare(a.Name, b.Name) })
 	return true
 }
 

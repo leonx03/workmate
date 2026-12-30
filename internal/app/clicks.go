@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/desk"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/store"
 )
 
@@ -169,7 +170,7 @@ func (c *clicks) sums(now time.Time) []clickSum {
 		}
 	}
 	out = slices.DeleteFunc(out, func(s clickSum) bool { return s.Clicks+s.Closer == 0 })
-	slices.SortFunc(out, func(a, b clickSum) int {
+	inorder.Sort(out, func(a, b clickSum) int {
 		if a.Clicks != b.Clicks {
 			return b.Clicks - a.Clicks
 		}

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/leonx03/workmate/internal/inorder"
 )
 
 // looks are the commands of cmd/workmate-server that only read, and show nothing
@@ -115,7 +117,7 @@ func onlyLooks(command string, power bool, deep int) (found, ok bool) {
 	}
 	// The parser gives a text between marks before what stands behind its mark, and
 	// a command before what goes to it.
-	slices.SortFunc(cut, func(a, b span) int { return a.from - b.from })
+	inorder.Sort(cut, func(a, b span) int { return a.from - b.from })
 	var rest strings.Builder
 	at := 0
 	for _, x := range cut {

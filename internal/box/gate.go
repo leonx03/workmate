@@ -23,6 +23,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/leonx03/workmate/internal/inorder"
 )
 
 // OwnHost is the name by which the agent in a sandbox reaches the server with
@@ -355,7 +357,7 @@ func (w *Way) dial(ctx context.Context, network, address string) (net.Conn, erro
 		}
 		return nil
 	}}
-	slices.SortStableFunc(list, func(a, b netip.Addr) int { return a.Unmap().BitLen() - b.Unmap().BitLen() }) // most servers listen on IPv4
+	inorder.SortStable(list, func(a, b netip.Addr) int { return a.Unmap().BitLen() - b.Unmap().BitLen() }) // most servers listen on IPv4
 	for _, a := range list {
 		var c net.Conn
 		if c, err = only.DialContext(ctx, "tcp", net.JoinHostPort(a.Unmap().String(), port)); err == nil {
