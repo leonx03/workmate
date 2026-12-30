@@ -478,6 +478,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.updateAgents(ctx) })
 	wg.Go(func() { a.watchOffer(ctx) })
 	wg.Go(func() { a.watchReleases(ctx) })
+	wg.Go(func() { a.watchCutOff(ctx) })
 	wg.Go(func() { a.watchAdmin(ctx) })
 	if wire.KeyChangesOpen() && a.hasKeeper() {
 		wg.Go(func() { a.watchKeys(ctx) })

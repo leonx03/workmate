@@ -1312,23 +1312,30 @@ func (r *runner) nothing(code int, err error) int {
 	return r.over(code, outcomeNothing, err.Error())
 }
 
+// dropOffer takes away what was put ready, once it is in place. One that a person put ready
+// meanwhile stays: that is another version.
+func (r *runner) dropOffer() {
+	if err := ready.Drop(r.dir, func(x ready.Offer) bool {
+		if r.st.Offer != "" {
+			return x.ID == r.st.Offer
+		}
+		return r.o.app != "" && x.At < r.st.Began
+	}); err != nil {
+		r.say("What was put ready could not be taken away: %v", err)
+	}
+}
+
 func (r *runner) over(code int, outcome, why string) int {
 	r.st.Step, r.st.Outcome, r.st.Why, r.st.Ended, r.st.Code = stepOver, outcome, why, time.Now().UnixMilli(), code
 	if outcome == outcomeNew {
 		r.putHelper()
-		// One that a person put ready meanwhile stays: that is another version.
-		if err := ready.Drop(r.dir, func(x ready.Offer) bool {
-			if r.st.Offer != "" {
-				return x.ID == r.st.Offer
-			}
-			return r.o.app != "" && x.At < r.st.Began
-		}); err != nil {
-			r.say("What was put ready could not be taken away: %v", err)
-		}
 	}
 	if err := r.save(); err != nil {
 		r.say("How it went could not be written down: %v", err)
 	} else {
+		if outcome == outcomeNew {
+			r.dropOffer() // not sooner: cut off before it was written down, -go needs it once more
+		}
 		r.tidy() // only now nothing needs it any more
 		if outcome == outcomeNew && r.st.Docker != nil {
 			r.st.Docker.tidy()

@@ -941,48 +941,42 @@ func TestAnOwnBuildThatIsReady(t *testing.T) {
 	}
 }
 
-// While an update is busy or stopped halfway, what is ready and its files stay as they are.
+// While an update is busy, what is ready and its files stay as they are.
 func TestAnUpdateThatIsNotOver(t *testing.T) {
 	h := newGitHub(t)
 	h.releases(newer)
 	h.found("a release", foundReady)
 	was, files := h.a.offered(), h.there()
 	h.releases("2026.12.29")
-	path := filepath.Join(h.a.opt.Dir, "replace.json")
 	same := func(what string) {
 		t.Helper()
 		if o, err := ready.Read(h.a.opt.Dir); err != nil || o == nil || o.ID != was.ID || !slices.Equal(h.there(), files) {
 			t.Errorf("%s: what is ready changed: %+v, %v, %q", what, o, err, h.there())
 		}
 	}
-	for what, x := range map[string]ready.Went{
-		"it is busy":         {Began: 1, Step: "server", Offer: was.ID},
-		"it stopped halfway": {Began: 1, Ended: 2, Step: ready.Over, Left: "the old app", Offer: was.ID},
-	} {
-		b, _ := json.Marshal(x)
-		if err := os.WriteFile(path, b, 0o600); err != nil {
-			t.Fatal(err)
+	for _, step := range []string{"", ready.Waits, "server", stepApp, stepBack, ready.Over} {
+		if step != "" { // else it runs, and wrote nothing down yet
+			h.went(ready.Went{Began: 1, Step: step, Offer: was.ID})
 		}
+		free := h.updaterRuns()
 		h.paths()
-		h.found(what, foundBusy)
+		h.found(step, foundBusy)
 		if got := h.paths(); len(got) > 0 {
-			t.Errorf("%s: it asked for %q", what, got)
+			t.Errorf("%s: it asked for %q", step, got)
 		}
-		same(what)
+		same(step)
 		if err := h.a.SetUpdates(false); err != nil {
 			t.Fatal(err)
 		}
 		h.a.endReleases()
-		same(what + ", and it is switched off")
+		same(step + ", and it is switched off")
 		if h.a.Config().Updates != updatesEnd {
-			t.Errorf("%s: it forgets that something has to go", what)
+			t.Errorf("%s: it forgets that something has to go", step)
 		}
 		if err := h.a.SetUpdates(true); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
+		free()
 	}
 	h.found("the update is over", foundReady)
 	if o := h.a.offered(); o == nil || o.List.Version != "2026.12.29" {

@@ -460,6 +460,7 @@ type office struct {
 	alone                                 bool
 	late                                  bool   // a person changes a conversation while the new version is there
 	other                                 string // that one
+	docker                                madeUp // the server is in this one, if it has a folder
 }
 
 func newOffice(t *testing.T, old, fresh string) *office {
@@ -514,7 +515,7 @@ func (o *office) process(args ...string) *exec.Cmd { return o.env(exec.Command(o
 
 func (o *office) env(c *exec.Cmd, more ...string) *exec.Cmd {
 	c.Env = append(os.Environ(), append([]string{"WORKMATE_DIR=" + o.set, "WORKMATE_TEST_SERVER=" + o.far, "WORKMATE_TEST_WORK=" + filepath.Join(o.dir, "notes"),
-		selfAt + "=" + o.self, "HOME=" + filepath.Join(o.dir, "home"), "DISABLE_AUTOUPDATER=1", isReal + "=1"}, more...)...)
+		selfAt + "=" + o.self, "HOME=" + filepath.Join(o.dir, "home"), "DISABLE_AUTOUPDATER=1", isReal + "=1", dockerAt + "=" + o.docker.dir}, more...)...)
 	return c
 }
 

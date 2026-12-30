@@ -5150,6 +5150,7 @@ function updatesRow() {
   }[x.found] || ['On. It did not look yet since Workmate started. It does that by itself.'];
   return el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Updates'),
     x.found === 'refused' ? el('div', {class: 'bad sm', role: 'status'}, `${x.version ? v : 'A new version'} was refused: ${x.why}. Nothing of it was started, and it was thrown away.`) : '',
+    x.cut ? el('div', {class: 'bad sm halt', role: 'status'}, `The last update was cut off halfway. ${x.cut}.`) : '',
     ...says.filter(Boolean).map(t => el('div', {class: 'dim sm halt'}, t)), x.on && x.found !== 'notime' ? el('div', {class: 'dim sm'}, 'GitHub sees the IP address, as with each visit, and that it is Workmate that asks.') : ''),
     el('div', {class: 'ops'}, !x.on || x.found === 'notime' || x.found === 'fetch' ? '' : el('button', {class: 'b', disabled: !!x.busy, onclick: act('/app/releases/look')}, x.busy ? 'Looks…' : 'Look now'),
       el('button', {class: 'b', 'aria-label': 'Updates', 'aria-pressed': String(!!x.on), onclick: act('/app/releases', () => ({on: !x.on}))}, x.on ? 'On' : 'Off')));

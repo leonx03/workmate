@@ -83,6 +83,7 @@ type ReleaseState struct {
 	Own     int64  `json:"own,omitempty"` // from when the own build is
 	Got     int64  `json:"got,omitempty"` // bytes of All
 	All     int64  `json:"all,omitempty"`
+	Cut     string `json:"cut,omitempty"` // why an update that was cut off is not ended
 }
 
 type releases struct {
@@ -134,12 +135,14 @@ func (a *App) releaseState() *ReleaseState {
 	if !r.on {
 		return nil
 	}
+	cut := a.update.cutSays()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	x := r.state
 	if x.On = a.Config().Updates == ""; !x.On {
-		return &ReleaseState{}
+		return &ReleaseState{Cut: cut}
 	}
+	x.Cut = cut
 	return &x
 }
 
@@ -354,6 +357,9 @@ func (a *App) takes(ctx context.Context, build release.Build, x *ReleaseState) e
 	}
 	if now := a.offered(); now != nil && a.goesBefore(now, l, x) {
 		return nil
+	} else if a.needsItsWords(now) {
+		x.Found = foundBusy
+		return nil
 	}
 	a.clearReleases(l.Version) // first, so that there is room
 	program, err := a.fetchAll(ctx, at, l, signed, x)
@@ -500,7 +506,7 @@ func (a *App) puts(ctx context.Context, program ready.File, l *release.List, x *
 		args = append(args, "-running", server.Release)
 	}
 	var said string
-	if !a.update.atRest(dir, func() {
+	if a.needsItsWords(a.offered()) || !a.update.atRest(dir, func() {
 		// All of it is proved now. Not sooner: an update to the release of before that began
 		// meanwhile would find that this one is the highest, and stop.
 		if err = ready.Saw(dir, l.Number); err != nil {
@@ -548,8 +554,11 @@ func (u *updating) isQuiet(dir string) bool {
 }
 
 // endReleases takes away what was ready from a release, once it was switched off. While an
-// update is busy or halfway nothing changes, and it comes back later.
+// update is busy, or has to be ended with what is ready, nothing changes. It comes back later.
 func (a *App) endReleases() {
+	if last := ready.Last(a.opt.Dir); halfway(last) && last.Offer != "" {
+		return
+	}
 	gone := false
 	a.update.atRest(a.opt.Dir, func() {
 		if err := ready.Drop(a.opt.Dir, func(x ready.Offer) bool { return x.Release != nil }); err != nil {
@@ -572,7 +581,8 @@ func (a *App) endReleases() {
 
 // clearReleases takes away the releases in the settings, but for the one that is kept and
 // each file that the offer has. It removes only what Workmate puts there, never while an
-// update is busy or halfway, and reports whether all of that went.
+// update is busy, and reports whether all of that went. One that was cut off goes back with
+// what is beside the app, and with the offer, which stays.
 func (a *App) clearReleases(keep string) bool {
 	dir := a.opt.Dir
 	if !a.update.isQuiet(dir) {

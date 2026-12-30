@@ -35,7 +35,9 @@ var statePlaces = map[string]string{
 	"hears":  isAgain, // until the turn ended well the disk says that nothing was told, so the agent gets all of its notes once more
 	"missed": isAgain, // the page knows it from the steps
 	"behind": isAgain, // the server says again what is not on disk, and nothing begins before that where it held a folder
-	"update": isAgain, // but not while its inside has a message for the session
+	"update": isAgain, // but not while its inside has a message for the session; what was cut off is on disk
+	// The switch and what is ready are on disk. The next app looks anew, and nothing of a session is in it.
+	"releases": isAgain,
 
 	"yeses":   isAgain, // on disk; each way asks for its own
 	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker

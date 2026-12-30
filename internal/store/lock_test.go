@@ -50,6 +50,26 @@ func TestOneHasTheFolder(t *testing.T) {
 	again()
 }
 
+func TestOneHasTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "some.lock")
+	if _, err := LockFile(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a file that is not there: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		free, err := LockFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LockFile(path); !errors.Is(err, ErrTaken) {
+			t.Errorf("a second one: %v", err)
+		}
+		free()
+	}
+}
+
 // A crash leaves nothing behind that a person has to clean up.
 func TestAKilledProgramLetsGo(t *testing.T) {
 	dir := t.TempDir()

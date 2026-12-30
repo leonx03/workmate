@@ -2206,10 +2206,28 @@ Under the list, with New session and Settings, there is a button **Update** as l
 
 - **Refused** is whatever is not right in the list or in a file, one that is larger or smaller than it says, a lower number and an address that is not of GitHub. What was fetched of it is taken away, and Settings says it in one red line. There is no way to go on all the same. A release that was ready stays.
 - **It cannot be put ready here**, such as with a server elsewhere: Settings shows the sentence of `workmate-update`. The files stay for the next look.
-- **An update that is busy or stopped halfway** is left alone: nothing is fetched, put ready or taken away until it is over. While a release is being put ready, a press on Update is refused for that moment.
-- **Switched off**, a download stops, and a release that is ready goes away with its files. `seen.json` stays. An own build that is ready stays too.
+- **An update that is busy** is left alone: nothing is fetched, put ready or taken away until it is over. Busy is one whose program runs, which then has the lock on `replace.lock`. What `replace.json` says does not count for that, because [one that was cut off](#an-update-that-was-cut-off) stays in there too. While a release is being put ready, a press on Update is refused for that moment.
+- **Switched off**, a download stops, and a release that is ready goes away with its files. If an update was cut off halfway, that is ended first. `seen.json` stays. An own build that is ready stays too.
+- **Kept on disk** are the switch and what is ready, and nothing of a session. So a next app, also one that goes on with sessions, looks anew.
 - **One release is kept.** Packed files go once it is ready, but for the image, which the update needs.
-- **No setting and no variable leads elsewhere.** A test build has its own address and key, through `-ldflags -X`.
+- **No setting and no variable leads elsewhere.** A test build has its own address and key, through `-ldflags -X`. A proxy of the system or of `HTTPS_PROXY` is followed, as some networks have no other way out: it changes neither the address nor the key, and https and the signature hold behind it.
+
+#### An update that was cut off
+
+The power can go, or somebody ends the program that updates. The app then ends that update by itself: 30 seconds after its own start, or as long after that program was ended. It starts the program with `-go` and the same ID, exactly as the button does: the list is proved, and on Windows nobody can change the program between the look at its hash and its start. The code is in `internal/app/cutoff.go`.
+
+| Cut off at the step | What the app does | How it ends |
+| --- | --- | --- |
+| `waiting` | Nothing. No part was replaced, and nobody asks for that update now | The release is still ready, with its button |
+| `server` | Starts it once the computer is linked, or after 10 minutes: Docker can still be starting | The old server is back |
+| `app` | Starts it once the computer is linked. Without a link the new app would count as one that does not work | The new app stays if it is in place, or else the old one |
+| `goingBack` | As at `server`, and only when no session is at work: the new app can still run, and is ended then | The old version is back |
+
+- **Once** for each start of the app, and at most three times for one update. That number is kept in `releases/cutoff.json`. If the program itself said what is not back, it is not started again without a person.
+- **Only a release without a command of a person in it.** An own build, and what was put ready with `-server`, `-replace` or `-back`, is for a person: those words are in no signed list.
+- **If it is not ended**, Settings says so in one sentence, and the app looks for releases all the same. A release that is put ready then ends it first, once a person presses Update. Only if the command that puts the server back is in what is ready, no release takes its place.
+- **What it needs to go back** stays. The app touches neither the files beside it nor `replace.json`, and what is ready is not taken away before the update is over. That program takes it away only after it wrote down that it is over.
+- **A new app that does not start** ends nothing. Then a person has to start the program again.
 
 #### A release and the server in Docker
 

@@ -38,6 +38,20 @@ func Lock(dir string) (unlock func(), err error) {
 	return sync.OnceFunc(func() { f.Close() }), nil
 }
 
+// LockFile takes one file that is there already, in the way of Lock. It gives ErrTaken if
+// somebody else has it, and makes no file.
+func LockFile(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return sync.OnceFunc(func() { f.Close() }), nil
+}
+
 // Full reports whether an error says that the disk is full.
 func Full(err error) bool {
 	if runtime.GOOS == "windows" { // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL

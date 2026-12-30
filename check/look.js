@@ -5233,6 +5233,9 @@ const states = {
     busy: [{found: 'busy', at: NOW}, ['On. An update is not over yet.'], 'Look now,On'],
     own: [{found: 'own', version: '2026.12.28', own: NOW - 18 * 24 * 60 * MIN, at: NOW}, ['On. This is a build of your own, of 27 December. You hear of a release once there is one that is newer.'], 'Look now,On'],
     'own-notime': [{found: 'notime'}, ['a build of your own that does not say from when it is'], 'On', 'GitHub sees'],
+    cut: [{found: 'newest', at: NOW, cut: 'Workmate ends it by itself once this computer is linked'}, ['The last update was cut off halfway. Workmate ends it by itself once this computer is linked. On. This is the newest version.'], 'Look now,On'],
+    'cut-tried': [{found: 'ready', version: '2026.12.29', at: NOW, cut: 'Workmate tried to end it by itself, and that did not work. The next version repairs it too'}, ['The last update was cut off halfway. Workmate tried to end it by itself, and that did not work. The next version repairs it too. On. Version 2026.12.29 is ready.'], 'Look now,On'],
+    'cut-left': [{on: false, cut: 'Not all of the old version is back: the old server is not back: Docker failed: Cannot connect to the Docker daemon at npipe:////./pipe/docker_engine_with_a_name_that_is_too_long_for_a_phone. Press Update: that ends it first'}, ['Not all of the old version is back: the old server is not back', 'Press Update: that ends it first. Off.'], 'Off', 'GitHub sees'],
     off: [{on: false}, ['Off. Workmate asks GitHub nothing, and you do not hear of a new version.'], 'Off', 'GitHub sees'],
   }).map(([name, [x, words, keys, not]]) => ['settings-updates-' + name, {at: 'settings', app: true, both: true, data: d => { d.app.releases = {on: true, busy: false, ...x} }, act: async p => {
     const row = p.locator('.it', {has: p.locator('b', {hasText: /^Updates$/})}), text = (await row.innerText()).replace(/\s+/g, ' '), now = await row.getByRole('button').allInnerTexts();
