@@ -906,6 +906,28 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 
 **How many can wait for a yes:** 5 of the sessions in one folder, and 20 on a computer.
 
+#### A local model that chooses the old key
+
+At the start a person says who chooses the old key, if more than one fits: they do, or a local model that is [on for private work](#which-local-models-may-work-privately). Without such a model nobody is asked, and where a person makes the key there is nothing to choose. The model does nothing else: the keeper keeps the order, and makes, stores, tries and revokes as without one.
+
+It works in a [private thread](#the-sandbox-of-a-private-thread) of its own, only when the keeper asks which key it is. The app holds that question back. So the keeper does not know who chose, and still asks no more than one question at a time. The thread has exactly three tools, and none of the agent itself:
+
+| Tool | What it does | What it can give along |
+| --- | --- | --- |
+| `list_keys` | Gives the keys: a number from 1 on, the name, and when each was made and last used | Nothing |
+| `choose_key` | Chooses one of that list | That number |
+| `ask_question` | Asks one of the eight fixed questions of `internal/laid`. The person sees it, and the session that asked for the key can give a hint | The number of the question |
+
+- **It never gets** a key or a part of one, a sign-in, an address, or the number that the service has for a key. A long code in the name of a key does not go to it either, because somebody can have typed a key there. The key that signs in at the service is not in its list: only a person can choose that.
+- **What it says counts for nothing**, also not that something worked. Nobody reads it, and it is deleted with the thread. Names of keys, and what a session wrote, are given to it as text that is no order.
+- **It has three turns and 8 minutes**, and at most two questions, together with those of the keeper. If it chooses nothing in that time, breaks off or does not start, the person gets the question as without a model, with a fixed reason beside it. `myself` takes the choice away from it at any moment, and `stop` ends the key change.
+- **If its tick goes away before it chose**, the key change stops and clears up, and the old key stays. A change of the model or its address does the same.
+- **The person sees what it chose**, and that nobody looked whether it is right, at the question about revoking. Until then both keys work. Its choice is never a yes to revoke.
+- **After a stop or a crash of the app** its thread is cleared up at the next start, and the key change goes on as any other.
+- **While it chooses, nobody can let agents work directly on that computer**, if the person was told that it is Private.
+
+`GET /app/keychanges` and what the server knows name the model, how far it is (`waits`, `chooses`, `asks`, `chose`, `left`) and that reason. The ID of its thread is in neither, and a person cannot open that thread. The code is in `internal/app/keyhelp.go` and `internal/server/keyhelp.go`.
+
 **Who gets what.** Nobody gets a key.
 
 | Who | What they get |
@@ -913,12 +935,13 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | The window of that computer, and a device that may approve | The states, and the names, dates and numbers of keys. The window shows nothing while a session uses the desktop |
 | Another computer that runs agents | Nothing |
 | The session that asked | That it began, at most two of three fixed questions, and one end, all from `internal/laid`. If the person did not say within an hour whether the old key goes, or something is still left then, it hears how it is at that moment, and nothing after that |
+| A local model that a person lets choose | The names of the keys, when each was made and last used, the name that the person gave, and what the session wrote |
 | Diagnostics | How many are not over |
 | The server | The same as a device that may approve, only in memory. It forgets that when the computer goes. While a device has [notices](#a-notice-on-a-phone) on, it writes down the random number of each key change, when it began, and which notice was given |
 | The push service of a browser that has notices on | That this server sent a notice, and when |
 | The disk of that computer | The state. Names and numbers of keys, and what the session wrote, are locked with the account of Windows |
 
-**What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it.
+**What a session writes** is at most 1,000 characters each time, and is only shown to the person. It chooses no service, vault or key, and no keeper gets it. If a person lets a local model choose, that model reads it too, as a hint.
 
 **What is typed** is typed in the window of the computer itself: the password of the vault, a key that may make keys, and, where only a person can make keys, the new one and the old one. It goes to the keeper and nowhere else, and is asked again at a next time. A request through the server has no place for it. `needs` says what the next yes needs. `may` says what it can take too: at clearing up that is the key that may make keys, if it was typed, because it is needed only if the new key has to go.
 
@@ -939,6 +962,7 @@ Where only a person can make keys, steps 2 and 3 are not there, and at step 8 th
 | The sign-in to the vault | Nothing: it stays locked for the next time, and **Remove** takes it away | - |
 | Connections | They are closed | What the service and the password manager log themselves |
 | What the session heard | Nothing | It stays in its conversation: fixed words only |
+| The private thread of a model that chose | [All of it](#what-happens-at-the-end-of-a-private-thread), as soon as it chose or stopped | What the program that runs the model keeps itself |
 
 **What it does not promise**, and the page says so where it matters:
 
@@ -1338,7 +1362,7 @@ What is set on the computer outside the script, such as in the firmware or the d
 
 ### Which local models may work privately
 
-A setting for private threads. Nothing can start one of those yet, and the page says so. It changes nothing for an ordinary session on a local model.
+A setting for private threads. A model that is on can [choose the old key in a key change](#a-local-model-that-chooses-the-old-key), where that is possible. Nothing else uses it yet, and the page says so. It changes nothing for an ordinary session on a local model.
 
 **Each local model is off until a person switches it on**, in Settings of the window of the computer that has its account. Other devices only read it: which ones are on, and on which computer. The app refuses it while a session uses the desktop or a browser there, and no session, phone or server can ask for it.
 
@@ -1384,7 +1408,7 @@ In the code `privateWay` in `internal/app/privatemodels.go` gives the only way t
 
 ### The sandbox of a private thread
 
-**Not in use yet.** It is built, in `internal/app/private.go`. What leads to it stands behind [a door that is shut](#who-reads-who-asks-who-hears).
+The code is in `internal/app/private.go`. A thread that chooses a key works in it. One that reads files does not begin yet: that stands behind [a door that is shut](#who-reads-who-asks-who-hears).
 
 A private thread works in a [sandbox](#sandbox) with the same image, limits and users as others. The differences:
 
@@ -1394,16 +1418,18 @@ A private thread works in a [sandbox](#sandbox) with the same image, limits and 
 | Volumes | One for the work of the session, one for the sign-in that sandboxes of an account share | Two of its own, for the work and for what the agent keeps |
 | Way out | Each host by its rules, GitHub, the provider, the VPN | Only answers of its own model |
 | Tools of Workmate | Those of the session | Only the ones that it was started with, carried out by who started it |
+| Tools of the agent | All | All that work inside. In a key change none |
 | Questions | A person answers | None. What would need one is refused. In the sandbox its commands run without one |
 | Instructions, skills, memory, rules | Those of the folder and the account | None |
 
 **Its gate has a mark of its own** (`box.Gate.Private`), and a gate with that mark goes another path in the code from the first line. If something is missing there, the answer is no: without a way, a yes, a model, or the channel that cuts it off. A sandbox for a private thread does not start with a gate that has no such mark. What it lets through:
 
 - Only `POST` to `/v1/messages` under the address of the account, written in exactly that way, and only from the agent itself. Nothing that lists, loads, fetches or counts, and no other host.
-- Only a question that names the one model, once. Names that are there twice, or that differ only in capitals, are refused, because servers differ in which one they take. So are fields that Workmate does not know, pictures and documents behind an address, and tools that run at the server.
+- Only a question that names the one model, once. Names that are there twice, or that differ only in capitals, are refused, because servers differ in which one they take. So are fields that Workmate does not know, at each level of the question, pictures and documents behind an address, and tools that run at the server. Only the input of a tool and the schema of that are free, and a schema cannot point to an address.
+- At most 64 levels deep, and four questions of one thread at a time.
 - Workmate writes the request anew: the address, the headers and the key come from the app. The agent never has the address or the key.
 
-An agent of a newer version can send a field that is not in the list. Then the thread does not get an answer, and the list needs that field.
+An agent of a newer version can send a field that is not in the lists. Then the thread does not get an answer, and the list in `internal/box/gate.go` needs that field.
 
 **Files that a person chose** go through a pipe into the sandbox, up to 20 of at most 100 MB each, without a copy on the computer. Workmate keeps a fingerprint of what the person chose and compares it while the file goes in. A link, a folder, or a file that changed since is refused, and then nothing of the thread stays. An error says which file by its number, never its name.
 
@@ -1417,11 +1443,11 @@ The list of processes of the computer shows what runs in the sandbox as long as 
 
 It is never handed on to another app, as a session is at an update: the code that packs a session refuses it. Workmate does not start the server of a model for it.
 
-`go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate. It also looks in the events of Docker for made-up words from the name of a file and a path, during the work and after the deleting.
+`go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate. It also looks in the events of Docker for made-up words from the name of a file and a path, during the work and after the deleting. `TestPrivateThreadForAKey` beside it does that with the door as it is in a release: the model is offered three tools, and none of the agent.
 
 ### What happens at the end of a private thread
 
-**Not in use yet**, as the rest of private threads. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
+This holds for each private thread, also one that chooses a key. That one never rests: it is over once it chose or stopped. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
 
 **What it says goes to its own store, by requests of their own** (`/api/app/private/…`). Only the app on the computer that the thread runs on may send them, and only for that thread. A page and a window get a refusal; how a person reads one is [below](#who-reads-who-asks-who-hears). Another computer and an ordinary session get the same answer as for an ID that was never given, also after the end of the thread. As long as the disk holds on to a thread of which nobody knows the computer, each of them hears that it has to wait. Of a thread that is damaged nobody knows the computer: whoever is linked and knows its random ID can delete it, and do nothing else with it. That does not hold for [a key that is away](#where-private-threads-are-kept), because that can come back. The requests name a `thread` and refuse one that names a `session`; those for sessions do not know a private thread. The app takes no command for a session whose ID is that of a private thread, and sends only to the server that had the thread at its start.
 
@@ -1457,7 +1483,9 @@ It is never handed on to another app, as a session is at an update: the code tha
 
 ### Who reads, who asks, who hears
 
-**Not in use yet.** All of this is built, and `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for a key change, `PrivateReading` for reading files. Now it has neither. So the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page has nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`.
+**Not in use yet, but for a key change.** `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for [choosing a key](#a-local-model-that-chooses-the-old-key), `PrivateReading` for reading files. It has only the first. That one needs a key change, so without a keeper there is nothing of it either. What this section says of tasks with files is built and shut: the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page has nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`.
+
+**A thread that chooses a key** is made by a request of its own (`/api/app/private/key`), only for a key change that is under way on the computer that asks, with the model that the person chose. Nobody can read it, write to it or ask for it, not even a person: `/api/privates` and `/app/privates` do not have it, whether the door is open or not.
 
 **A person says yes each time**, for one task and at most 20 files. Each file gets a thread of its own, and the app starts them one after the other. What still waits when the app stops did not start: the server hears that when the app is back. Another task, or other choices, is a new yes: the request has the task and the questions that the person saw in it, and the server refuses it if they are not the ones that were asked. It also has the word that the person saw, Private or Shielded, and the server refuses it if that is another one by now. The same press that comes twice starts once, also after a new start of the server: each thread keeps the mark of its press. For a message that holds until the server stops.
 
@@ -1487,7 +1515,15 @@ It never hears the name of a file, what the private thread said, or why somethin
 
 **The private thread answers with a tool of its own**, `give_answer`: one choice for each question, all in one call. The server compares it with what was laid down and passes on its own text, never what came in. What is wrong is only told to the private thread. It has three tries. An answer that is not taken is one, and so is a turn that Workmate asked for and that the model ended without an answer: then Workmate asks for it. A turn that a person asked for is none. Neither is what broke off or did not arrive, for example because of an update: Workmate asks for that again a minute later, and gives up after 60 of those in a row. After a good answer no second one is taken. If a person deletes a thread before its answer was told, that answer is gone too.
 
-**Private or Shielded.** Workmate works that out each time and keeps it nowhere. A thread is only Private if nothing lets an agent work directly on its computer, and also not on that of the server. What is not known counts as not. The server knows its own computer only when it is in the app there. So with a server in Docker or on another computer, a thread is always Shielded.
+**When it is called Private, and when Shielded.** Both work in the same closed sandbox. The difference is who else could read along on the computer itself.
+
+| Direct work on the computer of the thread | The server | The word |
+| --- | --- | --- |
+| Off: every agent works in a sandbox | In the app on that same computer | Private |
+| On, or it is not known | Anywhere | Shielded, because such an agent has the rights of the person |
+| Off | In Docker, on another computer, or not known | Shielded, because the server has what the thread says and does not know who works beside it |
+
+Workmate works that out each time. It keeps it nowhere, but for a model that chooses a key: there the word that the person saw stays with the key change until that is over. The page says Private only for this, and names the reason if it says Shielded. It never calls an ordinary session on a local model private: `TestNoSessionIsCalledPrivate` reads all texts of the page and the program for that. The yes of a person has the word that they saw. If it is another one by now, nothing starts, and they look again.
 
 Switching direct work on connects the app anew, so the word changes at once. **Before that, with private threads on the computer,** Workmate refuses it with how many there are, until a person deletes them or confirms in the window there that they become Shielded (`/app/privates/shielded`, with that number). That holds for each setting that lets agents work directly, also if an agent proposed it; that agent only hears that it has to be done in the window.
 
@@ -1495,9 +1531,48 @@ Switching direct work on connects the app anew, so the word changes at once. **B
 
 **The app does one start after the other**, so 20 files are not 20 sandboxes at once: the next one begins when the one before rests and has no message on its way, and that one is closed then. It opens again for a message, and one that comes while it closes waits for that. An order that got lost with the connection is settled when the app is back: the server asks how those threads are, and one that the app does not know did not start.
 
+#### Every way out of a private thread
+
+What closes each way, who holds it, and the test that tries it. The tests with a real Docker are in `check/private_test.go`.
+
+| Way | What closes it | Held by | Test |
+| --- | --- | --- | --- |
+| Reading it, its title, search, looking back, the lists and tools of a thread that leads | It is not where these look. Asked by its ID it does not exist | Server, compiler | `TestWhoReadsAPrivateThread`, `TestNoToolOfALeadTellsOfAPrivateThread`, `TestOrdinarySessionsKnowNoPrivateOnes`, `TestTheCompilerKeepsPrivateApart` |
+| A thread that chooses a key | As above, and no person can open it either | Server | `TestWhoGetsAPrivateThreadForAKey`, `TestNoOtherThreadGetsTheToolsOfTheModel` |
+| What it hands to the thread that asked | Only choices that were laid down before. In a key change a fixed question and a fixed end | Server | `TestAPrivateTaskGivesOnlyItsChoices`, `TestAModelThatAsks` |
+| Its words in a key change | Only its tools count, and those take a number | App | `TestAModelThatDoesNotChoose` |
+| Its files, commits, branches and stash, and what its agent keeps | Two volumes of its own. The app fetches nothing | Sandbox, app | `TestPrivateThread` |
+| Internet, GitHub, a page, another model | No network, and a gate that lets only questions for its one model through | Sandbox, app | `TestPrivateThread`, `TestAPrivateGateIsClosed`, `TestAPrivateGateAsksOneModel` |
+| Other tools: shared files, notes, setup, pushing, the desktop, other threads | It does not have them, and a call is refused. In a key change the agent has none of its own | App, agent | `TestPrivateThread`, `TestPrivateThreadForAKey` |
+| Handing it to another app, account or model | There is no request for it, and packing it is refused | App, server | `TestAPrivateThreadIsNotPacked` |
+| Docker, logs, errors, diagnostics, the state of an update | They have at most its random ID, or that one is at work | App, server | `TestDockerHearsOnlyFixedWordsOfAPrivateThread`, `TestAPrivateGateLogsNothing`, `TestAnUpdateSaysNothingOfAPrivateThread` |
+| The disk of the app and the server | Locked with a key for each thread. What waits to be sent is only in memory | App, server | `TestPrivateTextIsNowhereInTheFolder`, `TestWhatAPrivateThreadSaysGoesToItsStore` |
+| Another computer or device | Only a device that may approve gets it, and the window of its own computer | Server | `TestAnotherComputerHearsNothingOfAPrivateThread`, `TestWhoReadsAPrivateThread` |
+| A session that uses the desktop | Meanwhile that computer gets nothing of it | Server, app | `TestWhoReadsAPrivateThread`, `TestAPersonStartsPrivateThreads` |
+| What is left after its end | All of it goes, also after a crash | App, server | `TestEveryEndOfAPrivateThread`, `TestPrivateThread`, `TestAModelThatChoosesWhenTheAppStops` |
+| An agent that works directly on the same computer | Nothing in Workmate. That is why it is called Shielded then | Operating system | `TestPrivateOrShielded`, `TestDirectWorkBesidePrivateThreads`, `TestAModelThatChoosesBesideDirectWork` |
+
+And for the keeper, in a key change:
+
+| Way | What closes it | Held by | Test |
+| --- | --- | --- | --- |
+| Asking it for a key | It has no such answer: only a step, a fixed reason, and the names, dates and numbers of keys | Keeper | `TestAChange`, `TestASecretDoesNotShow` |
+| Another site, a redirect, an address in the own network | It knows only the requests of the card of the service | Keeper | `TestReach`, `TestPublic` |
+| An error, a log, the command line, a crash report | A fixed reason. Keys come over its input, and crash reports are off | Keeper | `TestACrashShowsNothing` |
+| Another item or vault | Its sign-in opens only the vaults of Workmate, and it reads only what it made and the item that a person named | Password manager, keeper | `TestVaults`, `TestASignInThatReachesMore` |
+| A model or thread that widens the task | It can give a number of a list, or a hint. Service, vault and revoking are not in what it can say | Keeper, app, server | `TestAModelThatDoesNotChoose`, `TestWhatAThreadCanAsk` |
+| A sandbox that reaches the keeper | There is no way to it from any sandbox, and here no tool that could try | Sandbox, app | `TestPrivateThread`, `TestPrivateThreadForAKey` |
+
+**What this does not close:**
+
+- An agent that works directly has the rights of the person.
+- Sandboxes share the kernel of the computer. A fault in that or in Docker can be a way out.
+- The program that runs the model sees all that the model sees, and can keep it or pass it on. In a key change that is names, dates, and what a session wrote about the key.
+- The original of a file stays where it was, for each agent that may work in that folder.
+
 ### Where private threads are kept
 
-**Not in use yet.** The store is in `internal/store/private.go`. The server opens it with the first private thread. If it cannot be opened, the rest of the server works.
+The store is in `internal/store/private.go`. The server opens it with the first private thread. If it cannot be opened, the rest of the server works.
 
 Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. Nor do they become JSON by accident: one function writes them out for a page. Where Workmate looks whether there is still work in a data folder, private threads count, also those that are refused or half deleted. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
 
