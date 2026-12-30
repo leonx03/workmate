@@ -68,10 +68,20 @@ func TestInstallShortcut(t *testing.T) {
 	if !strings.Contains(string(b), wide) {
 		t.Error("the shortcut does not name the program")
 	}
+	if now := s.Opens(); now != program {
+		t.Errorf("it reads that the shortcut opens %q", now)
+	}
+	writes(t, s.menu, "cut off")
+	if now := s.Opens(); now != "" {
+		t.Errorf("a shortcut that is broken opens %q", now)
+	}
 	for range 2 {
 		if err := s.NoMenu(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if now := s.Opens(); now != "" {
+		t.Errorf("without a shortcut it opens %q", now)
 	}
 	writes(t, filepath.Join(dir, "a file"), "")
 	if err := (realSystem{filepath.Join(dir, "a file", "Workmate.lnk")}).Menu(program); err == nil {

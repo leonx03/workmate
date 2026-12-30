@@ -59,8 +59,13 @@ func (m *madeUp) Set(key string, values map[string]any) error {
 }
 func (m *madeUp) Unset(key string) error { delete(m.keys, key); return m.can("unset " + key) }
 func (m *madeUp) Has(key string) bool    { return m.keys[key] != nil }
-func (m *madeUp) Open() bool             { return m.open }
-func (m *madeUp) Admin() bool            { return m.admin }
+func (m *madeUp) Get(key, name string) string {
+	text, _ := m.keys[key][name].(string)
+	return text
+}
+func (m *madeUp) Opens() string { return m.menu }
+func (m *madeUp) Open() bool    { return m.open }
+func (m *madeUp) Admin() bool   { return m.admin }
 
 // download is a computer on which somebody downloaded the program and opens it. Beside it lies
 // what they did not choose: a file with the name of the helper for Admin, from a web page.
@@ -71,7 +76,17 @@ func download(t *testing.T) (p *place, m *madeUp, self string) {
 	writes(t, self, "the program")
 	writes(t, filepath.Join(dir, "Downloads", helperFile), planted)
 	m = &madeUp{keys: map[string]map[string]any{}}
-	return &place{dir: filepath.Join(dir, "Local", "Programs", "Workmate"), data: filepath.Join(dir, "Roaming", "workmate"), sys: m, copy: copyWhole}, m, self
+	return &place{dir: filepath.Join(dir, "Local", "Programs", "Workmate"), data: filepath.Join(dir, "Roaming", "workmate"), sys: m, copy: copyWhole, from: madeFrom}, m, self
+}
+
+// madeFrom is from when a made-up program is, by what is in it.
+func madeFrom(program string) time.Time {
+	b, _ := os.ReadFile(program)
+	day := map[string]int{"older": 1, "the program": 2, "newer": 3}[string(b)]
+	if day == 0 {
+		return time.Time{}
+	}
+	return time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC)
 }
 
 const planted = "not the helper"
@@ -489,5 +504,184 @@ func TestInstallWindow(t *testing.T) {
 	asks(http.MethodPost, "/app/place", `{"install": true}`, 204, "") // a second press
 	if all(t, p.dir)[programFile] != "it runs already" {
 		t.Error("it was installed twice")
+	}
+}
+
+// used is a computer on which somebody chose "Only open it", or removed Workmate before.
+func used(t *testing.T) (p *place, m *madeUp, self string, kept map[string]string) {
+	t.Helper()
+	p, m, self = download(t)
+	kept = map[string]string{"config.json": "mine", "server/sessions/a": "a session", "accounts/b/.credentials": "a sign-in"}
+	for name, text := range kept {
+		writes(t, filepath.Join(p.data, name), text)
+	}
+	if p.asks(self, "") {
+		t.Fatal("who has settings gets the question")
+	}
+	return p, m, self, kept
+}
+
+func TestInstallRowOnlyWhereItCanBe(t *testing.T) {
+	p, _, self, _ := used(t)
+	if x := p.row(self, ""); x == nil || x.From != self || x.Place != p.dir || x.There() {
+		t.Fatalf("a download with settings has %+v", x)
+	}
+	for what, x := range map[string]*app.Installs{
+		"with WORKMATE_DIR":              p.row(self, filepath.Join(t.TempDir(), "own")),
+		"in its place":                   p.row(p.program(), ""),
+		"in its place, in other letters": p.row(filepath.Join(strings.ToUpper(p.dir), programFile), ""),
+	} {
+		if x != nil {
+			t.Errorf("%s there is a row", what)
+		}
+	}
+	if err := p.install(self); err != nil {
+		t.Fatal(err)
+	}
+	if !p.row(self, "").There() {
+		t.Error("it does not see that it is installed")
+	}
+}
+
+func TestInstallFromSettings(t *testing.T) {
+	p, m, self, kept := used(t)
+	copied := []string{}
+	p.copy = func(to, from string) error { copied = append(copied, from); return copyWhole(to, from) }
+	before := all(t, filepath.Dir(self))
+	if err := p.row(self, "").Install(); err != nil {
+		t.Fatal(err)
+	}
+	isWhole(t, p, m) // and so nothing of the helper that lies beside the download
+	if !slices.Equal(copied, []string{self}) {
+		t.Errorf("it copied %q", copied)
+	}
+	if now := all(t, p.data); !maps.Equal(now, kept) {
+		t.Errorf("the settings are %q now", now)
+	}
+	if now := all(t, filepath.Dir(self)); !maps.Equal(now, before) {
+		t.Errorf("where it was opened there is %q now", now)
+	}
+	// And the list of installed apps can take it away again.
+	if err := errors.Join(p.mayLeave(p.program()), p.remove(os.Remove)); err != nil {
+		t.Fatal(err)
+	}
+	if now := all(t, p.data); !maps.Equal(now, kept) || len(m.keys) > 0 || m.menu != "" || len(all(t, p.dir)) > 0 {
+		t.Errorf("after removing there are %q, %v and %q", now, m.keys, m.menu)
+	}
+	if p.row(self, "").There() {
+		t.Error("who removed it cannot install it again")
+	}
+}
+
+// A cut leaves no installed one, so the row is still there, and a second press makes it whole.
+func TestInstallFromSettingsAfterACut(t *testing.T) {
+	for name, left := range map[string]map[string]string{
+		"while it copied":      {programFile + freshExt: "the pro"},
+		"without entries":      {programFile: "the program"},
+		"between two names":    {programFile + beforeExt: "older", programFile + freshExt: "the program"},
+		"before it cleaned up": {programFile: "the program", programFile + beforeExt: "older"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, m, self, _ := used(t)
+			for name, text := range left {
+				writes(t, filepath.Join(p.dir, name), text)
+			}
+			if left[programFile] != "" { // it can have come this far too
+				m.menu = p.program()
+				m.Set(appPathsKey, map[string]any{"": p.program(), "Path": p.dir})
+			}
+			x := p.row(self, "")
+			if x.There() {
+				t.Fatal("half of one counts as installed")
+			}
+			if err := x.Install(); err != nil {
+				t.Fatal(err)
+			}
+			isWhole(t, p, m)
+		})
+	}
+}
+
+func TestInstallFromSettingsThatFails(t *testing.T) {
+	for step, says := range map[string]string{
+		"menu":                "the Start menu of Windows cannot be written, so nothing was installed",
+		"set " + appPathsKey:  "Windows does not let Workmate make its entries, so nothing was installed",
+		"set " + uninstallKey: "Windows does not let Workmate make its entries, so nothing was installed",
+	} {
+		p, m, self, kept := used(t)
+		m.fails = step
+		x := p.row(self, "")
+		if err := x.Install(); err == nil || err.Error() != says {
+			t.Errorf("%s: it says %v", step, err)
+		}
+		if _, err := os.Stat(p.dir); err == nil || x.There() || m.menu != "" || len(m.keys) > 0 || !maps.Equal(all(t, p.data), kept) {
+			t.Errorf("%s: it left %q, %v and %q", step, all(t, p.dir), m.keys, m.menu)
+		}
+		m.fails = ""
+		if err := x.Install(); err != nil {
+			t.Fatal(err)
+		}
+		isWhole(t, p, m)
+	}
+}
+
+// Somebody can have a build of their own elsewhere, with entries that a script of theirs made.
+func TestInstallFromSettingsKeepsOwnEntries(t *testing.T) {
+	for what, enters := range map[string]func(m *madeUp, own string){
+		"the Start menu":             func(m *madeUp, own string) { m.menu = own },
+		"App Paths of Windows":       func(m *madeUp, own string) { m.Set(appPathsKey, map[string]any{"": `"` + own + `"`}) },
+		"the list of installed apps": func(m *madeUp, own string) { m.Set(uninstallKey, map[string]any{"InstallLocation": own}) },
+	} {
+		p, m, self, _ := used(t)
+		enters(m, self)
+		menu, keys := m.menu, maps.Clone(m.keys)
+		err := p.row(self, "").Install()
+		if err == nil || err.Error() != what+" has a Workmate already, which leads to "+self+". That stays as it is, so nothing was installed. Take that entry away first if you want this one" {
+			t.Errorf("%s: it says %v", what, err)
+		}
+		if _, err := os.Stat(p.dir); err == nil || m.menu != menu || !maps.EqualFunc(m.keys, keys, maps.Equal) {
+			t.Errorf("%s: there are %q, %q and %v", what, all(t, p.dir), m.menu, m.keys)
+		}
+	}
+}
+
+func TestInstallFromSettingsNeverOverANewerOne(t *testing.T) {
+	for there, says := range map[string]string{
+		"older":          "",
+		"the program":    "",
+		"newer":          "a newer Workmate stands in ",
+		"without a time": "nobody can tell which one is newer, so nothing was installed",
+	} {
+		p, m, self, _ := used(t)
+		writes(t, p.program(), there)
+		err := p.row(self, "").Install()
+		if says == "" {
+			if err != nil {
+				t.Errorf("over %s: %v", there, err)
+			}
+			isWhole(t, p, m)
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("over %s it says %v", there, err)
+		}
+		if now := all(t, p.dir); len(now) != 1 || now[programFile] != there || m.menu != "" || len(m.keys) > 0 {
+			t.Errorf("over %s: there are %q, %q and %v", there, now, m.menu, m.keys)
+		}
+	}
+	p, _, self, _ := used(t)
+	writes(t, self, "an own build without a time")
+	writes(t, p.program(), "older")
+	if err := p.row(self, "").Install(); err == nil || !strings.Contains(err.Error(), "nobody can tell") {
+		t.Errorf("a build without a time says %v", err)
+	}
+}
+
+// The time of a build is what Go wrote in it. This test is one, but go test writes no time.
+func TestInstallKnowsNoTimeOfWhatIsNoBuild(t *testing.T) {
+	file := filepath.Join(t.TempDir(), programFile)
+	writes(t, file, "no program")
+	if at := builtFrom(file); !at.IsZero() {
+		t.Errorf("it is from %v", at)
 	}
 }

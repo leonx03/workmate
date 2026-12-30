@@ -1,6 +1,7 @@
 package main
 
 import (
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/leonx03/workmate/internal/app"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/store"
 )
 
@@ -45,8 +48,10 @@ type system interface {
 	Set(key string, values map[string]any) error // of the registry of this user: a string or a number
 	Unset(key string) error
 	Has(key string) bool
-	Open() bool  // whether a Workmate of this user runs
-	Admin() bool // whether the helper for Admin is set up, which only the app can take away
+	Get(key, name string) string // a string of the registry of this user, or nothing
+	Opens() string               // what its line in the Start menu opens, or nothing if there is none
+	Open() bool                  // whether a Workmate of this user runs
+	Admin() bool                 // whether the helper for Admin is set up, which only the app can take away
 }
 
 // place is where the program belongs on this computer.
@@ -55,17 +60,21 @@ type place struct {
 	data string // the folder with the settings, which nothing here writes in
 	sys  system
 	copy func(to, from string) error
+	from func(program string) time.Time // from when a build is, or zero if that is not known
 }
 
 func (p *place) program() string { return filepath.Join(p.dir, programFile) }
 
 // holds reports whether a program stands in this place.
-func (p *place) holds(self string) bool {
-	if strings.EqualFold(filepath.Dir(self), p.dir) {
+func (p *place) holds(self string) bool { return isSame(filepath.Dir(self), p.dir) }
+
+// isSame reports whether two paths lead to the same file or folder.
+func isSame(one, other string) bool {
+	if strings.EqualFold(filepath.Clean(one), filepath.Clean(other)) {
 		return true
 	}
-	a, err1 := os.Stat(filepath.Dir(self))
-	b, err2 := os.Stat(p.dir)
+	a, err1 := os.Stat(one)
+	b, err2 := os.Stat(other)
 	return err1 == nil && err2 == nil && os.SameFile(a, b)
 }
 
@@ -82,6 +91,69 @@ func (p *place) asks(self, given string) bool {
 	}
 	list, err := os.ReadDir(p.data)
 	return err == nil && len(list) == 0
+}
+
+// row is what Settings can do for who has settings already, and so never gets the question.
+// It is nothing for a program in its place, and with WORKMATE_DIR.
+func (p *place) row(self, given string) *app.Installs {
+	if given != "" || p.holds(self) {
+		return nil
+	}
+	return &app.Installs{From: self, Place: p.dir, There: p.there, Install: func() error {
+		if err := p.free(self); err != nil {
+			return err
+		}
+		return p.install(self)
+	}}
+}
+
+// there reports whether an installed one is in the place. The list of installed apps comes
+// last in an install, so one that was cut off is not there.
+func (p *place) there() bool {
+	_, err := os.Stat(p.program())
+	return err == nil && p.sys.Has(uninstallKey)
+}
+
+// free says in a sentence what of a person an install would take the place of, or nothing.
+// Who used Workmate before can have a build of their own, with entries that they made: those
+// go on working. And a build that is newer, or may be, is not written over.
+func (p *place) free(self string) error {
+	for _, x := range []struct{ what, leads, own string }{
+		{"the Start menu", p.sys.Opens(), p.program()},
+		{"App Paths of Windows", strings.Trim(p.sys.Get(appPathsKey, ""), `"`), p.program()},
+		{"the list of installed apps", p.sys.Get(uninstallKey, "InstallLocation"), p.dir},
+	} {
+		if x.leads != "" && !isSame(x.leads, x.own) {
+			return fmt.Errorf("%s has a Workmate already, which leads to %s. That stays as it is, so nothing was installed. Take that entry away first if you want this one", x.what, x.leads)
+		}
+	}
+	at := p.program()
+	if _, err := os.Stat(at); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	a, err1 := ready.Sum(self)
+	b, err2 := ready.Sum(at)
+	if err1 == nil && err2 == nil && a == b {
+		return nil
+	}
+	mine, other := p.from(self), p.from(at)
+	switch {
+	case mine.IsZero() || other.IsZero():
+		return errors.New("another Workmate stands in " + p.dir + " already, and nobody can tell which one is newer, so nothing was installed. Delete that one first if you do not need it")
+	case other.After(mine):
+		return errors.New("a newer Workmate stands in " + p.dir + " already, so nothing was installed. Quit this one in its tray and open that one")
+	}
+	return nil
+}
+
+// builtFrom gives the time of the commit that a program was built from, as an update
+// compares them too.
+func builtFrom(program string) time.Time {
+	info, err := buildinfo.ReadFile(program)
+	if err != nil {
+		return time.Time{}
+	}
+	return release.Of("", info).Time
 }
 
 // install puts the program self in its place, with its entries in Windows. It is whole or

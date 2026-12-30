@@ -33,6 +33,7 @@ type Desktop struct {
 	OpenLogin  func()
 	Shield     func(on bool)    // leaves the window out of pictures of the screen, as far as the system does that
 	Open       func(url string) // in the browser
+	Installs   *Installs        // nothing where this program cannot be installed
 }
 
 // installs are the pages that tell how to install the program of an agent.
@@ -159,6 +160,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		cfg := a.Config()
 		out := map[string]any{"page": web.Page, "server": cfg.Server, "name": cfg.Name, "far": cfg.Far, "apart": cfg.apart(), "apartHow": a.apartHow(), "through": a.throughState(), "vaults": a.vaultState(), "desk": a.deskState(), "admin": a.AdminState(), "mode": known(cfg.Mode), "chosen": cfg.Chosen, "direct": opens(cfg.Mode, cfg.Direct), "opening": a.opening(), "folders": a.moves.here(cfg.Folders), "sandbox": a.sandboxState(), "vpn": a.vpnState(), "repos": a.repoState(), "sends": a.sendState(), "git": a.withGit(),
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
+		out["install"] = d.Installs.state()
 		out["ticks"] = a.privateState()
 		if wire.PrivatesOpen(wire.PrivateReading) {
 			out["privates"], out["privatesLeft"] = a.orders.knows.Load(), len(a.leftHere())
@@ -187,6 +189,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}
+	mux.HandleFunc("POST /app/place", placed(d.Installs))
 	mux.HandleFunc("POST /app/accounts", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			agent.Account
