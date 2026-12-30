@@ -231,6 +231,54 @@ func TestAWishOfAPhone(t *testing.T) {
 	}
 }
 
+// A phone that is unlinked right after the press asks nothing any more. What the app began with, and what
+// another phone asks, goes on.
+func TestAWishOfAPhoneThatIsUnlinked(t *testing.T) {
+	m, _ := phoned(t)
+	tablet := m.join("tablet", "")
+	hold := func(id string) wire.MoveAsk {
+		return wire.MoveAsk{Do: wire.MoveHold, ID: id, From: shop, To: shopNow, Knows: true, Wish: true}
+	}
+	if code, text := m.wishes("tablet", "", m.asks(wish1)); code != 200 {
+		t.Fatal(code, text)
+	}
+	if err := m.srv.Remove(tablet); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.wish(wish1); w.Phase != wire.WishNot || w.Why != "tablet is not linked any more. Nothing was renamed." {
+		t.Errorf("%+v", w)
+	}
+	for _, q := range []wire.MoveAsk{{Do: wire.MoveBusy, ID: wish1}, hold(wish1)} {
+		if code, x, _ := m.says("pc", "key", q); code != 409 || x.Held {
+			t.Errorf("%s after that: %d %+v", q.Do, code, x)
+		}
+	}
+	if len(m.srv.moves.shown()) > 0 {
+		t.Errorf("it is held: %+v", m.srv.moves.shown())
+	}
+
+	tablet = m.join("tablet", "")
+	if code, text := m.wishes("phone", "", m.asks(wish2)); code != 200 {
+		t.Fatal(code, text)
+	}
+	if err := m.srv.Remove(tablet); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.wish(wish2); w.Phase != wire.WishAsked {
+		t.Errorf("that of another phone: %+v", w)
+	}
+	if x := m.must(hold(wish2)); !x.Held {
+		t.Fatalf("%+v", x)
+	}
+	if err := m.srv.Remove(m.wish(wish2).Device); err != nil {
+		t.Fatal(err)
+	}
+	m.must(done(wish2, shopNow))
+	if w := m.wish(wish2); w.Phase != wire.WishDone {
+		t.Errorf("the app was at work on it: %+v", w)
+	}
+}
+
 // An app that does not begin in time gets nothing any more, and one that is at work gets more time.
 func TestAWishIsTakenBack(t *testing.T) {
 	quickWishes(t, 300*time.Millisecond)
