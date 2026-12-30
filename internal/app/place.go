@@ -104,17 +104,64 @@ func (x shift) others(list []wire.Folder) []wire.Folder {
 	return slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return rights.Within(x.To, f.Path) })
 }
 
-// placed keeps the rules for the new place beside those of now, made from them. old is the list before
-// a change. If the folder has no rules of its own those of the new place can be the only ones, such as
-// where it does not follow. Then what was taken away from them since then is only there, so they stay.
-func (x shift) placed(old, now []wire.Folder, s rights.Setting) []wire.Folder {
-	rest, there := x.others(now), ownRules(now, x.To)
-	if !x.rules(rest) && !x.rules(old) && len(there) > 0 {
+// itself gives the rules that the folder has itself at its old place, or nothing.
+func (x shift) itself(list []wire.Folder) *wire.Folder {
+	if i := slices.IndexFunc(list, func(f wire.Folder) bool { return sameRuled(f.Path, x.From) }); i >= 0 {
+		return &list[i]
+	}
+	return nil
+}
+
+// outside gives the list without the rules that the folder and those in it have at the old place.
+func (x shift) outside(list []wire.Folder) []wire.Folder {
+	return slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return rights.Within(x.From, f.Path) })
+}
+
+// own gives the folder rules of its own for a change that is about the folder itself, if it goes with the
+// rules of now and has none. They are at its old place and say what counts there, so that the change is
+// kept apart from what changes around it. The rules for the new place are made from them, and if the folder
+// stays, so do they.
+func (m *shifts) own(list []wire.Folder, path string, s rights.Setting) []wire.Folder {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x := m.now
+	if x == nil || !x.Marked || x.There || x.set || m.ends || !x.Bare || !x.Keep || !sameRuled(path, x.From) || x.itself(list) != nil {
+		return list
+	}
+	return rights.Own(list, x.From, withWide(s, x.Wide))
+}
+
+// loses takes from the rules that own gave what the folder around the old place lost by a change. It would
+// have lost that too without them, and by itself it only follows a part of it. old is the list before the
+// change. If no folder is around it any more, nobody linked this one either.
+func (x shift) loses(old, now []wire.Folder, s rights.Setting) []wire.Folder {
+	if !x.Bare || x.itself(now) == nil {
 		return now
 	}
+	now = rights.Clone(now)
+	f, was, up := x.itself(now), rights.Around(x.outside(old), x.From), rights.Around(x.outside(now), x.From)
+	if up == nil {
+		return slices.DeleteFunc(now, func(g wire.Folder) bool { return g.Path == x.From })
+	} else if was == nil || !rights.Lose(f, was, up, false) {
+		return now
+	}
+	return append(x.outside(now), ownRules(rights.Fill(now, s), x.From)...) // those in it can follow it
+}
+
+// placed keeps the rules for the new place beside those of now, and makes them from those each time. So
+// what was taken away since then counts there as well, whatever it was taken from. old is the list before a
+// change.
+func (x shift) placed(old, now []wire.Folder, s rights.Setting) []wire.Folder {
+	rest := x.loses(x.others(old), x.others(now), s)
 	next, _, err := x.rulesAfter(rest, s)
-	if err != nil { // the folder around it was unlinked meanwhile. Its own rules go along, and nothing to GitHub
-		next = rights.Rename(rest, x.From, x.To)
+	if err != nil { // the folder around one of the places was unlinked meanwhile. Its own rules go along, and nothing to GitHub
+		if x.Keep && rights.Around(rest, x.From) != nil {
+			next = rights.Rename(rights.Kept(rest, x.From, s), x.From, x.To)
+		} else if x.Keep { // nothing says any more what counted there, so what was kept last stays
+			next = append(slices.Clone(rest), ownRules(now, x.To)...)
+		} else {
+			next = rights.Rename(rest, x.From, x.To)
+		}
 		for i := range next {
 			if f := &next[i]; rights.Within(x.To, f.Path) {
 				f.Local, f.LocalAround = true, false

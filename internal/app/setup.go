@@ -102,6 +102,11 @@ func (a *App) plannedFrom(cfg Config, changes []wire.Change, here bool, held fun
 	}
 	s := a.setting()
 	s.Wide = wide
+	for _, c := range changes {
+		if c.What != wire.Link && !unsets(c) {
+			cfg.Folders = a.moves.own(cfg.Folders, c.Folder, s)
+		}
+	}
 	now = cfg.Folders
 	for _, c := range changes {
 		to, shut := held(c.Folder)
@@ -383,6 +388,7 @@ func (a *App) ChooseModels(q ModelChoice) error {
 	defer a.setup.Unlock()
 	cfg := a.Config()
 	q.Folder = a.moves.ruled(cfg.Folders, q.Folder)
+	cfg.Folders = a.moves.own(cfg.Folders, q.Folder, a.setting())
 	if q.Every {
 		if len(q.Picks) > 0 {
 			return errors.New("choose some models or every model, not both")
@@ -439,6 +445,7 @@ func (a *App) spread(list []wire.Folder, changes []wire.Change) {
 	}
 	cuts, accounts := []wire.Cut{}, a.settingOf(cfg).Accounts
 	for _, c := range changes {
+		list = a.moves.own(list, c.Folder, a.settingOf(cfg))
 		next, wider, err := rights.Apply(list, c)
 		if err != nil {
 			continue

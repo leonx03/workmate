@@ -491,6 +491,7 @@ func (a *App) BeginGit(ctx context.Context, path string) error {
 func (a *App) ChangeHere(c wire.Change) error {
 	list := a.Config().Folders
 	c.Folder = a.moves.ruled(list, c.Folder)
+	list = a.moves.own(list, c.Folder, a.setting())
 	changes := []wire.Change{c}
 	if (c.What == wire.Local || c.What == wire.Repo) && rights.Find(list, c.Folder) == nil && rights.Around(list, c.Folder) != nil {
 		if err := a.workable(c.Folder); err != nil {

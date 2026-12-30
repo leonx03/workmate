@@ -48,6 +48,7 @@ type shift struct {
 
 	// Only of one that gets another folder around it; see place.go.
 	Keep   bool                 `json:"keep,omitempty"`   // with the rules that counted at the old place
+	Bare   bool                 `json:"bare,omitempty"`   // it had no rules of its own when it began; see own
 	Wide   map[string]bool      `json:"wide,omitempty"`   // which folders hold a home folder or a whole disk
 	Before []wire.Folder        `json:"before,omitempty"` // of one that puts a move back: its rules just before that move, by the place where it goes
 	After  []wire.Folder        `json:"after,omitempty"`  // and just after it, by the place where it is
@@ -288,7 +289,7 @@ func (m *shifts) ruled(list []wire.Folder, path string) string {
 			return f.Path == top || strings.HasPrefix(f.Path, strings.TrimRight(top, `/\`)+string(filepath.Separator))
 		})
 	}
-	if x.There || !has(x.From) && has(x.To) {
+	if x.There || x.set || !x.crosses() && !has(x.From) && has(x.To) {
 		return rights.Rebase(x.From, x.To, path)
 	}
 	return rights.Rebase(x.To, x.From, path)
@@ -612,6 +613,7 @@ func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
 			return free(hurdle(wayNew, err.Error()))
 		}
 		then, out.Table, out.Rules = now, &table, sum
+		x.Bare = x.itself(a.Config().Folders) == nil
 		if _, x.Wide = a.movingSetting(x); out.moreThan(saw) { // with all locked: nobody can change a rule any more
 			open()
 			return again()
