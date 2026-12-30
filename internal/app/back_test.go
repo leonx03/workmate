@@ -259,11 +259,12 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 	}{{"on", false, false}, {"off meanwhile", true, false}, {"with the new name too", false, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newTwoApps(t)
-			shop, store, theirs := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store"), filepath.Join(x.there, "store")
+			shop, store, theirs := filepath.Join(x.home, "shop"), x.storeOf(x.home), x.storeOf(x.there)
+			name := map[bool]string{false: "work/store", true: "work/shopping/shop"}[movesElsewhere]
 			if c.both {
 				ok(t, x.laptop.LinkFolder(folder(t, theirs)))
-				x.writes(wire.Note{Kind: wire.Instructions, Folder: "work/store", Text: "be kind"}) // the same as in shop
-				x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work/store", Name: "size", About: "the size", Text: "large"})
+				x.writes(wire.Note{Kind: wire.Instructions, Folder: name, Text: "be kind"}) // the same as in shop
+				x.writes(wire.Note{Kind: wire.MemoryNote, Folder: name, Name: "size", About: "the size", Text: "large"})
 			}
 			x.drafts(x.pc, 0)
 			x.drafts(x.laptop, 0)
@@ -282,7 +283,7 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 				x.stop()
 			}
 			var out Moved
-			if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done {
+			if code, text := looksAndGoes(t, x.pc, shop, store, &out); code != 200 || !out.Done {
 				t.Fatal(code, text)
 			}
 			x.drafts(x.pc, 0)
@@ -296,7 +297,7 @@ func TestTheOtherComputerHasItAgain(t *testing.T) {
 			if code, text := inWindow(x.pc, "GET", "/app/folder/move?back="+out.ID, nil, &look); code != 200 {
 				t.Fatal(code, text)
 			}
-			if stays := []wire.Stays{{Kind: wire.MemoryNote, Name: "size", Folder: "work/store"}}; c.both != slices.Equal(look.Stays, stays) || !c.both && len(look.Stays) > 0 {
+			if stays := []wire.Stays{{Kind: wire.MemoryNote, Name: "size", Folder: name}}; c.both != slices.Equal(look.Stays, stays) || !c.both && len(look.Stays) > 0 {
 				t.Errorf("the look says that %+v stays", look.Stays)
 			}
 			if code, out, text := goesBack(t, x.pc, out.ID); code != 200 || !out.Done || out.Along.Instructions != map[bool]int{false: 1, true: 0}[c.both] {

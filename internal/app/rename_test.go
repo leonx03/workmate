@@ -262,11 +262,27 @@ func (x *renaming) linked(top string) []string {
 // looksAndMoves does what the page does: it looks, and sends with the press what it saw.
 func looksAndMoves(t *testing.T, a *App, path, name string, out *Moved) (int, string) {
 	t.Helper()
+	return looksAndGoes(t, a, path, filepath.Join(filepath.Dir(path), name), out)
+}
+
+// looksAndGoes is that for any place.
+func looksAndGoes(t *testing.T, a *App, path, to string, out *Moved) (int, string) {
+	t.Helper()
 	var saw ToMove
-	if code, text := inWindow(a, "GET", "/app/folder/move?"+url.Values{"path": {path}, "name": {name}}.Encode(), nil, &saw); code != 200 {
+	in, name := filepath.Dir(to), filepath.Base(to)
+	if code, text := inWindow(a, "GET", "/app/folder/move?"+url.Values{"path": {path}, "in": {in}, "name": {name}}.Encode(), nil, &saw); code != 200 {
 		return code, text
 	}
-	return inWindow(a, "POST", "/app/folder/move", map[string]any{"path": path, "name": name, "saw": saw}, out)
+	return inWindow(a, "POST", "/app/folder/move", map[string]any{"path": path, "in": in, "name": name, "saw": saw}, out)
+}
+
+// storeOf is what the tests with two computers give their folder shop: another name, or a place in the
+// folder shopping.
+func (x *twoApps) storeOf(home string) string {
+	if x.pc.moves.places = movesElsewhere; movesElsewhere {
+		return filepath.Join(home, "shopping", "shop")
+	}
+	return filepath.Join(home, "store")
 }
 
 // settled waits until nothing of a move is left, on both sides.
@@ -1432,10 +1448,10 @@ func TestAQuestionKeepsAFolder(t *testing.T) {
 // either looks changed after that, and on the other one nothing changed at all.
 func TestAMoveWithTwoComputers(t *testing.T) {
 	x := newTwoApps(t)
-	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
+	shop, store := filepath.Join(x.home, "shop"), x.storeOf(x.home)
 	mine, theirs := x.files(shop), x.files(x.there)
 	var out Moved
-	if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done || out.Waits != "" {
+	if code, text := looksAndGoes(t, x.pc, shop, store, &out); code != 200 || !out.Done || out.Waits != "" {
 		t.Fatal(code, text)
 	}
 	x.drafts(x.pc, 0)

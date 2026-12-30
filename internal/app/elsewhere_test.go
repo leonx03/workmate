@@ -61,6 +61,10 @@ func TestAnotherFolderAtTheOldPlaceElsewhere(t *testing.T) {
 }
 func TestTheDiskIsAwayInAMoveElsewhere(t *testing.T)  { alsoElsewhere(t, TestTheDiskIsAwayInAMove) }
 func TestTheServerStopsInAMoveElsewhere(t *testing.T) { alsoElsewhere(t, TestTheServerStopsInAMove) }
+func TestAMoveWithTwoComputersElsewhere(t *testing.T) { alsoElsewhere(t, TestAMoveWithTwoComputers) }
+func TestTheOtherComputerHasItAgainElsewhere(t *testing.T) {
+	alsoElsewhere(t, TestTheOtherComputerHasItAgain)
+}
 func TestAnOlderServerSaysNotWhatWasTakenAwayElsewhere(t *testing.T) {
 	alsoElsewhere(t, TestAnOlderServerSaysNotWhatWasTakenAway)
 }
