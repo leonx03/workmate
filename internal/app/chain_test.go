@@ -183,10 +183,12 @@ func (c *chain) heals() {
 // press asks the server something from a device. Without a body it only reads.
 func (c *chain) press(device, path string, body, out any) int {
 	c.t.Helper()
-	r, _ := http.NewRequest("GET", "http://workmate"+path, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), inTime) // also after the test, so that it ends and shows its cause
+	defer cancel()
+	r, _ := http.NewRequestWithContext(ctx, "GET", "http://workmate"+path, nil)
 	if body != nil {
 		b, _ := json.Marshal(body)
-		r, _ = http.NewRequest("POST", "http://workmate"+path, bytes.NewReader(b))
+		r, _ = http.NewRequestWithContext(ctx, "POST", "http://workmate"+path, bytes.NewReader(b))
 	}
 	r.Header.Set("X-Workmate", "1")
 	r.Header.Set("X-Device", device)
