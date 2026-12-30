@@ -1065,7 +1065,7 @@ func places(r *rand.Rand) ([]wire.Folder, Setting) {
 		if r.IntN(4) == 0 {
 			mark(f, "", wire.Others)
 		}
-		for id := range s.Accounts {
+		for _, id := range slices.Sorted(maps.Keys(s.Accounts)) {
 			if _, in := f.Who[id]; in && r.IntN(6) == 0 { // no model has a rule without its account
 				if f.Models == nil {
 					f.Models = map[string]map[string]string{}
@@ -1106,7 +1106,7 @@ func TestMoveByChance(t *testing.T) {
 	for i := range 4000 {
 		list, s := places(r)
 		way, keep := ways[r.IntN(len(ways))], r.IntN(2) == 0
-		if up := Around(list, path.Dir(way[0])); up != nil && r.IntN(3) == 0 { // a person closes the folder around it
+		if up := Around(list, path.Dir(way[0])); up != nil && r.IntN(3) > 0 { // a person closes the folder around it
 			shutIn(list, up.Path)
 			for j := range list {
 				list[j].LocalAround = list[j].LocalAround && r.IntN(4) > 0
