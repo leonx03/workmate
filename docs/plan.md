@@ -2199,7 +2199,7 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
 | App on Windows | 35.4 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.8 MB | 40 MB |
-| App on Linux | About 39.6 MB on 30 December 2026: 40.0 MB was measured just before `logtail` below was left out too, which saves 0.4 MB | 40 MB |
+| App on Linux | 39.7 MB, measured on 30 December 2026. It was 40.0 MB with `logtail` below | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |

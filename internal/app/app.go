@@ -518,6 +518,7 @@ func (a *App) Run(ctx context.Context) {
 	a.closeDesk() // one that a person approved just then
 	a.closeAdmin()
 	wg.Wait()
+	a.works.pending.Wait() // a look at an account that ended just now can have something to keep
 	a.endClones()
 	a.dropVPN()
 	a.closeHome() // last, because all of that can still tell it something
