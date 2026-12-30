@@ -159,12 +159,28 @@ const worded = async (p, want) => { const got = await p.evaluate(() => window.wo
 const offer = {id: 'o1', version: '4f2a9c1d7e', at: NOW - 40 * MIN};
 const ready = more => d => { d.here = {offer, starting: false, work: 3, ...more}; d.state.computers[0].offer = offer };
 // chosen opens the choices in the window. A phone reads there where it can be started.
-const chosen = (has, not = []) => async p => {
+const TWO = ['Update when the steps are done', 'Update now'];
+const chosen = (has, keys = TWO) => async p => {
   await p.getByRole('button', {name: 'Update', exact: true}).last().click();
   const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.waitFor();
-  const app = await p.evaluate(() => APP), names = ['Update when the steps are done', 'Update now'];
-  for (const name of names) if (await box.getByRole('button', {name, exact: true}).count() !== (app && !not.includes(name) ? 1 : 0)) throw new Error('wrong about the button ' + name);
+  const app = await p.evaluate(() => APP), got = (await box.getByRole('button').allInnerTexts()).join(), want = [...app ? keys : [], 'Close'].join();
+  if (got !== want) throw new Error(`its buttons are ${got}, not ${want}`);
   for (const text of app ? [has].flat() : ['on desktop. Start it there']) await box.getByText(text).waitFor();
+  return box;
+};
+// A release says more of itself, out of its signed list. What is new is text of others.
+const NEWS = ['A session can begin in a repository from GitHub', 'A message that was not sent says so, with Send again', 'On a phone, Send is always in reach'], DOCKER = 'The server in Docker on this computer is replaced too.';
+const HOSTILE = ['<img src=x onerror="document.title=1"> <b>bold</b> **bold** [press here](https://example.com) `code`', 'x'.repeat(159) + '…', ('A line that goes on for as long as a line may ' + 'and then some more '.repeat(9)).slice(0, 159) + '…'];
+const brings = (more, of) => d => { const o = {...offer, name: '2026.12.28', news: NEWS, more: 4, docker: true, ...of}; ready({offer: o, ...more})(d); d.state.computers[0].offer = o };
+// brought opens the choices of a release, and holds them to each line of what is new, the link, and the server.
+const brought = (has = [], keys = TWO, {news = NEWS, link = '4 more, on GitHub', docker = true} = {}) => async p => {
+  const app = await p.evaluate(() => APP), box = await chosen(app ? ['Version 2026.12.28 is ready.', ...[has].flat()] : [], keys)(p), text = await box.innerText();
+  if (!app && !text.includes('Version 2026.12.28 is ready on desktop. Start it there, in the window of Workmate.')) throw new Error('a phone does not say what is ready, and where: ' + text);
+  const got = await box.locator('.news li').allInnerTexts(); if (got.join('|') !== [...news, link].join('|')) throw new Error('what is new is ' + got.join('|'));
+  const to = await box.locator('a').evaluateAll(all => all.map(a => a.getAttribute('href') + ' ' + a.target + ' ' + a.rel).join('|')); if (to !== 'https://github.com/leonx03/workmate/releases/tag/2026.12.28 _blank noopener noreferrer') throw new Error('it leads to ' + to);
+  if (await box.locator('img, .news b, .news code').count()) throw new Error('what is new is more than text');
+  if (text.includes(app ? DOCKER : 'The server in Docker on desktop is replaced too.') !== docker || !docker && text.includes('Docker')) throw new Error('wrong about the server: ' + text);
+  if (await box.evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('something sticks out of the choices');
   return box;
 };
 const after = (id, state, why) => ({session: id, title: 'an older title', state, why});
@@ -3239,7 +3255,7 @@ const states = {
     await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await chosen([])(p);
   }},
   'update-choices-one': {on: 'window', data: ready({work: 1}), act: chosen('1 session is at work: “Update now” cuts off the step that it runs.')},
-  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'])},
+  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'], ['Update'])},
   'update-choices-late': {on: 'window', data: ready({refuses: 'no new version is ready here any more'}), act: async p => {
     const box = await chosen([])(p); await box.getByRole('button', {name: 'Update now'}).click(); await box.getByRole('alert').getByText('no new version is ready here any more').waitFor();
   }},
@@ -3248,6 +3264,42 @@ const states = {
     if (await box.getByRole('button', {name: 'Update when'}).count()) throw new Error('it can be started twice');
     await box.getByRole('button', {name: 'Update now'}).waitFor();
   }},
+  'update-news': {width: 1360, both: true, data: brings(), act: brought(['3 sessions are at work: “Update now” cuts off the step that each of them runs.', 'After that all sessions go on by themselves'])},
+  'update-news-alone': {both: true, data: brings({work: 1}, {docker: false, news: NEWS.slice(0, 1), more: 0}), act: brought('1 session is at work', TWO, {docker: false, news: NEWS.slice(0, 1), link: 'This version on GitHub'})},
+  'update-news-none': {data: brings({}, {news: undefined, more: undefined}), act: brought([], TWO, {news: [], link: 'This version on GitHub'})},
+  'update-news-long': {both: true, data: brings({}, {news: HOSTILE, more: 1234}), act: brought([], TWO, {news: HOSTILE, link: '1234 more, on GitHub'})},
+  'update-news-long-small': {on: 'phone', app: true, width: 320, height: 480, data: brings({failed: 'the new version did not start, so the old one is there again'}, {news: HOSTILE, more: 1234}), act: async p => {
+    const box = await brought('The last try did not work', TWO, {news: HOSTILE, link: '1234 more, on GitHub'})(p); await box.getByRole('button', {name: 'Update now'}).scrollIntoViewIfNeeded();
+  }},
+  'update-news-one': {width: 1360, both: true, data: brings({work: 0}), act: async p => {
+    const box = await brought('No session is at work now.', ['Update'])(p); if (!await p.evaluate(() => APP)) return;
+    await box.getByRole('button', {name: 'Update', exact: true}).click(); await p.waitForFunction(() => window.words?.length); await worded(p, '/app/update:start:o1');
+    await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await brought([], ['Update'])(p);
+  }},
+  'update-news-failed': {both: true, data: brings({failed: 'the new version did not start, so the old one is there again'}), act: brought('The last try did not work: the new version did not start, so the old one is there again.')},
+  'update-news-starts': {on: 'window', both: true, data: brings({starting: true}), act: async p => {
+    await p.getByRole('button', {name: 'Update starts…'}).click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('The update is being started.').waitFor();
+    await box.getByRole('button', {name: 'Update now'}).waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
+  // What the app says to a press stays in the choices, also if the version is gone after that.
+  'update-news-refused': {on: 'window', both: true, data: brings({work: 0, refuses: 'another version is being put ready, or this one is taken away; look once more in a moment'}), act: async p => {
+    const box = await brought([], ['Update'])(p); await box.getByRole('button', {name: 'Update', exact: true}).click(); await box.getByRole('alert').getByText('another version is being put ready').waitFor();
+  }},
+  'update-news-refused-gone': {on: 'window', both: true, data: brings({refuses: 'this version is not ready any more, or another one was put ready since; look once more'}), act: async p => {
+    const box = await brought()(p); await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { const r = await real(url, o); if (url === '/app/update' && o?.body) window.here = {offer: null, starting: false, work: 3}; return r } });
+    await box.getByRole('button', {name: 'Update now'}).click(); await p.locator('#up').waitFor({state: 'hidden'}); await box.getByRole('alert').getByText('this version is not ready any more').waitFor();
+    if (await box.getByRole('button', {name: 'Update'}).count()) throw new Error('what is gone can be started'); if (/2026|Docker/.test(await box.innerText())) throw new Error('it still says what is gone');
+  }},
+  // Another page of the window can open the choices while an update goes on already.
+  'update-news-opened-late': {on: 'window', data: d => { brings()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
+    await p.evaluate(() => openUp()); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready.').waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
+  'update-news-elsewhere': {on: 'window', data: d => { brings()(d); Object.assign(d.state.computers[1], {online: true, offer: d.here.offer}); d.here = null }, act: async p => {
+    await p.locator('#up').click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready on laptop. Start it there').waitFor(); await box.getByText('The server in Docker on laptop is replaced too.').waitFor();
+    if (await box.locator('.news li').count() !== 4 || await box.getByRole('button').count() !== 1) throw new Error('wrong about a release of another computer');
+  }},
+  // Not the name of a release: no link and no news, as with an own build.
+  'update-news-no-name': {data: brings({}, {name: '../../../example/other', docker: false}), act: async p => { const box = await chosen('Version 4f2a9c1 was put ready today at')(p); if (await box.locator('a, .news').count()) throw new Error('a wrong name leads somewhere') }},
   // While one goes on the same button leads to the line that says how far it is.
   'update-runs': {width: 1360, both: true, data: d => { ready()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
     if (await p.locator('#updin').isVisible()) throw new Error('it was open already');
