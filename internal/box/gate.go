@@ -47,8 +47,10 @@ type Gate struct {
 	// such a way nothing. All else is refused, whatever the other fields say.
 	Private *Answers
 	Refused func() // hears that a question of a private thread was not let through, and nothing of it
-	once    sync.Once
-	now     chan struct{} // a place for each question of a private thread that is under way
+	// Site is the one site that a person opened for the commands of a private thread, or nil.
+	Site func() *Site
+	once sync.Once
+	now  chan struct{} // a place for each question of a private thread that is under way
 
 	// Allow says whether a command may reach a host on the internet. It may
 	// take as long as a person needs to answer. If it may not, why is what the
@@ -127,6 +129,10 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if g.Private != nil {
+		if s := g.site(agent, r.Method, host, port); s != nil {
+			s.serve(w, r)
+			return
+		}
 		g.private(w, r, agent && host == OwnHost)
 		return
 	}
@@ -464,6 +470,17 @@ func (g *Gate) server() *http.Server {
 		s.ErrorLog = silent
 	}
 	return s
+}
+
+// site gives the site of a private thread, if this is a command that asks for just that one.
+func (g *Gate) site(agent bool, method, host, port string) *Site {
+	if agent || method != http.MethodConnect || port != "443" || g.Site == nil {
+		return nil
+	}
+	if s := g.Site(); s != nil && s.Name != "" && s.Name == host && s.Open() {
+		return s
+	}
+	return nil
 }
 
 func (g *Gate) private(w http.ResponseWriter, r *http.Request, own bool) {
