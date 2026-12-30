@@ -115,14 +115,7 @@ func Real(a *wire.Account, model string) string {
 // more reports whether an account gets more in one version of a folder than
 // in another, with any model.
 func more(old, now *wire.Folder, account string) bool {
-	names := []string{"", "a model that does not exist yet"}
-	for _, f := range []*wire.Folder{old, now} {
-		names = append(names, f.Known[account]...)
-		for m := range f.Models[account] {
-			names = append(names, m)
-		}
-	}
-	return slices.ContainsFunc(names, func(m string) bool {
+	return slices.ContainsFunc(modelsIn(account, old, now), func(m string) bool {
 		a, b := Level(old, account, m), Level(now, account, m)
 		return Least(a, b) != b
 	})
