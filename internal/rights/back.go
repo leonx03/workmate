@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"slices"
@@ -15,25 +16,231 @@ import (
 // place where it goes back to, and after those that they had just after it, by the place where
 // it is now. The list has what counts now.
 //
-// What nobody changed since then is as it was before, and what a person did change stays. All
+// What nobody changed since then is as it was before, and what a person did change stays. But
+// what they made less is never more than it was before the move; see lessens. What they made
+// more has More in the table, also if it is no more than at the present place; see since. All
 // that follows the folder around it, follows the one around the old place, as that is now. With
 // none around it, the folder is the outermost one again.
 //
 // For GitHub each is closed that was closed before, and that a person closed since. What was
 // open for one repository never comes back.
 func Back(list, was, after []wire.Folder, from, to string, s Setting) (now []wire.Folder, t Table, err error) {
+	if now, err = goesBack(list, was, after, from, to, s); err != nil {
+		return nil, t, err
+	}
+	in := func(f wire.Folder) bool { return Within(from, f.Path) }
+	rest := slices.DeleteFunc(slices.Clone(list), in)
+	place := Around(rest, to)
+
+	// The same if nobody had changed the folder since the move: before it goes back, and after that.
+	still := Fill(append(slices.Clone(rest), after...), s)
+	same, err := goesBack(still, was, after, from, to, s)
+	if err != nil { // then only a person's own rules link it there, and it was not
+		still, same, err = nil, nil, nil
+	}
+	for _, path := range pathsIn(now, to) {
+		f, n, a := Find(now, path), ruleAt(list, Rebase(to, from, path)), Around(still, Rebase(to, from, path))
+		if b := Around(same, path); n != nil && a != nil && b != nil && lessens(f, n, a, b, ruleAt(was, path)) {
+			now = Fill(now, s) // those in it can follow it
+		}
+	}
+
+	d := newDiffer(list, now, s)
+	since := newDiffer(same, now, s)
+	if place != nil {
+		d.place = Around(d.now, place.Path)
+	}
+	at := []string{to}
+	for _, f := range slices.Concat(now, list) {
+		p := Rebase(from, to, f.Path)
+		if (in(f) || Within(to, f.Path)) && !slices.ContainsFunc(at, func(x string) bool { return small(x) == small(p) }) {
+			at = append(at, p)
+		}
+	}
+	slices.Sort(at)
+	for _, p := range at {
+		here := Rebase(to, from, p)
+		d.folder(here, p, Around(d.old, here), Around(d.now, p))
+		if old := Around(since.old, p); old != nil {
+			since.folder(p, p, old, Around(since.now, p))
+		}
+	}
+	return now, Table{withSince(append([]Row{}, d.rows...), since.rows), d.counts}, nil
+}
+
+// sinceText is what a row says of something that a person allowed since the move.
+const sinceText = "A person allowed this after the move. Where the folder goes back to, it was less."
+
+// withSince adds to the rows of a table what is more by what a person changed since the move. That is so
+// too where the present place gives the same, so that there is no row, or none that says it.
+func withSince(rows, since []Row) []Row {
+	for _, r := range since {
+		if !r.More {
+			continue
+		}
+		i := slices.IndexFunc(rows, func(x Row) bool {
+			a, b := x.Change, r.Change
+			a.To, b.To = "", ""
+			return a == b && x.Unknown == r.Unknown && x.Later == r.Later
+		})
+		if i < 0 {
+			r.Text, r.Place = cmp.Or(r.Text, sinceText), ""
+			rows = append(rows, r)
+		} else if x := &rows[i]; !x.More {
+			x.More, x.Text = true, cmp.Or(x.Text, sinceText)
+		}
+	}
+	return rows
+}
+
+// pathsIn gives the places of the rules in a folder, each after those around it.
+func pathsIn(list []wire.Folder, path string) (out []string) {
+	for _, f := range inward(list) {
+		if Within(path, f.Path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// lessens takes from a folder that goes back what a person made less since the move, where the old place
+// gives more than they left: the least of what it is now, what it would be there without that change, and
+// what it was before the move, counts. n is how it is now, a how it would be at the same place if nobody
+// had changed it, b that at the old place, and w its own rules before the move, or none. What a person
+// made more stays. It reports whether it took something.
+func lessens(f, n, a, b, w *wire.Folder) (took bool) {
+	had := []*wire.Folder{n, b}
+	if w != nil {
+		had = append(had, w)
+	}
+	ids := map[string]bool{}
+	for _, x := range append([]*wire.Folder{f, a}, had...) {
+		for _, keys := range [][]string{slices.Collect(maps.Keys(x.Who)), slices.Collect(maps.Keys(x.Models)), slices.Collect(maps.Keys(x.Always))} {
+			for _, id := range keys {
+				ids[id] = true
+			}
+		}
+	}
+	delete(ids, "")
+	for id := range ids {
+		for _, what := range marks {
+			if falls(level(n, id, what), level(a, id, what)) {
+				continue
+			}
+			from := []*wire.Folder{b} // also if a person said that it stays as it was there
+			if falls(level(a, id, what), level(n, id, what)) {
+				from = had
+			}
+			to := level(f, id, what)
+			for _, x := range from {
+				to = Least(to, level(x, id, what))
+			}
+			if falls(level(f, id, what), to) {
+				set(f, id, what, to)
+				mark(f, id, what)
+				took = true
+			}
+		}
+		// A right that goes from ask to no is no question any more; see Hold. That lets no commands go on.
+		if GoesOn(f, id) && !GoesOn(b, id) && (GoesOn(a, id) || !GoesOn(n, id)) {
+			set(f, id, wire.Auto, wire.No)
+			mark(f, id, wire.Auto)
+			took = true
+		}
+		// These follow nothing, so they came along if a person gave the folder rules since. What nobody made
+		// more is no more than it would be there.
+		if l := len(f.Always[id]); l > 0 {
+			f.Always[id] = slices.DeleteFunc(f.Always[id], func(k string) bool {
+				return k != kinds.Auto && slices.Contains(a.Always[id], k) && !slices.Contains(b.Always[id], k)
+			})
+			took = took || len(f.Always[id]) < l
+		}
+		for _, m := range modelsIn(id, append([]*wire.Folder{f, a}, had...)...) {
+			if falls(Level(n, id, m), Level(a, id, m)) {
+				continue
+			}
+			from := []*wire.Folder{b}
+			if falls(Level(a, id, m), Level(n, id, m)) {
+				from = had
+			}
+			for _, x := range from {
+				took = asModel(f, x, id, m) || took
+			}
+		}
+	}
+	if f.NoVPN && !b.NoVPN && (!n.NoVPN || a.NoVPN) {
+		f.NoVPN, took = false, true
+	}
+	direct, sandbox := f.Direct, f.Sandbox
+	if !n.Direct || a.Direct {
+		direct = direct && b.Direct && (n.Direct || w == nil || w.Direct)
+	}
+	if n.Sandbox || !a.Sandbox {
+		sandbox = sandbox || b.Sandbox || n.Sandbox && !a.Sandbox
+	}
+	if sandbox = sandbox || !direct; direct != f.Direct || sandbox != f.Sandbox {
+		f.Direct, f.Sandbox, took = direct, sandbox, true
+		markPlace(f)
+	}
+	return took
+}
+
+// asModel gives a model of an account no more in a folder than it has in another one. An ask that
+// is set there comes along too, as one that nobody set lets an own model read; see JustAsks.
+func asModel(f, as *wire.Folder, account, model string) bool {
+	to := Level(as, account, model)
+	_, theirs := as.Models[account][model]
+	_, mine := f.Models[account][model]
+	less := falls(Level(f, account, model), to)
+	if !less && (!theirs || mine || to != wire.Asks) {
+		return false
+	}
+	if _, in := f.Who[account]; !in { // without a rule for the account none for a model counts
+		f.Who[account] = tidy(Of(f, account))
+	}
+	if f.Models[account] == nil {
+		f.Models[account] = map[string]string{}
+	}
+	switch model {
+	case "": // it can be any of those that have a rule of their own there
+		for m, l := range as.Models[account] {
+			f.Models[account][m] = Least(l, Level(f, account, m))
+		}
+	case later:
+	default:
+		f.Models[account][model] = to
+	}
+	if known := as.Known[account]; less && len(known) > 0 && model != "" {
+		if had := f.Known[account]; len(had) > 0 {
+			known = slices.DeleteFunc(slices.Clone(had), func(m string) bool { return !slices.Contains(known, m) })
+		}
+		if len(known) == 0 { // an empty list would be all of them
+			set(f, account, wire.Who, Least(to, level(f, account, wire.Who)))
+			mark(f, account, wire.Who)
+		} else {
+			if f.Known == nil {
+				f.Known = map[string][]string{}
+			}
+			f.Known[account] = slices.Clone(known)
+		}
+	}
+	return true
+}
+
+// goesBack gives only the rules, with what a person changed as they left it.
+func goesBack(list, was, after []wire.Folder, from, to string, s Setting) (now []wire.Folder, err error) {
 	in := func(f wire.Folder) bool { return Within(from, f.Path) }
 	rest := slices.DeleteFunc(slices.Clone(list), in)
 	place := Around(rest, to)
 	switch {
 	case Around(list, from) == nil:
-		return nil, t, errors.New("this folder is not linked: " + from)
+		return nil, errors.New("this folder is not linked: " + from)
 	case Within(from, to) && !Within(to, from):
-		return nil, t, errors.New("a folder cannot go into itself")
+		return nil, errors.New("a folder cannot go into itself")
 	case slices.ContainsFunc(list, func(f wire.Folder) bool { return in(f) && f.Root }):
-		return nil, t, errors.New("the work folder stays where it is")
+		return nil, errors.New("the work folder stays where it is")
 	case slices.ContainsFunc(rest, func(f wire.Folder) bool { return Within(to, f.Path) }):
-		return nil, t, errors.New("there are rules for the old place already: " + to)
+		return nil, errors.New("there are rules for the old place already: " + to)
 	}
 
 	// The rules that go along, first as if they were at the present place.
@@ -51,7 +258,7 @@ func Back(list, was, after []wire.Folder, from, to string, s Setting) (now []wir
 	}
 	own := Around(old, from) != nil && Within(from, Around(old, from).Path)
 	if place == nil && !own {
-		return nil, t, errors.New("the old place is not in a linked folder any more: " + to)
+		return nil, errors.New("the old place is not in a linked folder any more: " + to)
 	}
 	now = Rename(old, from, to)
 	if place != nil {
@@ -71,29 +278,10 @@ func Back(list, was, after []wire.Folder, from, to string, s Setting) (now []wir
 			}
 		}
 	}
-	if !shuts {
-		now = Fill(now, s)
-	} else {
-		now = Shut(now, to, s)
+	if shuts {
+		return Shut(now, to, s), nil
 	}
-
-	d := newDiffer(list, now, s)
-	if place != nil {
-		d.place = Around(d.now, place.Path)
-	}
-	at := []string{to}
-	for _, f := range slices.Concat(now, list) {
-		p := Rebase(from, to, f.Path)
-		if (in(f) || Within(to, f.Path)) && !slices.ContainsFunc(at, func(x string) bool { return small(x) == small(p) }) {
-			at = append(at, p)
-		}
-	}
-	slices.Sort(at)
-	for _, p := range at {
-		here := Rebase(to, from, p)
-		d.folder(here, p, Around(d.old, here), Around(d.now, p))
-	}
-	return now, Table{append([]Row{}, d.rows...), d.counts}, nil
+	return Fill(now, s), nil
 }
 
 func ruleAt(list []wire.Folder, path string) *wire.Folder {

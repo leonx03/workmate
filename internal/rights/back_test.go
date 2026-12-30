@@ -130,6 +130,88 @@ func TestBackGivesWhatWasThere(t *testing.T) {
 	}
 }
 
+// What a person made less at the new place is never more at the old one than it was before the move,
+// whatever it is and also before a person confirmed the setup. And if somebody can do more there than
+// before the move, because a person allowed that since, the table says so.
+func TestBackGivesNoMoreThanAPersonLeft(t *testing.T) {
+	for part := range uint64(4) {
+		t.Run(string(rune('a'+part)), func(t *testing.T) {
+			t.Parallel()
+			r, done := rand.New(rand.NewPCG(seed, 9700+part)), 0
+			for i := range 200 {
+				list, s := places(r)
+				way := ways[r.IntN(len(ways))]
+				if way[0] == "/w" || way[0] == "/x" { // so that the folder around it is not in the way
+					list = slices.DeleteFunc(list, func(f wire.Folder) bool { return Within(way[1], f.Path) })
+				}
+				for j := range list { // which copies a session gets goes by who has the rules; what was open for one repository closes
+					list[j].Repos, list[j].OnlyFor = nil, ""
+				}
+				for _, f := range inward(list) { // nothing is linked in a folder that is not
+					if Held(Outer(list, f.Path)) && !f.Local {
+						f.Local, f.LocalAround = true, true
+					}
+				}
+				list = Fill(list, s)
+				there, _, err := Move(list, way[0], way[1], i%2 == 0, s)
+				if err != nil {
+					continue
+				}
+				was, after, now, all := inOf(list, way[0]), inOf(there, way[1]), there, []wire.Change{}
+				allows := i%4 > 1 // a person gives something too
+				for range 3 {
+					in := inOf(now, way[1])
+					if len(in) == 0 { // it follows the folder around it, until a person gives it rules
+						now = Own(now, way[1], s)
+						in = inOf(now, way[1])
+					}
+					c := narrowing(r, &in[r.IntN(len(in))])
+					if allows && r.IntN(2) == 0 && c.What != wire.Always {
+						if c.To = wire.Yes; c.What == wire.Local || c.What == wire.VPN || c.What == wire.Others || c.What == wire.Sandbox {
+							c.To = wire.No
+						} else if c.What == wire.Desk {
+							c.To = wire.Asks
+						}
+					}
+					next, wider, err := Apply(now, c)
+					if err != nil || wider && !allows {
+						continue
+					}
+					if next = Fill(next, s); !allows { // a no lets auto mode begin where only a question was in the way
+						next = Fill(Hold(now, next), s)
+					}
+					now, all = next, append(all, c)
+				}
+				back, table, err := Back(now, was, after, way[1], way[0], s)
+				if err != nil {
+					t.Fatalf("list %d, %v: %v", i, way, err)
+				}
+				done++
+				for _, p := range at(back, way[0]) {
+					for _, x := range moreAt(list, back, p, s) {
+						if (x.What == wire.Run || x.What == wire.Always && strings.HasPrefix(x.Allow, kinds.Run)) && x.Was == x.To { // auto mode looks at what a command does too, and goes on by itself
+							continue
+						}
+						says := slices.ContainsFunc(table.Rows, func(r Row) bool {
+							a, b := r.Change, x.Change
+							a.To, b.To, a.Model, b.Model = "", "", "", ""
+							return r.More && a == b
+						})
+						// In the sandbox commands go on that asked without it, so a person who leaves only that gives that.
+						gives := allows || slices.ContainsFunc(all, func(c wire.Change) bool { return c.What == wire.Sandbox || c.What == wire.Direct })
+						if !gives || !says {
+							t.Fatalf("list %d, %v, keep %v, chosen %v, %+v: %q is more than before the move, said %v:\n%s\nafter it\n%s\nthen\n%s\nback\n%s", i, way, i%2 == 0, s.Chosen, all, said([]Row{x}), says, shown(list), shown(after), shown(inOf(now, way[1])), shown(inOf(back, way[0])))
+						}
+					}
+				}
+			}
+			if done < 90 {
+				t.Errorf("only %d moves were put back", done)
+			}
+		})
+	}
+}
+
 // What a person changed since the move stays, and all else goes back.
 func TestBackKeepsWhatAPersonChanged(t *testing.T) {
 	const from, to = "/w/old/in", "/w/new/in"
@@ -281,6 +363,99 @@ func TestBackKeepsWhatAPersonChanged(t *testing.T) {
 		if _, _, err := Back(x.list, nil, nil, x.from, x.to, s); err == nil {
 			t.Errorf("%s: it can be put back", name)
 		}
+	}
+}
+
+// What a person made less since the move is never more than it was before. What they made more stays, and
+// the table says so.
+func TestBackTakesTheLeast(t *testing.T) {
+	const from, to = "/w/old/in", "/w/new/in"
+	s := setting(wire.ModeAsk, true)
+	own := func(f *wire.Folder, id, what, to string) { set(f, id, what, to); mark(f, id, what) }
+	say := func(what, model, to string) func(list []wire.Folder) []wire.Folder {
+		return func(list []wire.Folder) []wire.Folder {
+			c := wire.Change{Folder: "/w/new/in", Account: "a", Model: model, What: what, To: to}
+			if what == wire.Sandbox {
+				c.Account = ""
+			}
+			now, _, err := Apply(list, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return Fill(now, s)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		start func(old, in, deep, place *wire.Folder)
+		since func(list []wire.Folder) []wire.Folder
+		check func(f, deep *wire.Folder) bool
+		more  string // what the table says that a person allowed
+	}{
+		{"commands", func(old, in, deep, place *wire.Folder) { own(old, "a", wire.Run, wire.No) }, say(wire.Run, "", wire.Asks),
+			func(f, deep *wire.Folder) bool { return level(f, "a", wire.Run) == wire.No }, ""},
+		{"commands that asked before", func(old, in, deep, place *wire.Folder) { own(old, "a", wire.Run, wire.Asks) }, say(wire.Run, "", wire.No),
+			func(f, deep *wire.Folder) bool { return level(f, "a", wire.Run) == wire.No }, ""},
+		{"the account", func(old, in, deep, place *wire.Folder) { own(old, "a", wire.Who, wire.No) }, say(wire.Who, "", wire.Asks),
+			func(f, deep *wire.Folder) bool { return level(f, "a", wire.Who) == wire.No }, ""},
+		{"a model", func(old, in, deep, place *wire.Folder) {
+			old.Models["a"] = map[string]string{"m": wire.No}
+			in.Path, deep.Path = "/w/other", "/w/other/deep" // it has no rules
+		}, func(list []wire.Folder) []wire.Folder { return say(wire.Who, "m", wire.Asks)(Own(list, to, s)) },
+
+			func(f, deep *wire.Folder) bool { return Level(f, "a", "m") == wire.No }, ""},
+		{"the sandbox beside direct work", func(old, in, deep, place *wire.Folder) {
+			place.Sandbox, place.Direct = false, true
+			markPlace(place)
+		}, say(wire.Sandbox, "", wire.Yes),
+			func(f, deep *wire.Folder) bool { return !f.Direct && f.Sandbox }, ""},
+		{"a folder in it", func(old, in, deep, place *wire.Folder) {
+			own(old, "a", wire.Run, wire.No)
+			own(deep, "a", wire.Net, wire.Asks)
+		}, say(wire.Run, "", wire.Asks), func(f, deep *wire.Folder) bool { return level(deep, "a", wire.Run) == wire.No }, ""},
+		{"a right that was no at the old place is made more", func(old, in, deep, place *wire.Folder) {
+			own(old, "a", wire.Run, wire.No)
+			own(place, "a", wire.Run, wire.Asks)
+		}, say(wire.Run, "", wire.Yes), func(f, deep *wire.Folder) bool { return level(f, "a", wire.Run) == wire.Yes }, wire.Run},
+		{"something else is made less", func(old, in, deep, place *wire.Folder) {
+			own(old, "a", wire.Run, wire.No)
+			own(place, "a", wire.Run, wire.Yes)
+		}, say(wire.Net, "", wire.No), func(f, deep *wire.Folder) bool {
+			return level(f, "a", wire.Run) == wire.No && level(f, "a", wire.Net) == wire.No
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			list := two(func(old, in, deep, place *wire.Folder) {
+				for _, f := range []*wire.Folder{old, place} {
+					f.Who["a"] = every
+					mark(f, "a", wire.Who, wire.Write, wire.Run, wire.Net, wire.Push)
+				}
+				own(in, "b", wire.Net, wire.No) // rules of its own, and nothing of a
+				own(deep, "b", wire.Net, wire.No)
+				c.start(old, in, deep, place)
+			})
+			list = Fill(list, s)
+			there, _, err := Move(list, from, to, false, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := c.since(Clone(there))
+			back, table, err := Back(now, inOf(list, from), inOf(there, to), to, from, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.check(Around(back, from), Around(back, from+"/deep")) {
+				t.Errorf("then\n%s\nback\n%s", shown(inOf(now, to)), shown(inOf(back, from)))
+			}
+			for _, r := range table.Rows {
+				if r.More && (r.Folder == from || r.Folder == to) && r.What == c.more {
+					return
+				}
+			}
+			if c.more != "" {
+				t.Errorf("the table does not say that a person allowed it: %q", said(table.Rows))
+			}
+		})
 	}
 }
 

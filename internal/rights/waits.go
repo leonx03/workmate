@@ -45,7 +45,7 @@ func Lose(f, was, now *wire.Folder, own bool) (lost bool) {
 	for id := range ids {
 		for _, what := range marks {
 			to := level(now, id, what)
-			if !gains(to, level(was, id, what)) {
+			if !falls(level(was, id, what), to) {
 				continue
 			}
 			if set(f, id, what, Least(to, level(f, id, what))); own {
@@ -60,7 +60,7 @@ func Lose(f, was, now *wire.Folder, own bool) (lost bool) {
 		}
 		for _, m := range modelsIn(id, was, now, f) {
 			to := Level(now, id, m)
-			if !gains(to, Level(was, id, m)) || !gains(to, Level(f, id, m)) {
+			if !falls(Level(was, id, m), to) || !falls(Level(f, id, m), to) {
 				continue
 			}
 			if _, in := f.Who[id]; !in { // without a rule for the account none for a model counts

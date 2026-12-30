@@ -92,7 +92,8 @@ type Row struct {
 	Covers []string `json:"covers,omitempty"`
 
 	// What the row says, in words for a person. Only where What and To do not say it: whether a
-	// session can begin, and what it has of a repository.
+	// session can begin, what it has of a repository, and what a person allowed since a move that
+	// is put back. Of that Was can be what it was before the move; see withSince.
 	Text string `json:"text,omitempty"`
 }
 
@@ -328,6 +329,9 @@ func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting,
 
 // gains reports whether a level is more than another one.
 func gains(was, now string) bool { return Least(was, now) != now }
+
+// falls reports whether a level is less than another one. What is not a level counts as no.
+func falls(was, now string) bool { return Least(was, now) != Least(was, was) }
 
 // comes is an account that comes later. It is in the lists that a differ looks at, to know
 // what it would get.
