@@ -288,6 +288,18 @@ const choicesBelow = async (page, must, shot, where) => {
   await line.getByText('You said: Blue').waitFor();
   must(await line.count() === 1 && !await line.getByRole('button').count(), 'and its line stays, also when the page loads again');
 };
+// withStrip has the switch WAITS on while f runs: what #211 changes on the page is off until its task 5. This page
+// gets its own copy with that line changed. The policy of the server names each script by its hash, so that one goes along.
+const withStrip = async (page, must, f) => {
+  const root = url => url.pathname === '/', hash = text => require('crypto').createHash('sha256').update(text).digest('base64'), off = 'const WAITS = false;';
+  await page.route(root, async r => {
+    const got = await r.fetch(), html = await got.text(), script = [...html.matchAll(/<script>([^]*?)<\/script>/g)].map(m => m[1]).find(x => x.includes(off)) || '', on = script.replace(off, () => 'const WAITS = true;');
+    await r.fulfill({status: got.status(), contentType: 'text/html; charset=utf-8', headers: {'Cache-Control': 'no-store', 'Content-Security-Policy': got.headers()['content-security-policy'].replace(hash(script), () => hash(on))}, body: html.replace(script, () => on)});
+  });
+  const loads = async () => { await page.reload(); await page.waitForFunction(() => online && ses?.synced); return page.evaluate(() => WAITS) };
+  must(await loads(), 'the check turns the strip on for its own page'); await f();
+  await page.unroute(root); must(!await loads(), 'and without that it is off');
+};
 // withoutLine sends messages while the answer gets lost, without a connection, and with a page that loads again
 // in between. The server gets each once and in order, and the page shows each once.
 const withoutLine = async (page, must, shot, errors) => {
@@ -425,7 +437,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   await shot(p, 'too-long');
   await p.getByRole('textbox', {name: 'Message'}).fill('');
   must(await p.locator('.fits').isHidden(), 'and says nothing when it fits');
-  await withoutLine(p, must, shot, errors);
+  await withStrip(p, must, async () => { await choose(p, 'Local', 'own-model'); await withoutLine(p, must, shot, errors) });
   await require('./files.js')(p, must, shot);
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});

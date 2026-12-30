@@ -10,6 +10,8 @@ const {chromium} = require('playwright');
 const fs = require('fs'), path = require('path');
 const out = process.env.LOOK || path.join(__dirname, '..', 'look'), only = process.argv[2] || '';
 const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+// What #211 changes on the page is off until its task 5. A state with strip: true has it on, in its own page only.
+const OFF = 'const WAITS = false;', withStrip = () => { if (page.split(OFF).length !== 2) throw new Error('the page has no switch WAITS that is off'); return page.replace(OFF, 'const WAITS = true;') };
 
 // ---- Made-up data ----
 const NOW = Date.UTC(2026, 0, 14, 12), MIN = 6e4, clone = structuredClone;
@@ -993,7 +995,7 @@ const sixth = d => { crew('s1', 's2', 's3', 's4', 's5', 's6')(d); d.state.sessio
 // ---- Messages that wait ----
 // unreadBy is a session at work with messages that it did not read yet. Each is [words, more about how it waits, more about the message].
 const SAT = 'Picking up on Saturday goes until 2 pm only.', PHONE = 'Put the phone number of the shop at the bottom.';
-const unreadBy = (list, more, on = 's3', before = busy) => ({at: 's/' + on, both: true, talk: [...before, ...list.map(([text, , about], i) => ['user', {id: 'w' + (i + 1), text, by: 'phone', account: 'a1', model: 'm1', effort: 'high', ...about}])], data: d => {
+const unreadBy = (list, more, on = 's3', before = busy) => ({at: 's/' + on, both: true, strip: true, talk: [...before, ...list.map(([text, , about], i) => ['user', {id: 'w' + (i + 1), text, by: 'phone', account: 'a1', model: 'm1', effort: 'high', ...about}])], data: d => {
   const s = d.state.sessions.find(s => s.id === on) || crew('s1', 's2')(d) || d.state.sessions.find(s => s.id === on); Object.assign(s, {prs: [], state: 'running', now: doing(6, 'Bash', 'npm test -- --run order-button', 40), unread: list.map(([, how], i) => ({id: 'w' + (i + 1), seq: before.length + i + 1, back: true, now: true, ...how}))}); more?.(d);
 }});
 const strip = p => p.locator('.wm');
@@ -1014,6 +1016,8 @@ const inLog = async (p, text, times, after) => {
   await calm(p); const all = await p.locator('#log > .u').evaluateAll((l, text) => l.filter(e => e.checkVisibility() && e.textContent.includes(text)).map(e => { let x = e.previousElementSibling; while (x && !x.checkVisibility()) x = x.previousElementSibling; return x?.textContent || '' }), text);
   if (all.length !== times || after && !all[0].includes(after)) throw new Error(`“${text}” shows ${all.length} times in the conversation, after “${all[0]}”`);
 };
+// asBefore looks for anything of the strip, on the page and in what the device keeps.
+const asBefore = async (p, planted) => { const is = await p.evaluate(() => [document.querySelectorAll('.wm, .tell').length, ...Object.keys(localStorage).filter(k => /^(joins|out\/|change\/)/.test(k))]); if (is[0] || is.length > 1 && !planted) throw new Error('something of the strip is there: ' + is) };
 const offLine = p => p.evaluate(() => { setOnline(false); window.sendsNow = 'lost' }), typed = async (p, text) => { await p.getByLabel('Message', {exact: true}).fill(text); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
 const mayPut = {name: 'cake.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')};
 const wholeOn = async (p, ...what) => { for (const [name, e] of what) { const r = await e.evaluate(e => { const r = e.getBoundingClientRect(), x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return [r.top, r.bottom, r.left, r.right, e.contains(x), innerHeight, innerWidth] }); if (r[0] < 0 || r[1] > r[5] || r[2] < 0 || r[3] > r[6] || !r[4]) throw new Error(`${name} is not wholly on the screen: ${r}`) } };
@@ -2550,7 +2554,7 @@ const states = {
     // One that waits for a turn of its own stands where that begins, also after loading again.
     await waitsNext(p, {}, ['result', {id: 'b6', ok: true}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}]); await strip(p).waitFor({state: 'hidden'}); await inLog(p, PHONE, 1, 'Done in 9s'); await inLog(p, SAT, 1, '2 steps');
   }},
-  'waiting-read-loaded': {at: 's/s3', page: 5, talk: [...talk, ['user', {id: 'w1', text: SAT}], ['user', {id: 'w2', text: PHONE}], ...tool('b1', 'Read', 'a.md', true), ...tool('b2', 'Read', 'b.md', true), ['read', {id: 'w1'}], ['text', {text: 'I will say so on the page.'}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}], ['done', {ms: 3000}]], data: d => { d.state.sessions[2].state = 'idle' }, act: async p => {
+  'waiting-read-loaded': {strip: true, at: 's/s3', page: 5, talk: [...talk, ['user', {id: 'w1', text: SAT}], ['user', {id: 'w2', text: PHONE}], ...tool('b1', 'Read', 'a.md', true), ...tool('b2', 'Read', 'b.md', true), ['read', {id: 'w1'}], ['text', {text: 'I will say so on the page.'}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}], ['done', {ms: 3000}]], data: d => { d.state.sessions[2].state = 'idle' }, act: async p => {
     await p.locator('#log > .u', {hasText: SAT}).waitFor(); await inLog(p, SAT, 1, '2 steps'); await inLog(p, PHONE, 1, 'Done in 9s'); if (await strip(p).isVisible()) throw new Error('it still waits');
   }},
   // The words of one that waits can be further back than the steps that came in.
@@ -2614,7 +2618,7 @@ const states = {
     await opensReply(p, 'Write a file hello.txt'); await calm(p); if (await strip(p).locator('.wl').isVisible() !== (on === 'window') || !await strip(p).getByRole('button', {name: 'Send now'}).isVisible()) throw new Error('the strip does not give way to the reply'); if (on === 'phone' && await strip(p).locator('.t').getAttribute('aria-expanded') !== 'false') throw new Error('it says that it is open');
   }},
   // The words under a reply go along with what is known of the thread, and never say that it still has to be read when it was.
-  'waiting-told': {at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}, unread: [{id: 'v1', seq: 12, back: true, now: true}]}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => {
+  'waiting-told': {strip: true, at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}, unread: [{id: 'v1', seq: 12, back: true, now: true}]}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => {
     const line = p.locator('#log > .told .was'); await line.getByText('It reads this when its step is done.').waitFor(); await p.evaluate(() => on.session({...rowOf('s3'), unread: undefined})); await line.getByText('It reads this').waitFor({state: 'detached'}); await line.getByText('Is it done?').waitFor();
     await p.evaluate(() => on.session({...rowOf('s3'), unread: [{id: 'v1', seq: 12, why: 'older'}]})); await line.getByText('It reads this when its turn ends.').waitFor();
   }},
@@ -2624,9 +2628,40 @@ const states = {
     if (await strip(p).locator('.wl').isVisible() || !await strip(p).getByText('Send now withdraws that question').isVisible()) throw new Error('it is not one line with what Send now does'); await strip(p).locator('.t').click(); await strip(p).locator('.wl').waitFor(); await wholeOn(p, ...all); await strip(p).locator('.t').click(); await calm(p);
   }},
   'waiting-low-open': {...unreadBy([[SAT], [PHONE]]), on: 'phone', width: 390, height: 400, act: async p => { await strip(p).locator('.t').click(); await strip(p).locator('.wl').waitFor(); await wholeOn(p, ['the message', p.getByLabel('Message', {exact: true})], ['Send', p.getByRole('button', {name: 'Send', exact: true})], ['Send now', p.getByRole('button', {name: 'Send now'})]) }},
+  'waiting-unsure': {strip: true, at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await strip(p).waitFor(); await inBox(p, ''); await stripIs(p, 'Not sent yet | The server gives no answer. It is only known to be on this device. Workmate goes on trying, and it goes only once.', 'Is it done?') }},
+  'waiting-reply-lost': {strip: true, at: 's/s2', act: async p => {
+    // The message arrives, but the answer to it does not: it goes again by itself, and is the same one.
+    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
+    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
+    await send(); await strip(p).waitFor({state: 'hidden'}); for (let i = 0; i < 2; i++) await send();
+    const ids = await p.evaluate(() => window.ids);
+    if (ids.length !== 4 || ids[0] !== ids[1] || new Set(ids).size !== 3 || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    // One that is in the conversation after all leaves the field, and its name is not used again.
+    await p.getByLabel('Message', {exact: true}).fill('go on');
+    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
+  }},
+  // With the switch off all is as before: a message stands in the conversation at once, whatever the row says of it.
+  'waiting-off': {...unreadBy([[SAT]]), strip: false, act: async p => {
+    await inLog(p, SAT, 1, 'npm test'); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.wrote); await calm(p); await inBox(p, '');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w2', seq: 26, back: true, now: true}]}, ['user', {id: 'w2', text: PHONE, by: 'phone'}], ['text', {text: 'I will say so on the page.'}], ['read', {id: 'w1'}], ['back', {id: 'w2', ok: true, by: 'phone'}]);
+    await inLog(p, SAT, 1, 'npm test'); await inLog(p, PHONE, 1, SAT); await asBefore(p);
+  }},
+  'waiting-off-told': {at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}, unread: [{id: 'v1', seq: 12, back: true, now: true}]}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => {
+    const line = p.locator('#log > .told .was'); await line.getByText('It reads this when its turn ends.').waitFor(); await p.evaluate(() => on.session({...rowOf('s3'), unread: undefined})); await calm(p); await line.getByText('It reads this when its turn ends.').waitFor(); await asBefore(p);
+  }},
+  // Without a connection it stays in the box, and goes only when somebody sends it once more. Nothing that is stored or in the address turns the rest on.
+  'waiting-off-no-line': {...unreadBy([[SAT]]), strip: false, act: async p => {
+    const kept = {joins: {c1: true}, 'out/s3': [{id: 'planted123', body: {text: 'planted'}, at: NOW, tried: 0, files: []}], 'change/s3': {w1: {text: 'planted'}}, WAITS: true, waits: true};
+    await p.evaluate(kept => { for (const k in kept) keep(k, kept[k]) }, kept); await p.goto('http://workmate.example/?WAITS=true&waits=1#s/s3'); await inLog(p, SAT, 1);
+    await offLine(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, PHONE); await inLog(p, PHONE, 0);
+    await p.evaluate(() => { window.sendsNow = ''; setOnline(true) }); await p.waitForTimeout(1300); await wroteTo(p, 's3 | itself | ' + PHONE); await inBox(p, PHONE);
+    await press('Send')(p); await p.waitForFunction(() => wrote.length === 2); await calm(p); await inBox(p, ''); if (await p.evaluate(() => wrote[0].id !== wrote[1].id)) throw new Error('it is another message');
+    const now = await p.evaluate(l => Object.fromEntries(l.map(k => [k, load(k)])), Object.keys(kept)); if (JSON.stringify(now) !== JSON.stringify(kept)) throw new Error('the page did something with ' + JSON.stringify(now)); await asBefore(p, true);
+  }},
   // What is typed and does not get there says the same kind of words, and stays in the box.
   'unsent-refused': {at: 's/s3', both: true, act: async p => { await listens(p, 'this computer is not reachable'); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await inBox(p, 'Is it done?') }},
-  'unsent-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await strip(p).waitFor(); await inBox(p, ''); await stripIs(p, 'Not sent yet | The server gives no answer. It is only known to be on this device. Workmate goes on trying, and it goes only once.', 'Is it done?') }},
+  'unsent-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, 'Is it done?') }},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   // Older steps come in while a question is open. The ends of their turns close
@@ -2722,12 +2757,12 @@ const states = {
   'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
   'session-reply-lost': {at: 's/s2', act: async p => {
-    // The message arrives, but the answer to it does not: it goes again by itself, and is the same one.
+    // The message arrives, but the answer to it does not: sent again it is the same one.
     await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
     const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
-    await send(); await strip(p).waitFor({state: 'hidden'}); for (let i = 0; i < 2; i++) await send();
+    for (let i = 0; i < 3; i++) await send();
     const ids = await p.evaluate(() => window.ids);
-    if (ids.length !== 4 || ids[0] !== ids[1] || new Set(ids).size !== 3 || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
     // One that is in the conversation after all leaves the field, and its name is not used again.
     await p.getByLabel('Message', {exact: true}).fill('go on');
     const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
@@ -5977,7 +6012,7 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       d.split = s.past?.length || 0; d.page = s.page;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
       await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
+      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: (s.strip ? withStrip() : page).replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
       await p.addInitScript(stand, d);
       await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
       await p.goto('http://workmate.example/#' + (s.at || ''));
