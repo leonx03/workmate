@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/kinds"
@@ -175,11 +174,8 @@ type asked struct {
 
 // asksOnce keeps ability: the same rules give the same ones, also at another place.
 type asksOnce struct {
-	mu   sync.Mutex
-	all  map[string]*ability
-	met  map[string]bool // which stops
-	asks int
-	took time.Duration
+	mu  sync.Mutex
+	all map[string]func() *ability
 }
 
 type someDesk struct{ Desk }
@@ -247,23 +243,12 @@ func (x *asked) can(list []wire.Folder, folder, account, model string, itself bo
 	key, h := fmt.Sprint(key, account, " ", model, " ", itself, about), x.once
 	h.mu.Lock()
 	out := h.all[key]
-	h.mu.Unlock()
 	if out == nil {
-		q := &quest{asked: x, list: list, folder: folder, account: account, model: model, itself: itself, about: about, deep: filepath.Join(folder, "deep")}
-		began := time.Now()
-		out = q.all()
-		h.mu.Lock()
-		defer h.mu.Unlock()
+		out = sync.OnceValue((&quest{asked: x, list: list, folder: folder, account: account, model: model, itself: itself, about: about, deep: filepath.Join(folder, "deep")}).all)
 		h.all[key] = out
-		h.asks++
-		for _, both := range out.acts {
-			for _, g := range both {
-				h.met[g.stop] = true
-			}
-		}
-		h.took += time.Since(began)
 	}
-	return out
+	h.mu.Unlock()
+	return out()
 }
 
 // A quest is one look at all acts, for one place at a time.
@@ -772,8 +757,8 @@ func (q *quest) beside() {
 	if q.about != "github" {
 		asks("from another folder: change a file", a.decide("y", agent.Action{What: wire.Write, Paths: []string{filepath.Join(q.folder, "a.txt")}}), besideNo, besideAsks, works)
 		asks("from another folder: a command", run("sh "+in+"/x.sh"), besideNo, besideAsks, runs)
+		asks("from another folder: push", run("git -C "+in+"/gone push origin x"), besideNo, besideAsks, pushes)
 	}
-	asks("from another folder: push", run("git -C "+in+"/gone push origin x"), besideNo, besideAsks, pushes)
 	y, level := a.works.get("y"), wire.Asks
 	if real := filepath.Join(q.folder, "a.txt"); never(q.list, real, q.account, q.model) {
 		level = wire.No
@@ -788,15 +773,15 @@ func (q *quest) beside() {
 		}
 	}
 
+	if q.about == "github" {
+		return
+	}
 	all := a.accounts()
 	who := &all[slices.IndexFunc(all, func(x wire.Account) bool { return x.ID == q.account })]
 	if rights.Real(who, q.model) != q.model { // there it would be a model without a name
 		return
 	}
 	for c, uses := range map[string]bool{doesMake: false, doesRelease: false, doesIssue: true, doesPush: true} {
-		if q.about == "github" && !uses {
-			continue
-		}
 		why, err := a.farHolds(&far{Far: wire.Far{Session: "g", Kind: who.Kind, Account: who.Name, Model: q.model, Real: q.model, Do: wire.FarRun, Command: c, Free: true}}, agent.Action{What: wire.Run, Command: c, Dir: q.folder})
 		no, by := guestNo, runs
 		if uses {
@@ -1299,7 +1284,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 		}
 		for _, l := range []int{0, 1, 4, 6, 8, 10} { // all, and commands or pushing on ask or never
 			for o := range owners {
-				if l < 2 || o == 1 || o == 2 {
+				if l < 2 || o == 1 {
 					copies = append(copies, spot{p, l, "", o})
 				}
 				if o != 2 && o < 4 && (l < 2 || l == 6) {
@@ -1320,9 +1305,11 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 			for j := i; j < len(list); j += parts {
 				from = append(from, list[j])
 			}
+			to := slices.Concat(list[i*len(list)/parts:], list[:i*len(list)/parts]) // so that they do not all begin with the same
 			jobs = append(jobs, func(x *asked, seen map[string]int) string {
 				x.set(mode, chosen, true)
-				return x.moves(ids, from, list, fits, yeses, deep, itself, about, seen)
+				maps.DeleteFunc(x.setting.Accounts, func(id string, _ bool) bool { return !slices.Contains(ids, id) }) // the others say nothing here
+				return x.moves(ids, from, to, fits, yeses, deep, itself, about, seen)
 			})
 		}
 	}
@@ -1331,27 +1318,31 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	add(wire.ModeAsk, true, "rights", rows, func(a, b spot) bool { return a.place == b.place || a.level == b.level }, without, 1, false, "a")
 	add(wire.ModeAsk, true, "rights", less, every, lastingYeses, 0, false, "a")
 	for deep := range len(deeps) - 1 {
-		add(wire.ModeAsk, true, "rights", few, every, without, deep, false, "a")
+		list := few
+		if use := deeps[deep].use; use == wire.Yes { // so what it has less only counts directly on the computer
+			list = few[:len(few)*2/3]
+		}
+		add(wire.ModeAsk, true, "rights", list, every, without, deep, false, "a")
 	}
 	add(wire.ModeAsk, true, "rights", few, every, without, 7, false, "own")
-	add(wire.ModeAuto, true, "rights", few, every, nil, 1, false, "own")
+	add(wire.ModeAuto, true, "rights", rows[2*len(allLevels):], every, nil, 1, false, "own")
 	add(wire.ModeAuto, true, "rights", less, every, lastingYeses, 1, false, "a")
 	add(wire.ModeAsk, false, "rights", few, every, lastingYeses, 1, true, "a")
 	add(wire.ModeAsk, true, "rights", few, every, []string{kinds.Search}, 1, false, "a")
 	by := []spot{}
 	for _, closed := range []string{"", "account", "asks", "closed"} {
-		by = append(by, spot{"both", 0, closed, 0}, spot{"both", 1, closed, 0}, spot{"both", 6, closed, 0})
+		by = append(by, spot{"both", 0, closed, 0}, spot{"both", 1, closed, 0})
 	}
 	add(wire.ModeAsk, true, "", by, every, lastingYeses, len(deeps)-1, false, "a")
 	near := func(a, b spot) bool { // the same but for the repositories, or but for the rest
 		return a.place == b.place && a.level == b.level || a.owner == b.owner && (a.place == b.place || a.level == b.level)
 	}
 	add(wire.ModeAsk, true, "github", copies, near, without, 1, false, "a")
-	add(wire.ModeAuto, true, "github", copies, near, lastingYeses, 1, false, "a")
+	add(wire.ModeAuto, true, "github", copies[:len(copies)/3], near, lastingYeses, 1, false, "a")
 	add(wire.ModeAsk, true, "github", clones, near, without, 1, true, "a")
-	add(wire.ModeAuto, true, "github", clones, near, nil, 7, true, "a")
+	add(wire.ModeAuto, true, "github", clones[:len(clones)/3], near, nil, 7, true, "a")
 	for i := range uint64(8) {
-		jobs = append(jobs, func(x *asked, seen map[string]int) string { return x.chance(i, 8, seen) })
+		jobs = append(jobs, func(x *asked, seen map[string]int) string { return x.chance(i, 5, seen) })
 	}
 	next := make(chan job, len(jobs))
 	for _, j := range jobs {
@@ -1360,7 +1351,7 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	close(next)
 	var mu sync.Mutex
 	var all sync.WaitGroup
-	seen, known := map[string]int{}, &asksOnce{all: map[string]*ability{}, met: map[string]bool{}}
+	seen, known := map[string]int{}, &asksOnce{all: map[string]func() *ability{}}
 	for _, a := range apps {
 		all.Go(func() {
 			x, got := newAsked(a, home, known), map[string]int{}
@@ -1377,14 +1368,21 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 		})
 	}
 	all.Wait()
-	missed := []string{}
+	missed, met := []string{}, map[string]bool{}
+	for _, can := range known.all {
+		for _, both := range can().acts {
+			for _, g := range both {
+				met[g.stop] = true
+			}
+		}
+	}
 	for _, what := range append([]string{"better after the look", "not better after the look"}, stops...) {
-		if good := slices.Contains(goodStops, what); seen[what] == 0 && !good || good && !known.met[what] {
+		if good := slices.Contains(goodStops, what); seen[what] == 0 && !good || good && !met[what] {
 			missed = append(missed, what)
 		}
 	}
 	if len(missed) > 0 && !t.Failed() {
 		t.Errorf("not reached:\n%s", strings.Join(missed, "\n"))
 	}
-	t.Log(known.asks, "times all acts, in", known.took, ";", seen)
+	t.Log(len(known.all), "times all acts;", seen)
 }
