@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -36,6 +37,9 @@ type moves struct {
 	all  []move          // the oldest first
 	asks *move           // a hold that is still looked at; it holds already
 	over map[string]bool // let go since this start, so that a hold that comes late holds nothing
+
+	wishes []wire.Wish          // what a person asked on a phone, the oldest first; in a file of their own
+	until  map[string]time.Time // when one of those is taken back, as long as the app did not begin
 }
 
 type move struct {
@@ -84,15 +88,27 @@ var (
 // askTime is how long the other computers may take to look whether they have a folder.
 var askTime = 8 * time.Second
 
+// wishTime is how long an app may be silent about what a phone asked, before it holds the folder.
+var wishTime = 30 * time.Second
+
+const mostWishes = 20 // of those that ended
+
 func openMoves(path string) (*moves, error) {
-	m := &moves{path: path, over: map[string]bool{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return m, nil
-	} else if err != nil {
-		return nil, err
+	m := &moves{path: path, over: map[string]bool{}, until: map[string]time.Time{}}
+	read := func(path string, v any) error {
+		b, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, v)
 	}
-	return m, json.Unmarshal(b, &m.all)
+	if err := read(m.wishesFile(), &m.wishes); err != nil {
+		log.Printf("what a phone asked about a folder cannot be read, and is forgotten: %v", err) // nothing waits for it
+		m.wishes = nil
+	}
+	return m, read(path, &m.all)
 }
 
 // change stores another list. Of what happened it keeps the last ones.
@@ -335,7 +351,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request, c caller) {
 			refuse(w, err)
 			return
 		}
-		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x)}
+		out := wire.Moving{Move: x.Move, InWay: s.inWay(x), Stays: s.stays(x), Before: s.before(x)}
 		out.Joins, out.JoinedBy = s.joins(x)
 		all := append(slices.Clone(x.Others), out.JoinedBy...)
 		s.askOthers(r.Context(), all)
@@ -389,6 +405,13 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 	if known && x.Computer != c.id {
 		return none, refusal{http.StatusForbidden, "this folder is of another computer"}
 	}
+	if known && !x.Held && q.Do == wire.MoveLeft {
+		x.Over = true
+		if err := s.moves.put(x); err != nil {
+			return none, err
+		}
+		s.pushState()
+	}
 	if known && !x.Held { // the reply got lost
 		return wire.Moving{Move: x.Move, Done: true}, nil
 	}
@@ -397,6 +420,11 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 		if known && (x.From != q.From || x.To != q.To) {
 			return none, refusal{http.StatusConflict, "this ID is of another move"}
 		} else if !known {
+			if q.Wish {
+				if err := s.moves.takes(c.id, q); err != nil {
+					return none, err
+				}
+			}
 			var err error
 			if x, err = s.about(c, q); err != nil {
 				return none, err
@@ -414,9 +442,10 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 			if err := s.moves.put(x); err != nil {
 				return none, err
 			}
+			s.moves.endWish(x.ID, wire.WishHeld, nil)
 			s.pushState()
 		}
-		out := wire.Moving{Move: x.Move, Cut: x.Cut, Stays: s.stays(x)}
+		out := wire.Moving{Move: x.Move, Cut: x.Cut, Stays: s.stays(x), Before: s.before(x)}
 		out.Joins, out.JoinedBy = s.joins(x)
 		return out, nil
 	case wire.MoveLetGo:
@@ -426,8 +455,16 @@ func (s *Server) moveWord(c caller, q wire.MoveAsk) (wire.Moving, error) {
 		if err := s.moves.letGo(c.id, q.ID); err != nil {
 			return none, err
 		}
+		s.wishesLetGo(c, q)
 		s.pushState()
 		return none, nil
+	case wire.MoveBusy:
+		if !s.moves.stillAsked(c.id, q.ID) {
+			return none, errTookBack
+		}
+		return none, nil
+	case wire.MoveLeft:
+		return none, refusal{http.StatusConflict, "this folder is not held"}
 	case wire.MoveDone:
 		if !known {
 			return none, refusal{http.StatusConflict, "this folder is not held"}
@@ -623,7 +660,16 @@ func (s *Server) others(x move) (out []wire.HasToo) {
 // joins is the other way round: what is under the new name already, and who has that name.
 func (s *Server) joins(x move) (wire.Along, []wire.HasToo) {
 	x.From, x.Name, x.As = x.To, x.As, x.Name
+	x.Stay = nil // that is about what is under the present name
 	return s.along(x), s.others(x)
+}
+
+// before lists who had the old name when a folder lost it, for one that puts that back.
+func (s *Server) before(x move) []wire.HasToo {
+	if y, known := s.moves.get(x.Back); known && y.Computer == x.Computer {
+		return y.Others
+	}
+	return nil
 }
 
 // askOthers asks the computers that are on whether such a folder is really there. Only a
@@ -716,7 +762,11 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 		{"sessions", func() error { return s.moveSessions(x) }},
 		{"end", func() error {
 			x.Held, x.Going, x.Linked, x.Missing, x.Left, x.Stay = false, false, nil, nil, nil, nil
-			return s.moves.put(x)
+			err := s.moves.put(x)
+			if err == nil {
+				s.moves.endWish(x.ID, wire.WishDone, nil)
+			}
+			return err
 		}},
 	}
 	for i, step := range steps {
@@ -731,7 +781,7 @@ func (s *Server) carry(x move, folders []wire.Folder) (move, error) {
 			return x, err
 		}
 	}
-	s.push(sse("state", s.state()))
+	s.pushStateLocked()
 	return x, nil
 }
 
@@ -779,6 +829,9 @@ func (s *Server) endMoves(computer string) {
 		log.Printf("storage: %v", err)
 	}
 	s.finishMoves(computer)
+	s.moves.changeWishes(func(all []wire.Wish) []wire.Wish {
+		return slices.DeleteFunc(all, func(w wire.Wish) bool { return w.Computer == computer })
+	})
 }
 
 // freeMoves is endMoves at the start, for what is only held by a computer that is not linked any
@@ -805,6 +858,305 @@ func (s *Server) finishMoves(computer string) {
 			if _, err := s.carry(x, nil); err != nil {
 				log.Printf("a folder that got another place waits: %v", err)
 			}
+		}
+	}
+}
+
+// ---- What a person asks on a phone ----
+
+// A phone has no way to the disk of a computer. It asks the server for another name of a folder,
+// and the server writes that down as a wish and passes it on. The app on that computer looks, decides
+// and does it, as for its own window. A wish never waits for a computer that is away: when that
+// comes back, the folder can be another one than the person saw.
+
+var errTookBack = refusal{http.StatusConflict, "this took too long, so it was taken back"}
+
+func (m *moves) wishesFile() string { return filepath.Join(filepath.Dir(m.path), "wishes.json") }
+
+// wishFor is what a device reads of a wish. Why a folder kept its name can name other folders. So
+// only a device that may approve reads that, and the computer itself, whose app said it. Any other
+// one hears that the folder was not renamed, and where the reason is. The name that was asked can
+// be in the reason, so that one gets it once the folder has it.
+//
+// This is the only place that decides it, and each way out of the server goes through it. It is
+// provisional: to let every linked device read the reason, return x here.
+func (s *Server) wishFor(c caller, x wire.Wish) wire.Wish {
+	if s.mayApproveNow(c) || c.isComputer && c.id == x.Computer {
+		return x
+	}
+	if x.Phase != wire.WishDone {
+		x.Name = ""
+	}
+	if x.Phase == wire.WishNot {
+		x.Why, x.More = "You can read why in the Workmate window on "+s.nameOf(x.Computer)+".", false
+	}
+	return x
+}
+
+func (s *Server) wishesFor(c caller, all []wire.Wish) []wire.Wish {
+	out := make([]wire.Wish, 0, len(all))
+	for _, x := range all {
+		out = append(out, s.wishFor(c, x))
+	}
+	return out
+}
+
+// changeWishes keeps another list. If the disk does not take it that is no harm: a server that
+// starts takes back what did not begin, and knows from the moves what became of the rest.
+func (m *moves) changeWishes(f func([]wire.Wish) []wire.Wish) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.changeWishesLocked(f)
+}
+
+func (m *moves) changeWishesLocked(f func([]wire.Wish) []wire.Wish) {
+	was := len(m.wishes)
+	all, ended := f(slices.Clone(m.wishes)), 0
+	if was == 0 && len(all) == 0 {
+		return
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if wishOver(all[i]) {
+			if ended++; ended > mostWishes {
+				all = slices.Delete(all, i, i+1)
+			}
+		}
+	}
+	m.wishes = all
+	for id := range m.until {
+		if !slices.ContainsFunc(all, func(w wire.Wish) bool { return w.ID == id && w.Phase == wire.WishAsked }) {
+			delete(m.until, id)
+		}
+	}
+	b, err := json.Marshal(all)
+	if err == nil {
+		err = store.WriteFile(m.wishesFile(), b)
+	}
+	if err != nil {
+		log.Printf("storage: %v", err)
+	}
+}
+
+func wishOver(w wire.Wish) bool { return w.Phase == wire.WishDone || w.Phase == wire.WishNot }
+
+func (m *moves) wished() []wire.Wish {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.wishes)
+}
+
+// endWish brings one further. What ended stays as it ended.
+func (m *moves) endWish(id, phase string, not *wire.NotRenamed) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.endWishLocked(id, phase, not)
+}
+
+func (m *moves) endWishLocked(id, phase string, not *wire.NotRenamed) {
+	i := slices.IndexFunc(m.wishes, func(w wire.Wish) bool { return w.ID == id })
+	if i < 0 || wishOver(m.wishes[i]) || m.wishes[i].Phase == phase {
+		return
+	}
+	m.changeWishesLocked(func(all []wire.Wish) []wire.Wish {
+		if all[i].Phase = phase; not != nil {
+			all[i].Why, all[i].More = clip(not.Why, 1000), not.More
+		}
+		return all
+	})
+}
+
+// takes lets an app begin with a wish: only with one that is still there, and only with what was
+// asked. From then on it is not taken back while the server looks what is in the way.
+func (m *moves) takes(computer string, q wire.MoveAsk) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := slices.IndexFunc(m.wishes, func(w wire.Wish) bool {
+		return w.ID == q.ID && w.Computer == computer && w.Phase == wire.WishAsked
+	})
+	if i < 0 {
+		return errTookBack
+	} else if w := m.wishes[i]; w.Folder != q.From || w.Back != q.Back || w.Name != lastPart(q.To) || aroundOf(q.From) != aroundOf(q.To) {
+		return refusal{http.StatusBadRequest, "nobody asked for this name"}
+	}
+	m.until[q.ID] = time.Now().Add(wishTime)
+	return nil
+}
+
+// stillAsked gives an app that is at work on a wish more time.
+func (m *moves) stillAsked(computer, id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	is := slices.ContainsFunc(m.wishes, func(w wire.Wish) bool { return w.ID == id && w.Computer == computer && w.Phase == wire.WishAsked })
+	if is {
+		m.until[id] = time.Now().Add(wishTime)
+	}
+	return is
+}
+
+// lastPart and aroundOf take a path of any system apart.
+func lastPart(path string) string { return path[strings.LastIndexAny(path, slashOf(path))+1:] }
+
+func aroundOf(path string) string { return path[:strings.LastIndexAny(path, slashOf(path))+1] }
+
+func slashOf(path string) string {
+	if strings.HasPrefix(path, "/") { // there the other one can be in a name
+		return "/"
+	}
+	return `/\`
+}
+
+// plainName reports whether something is a name and no way to another place. The app looks at
+// more than that, because it knows its system.
+func plainName(name string) bool {
+	return name != "" && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
+}
+
+// rename takes the wish of a person on a phone for another name of a folder, or for its old one. The
+// window of a computer has a way of its own to its own folders, and none to those of another one.
+func (s *Server) rename(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove || c.isComputer {
+		http.Error(w, notRenamedHere, http.StatusForbidden)
+		return
+	}
+	var q struct {
+		ID, Computer, Folder string
+		wire.Renaming
+	}
+	if !read(w, r, 16<<10, &q) {
+		return
+	}
+	x, err := s.wish(c, wire.Wish{ID: q.ID, Computer: q.Computer, Folder: q.Folder, Name: q.Name, Back: q.Back}, q.Saw)
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	reply(w, s.wishFor(c, x))
+}
+
+const notRenamedHere = "you rename a folder on a linked phone, or in the Workmate window on its computer"
+
+// wish writes one down and sends it to the app.
+func (s *Server) wish(c caller, x wire.Wish, saw string) (wire.Wish, error) {
+	no := func(why string) (wire.Wish, error) { return x, refusal{http.StatusConflict, why} }
+	if x.ID == "" || store.Named(x.ID) != x.ID || (x.Name == "") == (x.Back == "") || x.Name != "" && !plainName(x.Name) || len(x.Folder) > 4000 || len(x.Back) > 100 || len(saw) > 100 {
+		return x, refusal{http.StatusBadRequest, "unreadable request"}
+	}
+	ask := wire.Renaming{Name: x.Name, Back: x.Back, Saw: saw}
+	s.moves.turn.Lock() // so that no hold comes in between
+	defer s.moves.turn.Unlock()
+	name := s.nameOf(x.Computer)
+	if x.Back != "" {
+		y, known := s.moves.get(x.Back)
+		if !known || y.Held || y.Computer != x.Computer || y.Over {
+			return no("this name cannot be put back any more")
+		} else if aroundOf(y.From) != aroundOf(y.To) {
+			return no("You move a folder in the Workmate window on " + name)
+		}
+		x.Name = lastPart(y.From)
+	}
+	for _, y := range s.moves.wished() { // the answer got lost
+		if y.ID == x.ID && y.Computer == x.Computer && y.Folder == x.Folder && y.Name == x.Name && y.Back == x.Back {
+			return y, nil
+		} else if y.ID == x.ID {
+			return no("this ID is of something else")
+		}
+	}
+	if _, known := s.moves.get(x.ID); known {
+		return no("this ID is of something else")
+	}
+	l := s.linkOf(x.Computer)
+	if l == nil {
+		return no("this computer is not reachable")
+	}
+	s.mu.Lock()
+	renames, in := l.hello.Renames, rights.Around(l.hello.Rights, x.Folder) != nil
+	s.mu.Unlock()
+	if !renames {
+		return no("Update Workmate on " + name + " first.")
+	} else if !in || s.ofApart(l, x.Folder) {
+		return x, refusal{http.StatusBadRequest, "this folder is not in one that Workmate may work in"}
+	}
+	if err := s.moves.at(x.Computer, x.Folder); err != nil {
+		return x, err
+	}
+	x.By, x.At, x.Phase = c.name, time.Now().UnixMilli(), wire.WishAsked
+	s.moves.mu.Lock()
+	for _, y := range s.moves.wishes {
+		if y.Computer == x.Computer && !wishOver(y) { // the app does one at a time
+			s.moves.mu.Unlock()
+			return no("another folder gets another name on " + name + " now, because somebody asked that on " + y.By + ". Try it again after that")
+		}
+	}
+	s.moves.until[x.ID] = time.Now().Add(wishTime)
+	s.moves.changeWishesLocked(func(all []wire.Wish) []wire.Wish { return append(all, x) })
+	s.moves.mu.Unlock()
+	s.later(wishTime, func() { s.wishLate(x.ID) })
+	l.send(wire.Command{Type: wire.Rename, ID: x.ID, Folder: x.Folder, By: x.By, Rename: &ask})
+	s.pushState()
+	return x, nil
+}
+
+// nameOf is how a computer is called, for a person who reads that on a phone.
+func (s *Server) nameOf(computer string) string {
+	for _, d := range s.devices.list() {
+		if d.ID == computer {
+			return d.Name
+		}
+	}
+	return "that computer"
+}
+
+// wishLate takes a wish back if the app did not begin in time. An app that comes with it after that
+// gets no hold, and without one it changes nothing.
+func (s *Server) wishLate(id string) {
+	computer := ""
+	for _, w := range s.moves.wished() {
+		if w.ID == id {
+			computer = w.Computer
+		}
+	}
+	name := s.nameOf(computer)
+	s.moves.mu.Lock()
+	until, asked := s.moves.until[id]
+	left := time.Until(until)
+	if asked && left <= 0 {
+		s.moves.endWishLocked(id, wire.WishNot, &wire.NotRenamed{Why: name + " does not answer. Nothing was renamed."})
+	}
+	s.moves.mu.Unlock()
+	if asked && left > 0 { // it said something meanwhile
+		s.later(left, func() { s.wishLate(id) })
+	} else if asked {
+		s.pushState()
+	}
+}
+
+// wishesLetGo ends the wishes of which an app let the folder go. It says why, unless it stopped
+// halfway: an app that starts again only knows that the folder is where it was.
+func (s *Server) wishesLetGo(c caller, q wire.MoveAsk) {
+	for _, w := range s.moves.wished() {
+		if w.Computer != c.id || wishOver(w) || q.ID != "" && w.ID != q.ID {
+			continue
+		} else if q.ID != "" && q.Not != nil {
+			s.moves.endWish(w.ID, wire.WishNot, q.Not)
+		} else if _, held := s.moves.get(w.ID); w.Phase == wire.WishHeld && !held {
+			s.moves.endWish(w.ID, wire.WishNot, &wire.NotRenamed{Why: c.name + " stopped before it began."})
+		}
+	}
+}
+
+// settleWishes is for a server that starts. What did not begin yet is taken back, and for the
+// rest it goes by the moves.
+func (s *Server) settleWishes() {
+	for _, w := range s.moves.wished() {
+		x, known := s.moves.get(w.ID)
+		switch {
+		case wishOver(w):
+		case known && x.Held:
+			s.moves.endWish(w.ID, wire.WishHeld, nil)
+		case known:
+			s.moves.endWish(w.ID, wire.WishDone, nil)
+		default:
+			s.moves.endWish(w.ID, wire.WishNot, &wire.NotRenamed{Why: "The server stopped before " + s.nameOf(w.Computer) + " began. Nothing was renamed."})
 		}
 	}
 }

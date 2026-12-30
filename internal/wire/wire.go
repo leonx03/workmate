@@ -1029,7 +1029,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate, DoPrivate, TakeBack, SendNow or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Rename, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate, DoPrivate, TakeBack, SendNow or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -1063,6 +1063,8 @@ type Command struct {
 	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
 
 	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
+
+	Rename *Renaming `json:"rename,omitempty"` // of a Rename, and of a Look about one
 
 	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
 }
@@ -1361,7 +1363,47 @@ type Looked struct {
 	About   *About  `json:"about,omitempty"`
 	GitHub  *GitHub `json:"github,omitempty"` // of Repos
 	Problem string  `json:"problem,omitempty"`
+
+	Rename json.RawMessage `json:"rename,omitempty"` // of a Look with AskRename: what the app shows in its own window
 }
+
+// Rename is the Command to give Folder another name, for a person on a linked phone. Its ID is that
+// of the Wish at the server. The app decides whether it can be.
+const Rename = "rename"
+
+// AskRename is the Text of a Look that asks what that would mean. An app that does not say Renames
+// knows neither.
+const AskRename = "rename"
+
+// Renaming is what a person asks then. There is only a name in it and never a path, so by its form
+// it cannot move anything.
+type Renaming struct {
+	Name string `json:"name,omitempty"`
+	Back string `json:"back,omitempty"` // instead of a name: the ID of the Move that is put back
+	Saw  string `json:"saw,omitempty"`  // of a press: the ID that the app gave the look that the person saw
+}
+
+// Wish is a Rename that a person asked on a phone, as the server keeps it.
+type Wish struct {
+	ID       string `json:"id"` // the page makes it, and the same one twice is one wish; the Move has it too
+	Computer string `json:"computer"`
+	Folder   string `json:"folder"`
+	Name     string `json:"name"`
+	Back     string `json:"back,omitempty"`
+	By       string `json:"by"` // the device
+	At       int64  `json:"at"`
+	Phase    string `json:"phase"`
+	Why      string `json:"why,omitempty"`  // of WishNot
+	More     bool   `json:"more,omitempty"` // of WishNot: more is lost than the person saw, so they have to look again
+}
+
+// How far a Wish is.
+const (
+	WishAsked = "asked" // the app did not begin. If that takes too long the server takes it back
+	WishHeld  = "held"  // the server holds the folder, and only the app knows how it ends
+	WishDone  = "done"
+	WishNot   = "not" // nothing changed
+)
 
 // Repos is the Command to tell which repositories the sign-in of a computer can reach,
 // for a new folder in Folder. With a Text it is about that one, as owner/name. The app
@@ -1608,14 +1650,15 @@ type Hello struct {
 	Addrs   []string `json:"addrs"` // addresses of this computer
 
 	Accounts []Account `json:"accounts"`
-	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
-	Far      bool      `json:"far"`    // sessions elsewhere may ask things of this computer
-	Doing    []string  `json:"doing"`  // each Far that it is at work on
-	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
-	Looks    bool      `json:"looks"`  // it knows Look and Make
-	Gets     bool      `json:"gets"`   // it knows Repos, Arrive and Arrivals
-	Files    bool      `json:"files"`  // it takes files with a message; an older app would drop them
-	VPN      bool      `json:"vpn"`    // sandboxes go through a VPN, except in folders where that is off
+	Rights   []Folder  `json:"rights"`            // of the linked folders; nothing from an older app
+	Far      bool      `json:"far"`               // sessions elsewhere may ask things of this computer
+	Doing    []string  `json:"doing"`             // each Far that it is at work on
+	Cut      *int64    `json:"cut"`               // the last narrowing this computer knows of
+	Looks    bool      `json:"looks"`             // it knows Look and Make
+	Gets     bool      `json:"gets"`              // it knows Repos, Arrive and Arrivals
+	Renames  bool      `json:"renames,omitempty"` // it knows Rename and AskRename
+	Files    bool      `json:"files"`             // it takes files with a message; an older app would drop them
+	VPN      bool      `json:"vpn"`               // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
 
 	Run    string `json:"run,omitempty"`    // this start of the app, and no other
@@ -1890,6 +1933,8 @@ const (
 	MoveHold  = "hold"   // nothing new begins there from now on, if nothing is in the way
 	MoveDone  = "done"   // the folder is at its new place, so all that the server has of it follows
 	MoveLetGo = "let go" // it stays where it is; without an ID this is about all that this computer holds
+	MoveBusy  = "busy"   // the app is still at work on a Wish that it did not ask a hold for yet
+	MoveLeft  = "left"   // a person leaves the new name as it is, so nobody offers the old one any more
 )
 
 // MoveAsk is about a folder of the computer that asks, which gets another name or place.
@@ -1911,6 +1956,15 @@ type MoveAsk struct {
 	Knows bool   `json:"knows,omitempty"`
 	Cut   int64  `json:"cut,omitempty"` // the last narrowing that the app knows
 	Was   string `json:"was,omitempty"` // the ID of the computer when it asked for the hold; it can have been removed and let in again
+
+	Wish bool        `json:"wish,omitempty"` // of a hold: it is for the Wish with this ID, so without that one nothing is held
+	Not  *NotRenamed `json:"not,omitempty"`  // of a let go: why. Without it an app that stopped halfway says so
+}
+
+// NotRenamed is why nothing changed, for a person who asked it on a phone.
+type NotRenamed struct {
+	Why  string `json:"why,omitempty"`
+	More bool   `json:"more,omitempty"` // see Wish
 }
 
 // Move is a folder that got another place, or is about to.
@@ -1926,6 +1980,7 @@ type Move struct {
 	Along    Along    `json:"along"`
 	Others   []HasToo `json:"others,omitempty"`
 	Back     string   `json:"back,omitempty"` // the earlier one that it puts back
+	Over     bool     `json:"over,omitempty"` // a person left the new name, so nothing offers the old one
 }
 
 // MostMoves is how many of those that happened a server keeps.
@@ -1983,6 +2038,8 @@ type Moving struct {
 	JoinedBy []HasToo `json:"joinedBy,omitempty"`
 
 	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
+
+	Before []HasToo `json:"before,omitempty"` // of that too: who had the old name when the folder lost it
 }
 
 // Stays is something that was under the present name of a folder before the folder got that name. It stays
@@ -2092,9 +2149,10 @@ type Computer struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
-	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
-	Gets     bool      `json:"gets,omitempty"`  // it can begin a session in a repository from GitHub
-	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
+	Looks    bool      `json:"looks,omitempty"`   // it can tell which folders are on its disk
+	Gets     bool      `json:"gets,omitempty"`    // it can begin a session in a repository from GitHub
+	Renames  bool      `json:"renames,omitempty"` // a phone can ask it for another name of a folder
+	VPN      bool      `json:"vpn,omitempty"`     // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
@@ -2121,7 +2179,8 @@ type State struct {
 	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
 	Notes     []Note           `json:"notes"`            // without their texts
 	Arrivals  []Arrival        `json:"arrivals,omitempty"`
-	Moves     []Move           `json:"moves,omitempty"` // of folders: the last ones, the oldest first, and those that are held
+	Moves     []Move           `json:"moves,omitempty"`  // of folders: the last ones, the oldest first, and those that are held
+	Wishes    []Wish           `json:"wishes,omitempty"` // for another name of a folder: those that go on, and the last ones that ended
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 }

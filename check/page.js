@@ -1,7 +1,7 @@
 // Opens the page as a person would: on a phone, and in the app's window.
 const {chromium, devices} = require('playwright');
 const fs = require('fs');
-const [, , phoneURL, windowURL, waitingURL, id, linked, web] = process.argv;
+const [, , phoneURL, windowURL, waitingURL, id, linked, web, appURL] = process.argv;
 const shots = process.env.SHOTS;
 // choose opens the list of models and unfolds it: provider, model, effort.
 const choose = async (page, provider, model, effort, account) => {
@@ -254,6 +254,29 @@ const renames = async (w, other, folder, shot, talks) => {
   await open(w, 'f', now); await w.getByRole('button', {name: 'Put it back', exact: true}).click(); await w.getByText('gets its old name back').waitFor(); await yes.waitFor({timeout: 30000}); await yes.click();
   await is('f', was)(w); await is('f', was)(other); await until(w, 'the instructions under the old name', () => state.notes.some(n => /(^|\/)orchard$/.test(n.folder)) && !state.notes.some(n => /kitchen garden$/.test(n.folder)));
   must(!fs.existsSync(now) && fs.readFileSync(path.join(was, 'apples.txt'), 'utf8') === 'nine', 'and puts it back, with its instructions'); await shot(w, 'window-put-back');
+};
+// renamesOnPhone gives a folder another name on a phone and puts that back. Then the app closes when the
+// folder has its new name and the server does not know that yet, and finishes it once it is open again.
+const renamesOnPhone = async (p, folder, shot, app) => {
+  const path = require('path'), was = path.join(folder, 'pear trees'), now = path.join(folder, 'herb garden'), last = path.join(folder, 'rose garden');
+  const is = at => p.waitForFunction(at => { const x = whereIn(view); return view.startsWith('f/') && plain(x.path) === plain(at) }, at, {timeout: 60000}), yes = p.locator('main [data-k=ok]:enabled');
+  const names = async name => { await p.getByRole('button', {name: 'Rename', exact: true}).click(); await p.getByRole('textbox', {name: 'Name', exact: true}).fill(name); await yes.waitFor({timeout: 60000}) };
+  await p.evaluate(async folder => { const c = state.computers.find(c => c.online); await call('POST', '/api/folders/new', {computer: c.id, folder, name: 'pear trees'}) }, folder);
+  await p.evaluate(async was => { const c = state.computers.find(c => c.online); await call('POST', '/api/notes', {kind: 'instructions', folder: folderName(c, was), name: '', was: 0, text: 'Count the pears.', files: []}); go(spotAt('f', c.id, was)) }, was);
+  fs.writeFileSync(path.join(was, 'pears.txt'), 'six'); const has = at => fs.existsSync(at) && fs.readFileSync(path.join(at, 'pears.txt'), 'utf8') === 'six';
+  await names('herb garden'); must(/Instructions\s*1/.test(await p.locator('main').innerText()), 'the phone says what goes along with a folder'); await shot(p, 'phone-rename');
+  await yes.click(); await p.getByText('pear trees is now called herb garden.').waitFor({timeout: 60000}); await is(now); await shot(p, 'phone-renamed');
+  must(!fs.existsSync(was) && has(now), 'a phone gives a folder another name, on the disk too');
+  await p.getByRole('button', {name: 'Put it back', exact: true}).click(); await yes.waitFor({timeout: 60000}); await yes.click(); await is(was);
+  await until(p, 'the instructions under the old name', () => state.notes.some(n => /(^|\/)pear trees$/.test(n.folder)) && !state.notes.some(n => /herb garden$/.test(n.folder)));
+  must(!fs.existsSync(now) && has(was), 'and puts it back, with its instructions'); await shot(p, 'phone-put-back');
+  await app('deaf'); await names('rose garden'); await yes.click();
+  for (let n = 0; !fs.existsSync(last) && n < 600; n++) await p.waitForTimeout(100);
+  must(has(last), 'the app gave it its new name'); await app('close');
+  await p.locator('main').getByText('stopped while it renamed this folder').waitFor({timeout: 90000}); await shot(p, 'phone-stopped');
+  must(!await p.locator('main').getByRole('button', {name: 'Rename', exact: true}).count(), 'an app that stops halfway shows on the phone, and nothing can be asked meanwhile');
+  await app('open'); await p.getByText('pear trees is now called rose garden.').waitFor({timeout: 90000}); await is(last);
+  must(!fs.existsSync(was) && has(last), 'and once it is open again it finishes that'); await shot(p, 'phone-finished');
 };
 // choicesBelow lets a coordinator leave a choice about its thread, and a person answer it with a button.
 // The coordinator ended its turn by then, and the answer begins a new one. This waits for the end of that too.
@@ -1019,5 +1042,6 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
       must(await w.evaluate(([id, now]) => plain(state.sessions.find(s => s.id === id).folder) === plain(now), [id, now]), 'a session in it goes on at the new place, and hears of it');
     };
   });
+  await renamesOnPhone(q, linked, shot, what => fetch(appURL + '/' + what));
   await browser.close();
 })().catch(e => { console.error('✗ ' + e.message); process.exit(1) });

@@ -1,11 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -66,15 +68,20 @@ type shifts struct {
 	frees bool          // the server can still hold a folder that this app let go
 	cut   bool          // for tests: the app is gone
 	last  []shift       // what was finished since this start
+
+	not    *wire.NotRenamed // why the folder of bars keeps its name, for who asked it on a phone
+	wishes map[string]bool  // what phones asked since this start, so that nothing is done twice
+	shown  []shownLook      // the last looks that went to a phone
 }
 
 var (
-	errMoves    = errors.New("another folder gets another name now; try it again after that")
-	errOnlyName = errors.New("a folder can only get another name now, and not another place")
-	errMoveCut  = errors.New("stopped by a test")
-	errDisk     = errors.New("The disk does not answer.")
-	errUnheard  = errors.New("a right that was taken away on another device did not come through yet")
-	errOlder    = errors.New("it is older than this app, and does not say whether a right was taken away on another device meanwhile. Update the server")
+	errMoves      = errors.New("another folder gets another name now; try it again after that")
+	errOnlyName   = errors.New("a folder can only get another name now, and not another place")
+	errMoveCut    = errors.New("stopped by a test")
+	errDisk       = errors.New("The disk does not answer.")
+	errUnheard    = errors.New("a right that was taken away on another device did not come through yet")
+	errNamedSince = errors.New("this folder got another name again since then")
+	errOlder      = errors.New("it is older than this app, and does not say whether a right was taken away on another device meanwhile. Update the server")
 )
 
 const (
@@ -422,18 +429,25 @@ func (a *App) MoveFolder(ctx context.Context, path, in, name string, saw ToMove)
 	if in != "" && filepath.Clean(in) != filepath.Dir(path) {
 		return Moved{}, errOnlyName
 	}
-	return a.moveFolder(ctx, path, name, "", saw)
+	return a.moveFolder(ctx, wanted{path: path, name: name, saw: saw})
 }
 
 // PutNameBack gives a folder the name that it had before one of these. It is the same the other
 // way round, with all that is looked at and all that can be in the way.
 func (a *App) PutNameBack(ctx context.Context, id string, saw ToMove) (Moved, error) {
-	return a.moveFolder(ctx, "", "", id, saw)
+	return a.moveFolder(ctx, wanted{back: id, saw: saw})
 }
 
-// moveFolder does either: with back the folder and the name follow from the one that is put back.
-func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMove) (Moved, error) {
-	m := &a.moves
+// wanted is what a person asked: another name, or with back the one from before that move. Then the
+// folder and the name follow from that one.
+type wanted struct {
+	path, name, back string
+	saw              ToMove
+	wish             string // the ID of the wire.Wish, if they asked it on a phone. Then no rule may change
+}
+
+func (a *App) moveFolder(ctx context.Context, q wanted) (Moved, error) {
+	m, path, name, back, saw := &a.moves, q.path, q.name, q.back, q.saw
 	if !m.turn.TryLock() {
 		return Moved{}, errMoves
 	}
@@ -451,6 +465,8 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMov
 		var err error
 		if path, name, err = a.goesBack(back); err != nil {
 			return Moved{}, err
+		} else if q.wish != "" && path != q.path {
+			return Moved{}, errNamedSince
 		}
 	}
 	// The page can be closed meanwhile, and the app waits for this before it closes.
@@ -471,6 +487,9 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMov
 	}()
 
 	look, holds := a.looksAtMove(life, shiftLook, path, "", name, back)
+	if q.wish != "" {
+		look.InWay = append(a.onlyHere(look, back), look.InWay...)
+	}
 	out := Moved{ToMove: look}
 	stops := func(list ...Hurdle) (Moved, error) {
 		out.InWay = append(out.InWay, list...)
@@ -503,8 +522,8 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMov
 	defer leave()
 
 	// 1. The server holds the folder. First it hears all that it did not hear yet.
-	x := shift{ID: store.NewID(), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back}
-	held, list := a.holdsMove(life, x)
+	x := shift{ID: cmp.Or(q.wish, store.NewID()), From: path, To: out.To, At: max(time.Now().UnixMilli(), a.lastName()+1), Repos: holds.repos, Back: back}
+	held, list := a.holdsMove(life, x, q.wish != "")
 	if len(list) > 0 {
 		return stops(list...)
 	}
@@ -513,12 +532,18 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMov
 		return out, err
 	}
 	free := func(list ...Hurdle) (Moved, error) {
-		a.letMoveGo(life, x)
+		a.letMoveGo(life, x, a.notFor(list))
 		return stops(list...)
 	}
 	// Another computer can have got such a folder since the look. While this one is held no text changes.
-	if out.holds(held); out.losesMore(saw) {
-		a.letMoveGo(life, x)
+	out.holds(held)
+	if q.wish != "" {
+		if list := a.onlyHere(out.ToMove, back); len(list) > 0 {
+			return free(list...)
+		}
+	}
+	if out.losesMore(saw) {
+		a.letMoveGo(life, x, &wire.NotRenamed{More: true})
 		out.More = true
 		out.ToMove, _ = a.looksAtMove(life, moveTime, path, "", name, back) // that one asks the others too
 		return stops()
@@ -540,6 +565,9 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMov
 		return free(list...)
 	}
 	list = a.stillInWay(life, x, name, cut)
+	if q.wish != "" { // now the rules cannot change any more
+		list = append(a.onlyHere(out.ToMove, back), list...)
+	}
 	if err := m.after("locked"); err != nil {
 		open()
 		return out, err
@@ -560,12 +588,10 @@ func (a *App) moveFolder(ctx context.Context, path, name, back string, saw ToMov
 		return out, err
 	}
 	if _, is := m.get(); !is { // it is where it was, and all is taken back
-		a.letMoveGo(quits, x)
-		var h hurdleError
-		if errors.As(err, &h) {
-			return stops(Hurdle(h))
-		}
-		return stops(hurdle(wayPlace, "Nothing changed: "+err.Error()))
+		h := hurdleError(hurdle(wayPlace, "Nothing changed: "+err.Error()))
+		errors.As(err, &h)
+		a.letMoveGo(quits, x, a.notFor([]Hurdle{Hurdle(h)}))
+		return stops(Hurdle(h))
 	}
 	now, _ := m.get()
 	if out.Done, out.Mends = now.There, mends; !now.There {
@@ -632,7 +658,7 @@ func (a *App) moveSays(ctx context.Context, q wire.MoveAsk) (out wire.Moving, co
 
 // holdsMove has the server hold the folder, and gives what it says then. In it is the last narrowing
 // that this app has to know before it goes on.
-func (a *App) holdsMove(ctx context.Context, x shift) (held wire.Moving, list []Hurdle) {
+func (a *App) holdsMove(ctx context.Context, x shift, wish bool) (held wire.Moving, list []Hurdle) {
 	not := func(why string) (wire.Moving, []Hurdle) {
 		return wire.Moving{}, []Hurdle{hurdle(wayServer, "This needs the server, because sessions and instructions are kept there. "+why)}
 	}
@@ -651,14 +677,14 @@ func (a *App) holdsMove(ctx context.Context, x shift) (held wire.Moving, list []
 	if err := a.keep(func(c *Config) { c.Hold = &Hold{ID: x.ID, From: x.From, To: x.To, As: own} }); err != nil {
 		return wire.Moving{}, []Hurdle{hurdle(wayPlace, "Workmate could not write down what it does, so nothing changed: "+err.Error())}
 	}
-	out, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To, Back: x.Back})
+	out, _, err := a.moveSays(ctx, wire.MoveAsk{Do: wire.MoveHold, ID: x.ID, From: x.From, To: x.To, Back: x.Back, Wish: wish})
 	if list = hurdlesOf(out.InWay); err != nil { // it can have heard that all the same
 		_, list = not("It says: " + err.Error())
 	} else if len(list) == 0 && out.Last == nil {
 		_, list = not("It is older than this app. Update the server first.")
 	}
 	if len(list) > 0 {
-		a.letMoveGo(ctx, x)
+		a.letMoveGo(ctx, x, a.notFor(list))
 	}
 	return out, list
 }
@@ -680,9 +706,12 @@ func (h *Hold) has(path string) bool {
 
 // letMoveGo tells the server that a folder stays where it is, and waits until this app knows what was
 // taken away meanwhile. If either does not come through nothing begins in the folder, and the app asks
-// it again later.
-func (a *App) letMoveGo(ctx context.Context, x shift) {
+// it again later. not is why, for a person who asked it on a phone.
+func (a *App) letMoveGo(ctx context.Context, x shift, not *wire.NotRenamed) {
 	a.moves.bar(x)
+	a.moves.mu.Lock()
+	a.moves.not = not
+	a.moves.mu.Unlock()
 	for began := time.Now(); ; pause(ctx, 100*time.Millisecond) {
 		err := a.freesAll(context.WithoutCancel(ctx), ctx) // the server hears it also if the app closes
 		if err == nil || ctx.Err() != nil || a.LinkState() != Linked || time.Since(began) > shiftWait {
@@ -693,7 +722,7 @@ func (a *App) letMoveGo(ctx context.Context, x shift) {
 
 func (m *shifts) bar(x shift) {
 	m.mu.Lock()
-	m.bars, m.asks, m.frees = &Hold{ID: x.ID, From: x.From, To: x.To}, "", true
+	m.bars, m.asks, m.frees, m.not = &Hold{ID: x.ID, From: x.From, To: x.To}, "", true, nil
 	m.mu.Unlock()
 }
 
@@ -718,7 +747,7 @@ func (a *App) unbars() error {
 		}
 	}
 	a.moves.mu.Lock()
-	a.moves.bars, a.moves.asks = nil, ""
+	a.moves.bars, a.moves.asks, a.moves.not = nil, "", nil
 	a.moves.mu.Unlock()
 	return nil
 }
@@ -728,7 +757,7 @@ func (a *App) unbars() error {
 func (a *App) freesAll(say, ctx context.Context) error {
 	m := &a.moves
 	m.mu.Lock()
-	frees, bars, q := m.frees && m.now == nil, m.bars, wire.MoveAsk{Do: wire.MoveLetGo}
+	frees, bars, q := m.frees && m.now == nil, m.bars, wire.MoveAsk{Do: wire.MoveLetGo, Not: m.not}
 	m.mu.Unlock()
 	if !frees {
 		return nil
@@ -1542,7 +1571,7 @@ func (a *App) goesBack(id string) (path, name string, err error) {
 	}
 	path, is := cfg.wentTo(i)
 	if !is {
-		return "", "", errors.New("this folder got another name again since then")
+		return "", "", errNamedSince
 	} else if cfg.binned(path) {
 		return "", "", errors.New("this folder was deleted: " + path + ". Put that back first, in Settings under Deleted folders")
 	}
@@ -1561,9 +1590,14 @@ func (a *App) LookAtBack(ctx context.Context, id string) (ToMove, error) {
 
 // LeaveName is that a person leaves the new name as it is, so nothing offers the old one any more.
 func (a *App) LeaveName(id string) error {
-	return a.keep(func(c *Config) {
+	err := a.keep(func(c *Config) {
 		c.Went = each(c.Went, func(w Went) Went { w.Over = w.Over || w.ID == id; return w })
 	})
+	if err == nil && a.LinkState() == Linked {
+		// So that no phone offers it either. If the server does not hear it, this app still says no.
+		go a.moveSays(context.Background(), wire.MoveAsk{Do: wire.MoveLeft, ID: id})
+	}
+	return err
 }
 
 // leftWith is the list after a folder was removed for good: another one can get its place.
@@ -1646,6 +1680,186 @@ func (a *App) sinceThen(list []wire.Folder, after int64) ([]wire.Folder, error) 
 		list = rights.Rename(list, w.From, w.To)
 	}
 	return list, nil
+}
+
+// ---- From a phone ----
+
+// A person on a linked phone asks the server, and that passes it on as a wire.Rename. There is only a
+// name in it. This app looks and decides as for its own window, and does no more than that: a new
+// name from a phone may change no rule, also not one that a person would see before the press.
+
+// wishSays is how often the server hears that this app is still at work on it. A test makes it shorter.
+var wishSays = 8 * time.Second
+
+const mostShown = 20
+
+// shownLook is a look as a phone got it. The press names it, so nobody can say that they saw another one.
+type shownLook struct {
+	id, path, name, back string
+	look                 ToMove
+}
+
+// looksForPhone answers a look of a person on a phone.
+func (a *App) looksForPhone(ctx context.Context, c wire.Command) {
+	out, err := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}, error(nil)
+	x := shownLook{id: store.NewID(), path: c.Folder, name: c.Rename.Name, back: c.Rename.Back}
+	path, name := x.path, x.name
+	// The server says that one is done a moment before this app put all away. Who looks then does not
+	// have to hear of that.
+	soon, cancel := context.WithTimeout(ctx, 3*time.Second)
+	a.waits(soon, func() bool { return a.moves.heldAt(x.path) == nil })
+	cancel()
+	if x.back != "" {
+		if path, name, err = a.goesBack(x.back); err == nil && path != x.path {
+			err = errNamedSince
+		}
+	}
+	if err == nil {
+		x.look, _ = a.looksAtMove(ctx, moveTime, path, "", name, x.back)
+		x.look.InWay = append(a.onlyHere(x.look, x.back), x.look.InWay...)
+		m := &a.moves
+		m.mu.Lock()
+		m.shown = append(m.shown, x)
+		m.shown = m.shown[max(0, len(m.shown)-mostShown):]
+		m.mu.Unlock()
+		far := x.look
+		far.InWay = a.fromAfar(far.InWay)
+		out.Rename, err = json.Marshal(struct {
+			ToMove
+			Look string `json:"look"`
+		}{far, x.id})
+	}
+	if err != nil {
+		out.Problem = err.Error()
+	}
+	if b, err := json.Marshal(out); err == nil {
+		a.post(ctx, "/api/app/looked", b)
+	}
+}
+
+// renamesForPhone does what a person asked there. The server knows from the move itself that it is
+// done. If nothing changed, it hears why.
+func (a *App) renamesForPhone(ctx context.Context, c wire.Command) {
+	m, q := &a.moves, wanted{path: c.Folder, name: c.Rename.Name, back: c.Rename.Back, wish: c.ID}
+	if c.ID == "" || (q.name == "") == (q.back == "") {
+		return
+	}
+	m.mu.Lock()
+	again := m.wishes[c.ID]
+	if m.wishes == nil {
+		m.wishes = map[string]bool{}
+	}
+	m.wishes[c.ID] = true
+	for _, x := range m.shown { // one that this app does not know any more said nothing
+		if x.id == c.Rename.Saw && x.path == q.path && x.name == q.name && x.back == q.back {
+			q.saw = x.look
+		}
+	}
+	m.mu.Unlock()
+	if again {
+		return
+	}
+	busy, done := context.WithCancel(ctx)
+	go func() { // a look can take longer than the server waits for an app that is silent
+		for busy.Err() == nil {
+			if pause(busy, wishSays); busy.Err() == nil {
+				a.moveSays(busy, wire.MoveAsk{Do: wire.MoveBusy, ID: c.ID})
+			}
+		}
+	}()
+	out, err := a.moveFolder(ctx, q)
+	done()
+	var not *wire.NotRenamed
+	switch {
+	case errors.Is(err, errMoveCut):
+		return
+	case err != nil:
+		not = &wire.NotRenamed{Why: "Nothing changed: " + err.Error()}
+	case out.More:
+		not = &wire.NotRenamed{More: true}
+	case len(out.InWay) > 0:
+		not = a.notFor(out.InWay)
+	default: // it has its new name, or nobody can tell yet and the app goes on with it
+		return
+	}
+	// If the server held it, it heard this already.
+	a.moveSays(context.WithoutCancel(ctx), wire.MoveAsk{Do: wire.MoveLetGo, ID: c.ID, Not: not})
+}
+
+// notFor is what is in the way in words. The page looks again for the rest.
+func (a *App) notFor(list []Hurdle) *wire.NotRenamed {
+	if len(list) == 0 { // the app closes
+		return &wire.NotRenamed{Why: "Nothing changed, because Workmate closed."}
+	}
+	return &wire.NotRenamed{Why: a.fromAfar(list)[0].Text}
+}
+
+// fromAfar gives what is in the way in words for who reads it on a phone, and is not at this computer.
+func (a *App) fromAfar(list []Hurdle) []Hurdle {
+	out, name := slices.Clone(list), a.Config().Name
+	for i := range out {
+		if out[i].What == wayOpen {
+			out[i].Text = "Another program on " + name + " has a file open in it. Nothing changed. Close it there, and try again."
+		}
+		out[i].Text = strings.ReplaceAll(out[i].Text, "on this computer", "on "+name)
+	}
+	return out
+}
+
+// renameRules is what a new name does with the rules. A test has one that changes more.
+var renameRules = rights.Rename
+
+// sameRules reports whether a new name changes nothing in the rules of a folder and of all in it,
+// but for their paths.
+func sameRules(list []wire.Folder, from, to string) bool {
+	now, want := renameRules(list, from, to), rights.Clone(list)
+	for i := range want {
+		want[i].Path = rights.Rebase(from, to, want[i].Path)
+	}
+	if !rights.Same(want, now) || !slices.EqualFunc(want, now, sameOff) || slices.ContainsFunc(list, func(f wire.Folder) bool { return !rights.Within(from, f.Path) && under(to, f.Path) }) {
+		return false
+	}
+	// If it has none of its own, those of the folder around it count, and that has to be the same one.
+	was, is := rights.Around(want, to), rights.Around(now, to)
+	old := rights.Around(list, from)
+	return was != nil && is != nil && old != nil && is.Path == was.Path && was.Path == rights.Rebase(from, to, old.Path)
+}
+
+// sameOff compares what rights.Same leaves out, because it gives no right by itself: where auto
+// mode is off. If that got lost, agents would go on by themselves again.
+func sameOff(f, g wire.Folder) bool { return maps.Equal(f.Off, g.Off) }
+
+// onlyHere says why a person cannot give this name on a phone: it would change a rule, or
+// something would count here that did not. back is the ID of the one that is put back.
+func (a *App) onlyHere(look ToMove, back string) (out []Hurdle) {
+	cfg := a.Config()
+	add := func(why string) {
+		out = append(out, hurdle(wayWindow, "Do this in the Workmate window on "+cfg.Name+", because "+why+"."))
+	}
+	if i := slices.IndexFunc(cfg.Went, func(w Went) bool { return w.ID == back }); back != "" && (i < 0 || filepath.Dir(cfg.Went[i].From) != filepath.Dir(cfg.Went[i].To)) {
+		add("it also gives the folder another place")
+	}
+	for _, f := range cfg.Folders {
+		if rights.IsOnly(&f) && rights.Within(look.Path, f.Path) {
+			add(filepath.Base(f.Path) + " is open for one repository on GitHub, and a new name closes that")
+			break
+		}
+	}
+	if look.To == "" {
+		return out
+	}
+	// Who had the old name when the folder lost it, gets back what it lost. Anybody else is new.
+	// Where it only can be there, nothing is kept for it, and the person reads that before the press.
+	joins := slices.ContainsFunc(look.Joined, func(o wire.HasToo) bool {
+		return o.Sure && !slices.ContainsFunc(look.before, func(b wire.HasToo) bool { return b.Computer == o.Computer && b.Path == o.Path })
+	})
+	if joins || look.Joins != (wire.Along{}) {
+		add("there is a folder with the name " + filepath.Base(look.To) + " already, and what Workmate keeps for that would count here too")
+	}
+	if len(out) == 0 && !sameRules(cfg.Folders, look.Path, look.To) {
+		add("it would change what may be done in this folder")
+	}
+	return out
 }
 
 // ---- The mark ----
