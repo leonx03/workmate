@@ -54,26 +54,30 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 }
 
 // The parts together are all tests only if the workflow runs each of them, and nothing else decides
-// which part a job takes.
+// which part a job takes. That goes for the pictures too.
 func TestTheWorkflowRunsEveryPart(t *testing.T) {
 	b, err := os.ReadFile("../../.github/workflows/build.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(string(b), "\r", "")
-	for _, system := range []string{"linux", "windows"} {
-		_, job, _ := strings.Cut(text, "\n  "+system+"-test:\n")
+	const which = " $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}\n"
+	for name, run := range map[string]string{
+		"linux-test":   "\n      - run: go run ./check/part" + which,
+		"windows-test": "\n      - run: go run ./check/part" + which,
+		"linux-look":   "\n      - name: Look\n        run: NODE_PATH=$(npm root -g) node check/look.js --part" + which,
+	} {
+		_, job, _ := strings.Cut(text, "\n  "+name+":\n")
 		if next := regexp.MustCompile(`(?m)^  \S`).FindStringIndex(job); next != nil {
 			job = job[:next[0]]
 		}
 		if !regexp.MustCompile(`\n    strategy:\n      fail-fast: false\n      matrix:\n        part: \[1(, \d+)+\]\n    runs-on: `).MatchString(job) {
-			t.Errorf("the parts of %s are not a plain list, so one could be left out:\n%s", system, job)
+			t.Errorf("the parts of %s are not a plain list, so one could be left out:\n%s", name, job)
 		}
-		const run = "\n      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}\n"
 		_, step, ok := strings.Cut(job, run)
-		step, _, _ = strings.Cut(step, "\n      - ") // all that belongs to it, so also a condition at its end
-		if !ok || strings.Contains("\n"+step, "\n        if:") || strings.Contains(job, "continue-on-error") {
-			t.Errorf("%s does not run each part that it has, with%s", system, run)
+		step, _, _ = strings.Cut("\n"+step, "\n      - ") // all that belongs to it, so also a condition at its end
+		if !ok || strings.Contains(step, "\n        if:") || strings.Contains(job, "continue-on-error") {
+			t.Errorf("%s does not run each part that it has, with%s", name, run)
 		}
 	}
 }
