@@ -1208,14 +1208,14 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 	// change than the one that was shown.
 	a.setup.Lock()
 	defer a.setup.Unlock()
-	now, again, _, err := a.plan(q.Changes)
+	now, again, more, err := a.plan(q.Changes)
 	if err != nil {
 		return err.Error(), false
 	}
 	if len(held) > 0 && !slices.Equal(text, again) {
 		return "this folder has another name than the user saw; propose it by that name: " + strings.Join(again, "\n"), false
 	}
-	if !slices.Equal(text, again) {
+	if !slices.Equal(text, again) || more && !wider { // what gives more has a question of its own
 		return "the setup changed in the meantime; look at it again", false
 	}
 	if err := a.mayLeave(now); err != nil {
