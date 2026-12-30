@@ -1200,6 +1200,7 @@ func TestUnseen(t *testing.T) {
 		{"it does not lose it after all", []Row{less}, nil, true},
 		{"one model does not lose it, and its account does", []Row{less, with(row(wire.Push, wire.Yes, wire.No, false), model)}, []Row{less}, true},
 		{"one model goes the way of its account", []Row{less, with(row(wire.Push, wire.Yes, wire.Yes, false), model)}, []Row{less}, false},
+		{"one model gets what its account gets", []Row{asks, with(row(wire.Push, wire.No, wire.No, false), model)}, []Row{asks}, true},
 		{"the word more", []Row{with(auto, func(r *Row) { r.More = false })}, []Row{auto}, true},
 		{"auto mode covers more", []Row{with(auto, func(r *Row) { r.Covers = nil })}, []Row{auto}, true},
 		{"auto mode covers less", []Row{auto}, []Row{with(auto, func(r *Row) { r.Covers = nil })}, false},
@@ -1211,6 +1212,7 @@ func TestUnseen(t *testing.T) {
 		{"a folder stays closed after all", []Row{row(wire.Local, wire.Yes, wire.No, true)}, []Row{shut}, false},
 		{"it can be linked again", []Row{shut}, []Row{with(shut, func(r *Row) { r.Linkable = true })}, true},
 		{"the sandbox goes off", []Row{row(wire.Sandbox, wire.No, wire.Yes, false)}, []Row{row(wire.Sandbox, wire.No, wire.No, false)}, true},
+		{"the sandbox stays after all, and it can go around the VPN", []Row{row(wire.Sandbox, wire.Yes, wire.No, true)}, nil, true},
 		{"the sandbox does not come after all", []Row{row(wire.Sandbox, wire.No, wire.Yes, false)}, nil, true},
 		{"around the VPN after all", []Row{row(wire.VPN, wire.No, wire.Yes, false)}, nil, true},
 		{"later accounts can come after all", []Row{row(wire.Others, wire.No, wire.Yes, false)}, nil, true},
@@ -1496,7 +1498,7 @@ func able(list []wire.Folder, path, id, model string, own bool) map[string]strin
 	}
 	for _, repo := range []string{"me/shop", "me/a"} {
 		if Lands(list, repo) {
-			out[wire.Always+" "+kinds.Land+repo] = yesNo(out[wire.Push] != wire.No || out[wire.Push+" "+repo] != "" && out[wire.Push+" "+repo] != wire.No)
+			out[wire.Always+" "+kinds.Land+repo] = yesNo(out[wire.Push] != wire.No || cmp.Or(out[wire.Push+" "+repo], wire.No) != wire.No)
 		}
 	}
 	for thing := range out {
@@ -1511,6 +1513,7 @@ func meanwhile(r *rand.Rand, list, now []wire.Folder, rows []Row, from, to strin
 	if Unseen(rows, rows) {
 		return "the same table was not seen"
 	}
+	first := list
 	list = Clone(list)
 	place := Around(slices.DeleteFunc(slices.Clone(list), func(f wire.Folder) bool { return Within(from, f.Path) }), to)
 	if place = Find(list, place.Path); Within(place.Path, from) {
@@ -1519,7 +1522,16 @@ func meanwhile(r *rand.Rand, list, now []wire.Folder, rows []Row, from, to strin
 	some := func(from ...string) string { return from[r.IntN(len(from))] }
 	for range 1 + r.IntN(2) {
 		id := some("a", "b", "c", "own")
-		switch r.IntN(6) {
+		switch r.IntN(7) {
+		case 6:
+			if place.Models[id] == nil {
+				place.Models[id] = map[string]string{}
+			}
+			if m := some("m", "n"); place.Models[id][m] == "" {
+				place.Models[id][m] = some(wire.Yes, wire.No)
+			} else {
+				delete(place.Models[id], m)
+			}
 		case 0:
 			place.Sandbox, place.Direct = true, !place.Direct
 			markPlace(place)
@@ -1549,7 +1561,7 @@ func meanwhile(r *rand.Rand, list, now []wire.Folder, rows []Row, from, to strin
 	later := s
 	later.Accounts = maps.Clone(s.Accounts)
 	later.Accounts["y"], later.Accounts["z"] = true, false
-	now, then = Fill(now, later), Fill(then, later)
+	first, list, now, then = Fill(first, later), Fill(list, later), Fill(now, later), Fill(then, later)
 	unseen := Unseen(rows, fresh)
 	for _, p := range at(list, from) {
 		q := Rebase(from, to, p)
@@ -1559,7 +1571,11 @@ func meanwhile(r *rand.Rand, list, now []wire.Folder, rows []Row, from, to strin
 		for id, own := range later.Accounts {
 			for _, model := range []string{"", "m", "n", "later"} {
 				shown, is := able(now, q, id, model, own), able(then, q, id, model, own)
+				a, b := able(first, p, id, model, own), able(list, p, id, model, own)
 				for thing, l := range is {
+					if a[thing] != b[thing] {
+						continue // it counts at the old place too, as for the clone of a repository
+					}
 					if gains(cmp.Or(shown[thing], wire.No), l) && !unseen {
 						return fmt.Sprintf("%s: %s with %q, %s: %s, and the person saw %s; now it says\n%s", q, id, model, thing, l, shown[thing], strings.Join(said(fresh), "\n"))
 					}

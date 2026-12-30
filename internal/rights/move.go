@@ -355,11 +355,11 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 		}
 	}
 	if opens {
+		sends := false
+		for id := range ids {
+			sends = sends || slices.ContainsFunc(d.models(id), func(m string) bool { return merges(f, id, m) })
+		}
 		for _, repo := range lands {
-			sends := false
-			for id := range ids {
-				sends = sends || slices.ContainsFunc(d.models(id), func(m string) bool { return merges(d.now, to, f, id, m, repo) })
-			}
 			d.add(Row{Change: wire.Change{Folder: to, What: wire.Always, Allow: kinds.Land + repo, To: wire.Yes}, Was: wire.No, More: sends, Sleeps: !sends})
 		}
 	}
@@ -436,7 +436,7 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 			for _, repo := range lands {
 				c.Allow = kinds.Land + repo
 				d.perModel(c, func(m string) one {
-					a, b := merges(d.old, from, was, id, m, repo), merges(d.now, to, f, id, m, repo)
+					a, b := merges(was, id, m), merges(f, id, m)
 					return one{was: yesNo(a), now: yesNo(b), more: b && !a, none: a, gone: !b}
 				})
 			}
@@ -478,14 +478,10 @@ func serves(f *wire.Folder, account, k string) bool {
 	return true
 }
 
-// merges reports whether a session in a folder can send something to the main branch of a
-// repository, if that was approved for good: it pushes from the folder, or from its copy.
-func merges(list []wire.Folder, path string, f *wire.Folder, account, model, repo string) bool {
-	if Reach(f, account, model) == wire.No {
-		return false
-	}
-	level, _ := pushes(list, path, account, model, repo)
-	return level != wire.No || counts(f, account, wire.Push) != wire.No
+// merges reports whether a model can send something to the main branch of a repository, if
+// that was approved for good. From a copy it never gets more than from the folder itself.
+func merges(f *wire.Folder, account, model string) bool {
+	return Reach(f, account, model) != wire.No && counts(f, account, wire.Push) != wire.No
 }
 
 // one is how something is for one model: before, now, and at the new place if that says less.
@@ -623,8 +619,8 @@ func (d *differ) copies(from, to, id string, repos []string) {
 // person had seen that somebody loses it. That something gives less than was shown is no
 // reason.
 //
-// The rows are what the move itself changes. A rule of the folder that somebody changed in
-// the meantime, and that goes along, is not in them.
+// The rows are what the move itself changes. A rule that somebody changed in the meantime is
+// not in them if it counts at the old place as well, as one of the folder itself.
 func Unseen(shown, now []Row) bool {
 	find := func(list []Row, r Row) *Row {
 		i := slices.IndexFunc(list, func(x Row) bool {
@@ -667,7 +663,8 @@ func exceeds(shown, now Row) bool {
 	if slices.Contains([]string{wire.Local, wire.Sandbox, wire.VPN, wire.Others}, now.What) {
 		a, b = yesNo(a == wire.No), yesNo(b == wire.No) // these are more if they are off
 	}
-	return gains(a, b) || now.More && !shown.More || shown.Sleeps && !now.Sleeps && b != wire.No ||
+	// With the sandbox on, a choice to go around the VPN counts, so either way is something new.
+	return gains(a, b) || now.What == wire.Sandbox && a != b || now.More && !shown.More || shown.Sleeps && !now.Sleeps && b != wire.No ||
 		now.Place != "" && now.Place != shown.Place || now.Linkable && !shown.Linkable ||
 		slices.ContainsFunc(now.Covers, func(k string) bool { return !slices.Contains(shown.Covers, k) })
 }
