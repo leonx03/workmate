@@ -140,7 +140,9 @@ func TestPrivateKeys(t *testing.T) {
 	one(t, "SSH2", key("SSH2 ENCRYPTED ", "---- "), PrivateKey)
 	one(t, "broken marker", "-----BEGIN RSA\n  PRIVATE\u00a0 "+"KEY-----", PrivateKey)
 	one(t, "PuTTY", "PuTTY-User-"+"Key-File-3: ssh-ed25519", PrivateKey)
-	one(t, "age", "AGE-SECRET-"+"KEY-1"+drawn("QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L", 58), PrivateKey)
+	for _, start := range []string{"KEY-1", "KEY-PQ-1"} { // the second one since age 1.3
+		one(t, "age", "AGE-SECRET-"+start+drawn("QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L", 58), PrivateKey)
+	}
 
 	none(t, "public key", strings.Replace(key("", "-----"), "PRIVATE", "PUBLIC", 1))
 	none(t, "certificate", "-----BEGIN CERTIFICATE-----\n"+drawn(letters+numbers, 64))
