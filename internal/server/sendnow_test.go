@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -419,6 +420,48 @@ func TestAPressDuringAnUpdate(t *testing.T) {
 	}
 	if code, why := p.press("phone", id, "back", name); code != http.StatusNoContent {
 		t.Errorf("%d %s", code, why)
+	}
+}
+
+// A page that is open hears that an update begins to hold the computer, and that it lets go in vain:
+// why a message waits, and whether Send now can do something, comes with the row.
+func TestThePagesHearThatAnUpdateHoldsWhatWaits(t *testing.T) {
+	q := newQuiet(t)
+	q.lets(true)
+	id := q.begin("", "", "/w", "c")
+	q.waitingAtTheApp(id, "one")
+	q.s.updates.mu.Lock()
+	q.s.updates.now = update{ID: "u", Computer: q.pc, Run: "r1", Phase: wire.UpdateGathering}
+	q.s.updates.mu.Unlock()
+	for _, x := range []struct{ phase, why string }{{wire.UpdateHolding, wire.UnreadUpdate}, {wire.UpdateHolding, "none"}, {wire.UpdateGathering, ""}, {wire.UpdateGathering, "none"}, {wire.UpdateParked, wire.UnreadUpdate}} {
+		drainPage(q)
+		if code, text := q.do("pc", "POST", "/api/app/pause", wire.Paused{ID: "u", Run: "r1", Phase: x.phase}); code != http.StatusOK {
+			t.Fatal(code, text)
+		}
+		var rows []wire.Session
+		for _, part := range strings.Split(drainPage(q), "\n\n") {
+			if data, is := strings.CutPrefix(part, "event: session\ndata: "); is {
+				var row wire.Session
+				if err := json.Unmarshal([]byte(data), &row); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, row)
+			}
+		}
+		if x.why == "none" {
+			if len(rows) != 0 {
+				t.Errorf("%s again: %d rows, though nothing changed", x.phase, len(rows))
+			}
+			continue
+		}
+		if len(rows) == 0 { // of the coordinator, where nothing waits, none has to come
+			t.Errorf("%s: no row", x.phase)
+			continue
+		}
+		last := rows[len(rows)-1]
+		if last.ID != id || len(last.Unread) != 1 || last.Unread[0].Why != x.why || last.Unread[0].Now != (x.why == "") || !last.Unread[0].Back {
+			t.Errorf("%s: %+v", x.phase, last)
+		}
 	}
 }
 
