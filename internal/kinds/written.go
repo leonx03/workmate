@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/leonx03/workmate/internal/inorder"
 )
 
 // A text that a command only writes to a file is not a command. This is for a
@@ -79,7 +81,7 @@ func withoutTexts(x *writing) (rest string, files []string, ok bool) {
 	}
 	at := 0
 	var b strings.Builder
-	slices.SortFunc(x.cut, func(a, b said) int { return a.from - b.from })
+	inorder.Sort(x.cut, func(a, b said) int { return a.from - b.from })
 	for _, c := range x.cut {
 		if c.from < at || c.to < c.from || c.to > len(command) {
 			return "", nil, false

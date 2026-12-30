@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -355,7 +356,7 @@ func (s *Server) lookLimits(computer string) {
 	if len(list) > 0 {
 		s.watchLimits(false)
 	}
-	slices.SortStableFunc(list, func(a, b wire.Session) int { return int(a.Limit.At - b.Limit.At) })
+	inorder.SortStable(list, func(a, b wire.Session) int { return int(a.Limit.At - b.Limit.At) })
 	computers := map[string]bool{}
 	for _, x := range list {
 		if s.lookLimit(x.ID) && x.Role != "" {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -106,7 +107,7 @@ func (s *Store) Asks(id string) (list []wire.Event) {
 	for _, ask := range ses.asks {
 		list = append(list, ask)
 	}
-	slices.SortFunc(list, func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+	inorder.Sort(list, func(a, b wire.Event) int { return cmp.Compare(a.Seq, b.Seq) })
 	return list
 }
 

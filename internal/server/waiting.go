@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -71,7 +72,7 @@ func (s *Server) asksUnder(id string) (all []askUnder) {
 			all = append(all, askUnder{x, ask})
 		}
 	}
-	slices.SortStableFunc(all, func(a, b askUnder) int { return cmp.Compare(a.ask.At, b.ask.At) })
+	inorder.SortStable(all, func(a, b askUnder) int { return cmp.Compare(a.ask.At, b.ask.At) })
 	return all
 }
 

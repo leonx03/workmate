@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/leonx03/workmate/internal/inorder"
 )
 
 // What a command only says is no use of it: the text that grep looks for, the
@@ -189,7 +191,7 @@ func noTexts(command string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	slices.SortFunc(pieces, func(a, b piece) int { return a.from - b.from })
+	inorder.Sort(pieces, func(a, b piece) int { return a.from - b.from })
 	at := 0
 	var out strings.Builder
 	for _, p := range pieces {
