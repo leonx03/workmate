@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -43,6 +45,8 @@ type Gate struct {
 	// model, over an OwnWay that is a Way and ends with the yes of a person, and without
 	// such a way nothing. All else is refused, whatever the other fields say.
 	Private *Answers
+	once    sync.Once
+	now     chan struct{} // a place for each question of a private thread that is under way
 
 	// Allow says whether a command may reach a host on the internet. It may
 	// take as long as a person needs to answer. If it may not, why is what the
@@ -438,7 +442,15 @@ type Answers struct {
 	Model string // as that server calls it
 }
 
-const maxAsk = 64 << 20 // bytes in one question, with the whole conversation
+const (
+	maxAsk  = 64 << 20 // bytes in one question, with the whole conversation
+	maxAsks = 4        // questions of one thread at a time; the next one waits
+)
+
+func (g *Gate) asks() chan struct{} {
+	g.once.Do(func() { g.now = make(chan struct{}, maxAsks) })
+	return g.now
+}
 
 // silent keeps what goes wrong with a private thread out of the log of the app.
 var silent = log.New(io.Discard, "", 0)
@@ -474,12 +486,23 @@ func (g *Gate) answer(way *Way, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Workmate: this thread can only ask its model for an answer", http.StatusForbidden)
 		return
 	}
+	// Each question is held as a whole until its answer is there, so the others wait.
+	select {
+	case g.asks() <- struct{}{}:
+		defer func() { <-g.asks() }()
+	case <-r.Context().Done():
+		return
+	case <-way.Over:
+		http.Error(w, "Workmate: "+errOver.Error(), http.StatusForbidden)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAsk))
 	if err != nil {
 		http.Error(w, "Workmate: this question is too large, or it is not whole", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if err := onlyAsks(body, g.Private.Model); err != nil {
+	gone := func() bool { return way.over() || r.Context().Err() != nil }
+	if err := (&asked{model: g.Private.Model, over: gone}).check(body); err != nil {
 		http.Error(w, "Workmate: "+err.Error(), http.StatusForbidden)
 		return
 	}
@@ -510,119 +533,234 @@ func (g *Gate) answer(way *Way, w http.ResponseWriter, r *http.Request) {
 var (
 	errAsk   = errors.New("this is not a question that this thread may ask")
 	errModel = errors.New("this thread only gets answers of its own model")
-
-	// What the agent in the sandbox asks for an answer with. What is not here can make a
-	// server fetch something, or load or change a model.
-	askNames   = []string{"model", "messages", "system", "tools", "tool_choice", "max_tokens", "stream", "thinking", "output_config", "context_management", "metadata", "temperature", "top_p", "top_k", "stop_sequences"}
-	blockTypes = []string{"text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking"}
-	sources    = []string{"base64", "text", "content"} // not the address of a file or a page
+	errDeep  = errors.New("this question has too many levels")
 )
 
-// onlyAsks says whether a body asks for an answer of this model, in the form of the Messages
-// API, and for nothing else.
-func onlyAsks(body []byte, model string) error {
-	all, err := fields(body, true, askNames...)
-	if err != nil {
-		return err
-	}
-	if name, ok := word(all["model"]); !ok || name != model {
-		return errModel
-	}
-	tools, err := items(all["tools"])
-	if err != nil {
-		return err
-	}
-	for _, t := range tools { // one with another type runs at the server
-		if t, err := fields(t, false, "type"); err != nil {
-			return err
-		} else if kind, ok := word(t["type"]); t["type"] != nil && (!ok || kind != "custom") {
-			return errAsk
-		}
-	}
-	messages, err := items(all["messages"])
-	if err != nil {
-		return err
-	}
-	for _, m := range messages {
-		m, err := fields(m, false, "role", "content")
-		if err != nil {
-			return err
-		}
-		if err := onlyHolds(m["content"]); err != nil {
-			return err
-		}
-	}
-	return onlyHolds(all["system"])
+const (
+	maxLevels = 64 // of a question as a whole: a tool can have a deep form
+	maxBlocks = 10 // blocks in blocks; the agent itself sends two
+)
+
+// asked reads one question of a private thread: a request for an answer in the form of the
+// Messages API. Each name that may be in it stands below, at the place where it may be. What is
+// not known is refused, as a server could fetch something for it, or load or change a model.
+type asked struct {
+	model string
+	over  func() bool // nobody waits for the answer any more
+	deep  int         // the number of blocks around this one
 }
 
-// onlyHolds says whether the blocks of a message have all that is in them with them.
-func onlyHolds(content json.RawMessage) error {
-	if _, ok := word(content); ok {
+type part func(*asked, json.RawMessage) error
+
+// check says whether a body asks for an answer of this model and for nothing else.
+func (q *asked) check(body []byte) error {
+	if levels(body) > maxLevels {
+		return errDeep
+	}
+	return object(map[string]part{
+		"model": func(q *asked, raw json.RawMessage) error {
+			if name, ok := word(raw); !ok || name != q.model {
+				return errModel
+			}
+			return nil
+		},
+		"messages":   list(object(map[string]part{"role": plain, "content": blocks})),
+		"system":     blocks,
+		"tools":      list(tool),
+		"max_tokens": plain, "stream": plain, "temperature": plain, "top_p": plain, "top_k": plain, "stop_sequences": list(plain),
+		"tool_choice":        object(map[string]part{"type": plain, "name": plain, "disable_parallel_tool_use": plain}),
+		"thinking":           object(map[string]part{"type": plain, "budget_tokens": plain, "display": plain}),
+		"output_config":      object(map[string]part{"effort": plain, "format": object(map[string]part{"type": plain, "schema": form})}),
+		"context_management": object(map[string]part{"edits": list(edit)}),
+		"metadata":           object(map[string]part{"user_id": plain}),
+	}, "model")(q, body)
+}
+
+var (
+	amount = either(object(map[string]part{"type": plain, "value": plain}))
+	edit   = object(map[string]part{"type": plain, "keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))})
+	cache  = either(object(map[string]part{"type": plain, "ttl": plain, "scope": plain}))
+
+	// A tool with another type runs at the server.
+	tool = object(map[string]part{"type": oneOf("custom"), "name": plain, "description": plain, "input_schema": form, "cache_control": cache,
+		"strict": plain, "eager_input_streaming": plain, "defer_loading": plain})
+)
+
+// blocks looks at what is said in a message. All that is in a block has to come with it, so
+// there is no address of a file or a page.
+func blocks(q *asked, raw json.RawMessage) error {
+	if _, ok := word(raw); ok {
 		return nil
 	}
-	list, err := items(content)
-	if err != nil {
-		return err
+	if q.deep++; q.deep > maxBlocks {
+		return errDeep
 	}
-	for _, b := range list {
-		b, err := fields(b, false, "type", "source", "content")
-		if err != nil {
-			return err
+	defer func() { q.deep-- }()
+	return list(block)(q, raw)
+}
+
+func block(q *asked, raw json.RawMessage) error {
+	source := object(map[string]part{"type": oneOf("base64", "text", "content"), "media_type": plain, "data": plain, "content": blocks}, "type")
+	kinds := map[string]map[string]part{
+		"text":              {"text": plain, "citations": none},
+		"image":             {"source": source},
+		"document":          {"source": source, "title": plain, "context": plain, "citations": either(object(map[string]part{"enabled": plain}))},
+		"tool_use":          {"id": plain, "name": plain, "input": free, "caller": either(object(map[string]part{"type": oneOf("direct")}))},
+		"tool_result":       {"tool_use_id": plain, "is_error": plain, "content": blocks},
+		"thinking":          {"thinking": plain, "signature": plain},
+		"redacted_thinking": {"data": plain},
+	}
+	var is struct{ Type json.RawMessage }
+	if json.Unmarshal(raw, &is) != nil {
+		return errAsk
+	}
+	kind, _ := word(is.Type)
+	parts := kinds[kind]
+	if parts == nil {
+		return errAsk
+	}
+	parts["type"], parts["cache_control"] = oneOf(kind), cache // so there is no other type beside it
+	return object(parts, "type")(q, raw)
+}
+
+// form looks at the form of a tool or an answer. Its names are free, but it may not point to an
+// address, as a server could fetch that.
+func form(_ *asked, raw json.RawMessage) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		t, err := d.Token()
+		if err == io.EOF {
+			return nil
 		}
-		if kind, _ := word(b["type"]); !slices.Contains(blockTypes, kind) {
+		name, _ := t.(string)
+		if err != nil {
 			return errAsk
 		}
-		if b["source"] != nil {
-			s, err := fields(b["source"], true, "type", "media_type", "data", "content")
-			if err != nil {
-				return err
-			}
-			if kind, _ := word(s["type"]); !slices.Contains(sources, kind) {
-				return errAsk
-			}
-			if err := onlyHolds(s["content"]); err != nil {
-				return err
-			}
+		points := false
+		for _, n := range []string{"$ref", "$dynamicRef", "$recursiveRef", "$id", "$schema"} {
+			points = points || strings.EqualFold(n, name)
 		}
-		if err := onlyHolds(b["content"]); err != nil {
-			return err
+		if !points {
+			continue
 		}
+		if t, err = d.Token(); err != nil {
+			return errAsk
+		}
+		_, standard, _ := strings.Cut(fmt.Sprint(t), "://")
+		if at, ok := t.(string); ok && !strings.HasPrefix(at, "#") && !(strings.EqualFold(name, "$schema") && strings.HasPrefix(standard, "json-schema.org/")) {
+			return errAsk
+		}
+	}
+}
+
+func free(*asked, json.RawMessage) error { return nil }
+
+func plain(_ *asked, raw json.RawMessage) error {
+	if len(raw) == 0 || raw[0] == '{' || raw[0] == '[' {
+		return errAsk
 	}
 	return nil
 }
 
-// fields reads an object of which each name is there once. Servers differ in which of two
-// they take, and in whether capitals count, so neither may be in doubt for the names that
-// matter. With only there may be no others.
-func fields(raw json.RawMessage, only bool, names ...string) (map[string]json.RawMessage, error) {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	if t, err := d.Token(); err != nil || t != json.Delim('{') {
-		return nil, errAsk
+func none(_ *asked, raw json.RawMessage) error {
+	if list, err := items(raw); err != nil || len(list) > 0 {
+		return errAsk
 	}
-	out := map[string]json.RawMessage{}
-	for d.More() {
-		t, err := d.Token()
-		name, ok := t.(string)
-		if err != nil || !ok {
-			return nil, errAsk
+	return nil
+}
+
+func oneOf(words ...string) part {
+	return func(_ *asked, raw json.RawMessage) error {
+		if w, ok := word(raw); !ok || !slices.Contains(words, w) {
+			return errAsk
 		}
-		known := slices.Contains(names, name)
-		if _, twice := out[name]; twice || only && !known || !known && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) }) {
-			return nil, errAsk
+		return nil
+	}
+}
+
+// either is a plain value, or what is inside.
+func either(inside part) part {
+	return func(q *asked, raw json.RawMessage) error {
+		if plain(q, raw) == nil {
+			return nil
 		}
-		var value json.RawMessage
-		if d.Decode(&value) != nil {
-			return nil, errAsk
+		return inside(q, raw)
+	}
+}
+
+func list(each part) part {
+	return func(q *asked, raw json.RawMessage) error {
+		all, err := items(raw)
+		for _, x := range all {
+			if err == nil {
+				err = each(q, x)
+			}
 		}
-		out[name] = value
+		return err
 	}
-	if _, err := d.Token(); err != nil {
-		return nil, errAsk
+}
+
+// object is one with these names and no others, each of them once. Servers differ in which of
+// two they take, and in whether capitals count, so neither may be in doubt.
+func object(parts map[string]part, needed ...string) part {
+	return func(q *asked, raw json.RawMessage) error {
+		if q.over != nil && q.over() {
+			return errOver
+		}
+		d := json.NewDecoder(bytes.NewReader(raw))
+		if t, err := d.Token(); err != nil || t != json.Delim('{') {
+			return errAsk
+		}
+		seen := map[string]bool{}
+		for d.More() {
+			t, err := d.Token()
+			name, _ := t.(string)
+			inside := parts[name]
+			if err != nil || inside == nil || seen[name] {
+				return errAsk
+			}
+			seen[name] = true
+			var value json.RawMessage
+			if d.Decode(&value) != nil {
+				return errAsk
+			}
+			if err := inside(q, value); err != nil {
+				return err
+			}
+		}
+		if _, err := d.Token(); err != nil {
+			return errAsk
+		}
+		if _, err := d.Token(); err != io.EOF {
+			return errAsk
+		}
+		for _, name := range needed {
+			if !seen[name] {
+				return errAsk
+			}
+		}
+		return nil
 	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, errAsk
+}
+
+// levels counts how deep a text of JSON goes, in one pass.
+func levels(b []byte) (most int) {
+	now, quoted := 0, false
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '{' || c == '[':
+			now++
+			most = max(most, now)
+		case c == '}' || c == ']':
+			now--
+		}
 	}
-	return out, nil
+	return most
 }
 
 func word(raw json.RawMessage) (s string, ok bool) {

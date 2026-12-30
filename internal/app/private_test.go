@@ -117,6 +117,7 @@ func boxIn(args []string) string {
 }
 
 type privateTest struct {
+	own string
 	*dockerTest
 	file string // that starts the model
 	srv  *server.Server
@@ -162,13 +163,19 @@ const (
 
 func newPrivateTest(t *testing.T) *privateTest {
 	wire.OpenPrivates(t)
+	return newPrivateWorld(t, "")
+}
+
+// newPrivateWorld has the door as it is. Own is the computer whose app has the server in it, if one has.
+func newPrivateWorld(t *testing.T, own string) *privateTest {
+	t.Helper()
 	d := newDockerTest(t)
 	d.put("image")
 	home := t.TempDir()
 	ok(t, os.WriteFile(filepath.Join(d.here, "agent"), []byte(filepath.Join(home, "hears")), 0o600))
 	_, file := withLocal(t, d.App, home)
 	setLocal(t, d.App, func(x *agent.Account) { x.Key, x.URL = madeUpKey, x.URL+"/base" })
-	p := &privateTest{dockerTest: d, file: file, data: t.TempDir(), logs: &lockedText{}}
+	p := &privateTest{own: own, dockerTest: d, file: file, data: t.TempDir(), logs: &lockedText{}}
 	p.now.Store(time.Now().UnixNano())
 	was := log.Writer()
 	log.SetOutput(p.logs)
@@ -183,7 +190,7 @@ func newPrivateTest(t *testing.T) *privateTest {
 // about private threads. Of all else it knows nothing.
 func (p *privateTest) serve() {
 	p.t.Helper()
-	srv, err := server.New(server.Options{Dir: p.data, HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: p.data, Own: p.own, HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
 		return wire.Peer{ID: "pc", Name: "pc", Owner: "me", Addr: "pc"}, nil
 	}})
 	ok(p.t, err)
@@ -231,6 +238,11 @@ func (p *privateTest) serve() {
 	else404 := p.opt.Client.Transport
 	p.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
 		what, private := strings.CutPrefix(r.URL.Path, "/api/app/private/")
+		if r.URL.Path == "/api/app/keychanges" && !p.away.Load() {
+			w := httptest.NewRecorder()
+			p.srv.ServeHTTP(w, r)
+			return w.Result(), nil
+		}
 		if !private {
 			return else404.RoundTrip(r)
 		}

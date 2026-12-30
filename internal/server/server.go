@@ -63,6 +63,7 @@ type Server struct {
 	arrivals *arrivals
 	updates  *updates
 	keys     keyBook
+	keyHelp  sync.Mutex // held while a private thread of a key change is made or ended
 	privates privateShelf
 	asks     privateAsks
 	notices  *noticeBook
@@ -368,6 +369,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/over", s.computer(s.privateOver))
 	s.mux.HandleFunc("POST /api/app/private/here", s.computer(s.privateHere))
 	s.mux.HandleFunc("POST /api/app/private/uses", s.computer(s.privateUses))
+	s.mux.HandleFunc("POST /api/app/private/key", s.computer(s.privateKey))
 	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
 	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
 	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))

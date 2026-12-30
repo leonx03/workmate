@@ -269,7 +269,11 @@ func mayPrivately(accounts []wire.Account, account, model string) bool {
 // NewPrivate makes a private thread for a computer that is linked and knows them, with a model that
 // is on there, with its first steps. A model of a service never is.
 func (s *Server) NewPrivate(about store.PrivateAbout, first ...wire.Event) (store.PrivateThread, error) {
-	if !wire.PrivatesOpen(wire.PrivateAny) {
+	kind := wire.PrivateReading
+	if about.Key != "" {
+		kind = wire.PrivateKeys
+	}
+	if !wire.PrivatesOpen(kind) || about.Key != "" && (len(about.Files) > 0 || about.Ask != nil) {
 		return store.PrivateThread{}, errPrivateShut
 	}
 	if l := s.linkOf(about.Computer); l == nil || !l.hello.Private {
