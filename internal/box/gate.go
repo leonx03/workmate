@@ -564,45 +564,45 @@ func (q *asked) check(body []byte) error {
 }
 
 var (
-	top = object("max_tokens stream temperature top_p top_k", map[string]part{
+	top = object("model", "max_tokens stream temperature top_p top_k", map[string]part{
 		"model": func(q *asked, raw json.RawMessage) error {
 			if name, ok := word(raw); !ok || name != q.model {
 				return errModel
 			}
 			return nil
 		},
-		"messages":           list(object("role", map[string]part{"content": blocks})),
+		"messages":           list(object("", "role", map[string]part{"content": blocks})),
 		"system":             blocks,
 		"tools":              list(tool),
 		"stop_sequences":     list(plain),
-		"tool_choice":        object("type name disable_parallel_tool_use", nil),
-		"thinking":           object("type budget_tokens display", nil),
-		"output_config":      object("effort", map[string]part{"format": object("type", map[string]part{"schema": form})}),
-		"context_management": object("", map[string]part{"edits": list(edit)}),
-		"metadata":           object("user_id", nil),
-	}, "model")
+		"tool_choice":        object("", "type name disable_parallel_tool_use", nil),
+		"thinking":           object("", "type budget_tokens display", nil),
+		"output_config":      object("", "effort", map[string]part{"format": object("", "type", map[string]part{"schema": form})}),
+		"context_management": object("", "", map[string]part{"edits": list(edit)}),
+		"metadata":           object("", "user_id", nil),
+	})
 
-	amount = either(object("type value", nil))
-	edit   = object("type", map[string]part{"keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))})
-	cache  = either(object("type ttl scope", nil))
+	amount = either(object("", "type value", nil))
+	edit   = object("", "type", map[string]part{"keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))})
+	cache  = either(object("", "type ttl scope", nil))
 
 	// A tool with another type runs at the server.
-	tool = object("name description strict eager_input_streaming defer_loading", map[string]part{"type": oneOf("custom"), "input_schema": form, "cache_control": cache})
+	tool = object("", "name description strict eager_input_streaming defer_loading", map[string]part{"type": oneOf("custom"), "input_schema": form, "cache_control": cache})
 
 	said  = list(block)
 	kinds = map[string]part{} // of blocks
 )
 
 func init() { // and not above, as there can be blocks in blocks
-	source := object("media_type data", map[string]part{"type": oneOf("base64", "text", "content"), "content": blocks}, "type")
+	source := object("type", "media_type data", map[string]part{"type": oneOf("base64", "text", "content"), "content": blocks})
 	kind := func(name, plains string, parts map[string]part) {
 		parts["type"], parts["cache_control"] = oneOf(name), cache // so there is no other type beside it
-		kinds[name] = object(plains, parts, "type")
+		kinds[name] = object("type", plains, parts)
 	}
 	kind("text", "text", map[string]part{"citations": none})
 	kind("image", "", map[string]part{"source": source})
-	kind("document", "title context", map[string]part{"source": source, "citations": either(object("enabled", nil))})
-	kind("tool_use", "id name", map[string]part{"input": free, "caller": either(object("", map[string]part{"type": oneOf("direct")}))})
+	kind("document", "title context", map[string]part{"source": source, "citations": either(object("", "enabled", nil))})
+	kind("tool_use", "id name", map[string]part{"input": free, "caller": either(object("", "", map[string]part{"type": oneOf("direct")}))})
 	kind("tool_result", "tool_use_id is_error", map[string]part{"content": blocks})
 	kind("thinking", "thinking signature", map[string]part{})
 	kind("redacted_thinking", "data", map[string]part{})
@@ -721,9 +721,9 @@ func list(each part) part {
 }
 
 // object is one with these names and no others, each of them once: plains has those of plain
-// values, with spaces between. Servers differ in which of two they take, and in whether capitals
-// count, so neither may be in doubt.
-func object(plains string, parts map[string]part, needed ...string) part {
+// values, with spaces between. Needed has to be there, unless it is empty. Servers differ in which
+// of two they take, and in whether capitals count, so neither may be in doubt.
+func object(needed, plains string, parts map[string]part) part {
 	if parts == nil {
 		parts = map[string]part{}
 	}
@@ -761,10 +761,8 @@ func object(plains string, parts map[string]part, needed ...string) part {
 		if _, err := d.Token(); err != io.EOF {
 			return errAsk
 		}
-		for _, name := range needed {
-			if !seen[name] {
-				return errAsk
-			}
+		if needed != "" && !seen[needed] {
+			return errAsk
 		}
 		return nil
 	}

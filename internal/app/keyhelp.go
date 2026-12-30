@@ -61,7 +61,7 @@ const (
 	helpSlow  = "it took too long"
 	helpAway  = "it did not answer"
 	helpEnded = "its private thread ended"
-	helpKept  = "Workmate did not let a question of its agent through, which can happen with a newer version of that agent"
+	helpKept  = "Workmate did not let a question of its agent through, as can happen with a newer agent"
 	helpNot   = "its private thread did not start; look whether Docker runs on that computer"
 	helpNew   = "the server of Workmate made no private thread for it"
 	helpOff   = "it may not work privately any more, so Workmate stopped this"

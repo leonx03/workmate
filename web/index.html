@@ -5574,22 +5574,22 @@ function vaultPart() {
 // computer that has the model, and elsewhere only reads it.
 const TICKED = 'Local models that may work privately';
 let mayOpen = null; // the model that a person is asked about, with what the app says of it: {key, ...}
-const tickHead = (first, ...more) => el('div', {class: 'it'}, el('div', {}, el('b', {}, TICKED), ...[first, 'You can let such a model choose the old key in a key change, which needs a vault. Nothing else uses this yet.', ...more].filter(Boolean).map(t => el('div', {class: 'dim sm'}, t))));
-const honestly = t => honest(t).map(x => x.textContent ?? x).join(''); // for a label
+const tickHead = (first, ...more) => el('div', {class: 'it'}, el('div', {}, el('b', {}, TICKED), ...[first, 'With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', ...more].filter(Boolean).map(t => el('div', {class: 'dim sm'}, t))));
+const honestly = t => honest(t).map(x => x.textContent ?? x).join('');
 const UNSEEN = 'What Workmate cannot see: the program behind an address can pass on what it gets, also to a cloud. And another model can stand under the same name.';
 const tickOn = (on, here = 'this computer') => on ? `On another computer that you called your own: ${on}.` : `On ${here}.`;
 function tickPart() {
   if (!app.ticks || !app.accounts.some(a => a.kind === 'own')) return [];
   const show = key => { redraw(); [...$('main').querySelectorAll('[data-k]')].find(e => e.dataset.k === key)?.focus() }, sm = (t, dim) => t && el('div', {class: dim ? 'dim sm' : 'sm'}, t);
   const row = x => {
-    const key = x.account + '/' + x.model, path = `/app/accounts/${x.account}/private`, ask = mayOpen?.key === key && !x.on ? mayOpen : null, spot = 'tick/' + key;
+    const key = x.account + '/' + x.model, name = honestly(x.model), path = `/app/accounts/${x.account}/private`, ask = mayOpen?.key === key && !x.on ? mayOpen : null, spot = 'tick/' + key;
     const send = body => e => attempt(async () => { try { await call('POST', path, {model: x.model, ...body}) } finally { mayOpen = null; await askApp(); show(spot) } }, e.currentTarget);
     const look = e => attempt(async () => { mayOpen = {key, ...await call('GET', path + '?model=' + encodeURIComponent(x.model))}; show('tick-ask') }, e.currentTarget), shut = () => { mayOpen = null; show(spot) };
     const why = {address: 'Its address changed', start: 'What starts it changed', device: 'Its address came to lead to another computer or network'}[x.why] || 'It changed';
     return el('div', {class: 'it'}, el('div', {}, el('b', {}, ...honest(x.model)), sm(`${app.accounts.find(a => a.id === x.account)?.name} · ${x.url}`, true), x.on ? sm(tickOn(x.computer)) : x.why ? el('div', {class: 'bad sm'}, why + ' since you switched it on, so it is off again. Look at it first.') : sm('Off until you switch it on.'),
       x.problem ? el('div', {class: 'bad sm'}, `It may not work privately now: ${x.problem}.`) : ''),
-      el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': spot, 'aria-label': honestly(x.model) + ' may work privately', 'aria-pressed': String(x.on), onclick: x.on ? send({on: false}) : ask ? shut : look}, x.on ? 'On' : 'Off')),
-      ask ? el('div', {class: 'step', role: 'group', 'aria-label': `May ${honestly(x.model)} work privately?`}, el('b', {tabindex: '-1', 'data-k': 'tick-ask', style: 'outline:none'}, ask.on ? 'This is another computer: ' + ask.on : ask.problem ? 'This model cannot be switched on' : 'This address is on this computer'),
+      el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': spot, 'aria-label': name + ' may work privately', 'aria-pressed': String(x.on), onclick: x.on ? send({on: false}) : ask ? shut : look}, x.on ? 'On' : 'Off')),
+      ask ? el('div', {class: 'step', role: 'group', 'aria-label': `May ${name} work privately?`}, el('b', {tabindex: '-1', 'data-k': 'tick-ask', style: 'outline:none'}, ask.on ? 'This is another computer: ' + ask.on : ask.problem ? 'This model cannot be switched on' : 'This address is on this computer'),
         el('p', {}, ask.url), ...ask.problem ? [el('p', {class: 'bad', role: 'alert'}, `It stays off: ${ask.problem}.`)] : [el('p', {}, ask.on ? 'All that a private thread says would go there. Go on only if that computer is your own. ' + (ask.url.startsWith('https:') ? 'Workmate checks its certificate at each connection.' : 'Workmate reaches it only over its own network, and never another computer that gets this name or address later.') : 'Workmate checks that again at each connection.'), el('p', {}, UNSEEN)],
         el('div', {class: 'ops'}, ask.problem ? '' : el('button', {class: 'b main', onclick: send({on: true, mine: !!ask.on, seen: ask.seen})}, ask.on ? 'It is my own, switch on' : 'Switch on'), el('button', {class: 'b', onclick: shut}, ask.problem ? 'Close' : 'Cancel'))) : '');
   };
@@ -5748,8 +5748,7 @@ function keyWho(x, s) {
     ...h ? [keyWord(x.word, x.closed), el('p', {class: 'sm'}, (h.on ? tickOn(h.on) + ' ' : '') + 'The model gets the names and dates of the keys, and never a key. You see what it chose before the old key goes.')] : []];
 }
 const keyHelpOf = x => { const h = (x.helpers || []).find(h => h.account + '/' + h.model === keyForm.help); return h && {help: {account: h.account, model: h.model, word: x.word}} };
-// keyChose is beside the old key: who chose it, or why the model did not. Where that key does not
-// show, it is keyDid.
+// keyChose is beside the old key: who chose it, or why the model did not. Elsewhere it is keyDid.
 const keyDid = c => keyHelps(c, 'chose') ? el('p', {'data-k': 'chose'}, keyHelper(c), ' chose the old key.') : keyChose(c);
 const keyChose = c => keyHelps(c, 'chose') ? el('p', {'data-k': 'chose'}, el('b', {}, keyHelper(c), ' chose this key.'), ' Nobody looked whether it is the right one. If it is not, keep the old key: then both keys work.') : keyHelps(c, 'left') && c.help.why ? el('p', {'data-k': 'chose'}, keyHelper(c), ` did not choose: ${c.help.why}.`) : '';
 
