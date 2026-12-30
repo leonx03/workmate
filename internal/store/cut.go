@@ -31,8 +31,10 @@ type begun struct {
 	open  map[string]string
 	note  string // what the agent has to hear after an update; it did once it does something
 	halt  bool   // a person stopped it
-	desk  bool   // it used the desktop
-	told  []told // the answers to its questions; after an update only to those that stayed open
+	// unsure: a person stopped it before it began, and its older app does not say whether it still did.
+	unsure bool
+	desk   bool   // it used the desktop
+	told   []told // the answers to its questions; after an update only to those that stayed open
 
 	// The rest is for a turn that ended on the usage limit of its account.
 	prior   []*begun      // turns that ended on it while this one waited behind them, the oldest first
@@ -192,6 +194,10 @@ func (s *session) follow(ev wire.Event) {
 		if b = s.alone; b == nil {
 			return
 		}
+	}
+	if b == s.now && b.unsure && ev.Kind != wire.Result { // the agent got it after all
+		b.unsure = false
+		delete(s.never, b.msg.Seq)
 	}
 	switch ev.Kind {
 	case wire.Tool:
@@ -480,20 +486,30 @@ func (s *session) stop() {
 // Halt keeps that a person stopped what a session does, if it does something
 // that was not stopped yet. A pull request that waits for its checks counts too, and
 // so does one that may begin to.
-func (s *Store) Halt(id, by string) ([]wire.Event, error) { return s.halt(id, by, false) }
+func (s *Store) Halt(id, by string) ([]wire.Event, error) {
+	return s.halt(id, by, func(ses *session) []string { return ses.stoppable(false) })
+}
 
 // HaltAll is that for an app that lets messages join. It also takes back what waits for the
 // turn: with an older app each of those has a turn of its own, that nobody stopped.
-func (s *Store) HaltAll(id, by string) ([]wire.Event, error) { return s.halt(id, by, true) }
+func (s *Store) HaltAll(id, by string) ([]wire.Event, error) {
+	return s.halt(id, by, func(ses *session) []string { return ses.stoppable(true) })
+}
 
-func (s *Store) halt(id, by string, all bool) ([]wire.Event, error) {
+// HaltTurn is that for another session that leads this one. It takes back nothing that a person
+// wrote: that waits for a turn of its own.
+func (s *Store) HaltTurn(id, by string) ([]wire.Event, error) {
+	return s.halt(id, by, func(*session) []string { return nil })
+}
+
+func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	halt := wire.Event{Kind: wire.Halt, By: by, Names: ses.stoppable(all)}
+	halt := wire.Event{Kind: wire.Halt, By: by, Names: names(ses)}
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
 		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}

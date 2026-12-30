@@ -258,7 +258,7 @@ func TestSendNowAnswersNothingAndStopsNothing(t *testing.T) {
 	p := newPier(t)
 	p.lets(true)
 	id := p.begin("", "", "/w", "c")
-	p.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Text: "y"})
+	p.happen(id, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Text: "y", Parent: "helper"})
 	name := p.waitingAtTheApp(id, "one")[0]
 	if code, why := p.press("phone", id, "now", name); code != http.StatusAccepted {
 		t.Fatal(code, why)
@@ -303,7 +303,7 @@ func TestTheEndIsToldOnceNothingIsLeft(t *testing.T) {
 		p.happen(kid, wire.Event{Kind: wire.Text, Text: "The work is done."})
 		before := len(p.reports(boss, kid))
 		if how == "a question" {
-			p.happen(kid, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Text: "y"}, wire.Event{Kind: wire.Done, Asks: []string{"sub"}})
+			p.happen(kid, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Text: "y", Parent: "helper"}, wire.Event{Kind: wire.Done, Asks: []string{"sub"}})
 		} else {
 			name := p.waitingAtTheApp(kid, "one")[0]
 			p.press("phone", kid, "back", name)
@@ -611,5 +611,249 @@ func TestAPageGetsNoStepForAnOlderServer(t *testing.T) {
 	}
 	if left := p.s.store.Pending(id); len(left) != 1 || store.CommandID(left[0]) != wire.User+":"+names[1] {
 		t.Errorf("%+v", left)
+	}
+}
+
+// Whoever takes back their answer to a choice can answer it again. The words of the first answer
+// are nowhere for a page or a model.
+func TestAChoiceWaitsAgain(t *testing.T) {
+	for _, at := range []string{"the server", "the app"} {
+		c := newChooser(t)
+		c.lets(true)
+		kid := c.kid("the shop")
+		one := two("Paint it?")
+		one.To = kid
+		first, second := c.leaves(one), c.leaves(two("Ship it?"))
+		if at == "the server" { // it did not pass it on yet
+			a := wire.AnswerTo{ID: first, Words: "SECRET paint"}
+			if _, err := c.s.store.Say(c.boss, wire.Event{Kind: wire.User, ID: "theanswer000001", Text: neutral(a), By: "phone", Account: "c", Model: "m", Answers: &a}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if code, why := c.answers(first, "SECRET paint", "id", "theanswer000001"); code != http.StatusNoContent {
+				t.Fatal(code, why)
+			}
+			c.happen(c.boss, wire.Event{Kind: wire.Given, ID: wire.User + ":theanswer000001", OK: true, Cuts: true})
+		}
+		c.orders()
+		drainPage(c.quiet)
+		code, why := c.press("phone", c.boss, "back", "theanswer000001")
+		if at == "the server" && code != http.StatusNoContent || at == "the app" && code != http.StatusAccepted {
+			t.Fatal(at, code, why)
+		}
+		if at == "the app" {
+			if _, open := c.ask(wire.SupervisorAsk{Do: "choice", Done: first, Why: "x"}); open {
+				t.Error("it is open before the app said that the answer is back")
+			}
+			orders, _ := c.orders()
+			c.happen(c.boss, wire.Event{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true})
+		}
+		live := drainPage(c.quiet)
+		evs, raw := c.page()
+		list, waiting := c.waiting("")
+		_, thread := c.do("phone", "GET", "/api/sessions/"+c.boss+"/waiting?of="+kid, nil)
+		me := c.session(c.boss)
+		recall := c.s.recall(c.l, me, wire.Event{Seq: me.Last + 1, Account: me.Account, Model: me.Model}).text
+		kept, _ := c.ask(wire.SupervisorAsk{Do: "back"})
+		read, _ := c.ask(wire.SupervisorAsk{Do: "back", From: 1})
+		if len(list) != 2 || list[0].ID != first || list[0].How != "" || !strings.Contains(thread, "Paint it?") || !strings.Contains(recall, "Paint it?") || !strings.Contains(kept, "Paint it?") || !slices.Equal(me.Choices, []string{kid, ""}) {
+			t.Errorf("%s: it does not wait again: %+v\n%s\n%s\n%s", at, list, thread, recall, kept)
+		}
+		for what, text := range map[string]string{"a page": live, "a page that loads": raw, "what waits": waiting, "the thread": thread, "a new model": recall, "look_back": read + kept} {
+			if strings.Contains(text, "SECRET") {
+				t.Errorf("%s: %s still has the words:\n%s", at, what, text)
+			}
+		}
+		// The step tells a page how the choice is now.
+		i := slices.IndexFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.TakeBack })
+		if i < 0 || evs[i].Choice == nil || evs[i].Choice.ID != first || evs[i].Choice.How != "" || !strings.Contains(live, `"kind":"back"`) || !strings.Contains(live, "Paint it?") {
+			t.Errorf("%s: the page hears %+v\n%s", at, evs, live)
+		}
+		if code, why := c.answers(first, "No"); code != http.StatusNoContent {
+			t.Errorf("%s: a new answer: %d %s", at, code, why)
+		}
+		if text, ok := c.ask(wire.SupervisorAsk{Do: "choice", Done: second, Why: "x"}); !ok {
+			t.Error(text)
+		}
+	}
+}
+
+// drainPage gives what a page got since the last time.
+func drainPage(q *quiet) (all string) {
+	for len(q.page.out) > 0 {
+		all += string(<-q.page.out)
+	}
+	return all
+}
+
+// A choice about a thread that is deleted while its answer waits does not come back open.
+func TestAChoiceDoesNotWaitAgainForADeletedThread(t *testing.T) {
+	c := newChooser(t)
+	c.lets(true)
+	kid := c.kid("the shop")
+	one := two("Paint it?")
+	one.To = kid
+	first := c.leaves(one)
+	c.ends(kid)
+	if code, why := c.answers(first, "No", "id", "theanswer000001"); code != http.StatusNoContent {
+		t.Fatal(code, why)
+	}
+	c.happen(c.boss, wire.Event{Kind: wire.Given, ID: wire.User + ":theanswer000001", OK: true})
+	if evs, err := c.s.store.Append(kid, wire.Event{Kind: wire.User, ID: "home", Text: "x", By: "phone", Account: "o", Model: "qwen", Own: true}); err != nil || len(evs) != 1 {
+		t.Fatal(evs, err)
+	}
+	c.ends(kid)
+	c.must("phone", "DELETE", "/api/sessions/"+kid, nil) // it was on a local model, so nobody may see any more what this was
+	c.orders()
+	if code, why := c.press("phone", c.boss, "back", "theanswer000001"); code != http.StatusAccepted {
+		t.Fatal(code, why)
+	}
+	orders, _ := c.orders()
+	c.happen(c.boss, wire.Event{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true})
+	if x := c.s.store.Choice(c.boss, first); x.How != wire.ChoiceGone || c.session(c.boss).Choices != nil {
+		t.Errorf("%+v", x)
+	}
+}
+
+// A person who takes back what they wrote in a thread leaves it to who led it, and that one hears
+// how the work ends.
+func TestATakeBackLeavesTheThreadToItsCoordinator(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		p := newPier(t)
+		p.lets(true)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		kid := p.begin(boss, "", "/w", "c")
+		p.ends(boss)
+		before, was := len(p.reports(boss, kid)), p.session(kid)
+		name := ""
+		if held {
+			name = p.holds(kid, "wait")
+		} else {
+			name = p.waitingAtTheApp(kid, "wait")[0]
+		}
+		if x := p.session(kid); !x.Wrote || x.Asker == boss {
+			t.Fatalf("%+v", x)
+		}
+		p.press("phone", kid, "back", name)
+		if orders, _ := p.orders(); len(orders) > 0 {
+			p.happen(kid, wire.Event{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true})
+		}
+		if x := p.session(kid); x.Wrote || x.Asker != boss || x.Model != was.Model {
+			t.Errorf("held %v: %+v", held, x)
+		}
+		p.happen(kid, wire.Event{Kind: wire.Text, Text: "The work is done."}, wire.Event{Kind: wire.Done})
+		if n := len(p.reports(boss, kid)); n != before+1 {
+			t.Errorf("held %v: %d reports", held, n-before)
+		}
+	}
+}
+
+// The turn ended, and a question that was asked for the next message ends after that message is
+// gone. Then nothing is left, and who leads the session hears of the end.
+func TestTheEndIsToldAfterAQuestionOfNoTurn(t *testing.T) {
+	for _, first := range []string{"back", "cancelled"} {
+		p := newPier(t)
+		p.lets(true)
+		boss := p.begin("", wire.Coordinator, "/w", "c")
+		kid := p.begin(boss, wire.Lead, "/w", "c")
+		p.ends(boss)
+		p.happen(kid, wire.Event{Kind: wire.Text, Text: "The work is done."})
+		before, name := len(p.reports(boss, kid)), p.waitingAtTheApp(kid, "one")[0]
+		p.happen(kid, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Given, ID: wire.User + ":" + name, OK: true})
+		p.press("phone", kid, "back", name)
+		orders, _ := p.orders()
+		steps := []wire.Event{{Kind: wire.Got, ID: "back:" + orders[0].ID, OK: true}, {Kind: wire.Answer, ID: "q", By: "cancelled"}}
+		if first == "cancelled" {
+			slices.Reverse(steps)
+		}
+		for i, ev := range steps {
+			if n := len(p.reports(boss, kid)); n != before {
+				t.Errorf("%s first: told after %d steps", first, i)
+			}
+			p.happen(kid, ev)
+		}
+		if x, n := p.session(kid), len(p.reports(boss, kid)); busy(x) || n != before+1 {
+			t.Errorf("%s first: %s, and %d reports", first, x.State, n-before)
+		}
+	}
+}
+
+// A yes that came just before the question was withdrawn does not read as approved: not at the
+// coordinator, not for the agent itself, and not for the next one.
+func TestAYesThatCameTooLate(t *testing.T) {
+	for _, ok := range []bool{true, false} {
+		q := newQuiet(t)
+		one := q.thread(q.boss, "", "one")
+		q.takes(one)
+		ask, mine := q.asks(one, "ls"), q.asks(q.boss, "rm")
+		for id, name := range map[string]string{one: ask, q.boss: mine} {
+			if code := q.answer(id, name, ok); code != http.StatusNoContent {
+				t.Fatal(code)
+			}
+		}
+		how := map[bool]string{true: "approved", false: "refused"}[ok]
+		q.marked("answered", "one|"+ask+"|||Bash: ls|", "one|"+ask+"|"+how+"|phone||")
+		q.happen(one, wire.Event{Kind: wire.Answer, ID: ask, By: "cancelled"})
+		q.happen(q.boss, wire.Event{Kind: wire.Answer, ID: mine, By: "cancelled"})
+		want := []string{"one|" + ask + "|||Bash: ls|", "one|" + ask + "|" + how + "|phone||", "one|" + ask + "|gone|||"}
+		q.marked("withdrawn", want...)
+		q.again()
+		q.s.markAsks(q.boss)
+		q.marked("after a new start", want...)
+		me := q.session(q.boss)
+		got, err := q.s.supervised(me, q.l, wire.SupervisorAsk{Session: q.boss, Do: "back", From: 1})
+		if err != nil || strings.Contains(got.Text, "yes to") || strings.Contains(got.Text, "no to") || !strings.Contains(got.Text, "nobody answered the question about Bash: rm") {
+			t.Errorf("%v: look_back says %v\n%s", ok, err, got.Text)
+		}
+		if text := q.s.recall(q.l, me, wire.Event{Seq: me.Last + 1, Account: me.Account, Model: me.Model}).text; strings.Contains(text, "Bash rm") {
+			t.Errorf("%v: a new model hears\n%s", ok, text)
+		}
+	}
+}
+
+// A coordinator stops the turn of a thread. What a person wrote there is not theirs to take back.
+func TestAStopOfACoordinatorLeavesWhatAPersonWrote(t *testing.T) {
+	for _, joins := range []bool{false, true} {
+		q := newQuiet(t)
+		q.lets(joins)
+		one := q.thread(q.boss, "", "one")
+		q.takes(one)
+		name, held := q.waitingAtTheApp(one, "from a person")[0], q.holds(one, "and this")
+		if text, err := q.s.supervised(q.session(q.boss), q.l, wire.SupervisorAsk{Session: q.boss, Do: "stop", To: one}); err != nil {
+			t.Fatal(text, err)
+		}
+		_, others := q.orders()
+		for _, c := range others {
+			if c.Type == "stop" && slices.ContainsFunc(c.Only, func(x string) bool { return strings.HasSuffix(x, name) || strings.HasSuffix(x, held) }) {
+				t.Errorf("joins %v: the app is told to stop %q", joins, c.Only)
+			}
+		}
+		q.happen(one, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+		if x := q.session(one); x.State != wire.Running || len(q.s.store.Pending(one)) != 2 || slices.ContainsFunc(x.Undone, func(u wire.Undone) bool { return !u.Sent }) {
+			t.Errorf("joins %v: %s, %+v wait, %+v", joins, x.State, q.s.store.Pending(one), x.Undone)
+		}
+		// And a person does take it back.
+		q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
+		q.happen(one, wire.Event{Kind: wire.Got, ID: wire.User + ":" + name}, wire.Event{Kind: wire.Done})
+		if x := q.session(one); busy(x) || len(q.s.store.Pending(one)) != 0 {
+			t.Errorf("joins %v: after the Stop of a person: %s %+v", joins, x.State, q.s.store.Pending(one))
+		}
+	}
+}
+
+// The same in a thread that is stopped for an update: what the server holds goes on its way.
+func TestAStopOfACoordinatorDuringAnUpdate(t *testing.T) {
+	q := newQuiet(t)
+	q.lets(true)
+	one := q.thread(q.boss, "", "one")
+	q.takes(one)
+	q.happen(one, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+	held := q.holds(one, "and this")
+	q.orders()
+	if text, err := q.s.supervised(q.session(q.boss), q.l, wire.SupervisorAsk{Session: q.boss, Do: "stop", To: one}); err != nil {
+		t.Fatal(text, err)
+	}
+	if _, others := q.orders(); !slices.ContainsFunc(others, func(c wire.Command) bool { return c.Type == wire.User && c.ID == held }) {
+		t.Errorf("the app gets %+v", others)
 	}
 }

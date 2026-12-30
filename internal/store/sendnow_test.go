@@ -392,10 +392,19 @@ func TestAQuestionStaysOverTheEnd(t *testing.T) {
 	for text, state := range map[string]string{"": wire.Idle, "Not logged in": wire.Failed} {
 		dir := t.TempDir()
 		s, id := begunOne(t, dir)
-		add(t, s, id, ask("own"), ask("sub"), wire.Event{Kind: wire.Done, Text: text, Asks: []string{"sub", "nothing"}})
+		sub, far := ask("sub"), ask("far")
+		sub.Parent, far.Parent, far.Computer = "helper", "helper", "laptop"
+		// The app names them all, and only that of a subagent about this computer can go on.
+		add(t, s, id, ask("own"), sub, far, wire.Event{Kind: wire.Done, Text: text, Asks: []string{"own", "sub", "far", "nothing"}})
 		for how, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
-			if x, _ := s.Session(id); x.State != wire.Asking || s.Asked(id, "sub").ID == "" || s.Asked(id, "own").ID != "" {
+			if x, _ := s.Session(id); x.State != wire.Asking || s.Asked(id, "sub").ID == "" || s.Asked(id, "own").ID != "" || s.Asked(id, "far").ID != "" {
 				t.Errorf("%s: %s", how, x.State)
+			}
+			for name, want := range map[string]string{"own": wire.AskGone, "far": wire.AskGone} {
+				m := wire.AskMark{Session: id, ID: name, Seq: map[string]int64{"own": 5, "far": 7}[name]}
+				if got, _ := s.EndOfAsk(m); got != want {
+					t.Errorf("%s: the mark of %s says %s", how, name, got)
+				}
 			}
 		}
 		s = open(t, dir)
@@ -462,5 +471,199 @@ func TestAStopOfAParkedSessionTakesBackWhatIsHeld(t *testing.T) {
 		if x.State != wire.Idle || len(s.Pending(id)) != 0 || !slices.ContainsFunc(x.Undone, func(u wire.Undone) bool { return u.Seq == 7 && !u.Sent }) {
 			t.Errorf("all %v: %s %+v %+v", all, x.State, s.Pending(id), x.Undone)
 		}
+	}
+}
+
+// An answer that is with the computer when the turn ends stays only for a subagent that goes on.
+func TestAnAnswerStaysForASubagent(t *testing.T) {
+	s, id := begunOne(t, t.TempDir())
+	add(t, s, id, wire.Event{Kind: wire.Ask, ID: "own", Tool: "Bash"}, wire.Event{Kind: wire.Ask, ID: "sub", Tool: "Bash", Parent: "helper"})
+	for _, q := range []string{"own", "sub"} {
+		if _, open, _, err := s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: q, OK: true, By: "phone"}); !open || err != nil {
+			t.Fatal(open, err)
+		}
+	}
+	add(t, s, id, wire.Event{Kind: wire.Done, Asks: []string{"own", "sub"}})
+	if list := s.Pending(id); len(list) != 1 || list[0].ID != "sub" {
+		t.Errorf("%+v", list)
+	}
+}
+
+// What a message changed in the row goes with it when a person takes it back, but not what a
+// newer message changed.
+func TestATakeBackPutsTheRowBack(t *testing.T) {
+	const boss = "bossbossboss"
+	work := func(name string) wire.Event {
+		return wire.Event{Kind: wire.User, ID: name, Text: name, From: boss, By: "agent", Account: "a", Model: "m", Effort: "low"}
+	}
+	mine := wire.Event{Kind: wire.User, ID: "mine", Text: "x", By: "phone", Account: "b", Model: "other", Effort: "high", Auto: true, Own: true}
+	for what, x := range map[string]struct {
+		role  string
+		after []wire.Event // the message
+		back  []string
+		as    []wire.Event // the row is as if only these came
+	}{
+		"the only one":           {"", nil, []string{"mine"}, nil},
+		"in a lead":              {wire.Lead, nil, []string{"mine"}, nil},
+		"work came after it":     {"", []wire.Event{work("more")}, []string{"mine"}, []wire.Event{work("more")}},
+		"a person wrote again":   {"", []wire.Event{wrote("again")}, []string{"mine"}, []wire.Event{wrote("again")}},
+		"the last of two":        {"", []wire.Event{wrote("again")}, []string{"again"}, []wire.Event{mine}},
+		"both, the oldest first": {"", []wire.Event{wrote("again")}, []string{"mine", "again"}, nil},
+		"both, the newest first": {"", []wire.Event{wrote("again")}, []string{"again", "mine"}, nil},
+	} {
+		dir := t.TempDir()
+		row := func(s *Store, evs ...wire.Event) string {
+			id, _, err := s.Create(wire.Session{Title: "T", Role: x.role, Parent: boss, Computer: "pc", Folder: "/x"}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := work("first")
+			add(t, s, id, first, wire.Event{Kind: wire.Got, ID: ofUser + "first", OK: true}, wire.Event{Kind: wire.Measured, Context: &wire.Context{Used: 5, Size: 9}})
+			add(t, s, id, evs...)
+			return id
+		}
+		says := func(s *Store, id string) string {
+			y, _ := s.Session(id)
+			ses, _ := s.get(id)
+			asked := ""
+			if ses.asked > 0 { // by name, because the places differ
+				evs, _ := s.Events(id, ses.asked-1, ses.asked+1, 1)
+				asked = evs[0].ID
+			}
+			return strings.Join([]string{y.Account, y.Model, y.Effort, y.Asker, asked, strings.Repeat("alone ", y.Alone), map[bool]string{true: "aside"}[y.Aside],
+				map[bool]string{true: "wrote"}[y.Wrote], map[bool]string{true: "auto"}[y.Auto], map[bool]string{true: "own"}[y.Own], map[bool]string{true: "measured"}[y.Context != nil]}, "|")
+		}
+		s := open(t, dir)
+		id := row(s, append([]wire.Event{mine}, x.after...)...)
+		want := says(s, row(s, x.as...))
+		for _, name := range x.back {
+			if _, err := s.TakeBack(id, "phone", []string{name}); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		for how, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			if got := says(s, id); got != want {
+				t.Errorf("%s, %s: %s\nnot %s", what, how, got, want)
+			}
+		}
+	}
+}
+
+// A question that was asked for a message before its turn can end just before or just after the
+// message is gone. Both ways nothing is left to do.
+func TestNothingLeftAfterAQuestion(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		for _, first := range []string{"back", "question"} {
+			dir := t.TempDir()
+			s, id := begunOne(t, dir)
+			add(t, s, id, atTheApp("two")...)
+			add(t, s, id, wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash", Text: "x"}, wire.Event{Kind: wire.Given, ID: ofUser + "two", OK: true, Src: "app", N: nextN()})
+			var err error
+			if stop {
+				_, err = s.HaltAll(id, "phone")
+			} else {
+				_, err = s.TakeBack(id, "phone", []string{"two"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			back := func() {
+				if stop {
+					add(t, s, id, wire.Event{Kind: wire.TakeBack, ID: ofUser + "two", OK: true, Why: wire.OrderStopped, Src: "app", N: nextN()})
+				} else {
+					does(t, s, id, true)
+				}
+			}
+			if first == "back" {
+				back()
+			}
+			add(t, s, id, wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled", Src: "app", N: nextN()})
+			if first != "back" {
+				back()
+			}
+			for how, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+				if x, _ := s.Session(id); x.State != wire.Idle || x.Ended == 0 || s.Busy(id) {
+					t.Errorf("stop %v, the %s first, %s: %s, ended at %d", stop, first, how, x.State, x.Ended)
+				}
+			}
+		}
+	}
+}
+
+// What was stopped before a model got it goes to no later model.
+func TestStoppedWordsGoToNoModel(t *testing.T) {
+	for how, ends := range map[string][]wire.Event{
+		"it still waits":        {},
+		"the app says so":       {{Kind: wire.TakeBack, ID: ofUser + "two", OK: true, Why: wire.OrderStopped}},
+		"an older app says so":  {{Kind: wire.Got, ID: wire.Has + ofUser + "two"}, {Kind: wire.Done}, {Kind: wire.Got, ID: ofUser + "two"}, {Kind: wire.Done}},
+		"the server ends it":    nil,
+		"the model read it yet": {{Kind: wire.Read, ID: ofUser + "two"}},
+	} {
+		dir := t.TempDir()
+		s, id := begunOne(t, dir)
+		add(t, s, id, wrote("two"))
+		if _, err := s.HaltAll(id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		if ends == nil {
+			if evs, err := s.SettleHere(id); err != nil || len(evs) == 0 {
+				t.Fatal(evs, err)
+			}
+		}
+		add(t, s, id, ends...)
+		for when, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			got := s.History(id, 0, MaxHistory)
+			if strings.Contains(got, "text of two") != (how == "the model read it yet") || !strings.Contains(got, "User: one") {
+				t.Errorf("%s, %s:\n%s", how, when, got)
+			}
+		}
+	}
+}
+
+// An older app does not say whether a turn still began after a Stop. What the agent does says it.
+func TestStoppedBeforeAnOlderAppBegan(t *testing.T) {
+	for how, has := range map[string]bool{"nothing came": false, "the agent did it": true} {
+		dir, num := t.TempDir(), int64(0)
+		s, id := begunOne(t, dir)
+		app := func(evs ...wire.Event) {
+			for _, ev := range evs {
+				num++
+				ev.Src, ev.N = "pc", num
+				add(t, s, id, ev)
+			}
+		}
+		app(wire.Event{Kind: wire.Done})
+		add(t, s, id, wrote("two"))
+		if _, err := s.Halt(id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		app(wire.Event{Kind: wire.Got, ID: ofUser + "two"})
+		if has {
+			app(wire.Event{Kind: wire.Text, Text: "I began."})
+		}
+		app(wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Text, Text: "By itself."}, wire.Event{Kind: wire.Done})
+		for when, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			if got := s.History(id, 0, MaxHistory); strings.Contains(got, "text of two") != has || !strings.Contains(got, "By itself.") {
+				t.Errorf("%s, %s:\n%s", how, when, got)
+			}
+		}
+	}
+}
+
+// A Stop of a session that leads this one is about its turn, and not about what a person wrote.
+func TestAStopOfALeaderTakesNothingBack(t *testing.T) {
+	s, id := begunOne(t, t.TempDir())
+	add(t, s, id, atTheApp("two")...)
+	add(t, s, id, wrote("three"))
+	halt, err := s.HaltTurn(id, wire.Lead)
+	if err != nil || len(halt) != 1 || len(halt[0].Names) != 0 {
+		t.Fatalf("%+v %v", halt, err)
+	}
+	if evs, err := s.SettleHere(id); evs != nil || err != nil {
+		t.Errorf("%+v %v", evs, err)
+	}
+	add(t, s, id, turned(true), wire.Event{Kind: wire.Done})
+	if x, _ := s.Session(id); x.State != wire.Running || !slices.Equal(waiting(t, s, id), []string{"two", "three"}) || !s.Leaves(id, ofUser+"three") {
+		t.Errorf("%s, %q wait", x.State, waiting(t, s, id))
 	}
 }

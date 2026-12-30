@@ -142,3 +142,47 @@ func TestAChoiceOfALocalModel(t *testing.T) {
 		t.Error("a person let it out")
 	}
 }
+
+// Whoever takes their answer back before the coordinator got it can answer again. Nothing of the
+// first answer stays.
+func TestAChoiceOpensAgainWithItsAnswerTakenBack(t *testing.T) {
+	own := wire.AnswerTo{ID: "c1", Words: "MY WORDS", With: true}
+	for what, x := range map[string]struct {
+		before []wire.Event // the same answer, that went first
+		open   bool
+	}{
+		"the only one": {nil, true},
+		"sent again after it was stopped": {[]wire.Event{answers("", "first", own), {Kind: wire.Halt, By: "phone", Names: []string{ofUser + "first"}},
+			{Kind: wire.TakeBack, ID: ofUser + "first", OK: true, Why: wire.OrderStopped}}, true},
+		"the coordinator got one": {[]wire.Event{answers("", "first", own), {Kind: wire.Read, ID: ofUser + "first"}}, false},
+	} {
+		dir, s, id := newChoices(t)
+		add(t, s, id, wire.Event{Kind: wire.Got, ID: CommandID(s.Pending(id)[0]), OK: true})
+		leave(t, s, id, wire.Choice{ID: "c1", Question: "First?", Options: []string{"A", "B"}, Session: "thread"})
+		leave(t, s, id, wire.Choice{ID: "c2", Question: "Second?", Options: []string{"A", "B"}})
+		add(t, s, id, x.before...)
+		add(t, s, id, answers("", "mine", own))
+		evs, err := s.TakeBack(id, "phone", []string{"mine"})
+		if err != nil || len(evs) == 0 {
+			t.Fatal(what, evs, err)
+		}
+		for when, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			c, row := s.Choice(id, "c1"), []string{""}
+			if x.open {
+				row = []string{"thread", ""}
+			}
+			if sum, _ := s.Session(id); !reflect.DeepEqual(sum.Choices, row) {
+				t.Errorf("%s, %s: the row has %q", what, when, sum.Choices)
+			}
+			if x.open != (c.How == "") || x.open && (c.Words != "" || c.By != "" || c.Answer != 0 || c.With || len(c.In) != 0 || len(c.Anew) != 1 || c.Anew[0] != evs[0].Seq) || !x.open && (c.Words == "" || c.Answer != 6) {
+				t.Errorf("%s, %s: %+v", what, when, c)
+			}
+		}
+		_, err = s.Say(id, answers("", "new", wire.AnswerTo{ID: "c1", Option: 2}))
+		if x.open != (err == nil) || !x.open && !errors.Is(err, ErrAnswered) {
+			t.Errorf("%s, a new answer: %v", what, err)
+		} else if c := s.Choice(id, "c1"); x.open && c.Option != 2 {
+			t.Errorf("%s: %+v", what, c)
+		}
+	}
+}
