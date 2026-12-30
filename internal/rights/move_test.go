@@ -1590,7 +1590,10 @@ func TestMoveSaysWhetherASessionBegins(t *testing.T) {
 		closed map[string]string // folders in it that the account asks for first, or never may work in
 		away   bool              // from GitHub
 		change func(f *wire.Folder)
+		direct bool // that is on there too, for a folder that follows
 	}
+	const gone, commit = "If the files of this repository are gone here, a session gets them from GitHub again now.", "What a session commits in its copy comes to the branch of this repository now."
+	never := func(f *wire.Folder) { set(f, "a", wire.Write, wire.No) }
 	one := []string{"me/one"}
 	secret := map[string]string{"one/secret": wire.Asks}
 	for _, c := range []struct {
@@ -1613,14 +1616,21 @@ func TestMoveSaysWhetherASessionBegins(t *testing.T) {
 			[]string{"begin in the sandbox no yes more", "all of the copy me/one no yes more"}, []string{"A session can begin here in the sandbox" + cannot, "A session can use all of its copy of me/one now. Until now a folder in it was closed."}},
 		{"a folder in the clone is open", true, true, rules{repos: one, closed: map[string]string{"one/secret": wire.Yes}}, rules{repos: one}, "", nil, nil},
 		{"the files of the repository are gone", true, false, rules{repos: one, away: true, change: func(f *wire.Folder) { set(f, "a", wire.Push, wire.No) }}, rules{repos: one, change: func(f *wire.Folder) { set(f, "a", wire.Push, wire.No) }}, "",
-			[]string{"repo me/one yes yes more"}, []string{"If the files of this repository are gone here, a session gets them from GitHub again now."}},
-		{"commits, and the folder never lets files change", true, false, rules{repos: one, change: func(f *wire.Folder) { set(f, "a", wire.Write, wire.No) }}, rules{repos: one}, wire.Write, nil, nil},
+			[]string{"repo me/one yes yes more"}, []string{gone}},
+		{"commits, and the folder never lets files change", true, false, rules{repos: one, change: never}, rules{repos: one}, wire.Write, nil, nil},
+		{"the same, and the new place also works directly", true, false, rules{repos: one}, rules{repos: one, direct: true}, wire.Write, nil, nil},
+		{"commits, and the folder never runs commands", true, false, rules{repos: one, change: never}, rules{repos: one}, wire.Run,
+			[]string{"write no yes more", "push no yes more", "push me/one no yes more"}, []string{"", "", ""}},
+		{"commits begin to come", true, false, rules{repos: one, change: never}, rules{repos: one}, wire.Push,
+			[]string{"write no yes more", "run no yes more", "repo me/one yes yes more"}, []string{"", "", commit}},
+		{"commits, and the files are gone", true, false, rules{repos: one, away: true, change: never}, rules{repos: one}, wire.Push,
+			[]string{"repo me/one yes yes more"}, []string{gone + " " + commit}},
 	} {
 		s := setting(wire.ModeAsk, true)
 		look := func(now rules) (Table, []Row) {
 			list := two(func(old, in, deep, place *wire.Folder) {
 				for f, x := range map[*wire.Folder]rules{old: c.old, place: now} {
-					f.Sandbox, f.Direct, f.Repos = c.sandbox, c.direct, x.repos
+					f.Sandbox, f.Direct, f.Repos = c.sandbox, c.direct || x.direct, x.repos
 					markPlace(f)
 					for _, what := range []string{wire.Who, wire.Write, wire.Run, wire.Push} {
 						set(f, "a", what, wire.Yes)
@@ -1665,7 +1675,7 @@ func TestMoveSaysWhetherASessionBegins(t *testing.T) {
 		if !slices.Equal(got, c.want) || !slices.Equal(text, c.text) {
 			t.Errorf("%s:\n%s\n%s\nwant\n%s\n%s", c.what, strings.Join(got, "\n"), strings.Join(text, "\n"), strings.Join(c.want, "\n"), strings.Join(c.text, "\n"))
 		}
-		if unseen := Unseen(shown, fresh); unseen != (len(c.want) > 0) || unseen != newCount(shown.Counts, fresh.Counts) {
+		if unseen := Unseen(shown, fresh); unseen != (len(c.want) > 0 || c.now.direct) || unseen != newCount(shown.Counts, fresh.Counts) {
 			t.Errorf("%s: that comes after the look: noticed %v", c.what, unseen)
 		}
 	}
@@ -2609,7 +2619,7 @@ func gainsPart(before, after *person, what, repo string) bool {
 		if had && better(refetch+repo) && !gains(before.copies[repo], after.copies[repo]) && !gainsPart(before, after, wire.Push, repo) { // else that row says it
 			return true
 		}
-		return has && (after.f.Direct || after.commits[repo]) && !(had && (before.f.Direct || before.commits[repo]))
+		return has && could(after, commit+repo) && !(had && could(before, commit+repo))
 	case what == wire.Push && repo != "":
 		return could(after, viewing+repo) && !could(before, viewing+repo) || gains(before.best(false, tool+repo), after.best(false, tool+repo))
 	}

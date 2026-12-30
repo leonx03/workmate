@@ -32,10 +32,16 @@ import (
 // Then it asks about each act before and after a move. If one goes better, a row about the thing of that
 // act has to say more, and not just any row. It also counts what held the act back until then.
 //
-// A few steps are written out here, because in the app they are in the middle of something that needs a
-// session: the order in which readOutside, useComputer and gitHub look, what mayReach makes of a level that
-// is not yes, and what mergesIn does for a folder that is open for one repository. And a row is about a thing, such as
-// auto mode, and does not say which part of it is more. Each part has a small case in package rights.
+// Some steps are written out here, because in the app they are in the middle of something that needs a
+// session. Whoever changes one of these there has to change it here too:
+//   - the order in which readOutside, useComputer, gitHub, push, putBack, bring and bringRepos look;
+//   - when letGive asks;
+//   - for which repository openBox and fillRepos ask boxable;
+//   - what mayReach makes of a level that is not yes;
+//   - what mergesIn does for a folder that is open for one repository.
+//
+// And a row is about a thing, such as auto mode, and does not say which part of it is more. Each part has a
+// small case in package rights.
 
 // The places in the app where an act stops: it is refused there or it asks, by the rules of a
 // folder. A move can take each of them away. Behind it is what stands for it in the table; see
@@ -1477,6 +1483,9 @@ func TestTheTableOfAMoveSaysWhatTheAppDecides(t *testing.T) {
 	add(wire.ModeAsk, true, "rights", few, every, without, 5, false, "own")
 	add(wire.ModeAuto, true, "rights", in(rows, wire.Sandbox), every, nil, 1, false, "own")
 	add(wire.ModeAuto, true, "rights", less, every, lastingYeses, 1, false, "a")
+	if aThird { // an approved command that begins to go on in the sandbox, where commands ask and a folder in it is closed
+		add(wire.ModeAuto, true, "rights", []spot{{wire.Direct, 4, "", 0}, {wire.Sandbox, 4, "", 0}}, every, []string{kinds.Run + "make"}, 2, false, "a")
+	}
 	add(wire.ModeAsk, false, "rights", few, every, without, 0, true, "a")
 	add(wire.ModeAsk, true, "rights", few, every, []string{kinds.Search}, 1, false, "a")
 	by := []spot{}

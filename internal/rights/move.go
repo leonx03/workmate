@@ -482,7 +482,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		c.put(wire.Repo+" "+r, "", yesNo(got))
 		c.put(wire.Push+" "+r, "", to)
 		c.put(wire.Push+" "+r, commands, yesNo(all && to != no || hub(to)))
-		c.put(wire.Repo+" "+r, commits, yesNo(got && (f.Direct || write != no && Least(Of(from, account).Write, yes) != no)))
+		c.put(wire.Repo+" "+r, commits, yesNo(got && run != no && (f.Direct || Least(Of(from, account).Write, yes) != no)))
 		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
 		if c.put(wire.Push+" "+r, sending, to); goes && to != no {
 			c.put(wire.Push+" "+r, sending, yes)
@@ -993,14 +993,20 @@ func (d *differ) copies(to, id string, repos []string) {
 		}
 		d.perModel(got, func(m string) one {
 			x := look(m)
-			if _, _, more := d.gets(got, m); x.was == wire.Yes && slices.Contains(more, fetched) {
-				if x.text = "If the files of this repository are gone here, a session gets them from GitHub again now."; len(more) == 1 {
-					_, _, sends := d.gets(push, m)
-					x.more = len(sends) == 0 // else that row says that it is not away from GitHub any more
-				}
+			_, _, more := d.gets(got, m)
+			if len(more) == 1 && more[0] == fetched {
+				_, _, sends := d.gets(push, m)
+				x.more = len(sends) == 0 // else that row says that it is not away from GitHub any more
 			}
-			if !x.more {
-				x.text = ""
+			if x.was == wire.Yes && x.more {
+				says := []string{}
+				if slices.Contains(more, fetched) {
+					says = append(says, "If the files of this repository are gone here, a session gets them from GitHub again now.")
+				}
+				if slices.Contains(more, commits) {
+					says = append(says, "What a session commits in its copy comes to the branch of this repository now.")
+				}
+				x.text = strings.Join(says, " ")
 			}
 			return x
 		})
