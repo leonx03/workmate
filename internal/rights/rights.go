@@ -46,8 +46,9 @@ func plain(path string) (p string, ok bool) {
 		return "", false
 	}
 	p = strings.TrimRight(p, "/")
-	for _, part := range strings.Split(p, "/") {
-		if part == "." || part == ".." {
+	for rest, more := p, true; more; { // without a list of the parts: this is asked very often
+		var part string
+		if part, rest, more = strings.Cut(rest, "/"); part == "." || part == ".." {
 			return "", false
 		}
 	}

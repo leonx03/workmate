@@ -2055,17 +2055,22 @@ func places(r *rand.Rand) ([]wire.Folder, Setting) {
 
 var ways = [][2]string{{"/w/a", "/x/a"}, {"/w/a/b", "/w/d/b"}, {"/w/a/b", "/x/b"}, {"/w/d", "/w/a/d"}, {"/w/a/new", "/x/new"}, {"/x", "/w/x"}, {"/w", "/x/w"}}
 
-// Over many of those lists, moved with one of the buttons.
-func TestMoveByChance(t *testing.T) {
+// Over many of those lists, moved with one of the buttons. It takes long, so it is two tests. The checks
+// of a pull request deal tests out over jobs by their names, in turn; see check/part. So two names that
+// follow each other are never in the same job.
+func TestMoveByChance(t *testing.T)     { moveByChance(t, 0) }
+func TestMoveByChanceMore(t *testing.T) { moveByChance(t, 4) }
+
+func moveByChance(t *testing.T, first uint64) {
 	// It makes much that is gone at once, and keeps little: that way half of the time was for that.
 	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	kept, seen := 0, map[string]int{}
 	var mu sync.Mutex
 	t.Run("lists", func(t *testing.T) {
-		for part := range uint64(4) { // side by side, so that it is quick
+		for part := first; part < first+4; part++ { // side by side, so that it is quick
 			t.Run(fmt.Sprint(part), func(t *testing.T) {
 				t.Parallel()
-				k, some := moveLists(t, 14+part*100, 700)
+				k, some := moveLists(t, 14+part*100, 400)
 				mu.Lock()
 				defer mu.Unlock()
 				kept += k
@@ -2075,13 +2080,13 @@ func TestMoveByChance(t *testing.T) {
 			})
 		}
 	})
-	if kept < 1000 {
+	if kept < 500 {
 		t.Errorf("it tests too little: %d", kept)
 	}
 	for _, what := range []string{"account no", "others no", Reads + " no", wire.Repo + " yes", wire.Push + " yes", "later yes", "unknown yes", "goes on yes",
 		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "something else was approved, and no row says it", "the new place changed, and nobody gets more", "covers yes", "an act goes better", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more", Hub + " from now on", Merge + " from now on",
 		"begi: more yes", "begi: more no", "all : more yes", "all : more no"} {
-		if seen[what] < 50 {
+		if seen[what] < 20 {
 			t.Errorf("it tests too little of %q: %d", what, seen[what])
 		}
 	}
@@ -2589,7 +2594,11 @@ func (p *person) lets(k string, acts []string) map[string]bool {
 			} else if k == kinds.Back || act == sends { // and these about the sandbox
 				out[act+yesNo(direct)] = p.may(false, act, with...) == wire.Yes
 			} else {
-				out[act+yesNo(direct)] = repo.best(direct, act, with...) == wire.Yes
+				whole := repo
+				if act == looks { // without copies none of them stays away; with them, see below
+					whole.away = false
+				}
+				out[act+yesNo(direct)] = whole.best(direct, act, with...) == wire.Yes
 				if slices.Contains([]string{makes, release, looks, itself, curls}, act) && (direct || act != curls) {
 					out[act+" in all of it"+yesNo(direct)] = p.best(direct, act, with...) == wire.Yes
 				}
@@ -3122,8 +3131,17 @@ func nothingElse(list, now []wire.Folder, rows []Row, from, to string) string {
 // Following there and back is the same as before, where nothing closed or opened: that asks
 // a person again.
 func TestThereAndBack(t *testing.T) {
-	r := rand.New(rand.NewPCG(seed, 15))
-	for i := range 1500 {
+	for part := range uint64(4) { // side by side, so that it is quick
+		t.Run(fmt.Sprint(part), func(t *testing.T) {
+			t.Parallel()
+			thereAndBack(t, 15+part*100, 375)
+		})
+	}
+}
+
+func thereAndBack(t *testing.T, stream uint64, lists int) {
+	r := rand.New(rand.NewPCG(seed, stream))
+	for i := range lists {
 		list, s := places(r)
 		s.Chosen = true // before that, what nobody set stays as it once began
 		for j := range list {
@@ -3154,14 +3172,14 @@ func TestThereAndBack(t *testing.T) {
 			}
 		}
 		if !Same(back, list) {
-			t.Fatalf("seed %d, list %d, %v, %s:\n%s\nback\n%s", seed, i, way, s.Mode, shown(list), shown(back))
+			t.Fatalf("seed %d, stream %d, list %d, %v, %s:\n%s\nback\n%s", seed, stream, i, way, s.Mode, shown(list), shown(back))
 		}
 		// With keep the rules are its own from then on, and give the same.
 		there, _ = goes(t, list, way[0], way[1], true, s)
 		back, _ = goes(t, there, way[1], way[0], true, s)
 		for _, p := range at(list, way[0]) {
 			if a, b := counted(list, p, s), counted(back, p, s); a != b {
-				t.Fatalf("seed %d, list %d, %v, %s, kept: %s\n%s\nback\n%s", seed, i, way, s.Mode, p, a, b)
+				t.Fatalf("seed %d, stream %d, list %d, %v, %s, kept: %s\n%s\nback\n%s", seed, stream, i, way, s.Mode, p, a, b)
 			}
 		}
 	}
