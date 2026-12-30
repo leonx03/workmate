@@ -700,11 +700,22 @@ func TestAPrivateGateAsksOneModel(t *testing.T) {
 			t.Errorf("%.90s: %d %s, %d came, and the app hears of %d", body, code, said, came.Load(), refused.Load()-before)
 		}
 	}
+	// If the way ends while a question is looked at, that is no fault of the question.
+	over, before, w := make(chan struct{}), refused.Load(), httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/base/v1/messages", io.MultiReader(strings.NewReader(question), endsAt(func() { close(over) })))
+	if g.answer(&Way{To: at, Over: over}, w, r); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), errOver.Error()) || refused.Load() != before {
+		t.Errorf("after the end of the way: %d %s, and the app hears of %d", w.Code, w.Body, refused.Load()-before)
+	}
 	g.Private.Model = ""
 	if code, _ := asks(t, g, true, false, "POST", answers, `{"model":"","messages":[]}`); code != http.StatusForbidden || came.Load() != 0 {
 		t.Errorf("without the name of a model: %d", code)
 	}
 }
+
+// endsAt does something once all before it was read.
+type endsAt func()
+
+func (f endsAt) Read([]byte) (int, error) { f(); return 0, io.EOF }
 
 // nested is a question with blocks in blocks.
 func nested(deep int) string {
