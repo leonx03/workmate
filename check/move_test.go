@@ -134,7 +134,7 @@ func TestMove(t *testing.T) {
 			t.Errorf("%s is in %q, with the branch %q", s.what, x.Folder, x.Branch)
 		}
 		s.say("where?") // it hears the new place with this message, and only with this one
-		if said := s.rest(); strings.Count(said, "gave the folder of this session another name") != 1 || !strings.Contains(said, "it is "+want+" now") || !strings.HasSuffix(said, "\n\nwhere?") {
+		if said := s.rest(); strings.Count(said, "gave the folder of this session another name or place") != 1 || !strings.Contains(said, "it is "+want+" now") || !strings.HasSuffix(said, "\n\nwhere?") {
 			t.Errorf("%s hears: %q", s.what, said)
 		}
 		s.say("count: quok ka")

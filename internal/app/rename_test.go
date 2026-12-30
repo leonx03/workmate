@@ -426,7 +426,7 @@ func (x *renaming) goesOnIn(top string, told int) {
 	if w := x.app.works.get(x.id); w.Dir != filepath.Join(top, x.copied) || w.been("c") != "" {
 		x.t.Errorf("it works in %q, and was in %q", w.Dir, w.Been)
 	}
-	if got := x.times("the folder of this session " + x.gets()); got != told {
+	if got := x.times("the folder of this session another name or place"); got != told {
 		x.t.Errorf("it heard %d times of its new place, not %d", got, told)
 	}
 }
@@ -563,7 +563,7 @@ func TestAMoveThatStops(t *testing.T) {
 			t.Fatalf("after %q", s.name)
 		}
 	}
-	x.goesOnIn(x.from, x.times("the folder of this session "+x.gets())+min(1, len(x.app.works.get(x.id).been("c"))))
+	x.goesOnIn(x.from, x.times("the folder of this session another name or place")+min(1, len(x.app.works.get(x.id).been("c"))))
 }
 
 // knownPlace checks that the disk says where the folder is, as long as move.json counts on that.
@@ -1313,7 +1313,7 @@ func TestAMessageInAMove(t *testing.T) {
 	if w := x.app.works.get(x.id); w.Folder != x.to || w.Dir != filepath.Join(x.to, x.copied) {
 		t.Errorf("it works in %+v", w)
 	}
-	if x.times("the folder of this session "+x.gets()) != 1 || there(x.from) {
+	if x.times("the folder of this session another name or place") != 1 || there(x.from) {
 		t.Error("it did not hear of the new place, or something was made at the old one")
 	}
 	x.is(x.to, x.from)
