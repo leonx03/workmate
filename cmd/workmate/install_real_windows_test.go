@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -408,6 +409,9 @@ func (c *computer) press(t *testing.T, button string) {
 	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
 }
 
+// hasVersion finds a value with a version in its name. The names of the keys have that word too.
+var hasVersion = regexp.MustCompile(`(?m)^[^=\\]*Version[^=]*=`)
+
 // whole looks whether all of an install is there, with the program of the folder from.
 func (c *computer) whole(t *testing.T, from string) {
 	t.Helper()
@@ -419,7 +423,7 @@ func (c *computer) whole(t *testing.T, from string) {
 	if _, err := os.Stat(c.menu); err != nil {
 		t.Error(err)
 	}
-	if now := c.entries(t); !strings.Contains(now, `UninstallString="`+c.program+`" -remove`) || !strings.Contains(now, "Path="+filepath.Dir(c.program)+"\n") || strings.Contains(now, "Version") {
+	if now := c.entries(t); !strings.Contains(now, `UninstallString="`+c.program+`" -remove`) || !strings.Contains(now, "Path="+filepath.Dir(c.program)+"\n") || hasVersion.MatchString(now) {
 		t.Errorf("Windows has %s", now)
 	}
 }
@@ -499,7 +503,15 @@ func (c *computer) box(t *testing.T, cmd *exec.Cmd, words string, button uintptr
 		t.Errorf("it says %q, and not %s", text, words)
 	}
 	const command = 0x0111
-	postsMessage.Call(at, command, button, 0)
+	key, _, _ := itemOf.Call(at, button)
+	if key == 0 && button == 1 { // a window with nothing but OK gives that the number of Cancel, so that Esc works
+		button = 2
+		key, _, _ = itemOf.Call(at, button)
+	}
+	if key == 0 {
+		t.Fatalf("there is no button %d", button)
+	}
+	postsMessage.Call(at, command, button, key) // what the button itself sends
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
@@ -524,6 +536,14 @@ func TestInstallReader(t *testing.T) {
 	for range 2 {
 		if now := c.reads("Install"); len(c.running()) == 0 || len(now) > 0 {
 			t.Fatalf("it reads %q", now)
+		}
+	}
+}
+
+func TestInstallSeesAVersion(t *testing.T) {
+	for text, want := range map[string]bool{uninstallKey + "\nDisplayName=Workmate\nInstallLocation=C:\\Version=1\n": false, uninstallKey + "\nDisplayVersion=1\n": true, uninstallKey + "\nVersionMajor=1\n": true} {
+		if hasVersion.MatchString(text) != want {
+			t.Errorf("%q: %v", text, !want)
 		}
 	}
 }
