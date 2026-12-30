@@ -3479,6 +3479,11 @@ const states = {
     await says(p, '#log', 'May I use Write?'); if (await p.locator('#log .ask').count() !== 1 || (await p.locator('#log').innerText()).includes('Approved')) throw new Error('the answered question of a subagent stays in the conversation');
     await p.evaluate(() => go('s/s3/b1')); await p.locator('#log .ask').waitFor();
   }},
+  // The end of a turn names the question of a subagent that goes on, so that stays, here and in the conversation.
+  'subagent-asks-ended': {...atB1({state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), helpers[1])}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['ask', {id: 'q9', parent: 'b2', tool: 'Write', text: 'cart.css', detail: 'cart.css'}], ['done', {ms: 9000, asks: ['q8']}]), act: async p => {
+    await says(p, '#log', 'May I use Bash?'); await p.evaluate(() => go('s/s3')); await says(p, '#log', 'May I use Bash?');
+    if (await p.locator('#log .ask').count() !== 1) throw new Error('the end closes the wrong questions');
+  }},
   // An update keeps a question open here too, and closes the others.
   'subagent-parked-asks': {...atB1({state: 'asking', parked: true, now: ended('', sub('b1', helpers[0].name, 'stopped', 4, 60))}, ['ask', {id: 'gone', parent: 'b1', tool: 'Bash', text: 'npm run old', detail: 'npm run old'}], ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['stopped', {cut: 'update', text: 'Workmate is being updated', asks: ['q8']}]), act: async p => {
     await says(p, '#log', 'May I use Bash?', 'npm test'); if (await p.locator('#log .ask').count() !== 1) throw new Error('not one question is open');
