@@ -462,7 +462,7 @@ func newKeyWorld(t *testing.T) *keyWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(home) }) // the app holds a file open, which Windows does not remove yet
+	t.Cleanup(func() { os.RemoveAll(home) })
 	if home, err = filepath.EvalSymlinks(home); err != nil {
 		t.Fatal(err)
 	}
@@ -566,6 +566,9 @@ func (k *keyWorld) boot() {
 			<-done
 			win.CloseClientConnections()
 			win.Close()
+			if err := core.LetGo(); err != nil {
+				k.t.Error(err)
+			}
 		})
 	}
 	k.t.Cleanup(k.stop)

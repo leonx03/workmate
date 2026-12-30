@@ -282,6 +282,17 @@ type AnswerTo struct {
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
 }
 
+// Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
+// user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
+// and only the server makes this step. No model gets it, and nothing of the turn changes.
+const Quiet = "quiet"
+
+// QuietTurn says which turn that is.
+type QuietTurn struct {
+	First int64 `json:"first"` // the Got with which it began
+	Last  int64 `json:"last"`  // its Done
+}
+
 // Decision is what a person decided, in their own words.
 type Decision struct {
 	ID    string   `json:"id"`              // d1, d2 and so on, by the server
@@ -375,6 +386,11 @@ type Event struct {
 	Told     *ReplyMark `json:"told,omitempty"`
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
+	Quiet    *QuietTurn `json:"quiet,omitempty"`
+
+	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
+	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
+	Fine bool `json:"fine,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -485,6 +501,9 @@ type Session struct {
 	// Choices has the thread of each open Choice of a Coordinator, or an empty text for one
 	// that is about none. Never changed, only replaced.
 	Choices []string `json:"choices,omitempty"`
+
+	// Shown is the end of the last turn of a Coordinator that shows, if one after it is Quiet.
+	Shown int64 `json:"shown,omitempty"`
 
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
@@ -632,7 +651,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, or AskKey, HintKey or StopKey (with Text)
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), or AskKey, HintKey or StopKey (with Text)
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -970,7 +989,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -1576,6 +1595,8 @@ type Hello struct {
 
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 
+	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
+
 	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read
 }
 
@@ -1964,6 +1985,10 @@ type Account struct {
 	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
 
+	// Here says of an own server that it is on the computer of this app itself. Without it nobody
+	// knows, also not from an older app.
+	Here bool `json:"here,omitempty"`
+
 	Private []Privately `json:"private,omitempty"` // the local models that may work privately; only the window of that computer changes it
 }
 
@@ -2093,6 +2118,58 @@ func OpenKeyChanges(t interface {
 
 // ChangeKey is the kind of Command with a word of a person about a key change: Key.
 const ChangeKey = "key change"
+
+// LookPrivate is the kind of Command after which an app asks which of its private threads are over,
+// with PrivateHere. It names none itself, and only an app with Hello.Private gets it.
+const LookPrivate = "look private"
+
+// What an app tells about a private thread goes by requests of its own. They say "thread", so that
+// one of these is never taken for a request about an ordinary session, or the other way around.
+
+// PrivateSteps are finished steps for the store of private threads.
+type PrivateSteps struct {
+	Thread string  `json:"thread"`
+	Steps  []Event `json:"steps"`
+}
+
+// PrivateOver asks to delete what the server has of a thread. The answer is a PrivateDone. With
+// Last the app has cleared up all of its own, and the server forgets the ID too.
+type PrivateOver struct {
+	Thread string `json:"thread"`
+	Last   bool   `json:"last,omitempty"`
+}
+
+// PrivateDone says whether all is gone. If not, the server goes on with it, and the app asks again.
+// Later is the answer about each thread that the server does not know, as long as there is one whose
+// key is away: if it is that one, and of this computer, the server deletes it once the key is there.
+type PrivateDone struct {
+	Done  bool `json:"done"`
+	Later bool `json:"later,omitempty"`
+}
+
+// PrivateHere names the threads that an app still has something of. The answer is a PrivateHere with
+// those that are over.
+type PrivateHere struct {
+	Threads []string `json:"threads"`
+}
+
+// PrivateUses asks whether an ordinary session uses the server of a model, or is about to: one on that
+// computer with one of these accounts, or one on another computer whose model can be there.
+type PrivateUses struct {
+	Accounts []string `json:"accounts"` // all of that computer that have this server
+}
+
+// PrivateUsed is the answer to that.
+type PrivateUsed struct {
+	Used bool `json:"used"`
+}
+
+// The step for which an update waits as long as a private thread is at work or is being cleared up.
+// It is the same for one and for more, and says nothing else.
+const (
+	PrivateStepID   = StepTidying + "-private"
+	PrivateStepText = "finish a private thread. The update waits until that rests, or a person stops it"
+)
 
 // What a thread can ask about a key change, as the Do of a SupervisorAsk. An older server
 // does not know them, and refuses.

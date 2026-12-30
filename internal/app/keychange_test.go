@@ -1114,6 +1114,7 @@ func TestAMessageBesideTheOnlyCopy(t *testing.T) {
 	})
 	x.a, x.home = k.app, k.dir
 	k.begin("hello")
+	eventually(t, "a turn is done", func() bool { return k.count(wire.Done) == 1 }) // no key changes beside an agent at work
 	eventually(t, "the vault is there", func() bool { code, _ := addVault(k.app, goodToken, vaultWord); return code == http.StatusNoContent })
 	x.plays(plays{speak.Change: {append(goodChange()[:4], holding())}, speak.Mend: {{endsAt(laiddown.NotReady, speak.KeyLost, 4)}}})
 	hold := filepath.Join(x.dir, holdFile)

@@ -52,6 +52,7 @@ type session struct {
 	there    map[string]bool // of those, the messages that wait on the computer
 	now      *begun          // the turn that goes on
 	does     doing           // the same turn, or the last one, for the page
+	did      doing           // what that was before the last turn that a message began
 	cut      *begun          // the last one, if it was cut off and nothing came after it
 	wait     *wire.AtLimit   // that one waits for a usage limit; replaced, never changed
 	taken    bool            // somebody wrote instead of letting a turn go on after a limit that had something open
@@ -97,6 +98,10 @@ type session struct {
 	marks  []wire.AskMark   // of a coordinator; see Marks. Replaced, never changed
 
 	choices []Choice // of a coordinator; see Choices. Replaced, never changed
+
+	shows, showed lastShown // the last turn that shows, and what that was before the last end
+	ending        *Ended    // the turn that ended with the last step, if all of it is certain
+	halt          int64     // the last time that somebody stopped it
 
 	replies []*Reply            // that a person sent from the conversation of a coordinator
 	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
@@ -287,7 +292,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.size += size
 	ev.Seq = int64(len(s.starts))
 	s.sum.Last = ev.Seq
-	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice {
+	if ev.At > s.sum.Updated && ev.Kind != wire.Archive && ev.Kind != wire.Stands && ev.Kind != wire.PRs && ev.Kind != wire.Landing && ev.Kind != wire.Limited && ev.Kind != wire.Moved && ev.Kind != wire.Asked && ev.Kind != wire.Told && ev.Kind != wire.LeftChoice && ev.Kind != wire.Quiet {
 		s.sum.Updated = ev.At
 	}
 	if ev.Src != "" && ev.N > s.seen[ev.Src] {
@@ -297,6 +302,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	s.goesOn(ev)
 	s.choose(ev)
 	state := s.sum.State
+	s.ending = nil
 	switch ev.Kind {
 	case wire.Created:
 		s.sum.Title, s.sum.Computer, s.sum.Folder, s.sum.Place, s.sum.Apart = ev.Text, ev.Computer, ev.Folder, ev.Place, ev.Apart
@@ -498,6 +504,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 					s.back = append(s.back, givenBack{p, s.halts[ev.ID], sent})
 				}
 				s.begin(p, ev.OK)
+				if s.turns == 0 {
+					s.now.got = ev.Seq
+				}
 				s.turns++
 			}
 		}
@@ -570,8 +579,10 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Limited:
 		s.limit(ev)
+	case wire.Quiet:
+		s.hide(ev)
 	case wire.Halt:
-		s.sum.Halter = ev.By
+		s.sum.Halter, s.halt, s.shows.well = ev.By, ev.Seq, false
 		if s.wait != nil {
 			s.stopped(s.cut)
 			s.ends = s.cut
@@ -584,6 +595,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		s.sum.Compacting, s.sum.Packing = false, 0
 		s.wentWell(ev)
 		s.bare = ev.Src != "" && ev.Kind == wire.Done && ev.Text == "" && s.turns == 0 && s.now == nil && s.alone == nil && s.turned == nil && len(s.back) == 0 && !s.sum.Parked
+		s.ending = s.endsForSure(ev)
+		halted := s.now != nil && s.now.halt
 		ends := s.endsReplies(ev)
 		undone := s.undoes(ev)
 		s.end(ev)
@@ -627,6 +640,8 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.sum.State != was { // else it was at rest already
 			s.sum.Ended = ev.Seq
 		}
+		s.showed, s.shows = s.shows, lastShown{end: ev.Seq, well: s.well.at == ev.Seq && !halted && s.well.msg.Seq >= s.halt} // a stop is also of what waited then
+		s.sum.Shown = 0
 		if len(undone) > 0 {
 			s.sum.Undone = append(slices.Clone(s.sum.Undone), undone...)
 			if n := len(s.sum.Undone) - wire.MostUndone; n > 0 {

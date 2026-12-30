@@ -45,6 +45,9 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 	case x.State == wire.Failed && (!supervised || untold):
 		return &wire.Need{Kind: wire.NeedStuck, Seq: x.Ended}
 	case x.State == wire.Idle && !supervised && !supervises:
+		if x.Shown > 0 { // what came after that does not show, so it asks for nobody, and takes nothing away
+			return &wire.Need{Kind: wire.NeedReady, Seq: x.Shown}
+		}
 		return &wire.Need{Kind: wire.NeedReady, Seq: x.Ended}
 	}
 	return nil

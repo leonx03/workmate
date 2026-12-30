@@ -148,6 +148,7 @@ type App struct {
 	keys    keychanges
 	yeses   yeses
 	threads privateThreads
+	ends    privateEnds
 	moves   shifts
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
@@ -291,6 +292,7 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
+	a.openPrivates(filepath.Join(opt.Dir, privateBookFile))
 	a.vaults.keepers.open(filepath.Join(opt.Dir, keepersFile), a.keepersThere)
 	if wire.KeyChangesOpen() {
 		a.keys.open(filepath.Join(opt.Dir, keyChangesFile), a.vaults.keepers.running())
@@ -449,6 +451,8 @@ func (a *App) Run(ctx context.Context) {
 		},
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
+	wg.Go(func() { a.sendPrivates(ctx) })
+	wg.Go(func() { a.clearsPrivates(ctx) })
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchLandings(ctx) })
@@ -498,6 +502,7 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.closeAdmin()
+	a.lookPrivates(a.ends.now()) // one that came to rest just now, or the next start ends it
 	a.threads.close()
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
@@ -544,6 +549,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	var me struct {
 		ID      string
 		Waiting bool
+		Private bool
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -573,7 +579,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
-	hello.Gets = true
+	hello.Gets, hello.Private = true, true
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
@@ -603,6 +609,8 @@ func (a *App) connect(life, ctx context.Context) error {
 	on.anew, a.line = a.relink, on
 	a.mu.Unlock()
 	a.setLink(Linked)
+	a.privateLine(true, me.ID, me.Private)
+	defer a.privateLine(false, "", false)
 	a.keys.anew.Store(true)
 	a.keys.ring()
 	if !rights.Same(hello.Rights, a.moves.told(a.Config().Folders)) { // changed while it connected
@@ -664,7 +672,12 @@ func (a *App) addrs() []string {
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {
-	if a.threads.has(c.Session) { // what is for ordinary sessions never reaches a private thread
+	if a.isPrivate(c.Session) { // what is for ordinary sessions never reaches a private thread
+		return
+	}
+	if c.Type == wire.LookPrivate {
+		a.looksPrivate()
+		a.ends.rings()
 		return
 	}
 	if c.Type == wire.Narrow && c.Cut != nil {
@@ -796,6 +809,8 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 				err = a.startable(c)
 			}
 			if err == nil {
+				a.runs.using.RLock()
+				defer a.runs.using.RUnlock()
 				err = a.answers(job.Account)
 			}
 		}
