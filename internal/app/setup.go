@@ -563,7 +563,9 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	}
 	to := old
 	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
-	if err := a.mayOpen(old, to); err != nil {
+	if err := a.mayOpen(old, to); err != nil && session != "" { // its agent hears this, and not why
+		return errWider
+	} else if err != nil {
 		return err
 	}
 	at := time.Now().UnixMilli()

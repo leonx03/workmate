@@ -200,6 +200,10 @@ func TestDirectWorkBesidePrivateThreads(t *testing.T) {
 		t.Error("going on by themselves went on")
 	}
 	ok(t, a.LinkFolder(folder(t, home, "work")))
+	cfg := a.Config() // an agent proposed it and a person said yes there; the agent hears nothing of private threads
+	if err := a.put("", "s", setup{wire.ModeAsk, true, true, false, nil, cfg.Folders}, []string{"x"}); err != errWider || a.Config().worksHere() {
+		t.Errorf("a proposal: %v", err)
+	}
 	if n := len(a.History(100)); n != lines+1 {
 		t.Errorf("the history has %d lines more", n-lines)
 	}

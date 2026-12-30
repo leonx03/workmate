@@ -1478,7 +1478,7 @@ It never hears the name of a file, what the private thread said, or why somethin
 
 **Private or Shielded.** Workmate works that out each time and keeps it nowhere. A thread is only Private if nothing lets an agent work directly on its computer, and also not on that of the server. What is not known counts as not. The server knows its own computer only when it is in the app there. So with a server in Docker or on another computer, a thread is always Shielded.
 
-Switching direct work on connects the app anew, so the word changes at once. **Before that, with private threads on the computer,** Workmate refuses it with how many there are, until a person deletes them or confirms in the window there that they become Shielded (`/app/privates/shielded`, with that number). That holds for each setting that lets agents work directly, also if an agent proposed it.
+Switching direct work on connects the app anew, so the word changes at once. **Before that, with private threads on the computer,** Workmate refuses it with how many there are, until a person deletes them or confirms in the window there that they become Shielded (`/app/privates/shielded`, with that number). That holds for each setting that lets agents work directly, also if an agent proposed it; that agent only hears that it has to be done in the window.
 
 **What the server keeps of it** is `asks.json`: the session that asked, the computer, the task and the questions. Once a person said yes or no, the task and the questions go out of it, and only how many files there were and which did not start stays, until the last line was told. The answer is in the locked store alone. If the file is damaged, no private thread starts and the rest of the server works.
 
