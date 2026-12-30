@@ -57,7 +57,16 @@ func (s *Server) lookToRename(w http.ResponseWriter, r *http.Request, c caller) 
 		http.Error(w, "Update Workmate on "+s.nameOf(l.id)+" first.", http.StatusConflict)
 		return
 	}
-	s.askDisk(w, r, l.id, wire.Command{Type: wire.Look, Folder: q.Get("folder"), Text: wire.AskRename, Rename: &ask})
+	x, err := s.asksDisk(r.Context(), l.id, wire.Command{Type: wire.Look, Folder: q.Get("folder"), Text: wire.AskRename, Rename: &ask})
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	if !s.mayApproveNow(c) { // the app can look for minutes, and says what is in the way
+		http.Error(w, notRenamedHere, http.StatusForbidden)
+		return
+	}
+	reply(w, x)
 }
 
 // makeFolder makes a folder in another one.

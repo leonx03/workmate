@@ -47,7 +47,7 @@ func (m *moving) wishes(by, key string, q asksName) (int, string) {
 
 func (m *moving) wish(id string) wire.Wish {
 	m.t.Helper()
-	for _, w := range m.srv.state().Wishes {
+	for _, w := range m.srv.moves.wished() {
 		if w.ID == id {
 			return w
 		}
@@ -126,7 +126,7 @@ func TestWhoMayAskAnotherName(t *testing.T) {
 			t.Errorf("%s: %d %s", want, code, text)
 		}
 	}
-	if x := m.srv.state().Wishes; len(x) > 0 {
+	if x := m.srv.moves.wished(); len(x) > 0 {
 		t.Errorf("there are wishes: %+v", x)
 	}
 
@@ -163,8 +163,8 @@ func TestAWishOfAPhone(t *testing.T) {
 		})
 	}
 	both.Wait()
-	if w := m.wish(wish1); len(m.srv.state().Wishes) != 1 || w.Phase != wire.WishAsked || w.By != "phone" || w.Name != "store" || w.Folder != shop {
-		t.Fatalf("%+v", m.srv.state().Wishes)
+	if w := m.wish(wish1); len(m.srv.moves.wished()) != 1 || w.Phase != wire.WishAsked || w.By != "phone" || w.Name != "store" || w.Folder != shop {
+		t.Fatalf("%+v", m.srv.moves.wished())
 	}
 	other := m.asks(wish1)
 	other.Name = "other"
@@ -318,7 +318,7 @@ func TestAWishThatStops(t *testing.T) {
 	if err := m.srv.Remove(m.pc); err != nil {
 		t.Fatal(err)
 	}
-	if x := m.srv.state().Wishes; len(x) > 0 {
+	if x := m.srv.moves.wished(); len(x) > 0 {
 		t.Errorf("of a computer that was removed: %+v", x)
 	}
 }
@@ -336,5 +336,182 @@ func TestTheLastWishes(t *testing.T) {
 	x := m.srv.moves.wished()
 	if len(x) != mostWishes+1 || x[0].ID != "goes on" || x[len(x)-1].ID != "last" || slices.ContainsFunc(x, func(w wire.Wish) bool { return w.ID == "" }) {
 		t.Errorf("%+v", x)
+	}
+}
+
+// heard is all that a device gets over one open page.
+type heard struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (h *heard) all() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.text.String()
+}
+
+// last is the newest state in it.
+func (h *heard) last() (s wire.State) {
+	text := h.all()
+	if i := strings.LastIndex(text, "event: state\ndata: "); i >= 0 {
+		line, _, whole := strings.Cut(text[i+len("event: state\ndata: "):], "\n\n")
+		if whole {
+			json.Unmarshal([]byte(line), &s)
+		}
+	}
+	return s
+}
+
+func (m *moving) hears(by, key string) *heard {
+	m.t.Helper()
+	resp := m.request(m.t.Context(), by, key, "GET", "/api/live", nil)
+	if resp.StatusCode != 200 {
+		m.t.Fatal(by, resp.Status)
+	}
+	h := &heard{}
+	go func() {
+		defer resp.Body.Close()
+		for b := make([]byte, 32<<10); ; {
+			n, err := resp.Body.Read(b)
+			h.mu.Lock()
+			h.text.Write(b[:n])
+			h.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return h
+}
+
+// Why a folder kept its name can name other folders. A device that may not approve hears only that
+// it was not renamed and where the reason is, in whatever the server sends to it.
+func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
+	const asked, named = "secret-shop", "secret-other"
+	m, cmds := phoned(t)
+	m.join("tablet", "")
+	m.connect("laptop", "kl", wire.Hello{Renames: true})
+	reads := map[string]*heard{"the phone": m.hears("phone", ""), "the computer itself": m.hears("pc", "key")}
+	not := map[string]*heard{"a browser beside an agent": m.hears("browser", ""), "another computer": m.hears("laptop", "kl")}
+	ended := func(h *heard, id string) (w wire.Wish) {
+		t.Helper()
+		m.until("it hears how it ended", func() bool {
+			for _, x := range h.last().Wishes {
+				if x.ID == id && x.Phase == wire.WishNot {
+					w = x
+				}
+			}
+			return w.ID != ""
+		})
+		return w
+	}
+	why := "Do this in the Workmate window on pc, because " + named + " is open for one repository on GitHub, and a new name closes that."
+	ask := m.asks(wish1)
+	ask.Name = asked
+	if code, text := m.wishes("phone", "", ask); code != 200 || !strings.Contains(text, asked) {
+		t.Fatal(code, text)
+	}
+	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: wish1, Not: &wire.NotRenamed{Why: why}})
+	for who, h := range reads {
+		if w := ended(h, wish1); w.Why != why || w.Name != asked {
+			t.Errorf("%s: %+v", who, w)
+		}
+	}
+	bare := func(who string, w wire.Wish) {
+		t.Helper()
+		if w.Why != "You can read why in the Workmate window on pc." || w.Name != "" || w.More || w.Folder != shop {
+			t.Errorf("%s: %+v", who, w)
+		}
+	}
+	for who, h := range not {
+		bare(who, ended(h, wish1))
+	}
+
+	// That more is lost than somebody saw is a reason too.
+	ask.ID = wish2
+	if code, text := m.wishes("phone", "", ask); code != 200 {
+		t.Fatal(code, text)
+	}
+	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: wish2, Not: &wire.NotRenamed{More: true}})
+	if w := ended(reads["the phone"], wish2); !w.More {
+		t.Errorf("%+v", w)
+	}
+	for who, h := range not {
+		bare(who, ended(h, wish2))
+	}
+
+	// A page that opens later, also after a new start of the server, and the other ways to ask.
+	look := "/api/folders?about=rename&computer=" + m.pc + "&folder=" + url.QueryEscape(shop)
+	later := func(who, by, key string) {
+		t.Helper()
+		h := m.hears(by, key)
+		bare(who+" later", ended(h, wish1))
+		not[who+" later"] = h
+		if code, text := m.wishes(by, key, ask); code != 403 || strings.Contains(text, "secret") {
+			t.Errorf("%s asks: %d %s", who, code, text)
+		}
+		resp := m.request(t.Context(), by, key, "GET", look, nil)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 403 || strings.Contains(string(b), "secret") {
+			t.Errorf("%s looks: %d %s", who, resp.StatusCode, b)
+		}
+	}
+	later("a browser beside an agent", "browser", "")
+	m.restart()
+	cmds, _ = m.connect("pc", "key", m.hello)
+	later("the browser after a new start", "browser", "")
+	later("another computer after a new start", "laptop", "kl")
+
+	// The tablet turns out to be a browser beside an agent while its page is open and a look goes on.
+	tablet := m.hears("tablet", "")
+	if w := ended(tablet, wish1); w.Why != why {
+		t.Errorf("the tablet: %+v", w)
+	}
+	type answer struct {
+		code int
+		text string
+	}
+	looked := make(chan answer, 1)
+	go func() {
+		resp := m.request(t.Context(), "tablet", "", "GET", look+"&name=store", nil)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		looked <- answer{resp.StatusCode, string(b)}
+	}()
+	c := command(t, cmds)
+	for c.Type != wire.Look {
+		c = command(t, cmds)
+	}
+	addrs := func(list ...string) {
+		t.Helper()
+		if err := m.srv.devices.addrs(m.pc, list); err != nil {
+			t.Fatal(err)
+		}
+		m.srv.pushState()
+	}
+	was := len(tablet.all())
+	addrs("addr-of-browser", "addr-of-tablet")
+	m.until("the tablet hears less", func() bool { return strings.Count(tablet.all()[was:], "event: state") > 0 })
+	bare("the tablet", ended(tablet, wish1))
+	if text := tablet.all()[was:]; strings.Contains(text, "secret") || !strings.Contains(text, "event: me\n") {
+		t.Errorf("the tablet got %s", text)
+	}
+	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID, Rename: json.RawMessage(`{"inWay":[{"what":"window","text":"` + named + `"}]}`)})
+	if x := <-looked; x.code != 403 || strings.Contains(x.text, "secret") {
+		t.Errorf("a look that was going on: %d %s", x.code, x.text)
+	}
+	was = len(tablet.all())
+	addrs("addr-of-browser")
+	m.until("the tablet hears it again", func() bool { return strings.Contains(tablet.all()[was:], named) })
+	if text := tablet.all()[was:]; !strings.Contains(text, "event: me\n") || ended(tablet, wish1).Why != why {
+		t.Errorf("the tablet got %s", text)
+	}
+
+	for who, h := range not {
+		if text := h.all(); strings.Contains(text, "secret") || !strings.Contains(text, wish1) {
+			t.Errorf("%s got %s", who, text)
+		}
 	}
 }

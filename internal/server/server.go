@@ -103,8 +103,9 @@ type watcher struct {
 	stop chan struct{} // closed when it cannot keep up or may no longer look
 	once sync.Once
 	id   string
+	who  caller // when it opened; see mayApproveNow
 
-	approves bool // when it opened
+	approves bool // as the page knows it; needs mu of the server
 
 	tab   string // by which the page names itself; empty for one that does not say whether it is shown
 	shown bool   // somebody has it in sight; needs mu of the server
@@ -461,8 +462,18 @@ func (s *Server) who(r *http.Request) (caller, error) {
 	if d.Waiting {
 		return caller{id: d.ID, name: d.Name}, errWaiting
 	}
-	return caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, mayApprove: p.Person || !d.Computer && !s.devices.runsAgents(p.Addr), person: p.Person}, nil
+	c := caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, person: p.Person}
+	c.mayApprove = s.mayApprove(c)
+	return c, nil
 }
+
+func (s *Server) mayApprove(c caller) bool {
+	return c.person || !c.isComputer && !s.devices.runsAgents(c.addr)
+}
+
+// mayApproveNow is for what a device gets later than it asked: a page stays open for days, and
+// meanwhile the device can be removed, or turn out to be a browser beside an agent.
+func (s *Server) mayApproveNow(c caller) bool { return s.devices.has(c.id) && s.mayApprove(c) }
 
 func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -519,8 +530,10 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 
 // ---- What the page asks ----
 
+// state is how things are now, for every device. What people asked on a phone is not in it,
+// because not every device may read all of that: see stateFor.
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -541,6 +554,13 @@ func (s *Server) state() wire.State {
 	return st
 }
 
+// stateFor is that for one device.
+func (s *Server) stateFor(c caller) wire.State {
+	st := s.state()
+	st.Wishes = s.wishesFor(c, s.moves.wished())
+	return st
+}
+
 func sse(kind string, v any) []byte {
 	b, _ := json.Marshal(v)
 	return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", kind, b)
@@ -554,11 +574,15 @@ func (s *Server) push(msg []byte) {
 
 func (s *Server) pushLocked(msg []byte) {
 	for w := range s.watchers {
-		select {
-		case w.out <- msg:
-		default: // too slow; the page connects again and catches up
-			w.close()
-		}
+		w.tell(msg)
+	}
+}
+
+func (w *watcher) tell(msg []byte) {
+	select {
+	case w.out <- msg:
+	default: // too slow; the page connects again and catches up
+		w.close()
 	}
 }
 
@@ -567,7 +591,26 @@ func (s *Server) pushLocked(msg []byte) {
 func (s *Server) pushState() {
 	s.latest.Lock()
 	defer s.latest.Unlock()
-	s.push(sse("state", s.state()))
+	s.pushStateLocked()
+}
+
+// pushStateLocked needs latest. Devices that may read the same get the same bytes.
+func (s *Server) pushStateLocked() {
+	st, wishes, made := s.state(), s.moves.wished(), map[string][]byte{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for w := range s.watchers {
+		if now := s.mayApproveNow(w.who); now != w.approves {
+			w.approves = now
+			w.tell(sse("me", 0)) // the page asks once more what it may do
+		}
+		st.Wishes = s.wishesFor(w.who, wishes)
+		key, _ := json.Marshal(st.Wishes)
+		if made[string(key)] == nil {
+			made[string(key)] = sse("state", st)
+		}
+		w.tell(made[string(key)])
+	}
 }
 
 type stepMsg struct {
@@ -625,7 +668,7 @@ func stream(w http.ResponseWriter) func([]byte) bool {
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 	q := r.URL.Query()
-	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, who: c, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
 	s.noticesLook(c, me.shown)
 	s.mu.Lock()
 	s.watchers[me] = true
@@ -636,7 +679,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 		s.mu.Unlock()
 	}()
 	send := stream(w)
-	if !send(sse("state", s.state())) || !send(sse("update", s.updateShown())) {
+	if !send(sse("state", s.stateFor(c))) || !send(sse("update", s.updateShown())) {
 		return
 	}
 	// Catch up on the open session. Steps that also arrive live are the same

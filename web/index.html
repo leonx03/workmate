@@ -5759,7 +5759,7 @@ function underway(id, path) {
   const c = computer(id), own = inWindow(c), over = x => !!x && [x.from, x.to].some(p => holds(p, path)), all = (state.moves || []).filter(m => m.held);
   const box = (title, ...lines) => [el('div', {class: 'lost', role: 'status', 'data-k': 'underway'}, el('b', {}, title), ...lines.filter(Boolean).map(t => el('div', {}, t)))];
   const a = own && over(app?.moving) && app.moving, m = a || all.find(m => m.computer === id && over(m)), gone = x => `If ${x.name} does not come back, remove it${APP ? ' on a linked phone' : ''}, in Settings under Linked devices. That ends this.`;
-  const goes = (was, now) => [el('p', {class: 'spin', role: 'status', 'data-k': 'underway'}, `Renaming ${was} to ${now}…`)];
+  const goes = (was, now) => [el('p', {class: 'spin', role: 'status', 'data-k': 'underway'}, now ? `Renaming ${was} to ${now}…` : `Renaming ${was}…`)]; // not every device hears the name before it is there
   if (m) {
     const was = base(m.from), now = base(m.to), wish = wishOf(m.id), why = sentence((a?.why || '').replace(/^it waits for the server[.:] */i, '')), NOT = 'Until then nothing can begin in it.';
     if (!own && !c.online) return box(`${c.name} stopped while it renamed this folder`, `${was} gets the name ${now}. When ${c.name} is on again, it finishes that or takes it back by itself. ${NOT}`, gone(c));
@@ -5770,7 +5770,7 @@ function underway(id, path) {
     return goes(was, now);
   }
   const wish = !own && (state.wishes || []).find(w => w.computer === id && !wishOver(w) && holds(w.folder, path));
-  if (wish) return isMine(wish) ? goes(base(wish.folder), wish.name) : box(`${base(wish.folder)} on ${c.name} gets the name ${wish.name} now`, `Asked on ${wish.by}.`);
+  if (wish) return isMine(wish) ? goes(base(wish.folder), wish.name) : box(`${base(wish.folder)} on ${c.name} gets ${wish.name ? 'the name ' + wish.name : 'another name'} now`, `Asked on ${wish.by}.`);
   const name = c.folders ? folderName(c, path) : '', far = all.find(m => m.computer !== id && [m.name, m.as].some(n => name === n || name.startsWith(n + '/'))), pc = far && computer(far.computer);
   return far ? box(`${base(far.from)} on ${pc.name} gets the name ${base(far.to)} now`, 'This folder has the same name, and shares its instructions, skills, memory and files with that one. Until it is done those cannot change, and this folder cannot get another name.', pc.online ? '' : `${pc.name} is ${notThere(pc)}.`, gone(pc)) : [];
 }
@@ -5801,10 +5801,11 @@ async function asksName(q) {
 const CHANGED = button => `Something changed since this page looked, so nothing was renamed. Look at what is below, and press “${button}” again if that is all right.`;
 // It can begin with the name of a computer, so that stays as it is.
 const saysWhy = w => w.why + (/[.?!]$/.test(w.why) ? '' : '.');
-// unnamedBox says on the device that asked it why nothing was renamed, until a person closes it.
+// unnamedBox says on the device that asked it why nothing was renamed, until a person closes it. The window
+// of that computer says it too: another device can hear only that the reason is to be read there.
 function unnamedBox(id, path) {
-  const w = (state.wishes || []).findLast(w => w.computer === id); if (!w || w.phase !== 'not' || plain(w.folder) !== plain(path) || !isMine(w) || load('movesRead', []).includes(w.id)) return '';
-  return el('div', {class: 'step', role: 'status', 'data-k': 'not/' + w.id}, el('b', {}, `${base(path)} was not renamed.`), el('div', {}, w.more ? 'Something changed since the page looked. Try it again.' : saysWhy(w)),
+  const w = (state.wishes || []).findLast(w => w.computer === id), own = inWindow(computer(id)); if (!w || w.phase !== 'not' || plain(w.folder) !== plain(path) || !own && !isMine(w) || own && (state.moves || []).some(m => m.computer === id && m.at > w.at) || load('movesRead', []).includes(w.id)) return '';
+  return el('div', {class: 'step', role: 'status', 'data-k': 'not/' + w.id}, el('b', {}, `${base(path)} was not renamed.`), own ? el('div', {}, `Asked on ${w.by}.`) : '', el('div', {}, w.more ? 'Something changed since the page looked. Try it again.' : saysWhy(w)),
     el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'shut/' + w.id, onclick: () => { readMove(w.id); redraw() }}, 'Close')));
 }
 const packagesIn = where => (where || '').replace(/[\\/]node_modules([\\/].*)?$/i, '');
@@ -6869,6 +6870,7 @@ const on = {
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
   partial(m) { if (ses && m.session === ses.id) { const log = $('log'), stick = atEnd(log); if (!ses.of) partial(m.text); if (stick) log.scrollTop = log.scrollHeight; if (ses.last) findAsk(); endWriting(); lookBelow() } }, // it comes after all steps, with each new connection
   memory(m) { const c = state.computers.find(c => c.id === m.computer); if (!c) return; c.memory = m.memory; drawHead(); if (view === 'settings' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement?.tagName)) again() },
+  me() { whoami() },
   tick() {},
 };
 function parser() {
