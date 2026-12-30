@@ -105,8 +105,7 @@ func TestRealInstall(t *testing.T) {
 	})
 	step(t, "open it again", func(t *testing.T) {
 		cmd := exec.Command("cmd", "/c", "start", "", "workmate") // as a person types it, by App Paths
-		cmd.Env = c.env
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := c.does(t, cmd); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 		c.title(t, begins)
@@ -119,8 +118,7 @@ func TestRealInstall(t *testing.T) {
 		c.press(t, "Work here")
 		c.title(t, "Where is your work?")
 		cmd := exec.Command(filepath.Join(c.built, "workmate-update.exe"), "-app", c.program, "-new", filepath.Join(c.next, programFile), "-apart")
-		cmd.Env = c.env
-		out, err := cmd.CombinedOutput()
+		out, err := c.does(t, cmd)
 		t.Logf("%s", out)
 		if err != nil {
 			t.Fatal(err)
@@ -152,7 +150,7 @@ func TestRealInstall(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(c.program)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line} // as the list of installed apps starts it
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, Token: c.person} // as the list of installed apps starts it
 		cmd.Dir, cmd.Env = filepath.Dir(c.program), c.env
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -200,7 +198,8 @@ func step(t *testing.T, name string, f func(*testing.T)) {
 type computer struct {
 	user, data, program, menu, built, next string
 	env                                    []string
-	to                                     io.Writer // of the reader
+	person                                 syscall.Token // with which all is started
+	to                                     io.Writer     // of the reader
 	from                                   *bufio.Scanner
 }
 
@@ -233,9 +232,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 }`
 
 // reads gives all names in the windows of the programs of this user, and presses the button
-// with that name, if one is given. A window that changes meanwhile gives a part.
-func (c *computer) reads(press string) []string {
-	ids := slices.Collect(maps.Keys(c.running()))
+// with that name, if one is given. A window that changes meanwhile gives a part. more are
+// other programs of which it reads the windows too.
+func (c *computer) reads(press string, more ...uint32) []string {
+	ids := slices.AppendSeq(more, maps.Keys(c.running()))
 	if len(ids) == 0 {
 		return nil
 	}
@@ -318,8 +318,81 @@ func newComputer(t *testing.T) *computer {
 		}
 		os.RemoveAll(user) // the browser may still have a file of it
 	})
+	if c.person, err = person(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.person.Close() })
 	c.startReader(t)
 	return c
+}
+
+// person gives the rights of somebody who opens a program: those of an administrator are
+// off, as Windows does it for who is one. The computers of GitHub run all with them on, and
+// then Windows skips what a user has in App Paths, because every program can write there.
+func person() (syscall.Token, error) {
+	var own, out windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT, &own); err != nil {
+		return 0, err
+	}
+	defer own.Close()
+	const luaToken = 4
+	if ok, _, err := windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken").Call(uintptr(own), luaToken, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&out))); ok == 0 {
+		return 0, err
+	}
+	user, err1 := out.GetTokenUser()
+	system, err2 := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	medium, err3 := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		out.Close()
+		return 0, err
+	}
+	// What it makes is of this user, and not of the administrators, who are off.
+	var may []windows.EXPLICIT_ACCESS
+	for _, sid := range []*windows.SID{user.User.Sid, system} {
+		may = append(may, windows.EXPLICIT_ACCESS{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.GRANT_ACCESS,
+			Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeValue: windows.TrusteeValueFromSID(sid)}})
+	}
+	acl, err := windows.ACLFromEntries(may, nil)
+	if err == nil {
+		label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY}}
+		err = errors.Join(
+			windows.SetTokenInformation(out, windows.TokenOwner, (*byte)(unsafe.Pointer(&user.User.Sid)), uint32(unsafe.Sizeof(user.User.Sid))),
+			windows.SetTokenInformation(out, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&acl)), uint32(unsafe.Sizeof(acl))),
+			windows.SetTokenInformation(out, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size()),
+		)
+	}
+	if err != nil {
+		out.Close()
+		return 0, err
+	}
+	return syscall.Token(out), nil
+}
+
+// does runs a program to its end, as this person, and gives what it wrote. Windows can show
+// a message that nobody closes, so it does not wait for ever, and says what stands there.
+func (c *computer) does(t *testing.T, cmd *exec.Cmd) (string, error) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "out.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	cmd.Env, cmd.Stdout, cmd.Stderr = c.env, file, file
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: c.person}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err = <-done:
+	case <-time.After(2 * time.Minute):
+		err = fmt.Errorf("%s did not end, and the windows have: %q", cmd.Path, c.reads("", uint32(cmd.Process.Pid)))
+		cmd.Process.Kill()
+		<-done
+	}
+	out, _ := os.ReadFile(file.Name())
+	return string(out), err
 }
 
 func copies(t *testing.T, to, from string) {
@@ -344,6 +417,7 @@ func (c *computer) start(t *testing.T, program string) {
 	t.Helper()
 	cmd := exec.Command(program)
 	cmd.Env, cmd.Dir = c.env, filepath.Dir(program)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: c.person}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -537,6 +611,36 @@ func TestInstallReader(t *testing.T) {
 		if now := c.reads("Install"); len(c.running()) == 0 || len(now) > 0 {
 			t.Fatalf("it reads %q", now)
 		}
+	}
+}
+
+// So do the rights of a person, also where the test has more.
+func TestInstallAsAPerson(t *testing.T) {
+	who, err := person()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer who.Close()
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &computer{person: who, env: os.Environ()}
+	out, err := c.does(t, exec.Command(filepath.Join(system, "whoami.exe"), "/groups", "/fo", "csv", "/nh"))
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	const medium, administrators, enabled = `"S-1-16-8192"`, `"S-1-5-32-544"`, "Enabled group"
+	if !strings.Contains(out, medium) {
+		t.Errorf("it does not have the level of a person: %s", out)
+	}
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, administrators) && strings.Contains(line, enabled) {
+			t.Errorf("it has the rights of an administrator: %s", line)
+		}
+	}
+	if windows.Token(who).IsElevated() {
+		t.Error("Windows counts it as an administrator")
 	}
 }
 
