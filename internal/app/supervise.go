@@ -194,6 +194,9 @@ func (a *App) supervise(session, tool string, in json.RawMessage) (string, bool)
 	if tool == keyTool.Name {
 		return a.threadKey(session, in)
 	}
+	if tool == privateTool.Name {
+		return a.threadPrivate(session, in)
+	}
 	do := supervisorDoes[tool]
 	if do == "" {
 		return "unknown tool", false

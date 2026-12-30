@@ -1377,7 +1377,7 @@ In the code `privateWay` in `internal/app/privatemodels.go` gives the only way t
 
 ### The sandbox of a private thread
 
-**Not in use yet.** It is built, in `internal/app/private.go`, and nothing leads to it: no request, page, session or tool can ask for one.
+**Not in use yet.** It is built, in `internal/app/private.go`. What leads to it stands behind [a door that is shut](#who-reads-who-asks-who-hears).
 
 A private thread works in a [sandbox](#sandbox) with the same image, limits and users as others. The differences:
 
@@ -1414,9 +1414,9 @@ It is never handed on to another app, as a session is at an update: the code tha
 
 ### What happens at the end of a private thread
 
-**Not in use yet**, as the rest of private threads: `Server.NewPrivate` makes one, and no request, page or session leads to it. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
+**Not in use yet**, as the rest of private threads. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
 
-**What it says goes to its own store, by requests of their own** (`/api/app/private/…`). Only the app on the computer that the thread runs on may send them, and only for that thread. A page and a window get a refusal. Another computer and an ordinary session get the same answer as for an ID that was never given, also after the end of the thread. As long as the disk holds on to a thread of which nobody knows the computer, each of them hears that it has to wait. Of a thread that is damaged nobody knows the computer: whoever is linked and knows its random ID can delete it, and do nothing else with it. That does not hold for [a key that is away](#where-private-threads-are-kept), because that can come back. The requests name a `thread` and refuse one that names a `session`; those for sessions do not know a private thread. The app takes no command for a session whose ID is that of a private thread, and sends only to the server that had the thread at its start.
+**What it says goes to its own store, by requests of their own** (`/api/app/private/…`). Only the app on the computer that the thread runs on may send them, and only for that thread. A page and a window get a refusal; how a person reads one is [below](#who-reads-who-asks-who-hears). Another computer and an ordinary session get the same answer as for an ID that was never given, also after the end of the thread. As long as the disk holds on to a thread of which nobody knows the computer, each of them hears that it has to wait. Of a thread that is damaged nobody knows the computer: whoever is linked and knows its random ID can delete it, and do nothing else with it. That does not hold for [a key that is away](#where-private-threads-are-kept), because that can come back. The requests name a `thread` and refuse one that names a `session`; those for sessions do not know a private thread. The app takes no command for a session whose ID is that of a private thread, and sends only to the server that had the thread at its start.
 
 **It waits in memory alone**, never in the list of steps on disk. What that means:
 
@@ -1448,9 +1448,45 @@ It is never handed on to another app, as a session is at an update: the code tha
 - **No log, error, report or measurement** has something of a private thread, nor its ID. Diagnostics look only at the ordinary sessions.
 - **What stays:** what Docker noted, as above; memory of a model server that Workmate did not start or that others use; and blocks on a disk.
 
+### Who reads, who asks, who hears
+
+**Not in use yet.** All of this is built, and `PrivateDoor` in `internal/wire/wire.go` says for which work one can start: `PrivateKeys` for a key change, `PrivateReading` for reading files. Now it has neither. So the server and the app refuse each start and each other request here, no agent gets the tool or is told of it, and the page has nothing for it. A test can open the door, and no setting, file or request can. The code is in `internal/server/privateasks.go` and `internal/app/privateorders.go`.
+
+**A person says yes each time**, for one task and at most 20 files. Each file gets a thread of its own. Another task, or other choices, is a new yes: the request has the task and the questions that the person saw in it, and the server refuses it if they are not the ones that were asked. The same press that comes twice starts once. The model has to be [on for private work](#which-local-models-may-work-privately). One of a service never is, and there is no request to switch a thread to another model or to give it to somebody else.
+
+| Who | What they get |
+| --- | --- |
+| A phone or another device that may approve | All: ask, start, read, answer, stop, delete (`/api/privates`) |
+| The window of the computer that the thread is on | The same, for the threads on that computer only (`/app/privates`). It goes by the app, because the server refuses the browser of a computer with agents |
+| Another computer, its window, and a browser on a computer with agents | A refusal. Asked by its ID, a thread is the same as one that was never there |
+| Any of these while a session uses the desktop there | Nothing, and nothing is done |
+| The thread that asked | How it is, and its own choices |
+| Another thread, also one that leads | Nothing: for each of its tools the ID of a private thread is one that does not exist |
+
+A page that is open gets only a sign that there is news, and asks again. Nothing of a private thread is in what it gets of ordinary sessions.
+
+**A thread that leads can ask for one**, with the tool `ask_private`: a task of at most 4,000 characters, and 1 to 6 questions with 2 to 8 choices each. It cannot choose the files, the model or the moment. It has one open at a time. An older server refuses that word. What it hears is one of these, and at the end, for each file by its number:
+
+- at work;
+- did not start: a person said no, or it could not begin;
+- finished, with its own choices as it laid them down, or with cannot tell;
+- finished without an answer.
+
+It never hears the name of a file, what the private thread said, or why something went wrong. A person sees the reason, and that is in memory only. If the thread that asked cannot take a message, because its limit is reached for example, the server tries again each minute. If it is archived or gone, nobody hears anything.
+
+**The private thread answers with a tool of its own**, `give_answer`: one choice for each question, all in one call. The server compares it with what was laid down and passes on its own text, never what came in. What is wrong is only told to the private thread. It has three tries, and a turn that ends without an answer is one of them: then Workmate asks for it. After a good answer no second one is taken. If a person deletes a thread before its answer was told, that answer is gone too.
+
+**Private or Shielded.** Workmate works that out each time and keeps it nowhere. A thread is only Private if nothing lets an agent work directly on its computer, and also not on that of the server. What is not known counts as not. The server knows its own computer only when it is in the app there. So with a server in Docker or on another computer, a thread is always Shielded.
+
+Switching direct work on connects the app anew, so the word changes at once. **Before that, with private threads on the computer,** Workmate refuses it with how many there are, until a person deletes them or confirms in the window there that they become Shielded (`/app/privates/shielded`, with that number). That holds for each setting that lets agents work directly, also if an agent proposed it.
+
+**What the server keeps of it** is `asks.json`: the session that asked, the computer, the task and the questions. Once a person said yes or no, the task and the questions go out of it, and only how many files there were and which did not start stays, until the last line was told. The answer is in the locked store alone. If the file is damaged, no private thread starts and the rest of the server works.
+
+**The app does one start after the other**, so 20 files are not 20 sandboxes at once: the next one begins when the one before rests, and that one is closed then. It opens again for a message. An order that got lost with the connection is settled when the app is back: the server asks how those threads are, and one that the app does not know did not start.
+
 ### Where private threads are kept
 
-**Not in use yet.** The store is in `internal/store/private.go`. The server opens it with the first private thread, and no request, page or session can make one. If it cannot be opened, the rest of the server works.
+**Not in use yet.** The store is in `internal/store/private.go`. The server opens it with the first private thread. If it cannot be opened, the rest of the server works.
 
 Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. Nor do they become JSON by accident: one function writes them out for a page. Where Workmate looks whether there is still work in a data folder, private threads count, also those that are refused or half deleted. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
 

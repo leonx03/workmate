@@ -24,7 +24,7 @@ import (
 // Which local models may work privately: see "Which local models may work privately" in the
 // plan. Each is off until a person in the window of this computer switches it on, and goes off
 // again when something changes by which that person knew it. What cannot be read or looked up
-// is no. Nothing uses it yet: privateWay is for who does.
+// is no.
 
 // PrivateModel is a local model that a person switched on, with all that they saw of it.
 type PrivateModel struct {

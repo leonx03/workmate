@@ -561,6 +561,11 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
+	to := old
+	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	if err := a.mayOpen(old, to); err != nil {
+		return err
+	}
 	at := time.Now().UnixMilli()
 	who := by
 	if session != "" {
