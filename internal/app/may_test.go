@@ -298,9 +298,20 @@ func TestARuleThatAsksInAFolderInside(t *testing.T) {
 			return []wire.Change{who(i, "o", "", wire.Asks), who(o, "o", "", wire.No)}
 		}, nil, "", false},
 		"nothing set": {func(o, i string) []wire.Change { return nil }, nil, "", false},
+
+		"claude, yes inside and ask around it": {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "", wire.Yes)} }, nil, "", false},
+		"own, yes inside and ask around it":    {func(o, i string) []wire.Change { return []wire.Change{who(i, "o", "", wire.Yes)} }, nil, "", false},
+		"claude, yes in both": {func(o, i string) []wire.Change {
+			return []wire.Change{who(i, "c", "", wire.Yes), who(o, "c", "", wire.Yes)}
+		}, nil, "", false},
+		"own, yes around it": {func(o, i string) []wire.Change { return []wire.Change{who(o, "o", "", wire.Yes)} }, nil, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, home := newApp(t)
+			a.mu.Lock() // so a yes is for the models of now
+			a.usage["c"] = wire.Account{ID: "c", SignedIn: true, Models: []wire.Model{{ID: "opus-1"}, {ID: "opus-2"}}}
+			a.usage["o"] = wire.Account{ID: "o", SignedIn: true, Models: []wire.Model{{ID: "big"}, {ID: "small"}}}
+			a.mu.Unlock()
 			outer, inner := folder(t, home, "all"), folder(t, home, "all", "client")
 			put1(t, filepath.Join(inner, "x.txt"), "plum")
 			a.LinkFolder(outer)
@@ -332,7 +343,7 @@ func TestARuleThatAsksInAFolderInside(t *testing.T) {
 					t.Errorf("from elsewhere: %v", err)
 				}
 			}
-			a.narrow(cut) // as an older server passes it on
+			a.narrow(cut) // the app decides by itself what it does with it
 			if same := rights.Same(was, a.Config().Folders); same != x.here || reads() {
 				t.Errorf("after it came from elsewhere: the same %v, reads %v", same, reads())
 			}

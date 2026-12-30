@@ -285,6 +285,8 @@ func TestARuleThatAsksInAFolderInsideAnother(t *testing.T) {
 		"claude, the account, own rules": {wire.Claude, wire.Link, "", map[string][]string{"a": {wire.Who}}, 403},
 		"claude, one model":              {wire.Claude, wire.Who, "small-1", nil, 204},
 		"own, nothing set":               {wire.Own, wire.Link, "", nil, 204},
+		"claude, yes inside":             {wire.Claude, wire.Link, "yes", map[string][]string{"a": {wire.Who}}, 204},
+		"own, yes inside":                {wire.Own, wire.Link, "yes", map[string][]string{"a": {wire.Who}}, 204},
 	} {
 		n := newNet(t)
 		pc := n.join("pc", "key")
@@ -296,7 +298,9 @@ func TestARuleThatAsksInAFolderInsideAnother(t *testing.T) {
 		in := rights.Clone(h.Rights)[0]
 		in.Path, in.Set = "/home/me/Shop/in", x.set
 		to := wire.No
-		if x.model != "" {
+		if x.model == wire.Yes { // for the models of now
+			in.Who["a"], in.Known, x.model = rights.Default, map[string][]string{"a": {"small-1"}}, ""
+		} else if x.model != "" {
 			in.Models = map[string]map[string]string{"a": {x.model: wire.Asks}}
 		}
 		if x.what == wire.Who {

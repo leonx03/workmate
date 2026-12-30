@@ -66,7 +66,7 @@ func TestWhatAnotherDeviceChangesOpensNoFolder(t *testing.T) {
 							if f == nil || !Within(from, path) || reads(list, from, path, id, m, own) || !reads(now, from, path, id, m, own) {
 								continue
 							}
-							if _, set := f.Models[id][m]; own || set || Marked(f, id, wire.Who) {
+							if _, set := f.Models[id][m]; set || level(f, id, wire.Who) == wire.Asks && (own || Marked(f, id, wire.Who)) {
 								opens = id + " " + m + " from " + from + " in " + path
 							}
 						}

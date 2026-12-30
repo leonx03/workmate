@@ -7,11 +7,10 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// ReadsMore reports whether a session reads more in a folder inside its own one without a
-// question, because it does not ask there any more. Wider goes by the levels, and does not see
-// that: an own model also reads where it asks and nobody set that, and all read what is no
-// folder of its own any more. For another account the last one counts if a person set in that
-// folder that it asks. The accounts are those of a Setting, with whether each is an own model.
+// ReadsMore reports whether a session reads without a question in a folder inside its own one
+// where a person had set that it asks: for one model, or for the account. For an own model it
+// also counts if that was set around the folder. Wider is about the levels, and this is about
+// reading: see JustAsks. The accounts are those of a Setting, with whether each is an own model.
 func ReadsMore(old, now []wire.Folder, accounts map[string]bool) bool {
 	return slices.ContainsFunc(old, func(was wire.Folder) bool {
 		f := Find(now, was.Path)
@@ -24,7 +23,9 @@ func ReadsMore(old, now []wire.Folder, accounts map[string]bool) bool {
 		for id, own := range accounts {
 			for _, m := range modelsIn(id, &was, up) {
 				_, set := was.Models[id][m]
-				set = set || Marked(&was, id, wire.Who) || own && !JustAsks(old, &was, id, m)
+				if level(&was, id, wire.Who) == wire.Asks { // a yes is no rule that asks, also where a later model does
+					set = set || Marked(&was, id, wire.Who) || own && !JustAsks(old, &was, id, m)
+				}
 				if Level(&was, id, m) != wire.Asks || !set {
 					continue
 				}
