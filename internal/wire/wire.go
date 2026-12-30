@@ -12,6 +12,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/sift"
 )
 
 // Kinds of Event. A session is the list of its events and nothing else.
@@ -1730,6 +1731,7 @@ type Hello struct {
 
 	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
 	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
+	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -2334,6 +2336,7 @@ type PrivateOrder struct {
 	Text    string          `json:"text,omitempty"`
 	Form    []laid.Question `json:"form,omitempty"` // that it can answer
 	Last    int64           `json:"last,omitempty"` // to look: the number of the last step that the server has
+	Out     *PrivateOut     `json:"out,omitempty"`  // to take
 }
 
 // PrivateChosen is a file as it was when a person chose it in the window of its computer.
@@ -2348,6 +2351,77 @@ const (
 	PrivateSay   = "say"
 	PrivateStop  = "stop" // the answer that it works on
 	PrivateLook  = "look" // tell with a PrivateState how it is
+	PrivateTake  = "take" // a word of a person who takes something out: Out. Only an app with Hello.Takes gets it
+)
+
+// PrivateOut is one word of a person who takes a file or the commits of now out of a private thread. The
+// answer is a PrivateOutcome. First comes a check, and then the yes for just what that looked at.
+type PrivateOut struct {
+	ID     string `json:"id,omitempty"` // of this question; the server gives it
+	Do     string `json:"do"`
+	File   string `json:"file,omitempty"`   // the ID of one from the list
+	Look   string `json:"look,omitempty"`   // the ID of the check that the person saw
+	Folder string `json:"folder,omitempty"` // for commits: the project that gets the branch
+	Anyway bool   `json:"anyway,omitempty"` // also if something was found, or if nobody could look
+}
+
+const (
+	OutFiles   = "files"   // list them
+	OutFile    = "file"    // check one
+	OutCommits = "commits" // check those of now
+	OutTake    = "take"    // take out what was checked
+)
+
+// PrivateOutcome is what came of that. It never has a value in it that the check found, and also no name
+// that has one. The server passes it on to who asked and keeps nothing of it.
+type PrivateOutcome struct {
+	ID      string `json:"id,omitempty"`
+	Problem string `json:"problem,omitempty"` // for the person
+
+	Files []PrivateOutFile `json:"files,omitempty"` // the last written first
+	More  int              `json:"more,omitempty"`  // files or places that are left out here
+
+	Look    string        `json:"look,omitempty"`
+	Name    string        `json:"name,omitempty"`
+	Size    int64         `json:"size,omitempty"`
+	Commits int           `json:"commits,omitempty"`
+	Held    []PrivateHeld `json:"held,omitempty"`    // nothing if nothing was found
+	Folders []string      `json:"folders,omitempty"` // the projects that can get a branch
+
+	// All that the check saw, also what is left out of Held.
+	All   []sift.Found `json:"all,omitempty"`   // how many of each kind, without a line, the gravest first
+	Blind int          `json:"blind,omitempty"` // places in which it could not look
+	Apart int          `json:"apart,omitempty"` // other repositories that do not come along
+
+	Took   bool   `json:"took,omitempty"`
+	Branch string `json:"branch,omitempty"` // that has the commits now
+}
+
+// PrivateOutFile is a file in the sandbox of a private thread.
+type PrivateOutFile struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"` // nothing if the check holds that back
+	Size  int64  `json:"size"`
+	At    int64  `json:"at"`
+	Given bool   `json:"given,omitempty"` // a person gave it to the thread
+}
+
+// PrivateHeld is a place where the check found something, or where it could not look.
+type PrivateHeld struct {
+	In     string       `json:"in"`
+	Commit string       `json:"commit,omitempty"`
+	Name   string       `json:"name,omitempty"` // of the file, unless the check holds that back
+	Found  []sift.Found `json:"found,omitempty"`
+	Blind  bool         `json:"blind,omitempty"`
+	More   int          `json:"more,omitempty"` // lines with something that are left out here
+}
+
+const (
+	HeldName    = "name"
+	HeldFile    = "file"
+	HeldMessage = "message"
+	HeldPeople  = "people" // the author, the committer and what else is with a commit
+	HeldModule  = "module" // another repository that a commit points to
 )
 
 // PrivateState is how a thread is at the app.

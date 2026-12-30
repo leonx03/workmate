@@ -79,6 +79,7 @@ var inSettings = map[string][]string{
 	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
 	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "keepersFile", "keyChangesFile", "renamed.json", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
 	"it says what the move itself does, and goes with its end":                         {"move.json"},
+	"only a crash leaves it, and after a move git clears that folder aside by itself":  {"outNote"},
 	"it is there only while something goes on, and nothing reads it after a new start": {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
 }
 

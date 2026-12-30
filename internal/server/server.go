@@ -66,6 +66,7 @@ type Server struct {
 	keyHelp  sync.Mutex // held while a private thread of a key change is made or ended
 	privates privateShelf
 	asks     privateAsks
+	outs     sync.Map // of what a person takes out of a private thread: an asksOut by its ID
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
@@ -375,6 +376,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/key", s.computer(s.privateKey))
 	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
 	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
+	s.mux.HandleFunc("POST /api/app/private/out", s.computer(s.privateTook))
 	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))
 	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
 	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
