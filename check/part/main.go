@@ -5,8 +5,8 @@
 // runs the first of three, with the tags of the app that people get. Which test is in which part follows from its name
 // alone, so a new test is in one of them by itself. What ran is compared with
 // what is in the part: a test that is left out is a failure, and so is a part
-// without tests. On Windows a part runs the tests of internal/app as two programs beside
-// each other. It says which tests skipped themselves and why, and a test that
+// without tests. On Windows a part runs the tests of internal/app as two programs; see
+// divide. It says which tests skipped themselves and why, and a test that
 // did so only for want of WORKMATE_TEST_LISTEN is a failure too.
 package main
 
@@ -14,7 +14,6 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,26 +74,27 @@ func run(args []string) error {
 	if out, err = list.Output(); err != nil {
 		return fmt.Errorf("listing the packages: %w", err)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop() // if one of them does not start, the others end too
-	runs, pipes := []*exec.Cmd{}, []io.Reader{}
-	for _, g := range divide(mine, strings.Fields(string(out)), runtime.GOOS) {
-		// Without -count=1, Go looks up every file that a test touched, to see if it may keep
-		// the result. Those are millions, and on Windows that takes longer than the tests.
-		c := exec.CommandContext(ctx, "go", slices.Concat([]string{"test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-p", strconv.Itoa(max(1, runtime.GOMAXPROCS(0)-g.beside)), "-run", g.names()}, g.pkgs)...)
-		c.Stderr = os.Stderr
-		pipe, err := c.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		if err := c.Start(); err != nil {
-			return err
-		}
-		runs, pipes = append(runs, c), append(pipes, pipe)
+	queues := divide(mine, strings.Fields(string(out)), runtime.GOOS)
+	pipes, ends := []io.Reader{}, make(chan error, len(queues))
+	for _, queue := range queues {
+		r, w := io.Pipe()
+		pipes = append(pipes, r)
+		go func() {
+			errs := []error{}
+			for _, g := range queue { // also after one that failed, so that one run tells all of it
+				// Without -count=1, Go looks up every file that a test touched, to see if it may keep
+				// the result. Those are millions, and on Windows that takes longer than the tests.
+				c := exec.Command("go", slices.Concat([]string{"test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-p", strconv.Itoa(max(1, runtime.GOMAXPROCS(0)-len(queues)+1)), "-run", g.names()}, g.pkgs)...)
+				c.Stdout, c.Stderr = w, os.Stderr
+				errs = append(errs, c.Run())
+			}
+			ends <- errors.Join(errs...)
+			w.Close()
+		}()
 	}
 	ran, err := follow(os.Stdout, pipes...)
-	for _, c := range runs {
-		err = errors.Join(err, c.Wait())
+	for range queues {
+		err = errors.Join(err, <-ends)
 	}
 	if err != nil {
 		return fmt.Errorf("the tests: %w", err)
@@ -104,14 +104,13 @@ func run(args []string) error {
 }
 
 // long is the package whose tests take most of the time on Windows. They wait and start
-// programs, one after another, so a computer has room for two of them.
+// programs, one after another.
 const long = "github.com/leonx03/workmate/internal/app"
 
-// group is what one go test runs: these tests of these packages, with so many others beside it.
+// group is what one go test runs: these tests of these packages.
 type group struct {
-	pkgs   []string
-	tests  []test
-	beside int
+	pkgs  []string
+	tests []test
 }
 
 // names is the -run of a group.
@@ -124,25 +123,31 @@ func (g group) names() string {
 	return "^(" + strings.Join(slices.Compact(names), "|") + ")$"
 }
 
-// divide gives the groups of one part that run beside each other. On Windows the long package
-// is dealt out over two of its own. The other packages leave room for those, so that no more
-// programs run at once than without them. A test that falls out here did not run, and same says so.
-func divide(mine []test, pkgs []string, system string) []group {
+// divide gives the groups of one part: the queues run beside each other, and what is in a queue one
+// after another. On Windows the long package is in both. Its second program only begins when the
+// other packages are done, so no more runs at once than without it: these tests write a lot and wait
+// for each write, and on a disk that is too busy they are not in time. Until then the first one is
+// under way alone, so that has two of each three tests. A test that falls out here did not run, and
+// same says so.
+func divide(mine []test, pkgs []string, system string) [][]group {
 	if system != "windows" {
-		return []group{{pkgs: pkgs, tests: mine}}
+		return [][]group{{{pkgs, mine}}}
 	}
 	is := func(t test) bool { return t.pkg == long }
-	halves := []group{}
-	for i := range 2 {
-		if half := pick(slices.DeleteFunc(slices.Clone(mine), func(t test) bool { return !is(t) }), i+1, 2); len(half) > 0 {
-			halves = append(halves, group{pkgs: []string{long}, tests: half})
-		}
+	app := slices.DeleteFunc(slices.Clone(mine), func(t test) bool { return !is(t) })
+	if len(app) == 0 {
+		return [][]group{{{pkgs, mine}}}
 	}
-	return append(halves, group{
-		pkgs:   slices.DeleteFunc(slices.Clone(pkgs), func(p string) bool { return p == long && len(halves) > 0 }),
-		tests:  slices.DeleteFunc(slices.Clone(mine), is),
-		beside: len(halves),
-	})
+	late := pick(app, 3, 3)
+	first := slices.DeleteFunc(slices.Clone(app), func(t test) bool { return slices.Contains(late, t) })
+	others := []group{{
+		slices.DeleteFunc(slices.Clone(pkgs), func(p string) bool { return p == long }),
+		slices.DeleteFunc(slices.Clone(mine), is),
+	}}
+	if len(late) > 0 {
+		others = append(others, group{[]string{long}, late})
+	}
+	return [][]group{{{[]string{long}, first}}, others}
 }
 
 // limit is how long the tests of one package may take in one part. Windows starts

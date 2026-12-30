@@ -291,7 +291,7 @@ jobs:
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test
     # follows by itself. For one part more, add a number here. In a part, those of
-    # internal/app run as two programs beside each other: see check/part.
+    # internal/app run as two programs: see divide in check/part.
     name: windows-test (${{ matrix.part }})
     strategy:
       fail-fast: false

@@ -67,31 +67,33 @@ func TestEveryTestIsInOneGroup(t *testing.T) {
 	for _, x := range []struct {
 		mine   []test
 		system string
-		groups int
-	}{{many, "linux", 1}, {many, "windows", 3}, {some, "windows", 2}, {some[:2], "windows", 1}, {some[2:], "windows", 2}} {
-		groups := divide(x.mine, pkgs, x.system)
-		if len(groups) != x.groups {
-			t.Errorf("%s: %d groups, not %d", x.system, len(groups), x.groups)
-		}
+		groups []int // in each queue
+	}{{many, "linux", []int{1}}, {many, "windows", []int{1, 2}}, {some, "windows", []int{1, 1}}, {some[:2], "windows", []int{1}}, {some[2:], "windows", []int{1, 1}}} {
+		queues := divide(x.mine, pkgs, x.system)
 		// What go test would run: in each package of a group, what its -run fits.
-		ran, compiled := []test{}, map[string]bool{}
-		for _, g := range groups {
-			names := regexp.MustCompile(g.names())
-			for _, p := range g.pkgs {
-				compiled[p] = true
-				for _, y := range x.mine {
-					if y.pkg == p && names.MatchString(y.name) {
-						ran = append(ran, y)
+		ran, compiled, groups := []test{}, map[string]bool{}, []int{}
+		for _, queue := range queues {
+			groups = append(groups, len(queue))
+			for _, g := range queue {
+				names := regexp.MustCompile(g.names())
+				for _, p := range g.pkgs {
+					compiled[p] = true
+					for _, y := range x.mine {
+						if y.pkg == p && names.MatchString(y.name) {
+							ran = append(ran, y)
+						}
 					}
 				}
 			}
 		}
-		if err := same(x.mine, ran); err != nil || len(compiled) != len(pkgs) {
-			t.Errorf("%s, %d tests: %v, in %v", x.system, len(x.mine), err, compiled)
+		if err := same(x.mine, ran); err != nil || len(compiled) != len(pkgs) || !slices.Equal(groups, x.groups) {
+			t.Errorf("%s, %d tests: %v, in %v, and %v groups", x.system, len(x.mine), err, compiled, groups)
 		}
-		if x.groups == 3 && max(len(groups[0].tests), len(groups[1].tests)) > 23 {
-			t.Errorf("one has %d and the other %d", len(groups[0].tests), len(groups[1].tests))
-		}
+	}
+	// The second one of the long package waits for all others, and has a third of it.
+	queues := divide(many, pkgs, "windows")
+	if first, last := queues[0][0], queues[1][1]; !slices.Equal(queues[1][0].pkgs, []string{"made/up/a", "made/up/none"}) || !slices.Equal(last.pkgs, []string{long}) || len(first.tests) != 28 || len(last.tests) != 15 {
+		t.Errorf("%d and %d tests, after %v", len(first.tests), len(last.tests), queues[1][0].pkgs)
 	}
 }
 
