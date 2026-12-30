@@ -20,6 +20,8 @@
 // A picture in the answer of a tool gets "I see a picture of <n> bytes".
 // "twice: call: <tool> <input>" does that two times in one turn, and
 // "first: <one> then: <other>" does two things in one turn.
+// "each:" and then lines does what is on each line, one after the other in one turn, until an empty
+// one. "[seen]" in a line is the first word with quince in it that a tool gave.
 // "load: <tool>" makes it ask for the tool search of Claude Code, and what that
 // gives is refused, as the templates of own models do.
 // "busy: <times>" is refused that often as too busy, and then answered.
@@ -107,8 +109,16 @@ func stage(text string, results int) (now string, more bool) {
 		}
 		return one, results < 2
 	}
+	if c, ok := strings.CutPrefix(text, "each:\n"); ok {
+		c, _, _ = strings.Cut(c, "\n\n")
+		if lines := strings.Split(c, "\n"); results < len(lines) {
+			return lines[results], true
+		}
+	}
 	return text, results == 0
 }
+
+var quince = regexp.MustCompile(`quince[a-z-]*`)
 
 // answer decides what the "model" does: text, or a tool with its input.
 func answer(msgs []message, dir string) (text, tool string, input map[string]any) {
@@ -117,7 +127,7 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	}
 	// Claude Code adds its own notes, as system messages and as extra text, so
 	// only the last message of the user counts.
-	last, results, told := "", 0, ""
+	last, results, told, seen := "", 0, "", ""
 	for i := len(msgs) - 1; i >= 0 && last == ""; i-- {
 		if msgs[i].Role != "user" {
 			continue
@@ -127,6 +137,9 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 				return m[1], "", nil
 			}
 			if b.Type == "tool_result" {
+				if word := quince.FindString(plain(b.Content)); word != "" {
+					seen = word
+				}
 				if results++; results > 1 {
 					continue
 				}
@@ -145,6 +158,7 @@ func answer(msgs []message, dir string) (text, tool string, input map[string]any
 	if results > 0 && !more {
 		return told, "", nil
 	}
+	last = strings.ReplaceAll(last, "[seen]", seen)
 	if n, ok := strings.CutPrefix(last, "words: "); ok {
 		return words(n), "", nil
 	}
