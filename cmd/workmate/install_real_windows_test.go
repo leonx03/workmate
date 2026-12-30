@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +20,6 @@ import (
 	"unsafe"
 
 	"github.com/leonx03/workmate/internal/ready"
-	"golang.org/x/net/websocket"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -74,7 +73,7 @@ func TestRealInstall(t *testing.T) {
 		c.title(t, question)
 		c.press(t, "Install")
 		c.until(t, "it says why", func() bool {
-			return c.asks(`document.querySelector('[role=alert]')?.textContent || ''`) == "The Start menu of Windows cannot be written, so nothing was installed."
+			return slices.Contains(c.reads(""), "The Start menu of Windows cannot be written, so nothing was installed.")
 		})
 		c.nothing(t)
 		if err := os.Remove(inWay); err != nil {
@@ -187,9 +186,85 @@ func step(t *testing.T, name string, f func(*testing.T)) {
 type computer struct {
 	user, data, program, menu, built, next string
 	env                                    []string
+	to                                     io.Writer // of the reader
+	from                                   *bufio.Scanner
 }
 
-const debugPort = "9413"
+// reader reads the window of a program and presses its buttons, as a program for people who
+// cannot see it does. Wails lets nobody steer its browser from outside, and that is right:
+// who can, can press Approve. Each line it gets is a question, and each it writes an answer.
+const reader = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$el = [Windows.Automation.AutomationElement]
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $q = $line | ConvertFrom-Json; $names = @(); $pressed = $false; $wrong = ''
+  try {
+    foreach ($id in $q.ids) {
+      $own = New-Object Windows.Automation.PropertyCondition($el::ProcessIdProperty, [int]$id)
+      foreach ($w in $el::RootElement.FindAll('Children', $own)) {
+        $names += 'window ' + $w.Current.ClassName
+        foreach ($e in $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) {
+          $name = $e.Current.Name
+          if ($name) { $names += $name }
+          if ($q.press -and -not $pressed -and $name -ceq $q.press -and $e.Current.IsEnabled -and $e.Current.ControlType -eq [Windows.Automation.ControlType]::Button) {
+            $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $pressed = $true
+          }
+        }
+      }
+    }
+  } catch { $wrong = "$_" }
+  [Console]::Out.WriteLine((ConvertTo-Json -Compress @{names = @($names); pressed = $pressed; wrong = $wrong}))
+}`
+
+// reads gives all names in the windows of the programs of this user, and presses the button
+// with that name, if one is given. A window that changes meanwhile gives a part.
+func (c *computer) reads(press string) []string {
+	ids := slices.Collect(maps.Keys(c.running()))
+	if len(ids) == 0 {
+		return nil
+	}
+	json.NewEncoder(c.to).Encode(map[string]any{"ids": ids, "press": press})
+	if !c.from.Scan() {
+		return []string{"the reader stopped"}
+	}
+	var says struct {
+		Names   []string
+		Pressed bool
+		Wrong   string
+	}
+	if err := json.Unmarshal(c.from.Bytes(), &says); err != nil {
+		return []string{err.Error()}
+	}
+	if says.Pressed {
+		says.Names = append(says.Names, pressed)
+	}
+	if says.Wrong != "" {
+		says.Names = append(says.Names, "wrong: "+says.Wrong)
+	}
+	return says.Names
+}
+
+const pressed = "(it was pressed)"
+
+// startReader starts it as the person who runs the test, and not as the made-up one.
+func (c *computer) startReader(t *testing.T) {
+	t.Helper()
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", reader)
+	cmd.Stderr = os.Stderr
+	in, err1 := cmd.StdinPipe()
+	out, err2 := cmd.StdoutPipe()
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); cmd.Wait() })
+	c.to, c.from = in, bufio.NewScanner(out)
+	c.from.Buffer(nil, 1<<20)
+}
 
 func newComputer(t *testing.T) *computer {
 	real := realSystem{}
@@ -215,9 +290,8 @@ func newComputer(t *testing.T) *computer {
 			c.env = append(c.env, kv)
 		}
 	}
-	// The last one of a name counts. The page is steered over a port of this computer itself.
-	c.env = append(c.env, "USERPROFILE="+user, "LOCALAPPDATA="+local, "APPDATA="+roaming, "TEMP="+filepath.Join(local, "Temp"), "TMP="+filepath.Join(local, "Temp"),
-		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port="+debugPort+" --remote-allow-origins=*")
+	// The last one of a name counts.
+	c.env = append(c.env, "USERPROFILE="+user, "LOCALAPPDATA="+local, "APPDATA="+roaming, "TEMP="+filepath.Join(local, "Temp"), "TMP="+filepath.Join(local, "Temp"))
 	for _, dir := range []string{filepath.Join(local, "Temp"), roaming, filepath.Join(user, "Downloads")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -230,6 +304,7 @@ func newComputer(t *testing.T) *computer {
 		}
 		os.RemoveAll(user) // the browser may still have a file of it
 	})
+	c.startReader(t)
 	return c
 }
 
@@ -246,7 +321,7 @@ func (c *computer) until(t *testing.T, what string, f func() bool) {
 	t.Helper()
 	for end := time.Now().Add(3 * time.Minute); !f(); time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatalf("not in time: %s. The page has: %s. There run: %v", what, c.asks("document.body?.innerText || ''"), c.running())
+			t.Fatalf("not in time: %s. The window has: %q. There run: %v", what, c.reads(""), c.running())
 		}
 	}
 }
@@ -304,57 +379,20 @@ func (c *computer) kill() {
 	}
 }
 
-// ends stops the app, and waits until its page is gone too, or the next one would be taken for it.
 func (c *computer) ends(t *testing.T) {
 	t.Helper()
 	c.kill()
-	c.until(t, "it has ended", func() bool { return len(c.running()) == 0 && c.asks("1+1") == "" })
-}
-
-// asks lets the page work something out, and gives nothing if there is no page.
-func (c *computer) asks(js string) string {
-	client := http.Client{Timeout: 5 * time.Second}
-	r, err := client.Get("http://127.0.0.1:" + debugPort + "/json/list")
-	if err != nil {
-		return ""
-	}
-	defer r.Body.Close()
-	var pages []struct{ Type, URL, WebSocketDebuggerURL string }
-	if json.NewDecoder(r.Body).Decode(&pages) != nil {
-		return ""
-	}
-	for _, p := range pages {
-		if p.Type != "page" || p.WebSocketDebuggerURL == "" {
-			continue
-		}
-		ws, err := websocket.Dial(p.WebSocketDebuggerURL, "", "http://127.0.0.1")
-		if err != nil {
-			continue
-		}
-		defer ws.Close()
-		ws.SetDeadline(time.Now().Add(5 * time.Second))
-		var says struct {
-			Result struct{ Result struct{ Value any } }
-		}
-		if websocket.JSON.Send(ws, map[string]any{"id": 1, "method": "Runtime.evaluate", "params": map[string]any{"expression": js, "returnByValue": true}}) != nil ||
-			websocket.JSON.Receive(ws, &says) != nil || says.Result.Result.Value == nil {
-			return ""
-		}
-		return fmt.Sprint(says.Result.Result.Value)
-	}
-	return ""
+	c.until(t, "it has ended", func() bool { return len(c.running()) == 0 })
 }
 
 func (c *computer) title(t *testing.T, want string) {
 	t.Helper()
-	c.until(t, "the page says "+want, func() bool { return c.asks("document.querySelector('main h1')?.textContent || ''") == want })
+	c.until(t, "the page says "+want, func() bool { return slices.Contains(c.reads(""), want) })
 }
 
 func (c *computer) press(t *testing.T, button string) {
 	t.Helper()
-	c.until(t, "there is a button "+button, func() bool {
-		return c.asks(fmt.Sprintf("(() => { const b = [...document.querySelectorAll('main button')].find(b => b.textContent === %q && !b.disabled); b?.click(); return !!b })()", button)) == "true"
-	})
+	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
 }
 
 // whole looks whether all of an install is there, with the programs of the folder from.
@@ -464,5 +502,20 @@ func (c *computer) box(t *testing.T, cmd *exec.Cmd, words string, button uintptr
 	case <-time.After(time.Minute):
 		cmd.Process.Kill()
 		t.Fatal("it did not end after the button")
+	}
+}
+
+// The reader itself works here too. It reads the windows of this test, which has none.
+func TestInstallReader(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &computer{user: filepath.Dir(self)}
+	c.startReader(t)
+	for range 2 {
+		if now := c.reads("Install"); len(c.running()) == 0 || len(now) > 0 {
+			t.Fatalf("it reads %q", now)
+		}
 	}
 }
