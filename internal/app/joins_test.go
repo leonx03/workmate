@@ -540,17 +540,59 @@ func TestAMessageIsTakenBackInPreparation(t *testing.T) {
 // waits for that: with a no a person would hear that the model read it.
 func TestAnOrderForAMessageThatIsWithTheServer(t *testing.T) {
 	n := joinable(t)
-	n.a.held.join("s", "user:b", false)
-	n.a.mu.Lock()
-	n.a.taken["suser:b"] = true
-	n.a.mu.Unlock()
-	n.a.dropped("s", []string{"user:b"})
+	n.links()
+	n.goesBack("b")
 	n.orders(wire.TakeBack, "one", "user:b")
 	n.a.works.pending.Wait()
 	n.are("not here", began...)
+	n.links()
 	n.sends("b", "b (ends)") // it comes again, and the order after it
 	n.orders(wire.TakeBack, "one", "user:b")
 	n.hears("got back:one ok")
+}
+
+// The server keeps a message that a person takes back, also if the session is at work at the next
+// link. Then only the order comes, and it has an answer: no agent gets that message any more.
+func TestAnOrderForAMessageThatDoesNotComeAgain(t *testing.T) {
+	n := joinable(t)
+	n.links()
+	n.goesBack("b")
+	n.orders(wire.TakeBack, "one", "user:b") // on the line that is there still
+	n.links()
+	n.orders(wire.TakeBack, "one", "user:b")
+	n.orders(wire.TakeBack, "one", "user:b")
+	n.a.works.pending.Wait()
+	n.are("it is back, once", append(slices.Clone(began), "got back:one ok")...)
+	n.sends("b", "b (ends)") // too late
+	n.a.works.pending.Wait()
+	if got := n.lines(".all"); !slices.Equal(got, []string{"a (joins)"}) {
+		t.Errorf("the agent got %q", got)
+	}
+}
+
+// A Stop without names can come again with the same ID. By then the session can do something newer,
+// so it only gets its answer once more.
+func TestAStopWithoutNamesCountsOnce(t *testing.T) {
+	n := joinable(t)
+	stop := wire.Command{Type: "stop", Session: "s", ID: "x"}
+	n.a.do(t.Context(), stop)
+	n.hears("got stop:x")
+	n.hears("done")
+	n.rests()
+	n.sends("b", "b (joins)")
+	eventually(t, "it is at work again", func() bool { return len(n.heard()) == 2 })
+	n.a.do(t.Context(), stop)
+	n.sends("c", "c (ends)")
+	n.hears("given c ok cuts") // so the turn of b is not being stopped
+	count := 0
+	for _, x := range n.steps() {
+		if x == "got stop:x" {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Errorf("the Stop has %d answers", count)
+	}
 }
 
 func TestSendNowIsAnsweredOnce(t *testing.T) {

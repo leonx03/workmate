@@ -1827,7 +1827,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
-		if live && len(s.store.Halting(sum.ID)) > 0 {
+		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
 		l.first.reaches(sum.ID)

@@ -31,6 +31,7 @@ type begun struct {
 	open  map[string]string
 	note  string // what the agent has to hear after an update; it did once it does something
 	halt  bool   // a person stopped it
+	stop  string // of what the agent does by itself: the Stop for it that the app did not confirm yet
 	// unsure: a person stopped it before it began, and its older app does not say whether it still did.
 	unsure bool
 	desk   bool   // it used the desktop
@@ -216,8 +217,9 @@ func (s *session) follow(ev wire.Event) {
 	}
 }
 
-// end comes before the count of the turns goes down.
-func (s *session) end(ev wire.Event) {
+// end comes before the count of the turns goes down. Beside is that this is the end of a message that
+// no agent got.
+func (s *session) end(ev wire.Event, beside bool) {
 	s.over = nil
 	if ev.Kind == wire.Done && ev.Text != "" {
 		s.over = s.overLimit(ev.Text)
@@ -229,6 +231,7 @@ func (s *session) end(ev wire.Event) {
 		w.Seq = s.waitSeq(ev, w)
 		s.wait = &w
 	}
+	stopped := s.alone != nil && s.alone.stop != ""
 	s.alone = nil
 	if s.now != nil && s.now.halt {
 		s.stopped(s.now)
@@ -241,7 +244,7 @@ func (s *session) end(ev wire.Event) {
 		}
 		return
 	}
-	if ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate && s.park(ev.Detail, ev.Asks) {
+	if ev.Kind == wire.Stopped && ev.Cut == wire.CutUpdate && !stopped && s.park(ev.Detail, ev.Asks) {
 		return
 	}
 	if ev.Kind == wire.Stopped {
@@ -249,17 +252,28 @@ func (s *session) end(ev wire.Event) {
 			s.now.held = ev.Cut == wire.CutOpen || s.now.unlooked()
 			s.cut, s.now.last = s.now, nil
 		} else if ev.Cut == "" && s.now != nil && !s.now.sure && !s.now.did {
-			// Refused, for example because the rights changed. What was cut off
-			// before can still go on, once that is allowed again.
-			s.cut = s.now.last
+			s.putsBack()
 		}
 		s.now, s.behind = nil, false // with the agent went what it began
 	} else if s.turns > 1 {
 		s.now.sure, s.now.halt = false, false
 	} else {
-		s.leaves(ev)
+		if beside && ev.Text != "" && s.now != nil && !s.now.halt {
+			s.putsBack()
+		} else {
+			s.leaves(ev)
+		}
 		s.now = nil
 	}
+}
+
+// putsBack is for a message that was refused, for example because the rights changed. What was cut
+// off before can still go on, once that is allowed again. If that waited for a limit it waits again,
+// unless it is its own going on that was refused: then a person has to look.
+func (s *session) putsBack() {
+	b := s.now
+	s.cut = b.last
+	s.behindIt = s.cut != nil && s.cut.atLimit && b.msg.Cut == "" && !b.halt
 }
 
 // leaves is for a turn that ended well while one that ended on a limit before it was not
@@ -485,7 +499,8 @@ func (s *session) stop() {
 
 // Halt keeps that a person stopped what a session does, if it does something
 // that was not stopped yet. A pull request that waits for its checks counts too, and
-// so does one that may begin to.
+// so does one that may begin to. A turn that the agent began by itself has no message to name, so
+// that Stop has an ID of its own, until the app says that it has it.
 func (s *Store) Halt(id, by string) ([]wire.Event, error) {
 	return s.halt(id, by, func(ses *session) []string { return ses.stoppable(false) })
 }
@@ -513,6 +528,9 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
 		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}
+	if ses.turns == 0 && ses.alone != nil && ses.alone.stop == "" && !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) }) {
+		halt.ID = NewID()
+	}
 	if ses.wait != nil || slices.ContainsFunc(ses.lands, landed.open) {
 		return ses.addLocked([]wire.Event{halt})
 	} else if ses.turns > 0 {
@@ -520,9 +538,27 @@ func (s *Store) halt(id, by string, names func(*session) []string) ([]wire.Event
 			return nil, nil
 		}
 	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
-		return nil, nil
+		if halt.ID == "" {
+			return nil, nil
+		}
+		halt.Alone = true
 	}
 	return ses.addLocked([]wire.Event{halt})
+}
+
+// HaltsOwn gives the ID of a Stop for a turn that the agent began by itself, as long as that goes on
+// and the app did not say that it has it.
+func (s *Store) HaltsOwn(id string) string {
+	ses, err := s.get(id)
+	if err != nil {
+		return ""
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.alone == nil {
+		return ""
+	}
+	return ses.alone.stop
 }
 
 // Halting names the messages that were stopped, and of which the end did not
