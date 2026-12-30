@@ -315,8 +315,8 @@ func (a *App) forgetsYeses(ends map[string]lostYeses) {
 // ---- Who hears it ----
 
 // toldAll gives what the agents were told that is closed, for each session that works directly on the
-// computer, now.
-func (a *App) toldAll() map[string][]string {
+// computer, by these rules.
+func (a *App) toldAll(list []wire.Folder) map[string][]string {
 	all, out := map[string]work{}, map[string][]string{}
 	a.works.mu.Lock()
 	for id, w := range a.works.all {
@@ -326,7 +326,7 @@ func (a *App) toldAll() map[string][]string {
 	}
 	a.works.mu.Unlock()
 	for id, w := range all {
-		out[id] = a.toldClosed(w)
+		out[id] = a.toldClosedBy(a.withOwn(list, w), w)
 	}
 	return out
 }
@@ -334,7 +334,7 @@ func (a *App) toldAll() map[string][]string {
 // tellsClosed has the agents of sessions around the old and the new place begin anew, if something else
 // is closed to them there. The next message goes on with that.
 func (a *App) tellsClosed(was map[string][]string) {
-	for id, now := range a.toldAll() {
+	for id, now := range a.toldAll(a.Config().Folders) {
 		if old, known := was[id]; known && !slices.Equal(old, now) {
 			a.opt.Agent.Renew(id, "the linked folders inside this one changed; your next message goes on with that")
 		}

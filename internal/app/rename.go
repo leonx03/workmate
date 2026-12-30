@@ -1138,7 +1138,7 @@ func (a *App) follows() error {
 			return err
 		}
 		x, _ = m.get()
-		told = a.toldAll()
+		told = a.toldAll(x.others(a.Config().Folders)) // those for the new place are there already
 	}
 	if err := a.works.rebase(x.at, func(id string, w *work) *work { return x.drops(x.Ends[id], w) }); err != nil {
 		return err

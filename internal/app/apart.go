@@ -262,8 +262,11 @@ func (a *App) hiddenFrom(list []wire.Folder, w work) []string {
 // own: see ownPlace. A command goes by the rights, as in a linked folder. With a
 // linked folder around those two that would not do, because then a search in that folder
 // goes by what the agent heard: see untold.
-func (a *App) toldClosed(w work) []string {
-	out := a.hiddenFrom(a.rules(w), w)
+func (a *App) toldClosed(w work) []string { return a.toldClosedBy(a.rules(w), w) }
+
+// toldClosedBy is that with other rules.
+func (a *App) toldClosedBy(list []wire.Folder, w work) []string {
+	out := a.hiddenFrom(list, w)
 	if !w.Apart {
 		return append(out, a.closedIn(w.Folder)...)
 	}
