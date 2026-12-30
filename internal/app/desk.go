@@ -2401,8 +2401,8 @@ func (a *App) sendDesk(session string, v *view) {
 		d.mu.Lock()
 		v.watched = watched && err == nil
 		d.mu.Unlock()
-		// Without a connection the next hello says it.
-		if err != nil && !slices.Contains(deskUsed, now.State) && tries < 5 && a.LinkState() == Linked {
+		// This goes on for longer than a silent line lasts. After that the next hello says it.
+		if err != nil && !slices.Contains(deskUsed, now.State) && tries < 15 && a.LinkState() == Linked {
 			tries++
 			time.Sleep(deskAgain)
 			d.mu.Lock()
