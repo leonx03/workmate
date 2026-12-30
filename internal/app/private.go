@@ -106,6 +106,8 @@ type PrivateThread struct {
 	box    *box.Box // the last one
 	unused bool     // no agent is in it yet
 	talk   string
+
+	refused atomic.Bool // its gate did not let a question through since the last message
 }
 
 // privateThreads are those that are open, by ID.
@@ -332,7 +334,8 @@ func (t *PrivateThread) start(ctx context.Context) (*box.Box, error) {
 
 // gate is the only way out of its sandbox: the answers of its model.
 func (t *PrivateThread) gate() *box.Gate {
-	return &box.Gate{Private: &box.Answers{Path: t.path, Model: t.model}, Own: t.way.To, OwnKey: t.key, OwnWay: t.way}
+	return &box.Gate{Private: &box.Answers{Path: t.path, Model: t.model}, Own: t.way.To, OwnKey: t.key, OwnWay: t.way,
+		Refused: func() { t.refused.Store(true) }}
 }
 
 // end ends its sandbox, and waits until it is gone. Its files stay.
@@ -377,6 +380,7 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 		return err
 	}
 	defer leave()
+	t.refused.Store(false)
 	t.says.Add(1)
 	if err := t.begins(); err != nil { // after a crash nobody would know that its answer is not whole
 		return err
