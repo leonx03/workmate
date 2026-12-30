@@ -794,3 +794,52 @@ func (f *liveFeed) next(wait time.Duration) (b []byte, open bool) {
 		}
 	}
 }
+
+// Placing is the window of a program that does not stand in its place yet. All that it can
+// do is ask about that. There is no app: no settings, no sessions and no server.
+type Placing struct {
+	Place   string       // the folder where Install puts it
+	Install func() error // what goes wrong is a sentence for a person
+	Open    func() error // opens it where it is
+}
+
+func (x Placing) Window() http.Handler {
+	mux := http.NewServeMux()
+	page := web.Handler(true)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("If-None-Match") // WebView2 hangs on "not modified"
+		page.ServeHTTP(w, r)
+	})
+	none := func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Workmate is not open yet", http.StatusBadGateway)
+	}
+	mux.HandleFunc("/api/", none)
+	mux.HandleFunc("/app/", none)
+	mux.HandleFunc("GET /app/status", func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"page": web.Page, "place": x.Place, "accounts": []any{}})
+	})
+	var mu sync.Mutex
+	done := false
+	mux.HandleFunc("POST /app/place", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Install *bool }
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&q) != nil || q.Install == nil {
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		}
+		mu.Lock() // a second press waits, and then finds it done
+		defer mu.Unlock()
+		does := x.Open
+		if *q.Install {
+			does = x.Install
+		}
+		if !done {
+			if err := does(); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			done = true
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
+}
