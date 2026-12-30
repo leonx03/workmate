@@ -368,9 +368,14 @@ func (r *run) letGo(wait time.Duration) (p parcel, why string) {
 
 // ---- Packing ----
 
+var errPrivatePack = errors.New("a private thread is not handed on")
+
 // pack gives the state of a session that is quiet, and the messages that are not in it
 // because they wait for their turn. The caller holds the locks.
 func (r *run) pack() (p parcel, back []string, err error) {
+	if r.host.Private { // nothing of it is ever written down
+		return p, nil, errPrivatePack
+	}
 	sent, _ := r.feed.rests()
 	s := state{Read: r.heard, Sent: sent, Session: r.session, Folder: r.folder, Account: r.account.ID, Kind: r.account.Kind, Notes: r.notes, Anew: r.anew,
 		Model: r.model, Only: r.only, Size: r.size, Asks: map[string]askState{}, Stale: r.stale, Leaves: r.leaves, Begun: r.begun, Now: packTurn(r.now),

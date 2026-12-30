@@ -1217,6 +1217,11 @@ func (h *Host) Has(session, account string) bool {
 	return r != nil && r.account.ID == account
 }
 
+// Uses reports whether an agent of this account is there, at work or not.
+func (h *Host) Uses(account string) bool {
+	return slices.ContainsFunc(h.runs(), func(r *run) bool { return r.account.ID == account })
+}
+
 // Beside tells whether a session has an agent of another account, and whether that is at work,
 // so that Leave would not let it go.
 func (h *Host) Beside(session, account string) (is, busy bool) {

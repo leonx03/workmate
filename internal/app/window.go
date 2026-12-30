@@ -75,6 +75,10 @@ func (a *App) Window(d Desktop) http.Handler {
 		},
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		if privatePath(r.URL.Path) {
+			http.Error(w, "only for the app", http.StatusForbidden)
+			return
+		}
 		// An agent of this computer waits here, so the answer goes straight to
 		// it. The server refuses answers that come from a computer.
 		if m := answerPath.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodPost {

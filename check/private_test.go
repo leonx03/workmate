@@ -240,7 +240,15 @@ func TestPrivateThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newID := func() store.PrivateID { id, _ := store.ReadPrivateID(store.NewID()); return id }
+	newID := func() store.PrivateID { // no request leads to this yet
+		var x store.PrivateThread
+		r.until("the server knows that the model is on", func() (made bool) {
+			var err error
+			x, err = r.srv.NewPrivate(store.PrivateAbout{Title: inTalk, Computer: r.pc, Account: "own", Model: "own-model"})
+			return err == nil
+		})
+		return x.ID
+	}
 	open := func(s app.PrivateStart) (*alone, error) {
 		a := &alone{t: t}
 		s.Account, s.Model, s.Hear = "own", "own-model", a.hear
@@ -256,16 +264,20 @@ func TestPrivateThread(t *testing.T) {
 		}
 		return a
 	}
-	id := newID()
-	name, volumes := r.core.PrivatePlaces(id)
 	there := func() string {
 		return r.docker("ps", "--all", "--format", "{{.Names}}") + r.docker("volume", "ls", "--format", "{{.Name}}")
 	}
 
-	if _, err := open(app.PrivateStart{ID: id}); err == nil || strings.Contains(there(), id.String()) {
+	if _, err := r.srv.NewPrivate(store.PrivateAbout{Computer: r.pc, Account: "own", Model: "own-model"}); err == nil {
+		t.Fatal("the server makes one without a yes for its model")
+	}
+	never, _ := store.ReadPrivateID(store.NewID())
+	if _, err := open(app.PrivateStart{ID: never}); err == nil || strings.Contains(there(), never.String()) {
 		t.Fatalf("it begins without a yes for its model: %v", err)
 	}
 	r.until("the model is switched on", tick(true))
+	id := newID()
+	name, volumes := r.core.PrivatePlaces(id)
 	repository := func() map[string]string {
 		all := map[string]string{}
 		for _, dir := range []string{filepath.Dir(r.folder), filepath.Join(home, "origin.git")} {
@@ -278,13 +290,32 @@ func TestPrivateThread(t *testing.T) {
 		return all
 	}
 	was := repository()
-	nothing := func(when string) { // is of it in the folder of the app
+	nothing := func(when string) { // is of it in the folder of the app, but its ID in one file, and none of what it says at the server
 		t.Helper()
 		disk(t, filepath.Join(home, "app"), func(path string, b []byte) {
-			if all := path + string(b); strings.Contains(all, "quince") || strings.Contains(all, id.String()) {
+			if all := path + string(b); strings.Contains(all, "quince") || strings.Contains(all, id.String()) && filepath.Base(path) != "private.json" {
 				t.Errorf("%s: the folder of the app has something of it in %s", when, filepath.Base(path))
 			}
 		})
+		disk(t, r.data, func(path string, b []byte) {
+			if strings.Contains(path+string(b), "quince") {
+				t.Errorf("%s: the server has something of it in %s", when, filepath.Base(path))
+			}
+		})
+	}
+	nowhere := func(when string, id store.PrivateID) { // is even its ID
+		t.Helper()
+		r.until(when+" all is cleared up", func() bool {
+			n, err := r.core.PrivatesToClear()
+			return n == 0 && err == nil && !strings.Contains(there(), id.String())
+		})
+		for _, dir := range []string{filepath.Join(home, "app"), r.data} {
+			r.until(when+" its ID is forgotten", func() bool {
+				found := false
+				disk(t, dir, func(path string, b []byte) { found = found || strings.Contains(path+string(b), id.String()) })
+				return !found
+			})
+		}
 	}
 	same := func(when string) {
 		t.Helper()
@@ -482,16 +513,46 @@ func TestPrivateThread(t *testing.T) {
 	})
 	t.Log("✓ without a yes the answer is cut off, and a new yes does not bring it back")
 
-	if list, err := r.core.PrivatesLeft(t.Context()); err != nil || !slices.Equal(list, []store.PrivateID{id}) {
-		t.Errorf("on this computer are %v %v", list, err)
-	}
+	nowhere("after its yes went", id)
 	if err := r.core.DropPrivate(t.Context(), id); err != nil {
 		t.Error(err)
 	}
-	if now := there(); strings.Contains(now, id.String()) {
-		t.Errorf("after deleting there is %s", now)
-	}
 	nothing("after deleting")
+	t.Log("✓ and all of it is cleared up by itself")
+
+	// The app goes away in the middle of an answer, with a sandbox that stays. Meanwhile Docker has
+	// a proxy for all that it starts, which a private sandbox must not get.
+	const proxy = "proxy-of-this-computer.example"
+	os.MkdirAll(filepath.Join(home, ".docker"), 0o700)
+	os.WriteFile(filepath.Join(home, ".docker", "config.json"), []byte(`{"proxies":{"default":{"httpProxy":"http://`+proxy+`:1","httpsProxy":"http://`+proxy+`:1","ftpProxy":"http://`+proxy+`:1","allProxy":"http://`+proxy+`:1","noProxy":"`+proxy+`"}}}`), 0o600)
+	third := newID()
+	c := must(app.PrivateStart{ID: third, Files: []box.Chosen{chosen}})
+	name3, volumes3 := r.core.PrivatePlaces(third)
+	image := strings.TrimSpace(r.docker("inspect", "--format", "{{.Config.Image}}", name3))
+	if out := r.docker("run", "--rm", "--network", "none", "--entrypoint", "/usr/bin/env", image); !strings.Contains(out, proxy) {
+		t.Errorf("Docker gives no proxy to another sandbox, so this tests nothing: %s", out)
+	}
+	if out := c.says("run: env; tr '\\0' '\\n' < /proc/1/environ; echo THE END") + r.docker("inspect", name3); strings.Contains(out, proxy) || !strings.Contains(out, "THE END") {
+		t.Errorf("a private sandbox knows the proxy of this computer: %s", out)
+	}
+	t.Log("✓ a private sandbox does not get the proxy that Docker gives to others")
+	if err := c.Say(t.Context(), "hang here"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-model.hung:
+	case <-time.After(time.Minute):
+		t.Fatal("it asks nothing")
+	}
+	r.stop()
+	r.until("its sandbox ends", func() bool {
+		return !strings.Contains(r.docker("ps", "--all", "--format", "{{.Names}}"), third.String())
+	})
+	r.docker("run", "--detach", "--name", name3, "--network", "none", "--volume", volumes3[0]+":/work", "--volume", volumes3[1]+":/login", "--entrypoint", "/usr/bin/sleep", image, "600")
+	r.start()
+	nowhere("after a crash", third)
+	nothing("after a crash")
+	t.Log("✓ after a crash the next start removes the sandbox, both volumes and the conversation")
 	left := r.docker("ps", "--all", "--no-trunc") + r.docker("volume", "ls")
 	if out, err := exec.Command("ps", "-eww", "-o", "args").Output(); err == nil {
 		left += string(out)

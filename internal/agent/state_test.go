@@ -2311,3 +2311,11 @@ func noKeyAndNoRightIsInIt(t *testing.T, kind string) {
 		t.Errorf("given back: %q", p.back)
 	}
 }
+
+// A private thread is never handed on to another app, so nothing of it is written down for that.
+func TestAPrivateThreadIsNotPacked(t *testing.T) {
+	r := &run{session: "s", host: &Host{Private: true}}
+	if p, back, err := r.pack(); !errors.Is(err, errPrivatePack) || len(p.data)+len(back) != 0 {
+		t.Errorf("it is packed: %v", err)
+	}
+}

@@ -488,7 +488,9 @@ const (
 )
 
 // forLong says whether nobody may be held for this step, because it can take long.
-func forLong(s wire.Step) bool { return wire.Long(s.Kind) || s.ID == keyStepID }
+func forLong(s wire.Step) bool {
+	return wire.Long(s.Kind) || s.ID == keyStepID || s.ID == wire.PrivateStepID
+}
 
 // waitsFor is all that keeps this computer from a safe point.
 func (a *App) waitsFor() []wire.Step {
@@ -502,9 +504,13 @@ func (a *App) waitsFor() []wire.Step {
 		out = append(out, s)
 	}
 	a.fars.mu.Unlock()
+	private := a.privateAtWork()
 	u := &a.update
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if private || u.inside[privateStep] > 0 {
+		out = append(out, wire.Step{ID: wire.PrivateStepID, Kind: wire.StepTidying, Text: wire.PrivateStepText, Since: time.Now().UnixMilli()})
+	}
 	if u.inside[keyStep] > 0 {
 		out = append(out, wire.Step{ID: keyStepID, Kind: wire.StepTidying, Text: keyStepText, Since: time.Now().UnixMilli()})
 	}
@@ -518,7 +524,7 @@ func (a *App) waitsFor() []wire.Step {
 		out = append(out, wire.Step{ID: wire.StepTidying + "-" + id + "-" + session, Session: session, Kind: wire.StepTidying, Text: text, Since: time.Now().UnixMilli()})
 	}
 	for session := range u.inside {
-		if session == keyStep || session == moveStep {
+		if session == keyStep || session == moveStep || session == privateStep {
 			continue
 		}
 		tidies("ready", session, "make a message ready for its agent")
@@ -533,6 +539,10 @@ func (a *App) waitsFor() []wire.Step {
 
 // endWork ends one piece of long work, or refuses a question in the middle of a step.
 func (a *App) endWork(id, by string) {
+	if id == wire.PrivateStepID {
+		a.stopPrivates(errPrivateHalt)
+		return
+	}
 	a.fars.mu.Lock()
 	x := a.fars.all[id]
 	a.fars.mu.Unlock()
@@ -813,11 +823,16 @@ func (a *App) wake(ctx context.Context, c wire.Command) error {
 		return errors.New("this account is not on this computer any more")
 	}
 	job.Account = list[i]
-	if err := errors.Join(a.startable(c), a.answers(job.Account)); err != nil {
+	woke := make(chan error, 1)
+	a.runs.using.RLock()
+	err := errors.Join(a.startable(c), a.answers(job.Account))
+	if err == nil {
+		a.prepareFor(ctx, c, job, func(err error) { woke <- err })
+	}
+	a.runs.using.RUnlock()
+	if err != nil {
 		return err
 	}
-	woke := make(chan error, 1)
-	a.prepareFor(ctx, c, job, func(err error) { woke <- err })
 	select {
 	case err := <-woke:
 		return err
@@ -928,6 +943,9 @@ func (a *App) updateHere() any {
 		Work     int         `json:"work"` // how many sessions something would be cut off of now
 		Failed   string      `json:"failed,omitempty"`
 	}{Offer: a.offerSays(), Work: len(a.wouldCut())}
+	if a.privateAtWork() {
+		out.Work++ // one, however many there are
+	}
 	u := &a.update
 	u.mu.Lock()
 	out.Starting = u.starting(a.opt.Dir)
@@ -1086,6 +1104,7 @@ func (a *App) cutOff(ctx context.Context, set func(string, []wire.Step), tell fu
 		x.stop()
 	}
 	a.fars.mu.Unlock()
+	a.stopPrivates(errPrivateHalt) // the app that comes clears up
 	// What Workmate itself does is no step of a session: bringing commits out of a
 	// sandbox, for example. That takes a moment, and what does not end counts no more.
 	for began := time.Now(); a.tidies() && ctx.Err() == nil && time.Since(began) < u.times.Tidy; pause(ctx, u.times.Look) {
