@@ -45,7 +45,14 @@ var (
 	deskLone = 15 * time.Second      // that a task may last while nobody can reach it
 	deskWait = time.Second           // that a window may take to change after a click
 	deskPeek = deskWait / 4          // between looks whether it did
+
+	deskKnows = 10 * time.Second // that the server may take to confirm that it knows of a task
+
+	addrsEvery = 2 * time.Second // between looks whether this computer has other addresses
 )
+
+// deskUsed are the states in which a session uses the desktop, also in a pause.
+var deskUsed = []string{wire.DeskLive, wire.DeskPaused, wire.DeskStuck, wire.DeskReview}
 
 // Desk is the desktop of this computer. Tests have one of their own.
 type Desk interface {
@@ -1107,16 +1114,74 @@ func (a *App) hold(t *task) error {
 	return errBroke
 }
 
-// deskBack tells the server again what it forgot when the connection broke.
-func (a *App) deskBack() {
+// deskBack tells the server again what it forgot when the connection broke, and which of the
+// sessions in the hello stopped using the desktop meanwhile.
+func (a *App) deskBack(uses []string) {
 	d := &a.desks
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for _, session := range uses {
+		if d.views[session] == nil {
+			d.views[session] = &view{} // this tells that it ended
+		}
+	}
 	for session, v := range d.views {
 		v.again = true
 		a.showLocked(session, v.now, nil)
 	}
 }
+
+// deskUses gives the sessions that use the desktop now, for a hello.
+func (a *App) deskUses() (list []string) {
+	d := &a.desks
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for session, v := range d.views {
+		if slices.Contains(deskUsed, v.now.State) {
+			list = append(list, session)
+		}
+	}
+	return list
+}
+
+// serverKnows waits until the server confirmed that it knows of a task, and of each address of this
+// computer. From then on a browser here can only read and stop, so before that no step begins.
+// What it confirmed on an earlier line does not count: a hello replaces that.
+func (a *App) serverKnows(ctx context.Context, t *task) error {
+	d := &a.desks
+	for end := time.Now().Add(deskKnows); ; {
+		on := a.onLine()
+		d.mu.Lock()
+		v := d.views[t.session]
+		told := v != nil && v.told == knownUse{t.run, on}
+		if v != nil && !told && !v.sending { // it did not arrive
+			a.showLocked(t.session, v.now, nil)
+		}
+		d.mu.Unlock()
+		if told {
+			break
+		}
+		if a.broken(t) { // what comes next says so
+			return nil
+		}
+		if !time.Now().Before(end) {
+			return errUnknown
+		}
+		select {
+		case <-t.done:
+			return a.whyEnded(t)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(deskEye):
+		}
+	}
+	if a.tellAddrs(ctx) != nil && !a.broken(t) {
+		return errUnknown
+	}
+	return nil
+}
+
+var errUnknown = errors.New("the server did not confirm that it knows of this, so nothing was done. Try it again")
 
 const stoppedBy = "The user stopped your use of the desktop. Do not ask for it again unless they want that."
 
@@ -1903,6 +1968,11 @@ func ended(why string, err error) bool {
 
 // deskStep checks one step and does it.
 func (a *App) deskStep(ctx context.Context, t *task, x DeskDriver, step int, s deskStep) (err error) {
+	if s.Do != "wait" {
+		if err := a.serverKnows(ctx, t); err != nil { // first, because it can take a moment
+			return err
+		}
+	}
 	if err := a.stillMay(t); err != nil {
 		return err
 	}
@@ -2228,8 +2298,15 @@ type view struct {
 	jpeg    []byte
 	news    bool
 	sending bool
-	watched bool // somebody has a page open
-	again   bool // the server lost the picture
+	watched bool     // somebody has a page open
+	again   bool     // the server lost the picture
+	told    knownUse // what the server confirmed that it knows
+}
+
+// knownUse is a use of the desktop, and the line to the server at that time.
+type knownUse struct {
+	run int64
+	on  *downlink
 }
 
 func (a *App) showDesk(session string, now wire.Desktop, jpeg []byte) {
@@ -2249,7 +2326,7 @@ func (a *App) showLocked(session string, now wire.Desktop, jpeg []byte) {
 		d.views[session] = v
 	}
 	v.now, v.news = now, true
-	if jpeg != nil || !slices.Contains([]string{wire.DeskLive, wire.DeskPaused, wire.DeskStuck, wire.DeskReview}, now.State) {
+	if jpeg != nil || !slices.Contains(deskUsed, now.State) {
 		v.jpeg = jpeg
 	}
 	if !v.sending {
@@ -2302,7 +2379,15 @@ func (a *App) sendDesk(session string, v *view) {
 		v.news, v.jpeg = false, nil
 		d.mu.Unlock()
 		b, _ := json.Marshal(now)
+		on := a.onLine() // before it is sent, because a newer line begins with a hello
 		watched, err := a.postDesk("/api/app/sessions/"+session+"/desk", b)
+		if err == nil {
+			d.mu.Lock()
+			if v.told = (knownUse{}); slices.Contains(deskUsed, now.State) {
+				v.told = knownUse{now.Run, on}
+			}
+			d.mu.Unlock()
+		}
 		if err == nil && len(jpeg) > 0 {
 			watched, err = a.postDesk("/api/app/sessions/"+session+"/screen", jpeg)
 		}
