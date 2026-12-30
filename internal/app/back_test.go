@@ -635,7 +635,12 @@ func TestTheMarkGoesAfterWhatIsWritten(t *testing.T) {
 		if _, is := x.app.moves.get(); !is || !there(filepath.Join(at, git.Dir, moveMark)) {
 			t.Errorf("back %v: the mark went before the disk was sure", back)
 		}
-		ok(t, os.RemoveAll(full))
+		// The app tries it again all the time. Once the folder is empty it takes that away itself, and
+		// makes its file there.
+		x.app.moves.turn.Lock()
+		err := os.RemoveAll(full)
+		x.app.moves.turn.Unlock()
+		ok(t, err)
 		x.is(at, not)
 	}
 }
@@ -759,17 +764,14 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 			}
 			x.app.setup.Lock() // so that it does not get to it yet
 			if lets {
-				shiftWait = time.Second // it takes longer than one wait
+				shiftWait = time.Second // it takes longer than one wait of the app; the message waits as long as usual
 			}
 			if code, text := x.do(x.phone, "POST", "/api/folders", map[string]string{"computer": pc, "folder": x.from, "account": "c", "what": wire.Net, "to": wire.No}, nil); code != 204 {
 				t.Errorf("the phone hears %d %s", code, text)
 			}
-			time.AfterFunc(map[bool]time.Duration{false: 400 * time.Millisecond, true: 1500 * time.Millisecond}[lets], func() {
-				if x.times("answer late") > 0 {
-					t.Error("work began before what was taken away counts")
-				}
-				x.app.setup.Unlock()
-			})
+			if !lets {
+				time.AfterFunc(400*time.Millisecond, x.app.setup.Unlock)
+			}
 			return nil
 		})
 		if lets {
@@ -782,10 +784,18 @@ func TestWhatAPhoneTookAwayCountsFirst(t *testing.T) {
 		}
 		at := x.to
 		if x.moves(); lets {
-			at, shiftWait = x.from, wait // that one wait is over; the message has its usual time for the rest
+			at = x.from
 		}
 		if !once.Load() {
 			t.Fatal("the test proves nothing")
+		}
+		if lets { // the app gave up waiting, and only now it gets to what was taken away
+			held := x.app.moves.heldAt(at)
+			time.Sleep(300 * time.Millisecond)
+			if held == nil || x.times("answer late") > 0 {
+				t.Errorf("work began before what was taken away counts, or it did not take longer than one wait: %v", held)
+			}
+			x.app.setup.Unlock()
 		}
 		if f := rights.Find(x.app.Config().Folders, at); x.app.moves.heldAt(at) == nil && (f == nil || f.Who["c"].Net != wire.No) {
 			t.Errorf("let go %v: work can begin with what was taken away: %+v", lets, f)

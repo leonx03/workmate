@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -2371,8 +2372,12 @@ func TestAListThatIsLockedForAMoment(t *testing.T) {
 	if err := k.a.keys.change(func(all []keyChange) ([]keyChange, error) { return all, nil }); err != errKeyShutList {
 		t.Errorf("it is written over: %v", err)
 	}
-	ok(t, os.Remove(file))
-	ok(t, os.Rename(file+"-held", file))
+	// A lock ends in one go. So the app may not look in between, when there is no file at all: that is
+	// an empty list.
+	k.a.keys.mu.Lock()
+	err := errors.Join(os.Remove(file), os.Rename(file+"-held", file))
+	k.a.keys.mu.Unlock()
+	ok(t, err)
 	k.until(wire.KeyRevokes)
 	if c := k.now(); c.ID != was.ID || c.Old == nil || *c.Old != oldKey || k.state().Late != "" {
 		t.Errorf("after it could be read: %+v", c)

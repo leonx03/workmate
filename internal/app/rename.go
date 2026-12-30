@@ -87,6 +87,7 @@ const (
 var (
 	shiftLook  = 3 * time.Minute  // the look at all that is in the folder, before anything is held
 	shiftWait  = 10 * time.Second // for the server, and for what else goes on in the app
+	shiftTurn  = 10 * time.Second // a turn, until it is known what was taken away on another device
 	shiftLeave = 20 * time.Second // for the agents to go: one that does not is ended after 10
 	shiftTry   = 3 * time.Second  // for the disk, because a virus scanner can hold a file for a moment
 	shiftAgain = 5 * time.Second  // between two tries to finish one
@@ -345,7 +346,7 @@ func (a *App) passes(ctx context.Context, since int, c *wire.Command, job *agent
 		}
 		unheard := busy == nil && m.unheard(c.Folder)
 		m.mu.Unlock()
-		if unheard && (began.IsZero() || time.Since(began) < shiftWait) {
+		if unheard && (began.IsZero() || time.Since(began) < shiftTurn) {
 			if waited = true; began.IsZero() {
 				began = time.Now()
 			}
