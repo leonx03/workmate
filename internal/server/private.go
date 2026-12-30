@@ -409,7 +409,13 @@ func (s *Server) privateSteps(w http.ResponseWriter, r *http.Request, c caller) 
 		return
 	}
 	if slices.ContainsFunc(kept, func(ev store.PrivateEvent) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
-		s.privateTurn(id)
+		how := ""
+		for _, ev := range kept {
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				how = ev.Kind
+			}
+		}
+		s.privateTurn(id, how)
 	} else if len(kept) > 0 {
 		s.privateNews(c.id)
 	}
@@ -627,6 +633,9 @@ func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
 				err = no
 				continue
 			}
+			s.asks.mu.Lock()
+			s.partGoes(x)
+			s.asks.mu.Unlock()
 			s.lookPrivate(x.Computer)
 			s.privateNews(x.Computer)
 		}
@@ -638,6 +647,13 @@ func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
 // EndPrivate ends one thread because a person deletes it, also one that cannot be opened. All of it
 // is gone once the app says so too.
 func (s *Server) EndPrivate(id store.PrivateID) error {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	return s.endPrivate(id)
+}
+
+// endPrivate is that for who has the lock of the asks.
+func (s *Server) endPrivate(id store.PrivateID) error {
 	if word, _ := s.privates.ended(id); word != "" {
 		return nil
 	}
@@ -647,13 +663,14 @@ func (s *Server) EndPrivate(id store.PrivateID) error {
 	} else if st == nil {
 		return store.ErrUnknown
 	}
-	_, computer, err := s.privates.thread(st, id)
+	x, computer, err := s.privates.thread(st, id)
 	if errors.Is(err, store.ErrUnknown) {
 		return err
 	}
 	if err := s.privates.book.PutOf(id, privateGoes, computer); err != nil {
 		return err // else a crash would forget that it has to go
 	}
+	s.partGoes(x)
 	s.privateNews(computer)
 	if computer != "" {
 		s.lookPrivate(computer)

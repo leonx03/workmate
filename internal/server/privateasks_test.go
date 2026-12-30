@@ -116,7 +116,7 @@ func (k *askNet) sees(peer string) (x seen) {
 }
 
 func (k *askNet) starts(x shownAsk, files ...string) map[string]any {
-	return map[string]any{"do": "start", "once": store.NewID(), "ask": x.ID, "computer": k.pc, "account": "o", "model": "zebramodel", "task": x.Task, "form": x.Form, "files": files}
+	return map[string]any{"do": "start", "once": store.NewID(), "ask": x.ID, "computer": k.pc, "account": "o", "model": "zebramodel", "task": x.Task, "form": x.Form, "files": files, "word": wire.WordPrivate}
 }
 
 func (k *askNet) says(body map[string]any, want int) (threads []string) {
@@ -233,7 +233,7 @@ func TestAPrivateTaskGivesOnlyItsChoices(t *testing.T) {
 
 	k.until("it is forgotten", func() bool { k.srv.asks.mu.Lock(); defer k.srv.asks.mu.Unlock(); return len(k.srv.asks.all) == 0 })
 	now = k.sees("phone")
-	if len(now.Threads) != 3 || len(now.Ends) != 1 || now.Ends[0].Why != "zebrareason" || now.Ends[0].Part != 3 || now.Ends[0].Session != k.boss {
+	if len(now.Threads) != 3 || len(now.Ends) != 1 || now.Ends[0].Why != "zebrareason" || now.Ends[0].File != "zebrathree.txt" || now.Ends[0].Part != 3 || now.Ends[0].Session != k.boss {
 		t.Errorf("a person sees %+v", now)
 	}
 	stop()
@@ -320,7 +320,7 @@ func TestWhatAPersonCannotStart(t *testing.T) {
 	// The app of an older version knows no orders.
 	k.hello.Orders = false
 	k.links()
-	own := map[string]any{"do": "start", "once": "y", "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x"}
+	own := map[string]any{"do": "start", "once": "y", "word": wire.WordPrivate, "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x"}
 	k.says(own, 409)
 	k.hello.Orders = true
 	k.links()
@@ -522,6 +522,193 @@ func TestAPrivateTaskAfterALostConnection(t *testing.T) {
 	}
 	if fresh = (&privateAsks{path: k.srv.asks.path}); fresh.ready() == nil {
 		t.Error("a damaged list is taken for an empty one")
+	}
+}
+
+// A person reads the task before the yes, so nothing in it is hidden or stands in another order.
+func TestATaskHidesNothing(t *testing.T) {
+	k := newAskNet(t)
+	ask := func(task string) string {
+		_, no := k.ask(wire.SupervisorAsk{Session: k.boss, Do: wire.AskPrivate, Text: task, Form: letters})
+		return no
+	}
+	for _, r := range []rune{0x202e, 0x2066, 0x200b, 0x200d, 0xad, 0xe0041, 0x1b, 0, '\t', '\r', 0x2028, 0xa0, 0x3164, 0xfe0f, 0xe0101} {
+		if no := ask("Sort" + string(r) + " these"); !strings.Contains(no, fmt.Sprintf("U+%04X", r)) || !strings.Contains(no, "printed") {
+			t.Errorf("U+%04X: %q", r, no)
+		}
+	}
+	if len(k.sees("phone").Asks) != 0 {
+		t.Fatal("a person is asked all the same")
+	}
+	task := "Sorteer één \u201cbrief\u201d:\n- \u4fe1 \U0001f4e8 (\u20ac 5)"
+	if no := ask(task); no != "" {
+		t.Fatal(no)
+	}
+	if _, err := k.srv.store.Append(k.boss, wire.Event{Kind: wire.Moved, Folder: "/w", Text: "zebra\u202e\u200btitle"}); err != nil {
+		t.Fatal(err)
+	}
+	if x := k.sees("phone").Asks[0]; x.Task != task || x.Title != "zebratitle" {
+		t.Errorf("a person sees %q of %q", x.Task, x.Title)
+	}
+}
+
+// Only a turn that Workmate asked for and that the model ended is a try. What did not reach the model,
+// and what a person asked, are none.
+func TestWhatCountsAsATry(t *testing.T) {
+	k := newAskNet(t)
+	id := k.says(k.starts(k.asks()), 200)[0]
+	k.order(wire.PrivateStart)
+	k.is(id, wire.PrivateBegan, "")
+	n := int64(0)
+	turn := func(kind string) {
+		t.Helper()
+		n += 2
+		if code, text := k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: id, Steps: []wire.Event{{Kind: wire.Agent, ID: "talk", Src: "r", N: n - 1}, {Kind: kind, Src: "r", N: n}}}); code != http.StatusNoContent {
+			t.Fatalf("%d %s", code, text)
+		}
+	}
+	tries := func(when string, want int) {
+		t.Helper()
+		if x := k.sees("phone").Threads[0].Ask; x.Tries != want || x.Done {
+			t.Fatalf("%s: %d tries, over %v", when, x.Tries, x.Done)
+		}
+	}
+	reminded := func() (n int) {
+		_, text := k.text("phone", "GET", "/api/privates?thread="+id, nil)
+		return strings.Count(text, "You did not give your answer yet")
+	}
+
+	// The first message never got to a model, so it is told as it was.
+	k.is(id, wire.PrivateSilent, "zebraupdate")
+	if o := k.order(wire.PrivateSay); !strings.HasPrefix(o.Text, theTask) {
+		t.Errorf("it goes on with %q", o.Text)
+	}
+	tries("a task that did not arrive", 0)
+	turn(wire.Done)
+	tries("the first turn", 1)
+	k.order(wire.PrivateSay)
+	for range 3 { // an update, or a model that breaks off
+		k.is(id, wire.PrivateSilent, "zebraupdate")
+		k.order(wire.PrivateSay)
+		turn(wire.Stopped)
+		k.order(wire.PrivateSay)
+	}
+	tries("what did not arrive", 1)
+	if n := reminded(); n != 1 {
+		t.Errorf("one reminder is %d times in the conversation", n)
+	}
+	for i := range 3 {
+		k.says(map[string]any{"do": "say", "once": fmt.Sprint("say", i), "thread": id, "text": "zebraquestion"}, 200)
+		if o := k.order(wire.PrivateSay); o.Text != "zebraquestion" {
+			t.Errorf("it gets %q", o.Text)
+		}
+		turn(wire.Done)
+		k.order(wire.PrivateSay) // and it is asked for its answer again
+	}
+	tries("what a person asked", 1)
+	turn(wire.Done)
+	k.order(wire.PrivateSay)
+	tries("a turn that Workmate asked for", 2)
+	turn(wire.Done)
+	k.hears("finished\nfinished without an answer")
+
+	// One that never gets anywhere ends too.
+	was := mostPrivateFails
+	mostPrivateFails = 3
+	defer func() { mostPrivateFails = was }()
+	k.until("it can ask again", func() bool { return k.srv.askable(k.boss) })
+	id = k.says(k.starts(k.asks()), 200)[0]
+	k.order(wire.PrivateStart)
+	k.is(id, wire.PrivateBegan, "")
+	for range 3 {
+		k.is(id, wire.PrivateSilent, "zebraupdate")
+		k.order(wire.PrivateSay)
+	}
+	k.is(id, wire.PrivateSilent, "zebraupdate")
+	k.hears("finished\nfinished without an answer")
+}
+
+// Which parts were deleted is written down, so one that cannot be opened only holds up its own ask.
+func TestADeletedPartIsNoGuess(t *testing.T) {
+	k := newAskNet(t)
+	bad, err := k.srv.NewPrivate(store.PrivateAbout{Computer: k.pc, Account: "o", Model: "zebramodel", Ask: &store.PrivateAsk{ID: "another", Part: 1}}, wire.Event{Kind: wire.User, Text: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(k.srv.privates.dir, "threads", bad.ID.String()), []byte("zebra"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k.srv.privates.mu.Lock() // as after a new start
+	k.srv.privates.st.Close()
+	k.srv.privates.st = nil
+	k.srv.privates.mu.Unlock()
+	ids := k.says(k.starts(k.asks(), "/f/1", "/f/2", "/f/3"), 200)
+	k.is(ids[0], wire.PrivateBegan, "")
+	k.is(ids[1], wire.PrivateBegan, "")
+	if len(k.sees("phone").Refused) != 1 {
+		t.Fatal("it can still be opened")
+	}
+	k.answers(ids[0], "letter", "no")
+	k.says(map[string]any{"do": "delete", "thread": ids[1]}, 200)
+	k.says(map[string]any{"do": "delete", "thread": ids[2]}, 200) // before it began
+	k.hears("finished\nfile 1: kind: letter; paid: no\nfile 2: finished without an answer\nfile 3: did not start")
+}
+
+// What goes before it began did not start: by a stop of the thread that asked, and by its computer.
+func TestAPartThatNeverBegan(t *testing.T) {
+	k := newAskNet(t)
+	k.says(k.starts(k.asks(), "/f/1", "/f/2"), 200)
+	if _, no := k.ask(wire.SupervisorAsk{Session: k.boss, Do: wire.StopPrivate}); no != "" {
+		t.Fatal(no)
+	}
+	k.hears("did not start")
+	k.until("it can ask again", func() bool { return k.srv.askable(k.boss) })
+	seq := k.last(k.boss).Seq
+	k.says(k.starts(k.asks(), "/f/1"), 200)
+	k.hello.Accounts[2].Private = nil // a person switched its model off
+	k.links()
+	k.until("it hears of it", func() bool { return k.last(k.boss).Seq > seq })
+	k.hears("did not start")
+}
+
+// The same press starts once, also if the server started anew in between.
+func TestTheSamePressAfterANewStart(t *testing.T) {
+	k := newAskNet(t)
+	own := map[string]any{"do": "start", "once": "zebraonce", "word": wire.WordPrivate, "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x", "files": []string{"/f/1", "/f/2"}}
+	ids := k.says(own, 200)
+	k.srv.asks.mu.Lock()
+	k.srv.asks.did = nil
+	k.srv.asks.mu.Unlock()
+	again := k.says(own, 200)
+	slices.Sort(ids)
+	slices.Sort(again)
+	if n := len(k.sees("phone").Threads); n != 2 || !slices.Equal(ids, again) {
+		t.Errorf("there are %d threads", n)
+	}
+	if _, text := k.text("phone", "GET", "/api/privates", nil); strings.Contains(text, "zebraonce") {
+		t.Error("a page gets the mark of another press")
+	}
+}
+
+// A person says yes to one of the two words, and to no other.
+func TestAYesIsForTheWordThatWasShown(t *testing.T) {
+	k := newAskNet(t)
+	x := k.asks()
+	with := func(word any) map[string]any { q := k.starts(x, "/f/1"); q["word"] = word; return q }
+	k.says(with(nil), 400)
+	k.says(with("public"), 400)
+	k.says(with(wire.WordShielded), 409)
+	k.hello.Closed = false // direct work went on between the look and the press
+	k.links()
+	if code, text := k.text("phone", "POST", "/api/privates", with(wire.WordPrivate)); code != 409 || !strings.Contains(text, wire.WordShielded) {
+		t.Errorf("%d %s", code, text)
+	}
+	if n := len(k.sees("phone").Threads); n != 0 {
+		t.Fatalf("%d threads", n)
+	}
+	k.says(with(wire.WordShielded), 200)
+	if o := k.order(wire.PrivateStart); o.Word != wire.WordShielded {
+		t.Errorf("the app hears of %q", o.Word)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -85,6 +86,7 @@ type PrivateAbout struct {
 	Waits    bool            `json:"waits,omitempty"`   // the app did not say yet that it began
 	Talk     string          `json:"talk,omitempty"`    // how its agent calls the conversation
 	Ask      *PrivateAsk     `json:"ask,omitempty"`     // if another thread asked for it
+	Once     string          `json:"once,omitempty"`    // of the press that started it, so that one that is sent again does not
 }
 
 // PrivateAsk is what a private thread has to do with the one that asked for it.
@@ -92,6 +94,7 @@ type PrivateAsk struct {
 	ID     string        `json:"id"`
 	Part   int           `json:"part"`             // its number of those that began with the same yes, from 1
 	Tries  int           `json:"tries,omitempty"`  // how often it gave no good answer
+	Asked  bool          `json:"asked,omitempty"`  // Workmate asked for the answer last, and not a person for something else
 	Answer []laid.Answer `json:"answer,omitempty"` // in the texts that were laid down
 	Done   bool          `json:"done,omitempty"`   // there comes no answer any more
 }
@@ -118,6 +121,7 @@ func PrivateJSON(x PrivateThread, evs []PrivateEvent) ([]byte, error) {
 	for _, ev := range evs {
 		steps = append(steps, ev.Event)
 	}
+	x.Once = ""
 	return json.Marshal(struct {
 		ID string `json:"id"`
 		keptAbout
@@ -863,26 +867,43 @@ func (p *Private) Empty() bool {
 func (p *Private) List() (list []PrivateThread, refused []PrivateRefused) {
 	p.mu.RLock()
 	all := slices.Collect(maps.Values(p.all))
-	for id, err := range p.refused {
-		refused = append(refused, PrivateRefused{id, err})
+	for _, id := range inOrder(maps.Keys(p.refused)) {
+		refused = append(refused, PrivateRefused{id, p.refused[id]})
 	}
 	closed := p.closed
 	p.mu.RUnlock()
+	rows := []*PrivateThread{} // sorting these themselves would put a copy of all that sorts in the program
 	for _, t := range all {
 		t.mu.Lock()
 		if t.key != nil || closed {
-			list = append(list, t.told())
+			x := t.told()
+			rows = append(rows, &x)
 		}
 		t.mu.Unlock()
 	}
-	slices.SortFunc(list, func(a, b PrivateThread) int {
+	slices.SortFunc(rows, func(a, b *PrivateThread) int {
 		if a.Updated != b.Updated {
 			return int(min(max(b.Updated-a.Updated, -1), 1))
 		}
 		return strings.Compare(a.ID.id, b.ID.id)
 	})
-	slices.SortFunc(refused, func(a, b PrivateRefused) int { return strings.Compare(a.ID.id, b.ID.id) })
+	for _, x := range rows {
+		list = append(list, *x)
+	}
 	return list, refused
+}
+
+// inOrder sorts IDs as plain texts, for the same reason.
+func inOrder(ids iter.Seq[PrivateID]) (list []PrivateID) {
+	plain := []string{}
+	for id := range ids {
+		plain = append(plain, id.id)
+	}
+	slices.Sort(plain)
+	for _, s := range plain {
+		list = append(list, PrivateID{s})
+	}
+	return list
 }
 
 // Events returns at most limit steps with a number between after and before, in the same way as

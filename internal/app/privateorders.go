@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/box"
 	laiddown "github.com/leonx03/workmate/internal/laid"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -28,17 +29,30 @@ type privateOrders struct {
 	knows atomic.Bool // the server on the line has its door open too
 	wake  chan struct{}
 
-	mu    sync.Mutex
-	life  context.Context // until the app stops; nothing before it runs
-	waits []wire.PrivateOrder
-	busy  map[string]int  // orders that are under way or wait, by thread
-	seen  map[string]bool // the threads of which a person knows that they become Shielded
+	opens sync.Mutex // held while direct work goes on, from the count of the threads here until it is on. No start comes in meanwhile
+	reads sync.Mutex // for one file at a time
+
+	mu     sync.Mutex
+	life   context.Context // until the app stops; nothing before it runs
+	waits  []*privateWaits
+	busy   map[string]int  // orders that are under way or wait, by thread
+	closes string          // the thread that is closed now, because another one waits
+	seen   map[string]bool // the threads of which a person knows that they become Shielded
+}
+
+// privateWaits is an order to start that waits for its turn, with its file as it was when it came in.
+type privateWaits struct {
+	wire.PrivateOrder
+	files []box.Chosen
+	err   error
+	read  chan struct{} // closed once those two are there
 }
 
 var (
 	errPrivateShut  = errors.New("this version cannot do that yet")
 	errPrivateLost  = errors.New("Workmate stopped on this computer before it could begin")
 	errPrivateCount = errors.New("the number of these threads changed since you looked; look again")
+	errPrivateOpen  = errors.New("agents may work directly on this computer since the yes, so this thread would only be shielded")
 )
 
 const orderAgain = 2 * time.Second // until what the server did not take is told again
@@ -64,13 +78,28 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 			a.sayOrdered(x.lives(), id, o)
 		}()
 	case wire.PrivateStart:
+		x.opens.Lock()
+		defer x.opens.Unlock()
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		if x.busy[o.Thread] > 0 || a.isPrivate(o.Thread) { // it came twice
 			return
 		}
+		w := &privateWaits{PrivateOrder: o, read: make(chan struct{})}
 		x.count(o.Thread, 1)
-		x.waits = append(x.waits, o)
+		x.waits = append(x.waits, w)
+		opened := o.Word == wire.WordPrivate && a.Config().worksHere()
+		go func() {
+			defer close(w.read)
+			x.reads.Lock()
+			defer x.reads.Unlock()
+			if opened {
+				w.err = errPrivateOpen
+			} else if o.Path != "" {
+				f, err := ChoosePrivateFile(o.Path)
+				w.files, w.err = []box.Chosen{f}, err
+			}
+		}()
 		select {
 		case x.wake <- struct{}{}:
 		default:
@@ -109,14 +138,25 @@ func (x *privateOrders) ends(thread string) {
 	x.count(thread, -1)
 }
 
-func (x *privateOrders) next() (o wire.PrivateOrder, ok bool) {
+// next gives the first one, once the fingerprint of each file that waits is taken.
+func (x *privateOrders) next(ctx context.Context) (w *privateWaits) {
+	x.mu.Lock()
+	all := slices.Clone(x.waits)
+	x.mu.Unlock()
+	for _, w := range all {
+		select {
+		case <-w.read:
+		case <-ctx.Done():
+			return nil
+		}
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if len(x.waits) == 0 {
-		return o, false
+	if len(all) == 0 { // only who calls this takes one out
+		return nil
 	}
-	o, x.waits = x.waits[0], x.waits[1:]
-	return o, true
+	x.waits = x.waits[1:]
+	return all[0]
 }
 
 func (x *privateOrders) many() int {
@@ -133,8 +173,8 @@ func (a *App) startsPrivates(ctx context.Context) {
 	x.life = ctx
 	x.mu.Unlock()
 	for ctx.Err() == nil {
-		o, ok := x.next()
-		if !ok {
+		o := x.next(ctx)
+		if o == nil {
 			select {
 			case <-x.wake:
 			case <-ctx.Done():
@@ -146,28 +186,48 @@ func (a *App) startsPrivates(ctx context.Context) {
 		if t == nil {
 			continue
 		}
-		for ctx.Err() == nil && !t.closed() && a.ends.book.Is(t.ID) == privateWorks {
+		for ctx.Err() == nil && !t.closed() && !a.rested(t) {
 			pause(ctx, 200*time.Millisecond)
 		}
-		if x.many() > 0 {
+		if x.closing(t.id) {
 			t.Close() // it opens again for the next message
+			x.mu.Lock()
+			x.closes = ""
+			x.mu.Unlock()
 		}
 	}
 }
 
-func (a *App) startOrdered(ctx context.Context, o wire.PrivateOrder) *PrivateThread {
+// rested says whether a thread has nothing to do, also no message that is on its way. If another one
+// waits to start, it closes from then on, and a message waits until that is done.
+func (a *App) rested(t *PrivateThread) bool {
+	x := &a.orders
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.busy[t.id] > 0 || a.ends.book.Is(t.ID) == privateWorks {
+		return false
+	}
+	if len(x.waits) > 0 {
+		x.closes = t.id
+	}
+	return true
+}
+
+func (x *privateOrders) closing(thread string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.closes == thread
+}
+
+func (a *App) startOrdered(ctx context.Context, o *privateWaits) *PrivateThread {
 	id, _ := store.ReadPrivateID(o.Thread)
 	if !a.tellState(ctx, wire.PrivateState{Thread: o.Thread, Word: wire.PrivateBegins}) {
 		return nil // a person deleted it while it waited, or it may not start any more
 	}
-	s := a.orderedAs(id, o)
+	s := a.orderedAs(id, o.PrivateOrder)
 	var t *PrivateThread
-	var err error
-	if o.Path != "" {
-		f, no := ChoosePrivateFile(o.Path)
-		s.Files, err = append(s.Files, f), no
-	}
-	if err == nil {
+	err := o.err
+	if s.Files = o.files; err == nil {
 		t, err = a.StartPrivate(ctx, s)
 	}
 	if err != nil {
@@ -183,6 +243,9 @@ func (a *App) startOrdered(ctx context.Context, o wire.PrivateOrder) *PrivateThr
 }
 
 func (a *App) sayOrdered(ctx context.Context, id store.PrivateID, o wire.PrivateOrder) {
+	for ctx.Err() == nil && a.orders.closing(o.Thread) {
+		pause(ctx, 20*time.Millisecond)
+	}
 	t, err := a.threads.get(o.Thread), error(nil)
 	if t == nil {
 		s := a.orderedAs(id, o)
@@ -300,7 +363,7 @@ func whyShort(err error) string {
 var privateTool = agent.Tool{Name: "ask_private", Description: "Asks for a private task: something with files of the user that you may not see, such as sorting letters. It goes to a thread of its own, on a local model and in a closed sandbox without internet. The user chooses the files and the model, and says whether it starts. You lay down the questions and their choices beforehand, and at the end you get for each file only which of those choices it took. You never get a file, its name or what that thread said. do ask: with task and questions. do stop: you do not need it any more. You get a message when it is at work and when it ended, so end your turn instead of waiting.",
 	Input: input([]string{"do"}, map[string]any{
 		"do":   map[string]any{"type": "string", "enum": []string{"ask", "stop"}},
-		"task": text("For ask: what the thread has to do with each file, at most 4,000 characters. It knows nothing of this conversation. The user reads it first."),
+		"task": text("For ask: what the thread has to do with each file, at most 4,000 characters. Plain text, without tabs. It knows nothing of this conversation. The user reads it first."),
 		"questions": map[string]any{"type": "array", "description": "For ask: 1 to 6 questions, each with 2 to 8 choices. Cannot tell is always one of them, so leave that out.", "items": map[string]any{"type": "object", "required": []string{"name", "choices"}, "properties": map[string]any{
 			"name": text("Such as kind or paid, at most 40 characters."), "choices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Each at most 40 characters, such as invoice."}}}},
 	})}
@@ -371,19 +434,26 @@ func (a *App) privatesHere() (ids []string) {
 // mayOpen is before something lets agents work directly on this computer. With private threads here a
 // person first has to know that those become Shielded by it, or delete them. The setting itself can come
 // from a proposal of an agent or from an older window, so this does not depend on which way it goes.
-func (a *App) mayOpen(old, now Config) error {
+// Without an error no start comes in until changed is called, once the setting is as it will be.
+func (a *App) mayOpen(old, now Config) (changed func(), err error) {
 	if !wire.PrivatesOpen(wire.PrivateAny) || old.worksHere() || !now.worksHere() {
-		return nil
+		return func() {}, nil
 	}
-	ids := a.privatesHere()
 	x := &a.orders
+	x.opens.Lock()
+	defer func() {
+		if err != nil {
+			x.opens.Unlock()
+		}
+	}()
+	ids := a.privatesHere()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if slices.ContainsFunc(ids, func(id string) bool { return !x.seen[id] }) {
-		return fmt.Errorf("private threads on this computer: %d. Once agents may work directly here, those are only shielded: such an agent could read what is in them. Delete them first, or confirm that in the Workmate window on this computer", len(ids))
+		return nil, fmt.Errorf("private threads on this computer: %d. Once agents may work directly here, those are only shielded: such an agent could read what is in them. Delete them first, or confirm that in the Workmate window on this computer", len(ids))
 	}
 	x.seen = nil // that was for this time
-	return nil
+	return sync.OnceFunc(x.opens.Unlock), nil
 }
 
 // saw is a person who confirms that this many threads become Shielded.

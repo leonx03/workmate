@@ -40,7 +40,8 @@ type shownThreads struct {
 		Waits     bool
 		Steps     []wire.Event
 	}
-	Ends []struct{ Why string }
+	Ends  []struct{ Why, File string }
+	Words map[string]string
 }
 
 func (p *privateTest) window() (x shownThreads) {
@@ -55,6 +56,9 @@ func (p *privateTest) window() (x shownThreads) {
 func (p *privateTest) says(body map[string]any) (ids []string) {
 	p.t.Helper()
 	body["once"] = store.NewID()
+	if body["do"] == "start" {
+		body["word"] = p.window().Words[p.pc]
+	}
 	var x struct{ Threads []string }
 	if code, text := press(p.App, http.MethodPost, "/app/privates", body); code != 200 || json.Unmarshal([]byte(text), &x) != nil {
 		p.t.Fatalf("%v: %d %s", body["do"], code, text)
@@ -131,6 +135,93 @@ func TestAPersonStartsPrivateThreads(t *testing.T) {
 	})
 	if log := p.logs.String(); strings.Contains(log, "a-secret") || slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(log, id) }) {
 		t.Errorf("the log has it: %s", log)
+	}
+}
+
+// A person said yes to the files as they were then. One that waits for its turn and changes is refused,
+// and the person sees which one.
+func TestAFileThatChangesBeforeItsTurn(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	p.takesOrders()
+	dir := t.TempDir()
+	files := []string{writeAt(t, filepath.Join(dir, "a-secret-one.txt"), "x"), writeAt(t, filepath.Join(dir, "a-secret-two.txt"), "x")}
+	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "think", "files": files})
+	first, _ := store.ReadPrivateID(ids[0])
+	p.until("the first one is at work", func() bool { return p.word(first) == privateWorks && p.App.orders.many() == 1 })
+	writeAt(t, files[1], "y")
+	p.says(map[string]any{"do": "delete", "thread": ids[0]})
+	p.until("the second one is over", func() bool {
+		p.App.orders.mu.Lock()
+		defer p.App.orders.mu.Unlock()
+		return len(p.App.orders.busy) == 0
+	})
+	ends := p.window().Ends
+	if len(ends) != 1 || !strings.Contains(ends[0].Why, errAnotherFile.Error()) || ends[0].File != "a-secret-two.txt" || len(p.window().Threads) != 0 {
+		t.Errorf("a person sees %+v", p.window())
+	}
+}
+
+// With more files waiting a thread is closed once it rests. A message that comes just then waits, and
+// opens it again.
+func TestAMessageWhileAThreadCloses(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	p.takesOrders()
+	dir := t.TempDir()
+	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "x", "files": []string{writeAt(t, filepath.Join(dir, "one"), "x"), writeAt(t, filepath.Join(dir, "two"), "x")}})
+	var first *PrivateThread
+	p.until("the first one is there", func() bool { first = p.threads.get(ids[0]); return first != nil })
+	select {
+	case <-first.done:
+	case <-time.After(inTime):
+		t.Fatal("it is not closed")
+	}
+	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateSay, Thread: ids[0], Account: "o", Model: local, Text: "a-secret-question"})
+	p.until("it answers that too", func() bool {
+		n := 0
+		for _, ev := range p.steps(ids[0]) {
+			if ev.Kind == wire.Stopped {
+				t.Fatalf("the message is lost: %s", ev.Text)
+			} else if ev.Kind == wire.Done {
+				n++
+			}
+		}
+		return n == 2
+	})
+}
+
+// Between the count of the threads here and the moment that direct work is on no start comes in. After
+// that one that a person said yes to as Private is refused, and one as Shielded begins.
+func TestNoStartWhileDirectWorkGoesOn(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	mode(t, p.App, wire.ModeSandbox)
+	order := func(word string) store.PrivateID {
+		x, err := p.srv.NewPrivate(store.PrivateAbout{Computer: p.pc, Account: "o", Model: local, Waits: true})
+		ok(t, err)
+		go p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateStart, Thread: x.ID.String(), Account: "o", Model: local, Text: "x", Word: word})
+		return x.ID
+	}
+	old := p.Config()
+	to := old
+	to.Mode, to.Chosen, to.Direct = wire.ModeAsk, true, true
+	changed, err := p.mayOpen(old, to)
+	ok(t, err)
+	one := order(wire.WordPrivate)
+	time.Sleep(50 * time.Millisecond)
+	if p.App.orders.many() > 0 {
+		t.Error("a start came in meanwhile, and nobody counted it")
+	}
+	ok(t, p.App.keep(func(c *Config) { c.Mode, c.Chosen, c.Direct = to.Mode, to.Chosen, to.Direct }))
+	changed()
+	p.until("it came in", func() bool { return p.App.orders.many() == 1 })
+	p.takesOrders()
+	p.until("it did not start", func() bool { ends := p.window().Ends; return len(ends) == 1 && ends[0].Why == errPrivateOpen.Error() })
+	two := order(wire.WordShielded)
+	p.until("the other one began", func() bool { return p.word(two) == privateRests })
+	if p.word(one) == privateRests || p.word(one) == privateWorks {
+		t.Error("the first one began")
 	}
 }
 

@@ -2189,6 +2189,7 @@ type PrivateOrder struct {
 	Model   string          `json:"model,omitempty"`
 	Talk    string          `json:"talk,omitempty"` // how its agent calls the conversation so far
 	Path    string          `json:"path,omitempty"` // for a start: the file that the person chose
+	Word    string          `json:"word,omitempty"` // for a start: Private or Shielded, as that person saw it
 	Text    string          `json:"text,omitempty"`
 	Form    []laid.Question `json:"form,omitempty"` // that it can answer
 }
