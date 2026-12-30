@@ -119,7 +119,7 @@ func (s *Server) inSight(x wire.Session) bool {
 
 // asksMove are the steps after which another question can be open or in sight, or a reply sent
 // or ended.
-var asksMove = []string{wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Archive, wire.User}
+var asksMove = []string{wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Archive, wire.User, wire.TakeBack}
 
 // asksMoved looks at new steps of a session for the marks of its coordinator.
 func (s *Server) asksMoved(id string, evs []wire.Event) {
@@ -187,8 +187,9 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 
 // forPage is what a page gets of the steps of a session. A mark gets the words of its
 // question or its message, or only that it was on a local model. How such a one ended is not
-// told either. Of a
-// coordinator it also gets with which message a turn begins, and no more of that than the ID.
+// told either. It
+// also gets with which message a turn begins, and no more of that than the ID: a message that
+// waited has its place there, and not where it was sent.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	begins := func(ev wire.Event) bool {
 		return ev.Kind == wire.Got && ev.OK && strings.HasPrefix(ev.ID, wire.User+":")
@@ -204,7 +205,7 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	}
 	out := make([]wire.Event, 0, len(evs))
 	for _, ev := range evs {
-		if me.Role == wire.Coordinator && begins(ev) {
+		if begins(ev) {
 			out = append(out, wire.Event{Seq: ev.Seq, Kind: wire.Got, ID: strings.TrimPrefix(ev.ID, wire.User+":"), OK: true})
 		} else if ev.Kind == wire.LeftChoice || ev.Kind == wire.User {
 			out = append(out, s.choiceStep(me, ev)...)

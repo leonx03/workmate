@@ -1182,7 +1182,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - What an agent notes for itself never shows, also not in conversations from before: it is left out when they are read, and stays on disk as it was.
 - If the computer knows of no work for the session, it says so, and the session is at rest.
 - After a restart of the app every session that it does not know any more was cut off. What happens then is under [Never lose anything](#never-lose-anything).
-- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended.
+- The end of a turn closes the questions that came before it, on the server and on the page, and none that came later. A question about the next message, such as whether another model may work here, therefore waits until the turn before it has ended. One of a subagent that goes on stays open, if the end names it: then the session is at rest once that has an answer too.
 - What Workmate does itself after a turn, such as taking the commits out of the sandbox, does not put the session back to work, also when it fails.
 
 ### A message while the agent works
@@ -1194,7 +1194,14 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - **One end.** A message that was read belongs to the turn that runs. The session is at rest after the one end of that turn, however many joined it. If a message is read in what the agent does by itself, that becomes its turn.
 - **Until `read`** or the begin of its own turn the server keeps the message. What happens if something stops in between stands under [Never lose anything](#never-lose-anything).
 - **What waits** is in the row of the session as `unread`: of each message of a person its name, why it waits for the end of the turn if it does, whether it can be taken back, and whether Send now can. The first message of a session at rest does not wait: its turn begins. With an older app the reason is `older`, and it can do neither. What the app said last also holds while it is away.
-- **A page** gets the step `read` with the name of the message, and `given` not.
+- **A page** gets the step `read` with the name of the message, and `given` not. That a message began a turn of its own it gets as `got`, in every session.
+- **Take back and Send now** are two requests of the page, `back` and `now`, that name the messages. The server decides which press was first and writes it in the log before the app hears of it. Who comes later gets a 409 with the reason, and nothing happens.
+  - A message that never left the server, or is there again, is back at once. For what the app has, it gets an order with an ID of its own, again over each new link, until it answered. It does each order once. Until then the row says `taking` or `sending`, and after three seconds `late`, as with a [Stop](#stopping).
+  - The app can say no: the model read it just before, or it could not. Then the message waits as before.
+  - Of a message that was taken back the words stay in the log on the disk of the server. No model and no page gets them any more.
+  - Send now is no Stop and no answer: it ends no turn and approves nothing. A question that the agent lets go of for it is withdrawn. That is never a yes, also if somebody said yes just before.
+  - Who may: a person on a phone, or in the window of a computer that no session uses the desktop of. No agent and no app has it.
+- **A Stop takes back all that waits** too, with such an app, and wins over a Send now, whichever was first. Those messages can be [sent again](#a-message-that-was-not-carried-out). In a session that was stopped for an update it does so for each app, with what the server holds.
 - **The order.** Messages go to the app in the order of the log, also if two devices send at the same moment. A new link first gets what was cut off and what waited, and then what is new.
 
 ### A message that was not carried out
@@ -1233,7 +1240,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - A turn that stopped because the rights changed waits for the button. While it is not allowed, the button gives the reason; after it is allowed again, it works.
 - **The update to this version** is the exception. The app before it ends its own turns when it stops: those get a plain "Stopped" without a button. It also told the server that it had the messages that waited in it, so those are never carried out. Let all sessions finish before you replace that app.
 - **One server for one folder.** Two would write over each other. So a server first takes a lock in its data folder, before it reads or repairs anything, and a second one is refused: in the same program, in another one, or in a container and beside it on Linux. The system holds that lock, so a crash or a power cut leaves nothing to clean up. `workmate-server` waits ten seconds for the one before it, and then stops with the reason. When a server stops in order, it lets go only after its last request. A disk that has no locks gets a line in the log, and the server starts as before. No lock can see a copy of the folder that runs elsewhere.
-- **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know.
+- **Between versions.** An app does not confirm a request that it does not know, and says so in the session. The server keeps a step that it does not know. A server from before `read` would send a message again that was read or taken back. So with such a step the log also gets the two that it knows: that a turn began with it or none did, and an end. Each is marked `past`, and this version skips them. Two cases are left. In a session that is stopped for an update they are not written, because that server would end its turn, so it sends that message again. And a server that knows `read` but not `past` takes the end for that of the turn that runs.
 
 **An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes. While it waits for a message, a file or a field, one line on top says so, with a button that loads it at once and what that loses.
 
