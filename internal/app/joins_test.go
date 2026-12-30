@@ -193,7 +193,7 @@ func (j *joiningCodex) takes(line []byte) bool {
 	for _, x := range m.Params.Input {
 		got = append(got, sentTo{m.Params.Client, x.Text})
 	}
-	if m.Method == "turn/start" || m.Method == "turn/steer" {
+	if m.Method == "turn/start" || m.Method == "turn/steer" && j.on { // else it refuses that, and does not have it
 		for _, x := range got {
 			hears(j.file+".all", x.text)
 		}
@@ -282,6 +282,14 @@ func (n *noted) does(what string) {
 	}
 }
 
+// reads lets the agent read what waits, once it has this message too. That one is given is written
+// down before its agent gets it, and an agent that reads just then reads nothing.
+func (n *noted) reads(text string) {
+	n.t.Helper()
+	eventually(n.t, "the agent has "+text, func() bool { return slices.Contains(n.lines(".all"), text) })
+	n.does(".reads")
+}
+
 // lines gives what the made-up agent wrote in one of its lists.
 func (n *noted) lines(what string) (list []string) {
 	b, _ := os.ReadFile(n.file() + what)
@@ -365,7 +373,7 @@ func TestTwoMessagesJoinATurn(t *testing.T) {
 	n.sends("b", "b (ends)")
 	n.sends("c", "c (ends)")
 	n.hears("given c ok cuts")
-	n.does(".reads")
+	n.reads("c (ends)")
 	n.hears("read c")
 	n.does(".goes")
 	n.rests()
@@ -502,7 +510,7 @@ func TestAMessageThatWasReadStays(t *testing.T) {
 	n.does(".keeps")
 	n.orders(wire.TakeBack, "one", "user:b")
 	n.hears("got back:one")
-	n.does(".reads")
+	n.reads("b (ends)")
 	n.hears("read b")
 	n.are("read", append(began, "got has:b", "given b ok cuts", "got back:one", "read b")...)
 }
@@ -665,7 +673,7 @@ func TestSendNowWaitsForItsOwnMessage(t *testing.T) {
 	}
 	close(late)
 	n.hears("given f ok cuts")
-	n.does(".reads")
+	n.reads("f (ends)")
 	n.hears("read f")
 	n.does(".goes")
 	n.rests()
@@ -796,7 +804,7 @@ func TestNoMessageJoinsBeforeAnOlderOne(t *testing.T) {
 		n.sends(id, id+" (ends)")
 	}
 	n.hears("given d ok cuts")
-	n.does(".reads")
+	n.reads("d (ends)")
 	n.hears("read d")
 	if got := n.heard(); !slices.Equal(got, []string{"a (joins)", "b (ends)", "c (ends)", "d (ends)"}) {
 		t.Errorf("the model read %q", got)
@@ -820,7 +828,7 @@ func TestAMessageThatCameAgainIsTakenBack(t *testing.T) {
 	close(free)
 	n.hears("given b ok cuts")
 	n.a.works.pending.Wait()
-	n.does(".reads")
+	n.reads("b (ends)")
 	n.hears("read b")
 	n.does(".goes")
 	n.rests()

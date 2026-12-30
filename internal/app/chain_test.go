@@ -363,7 +363,7 @@ func TestAMessageWhateverStops(t *testing.T) {
 		for at, until := range map[string]func(c *chain){
 			"on its way": func(c *chain) {},
 			"given":      func(c *chain) { c.given("b") },
-			"read":       func(c *chain) { c.given("b"); c.does(".reads"); c.sees(wire.Read, "b") },
+			"read":       func(c *chain) { c.given("b"); c.reads("b (ends)"); c.sees(wire.Read, "b") },
 		} {
 			for _, kind := range joiners {
 				t.Run(kind+", "+what+", "+at, func(t *testing.T) {
