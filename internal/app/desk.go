@@ -47,6 +47,7 @@ var (
 	deskPeek = deskWait / 4          // between looks whether it did
 
 	deskKnows = 10 * time.Second // that the server may take to confirm that it knows of a task
+	deskAgain = 2 * time.Second  // before the end of a use is told again that did not arrive
 
 	addrsEvery = 2 * time.Second // between looks whether this computer has other addresses
 )
@@ -1149,7 +1150,8 @@ func (a *App) deskUses() (list []string) {
 // What it confirmed on an earlier line does not count: a hello replaces that.
 func (a *App) serverKnows(ctx context.Context, t *task) error {
 	d := &a.desks
-	for end := time.Now().Add(deskKnows); ; {
+	end := time.Now().Add(deskKnows)
+	for {
 		on := a.onLine()
 		d.mu.Lock()
 		v := d.views[t.session]
@@ -1175,13 +1177,15 @@ func (a *App) serverKnows(ctx context.Context, t *task) error {
 		case <-time.After(deskEye):
 		}
 	}
+	ctx, stop := context.WithDeadline(ctx, end)
+	defer stop()
 	if a.tellAddrs(ctx) != nil && !a.broken(t) {
 		return errUnknown
 	}
 	return nil
 }
 
-var errUnknown = errors.New("the server did not confirm that it knows of this, so nothing was done. Try it again")
+var errUnknown = errors.New("the server did not confirm that it knows of this use. Try it again")
 
 const stoppedBy = "The user stopped your use of the desktop. Do not ask for it again unless they want that."
 
@@ -2312,6 +2316,9 @@ type knownUse struct {
 func (a *App) showDesk(session string, now wire.Desktop, jpeg []byte) {
 	a.desks.mu.Lock()
 	defer a.desks.mu.Unlock()
+	if a.desks.shuts[session] != nil && !slices.Contains(deskUsed, now.State) {
+		return // it is in use until its driver is closed, and then finishTask tells the end
+	}
 	a.showLocked(session, now, jpeg)
 }
 
@@ -2365,7 +2372,7 @@ func (a *App) watched(session string) bool {
 
 func (a *App) sendDesk(session string, v *view) {
 	d := &a.desks
-	for {
+	for tries := 0; ; {
 		d.mu.Lock()
 		if !v.news {
 			v.sending = false
@@ -2394,6 +2401,14 @@ func (a *App) sendDesk(session string, v *view) {
 		d.mu.Lock()
 		v.watched = watched && err == nil
 		d.mu.Unlock()
+		// Without a connection the next hello says it.
+		if err != nil && !slices.Contains(deskUsed, now.State) && tries < 5 && a.LinkState() == Linked {
+			tries++
+			time.Sleep(deskAgain)
+			d.mu.Lock()
+			v.news = true
+			d.mu.Unlock()
+		}
 	}
 }
 

@@ -171,7 +171,7 @@ func (d *madeUpDriver) Close() {
 func init() {
 	deskPace, deskBeat, deskEye = 40*time.Millisecond, 40*time.Millisecond, 5*time.Millisecond
 	deskWait, deskPeek = 300*time.Millisecond, 20*time.Millisecond
-	addrsEvery = 40 * time.Millisecond
+	addrsEvery, deskAgain = 40*time.Millisecond, 40*time.Millisecond
 }
 
 type deskCase struct {
@@ -1941,4 +1941,37 @@ func TestAUseThatEndedDuringAHello(t *testing.T) {
 	relink()
 	eventually(t, "it is on a new line", func() bool { return c.a.onLine() != first })
 	eventually(t, "the computer is free", func() bool { return !shut() })
+}
+
+// The computer is in use until the driver is closed, and an end that did not arrive is told again.
+func TestInUseUntilTheDriverIsClosed(t *testing.T) {
+	c := newDesk(t)
+	side := &http.Client{Transport: peer{"side", c.url}}
+	c.do(side, "GET", "/api/me", nil, nil)
+	c.approveAll()
+	c.addrs.Store([]string{"addr-of-side"})
+	shut := func() bool {
+		code, _ := c.do(side, "POST", "/api/rooms", nil, nil)
+		return code == http.StatusForbidden
+	}
+	c.begin(1, 10)
+	if got := c.act(click(10, 10)); !got.ok || !shut() {
+		t.Fatalf("%+v", got)
+	}
+	task := c.a.desks.of(c.id)
+	if !c.a.desks.detach(task, "the test ends it") {
+		t.Fatal("it ended already")
+	}
+	c.a.showDesk(c.id, wire.Desktop{}, nil) // as a next message does
+	time.Sleep(100 * time.Millisecond)
+	if !shut() {
+		t.Error("the driver is still there, and the computer is free")
+	}
+	desk, lost := "/api/app/sessions/"+c.id+"/desk", atomic.Int32{}
+	c.loses.Store(func(path string) bool { return path == desk && lost.Add(1) < 3 })
+	c.a.finishTask(task, wire.DeskEnded, "")
+	eventually(t, "the computer is free", func() bool { return !shut() })
+	if lost.Load() < 3 {
+		t.Errorf("the end was told %d times", lost.Load())
+	}
 }

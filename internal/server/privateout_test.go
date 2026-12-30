@@ -127,9 +127,7 @@ func TestWhoTakesSomethingOut(t *testing.T) {
 	if list := k.outs(); len(list) != 0 {
 		t.Errorf("with an older app the page hears that it can on %q", list)
 	}
-	k.srv.desks.mu.Lock()
-	k.srv.desks.all["s"] = &desktop{Desktop: wire.Desktop{State: wire.DeskLive}, by: k.srv.linkOf(k.pc)}
-	k.srv.desks.mu.Unlock()
+	k.srv.setDesk(k.pc, "s", wire.Desktop{State: wire.DeskLive})
 	refused("while a session has the desktop", "pc", id, outList, http.StatusForbidden, errPrivateSeen.Error())
 }
 
@@ -206,16 +204,8 @@ func TestARightThatGoesWhileAnAppLooks(t *testing.T) {
 	}
 	during("the app does not answer", "phone", outCommits, false, func() {}, http.StatusGatewayTimeout, errOutLost.Error())
 	during("the line is gone", "phone", outCommits, false, func() { k.links() }, http.StatusGatewayTimeout, errOutLost.Error())
-	desk := func(on bool) {
-		k.srv.desks.mu.Lock()
-		defer k.srv.desks.mu.Unlock()
-		delete(k.srv.desks.all, "s")
-		if on {
-			k.srv.desks.all["s"] = &desktop{Desktop: wire.Desktop{State: wire.DeskLive}, by: k.srv.linkOf(k.pc)}
-		}
-	}
-	during("a session takes the desktop", "pc", outList, true, func() { desk(true) }, http.StatusForbidden, errPrivateSeen.Error())
-	desk(false)
+	during("a session takes the desktop", "pc", outList, true, func() { k.srv.setDesk(k.pc, "s", wire.Desktop{State: wire.DeskLive}) }, http.StatusForbidden, errPrivateSeen.Error())
+	k.srv.setDesk(k.pc, "s", wire.Desktop{})
 	during("the phone goes", "phone", outCommits, true, func() {
 		for _, d := range k.srv.Devices() {
 			if d.Name == "phone" {

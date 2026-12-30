@@ -416,9 +416,7 @@ func TestWhoReadsAPrivateThread(t *testing.T) {
 	}
 
 	// While a session uses the desktop there, nothing of it is on that screen. A phone goes on.
-	k.srv.desks.mu.Lock()
-	k.srv.desks.all["s"] = &desktop{Desktop: wire.Desktop{State: wire.DeskLive}, by: k.srv.linkOf(k.pc)}
-	k.srv.desks.mu.Unlock()
+	k.srv.setDesk(k.pc, "s", wire.Desktop{State: wire.DeskLive})
 	for what, body := range map[string]any{"look": privateLooks{Thread: id}, "word": stop} {
 		if code, text := k.tells("pc", "key", what, body); code != http.StatusForbidden || own(text) {
 			t.Errorf("%s while the desktop is used: %d %s", what, code, text)
