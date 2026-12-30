@@ -105,13 +105,23 @@ func (s *session) goesOn(ev wire.Event) {
 			return s.outlasts(x) && x.Seq != ev.Again && (ev.Again > 0 || !fromPerson(ev))
 		})
 	case wire.Text, wire.Tool:
-		if ev.Tool == wire.Self {
+		if ev.Tool == wire.Self || s.now != nil && s.now.halt { // the last words of what was stopped
 			return
 		}
 		fallthrough
 	case wire.Compact:
 		s.keepUndone(s.outlasts)
 	}
+}
+
+// hasMore reports whether an agent has something to do yet that no person stopped. What was stopped,
+// or came back without a turn, only waits for its end.
+func (s *session) hasMore() bool {
+	n := s.turns - len(s.back)
+	if b := s.now; b != nil && b.halt && !slices.ContainsFunc(s.back, func(x givenBack) bool { return x.msg.Seq == b.msg.Seq }) {
+		n--
+	}
+	return n > 0 || slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !s.halts[CommandID(p)] })
 }
 
 // outlasts reports whether a message can still be sent again after an agent went on.

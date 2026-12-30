@@ -693,7 +693,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 	if s.sum.Limit = nil; s.sum.State == wire.Failed {
 		s.sum.Limit = s.wait
 	}
-	if s.sum.Limit != nil || s.sum.Cut || s.sum.Parked || s.atWork() {
+	if s.sum.Limit != nil || s.sum.Cut || s.sum.Parked || s.hasMore() {
 		s.keepUndone(s.outlasts) // that turn goes on, or has a button for it
 	}
 	s.sum.Queued = s.sum.State == wire.Running && !s.sum.Parked && s.turns == 0 && len(s.there) == 0 && s.atWork()

@@ -149,6 +149,54 @@ func TestTheOthersOfAStoppedTurnCanStillBeSentAgain(t *testing.T) {
 	left("the person wrote something else")
 }
 
+// After a Stop that the app did not survive, all of it can be sent again, also what an agent had
+// already: whatever the order in which the others end.
+func TestAStopThatTheAppDoesNotSurvive(t *testing.T) {
+	no := func(id string) wire.Event { return wire.Event{Kind: wire.Got, ID: ofUser + id, Src: "r"} }
+	has := func(id string) wire.Event { return wire.Event{Kind: wire.Got, ID: wire.Has + ofUser + id, Src: "r"} }
+	back := func(id string) wire.Event {
+		return wire.Event{Kind: wire.TakeBack, ID: ofUser + id, OK: true, Why: wire.OrderStopped}
+	}
+	done, over := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Stopped, Text: "Workmate stopped the agent on this computer"}
+	text := wire.Event{Kind: wire.Text, Text: "I was at it."}
+	for name, steps := range map[string][]wire.Event{
+		"one after the other":                      {over, no("two"), done, no("three"), done},
+		"the last one first":                       {over, no("three"), done, no("two"), done},
+		"the next app has them again":              {over, has("two"), has("three"), no("two"), done, no("three"), done},
+		"both, and then the ends":                  {over, has("two"), has("three"), no("two"), no("three"), done, done},
+		"one before the end of the turn":           {back("two"), over, no("three"), done},
+		"both before it":                           {back("two"), back("three"), over},
+		"both before the last words of that agent": {back("two"), back("three"), text, over},
+	} {
+		dir := t.TempDir()
+		s, id := begunOne(t, dir)
+		add(t, s, id, wrote("two"), wrote("three"), given("two"), given("three"))
+		seqs := []int64{2}
+		for _, p := range s.Pending(id) {
+			seqs = append(seqs, p.Seq)
+		}
+		if _, err := s.HaltAll(id, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		for i := range steps {
+			if steps[i].Src != "" {
+				steps[i].N = int64(100 + i)
+			}
+		}
+		add(t, s, id, steps...)
+		for when, s := range map[string]*Store{"at once": s, "after a new start": open(t, dir)} {
+			x, _ := s.Session(id)
+			list := []int64{}
+			for _, u := range x.Undone {
+				list = append(list, u.Seq)
+			}
+			if slices.Sort(list); !slices.Equal(list, seqs) || len(s.Pending(id)) > 0 || x.State == wire.Running {
+				t.Errorf("%s, %s: %v can be sent again, not %v; %d wait, and it is %s", name, when, list, seqs, len(s.Pending(id)), x.State)
+			}
+		}
+	}
+}
+
 // What another session gave is not for a person to send again.
 func TestATaskIsNotSentAgain(t *testing.T) {
 	s := open(t, t.TempDir())
