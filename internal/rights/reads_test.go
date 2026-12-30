@@ -76,9 +76,63 @@ func TestAModelWithoutANameAsksWhereAnotherOneDoes(t *testing.T) {
 	}
 }
 
+// Taking the own rules of a folder away is more if a session around it reads there from then on,
+// for each kind of account, and wherever it came from that it asked.
+func TestTakingRulesAwayOpensAFolder(t *testing.T) {
+	yes, asks, no := wire.Yes, wire.Asks, wire.No
+	known := map[string][]string{"a": {"m"}, "own": {"m"}}
+	for name, c := range map[string]struct {
+		mode, account  string
+		around, inside string // what a person set for the account, if anything
+		known          map[string][]string
+		more           bool
+		says           string
+	}{
+		"nothing set":                        {wire.ModeAsk, "a", "", "", nil, true, "a reads here"},
+		"set around it":                      {wire.ModeAsk, "a", asks, "", nil, true, "a reads here"},
+		"set inside":                         {wire.ModeAsk, "a", "", asks, nil, true, "a reads here"},
+		"never around it":                    {wire.ModeAsk, "a", no, asks, nil, false, ""},
+		"yes inside, also for later ones":    {wire.ModeAsk, "a", "", yes, nil, false, ""},
+		"yes inside, for the models of then": {wire.ModeAsk, "a", "", yes, known, true, "a with a model that came later reads here"},
+		"agents go on":                       {wire.ModeAuto, "a", "", "", nil, false, ""},
+		"agents go on, and set inside":       {wire.ModeAuto, "a", asks, asks, nil, true, "a reads here"},
+		"own, nothing set":                   {wire.ModeAsk, "own", "", "", nil, false, ""}, // it reads there already
+		"own, set around it":                 {wire.ModeAsk, "own", asks, "", nil, true, "own reads here"},
+		"own, set inside":                    {wire.ModeAsk, "own", "", asks, nil, true, "own reads here"},
+		"own, never around it":               {wire.ModeAsk, "own", no, asks, nil, false, ""},
+		"own, yes for the models of then":    {wire.ModeAsk, "own", "", yes, known, true, "own with a model that came later reads here"},
+	} {
+		s := setting(c.mode, true)
+		s.Accounts = map[string]bool{c.account: c.account == "own"}
+		list := []wire.Folder{{Path: "/w", Sandbox: true, Who: map[string]wire.Rule{}}, {Path: "/w/in", Sandbox: true, Who: map[string]wire.Rule{}, Known: c.known}}
+		for i, to := range []string{c.around, c.inside} {
+			if to != "" {
+				set(&list[i], c.account, wire.Who, to)
+				mark(&list[i], c.account, wire.Who)
+			}
+		}
+		list = Fill(list, s)
+		now, wider, err := Apply(list, wire.Change{Folder: "/w/in", What: wire.Link, To: wire.No})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = Fill(now, s)
+		if got := ReadsMore(list, now, s.Accounts); got != c.more || !c.more && wider {
+			t.Errorf("%s: somebody reads more: %v, wider %v", name, got, wider)
+		}
+		want := []string(nil)
+		if c.says != "" {
+			want = []string{"/w/in: " + c.says + " without a question, from a folder around it"}
+		}
+		if got := DescribeReads(list, now, s.Accounts, func(id string) string { return id }); !slices.Equal(got, want) {
+			t.Errorf("%s: it says %q", name, got)
+		}
+	}
+}
+
 // Whatever the rules are: after a change that goes from another device no session reads
-// more in the folders in its own one, where a person had set that it asks. And what does
-// not change that is not kept back for it.
+// more in the folders in its own one, wherever it came from that it asks there. And what
+// does not change that is not kept back for it.
 func TestWhatAnotherDeviceChangesOpensNoFolder(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
 	paths, models := []string{"/", "/w", "/w/a", "/w/a/b", "/w/a/b/c", "/w/d", "/x"}, []string{"", "m", "later"}
@@ -120,11 +174,7 @@ func TestWhatAnotherDeviceChangesOpensNoFolder(t *testing.T) {
 				for _, path := range paths {
 					for id, own := range s.Accounts {
 						for _, m := range models {
-							f := Around(list, path)
-							if f == nil || !Within(from, path) || reads(list, from, path, id, m, own) || !reads(now, from, path, id, m, own) {
-								continue
-							}
-							if _, set := f.Models[id][m]; set || level(f, id, wire.Who) == wire.Asks && (own || Marked(f, id, wire.Who)) {
+							if Within(from, path) && !reads(list, from, path, id, m, own) && reads(now, from, path, id, m, own) {
 								opens = id + " " + m + " from " + from + " in " + path
 							}
 						}

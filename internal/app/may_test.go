@@ -295,16 +295,20 @@ func TestARuleThatAsksInAFolderInside(t *testing.T) {
 		},
 			func(i string) wire.Change { return who(i, "o", "big", "") }, "o big", false},
 		"own, never around it": {func(o, i string) []wire.Change {
-			return []wire.Change{who(i, "o", "", wire.Asks), who(o, "o", "", wire.No)}
+			return []wire.Change{who(i, "o", "", wire.Asks), who(o, "o", "", wire.No), who(o, "c", "", wire.No)}
 		}, nil, "", false},
-		"nothing set": {func(o, i string) []wire.Change { return nil }, nil, "", false},
+		"nothing set": {func(o, i string) []wire.Change { return []wire.Change{who(o, "c", "", wire.No)} }, nil, "", false},
 
-		"claude, yes inside and ask around it": {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "", wire.Yes)} }, nil, "", false},
-		"own, yes inside and ask around it":    {func(o, i string) []wire.Change { return []wire.Change{who(i, "o", "", wire.Yes)} }, nil, "", false},
+		"claude, by the setting": {func(o, i string) []wire.Change { return nil }, nil, "c opus-1", true},
+		"claude, it follows":     {func(o, i string) []wire.Change { return []wire.Change{who(o, "c", "", wire.Asks)} }, nil, "c opus-1", true},
+		// A yes is for the models of then. Another one asks, and one that is not known.
+		"claude, yes inside and ask around it": {func(o, i string) []wire.Change { return []wire.Change{who(i, "c", "", wire.Yes)} }, nil, "c opus-3", true},
+		"own, yes inside and ask around it": {func(o, i string) []wire.Change {
+			return []wire.Change{who(o, "c", "", wire.No), who(i, "o", "", wire.Yes)}
+		}, nil, "o ", true},
 		"claude, yes in both": {func(o, i string) []wire.Change {
 			return []wire.Change{who(i, "c", "", wire.Yes), who(o, "c", "", wire.Yes)}
-		}, nil, "", false},
-		"own, yes around it": {func(o, i string) []wire.Change { return []wire.Change{who(o, "o", "", wire.Yes)} }, nil, "", false},
+		}, nil, "c ", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, home := newApp(t)
@@ -383,7 +387,7 @@ func TestWhatIsSaidOfARuleThatAsks(t *testing.T) {
 		{who("c", "opus-1", wire.Asks), []string{"Claude with opus-1: work here: stays ask, also when its account changes"}},
 		{who("c", "opus-1", ""), []string{"Claude with opus-1: work here: follows its account again"}},
 		{who("o", "", wire.Asks), []string{"Home: work here: stays ask, also when the setting changes"}},
-		{wire.Change{Folder: inner, What: wire.Link, To: wire.No}, []string{"no own rules any more; those of " + outer + " count", "Home" + reads}},
+		{wire.Change{Folder: inner, What: wire.Link, To: wire.No}, []string{"no own rules any more; those of " + outer + " count", "Claude" + reads, "Home" + reads}},
 	} {
 		for i := range x.want {
 			x.want[i] = inner + ": " + x.want[i]
