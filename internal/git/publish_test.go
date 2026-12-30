@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -493,9 +494,6 @@ func TestSendGoesByNothingInTheFolder(t *testing.T) {
 // A large repository takes as long as it needs, and a connection that stands
 // still comes to an end.
 func TestSendTakesAsLongAsSomethingMoves(t *testing.T) {
-	old := still
-	still = 2 * time.Second
-	t.Cleanup(func() { still = old })
 	g := gitFor(t)
 	dir := t.TempDir()
 	g(dir, "init", "-q", "-b", "main")
@@ -503,18 +501,26 @@ func TestSendTakesAsLongAsSomethingMoves(t *testing.T) {
 	for name, x := range map[string]struct {
 		hook, want string
 	}{
-		"it goes on":      {"for i in 1 2 3 4 5 6 7 8; do echo busy >&2; sleep 0.5; done", ""},
-		"it stands still": {"while [ ! -e go ]; do sleep 0.2; done; echo x > ended", ErrStill.Error()},
+		"it goes on":      {saysBusy, ""},
+		"it stands still": {"echo x > began; while [ ! -e go ]; do sleep 0.2; done; echo x > ended", ErrStill.Error()},
 		"it is refused":   {"echo 'Not here: this is why' >&2; exit 1", "Not here: this is why"},
 	} {
 		to, temp := t.TempDir(), t.TempDir()
 		g(to, "init", "-q", "--bare", "-b", "main")
 		put(t, to, map[string]string{"hooks/pre-receive": "#!/bin/sh\n" + x.hook + "\n"})
 		os.Chmod(filepath.Join(to, "hooks", "pre-receive"), 0o700)
-		begin := time.Now()
+		clock := newStillClock(t)
+		ctx, stop := context.WithCancel(t.Context())
+		switch name {
+		case "it goes on":
+			go clock.keepsBusy(ctx, to)
+		case "it stands still":
+			go clock.standsStill(ctx, filepath.Join(to, "began"))
+		}
 		err := Send(t.Context(), dir, temp, fileURL(to), g(dir, "rev-parse", "HEAD"), "main", "")
-		if took := time.Since(begin); x.want == "" && (err != nil || took < still) || x.want != "" && (err == nil || !strings.Contains(err.Error(), x.want)) {
-			t.Errorf("%s: %v after %v", name, err, took)
+		stop()
+		if took := clock.time(); x.want == "" && (err != nil || took < still) || x.want != "" && (err == nil || !strings.Contains(err.Error(), x.want)) {
+			t.Errorf("%s: %v after %v on its clock", name, err, took)
 		}
 		if err != nil && strings.Contains(err.Error(), "%") {
 			t.Errorf("%s: it tells how far it was: %v", name, err)

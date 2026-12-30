@@ -480,17 +480,13 @@ func (a *App) withRepos(ctx context.Context, c wire.Command) bool {
 	return w.Dir == "" && w.Box == "" && c.Agent == "" && reposFor(a.rules(w), w) != nil && !git.Inside(ctx, c.Folder)
 }
 
-// copyRepos gives a session its own copy of each linked repository, in dir.
-// What it has already stays as it is, and one that was linked later is added.
-// The function copy makes one, and returns the commit it begins at.
-func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name string) string, there func(dir string) bool, copy func(clone, dir string) (string, error)) error {
-	w := a.works.get(c.Session)
-	list := a.rules(w)
+// copiesFor gives the copies that a session works in: those that it has, and one of each linked
+// repository that it may use, in dir. Without any it cannot begin. This only looks at the rules.
+func copiesFor(list []wire.Folder, w work, dir func(name string) string) ([]repoCopy, error) {
 	if err := keepsCopies(list, w); err != nil { // the rules can have changed since the message was let in
-		return err
+		return nil, err
 	}
-	known := w.Copies
-	want := slices.Clone(known)
+	want := slices.Clone(w.Copies)
 	if f := reposFor(list, w); f != nil {
 		for _, r := range f.Repos {
 			clone := clonePath(f.Path, r)
@@ -503,7 +499,20 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 		}
 	}
 	if len(want) == 0 {
-		return errors.New("this account may not work in the repositories of this folder")
+		return nil, errors.New("this account may not work in the repositories of this folder")
+	}
+	return want, nil
+}
+
+// copyRepos gives a session its own copy of each linked repository, in dir.
+// What it has already stays as it is, and one that was linked later is added.
+// The function copy makes one, and returns the commit it begins at.
+func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name string) string, there func(dir string) bool, copy func(clone, dir string) (string, error)) error {
+	w := a.works.get(c.Session)
+	known := w.Copies
+	want, err := copiesFor(a.rules(w), w, dir)
+	if err != nil {
+		return err
 	}
 	has := func(x repoCopy) bool {
 		return slices.ContainsFunc(known, func(y repoCopy) bool { return y.Clone == x.Clone })
@@ -551,22 +560,30 @@ func (a *App) copyRepos(ctx context.Context, c wire.Command, dir func(name strin
 // mendTime is how long git may take to mend the copies of a session. A test makes it shorter.
 var mendTime = copyTime
 
+// mendCopies does mend for each copy that a session has directly on the computer. As in place,
+// this has a limit: a folder that gets another place waits for it.
+func (a *App) mendCopies(ctx context.Context, session string) (err error) {
+	short, cancel := context.WithTimeout(ctx, mendTime)
+	defer cancel()
+	w := a.works.get(session)
+	for _, x := range w.Copies {
+		err = errors.Join(err, a.mend(short, x.Clone, x.Dir))
+	}
+	if len(w.Copies) == 0 && w.Dir != "" {
+		err = a.mend(short, w.Folder, w.Dir)
+	}
+	return err
+}
+
 // placeRepos is place for a folder with linked repositories: each has its own
 // copy beside the others, in one folder of the session.
 func (a *App) placeRepos(ctx context.Context, c wire.Command) (string, error) {
 	name, branch := ownBranch(c.Session)
 	top := filepath.Join(c.Folder, git.Dir, name)
-	// As in place, this has a limit: a folder that gets another place waits for it.
-	short, cancel := context.WithTimeout(ctx, mendTime)
-	var err error
-	for _, x := range a.works.get(c.Session).Copies {
-		err = errors.Join(err, a.mend(short, x.Clone, x.Dir))
-	}
-	cancel()
-	if err != nil {
+	if err := a.mendCopies(ctx, c.Session); err != nil {
 		return "", err
 	}
-	err = a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
+	err := a.copyRepos(ctx, c, func(name string) string { return filepath.Join(top, name) }, hasGit, func(clone, dir string) (string, error) {
 		at, err := git.Newest(ctx, clone)
 		if err != nil {
 			return "", err
@@ -657,6 +674,10 @@ func (a *App) ownerLevel(x repoCopy, w work) wire.Rule {
 	return rights.Of(f, w.Account)
 }
 
+// bringsCopy reports whether the commits of a session come out of the sandbox to one of the linked
+// repositories.
+func (a *App) bringsCopy(x repoCopy, w work) bool { return a.ownerLevel(x, w).Write != wire.No }
+
 // mayPushCopy is mayPush for one of the linked repositories.
 func (a *App) mayPushCopy(w work, x repoCopy) string {
 	if list := a.Config().Folders; localCopy(list, x) || !reaches(list, w, x.Repo, x) {
@@ -708,7 +729,7 @@ func (a *App) atGitHub(ctx context.Context, w work, repo string) (level func() s
 func (a *App) bringRepos(ctx context.Context, b *box.Box, session, branch string, w work) error {
 	problems := []error{}
 	for _, x := range w.Copies {
-		if a.ownerLevel(x, w).Write == wire.No {
+		if !a.bringsCopy(x, w) {
 			continue
 		}
 		now, err := a.bringOne(ctx, b, x.Clone, strings.TrimPrefix(x.Dir, box.Work+"/"), x.Base, branch)

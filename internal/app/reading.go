@@ -239,7 +239,7 @@ func (a *App) readOutside(session string, w work, input json.RawMessage) (string
 		detail := "read: " + real + "\nsession: " + a.accountName(w.Account) + " in " + w.Folder +
 			"\n\nThis is outside what the session may read. After a yes it may read this, and all that is below it, until the session is deleted. Sign-ins and keys stay closed. The model, and who runs it, sees what it reads."
 		detail += because(q.Reason)
-		if _, no := a.asksOr(session, wire.Event{Tool: "Read outside the folder", Text: real, Detail: detail, Why: a.whyReads(w, real), At: time.Now().UnixMilli()},
+		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Read outside the folder", Text: real, Detail: detail, Why: a.whyReads(w, real), At: time.Now().UnixMilli()},
 			"The user did not allow this. Do not ask it again unless they say so."); no != "" {
 			return no, false
 		}
@@ -340,7 +340,7 @@ func (a *App) hidden(list []wire.Folder, folder, account, model string) []string
 // hides is hidden for one linked folder. What an own model reads is only what a
 // person linked there, and not what leads there from another place.
 func hides(list []wire.Folder, folder string, own bool, f *wire.Folder, account, model string) bool {
-	return rights.Level(f, account, model) != wire.Yes && !(own && within(folder, f.Path) && rights.JustAsks(list, f, account))
+	return rights.Level(f, account, model) != wire.Yes && !(own && within(folder, f.Path) && rights.JustAsks(list, f, account, model))
 }
 
 // own reports whether an account is an own model.

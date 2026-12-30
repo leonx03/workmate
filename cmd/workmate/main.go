@@ -21,6 +21,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
+// instance is the name by which a second start finds the first one.
+const instance = "io.github.leonx03.workmate"
+
 var notName = regexp.MustCompile(`[^a-z0-9]+`)
 
 func main() {
@@ -38,6 +41,9 @@ func run() error {
 			return err
 		}
 		dir = filepath.Join(base, "workmate")
+	}
+	if over, err := first(os.Args[1:], dir); over || err != nil {
+		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -57,6 +63,7 @@ func run() error {
 		Assets: application.AssetOptions{DisableLogging: true, Handler: late(func() http.Handler {
 			return core.Window(app.Desktop{
 				LoginURL:  node.Login,
+				Installs:  installs(dir),
 				Open:      func(url string) { ui.Browser.OpenURL(url) },
 				Shield:    func(on bool) { window.SetContentProtection(on) },
 				OpenLogin: func() { ui.Browser.OpenURL(node.Login()) },
@@ -67,13 +74,18 @@ func run() error {
 				PickFile: func(title string) (string, error) {
 					return ui.Dialog.OpenFile().SetTitle(title).AttachToWindow(window).PromptForSingleSelection()
 				},
+				SaveFile: func(title, name string) (string, error) {
+					d := ui.Dialog.SaveFile()
+					d.SetOptions(&application.SaveFileDialogOptions{Title: title, Filename: name, CanCreateDirectories: true, Window: window})
+					return d.PromptForSingleSelection()
+				},
 			})
 		})},
 		// Else the page may only sound after a click, so not after a new start in the
 		// tray. If this flag stops working, Settings says that it needs that click.
 		Windows: application.WindowsOptions{AdditionalBrowserArgs: []string{"--autoplay-policy=no-user-gesture-required"}},
 		// A second start shows the first one, and never runs beside it.
-		SingleInstance: &application.SingleInstanceOptions{UniqueID: "io.github.leonx03.workmate",
+		SingleInstance: &application.SingleInstanceOptions{UniqueID: instance,
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},
 	})
 

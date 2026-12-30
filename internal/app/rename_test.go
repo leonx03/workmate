@@ -280,17 +280,23 @@ func (x *renaming) notes() []wire.Note {
 	return all.Notes
 }
 
-func (x *renaming) state() (s wire.State) {
+func (x *renaming) state() wire.State {
 	x.t.Helper()
+	return liveState(x.t, x.phone)
+}
+
+// liveState is what a page gets when it opens.
+func liveState(t *testing.T, phone *http.Client) (s wire.State) {
+	t.Helper()
 	r, _ := http.NewRequest("GET", "http://workmate/api/live", nil)
 	r.Header.Set("X-Workmate", "1")
-	resp, err := x.phone.Do(r)
-	ok(x.t, err)
+	resp, err := phone.Do(r)
+	ok(t, err)
 	defer resp.Body.Close()
 	in := bufio.NewReader(resp.Body)
 	for kind := ""; ; {
 		l, err := in.ReadString('\n')
-		ok(x.t, err)
+		ok(t, err)
 		if v, ok := strings.CutPrefix(l, "event: "); ok {
 			kind = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(l, "data: "); ok && kind == "state" {
@@ -663,7 +669,12 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 		if _, err := x.app.PutBack(x.app.Config().Deleted[0].ID); err == nil {
 			t.Errorf("%s a folder in it can be put back", when)
 		}
-		if _, err := x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other", ToMove{}); err == nil || !strings.Contains(err.Error(), "finished first") {
+		var err error
+		eventually(t, "the app does not try to finish it just now", func() bool { // it does that all the time
+			_, err = x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other", ToMove{})
+			return !errors.Is(err, errMoves)
+		})
+		if err == nil || !strings.Contains(err.Error(), "finished first") {
 			t.Errorf("%s another one can get a name: %v", when, err)
 		}
 		if list, err := x.app.Drafts(t.Context()); err != nil || len(list) > 0 {

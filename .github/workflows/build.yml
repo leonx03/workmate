@@ -166,7 +166,13 @@ jobs:
   linux-look:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
-    # The page on made-up data. It needs a browser, and no server, agent or Go.
+    # The page on made-up data. It needs a browser, and no server, agent or Go. The pictures
+    # are dealt out over parts, as the tests above. For one part more, add a number here.
+    name: linux-look (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -177,13 +183,16 @@ jobs:
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           npm install -g playwright
           npx playwright install --with-deps chromium
+      # Counted by GitHub, so that no part can be left out or run twice.
       - name: Look
-        run: NODE_PATH=$(npm root -g) node check/look.js
+        run: NODE_PATH=$(npm root -g) node check/look.js --part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}
       - name: Sound
+        # That is short, so it needs no part of its own, and once is enough.
+        if: strategy.job-index == 0
         run: NODE_PATH=$(npm root -g) node check/sound.js
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: look, path: look/, if-no-files-found: ignore}
+        with: {name: "look-${{ matrix.part }}", path: look/, if-no-files-found: ignore}
   linux-check:
     needs: green
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
@@ -381,6 +390,16 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.green.outputs.run == ''
         with: {name: release-windows, path: "${{ runner.temp }}/release/", if-no-files-found: error, retention-days: 1}
+      - name: Install, open, update and remove
+        # It opens the program of above as a download, in a user folder of its own, and presses
+        # its buttons. It writes in the registry, so it only does so on a computer that is
+        # thrown away.
+        if: ${{ !cancelled() && needs.green.outputs.run == '' }}
+        shell: bash
+        run: |
+          go test -count=1 -timeout 15m -tags "$(cat cmd/workmate/tags)" -run '^TestRealInstall$' -v ./cmd/workmate 2>&1 | tee install.txt
+          grep -q -- '--- PASS: TestRealInstall ' install.txt
+        env: {WORKMATE_TEST_INSTALL: 1, WORKMATE_TEST_BUILT: "${{ github.workspace }}\\bin", WORKMATE_TEST_NEXT: "${{ runner.temp }}\\release"}
       - name: The desktop
         # After the upload: this runs the program of somebody else, and nothing
         # that it could change may end up in what people download.

@@ -128,7 +128,7 @@ func (a *App) accounts() []wire.Account {
 				u.Runs = state
 			}
 		}
-		u.Private = a.cfg.Privates.privately(x.ID)
+		u.Private, u.Here = a.cfg.Privates.privately(x.ID), x.Kind == wire.Own && atHome(x.URL)
 		out = append(out, u)
 	}
 	return out
@@ -154,7 +154,7 @@ func (a *App) readUsage(ctx context.Context, x agent.Account) {
 	}
 	a.usage[x.ID] = u
 	if len(u.Models) > 0 {
-		go a.remember()
+		a.works.pending.Go(a.remember) // not here: who calls can hold what that needs
 	}
 }
 

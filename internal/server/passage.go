@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/leonx03/workmate/internal/inorder"
 )
 
 // How a text of a person hangs together, so that words are not kept without the "not"
@@ -352,7 +354,7 @@ func (t *passage) under(at, top int) bool {
 // tell gives pieces of the text in their order, with a sign where something is left out.
 func (t *passage) tell(pieces [][2]int) string {
 	list := slices.Clone(pieces)
-	slices.SortFunc(list, func(a, b [2]int) int { return a[0] - b[0] })
+	inorder.Sort(list, func(a, b [2]int) int { return a[0] - b[0] })
 	out, from, to := "", list[0][0], list[0][1]
 	for _, p := range list[1:] {
 		if p[0] > to && says(t.text[to:p[0]]) {

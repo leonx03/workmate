@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/ready"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -51,6 +52,8 @@ type ToMove struct {
 	Where  string        `json:"where,omitempty"`  // the folder of the first of those
 	InWay  []Hurdle      `json:"inWay,omitempty"`
 	Unseen []string      `json:"unseen,omitempty"` // where it could not look, or not everywhere: see the Seen words
+
+	before []wire.HasToo // of one that is put back: who had the old name when the folder lost it
 }
 
 // holds takes in what the server says once it holds the folder. It does not ask the others again then,
@@ -62,7 +65,7 @@ func (x *ToMove) holds(held wire.Moving) {
 		}
 		return now
 	}
-	x.Along.Along, x.Others = held.Along, sure(held.Others, x.Others)
+	x.Along.Along, x.Others, x.before = held.Along, sure(held.Others, x.Others), held.Before
 	if len(held.JoinedBy) > 0 { // an older server does not say these of a hold
 		x.Joined = sure(held.JoinedBy, x.Joined)
 	}
@@ -110,6 +113,7 @@ type Hurdle struct {
 
 // What can be in the way besides what the server knows, in the order of the page.
 const (
+	wayWindow  = "window"     // of who asks it on a phone: only a person in the window of this computer can do it
 	wayPlace   = "place"      // a session may not work there either, such as in a folder that is closed for each agent
 	wayRoot    = "work"       // it is the work folder, or holds that
 	wayOwn     = "own"        // it holds something of Workmate itself or of an account
@@ -128,7 +132,7 @@ const (
 	wayOpen    = "open"       // another program has a file open in it
 )
 
-var wayOrder = []string{wayPlace, wayRoot, wayOwn, wayWide, wayRepo, wayFetched, wayLink, wayNew, wayKept, wire.WayName, wayServer, wire.WayUpdate, wire.WaySession, wayBehind, wayAround, wayCleans,
+var wayOrder = []string{wayWindow, wayPlace, wayRoot, wayOwn, wayWide, wayRepo, wayFetched, wayLink, wayNew, wayKept, wire.WayName, wayServer, wire.WayUpdate, wire.WaySession, wayBehind, wayAround, wayCleans,
 	wire.WayFar, wire.WayArrival, waySending, wayOffer, wayOpen, wire.WayNote, wire.WayStart}
 
 // Where it looks.
@@ -254,7 +258,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 			look(seenServer, func() func() {
 				x, list, seen := a.serverLooks(soon, path, to, back)
 				return func() {
-					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays
+					out.Along.Along, out.Others, out.Joins, out.Joined, out.Stays, out.before = x.Along, x.Others, x.Joins, x.JoinedBy, x.Stays, x.Before
 					if add(list)(); !seen {
 						out.Unseen = append(out.Unseen, seenServer)
 					}
@@ -265,7 +269,7 @@ func (a *App) looksAtMove(ctx context.Context, most time.Duration, path, in, nam
 	}
 	out.Unseen = append(out.Unseen, open...)
 	slices.Sort(out.Unseen)
-	slices.SortStableFunc(out.InWay, func(x, y Hurdle) int {
+	inorder.SortStable(out.InWay, func(x, y Hurdle) int {
 		return cmp.Or(cmp.Compare(slices.Index(wayOrder, x.What), slices.Index(wayOrder, y.What)), strings.Compare(x.ID, y.ID))
 	})
 	// The server and the app can both know of one.

@@ -1,6 +1,7 @@
 package rights
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/leonx03/workmate/internal/wire"
@@ -37,6 +38,14 @@ func LetsClone(list []wire.Folder, clone, path, account, model string) bool {
 	return in == nil || Lets(list, in, path, account, model)
 }
 
+// hidesIn reports whether a folder has another one in it that a model may not simply use. An own
+// model reads one where nobody set that. See hidden in the app.
+func hidesIn(list []wire.Folder, folder, account, model string, own bool) bool {
+	return slices.ContainsFunc(list, func(f wire.Folder) bool {
+		return Within(folder, f.Path) && !Within(f.Path, folder) && Level(&f, account, model) != wire.Yes && !(own && JustAsks(list, &f, account, model))
+	})
+}
+
 // cloneIn is where the clone of a repository is, for the paths of any system.
 func cloneIn(folder, repo string) string {
 	slash := "/"
@@ -51,10 +60,15 @@ func cloneIn(folder, repo string) string {
 // repository is linked to. Whether it gets a copy at all is got.
 func pushes(list []wire.Folder, path, account, model, repo string) (level string, got bool) {
 	f, from := Around(list, path), ReposFor(list, path, account, model)
-	if f == nil || from == nil || Reach(f, account, model) == wire.No || !holds(from.Repos, repo) {
+	if f == nil || from == nil || Reach(f, account, model) == wire.No {
 		return wire.No, false
 	}
-	clone := cloneIn(from.Path, repo)
+	// The clone has the name as it is there, which can have other capitals.
+	i := slices.IndexFunc(from.Repos, func(r string) bool { return strings.EqualFold(r, repo) })
+	if i < 0 {
+		return wire.No, false
+	}
+	clone := cloneIn(from.Path, from.Repos[i])
 	if !LetsClone(list, clone, path, account, model) {
 		return wire.No, false
 	}
@@ -66,4 +80,46 @@ func pushes(list []wire.Folder, path, account, model, repo string) (level string
 		level = Least(level, Least(r.Push, r.Write))
 	}
 	return level, true
+}
+
+// keepsAway reports whether a session in a folder gets a copy of a repository that stays away from
+// GitHub, by the folder that it is linked to or by its own clone. Directly on the computer no
+// command of that session uses GitHub then.
+func keepsAway(list []wire.Folder, path, account, model string) bool {
+	from := ReposFor(list, path, account, model)
+	return from != nil && slices.ContainsFunc(from.Repos, func(r string) bool {
+		clone := cloneIn(from.Path, r)
+		return LetsClone(list, clone, path, account, model) && (Local(list, from.Path) || Local(list, clone))
+	})
+}
+
+// merges gives what an account may do in a folder with a pull request of a repository, as
+// mayMerge does in the app: that goes by each folder around it that the repository is linked
+// to as well. Yes is without a question, for who does not have to ask for commands.
+func merges(list []wire.Folder, path, account, model, repo string) string {
+	at := Around(list, path)
+	if at == nil || Reach(at, account, model) == wire.No {
+		return wire.No
+	}
+	to := Of(at, account).Write // of the session itself
+	may := func(f *wire.Folder) {
+		if f.Local || !Reaches(list, repo, f.Path) || !Lets(list, f, path, account, model) {
+			to = wire.No
+		}
+		to = Least(to, Of(f, account).Push)
+	}
+	may(at)
+	for i := range list {
+		f := &list[i]
+		if !Within(f.Path, path) {
+			continue
+		}
+		clone := cloneIn(f.Path, repo)
+		if in := Around(list, clone); in != nil && in != f && in.Local {
+			return wire.No // it was unlinked by itself
+		} else if holds(f.Repos, repo) {
+			may(f)
+		}
+	}
+	return to
 }

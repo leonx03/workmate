@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -464,7 +465,7 @@ func runs(list []check) (out []wire.Check, more int) {
 	for _, c := range newest {
 		out = append(out, wire.Check{Name: oneLine(c.Name), State: c.state()})
 	}
-	slices.SortFunc(out, func(a, b wire.Check) int {
+	inorder.Sort(out, func(a, b wire.Check) int {
 		return cmp.Or(slices.Index(order, a.State)-slices.Index(order, b.State), strings.Compare(a.Name, b.Name))
 	})
 	if len(out) > maxRuns {

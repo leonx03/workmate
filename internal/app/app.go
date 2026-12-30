@@ -112,8 +112,9 @@ type App struct {
 	problem *Problem  // why, if that is known
 	journal journal
 	relink  context.CancelFunc
-	line    *downlink       // the last one from the server
-	taken   map[string]bool // commands that were carried out
+	line    *downlink            // the last one from the server
+	taken   map[string]bool      // commands that were carried out
+	gave    map[string]*downlink // by session, the line on which messages were given back; see App.dropped
 	held    held
 	lives   map[string]*liveFeed
 	asks    map[string]question     // of Workmate itself, that are open
@@ -142,6 +143,7 @@ type App struct {
 	desks   desks
 	aims    aims
 	clicks  clicks
+	halts   halts
 	runs    runs
 	update  updating
 	lands   landings
@@ -150,8 +152,11 @@ type App struct {
 	through through
 	vaults  vaults
 	keys    keychanges
+	orders  privateOrders
+	outs    privateOuts
 	yeses   yeses
 	threads privateThreads
+	ends    privateEnds
 	moves   shifts
 	widths  atomic.Int64 // how often wide looked at the disk, for tests
 
@@ -191,7 +196,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Admin == nil {
 		opt.Admin = realAdmin{}
 	}
-	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
 	a.releases.open()
 	a.homes.open = openInside
@@ -297,11 +302,13 @@ func Open(opt Options) (*App, error) {
 		return nil, err
 	}
 	a.runs.open(filepath.Join(opt.Dir, "servers.json"))
+	a.openPrivates(filepath.Join(opt.Dir, privateBookFile))
 	a.vaults.keepers.open(filepath.Join(opt.Dir, keepersFile), a.keepersThere)
 	if wire.KeyChangesOpen() {
 		a.keys.open(filepath.Join(opt.Dir, keyChangesFile), a.vaults.keepers.running())
 	}
 	a.clicks.path = filepath.Join(opt.Dir, "clicks.jsonl")
+	a.halts.path = filepath.Join(opt.Dir, "halts.jsonl")
 	a.tries.path = filepath.Join(opt.Dir, triesFile)
 	a.memory.waits, a.memory.fresh = map[string]context.CancelFunc{}, map[string]time.Time{}
 	sum := sha256.Sum256([]byte(opt.Dir))
@@ -309,6 +316,7 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
 	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
+	opt.Agent.Reach, opt.Agent.Read, opt.Agent.Back = a.reaches, a.isRead, a.isBack
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
@@ -384,6 +392,9 @@ func (a *App) keep(f func(*Config)) error {
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
 	a.yeses.only(a.cfg.Privates)
+	if wire.PrivatesOpen(wire.PrivateReading) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
+		a.relink()
+	}
 	return nil
 }
 
@@ -455,6 +466,9 @@ func (a *App) Run(ctx context.Context) {
 		},
 			func(ctx context.Context) { pause(ctx, time.Second) })
 	})
+	wg.Go(func() { a.sendPrivates(ctx) })
+	wg.Go(func() { a.clearsPrivates(ctx) })
+	wg.Go(func() { a.startsPrivates(ctx) })
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchLandings(ctx) })
@@ -506,11 +520,13 @@ func (a *App) Run(ctx context.Context) {
 	a.works.pending.Wait()
 	a.closeDesk() // first, because ending the agents can take a moment
 	a.closeAdmin()
+	a.lookPrivates(a.ends.now()) // one that came to rest just now, or the next start ends it
 	a.threads.close()
 	a.opt.Agent.Close()
 	a.closeDesk() // one that a person approved just then
 	a.closeAdmin()
 	wg.Wait()
+	a.works.pending.Wait() // a look at an account that ended just now can have something to keep
 	a.endClones()
 	a.dropVPN()
 	a.closeHome() // last, because all of that can still tell it something
@@ -550,8 +566,10 @@ func (a *App) connect(life, ctx context.Context) error {
 		return badStatus(resp.StatusCode)
 	}
 	var me struct {
-		ID      string
-		Waiting bool
+		ID       string
+		Waiting  bool
+		Private  bool
+		Privates bool
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -559,6 +577,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		return err
 	}
 	if me.Waiting {
+		a.notKnownAt(r.URL.Host)
 		a.setLink(Waiting)
 		return errNotApproved
 	}
@@ -572,7 +591,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
 	a.settlesFirst(ctx)
-	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
+	live = slices.Concat(live, a.preparing(), a.opt.Agent.Live(), a.opt.Agent.Asking()) // a question at rest is not cut off either
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
@@ -581,7 +600,10 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
-	hello.Gets = true
+	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
+	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
+	hello.Takes = hello.Orders
+	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
@@ -611,6 +633,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	on.anew, a.line = a.relink, on
 	a.mu.Unlock()
 	a.setLink(Linked)
+	a.privateLine(true, me.ID, me.Private)
+	a.orders.knows.Store(me.Privates)
+	defer a.privateLine(false, "", false)
 	a.keys.anew.Store(true)
 	a.keys.ring()
 	if !rights.Same(hello.Rights, a.moves.told(a.Config().Folders)) { // changed while it connected
@@ -672,7 +697,16 @@ func (a *App) addrs() []string {
 }
 
 func (a *App) do(ctx context.Context, c wire.Command) {
-	if a.threads.has(c.Session) { // what is for ordinary sessions never reaches a private thread
+	if a.isPrivate(c.Session) { // what is for ordinary sessions never reaches a private thread
+		return
+	}
+	if c.Type == wire.LookPrivate {
+		a.looksPrivate()
+		a.ends.rings()
+		return
+	}
+	if c.Type == wire.DoPrivate && c.Order != nil {
+		a.orderPrivate(*c.Order)
 		return
 	}
 	if c.Type == wire.Narrow && c.Cut != nil {
@@ -684,6 +718,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == wire.Look || c.Type == wire.Make {
 		go a.lookIn(ctx, c) // a disk can be slow
+		return
+	}
+	if c.Type == wire.Rename && c.Rename != nil {
+		go a.renamesForPhone(ctx, c)
 		return
 	}
 	if c.Type == wire.Repos {
@@ -739,14 +777,31 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.ID != "" { // before the agent ends, which can take a while
 			a.confirm(c.Session, c.Type+":"+c.ID, false)
 		}
+		if c.ID != "" && len(c.Only) == 0 { // the server tells it until it has that answer, and by then this can do something newer
+			a.mu.Lock()
+			again := a.taken[c.Session+c.Type+":"+c.ID]
+			a.taken[c.Session+c.Type+":"+c.ID] = true
+			a.mu.Unlock()
+			if again {
+				return
+			}
+		}
 		a.halt(c.Session, c.Only...)
 		return
 	}
-	id, keys := c.Type+":"+c.ID, a.keyTools(c.Role)
+	if c.Type == wire.TakeBack || c.Type == wire.SendNow {
+		a.order(ctx, c)
+		return
+	}
+	id, keys := c.Type+":"+c.ID, append(a.keyTools(c.Role), a.privateTools(c.Role)...)
 	a.mu.Lock()
+	if store.ForAgent(c.Type) && a.comesAnew(c.Session) {
+		a.mu.Unlock()
+		return // it comes again on the next line, behind what was given back
+	}
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -785,6 +840,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		}
 	case wire.User, wire.Compact:
 		a.held.join(c.Session, id, c.On)
+		if job.Joins {
+			a.held.may(c.Session, id)
+		}
 		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct
@@ -804,6 +862,8 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 				err = a.startable(c)
 			}
 			if err == nil {
+				a.runs.using.RLock()
+				defer a.runs.using.RUnlock()
 				err = a.answers(job.Account)
 			}
 		}

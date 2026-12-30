@@ -74,6 +74,8 @@ type keyChange struct {
 
 	Unbegun bool `json:"unbegun,omitempty"` // the last try to revoke stopped before it asked the service to revoke anything
 
+	Help keyHelp `json:"help,omitzero"` // the local model that chooses the old key, see keyhelp.go
+
 	Tell []wire.KeyTell `json:"tell,omitempty"` // what the thread did not hear yet
 	Told int            `json:"told,omitempty"` // so many questions
 	Sent int            `json:"sent,omitempty"` // up to this one the server can have them, so no other gets their number
@@ -113,12 +115,13 @@ type keyTimes struct {
 	// just when a question shows: what the thread hears waited for the same keeper to go. It is
 	// shorter than the page holds its buttons, see keyBusy there.
 	Kept  time.Duration
+	Help  time.Duration // for a model that chooses; shorter than Near, so that a person can still answer
 	Look  time.Duration
 	Again time.Duration // between two tries to clear up; longer each time
 	Tell  time.Duration // for a thread that cannot hear it now
 }
 
-var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Kept: 10 * time.Second, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
+var usualKeyTimes = keyTimes{Answer: time.Hour, Near: 10 * time.Minute, Kept: 10 * time.Second, Help: 8 * time.Minute, Look: time.Second, Again: time.Minute, Tell: 24 * time.Hour}
 
 type keychanges struct {
 	word  sync.Mutex // held while the word of one person is carried out; taken before mu
@@ -142,6 +145,10 @@ type keychanges struct {
 	work    sync.WaitGroup
 	problem string // of a start that did not begin
 	telling sync.Mutex
+
+	closed  atomic.Bool     // the server says that it is on this computer, and that no agent works directly there
+	helping map[string]bool // the key changes with a thread of a model that is not cleared up yet
+	dropped time.Time       // when to look again at one that was left
 }
 
 const (
@@ -446,6 +453,9 @@ func (c *keyChange) to(state string) {
 	if c.State != state {
 		c.State, c.Since = state, time.Now().UnixMilli()
 	}
+	if state == wire.KeyClears || state == wire.KeyOver {
+		c.Help.passes(8) // it ended before anybody had to choose
+	}
 	if c.Rest == 0 && (state == wire.KeyClears || state == wire.KeyRevokes) {
 		c.Rest = c.Since // each try to clear up is a new Since
 	}
@@ -469,6 +479,13 @@ func (c *keyChange) tell(q wire.KeyTell) {
 // noQuestion takes back what the thread was not told yet, because nobody needs it any more.
 func (c *keyChange) noQuestion() {
 	c.Ask, c.names.Keys, c.names.Hint = 0, nil, ""
+	if c.Help.works() {
+		c.Help.Is = wire.HelpLeft
+	}
+	c.noTell()
+}
+
+func (c *keyChange) noTell() {
 	c.Tell = slices.DeleteFunc(slices.Clone(c.Tell), func(q wire.KeyTell) bool {
 		if q.Ask != 0 && q.N > c.Sent {
 			c.Told--
@@ -667,6 +684,15 @@ func (a *App) showKey(c keyChange) wire.KeyChange {
 	if c.State == wire.KeyAsked || c.State == wire.KeyWaits {
 		x.Until = c.Since + a.keys.times.Answer.Milliseconds()
 	}
+	if h := c.Help; h.Model != "" {
+		x.Help = &wire.KeyHelp{Account: h.Account, Model: h.Model, On: h.On, Word: h.Word, Is: h.Is, Why: h.Why}
+		if x.Until != 0 && c.Live && h.At != 0 && c.Step == 2 { // the keeper waits since then
+			x.Until = min(x.Until, h.At+a.keys.times.Answer.Milliseconds())
+		}
+	}
+	if c.State == wire.KeyAtWork {
+		x.Keys = nil // a model looks at them
+	}
 	if c.State == wire.KeyRevokes || c.State == wire.KeyOver {
 		x.Step, x.Unbegun = max(c.Step, c.Reached), c.Unbegun
 	}
@@ -722,6 +748,9 @@ func (a *App) keyState() wire.KeyState {
 		x.Changes = append(x.Changes, a.showKey(c))
 	}
 	cfg := a.Config()
+	if x.Helpers = a.helpers(); len(x.Helpers) > 0 {
+		x.Closed = !cfg.worksHere()
+	}
 	for _, v := range cfg.Vaults {
 		x.Vaults = append(x.Vaults, wire.KeyVault{ID: v.ID, Name: v.Name, Reads: v.Reads, Word: v.Word || cfg.worksHere()})
 	}
@@ -943,7 +972,11 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 		if c.Live {
 			return a.sayToKeeper(c, speak.Order{Do: speak.Pick, Number: q.Number})
 		}
+		c.picked(false)
 		return a.goOnKey(c, q.Number, typed)
+	case q.Do == wire.KeyMyself && in(wire.KeyAtWork, wire.KeyWaits) && c.Help.works():
+		a.handOver(c.ID, "")
+		return nil
 	case q.Do == wire.KeyAgain && in(wire.KeyWaits) && mayAgain(c):
 		return a.goOnKey(c, c.names.Which, typed)
 	case q.Do == wire.KeyClear && in(wire.KeyClears):
@@ -967,7 +1000,17 @@ func (a *App) keyWord(q wire.KeyWord, typed keyTyped) error {
 // choosing says that the question is which key.
 func choosing(c keyChange) bool { return len(c.names.Keys) > 0 }
 
-func mayAgain(c keyChange) bool { return !choosing(c) || c.Ask == laiddown.NoKeyFits }
+func mayAgain(c keyChange) bool { return !choosing(c) || c.Why == speak.NoKeyFits }
+
+// picked keeps who chose the old key.
+func (c *keyChange) picked(helper bool) {
+	if c.Help.Model == "" {
+		return
+	}
+	if c.Help.Is = wire.HelpLeft; helper {
+		c.Help.Is = wire.HelpChose
+	}
+}
 
 // startKey begins one after the yes of a person: c is the one that a thread asked for.
 func (a *App) startKey(c *keyChange, q wire.KeyWord, typed keyTyped) error {
@@ -988,6 +1031,10 @@ func (a *App) startKey(c *keyChange, q wire.KeyWord, typed keyTyped) error {
 	case hand && (typed.made == "" || item != "" || typed.manager != ""), !hand && (typed.made != "" || (item == "") == (typed.manager == "")):
 		return errKeyForm
 	}
+	help, err := a.helperOf(q.Help, q.Card)
+	if err != nil {
+		return err
+	}
 	for _, other := range a.keys.list() {
 		if other.State == wire.KeyAlone || other.State == wire.KeyClears {
 			return errKeyFirst
@@ -999,7 +1046,7 @@ func (a *App) startKey(c *keyChange, q wire.KeyWord, typed keyTyped) error {
 		next = *c
 	}
 	next.Card, next.VaultID, next.Vault, next.Typed = q.Card, v.ID, v.Name, typed.manager != ""
-	next.names.Item, next.names.Which = item, strings.TrimSpace(q.Which)
+	next.names.Item, next.names.Which, next.Help = item, strings.TrimSpace(q.Which), help
 	return a.beginKeeper(next, typed, speak.Change)
 }
 
@@ -1105,19 +1152,24 @@ type keyRun struct {
 
 type keyOrder struct {
 	speak.Order
-	n    int64 // the key change as the person saw it
-	went chan error
+	n      int64 // the key change as the person saw it
+	went   chan error
+	helper bool // it is of the model that chooses
 }
 
 // sayToKeeper passes a word to the keeper that waits for it.
 func (a *App) sayToKeeper(c keyChange, o speak.Order) error {
+	return a.tellKeeper(c, keyOrder{Order: o})
+}
+
+func (a *App) tellKeeper(c keyChange, w keyOrder) error {
 	a.keys.mu.Lock()
 	r := a.keys.run
 	a.keys.mu.Unlock()
 	if r == nil || r.id != c.ID {
 		return errKeyStale
 	}
-	w := keyOrder{o, c.N, make(chan error, 1)}
+	w.n, w.went = c.N, make(chan error, 1)
 	select {
 	case r.words <- w:
 	case <-r.done:
@@ -1162,18 +1214,20 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 	if slices.Contains(needs, wire.NeedsManager) && typed.manager == "" {
 		return errors.New("give the key that may make keys once more: nothing kept it")
 	}
+	// Only to say at once that the password is wrong. What follows can take long, and beside an
+	// agent that works directly nothing stays open.
 	token, err := a.openVault(v, typed.password)
+	clear(token)
 	if err != nil {
 		return err
 	}
-	r := &keyRun{id: c.ID, token: token, typed: typed, word: typed.password != "", words: make(chan keyOrder), done: make(chan struct{})}
+	r := &keyRun{id: c.ID, typed: typed, word: typed.password != "", words: make(chan keyOrder), done: make(chan struct{})}
 	var undo []func()
 	r.close = sync.OnceFunc(func() {
 		for _, f := range slices.Backward(undo) {
 			f()
 		}
 	})
-	undo = append(undo, func() { clear(token) })
 	good := false
 	defer func() {
 		if !good {
@@ -1223,6 +1277,14 @@ func (a *App) beginKeeper(c keyChange, typed keyTyped, tasks ...string) error {
 		return err
 	}
 	undo = append(undo, free)
+	// The vault can be another one by now, or gone.
+	if v, ok = a.vault(v.ID); !ok {
+		return errVaultGone
+	}
+	if r.token, err = a.openVault(v, typed.password); err != nil {
+		return err
+	}
+	undo = append(undo, func() { clear(r.token) })
 	err = x.change(func(all []keyChange) ([]keyChange, error) {
 		i := x.at(all, c.ID)
 		if i < 0 {
@@ -1470,6 +1532,7 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak
 			case speak.Step:
 				open = nil
 				x.came(r.id, func(c *keyChange) {
+					c.Help.passes(s.Step)
 					if c.Step = s.Step; !parting {
 						c.to(wire.KeyAtWork)
 					}
@@ -1479,6 +1542,7 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak
 				o := speak.Order{Do: speak.Go, To: s.N}
 				if s.Note == nil || x.set(r.id, func(c *keyChange) {
 					c.Step = s.Step
+					c.Help.passes(s.Step)
 					c.noted(s.Note)
 					if !parting {
 						c.to(wire.KeyAtWork)
@@ -1488,6 +1552,10 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak
 				}
 				say.Encode(o)
 			case speak.Keys, speak.Ask:
+				if do == speak.Change && !parting && a.helpBegins(r.id, s) {
+					open, since = &s, x.now()
+					continue
+				}
 				if !a.asksKey(r.id, s, parting) {
 					say.Encode(speak.Order{Do: speak.Stop})
 					continue
@@ -1529,6 +1597,7 @@ func (a *App) oneKeeper(r *keyRun, c keyChange, do string, last bool) (end speak
 				x.came(r.id, func(c *keyChange) { c.Live = false })
 				return end, how
 			default:
+				a.handOver(r.id, helpSlow) // the question stays, and without a keeper a model cannot answer it
 				parting = do == speak.Change
 				say.Encode(speak.Order{Do: speak.Stop})
 				open = nil
@@ -1590,7 +1659,9 @@ func (a *App) passToKeeper(r *keyRun, w keyOrder, open **speak.Say, say *json.En
 	}
 	*open = nil
 	return a.keys.came(r.id, func(c *keyChange) {
-		c.noQuestion()
+		if c.noQuestion(); w.Do == speak.Pick {
+			c.picked(w.helper)
+		}
 		c.to(wire.KeyAtWork)
 	})
 }
@@ -1615,6 +1686,7 @@ func (a *App) watchKeys(ctx context.Context) {
 		a.lookAtKeys()
 		if a.LinkState() != Linked {
 			x.knows.Store(false)
+			x.closed.Store(false)
 			sent, older = nil, false // the server forgets it with the line
 			continue
 		}
@@ -1626,7 +1698,7 @@ func (a *App) watchKeys(ctx context.Context) {
 		}
 		if b, _ := json.Marshal(a.keyState()); !bytes.Equal(b, sent) {
 			sent = b
-			err := a.post(ctx, "/api/app/keychanges", b)
+			err := a.tellKeys(ctx, b)
 			if err != nil {
 				var status badStatus
 				errors.As(err, &status)
@@ -1656,6 +1728,7 @@ func (a *App) lookAtKeys() {
 	}
 	x.saveLate()
 	for _, c := range x.list() {
+		a.lookAtHelp(c)
 		over := func(since int64) bool { return now.UnixMilli()-since >= x.times.Answer.Milliseconds() }
 		late := over(c.Since)
 		switch {
@@ -1776,7 +1849,11 @@ func (a *App) keyRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, error
 			http.Error(w, a.guardedText("look at it on another device"), http.StatusForbidden)
 		default:
 			w.Header().Set("Cache-Control", "no-store")
-			json.NewEncoder(w).Encode(a.keyState())
+			x := a.keyState()
+			if len(x.Helpers) > 0 {
+				x.Word = a.helpWord()
+			}
+			json.NewEncoder(w).Encode(x)
 		}
 	})
 	mux.HandleFunc("POST /app/keychanges", func(w http.ResponseWriter, r *http.Request) {

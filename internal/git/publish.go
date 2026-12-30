@@ -711,15 +711,23 @@ func everIn(ctx context.Context, folder string, commits []byte) ([]held, error) 
 }
 
 // still is how long a sending or a clone may stand still. How long it takes as a
-// whole depends on the connection. A test makes it shorter.
-var still = 5 * time.Minute
+// whole depends on the connection.
+const still = 5 * time.Minute
+
+// stillTimer calls a function once that is over. A test has a clock of its own here.
+var stillTimer = func(over func()) resetter { return time.AfterFunc(still, over) }
+
+type resetter interface {
+	Reset(time.Duration) bool
+	Stop() bool
+}
 
 // ErrStill says that nothing moved any more.
 var ErrStill = errors.New("nothing moved for a while")
 
 // moving sees that git goes on, by what it tells of that, and keeps the rest.
 type moving struct {
-	timer *time.Timer
+	timer resetter
 	line  []byte
 	text  strings.Builder
 }
@@ -750,7 +758,7 @@ func (m *moving) end() {
 func asLongAs(ctx context.Context, env []string, dir string, out io.Writer, all bool, args ...string) error {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	told := &moving{timer: time.AfterFunc(still, func() { stop(ErrStill) })}
+	told := &moving{timer: stillTimer(func() { stop(ErrStill) })}
 	defer told.timer.Stop()
 	c, err := command(ctx, env, dir, args...)
 	if err != nil {

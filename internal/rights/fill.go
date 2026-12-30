@@ -96,9 +96,15 @@ func RuleOf(list []wire.Folder, f *wire.Folder, account, what string) *wire.Fold
 	return source(list, f, account, what)
 }
 
-// JustAsks reports whether an account asks before it works in a folder, and
-// nobody set that, there or in one around it.
-func JustAsks(list []wire.Folder, f *wire.Folder, account string) bool {
+// JustAsks reports whether an account asks before it works in a folder with a model, and
+// nobody set that, there or in one around it. What is set there for that model counts. One
+// whose name nobody knows can be any of them, so for that one each that has no yes there counts.
+func JustAsks(list []wire.Folder, f *wire.Folder, account, model string) bool {
+	for m, l := range f.Models[account] {
+		if m == model || model == "" && Least(l, wire.Yes) != wire.Yes {
+			return false
+		}
+	}
 	return level(f, account, wire.Who) == wire.Asks && !Marked(f, account, wire.Who) && source(list, f, account, wire.Who) == nil
 }
 

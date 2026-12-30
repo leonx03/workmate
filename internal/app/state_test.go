@@ -20,9 +20,10 @@ var statePlaces = map[string]string{
 	"held": isEmpty, "asks": isEmpty, // of messages whose turn did not begin
 	"sends": isEmpty, "fars": isEmpty, "desks": isEmpty, // work of Workmate itself; the desktop is asked for again
 
-	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
+	"opt": isAgain, "outbox": isAgain, "cfg": isAgain, "works": isAgain, "journal": isAgain, "files": isAgain, "clicks": isAgain, "halts": isAgain, "runs": isAgain, "homes": isAgain, "tries": isAgain, // on disk
 	"answering": isAgain, "mu": isAgain, "toldMu": isAgain, "setup": isAgain, "cuts": isAgain, "choice": isAgain, "telling": isAgain, "widths": isAgain, "look": isAgain, "relink": isAgain, "line": isAgain, "patience": isAgain,
 
+	"gave":    isAgain, // it is about one line, and the next app has its own: what was given back is not in taken, so the server sends all of it there
 	"lookUp":  isAgain, // only a test has one
 	"through": isAgain, // the switch is on disk
 	"vaults":  isAgain, // the sign-ins are on disk, and whether a session works directly is asked of the session
@@ -41,6 +42,9 @@ var statePlaces = map[string]string{
 
 	"yeses":   isAgain, // on disk; each way asks for its own
 	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker
+	"ends":    isAgain, // on disk is which of those rest or have to go. What they said and the server does not have is lost on purpose, and an update waits for it
+	"outs":    isAgain, // of private threads only. A person looks once more before they take something out
+	"orders":  isAgain, // no session asks for anything in it. What did not begin yet is lost, and the server hears that when it asks
 }
 
 func TestEveryFieldOfTheAppHasAPlace(t *testing.T) {

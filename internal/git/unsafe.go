@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -114,7 +115,7 @@ func OnlyHere(ctx context.Context, folder string) (out wire.Only, err error) {
 			out.Branches = append(out.Branches, wire.Ahead{Name: name, Commits: len(seen)})
 		}
 	}
-	slices.SortStableFunc(out.Branches, func(a, b wire.Ahead) int { return b.Commits - a.Commits })
+	inorder.SortStable(out.Branches, func(a, b wire.Ahead) int { return b.Commits - a.Commits })
 	if out.More = max(0, len(out.Branches)-maxAhead); out.More > 0 {
 		out.Branches = out.Branches[:maxAhead]
 	}

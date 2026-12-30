@@ -24,7 +24,7 @@ const lookBack = "look_back"
 // ownUse is the use of a tool that is not told: it is a search in the conversation, or
 // what came of it is a step of its own.
 func ownUse(name string) bool {
-	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice
+	return name == lookBack || name == "keep_state" || name == "keep_decision" || name == leaveChoice || name == nothingForUser
 }
 
 var errNotRead = errors.New("this conversation could not be read now; try it again later, and tell the user if it stays so")
@@ -180,7 +180,7 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 	each := func(t told) { flush(); every(t) }
 	defer flush()
 	var end wire.Event
-	waits, stops := s.waits(me.ID), s.store.Stops(me.ID)
+	waits, stops, never, void := s.waits(me.ID), s.store.Stops(me.ID), s.store.Never(me.ID), s.store.Withdrawn(me.ID)
 	asks, own := map[string]wire.Event{}, false // own: the model was an own one at that step
 	return s.store.Walk(me.ID, func(ev wire.Event) {
 		if ev.Seq > me.Last {
@@ -198,10 +198,14 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 			return
 		case wire.User:
 			own = ev.Own
-			t.who, t.text = s.backMessage(me, ev)
+			if t.who, t.text = s.backMessage(me, ev); never[ev.Seq] {
+				t.text = neverTold
+			}
 		case wire.Compact: // what has to stay, in the words of a person
 			if t.who, t.text = "the user, who asked for a summary", ev.Text; ev.Text == "" {
 				return
+			} else if never[ev.Seq] {
+				t.text = neverTold
 			}
 		case wire.Text:
 			if ev.Parent != "" {
@@ -239,6 +243,9 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 				return
 			}
 			var is bool
+			if void[ev.Seq] != 0 { // you never heard it, and it counts for nothing
+				ev = wire.Event{By: "cancelled"}
+			}
 			if t.who, t.text, is = backAnswer(ask, ev); !is {
 				return
 			}
@@ -271,6 +278,9 @@ func usedFor(me wire.Session, ev wire.Event, own bool, most int) string {
 	return clip(what, most)
 }
 
+// neverTold stands for the words of a message that was stopped before a model got them.
+const neverTold = "(You never got this, so its words are not here.)"
+
 // stopNote says of a message that a person stopped the work on it, so that it does not
 // read as an order that is still open.
 func stopNote(stops map[int64]bool, seq int64) string {
@@ -292,6 +302,9 @@ func (s *Server) backMessage(me wire.Session, ev wire.Event) (who, text string) 
 		text = before.tell() + said
 	} else {
 		text = s.wordsFor(me, ev)
+	}
+	if !me.Own {
+		text = store.ToldOutside(ev, text)
 	}
 	for _, f := range ev.Files {
 		text += "\n[added file: " + f.Name + "]"

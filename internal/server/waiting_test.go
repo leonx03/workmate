@@ -458,8 +458,8 @@ func TestAMarkChangesNothingElse(t *testing.T) {
 	}
 }
 
-// A page hears of a coordinator with which message a turn begins: only its ID, and nothing of what
-// else the computer tells of messages. Of any other session it hears nothing of that.
+// A page hears with which message a turn begins: only its ID, and nothing of what else the computer
+// tells of messages. So it knows of a message that waited that it has a turn of its own now.
 func TestAPageHearsWithWhichMessageATurnBegins(t *testing.T) {
 	n, pc := supervisorNet(t)
 	boss := n.begin(pc, "/w", "c", "big", wire.Coordinator)
@@ -482,10 +482,7 @@ func TestAPageHearsWithWhichMessageATurnBegins(t *testing.T) {
 				said = append(said, string(b))
 			}
 		}
-		want, wantKinds := "", "user text done"
-		if id == boss {
-			want, wantKinds = `{"id":"`+first+`","kind":"got","ok":true}`, "user got text done"
-		}
+		want, wantKinds := `{"id":"`+first+`","kind":"got","ok":true}`, "user got text done"
 		if strings.Join(said, " ") != want || strings.Join(kinds, " ") != wantKinds {
 			t.Errorf("a page gets %s as %s, not %s as %s", kinds, said, wantKinds, want)
 		}
@@ -669,18 +666,18 @@ func TestTheMarkOfAReply(t *testing.T) {
 	q.takes(one)
 	step("it began")
 	q.speaks(one, "it is red")
-	step("it ended", "one|done")
+	step("it ended", "one|done|it is red")
 
 	q.replies(q.boss, one, "two")
 	q.takes(one)
 	q.happen(one, wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Done, Text: "it broke"})
-	step("it went wrong", "one||two", "one|failed")
+	step("it went wrong", "one||two", "one|failed|x")
 	q.replies(q.boss, one, "three")
 	q.takes(one)
 	q.happen(one, wire.Event{Kind: wire.Text, Text: "x"})
 	q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
 	q.happen(one, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
-	step("it was stopped", "one||three", "one|stopped")
+	step("it was stopped", "one||three", "one|stopped|x")
 	q.replies(q.boss, one, "four")
 	id := store.CommandID(q.s.store.Pending(one)[0])
 	q.must("phone", "POST", "/api/sessions/"+one+"/stop", nil)
@@ -695,7 +692,7 @@ func TestTheMarkOfAReply(t *testing.T) {
 	step("sent again", "one||four")
 	q.takes(one)
 	q.speaks(one, "it is there")
-	step("and ended", "one|done")
+	step("and ended", "one|done|it is there")
 
 	// The row of the coordinator stays as it was, but for the number of its last step.
 	was := q.session(q.boss)

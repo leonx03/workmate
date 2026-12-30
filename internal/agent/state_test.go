@@ -43,20 +43,25 @@ var places = map[reflect.Type]map[string]string{
 		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored, "leaves": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
-		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
-		"host":  again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
+		"joined": stored, // what the agent has of it; the server sends the others again
+		"queue":  again,  // the server sends those messages again; only a summary that Workmate wants itself is stored
+		"host":   again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
 		"upto": empty, "again": empty, // of no use any more, once the agent took all of the message
 		"latest": empty, // once the agent has its notes
-		"ending": empty, "ended": empty, "wrong": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
+		"ending": empty, "ended": empty, "wrong": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty, "laying": empty,
 	},
 	reflect.TypeFor[turn](): {
-		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored,
-		"images": empty, "wakes": empty, // not of a turn that began
+		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored, "with": stored,
+		"images": empty, "wakes": empty, // not of a turn that began; stored with a message that waits
+		"joins": again, "told": again, // for a message that waits
+		"shut":   empty, // while its end waits
 		"before": empty, // of no use any more, once the agent took all of the message
 		"job":    again, // with the message, if that comes again
 	},
+	reflect.TypeFor[waiting](): {"turn": stored, "name": stored, "has": stored, "now": stored, "stop": stored, "call": stored, "back": empty},
 	reflect.TypeFor[question](): {
-		"rest": stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
+		"helper": stored,
+		"rest":   stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
 		"no": stored, "alone": stored, "done": again, "after": again, "looks": empty, "within": empty,
 	},
 	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "tool": again, "what": again, "begin": again, "used": again, "over": again, "yes": empty}, // or of a question that is not asked any more
@@ -65,11 +70,13 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[claude](): {
 		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "each": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
 		"at": stored, "shown": stored, "shells": stored, "behind": stored, "sent": stored, "tells": stored, "began": stored, "first": stored,
-		"r": again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
+		"older": stored, "now": stored, "over": stored, "problem": stored,
+		"still": empty, // only while a message whose files failed ends, and in a sandbox
+		"r":     again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
-		"shown": stored, "ends": stored, "woken": stored, "own": stored,
+		"shown": stored, "ends": stored, "woken": stored, "own": stored, "open": stored, "cutting": stored, "names": stored, "older": stored,
 		"asides": stored, // that have their answer: their copy of the conversation still gets a no to all it asks
 		"r":      again, "job": empty, "waiting": empty, "summary": empty,
 	},
@@ -80,6 +87,7 @@ var places = map[reflect.Type]map[string]string{
 	},
 	reflect.TypeFor[step](): {
 		"id": stored, "tool": stored, "text": stored, "since": stored, "state": stored, "parent": stored, "helper": stored, "outer": stored, "left": stored, "output": stored,
+		"ran": stored, "moved": stored,
 	},
 	reflect.TypeFor[task](): {
 		"id": stored, "use": stored, "kind": stored, "text": stored, "parent": stored, "behind": stored, "since": stored, "output": stored, "recent": stored,
@@ -94,7 +102,7 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[Host](): {
 		"beside": stored,
 		"Claude": again, "Codex": again, "Env": again, "Emit": again, "Decide": again, "Kinds": again, "Why": again, "Real": again, "After": again, "Keeper": again, "Tools": again,
-		"Call": again, "Begin": again, "Dropped": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "holding": again,
+		"Call": again, "Begin": again, "Dropped": again, "Reach": again, "Read": again, "Back": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "Bare": again, "holding": again,
 		"mu": again, "all": again, "talks": again, "stage": again, "since": again,
 		"closing": empty,
 	},
@@ -672,8 +680,8 @@ func (p *player) app() *Host {
 		Real:  func(string, string) string { return "" },
 		Tools: []Tool{{Name: "push", Description: "Pushes.", Always: true, Input: map[string]any{"type": "object", "properties": map[string]any{"branch": map[string]any{"type": "string"}}}}},
 	}
-	h.Call = func(session, _ string, input json.RawMessage) Reply {
-		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
+	h.Call = func(session, _, _ string, input json.RawMessage) Reply {
+		if got, _ := h.AnsweredOr(session, "", wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return Reply{Text: "refused"}
 		}
 		if p.timed {
@@ -1155,8 +1163,8 @@ type handed struct {
 
 const notAny = "not allowed any more"
 
-func (p *handed) call(h *Host) func(string, string, json.RawMessage) Reply {
-	return func(session, _ string, input json.RawMessage) Reply {
+func (p *handed) call(h *Host) func(string, string, string, json.RawMessage) Reply {
+	return func(session, _, _ string, input json.RawMessage) Reply {
 		p.calls.Add(1)
 		ev := wire.Event{Tool: "Push", Text: string(input)}
 		switch p.rule {
@@ -1167,7 +1175,7 @@ func (p *handed) call(h *Host) func(string, string, json.RawMessage) Reply {
 			if p.rule != wire.Asks {
 				ev.Detail = p.rule
 			}
-			if got, _ := h.AnsweredOr(session, ev, "refused"); got.Nobody {
+			if got, _ := h.AnsweredOr(session, "", ev, "refused"); got.Nobody {
 				return Reply{Text: wire.NobodyText}
 			} else if !got.OK {
 				return Reply{Text: "refused"}
@@ -1453,8 +1461,8 @@ type gated struct {
 	works chan struct{}   // what it does takes until this, if there is one
 }
 
-func (g *gated) call(h *Host) func(string, string, json.RawMessage) Reply {
-	return func(session, _ string, _ json.RawMessage) Reply {
+func (g *gated) call(h *Host) func(string, string, string, json.RawMessage) Reply {
+	return func(session, _, _ string, _ json.RawMessage) Reply {
 		gate := make(chan struct{})
 		over := func() {}
 		if g.desk {
@@ -1469,7 +1477,7 @@ func (g *gated) call(h *Host) func(string, string, json.RawMessage) Reply {
 		rule, works, twice := g.rule, g.works, g.twice
 		g.mu.Unlock()
 		if rule == wire.Asks { // the same words, whatever its input is
-			if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}, "refused"); !got.OK {
+			if got, _ := h.AnsweredOr(session, "", wire.Event{Tool: "Push", Text: `{"branch":"main"}`}, "refused"); !got.OK {
 				return Reply{Text: "refused"}
 			}
 			if twice && !h.Ask(session, wire.Event{Tool: "Push", Text: `{"branch":"main"}`}) {
@@ -2045,7 +2053,7 @@ func TestLettingGoWaits(t *testing.T) {
 	begin := func(lines ...string) (p *player, more chan struct{}) {
 		p, more = parted(t, delta), make(chan struct{})
 		h := p.h
-		h.Call = func(string, string, json.RawMessage) Reply { <-more; return Reply{Text: "done"} }
+		h.Call = func(string, string, string, json.RawMessage) Reply { <-more; return Reply{Text: "done"} }
 		for _, l := range lines {
 			p.tape.says(l + "\n")
 		}
@@ -2302,5 +2310,13 @@ func noKeyAndNoRightIsInIt(t *testing.T, kind string) {
 	}
 	if !slices.Equal(p.back, []string{"m3"}) {
 		t.Errorf("given back: %q", p.back)
+	}
+}
+
+// A private thread is never handed on to another app, so nothing of it is written down for that.
+func TestAPrivateThreadIsNotPacked(t *testing.T) {
+	r := &run{session: "s", host: &Host{Private: true}}
+	if p, back, err := r.pack(); !errors.Is(err, errPrivatePack) || len(p.data)+len(back) != 0 {
+		t.Errorf("it is packed: %v", err)
 	}
 }

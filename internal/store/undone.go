@@ -15,12 +15,22 @@ import (
 // givenBack is a message that no agent got.
 type givenBack struct {
 	msg  wire.Event
-	halt bool // a person stopped it
-	sent bool // an agent had it and never said that it read it
+	halt bool   // a person stopped it
+	sent bool   // an agent had it and never said that it read it
+	own  *begun // what the agent did by itself when it was refused; that goes on
 }
 
 // ErrWentOn says that a message is not to be sent again.
 var ErrWentOn = errors.New("this was sent again already, or the conversation went on")
+
+// isBeside reports whether this step is the end of a message that no agent got. It is not that of what
+// goes on beside it, and own is what the agent does there by itself.
+func (s *session) isBeside(ev wire.Event) (is bool, own *begun) {
+	if ev.Kind != wire.Done || len(s.back) == 0 || s.turned != nil {
+		return false, nil
+	}
+	return true, s.back[0].own
+}
 
 // undoes says which messages of a person end with this step without being carried out: more
 // than one if they joined a turn. It comes before end, which forgets the turn.
@@ -77,21 +87,45 @@ func fromPerson(ev wire.Event) bool {
 
 // goesOn lets go of what this step makes old. A message that no agent got only goes when a
 // person writes: what others send meanwhile, or an agent does by itself, takes no place of it.
+// So it is with the others of a turn of which one is sent again: the agent goes on with that one.
 func (s *session) goesOn(ev wire.Event) {
 	switch ev.Kind {
 	case wire.User:
+		if i := slices.IndexFunc(s.sum.Undone, func(x wire.Undone) bool { return x.Seq == ev.Again }); i >= 0 {
+			for _, x := range s.sum.Undone {
+				if x.End == s.sum.Undone[i].End {
+					if s.beside == nil {
+						s.beside = map[int64]bool{}
+					}
+					s.beside[x.Seq] = true
+				}
+			}
+		}
 		s.keepUndone(func(x wire.Undone) bool {
-			return !x.Sent && x.Seq != ev.Again && (ev.Again > 0 || !fromPerson(ev))
+			return s.outlasts(x) && x.Seq != ev.Again && (ev.Again > 0 || !fromPerson(ev))
 		})
 	case wire.Text, wire.Tool:
-		if ev.Tool == wire.Self {
+		if ev.Tool == wire.Self || s.now != nil && s.now.halt { // the last words of what was stopped
 			return
 		}
 		fallthrough
 	case wire.Compact:
-		s.keepUndone(func(x wire.Undone) bool { return !x.Sent })
+		s.keepUndone(s.outlasts)
 	}
 }
+
+// hasMore reports whether an agent has something to do yet that no person stopped. What was stopped,
+// or came back without a turn, only waits for its end.
+func (s *session) hasMore() bool {
+	n := s.turns - len(s.back)
+	if b := s.now; b != nil && b.halt && !slices.ContainsFunc(s.back, func(x givenBack) bool { return x.msg.Seq == b.msg.Seq }) {
+		n--
+	}
+	return n > 0 || slices.ContainsFunc(s.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !s.halts[CommandID(p)] })
+}
+
+// outlasts reports whether a message can still be sent again after an agent went on.
+func (s *session) outlasts(x wire.Undone) bool { return !x.Sent || s.beside[x.Seq] }
 
 func (s *session) keepUndone(rule func(wire.Undone) bool) {
 	if !slices.ContainsFunc(s.sum.Undone, func(x wire.Undone) bool { return !rule(x) }) {

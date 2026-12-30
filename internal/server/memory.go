@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -167,11 +168,11 @@ func (s *Server) saidBy(me wire.Session, words string) (d wire.Decision, err err
 	if err != nil {
 		return d, errNotWords
 	}
-	waits := s.waits(me.ID)
+	waits, never := s.waits(me.ID), s.store.Never(me.ID)
 	twice := false
 	err = s.store.Walk(me.ID, func(ev wire.Event) {
 		text, _, is := s.saidFor(me, ev)
-		if !is || waits[ev.Seq] || s.unseen(me, ev.Answers) {
+		if !is || waits[ev.Seq] || never[ev.Seq] || s.unseen(me, ev.Answers) {
 			return
 		}
 		find := find
@@ -251,7 +252,7 @@ const decidedHead = "Decisions of the user, in their own words, the oldest first
 // made them, which can be another one than that in which they were kept.
 func openOnes(all []wire.Decision) []wire.Decision {
 	list := slices.DeleteFunc(slices.Clone(all), func(d wire.Decision) bool { return d.Done != 0 })
-	slices.SortStableFunc(list, func(a, b wire.Decision) int { return int(a.Seq - b.Seq) })
+	inorder.SortStable(list, func(a, b wire.Decision) int { return int(a.Seq - b.Seq) })
 	return list
 }
 
@@ -349,10 +350,11 @@ type remembered struct {
 	decided map[int64][]wire.Decision
 	waits   map[int64]bool // messages that still come by themselves
 	stops   map[int64]bool
-	before  int64   // the message for which this is
-	along   int64   // a message of which the text comes with that one
-	hide    []int64 // the same, and texts that only say that there was a limit
-	full    int64   // hold whole texts from this number on, for reading; or 0
+	never   map[int64]bool  // of those, the ones that no model gets the words of
+	void    map[int64]int64 // answers that came after their question was withdrawn
+	before  int64           // the message for which this is
+	hide    []int64         // messages of which the text comes with that one, and texts that only say that there was a limit
+	full    int64           // hold whole texts from this number on, for reading; or 0
 	who     func(me wire.Session, ev wire.Event) (who, text string)
 	said    func(ev wire.Event) (text string, before spokenTo, is bool) // what a person wrote
 	unseen  func(*wire.AnswerTo) bool
@@ -377,14 +379,14 @@ type remembered struct {
 	joined []int64          // the messages that joined the turn
 }
 
-func (s *Server) remember(me wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
-	return s.rememberFor(me, me, before, along, full, skip, hide...)
+func (s *Server) remember(me wire.Session, before, full int64, skip int, hide ...int64) (*remembered, error) {
+	return s.rememberFor(me, me, before, full, skip, hide...)
 }
 
 // rememberFor has the words of choices as they are for another one than me: a person who reads
 // this is told more than the model, but not of a choice about a session that is private for it.
-func (s *Server) rememberFor(me, choices wire.Session, before, along, full int64, skip int, hide ...int64) (*remembered, error) {
-	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), before: before, along: along, full: full, hide: hide, held: -skip, who: s.backMessage,
+func (s *Server) rememberFor(me, choices wire.Session, before, full int64, skip int, hide ...int64) (*remembered, error) {
+	r := &remembered{me: me, decided: map[int64][]wire.Decision{}, waits: s.waits(me.ID), stops: s.store.Stops(me.ID), never: s.store.Never(me.ID), void: s.store.Withdrawn(me.ID), before: before, full: full, hide: hide, held: -skip, who: s.backMessage,
 		asks: map[string]wire.Event{}, merged: s.merged(), names: map[string]int64{}, broken: map[int64]bool{}}
 	r.said = func(ev wire.Event) (string, spokenTo, bool) { return s.saidFor(choices, ev) }
 	r.unseen = func(a *wire.AnswerTo) bool { return s.unseen(choices, a) }
@@ -421,7 +423,7 @@ func (r *remembered) add(ev wire.Event) {
 	if ev.Kind == wire.User {
 		r.own = ev.Own
 	}
-	if r.waits[ev.Seq] || r.along != 0 && ev.Seq == r.along || slices.Contains(r.hide, ev.Seq) {
+	if r.waits[ev.Seq] || slices.Contains(r.hide, ev.Seq) {
 		return
 	}
 	switch ev.Kind {
@@ -457,7 +459,7 @@ func (r *remembered) add(ev wire.Event) {
 		r.asks[ev.ID] = ev
 	case wire.Answer:
 		ask, open := r.asks[ev.ID]
-		if delete(r.asks, ev.ID); open {
+		if delete(r.asks, ev.ID); open && r.void[ev.Seq] == 0 {
 			r.answer(ask, ev)
 		}
 	case wire.Got:
@@ -499,6 +501,11 @@ func (r *remembered) does() {
 }
 
 func (r *remembered) message(ev wire.Event) {
+	if r.never[ev.Seq] {
+		who, _ := r.who(r.me, ev)
+		r.speak(told{seq: ev.Seq, at: ev.At, who: who, text: neverTold})
+		return
+	}
 	text, choice, is := r.said(ev)
 	if !is {
 		if ev.Kind == wire.User && ev.Cut == "" {
@@ -627,7 +634,7 @@ func cover(text string, list []wire.Decision) (left string, covered bool) {
 	if !named {
 		return text, false
 	}
-	slices.SortStableFunc(all, func(a, b place) int { return a.from - b.from })
+	inorder.SortStable(all, func(a, b place) int { return a.from - b.from })
 	// First whether all of it is in a decision, and then what is left to read.
 	at, covered := 0, true
 	for _, p := range all {
@@ -851,7 +858,7 @@ func (s *Server) threadsText(me wire.Session, l *link, most int) string {
 		return lands
 	}
 	most -= len(lands)
-	slices.SortStableFunc(list, func(a, b wire.Session) int { return count(busy(b)) - count(busy(a)) })
+	inorder.SortStable(list, func(a, b wire.Session) int { return count(busy(b)) - count(busy(a)) })
 	text, n := "The sessions that you started and that are not archived, as they are now. Do not start again what one of them has:\n", 0
 	most -= 200
 	for _, x := range list {
@@ -903,14 +910,8 @@ func (s *Server) recall(l *link, me wire.Session, ev wire.Event) recalled {
 	skill, _ := s.skill(l, wire.Coordinator, me.Folder, kind, ev.Model) // the app puts it before this
 	size := s.historyFor(l, ev.Account, ev.Model, len(skill))
 
-	// If a turn goes on that was cut off before it did anything, its message comes along
-	// with this one.
-	along := int64(0)
-	if at := s.store.CutAt(me.ID); ev.Cut != "" && at > 0 && strings.Contains(ev.Text, store.AskedText) {
-		along = at
-	}
-	_, hide := s.store.CutFrom(me.ID, ev)
-	r, err := s.remember(me, ev.Seq, along, 0, 0, hide...)
+	// If a turn goes on, the messages with which the agent did nothing yet come along with this one.
+	r, err := s.remember(me, ev.Seq, 0, 0, s.store.CutWith(me.ID, ev)...)
 	if ev.Cut == wire.CutLimit { // the turn that ended with that error is the one that goes on
 		r.breaks(false)
 	}
@@ -1010,7 +1011,7 @@ func rowText(kept store.Kept, got recalled) string {
 // backKept gives a coordinator what is kept: decisions, state, and what the user wrote
 // that no decision covers.
 func (s *Server) backKept(me wire.Session) (wire.SupervisorAnswer, error) {
-	r, err := s.remember(me, me.Last+1, 0, 0, 0)
+	r, err := s.remember(me, me.Last+1, 0, 0)
 	if err != nil {
 		return wire.SupervisorAnswer{}, errNotRead
 	}
@@ -1023,7 +1024,7 @@ func (s *Server) backKept(me wire.Session) (wire.SupervisorAnswer, error) {
 // backOpen gives all that the user wrote and that no decision covers, from the oldest on.
 func (s *Server) backOpen(me wire.Session, from int64, skip int) (wire.SupervisorAnswer, error) {
 	from = max(from, 1)
-	r, err := s.remember(me, me.Last+1, 0, from, skip)
+	r, err := s.remember(me, me.Last+1, from, skip)
 	if err != nil {
 		return wire.SupervisorAnswer{}, errNotRead
 	}
@@ -1052,7 +1053,7 @@ func (s *Server) remembers(w http.ResponseWriter, r *http.Request, _ caller) {
 	}
 	page := me
 	me.Own = true // this goes to no model, so what was refused has its whole name
-	all, err := s.rememberFor(me, page, me.Last+1, 0, 0, 0)
+	all, err := s.rememberFor(me, page, me.Last+1, 0, 0)
 	if err != nil {
 		fail(w, err)
 		return

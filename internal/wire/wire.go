@@ -12,6 +12,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/keeper/talk"
 	"github.com/leonx03/workmate/internal/laid"
+	"github.com/leonx03/workmate/internal/sift"
 )
 
 // Kinds of Event. A session is the list of its events and nothing else.
@@ -45,7 +46,8 @@ const (
 )
 
 // Halt is a person who stops what a session does. The server keeps it before the
-// computer hears of it, so that nothing of that goes on after a crash.
+// computer hears of it, so that nothing of that goes on after a crash. ID is that of the
+// Stop, if it is for a turn that the agent began by itself.
 const Halt = "halt"
 
 // Landing is a pull request that a session wants merged once its checks are green, or
@@ -77,6 +79,30 @@ const (
 	Read = "read"
 )
 
+// What a person asks about messages that wait, in the log and as a Command. The server writes it
+// down first. As a Command it has an ID of its own, and Only names the messages. The app answers
+// with a Got: that kind, a colon and that ID, and OK if it did it. The server asks it again over
+// each new line until then, so the app does it once for each ID. It comes after those messages.
+const (
+	// TakeBack takes the message ID back. In the log it is asked with an Order, and ends with OK, or
+	// with OrderLate as Why. Of a message that a person stopped, the app says it by itself, with the
+	// ID of the message: the model never gets that.
+	TakeBack = "back"
+
+	// SendNow lets the model read the messages in Names at once.
+	SendNow = "now"
+)
+
+// Why of a TakeBack or SendNow.
+const (
+	OrderLate    = "late"    // the app did not do it: the model read the message just before, or it was not there
+	OrderStopped = "stopped" // nobody took the message back by itself: a Stop did, so it can be sent again
+)
+
+// Past is what a step is to this version that only a server from before Read has to see; see
+// Event.Past. It is also what stays of a message that a person took back: nobody gets its words.
+const Past = "past"
+
 // Unread is a waiting message, as the glossary calls it: a person sent it while the session is
 // at work, and the model has not read it yet. The server makes the list, in the order in which they are read.
 type Unread struct {
@@ -86,6 +112,13 @@ type Unread struct {
 	Given bool   `json:"given,omitempty"` // the agent has it
 	Back  bool   `json:"back,omitempty"`  // it can be taken back, so also changed
 	Now   bool   `json:"now,omitempty"`   // Send now can let the model read it at once
+
+	// Somebody pressed already, on whatever device, so Back and Now are off.
+	Taking  bool `json:"taking,omitempty"`  // it is being taken back, and the app has to say whether that is in time
+	Sending bool `json:"sending,omitempty"` // Send now was asked, and the model did not read it yet
+	Late    bool `json:"late,omitempty"`    // the app should have answered that by now; the server goes on trying
+
+	Order string `json:"-"` // of the two, what the app did not answer yet
 }
 
 // Why a message waits for the end of the turn, for Unread.Why. The app can say it too, in the
@@ -216,8 +249,26 @@ type ReplyMark struct {
 	Seq     int64  `json:"seq"`               // of the message in that session
 	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
 	How     string `json:"how,omitempty"`     // it ended; empty until then
+	Shows   bool   `json:"shows,omitempty"`   // the page that sent it shows the answer, as the message says
 	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
+
+	// The rest is only made on the way to a page, and never stored. Event.Text is then the answer.
+	ID   string `json:"id,omitempty"`   // of the message, so that a page that lost the reply of the server knows that it went
+	Says string `json:"says,omitempty"` // what of the answer is there, once it ended
+	Why  string `json:"why,omitempty"`  // it went wrong, and how
 }
+
+// What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
+const (
+	SaysAll     = "all"     // the last text of that turn
+	SaysPart    = "part"    // the begin of it, because it is long
+	SaysNothing = "nothing" // the turn had no text
+	SaysUnsure  = "unsure"  // it is not certain which words are the answer, so there are none
+)
+
+// ShowsAnswers is what a page says with a reply if it shows the answer to that. Anything else counts as
+// a page that does not.
+const ShowsAnswers = "answers"
 
 // How the turn of a reply ended, for ReplyMark.How.
 const (
@@ -280,6 +331,17 @@ type AnswerTo struct {
 	Option int    `json:"option,omitempty"` // from 1; 0 is words of their own
 	Words  string `json:"words,omitempty"`  // those
 	With   bool   `json:"with,omitempty"`   // the question has to stand with it: another open one was about the same thread
+}
+
+// Quiet says behind the end of a turn of a Coordinator that the turn brought nothing for the
+// user, so a page leaves it out of sight: Event.Quiet. The server decides that by a fixed rule,
+// and only the server makes this step. No model gets it, and nothing of the turn changes.
+const Quiet = "quiet"
+
+// QuietTurn says which turn that is.
+type QuietTurn struct {
+	First int64 `json:"first"` // the Got with which it began
+	Last  int64 `json:"last"`  // its Done
 }
 
 // Decision is what a person decided, in their own words.
@@ -354,19 +416,20 @@ type Event struct {
 	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
-	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
+	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along. Of a Halt: it is only about such a turn, without a message
 	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
-	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update: the questions that this does not close
+	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on, or if no agent got the message, of what goes on beside it
 	Under    []Ending `json:"under,omitempty"`   // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
 	Waits    int64    `json:"waits,omitempty"`   // of a message that From waits for a usage limit: the Seq of that wait
 	Again    int64    `json:"again,omitempty"`   // of a message that a person sent again: the Seq of the one that was not carried out
 	Via      string   `json:"via,omitempty"`     // of a message of a person: the coordinator from whose conversation they wrote it, which goes on leading; see Reply
+	Shows    bool     `json:"shows,omitempty"`   // of a Reply: the page that sent it shows the answer in that conversation too; it gives no right
 
 	Limited  *AtLimit   `json:"limited,omitempty"`
 	Landing  *Land      `json:"landing,omitempty"`
@@ -375,6 +438,18 @@ type Event struct {
 	Told     *ReplyMark `json:"told,omitempty"`
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
+	Quiet    *QuietTurn `json:"quiet,omitempty"`
+
+	// Fine is of a message by Workmate to a Coordinator: all that it tells went well, and nothing is
+	// left out of it. Only the server says so, when it writes the message; no page and no model gets it.
+	Fine bool `json:"fine,omitempty"`
+
+	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
+	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
+
+	// Past is of a Got and a Done that follow a Read or a TakeBack in the same write. A server from
+	// before those knows only so that the message was dealt with, and does not send it again.
+	Past bool `json:"past,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -402,6 +477,13 @@ func (ev Event) Reply() bool {
 func (ev Event) Unanswered() bool {
 	return !ev.OK && (ev.Nobody || ev.By == "cancelled" || ev.By == "the user")
 }
+
+// What an agent hears of a step that a rule refuses has one of these in it. The server knows such a step
+// by that, so that work with one in it is not taken for work in which all went well.
+const (
+	NotAllowed  = "not allowed in this folder"
+	NotReadable = "This is outside what this session may read"
+)
 
 // NobodyText is what an agent hears of a step that was left out because nobody
 // answered. It must never read as a word of the user.
@@ -485,6 +567,14 @@ type Session struct {
 	// Choices has the thread of each open Choice of a Coordinator, or an empty text for one
 	// that is about none. Never changed, only replaced.
 	Choices []string `json:"choices,omitempty"`
+
+	// Shown is the end of the last turn of a Coordinator that shows, if one after it is Quiet. If the
+	// answer to a reply came after that end, it is the place of the mark of that.
+	Shown int64 `json:"shown,omitempty"`
+
+	// Answered is the place of the last mark in a Coordinator that brought the user an answer to a reply,
+	// or an error. The server uses it for what is new; no page gets it.
+	Answered int64 `json:"-"`
 
 	// Until says of each open question that does not wait without end when it is
 	// refused, by its ID and in Unix milliseconds. The server makes it for a page.
@@ -632,7 +722,7 @@ var WorkSteps = []string{WorkBuilding, WorkReady, WorkReview, WorkFixing}
 // SupervisorAsk is what the agent of a supervisor asks of the server.
 type SupervisorAsk struct {
 	Session string `json:"session"` // that leads
-	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, or AskKey, HintKey or StopKey (with Text)
+	Do      string `json:"do"`      // look, archived (with Text: a part of the title), folders, read, start, manage (start a Lead), send, stop, archive, pr, merge (pr, for a Lead), tasks, step, back, state, decide, choice, nothing (with Why: this turn has nothing for the user), AskKey, HintKey or StopKey (with Text), or AskPrivate (with Text and Form) or StopPrivate
 	To      string `json:"to,omitempty"`
 	Folder  string `json:"folder,omitempty"`
 	Place   string `json:"place,omitempty"`
@@ -670,6 +760,8 @@ type SupervisorAsk struct {
 	Skip int    `json:"skip,omitempty"` // bytes of the step From that it has already
 
 	OK bool `json:"ok,omitempty"` // a person approved what SupervisorAnswer.Ask said
+
+	Form []laid.Question `json:"form,omitempty"` // for AskPrivate: the questions, with their choices
 }
 
 // SupervisorAnswer is the answer. With Ask nothing happened yet: a person has to approve.
@@ -970,7 +1062,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Rename, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, LookPrivate, DoPrivate, TakeBack, SendNow or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -991,7 +1083,7 @@ type Command struct {
 	Cut     *Cut     `json:"cut,omitempty"`
 	Far     *Far     `json:"far,omitempty"`
 	Role    string   `json:"role,omitempty"`  // of the session
-	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
+	Only    []string `json:"only,omitempty"`  // of a stop, a TakeBack or a SendNow: the messages that it is about, each as in a Got; of a stop, empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
 	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
@@ -1004,6 +1096,10 @@ type Command struct {
 	By     string    `json:"by,omitempty"` // of a UseAdmin: the device of the person
 
 	Key *KeyWord `json:"key,omitempty"` // of a ChangeKey
+
+	Rename *Renaming `json:"rename,omitempty"` // of a Rename, and of a Look about one
+
+	Order *PrivateOrder `json:"order,omitempty"` // of a DoPrivate
 }
 
 // Mark is the kind of Command that only shows that the line works. It goes over the line
@@ -1053,7 +1149,19 @@ type Offer struct {
 	ID      string `json:"id"`
 	Version string `json:"version,omitempty"` // its commit, if that is known
 	At      int64  `json:"at"`                // Unix milliseconds
+
+	// Only of a release, and only once its signature was right. An older app sends none of it.
+	Name   string   `json:"name,omitempty"`   // such as 2026.12.28
+	News   []string `json:"news,omitempty"`   // the first of what is new since the version that runs: text of others
+	More   int      `json:"more,omitempty"`   // how many lines there are besides those
+	Docker bool     `json:"docker,omitempty"` // the server in Docker on that computer is replaced too
 }
+
+// What an Offer says at most of what is new: the lines, and the letters of each.
+const (
+	OfferLines   = 3
+	OfferLetters = 160
+)
 
 // EndedText comes before the long work that was ended for an update, for the agent
 // that began it.
@@ -1150,6 +1258,7 @@ type Desktop struct {
 	State   string `json:"state"`          // one of the states below; empty means that it is over
 	By      string `json:"by,omitempty"`   // with DeskTaken: the session that has it
 	Asks    bool   `json:"asks,omitempty"` // with DeskPaused: it seems that nobody is there, so a person has to hear of it
+	Card    bool   `json:"card,omitempty"` // with DeskPaused: nobody clicked the card of DeskDive in time, so the step was not done
 	Wait    int64  `json:"wait,omitempty"` // number of this wait for a person, higher than of the one before; an older app gives none
 	Shot    int64  `json:"shot,omitempty"` // number of the last picture; the server gives it
 	Run     int64  `json:"run,omitempty"`  // number of this use, higher than of the one before; an older app gives none
@@ -1300,7 +1409,47 @@ type Looked struct {
 	About   *About  `json:"about,omitempty"`
 	GitHub  *GitHub `json:"github,omitempty"` // of Repos
 	Problem string  `json:"problem,omitempty"`
+
+	Rename json.RawMessage `json:"rename,omitempty"` // of a Look with AskRename: what the app shows in its own window
 }
+
+// Rename is the Command to give Folder another name, for a person on a linked phone. Its ID is that
+// of the Wish at the server. The app decides whether it can be.
+const Rename = "rename"
+
+// AskRename is the Text of a Look that asks what that would mean. An app that does not say Renames
+// knows neither.
+const AskRename = "rename"
+
+// Renaming is what a person asks then. There is only a name in it and never a path, so by its form
+// it cannot move anything.
+type Renaming struct {
+	Name string `json:"name,omitempty"`
+	Back string `json:"back,omitempty"` // instead of a name: the ID of the Move that is put back
+	Saw  string `json:"saw,omitempty"`  // of a press: the ID that the app gave the look that the person saw
+}
+
+// Wish is a Rename that a person asked on a phone, as the server keeps it.
+type Wish struct {
+	ID       string `json:"id"` // the page makes it, and the same one twice is one wish; the Move has it too
+	Computer string `json:"computer"`
+	Folder   string `json:"folder"`
+	Name     string `json:"name"`
+	Back     string `json:"back,omitempty"`
+	By       string `json:"by"` // the device
+	At       int64  `json:"at"`
+	Phase    string `json:"phase"`
+	Why      string `json:"why,omitempty"`  // of WishNot
+	More     bool   `json:"more,omitempty"` // of WishNot: more is lost than the person saw, so they have to look again
+}
+
+// How far a Wish is.
+const (
+	WishAsked = "asked" // the app did not begin. If that takes too long the server takes it back
+	WishHeld  = "held"  // the server holds the folder, and only the app knows how it ends
+	WishDone  = "done"
+	WishNot   = "not" // nothing changed
+)
 
 // Repos is the Command to tell which repositories the sign-in of a computer can reach,
 // for a new folder in Folder. With a Text it is about that one, as owner/name. The app
@@ -1547,14 +1696,15 @@ type Hello struct {
 	Addrs   []string `json:"addrs"` // addresses of this computer
 
 	Accounts []Account `json:"accounts"`
-	Rights   []Folder  `json:"rights"` // of the linked folders; nothing from an older app
-	Far      bool      `json:"far"`    // sessions elsewhere may ask things of this computer
-	Doing    []string  `json:"doing"`  // each Far that it is at work on
-	Cut      *int64    `json:"cut"`    // the last narrowing this computer knows of
-	Looks    bool      `json:"looks"`  // it knows Look and Make
-	Gets     bool      `json:"gets"`   // it knows Repos, Arrive and Arrivals
-	Files    bool      `json:"files"`  // it takes files with a message; an older app would drop them
-	VPN      bool      `json:"vpn"`    // sandboxes go through a VPN, except in folders where that is off
+	Rights   []Folder  `json:"rights"`            // of the linked folders; nothing from an older app
+	Far      bool      `json:"far"`               // sessions elsewhere may ask things of this computer
+	Doing    []string  `json:"doing"`             // each Far that it is at work on
+	Cut      *int64    `json:"cut"`               // the last narrowing this computer knows of
+	Looks    bool      `json:"looks"`             // it knows Look and Make
+	Gets     bool      `json:"gets"`              // it knows Repos, Arrive and Arrivals
+	Renames  bool      `json:"renames,omitempty"` // it knows Rename and AskRename
+	Files    bool      `json:"files"`             // it takes files with a message; an older app would drop them
+	VPN      bool      `json:"vpn"`               // sandboxes go through a VPN, except in folders where that is off
 	Memory   *Memory   `json:"memory,omitempty"`
 
 	Run    string `json:"run,omitempty"`    // this start of the app, and no other
@@ -1576,7 +1726,13 @@ type Hello struct {
 
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 
-	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read
+	Private bool `json:"private,omitempty"` // it knows LookPrivate, and a private thread can be on it
+
+	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read. It knows TakeBack and SendNow
+
+	Orders bool `json:"orders,omitempty"` // it knows DoPrivate, and its door of private threads is open for reading
+	Closed bool `json:"closed,omitempty"` // nothing lets an agent work directly on it now; not told as long as that door is shut
+	Takes  bool `json:"takes,omitempty"`  // with Orders: it knows PrivateTake
 }
 
 // Admin is how administrator rights stand on a computer with Windows.
@@ -1824,6 +1980,8 @@ const (
 	MoveHold  = "hold"   // nothing new begins there from now on, if nothing is in the way
 	MoveDone  = "done"   // the folder is at its new place, so all that the server has of it follows
 	MoveLetGo = "let go" // it stays where it is; without an ID this is about all that this computer holds
+	MoveBusy  = "busy"   // the app is still at work on a Wish that it did not ask a hold for yet
+	MoveLeft  = "left"   // a person leaves the new name as it is, so nobody offers the old one any more
 )
 
 // MoveAsk is about a folder of the computer that asks, which gets another name or place.
@@ -1845,6 +2003,15 @@ type MoveAsk struct {
 	Knows bool   `json:"knows,omitempty"`
 	Cut   int64  `json:"cut,omitempty"` // the last narrowing that the app knows
 	Was   string `json:"was,omitempty"` // the ID of the computer when it asked for the hold; it can have been removed and let in again
+
+	Wish bool        `json:"wish,omitempty"` // of a hold: it is for the Wish with this ID, so without that one nothing is held
+	Not  *NotRenamed `json:"not,omitempty"`  // of a let go: why. Without it an app that stopped halfway says so
+}
+
+// NotRenamed is why nothing changed, for a person who asked it on a phone.
+type NotRenamed struct {
+	Why  string `json:"why,omitempty"`
+	More bool   `json:"more,omitempty"` // see Wish
 }
 
 // Move is a folder that got another place, or is about to.
@@ -1860,6 +2027,7 @@ type Move struct {
 	Along    Along    `json:"along"`
 	Others   []HasToo `json:"others,omitempty"`
 	Back     string   `json:"back,omitempty"` // the earlier one that it puts back
+	Over     bool     `json:"over,omitempty"` // a person left the new name, so nothing offers the old one
 }
 
 // MostMoves is how many of those that happened a server keeps.
@@ -1917,6 +2085,8 @@ type Moving struct {
 	JoinedBy []HasToo `json:"joinedBy,omitempty"`
 
 	Stays []Stays `json:"stays,omitempty"` // of one that puts another one back. An older server does not say it
+
+	Before []HasToo `json:"before,omitempty"` // of that too: who had the old name when the folder lost it
 }
 
 // Stays is something that was under the present name of a folder before the folder got that name. It stays
@@ -1963,6 +2133,10 @@ type Account struct {
 	Runs     string  `json:"runs,omitempty"`    // of an own server that Workmate can start: how it is, such as RunsOn
 	Usual    string  `json:"-"`                 // the full name of the one in Models that works if nobody names one; empty is not known. Only the app needs it
 	Unseen   bool    `json:"unseen,omitempty"`  // the app just started, and did not look at it yet
+
+	// Here says of an own server that it is on the computer of this app itself. Without it nobody
+	// knows, also not from an older app.
+	Here bool `json:"here,omitempty"`
 
 	Private []Privately `json:"private,omitempty"` // the local models that may work privately; only the window of that computer changes it
 }
@@ -2022,9 +2196,10 @@ type Computer struct {
 	Accounts []Account `json:"accounts"`
 	Rights   []Folder  `json:"rights"`
 	Far      bool      `json:"far"`
-	Looks    bool      `json:"looks,omitempty"` // it can tell which folders are on its disk
-	Gets     bool      `json:"gets,omitempty"`  // it can begin a session in a repository from GitHub
-	VPN      bool      `json:"vpn,omitempty"`   // it has one for its sandboxes
+	Looks    bool      `json:"looks,omitempty"`   // it can tell which folders are on its disk
+	Gets     bool      `json:"gets,omitempty"`    // it can begin a session in a repository from GitHub
+	Renames  bool      `json:"renames,omitempty"` // a phone can ask it for another name of a folder
+	VPN      bool      `json:"vpn,omitempty"`     // it has one for its sandboxes
 	Memory   *Memory   `json:"memory,omitempty"`
 	Seat     Seat      `json:"seat"`            // for new sessions, where no folder has its own
 	Apart    *Apart    `json:"apart,omitempty"` // nothing while it is off, or from an app that does not know it
@@ -2051,7 +2226,8 @@ type State struct {
 	Starts    map[string]Start `json:"starts,omitempty"` // by the name of the folder
 	Notes     []Note           `json:"notes"`            // without their texts
 	Arrivals  []Arrival        `json:"arrivals,omitempty"`
-	Moves     []Move           `json:"moves,omitempty"` // of folders: the last ones, the oldest first, and those that are held
+	Moves     []Move           `json:"moves,omitempty"`  // of folders: the last ones, the oldest first, and those that are held
+	Wishes    []Wish           `json:"wishes,omitempty"` // for another name of a folder: those that go on, and the last ones that ended
 
 	Desktops map[string]Desktop `json:"desktops,omitempty"` // by session
 }
@@ -2093,6 +2269,241 @@ func OpenKeyChanges(t interface {
 
 // ChangeKey is the kind of Command with a word of a person about a key change: Key.
 const ChangeKey = "key change"
+
+// LookPrivate is the kind of Command after which an app asks which of its private threads are over,
+// with PrivateHere. It names none itself, and only an app with Hello.Private gets it.
+const LookPrivate = "look private"
+
+// ---- Starting a private thread ----
+
+// PrivateDoor is the door of private threads: for which work one can start. As long as a kind is not
+// in it, the server and the app refuse each start and each other request for that, and no agent gets or
+// hears of the tool. Who finishes a kind adds it here.
+const PrivateDoor = PrivateKeys
+
+const (
+	PrivateKeys    = 1 << iota // choosing while a key changes (task 14 of #343)
+	PrivateReading             // reading files, for a person or for a thread that asks (task 16)
+
+	PrivateAny = PrivateKeys | PrivateReading
+)
+
+var privatesInTest atomic.Bool
+
+// PrivatesOpen says whether one of these kinds can start.
+func PrivatesOpen(kinds int) bool { return PrivateDoor&kinds != 0 || privatesInTest.Load() }
+
+// OpenPrivates opens the door for one test. TestOnlyTestsOpenTheDoor looks that no program calls it.
+func OpenPrivates(t interface {
+	Helper()
+	Cleanup(func())
+}) {
+	t.Helper()
+	was := privatesInTest.Swap(true)
+	t.Cleanup(func() { privatesInTest.Store(was) })
+}
+
+// What a thread that leads can ask with a SupervisorAsk. An older server knows neither, and refuses.
+const (
+	AskPrivate  = "ask private"
+	StopPrivate = "stop private"
+)
+
+const (
+	MostPrivateTask  = 4000 // characters, of one that another thread asks for
+	MostPrivateFiles = 20   // for each time that a person says yes
+)
+
+// Whether something of a private thread can get out by an agent that works directly on the computer of
+// the thread, or on that of the server. What is not known counts as that it can.
+const (
+	WordPrivate  = "private"
+	WordShielded = "shielded"
+)
+
+// DoPrivate is the kind of Command with something that a person wants of a private thread: Order.
+// Only an app with Hello.Orders gets it.
+const DoPrivate = "do private"
+
+// PrivateOrder says what. The words for Do are below.
+type PrivateOrder struct {
+	Do      string          `json:"do"`
+	Thread  string          `json:"thread"`
+	Account string          `json:"account,omitempty"`
+	Model   string          `json:"model,omitempty"`
+	Talk    string          `json:"talk,omitempty"` // how its agent calls the conversation so far
+	File    *PrivateChosen  `json:"file,omitempty"` // for a start: what the person chose
+	Word    string          `json:"word,omitempty"` // for a start: Private or Shielded, as that person saw it
+	Text    string          `json:"text,omitempty"`
+	Form    []laid.Question `json:"form,omitempty"` // that it can answer
+	Last    int64           `json:"last,omitempty"` // to look: the number of the last step that the server has
+	Out     *PrivateOut     `json:"out,omitempty"`  // to take
+}
+
+// PrivateChosen is a file as it was when a person chose it in the window of its computer.
+type PrivateChosen struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	At   int64  `json:"at,string"` // when it was last written, in Unix nanoseconds: too large for a number of a page
+}
+
+const (
+	PrivateStart = "start"
+	PrivateSay   = "say"
+	PrivateStop  = "stop" // the answer that it works on
+	PrivateLook  = "look" // tell with a PrivateState how it is
+	PrivateTake  = "take" // a word of a person who takes something out: Out. Only an app with Hello.Takes gets it
+)
+
+// PrivateOut is one word of a person who takes a file or the commits of now out of a private thread. The
+// answer is a PrivateOutcome. First comes a check, and then the yes for just what that looked at.
+type PrivateOut struct {
+	ID     string `json:"id,omitempty"` // of this question; the server gives it
+	Do     string `json:"do"`
+	File   string `json:"file,omitempty"`   // the ID of one from the list
+	Look   string `json:"look,omitempty"`   // the ID of the check that the person saw
+	Folder string `json:"folder,omitempty"` // for commits: the project that gets the branch
+	Anyway bool   `json:"anyway,omitempty"` // also if something was found, or if nobody could look
+}
+
+const (
+	OutFiles   = "files"   // list them
+	OutFile    = "file"    // check one
+	OutCommits = "commits" // check those of now
+	OutTake    = "take"    // take out what was checked
+)
+
+// PrivateOutcome is what came of that. It never has a value in it that the check found, and also no name
+// that has one. The server passes it on to who asked and keeps nothing of it.
+type PrivateOutcome struct {
+	ID      string `json:"id,omitempty"`
+	Problem string `json:"problem,omitempty"` // for the person
+
+	Files []PrivateOutFile `json:"files,omitempty"` // the last written first
+	More  int              `json:"more,omitempty"`  // files or places that are left out here
+
+	Look    string        `json:"look,omitempty"`
+	Name    string        `json:"name,omitempty"`
+	Size    int64         `json:"size,omitempty"`
+	Commits int           `json:"commits,omitempty"`
+	Held    []PrivateHeld `json:"held,omitempty"`    // nothing if nothing was found
+	Folders []string      `json:"folders,omitempty"` // the projects that can get a branch
+
+	// All that the check saw, also what is left out of Held.
+	All   []sift.Found `json:"all,omitempty"`   // how many of each kind, without a line, the gravest first
+	Blind int          `json:"blind,omitempty"` // places in which it could not look
+	Apart int          `json:"apart,omitempty"` // other repositories that do not come along
+
+	Took   bool   `json:"took,omitempty"`
+	Branch string `json:"branch,omitempty"` // that has the commits now
+}
+
+// PrivateOutFile is a file in the sandbox of a private thread.
+type PrivateOutFile struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"` // nothing if the check holds that back
+	Size  int64  `json:"size"`
+	At    int64  `json:"at"`
+	Given bool   `json:"given,omitempty"` // a person gave it to the thread
+}
+
+// PrivateHeld is a place where the check found something, or where it could not look.
+type PrivateHeld struct {
+	In     string       `json:"in"`
+	Commit string       `json:"commit,omitempty"`
+	Name   string       `json:"name,omitempty"` // of the file, unless the check holds that back
+	Found  []sift.Found `json:"found,omitempty"`
+	Blind  bool         `json:"blind,omitempty"`
+	More   int          `json:"more,omitempty"` // lines with something that are left out here
+}
+
+const (
+	HeldName    = "name"
+	HeldFile    = "file"
+	HeldMessage = "message"
+	HeldPeople  = "people" // the author, the committer and what else is with a commit
+	HeldModule  = "module" // another repository that a commit points to
+)
+
+// PrivateState is how a thread is at the app.
+type PrivateState struct {
+	Thread string `json:"thread"`
+	Word   string `json:"word"`
+	Why    string `json:"why,omitempty"`  // only for a person
+	Last   int64  `json:"last,omitempty"` // that of the PrivateLook that it answers
+}
+
+const (
+	PrivateBegins = "begins" // the app wants to start it now, if it still may
+	PrivateBegan  = "began"
+	PrivateRests  = "rests" // it began, and does nothing now
+	PrivateFailed = "failed"
+	PrivateSilent = "silent" // the last message did not reach it
+	PrivateEnded  = "ended"  // it was open, and is over for good
+)
+
+// AnswerTool is the tool with which a private thread gives a PrivateAnswer.
+const AnswerTool = "give_answer"
+
+// PrivateAnswer is what a thread answers to the questions of the one that asked. Whoever reads the
+// PrivateAnswered is that thread, and nobody else.
+type PrivateAnswer struct {
+	Thread  string        `json:"thread"`
+	Answers []laid.Answer `json:"answers"`
+}
+
+type PrivateAnswered struct {
+	Text string `json:"text"`
+	OK   bool   `json:"ok"`
+}
+
+// What an app tells about a private thread goes by requests of its own. They say "thread", so that
+// one of these is never taken for a request about an ordinary session, or the other way around.
+
+// PrivateSteps are finished steps for the store of private threads.
+type PrivateSteps struct {
+	Thread string  `json:"thread"`
+	Steps  []Event `json:"steps"`
+}
+
+// PrivateOver asks to delete what the server has of a thread. The answer is a PrivateDone. With
+// Last the app has cleared up all of its own, and the server forgets the ID too.
+type PrivateOver struct {
+	Thread string `json:"thread"`
+	Last   bool   `json:"last,omitempty"`
+}
+
+// PrivateDone says whether all is gone. If not, the server goes on with it, and the app asks again.
+// Later is the answer about each thread that the server does not know, as long as there is one whose
+// key is away: if it is that one, and of this computer, the server deletes it once the key is there.
+type PrivateDone struct {
+	Done  bool `json:"done"`
+	Later bool `json:"later,omitempty"`
+}
+
+// PrivateHere names the threads that an app still has something of. The answer is a PrivateHere with
+// those that are over.
+type PrivateHere struct {
+	Threads []string `json:"threads"`
+}
+
+// PrivateUses asks whether an ordinary session uses the server of a model, or is about to: one on that
+// computer with one of these accounts, or one on another computer whose model can be there.
+type PrivateUses struct {
+	Accounts []string `json:"accounts"` // all of that computer that have this server
+}
+
+// PrivateUsed is the answer to that.
+type PrivateUsed struct {
+	Used bool `json:"used"`
+}
+
+// The step for which an update waits as long as a private thread is at work or is being cleared up.
+// It is the same for one and for more, and says nothing else.
+const (
+	PrivateStepID   = StepTidying + "-private"
+	PrivateStepText = "finish a private thread. The update waits until that rests, or a person stops it"
+)
 
 // What a thread can ask about a key change, as the Do of a SupervisorAsk. An older server
 // does not know them, and refuses.
@@ -2176,6 +2587,41 @@ type KeyChange struct {
 	End  laid.End `json:"end,omitempty"`
 	Says string   `json:"says,omitempty"` // End in words
 	Left bool     `json:"left,omitempty"` // something may still be at the service or in the vault
+
+	Help *KeyHelp `json:"help,omitempty"` // the local model that a person let choose the old key
+}
+
+// KeyHelp is a local model that chooses in a key change, in a private thread of its own. It only
+// does so if Workmate asks which key it is, and only until a person takes that over.
+type KeyHelp struct {
+	Account string `json:"account"`
+	Model   string `json:"model"`          // its full name, which a person switched on
+	On      string `json:"on,omitempty"`   // the other computer that it is on
+	Word    string `json:"word,omitempty"` // Private or Shielded, as the person saw it who let it choose
+
+	// In a KeyChange: how far it is, and if it stopped without a choice why. The model wrote none of that.
+	Is  string `json:"is,omitempty"`
+	Why string `json:"why,omitempty"`
+}
+
+const (
+	HelpWaits   = "waits"   // nobody has to choose yet
+	HelpChooses = "chooses" // the model looks at the keys now
+	HelpAsks    = "asks"    // the question that is open is one of the model. Workmate itself saw no such thing
+	HelpChose   = "chose"   // the old key is the one that it chose
+	HelpLeft    = "left"    // it does not choose any more, so a person does
+)
+
+// Works says whether its private thread can be there.
+func (h KeyHelp) Works() bool { return h.Is == HelpChooses || h.Is == HelpAsks }
+
+// PrivateKey asks the server for the private thread of a key change, which has to be one where that
+// model chooses now. The answer is a PrivateOver with its ID.
+type PrivateKey struct {
+	Change  string `json:"change"`
+	Account string `json:"account"`
+	Model   string `json:"model"`
+	Word    string `json:"word"`
 }
 
 // What can be under the Name of a key change.
@@ -2197,6 +2643,7 @@ const (
 	KeyStart  = "start"  // yes, with Card, Vault and Item; without an ID it is a new one
 	KeyRefuse = "refuse" // no
 	KeyPick   = "pick"   // Number is the key to replace
+	KeyMyself = "myself" // the model stops choosing, and a person does it
 	KeyAgain  = "again"  // try once more
 	KeyStop   = "stop"
 	KeyDrop   = "drop"   // throw away the only copy of the new key; Loses said what that does
@@ -2225,6 +2672,8 @@ type KeyWord struct {
 
 	Number string    `json:"number,omitempty"`
 	Yes    *talk.Key `json:"yes,omitempty"`
+
+	Help *KeyHelp `json:"help,omitempty"` // with a KeyStart: a local model chooses the old key, and not this person
 }
 
 // KeyState is all that a computer has of this.
@@ -2235,6 +2684,13 @@ type KeyState struct {
 	Problem  string       `json:"problem,omitempty"` // why the last start of a person, that no thread asked for, did not begin
 	Spoke    int64        `json:"spoke,omitempty"`   // when a person last said something in the window there, in Unix milliseconds, since the app started
 	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, or read what there is, and goes on trying
+
+	// Helpers are the local models that a person can let choose. Closed says that no agent may work
+	// directly on that computer. Word is what a private thread there would be by that: the server
+	// says it, because it also counts where that one is.
+	Helpers []KeyHelp `json:"helpers,omitempty"`
+	Closed  bool      `json:"closed,omitempty"`
+	Word    string    `json:"word,omitempty"`
 }
 
 type KeyVault struct {

@@ -30,7 +30,9 @@ type device struct {
 	Linked   []string  `json:"linked,omitzero"`   // its folders, also while it is off
 	Missing  []string  `json:"missing,omitempty"` // those that are not on its disk
 	Left     []string  `json:"left,omitempty"`    // those of deleted sessions that stay; see wire.Computer
+	Afar     []string  `json:"afar,omitzero"`     // its accounts whose model can be on another computer, also while it is off
 	Seat     wire.Seat `json:"seat,omitzero"`     // the account for new sessions on it
+	Joins    bool      `json:"joins,omitempty"`   // its app lets a message join a turn, as it last said, also while it is off
 	Seen     time.Time `json:"seen,omitzero"`     // when its connection ended; empty while it has one, or if that is not known
 	Waiting  bool      `json:"-"`
 }
@@ -175,6 +177,69 @@ func (d *devices) leftOver(id string, list []string) error {
 	return d.keep(id, func(x *device) *[]string { return &x.Left }, list)
 }
 
+// afar remembers the accounts whose model can be on another computer.
+func (d *devices) afar(id string, accounts []wire.Account) error {
+	if len(accounts) == 0 { // there is always one, so this says nothing
+		return nil
+	}
+	list := []string{}
+	for _, a := range accounts {
+		if a.Kind == wire.Own && !a.Here {
+			list = append(list, a.ID)
+		}
+	}
+	return d.keep(id, func(x *device) *[]string { return &x.Afar }, list)
+}
+
+// reaches says whether the model of an account can be on another computer than its own. Of a
+// computer that did not say it yet, that is so.
+func (d *devices) reaches(id, account string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	return x != nil && (x.Afar == nil || slices.Contains(x.Afar, account))
+}
+
+// joins remembers whether the app of a computer lets a message join a turn.
+func (d *devices) joins(id string, yes bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	if x.Joins == yes {
+		return nil
+	}
+	x.Joins = yes
+	return d.saveLocked()
+}
+
+// joining gives the computers of which that is so.
+func (d *devices) joining() map[string]bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]bool{}
+	for id, x := range d.all {
+		if x.Joins {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// any says whether something is linked at all.
+func (d *devices) any() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, x := range d.all {
+		if !x.Waiting {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *devices) keep(id string, at func(*device) *[]string, list []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -285,6 +350,14 @@ func (d *devices) person(id string) bool {
 	defer d.mu.Unlock()
 	x := d.all[id]
 	return x != nil && !x.Waiting && !x.Computer
+}
+
+// is reports whether a device is the linked computer that the network gives as this one.
+func (d *devices) is(id, peer string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	return x != nil && x.Computer && x.Peer == peer
 }
 
 // has reports whether a device is linked.

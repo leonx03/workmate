@@ -100,6 +100,31 @@ class Tab {
   kinds() { return this.p.evaluate(() => sounds.map(x => x[0])).then(all => all.map(x => KINDS[x] || x)) }
 }
 
+const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(need && {need})});
+// madeUp plays what can happen to a coordinator, in an order that hangs on the seed: turns that show or not,
+// answers to replies, choices, questions, and turns or reports that stand still. Each thing that is new for
+// the user has a name here, and sounds once: the first time that the row says that it needs somebody for it.
+// Who changes this plays many more, with SOUND_SEEDS as in 1000-1100.
+const [from, to] = (process.env.SOUND_SEEDS || '1-13').split('-').map(Number), orders = [...Array(to - from)].map((_, i) => from + i);
+function madeUp(seed) {
+  let x = seed * 2654435761 >>> 0; const dice = n => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x % n };
+  const want = [], rows = [], heard = new Set; let last = 10, news = 10, held = 0;
+  const say = (state, kind, seq, name) => { rows.push(boss(state, last, kind && {kind, seq, ...(kind === 'stuck' && {since: NOW})})); if (kind && !heard.has(name)) { heard.add(name); want.push(kind) } };
+  const rests = () => held ? say('idle', 'stuck', held, 'held ' + held) : say('idle', 'ready', news, 'news ' + news);
+  heard.add('news 10');
+  for (let n = 0; n < 9; n++) {
+    const does = dice(6);
+    if (does === 0) { news = ++last; if (dice(2)) held = last; else { last += 3; say('running') } if (held) rests() } // an answer to a reply: its report has no room, or goes on into a turn with nothing for the user
+    if (does === 1) { last += 2; say('running'); last += 1; say('running', 'ask', last, 'ask ' + last); last += 1; say('running') }
+    if (does === 2) { last += 2; say('running'); say('running', 'stuck', last, 'silent ' + last); last += 1; say('running') }
+    if (does === 3) { const left = ++last; last += 1; say('running'); if (dice(2)) say('running', 'stuck', last, 'silent ' + last); last += 2; news = left } // a choice, and the turn that left it goes on
+    if (does === 4) { last += 3; say('running'); last += 1; news = last; held = 0 }
+    if (does === 5) { last += 3; say('running'); last += 2; held = 0 } // nothing for the user
+    rests();
+  }
+  return [want, async t => { for (const row of rows) { await t.row(row); await t.later(11 * SECOND) } }, {sound: {...ON, ready: true}, sessions: [boss('idle', 10, {kind: 'ready', seq: 10})]}];
+}
+
 // Each case says what has to sound, in order, over all of its tabs.
 const cases = {
   // Silent.
@@ -128,6 +153,36 @@ const cases = {
     const quiet = {...session('a', 'running', 10, 'stuck')}; quiet.need.since = NOW - 10 * MINUTE;
     await t.row(quiet); await t.later(20 * SECOND); await t.row(quiet); await t.list(); await t.row(session('a', 'running', 10)); await t.later(20 * SECOND); await t.row(quiet);
   }],
+  // A coordinator that ends a turn with nothing for the user: it needs what it needed before, at the same step.
+  'a turn with nothing for the user': [['ready'], async t => {
+    const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(need && {need: {kind: 'ready', seq: need}})});
+    await t.row(boss('running', 9)); await t.row(boss('idle', 12, 12)); await t.later(20 * SECOND);
+    await t.row(boss('running', 15)); await t.row(boss('idle', 20, 12)); await t.later(20 * SECOND); await t.list(); await t.p.evaluate(() => gone()); await t.later(5 * SECOND); await t.back();
+    await t.row({...session('f', 'running', 5), role: 'coordinator'}); await t.row({...session('f', 'idle', 9), role: 'coordinator'}); // its other work is still out
+  }, {sound: {...ON, ready: true}}],
+  // Its answer ended while work was out, so that is ready only once that work ended, behind a turn that does not show.
+  'an answer from before a turn with nothing for the user': [['ready'], async t => {
+    const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(last > 12 && state === 'idle' && {shown: 12}), ...(need && {need: {kind: 'ready', seq: need}})});
+    await t.row(boss('running', 9)); await t.row(boss('idle', 12)); await t.later(20 * SECOND); if ((await t.kinds()).length) throw new Error('it sounds while work is out');
+    await t.row(boss('running', 15)); await t.row(boss('idle', 20, 12)); await t.later(20 * SECOND); await t.row(boss('running', 23)); await t.row(boss('idle', 28, 12)); await t.later(20 * SECOND); await t.list();
+  }, {sound: {...ON, ready: true}}],
+  'the same, and that turn gave no sign of life for a while': [['stuck', 'ready'], async t => {
+    const boss = (state, last, need) => ({...session('e', state, last), role: 'coordinator', ...(last > 12 && state === 'idle' && {shown: 12}), ...(need && {need})}), ready = {kind: 'ready', seq: 12};
+    await t.row(boss('running', 9)); await t.row(boss('idle', 12)); await t.row(boss('running', 15, {kind: 'stuck', seq: 15, since: NOW - 10 * MINUTE})); await t.later(20 * SECOND);
+    await t.row(boss('running', 18)); await t.row(boss('idle', 20, ready)); await t.later(20 * SECOND); await t.list(); await t.row(boss('running', 23)); await t.row(boss('idle', 28, ready)); await t.later(20 * SECOND);
+  }, {sound: {...ON, ready: true}}],
+  // A choice that a coordinator left, or an answer to a reply, counts from the step where it came. A need of another kind after it takes nothing away.
+  'a choice from just before a turn with no sign of life': [['stuck', 'ready'], async t => {
+    await t.row(boss('running', 9)); await t.row(boss('running', 13, {kind: 'stuck', seq: 13, since: NOW - 10 * MINUTE})); await t.later(20 * SECOND); await t.row(boss('running', 15)); await t.row(boss('idle', 16, {kind: 'ready', seq: 12})); await t.later(20 * SECOND); await t.list();
+  }, {sound: {...ON, ready: true}}],
+  'an answer to a reply, and no room for its report': [['stuck', 'ready'], async t => {
+    await t.row(boss('idle', 11)); await t.row({...boss('idle', 12), need: {kind: 'stuck', seq: 12}}); await t.later(20 * SECOND); await t.row(boss('running', 15)); await t.row({...boss('idle', 20, {kind: 'ready', seq: 12}), shown: 12}); await t.later(20 * SECOND); await t.list();
+  }, {sound: {...ON, ready: true}}],
+  'a report without room, right after one that is ready': [['ready', 'stuck'], async t => { await t.row(boss('running', 9)); await t.row(boss('idle', 12, {kind: 'ready', seq: 12})); await t.later(20 * SECOND); await t.row(boss('idle', 12, {kind: 'stuck', seq: 12})); await t.later(20 * SECOND); await t.row(boss('idle', 12, {kind: 'ready', seq: 12})); await t.later(20 * SECOND) }, {sound: {...ON, ready: true}}],
+  // The answer itself comes at a step in between: the turn on it sounds if it shows, and else the answer does. Never both.
+  'an answer to a reply, and a turn that shows': [['ready'], async t => { await t.row(boss('idle', 10, {kind: 'ready', seq: 10})); await t.row(boss('idle', 14, {kind: 'ready', seq: 10})); await t.row(boss('running', 16)); await t.row(boss('idle', 20, {kind: 'ready', seq: 20})); await t.later(20 * SECOND); await t.list() }, {sound: {...ON, ready: true}, sessions: [boss('idle', 10, {kind: 'ready', seq: 10})]}],
+  'an answer to a reply, and a turn with nothing for the user': [['ready'], async t => { await t.row(boss('idle', 14, {kind: 'ready', seq: 10})); await t.row(boss('running', 16)); await t.row({...boss('idle', 20, {kind: 'ready', seq: 14}), shown: 14}); await t.later(20 * SECOND); await t.row(boss('running', 23)); await t.row({...boss('idle', 28, {kind: 'ready', seq: 14}), shown: 14}); await t.later(20 * SECOND); await t.list() }, {sound: {...ON, ready: true}, sessions: [boss('idle', 10, {kind: 'ready', seq: 10})]}],
+  ...Object.fromEntries(orders.map(seed => ['made-up order ' + seed, madeUp(seed)])),
   'the setting off': [[], t => t.row(session('a', 'asking', 11, 'ask'), session('b', 'failed', 11, 'stuck')), {sound: {...ON, on: false}}],
   'never chosen': [[], t => t.row(session('a', 'asking', 11, 'ask')), {sound: null}],
   'the open session with somebody at it': [['ask'], async t => {

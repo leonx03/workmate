@@ -246,7 +246,7 @@ func (l *lined) press(do string) {
 func (l *lined) uses(in map[string]any) chan agent.Reply {
 	out := make(chan agent.Reply, 1)
 	b, _ := json.Marshal(in)
-	go func() { out <- l.app.call(l.id, deskTool.Name, b) }()
+	go func() { out <- l.app.call(l.id, "", deskTool.Name, b) }()
 	return out
 }
 
@@ -447,6 +447,7 @@ func TestAPressInASilentLine(t *testing.T) {
 		l.press(wire.DeskStop)
 		soon(t, "it is alone", func() bool { return l.app.alone(task) })
 		out := l.key(1)
+		soon(t, "the step waits for the line", task.held.Load) // else the Stop can end the task before it
 		again()
 		if r := l.hears(out); r.OK || !strings.Contains(r.Text, stoppedBy) {
 			t.Errorf("%+v", r)

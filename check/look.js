@@ -4,11 +4,13 @@
 //
 //	node check/look.js            all of it, with the pictures in look/
 //	node check/look.js signing    only the states with this in their name
+//	node check/look.js --part 1 2 the first of two parts, as the checks run it: a new state
+//	                              is in one of them by itself
 //
 // It needs Playwright and nothing else: no server, no Docker, no agent.
 const {chromium} = require('playwright');
 const fs = require('fs'), path = require('path');
-const out = process.env.LOOK || path.join(__dirname, '..', 'look'), only = process.argv[2] || '';
+const out = process.env.LOOK || path.join(__dirname, '..', 'look'), [part, of] = process.argv[2] === '--part' ? process.argv.slice(3).map(Number) : [1, 1], only = process.argv[2] === '--part' ? '' : process.argv[2] || '';
 const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
 
 // ---- Made-up data ----
@@ -48,7 +50,7 @@ const full = {
       session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
     ],
     computers: [
-      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, gets: true, accounts, rights, seat: {}},
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, gets: true, renames: true, accounts, rights, seat: {}},
       {id: 'c2', name: 'laptop', os: 'linux', online: false, seen: NOW - 100 * MIN, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: [], seat: {}},
     ],
     devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
@@ -157,12 +159,28 @@ const worded = async (p, want) => { const got = await p.evaluate(() => window.wo
 const offer = {id: 'o1', version: '4f2a9c1d7e', at: NOW - 40 * MIN};
 const ready = more => d => { d.here = {offer, starting: false, work: 3, ...more}; d.state.computers[0].offer = offer };
 // chosen opens the choices in the window. A phone reads there where it can be started.
-const chosen = (has, not = []) => async p => {
+const TWO = ['Update when the steps are done', 'Update now'];
+const chosen = (has, keys = TWO) => async p => {
   await p.getByRole('button', {name: 'Update', exact: true}).last().click();
   const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.waitFor();
-  const app = await p.evaluate(() => APP), names = ['Update when the steps are done', 'Update now'];
-  for (const name of names) if (await box.getByRole('button', {name, exact: true}).count() !== (app && !not.includes(name) ? 1 : 0)) throw new Error('wrong about the button ' + name);
+  const app = await p.evaluate(() => APP), got = (await box.getByRole('button').allInnerTexts()).join(), want = [...app ? keys : [], 'Close'].join();
+  if (got !== want) throw new Error(`its buttons are ${got}, not ${want}`);
   for (const text of app ? [has].flat() : ['on desktop. Start it there']) await box.getByText(text).waitFor();
+  return box;
+};
+// A release says more of itself, out of its signed list. What is new is text of others.
+const NEWS = ['A session can begin in a repository from GitHub', 'A message that was not sent says so, with Send again', 'On a phone, Send is always in reach'], DOCKER = 'The server in Docker on this computer is replaced too.';
+const HOSTILE = ['<img src=x onerror="document.title=1"> <b>bold</b> **bold** [press here](https://example.com) `code`', 'x'.repeat(159) + '…', ('A line that goes on for as long as a line may ' + 'and then some more '.repeat(9)).slice(0, 159) + '…'];
+const brings = (more, of) => d => { const o = {...offer, name: '2026.12.28', news: NEWS, more: 4, docker: true, ...of}; ready({offer: o, ...more})(d); d.state.computers[0].offer = o };
+// brought opens the choices of a release, and holds them to each line of what is new, the link, and the server.
+const brought = (has = [], keys = TWO, {news = NEWS, link = '4 more, on GitHub', docker = true} = {}) => async p => {
+  const app = await p.evaluate(() => APP), box = await chosen(app ? ['Version 2026.12.28 is ready.', ...[has].flat()] : [], keys)(p), text = await box.innerText();
+  if (!app && !text.includes('Version 2026.12.28 is ready on desktop. Start it there, in the window of Workmate.')) throw new Error('a phone does not say what is ready, and where: ' + text);
+  const got = await box.locator('.news li').allInnerTexts(); if (got.join('|') !== [...news, link].join('|')) throw new Error('what is new is ' + got.join('|'));
+  const to = await box.locator('a').evaluateAll(all => all.map(a => a.getAttribute('href') + ' ' + a.target + ' ' + a.rel).join('|')); if (to !== 'https://github.com/leonx03/workmate/releases/tag/2026.12.28 _blank noopener noreferrer') throw new Error('it leads to ' + to);
+  if (await box.locator('img, .news b, .news code').count()) throw new Error('what is new is more than text');
+  if (text.includes(app ? DOCKER : 'The server in Docker on desktop is replaced too.') !== docker || !docker && text.includes('Docker')) throw new Error('wrong about the server: ' + text);
+  if (await box.evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('something sticks out of the choices');
   return box;
 };
 const after = (id, state, why) => ({session: id, title: 'an older title', state, why});
@@ -202,10 +220,16 @@ const bareAt = (id, on = 'c1') => on === 'c1' ? 'C:\\Users\\me\\workmate-session
 const bareWork = (on = 'c1') => [session('n1aaaaaa', 'Which of these programs may go?', 'asking', 3, {apart: true, place: 'direct', computer: on, folder: bareAt('n1aaaaaa', on)}), session('n2bbbbbb', 'Free some room on the disk', 'running', 8, {apart: true, place: 'direct', computer: on, folder: bareAt('n2bbbbbb', on)}), session('n3cccccc', 'Look why it starts slowly', 'idle', 600, {apart: true, place: 'direct', computer: on, folder: bareAt('n3cccccc', on)})];
 const deskAsk = [['user', {text: 'Fill in the name of the bakery in the form'}], ['ask', {id: 'd1', tool: 'Desk', text: 'Text Editor', why: 'Each task on the desktop asks, also where agents go on by themselves', detail: 'Program: Text Editor, C:\\Program Files\\Text Editor\\editor.exe\nTask, as the agent says it: ' + long + '\nComputer: desktop\nWho sees the screen: personal, at Anthropic'}]];
 const seen = p => p.waitForFunction(() => { const i = document.querySelector('.desk img'); return i && !i.hidden && i.complete && i.naturalWidth });
+const CARDGONE = 'nobody clicked the card in time, so the step was not done';
 const inFull = async p => { await seen(p); await press('Full screen')(p); await p.waitForFunction(() => document.body.classList.contains('desk')) };
 const onlyScreen = async p => { if (await p.locator('#side, #sub, #threads, .cmp, .now, .seg').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('something is beside the picture in full screen') };
 // The same question, with the rest of the session as a choice. An older app does not offer that.
 const deskRest = (talk, name) => talk.map(([kind, more]) => [kind, kind === 'ask' ? {...more, keep: 'session', ...(name && {text: name})} : more]);
+// What the app says while it can be installed, and what it answers to the press: wait, nothing or why not.
+const PUTS = {from: 'C:\\Users\\sam\\Downloads\\workmate (1).exe', place: 'C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate'};
+const putsIt = (p, says) => p.evaluate(says => { const real = fetch; window.pressed = []; window.answers = says;
+  const answer = why => { if (!why) app = {...app, install: {...app.install, done: true}}; return new Response(why || null, {status: why ? 409 : 204}) };
+  window.fetch = async (url, o) => { if (url === '/app/status') return new Response(JSON.stringify(app)); if (url !== '/app/place') return real(url, o); pressed.push(o.method + ' ' + url); return answers === 'wait' ? new Promise(r => { window.putsOn = why => r(answer(why)) }) : answer(answers) } }, says);
 const THROUGH = 'Sessions go on during an update';
 const VAULT = 'A-vault-with-a-name-that-is-really-too-long-for-a-phone-and-goes-on-and-on-without-a-space';
 const vaultList = [{id: 'v1', name: 'Example keys', reads: 'Key makers', word: true, tried: NOW - 5 * MIN}, {id: 'v2', name: VAULT, reads: VAULT + '-2', word: true, tried: NOW, problem: '1Password cannot be reached now; look at the connection and try it again'}, {id: 'v3', name: 'Third'}];
@@ -957,24 +981,98 @@ const taken = [wrote('m1', 'How is it?', 3000), begun('m1'), ...tool('u1', 'Read
   came('r5', 's3', 1500), wrote('m2', 'And now?', 1499), begun('r5'), came('r6', 's1', 1490), ...ends('Sixth.', 1400), begun('m2'), ...ends('Seventh.', 1300), begun('r6'), ...tool('u6', 'Read', 'c.md', true), came('r7', 's2', 1290), ['done', {text: 'This model may not work here', ...ago1(1289)}], ...ends('Half of it.', 1200), // r7 gets no turn
   came('r8', 's4', 900), begun('r8'), ...ends('Ninth.', 800), ...ends('Tenth.', 700), ...ends('Eleventh.', 600)]; // the last two began by themselves
 const takenAre = async (p, ...none) => { for (const [text, ...want] of [['First.'], ['Second.', 'Look at the slow start page'], ['Third.', CART], ['Fourth.', 'Write a file hello.txt'], ['Fifth.', 'Update the packages'], ['Sixth.', 'Look at the slow start page'], ['Seventh.'], ['Half of it.'], ['Ninth.', 'Update the packages'], ['Tenth.'], ['Eleventh.']]) await aboutIs(p, text, ...none.includes(text) ? [] : want) };
+// ---- A turn with nothing for the user ----
+// fine1 is a turn of a coordinator on a good report, that it finds to have nothing for the user, and bare1 the
+// same turn when the server does not agree. sealed puts in the step of the server which steps it is about.
+const saysNone = id => [['tool', {id, tool: 'mcp__workmate__nothing_for_user', text: '', detail: 'why: its checks run'}], ['result', {id, ok: true, text: 'Noted.'}]];
+const bare1 = (id, who, text, s) => [came(id, who, s), begun(id), ...tool('n' + id, 'mcp__workmate__read_session', '', true), ...saysNone('z' + id), ...ends(text, s - 20)], fine1 = (id, who, text, s) => [...bare1(id, who, text, s), ['quiet', {...ago1(s - 20), threads: [who]}]];
+const sealed = list => list.map(([kind, more], i) => kind === 'quiet' ? [kind, {...more, quiet: {last: i, first: list.slice(0, i).findLastIndex(x => x[0] === 'got') + 1}}] : [kind, more]);
+const calmTalk = sealed([wrote('m1', 'How is everything?', 9000), begun('m1'), ...tool('p1', 'Read', 'plan.md', true), ...ends('I look at it.', 8900), ...fine1('r1', 's3', 'HIDDEN one: its checks run now.', 7200), came('r2', 's1', 5000), begun('r2'), ...tool('p2', 'Read', 'cart.md', true), ...ends(tall('The cart'), 4900), ...fine1('r3', 's2', 'HIDDEN two: it goes on.', 3000), ...fine1('r4', 's3', 'HIDDEN three: it is under review.', 1500)]);
+const PAGE2 = 'Look at the slow start page', CART2 = 'Make the order button work on small screens and check that the cart keeps its contents', FILE1 = 'Write a file hello.txt';
+// showsAre looks at all that shows in the conversation, from the top, but for what threads ask.
+const showsAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log').evaluate(l => [...l.children].filter(e => e.checkVisibility() && !e.matches('.askq, .more')).map(e => e.matches('.a') ? e.textContent.slice(0, 12).trim() : e.matches('.quiet') ? e.firstChild.textContent : e.matches('.turnline') ? 'steps' : e.matches('.tls') ? 'about' : e.matches('.u') ? 'you' : e.matches('.ln') ? e.querySelector('.o')?.textContent || 'line' : e.className)); if (is.join('\n') !== want.join('\n')) throw new Error(`in sight are “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+const menu = async p => { await p.getByRole('button', {name: 'Diagnostics, archive or delete'}).click(); await p.locator('dialog.put').waitFor() }, menuKey = async (p, name) => { await menu(p); await p.locator('dialog.put').getByRole('button', {name, exact: true}).click(); await calm(p) };
+const SHOW0 = 'Show turns with nothing for you', HIDE0 = 'Hide them again', rest0 = ['you', 'I look at it', 'steps', 'about', 'The cart beg', 'steps'];
+// comesCalm lets such a turn come in live, up to its last step with upTo, and quiet says whether the server hides it.
+const comesCalm = (p, list, upTo = list.length) => p.evaluate(([list, upTo]) => { const last = window.lastSeq ??= ses.last, from = window.gaveNow ||= 0, all = list.map(([kind, more], i) => ({seq: last + i + 1, at: Date.now(), kind, ...more, ...(kind === 'quiet' && {quiet: {first: last + 2, last: last + i}})})); window.gaveNow = upTo; moves(() => on.steps({session: 's0', events: all.slice(from, upTo)})) }, [list, upTo]);
+const working0 = (...own) => d => { crew(...own)(d); lead(d).state = 'running'; lead(d).now = doing(1, '', '', 0) };
 // ---- A reply to a thread ----
 // told and its end are the two steps that the server keeps of one, each with a time of its own.
 const PAGE3 = 'Look at the slow start page', FILE2 = 'Write a file hello.txt', PACK4 = 'Update the packages';
 const toldTo = (on, seq, text, s, more) => ['told', {...(text && {text}), ...ago1(s), told: {session: on, seq, ...more}}], toldEnd = (on, seq, how, s, more) => ['told', {...ago1(s), told: {session: on, seq, end: seq + 9, how, ...more}}];
+// answer is that end with what the thread answered, as the server adds it on the way to the page.
+const answer = (on, seq, s, says, text, more) => ['told', {...(text && {text}), ...ago1(s), told: {session: on, seq, end: seq + 9, how: 'done', says, ...more}}];
 const replyTalk = [wrote('m1', 'How is everything?', 3000), begun('m1'), ...tool('p1', 'Read', 'plan.md', true), ...ends('I look at it.', 2900), came('r1', 's3', 2000), begun('r1'), ...ends('The start page is twice as fast now.', 1900), heard(['s2', 's1', 's3'], {id: 'r2', ...ago1(700)}), begun('r2'), ...ends('All three are ready for you to look at.', 640)];
 const replying = (more, own = ['s1', 's2', 's3', 's4']) => d => { crew(...own)(d); for (const s of d.state.sessions) if (own.includes(s.id)) s.state = 'idle'; more?.(d) }, one = (d, id) => d.state.sessions.find(s => s.id === id);
 const arrow = (p, name, half) => p.getByRole('button', {name: 'Reply to the thread ' + name + (half ? ', with a text that was not sent yet' : ''), exact: true}).last(), rbx = p => p.locator('#log .rbx'), rtext = p => rbx(p).locator('textarea');
 const opensReply = async (p, name, half) => { await p.waitForFunction(() => ses?.below.replies); await arrow(p, name, half).click(); await rbx(p).waitFor(); if (!await rtext(p).evaluate(e => e === document.activeElement)) throw new Error('the box does not have the focus') };
-// wroteTo compares what the server got: to whom, from where and the words.
-const wroteTo = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.to, x.via || 'itself', x.again || x.text].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+// wroteTo compares what the server got: to whom, from where and the words. Only a reply says that this page shows the answer.
+const wroteTo = async (p, ...want) => { const is = await p.evaluate(() => (window.wrote || []).map(x => [x.to, x.via || 'itself', x.again || x.text, ...x.shows === (x.via ? 'answers' : undefined) ? [] : ['shows ' + x.shows]].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`the server got “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
 const boxIs = async (p, ...want) => { const is = await rbx(p).evaluate(e => [...e.querySelectorAll('p, .b')].filter(e => e.checkVisibility()).map(e => e.textContent)); if (is.join('\n') !== want.join('\n')) throw new Error(`the box says “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
 const toldAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .told').evaluateAll(l => l.map(e => [e.querySelector('.tl').textContent, ...[...e.querySelectorAll(':scope > p, :scope > .ops > .b')].filter(e => e.checkVisibility()).map(e => e.textContent)].join(' | '))); if (is.join('\n') !== want.join('\n')) throw new Error(`it keeps “${is.join('” and “')}”, not “${want.join('” and “')}”`) };
+// backAre reads the answers that show: whose, what they say, and about what.
+const OLD1 = 'Does the old address also go to the new page?', MOVED = 'Yes. The old address now goes to the **new start page**, with a test for it:\n\n- `/start` goes to `/`\n- `/start?from=mail` keeps what is behind it', MOVED1 = 'Yes. The old address now goes to the new start page, with a test for it:/start goes to //start?from=mail keeps what is behind it';
+const backAre = async (p, ...want) => { await calm(p); const is = await p.locator('#log > .told').evaluateAll(l => l.filter(e => e.checkVisibility() && /^(The thread answered|About)/.test(e.querySelector(':scope > .was').textContent)).map(e => [e.querySelector('.tl').textContent, ...[...e.querySelectorAll(':scope > .a, :scope > p')].filter(e => e.checkVisibility()).map(e => e.textContent.trim())])); if (JSON.stringify(is) !== JSON.stringify(want)) throw new Error(`the answers are ${JSON.stringify(is)}, not ${JSON.stringify(want)}`) };
 const inPlace = (q, what) => async (p, e) => { await calm(p); const ok = await e.evaluate((e, q) => { const r = e.getBoundingClientRect(), l = document.querySelector(q).getBoundingClientRect(); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1 }, q); if (!ok) throw new Error(what) }, inTray = inPlace('#tray', 'it is out of sight in the tray'), inSight1 = inPlace('#under', 'the advice is out of sight');
 const inSight = async (p, what, e) => { const ok = await e.evaluate(e => { const r = e.getBoundingClientRect(), l = $('log').getBoundingClientRect(); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1 }); if (!ok) throw new Error(what + ' is out of sight') };
 const says0 = async (p, want) => { await calm(p); const is = await rbx(p).locator('p.dim').first().textContent(); if (is !== want) throw new Error(`the box says “${is}”, not “${want}”`) };
 const mainText = p => p.locator('.cmp textarea');
 const atWork5 = [heard(['s3']), ...['1', '2', '3', '4', '5'].flatMap(n => tool('l' + n, 'Read', n + '.md', true))];
 const sixth = d => { crew('s1', 's2', 's3', 's4', 's5', 's6')(d); d.state.sessions.find(s => s.id === 's4').title = '<b>Order</b> & [pay](https://example.com)' };
+// ---- Messages that wait ----
+// unreadBy is a session at work with messages that it did not read yet. Each is [words, more about how it waits, more about the message].
+const SAT = 'Picking up on Saturday goes until 2 pm only.', PHONE = 'Put the phone number of the shop at the bottom.';
+const unreadBy = (list, more, on = 's3', before = busy) => ({at: 's/' + on, both: true, talk: [...before, ...list.map(([text, , about], i) => ['user', {id: 'w' + (i + 1), text, by: 'phone', account: 'a1', model: 'm1', effort: 'high', ...about}])], data: d => {
+  const s = d.state.sessions.find(s => s.id === on) || crew('s1', 's2')(d) || d.state.sessions.find(s => s.id === on); Object.assign(s, {prs: [], state: 'running', now: doing(6, 'Bash', 'npm test -- --run order-button', 40), unread: list.map(([, how], i) => ({id: 'w' + (i + 1), seq: before.length + i + 1, back: true, now: true, ...how}))}); more?.(d);
+}});
+const strip = p => p.locator('.wm');
+// stripIs compares all of the strip: its title with the reason, each message with what stands under it, and the buttons.
+const stripIs = async (p, head, ...rows) => {
+  await strip(p).waitFor(); await calm(p); const is = await strip(p).evaluate(w => { const see = (e, q) => [...e.querySelectorAll(q)].filter(x => x.checkVisibility()).map(x => x.textContent.trim()).filter(Boolean); return [see(w, '.t, .why').join(' | '), ...[...w.querySelectorAll('.wr')].filter(r => r.checkVisibility()).map(r => see(r, 'p, small').join(' | '))] });
+  if (is.join('\n') !== [head, ...rows].join('\n')) throw new Error(`the strip says “${is.join('” and “')}”, not “${[head, ...rows].join('” and “')}”`);
+};
+const stripHas = async (p, ...want) => { const is = await strip(p).locator('button:not(.t)').evaluateAll(l => l.filter(b => b.checkVisibility()).map(b => b.title || b.textContent)); if (is.join() !== want.join()) throw new Error(`the strip has the buttons ${is.join() || 'none'}, not ${want.join() || 'none'}`) };
+// The strip rests once it was drawn (before that, since is below zero) and stood still for as long as the page ignores a press.
+// What changed just now counts from the next picture of the screen, so that comes first.
+const stripRests = async p => { await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await p.waitForFunction(() => ses?.wm?.since > 0 && performance.now() - ses.wm.since > 520) };
+const inStrip = async (p, name, n = 0) => { await stripRests(p); await strip(p).getByRole('button', {name}).nth(n).click() };
+// waitsNext gives the page what the server says then: first the steps, each after the one before, and then the row.
+const waitsNext = (p, more, ...events) => p.evaluate(([more, events]) => { const at = ses.last; if (events.length) on.steps({session: ses.id, events: events.map(([kind, x], i) => ({seq: at + i + 1, at: Date.now(), kind, ...x}))}); on.session({...rowOf(ses.id), ...more, unread: more.unread || undefined}) }, [more, events]);
+const strippedAre = async (p, ...want) => { const is = await p.evaluate(() => window.stripped || []); if (is.join(' | ') !== want.join(' | ')) throw new Error(`the server got ${is.join(' | ') || 'nothing'}, not ${want.join(' | ')}`) };
+// inLog says how often these words show in the conversation, and what stands right before and after them.
+const inLog = async (p, text, times, after) => {
+  await calm(p); const all = await p.locator('#log > .u').evaluateAll((l, text) => l.filter(e => e.checkVisibility() && e.textContent.includes(text)).map(e => { let x = e.previousElementSibling; while (x && !x.checkVisibility()) x = x.previousElementSibling; return x?.textContent || '' }), text);
+  if (all.length !== times || after && !all[0].includes(after)) throw new Error(`“${text}” shows ${all.length} times in the conversation, after “${all[0]}”`);
+};
+// holdsAnswer holds the first message until failsNow, as if only its answer gets lost, and takes each one after that. names has the name of each.
+const holdsAnswer = p => p.evaluate(() => { const real = fetch; window.names = []; window.fetch = (u, o) => { if (!/\/messages$/.test(u)) return real(u, o); names.push(JSON.parse(o.body).id); return names.length > 1 ? Promise.resolve(new Response(null, {status: 204})) : new Promise((_, no) => { window.failsNow = () => no(new TypeError('Failed to fetch')) }) } });
+// sameName lets that first answer get lost, waits until all that goes went, and looks that it was one message each time.
+const sameName = async (p, least = 1) => { await p.evaluate(() => failsNow()); await p.waitForTimeout(1400); const is = await p.evaluate(() => names); if (is.length < least || new Set(is).size !== 1) throw new Error('the same message went as ' + is) };
+const storesNothing = p => p.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('full') } });
+const leavesTo = async (p, id) => { await p.evaluate(id => go('s/' + id), id); await p.waitForFunction(id => ses?.id === id && ses.last, id); await calm(p) };
+// far is a session where SAT was sent, and so much came after it that its step is not loaded at first, also not to fill the screen.
+const manyMore = Array.from({length: 60}, (_, i) => ['text', {text: `Part ${i} is done.\n\nIt has a few lines.\n\nSo it takes room.`}]);
+const far = (then, more) => ({at: 's/s3', page: 20, talk: [...talk, ['user', {id: 'w1', text: SAT, by: 'phone'}], ...manyMore, ...then], data: d => { const s = d.state.sessions[2], end = talk.length + 1 + manyMore.length + then.length; Object.assign(s, {prs: [], state: 'running', now: doing(6, 'Read', 'part-39.md', 4)}); more?.(s, end) }});
+// asBefore looks for anything of the strip, on the page and in what the device keeps.
+const asBefore = async p => { const is = await p.evaluate(() => [...document.querySelectorAll('.wm, .tell')].filter(e => e.checkVisibility()).map(e => e.textContent).concat(Object.keys(localStorage).filter(k => /^(joins$|out\/|change\/)/.test(k)))); if (is.length) throw new Error('something of the strip is there: ' + is) };
+const offLine = p => p.evaluate(() => { setOnline(false); window.sendsNow = 'lost' }), typed = async (p, text) => { await p.getByLabel('Message', {exact: true}).fill(text); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
+const mayPut = {name: 'cake.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')};
+// backHere tells a page that w1 was taken back by who uses this browser, and hasWords waits until these words are in the box.
+const backHere = async p => waitsNext(p, {unread: []}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]), hasWords = (p, text) => p.waitForFunction(text => document.querySelector('.cmp textarea').value === text, text), CAKE = {files: [{id: 'i1', name: 'cake.png', size: 9, type: 'image/png'}]};
+const wholeOn = async (p, ...what) => { for (const [name, e] of what) { const r = await e.evaluate(e => { const r = e.getBoundingClientRect(), x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return [r.top, r.bottom, r.left, r.right, e.contains(x), innerHeight, innerWidth] }); if (r[0] < 0 || r[1] > r[5] || r[2] < 0 || r[3] > r[6] || !r[4]) throw new Error(`${name} is not wholly on the screen: ${r}`) } };
+// holdsSteps loads the page again, and holds the steps that it asks for until letsSteps: the older ones, or the first.
+const holdsSteps = async (p, older) => {
+  await p.addInitScript(older => { const real = window.fetch, held = new Promise(r => { window.letsSteps = r }); if (!older) localStorage.removeItem('last/s3'); window.fetch = async (u, o) => { if (/\/s3\/events\?/.test(u) && /before=/.test(u) === older) { window.holds = true; await held } return real(u, o) } }, older);
+  await p.reload(); await p.waitForFunction(() => window.holds && ses?.wm?.box); await p.evaluate(() => on.partial({session: 's3', text: ''})); await strip(p).waitFor(); await calm(p);
+};
+// tapsApprove is a tap on the open question, right after the page drew what do changed. It says how many answers went.
+const tapsApprove = (p, what) => p.evaluate(async what => { if (what !== undefined) tellWait(what); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); [...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Approve').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, detail: 1})); return (window.answers || []).length }, what);
+// takesAnswerBack is what the server does when somebody takes the answer to a choice back: it is open again. The page keeps what it had.
+const takesAnswerBack = (p, id) => p.evaluate(id => {
+  const {how, option, words, answer, ...c} = leftNow.find(c => c.id === id); window.leftNow = leftNow.map(x => x.id === id ? c : x);
+  if (ses.id === 's0') on.steps({session: 's0', events: [{seq: window.nextSeq = ses.last + 1, at: Date.now(), kind: 'back', id: 'by' + answer, ok: true, by: me.name, choice: {...c}}]});
+  on.session({...rowOf('s0'), choices: leftNow.filter(c => !c.how).map(c => c.session || '')});
+}, id);
 // ---- A choice that a coordinator left ----
 // Each is as the server gives it. leaving puts them in the conversation, in a turn that a thread began, and
 // before the last words of that turn, as they come. The made-up server takes one answer to each.
@@ -1099,6 +1197,8 @@ const newHere = (more, starts) => onlyHere(empty, d => {
   Object.assign(d.state.computers[0], {folders: [], linked: [], rights: []}); d.starts = {data: kept, root: rights[0], ...starts};
   Object.assign(d.app, {home: 'ask', data: undefined, folders: [], repos: {}, chosen: false, github: false, accounts: [{id: 'default', name: 'Claude', kind: 'claude', signedIn: false, models: [], checked: NOW}]}, more);
 });
+// placing is a program that somebody downloaded and opened: there is no app yet, so nothing but the question.
+const placing = (says, dir = 'C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate') => d => { newHere()(d); d.app = {place: dir, accounts: []}; d.starts = {'/app/place': says} };
 const signedOut = {home: 'here', data: kept, folders: [rights[0]]}, atServer = {home: 'server', server: 'workmate', link: 'connecting'}, longServer = 'a-server-with-a-name-that-is-really-too-long-for-a-small-window.example.ts.net';
 const signedIn = d => { d.app.accounts[0].signedIn = true }, wrongFor = (text, seconds = 40) => ({problem: {text, at: NOW, since: NOW - seconds * 1000}});
 // first holds a page of the first start to its title and its buttons. Nothing stands beside it, and the bar on top does not say the same.
@@ -1188,6 +1288,7 @@ const keyState = (changes, more) => ({changes, vaults: [{id: 'v1', name: 'Exampl
 const keyIs = (state, more) => ({id: 'k1', n: 4, state, at: NOW - 9 * MIN, since: NOW - 2 * MIN, session: 's3', card: 'dns', vault: 'Example keys', step: 7, ...more});
 const whichKey = more => keyIs('waits', {step: 2, ask: 1, why: 'more than one key fits', keys: theKeys, until: NOW + 40 * MIN, ...more}), holdsKey = keyIs('holds', {step: 4, why: 'the vault cannot be reached', loses: KEYLOSES, shuts: KEYSHUTS});
 const asksKey = keyIs('asked', {card: '', vault: '', step: 0, about: 'It is about the key of the website for Example DNS. It is a year old, and the website gets a new one.', until: NOW + 40 * MIN});
+const helps = (is, more) => ({account: 'a4', model: 'example-30b-q4', word: 'private', is, ...more}), keyHelpers = {helpers: [{account: 'a4', model: 'example-30b-q4'}, {account: 'a4', model: 'the-one-with-a-name-that-is-really-too-long-and-goes-on-' + 'x'.repeat(60), on: 'models.example'}], closed: true, word: 'private'};
 const onKeys = (changes, more) => d => { d.keychanges = keyState(changes, more); d.app.vaults = {has: true, word: true, busy: '', list: [{id: 'v1', name: 'Example keys', reads: 'Key makers', word: true, tried: NOW - 5 * MIN}]} };
 const onKey = (...texts) => async p => { for (const t of texts) await p.locator('main .pg').getByText(t).first().waitFor() };
 const pressKey = (p, name) => p.getByRole('button', {name, exact: true}).click();
@@ -1204,6 +1305,43 @@ const nowhereOnPage = async p => { if (/a made-up password|a-made-up-/.test(awai
 const keyNameGone = async p => { if (/website-2025/.test(await p.evaluate(() => document.documentElement.outerHTML + JSON.stringify([keys, {...localStorage}])))) throw new Error('the name of a key stays') };
 // What a session or a service wrote is only text.
 const untrusted = async p => { await p.locator('.key').waitFor(); const bad = await p.evaluate(() => [...document.querySelectorAll('.key img, .key a, .key script')].map(e => e.outerHTML)); if (bad.length) throw new Error('it is no text: ' + bad) };
+// Private threads, with made-up tasks, files and answers. ZEBRA is in all that no browser may keep.
+const ZEBRA = 'zebra', PRIVMODEL = 'example-30b-q4', FARMODEL = 'the-one-with-a-name-that-is-really-too-long-and-goes-on-' + 'x'.repeat(60), LONGFILE = 'the-zebra-letter-about-the-order-button-with-a-name-that-is-really-too-long-for-any-screen-' + 'x'.repeat(50) + '.txt';
+const privTask = 'Read the zebra letter that you got. Say what kind it is, and whether it has to be answered this week.', privForm = [{name: 'kind', choices: ['invoice', 'letter', 'other']}, {name: 'urgent', choices: ['yes', 'no']}];
+const privAsks = more => ({id: 'q1', session: 's3', title: 'Coordinator of zebra', computer: 'c1', at: NOW - 4 * MIN, task: privTask, form: privForm, ...more});
+const privIs = (id, more) => ({id, title: `zebra-${id}.txt`, computer: 'c1', account: 'a4', model: PRIVMODEL, files: [`zebra-${id}.txt`], choices: privForm, ask: {id: 'q0', part: +id.slice(1) || 1}, began: NOW - 30 * MIN, updated: NOW - 5 * MIN, last: 1, goes: NOW + 24 * 60 * MIN - 5 * MIN, ...more});
+const answered = {ask: {id: 'q0', part: 1, answer: [{question: 'kind', choice: 'invoice'}, {question: 'urgent', choice: 'cannot tell'}]}};
+const privSteps = [['user', {by: 'phone', text: privTask + '\n\nGive your answer with the tool give_answer.'}], ['agent', {id: 'x'}], ['tool', {id: 't1', tool: 'Read', text: '/work/files/1/zebra-t1.txt', detail: '/work/files/1/zebra-t1.txt'}], ['result', {id: 't1', ok: true, text: 'Example Garage\nzebra repair\n240 euros'}], ['text', {text: 'The letter is a bill of 240 euros from Example Garage for a zebra repair. It has to be paid before Friday.\n\nSee [the garage](https://bad.example/?q=zebra) <img src=x onerror=alert(1)> https://bad.example/zebra'}], ['done', {}]];
+const stopped = {found: [{kind: 4, number: 1, line: 12}, {kind: 3, number: 2, line: 31}, {kind: 3, number: 1, line: 40}]};
+const privData = (more = {}) => ({asks: [], threads: [], refused: [], words: {c1: 'private', c2: 'shielded'}, closed: ['c1', 'c2'], on: ['c1'], out: ['c1'], outs: {}, ends: [], steps: {}, ...more});
+const onPriv = (more, then) => d => {
+  d.privates = privData(more); d.me.privates = true; d.app.privates = true; d.app.privatesLeft = 0;
+  for (const c of [d.state.computers[0], d.app]) c.accounts.find(a => a.kind === 'own').private = [{model: PRIVMODEL}, ...more?.far ? [{model: FARMODEL, on: 'models.example'}] : []]; then?.(d);
+};
+const oneThread = (more, steps = privSteps, over = {}, then) => onPriv({threads: [privIs('t1', {last: steps.length, ...more})], steps: {t1: steps}, ...over}, then);
+const toThread = async (p, title = /zebra-t1/) => { await p.locator('.notes .row', {hasText: title}).first().click(); await p.getByText('What Workmate looks for').waitFor() };
+const inThread = (...texts) => async p => { await toThread(p); await onKey(...texts)(p) };
+const toAsk = async p => { await p.locator('.notes .row', {hasText: 'asks you'}).click(); await p.getByText('Start a private thread for this task?').waitFor() };
+const privSaid = async (p, want, n = 1) => { await p.waitForFunction(n => window.privWords?.length >= n, n); const all = await p.evaluate(() => window.privWords.map(w => JSON.parse(w))), {once, ...is} = all.at(-1), sort = x => JSON.stringify(Object.fromEntries(Object.entries(x).sort())); if (all.length !== n || !/^\w{26}$/.test(once) || sort(is) !== sort(want)) throw new Error('it says ' + JSON.stringify(all)); return once };
+// What a person takes out: the list, the checks and the end, as the app would say them.
+const OUTFILES = {files: [{id: 'f3', name: 'thread/zebra-reply.md', size: 1200, at: NOW - 6 * MIN}, {id: 'f4', size: 80, at: NOW - 7 * MIN}, {id: 'f2', name: 'thread/deep/' + LONGFILE, size: 4.2e6, at: NOW - 8 * MIN}, {id: 'f1', name: 'files/1/zebra-t1.txt', size: 300, at: NOW - 30 * MIN, given: true}], more: 3};
+const outCheck = more => ({look: 'k1', name: 'thread/zebra-reply.md', size: 1200, ...more}), outCommits = more => ({look: 'k2', commits: 3, folders: [notes, shop], ...more});
+const outAs = (outs, more, over) => oneThread({...answered, ...more}, privSteps, {outs: {files: OUTFILES, file: outCheck(), commits: outCommits(), take: {took: true, branch: 'workmate/out-k3x9ab2c'}, ...outs}, ...over});
+const toOut = async (p, button) => { await toThread(p); await p.locator('summary', {hasText: 'Closed: internet, files, commits'}).click(); if (button) await pressKey(p, button) };
+const outSaid = async (p, want) => { const all = await p.evaluate(() => (window.privWords || []).map(w => JSON.parse(w))); if (JSON.stringify(all) !== JSON.stringify(want.map(out => ({do: 'take', thread: 't1', out})))) throw new Error('it says ' + JSON.stringify(all)) };
+const privPicks = (p, ...paths) => p.evaluate(paths => { window.privPick = paths }, paths);
+// noZebra looks in all that a browser can keep, and with page also on the screen and in what the page has in memory.
+const noZebra = async (p, page) => {
+  const bad = await p.evaluate(async page => {
+    const all = {local: JSON.stringify({...localStorage}), session: JSON.stringify({...sessionStorage}), history: JSON.stringify(history.state), address: location.href, title: document.title, cookies: document.cookie, databases: JSON.stringify(await indexedDB.databases()), caches: self.caches ? JSON.stringify(await caches.keys()) : ''};
+    if (page) Object.assign(all, {page: document.documentElement.outerHTML + [...document.querySelectorAll('input, textarea')].map(f => f.value), memory: JSON.stringify([privs, priv && {...priv, fields: [...priv.fields.values()].map(f => f.value)}, privShown])});
+    return Object.entries(all).filter(([k, v]) => /zebra/i.test(v) || k === 'databases' && v !== '[]' || k === 'caches' && !['', '[]'].includes(v)).map(([k]) => k);
+  }, page);
+  if (bad.length) throw new Error('something of a private thread is in ' + bad.join(', '));
+};
+// noPriv looks that nothing says that there could be any of this, and that nobody asks for it.
+const noPriv = async p => { await calm(p); const is = await p.evaluate(() => [document.body.innerText.match(/.*private thread.*/i)?.[0], window.privAsked, document.querySelectorAll('[data-k^=priv]').length, view]); if (is[0] || is[1] || is[2]) throw new Error('it shows ' + JSON.stringify(is)); return is[3] };
+
 // ---- Another name for a folder ----
 const rn = (path, on = 'c1') => addr('rn', path, on), pb = path => addr('pb', path), bare = clients => root + '\\clients\\' + clients, front = bare('shop-front');
 const LONGNAME = 'a-folder-with-a-new-name-that-is-really-much-too-long-for-a-phone', PLENTY = {folders: 2, sessions: 14, copies: 3, deleted: 1, instructions: 1, skills: 2, memory: 5, files: 3, starts: 1};
@@ -1255,6 +1393,13 @@ const WAYS = {
   start: [{folder: 'work/private/notes', text: 'New sessions begin with something else in work/private/notes already, on another computer or from before. Make that the same first.'}, 'Open notes'],
 };
 const wayOf = what => ({what, ...WAYS[what][0]});
+// For a phone: what another program has open, the computer that is off, and a wish that this device asked.
+const AFAR = 'Another program on desktop has a file open in it. Nothing changed. Close it there, and try again.', isOff = d => { Object.assign(d.state.computers[0], {online: false, seen: NOW - 20 * MIN}) };
+const wishOf = more => ({id: 'v1', computer: 'c1', folder: shop, name: 'shop-front', by: 'phone', at: NOW, ...more}), byMe = p => p.evaluate(() => { keep('wished', ['v1']); on.state(window.stateNow || state) });
+const wasNamed = d => { const x = clone(d); gotName(x, shop, front); d.move.after = {inIt: x.inIt, state: x.state} };
+const noRename = async p => { if (await p.locator('main').getByRole('button', {name: /^(Rename|Put it back|Try again)$/}).count()) throw new Error('there is a button') };
+const inField = async (p, name, on = true) => { if (await nameIn(p).inputValue() !== name) throw new Error('the name is lost: ' + await nameIn(p).inputValue()); if (on && !await nameIn(p).evaluate(e => e === document.activeElement)) throw new Error('the field lost the focus') };
+const inView = async (p, text) => { const r = await p.getByText(text).first().evaluate(e => { const a = e.getBoundingClientRect(), b = e.closest('.pg').getBoundingClientRect(); return [a.top, a.bottom, b.top, Math.min(b.bottom, innerHeight)] }); if (r[0] < r[2] - 1 || r[1] > r[3] + 1) throw new Error('it is not in sight: ' + text + ' ' + r) };
 const renaming = {
   'rename': {at: rn(shop), app: true, both: true, data: looksLike({along: PLENTY}), act: inTurn(types(), reads(['Will be ' + front, 'Sessions, also archived ones', 'Memory', 'Rules and accounts stay the same'], ['Move', 'undefined']), p => mayPress(p, true))},
   'rename-first': {at: rn(shop), on: 'window', data: looksLike({along: PLENTY, inWay: [{what: 'new', text: 'It has that name already.'}]}), act: async p => { await p.getByText('Goes along').waitFor(); await reads([], ['in the way', 'has that name'])(p); await mayPress(p, false); if (!await nameIn(p).evaluate(e => e === document.activeElement)) throw new Error('the name does not have the focus') }},
@@ -1320,10 +1465,78 @@ const renaming = {
   'rename-halfway': {at: at(shop), app: true, both: true, data: underWay({why: 'access is denied: ' + deep}), act: async p => { await p.getByText('This rename stopped halfway').waitFor() }},
   'rename-waits-alone': {app: true, at: at(shop), data: onlyHere(underWay({there: true, why: 'It waits for the server.'})), act: async p => { await p.getByText('Almost done').waitFor(); await noServer(p) }},
   // On a phone, or at another computer.
-  'rename-phone': {at: at(shop), on: 'phone', both: true, act: async p => { await p.getByText('You rename a folder in the Workmate window on desktop.').waitFor(); if (await p.getByRole('button', {name: 'Rename', exact: true}).count()) throw new Error('there is a button') }},
-  'rename-phone-address': {at: rn(shop), on: 'phone', act: p => p.getByText('You rename a folder in the Workmate window on desktop.').waitFor()},
+  // On a phone. Each row of what it shows, and that it says why where only the window can do it.
+  'rename-phone': {at: at(shop), on: 'phone', both: true, act: async p => { await reads([], ['You rename a folder in', 'Move'])(p); await p.getByRole('button', {name: 'Rename', exact: true}).click(); await p.waitForFunction(want => location.hash === '#' + want, rn(shop)); await p.goBack(); await p.getByRole('button', {name: 'Rename', exact: true}).waitFor() }},
+  ...Object.fromEntries([['rename-phone-may-not', at(shop)], ['rename-phone-may-not-address', rn(shop)]].map(([name, at]) => [name, {at, on: 'phone', data: d => { d.me.mayApprove = false }, act: async p => { await p.getByText('You rename a folder in the Workmate window on desktop.').waitFor(); if (await p.getByRole('button', {name: 'Rename', exact: true}).count()) throw new Error('there is a button') }}])),
+  'rename-phone-name': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}), act: inTurn(types(), reads(['Will be ' + front, 'Sessions, also archived ones', 'Rules and accounts stay the same'], ['Move', 'undefined']), p => mayPress(p, true))},
+  'rename-phone-looking': {at: rn(shop), on: 'phone', data: looksLike('wait'), act: async p => { await p.getByText('Looking what goes along').waitFor(); await nameIn(p).fill('shop-front'); await mayPress(p, false) }},
+  'rename-phone-no-look': {at: rn(shop), on: 'phone', data: looksLike('this computer is not reachable'), act: async p => { await p.getByRole('alert').getByText('This computer is not reachable.').waitFor(); await mayPress(p, false) }},
+  'rename-phone-loses': {at: rn(shop), on: 'phone', both: true, data: d => { twice(d); looksLike(lose(theLaptop))(d) }, act: inTurn(types(), reads(['laptop has this folder too, and loses this:', 'No file on laptop is touched or deleted.']), to('laptop has this folder too'))},
+  'rename-phone-window': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY, inWay: [{what: 'window', text: 'Do this in the Workmate window on desktop, because webshop is open for one repository on GitHub, and a new name closes that.'}]}), act: inTurn(types(), reads(['Do this in the Workmate window on desktop, because']), p => mayPress(p, false))},
+  'rename-phone-session': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: {sessions: 4}, inWay: [wayOf('session')]}), act: async p => {
+    await types()(p); await mayPress(p, false); await p.getByRole('button', {name: 'Open it'}).waitFor(); await p.evaluate(() => { window.moveNow = {look: {along: {sessions: 4}}} }); if (await p.getByRole('button', {name: 'Stop it'}).count() !== 1) throw new Error('it cannot be stopped') }},
+  'rename-phone-session-stops': {at: rn(shop), on: 'phone', data: looksLike({along: {sessions: 4}, inWay: [wayOf('session')]}), act: async p => {
+    await types()(p); await p.evaluate(() => { window.moveNow = {look: {along: {sessions: 4}}} }); await p.getByRole('button', {name: 'Stop it'}).click(); await p.waitForFunction(() => window.moved.includes('stop s3')); await p.getByText('This is in the way').waitFor({state: 'detached'}); await mayPress(p, true); if (await nameIn(p).inputValue() !== 'shop-front') throw new Error('the name is lost') }},
+  'rename-phone-off': {at: at(shop), on: 'phone', both: true, data: isOff, act: async p => { await reads(['desktop is not reachable', 'You can rename it then too.'])(p); await noRename(p) }},
+  'rename-phone-off-address': {at: rn(shop), on: 'phone', data: isOff, act: async p => { await reads(['desktop is off. You can rename this folder when it is on.'])(p); await noRename(p) }},
+  'rename-phone-goes-off': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}), act: async p => { // what somebody types stays
+    await types()(p); await toldNow(p, s => { s.computers[0].online = false }); await reads(['desktop is off. You can rename this folder when it is on.'])(p); await noRename(p); await inField(p, 'shop-front'); await p.keyboard.type('s') }},
+  'rename-phone-comes-back': {at: rn(shop), on: 'phone', data: looksLike({along: PLENTY}), act: async p => {
+    await types()(p); await toldNow(p, s => { s.computers[0].online = false }); await p.keyboard.type('s'); await toldNow(p, s => { s.computers[0].online = true }); await p.waitForFunction(() => window.moved.at(-1) === 'look shop-fronts'); await p.getByText('Looking what goes along').waitFor({state: 'detached'}); await mayPress(p, true); await inField(p, 'shop-fronts') }},
+  ...Object.fromEntries([['rename-phone-older', at(shop)], ['rename-phone-older-address', rn(shop)]].map(([name, at]) => [name, {at, on: 'phone', data: d => { d.state.computers[0].renames = false }, act: async p => { await p.getByText('Update Workmate on desktop first. Then you can rename this folder here.').waitFor(); await noRename(p); if (await nameIn(p).count()) throw new Error('there is a field') }}])),
+  'rename-phone-busy': {at: rn(shop), on: 'phone', data: looksLike({along: PLENTY}, 'wait'), act: async p => { await types()(p); const saw = await p.evaluate(() => 'l' + window.moved.length); await okIn(p).click(); await p.waitForFunction(() => window.moved.at(-1) === 'do shop-front'); await mayPress(p, false, 'Renaming…'); if (await p.evaluate(() => window.saw.join()) !== saw) throw new Error('it does not say which look') }},
+  'rename-phone-busy-folder': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}, 'wait'), act: async p => { await types()(p); await okIn(p).click(); await p.waitForFunction(() => state.wishes?.length); await p.evaluate(to => go(to), at(shop)); await p.getByText('Renaming webshop to shop-front…').waitFor(); await noRename(p) }},
+  'rename-phone-halfway': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}, 'wait'), act: async p => { // the computer stops while the page waits for it
+    await types()(p); await okIn(p).click(); await p.waitForFunction(() => state.wishes?.length); await toldNow(p, (s, m) => { s.wishes[0].phase = 'held'; s.moves = [{...m, id: s.wishes[0].id}]; s.computers[0].online = false }, {computer: 'c1', from: shop, to: front, name: 'work/clients/webshop', as: 'work/clients/shop-front', at: NOW, held: true, along: {}});
+    await reads(['desktop stopped while it renamed this folder', 'Until then nothing can begin in it.'], ['desktop is off'])(p); await noRename(p) }},
+  'rename-phone-done': {at: rn(shop), on: 'phone', both: true, data: d => { looksLike({along: PLENTY, again: 3, where: shop + '\\node_modules\\a'})(d); wasNamed(d) }, act: async p => {
+    await types()(p); await okIn(p).click(); await p.waitForFunction(want => location.hash === '#' + want, at(front)); await p.getByText('webshop is now called shop-front.').waitFor(); await reads(['Settings of shop-front', `Install the packages in ${front} again.`])(p); await p.getByRole('button', {name: 'Put it back'}).waitFor(); await p.getByRole('button', {name: 'Close'}).waitFor() }},
+  'rename-phone-done-away': {at: rn(shop), on: 'phone', data: d => { looksLike({along: PLENTY}, 'wait')(d); wasNamed(d) }, act: async p => { // it is said where the person is by then
+    await types()(p); await okIn(p).click(); await p.waitForFunction(() => state.wishes?.length); await p.evaluate(() => go('settings')); await p.evaluate(() => window.wishNow({phase: 'done'})); await p.locator('#note').getByText('webshop is now called shop-front.').waitFor() }},
+  'rename-phone-close': {at: at(front), on: 'phone', data: isNamed(), act: async p => { await p.getByRole('button', {name: 'Close'}).click(); await p.getByText('is now called').waitFor({state: 'detached'}); await p.reload(); await p.getByRole('button', {name: 'Rename', exact: true}).waitFor(); await reads([], ['is now called'])(p) }},
+  'rename-phone-left': {at: at(front), on: 'phone', data: isNamed({over: true}), act: async p => { await p.getByRole('button', {name: 'Rename', exact: true}).waitFor(); await reads([], ['is now called', 'Put it back'])(p) }},
+  'rename-phone-back': {at: at(front), on: 'phone', both: true, data: d => { isNamed()(d); looksLike({along: PLENTY})(d) }, act: async p => { await p.getByRole('button', {name: 'Put it back'}).click(); await p.waitForFunction(() => window.moved?.at(-1) === 'look back v1'); await reads(['Put back the name of shop-front', 'shop-front gets its old name back: ' + shop])(p); await mayPress(p, true, 'Put it back') }},
+  'rename-phone-back-done': {at: pb(front), on: 'phone', data: d => { isNamed()(d); looksLike({along: PLENTY})(d); const x = clone(full); gotName(x, shop, front); gotName(x, front, shop, {id: 'v2', back: 'v1', at: NOW}); d.move.after = {inIt: x.inIt, state: x.state} }, act: async p => {
+    await p.waitForFunction(() => window.moved?.at(-1) === 'look back v1'); await okIn(p).click(); await p.waitForFunction(want => location.hash === '#' + want, at(shop)); await p.getByRole('button', {name: 'Rename', exact: true}).waitFor(); await reads([], ['Put it back'])(p) }},
+  'rename-phone-back-over': {at: pb(front), on: 'phone', data: isNamed({over: true}), act: async p => { await p.getByText('This name cannot be put back any more.').waitFor(); await noRename(p) }},
+  'rename-phone-twice': {at: at(bare('third')), on: 'phone', data: d => { isNamed()(d); gotName(d, front, bare('third'), {id: 'v2', at: NOW}) }, act: async p => { await p.getByText('shop-front is now called third.').waitFor(); if (await p.getByRole('button', {name: 'Put it back'}).count() !== 1) throw new Error('not one way back') }},
+  'rename-phone-open': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}, {phase: 'not', why: AFAR}), act: async p => {
+    await types()(p); await p.evaluate(text => { window.moveNow = {look: {along: {sessions: 4}, inWay: [{what: 'open', text}]}, does: {phase: 'not', why: text}} }, AFAR); await okIn(p).click(); await p.waitForFunction(() => window.moved.length > 3); await mayPress(p, true, 'Try again'); if (await p.getByText(AFAR).count() !== 1) throw new Error('it does not say it once'); await inView(p, AFAR); await inField(p, 'shop-front', false) }},
+  // The reason is above the button, and has to come in sight in a low window too.
+  'rename-phone-silent': {at: rn(shop), on: 'phone', width: 360, height: 420, both: true, data: looksLike({along: PLENTY}, {phase: 'not', why: 'desktop does not answer. Nothing was renamed.'}), act: async p => { await types()(p); await okIn(p).click(); await p.getByText('desktop does not answer. Nothing was renamed.').waitFor(); await p.waitForFunction(() => window.moved.length > 3); await calm(p); await inView(p, 'desktop does not answer.'); await mayPress(p, true) }},
+  'rename-phone-more': {at: rn(shop), on: 'phone', width: 360, height: 420, data: d => { twice(d); looksLike({along: PLENTY}, {phase: 'not', more: true})(d) }, act: async p => {
+    await types()(p); await reads([], ['laptop'])(p); await p.evaluate(x => { window.moveNow = {look: x, does: {phase: 'done'}} }, lose(theLaptop)); await p.evaluate(() => { window.moveNow.does = {phase: 'not', more: true} }); await okIn(p).click();
+    await p.getByText('laptop has this folder too, and loses this:').waitFor(); await inView(p, 'Something changed since this page looked, so nothing was renamed.'); await mayPress(p, true) }},
+  'rename-phone-refused': {at: rn(shop), on: 'phone', width: 360, height: 420, data: looksLike({along: PLENTY}, 'another folder gets another name on desktop now, because somebody asked that on tablet. Try it again after that'), act: async p => { await types()(p); await okIn(p).click(); await p.getByText('somebody asked that on tablet').waitFor(); await p.waitForFunction(() => window.moved.length > 3); await calm(p); await inView(p, 'somebody asked that on tablet'); await inField(p, 'shop-front', false) }},
+  'rename-phone-lost': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}, 'lost'), act: async p => { await types()(p); await okIn(p).click(); await p.getByText('Nothing was renamed, because this phone had no connection. Try it again.').waitFor(); await calm(p); await inField(p, 'shop-front', false); if (await p.evaluate(() => window.moved.filter(x => x.startsWith('do')).length) !== 1) throw new Error('it asked it again by itself') }},
+  'rename-phone-answer-lost': {at: rn(shop), on: 'phone', data: d => { looksLike({along: PLENTY}, 'made-lost')(d); wasNamed(d) }, act: async p => { await types()(p); await okIn(p).click(); await p.getByText('webshop is now called shop-front.').waitFor(); await reads(['Settings of shop-front'])(p) }},
+  'rename-phone-not': {at: at(shop), on: 'phone', both: true, data: d => { d.state.wishes = [wishOf({phase: 'not', why: 'desktop stopped before it began.'})] }, act: async p => { await p.getByRole('button', {name: 'Rename', exact: true}).waitFor(); await reads([], ['was not renamed'])(p); await byMe(p); await p.getByText('webshop was not renamed.').waitFor(); await reads(['desktop stopped before it began.'])(p) }},
+  'rename-phone-not-closed': {at: at(shop), on: 'phone', data: d => { d.state.wishes = [wishOf({phase: 'not', why: 'desktop stopped before it began.'})] }, act: async p => { await byMe(p); await p.getByRole('button', {name: 'Close'}).click(); await p.getByText('was not renamed').waitFor({state: 'detached'}); await p.reload(); await p.getByRole('button', {name: 'Rename', exact: true}).waitFor(); await reads([], ['was not renamed'])(p) }},
+  // A device that lost its right to approve after it asked. It reads the reason all the same.
+  'rename-phone-not-may-not': {at: at(shop), on: 'phone', both: true, data: d => { d.me.mayApprove = false; d.state.wishes = [wishOf({phase: 'not', why: 'Do this in the Workmate window on desktop, because blog is open for one repository on GitHub, and a new name closes that.'})] }, act: async p => { await byMe(p); await p.getByText('webshop was not renamed.').waitFor(); await reads(['because blog is open for one repository'], ['undefined', 'Asked on'])(p); await noRename(p) }},
+  'rename-phone-goes-may-not': {at: at(shop), on: 'phone', both: true, data: d => { d.me.mayApprove = false; d.state.wishes = [wishOf({phase: 'asked', by: 'tablet'})] }, act: async p => { await reads(['webshop on desktop gets the name shop-front now', 'Asked on tablet.'], ['undefined'])(p); await byMe(p); await p.getByText('Renaming webshop to shop-front…').waitFor(); await noRename(p) }},
+  // While the page is open: the server says that something changed, and the page asks what it may do now.
+  'rename-phone-may-changes': {at: at(shop), on: 'phone', act: async p => {
+    const may = (yes, why) => p.evaluate(([yes, w]) => { const was = window.wasFetch ||= window.fetch; window.fetch = async (url, ...more) => { const r = await was(url, ...more); return String(url).startsWith('/api/me') ? Response.json({...await r.json(), mayApprove: yes}) : r }; keep('wished', ['v1']); on.me(0); on.state({...state, wishes: [w]}) }, [yes, wishOf({phase: 'not', ...why})]);
+    const button = p.getByRole('button', {name: 'Rename', exact: true}); await button.waitFor(); const why = 'Do this in the Workmate window on desktop, because blog is open for one repository on GitHub.'; await may(false, {why}); await button.waitFor({state: 'detached'}); await reads(['because blog is open'])(p);
+    await may(true, {why}); await button.waitFor(); await reads(['because blog is open'])(p) }},
+  // The window of that computer says the reason, until it is closed or something was renamed after it.
+  'rename-not-window': {at: at(shop), on: 'window', both: true, data: d => { d.state.wishes = [wishOf({phase: 'not', why: 'Do this in the Workmate window on desktop, because webshop is open for one repository on GitHub, and a new name closes that.'})] }, act: async p => { await p.getByText('webshop was not renamed.').waitFor(); await reads(['Asked on phone.', 'because webshop is open for one repository'])(p) }},
+  'rename-not-window-closed': {at: at(shop), on: 'window', data: d => { d.state.wishes = [wishOf({phase: 'not', why: 'It is busy.'})] }, act: async p => { await p.getByText('webshop was not renamed.').waitFor(); await p.getByRole('button', {name: 'Close', exact: true}).click(); await p.getByText('was not renamed').waitFor({state: 'detached'}) }},
+  'rename-not-other-window': {at: addr('f', shop, 'c2'), on: 'window', data: d => { twice(d); d.state.wishes = [wishOf({computer: 'c2', phase: 'not', why: 'laptop stopped before it began.'})] }, act: async p => { await p.getByText('You rename a folder in the Workmate window on laptop.').waitFor(); await reads([], ['was not renamed'])(p) }},
+  // Another device was first. What is typed here stays.
+  'rename-phone-tablet': {at: rn(shop), on: 'phone', both: true, data: looksLike({along: PLENTY}), act: async p => {
+    await types('our-shop')(p); await toldNow(p, (s, w) => { s.wishes = [w] }, wishOf({phase: 'asked', by: 'tablet'})); await reads(['webshop on desktop gets the name shop-front now', 'Asked on tablet.'])(p); await noRename(p); await inField(p, 'our-shop') }},
+  'rename-phone-tablet-not': {at: rn(shop), on: 'phone', data: looksLike({along: PLENTY}), act: async p => {
+    await types('our-shop')(p); const n = await p.evaluate(() => window.moved.length); await toldNow(p, (s, w) => { s.wishes = [w] }, wishOf({phase: 'asked', by: 'tablet'})); await toldNow(p, s => { s.wishes[0].phase = 'not' }); await p.waitForFunction(n => window.moved.length > n, n); await p.getByText('Looking what goes along').waitFor({state: 'detached'}); await mayPress(p, true); await inField(p, 'our-shop') }},
+  'rename-phone-tablet-folder': {at: at(shop), on: 'phone', both: true, data: d => { underWay()(d); d.state.wishes = [wishOf({phase: 'held', by: 'tablet'})] }, act: async p => { await reads(['webshop on desktop gets the name shop-front now', 'Asked on tablet.', 'Until then nothing can begin in it.'])(p); await noRename(p) }},
   'rename-phone-goes': {at: at(shop), on: 'phone', data: underWay(), act: p => p.getByText('webshop on desktop gets the name shop-front now').waitFor()},
-  'rename-phone-stopped': {at: at(shop), on: 'phone', both: true, data: d => { underWay()(d); Object.assign(d.state.computers[0], {online: false, seen: NOW - 20 * MIN}) }, act: async p => { await p.getByText('desktop stopped while it renamed this folder').waitFor(); await reads(['Until then nothing can begin in it.', 'under Linked devices'])(p) }},
+  'rename-phone-stopped': {at: at(shop), on: 'phone', both: true, data: d => { underWay()(d); isOff(d) }, act: async p => { await p.locator('main').getByText('desktop stopped while it renamed this folder').waitFor(); await reads(['Until then nothing can begin in it.', 'under Linked devices'], ['You can rename it'])(p); await noRename(p) }},
+  'rename-phone-stopped-list': {on: 'phone', both: true, data: d => { underWay()(d); isOff(d) }, act: async p => { await p.evaluate(path => choose(inFolder('c1', path)), shop); await p.locator('#in').getByText('desktop stopped while it renamed this folder').waitFor() }},
+  'rename-phone-long-off': {at: rn(root + '\\' + 'anamewithoutaplacetobreak'.repeat(3)), on: 'phone', data: d => { isOff(d) }, act: async p => { await reads(['desktop is off.'])(p); if (await p.locator('main .pg').evaluate(e => e.scrollWidth > e.clientWidth || [...e.children].some(k => k.scrollWidth > k.clientWidth + 1))) throw new Error('it is wider than the phone') }},
+  'rename-phone-long': {at: rn(deep), on: 'phone', data: d => { d.state.computers[0].name = 'a-computer-with-a-name-that-is-really-much-too-long'; looksLike({along: PLENTY, inWay: [{what: 'window', text: 'Do this in the Workmate window on a-computer-with-a-name-that-is-really-much-too-long, because there is a folder with the name ' + LONGNAME + ' already, and what Workmate keeps for that would count here too.'}]})(d) }, act: types(LONGNAME)},
+  // Only the window of the computer itself renames there. That of another one says where.
+  'rename-other-window': {at: addr('f', shop, 'c2'), on: 'window', data: twice, act: async p => { await p.getByText('You rename a folder in the Workmate window on laptop.').waitFor(); await noRename(p) }},
   'rename-held-elsewhere': {at: addr('f', shop, 'c2'), both: true, data: d => { twice(d); underWay()(d); d.app.moving = null }, act: async p => { await p.getByText('webshop on desktop gets the name shop-front now').waitFor(); await reads(['This folder has the same name', 'If desktop does not come back, remove it'])(p) }},
   'rename-elsewhere': {at: addr('f', shop, 'c2'), both: true, data: d => { twice(d); isNamed({along: PLENTY, others: [theLaptop]})(d) }, act: async p => { await p.getByText('desktop renamed this folder to shop-front on').waitFor(); await reads(['This went along: instructions, 2 skills', 'No file here was touched.'])(p) }},
   'rename-elsewhere-closed': {at: addr('f', shop, 'c2'), data: d => { twice(d); isNamed({along: PLENTY, others: [theLaptop]})(d) }, act: async p => { await p.getByRole('button', {name: 'Close'}).click(); await p.getByText('renamed this folder').waitFor({state: 'detached'}); await p.reload(); await p.getByText('New sessions').first().waitFor(); if (await p.getByText('renamed this folder').count()) throw new Error('it is back') }},
@@ -1420,6 +1633,17 @@ const states = {
   'admin-settings-far': {on: 'phone', at: 'settings', data: admin({all: {}}), act: to('Admin for all sessions')},
   'admin-log': {app: true, at: 'settings', data: d => { admin()(d); d.admins = {ran: adminRan} }, act: async p => { await to('Admin for all sessions')(p); await p.getByText('What ran as administrator').click(); await p.getByText('exit status 1').waitFor() }},
   // The first start of an app that can ask: where, the work folder, who does the work, and what is ready then.
+  'install-ask': {app: true, both: true, data: placing(), act: async p => { await first('Put Workmate on this computer?', 'Install', 'Only open it')(p); await p.getByText('It goes in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate.').waitFor(); await pressedAre(p) }},
+  'install-ask-long': {app: true, data: placing('', 'C:\\Users\\somebody.with.a.long.name\\' + 'a-folder-with-a-name-that-is-really-too-long\\'.repeat(3) + 'Programs\\Workmate'), act: first('Put Workmate on this computer?', 'Install', 'Only open it')},
+  'install-busy': {app: true, both: true, data: placing('wait'), act: async p => { await press('Install')(p); await p.getByRole('status').getByText('Installing…').waitFor(); for (const name of ['Install', 'Only open it']) if (await p.getByRole('button', {name, exact: true}).isEnabled()) throw new Error(name + ' can be pressed meanwhile') }},
+  'install-done': {app: true, both: true, data: placing(), act: async p => { await press('Install')(p); await p.getByText('It is in the Start menu now, and opens by itself.').waitFor(); await pressedAre(p, '/app/place true') }},
+  'install-open': {app: true, data: placing(), act: async p => { await press('Only open it')(p); await p.getByText('Workmate opens…').waitFor(); await pressedAre(p, '/app/place false') }},
+  ...Object.fromEntries(Object.entries({
+    full: 'the disk is full, so nothing was installed. Make room and try again',
+    menu: 'the Start menu of Windows cannot be written, so nothing was installed',
+    use: 'nothing was installed, because the Workmate in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate is in use. Quit it in its tray and try again',
+    rest: 'Windows does not let Workmate make its entries, so nothing was installed. A part could not be taken away again: remove C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate\\workmate.exe: Access is denied.',
+  }).map(([name, says]) => ['install-' + name, {app: true, both: true, data: placing(says), act: async p => { await press('Install')(p); await p.getByRole('alert').getByText(says.slice(1)).waitFor(); await first('Put Workmate on this computer?', 'Install', 'Only open it')(p); if (await p.getByText('Installing…').count()) throw new Error('it still says that it installs') }}])),
   'start-where': {app: true, both: true, data: newHere(), act: first('Where do you want to work?', 'Work here', 'Use my server')},
   'start-where-wrong': {app: true, data: newHere({}, {'/app/home': 'a session uses this computer now and could press this itself; stop it first'}), act: async p => { await press('Work here')(p); await p.getByRole('alert').getByText('A session uses this computer now').waitFor() }},
   'start-folder': {app: true, both: true, data: newHere({home: 'here', data: kept}), act: first('Where is your work?', 'Choose folder', 'Back')},
@@ -1491,8 +1715,9 @@ const states = {
   'alone-delete-mouse': {app: true, at: 's/s2', data: mouse('live'), act: async p => { await press('Archive or delete')(p); const box = p.getByRole('dialog'); if (!await box.getByRole('button', {name: 'Delete'}).isDisabled()) throw new Error('it can be deleted'); await box.getByText('It does not work while a session uses the mouse of this computer').waitFor(); await noServer(p) }},
   'alone-delete-file': {app: true, at: 'settings', data: onlyHere(d => { d.state.files = [{id: 'f1', name: 'prices.pdf', folder: 'webshop', size: 81234, at: NOW, by: 'desktop'}] }), act: async p => { await to('Shared files')(p); await p.locator('.it', {hasText: 'prices.pdf'}).getByRole('button', {name: 'Delete'}).waitFor() }},
   'alone-held-ask': {app: true, at: 's/s1', data: mouse('live'), talk: asks(), act: async p => { await p.getByText('Stop that first, or wait until it is done.').waitFor(); if (await p.getByRole('button', {name: 'Approve', exact: true}).count()) throw new Error('the window approves while an agent has the mouse'); await noServer(p) }},
-  ...Object.fromEntries(['live', 'paused', 'stuck', 'review', 'taken'].map(x => ['alone-desk-' + x, {app: true, at: 's/s3', data: mouse(x, x === 'taken' ? {by: 's1', shot: 0} : {}), talk: x === 'taken' ? deskTalk.slice(0, 2) : deskTalk, act: async p => { await p.locator('.desk').waitFor(); await noServer(p); if (await p.getByRole('button', {name: /^(Go on|Skip this step|Take over|Let it try again)$/}).count()) throw new Error('an agent could press it') }}])),
+  ...Object.fromEntries(['live', 'paused', 'stuck', 'review', 'taken'].map(x => ['alone-desk-' + x, {app: true, at: 's/s3', data: mouse(x, x === 'taken' ? {by: 's1', shot: 0} : {}), talk: x === 'taken' ? deskTalk.slice(0, 2) : deskTalk, act: async p => { await p.locator('.desk').waitFor(); if (x === 'paused') await says(p, '.desk', 'It does nothing until you press Resume in the panel of DeskDive on this screen.'); await noServer(p); if (await p.getByRole('button', {name: /^(Go on|Skip this step|Take over|Let it try again)$/}).count()) throw new Error('an agent could press it') }}])),
   // Nobody can let a task go on there, so it ended, and the page says why.
+  'alone-desk-card': {app: true, both: true, at: 's/s3', data: mouse('paused', {now: CARDGONE, asks: true, card: true}), talk: deskTalk, act: async p => { await says(p, '.desk', 'Paused: ' + CARDGONE, 'Press Resume in the panel of DeskDive on this screen, or stop it.'); await noServer(p); if (await p.getByRole('button', {name: /^(Go on|Skip this step)$/}).count()) throw new Error('an agent could press it') }},
   'alone-desk-ended': {app: true, both: true, at: 's/s3', data: onlyHere(using('ended', {shot: 0, now: 'Another window came to the front, so the task on the desktop ended. A part of the text can be there.'})), talk: deskTalk, act: async p => { await p.locator('.desk').waitFor(); await says(p, '.desk', 'The use of the desktop was stopped', 'Another window came to the front, so the task on the desktop ended. A part of the text can be there. The conversation goes on without it. Say so in a message if it may ask again.'); await noServer(p); if (await p.locator('.desk button').count()) throw new Error('there is still something to press') }},
   // What is wrong with the data, and that it only starts.
   'alone-starting': {app: true, data: onlyHere(d => { d.lost = true; d.app.link = 'connecting' }), act: p => p.locator('#note').getByText('Starting…', {exact: true}).waitFor()},
@@ -2428,6 +2653,11 @@ const states = {
   }},
   // A message that no agent carried out says so under it, in quiet words, and never in those of the agent.
   'undone-not-sent': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => { await undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit'); await bar(p, 'Not sent | Send it again, or change it first |  | 12m ago') }},
+  // Stopped before a turn began with it: it comes back, and no turn ends. The turn after that is a good one.
+  'undone-came-back': {...undone([...talk, WISH, byPhone, ['back', {id: 'm1', ok: true, why: 'stopped'}]], {by: 'phone', end: talk.length + 3}), act: p => undoneSaid(p, 'Not sent. You stopped it before the agent got it.', 'Send again', 'Edit')},
+  'undone-came-back-then-done': {at: 's/s3', talk: [...talk, WISH, byPhone, ['back', {id: 'm1', ok: true, why: 'stopped'}], ['user', {id: 'm2', text: 'Only make it larger.'}], ['got', {id: 'm2', ok: true}], ['text', {text: 'It is larger now.'}], ['done', {ms: 9000}]], data: d => { Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended('')}) }, act: async p => {
+    await p.locator('#log .end').last().waitFor({state: 'attached'}); const is = await p.locator('#log .end').last().textContent(); if (is !== 'Done in 9s') throw new Error('the turn after it ends with ' + is);
+  }},
   'undone-refused': {...undone([...talk, WISH, ['stopped', {text: 'this account is not on this computer any more'}]], {}, d => { d.state.sessions[2].state = 'failed' }), act: p => undoneSaid(p, 'Not sent. This account is not on this computer any more.', 'Send again', 'Edit')},
   'undone-no-answer': {...undone([...talk, WISH, byPhone, ['done', {ms: 3000}]], {sent: true, by: 'phone'}), act: p => undoneSaid(p, 'Stopped by you before there was an answer.', 'Send again', 'Edit')},
   'undone-halfway': {...undone([...talk, WISH, ['text', {text: 'I look at the button first.'}], ...tool('h1', 'Read', 'button.css', true), byPhone, ['done', {ms: 12000}]], {sent: true, did: true, by: 'phone'}), act: p => undoneSaid(p, 'Stopped by you after 12s. Part of the work can be done.', 'Send again', 'Edit')},
@@ -2444,6 +2674,12 @@ const states = {
   // Two waited, and each keeps its own line until it is sent.
   'undone-two': {at: 's/s3', both: true, talk: [...talk, WISH, ['user', {id: 'm2', text: 'And then the start page.'}], byPhone, ['done', {}], ['done', {}]], data: d => { const n = talk.length; Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: n + 1, end: n + 4, by: 'phone'}, {seq: n + 2, end: n + 5, by: 'phone'}]}) }, act: async p => {
     const order = await p.locator('#log').evaluate(l => [...l.children].filter(e => e.matches('.u, .fell, .end') && e.offsetParent).slice(-4).map(e => e.className.split(' ')[0]).join()); if (order !== 'u,halt,u,halt') throw new Error('they stand as ' + order);
+  }},
+  // Two that joined one turn ended with the same step: in their order, each with its words, and a button keeps the focus when a new row comes.
+  'undone-two-joined': {at: 's/s3', both: true, talk: [...talk, WISH, ['user', {id: 'm2', text: 'And then the start page.'}], ['text', {text: 'I look at the button first.'}], byPhone, ['done', {ms: 9000}]], data: d => { const n = talk.length; Object.assign(d.state.sessions[2], {prs: [], state: 'idle', now: ended(''), undone: [{seq: n + 1, end: n + 5, sent: true, did: true, by: 'phone'}, {seq: n + 2, end: n + 5, sent: true, by: 'phone'}]}) }, act: async p => {
+    const are = async () => { await calm(p); const is = await p.locator('.fell').evaluateAll(l => l.map(d => [...d.querySelectorAll('b, p')].filter(e => e.checkVisibility()).map(e => e.textContent).join(' | ')).join('\n')); if (is !== WISH[1].text + ' | Stopped by you after 9s. Part of the work can be done.\nAnd then the start page. | Stopped by you before there was an answer.') throw new Error('they say ' + is) };
+    await are(); for (const n of [0, 1]) { await p.locator('.fell').nth(n).getByRole('button', {name: 'Edit'}).focus(); await p.evaluate(() => on.session({...rowOf('s3')})); await are(); if (!await p.locator('.fell').nth(n).evaluate(d => d.contains(document.activeElement))) throw new Error('the button lost the focus') }
+    await p.evaluate(() => document.activeElement.blur());
   }},
   'undone-again': {...undone([...talk, WISH, byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
     await listens(p); await p.getByRole('button', {name: 'Send again'}).evaluate(b => { b.click(); b.click(); b.nextSibling.click() }); await calm(p);
@@ -2476,9 +2712,241 @@ const states = {
     if (await p.locator('.att .chip').count() !== 1) throw new Error('the files are not in the box');
     if (await p.evaluate(() => JSON.parse(localStorage.getItem('draft/s3'))) !== WISH[1].text + '\n\nOnly on a small one.') throw new Error('the device does not keep it');
   }},
+  // With too many files in the box already, the line under the message names those that did not come back.
+  'undone-edit-full': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [1, 2, 3, 4].map(n => ({id: 'f' + n, name: `list-${n}.txt`, size: 7}))}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f\d$/.test(u) ? new Response('made up') : real(u, o) });
+    await p.getByLabel('Files to add').setInputFiles([1, 2, 3, 4, 5, 6, 7, 8].map(n => ({name: `note-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('made up')})));
+    const edit = p.getByRole('button', {name: 'Edit', exact: true}), says = p.locator('.fell [role=alert]'); await edit.click();
+    await says.filter({hasText: 'Left out: list-3.txt, list-4.txt, because a message takes at most 10 files. The rest is in the box.'}).waitFor();
+    await p.getByRole('button', {name: 'Remove note-1.txt'}).click(); await edit.click();
+    await says.filter({hasText: 'Left out: list-4.txt, because'}).waitFor(); await inBox(p, WISH[1].text);
+  }},
+  // Messages that the agent did not read yet: in the strip, and not in the conversation too.
+  'waiting-one': {...unreadBy([[SAT]]), act: async p => { await stripIs(p, 'Not sent yet | Claude reads this when this step is done.', SAT); await stripHas(p, 'Send now', 'Change', 'Remove'); await inLog(p, SAT, 0) }},
+  'waiting-three': {...unreadBy([[SAT], [PHONE], ['One more thing: name the customer in the confirmation too, with the bread, how many and the day. Say as well that they can cancel until the evening before.']]), act: async p => {
+    await strip(p).waitFor(); await p.keyboard.press('Tab'); await strip(p).locator('.t').focus(); for (const name of ['Send now', 'Change', 'Remove', 'Change', 'Remove']) { await p.keyboard.press('Tab'); const is = await p.evaluate(() => document.activeElement.title || document.activeElement.textContent); if (is !== name) throw new Error(`the keyboard comes at ${is}, not ${name}`) }
+    await p.keyboard.press('Enter'); await calm(p); await strippedAre(p, 'back w2'); if (!await p.evaluate(() => !!document.activeElement.closest('.wm'))) throw new Error('the focus is gone');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w3', seq: 27, back: true, now: true}]}, ['back', {id: 'w2', ok: true, by: 'phone'}]); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove'); await inLog(p, PHONE, 0); await strip(p).getByText('2 not sent yet').waitFor();
+    if (await p.getByLabel('Message', {exact: true}).inputValue()) throw new Error('what was removed came in the box');
+  }},
+  // What does not fit is below, and a shade says so until the last one shows. On a phone the third one begins in sight.
+  'waiting-more': {...unreadBy([[SAT], [PHONE], ['Name the customer in the confirmation too.'], ['And say the day there.'], ['And how many.']]), act: async p => {
+    await strip(p).waitFor(); await calm(p); if (await strip(p).evaluate(w => { const end = w.querySelector('.wl').getBoundingClientRect().bottom, r = document.createRange(); r.selectNodeContents(w.querySelectorAll('.wr p')[2]); return end - r.getClientRects()[0].top < 9 })) throw new Error('of the third one nothing shows');
+    const list = strip(p).locator('.wl'), end = async () => { const b = await list.boundingBox(); return (await p.screenshot({clip: {x: b.x + 2, y: b.y + b.height - 3, width: 6, height: 2}})).toString('base64') }, was = await end();
+    await list.evaluate(e => { e.scrollTop = e.scrollHeight }); await calm(p); if (await end() === was) throw new Error('nothing says that there are more'); await list.evaluate(e => { e.scrollTop = 0 }); await calm(p);
+  }},
+  'waiting-long': {...unreadBy([[long + '. ' + 'It has many words in it. '.repeat(30)], ['https://example.com/' + 'a-long-address-'.repeat(20)]]), act: p => stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove')},
+  'waiting-files': {...unreadBy([['This is how the cake looks. Put this picture on top.', {}, {files: [{id: 'i1', name: 'cake.png', size: 9000, type: 'image/png'}]}], ['', {}, {files: [{id: 'f2', name: 'prices.csv', size: 700}, {id: 'f3', name: 'a-file-with-a-name-that-is-really-too-long-for-a-phone.txt', size: 70}]}]]), act: async p => {
+    await stripIs(p, '2 not sent yet | Claude reads them when this step is done.', 'This is how the cake looks. Put this picture on top.', 'prices.csv, a-file-with-a-name-that-is-really-too-long-for-a-phone.txt'); await p.waitForFunction(() => document.querySelector('.wm img').naturalWidth > 0);
+  }},
+  // Send now goes once, for all of them, and the strip says so until the model read them.
+  'waiting-now': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await stripRests(p); await strip(p).getByRole('button', {name: 'Send now'}).evaluate(b => { b.click(); b.click() }); await calm(p); await strippedAre(p, 'now w1,w2');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 25, sending: true}, {id: 'w2', seq: 26, sending: true}]}); await stripIs(p, '2 not sent yet | One moment, Claude lets go of its step.', SAT, PHONE); await stripHas(p);
+  }},
+  'waiting-read': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await strip(p).waitFor(); await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['result', {id: 'b5', ok: true, text: 'ok'}], ['read', {id: 'w1'}], ['text', {text: 'I will say so on the page.'}], ['tool', {id: 'b6', tool: 'Edit', text: 'src/pick-up.js', detail: 'src/pick-up.js'}]);
+    await stripIs(p, 'Not sent yet | Claude reads this when this step is done.', PHONE); await inLog(p, SAT, 1, 'npm test'); await inLog(p, PHONE, 0);
+    // One that waits for a turn of its own stands where that begins, also after loading again.
+    await waitsNext(p, {}, ['result', {id: 'b6', ok: true}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}]); await strip(p).waitFor({state: 'hidden'}); await inLog(p, PHONE, 1, 'Done in 9s'); await inLog(p, SAT, 1, '2 steps');
+  }},
+  'waiting-read-loaded': {at: 's/s3', page: 5, talk: [...talk, ['user', {id: 'w1', text: SAT}], ['user', {id: 'w2', text: PHONE}], ...tool('b1', 'Read', 'a.md', true), ...tool('b2', 'Read', 'b.md', true), ['read', {id: 'w1'}], ['text', {text: 'I will say so on the page.'}], ['done', {ms: 9000}], ['got', {id: 'w2', ok: true}], ['text', {text: 'The number is there.'}], ['done', {ms: 3000}]], data: d => { d.state.sessions[2].state = 'idle' }, act: async p => {
+    await p.locator('#log > .u', {hasText: SAT}).waitFor(); await inLog(p, SAT, 1, '2 steps'); await inLog(p, PHONE, 1, 'Done in 9s'); if (await strip(p).isVisible()) throw new Error('it still waits');
+  }},
+  // The words of one that waits can be further back than the steps that came in.
+  'waiting-far': {...unreadBy([[SAT]]), talk: [...talk, ['user', {id: 'w1', text: SAT}], ...Array.from({length: 40}, (_, i) => tool('z' + i, 'Read', `part-${i}.md`, true)).flat()], page: 20, data: d => { Object.assign(d.state.sessions[2], {state: 'running', prs: [], now: doing(6, 'Read', 'part-39.md', 4), unread: [{id: 'w1', seq: talk.length + 1, back: true, now: true}]}) }, act: p => stripIs(p, 'Not sent yet | Claude reads this when this step is done.', SAT)},
+  // Send now takes an open question away, and says so first. It is no answer, and nothing is pressed for somebody who meant the question.
+  'waiting-asks': {...unreadBy([['Send no test mail yet, the address is wrong.']], d => { d.state.sessions[2].state = 'asking' }, 's3', asks()), act: async p => {
+    await stripIs(p, 'Not sent yet | Claude reads this after your answer to the question. Send now withdraws the open question.', 'Send no test mail yet, the address is wrong.');
+    if (await p.locator('.ask .wm, .wm .ask').count() || !/withdraws the open question/.test(await p.evaluate(() => document.getElementById(document.querySelector('.wm .main').getAttribute('aria-describedby')).textContent))) throw new Error('it looks as an answer');
+    await waitsNext(p, {unread: []}); await strip(p).waitFor({state: 'hidden'}); await p.locator('.ask').getByRole('button', {name: 'Approve', exact: true}).click(); if (await p.evaluate(() => window.answers)) throw new Error('a press right after the strip went counts'); await waitsNext(p, {unread: [{id: 'w1', seq: 15, back: true, now: true}]});
+    await strip(p).getByRole('button', {name: 'Send now'}).click(); await strippedAre(p); await inStrip(p, 'Send now'); await calm(p); await strippedAre(p, 'now w1'); if (await p.evaluate(() => window.answers)) throw new Error('it went as an answer');
+    await waitsNext(p, {unread: [{id: 'w1', seq: 15, back: true, now: true}]});
+  }},
+  'waiting-writing': {...unreadBy([['Make the answer shorter, only the points.']]), act: async p => { await p.evaluate(() => on.delta({session: 's3', text: 'The order page is ready. Customers choose the bread and the day'})); await stripIs(p, 'Not sent yet | Claude reads this when its answer is done.', 'Make the answer shorter, only the points.') }},
+  'waiting-given': {...unreadBy([[SAT, {given: true, back: false}]], d => { Object.assign(d.state.sessions[2], {account: 'a3', model: 'g1'}) }), act: async p => { await stripIs(p, 'Not sent yet | Codex has this already, and reads it after this step. It cannot be changed any more.', SAT); await stripHas(p, 'Send now') }},
+  'waiting-model': {...unreadBy([['Let Sonnet look at the texts.', {why: 'model', now: false}, {model: 'm2'}], [PHONE, {why: 'behind', now: false}]]), act: async p => {
+    await stripIs(p, '2 not sent yet | This is for another model, account or effort. It begins when this turn is done.', 'Let Sonnet look at the texts.', PHONE + ' | This goes after the one before it.'); await stripHas(p, 'Change', 'Remove', 'Change', 'Remove');
+  }},
+  'waiting-mixed': {...unreadBy([[SAT], ['/compact', {why: 'command', now: false}], [PHONE, {taking: true, back: false, now: false}]]), act: async p => {
+    await stripIs(p, '3 not sent yet | Claude reads them when this step is done.', SAT, '/compact | A command begins when this turn is done.', PHONE + ' | It is being taken back.'); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove'); await inStrip(p, 'Send now'); await strippedAre(p, 'now w1'); await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}, {id: 'w2', seq: 26, why: 'command', back: true}, {id: 'w3', seq: 27, taking: true}]});
+  }},
+  // An older app: only that it waits, and nothing to press. And an older server, that does not say what waits: then a message stands in the conversation at once, and there is no strip.
+  'waiting-old': {...unreadBy([[SAT, {why: 'older', back: false, now: false}]]), act: async p => { await stripIs(p, 'Not sent yet | Claude reads this when its turn ends.', SAT); await stripHas(p) }},
+  'waiting-old-server': {...unreadBy([[SAT]], d => { delete d.state.sessions[2].unread }), act: async p => {
+    await inLog(p, SAT, 1, 'npm test'); await typed(p, PHONE); await waitsNext(p, {}, ['user', {id: 'w2', text: PHONE, by: 'phone'}]); await inLog(p, PHONE, 1, SAT); await asBefore(p);
+    await waitsNext(p, {}, ['result', {id: 'b5', ok: true, text: 'ok'}], ['done', {ms: 9000}], ['got', {id: 'w1', ok: true}], ['text', {text: 'I will say so on the page.'}]); await inLog(p, SAT, 1, 'Done in 9s'); await inLog(p, PHONE, 1); await asBefore(p);
+  }},
+  'waiting-old-server-told': {at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => { await p.locator('#log > .told .was').getByText('It reads this when its turn ends.').waitFor(); await asBefore(p) }},
+  // Without a connection it stays here, and nothing of it is at the server.
+  'waiting-no-line': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await stripIs(p, 'Not sent yet | No connection. It is only on this device. It goes by itself once there is one.', SAT); await stripHas(p, 'Change', 'Remove');
+    await p.getByLabel('Files to add').setInputFiles(mayPut); await typed(p, PHONE); await stripIs(p, '2 not sent yet | No connection. They are only on this device. They go by themselves once there is one.', SAT, PHONE); if (await p.evaluate(() => window.wrote)) throw new Error('something went');
+    await inStrip(p, 'Remove: ' + SAT); await stripHas(p, 'Change', 'Remove'); await inStrip(p, 'Change: ' + PHONE); await inBox(p, PHONE); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor(); await strip(p).waitFor({state: 'hidden'}); await typed(p, PHONE);
+  }},
+  'waiting-no-line-behind': {...unreadBy([[SAT]]), act: async p => { await offLine(p); await typed(p, PHONE); await stripIs(p, '2 not sent yet | This device has no connection, so it can have been read already.', SAT, PHONE + ' | No connection. It is only on this device. It goes by itself once there is one.'); await stripHas(p, 'Change', 'Remove') }},
+  'waiting-refused': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await typed(p, PHONE); await p.evaluate(() => { window.sendsNow = [409, 'the folder of this session is not linked on that computer any more; link it again to go on']; setOnline(true) });
+    await strip(p).getByText('Not sent. The folder of this session').waitFor(); await stripHas(p, 'Send again', 'Change', 'Remove', 'Change', 'Remove'); if (await p.evaluate(() => wrote.length) !== 1) throw new Error('the next one went without the first');
+  }},
+  'waiting-away': {...unreadBy([[SAT]], d => { d.state.computers[0].online = false }), act: async p => { await stripIs(p, 'Not sent yet | desktop is not reachable. It goes along when it is back.', SAT); await stripHas(p, 'Send now', 'Change', 'Remove') }},
+  'waiting-away-asks': {...unreadBy([[SAT]], d => { d.state.sessions[2].state = 'asking'; d.state.computers[0].online = false }, 's3', asks()), act: async p => { await stripIs(p, 'Not sent yet | desktop is not reachable. It goes along when it is back. Send now withdraws the open question.', SAT); await stripHas(p, 'Send now', 'Change', 'Remove') }},
+  'waiting-late': {...unreadBy([[SAT, {sending: true, late: true, back: false, now: false}]], d => { d.state.computers[0].online = false }), act: async p => { await stripIs(p, 'Not sent yet | Send now did not arrive yet: desktop does not answer. Workmate goes on trying.', SAT); await stripHas(p) }},
+  // Somebody was first, or the model read it just before: nothing happened, and what is true shows.
+  'waiting-too-late': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await p.evaluate(() => { window.stripNo = 'the agent has read this already, or somebody took it back' }); await inStrip(p, 'Remove: ' + SAT); await p.getByRole('status').getByText('The agent has read this already, or somebody took it back.').waitFor(); await stripHas(p, 'Send now', 'Change', 'Remove', 'Change', 'Remove');
+    await p.evaluate(() => { window.stripNo = '' }); await inStrip(p, 'Change: ' + PHONE); await calm(p); await waitsNext(p, {unread: [{id: 'w1', seq: 25, back: true, now: true}]}, ['read', {id: 'w2'}]); // the server gives no step back after it
+    const late = p.getByRole('status').getByText('Too late: the agent read this just before. It stands in the conversation now.'); await late.waitFor(); await inLog(p, PHONE, 1); await inBox(p, '');
+    await p.evaluate(() => tellWait('')); await inStrip(p, 'Remove: ' + SAT); await calm(p); await waitsNext(p, {unread: []}, ['read', {id: 'w1'}]); await late.waitFor(); await inLog(p, SAT, 1);
+  }},
+  // Change waits until it is back. Then its words, its files and its model are at the message box.
+  'waiting-change': {...unreadBy([[SAT, {why: 'model', now: false}, {model: 'm2', files: [{id: 'i1', name: 'cake.png', size: 9, type: 'image/png'}]}], [PHONE]]), act: async p => {
+    await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/i1$/.test(u) ? new Response('made up') : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('And on Sunday?'); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await inBox(p, 'And on Sunday?');
+    await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await calm(p); await inBox(p, SAT + '\n\nAnd on Sunday?'); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor(); await p.getByRole('button', {name: /^Sonnet 5.6/}).waitFor(); await inLog(p, SAT, 0);
+    if (await p.evaluate(() => localStorage.getItem('change/s3'))) throw new Error('it would come once more');
+  }},
+  // The page is loaded again before it is back. Then only its file is not there any more.
+  'waiting-change-loaded': {...unreadBy([[SAT, {why: 'model', now: false}, {model: 'm2', files: [{id: 'i1', name: 'cake.png', size: 9, type: 'image/png'}]}], [PHONE]]), act: async p => {
+    await p.getByLabel('Message', {exact: true}).fill('And on Sunday?'); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await p.reload(); await strip(p).waitFor(); await p.waitForFunction(() => ses.synced); await calm(p); await inBox(p, 'And on Sunday?');
+    await waitsNext(p, {unread: [{id: 'w2', seq: 26, back: true, now: true}]}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await hasWords(p, SAT + '\n\nAnd on Sunday?'); await p.getByRole('status').getByText('cake.png has to be added again. The rest is in the box.').waitFor(); await p.getByRole('button', {name: /^Sonnet 5.6/}).waitFor(); await inLog(p, SAT, 0);
+    if (await p.evaluate(() => localStorage.getItem('change/s3'))) throw new Error('it would come once more');
+  }},
+  // Two pages of one browser. What was removed or changed in one does not go from the other, and does not come back in what the device keeps.
+  'waiting-two-pages': {...unreadBy([]), act: async (p, on, another) => {
+    await offLine(p); await typed(p, SAT); await typed(p, PHONE); const q = await another(); await strip(q).waitFor(); await inStrip(q, 'Remove: ' + SAT); await inStrip(q, 'Change: ' + PHONE); await inBox(q, PHONE); await strip(q).waitFor({state: 'hidden'}); await strip(p).waitFor({state: 'hidden'});
+    await typed(p, 'And on Sunday?'); const kept = await p.evaluate(() => load('out/s3', []).filter(x => !x.gone).map(x => x.body.text).join(' | ')); if (kept !== 'And on Sunday?') throw new Error('the device keeps ' + kept);
+    await p.evaluate(() => { window.sendsNow = ''; setOnline(true) }); await p.waitForFunction(() => window.wrote); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | And on Sunday?'); await wroteTo(q);
+  }},
+  // The same without a word of the browser about it, just before the first page tries again.
+  'waiting-two-pages-try': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await typed(p, PHONE); await p.evaluate(text => { keep('out/s3', load('out/s3').map(x => x.body.text === text ? {id: x.id, gone: true} : x)); window.sendsNow = ''; setOnline(true) }, SAT); await p.waitForFunction(() => window.wrote); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | ' + PHONE);
+  }},
+  // One that is on its way from one page cannot be changed or removed in the other: it can be at the server.
+  'waiting-two-pages-sent': {...unreadBy([]), act: async (p, on, another) => {
+    await offLine(p); await typed(p, SAT); const q = await another(); await strip(q).waitFor(); await q.waitForFunction(() => ses.synced); await calm(q); await stripHas(q, 'Send again', 'Change', 'Remove'); await holdsAnswer(p); await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 1); await calm(q); await stripHas(q, 'Send again');
+  }},
+  // Somebody clears what the device keeps, here or in another page. That is no word about the message: it is kept again, and goes once.
+  'waiting-cleared': {...unreadBy([]), act: async (p, on, another) => {
+    const kept = async (p, ...want) => { await calm(p); const is = await p.evaluate(() => load('out/s3', []).filter(x => !x.gone).map(x => x.body.text)); if (is.join() !== want.join()) throw new Error('the device keeps ' + is) };
+    await offLine(p); await typed(p, SAT); await p.evaluate(() => localStorage.clear()); await typed(p, PHONE); await kept(p, SAT, PHONE); const q = await another(); await strip(q).waitFor(); await q.evaluate(() => localStorage.clear()); await kept(p, SAT, PHONE);
+    await p.evaluate(() => { localStorage.clear(); window.sendsNow = ''; setOnline(true) }); await p.waitForFunction(() => window.wrote?.length === 2); await p.waitForTimeout(300); await wroteTo(p, 's3 | itself | ' + SAT, 's3 | itself | ' + PHONE); await stripIs(p, '2 not sent yet | They are on their way.', SAT, PHONE); await wroteTo(q);
+  }},
+  'waiting-cleared-change': {...unreadBy([[SAT]]), act: async p => { await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await p.evaluate(() => localStorage.clear()); await backHere(p); await hasWords(p, SAT) }},
+  // Change in one page, and the other hears first that it is back. The words and the file come where it was pressed, also if that page shows something else then.
+  'waiting-two-pages-change': {...unreadBy([[SAT, {}, CAKE]]), act: async (p, on, another) => {
+    await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await leavesTo(p, 's2'); const q = await another(); await strip(q).waitFor(); await backHere(q); await q.waitForTimeout(1200); await inBox(q, '');
+    await leavesTo(p, 's3'); await backHere(p); await hasWords(p, SAT); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor(); await inLog(p, SAT, 0); await q.waitForTimeout(1200); await inBox(q, '');
+  }},
+  // That page was closed. Then the other gets the words, and says which file has to be added again.
+  'waiting-two-pages-closed': {...unreadBy([[SAT, {}, CAKE]]), act: async (p, on, another) => {
+    const q = await another(); await inStrip(q, 'Change: ' + SAT); await calm(q); await strippedAre(q, 'back w1'); await q.close(); await backHere(p); await hasWords(p, SAT); await p.getByRole('status').getByText('cake.png has to be added again. The rest is in the box.').waitFor();
+  }},
+  // That page sleeps, as a phone lets pages do: it hears the others only once it wakes up. Then the words do not come a second time.
+  'waiting-two-pages-asleep': {...unreadBy([[SAT]]), act: async (p, on, another) => {
+    const q = await another(); await inStrip(q, 'Change: ' + SAT); await calm(q); await q.evaluate(() => { const hears = tabs.onmessage, held = []; tabs.onmessage = e => held.push(e); window.wakes = () => { held.forEach(e => hears(e)); tabs.onmessage = hears } }); await backHere(p); await hasWords(p, SAT); await q.evaluate(() => wakes()); await calm(q); await backHere(q); await q.waitForTimeout(1200); await inBox(q, '');
+  }},
+  // A file for the next message stays when the answer to this one gets lost.
+  'waiting-lost-file': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await p.getByLabel('Files to add').setInputFiles(mayPut); await sameName(p, 2); await inBox(p, ''); await p.locator('.cmp .chip', {hasText: 'cake.png'}).waitFor();
+  }},
+  // The line above the strip moves the question too, when it comes and when it goes. A press right after that was not meant for it.
+  'waiting-tell-asks': {...unreadBy([[SAT]], d => { d.state.sessions[2].state = 'asking' }, 's3', asks()), act: async p => {
+    for (const text of ['The agent has read this already, or somebody took it back.', '']) { await stripRests(p); await p.waitForFunction(() => performance.now() - movedAt.strip > 520); if (await tapsApprove(p, text)) throw new Error(`a press right after the line ${text ? 'came' : 'went'} counts`) }
+    await p.waitForTimeout(550); if (await tapsApprove(p) !== 1) throw new Error('the question cannot be answered, so this proves nothing');
+  }},
+  // An answer to a choice that was taken back: the choice waits again, in its line, in the tray and in the thread, and takes one answer.
+  'waiting-choice-again': {...leaving([photo, friday]), act: async p => {
+    const box = tray(p).locator('.w', {hasText: photo.question}); await opensChoice(p); await pickIn(box, ADV).click(); await tray(p).getByText('You said: ' + SMALL).waitFor(); await clinesAre(p, `${photo.question} | You said: ${SMALL} | order-button.html`, friday.question + ' | Answer');
+    await takesAnswerBack(p, 'c1'); await clinesAre(p, photo.question + ' | Answer', friday.question + ' | Answer'); await optionsIn(box, photo.options[0], ADV, 'Both', OWN); if (await tray(p).getByText('You said').count() || await p.locator('#log .u', {hasText: SMALL}).count()) throw new Error('the answer still stands there');
+    await rests(p); await pickIn(box, 'Both').click(); await tray(p).getByText('You said: Both').waitFor(); await chosenAre(p, 's0 | c1 | ' + SMALL, 's0 | c1 | Both'); await takesAnswerBack(p, 'c1'); await optionsIn(box, photo.options[0], ADV, 'Both', OWN);
+  }},
+  'waiting-choice-again-thread': {...leaving([photo, friday]), at: 's/s3', act: async p => {
+    await under(p).waitFor(); await rests(p); await pickIn(under(p), ADV).click(); await says(p, '#under', 'You said: ' + SMALL); await p.waitForTimeout(400); await takesAnswerBack(p, 'c1'); await optionsIn(under(p), photo.options[0], ADV, 'Both', OWN); if (await under(p).locator('.over').count()) throw new Error('it looks as if it is over');
+  }},
+  // A Stop: what waited stands at the end, and was not sent.
+  'waiting-stopped': {...unreadBy([[SAT], [PHONE]]), act: async p => {
+    await strip(p).waitFor(); await waitsNext(p, {state: 'idle', now: undefined, undone: [25, 26].map((seq, i) => ({seq, end: 29 + i, by: 'phone'}))}, ['halt', {by: 'phone'}], ['done', {ms: 9000}], ['back', {id: 'w1', ok: true, why: 'stopped'}], ['back', {id: 'w2', ok: true, why: 'stopped'}]); await strip(p).waitFor({state: 'hidden'});
+    if (await p.locator('.fell').count() !== 2) throw new Error('not each says that it was not sent'); await inLog(p, SAT, 1, 'Stopped after 9s'); await inLog(p, PHONE, 1, 'Not sent. You stopped it before the agent got it.');
+  }},
+  // After loading the page it goes only after Send again. A file has to be added again.
+  'waiting-reload': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, SAT); await p.getByLabel('Files to add').setInputFiles(mayPut); await typed(p, PHONE); await p.reload(); await strip(p).waitFor(); await p.waitForFunction(() => online && ses.synced); await calm(p);
+    await stripIs(p, '2 not sent yet | They are only on this device.', SAT + ' | It is only on this device, until you press Send again.', PHONE + ' | cake.png | Only on this device. cake.png has to be added again. Press Change for that.'); await stripHas(p, 'Send again', 'Change', 'Remove', 'Change', 'Remove'); if (await p.evaluate(() => window.wrote)) throw new Error('it went by itself');
+  }},
+  'waiting-coordinator': {...unreadBy([[SAT]], null, 's0', crewTalk), act: async p => { await stripIs(p, 'Not sent yet | Claude reads this when this step is done.', SAT); await inLog(p, SAT, 0) }},
+  'waiting-coordinator-reply': {...unreadBy([[SAT]], d => { for (const s of d.state.sessions) if (s.id === 's1') s.state = 'idle' }, 's0', replyTalk), act: async (p, on) => {
+    await opensReply(p, 'Write a file hello.txt'); await calm(p); if (await strip(p).locator('.wl').isVisible() !== (on === 'window') || !await strip(p).getByRole('button', {name: 'Send now'}).isVisible()) throw new Error('the strip does not give way to the reply'); if (on === 'phone' && await strip(p).locator('.t').getAttribute('aria-expanded') !== 'false') throw new Error('it says that it is open');
+  }},
+  // The words under a reply go along with what is known of the thread, and never say that it still has to be read when it was.
+  'waiting-told': {at: 's/s0', data: replying(d => { Object.assign(one(d, 's3'), {state: 'running', now: {since: NOW - 50 * MIN}, unread: [{id: 'v1', seq: 12, back: true, now: true}]}) }), talk: [...replyTalk, toldTo('s3', 12, 'Is it done?', 130)], act: async p => {
+    const line = p.locator('#log > .told .was'); await line.getByText('It reads this when its step is done.').waitFor(); await p.evaluate(() => on.session({...rowOf('s3'), unread: undefined})); await line.getByText('It reads this').waitFor({state: 'detached'}); await line.getByText('Is it done?').waitFor();
+    await p.evaluate(() => on.session({...rowOf('s3'), unread: [{id: 'v1', seq: 12, why: 'older'}]})); await line.getByText('It reads this when its turn ends.').waitFor();
+  }},
+  // On a low screen it is one line with Send now, that unfolds. The question that goes away stays said.
+  'waiting-low': {...unreadBy([['Send no test mail yet, the address is wrong.'], [PHONE]], d => { d.state.sessions[2].state = 'asking' }, 's3', asks()), on: 'phone', width: 390, height: 400, act: async p => {
+    const all = [['the message', p.getByLabel('Message', {exact: true})], ['Send', p.getByRole('button', {name: 'Send', exact: true})], ['Send now', p.getByRole('button', {name: 'Send now'})]]; await strip(p).waitFor(); await wholeOn(p, ...all);
+    if (await strip(p).locator('.wl').isVisible() || !await strip(p).getByText('Send now withdraws the open question').isVisible()) throw new Error('it is not one line with what Send now does'); await strip(p).locator('.t').click(); await strip(p).locator('.wl').waitFor(); await wholeOn(p, ...all); await strip(p).locator('.t').click(); await calm(p);
+  }},
+  'waiting-low-open': {...unreadBy([[SAT], [PHONE]]), on: 'phone', width: 390, height: 400, act: async p => { await strip(p).locator('.t').click(); await strip(p).locator('.wl').waitFor(); await wholeOn(p, ['the message', p.getByLabel('Message', {exact: true})], ['Send', p.getByRole('button', {name: 'Send', exact: true})], ['Send now', p.getByRole('button', {name: 'Send now'})]) }},
+  // Why it was refused, or that there is no connection, stays said there: nothing else does.
+  'waiting-low-refused': {...unreadBy([]), on: 'phone', width: 390, height: 540, act: async p => {
+    const why = strip(p).locator('.why'), seen = async text => { for (const height of [540, 400]) { await p.setViewportSize({width: 390, height}); await calm(p); await why.getByText(text).waitFor(); await wholeOn(p, ['the reason', why], ['the message', p.getByLabel('Message', {exact: true})], ['Send', p.getByRole('button', {name: 'Send', exact: true})]) } };
+    await offLine(p); await typed(p, SAT); await seen('No connection. It is only on this device.'); await p.evaluate(() => { window.sendsNow = [409, 'the folder of this session is not linked on that computer any more; link it again to go on']; setOnline(true) });
+    await seen('Not sent. The folder of this session is not linked'); await wholeOn(p, ['Send again', p.getByRole('button', {name: 'Send again'})]);
+  }},
+  'waiting-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await strip(p).waitFor(); await inBox(p, ''); await stripIs(p, 'Not sent yet | The server gives no answer. It is only known to be on this device. Workmate goes on trying, and it goes only once.', 'Is it done?') }},
+  'waiting-reply-lost': {at: 's/s2', act: async p => {
+    // The message arrives, but the answer to it does not: it goes again by itself, and is the same one.
+    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
+    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
+    await send(); await strip(p).waitFor({state: 'hidden'}); for (let i = 0; i < 2; i++) await send();
+    const ids = await p.evaluate(() => window.ids);
+    if (ids.length !== 4 || ids[0] !== ids[1] || new Set(ids).size !== 3 || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
+    // One that is in the conversation after all leaves the field, and its name is not used again.
+    await p.getByLabel('Message', {exact: true}).fill('go on');
+    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
+    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
+  }},
+  // A message keeps the name that it went with, also if another view of the session cleared what the device kept, or nothing could be kept.
+  'waiting-lost-elsewhere': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await leavesTo(p, 's2'); await leavesTo(p, 's3');
+    await p.evaluate(text => on.steps({session: 's3', events: [{seq: ses.last + 1, at: Date.now(), kind: 'user', id: names[0], text, by: 'phone'}]}), PHONE); if (await p.evaluate(() => load('unsure', []).length)) throw new Error('the name is still kept, so this proves nothing');
+    await sameName(p); await inLog(p, PHONE, 1); await inBox(p, ''); if (await strip(p).isVisible()) throw new Error('it still waits');
+  }},
+  'waiting-lost-unstored': {...unreadBy([]), act: async p => {
+    await storesNothing(p); await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await sameName(p, 2); await inBox(p, '');
+  }},
+  // It is sent once more in the other view while the first answer is still out: one message, with one name.
+  'waiting-lost-again': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await leavesTo(p, 's2'); await leavesTo(p, 's3');
+    await p.evaluate(() => setOnline(false)); await inBox(p, PHONE); await press('Send')(p); await strip(p).waitFor(); await p.evaluate(() => failsNow()); await calm(p); await stripIs(p, 'Not sent yet | No connection. It is only on this device. It goes by itself once there is one.', PHONE); await stripHas(p);
+    await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 2); await sameName(p, 2);
+  }},
+  // What is known of the conversation since then counts only if the message was not on its way any more.
+  'waiting-lost-late': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, PHONE); await stripHas(p, 'Change', 'Remove'); await holdsAnswer(p); await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 1);
+    await p.evaluate(() => { on.partial({session: 's3', text: ''}); failsNow() }); await calm(p); await stripHas(p); await sameName(p, 2);
+  }},
+  // It arrived, and the page was loaded again before it knew that. So many steps later it reads back, and does not offer the words as new.
+  'waiting-arrived-far': {...far([]), act: async p => {
+    await p.evaluate(([text, last]) => keep('out/s3', [{id: 'w1', body: {text}, at: Date.now(), last, tried: 5, files: []}]), [SAT, talk.length]); await holdsSteps(p, true); await stripIs(p, 'Not sent yet | It is only on this device, until you press Send again.', SAT); await stripHas(p, 'Send again'); await p.evaluate(() => letsSteps()); await strip(p).waitFor({state: 'hidden'}); await inLog(p, SAT, 1); if (await strip(p).isVisible()) throw new Error('it is offered as not sent');
+  }},
+  // The same while not one step is there yet.
+  'waiting-arrived-first': {at: 's/s3', talk: [...talk, ['user', {id: 'w1', text: SAT, by: 'phone'}]], act: async p => {
+    await p.evaluate(([text, last]) => keep('out/s3', [{id: 'w1', body: {text}, at: Date.now(), last, tried: 5, files: []}]), [SAT, talk.length]); await holdsSteps(p, false); await stripHas(p, 'Send again'); await p.evaluate(() => letsSteps()); await strip(p).waitFor({state: 'hidden'}); await inLog(p, SAT, 1);
+  }},
+  // After a Stop it stands in the conversation, also if its own step is further back than what is loaded.
+  'waiting-stopped-far': {...far([['halt', {by: 'phone'}], ['done', {ms: 9000}], ['back', {id: 'w1', ok: true, why: 'stopped'}]], (s, end) => { Object.assign(s, {state: 'idle', now: undefined, undone: [{seq: talk.length + 1, end, by: 'phone'}]}) }), act: async p => {
+    const is = async () => { await p.locator('.fell').waitFor(); await inLog(p, SAT, 1, 'Stopped after 9s'); const under = await p.locator('.fell').evaluateAll(l => l.map(d => d.previousElementSibling.textContent)); if (under.join() !== SAT) throw new Error('Not sent stands under ' + under); if (await strip(p).isVisible()) throw new Error('it still waits') };
+    await is(); await leavesTo(p, 's2'); await leavesTo(p, 's3'); await is();
+  }},
+  // Change was pressed, and it came back while nobody looked. Its words are in the box then, also if the device could not keep them.
+  'waiting-change-far': {...far([['back', {id: 'w1', ok: true, by: 'phone'}], ...manyMore]), on: 'phone', act: async p => {
+    await p.evaluate(text => keep('change/s3', {w1: {text, files: []}}), SAT); await p.reload(); await p.waitForFunction(() => document.querySelector('.cmp textarea')?.value); await inBox(p, SAT); await inLog(p, SAT, 0);
+  }},
+  'waiting-change-unstored': {...unreadBy([[SAT]]), act: async p => { await storesNothing(p); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await waitsNext(p, {unread: []}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await calm(p); await inBox(p, SAT); await inLog(p, SAT, 0) }},
   // What is typed and does not get there says the same kind of words, and stays in the box.
   'unsent-refused': {at: 's/s3', both: true, act: async p => { await listens(p, 'this computer is not reachable'); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'Not sent. This computer is not reachable.'}).waitFor(); await inBox(p, 'Is it done?') }},
-  'unsent-unsure': {at: 's/s3', act: async p => { await p.evaluate(() => { const real = fetch; window.fetch = (u, o) => /messages$/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) }); await p.getByLabel('Message', {exact: true}).fill('Is it done?'); await press('Send')(p); await p.locator('#note', {hasText: 'it is not known whether this was sent. Send it once more: it only goes once.'}).waitFor(); await inBox(p, 'Is it done?') }},
   'session-commands': {at: 's/s2', act: p => p.getByLabel('Message').fill('/')},
   'session-asks': {at: 's/s1', talk: asks()},
   // Older steps come in while a question is open. The ends of their turns close
@@ -2573,18 +3041,6 @@ const states = {
   'far-answered': {at: 's/s1', talk: [...asks({computer: 'c2', tool: 'Run', text: 'npm test -- --run order-button --reporter dot', detail: 'npm test -- --run order-button --reporter dot'}), ['answer', {id: 'q2', ok: true, by: 'phone'}]]},
   'steps-ask': {at: 's/s1', talk: asks({tool: 'mcp__tickets__close_ticket', text: 'order button', detail: 'ticket: 12\nreason: the button works on small screens'})},
   'session-failed': {at: 's/s4', talk: [...talk, ['done', {text: 'Not logged in. Run /login first.'}]]},
-  'session-reply-lost': {at: 's/s2', act: async p => {
-    // The message arrives, but the answer to it does not: sent again it is the same one.
-    await p.evaluate(() => { const real = window.fetch, ids = window.ids = []; window.fetch = (url, o) => { if (!/\/messages$/.test(url)) return real(url, o); ids.push(JSON.parse(o.body).id); return ids.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(new Response(null, {status: 204})) } });
-    const send = async () => { await p.getByLabel('Message', {exact: true}).fill('go on'); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForTimeout(100) };
-    for (let i = 0; i < 3; i++) await send();
-    const ids = await p.evaluate(() => window.ids);
-    if (ids.length !== 3 || ids[0] !== ids[1] || ids[1] === ids[2] || !/^[a-z0-9]{10,40}$/.test(ids[0])) throw new Error('the names of the messages: ' + ids);
-    // One that is in the conversation after all leaves the field, and its name is not used again.
-    await p.getByLabel('Message', {exact: true}).fill('go on');
-    const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
-    if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
-  }},
   'renew': {at: 's/s2', past: talk, talk: [...steps, ...talk, ...steps, ...talk], act: async p => {
     const tell = () => p.evaluate(() => { window.old = true; const real = window.fetch; window.fetch = async (url, o) => /^\/(api\/me|app\/status)$/.test(url) ? new Response(JSON.stringify({...await (await real(url, o)).json(), page: 'new'})) : real(url, o); return APP ? askApp() : whoami() });
     const later = ms => p.clock.setFixedTime(NOW + ms), old = () => p.evaluate(() => { reload(); return new Promise(r => setTimeout(() => r(!!window.old), 150)) }).catch(() => false);
@@ -2849,7 +3305,7 @@ const states = {
     await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await chosen([])(p);
   }},
   'update-choices-one': {on: 'window', data: ready({work: 1}), act: chosen('1 session is at work: “Update now” cuts off the step that it runs.')},
-  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'])},
+  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'], ['Update'])},
   'update-choices-late': {on: 'window', data: ready({refuses: 'no new version is ready here any more'}), act: async p => {
     const box = await chosen([])(p); await box.getByRole('button', {name: 'Update now'}).click(); await box.getByRole('alert').getByText('no new version is ready here any more').waitFor();
   }},
@@ -2858,6 +3314,42 @@ const states = {
     if (await box.getByRole('button', {name: 'Update when'}).count()) throw new Error('it can be started twice');
     await box.getByRole('button', {name: 'Update now'}).waitFor();
   }},
+  'update-news': {width: 1360, both: true, data: brings(), act: brought(['3 sessions are at work: “Update now” cuts off the step that each of them runs.', 'After that all sessions go on by themselves'])},
+  'update-news-alone': {both: true, data: brings({work: 1}, {docker: false, news: NEWS.slice(0, 1), more: 0}), act: brought('1 session is at work', TWO, {docker: false, news: NEWS.slice(0, 1), link: 'This version on GitHub'})},
+  'update-news-none': {data: brings({}, {news: undefined, more: undefined}), act: brought([], TWO, {news: [], link: 'This version on GitHub'})},
+  'update-news-long': {both: true, data: brings({}, {news: HOSTILE, more: 1234}), act: brought([], TWO, {news: HOSTILE, link: '1234 more, on GitHub'})},
+  'update-news-long-small': {on: 'phone', app: true, width: 320, height: 480, data: brings({failed: 'the new version did not start, so the old one is there again'}, {news: HOSTILE, more: 1234}), act: async p => {
+    const box = await brought('The last try did not work', TWO, {news: HOSTILE, link: '1234 more, on GitHub'})(p); await box.getByRole('button', {name: 'Update now'}).scrollIntoViewIfNeeded();
+  }},
+  'update-news-one': {width: 1360, both: true, data: brings({work: 0}), act: async p => {
+    const box = await brought('No session is at work now.', ['Update'])(p); if (!await p.evaluate(() => APP)) return;
+    await box.getByRole('button', {name: 'Update', exact: true}).click(); await p.waitForFunction(() => window.words?.length); await worded(p, '/app/update:start:o1');
+    await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await brought([], ['Update'])(p);
+  }},
+  'update-news-failed': {both: true, data: brings({failed: 'the new version did not start, so the old one is there again'}), act: brought('The last try did not work: the new version did not start, so the old one is there again.')},
+  'update-news-starts': {on: 'window', both: true, data: brings({starting: true}), act: async p => {
+    await p.getByRole('button', {name: 'Update starts…'}).click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('The update is being started.').waitFor();
+    await box.getByRole('button', {name: 'Update now'}).waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
+  // What the app says to a press stays in the choices, also if the version is gone after that.
+  'update-news-refused': {on: 'window', both: true, data: brings({work: 0, refuses: 'another version is being put ready, or this one is taken away; look once more in a moment'}), act: async p => {
+    const box = await brought([], ['Update'])(p); await box.getByRole('button', {name: 'Update', exact: true}).click(); await box.getByRole('alert').getByText('another version is being put ready').waitFor();
+  }},
+  'update-news-refused-gone': {on: 'window', both: true, data: brings({refuses: 'this version is not ready any more, or another one was put ready since; look once more'}), act: async p => {
+    const box = await brought()(p); await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { const r = await real(url, o); if (url === '/app/update' && o?.body) window.here = {offer: null, starting: false, work: 3}; return r } });
+    await box.getByRole('button', {name: 'Update now'}).click(); await p.locator('#up').waitFor({state: 'hidden'}); await box.getByRole('alert').getByText('this version is not ready any more').waitFor();
+    if (await box.getByRole('button', {name: 'Update'}).count()) throw new Error('what is gone can be started'); if (/2026|Docker/.test(await box.innerText())) throw new Error('it still says what is gone');
+  }},
+  // Another page of the window can open the choices while an update goes on already.
+  'update-news-opened-late': {on: 'window', data: d => { brings()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
+    await p.evaluate(() => openUp()); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready.').waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
+  'update-news-elsewhere': {on: 'window', data: d => { brings()(d); Object.assign(d.state.computers[1], {online: true, offer: d.here.offer}); d.here = null }, act: async p => {
+    await p.locator('#up').click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready on laptop. Start it there').waitFor(); await box.getByText('The server in Docker on laptop is replaced too.').waitFor();
+    if (await box.locator('.news li').count() !== 4 || await box.getByRole('button').count() !== 1) throw new Error('wrong about a release of another computer');
+  }},
+  // Not the name of a release: no link and no news, as with an own build.
+  'update-news-no-name': {data: brings({}, {name: '../../../example/other', docker: false}), act: async p => { const box = await chosen('Version 4f2a9c1 was put ready today at')(p); if (await box.locator('a, .news').count()) throw new Error('a wrong name leads somewhere') }},
   // While one goes on the same button leads to the line that says how far it is.
   'update-runs': {width: 1360, both: true, data: d => { ready()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
     if (await p.locator('#updin').isVisible()) throw new Error('it was open already');
@@ -3103,6 +3595,11 @@ const states = {
     await p.evaluate(() => go('s/s3')); await p.locator('#log .ask').nth(1).waitFor(); await p.evaluate(() => { add([{seq: ses.last + 1, at: Date.now(), kind: 'answer', id: 'q8', ok: true, by: 'phone'}]) });
     await says(p, '#log', 'May I use Write?'); if (await p.locator('#log .ask').count() !== 1 || (await p.locator('#log').innerText()).includes('Approved')) throw new Error('the answered question of a subagent stays in the conversation');
     await p.evaluate(() => go('s/s3/b1')); await p.locator('#log .ask').waitFor();
+  }},
+  // The end of a turn names the question of a subagent that goes on, so that stays, here and in the conversation.
+  'subagent-asks-ended': {...atB1({state: 'asking', now: doing(12, '', '', 0, step(helpers[0], 'Bash', 'npm test', 65, 'asking'), helpers[1])}, ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['ask', {id: 'q9', parent: 'b2', tool: 'Write', text: 'cart.css', detail: 'cart.css'}], ['done', {ms: 9000, asks: ['q8']}]), act: async p => {
+    await says(p, '#log', 'May I use Bash?'); await p.evaluate(() => go('s/s3')); await says(p, '#log', 'May I use Bash?');
+    if (await p.locator('#log .ask').count() !== 1) throw new Error('the end closes the wrong questions');
   }},
   // An update keeps a question open here too, and closes the others.
   'subagent-parked-asks': {...atB1({state: 'asking', parked: true, now: ended('', sub('b1', helpers[0].name, 'stopped', 4, 60))}, ['ask', {id: 'gone', parent: 'b1', tool: 'Bash', text: 'npm run old', detail: 'npm run old'}], ['ask', {id: 'q8', parent: 'b1', tool: 'Bash', text: 'npm test', detail: 'npm test'}], ['stopped', {cut: 'update', text: 'Workmate is being updated', asks: ['q8']}]), act: async p => {
@@ -3695,6 +4192,82 @@ const states = {
     const now = await all(); if (now !== 'you | plan.md | One m | by | git log | about | One b | end | a.md | about | Two i | end') throw new Error('without Focus it has ' + now); await wholeIs(p, 'One begins', true);
     await p.evaluate(() => setFocus(true)); await calm(p); const again = await all(); if (again.replace('Show less', 'more') !== was) throw new Error('with Focus again it has ' + again); await p.evaluate(() => setFocus(false)); await calm(p);
   }},
+  // A turn with nothing for the user leaves no trace, before, between and after others. The newest answer that
+  // shows is whole, also with such turns after it, and what a thread was asked keeps its name.
+  'nothing': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await showsAre(p, ...rest0); await wholeIs(p, 'The cart begins', true); await aboutIs(p, 'The cart begins', CART2);
+    if (await p.getByText('HIDDEN').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('a hidden turn shows');
+  }},
+  'nothing-menu': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => { await p.getByText('The cart begins').waitFor(); await menu(p); await p.getByRole('button', {name: SHOW0}).waitFor() }},
+  'nothing-menu-none': {at: 's/s0', data: crew('s1', 's3'), talk: replyTalk, act: async p => { await menu(p); await says(p, 'dialog.put', 'This conversation has none.'); if (await p.getByRole('button', {name: SHOW0}).isEnabled()) throw new Error('it can be pressed') }},
+  // Only a coordinator has such turns.
+  'nothing-menu-thread': {at: 's/s3', data: crew('s1', 's3'), act: async p => { await menu(p); if (await p.getByRole('button', {name: SHOW0}).count()) throw new Error('a thread has it too') }},
+  // Behind the three dots they show, each as one grey line, that unfolds. That stays so for who comes back.
+  'nothing-shown': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await menuKey(p, SHOW0); const of = (at, title) => `${at} · nothing for you: ${title}`, all = [...rest0.slice(0, 3), of('10:00', PAGE2), ...rest0.slice(3), of('11:10', FILE1), of('11:35', PAGE2)];
+    await showsAre(p, ...all); await wholeIs(p, 'The cart begins', true); const last = p.locator('#log > .quiet').last(); await inSight(p, 'the newest one', last); if (!await last.locator('button').first().evaluate(e => e === document.activeElement)) throw new Error('the focus is not on it');
+    await last.locator('button').first().click(); await p.getByText('HIDDEN three').waitFor(); const now = [...all.slice(0, -1), '11:35 · ' + PAGE2];
+    const box = await last.locator('.stepsin').evaluate(b => [...b.children].filter(e => e.checkVisibility()).map(e => e.matches('.a') ? 'text' : e.querySelector('.o').textContent)); if (box.join() !== 'read session,nothing for user,text') throw new Error('in the line are ' + box.join());
+    await p.evaluate(() => go('s/s3')); await p.locator('main .head h2', {hasText: PAGE2}).waitFor(); await p.locator('main .upto').click(); await p.getByText('HIDDEN three').waitFor(); await calm(p);
+    const back = await last.locator('button').first().textContent(); if (back !== now.at(-1)) throw new Error('after coming back its line says ' + back);
+  }},
+  'nothing-hides-again': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await menuKey(p, SHOW0); await p.locator('#log > .quiet > button').last().click(); await menuKey(p, HIDE0); await showsAre(p, ...rest0);
+    await p.reload(); await p.getByText('The cart begins').waitFor(); await showsAre(p, ...rest0); // and after loading again
+  }},
+  // The line names the threads as they are called now: of a private one no title, and a deleted one has none.
+  'nothing-names': {at: 's/s0', both: true, data: d => { crew('s1', 's2')(d); Object.assign(one(d, 's2'), {title: 'SECRET plum cart', own: true}); one(d, 's1').title = long }, talk: sealed([wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...fine1('r1', 's2', 'HIDDEN one.', 7000), ...fine1('r2', 'gone', 'HIDDEN two.', 5000), ...fine1('r3', 's1', 'HIDDEN three.', 3000)]), act: async p => {
+    await p.getByText('Well.').waitFor(); await menuKey(p, SHOW0); await showsAre(p, 'you', 'Well.', 'end', '10:03 · nothing for you: A session on a local model', '10:37 · nothing for you: A deleted thread', '11:10 · nothing for you: ' + long);
+  }},
+  // With Focus off all shows as it was, and with Focus on again it is gone.
+  'nothing-focus-off': {at: 's/s0', both: true, data: crew('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await p.evaluate(() => setFocus(false)); await calm(p); for (const n of ['one', 'two', 'three']) if (!await p.locator('#log > .a', {hasText: 'HIDDEN ' + n}).isVisible()) throw new Error(n + ' does not show'); await aboutIs(p, 'HIDDEN two', FILE1);
+    if (await p.locator('#log .quiet').count()) throw new Error('there are lines for them'); await p.evaluate(() => setFocus(true)); await showsAre(p, ...rest0);
+    await p.evaluate(() => setFocus(false)); await menu(p); await says(p, 'dialog.put', 'Focus is off, so turns with nothing for you show too.');
+  }},
+  // While it works its steps show. A text after the word that there is nothing waits, and then all of it goes.
+  'nothing-live': {at: 's/s0', data: working0('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); await showsAre(p, ...rest0); const turn = fine1('n1', 's2', 'HIDDEN now.', 60), gone = () => p.getByText('HIDDEN now.').evaluateAll(l => !l.some(e => e.checkVisibility()));
+    await comesCalm(p, turn, 6); await calm(p); if (!await p.locator('#log > .ln', {hasText: 'read session'}).isVisible()) throw new Error('its steps do not show while it works');
+    await p.evaluate(() => moves(() => partial('HIDDEN now'))); await calm(p); if (await p.getByText('HIDDEN now').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('what it writes shows');
+    await comesCalm(p, turn, 7); await calm(p); if (!await gone()) throw new Error('its text shows before the end'); if (!await asEnd(p)) throw new Error('it left the end');
+    await comesCalm(p, turn); await showsAre(p, ...rest0); if (!await asEnd(p)) throw new Error('it left the end after that');
+  }},
+  // If the server does not agree, the text comes at the end. So it does when the turn stops, or asks something.
+  'nothing-live-shows': {at: 's/s0', data: working0('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); const turn = bare1('n1', 's2', 'It is worth a look.', 60), text = p.locator('#log > .a', {hasText: 'It is worth'}); await comesCalm(p, turn, 7); await calm(p); if (await text.isVisible()) throw new Error('its text shows before the end');
+    await p.evaluate(() => on.session({...rowOf('s0'), state: 'asking'})); await calm(p); if (!await text.isVisible()) throw new Error('its text does not show with a question'); await p.evaluate(() => on.session({...rowOf('s0'), state: 'running'})); await calm(p);
+    await comesCalm(p, turn); await showsAre(p, ...rest0, 'about', 'It is worth', 'steps'); await wholeIs(p, 'It is worth', true); await aboutIs(p, 'It is worth', FILE1);
+  }},
+  // Who has a step of it open, selected or in focus keeps the whole turn, until the conversation is drawn again.
+  'nothing-inhand': {at: 's/s0', both: true, data: working0('s1', 's2', 's3'), talk: calmTalk, act: async p => {
+    await p.getByText('The cart begins').waitFor(); const turn = fine1('n1', 's2', 'HIDDEN now.', 60), step = p.locator('#log > .ln > button', {hasText: 'read session'}); await comesCalm(p, turn, 6); await calm(p); await p.locator('#log > .run > button').last().click().catch(() => {}); await step.last().click(); await calm(p);
+    const top = () => step.last().evaluate(b => [b === document.activeElement, b.getAttribute('aria-expanded'), b.checkVisibility()].join()), was = await top(); if (was !== 'true,true,true') throw new Error('it is not open: ' + was);
+    await comesCalm(p, turn); await calm(p); if (await top() !== was) throw new Error(`the end made ${was} into ${await top()}`); if (!await p.locator('#log > .a', {hasText: 'HIDDEN now.'}).isVisible()) throw new Error('its text is gone');
+    await comes(p, [30, ...wrote('m9', 'Thanks', 0)], [31, ...begun('m9')], [32, 'text', {text: 'You are welcome.'}], [33, 'done', {ms: 1000}]); await calm(p); if (await top() !== was) throw new Error('the next turn took it away');
+  }},
+  // It vanishes above nobody: who reads further up sees nothing move.
+  'nothing-still': {at: 's/s0', data: working0('s1', 's2', 's3'), talk: sealed([...much.slice(0, 119), came('r1', 's3', 5000), begun('r1'), ...tool('v0', 'Read', 'a.md', true), ...ends(tall('Old', 60), 4900)]), act: async p => {
+    await p.getByText('Old begins here').waitFor(); await scrolls(p, 'Old begins', 80); await calm(p); const at = await topOf(p, 'Old begins'), turn = fine1('n1', 's2', 'HIDDEN now.', 60);
+    for (let n = 1; n <= turn.length; n++) { if (n === turn.length - 1) continue; await comesCalm(p, turn, n); await calm(p); const now = await topOf(p, 'Old begins'); if (Math.abs(now - at) > 1) throw new Error(`step ${n} moved it from ${at} to ${now}`) }
+    if (await p.getByText('HIDDEN now.').evaluateAll(l => l.some(e => e.checkVisibility()))) throw new Error('it shows'); await wholeIs(p, 'Old begins', true);
+  }},
+  // What a person wrote never goes with it, whatever the server says.
+  'nothing-person': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: sealed([wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...fine1('r1', 's3', 'HIDDEN one.', 7000).toSpliced(4, 0, wrote('m2', 'And the cart?', 6990)), begun('m2'), ...ends('It is next.', 6000)]), act: async p => {
+    await p.getByText('It is next.').waitFor(); await showsAre(p, 'you', 'Well.', 'end', 'you', 'It is next.', 'end'); await aboutIs(p, 'It is next.');
+  }},
+  // An older server hides nothing: then the turn shows as any other.
+  'nothing-older-server': {at: 's/s0', data: crew('s1', 's2', 's3'), talk: [wrote('m1', 'How is it?', 9000), begun('m1'), ...ends('Well.', 8900), ...bare1('r1', 's3', 'Its checks run now.', 7000)], act: async p => { await p.locator('#log > .a', {hasText: 'Its checks run'}).waitFor(); await showsAre(p, 'you', 'Well.', 'end', 'about', 'Its checks r', 'steps') }},
+  // Two hundred in a row: the page reads back until something shows, stops there, and can go on to the first message.
+  'nothing-many': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: sealed([wrote('m1', 'The very first message', 90000), begun('m1'), ...ends(tall('First', 40), 89000), ...[...Array(200)].flatMap((_, i) => fine1('h' + i, ['s1', 's2', 's3'][i % 3], `HIDDEN ${i}.`, 80000 - i * 300))]), act: async p => {
+    await p.waitForFunction(() => ses.first <= 1 && !ses.busy); await calm(p); await p.locator('#log').evaluate(l => { l.scrollTop = 0 }); await calm(p); await p.getByText('The very first message').waitFor(); await showsAre(p, 'you', 'First begins', 'end');
+    const read = await p.evaluate(() => window.readSteps); await p.waitForTimeout(400); if (await p.evaluate(() => window.readSteps) !== read || read > 40) throw new Error(`it asked ${read} times, and goes on`);
+  }},
+  // The way to them reads back too, and not further than the newest one.
+  'nothing-far': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: sealed([...much.slice(0, 203), ...fine1('r1', 's3', 'HIDDEN one.', 7000), ...much.slice(203)]), act: async p => {
+    await p.getByText('Answer 89.').waitFor(); await calm(p); if (await p.evaluate(() => ses.quiet.size)) throw new Error('it is there already'); await menuKey(p, SHOW0); const d = p.locator('#log > .quiet'); await d.waitFor(); await calm(p); await inSight(p, 'it', d); if (await p.evaluate(() => ses.first <= 1)) throw new Error('it read all');
+  }},
+  'nothing-far-none': {at: 's/s0', page: 60, data: crew('s1', 's2', 's3'), talk: [...much, ...much, ...much], act: async p => { await p.getByText('Answer 89.').last().waitFor(); await menuKey(p, SHOW0); await p.locator('#note:visible').waitFor(); await says(p, '#note', 'The last part of this conversation has none.'); if (await p.evaluate(() => ses.first <= 1)) throw new Error('it read all') }},
   // A lead under a coordinator has none of this.
   // Behind the title of each thread stands a small arrow without a word, also behind a long title. It opens one
   // box, which says to whom the text goes.
@@ -3937,6 +4510,48 @@ const states = {
   // A coordinator on an own model: the box says when the text leaves for an outside one.
   'reply-outside': {at: 's/s0', both: true, data: replying(d => { Object.assign(lead(d), {own: true, account: 'a4', model: 'own-model', effort: ''}); Object.assign(one(d, 's2'), {own: true, account: 'a4', model: 'own-model', effort: ''}) }), talk: replyTalk, act: async p => {
     await opensReply(p, FILE2); await boxIs(p, 'To the thread ' + FILE2, 'Send to this thread', 'Close'); await opensReply(p, PAGE3); await boxIs(p, 'To the thread ' + PAGE3, 'Goes to an outside model: Opus 5.6.', 'Send to this thread', 'Close');
+  }},
+  // The answer of a thread: its line with the arrow, its own words, and which message it is about. The newest is whole, whatever the coordinator says after it.
+  'answer': {at: 's/s0', both: true, data: replying(), talk: [...replyTalk, toldTo('s3', 12, OLD1, 500), answer('s3', 12, 440, 'all', MOVED), heard(['s3'], {id: 'r5', ...ago1(439)}), begun('r5'), ...tool('q1', 'Read', 'plan.md', true), ...ends('Then the mails can keep the old address, and I take that task off the list.', 400)], act: async p => {
+    await backAre(p, [PAGE3, MOVED1, `The thread answered “${OLD1}” · 11:52`]); await toldAre(p, `${PAGE3} | You wrote there: “${OLD1}” · 11:51`, `${PAGE3} | The thread answered “${OLD1}” · 11:52`);
+    const {rep, more, order} = await p.evaluate(() => { const d = [...document.querySelectorAll('#log > .told')].at(-1), l = [...$('log').children]; return {rep: d.querySelectorAll('.rep').length, more: d.querySelectorAll('.more, .clamp').length, order: l.indexOf(d) > l.findIndex(e => /All three/.test(e.textContent)) && l.indexOf(d) < l.findIndex(e => /the mails can keep/.test(e.textContent))} });
+    if (rep !== 1 || more || !order) throw new Error(`the answer has ${rep} arrows, ${more} folds, and its place is ${order ? 'right' : 'wrong'}`); const back = p.locator('#log > .told').nth(1); await back.locator('.rep').click(); await back.locator('.rbx').waitFor(); await rbx(p).getByRole('button', {name: 'Close'}).click();
+    await p.evaluate(() => document.activeElement.blur());
+  }},
+  // Two that end in another order than they went, and what goes wrong. An older one has three lines, and all of it on request.
+  'answer-kinds': {at: 's/s0', both: true, height: 1700, width: 1024, data: replying(), talk: [...replyTalk, toldTo('s3', 12, OLD1, 620), toldTo('s2', 7, 'Which file is it, the one of this week or the one of the week before?', 610), answer('s2', 7, 590, 'part', tall('The first part', 30)), answer('s3', 12, 500, 'all', MOVED), toldTo('s1', 5, 'Is it done?', 490), answer('s1', 5, 480, 'nothing'),
+    toldTo('s1', 25, 'Try again', 470), answer('s1', 25, 460, 'nothing', '', {how: 'failed', why: 'This model is not there any more. Choose another one.'}), toldTo('s1', 45, 'And now?', 450), answer('s1', 45, 440, 'all', 'I had just begun.', {how: 'stopped'}), toldTo('s4', 5, 'Also the mails', 430), answer('s4', 5, 420, 'unsure')], act: async p => {
+    const about = (text, at) => `About “${text}” · ${at}`, ok = (text, at) => `The thread answered “${text}” · ${at}`, first = tall('The first part', 30).trim();
+    const all = [[FILE2, first, 'It goes on in the thread.', ok('Which file is it, the one of this week or the one…', '11:50')], [PAGE3, MOVED1, ok(OLD1, '11:51')], [long, 'It ended without a text.', about('Is it done?', '11:52')], [long, 'This model is not there any more. Choose another one.', about('Try again', '11:52')], [long, 'I had just begun.', 'It was stopped before it was done.', about('And now?', '11:52')], [PACK4, 'What it said stands in the thread.', ok('Also the mails', '11:53')]];
+    await backAre(p, ...all); const more = p.locator('#log > .told > .more'), high = () => p.locator('#log > .told > .a').first().evaluate(e => e.clientHeight / parseFloat(getComputedStyle(e).lineHeight)); if (await more.count() !== 2 || Math.round(await high()) !== 3) throw new Error(`${await more.count()} are folded, and the first has ${await high()} lines`);
+    await more.first().click(); if (await high() < 5 || await more.first().textContent() !== 'Show less') throw new Error('it does not unfold'); await more.first().click(); if (Math.round(await high()) !== 3) throw new Error('it does not fold again');
+    await p.evaluate(() => { document.activeElement.blur(); $('log').scrollTop = $('log').scrollHeight }); await calm(p);
+  }},
+  // It comes while the page is open: at the end it goes along, and else nothing moves. Reading back finds the message that it is about, and the same one twice is one.
+  'answer-comes': {at: 's/s0', data: replying(), past: [...replyTalk, toldTo('s3', 12, OLD1, 620)], talk: much.slice(0, 120), act: async p => {
+    const l = p.locator('#log'), top = () => l.evaluate(e => e.scrollTop), low = () => l.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight);
+    await calm(p); await comes(p, [1, ...answer('s3', 12, 60, 'all', MOVED)]); await calm(p); if (await low() > 3) throw new Error('it does not go along with the answer'); await backAre(p, [PAGE3, MOVED1, 'The thread answered you · 11:59']); if (await p.locator('#heard').textContent() !== PAGE3 + ' answered') throw new Error('nobody hears that it answered');
+    await mainText(p).fill('And can the mails'); let was = await top(); await comes(p, [2, ...answer('s2', 7, 50, 'all', 'Yes.')]); await calm(p); if (await top() !== was) throw new Error('it moves for who types'); await mainText(p).fill('');
+    await l.evaluate(e => { e.scrollTop = e.scrollHeight - e.clientHeight - 600 }); await calm(p); was = await top(); await comes(p, [3, ...answer('s4', 7, 40, 'part', tall('More', 20))]); await calm(p); if (await top() !== was) throw new Error('it moves for who reads further up');
+    await p.evaluate(() => setFocus(false)); if (await p.locator('#log > .told > .clamp').count()) throw new Error('without Focus one is folded'); await p.evaluate(() => setFocus(true));
+    await p.evaluate(async () => { while (ses.first > 1) await older(); $('log').scrollTop = $('log').scrollHeight }); await comes(p, [1, ...answer('s3', 12, 60, 'all', MOVED)]); await backAre(p, [PAGE3, MOVED1, `The thread answered “${OLD1}” · 11:59`], [FILE2, 'Yes.', 'The thread answered you · 11:59'], [PACK4, tall('More', 20).trim(), 'It goes on in the thread.', 'The thread answered you · 11:59']);
+  }},
+  // An older server says nothing of the answer. Of a thread that is private since, or gone, nothing stays, also not on this device.
+  'answer-gone': {at: 's/s0', data: replying(), talk: [...replyTalk, toldTo('s3', 12, OLD1, 620), toldEnd('s3', 12, 'done', 600), toldTo('s2', 7, 'Which one?', 590), answer('s2', 7, 580, 'all', 'SECRET plum cart', {how: 'failed', why: 'SECRET pear cart'}), toldTo('s4', 7, 'And that?', 570), answer('s4', 7, 560, 'all', 'SECRET fig cart')], act: async p => {
+    const left = () => p.evaluate(() => [$('log').innerHTML, localStorage.getItem('last/s0') || ''].map(x => (x.match(/SECRET \w+/g) || []).join()).join(' | ')), title = FILE2; await calm(p); await backAre(p, [FILE2, 'SECRET plum cart', 'SECRET pear cart', 'About “Which one?” · 11:50'], [PACK4, 'SECRET fig cart', 'The thread answered “And that?” · 11:50']);
+    await p.evaluate(() => on.session({...rowOf('s2'), own: true})); await backAre(p, [PACK4, 'SECRET fig cart', 'The thread answered “And that?” · 11:50']); if (/plum|pear/.test(await left())) throw new Error('it still has the words of a private thread: ' + await left());
+    await p.evaluate(() => { const all = structuredClone(state); all.sessions = all.sessions.filter(s => s.id !== 's4'); on.state(all) }); await backAre(p); if (/SECRET/.test(await left())) throw new Error('it still has the words of a deleted thread: ' + await left());
+  }},
+  // The server took it, and its reply got lost: once its step comes, or is there already, the text is not in the box any more.
+  'answer-lost': {at: 's/s0', data: replying(), talk: replyTalk, act: async p => {
+    const send = async text => { await opensReply(p, PAGE3); await rtext(p).fill(text); await p.evaluate(() => { window.sendsNow = 'lost' }); await rbx(p).getByRole('button', {name: 'Send to this thread'}).click(); await rbx(p).getByText('it only goes once').waitFor(); return p.evaluate(() => load('unsure', [])[0][1]) };
+    const none = async () => { if (await p.evaluate(() => load('unsure', []).length || localStorage.getItem('draft/s3')) || await p.locator('.rep.half').count()) throw new Error('it is still a text that was not sent') };
+    let id = await send('Is it done?'); await comes(p, [1, ...toldTo('s3', 12, 'Is it done?', 60, {id})]); await rbx(p).waitFor({state: 'detached'}); await none(); await toldAre(p, PAGE3 + ' | You wrote there: “Is it done?” · 11:59');
+    // What was typed since is another message, and one from another device takes nothing away.
+    id = await send('And now?'); await rtext(p).fill('And now? Or later'); await comes(p, [2, ...toldTo('s3', 31, 'And now?', 50, {id})]); if (await rtext(p).inputValue() !== 'And now? Or later') throw new Error('what was typed since is gone'); await comes(p, [3, ...toldTo('s3', 41, 'And now? Or later', 40, {id: 'other'})]); if (await rtext(p).inputValue() !== 'And now? Or later') throw new Error('a message of another device took it');
+    // The step can come before it is known that the reply got lost.
+    await p.evaluate(() => { window.sendsNow = 'wait'; window.letGo = null; const real = fetch; window.fetch = async (u, o) => { const r = await real(u, o); if (/messages$/.test(u)) throw new TypeError('no connection'); return r } }); await rbx(p).getByRole('button', {name: /^Send/}).click(); await p.waitForFunction(() => window.letGo); id = await p.evaluate(() => load('unsure', []).at(-1)[1]);
+    await comes(p, [4, ...toldTo('s3', 51, 'And now? Or later', 30, {id})]); if (!await rbx(p).count()) throw new Error('it does not wait for the reply'); await p.evaluate(() => letGo()); await rbx(p).waitFor({state: 'detached'}); await none();
   }},
   // What stays of each: one dim line. Of a private or a deleted thread no words. The same after loading again.
   'reply-told': {at: 's/s0', both: true, data: replying(d => {
@@ -4899,6 +5514,21 @@ const states = {
     await box.getByRole('button', {name: 'Go on'}).click(); await p.getByText('This changed since you looked, so nothing is opened yet.').waitFor(); await p.getByText('personal, agents').last().waitFor(); if (sent.length !== 1) throw new Error('it goes on by itself: ' + sent);
   })},
   'mode-ask-after-auto-goes': {at: 'settings', on: 'window', data: chooses('auto', true, null, autoFor('a1')), act: listed([shop + ': personal'], ['It opens for'], {press: 'Ask first', sent: pressed([], [{folder: shop, accounts: ['a1']}])})},
+  // Something of a model that chose a key is still there. A person can confirm that, with its number.
+  'mode-ask-left-private': {at: 'settings', on: 'window', both: true, data: chooses('sandbox', true), act: async p => {
+    p.on('dialog', d => d.accept());
+    await p.evaluate(text => { const real = fetch; window.went = []; let yes = false; window.fetch = async (url, o) => {
+      if (url === '/app/privates/shielded') { went.push((o?.method || 'GET') + ' ' + (o?.body || '')); if (o?.method !== 'POST') return new Response('{"threads":1,"closed":true}'); yes = true; return new Response(null, {status: 204}) }
+      if (url !== '/app/mode') return real(url, o);
+      went.push('mode'); return yes ? real(url, o) : new Response(text, {status: 400});
+    } }, 'private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer');
+    const press = p.getByRole('button', {name: 'Ask first', exact: true}), box = p.locator('dialog[open]'), sent = async want => { const is = await p.evaluate(() => went.splice(0).join(', ')); if (is !== want) throw new Error('sent: ' + is) };
+    await press.click(); await box.getByText('not cleared up yet: 1.').waitFor(); await box.getByText('Go on confirms that for 1.').waitFor(); await box.getByRole('button', {name: 'Cancel'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET ');
+    if (await p.locator('dialog[open]').count()) throw new Error('it asks again after a no');
+    await press.click(); await box.getByRole('button', {name: 'Go on'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET , POST {"threads":1}, mode');
+    await p.evaluate(() => { window.fetch = (real => async (url, o) => url === '/app/mode' ? new Response('private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer', {status: 400}) : real(url, o))(window.fetch) });
+    await press.click(); await box.waitFor();
+  }},
   'mode-ask-after-auto': {at: 'settings', on: 'window', data: chooses('auto', true), act: asked([], [['Ask first', pressed([])]])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
   'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
@@ -5176,6 +5806,11 @@ const states = {
   'desk-paused': {at: 's/s3', data: using('paused'), talk: deskTalk},
   // Not everything that lets the task wait is a person at the computer.
   ...Object.fromEntries(Object.entries({front: 'another window came to the front', answer: 'DeskDive gave no answer', broke: 'the connection with the server broke'}).map(([name, now]) => ['desk-paused-' + name, {at: 's/s3', data: d => { using('paused', {now, asks: true})(d); d.state.sessions[2].need = {kind: 'ask', seq: 9} }, talk: deskTalk, act: async p => { await p.locator('.desk > b', {hasText: 'Paused: ' + now}).waitFor(); await p.locator('.now:not(.below)', {hasText: 'Paused: ' + now}).waitFor(); if (await p.getByText('somebody uses').count()) throw new Error('it says that a person is there') }}])),
+  // The card at the computer went away before anybody clicked it.
+  ...Object.fromEntries(['phone', 'window'].map(on => ['desk-paused-card-' + on, {at: on === 'phone' ? 's/s3' : 's/s7', on, data: d => { using('paused', {now: CARDGONE, asks: true, card: true}, on === 'phone' ? 's3' : 's7')(d); d.state.sessions.find(s => s.id === (on === 'phone' ? 's3' : 's7')).need = {kind: 'ask', seq: 9} }, talk: deskTalk, act: async p => {
+    await says(p, '.desk', 'Paused: ' + CARDGONE, 'click it there within 10 seconds'); if (await p.getByText('somebody uses').count()) throw new Error('it says that a person is there');
+    const keys = await p.locator('.desk .ops:not(.big) button').allTextContents(); if (on === 'phone' ? !keys.join().startsWith('Go on,Skip this step') : keys.length) throw new Error('its buttons are ' + keys);
+  }}])),
   // In the list it is a question. A pause by a person there is none, and neither is what an older server says.
   'desk-asks-list': {both: true, width: 1200, data: d => { using('paused', {now: 'another window came to the front', asks: true})(d); d.state.sessions[2].need = {kind: 'ask', seq: 9} }, act: async p => {
     await folder('webshop')(p); const row = p.locator('#in .row', {hasText: 'Look at the slow start page'}), is = word => row.locator('.st', {hasText: word}).waitFor(); await is('asks you');
@@ -5200,6 +5835,43 @@ const states = {
   'desk-given': {at: 's/s3', talk: deskDone, act: given},
   'desk-given-long': {at: 's/s3', talk: deskDone.map(([kind, more]) => [kind, kind === 'ask' ? {...more, text: 'A program with a really long name for a title of a window'} : more]), act: given},
   'desk-ended': {at: 's/s3', data: using('ended', {shot: 0}), talk: deskTalk},
+  // The row that installs a program that has settings already, as wide as the window is and at its narrowest.
+  ...Object.fromEntries(Object.entries({
+    ask: [{}, null, ['This one runs from C:\\Users\\sam\\Downloads\\workmate (1).exe, and is not installed.', 'Install puts a second one in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate, with the same settings, sign-ins and sessions.', 'start at sign-in stay with this one. An update goes to the one that is open.'], 'Install', ['helper for Admin', 'It is installed']],
+    admin: [{admin: {ready: true, sessions: {}}}, null, ['The helper for Admin works only with the one that is open now.'], 'Install'],
+    long: [{install: {from: 'D:\\' + 'a-folder-with-a-name-that-is-really-too-long\\'.repeat(3) + 'workmate.exe', place: 'C:\\Users\\somebody.with.a.long.name\\AppData\\Local\\Programs\\Workmate'}}, null, ['which can remove it again.'], 'Install'],
+    busy: [{}, 'wait', [], 'Installing…'],
+    'busy-reload': [{install: {...PUTS, busy: true}}, null, [], 'Installing…'],
+    done: [{}, '', ['It is installed. Nothing was stopped, and this window is still the old one.', 'quit Workmate in its tray and open it from the Start menu.', 'start at sign-in still open C:\\Users\\sam\\Downloads\\workmate (1).exe. An update goes to the one that is open.'], '', ['Install puts']],
+    full: [{}, 'the disk is full, so nothing was installed. Make room and try again', ['The disk is full, so nothing was installed. Make room and try again.'], 'Install'],
+    menu: [{}, 'the Start menu of Windows cannot be written, so nothing was installed', ['The Start menu of Windows cannot be written, so nothing was installed.'], 'Install'],
+    entries: [{}, 'Windows does not let Workmate make its entries, so nothing was installed', ['Windows does not let Workmate make its entries, so nothing was installed.'], 'Install'],
+    write: [{}, 'Workmate may not write in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate, so nothing was installed', ['Workmate may not write in C:'], 'Install'],
+    use: [{}, 'nothing was installed, because the Workmate in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate is in use. Quit it in its tray and try again', ['Nothing was installed, because the Workmate in C:'], 'Install'],
+    own: [{}, 'the Start menu has a Workmate already, which leads to D:\\builds\\workmate\\workmate.exe. That stays as it is, so nothing was installed. Take that entry away first if you want this one', ['The Start menu has a Workmate already, which leads to D:\\builds\\workmate\\workmate.exe.'], 'Install'],
+    newer: [{}, 'a newer Workmate stands in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate already, so nothing was installed. Quit this one in its tray and open that one', ['A newer Workmate stands in C:'], 'Install'],
+    unknown: [{}, 'another Workmate stands in C:\\Users\\sam\\AppData\\Local\\Programs\\Workmate already, and nobody can tell which one is newer, so nothing was installed. Delete that one first if you do not need it', ['nobody can tell which one is newer'], 'Install'],
+    session: [{}, 'a session uses this computer now and could press this itself; stop it first, or do this on another device', ['A session uses this computer now and could press this itself; stop it first'], 'Install'],
+  }).flatMap(([name, [more, says, words, key, not = []]]) => [['', undefined], ['-narrow', 360]].map(([wide, width]) => ['settings-install-' + name + wide, {at: 'settings', on: 'window', both: true, width, data: d => Object.assign(d.app, {install: PUTS, ...more}), act: async p => {
+    const row = p.locator('.it', {has: p.locator('b', {hasText: /^Put Workmate on this computer$/})});
+    if (says !== null) { await putsIt(p, says); await row.getByRole('button', {name: 'Install', exact: true}).click(); await (says === 'wait' ? row.getByRole('button', {name: 'Installing…'}) : row.getByRole(says ? 'alert' : 'status')).waitFor(); await calm(p) }
+    const text = (await row.innerText()).replace(/\s+/g, ' '), keys = await row.getByRole('button').allInnerTexts();
+    for (const t of words) if (!text.includes(t)) throw new Error(`it does not say: ${t}: ${text}`);
+    for (const t of not) if (text.includes(t)) throw new Error(`it says: ${t}: ${text}`);
+    if (keys.join() !== key) throw new Error('its buttons are ' + keys);
+    if (key && await row.getByRole('button').isEnabled() !== (key === 'Install')) throw new Error('it can be pressed at the wrong moment');
+    if (says !== null && await p.evaluate(() => pressed.join()) !== 'POST /app/place') throw new Error('it asked for something else');
+    await row.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }}]))),
+  // Drawn again meanwhile, it can still not be pressed twice. After a failure it can, and what went wrong goes away.
+  'settings-install-again': {at: 'settings', on: 'window', data: d => { d.app.install = PUTS }, act: async p => {
+    const row = p.locator('.it', {hasText: 'Put Workmate on this computer'}), key = row.getByRole('button');
+    await putsIt(p, 'wait'); await key.click(); await p.evaluate(() => redraw()); await calm(p); if (await key.isEnabled()) throw new Error('it can be pressed twice');
+    await p.evaluate(() => putsOn('the disk is full')); await row.getByRole('alert').waitFor(); await p.evaluate(() => { window.answers = 'wait' }); await key.click(); await row.getByRole('alert').waitFor({state: 'detached'});
+    await p.evaluate(() => putsOn('')); await row.getByRole('status').getByText('It is installed.').waitFor(); await row.evaluate(e => e.scrollIntoView({block: 'center'}));
+  }},
+  'settings-install-none': {at: 'settings', app: true, act: async p => { if (await p.getByText('Put Workmate on this computer').count()) throw new Error('an app in its place can be installed') }},
+  'settings-install-phone': {at: 'settings', on: 'phone', both: true, data: d => { d.app.install = PUTS }, act: async p => { if (await p.getByText('Put Workmate on this computer').count()) throw new Error('a phone can install on another computer') }},
   ...Object.fromEntries(Object.entries({
     off: [{has: true, on: false}, ['Off. Switch it on to try the first part'], 'Off'],
     on: [{has: true, on: true}, ['On. Agents that start directly on this computer run in a small program beside Workmate.'], 'On'],
@@ -5305,7 +5977,7 @@ const states = {
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
   // ---- Which local models may work privately ----
   ...Object.fromEntries(Object.entries({
-    list: [{}, ['Nothing uses this yet', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
+    list: [{}, ['With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
     here: [{url: 'http://localhost:8081', seen: 'x'}, ['This address is on this computer', 'can pass on what it gets'], 'example-12b-q8', ['Switch on', 'Cancel']],
     away: [{url: 'https://models.example.net', on: 'models.example.net', seen: 'x'}, ['This is another computer: models.example.net', 'Go on only if that computer is your own.', 'checks its certificate'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
     near: [{url: 'http://tower:8080', on: 'tower', seen: 'x'}, ['This is another computer: tower', 'only over its own network, and never another computer that gets this name or address later.'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
@@ -5335,13 +6007,22 @@ const states = {
     await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent('POST /app/accounts/a4/private {"model":"example-12b-q8","on":false}'); await pressed(false);
     await key.evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
+  // Two names that differ only by a character without width do not look the same, also not in the question.
+  ...Object.fromEntries(['window', 'phone'].map(on => ['settings-private-alike-' + on, {at: 'settings', on, both: true, data: d => {
+    const two = ['example-12b-q8', 'example-12b\u200b-q8', 'example-12b\u034f-q8']; d.app.ticks = two.map(model => ({...PRIVATES.find(x => x.model === two[0]), model}));
+    Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: two.map(id => ({id, name: id})), private: []});
+  }, act: async p => {
+    if (on === 'window') { await privateApp(p, {url: 'http://localhost:8081', seen: 'x'}); await maySwitch(p, 'example-12bU+200B-q8').click(); await p.getByRole('group', {name: 'May example-12bU+200B-q8 work privately?'}).waitFor() }
+    const names = await p.locator('.it b').allInnerTexts(); if (!names.includes('example-12b-q8') || !names.includes('example-12bU+200B-q8') || !names.includes('example-12bU+034F-q8')) throw new Error('the names are ' + names);
+    await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}])),
   'settings-private-off': {at: 'settings', on: 'window', data: d => { d.app.ticks = [] }, act: async p => { await says(p, 'main', 'No model shows now. Start its server to see it here.'); await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView()) }},
   'settings-private-none': {at: 'settings', on: 'window', data: d => { d.app.ticks = []; d.app.accounts = d.app.accounts.filter(a => a.kind !== 'own') }, act: async p => { if (await p.getByText(PRIVATELY).count()) throw new Error('it shows without a local model') }},
   // Another device reads it, and has nothing to press.
   ...Object.fromEntries([['', undefined], ['-narrow', 340]].map(([more, width]) => ['settings-private-phone' + more, {at: 'settings', on: 'phone', both: true, width, data: d => {
     Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: PRIVATES.filter(x => x.model !== 'example-gone').map(x => ({id: x.model, name: x.model})), private: PRIVATES.filter(x => x.on).map(x => ({model: x.model, on: x.computer}))});
   }, act: async p => {
-    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'Nothing uses this yet', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
+    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
     if (await p.locator('.it', {hasText: /^example-/}).getByRole('button').count() || await p.getByRole('button', {name: 'may work privately'}).count()) throw new Error('a phone can press it');
     await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
   }}])),
@@ -5395,6 +6076,28 @@ const states = {
   'keychange-no-key': {at: KEYPAGE, data: onKeys([keyIs('waits', {step: 2, ask: 2, why: 'no key fits', keys: theKeys})]), act: onKey('No key fits. Is it the right service?')},
   ...Object.fromEntries([[3, 'the service refuses access'], [4, 'the service allows no more keys', 3], [5, 'the new key does not work', 6], [6, 'the vault cannot be reached', 1], [7, 'the vault refuses', 1], [8, 'the service wants a step that is not laid down', 3], [0, 'the sign-in reaches another vault than was named', 1]].map(([ask, why, step = 2]) => ['keychange-asks-' + ask, {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('waits', {step, ask, why, until: NOW + 40 * MIN})]), act: async p => { await p.getByRole('button', {name: 'Try again'}).waitFor(); await p.getByRole('button', {name: 'Stop', exact: true}).waitFor() }}])),
   'keychange-vault-gone': {at: KEYPAGE, on: 'window', data: onKeys([keyIs('waits', {step: 1, ask: 6, why: 'the vault cannot be reached', needs: ['vault']})]), act: onKey('was removed.')},
+  // A local model that a person lets choose the old key. Without one that is on nothing of it shows.
+  'keychange-helper-none': {at: KEYPAGE, data: onKeys([asksKey]), act: async p => { await p.getByLabel('Service').selectOption('dns'); await p.getByText('What Workmate does at Example DNS').waitFor(); await saysNot(p, 'Who chooses', 'Private:', 'Shielded, not private', 'private thread') }},
+  'keychange-helper-ask': {at: KEYPAGE, both: true, data: onKeys([asksKey], {...keyHelpers, vaults: [{id: 'v1', name: 'Example keys'}]}), act: async (p, on) => {
+    const who = p.getByRole('group', {name: 'Who chooses the old key'}), i = who.getByRole('button', {name: 'I do'}), model = who.getByRole('button', {name: 'example-30b-q4'});
+    await p.getByLabel('Service').selectOption('pay'); if (await who.count()) throw new Error('a model can choose where a person makes the key'); await p.getByLabel('Service').selectOption('dns');
+    if (await i.getAttribute('aria-pressed') !== 'true') throw new Error('it begins with a model'); await saysNot(p, 'Private: ');
+    await i.focus(); await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); // with the keyboard, and the focus stays there
+    if (await model.getAttribute('aria-pressed') !== 'true' || !await model.evaluate(e => e === document.activeElement)) throw new Error('the keyboard does not choose it'); await says(p, '.step', 'Private: it works in a closed sandbox', 'never a key');
+    await p.getByLabel('Link of its item in 1Password').fill(ITEM); await pressKey(p, 'Start'); await saysWord(p, {...(on === 'phone' && {computer: 'c1'}), id: 'k1', n: 4, do: 'start', card: 'dns', vault: 'v1', item: ITEM, help: {account: 'a4', model: 'example-30b-q4', word: 'private'}});
+  }},
+  'keychange-helper-shielded': {at: 'k/c1/new', on: 'window', both: true, data: onKeys([], {...keyHelpers, word: 'shielded', closed: false}), act: async p => { await p.getByLabel('Service').selectOption('dns'); await p.getByRole('button', {name: /^the-one-with-a-name/}).click(); await says(p, '.step', 'Shielded, not private: ', 'agents may work directly on that computer', 'On another computer that you called your own: models.example.'); await p.getByRole('group', {name: 'Who chooses the old key'}).evaluate(e => e.scrollIntoView({block: 'center'})) }},
+  'keychange-helper-elsewhere': {at: 'k/c1/new', on: 'phone', data: onKeys([], {...keyHelpers, word: 'shielded', vaults: [{id: 'v1', name: 'Example keys'}]}), act: async p => { await p.getByLabel('Service').selectOption('dns'); await p.getByRole('button', {name: 'example-30b-q4'}).click(); await says(p, '.step', 'the server of Workmate is somewhere else') }},
+  'keychange-helper-waits': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('work', {step: 1, help: helps('waits')})], keyHelpers), act: onKey('At work: Try the vault', 'If more than one key fits')},
+  'keychange-helper-chooses': {at: KEYPAGE, both: true, data: onKeys([keyIs('work', {step: 2, help: helps('chooses')})], keyHelpers), act: async p => { await onKey('At work: A local model chooses the old key')(p); await says(p, '.step', 'example-30b-q4 looks at the names', 'Private: '); await p.getByRole('button', {name: 'Stop', exact: true}).waitFor(); await pressKey(p, 'I choose myself'); await p.getByText('Passed on.').waitFor(); if (await p.getByRole('button', {name: 'I choose myself'}).isEnabled()) throw new Error('it can go twice') }},
+  'keychange-helper-asks': {at: KEYPAGE, both: true, data: onKeys([whichKey({ask: 4, help: helps('asks')})], keyHelpers), act: async p => { await onKey('The service allows no more keys. Can another one go?')(p); await says(p, '.ask', 'example-30b-q4 asks this, and Workmate itself did not see that it is so.', 'number n1'); if (await p.getByRole('button', {name: 'Try again'}).count()) throw new Error('its question can be tried again') }},
+  'keychange-helper-left': {at: KEYPAGE, both: true, data: onKeys([whichKey({help: helps('left', {why: 'it took too long'})})], keyHelpers), act: async p => { await onKey('More than one key fits. Which one is meant?')(p); await says(p, '.ask', 'example-30b-q4 did not choose: it took too long.') }},
+  'keychange-helper-kept': {at: KEYPAGE, both: true, on: 'phone', data: onKeys([whichKey({help: helps('left', {why: 'Workmate did not let a question of its agent through, as can happen with a newer agent'})})], keyHelpers), act: async p => { await says(p, '.ask', 'example-30b-q4 did not choose: Workmate did not let a question of its agent through') }},
+  // A question that comes after its choice, where no key shows.
+  'keychange-helper-chose-then': {at: KEYPAGE, both: true, data: onKeys([keyIs('waits', {step: 3, ask: 4, why: 'the service allows no more keys', until: NOW + 40 * MIN, help: helps('chose')})], keyHelpers), act: async p => { await onKey('The service allows no more keys. Can another one go?')(p); await says(p, '.ask', 'example-30b-q4 chose the old key.'); await saysNot(p, 'this key', 'both keys work') }},
+  'keychange-helper-chose': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: theKeys[0], help: helps('chose')})], keyHelpers), act: async p => { await onKey('Revoke the old key?')(p); await says(p, '.ask', 'example-30b-q4 chose this key.', 'then both keys work'); if (await p.getByRole('button', {name: 'Revoke the old key'}).isEnabled()) throw new Error('it can be revoked without a tick') }},
+  'keychange-helper-long': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: {number: 'n1', name: LONGHINT}, help: helps('chose', {model: LONGHINT})})], keyHelpers), act: async p => { await untrusted(p) }},
+  'keychange-helper-off': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('over', {step: 2, end: 6, why: 'it was stopped', help: helps('left', {why: 'it may not work privately any more, so Workmate stopped this'})})]), act: onKey('did not choose: it may not work privately any more')},
   'keychange-holds': {at: KEYPAGE, both: true, data: onKeys([holdsKey]), act: onKey('The new key is not surely in the vault')},
   // The service gave the old key another value, so nobody may hear that it still works.
   ...Object.fromEntries(Object.entries({holds: {step: 4, why: 'the vault cannot be reached', loses: KEYLOSES, shuts: KEYSHUTS}, alone: {step: 4, loses: KEYLOSES}, waits: {step: 6, ask: 5, why: 'the new key does not work', until: NOW + 40 * MIN}, clears: {step: 4, end: 12, why: KEYROLLED, name: 'workmate-7f3a9c21'}, over: {end: 12, left: true, why: KEYROLLED, name: 'workmate-7f3a9c21'}, 'over-ready': {end: 4, why: KEYROLLED, new: '7f3a9c21'}, 'over-unsaid': {end: 12, left: true, rolled: true, name: 'workmate-7f3a9c21'}, 'over-unsaid-ready': {end: 4, left: true, rolled: true, name: 'workmate-7f3a9c21'}}).map(([k, more]) => ['keychange-rolled-' + k, {at: KEYPAGE, both: k === 'holds', on: k === 'holds' ? undefined : 'phone', data: onKeys([keyIs(k.split('-')[0], {rolled: k.slice(0, 4) !== 'over', ...more})]), act: async p => {
@@ -5489,6 +6192,129 @@ const states = {
     await to('website-2025', 'Space'); if (!await p.evaluate(() => document.activeElement.textContent.includes('website-2025'))) throw new Error('the focus is lost'); await to('Replace this key', 'Enter'); await saysWord(p, {id: 'k1', n: 4, do: 'pick', number: 'n1'});
     await p.evaluate(() => { const x = structuredClone(window.keysNow); Object.assign(x.changes[0], {n: 5, state: 'work', step: 3, keys: undefined}); window.keysNow = x; return readKeys() }); await p.getByText('At work: Make a second key').waitFor(); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'ask') throw new Error('the focus does not go to what is new');
   }},
+  // Private threads: all of them, a question, a start, and one that is open.
+  'privates-list': {at: 'privates', both: true, data: onPriv({asks: [privAsks()], refused: ['r1'], threads: [privIs('t1', {busy: true}), privIs('t2', answered), privIs('t3', {ask: {id: 'q0', part: 3, done: true}, goes: NOW + 60 * MIN}), privIs('t4', {waits: true, goes: 0}), privIs('t5', {title: LONGFILE, files: [LONGFILE], ask: undefined, keep: true, goes: 0})],
+    ends: [{computer: 'c1', session: 's3', part: 6, file: 'zebra-t6.txt', at: NOW - 3 * MIN, why: 'this file changed since it was chosen'}, {computer: 'c1', part: 7, file: LONGFILE, at: NOW - 2 * MIN, why: 'the thread did nothing for an hour, so it was stopped'}]}), act: async p => {
+    await onKey('Waits for your yes', 'This file changed since it was chosen.', 'stays until you delete it', 'Cannot be opened now')(p); await noZebra(p);
+    const row = p.locator('#list [data-k=privates]'); if (await row.count() && !/asks you|1/.test(await row.innerText())) throw new Error('the list does not say that one asks');
+  }},
+  'privates-list-empty': {at: 'privates', data: onPriv(), act: async p => { await onKey('There are none now.')(p); if (await p.locator('#list [data-k=privates]').count()) throw new Error('the list has a row for nothing'); await p.getByText('What Workmate looks for').click(); await onKey('the secret keys of AWS', 'old tokens of Cloudflare', 'a token or bank account with a letter or digit right before it', 'more than 16 MB, a PDF, PostScript, an RTF')(p) }},
+  'privates-list-delete': {at: 'privates', on: 'phone', data: onPriv({refused: ['r1']}), act: async p => { p.on('dialog', x => x.accept()); await p.getByRole('button', {name: 'Delete private thread 1'}).click(); await privSaid(p, {do: 'delete', thread: 'r1'}) }},
+  'privates-ask': {at: 'privates', both: true, data: onPriv({asks: [privAsks()]}), act: async (p, on) => {
+    await toAsk(p); await onKey('It cannot read along', privTask, 'invoice | letter | other | cannot tell', 'Private: ', PRIVMODEL)(p); await untrusted(p); await noZebra(p);
+    if (on === 'phone') { await onKey('You pick files in the Workmate window of desktop.')(p); if (await p.getByRole('button', {name: /Add/}).count()) throw new Error('a phone can pick a file') }
+    await p.getByRole('button', {name: 'Start without a file'}).waitFor();
+  }},
+  'privates-ask-alone': {at: 'privates', on: 'phone', data: onPriv({asks: [privAsks()]}), act: async p => { await toAsk(p); await pressKey(p, 'Start without a file'); await privSaid(p, {do: 'start', ask: 'q1', computer: 'c1', account: 'a4', model: PRIVMODEL, task: privTask, form: privForm, word: 'private'}) }},
+  'privates-ask-files': {at: 'privates', on: 'window', data: onPriv({asks: [privAsks()]}), act: async p => {
+    await toAsk(p); await privPicks(p, 'C:\\zebra\\one.txt', '', ['C:\\zebra\\one.txt', 11], 'D:\\other\\one.txt', 'D:\\zebra\\two.txt'); const add = name => pressKey(p, name);
+    await add('Add a file'); await onKey('one.txt')(p); await add('Add another file'); await add('Add another file'); await add('Add another file'); await onKey('D:\\other\\one.txt')(p); await add('Add another file'); await p.getByRole('button', {name: 'Take away two.txt'}).waitFor(); await p.getByRole('button', {name: 'Start 3 threads'}).waitFor();
+    await p.getByRole('button', {name: 'Take away two.txt'}).click(); await noZebra(p); await p.evaluate(() => { window.privNo = 'this thread would not only be shielded by now; look at it again' }); await pressKey(p, 'Start 2 threads'); await p.getByRole('alert').getByText('Look at it again').or(p.getByRole('alert').getByText('look at it again')).waitFor();
+    const files = ['C:\\zebra\\one.txt', 'D:\\other\\one.txt'].map((path, i) => ({path, size: 11 - i, at: '1790000000123456789'})), want = {do: 'start', ask: 'q1', computer: 'c1', account: 'a4', model: PRIVMODEL, task: privTask, form: privForm, word: 'private', files}, once = await privSaid(p, want);
+    await p.evaluate(() => { window.privNo = ''; window.privLost = true }); await pressKey(p, 'Start 2 threads'); await onKey('There was no answer. Try it again')(p); if (await privSaid(p, want, 2) !== once) throw new Error('the same start has another name');
+  }},
+  'privates-ask-many': {at: 'privates', both: true, data: onPriv({far: true, words: {c1: 'shielded'}, closed: [], asks: [privAsks({title: long, task: ('Look at each zebra of the pile, one after the other. ' + 'x'.repeat(90) + '\n').repeat(14), form: [...privForm, ...['the way it is written, in as many words as fit here', 'who wrote it', 'the year', 'the last one'].map(name => ({name, choices: Array.from({length: 7}, (_, i) => 'one of the choices ' + 'abcdefg'[i])}))]})]}), act: async (p, on) => {
+    await toAsk(p); const start = p.getByRole('button', {name: /^Start/}); if (await start.isEnabled()) throw new Error('it can start without a model'); await p.getByLabel('Local model').selectOption({index: 2}); await onKey('Shielded, not private: ', 'agents may work directly on that computer', 'On another computer that you called your own')(p);
+    if (on === 'window') { await privPicks(p, ...Array.from({length: 20}, (_, i) => `C:\\pile\\${i}-${LONGFILE}`)); for (let i = 0; i < 20; i++) await p.getByRole('button', {name: /^Add/}).click(); await p.getByRole('button', {name: 'Start 20 threads'}).waitFor(); if (await p.getByRole('button', {name: /^Add/}).isEnabled()) throw new Error('a file too many can be added') }
+  }},
+  'privates-ask-refuse': {at: 'privates', on: 'phone', data: onPriv({asks: [privAsks()]}), act: async p => { await toAsk(p); await pressKey(p, 'Refuse'); await privSaid(p, {do: 'refuse', ask: 'q1'}); await onKey('No other thread can read it.')(p) }},
+  'privates-ask-gone': {at: 'privates', on: 'phone', data: onPriv({asks: [privAsks()]}), act: async p => { await toAsk(p); await p.evaluate(() => { window.privNow.asks = []; return readPrivs() }); await onKey('Nobody waits for this answer any more.')(p); await noZebra(p, true) }},
+  'privates-ask-off': {at: 'privates', on: 'phone', data: onPriv({asks: [privAsks()], on: []}), act: async p => { await toAsk(p); await onKey('It cannot start now.')(p); if (await p.getByRole('button', {name: /^Start/}).count()) throw new Error('it can start'); await p.getByRole('button', {name: 'Refuse'}).waitFor() }},
+  'privates-ask-no-model': {at: 'privates', on: 'window', data: onPriv({asks: [privAsks()]}, d => { for (const c of [d.state.computers[0], d.app]) c.accounts.find(a => a.kind === 'own').private = [] }), act: async p => { await toAsk(p); await onKey('No local model may work privately there.')(p) }},
+  'privates-new': {at: 'p/new', both: true, data: onPriv({on: ['c1', 'c2']}), act: async p => {
+    await onKey('What does it have to do?', 'This page does not keep what you type here.')(p); await pressKey(p, 'Start'); await p.getByRole('alert').getByText('Write a task first.').waitFor(); await p.getByLabel('Task').fill('A zebra task'); await noZebra(p); await pressKey(p, 'Start');
+    await privSaid(p, {do: 'start', computer: 'c1', account: 'a4', model: PRIVMODEL, task: 'A zebra task', word: 'private'}); await onKey('There are none now.')(p);
+  }},
+  'privates-new-none': {at: 'p/new', on: 'phone', data: onPriv({on: []}), act: onKey('No computer is reachable on which one can start.')},
+  'privates-new-left': {at: 'p/new', data: onPriv(), act: async p => { await p.getByLabel('Task').fill('A zebra task'); await p.evaluate(() => { window.old = [...priv.fields.values()]; go('settings') }); await p.getByText('Archived sessions').waitFor(); await noZebra(p, true); if (await p.evaluate(() => window.old.some(f => f.value) || filled.size)) throw new Error('what was typed stays'); await p.evaluate(() => go('p/new')); await p.getByLabel('Task').waitFor(); if (await p.getByLabel('Task').inputValue()) throw new Error('there is a draft') }},
+  'privates-thread': {at: 'privates', both: true, data: oneThread(answered), act: async p => { await inThread('This went to the thread that asked', 'Private: ', 'It clears itself up')(p); await untrusted(p); await p.locator('summary', {hasText: 'Read'}).click(); await onKey('240 euros')(p); await noZebra(p) }},
+  'privates-thread-goes': {at: 'privates', on: 'phone', data: onPriv({threads: [privIs('t1', {busy: true, goes: 0}), privIs('t2', {...answered, goes: 0, holds: true}), privIs('t3')], steps: Object.fromEntries(['t1', 't2', 't3'].map(id => [id, privSteps]))}), act: async p => {
+    await toThread(p); await onKey('It clears itself up a day after this turn ends.')(p); await p.locator('summary', {hasText: 'Read'}).click(); await onKey('240 euros')(p); await p.evaluate(() => go('privates')); await toThread(p, /zebra-t3/); await p.locator('summary', {hasText: 'Read'}).waitFor(); if (await p.locator('details[open]').count()) throw new Error('what was unfolded in one thread is unfolded in another');
+    await p.evaluate(() => go('privates')); await toThread(p); await p.locator('summary', {hasText: 'Read'}).waitFor(); if (!await p.locator('details[open]').count()) throw new Error('it is folded again'); await p.evaluate(() => go('privates')); await toThread(p, /zebra-t2/); await onKey('It stays until the thread that asked has heard its answer, and at least a day.', 'This goes to the thread that asked once it can hear it')(p); await pressKey(p, 'Delete…'); await onKey('The thread that asked did not hear this answer yet, and will not get it then.')(p);
+  }},
+  'privates-thread-busy': {at: 'privates', data: oneThread({busy: true, ask: undefined}, privSteps.slice(0, 3)), act: async p => {
+    await inThread('At work', 'No other thread hears anything of this.')(p); await p.evaluate(steps => { const x = window.privNow; x.steps.t1 = steps; x.threads[0].busy = false; x.threads[0].last = steps.length; return on.privates() }, privSteps); await onKey('The letter is a bill')(p); if (await p.locator('.talk').count() !== 1) throw new Error('a step is there twice');
+    await p.evaluate(() => { window.privNow.threads[0].busy = true; return on.privates() }); await pressKey(p, 'Stop'); await privSaid(p, {do: 'stop', thread: 't1'});
+  }},
+  'privates-thread-waits': {at: 'privates', on: 'phone', data: oneThread({waits: true, goes: 0}, privSteps.slice(0, 1)), act: async p => { await inThread('It did not begin yet.')(p); if (await p.getByRole('button', {name: 'Send', exact: true}).isEnabled()) throw new Error('it takes a message') }},
+  'privates-thread-no-answer': {at: 'privates', data: oneThread({ask: {id: 'q0', part: 1, tries: 3, done: true}}, [...privSteps.slice(0, 5), ['stopped', {text: 'the model did not answer'}]], {words: {c1: 'shielded'}}), act: inThread('No answer went out', 'The turn stopped: the model did not answer', 'the server of Workmate is somewhere else')},
+  'privates-thread-long': {at: 'privates', both: true, data: oneThread({title: LONGFILE, files: [LONGFILE], model: FARMODEL}, [...Array.from({length: 230}, (_, i) => ['text', {text: `Part ${i + 1} of the zebra. ` + 'x'.repeat(i === 229 ? 300 : 9)}])]), act: async p => {
+    await toThread(p, /zebra-letter/); await onKey('Part 230 of')(p); if (await p.getByText('Part 30 of').count()) throw new Error('it reads all at once'); await p.getByRole('button', {name: 'Show what was before'}).click(); await onKey('Part 1 of')(p); if (await p.locator('.talk').count() !== 230) throw new Error('not every step is there once');
+  }},
+  // What the check held back shows once a person asks for it, and goes again.
+  'privates-held': {at: 'privates', both: true, data: oneThread({}, [privSteps[0], ['text', {stop: stopped, text: 'zebra-value-1'}], ['text', {stop: {blind: true}, text: 'zebra-value-2'}], ['done', {}]]), act: async p => {
+    await inThread('Held back: 3 card numbers on lines 31 and 40 and 1 bank account number on line 12', 'Held back: Workmate could not look in this')(p); if (await p.getByText('zebra-value').count()) throw new Error('it shows what was held back');
+  }},
+  'privates-held-show': {at: 'privates', on: 'phone', data: oneThread({}, [privSteps[0], ['text', {stop: stopped, text: 'zebra-value-1'}], ['text', {stop: {blind: true}, text: 'zebra-value-2'}], ['done', {}]]), act: async p => {
+    await toThread(p); await p.getByRole('button', {name: 'Show it here'}).first().click(); await onKey('zebra-value-1')(p); if (await p.getByText('zebra-value-2').count()) throw new Error('another one shows too'); await noZebra(p); await p.evaluate(() => on.privates()); await onKey('zebra-value-1')(p);
+    await pressKey(p, 'Hide it again'); await calm(p); if (await p.evaluate(() => /zebra-value/.test(document.body.outerHTML + JSON.stringify(priv.steps)))) throw new Error('it is still there');
+  }},
+  'privates-held-result': {at: 'privates', both: true, data: oneThread({}, [...privSteps.slice(0, 3), ['result', {id: 't1', ok: true, text: 'zebra-value-1', stop: stopped}], ['done', {}]]), act: async p => {
+    await toThread(p); await p.locator('summary', {hasText: 'Read'}).click(); const held = async () => { await onKey('Held back, see below.')(p); if (await p.getByText('Nothing came back yet.').count()) throw new Error('it seems to wait still') }; await held();
+    await p.getByRole('button', {name: 'Show it here'}).click(); await onKey('zebra-value-1')(p); await pressKey(p, 'Hide it again'); await held(); if (await p.getByText('zebra-value-1').count()) throw new Error('it is still there');
+  }},
+  'privates-say': {at: 'privates', data: oneThread({}), act: async (p, on) => {
+    await toThread(p); const box = p.getByLabel('Message'), send = () => on === 'window' ? box.press('Enter') : p.getByRole('button', {name: 'Send', exact: true}).click(); await box.fill('A zebra question'); await noZebra(p); await p.evaluate(() => { window.privLost = true }); await send(); await onKey('There was no answer.')(p); const once = await privSaid(p, {do: 'say', thread: 't1', text: 'A zebra question'});
+    if (await box.inputValue() !== 'A zebra question') throw new Error('what was typed is gone after an error'); await noZebra(p); await p.evaluate(() => { window.privLost = false }); await send(); if (await privSaid(p, {do: 'say', thread: 't1', text: 'A zebra question'}, 2) !== once) throw new Error('the same message has another name');
+    await p.waitForFunction(() => !document.querySelector('.cmp textarea').value); if (!await box.evaluate(e => e === document.activeElement)) throw new Error('the focus is lost'); await box.fill('Another zebra question'); await p.evaluate(() => on.state(window.stateNow || state)); if (await box.inputValue() !== 'Another zebra question') throw new Error('news takes away what is typed');
+  }},
+  'privates-out': {at: 'privates', both: true, data: outAs(), act: async (p, on) => {
+    await toOut(p); await onKey('It reaches no site, only the local model.', 'What it makes stays in its sandbox.', 'No commit, branch or push leaves it.')(p); const files = await p.getByRole('button', {name: 'Take a file out…'}).count(); if (files !== (on === 'window' ? 1 : 0)) throw new Error('files go out of ' + on); if (on !== 'window') await onKey('You can take a file out in the Workmate window of')(p); if (!await p.getByRole('button', {name: 'Take the commits out…'}).isEnabled()) throw new Error('no commits');
+  }},
+  'privates-out-files': {at: 'privates', on: 'window', data: outAs(), act: async p => { await toOut(p, 'Take a file out…'); await onKey('Take which file out?', 'A name that is held back', 'you gave it', '3 older files are not in this list.')(p); await focused(p, 'Take which file out?'); await outSaid(p, [{do: 'files'}]); await noZebra(p) }},
+  'privates-out-file': {at: 'privates', on: 'window', data: outAs(), act: async p => { await toOut(p, 'Take a file out…'); await p.locator('.step .row', {hasText: 'zebra-reply'}).click(); await onKey('Nothing found.', 'Names, addresses and all else it does not see.', 'that cannot be taken back')(p); await focused(p, 'Take out zebra-reply.md?'); await outSaid(p, [{do: 'files'}, {do: 'file', file: 'f3'}]) }},
+  'privates-out-file-taken': {at: 'privates', on: 'window', data: outAs(), act: async p => {
+    await toOut(p, 'Take a file out…'); await p.locator('.step .row', {hasText: 'zebra-reply'}).click(); await p.evaluate(() => { window.privPlaces = [null, 'D:\\zebra\\' + 'a long folder '.repeat(9) + '\\reply.md'] }); await pressKey(p, 'Take it out…'); await pressKey(p, 'Take it out…'); await onKey('is a copy outside the private thread now')(p); await outSaid(p, [{do: 'files'}, {do: 'file', file: 'f3'}, {do: 'take', look: 'k1'}]); await noZebra(p);
+    await p.evaluate(() => on.privates()); await onKey('Taken out')(p); await p.evaluate(() => go('settings')); await p.getByText('Archived sessions').waitFor(); await p.evaluate(() => { privs = null }); await noZebra(p, true);
+  }},
+  'privates-out-found': {at: 'privates', on: 'window', data: outAs({file: outCheck({all: [{kind: 3, number: 63, line: 0}, {kind: 4, number: 1, line: 0}], held: [{in: 'file', found: [{kind: 3, number: 1, line: 31}, {kind: 4, number: 1, line: 12}], more: 62}]})}), act: async p => {
+    await toOut(p, 'Take a file out…'); await p.locator('.step .row', {hasText: 'zebra-reply'}).click(); await onKey('In all: 63 card numbers and 1 bank account number.', 'In the file: 1 card number on line 31 and 1 bank account number on line 12, and 62 more', 'Workmate does not show or keep what it found.')(p); if (await p.locator('.step .b.main').count()) throw new Error('to take it out is the main way');
+    await p.evaluate(() => { window.privPlaces = ['D:\\x'] }); await pressKey(p, 'Take it out all the same…'); await onKey('Taken out')(p); await outSaid(p, [{do: 'files'}, {do: 'file', file: 'f3'}, {do: 'take', look: 'k1', anyway: true}]); await pressKey(p, 'Close'); await focused(p, 'Closed: internet, files, commits'); await pressKey(p, 'Take a file out…'); await p.locator('.step .row', {hasText: 'zebra-reply'}).click(); await onKey('In the file:')(p);
+  }},
+  'privates-out-blind': {at: 'privates', on: 'window', data: outAs({file: outCheck({name: 'thread/' + LONGFILE, blind: 1, held: [{in: 'file', blind: true}]})}), act: async p => { await toOut(p, 'Take a file out…'); await p.locator('.step .row').nth(2).click(); await onKey('In all: 1 place in which Workmate could not look.', 'In the file: Workmate could not look in this')(p); await p.getByRole('button', {name: 'Take it out all the same…'}).waitFor() }},
+  'privates-out-no-files': {at: 'privates', on: 'window', data: outAs({files: {}}), act: async p => { await toOut(p, 'Take a file out…'); await onKey('There are no files in its sandbox.')(p) }},
+  'privates-out-commits': {at: 'privates', both: true, data: outAs(), act: async p => {
+    await toOut(p, 'Take the commits out…'); await onKey('Take out 3 commits?', 'Nothing found.', 'Nothing pushes them by itself.')(p); if (await p.getByRole('button', {name: 'Take them out', exact: true}).isEnabled()) throw new Error('without a project'); await p.getByLabel('Project').selectOption(shop); await p.evaluate(() => on.privates()); if (await p.getByLabel('Project').inputValue() !== shop) throw new Error('the choice is gone');
+  }},
+  'privates-out-commits-taken': {at: 'privates', both: true, data: outAs({commits: outCommits({commits: 1, folders: [deep]})}), act: async p => { await toOut(p, 'Take the commits out…'); await pressKey(p, 'Take them out'); await onKey('1 commit is on the branch')(p); await outSaid(p, [{do: 'commits'}, {do: 'take', look: 'k2', folder: deep}]) }},
+  'privates-out-commits-found': {at: 'privates', both: true, data: outAs({commits: outCommits({all: [{kind: 1, number: 1, line: 0}, {kind: 2, number: 3, line: 0}, {kind: 3, number: 640, line: 0}, {kind: 4, number: 1, line: 0}], blind: 9, apart: 2, held: [{in: 'file', commit: 'abc1234', name: 'letters/' + LONGFILE, found: [{kind: 1, number: 1, line: 1}]}, {in: 'message', commit: 'abc1234', found: [{kind: 2, number: 1, line: 3}]}, {in: 'name', commit: '0f1e2d3', found: [{kind: 4, number: 1, line: 1}]}, {in: 'people', commit: '0f1e2d3', blind: true}, {in: 'file', commit: '0f1e2d3', name: 'all.zip', blind: true}, {in: 'module', commit: '0f1e2d3', name: 'other', blind: true}], more: 12})}), act: async p => { await toOut(p, 'Take the commits out…'); await onKey('In all: 1 private key, 3 tokens, 640 card numbers, 1 bank account number, 9 places in which Workmate could not look and 2 links to other repositories.', 'The message, commit abc1234: 1 token on line 3', 'The name of a file, commit 0f1e2d3', 'this is another repository, which does not come along', 'And in 12 other places.')(p); await p.getByLabel('Project').selectOption(notes); await pressKey(p, 'Take them out all the same'); await onKey('Taken out')(p); await outSaid(p, [{do: 'commits'}, {do: 'take', look: 'k2', anyway: true, folder: notes}]); await pressKey(p, 'Close'); await pressKey(p, 'Take the commits out…'); await onKey('And in 12 other places.')(p) }},
+  'privates-out-commits-no-project': {at: 'privates', on: 'phone', data: outAs({commits: outCommits({folders: undefined})}), act: async p => { await toOut(p, 'Take the commits out…'); await onKey('There is no project with git on')(p); if (await p.getByRole('button', {name: /^Take them out/}).count()) throw new Error('they can go nowhere') }},
+  'privates-out-looks': {at: 'privates', both: true, data: outAs({files: 'wait', commits: 'wait'}), act: async p => { await toOut(p, 'Take the commits out…'); await onKey('Looking in all of its commits…')(p); await focused(p, 'Take the commits out'); if (await p.getByRole('button', {name: 'Take the commits out…'}).isEnabled()) throw new Error('it can be asked twice') }},
+  'privates-out-wrong': {at: 'privates', both: true, data: outAs({commits: 'there are no commits in the folder where this thread works. You can ask it to make them there'}), act: async p => { await toOut(p, 'Take the commits out…'); await p.getByRole('alert').getByText('There are no commits in the folder').waitFor(); await p.evaluate(() => { window.privNow.outs.commits = {look: 'k2', commits: 1} }); await pressKey(p, 'Look again'); await onKey('Take out 1 commit?')(p); await p.evaluate(() => { window.privNow.outs.commits = 'there are no commits in the folder where this thread works. You can ask it to make them there' }); await pressKey(p, 'Leave them in'); await pressKey(p, 'Take the commits out…'); await p.getByRole('alert').waitFor() }},
+  'privates-out-changed': {at: 'privates', on: 'window', data: outAs({take: 504}), act: async p => { await toOut(p, 'Take a file out…'); await p.locator('.step .row', {hasText: 'zebra-reply'}).click(); await p.evaluate(() => { window.privPlaces = ['D:\\x', 'D:\\x'] }); await pressKey(p, 'Take it out…'); await onKey('There was no answer. Try it again: it only goes out once.')(p); await p.evaluate(() => { window.privNow.outs.take = 'this changed since the check, so nothing was taken out; look again' }); await pressKey(p, 'Take it out…'); await onKey('This changed since the check')(p); await p.getByRole('button', {name: 'Look again'}).waitFor() }},
+  'privates-out-at-work': {at: 'privates', on: 'phone', data: outAs({}, {busy: true, ask: undefined}), act: async p => { await toOut(p); await onKey('It is at work. You can take something out once its turn ends')(p); if (await p.getByRole('button', {name: 'Take the commits out…'}).isEnabled()) throw new Error('it can now') }},
+  'privates-out-older-app': {at: 'privates', on: 'window', data: outAs({}, {}, {out: []}), act: async p => { await toOut(p); await onKey('or has a Workmate that is older. Nothing can be taken out now.')(p); if (await p.getByRole('button', {name: 'Take a file out…'}).isEnabled()) throw new Error('it can now') }},
+  'privates-out-older-server': {at: 'privates', on: 'phone', data: outAs({}, {}, {out: undefined}), act: async p => { await toThread(p); if (await p.getByText('Closed: internet').count()) throw new Error('it shows') }},
+  'privates-out-gone': {at: 'privates', on: 'window', data: outAs(), act: async p => { await toOut(p, 'Take a file out…'); await onKey('Take which file out?')(p); await p.evaluate(() => on.desk({session: 's3', desk: {state: 'live', program: 'Notepad', until: Date.now() + 6e5}})); await onKey('A session uses the desktop of this computer now')(p); await noZebra(p, true) }},
+  'privates-out-keyboard': {at: 'privates', on: 'window', data: outAs(), act: async p => {
+    await toThread(p); await p.evaluate(() => { window.privPlaces = ['D:\\x'] }); const tab = async (text, key) => { for (let i = 0; i < 30; i++) { if ((await p.evaluate(() => document.activeElement.textContent)).includes(text)) return p.keyboard.press(key); await p.keyboard.press('Tab') } throw new Error('the keyboard does not come at ' + text) };
+    await p.locator('main .head .i').focus(); await tab('Closed: internet', 'Enter'); await tab('Take a file out…', 'Enter'); await focused(p, 'Take which file out?'); await tab('zebra-reply', 'Enter'); await focused(p, 'Take out zebra-reply.md?'); await tab('Take it out…', 'Enter'); await focused(p, 'Taken out'); await tab('Close', 'Enter'); await focused(p, 'Closed: internet, files, commits');
+  }},
+  'privates-keep': {at: 'privates', on: 'phone', data: oneThread({}), act: async p => { await toThread(p); await pressKey(p, 'Keep'); await privSaid(p, {do: 'keep', thread: 't1', keep: true}); await p.evaluate(() => { Object.assign(window.privNow.threads[0], {keep: true, goes: 0}); return on.privates() }); await onKey('It stays until you delete it.')(p); await pressKey(p, 'Keep'); await privSaid(p, {do: 'keep', thread: 't1', keep: false}, 2) }},
+  'privates-delete': {at: 'privates', both: true, data: oneThread(answered), act: async p => { await toThread(p); await pressKey(p, 'Delete…'); await onKey('This cannot be undone.', 'What the thread that asked got stays there.')(p); await focused(p, 'Delete this private thread?'); const out = () => p.evaluate(() => { const box = document.querySelector('main .pg').getBoundingClientRect(); return ['[data-k=ask]', '[data-k=not]', '[data-k=delete]'].filter(s => { const r = document.querySelector('main ' + s).getBoundingClientRect(); return r.top < box.top || r.bottom > box.bottom }) }); if ((await out()).length) throw new Error('out of sight: ' + await out()); await p.evaluate(() => on.privates()); if ((await out()).length) throw new Error('out of sight after news: ' + await out()) }},
+  'privates-delete-yes': {at: 'privates', on: 'window', data: oneThread(answered), act: async p => { await toThread(p); await pressKey(p, 'Delete…'); await p.evaluate(() => { window.privAfter = {threads: []} }); await pressKey(p, 'Delete'); await privSaid(p, {do: 'delete', thread: 't1'}); await onKey('There are none now.')(p); await noZebra(p, true) }},
+  // It goes from the page when it ends, when this device may not see it any more, and while a session uses the desktop.
+  'privates-gone': {at: 'privates', data: oneThread({}), act: async p => { await toThread(p); await p.getByLabel('Message').fill('A zebra question'); await p.evaluate(() => { window.privNow.threads = []; return on.privates() }); await onKey('This private thread is not there any more')(p); await p.evaluate(() => go('settings')); await p.getByText('Archived sessions').waitFor(); await noZebra(p, true) }},
+  'privates-may-not': {at: 'privates', on: 'phone', data: oneThread({}), act: async p => { await toThread(p); await p.getByLabel('Message').fill('A zebra question'); await p.evaluate(() => { me = {...me, mayApprove: false}; window.meNow = me; return whoami() }); await onKey('This device cannot see private threads.')(p); await noZebra(p, true) }},
+  'privates-desk': {at: 'privates', on: 'window', data: oneThread({}), act: async p => { await toThread(p); await p.getByLabel('Message').fill('A zebra question'); await p.evaluate(() => on.desk({session: 's3', desk: {state: 'live', program: 'Notepad', until: Date.now() + 6e5}})); await onKey('A session uses the desktop of this computer now')(p); await noZebra(p, true); if (await p.locator('#list [data-k=privates]').count()) throw new Error('the list has it'); }},
+  'privates-reload': {at: 'privates', data: oneThread({}), act: async p => {
+    await toThread(p); if (!await p.evaluate(() => /^#p\/\d+$/.test(location.hash))) throw new Error('the address says more than a number'); await p.getByLabel('Message').fill('A zebra question'); await p.evaluate(() => { window.privLost = true }); await p.getByRole('button', {name: 'Send', exact: true}).click(); await onKey('There was no answer.')(p); await noZebra(p);
+    await p.evaluate(() => { dispatchEvent(new Event('pagehide')) }); await noZebra(p, true); await p.reload(); await p.locator('.notes .row').waitFor(); await noZebra(p); await toThread(p); if (await p.getByLabel('Message').inputValue()) throw new Error('there is a draft');
+  }},
+  'privates-keyboard': {at: 'privates', on: 'window', data: onPriv({asks: [privAsks()], threads: [privIs('t1', answered)], steps: {t1: privSteps}}), act: async p => {
+    await p.locator('[data-k=new]').focus(); const to = async (name, key) => { for (let i = 0; i < 25; i++) { await p.keyboard.press('Tab'); if ((await p.evaluate(() => document.activeElement.textContent + '|' + (document.activeElement.getAttribute('aria-label') || ''))).includes(name)) return p.keyboard.press(key) } throw new Error('the keyboard does not reach ' + name) };
+    await to('zebra-t1', 'Enter'); await p.getByText('This went to the thread that asked').waitFor(); await p.locator('summary', {hasText: 'Read'}).waitFor(); await p.locator('main .head .i').focus(); await to('Read', 'Enter'); await to('Delete…', 'Enter'); await focused(p, 'Delete this private thread?'); await to('Keep it', 'Enter'); await to('Keep', 'Space'); await privSaid(p, {do: 'keep', thread: 't1', keep: true}); await calm(p); if (await p.evaluate(() => document.activeElement.dataset.k) !== 'keep') throw new Error('the focus is lost');
+    await p.evaluate(() => go('privates')); await p.locator('[data-k=new]').focus(); await to('asks you', 'Enter'); await p.getByText('The whole task').waitFor(); await privPicks(p, 'C:\\zebra\\one.txt'); await p.locator('main .head .i').focus(); await to('Add a file', 'Enter'); await p.getByText('Add another file').waitFor(); await to('Start', 'Enter'); await p.waitForFunction(() => window.privWords.length === 2);
+  }},
+  // Without the door nothing says that there could be any, also not by its address, and nobody asks for it.
+  ...Object.fromEntries(['shut', 'older'].flatMap(k => ['settings', 'privates', 'p/new'].map(at => [`privates-hidden-${k}-${at.replace('/', '-')}`, {at, data: d => { onPriv({asks: [privAsks()]})(d); for (const x of [d.me, d.app]) if (k === 'shut') x.privates = false; else delete x.privates; if (k === 'older') delete d.app.privatesLeft }, act: async p => { const is = await noPriv(p); if (at !== 'settings' && is) throw new Error('it stays on ' + is) }}]))),
+  'privates-settings': {at: 'settings', data: onPriv({}, d => { d.app.ticks = [] }), act: async p => { await p.locator('[data-k=privpart]').scrollIntoViewIfNeeded(); await p.getByText('And a private thread can work on it.').first().waitFor(); await p.getByRole('button', {name: 'Open private threads'}).click(); await onKey('There are none now.')(p); await p.goBack(); await p.locator('[data-k=privpart]').scrollIntoViewIfNeeded() }},
+  'privates-notices': {at: 'settings', on: 'phone', data: d => { onPriv()(d); onBell({mark: '0102030405060708', has: true})(d) }, act: async p => { const it = p.locator('.it', {hasText: 'Notices about key changes and threads'}); await it.waitFor(); for (const t of ['A key change worked.', 'A thread worked.', 'A thread did not work.', 'A thread needs you.']) await p.getByText(t, {exact: true}).waitFor(); await p.getByText('Notices on this device').evaluate(e => e.scrollIntoView({block: 'start'})) }},
+  // A computer that was removed clears up itself what is left there.
+  'privates-left': {at: '', on: 'window', both: true, note: true, data: onPriv({}, d => { d.app.link = 'waiting'; d.app.privates = true; d.app.privatesLeft = 2; d.me.waiting = true; d.me.privates = false }), act: async p => {
+    await p.locator('main').getByText('Something of 2 private threads is left here').waitFor(); await p.evaluate(() => { window.privNo = 'their sandboxes could not be removed now; start Docker and try it again' }); await p.locator('main').getByRole('button', {name: 'Clear it up'}).click(); await p.locator('#note').getByText('their sandboxes could not be removed now').waitFor(); if (await p.evaluate(() => window.privCleared) !== 1) throw new Error('it did not ask');
+  }},
+  'privates-left-gone': {at: '', on: 'window', note: true, data: onPriv({}, d => { d.app.link = 'waiting'; d.app.privatesLeft = 1; d.me.waiting = true }), act: async p => { await p.locator('main').getByRole('button', {name: 'Clear it up'}).click(); await p.getByText('Something of').first().waitFor({state: 'detached'}) }},
   'settings-desk-off': {at: 'settings', on: 'window', data: onDesk({on: false}), act: account('Use the desktop')},
   'settings-desk-sure': {at: 'settings', on: 'window', data: onDesk({on: false}), act: async p => { await p.locator('.it', {hasText: 'Use the desktop'}).getByRole('button', {name: 'Off'}).click(); await to('Are you sure')(p) }},
   'settings-desk-on': {at: 'settings', on: 'window', data: onDesk({}), act: account('Use the desktop')},
@@ -5509,6 +6335,12 @@ const states = {
     await p.getByRole('button', {name: 'Clear', exact: true}).click(); await p.getByRole('button', {name: 'Clear', exact: true}).click(); await p.getByText('No clicks in the last 30 days.').waitFor();
     await p.evaluate(() => { app.clicks = null }); await to('Clicks in the last 30 days')(p);
   }},
+  // Why tasks waited or stopped: how often, and how long.
+  ...Object.fromEntries(Object.entries({some: [{why: 'person', times: 1204, ends: 0, took: 95 * MIN}, {why: 'expired', times: 12, ends: 0, took: 3 * MIN}, {why: 'window', times: 3, ends: 2, took: 41000}, {why: 'time', times: 1, ends: 1, took: 0}, {why: 'called-off', times: 1, ends: 0, took: 1000}, {why: 'of a newer version', times: 1, ends: 0, took: 0}], none: [], wait: 'wait', unread: 'bad'}).map(([name, halts]) => ['settings-halts-' + name, {at: 'settings', on: 'window', both: name === 'some', data: onDesk({aims: []}, d => { d.app.halts = halts }), act: async p => {
+    await p.getByText('Why tasks waited or stopped in the last 30 days', {exact: true}).click(); await p.getByText({some: 'Somebody used the mouse or keyboard', none: 'No task waited', wait: 'Loading', unread: 'could not be read'}[name]).filter({visible: true}).first().waitFor();
+    if (name === 'some') { await p.getByRole('button', {name: 'Clear', exact: true}).click(); await p.getByText('Clear all of it?').waitFor(); await p.getByRole('button', {name: 'Cancel'}).click(); await p.getByText('waited 95 minutes').waitFor(); await p.getByText('waited 41 seconds, ended 2 tasks').waitFor() }
+    await to('Why tasks waited')(p);
+  }}])),
   'settings-folder-desk': {at: 'settings', data: onDesk({}, d => { for (const l of [d.app.folders, d.state.computers[0].rights]) l[1].who.a1.desk = 'ask' }), act: async p => { await unfold(/^webshop/)(p); await p.locator('select[aria-label="personal: Use the desktop"]:visible').first().evaluate(e => e.scrollIntoView({block: 'center'})) }},
   // Notices on this device: only where a key can be changed, and nothing is asked before a click.
   'notices-hidden': {at: 'settings', data: d => { onBell({mark: undefined, key: undefined})(d); d.keychanges = undefined }, act: async p => { await noBell(p) }},
@@ -5598,7 +6430,7 @@ function rules([touch, old]) {
 }
 
 // stand puts made-up answers in the place of the server.
-function stand({waits, choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move}) {
+function stand({waits, choices, replies = true, starts, update, here, keeps, fails, fault, older, page, adding, lost, split, drafts, versions, report, fleet, me, app, state, setup, events, inIt, deleted, folder, only, contents, goes, fit, refuses, hub, ways, arrives, outgoing, makes, modelling, admins, keychanges, bell, move, privates}) {
   if (self !== top) return;
   if (bell?.way && bell.way !== 'http') { // a browser that can show notices, or not
     const {way} = bell, put = (on, k, value) => Object.defineProperty(on, k, {value, configurable: true}), sub = {endpoint: 'https://push.example/made-up', toJSON: () => ({endpoint: sub.endpoint, expirationTime: null, keys: {p256dh: 'made-up-key', auth: 'made-up-auth'}}), unsubscribe: async () => { window.wayNow = null }};
@@ -5638,6 +6470,18 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       if (opts?.method === 'POST') { (window.keyWords ||= []).push(opts.body); return window.keyNo ? new Response(window.keyNo, {status: 400}) : new Response(null, {status: here ? 204 : 202}) }
       return now === 'old' ? new Response('404 page not found', {status: 404}) : typeof now === 'string' ? new Response(now, {status: 403}) : here ? now ? answer(now) : new Response('this version of Workmate cannot use vaults yet', {status: 403}) : answer({computers: now && now.vaults.length + now.changes.length ? {c1: now} : {}});
     }
+    if (/^\/(api|app)\/privates$/.test(at)) { // as the server: steps after or before one, at most 200, and one that was held back only with show
+      window.privAsked = (window.privAsked || 0) + 1; const now = window.privNow ??= privates, q = new URL(url, location).searchParams, of = q.get('thread');
+      if (at.startsWith('/app') !== document.documentElement.hasAttribute('data-app')) return new Response('the wrong address', {status: 500});
+      if (opts?.method === 'POST') { (window.privWords ||= []).push(opts.body); if (window.privLost) throw new TypeError('no line'); if (window.privNo) return new Response(window.privNo, {status: 409}); const {do: word, out: takes} = JSON.parse(opts.body); if (word === 'take') { const x = now.outs[takes.do]; return x === 'wait' ? new Promise(() => {}) : typeof x === 'number' ? new Response('Workmate on that computer gave no answer', {status: x}) : answer(typeof x === 'string' ? {problem: x} : x) } Object.assign(now, window.privAfter); return answer({threads: []}) }
+      const {steps, far, outs, ...list} = now; if (!of) return answer(list);
+      const x = now.threads.find(x => x.id === of), all = (steps[of] || []).map(([kind, more], i) => ({seq: i + 1, at: Date.now(), kind, ...more})), show = +q.get('show'), after = +q.get('after'), before = +q.get('before') || all.length + 1; if (!x) return new Response('this private thread is not there', {status: 404});
+      const some = show ? all.filter(s => s.seq === show).map(({stop, ...s}) => s) : (after ? all.filter(s => s.seq > after).slice(0, 200) : all.filter(s => s.seq < before).slice(-200)).map(s => s.stop ? {seq: s.seq, at: s.at, kind: s.kind, stop: s.stop, ...(s.kind === 'result' && {id: s.id})} : s);
+      return answer({...x, steps: some});
+    }
+    if (at === '/app/privates/place') { const place = window.privPlaces?.shift(); return place ? answer({place}) : new Response(null, {status: 204}) }
+    if (at === '/app/privates/file') { const [path, size = 10] = [window.privPick.shift()].flat(); return path ? answer({path, size, at: '1790000000123456789'}) : new Response(null, {status: 204}) }
+    if (at === '/app/privates/clear') { window.privCleared = (window.privCleared || 0) + 1; if (window.privNo) return new Response(window.privNo, {status: 400}); app = {...app, privatesLeft: 0}; return new Response(null, {status: 204}) }
     if (at === '/api/notices') {
       const does = opts?.method || 'GET'; (window.belled ||= []).push(does + (opts?.body ? ' ' + opts.body : ''));
       if (!bell || bell === 'old') return new Response('404 page not found', {status: 404});
@@ -5674,6 +6518,11 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       const {answers, text} = wrote.at(-1), c = answers && leftNow.find(c => c.id === answers); if (c?.how) return new Response(c.how === 'answered' ? 'This was answered already.' : 'This was taken back, so nothing was sent.', {status: 409});
       if (c) { const n = c.options?.indexOf(text) + 1; endsChoice(c.id, 'answered', n ? {option: n} : {words: text}) }
       return new Response(null, {status: 204});
+    }
+    // Send now, and back for Change and Remove. The app decides later, so a state plays that with waitsNext.
+    if (opts?.method === 'POST' && /^\/api\/sessions\/\w+\/(back|now)$/.test(at)) {
+      (window.stripped ||= []).push(at.split('/')[4] + ' ' + JSON.parse(opts.body).ids.join()); const no = window.stripNo;
+      if (no === 'lost') throw new TypeError('no connection'); return no ? new Response(no, {status: 409}) : new Response(null, {status: 202});
     }
     if (/\/answer$/.test(at)) {
       const q = JSON.parse(opts.body); (window.answers ||= []).push(at.split('/')[3] + ' ' + opts.body); if (window.refusesNow) return new Response(window.refusesNow, {status: 409});
@@ -5736,12 +6585,30 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
     if (at === '/app/folder/move/leave') { (window.moved ||= []).push('leave ' + JSON.parse(opts.body).id); app.renamed = []; return new Response(null, {status: 204}) }
     if (/\/stop$/.test(at)) { (window.moved ||= []).push('stop ' + at.split('/')[3]); return new Response(null, {status: 204}) }
     if (at === '/app/folder/delete' && opts?.method === 'POST' && contents?.problem) return new Response(contents.problem, {status: 400});
+    if (at === '/app/desk/halts') { if (opts?.method === 'DELETE') { app.halts = []; return new Response(null, {status: 204}) } return app.halts === 'wait' ? new Promise(() => {}) : app.halts === 'bad' ? new Response('no', {status: 500}) : answer(app.halts || []) }
     if (at === '/app/desk/clicks') { if (opts?.method === 'DELETE') { app.clicks = []; return new Response(null, {status: 204}) } return app.clicks === 'wait' ? new Promise(() => {}) : app.clicks === 'bad' ? new Response('no', {status: 500}) : answer(app.clicks || []) }
     if (at === '/app/notes') return answer(app.changed ? drafts : []);
     if (at === '/api/notes') return answer({notes: state.notes, versions});
     if (at === '/app/live' && lost) return new Response('the server cannot be reached', {status: 502});
     if (at === '/app/live') { last = rest(url); return answer({id: String(++line)}) }
     if (at.startsWith('/app/live/')) return heard.has(at) ? new Promise(() => {}) : (heard.add(at), new Response(live() + last));
+    // The same on a phone, by the server. does is how the wish ends there: an object, wait, lost for one
+    // that never came, or made-lost if only the answer got lost.
+    if (at === '/api/folders' && /about=rename/.test(url)) {
+      const u = new URL(url, location).searchParams, says = (window.moveNow ?? move ?? {}).look, path = u.get('folder'), name = u.get('name'); (window.moved ||= []).push(['look', u.get('back') ? 'back ' + u.get('back') : name || ''].join(' ').trim());
+      if (says === 'wait') return new Promise(() => {});
+      return typeof says === 'string' ? new Response(says, {status: 409}) : answer({folders: [], rename: {path, ...name && {to: path.replace(/[^\\]+$/, name)}, along: {}, ...says, look: 'l' + window.moved.length}});
+    }
+    if (at === '/api/folders/rename') {
+      const q = JSON.parse(opts.body), says = (window.moveNow ?? move ?? {}).does ?? {phase: 'done'}; (window.moved ||= []).push('do ' + (q.back ? 'back ' + q.back : q.name)); (window.saw ||= []).push(q.saw);
+      if (says === 'lost') throw new TypeError('no connection');
+      if (typeof says === 'string' && !/^(wait|made-lost)$/.test(says)) return new Response(says, {status: 409});
+      const wish = more => { const now = more.phase === 'done' && move.after ? {...move.after.state, moves: move.after.state.moves.map((m, i, all) => i < all.length - 1 ? m : {...m, id: q.id})} : window.stateNow || state; window.stateNow = {...now, wishes: [...(now.wishes || []).filter(w => w.id !== q.id), {id: q.id, computer: q.computer, folder: q.folder, name: q.name || 'webshop', back: q.back, by: 'phone', at: 0, ...more}]}; if (more.phase === 'done' && move.after) Object.assign(inIt, move.after.inIt) };
+      window.wishNow = more => { wish(more); on.state(window.stateNow) };
+      if (says === 'made-lost') { wish({phase: 'done'}); throw new TypeError('no connection') }
+      wish({phase: 'asked'}); setTimeout(() => { on.state(window.stateNow); if (says !== 'wait') setTimeout(() => window.wishNow(says), 50) }, 20);
+      return answer({id: q.id});
+    }
     if (at === '/api/folders' && /about=/.test(url)) return tells(/=unsent/.test(url), folder => ({folders: [], about: folder})) || new Promise(() => {});
     if (at === '/api/folders/new') { // a folder in another one; makes says what goes wrong, and a page can change that
       const q = JSON.parse(opts.body), says = window.makesNow ?? makes, there = () => { inIt[q.folder] = [...inIt[q.folder], q.name]; inIt[q.folder + '\\' + q.name] = [] }; (window.sent ||= []).push(q);
@@ -5764,6 +6631,7 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       const now = all.filter(e => e.seq < before), some = now.slice(-(page || 60)), first = now.length > some.length ? some[0].seq : 1;
       return answer({first, last: events.length, events: first > 1 && of && !q.has('before') ? [all[0], ...some] : some, partial: ''});
     }
+    if (/^\/api\/sessions\/\w+\/events$/.test(at)) window.readSteps = (window.readSteps || 0) + 1;
     if (page && /^\/api\/sessions\/\w+\/events$/.test(at)) { // as the server does it: so many steps at a time
       const end = +(/before=(\d+)/.exec(url)?.[1] || events.length + 1) - 1, from = Math.max(0, end - page);
       return answer({first: from + 1, last: end, events: events.slice(from, end), partial: ''});
@@ -5774,10 +6642,16 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
 }
 
 (async () => {
+  if (!(Number.isInteger(part) && Number.isInteger(of) && part >= 1 && part <= of)) throw new Error('there is no such part');
   fs.rmSync(out, {recursive: true, force: true}); fs.mkdirSync(out, {recursive: true});
-  const browser = await chromium.launch({args: ['--mute-audio', '--autoplay-policy=document-user-activation-required']}), wrong = [], jobs = [], took = {phone: [], window: []};
+  const browser = await chromium.launch({args: ['--mute-audio', '--autoplay-policy=document-user-activation-required']}), wrong = [], all = [], took = {phone: [], window: []};
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
-  for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
+  for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) all.push([name, s, on]);
+  // Dealt out in turn, like cards. Whatever the rule is, the parts together are all pictures, each of them once.
+  const deal = n => all.filter((_, i) => i % of === n - 1), dealt = Array.from({length: of}, (_, i) => deal(i + 1)).flat(), jobs = deal(part);
+  for (const [name, s] of Object.entries(states)) if (s.on && !looks[s.on]) throw new Error(`${name} is on ${s.on}, so nobody looks at it`);
+  if (dealt.length !== all.length || new Set(dealt).size !== all.length) throw new Error(`the ${of} parts have ${dealt.length} pictures, and there are ${all.length}`);
+  if (of > 1 && !jobs.length) throw new Error('there are no pictures in this part');
   const shoot = async ([name, s, on]) => {
     const context = await browser.newContext({...looks[on], ...(s.width && (on === 'window' || s.on === 'phone') ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: s.zone || 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
     p.setDefaultTimeout(8000);
@@ -5788,17 +6662,20 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       d.inIt ||= inIt;
       d.split = s.past?.length || 0; d.page = s.page;
       d.events = [...s.past || [], ...s.talk || talk].map(([kind, more], i) => ({seq: i + 1, at: NOW, kind, ...more}));
-      await p.clock.setFixedTime(NOW);
-      await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
-      await p.addInitScript(stand, d);
-      await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
-      await p.goto('http://workmate.example/#' + (s.at || ''));
+      const opens = async p => {
+        await p.clock.setFixedTime(NOW);
+        await p.route('**/*', r => new URL(r.request().url()).pathname === '/' ? r.fulfill({contentType: 'text/html', body: page.replace('<html ', `<html data-page="old" ${window ? 'data-app ' : ''}`)}) : /\/page$/.test(r.request().url()) ? r.fulfill({contentType: 'text/html', body: drawing}) : /\/files\/i1$/.test(r.request().url()) ? r.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="#8ac"/><circle cx="400" cy="250" r="150" fill="#fff"/></svg>'}) : /\/screen$/.test(new URL(r.request().url()).pathname) ? r.fulfill({contentType: 'image/svg+xml', body: deskScreen}) : r.fulfill({status: 204}));
+        await p.addInitScript(stand, d);
+        await p.addInitScript(x => self === top && localStorage.setItem('pick', JSON.stringify(x)), s.pick || {model: 'm1', effort: 'high'});
+        await p.goto('http://workmate.example/#' + (s.at || ''));
+      };
+      await opens(p);
       await p.locator('#note').waitFor({state: d.me.waiting || d.lost || s.note ? 'visible' : 'hidden'});
       if (s.at?.startsWith('s/')) await p.locator(/^s\/.*\//.test(s.at) ? '#log .ln:visible, #log p:visible' : '#log .u:visible, #log .ln:visible, #log > .a:visible').first().waitFor();
       if (/^d(\/|iag)/.test(s.at || '')) await p.getByText('Measuring…').waitFor({state: 'detached'});
       if (s.at?.startsWith('m/') && d.keeps !== 'wait') await p.getByText('Loading…').waitFor({state: 'detached'});
       if (s.at?.startsWith('note/')) await p.getByRole('textbox', {name: 'Text', exact: true}).waitFor();
-      await s.act?.(p, on);
+      await s.act?.(p, on, async () => { const q = await context.newPage(); q.setDefaultTimeout(8000); q.on('pageerror', e => wrong.push([id, e.message])); await opens(q); return q }); // another page of the same browser
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       for (const w of await p.evaluate(rules, [on === 'phone', s.old])) wrong.push([id, w]);
       await p.screenshot({path: path.join(out, id + '.png')});
@@ -5823,6 +6700,6 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
   const where = {};
   for (const [id, w] of wrong.sort()) (where[w] ||= []).push(id);
   for (const [w, ids] of Object.entries(where)) console.error(`✗ ${w}\n    ${ids.slice(0, 4).join(', ')}${ids.length > 4 ? ` and ${ids.length - 4} more` : ''}`);
-  console.log(`${count} pictures in ${out}, ${Object.keys(where).length} wrong`);
+  console.log(`${of > 1 ? `part ${part} of ${of}: ${count} of the ${all.length}` : count} pictures in ${out}, ${Object.keys(where).length} wrong`);
   process.exit(wrong.length ? 1 : 0);
 })();

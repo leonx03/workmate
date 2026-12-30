@@ -92,9 +92,40 @@ func TestClicksSayWhatCameOfThem(t *testing.T) {
 	}
 }
 
+// TestTheWindowShowsWhyTasksWaited, and nobody else can ask for it.
+func TestTheWindowShowsWhyTasksWaited(t *testing.T) {
+	c := newDesk(t)
+	c.begin(1, 10)
+	ask := func(method string) (int, []haltSum) {
+		w := httptest.NewRecorder()
+		c.win.ServeHTTP(w, httptest.NewRequest(method, "/app/desk/halts", nil))
+		var out []haltSum
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	if _, got := ask("GET"); len(got) != 1 || got[0].Why != haltAsked || got[0].Times != 1 {
+		t.Errorf("%+v", got)
+	}
+	var none []haltSum
+	if code, _ := c.do(c.phone, "GET", "/app/desk/halts", nil, &none); code == 200 && len(none) > 0 {
+		t.Error("the server has it")
+	}
+	if code, _ := ask("DELETE"); code != http.StatusForbidden { // a model could press it
+		t.Error("Clear during a task says", code)
+	}
+	get(t, c.use(c.id, map[string]any{"do": "stop"}))
+	eventually(t, "the desktop is let go", func() bool { return c.m.running() == 0 && !c.a.guarded() })
+	if code, _ := ask("DELETE"); code != http.StatusNoContent {
+		t.Error("Clear says", code)
+	}
+	if _, got := ask("GET"); got == nil || len(got) != 0 {
+		t.Errorf("after Clear: %+v", got)
+	}
+}
+
 func TestClicksGoAfterAWhile(t *testing.T) {
 	now := time.Now()
-	c := &clicks{path: filepath.Join(t.TempDir(), "clicks.jsonl")}
+	c := &clicks{filed[point]{path: filepath.Join(t.TempDir(), "clicks.jsonl")}}
 	c.sweep(now) // nothing there yet
 	old := point{At: now.Add(-clicksFor - time.Minute).UnixMilli(), Model: "old", Program: "Old", Do: desk.Click, Outcome: pointSame}
 	c.add(old)
@@ -123,7 +154,7 @@ func TestClicksGoAfterAWhile(t *testing.T) {
 		t.Errorf("%d lines after one more", c.n)
 	}
 
-	broken := &clicks{path: filepath.Join(t.TempDir(), "no", "clicks.jsonl")}
+	broken := &clicks{filed[point]{path: filepath.Join(t.TempDir(), "no", "clicks.jsonl")}}
 	broken.add(old) // a disk that does not work stops nothing
 	broken.sweep(now)
 	if s := broken.sums(now); s == nil || len(s) != 0 {

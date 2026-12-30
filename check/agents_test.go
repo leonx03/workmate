@@ -35,7 +35,7 @@ func fakeModel(t *testing.T, folder string) string {
 	free, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := free.Addr().String()
 	free.Close()
-	model := exec.Command(bin, "-addr", addr, "-dir", folder)
+	model := exec.Command(bin, "-addr", addr, "-dir", folder, "-keep", "60")
 	var said bytes.Buffer
 	model.Stderr = &said
 	if err := model.Start(); err != nil {
@@ -61,10 +61,11 @@ func ownModels(t *testing.T, url string) agent.Account {
 	return agent.Account{ID: "own", Name: "My server", Kind: wire.Own, Dir: t.TempDir(), URL: url}
 }
 
-// openAI is an account of Codex that talks to the fake model.
+// openAI is an account of Codex that talks to the fake model. It has no plugins, which no test
+// here is about: in an empty home Codex gets a list of those from GitHub, with git.
 func openAI(t *testing.T, url string) agent.Account {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"fake\"\n[model_providers.fake]\nname = \"fake\"\nbase_url = \""+url+"/v1\"\nwire_api = \"responses\"\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"fake\"\n[features]\nplugins = false\n[model_providers.fake]\nname = \"fake\"\nbase_url = \""+url+"/v1\"\nwire_api = \"responses\"\n"), 0o600)
 	return agent.Account{ID: "openai", Name: "ChatGPT", Kind: wire.OpenAI, Dir: dir}
 }
 
@@ -596,7 +597,7 @@ func TestPictures(t *testing.T) {
 			events := make(chan wire.Event, 1000)
 			h := &agent.Host{Emit: func(_ string, ev wire.Event) { events <- ev },
 				Tools: []agent.Tool{{Name: "show", Description: "Shows a picture.", Input: map[string]any{"type": "object", "properties": map[string]any{}}, Pictures: true}},
-				Call: func(string, string, json.RawMessage) agent.Reply {
+				Call: func(string, string, string, json.RawMessage) agent.Reply {
 					return agent.Reply{Text: "here it is", OK: true, Image: made.Bytes()}
 				}}
 			defer h.Close()

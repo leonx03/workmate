@@ -2,13 +2,15 @@ package app
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"log"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,11 +22,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
+	"github.com/leonx03/workmate/internal/filetest"
+	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -78,6 +83,29 @@ func actsForPrivate(here string, args []string) (code int, did bool) {
 		if _, err := os.Stat(at("volumes", boxIn(args)+"-login", "begun")); err != nil {
 			return 1, true
 		}
+	case args[0] == "exec" && (strings.Contains(all, "-printf") || strings.Contains(all, "O_NOFOLLOW") || strings.Contains(all, "rev-list")): // what a person takes out
+		os.WriteFile(at("reads"), nil, 0o600)
+		for _, err := os.Stat(at("holds")); err == nil; _, err = os.Stat(at("holds")) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if strings.Contains(all, "-printf") {
+			b, _ := os.ReadFile(at("list"))
+			os.Stdout.Write(b)
+			return 0, true
+		} else if strings.Contains(all, "rev-list") {
+			b, err := os.ReadFile(at("commits"))
+			if err != nil {
+				return 4, true
+			}
+			os.Stdout.Write(b)
+			return 0, true
+		}
+		path, _ := io.ReadAll(os.Stdin)
+		b, err := os.ReadFile(at("work", string(path)))
+		if err != nil {
+			return 3, true
+		}
+		os.Stdout.Write(b)
 	case args[0] == "exec" && strings.Contains(all, "realpath"):
 		b, _ := io.ReadAll(os.Stdin)
 		if string(b) == "/work/leak" {
@@ -112,10 +140,44 @@ func boxIn(args []string) string {
 }
 
 type privateTest struct {
+	own string
 	*dockerTest
 	file string // that starts the model
-	mu   sync.Mutex
-	said []wire.Event
+	srv  *server.Server
+	data string // the folder of that
+	pc   string
+	logs *lockedText // what the app and the server logged
+	now  atomic.Int64
+	away atomic.Bool // the server cannot be reached
+	stop func()      // what sends in this app
+
+	mu     sync.Mutex
+	said   []wire.Event
+	told   []string // the texts that the server took
+	asks   []string // the requests about private threads, in order
+	refuse string   // and the ones with this in it fail
+	swells string   // and the ones with this in it are too large for the server
+	uses   bool     // an ordinary session uses the server of the model
+	asked  string   // the last question about that
+	ended  []error  // why threads ended
+	orders func(wire.PrivateOrder)
+}
+
+type lockedText struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedText) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(b)
+}
+
+func (l *lockedText) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 const (
@@ -124,14 +186,239 @@ const (
 )
 
 func newPrivateTest(t *testing.T) *privateTest {
+	wire.OpenPrivates(t)
+	return newPrivateWorld(t, "")
+}
+
+// newPrivateWorld has the door as it is. Own is the computer whose app has the server in it, if one has.
+func newPrivateWorld(t *testing.T, own string) *privateTest {
+	t.Helper()
 	d := newDockerTest(t)
 	d.put("image")
 	home := t.TempDir()
 	ok(t, os.WriteFile(filepath.Join(d.here, "agent"), []byte(filepath.Join(home, "hears")), 0o600))
 	_, file := withLocal(t, d.App, home)
 	setLocal(t, d.App, func(x *agent.Account) { x.Key, x.URL = madeUpKey, x.URL+"/base" })
-	t.Cleanup(d.threads.close)
-	return &privateTest{dockerTest: d, file: file}
+	p := &privateTest{own: own, dockerTest: d, file: file, data: t.TempDir(), logs: &lockedText{}}
+	p.now.Store(time.Now().UnixNano())
+	was := log.Writer()
+	log.SetOutput(p.logs)
+	t.Cleanup(func() { log.SetOutput(was) })
+	p.serve()
+	p.sends()
+	t.Cleanup(func() { p.threads.close(); p.stop() })
+	return p
+}
+
+// serve makes a real server, which knows this computer and has its line, and lets the app ask it
+// about private threads. Of all else it knows nothing.
+func (p *privateTest) serve() {
+	p.t.Helper()
+	srv, err := server.New(server.Options{Dir: p.data, Own: p.own, HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
+		return wire.Peer{ID: "pc", Name: "pc", Owner: "me", Addr: "pc"}, nil
+	}})
+	ok(p.t, err)
+	p.t.Cleanup(srv.Close)
+	p.srv = srv
+	ask := func(path string) (*http.Request, *httptest.ResponseRecorder) {
+		r, err := p.request(p.t.Context(), http.MethodGet, path, nil)
+		ok(p.t, err)
+		return r, httptest.NewRecorder()
+	}
+	r, w := ask("/api/me")
+	srv.ServeHTTP(w, r)
+	ok(p.t, srv.Approve(srv.Devices()[0].ID))
+	p.pc = srv.Devices()[0].ID
+	line := httptest.NewServer(srv)
+	p.t.Cleanup(line.Close)
+	p.t.Cleanup(line.CloseClientConnections)
+	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Takes: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
+	r, _ = ask("/api/app/link?hello=" + url.QueryEscape(string(hello)))
+	r.Host, r.URL.Host = r.URL.Host, strings.TrimPrefix(line.URL, "http://")
+	resp, err := http.DefaultClient.Do(r)
+	ok(p.t, err)
+	p.t.Cleanup(func() { resp.Body.Close() })
+	from := bufio.NewReader(resp.Body)
+	if first, err := from.ReadString('\n'); err != nil { // by then it is on
+		p.t.Fatal(first, err)
+	}
+	go func() {
+		for {
+			l, err := from.ReadString('\n')
+			if err != nil {
+				return
+			}
+			var c wire.Command
+			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.DoPrivate {
+				p.mu.Lock()
+				do := p.orders
+				p.mu.Unlock()
+				if do != nil {
+					do(*c.Order)
+				}
+			}
+		}
+	}()
+	else404 := p.opt.Client.Transport
+	p.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		what, private := strings.CutPrefix(r.URL.Path, "/api/app/private/")
+		if r.URL.Path == "/api/app/keychanges" && !p.away.Load() {
+			w := httptest.NewRecorder()
+			p.srv.ServeHTTP(w, r)
+			return w.Result(), nil
+		}
+		if !private {
+			return else404.RoundTrip(r)
+		}
+		b, _ := io.ReadAll(r.Body)
+		p.mu.Lock()
+		p.asks = append(p.asks, what)
+		refuse, uses := p.refuse != "" && strings.Contains(what+string(b), p.refuse), p.uses
+		p.mu.Unlock()
+		if p.away.Load() || refuse {
+			return nil, errors.New("no line")
+		}
+		if p.swells != "" && strings.Contains(string(b), p.swells) {
+			b = append(bytes.Repeat([]byte(" "), 3<<20), b...)
+		}
+		w := httptest.NewRecorder()
+		if what == "uses" {
+			p.set(func() { p.asked = string(b) })
+		}
+		if what == "uses" && uses {
+			io.WriteString(w, `{"used":true}`)
+			return w.Result(), nil
+		}
+		r = r.Clone(r.Context())
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		if p.srv.ServeHTTP(w, r); what == "steps" && w.Code == http.StatusNoContent {
+			var q wire.PrivateSteps
+			json.Unmarshal(b, &q)
+			p.mu.Lock()
+			for _, ev := range q.Steps {
+				p.told = append(p.told, ev.Text)
+			}
+			p.mu.Unlock()
+		}
+		return w.Result(), nil
+	})
+}
+
+// sends lets the app tell the server, by a clock that stands still. A test clears up itself.
+func (p *privateTest) sends() {
+	p.ends.now = func() time.Time { return time.Unix(0, p.now.Load()) }
+	p.privateLine(true, p.pc, true)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a := p.App
+	go func() { defer close(done); a.sendPrivates(ctx) }()
+	p.stop = func() { stop(); <-done }
+}
+
+// goesBy lets the time go by, with a look at each minute, as when the computer is awake.
+func (p *privateTest) goesBy(minutes int) {
+	for range minutes {
+		p.now.Add(int64(time.Minute))
+		p.lookPrivates(p.ends.now())
+	}
+}
+
+// again is a new start of the app. With crash the old one wrote nothing at its end.
+func (p *privateTest) again(crash bool) {
+	p.t.Helper()
+	path := filepath.Join(p.opt.Dir, privateBookFile)
+	was, none := os.ReadFile(path)
+	p.stop()
+	p.threads.close()
+	if crash && none == nil {
+		ok(p.t, os.WriteFile(path, was, 0o600))
+	}
+	p.outbox.file.Close()
+	opt := p.opt
+	opt.Agent, opt.Sandbox = &agent.Host{Claude: opt.Agent.Claude, Env: opt.Agent.Env}, &box.Engine{}
+	a, err := Open(opt)
+	ok(p.t, err)
+	p.t.Cleanup(func() { a.works.pending.Wait(); a.outbox.file.Close() })
+	p.App = a
+	hasModels(a, local)
+	p.sends()
+}
+
+// clears does what the app does by itself, once, and wants nothing to be left.
+func (p *privateTest) clears(what string) {
+	p.t.Helper()
+	if p.clearPrivates(p.t.Context()) {
+		p.t.Errorf("%s: something still has to be cleared up", what)
+	}
+	p.ends.once.Do(func() { close(p.ends.first) })
+}
+
+func (p *privateTest) calling(what string) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, x := range p.asks {
+		if strings.HasPrefix(x, what) {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *privateTest) set(do func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	do()
+}
+
+// fresh is a private thread that the server made and that is not here yet.
+func (p *privateTest) fresh() store.PrivateID {
+	p.t.Helper()
+	x, err := p.srv.NewPrivate(store.PrivateAbout{Title: "a-secret-title", Computer: p.pc, Account: "o", Model: local})
+	ok(p.t, err)
+	return x.ID
+}
+
+func (p *privateTest) word(id store.PrivateID) string { return p.ends.book.Is(id) }
+
+func (p *privateTest) starts() *PrivateThread {
+	p.t.Helper()
+	x, err := p.StartPrivate(p.t.Context(), p.with(p.fresh()))
+	ok(p.t, err)
+	return x
+}
+
+// nowhere wants nothing of these threads in any file that the app and the server wrote, in what they
+// logged, in Docker, or in a list.
+func (p *privateTest) nowhere(when string, ids ...store.PrivateID) {
+	p.t.Helper()
+	words := []string{"a-secret"}
+	for _, id := range ids {
+		words = append(words, id.String())
+	}
+	look := func(where, text string) {
+		for _, w := range words {
+			if strings.Contains(text, w) {
+				p.t.Errorf("%s: %s has %q", when, where, w)
+			}
+		}
+	}
+	for _, dir := range []string{p.opt.Dir, p.data} {
+		for at, text := range allUnder(p.t, dir) {
+			look(filepath.Base(at), at+text)
+		}
+	}
+	look("the log", p.logs.String())
+	look("Docker", p.left())
+	if !p.srv.Empty() || !p.noPrivates() || p.toClear() != 0 {
+		p.t.Errorf("%s: at the server is something: %v; to clear up are %d", when, !p.srv.Empty(), p.toClear())
+	}
+}
+
+func (p *privateTest) toClear() int {
+	p.t.Helper()
+	n, err := p.PrivatesToClear()
+	ok(p.t, err)
+	return n
 }
 
 func (p *privateTest) heard(ev wire.Event) {
@@ -159,25 +446,17 @@ func newID(t *testing.T) store.PrivateID {
 	return id
 }
 
-func idOf(x *PrivateThread) store.PrivateID { id, _ := store.ReadPrivateID(x.id); return id }
-
 func (p *privateTest) with(id store.PrivateID) PrivateStart {
-	return PrivateStart{ID: id, Account: "o", Model: local, Hear: p.heard}
+	return PrivateStart{ID: id, Account: "o", Model: local, Hear: p.heard, Over: func(why error) { p.set(func() { p.ended = append(p.ended, why) }) }}
 }
 
-// filesIn gives all files of a folder with what is in them, but not those that the stand-ins write.
+// allUnder gives all files of a folder with what is in them. An app or server that still
+// writes there can take one away meanwhile, so this is of a walk in which nothing went.
 func allUnder(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	all := map[string]string{}
-	ok(t, filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(at)
-		all[at] = string(b)
-		return err
-	}))
-	return all
+	walks, err := filetest.Read(dir)
+	ok(t, err)
+	return walks[len(walks)-1]
 }
 
 func (p *privateTest) left() string {
@@ -208,7 +487,7 @@ func choose1(t *testing.T, path string) box.Chosen {
 func TestAPrivateThread(t *testing.T) {
 	p := newPrivateTest(t)
 	mustTick(t, p.App, local, false)
-	id := newID(t)
+	id := p.fresh()
 	name, volumes := p.PrivatePlaces(id)
 	s := p.with(id)
 	file := writeAt(t, filepath.Join(t.TempDir(), "a-secret-folder", "a-secret-name.txt"), "a-secret-word")
@@ -297,14 +576,14 @@ func TestAPrivateThread(t *testing.T) {
 		t.Error("it is among the ordinary sandboxes or sessions")
 	}
 	for _, tool := range append(slices.Clone(tools), putTool, filesTool, computerTool, deskTool, adminTool) {
-		if r := p.call(id.String(), tool.Name, json.RawMessage(`{}`)); r.OK || r.Text != noTool(tool.Name) {
+		if r := p.call(id.String(), "", tool.Name, json.RawMessage(`{}`)); r.OK || r.Text != noTool(tool.Name) {
 			t.Errorf("%s: %+v", tool.Name, r)
 		}
-		if r := x.host.Call(id.String(), tool.Name, nil); r.OK || r.Text != noTool(tool.Name) {
+		if r := x.host.Call(id.String(), "", tool.Name, nil); r.OK || r.Text != noTool(tool.Name) {
 			t.Errorf("its agent has %s: %+v", tool.Name, r)
 		}
 	}
-	if r := x.host.Call(id.String(), "choose", nil); !r.OK || called != "choose" {
+	if r := x.host.Call(id.String(), "", "choose", nil); !r.OK || called != "choose" {
 		t.Errorf("a tool of its own: %+v", r)
 	}
 	for _, kind := range []string{wire.User, wire.Forget, wire.Compact, "stop"} {
@@ -343,6 +622,10 @@ func TestAPrivateThread(t *testing.T) {
 	ok(t, x.Say(t.Context(), "a-secret-question"))
 	p.until("it comes back", func() bool { return p.count(wire.Done) == 4 })
 
+	if list, err := p.PrivatesLeft(t.Context()); err != nil || len(list) != 0 {
+		t.Errorf("an open one is called left: %v %v", list, err)
+	}
+	x.Close()
 	if list, err := p.PrivatesLeft(t.Context()); err != nil || !slices.Equal(list, []store.PrivateID{id}) {
 		t.Errorf("on this computer are %v %v", list, err)
 	}
@@ -376,7 +659,7 @@ func TestAPrivateThreadIsRefused(t *testing.T) {
 	p := newPrivateTest(t)
 	try := func(what string, want error, change func(*PrivateStart)) {
 		t.Helper()
-		s := p.with(newID(t))
+		s := p.with(p.fresh())
 		if change != nil {
 			change(&s)
 		}
@@ -389,7 +672,6 @@ func TestAPrivateThreadIsRefused(t *testing.T) {
 	try("another model", errPrivateOff, func(s *PrivateStart) { s.Model = "example-12b-q8" })
 	try("an outside model", nil, func(s *PrivateStart) { s.Account = "c" })
 	try("no ID", errPrivateBegin, func(s *PrivateStart) { s.ID = store.PrivateID{} })
-	try("nobody hears it", errPrivateBegin, func(s *PrivateStart) { s.Hear = nil })
 	try("tools that nobody carries out", errPrivateBegin, func(s *PrivateStart) { s.Tools = []agent.Tool{{Name: "x"}} })
 	for _, talk := range []string{"talk", "a-secret " + madeUpTalk, madeUpTalk + "\n", strings.ToUpper(madeUpTalk), "--model=other"} {
 		try("a conversation with another name", errPrivateBegin, func(s *PrivateStart) { s.Again, s.Talk = true, talk })
@@ -430,7 +712,7 @@ func TestAPrivateThreadThatBreaks(t *testing.T) {
 				p := newPrivateTest(t)
 				mustTick(t, p.App, local, false)
 				ok(t, p.haveImage(t.Context()))
-				id := newID(t)
+				id := p.fresh()
 				name, _ := p.PrivatePlaces(id)
 				breaks := strings.ReplaceAll(at, "NAME", name)
 				if crash {
@@ -454,11 +736,11 @@ func TestAPrivateThreadThatBreaks(t *testing.T) {
 				}
 				again := p.with(id)
 				again.Again = true
-				if _, err := p.StartPrivate(t.Context(), again); !errors.Is(err, box.ErrNotWhole) {
+				if _, err := p.StartPrivate(t.Context(), again); !errors.Is(err, map[bool]error{false: box.ErrNotWhole, true: errPrivateOver}[crash && stays]) {
 					t.Errorf("half a thread goes on: %v", err)
 				}
 				if len(list) > 0 {
-					if _, err := p.StartPrivate(t.Context(), s); !errors.Is(err, box.ErrTaken) || len(p.left()) == 0 {
+					if _, err := p.StartPrivate(t.Context(), s); !errors.Is(err, errPrivateOver) || len(p.left()) == 0 {
 						t.Errorf("a new one takes what is left: %v", err)
 					}
 				}
@@ -466,6 +748,7 @@ func TestAPrivateThreadThatBreaks(t *testing.T) {
 				if p.left() != "" {
 					t.Errorf("after deleting there is %q", p.left())
 				}
+				p.nowhere("after deleting", id)
 			})
 		}
 	}
@@ -475,7 +758,7 @@ func TestAPrivateThreadThatBreaks(t *testing.T) {
 func TestAPrivateSandboxThatWasLeft(t *testing.T) {
 	p := newPrivateTest(t)
 	mustTick(t, p.App, local, false)
-	id := newID(t)
+	id := p.fresh()
 	x, err := p.StartPrivate(t.Context(), p.with(id))
 	ok(t, err)
 	x.Close()
@@ -498,6 +781,12 @@ func TestAPrivateSandboxThatWasLeft(t *testing.T) {
 		}
 		ok(t, os.Rename(had+"-aside", had))
 	}
+	// When Docker says that something is wrong, nobody knows whether it is whole, and nothing goes.
+	breaks := writeAt(t, filepath.Join(p.here, "breaks"), "/usr/bin/test -f")
+	if _, err := p.StartPrivate(t.Context(), s); err == nil || errors.Is(err, box.ErrNotWhole) || p.word(id) != privateRests {
+		t.Errorf("Docker gives an error: %v, and it is called %q", err, p.word(id))
+	}
+	ok(t, os.Remove(breaks))
 	writeAt(t, filepath.Join(p.here, "boxes", name), "")
 	ok(t, p.DropPrivate(t.Context(), id))
 	if p.left() != "" {
@@ -510,7 +799,7 @@ func TestAPrivateConversationHasNoOtherName(t *testing.T) {
 	p := newPrivateTest(t)
 	mustTick(t, p.App, local, false)
 	writeAt(t, filepath.Join(p.here, "talk"), "a-secret-word")
-	x, err := p.StartPrivate(t.Context(), p.with(newID(t)))
+	x, err := p.StartPrivate(t.Context(), p.with(p.fresh()))
 	ok(t, err)
 	ok(t, x.Say(t.Context(), "hello"))
 	p.until("it answers", func() bool { return p.count(wire.Done) == 1 })
@@ -529,12 +818,12 @@ func TestAPrivateConversationHasNoOtherName(t *testing.T) {
 func TestTheAppEndsItsPrivateThreads(t *testing.T) {
 	p := newPrivateTest(t)
 	mustTick(t, p.App, local, false)
-	x, err := p.StartPrivate(t.Context(), p.with(newID(t)))
+	x, err := p.StartPrivate(t.Context(), p.with(p.fresh()))
 	ok(t, err)
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
 	p.Run(ctx)
-	if name, _ := p.PrivatePlaces(idOf(x)); !x.closed() || strings.Contains(p.left()+" ", name+" ") {
+	if name, _ := p.PrivatePlaces(x.ID); !x.closed() || strings.Contains(p.left()+" ", name+" ") {
 		t.Errorf("after the app ended there is %q", p.left())
 	}
 }
@@ -558,10 +847,13 @@ func TestAPrivateThreadEndsWithItsYes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newPrivateTest(t)
 			mustTick(t, p.App, local, false)
-			x, err := p.StartPrivate(t.Context(), p.with(newID(t)))
+			x, err := p.StartPrivate(t.Context(), p.with(p.fresh()))
 			ok(t, err)
 			ok(t, x.Say(t.Context(), "think"))
 			off(p)
+			ok(t, p.srv.EndPrivate(x.ID)) // the server sees it too, and can be first
+			p.looksPrivate()
+			p.clearPrivates(t.Context())
 			p.until("it is closed", func() bool { return !p.threads.has(x.id) })
 			if p.count(wire.Stopped) != 1 || !strings.Contains(p.said[len(p.said)-1].Text, "did not switch this model on") {
 				t.Errorf("it does not say why: %+v", p.said)
@@ -572,6 +864,12 @@ func TestAPrivateThreadEndsWithItsYes(t *testing.T) {
 			if err := x.Say(t.Context(), "hello"); err == nil {
 				t.Error("it goes on")
 			}
+			p.until("who started it hears why", func() (heard bool) {
+				p.set(func() { heard = len(p.ended) == 1 && p.ended[0] == errPrivateOff })
+				return heard
+			})
+			p.clears("after its yes")
+			p.nowhere("after its yes", x.ID)
 		})
 	}
 }
@@ -648,11 +946,31 @@ func TestAYesThatCannotBeWrittenDown(t *testing.T) {
 	}
 }
 
+// Off by a person is off for what goes on now, also if the disk does not take that.
+func TestOffThatCannotBeWrittenDown(t *testing.T) {
+	a, home := newApp(t)
+	withLocal(t, a, home)
+	mustTick(t, a, local, false)
+	way, _, err := a.privateWay("o", local)
+	ok(t, err)
+	settings := filepath.Join(a.opt.Dir, "config.json")
+	ok(t, os.Remove(settings))
+	ok(t, os.MkdirAll(filepath.Join(settings, "x"), 0o700))
+	if err := a.SetPrivate(t.Context(), "o", local, false, false, ""); err == nil {
+		t.Fatal("it was written down, so this tests nothing")
+	}
+	select {
+	case <-way.Over:
+	default:
+		t.Error("the way goes on")
+	}
+}
+
 // Its gate has the mark, its own path and only its model, and gives the agent no address or key.
 func TestTheGateOfAPrivateThread(t *testing.T) {
 	p := newPrivateTest(t)
 	mustTick(t, p.App, local, false)
-	x, err := p.StartPrivate(t.Context(), p.with(newID(t)))
+	x, err := p.StartPrivate(t.Context(), p.with(p.fresh()))
 	ok(t, err)
 	g := x.gate()
 	if g.Private == nil || *g.Private != (box.Answers{Path: "/base", Model: local}) || g.OwnWay != http.RoundTripper(x.way) || g.OwnKey != madeUpKey || g.Hosts != nil || g.Allow != nil || g.GitHub != nil || g.Route != nil {

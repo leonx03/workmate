@@ -403,6 +403,22 @@ func TestLookingBackAtWhatWaits(t *testing.T) {
 	}
 }
 
+// What has to stay in a summary are words of a person too. Stopped before a model got them, they are
+// not told either.
+func TestLookingBackAtASummaryThatWasStopped(t *testing.T) {
+	p := newPast(t, false)
+	p.back(wire.SupervisorAsk{From: 1}) // the agent has the first message
+	p.waits = true
+	p.add(wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Compact, ID: "c", Text: "keep SECRET", By: "phone"}, wire.Event{Kind: wire.Halt, By: "phone"})
+	for _, when := range []string{"stopped just now", "ended"} {
+		got := p.back(wire.SupervisorAsk{From: 1})
+		if strings.Contains(got, "SECRET") || !strings.Contains(got, "asked for a summary (the user stopped this before you began with it, so it is no order any more):\n"+neverTold) {
+			t.Errorf("%s: %s", when, got)
+		}
+		p.add(wire.Event{Kind: wire.Got, ID: wire.Compact + ":c"}, wire.Event{Kind: wire.Done})
+	}
+}
+
 // Whether a message that came while it looks back still waits, is not known any more. So
 // it is not told, and never as one that the agent has to do something with.
 func TestLookingBackLeavesOutWhatCameMeanwhile(t *testing.T) {
@@ -425,7 +441,7 @@ func TestLookingBackLeavesOutWhatCameMeanwhile(t *testing.T) {
 }
 
 // A message that the user stopped is no order any more, and one that the agent finished
-// stays what it was.
+// stays what it was. Of one that was stopped before its turn nobody gets the words.
 func TestLookingBackAtWhatWasStopped(t *testing.T) {
 	const before = "the user (the user stopped this before you began with it, so it is no order any more): "
 	for what, x := range map[string]struct {
@@ -448,7 +464,17 @@ func TestLookingBackAtWhatWasStopped(t *testing.T) {
 		msg.ID = "m"
 		p.add(append([]wire.Event{msg}, x.after...)...)
 		for _, when := range []string{"now", "after the server started again"} {
-			if got := p.back(wire.SupervisorAsk{Find: "merge"}); !strings.Contains(got, ", "+x.says+"merge number 12") {
+			find, words := "merge", "merge number 12"
+			if what == "while it waits" || what == "no computer ever got it" {
+				find, words = "never got this", neverTold
+				if got := p.back(wire.SupervisorAsk{From: 1}); strings.Contains(got, "merge number 12") {
+					t.Errorf("%s, %s:\n%s", what, when, got)
+				}
+				if why := p.decide("merging", "merge number 12"); why != "no: "+errNotWords.Error() {
+					t.Errorf("%s, %s: it is kept as a decision: %s", what, when, why)
+				}
+			}
+			if got := p.back(wire.SupervisorAsk{Find: find}); !strings.Contains(got, ", "+x.says+words) {
 				t.Errorf("%s, %s:\n%s", what, when, got)
 			}
 			p.open()

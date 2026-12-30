@@ -33,7 +33,8 @@ var (
 	errMany      = errors.New("together there are more than 4,096 different answers")
 )
 
-// The errors of Compare do not even say the place.
+// The errors of Compare do not even say the place. They are only for the thread that answers: the
+// one that asked never hears which of them it was, or that would be an answer too.
 var (
 	errNone    = errors.New("no questions were laid down")
 	errOther   = errors.New("there is an answer to a question that was not asked")
@@ -80,7 +81,7 @@ func Read(asked []Question) (Form, error) {
 		choices := map[string]bool{}
 		for j, c := range q.Choices {
 			err := check(c, choices)
-			if err == nil && look(c) == look(CannotTell) {
+			if err == nil && ownChoice(c) {
 				err = errOwn
 			}
 			if err != nil {
@@ -127,10 +128,53 @@ func check(s string, before map[string]bool) error {
 	return nil
 }
 
-// look is the same for texts that a person can take for each other: capitals,
-// spaces and dashes do not count, and neither do 0 for o, and 1 or i for l.
+var (
+	oneFor = strings.NewReplacer("0", "o", "1", "l", "i", "l", "5", "s", "8", "b")
+	twoFor = strings.NewReplacer("rn", "m", "vv", "w", "cl", "d")
+)
+
+// look is the same for texts that a person can take for each other: capitals and spaces do not
+// count, and neither do 0 for o, 1 or i for l, 5 for s, 8 for b, rn for m, vv for w and cl for d. A
+// dash counts only before a digit, and there only where it is a minus, at the start or after a
+// space, or stands between two numbers.
 func look(s string) string {
-	return strings.NewReplacer(" ", "", "-", "", "0", "o", "1", "l", "i", "l").Replace(strings.ToLower(s))
+	s = strings.ToLower(s)
+	var b strings.Builder
+	for i, r := range s {
+		if r == '-' {
+			next := strings.TrimLeft(s[i+1:], " ")
+			if next == "" || !digit(rune(next[0])) || i > 0 && s[i-1] != ' ' && !digit(rune(s[i-1])) {
+				continue
+			}
+		}
+		if r != ' ' {
+			b.WriteRune(r)
+		}
+	}
+	return twoFor.Replace(oneFor.Replace(b.String()))
+}
+
+func digit(r rune) bool { return '0' <= r && r <= '9' }
+
+// ownChoice says whether a choice looks like CannotTell, also with digits before, in or after it.
+func ownChoice(c string) bool {
+	without := strings.Map(func(r rune) rune {
+		if digit(r) {
+			return -1
+		}
+		return r
+	}, c)
+	return slices.ContainsFunc([]string{c, without, strings.Trim(c, " 0123456789")}, func(s string) bool { return letters(look(s)) == letters(CannotTell) })
+}
+
+// letters leaves out all else.
+func letters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'a' <= r && r <= 'z' {
+			return r
+		}
+		return -1
+	}, s)
 }
 
 // Questions gives what was laid down, without CannotTell. Read takes it again.
@@ -143,7 +187,8 @@ func (f Form) Questions() []Question {
 }
 
 // Compare takes one answer to each question, in any order, and gives the texts
-// that were laid down, in their own order. All of it fits, or nothing comes back.
+// that were laid down, in their own order. All of it fits, or nothing comes back. Its error goes
+// to the thread that answered, and nowhere else.
 func (f Form) Compare(given []Answer) ([]Answer, error) {
 	if len(f.questions) == 0 {
 		return nil, errNone

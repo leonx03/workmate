@@ -42,6 +42,7 @@ type Options struct {
 	HostOK   func(host string) bool // whether the server goes by this name
 	Update   UpdateTimes            // for tests; empty means the usual ones
 	Nobody   NobodyTimes            // the same
+	Own      string                 // the peer of the computer that this server is in, if it is in the app there
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -62,6 +63,10 @@ type Server struct {
 	arrivals *arrivals
 	updates  *updates
 	keys     keyBook
+	keyHelp  sync.Mutex // held while a private thread of a key change is made or ended
+	privates privateShelf
+	asks     privateAsks
+	outs     sync.Map // of what a person takes out of a private thread: an asksOut by its ID
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
@@ -77,10 +82,11 @@ type Server struct {
 	began     time.Time            // when this server did
 	partial   map[string]string    // unfinished answers, by session
 	looking   map[string]chan wire.Looked
-	spent     map[seat][]hit   // limits that a turn ended on
-	untold    map[string]int64 // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
-	hushed    map[string]*hush // sessions whose agent gives no sign of life
-	joiners   map[string]bool  // the computers whose app lets a message join a turn, also while that is away
+	spent     map[seat][]hit      // limits that a turn ended on
+	untold    map[string]int64    // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
+	hushed    map[string]*hush    // sessions whose agent gives no sign of life
+	nothing   map[string]proposal // coordinators that find that the turn that goes on has nothing for the user
+	fresh     map[string]bool     // orders about waiting messages that the app may still take a moment to answer; see sendnow.go
 
 	supervising sync.Mutex        // held while a session gives work to another
 	unsaid      map[string]bool   // sessions on a local model whose last question did not say that an outside model hears it; needs supervising
@@ -100,8 +106,9 @@ type watcher struct {
 	stop chan struct{} // closed when it cannot keep up or may no longer look
 	once sync.Once
 	id   string
+	who  caller // when it opened; see mayApproveNow
 
-	approves bool // when it opened
+	approves bool // as the page knows it; needs mu of the server
 
 	tab   string // by which the page names itself; empty for one that does not say whether it is shown
 	shown bool   // somebody has it in sight; needs mu of the server
@@ -244,8 +251,11 @@ func New(opt Options) (_ *Server, err error) {
 		return nil, unreadable("added/list.json", err)
 	}
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}, joiners: map[string]bool{}}
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
+	s.privates.more = make(chan struct{}, 1)
+	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
+	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
 	s.desks.all, s.desks.was = map[string]*desktop{}, map[string]waited{}
 	if err = s.desks.open(filepath.Join(opt.Dir, "stops.json"), func(session, computer string) bool { return has(session) && dev.all[computer] != nil }); err != nil {
@@ -258,6 +268,7 @@ func New(opt Options) (_ *Server, err error) {
 	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
 	s.freeMoves()
 	s.finishMoves("")
+	s.settleWishes()
 	s.siftNotices()
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
@@ -272,6 +283,10 @@ func New(opt Options) (_ *Server, err error) {
 	s.knownLimits()
 	if x := last.get(); x.active() {
 		s.beside(func() { s.watchUpdate(x.ID) })
+	}
+	s.endRemoved() // and what a stop left halfway
+	if wire.PrivatesOpen(wire.PrivateReading) {
+		s.asks.loop.Do(func() { s.beside(s.tellsAsks) }) // the day of a thread can be over
 	}
 	return s, nil
 }
@@ -289,6 +304,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/diagnostics", s.viewer(s.fleet))
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
+	s.mux.HandleFunc("POST /api/sessions/{id}/back", s.viewer(s.takeBack))
+	s.mux.HandleFunc("POST /api/sessions/{id}/now", s.viewer(s.sendNow))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/here", s.viewer(s.here))
 	s.mux.HandleFunc("POST /api/sessions/{id}/go-on", s.viewer(s.goOn))
@@ -333,6 +350,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/update", s.computer(s.updateHere))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("POST /api/folders/rename", s.viewer(s.rename))
 	s.mux.HandleFunc("GET /api/repos", s.viewer(s.repos))
 	s.mux.HandleFunc("POST /api/arrivals", s.viewer(s.arrive))
 	s.mux.HandleFunc("GET /api/arrivals/{id}", s.viewer(s.oneArrival))
@@ -352,6 +370,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/keychanges", s.viewer(s.keyWord))
 	s.mux.HandleFunc("POST /api/app/keychanges", s.computer(s.appKeys))
 	s.mux.HandleFunc("POST /api/app/keychanges/tell", s.computer(s.tellKey))
+	s.mux.HandleFunc("POST /api/app/private/steps", s.computer(s.privateSteps))
+	s.mux.HandleFunc("POST /api/app/private/over", s.computer(s.privateOver))
+	s.mux.HandleFunc("POST /api/app/private/here", s.computer(s.privateHere))
+	s.mux.HandleFunc("POST /api/app/private/uses", s.computer(s.privateUses))
+	s.mux.HandleFunc("POST /api/app/private/key", s.computer(s.privateKey))
+	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
+	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
+	s.mux.HandleFunc("POST /api/app/private/out", s.computer(s.privateTook))
+	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))
+	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
+	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
+	s.mux.HandleFunc("POST /api/privates", s.viewer(s.sayPrivates))
 	s.mux.HandleFunc("GET /api/notices", s.noticeGuard(s.readNotice))
 	s.mux.HandleFunc("POST /api/notices", s.noticeGuard(s.askNotices))
 	s.mux.HandleFunc("DELETE /api/notices", s.noticeGuard(s.endNotices))
@@ -385,6 +415,35 @@ var Release string
 func Build() release.Build {
 	info, _ := debug.ReadBuildInfo()
 	return release.Of(Release, info)
+}
+
+// ShortOffer is what goes on of an Offer: no more, and no longer, than a window has room
+// for. The app uses it for what it sends, and the server for what another computer sent.
+func ShortOffer(x *wire.Offer) *wire.Offer {
+	if x == nil {
+		return nil
+	}
+	cut := func(s string, most int) string {
+		s = release.Line(s)
+		if r := []rune(s); len(r) > most {
+			return strings.TrimSpace(string(r[:most-1])) + "…"
+		}
+		return s
+	}
+	out := &wire.Offer{ID: cut(x.ID, 64), Version: cut(x.Version, 40), At: x.At, Docker: x.Docker}
+	if _, err := release.Number(x.Name); err != nil {
+		return out // the link to GitHub is made from the name
+	}
+	out.Name, out.More = x.Name, min(max(x.More, 0), 9999)
+	for _, s := range x.News {
+		if len(out.News) == wire.OfferLines {
+			break
+		}
+		if s = cut(s, wire.OfferLetters); s != "" {
+			out.News = append(out.News, s)
+		}
+	}
+	return out
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -448,8 +507,18 @@ func (s *Server) who(r *http.Request) (caller, error) {
 	if d.Waiting {
 		return caller{id: d.ID, name: d.Name}, errWaiting
 	}
-	return caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, mayApprove: p.Person || !d.Computer && !s.devices.runsAgents(p.Addr), person: p.Person}, nil
+	c := caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, person: p.Person}
+	c.mayApprove = s.mayApprove(c)
+	return c, nil
 }
+
+func (s *Server) mayApprove(c caller) bool {
+	return c.person || !c.isComputer && !s.devices.runsAgents(c.addr)
+}
+
+// mayApproveNow is for what a device gets later than it asked: a page stays open for days, and
+// meanwhile the device can be removed, or turn out to be a browser beside an agent.
+func (s *Server) mayApproveNow(c caller) bool { return s.devices.has(c.id) && s.mayApprove(c) }
 
 func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -501,13 +570,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "version": Version(), "page": web.Page})
+	reply(w, map[string]any{"id": c.id, "name": c.name, "waiting": err != nil, "mayApprove": c.mayApprove, "window": c.person, "private": true, "privates": wire.PrivatesOpen(wire.PrivateReading), "version": Version(), "page": web.Page})
 }
 
 // ---- What the page asks ----
 
+// state is how things are now, for every device.
 func (s *Server) state() wire.State {
-	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown()}
+	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown(), Wishes: s.moves.wished()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range st.Devices {
@@ -519,7 +589,7 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer, c.Gets, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Admin
+			c.Offer, c.Gets, c.Renames, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Admin
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
@@ -541,11 +611,15 @@ func (s *Server) push(msg []byte) {
 
 func (s *Server) pushLocked(msg []byte) {
 	for w := range s.watchers {
-		select {
-		case w.out <- msg:
-		default: // too slow; the page connects again and catches up
-			w.close()
-		}
+		w.tell(msg)
+	}
+}
+
+func (w *watcher) tell(msg []byte) {
+	select {
+	case w.out <- msg:
+	default: // too slow; the page connects again and catches up
+		w.close()
 	}
 }
 
@@ -554,7 +628,21 @@ func (s *Server) pushLocked(msg []byte) {
 func (s *Server) pushState() {
 	s.latest.Lock()
 	defer s.latest.Unlock()
-	s.push(sse("state", s.state()))
+	s.pushStateLocked()
+}
+
+// pushStateLocked needs latest.
+func (s *Server) pushStateLocked() {
+	msg := sse("state", s.state())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for w := range s.watchers {
+		if now := s.mayApproveNow(w.who); now != w.approves {
+			w.approves = now
+			w.tell(sse("me", 0)) // the page asks once more what it may do
+		}
+		w.tell(msg)
+	}
 }
 
 type stepMsg struct {
@@ -571,6 +659,11 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.pushRow(id)
 	s.updateMoved(evs)
 	s.asksMoved(id, evs)
+	if slices.ContainsFunc(s.store.Choices(id), func(c store.Choice) bool {
+		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(c.Anew, ev.Seq) })
+	}) {
+		s.choicesGone() // a choice that opened again can be about a session that was deleted meanwhile
+	}
 }
 
 // visible leaves out what is only for Workmate itself. The page still learns
@@ -582,11 +675,14 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given}, ev.Kind) {
-			if ev.Kind == wire.Read { // as the page names a message
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past}, ev.Kind) {
+			if ev.Kind == wire.TakeBack && !ev.OK && ev.Why == "" { // only asked; the row says so
+				continue
+			}
+			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N = "", 0
+			ev.Src, ev.N, ev.Order, ev.Names, ev.Fine = "", 0, "", nil, false
 			out = append(out, ev)
 		}
 	}
@@ -609,7 +705,7 @@ func stream(w http.ResponseWriter) func([]byte) bool {
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 	q := r.URL.Query()
-	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, who: c, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
 	s.noticesLook(c, me.shown)
 	s.mu.Lock()
 	s.watchers[me] = true
@@ -903,6 +999,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Files                            []string // that the device brought
 		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
 		Via                              string   // the coordinator from whose conversation a person wrote this; it only ever refuses more
+		Shows                            string   // with Via: what that page shows of the answer, as wire.ShowsAnswers
 		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
 	}
 	if !read(w, r, maxMessage, &q) {
@@ -1018,7 +1115,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 				return nil, err
 			}
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Answers: to})
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Answers: to})
 	}()
 	if err != nil {
 		s.dropFiles(files)
@@ -1181,6 +1278,7 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 	if far == "" {
 		s.deliver(id, evs)
 		s.answeredParked(id)
+		s.rested(id)
 		return
 	}
 	for _, ev := range evs {
@@ -1196,7 +1294,19 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 // is the end at once.
 func (s *Server) halt(l *link, id, by string) error {
 	was, _ := s.store.Session(id)
-	evs, err := s.store.Halt(id, by)
+	evs, err := s.haltFor(was, by)
+	return s.halted(l, was, evs, err)
+}
+
+// haltTurn is that for another session that leads this one. What a person wrote there stays.
+func (s *Server) haltTurn(l *link, id, by string) error {
+	was, _ := s.store.Session(id)
+	evs, err := s.store.HaltTurn(id, by)
+	return s.halted(l, was, evs, err)
+}
+
+func (s *Server) halted(l *link, was wire.Session, evs []wire.Event, err error) error {
+	id := was.ID
 	if err != nil {
 		return err
 	}
@@ -1205,9 +1315,17 @@ func (s *Server) halt(l *link, id, by string) error {
 		s.report(id)
 		return nil
 	}
+	if was.Parked { // what others sent goes on its way
+		defer s.deliverAgain(id)
+	}
+	return s.endStopped(l, id)
+}
+
+// endStopped ends the messages that were stopped: here, or by telling the computer.
+func (s *Server) endStopped(l *link, id string) error {
 	// What never left the server, because of an update for example, ends here. Its
 	// computer has nothing to say of it, and could stop something else.
-	if evs, err = s.store.SettleHere(id); err != nil {
+	if evs, err := s.store.SettleHere(id); err != nil {
 		return err
 	} else if len(evs) > 0 {
 		s.pushEvents(id, evs)
@@ -1235,13 +1353,22 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	defer s.unland(sum)
 	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
-		evs, err := s.store.Halt(sum.ID, c.name)
+		evs, err := s.haltFor(sum, c.name)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 		if len(evs) > 1 {
 			s.pushEvents(sum.ID, evs)
+			if sum.Parked { // something can wait behind it, and that goes nowhere by itself
+				if len(s.store.Halting(sum.ID)) > 0 {
+					if err := s.endStopped(l, sum.ID); err != nil {
+						fail(w, err)
+						return
+					}
+				}
+				s.deliverAgain(sum.ID)
+			}
 			s.report(sum.ID)
 			if sum.Role != "" { // what waited for it can be told now
 				s.tellHeld(sum.Computer)
@@ -1393,6 +1520,7 @@ func (s *Server) Remove(id string) error {
 	if err := s.devices.remove(id); err != nil {
 		return err
 	}
+	s.endRemoved(id)
 	if err := s.arrivals.cleaned("", id); err != nil { // it never comes back to say so
 		log.Printf("storage: %v", err)
 	}
@@ -1413,10 +1541,10 @@ func (s *Server) Remove(id string) error {
 	return nil
 }
 
-// Empty reports whether there is no session, note or shared file, and no start that
-// waits for its folder.
+// Empty reports whether there is no session, private thread, note or shared file, and no start
+// that waits for its folder.
 func (s *Server) Empty() bool {
-	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0
+	return len(s.store.List()) == 0 && len(s.arrivals.list()) == 0 && len(s.notes.now()) == 0 && len(s.files.all()) == 0 && s.privates.empty()
 }
 
 // Devices lists linked and waiting devices.
@@ -1473,6 +1601,9 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 				continue
 			}
 			c := wire.Command{Type: ev.Kind, Session: id, ID: ev.ID, Folder: sum.Folder, Branch: sum.Branch, Dir: sum.Dir, Place: sum.Place, Apart: sum.Apart, Text: s.wordsFor(sum, ev), OK: ev.OK, Keep: ev.Keep, Minutes: ev.Minutes, Nobody: ev.Nobody, Role: sum.Role, Files: ev.Files, On: ev.Cut != ""}
+			if !ev.Own {
+				c.Text = store.ToldOutside(ev, c.Text)
+			}
 			if store.ForAgent(ev.Kind) {
 				c.Joins = l.hello.Joins && store.MayJoin(ev) && !store.IsCommand(c.Text)
 				if c.Twice = s.store.Twice(id, store.CommandID(ev)); c.Twice {
@@ -1484,7 +1615,7 @@ func (s *Server) pass(id string, list func() []wire.Event) {
 					c.History = s.recall(l, sum, ev).text
 				} else if c.Agent == "" {
 					before, skip := s.store.CutFrom(id, ev) // the text of that message comes along
-					c.History = s.store.History(id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
+					c.History = s.store.HistoryFor(ev.Own, id, before, s.historyFor(l, ev.Account, ev.Model, 0), skip...)
 					if len(sum.Tasks) > 0 && c.History != "" {
 						c.History += "\n\n" + taskList(sum.Tasks)
 					}
@@ -1556,15 +1687,18 @@ func (s *Server) later(d time.Duration, f func()) {
 }
 
 // rests waits, and reports whether the server is still open after that.
-func (s *Server) rests(d time.Duration) bool {
+func (s *Server) rests(d time.Duration) bool { return s.restsUntil(d, nil) }
+
+// restsUntil is that, but it waits no longer once more says something.
+func (s *Server) restsUntil(d time.Duration, more <-chan struct{}) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return s.closing.life.Err() == nil
+	case <-more:
 	case <-s.closing.life.Done():
-		return false
 	}
+	return s.closing.life.Err() == nil
 }
 
 // WhileOpen lets requests through until Close. That ends those which wait for news, and
@@ -1593,6 +1727,7 @@ func (s *Server) close() {
 	s.closing.mu.Unlock()
 	s.closing.end()
 	defer s.closing.unlock()
+	defer s.privates.close() // after the last request
 	defer s.closing.work.Wait()
 	s.mu.Lock()
 	gone := []string{}
@@ -1614,15 +1749,15 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
-	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders)); err != nil {
+	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders), s.devices.afar(c.id, hello.Accounts), s.devices.joins(c.id, hello.Joins)); err != nil {
 		fail(w, err)
 		return
 	}
 	s.siftNotices() // a device can turn out to be a browser on this computer
+	hello.Offer = ShortOffer(hello.Offer)
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	l.first.begins()
 	s.mu.Lock()
-	s.joiners[c.id] = hello.Joins
 	if old := s.computers[c.id]; old != nil {
 		old.close()
 	}
@@ -1651,6 +1786,8 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.linkedFor(l)
+	s.privateAccounts(c.id, hello.Accounts)
+	s.askAfterPrivates(l)
 	for _, sum := range s.store.List() {
 		if sum.Computer == c.id && sum.State != wire.Running && sum.Compacting && !slices.Contains(hello.Live, sum.ID) {
 			if evs, err := s.store.Append(sum.ID, wire.Event{Kind: wire.Compacted, Auto: true, Text: "Workmate restarted on this computer"}); err == nil {
@@ -1661,10 +1798,11 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			continue
 		}
 		// What the app does not know any more was cut off by a restart. Only a
-		// message that it still has to get goes on.
+		// message that it still has to get goes on. A turn that the agent began by itself is
+		// gone too, and a Stop for that may not wait for what comes after it.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
 		live := slices.Contains(hello.Live, sum.ID)
-		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits) {
+		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits || s.store.HaltsOwn(sum.ID) != "") {
 			s.choosing.Lock()
 			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer", s.full(sum, s.store.Going(sum.ID))...)
 			s.choosing.Unlock()
@@ -1680,13 +1818,18 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			log.Printf("storage: %v", err)
 		}
 		s.pushEvents(sum.ID, evs)
+		if evs, err = s.store.SettleOrders(sum.ID, hello.Joins); err != nil {
+			log.Printf("storage: %v", err)
+		}
+		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
-		if live && len(s.store.Halting(sum.ID)) > 0 {
+		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
 		l.first.reaches(sum.ID)
 		s.deliverAgain(sum.ID)
+		s.passOrders(sum.ID)
 		if sum.Archived { // one that asks is in sight again, now that its computer is there
 			s.markAsks(s.coordinatorOver(sum.ID))
 		}
@@ -1695,6 +1838,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	for _, sum := range s.store.List() { // what came for the others meanwhile
 		if sum.Computer == c.id && !past[sum.ID] {
 			s.deliverAgain(sum.ID)
+			s.passOrders(sum.ID)
 		}
 	}
 	s.lookLimits(c.id)
@@ -1769,10 +1913,14 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request, c caller) {
 		l.hello.Accounts = list
 	}
 	s.mu.Unlock()
+	if err := s.devices.afar(c.id, list); err != nil {
+		log.Printf("storage: %v", err)
+	}
 	s.pushState()
 	s.lookLimits(c.id)
 	s.tellHeld(c.id)
 	s.startReady(c.id)
+	s.privateAccounts(c.id, list)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1802,8 +1950,8 @@ func (s *Server) clearPartial(id string) {
 // messages, for example, come from people. Of a kind that is in neither, a newer
 // app tells something that this server does not know yet. That is kept as it came.
 var (
-	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice}
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.Quiet, wire.SendNow, wire.Past}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -1815,7 +1963,7 @@ func newer(p wire.Posted) bool {
 // parts that have no place in an Event.
 func keepNewer(batch []wire.Posted, body []byte) {
 	for i := range batch {
-		batch[i].Event.Raw = nil // only the server says that
+		batch[i].Event.Raw, batch[i].Event.Past = nil, false // only the server says that
 	}
 	if !slices.ContainsFunc(batch, newer) {
 		return
@@ -1885,11 +2033,9 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
-				if ev.Kind == wire.Given || ev.Kind == wire.Read { // it names a message, and says nothing of who sent that
-					ev = wire.Event{At: ev.At, Kind: ev.Kind, ID: ev.ID, OK: ev.OK, Cuts: ev.Cuts, Why: ev.Why, Src: ev.Src, N: ev.N}
-				}
-				evs = append(evs, ev)
-				if ev.Kind == wire.Ask || endsAtLimit(ev) {
+				ev.Fine, ev.Quiet = false, nil // only the server says that
+				evs = append(evs, s.aboutWaiting(id, ev))
+				if ev.Kind == wire.Ask || endsAtLimit(ev) || sum.Role == wire.Coordinator && ev.Kind == wire.Done {
 					i++
 					break
 				}
@@ -1906,6 +2052,8 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 			kept, err = s.store.AppendAsk(id, evs[0], leaves)
 		} else if len(evs) == 1 && endsAtLimit(evs[0]) {
 			kept, err = s.endAtLimit(sum, evs[0])
+		} else if len(evs) > 0 && sum.Role == wire.Coordinator && evs[len(evs)-1].Kind == wire.Done {
+			kept, err = s.store.AppendHiding(id, s.hides(sum), evs...)
 		} else {
 			kept, err = s.store.Append(id, evs...)
 		}
@@ -1928,6 +2076,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 					freed = true
 				}
 				s.endFars(id)
+				s.decided(id)
 			}
 		}
 		s.pushEvents(id, kept)
@@ -1950,6 +2099,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		if ends {
 			s.report(id)
+		} else if slices.ContainsFunc(kept, func(ev wire.Event) bool {
+			return ev.Kind == wire.TakeBack && ev.OK || ev.Kind == wire.Answer
+		}) {
+			s.rested(id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool {
 			return ev.Kind == wire.PRs || ev.Kind == wire.Landing || ev.Kind == wire.Done || ev.Kind == wire.Stopped

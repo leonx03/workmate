@@ -18,6 +18,14 @@ if [ -n "$release" ]; then
 fi
 name=${release:+ -X github.com/leonx03/workmate/internal/server.Release=$release}
 
+# For the size of the app only, see "Size" in the plan. Our own code gets no copies of small
+# functions in the place where they are called. Not in sift, which reads a text letter by
+# letter and would take 1.7 times as long: for each package the last one that names it counts.
+# And functions begin at a multiple of 16 bytes, not 32.
+our=github.com/leonx03/workmate/internal
+no_copies="-gcflags=$our/...=-l -gcflags=$our/sift="
+closer=-funcalign=16
+
 below() { # FILE LIMIT
   size=$(wc -c < "$1")
   echo "$1: $((size)) bytes, and the limit is $2"
@@ -81,7 +89,7 @@ windows)
   pack_page
   drop_methods
   go generate ./cmd/workmate
-  CGO_ENABLED=0 go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
+  CGO_ENABLED=0 go build -modfile "$page/go.mod" -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer -H windowsgui$name" -o "$out/workmate.exe" ./cmd/workmate
   go run ./internal/packed/make "$out/workmate.exe"
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update.exe" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release.exe" ./cmd/workmate-release
@@ -96,7 +104,7 @@ linux)
   pack_page
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server" ./cmd/workmate-server
   CGO_ENABLED=0 GOARCH=arm64 go build -trimpath -ldflags="-s -w$name" -o "$out/workmate-server-arm64" ./cmd/workmate-server
-  go build -overlay "$page/overlay.json" -trimpath -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w$name" -o "$out/workmate" ./cmd/workmate
+  go build -overlay "$page/overlay.json" -trimpath $no_copies -tags "$(cat cmd/workmate/tags)" -ldflags="-s -w $closer$name" -o "$out/workmate" ./cmd/workmate
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-update" ./cmd/workmate-update
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/workmate-release" ./cmd/workmate-release
   right_app "$out/workmate" "$out/workmate-release"

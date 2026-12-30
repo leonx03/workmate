@@ -46,8 +46,9 @@ func plain(path string) (p string, ok bool) {
 		return "", false
 	}
 	p = strings.TrimRight(p, "/")
-	for _, part := range strings.Split(p, "/") {
-		if part == "." || part == ".." {
+	for rest, more := p, true; more; { // without a list of the parts: this is asked very often
+		var part string
+		if part, rest, more = strings.Cut(rest, "/"); part == "." || part == ".." {
 			return "", false
 		}
 	}
@@ -190,7 +191,9 @@ func Apply(list []wire.Folder, c wire.Change) (out []wire.Folder, wider bool, er
 			}
 			// Its sessions can then get other repositories, from any folder around it.
 			others := len(was.Repos) > 0 && slices.ContainsFunc(out, func(f wire.Folder) bool { return len(f.Repos) > 0 && Around([]wire.Folder{f}, c.Folder) != nil })
-			return out, up != nil && (others || !covers(was, *up)), nil
+			// An account that comes later gets no there, and goes by the folder around it then.
+			later := Marked(&was, "", wire.Others) && up != nil && RuleOf(out, up, "", wire.Others) == nil
+			return out, up != nil && (others || later || !covers(was, *up)), nil
 		}
 		return out, false, nil
 	}
@@ -571,8 +574,17 @@ func Describe(old, now []wire.Folder, name func(id string) string) []string {
 			}
 			slices.Sort(models)
 			for _, m := range models {
-				if f.Models[id][m] != was.Models[id][m] && only == "" {
-					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, Level(was, id, m), Level(&f, id, m))
+				if f.Models[id][m] == was.Models[id][m] || only != "" {
+					continue
+				}
+				_, own := f.Models[id][m]
+				switch x, y := Level(was, id, m), Level(&f, id, m); {
+				case x == y && own:
+					add(f.Path, "%s with %s: work here: stays %s, also when its account changes", account(id), m, y)
+				case x == y:
+					add(f.Path, "%s with %s: work here: follows its account again", account(id), m)
+				default:
+					add(f.Path, "%s with %s may work here: %s → %s", account(id), m, x, y)
 				}
 			}
 			if later := slices.DeleteFunc(slices.Clone(f.Known[id]), func(m string) bool { return slices.Contains(was.Known[id], m) }); len(later) > 0 && len(was.Known[id]) > 0 {

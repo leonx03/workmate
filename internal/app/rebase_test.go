@@ -64,6 +64,7 @@ var apartFrom = map[string]any{
 	"what the server still has to hear goes there first":                                               wire.Posted{},
 	"it says how a replacement of the app went. One that was cut off ends at the place where it began": replace.Written{},
 	"a step on a screen names a program, and nothing goes by it":                                       point{},
+	"it has a word and times, and nothing of a folder":                                                 halt{},
 	"a server with own models is known by its process and its account":                                 map[string]proc{},
 }
 
@@ -71,14 +72,15 @@ var apartFrom = map[string]any{
 // what a move does with it. A new one fails the test until it stands here.
 var inSettings = map[string][]string{
 	"it is in tied, so rebase changes it":                                              {"config.json", "work.json", "files.json", "offer.json"},
-	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "servers.json"},
+	"its type is in apartFrom":                                                         {"setup.jsonl", "arrivals.json", "outbox.jsonl", "replace.json", "clicks.jsonl", "halts.jsonl", "servers.json"},
 	"the server keeps it, and gets the new name too":                                   {"server"},
-	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts", "admin.json"},
+	"it goes by the ID of a session or an account":                                     {"loose", "skills", "accounts", "admin.json", "privateBookFile"},
 	"it is what an agent was told, by its hash, and what was told stays as it was":     {"told"},
 	"it tells a person what happened, at the place where that was":                     {"workmate.log"},
 	"it is a copy of config.json, that goes back only if the new app never linked":     {"before"},
 	"it has numbers, a program or a setting of the network, and nothing of a folder":   {"triesFile", "keepersFile", "keyChangesFile", "renamed.json", "vpn.conf", "deskdive", "holderDir", "keeperDir", "releases", "replace.lock"},
 	"it says what the move itself does, and goes with its end":                         {"move.json"},
+	"only a crash leaves it, and after a move git clears that folder aside by itself":  {"outNote"},
 	"it is there only while something goes on, and nothing reads it after a new start": {"addedTemp", "commits-*.bundle", "shared-*", ".new-*"},
 }
 

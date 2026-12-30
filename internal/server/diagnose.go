@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
@@ -54,6 +55,11 @@ func (d *diagnosis) add(ev wire.Event) {
 		d.took[ev.ID] = true
 	case wire.Read: // it joined the turn that goes on, and has no end of its own
 		if i := slices.IndexFunc(d.open, func(x *wire.Diagnosis) bool { return d.ids[x] == ev.ID }); i > 0 {
+			delete(d.ids, d.open[i])
+			d.open = slices.Delete(d.open, i, i+1)
+		}
+	case wire.TakeBack: // no agent got it
+		if i := slices.IndexFunc(d.open, func(x *wire.Diagnosis) bool { return d.ids[x] == ev.ID }); i >= 0 && ev.OK {
 			delete(d.ids, d.open[i])
 			d.open = slices.Delete(d.open, i, i+1)
 		}
@@ -119,7 +125,7 @@ func (d *diagnosis) close(x *wire.Diagnosis) {
 	}
 	delete(d.took, d.ids[x])
 	delete(d.ids, x)
-	slices.SortFunc(x.Tools, func(a, b wire.ToolUse) int { return cmp.Compare(b.MS, a.MS) })
+	inorder.Sort(x.Tools, func(a, b wire.ToolUse) int { return cmp.Compare(b.MS, a.MS) })
 	d.each(x)
 }
 
@@ -219,7 +225,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request, _ caller) {
 	d.finish()
 	out.Turns = out.Turns[max(0, len(out.Turns)-reportTurns):]
 	slices.Reverse(out.Turns)
-	slices.SortFunc(out.Tools, func(a, b wire.ToolUse) int { return cmp.Compare(b.MS, a.MS) })
+	inorder.Sort(out.Tools, func(a, b wire.ToolUse) int { return cmp.Compare(b.MS, a.MS) })
 	reply(w, out)
 }
 
@@ -279,7 +285,7 @@ func (s *Server) fleet(w http.ResponseWriter, r *http.Request, _ caller) {
 		g.Median, g.Slow, g.First = nth(g.took, 50), nth(g.took, 90), nth(g.first, 50)
 		out = append(out, g.Fleet)
 	}
-	slices.SortFunc(out, func(a, b wire.Fleet) int {
+	inorder.Sort(out, func(a, b wire.Fleet) int {
 		return cmp.Or(cmp.Compare(b.Turns, a.Turns), cmp.Compare(a.Computer+a.Account+a.Model, b.Computer+b.Account+b.Model))
 	})
 	// Only how many: a start that waits for its folder is no session yet.

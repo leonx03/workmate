@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -119,7 +120,7 @@ func tidyFiles(list []wire.NoteFile) ([]wire.NoteFile, error) {
 	if len(out) > maxFiles || all > maxAllFiles {
 		return nil, fmt.Errorf("a skill has at most %d files, of %d KB together", maxFiles, maxAllFiles>>10)
 	}
-	slices.SortFunc(out, func(a, b wire.NoteFile) int { return strings.Compare(a.Path, b.Path) })
+	inorder.Sort(out, func(a, b wire.NoteFile) int { return strings.Compare(a.Path, b.Path) })
 	return out, nil
 }
 

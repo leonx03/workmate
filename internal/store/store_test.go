@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -1897,6 +1898,33 @@ func TestAStepNamesNothingPrivate(t *testing.T) {
 	}
 }
 
+// An own model hears the whole of a step, when its turn goes on and in what was left out.
+func TestAnOwnModelHearsTheWholeStep(t *testing.T) {
+	for _, x := range []struct{ tool, text string }{{"Sessions", "Send a message to the session \"the shop\""}, {wire.PrivateFile, "plan.txt"}} {
+		want, ask := x.tool+": "+x.text, wire.Event{Kind: wire.Ask, ID: "q", Tool: x.tool, Text: x.text}
+		begin := func() (*Store, string) {
+			s := open(t, t.TempDir())
+			id, evs, err := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Own: true}, "one", "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Append(id, wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, ask)
+			return s, id
+		}
+		s, id := begin()
+		s.Append(id, wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate, Asks: []string{"q"}})
+		s.AnswerAsk(id, wire.Event{Kind: wire.Answer, ID: "q", OK: true})
+		if got, err := s.GoOnParked(id); err != nil || len(got) != 1 || !strings.Contains(got[0].Text, "\n- "+want) {
+			t.Errorf("%s, a turn that goes on: %+v %v", want, got, err)
+		}
+		s, id = begin()
+		s.Append(id, wire.Event{Kind: wire.Answer, ID: "q", Nobody: true})
+		if got, _ := s.LeftOut(id, 0); len(got) != 1 || got[0].Step != want || !got[0].Own {
+			t.Errorf("%s, left out: %+v", want, got)
+		}
+	}
+}
+
 // A mark is kept, also after a restart, and changes nothing but the number of the last step.
 func TestMarksOfQuestions(t *testing.T) {
 	dir := t.TempDir()
@@ -1956,6 +1984,7 @@ func TestHowAQuestionEnded(t *testing.T) {
 	for i := range filler {
 		filler[i] = wire.Event{Kind: wire.Text, Text: "x"}
 	}
+	gone := wire.Event{Kind: wire.Answer, ID: "q", By: "cancelled", Src: "app", N: 9} // from the app
 	for what, x := range map[string]struct {
 		evs     []wire.Event
 		how, by string
@@ -1963,6 +1992,10 @@ func TestHowAQuestionEnded(t *testing.T) {
 		"approved":           {[]wire.Event{yes, no}, wire.AskApproved, "phone"},
 		"refused":            {[]wire.Event{no, yes}, wire.AskRefused, "tablet"},
 		"nobody":             {[]wire.Event{Nobody("q"), no}, wire.AskLeft, ""},
+		"a yes too late":     {[]wire.Event{yes, gone, {Kind: wire.Done}}, wire.AskGone, ""},
+		"a no too late":      {[]wire.Event{no, gone}, wire.AskGone, ""},
+		"a yes that it got":  {[]wire.Event{yes, {Kind: wire.Answer, ID: "q", OK: true, Src: "app", N: 1}, gone}, wire.AskApproved, "phone"},
+		"of the next turn":   {[]wire.Event{yes, {Kind: wire.Done}, {Kind: wire.Ask, ID: "q"}, gone}, wire.AskApproved, "phone"},
 		"nobody, then a yes": {[]wire.Event{Nobody("q"), yes}, wire.AskApproved, "phone"},
 		"taken back":         {[]wire.Event{{Kind: wire.Answer, ID: "q", By: "cancelled"}}, wire.AskGone, ""},
 		"another one":        {[]wire.Event{{Kind: wire.Answer, ID: "p", OK: true}, {Kind: wire.Done}, yes}, wire.AskGone, ""},
@@ -2090,7 +2123,7 @@ func TestHowAReplyEnds(t *testing.T) {
 		for range 2 {
 			list := s.Replies(id)
 			if len(list) == 1 {
-				list[0].At = 0
+				list[0].At, list[0].From = 0, 0 // see TestWhereAReplyComes
 			}
 			if len(list) != 1 || list[0] != want {
 				t.Errorf("%s: %+v, not %+v", what, list, want)
@@ -2149,5 +2182,177 @@ func TestAReplyStaysWithWhoLeads(t *testing.T) {
 		if sum, _ := s.Session(id); sum.Asker != x.asker || sum.Aside != x.aside || sum.Wrote != x.wrote {
 			t.Errorf("%s: %q, aside %v, wrote %v", what, sum.Asker, sum.Aside, sum.Wrote)
 		}
+	}
+}
+
+// Whoever wants to know what a turn was about begins to read where that began, also if the last step before the
+// reply does not show it. In doubt that is earlier, and never later.
+func TestWhereAReplyComes(t *testing.T) {
+	const boss = "bossbossboss"
+	got, done := wire.Event{Kind: wire.Got, OK: true}, wire.Event{Kind: wire.Done}
+	text, result := wire.Event{Kind: wire.Text, Text: "x"}, wire.Event{Kind: wire.Result, ID: "t"}
+	next := wire.Event{Kind: wire.User, ID: "next", Text: "and this", Account: "c", Model: "m"}
+	first := func(evs ...wire.Event) []wire.Event { return evs }
+	for what, x := range map[string]struct {
+		evs  []wire.Event // an ID that is missing is that of the first message
+		from int64        // 0 is the reply itself
+	}{
+		"nothing began":                {first(), 0},
+		"at rest":                      {first(got, text, done), 0},
+		"a turn goes on":               {first(got, text, result), 3},
+		"it only has a message":        {first(got, done, wire.Event{Kind: wire.Got, ID: wire.Has + "user:x"}), 0},
+		"by itself":                    {first(got, done, text, result), 5},
+		"after a result that was late": {first(got, done, result), 5},
+		"one was refused in it":        {first(got, text, wire.Event{Kind: wire.Got, ID: "user:x"}, done), 3},
+		"and then it ended":            {first(got, text, wire.Event{Kind: wire.Got, ID: "user:x"}, done, done), 0},
+		"an older app has one more":    {first(got, text, next, wire.Event{Kind: wire.Got, ID: "user:next", OK: true}, done), 3},
+		"and that ended too":           {first(got, text, next, wire.Event{Kind: wire.Got, ID: "user:next", OK: true}, done, done), 0},
+		"the app stopped":              {first(got, wire.Event{Kind: wire.Got, ID: "user:x"}, wire.Event{Kind: wire.Stopped}), 0},
+	} {
+		s, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, evs, err := s.Create(wire.Session{Computer: "pc", Account: "c", Model: "m", Parent: boss}, "go", boss)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range x.evs {
+			if ev.Kind == wire.Got && ev.ID == "" {
+				ev.ID = CommandID(evs[len(evs)-1])
+			}
+			if _, err := s.Append(id, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := s.Append(id, wire.Event{Kind: wire.User, ID: NewID(), Text: "red?", Via: boss, Shows: true, Account: "c", Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := cmp.Or(x.from, out[0].Seq)
+		if r := s.Replies(id)[0]; r.From != want || !r.Shows {
+			t.Errorf("%s: %+v, not from %d", what, r, want)
+		}
+	}
+}
+
+// What waits for a limit waits on when the message behind it is refused, whether its agent is there
+// still or not. Only a refusal of its own going on leaves it to a person.
+func TestARefusalKeepsTheWaitForALimit(t *testing.T) {
+	for _, kind := range []string{wire.Done, wire.Stopped} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			s := open(t, dir)
+			id, evs, err := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &limited{t, dir, s, id}
+			w.add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+			refuse := func() {
+				t.Helper()
+				w.add(wire.Event{Kind: wire.Got, ID: CommandID(w.s.Pending(id)[0])}, wire.Event{Kind: kind, Text: "not allowed"})
+			}
+			w.says("two")
+			w.says("three")
+			w.limit()
+			refuse()
+			if x := w.sum(); x.State != wire.Running || x.Limit != nil || x.Cut {
+				t.Fatalf("one more waits behind it: %s %+v, cut %v", x.State, x.Limit, x.Cut)
+			}
+			refuse()
+			x := w.sum()
+			if x.State != wire.Failed || x.Limit == nil || !x.Limit.ByItself() || len(w.s.Pending(id)) != 0 {
+				t.Fatalf("nothing is behind it: %s %+v", x.State, x.Limit)
+			}
+			if _, err := w.s.GoOnLimited(id, x.Limit.Seq, "me", "a", false); err != nil {
+				t.Fatal(err)
+			}
+			if p := w.s.Pending(id); len(p) != 1 || !strings.HasSuffix(p[0].Text, "\n\none") {
+				t.Fatalf("%+v", p)
+			}
+			refuse()
+			if x := w.sum(); x.Limit != nil || !x.Cut {
+				t.Fatalf("its own going on is refused: %+v, cut %v", x.Limit, x.Cut)
+			}
+			w.button()
+			w.add(wire.Event{Kind: wire.Text, Text: "a"}, wire.Event{Kind: wire.Done})
+			if x := w.sum(); x.State != wire.Idle || x.Limit != nil || x.Cut {
+				t.Errorf("it is finished: %s %+v, cut %v", x.State, x.Limit, x.Cut)
+			}
+		})
+	}
+	t.Run("a person stopped both", func(t *testing.T) {
+		dir := t.TempDir()
+		s := open(t, dir)
+		id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x", Account: "a", Model: "m"}, "one", "me")
+		w := &limited{t, dir, s, id}
+		w.add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true})
+		w.says("two")
+		w.limit()
+		if _, err := w.s.Halt(id, "me"); err != nil {
+			t.Fatal(err)
+		}
+		w.add(wire.Event{Kind: wire.Got, ID: CommandID(w.s.Pending(id)[0])}, wire.Event{Kind: wire.Done, Text: "not allowed"})
+		if x := w.sum(); x.Limit != nil || x.Cut {
+			t.Errorf("it waits: %+v, cut %v", x.Limit, x.Cut)
+		}
+	})
+}
+
+// A turn that the agent began by itself has no message to name. A Stop for it is kept with an ID,
+// until the app has it or that turn is over, and changes nothing else of the session.
+func TestAStopOfATurnOfItsOwnIsKept(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	id, evs, _ := s.Create(wire.Session{Title: "T", Computer: "pc", Folder: "/x"}, "one", "me")
+	said, done := wire.Event{Kind: wire.Text, Text: "I go on."}, wire.Event{Kind: wire.Done}
+	add := func(evs ...wire.Event) {
+		t.Helper()
+		if _, err := s.Append(id, evs...); err != nil {
+			t.Fatal(err)
+		}
+		s = open(t, dir)
+	}
+	halt := func(want int) string {
+		t.Helper()
+		got, err := s.Halt(id, "me")
+		if err != nil || len(got) != want {
+			t.Fatal(got, err)
+		}
+		s = open(t, dir)
+		if x, _ := s.Session(id); x.Halter != "" || len(s.Halting(id)) != 0 {
+			t.Errorf("stopped by %q, %q", x.Halter, s.Halting(id))
+		}
+		return s.HaltsOwn(id)
+	}
+	add(wire.Event{Kind: wire.Got, ID: CommandID(evs[1]), OK: true}, done)
+	if halt(0) != "" {
+		t.Error("a Stop at rest is kept")
+	}
+	add(said)
+	first := halt(1)
+	if first == "" || halt(0) != first {
+		t.Error("the Stop is not kept, or twice")
+	}
+	add(wire.Event{Kind: wire.Got, ID: "stop:another"})
+	if s.HaltsOwn(id) != first {
+		t.Error("the answer to another Stop ends it")
+	}
+	add(wire.Event{Kind: wire.Got, ID: "stop:" + first})
+	if s.HaltsOwn(id) != "" {
+		t.Error("the app has it, and it is still told")
+	}
+	if second := halt(1); second == "" || second == first {
+		t.Error("one more Stop is not kept")
+	}
+	add(done, said)
+	if s.HaltsOwn(id) != "" {
+		t.Error("the Stop is for the next turn too")
+	}
+	halt(1)
+	add(wire.Event{Kind: wire.Stopped, Cut: wire.CutUpdate})
+	if x, _ := s.Session(id); x.Parked {
+		t.Error("what a person stopped goes on after an update")
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/github"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -94,7 +95,7 @@ func (w *works) landings() (list []landingOf) {
 			list = append(list, landingOf{id, y})
 		}
 	}
-	slices.SortFunc(list, func(a, b landingOf) int {
+	inorder.Sort(list, func(a, b landingOf) int {
 		if a.Began != b.Began {
 			return int(a.Began - b.Began)
 		}

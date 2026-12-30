@@ -14,6 +14,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/inorder"
 	"github.com/leonx03/workmate/internal/kinds"
 	"github.com/leonx03/workmate/internal/rights"
 	"github.com/leonx03/workmate/internal/wire"
@@ -211,7 +212,7 @@ func (a *App) settleFirst() {
 // outer ones go first, because what is in one goes by what that one is then.
 func (a *App) bound(old, now []wire.Folder, changes []wire.Change, s rights.Setting) ([]wire.Folder, error) {
 	changes = slices.Clone(changes)
-	slices.SortStableFunc(changes, func(a, b wire.Change) int { return cmp.Compare(len(a.Folder), len(b.Folder)) })
+	inorder.SortStable(changes, func(a, b wire.Change) int { return cmp.Compare(len(a.Folder), len(b.Folder)) })
 	for _, c := range changes {
 		f := rights.Find(now, c.Folder)
 		if c.What != wire.Local || c.To != wire.No || !rights.Local(old, c.Folder) || f == nil || f.Local {
