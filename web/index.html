@@ -5063,7 +5063,7 @@ function stopsBy(c, old, now) {
   for (const s of state.sessions) {
     if (s.computer !== c.id || !(atWork(s) || APP && c.id === me.id && app.working?.includes(s.id))) continue;
     const a = all.find(a => a.id === s.account), m = a?.models?.find(m => m.id === s.model) || {id: s.model || ''}, real = a ? fullOf(a, m) : m.id;
-    const asks = (l, f) => useOf(f, s.account, '') === 'ask' && ![f, ...outward(l, f)].some(g => setIn(g, s.account));
+    const asks = (l, f) => useOf(f, s.account, '') === 'ask' && !Object.entries(f.models?.[s.account] || {}).some(([m, l]) => real ? m === real : l !== 'yes') && ![f, ...outward(l, f)].some(g => setIn(g, s.account));
     const shut = l => l.filter(f => s.apart ? reachOf(f, s.account, real) === 'no' : plain(f.path) !== plain(s.folder) && holds(s.folder, f.path) && useOf(f, s.account, real) !== 'yes' && !(a?.kind === 'own' && asks(l, f))).map(f => f.path).join('\n');
     const no = l => { const f = !s.apart && rightsOf({rights: l}, s.folder); return !!f && reachOf(f, s.account, real) === 'no' };
     if (!no(old) && no(now)) lost.push(s); else if (!no(now) && (s.apart || (s.place || 'direct') === 'direct') && shut(old) !== shut(now)) news.push(s);

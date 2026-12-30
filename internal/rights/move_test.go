@@ -538,18 +538,21 @@ func TestMoveWhatAnOwnModelReads(t *testing.T) {
 	}
 }
 
-// A model on Never reads nothing, also where its account asks and nobody set that. And it
+// A model on Never reads nothing, also where its account asks and nobody set that. One that a
+// person set to ask first does not either, and with each of these one without a name. And it
 // takes a folder around it to read from.
 func TestMoveWhoReadsAtAll(t *testing.T) {
 	s := setting(wire.ModeAsk, true)
 	asks := func(f *wire.Folder) { set(f, "own", wire.Who, wire.Asks); mark(f, "own", wire.Who) }
-	list := Fill(slices.Delete(two(func(old, in, deep, place *wire.Folder) {
-		asks(old)
-		in.Models["own"] = map[string]string{"m": wire.No}
-	}), 3, 4), s)
-	want := []string{"/w/new/x own read no yes more", "/w/new/x own ? read no no", "/w/new/x own m read no no"}
-	if _, rows := goes(t, list, "/w/old/in", "/w/new/x", false, s); !slices.Equal(said(rows), want) {
-		t.Errorf("one model on Never in the folder: %q", said(rows))
+	list, want := []wire.Folder(nil), []string{"/w/new/x own read no yes more", "/w/new/x own ? read no no", "/w/new/x own m read no no"}
+	for _, level := range []string{wire.No, wire.Asks} { // one without a name can be that one
+		list = Fill(slices.Delete(two(func(old, in, deep, place *wire.Folder) {
+			asks(old)
+			in.Models["own"] = map[string]string{"m": level}
+		}), 3, 4), s)
+		if _, rows := goes(t, list, "/w/old/in", "/w/new/x", false, s); !slices.Equal(said(rows), want) {
+			t.Errorf("one model on %s in the folder: %q", level, said(rows))
+		}
 	}
 	list = Fill(two(func(old, in, deep, place *wire.Folder) { old.Models["own"] = map[string]string{"m": wire.No} }), s)
 	want = []string{"/w/new/x own ? account no ask more", "/w/new/x own m account no ask more", "/w/new/x own ? read no yes more", "/w/new/x own m read no yes more"}

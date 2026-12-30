@@ -259,7 +259,7 @@ func TestAnOwnModelKeepsToTheRuleOfAModel(t *testing.T) {
 	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.No})
 	look("one on never", map[string]bool{"big": true, "small": false, "": true})
 	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.Asks})
-	look("one asks first", map[string]bool{"big": true, "small": false, "": false})
+	look("one asks first", map[string]bool{"big": true, "small": false, "": true})
 	let(t, a, wire.Change{Folder: inner, Account: "o", Model: "big", What: wire.Who, To: wire.Yes})
 	look("one may", map[string]bool{"big": false, "small": false, "": false})
 }
@@ -379,7 +379,7 @@ func TestWhatIsSaidOfARuleThatAsks(t *testing.T) {
 		want []string
 	}{
 		{who("o", "big", wire.Asks), []string{"Home with big: work here: stays ask, also when its account changes"}},
-		{who("o", "big", ""), []string{"Home with big: work here: follows its account again", "Home with big" + reads}},
+		{who("o", "big", ""), []string{"Home with big: work here: follows its account again", "Home with a model that is not known" + reads, "Home with big" + reads}},
 		{who("c", "opus-1", wire.Asks), []string{"Claude with opus-1: work here: stays ask, also when its account changes"}},
 		{who("c", "opus-1", ""), []string{"Claude with opus-1: work here: follows its account again"}},
 		{who("o", "", wire.Asks), []string{"Home: work here: stays ask, also when the setting changes"}},
