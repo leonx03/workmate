@@ -107,7 +107,7 @@ func TestNoVaultNoKeyChange(t *testing.T) {
 
 // What opens the door for a test is in no program.
 func TestOnlyTestsOpenTheDoor(t *testing.T) {
-	opens, looked := regexp.MustCompile(`OpenKeyChanges|keyChangesInTest`), 0
+	opens, looked := regexp.MustCompile(`OpenKeyChanges|keyChangesInTest|OpenPrivates|privatesInTest`), 0
 	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

@@ -24,7 +24,7 @@ import (
 // Which local models may work privately: see "Which local models may work privately" in the
 // plan. Each is off until a person in the window of this computer switches it on, and goes off
 // again when something changes by which that person knew it. What cannot be read or looked up
-// is no. Nothing uses it yet: privateWay is for who does.
+// is no.
 
 // PrivateModel is a local model that a person switched on, with all that they saw of it.
 type PrivateModel struct {
@@ -354,7 +354,12 @@ func (a *App) whereIs(ctx context.Context, address string) (name, network, devic
 func (a *App) SetPrivate(ctx context.Context, account, model string, on, mine bool, seen string) error {
 	defer func() { go a.tellAccounts(context.Background()) }()
 	if !on {
-		return a.keep(func(c *Config) { c.Privates = c.Privates.without(account, model) })
+		p, was := a.Config().Privates.of(account, model)
+		err := a.keep(func(c *Config) { c.Privates = c.Privates.without(account, model) })
+		if was {
+			a.yeses.end(p) // also if that could not be written down
+		}
+		return err
 	}
 	x, err := a.accountOf(account)
 	if err != nil {

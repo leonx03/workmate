@@ -27,8 +27,7 @@ import (
 )
 
 // The closed sandbox of a private thread: see "The sandbox of a private thread" in the plan.
-// Nothing asks for one yet: no request of the server, page or window, and no tool, leads to
-// StartPrivate.
+// Who asks for one is in privateorders.go.
 //
 // A private thread is no session of this app. It is not in works, boxes or the agents of
 // Options.Agent, and it has no folder, rules or notes. What it says waits in memory alone, in
@@ -162,6 +161,9 @@ func (p *privateThreads) close() {
 // off, and waits until it answers. If a new one fails halfway, it is over and all of it goes; before
 // that point nothing is here, and who made it at the server tries again or calls DropPrivate.
 func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread, error) {
+	if !wire.PrivatesOpen(wire.PrivateAny) {
+		return nil, errPrivateShut
+	}
 	if s.ID.String() == "" || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
 		return nil, errPrivateBegin
 	}

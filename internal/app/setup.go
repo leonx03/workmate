@@ -563,6 +563,15 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
+	to := old
+	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	changed, err := a.mayOpen(old, to)
+	if err != nil && session != "" { // its agent hears this, and not why
+		return errWider
+	} else if err != nil {
+		return err
+	}
+	defer changed()
 	at := time.Now().UnixMilli()
 	who := by
 	if session != "" {
@@ -579,6 +588,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	}); err != nil {
 		return unsaved{err}
 	}
+	changed()
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
 	if known(old.Mode) != wire.ModeSandbox && known(next.Mode) == wire.ModeSandbox {
