@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,7 +49,10 @@ func TestInstallLeavesTheMarkOfADownload(t *testing.T) {
 
 // The file is made in a folder of the test. The real Start menu is only touched at GitHub.
 func TestInstallShortcut(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // Windows gives the path back without short names
+	if err != nil {
+		t.Fatal(err)
+	}
 	program := filepath.Join(dir, "a folder with ünusual letters", programFile)
 	writes(t, program, "")
 	s := realSystem{filepath.Join(dir, "Start Menu", "Programs", "Workmate.lnk")}
@@ -68,10 +72,20 @@ func TestInstallShortcut(t *testing.T) {
 	if !strings.Contains(string(b), wide) {
 		t.Error("the shortcut does not name the program")
 	}
+	if now := s.Opens(); now != program {
+		t.Errorf("it reads that the shortcut opens %q", now)
+	}
+	writes(t, s.menu, "cut off")
+	if now := s.Opens(); now != "" {
+		t.Errorf("a shortcut that is broken opens %q", now)
+	}
 	for range 2 {
 		if err := s.NoMenu(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if now := s.Opens(); now != "" {
+		t.Errorf("without a shortcut it opens %q", now)
 	}
 	writes(t, filepath.Join(dir, "a file"), "")
 	if err := (realSystem{filepath.Join(dir, "a file", "Workmate.lnk")}).Menu(program); err == nil {
@@ -106,4 +120,170 @@ func TestRemoveClearsItself(t *testing.T) {
 			t.Fatalf("there is still %q", all(t, temp))
 		}
 	}
+}
+
+// spellings are ways to write a path below root, which is there. The path itself need not be.
+var spellings = []struct {
+	name string
+	of   func(t *testing.T, root, path string) string
+}{
+	{"with a short name", func(t *testing.T, root, path string) string {
+		in, err := windows.UTF16PtrFromString(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := make([]uint16, 1<<10)
+		n, err := windows.GetShortPathName(in, &b[0], uint32(len(b)))
+		if err != nil || int(n) > len(b) {
+			t.Fatal(n, err)
+		}
+		short := windows.UTF16ToString(b[:n])
+		if strings.EqualFold(short, root) {
+			t.Skip("this disk makes no short names, so that part was skipped")
+		}
+		return short + strings.TrimPrefix(path, root)
+	}},
+	{"with only long names", func(t *testing.T, root, path string) string {
+		long, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return long + strings.TrimPrefix(path, root)
+	}},
+	{"in capitals", func(_ *testing.T, _, path string) string { return strings.ToUpper(path) }},
+	{"in small letters", func(_ *testing.T, _, path string) string { return strings.ToLower(path) }},
+	{"with other slashes", func(_ *testing.T, _, path string) string { return filepath.ToSlash(path) }},
+	{"through a link", func(t *testing.T, root, path string) string {
+		link := filepath.Join(t.TempDir(), "link")
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, root).CombinedOutput(); err != nil { // which everybody may make
+			t.Fatalf("%v: %s", err, out)
+		}
+		return link + strings.TrimPrefix(path, root)
+	}},
+}
+
+// inMenu is a made-up Windows with a real file for the Start menu, in a folder of the test.
+type inMenu struct {
+	*madeUp
+	real realSystem
+}
+
+func (s inMenu) Menu(program string) error { return s.real.Menu(program) }
+func (s inMenu) NoMenu() error             { return s.real.NoMenu() }
+func (s inMenu) Opens() string             { return s.real.Opens() }
+
+// An entry of Workmate itself does not lead elsewhere because it is written in another way,
+// and one that leads elsewhere still does, in each way to write it.
+func TestInstallKnowsItsOwnEntries(t *testing.T) {
+	entries := map[string]func(p *place, m *madeUp, program string) error{
+		"the Start menu": func(p *place, _ *madeUp, program string) error { return p.sys.Menu(program) },
+		"App Paths of Windows": func(_ *place, m *madeUp, program string) error {
+			return m.Set(appPathsKey, map[string]any{"": program})
+		},
+		"the list of installed apps": func(_ *place, m *madeUp, program string) error {
+			return m.Set(uninstallKey, map[string]any{"InstallLocation": filepath.Dir(program)})
+		},
+	}
+	for _, way := range spellings {
+		for what, enters := range entries {
+			for _, there := range []bool{true, false} { // a person can have deleted the program
+				name := what + " " + way.name
+				if !there {
+					name += " and no program" // no comma, or mklink ends the path there
+				}
+				t.Run(name, func(t *testing.T) {
+					p, m, self, _ := used(t)
+					root := filepath.Dir(filepath.Dir(self))
+					p.sys = inMenu{m, realSystem{filepath.Join(root, "Start Menu", "Workmate.lnk")}}
+					own := filepath.Join(root, "own build", programFile)
+					if there {
+						writes(t, p.program(), "older")
+						writes(t, own, "older")
+					}
+					if err := enters(p, m, way.of(t, root, own)); err != nil {
+						t.Fatal(err)
+					}
+					if err := p.row(self, "").Install(); err == nil || !strings.HasPrefix(err.Error(), what+" has a Workmate already, which leads to ") {
+						t.Errorf("of one that leads elsewhere it says %v", err)
+					}
+					if now := all(t, p.dir); there != (now[programFile] == "older") || len(now) > 1 {
+						t.Errorf("in its place are %q", now)
+					}
+					if err := enters(p, m, way.of(t, root, p.program())); err != nil {
+						t.Fatal(err)
+					}
+					if err := p.row(self, "").Install(); err != nil {
+						t.Fatalf("of its own it says %v", err)
+					}
+					if now := all(t, p.dir); len(now) != 1 || now[programFile] != "the program" || !isSame(p.sys.Opens(), p.program()) {
+						t.Errorf("in its place are %q, and the Start menu opens %s", now, p.sys.Opens())
+					}
+				})
+			}
+		}
+	}
+	t.Run("the Start menu with a name of Windows for the folder", func(t *testing.T) {
+		p, m, self, _ := used(t)
+		root := filepath.Dir(filepath.Dir(self))
+		p.sys = inMenu{m, realSystem{filepath.Join(root, "Workmate.lnk")}}
+		t.Setenv("LocalAppData", filepath.Join(root, "Local"))
+		if err := p.sys.Menu(`%LocalAppData%\Programs\Workmate\` + programFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.row(self, "").Install(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// The installed one has no row and no question and can be removed, however Windows writes
+// its path or that of the place.
+func TestInstallKnowsItsPlace(t *testing.T) {
+	for _, way := range spellings {
+		for _, there := range []bool{true, false} {
+			name := way.name
+			if !there {
+				name += " and no program" // no comma, or mklink ends the path there
+			}
+			t.Run(name, func(t *testing.T) {
+				p, _, self := download(t)
+				root := filepath.Dir(filepath.Dir(self))
+				if there {
+					writes(t, p.program(), "the program")
+				}
+				q := *p
+				q.dir = way.of(t, root, p.dir)
+				for _, x := range []struct {
+					p    *place
+					self string
+				}{{p, way.of(t, root, p.program())}, {&q, p.program()}} {
+					if x.p.row(x.self, "") != nil || x.p.asks(x.self, "") {
+						t.Errorf("%s is not in %s", x.self, x.p.dir)
+					}
+					if err := x.p.mayLeave(x.self); err != nil {
+						t.Errorf("%s cannot be removed from %s: %v", x.self, x.p.dir, err)
+					}
+				}
+				for _, x := range []struct {
+					p    *place
+					self string
+				}{{p, way.of(t, root, self)}, {&q, self}} {
+					if x.p.row(x.self, "") == nil || !x.p.asks(x.self, "") {
+						t.Errorf("%s is in %s", x.self, x.p.dir)
+					}
+				}
+			})
+		}
+	}
+	t.Run("a link to the program", func(t *testing.T) {
+		p, _, self := download(t)
+		writes(t, p.program(), "the program")
+		link := filepath.Join(filepath.Dir(self), "link.exe")
+		if err := os.Symlink(p.program(), link); err != nil {
+			t.Skip("this computer lets nobody make a link, so that part was skipped: ", err)
+		}
+		if p.row(link, "") != nil {
+			t.Error("the installed one has a row")
+		}
+	})
 }

@@ -27,7 +27,8 @@ import (
 )
 
 // TestRealInstall opens the program that people download and presses its buttons: only open
-// it, install, open it from there, update it and remove it. It writes in the registry of who
+// it, install it from Settings and remove it, and then install, open it from there, update it
+// and remove it. It writes in the registry of who
 // runs it, so it only does so on a computer that is thrown away. WORKMATE_TEST_BUILT is the
 // folder with the programs, and WORKMATE_TEST_NEXT the one with those of a later version.
 func TestRealInstall(t *testing.T) {
@@ -65,6 +66,107 @@ func TestRealInstall(t *testing.T) {
 		c.title(t, begins) // it has settings now, so it is not asked again
 		c.ends(t)
 		c.nothing(t)
+	})
+	removes := func(t *testing.T) *exec.Cmd {
+		t.Helper()
+		k, err := registry.OpenKey(registry.CURRENT_USER, uninstallKey, registry.QUERY_VALUE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer k.Close()
+		line, _, err := k.GetStringValue("UninstallString")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(c.program)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, Token: c.person} // as the list of installed apps starts it
+		cmd.Dir, cmd.Env = filepath.Dir(c.program), c.env
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	const yes, no = 1, 2          // IDOK and IDCANCEL
+	typed := func(t *testing.T) { // as a person types it, by App Paths
+		t.Helper()
+		if out, err := c.does(t, exec.Command("cmd", "/c", "start", "", "workmate")); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	// The browser of the window ends a moment later, and may write until then.
+	atRest := func(t *testing.T) (now map[string]string) {
+		t.Helper()
+		c.until(t, "the settings are at rest", func() bool {
+			last := now
+			var err error
+			if now, err = allOf(c.data); err != nil {
+				t.Log(err)
+			}
+			time.Sleep(2 * time.Second)
+			return err == nil && len(now) > 0 && maps.Equal(now, last)
+		})
+		return now
+	}
+	const row, installed = "Put Workmate on this computer", "It is installed. Nothing was stopped, and this window is still the old one. When no session is at work, quit Workmate in its tray and open it from the Start menu."
+	work := filepath.Join(c.user, "work")
+	step(t, "the row in Settings, for who has settings", func(t *testing.T) {
+		c.start(t, download)
+		c.press(t, "Work here")
+		c.title(t, "Where is your work?")
+		c.ends(t)
+		c.worksIn(t, work) // the page asks it with a window of Windows
+		c.start(t, download)
+		c.press(t, "Settings")
+		c.title(t, row)
+		ids := c.runs(download)
+
+		inWay := filepath.Dir(c.menu)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(inWay), 0o700), os.WriteFile(inWay, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		c.press(t, "Install")
+		c.title(t, "The Start menu of Windows cannot be written, so nothing was installed.")
+		c.nothing(t)
+		if err := os.Remove(inWay); err != nil {
+			t.Fatal(err)
+		}
+		c.press(t, "Install")
+		c.title(t, installed)
+		c.whole(t, c.built)
+		if _, err := os.Stat(placed); err == nil {
+			t.Error("the helper came along from the folder for downloads")
+		}
+		c.start(t, c.program) // it shows the window that is open, and never runs beside it
+		c.until(t, "the second one ended", func() bool { return len(c.runs(c.program)) == 0 })
+		if now := c.runs(download); len(ids) != 1 || !slices.Equal(now, ids) {
+			t.Errorf("the one that was open is %v now, and was %v", now, ids)
+		}
+		c.ends(t)
+	})
+	step(t, "the installed one has the same settings", func(t *testing.T) {
+		typed(t)
+		c.press(t, "Settings")
+		c.title(t, "Diagnostics") // near the end of that page
+		if now := c.reads(""); slices.Contains(now, row) || len(c.runs(c.program)) != 1 || len(c.runs(download)) > 0 {
+			t.Errorf("there run %v, and the window has %q", c.running(), now)
+		}
+		if b, err := os.ReadFile(filepath.Join(c.data, "config.json")); err != nil || !strings.Contains(string(b), string(quoted(work))) {
+			t.Errorf("the work folder is gone from the settings: %v", err)
+		}
+		c.ends(t)
+	})
+	step(t, "remove what the row installed", func(t *testing.T) {
+		before := atRest(t)
+		c.box(t, removes(t), "stay in "+c.data, yes)
+		c.nothing(t)
+		if now := all(t, c.data); !maps.Equal(now, before) {
+			t.Errorf("the settings are not the same: %q and %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(now)))
+		}
+		c.start(t, download)
+		c.press(t, "Settings")
+		c.title(t, row) // who removed it can install it again
+		c.ends(t)
+		os.Remove(filepath.Dir(c.menu)) // it is empty, and below a file stands there
 	})
 	// A new computer once more. The browser may have its files a moment longer.
 	c.until(t, "the settings are gone", func() bool { return os.RemoveAll(c.data) == nil })
@@ -105,10 +207,7 @@ func TestRealInstall(t *testing.T) {
 		c.ends(t)
 	})
 	step(t, "open it again", func(t *testing.T) {
-		cmd := exec.Command("cmd", "/c", "start", "", "workmate") // as a person types it, by App Paths
-		if out, err := c.does(t, cmd); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
+		typed(t)
 		c.title(t, begins)
 		if len(c.runs(c.program)) == 0 {
 			t.Error("another program was opened")
@@ -139,44 +238,13 @@ func TestRealInstall(t *testing.T) {
 			t.Errorf("Windows has %s, and had %s", now, entries)
 		}
 	})
-	removes := func(t *testing.T) *exec.Cmd {
-		t.Helper()
-		k, err := registry.OpenKey(registry.CURRENT_USER, uninstallKey, registry.QUERY_VALUE)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer k.Close()
-		line, _, err := k.GetStringValue("UninstallString")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(c.program)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, Token: c.person} // as the list of installed apps starts it
-		cmd.Dir, cmd.Env = filepath.Dir(c.program), c.env
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		return cmd
-	}
-	const yes, no = 1, 2 // IDOK and IDCANCEL
 	step(t, "not while it is open", func(t *testing.T) {
 		cmd := removes(t)
 		c.box(t, cmd, "Workmate is still open.", yes)
 		c.whole(t, c.next)
 		c.ends(t)
 	})
-	// The browser of the window ends a moment later, and may write until then.
-	var before map[string]string
-	c.until(t, "the settings are at rest", func() bool {
-		last := before
-		now, err := allOf(c.data)
-		before = now
-		if err != nil {
-			t.Log(err)
-		}
-		time.Sleep(2 * time.Second)
-		return err == nil && len(now) > 0 && maps.Equal(now, last)
-	})
+	before := atRest(t)
 	step(t, "remove", func(t *testing.T) {
 		c.box(t, removes(t), "stay in "+c.data, no)
 		if now := c.entries(t); now != entries {
@@ -406,6 +474,26 @@ func (c *computer) does(t *testing.T, cmd *exec.Cmd) (string, error) {
 	out, _ := os.ReadFile(file.Name())
 	return string(out), err
 }
+
+// worksIn chooses the folder for all work, while no Workmate is open.
+func (c *computer) worksIn(t *testing.T, folder string) {
+	t.Helper()
+	file := filepath.Join(c.data, "config.json")
+	b, err := os.ReadFile(file)
+	x := map[string]any{}
+	if err := errors.Join(err, json.Unmarshal(b, &x), os.MkdirAll(folder, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	x["folders"] = []any{map[string]any{"path": folder, "root": true, "sandbox": true, "direct": true, "who": map[string]any{}}}
+	if b, err = json.Marshal(x); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func quoted(text string) []byte { b, _ := json.Marshal(text); return b }
 
 func copies(t *testing.T, to, from string) {
 	t.Helper()
