@@ -261,6 +261,7 @@ body.full #side,body.full #sub,body.full #threads,body.full main{display:none!im
 /* All the work of a turn, in one line under what was said. */
 #log>.turnline{margin:-8px 0 14px}.turnline>button{display:flex;align-items:center;gap:1.2ch;width:100%;min-height:32px;font-size:13px;color:var(--dim)}.turnline>button:hover{color:var(--ink)}.turnline>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.turnline .bad{flex:none}
 .turnline>button::before{content:"▸";flex:none}.turnline>button[aria-expanded=true]::before{content:"▾"}.turnline>button::after{content:"";flex:1 1 20px;min-width:12px;border-top:1px solid var(--line)}
+#log>.turnline.quiet{margin-top:0}
 .stepsin{margin:0 0 8px 1ch;padding-left:12px;border-left:3px solid var(--line)}.stepsin>.a{padding:6px 0;font-size:14px}.stepsin>.by{margin:6px 0}
 @media(pointer:coarse),(max-width:700px){#log>.more,.turnline>button{min-height:44px}.tls>.curve:last-child{margin-bottom:-9px}.tls>.curve:last-child::before{bottom:9px}
 .rep{min-height:44px;width:44px}.tlr>.tl:has(+.rep){max-width:calc(100% - 44px)}.tls>.tlr:first-child{margin-top:-8px}.tls>.tlr:last-child:not(:has(.rbx)){margin-bottom:-9px}.tls>.tlr:last-child:not(:has(.rbx))>.curve::before{bottom:9px}}
@@ -1429,7 +1430,7 @@ function leaving(id) {
   // What has no step of its own counts from the one before it.
   const from = e?.checkVisibility() ? e : seen;
   const on = document.activeElement?.closest('#log [data-to]');
-  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), by: on && [kindIn(on), placeIn(on, log)], ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named]]})});
+  leftAt.delete(id); leftAt.set(id, {end: ses.atLast() || !e, seq: e?.at, top: seen && at(from).top - top, card: !!document.activeElement?.closest('#log'), by: on && [kindIn(on), placeIn(on, log)], ...(ses.flow.length && coordinating() && {open: [[...ses.whole, ...[...ses.stays].map(d => d.at)], [...ses.shown], [...ses.named], ses.quietToo ? [1] : []]})});
   try { sessionStorage.setItem('places', JSON.stringify([...leftAt].slice(-20))) } catch {}
 }
 // land goes there, and puts the focus on what led to the other session.
@@ -1842,9 +1843,9 @@ function step(e) {
   case 'tool': {
     const res = el('span', {class: 'r sm'}), [name, text] = said(e), raw = /^mcp__/.test(e.tool) ? e.tool + '\n' : '';
     const [b, box] = folded(name, text, res, raw, ...honest(e.detail || '')), d = el('div', {class: 'ln'}, b, box);
-    d.says = [name, text]; d.tool = e.tool; d.from = e.at; d.side = res; ses.flow.push({seq: e.seq, tool: d});
+    d.says = [name, text]; d.tool = e.tool; d.none = /(^|__)nothing_for_user$/.test(e.tool) || e.tool === 'workmate' && e.text === 'nothing_for_user'; d.from = e.at; d.side = res; ses.flow.push({seq: e.seq, tool: d});
     if (/(^|__)message_session$/.test(e.tool)) d.wrote = /(?:^|\n)session: (\w+)/.exec(e.detail || '')?.[1];
-    d.done = r => { d.ok = !!r.ok; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
+    d.done = r => { d.ok = !!r.ok; d.till = r.seq; res.textContent = r.ok ? 'done' : 'failed'; if (!r.ok) res.classList.add('bad'); box.append('\n\n', ...honest(r.text || '(no output)'));
       const made = r.ok && /(^|__)start_session$/.test(e.tool) && /^Started as (\w+)\./.exec(r.text || '');
       if (made) { d.made = made[1]; d.card = threadCard(made[1]); d.className = ''; d.hidden = true; if (d.parentNode) d.after(d.card) } };
     ses.tools.set(e.id, d);
@@ -1883,6 +1884,7 @@ function step(e) {
   }
   case 'answer': { answered(ses, e); const d = ses.asks.get(e.id); if (d) d.close(ses.answers.get(e.id)); return null }
   case 'shared': return fileCard(e);
+  case 'quiet': if (e.quiet) ses.quiet.set(e.quiet.last, e); return null; // the turn that ended there has nothing for the user
   case 'compacted': return cutLine(e);
   case 'limited': return waitCard(e);
   case 'halt': ses.next.push(e); ses.flow.push({seq: e.seq, halt: true}); return null;
@@ -2682,7 +2684,12 @@ function tidy(stick) {
   const log = $('log');
   if (!log || !ses) return;
   if (ses.of) return drawHelper();
-  if (coordinating()) return keepsSight(log, () => foldSteps(log, calmTurns(log, focused())), stick);
+  if (coordinating()) return keepsSight(log, () => {
+    for (const d of ses.holds || []) d.hidden = false;
+    foldSteps(log, calmTurns(log, focused()));
+    for (const d of ses.holds || []) d.hidden = true;
+    ses.partial.hidden = !ses.text || !!ses.holds;
+  }, stick);
   foldSteps(log, 0);
 }
 // foldSteps does that for what comes after a step. In a coordinator the turns before it are calm already.
@@ -2716,6 +2723,9 @@ function foldSteps(log, past) {
 // Above the last text of a turn stands which threads that is about. With Focus on, all steps of the
 // turn are one line under it, and of an older text only three lines show. While a turn goes on it
 // looks as in any other session, so that nothing moves under who follows it.
+//
+// A turn that the server marked as nothing for the user is one line as a whole, with its texts in it,
+// and that line only shows when somebody asks for it. See quietly.
 //
 // turnsOf reads the turns from the steps. The server says with which message a turn begins, and from
 // the first time that it does, a turn without that has no message: it began by itself, or further back.
@@ -2758,15 +2768,18 @@ function aboutLine(text) {
   d.show = list => { ids = list; d.name() };
   return d;
 }
-// turnLine holds the steps of one turn, and says how many, how long that took and when.
+// turnLine holds the steps of one turn, and says how many, how long that took and when. Of one with
+// nothing for the user it says when that was and about which threads.
 function turnLine(key) {
   const mine = ses, name = el('span'), bad = el('span', {class: 'bad'}), box = el('div', {class: 'stepsin'});
   const b = el('button', {onclick: () => { if (box.hidden) mine.shown.add(key); else mine.shown.delete(key); moves(open) }}, name, bad), d = el('div', {class: 'turnline by'}, b, box);
-  const open = () => { box.hidden = !mine.shown.has(key); b.setAttribute('aria-expanded', String(!box.hidden)) };
+  const open = () => { box.hidden = !mine.shown.has(key); b.setAttribute('aria-expanded', String(!box.hidden)); d.name?.() };
+  const about = q => { const all = (q.threads || []).filter(id => id !== mine.id).map(id => { const s = rowOf(id); return s ? calledHere(s) : 'A deleted thread' }); return all.slice(0, 3).join(', ') + (all.length > 3 ? ` and ${all.length - 3} more` : '') };
   d.box = box; open();
-  d.show = ({tools, end}) => {
+  d.show = ({tools, end, quiet}) => {
+    d.classList.toggle('quiet', !!quiet); d.hidden = !!quiet && !mine.quietToo;
     const n = tools.filter(x => x.ok === false).length; bad.textContent = n ? n + ' failed' : ''; bad.hidden = !n;
-    d.name = () => { const text = many(tools.length, 'step') + (end?.ms ? ' in ' + took(end.ms) : '') + ' · ' + seenAt({seen: end?.at || tools.at(-1).from}); if (name.textContent !== text) name.textContent = text }; d.name();
+    d.name = () => { const text = quiet ? seenAt({seen: end.at}) + ' · ' + (box.hidden && about(quiet) ? 'nothing for you: ' : '') + (about(quiet) || 'nothing for you') : many(tools.length, 'step') + (end?.ms ? ' in ' + took(end.ms) : '') + ' · ' + seenAt({seen: end?.at || tools.at(-1).from}); if (name.textContent !== text) name.textContent = text; b.title = quiet ? text : '' }; d.name();
   };
   return d;
 }
@@ -2781,7 +2794,11 @@ const inHand = steps => { const s = getSelection(), on = document.activeElement;
 // when their turn ends, that turn stays as it is until the conversation is drawn again.
 function calmTurns(log, on) {
   const s = rowOf(ses.id), turns = turnsOf(), lines = new Set, about = new Set, whole = [];
-  if (/^(running|asking)$/.test(s.state) && turns.length && !turns.at(-1).end) for (const d of turns.pop().texts) whole.push(d);
+  ses.holds = null;
+  if (/^(running|asking)$/.test(s.state) && turns.length && !turns.at(-1).end) {
+    const {texts, tools} = turns.pop(), none = on && s.state === 'running' && tools.find(d => d.none && d.ok); whole.push(...texts);
+    if (none) ses.holds = texts.filter(d => d.at > none.till); // these wait until it is known whether the turn shows
+  }
   const past = !turns.length ? 0 : turns.at(-1).end?.seq ?? Infinity, ends = turns.map(t => t.end?.seq ?? Infinity);
   const turnAt = at => { let a = 0, b = ends.length; while (a < b) { const m = a + b >> 1; if (ends[m] < at) a = m + 1; else b = m } return turns[a] };
   for (const t of turns) { t.steps = []; t.texts = t.texts.filter(d => d.isConnected && !d.matches('.raw')); t.text = t.texts.at(-1) }
@@ -2799,11 +2816,12 @@ function calmTurns(log, on) {
   }
   for (const t of turns) {
     const key = t.end?.seq || 0, had = ses.judged.has(key); if (key) ses.judged.add(key);
-    if (on && !had && inHand(t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
-    const left = ses.left.has(key), folds = on && t.tools.length > 0 && !left; let line = ses.lines.get(key);
+    const nothing = on && ses.quiet.get(key);
+    if (on && !had && inHand(nothing ? [...t.steps, ...t.texts] : t.steps)) ses.left.add(key); else if (!key) ses.left.delete(key);
+    const left = ses.left.has(key), quiet = t.quiet = !left && nothing, folds = on && (t.tools.length > 0 || quiet) && !left; let line = ses.lines.get(key);
     for (const d of t.steps) { if (d.run) d.run.left = left; if (left) d.side?.classList.remove('spin') }
-    if (t.last?.tell) t.last.hidden = folds && t.last.plain;
-    if (t.text && t.ids.length) {
+    if (t.last?.tell) t.last.hidden = !!folds && (t.last.plain || !!quiet);
+    if (t.text && t.ids.length && !quiet) {
       const d = t.text.about ||= aboutLine(t.text); d.show(t.ids); about.add(d);
       if (t.text.parentNode !== log) goesHome(t.text, t.text.closest('.turnline'));
       if (t.text.previousSibling !== d) t.text.before(d);
@@ -2812,7 +2830,8 @@ function calmTurns(log, on) {
     if (!line) ses.lines.set(key, line = turnLine(key));
     lines.add(line); line.show(t);
     const {last, stands} = t, to = stands?.more?.isConnected ? stands.more : stands;
-    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected) t.steps[0].before(line);
+    if (last) { if (last.previousSibling !== line) last.before(line) } else if (to) { if (to.nextSibling !== line) to.after(line) } else if (!line.isConnected) (t.steps[0] || t.texts[0])?.before(line);
+    if (quiet) for (const d of t.texts) { d.classList.remove('clamp'); d.more?.remove(); if (!t.steps.includes(d)) t.steps.push(d) }
     const list = t.steps.sort((a, b) => a.at - b.at).flatMap(withCard);
     for (const d of t.steps) { d.hidden = !!d.card; d.run = null; d.classList.remove('late'); d.side?.classList.remove('spin') }
     for (const d of [...line.box.children]) if (!list.includes(d)) goesHome(d, line);
@@ -2820,9 +2839,20 @@ function calmTurns(log, on) {
   }
   for (const [key, line] of ses.lines) if (!lines.has(line)) { for (const d of [...line.box.children]) goesHome(d, line); line.remove(); ses.lines.delete(key) }
   for (const d of log.querySelectorAll(':scope>.tls')) if (!about.has(d) && !d.contains(ses.reply?.d)) d.remove();
-  const texts = turns.flatMap(t => t.texts.filter(d => d.parentNode === log)), last = texts.pop();
+  const texts = turns.flatMap(t => t.quiet ? [] : t.texts.filter(d => d.parentNode === log)), last = texts.pop();
   shorten(log, on ? texts : [], [...on ? [] : texts, ...last ? [last] : [], ...whole]);
   return on ? past : 0;
+}
+// quietly shows the turns with nothing for the user as one line each, or puts them away again. If none is
+// on the page yet, it reads back for one, but not through all of a long conversation.
+async function quietly(on) {
+  const mine = ses, log = $('log'), newest = () => [...log.querySelectorAll(':scope>.quiet')].at(-1);
+  mine.quietToo = on; moves(() => tidy());
+  if (!on) return;
+  for (let n = 0; ses === mine && !newest() && mine.first > 1 && n < 10; n++) if (!await older()) break;
+  if (ses !== mine || !mine.quietToo) return;
+  const d = newest(); if (!d) return note(mine.first > 1 ? 'The last part of this conversation has none. Older ones show when you scroll up.' : 'This conversation has none.');
+  moves(() => d.scrollIntoView({block: 'center'})); d.querySelector('button').focus({preventScroll: true});
 }
 // shorten leaves three lines of the older texts, if they have more. What somebody unfolded stays so.
 // One that stood whole in sight when a newer one came is only folded once it is out of sight.
@@ -2962,7 +2992,7 @@ function add(events) {
   drawUndone(); tidy();
   if (stick) log.scrollTop = log.scrollHeight;
 }
-function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text; if (began) showNow() }
+function partial(text) { const began = !ses.text !== !text; ses.text = text; write(ses.partial, text, true); ses.partial.hidden = !text || !!ses.holds; if (began) showNow() }
 // What comes in is drawn once for each picture of the screen, however many pieces it has.
 function paint() {
   if (!ses || ses.painting) return;
@@ -2997,7 +3027,7 @@ async function readBack(mine) {
       for (const d of log.querySelectorAll('.end')) d.tell();
       drawUndone(); tidy();
       log.scrollTop = log.scrollHeight - from;
-      shows ||= past.some(d => !d.hidden && d.parentNode === log); // not what went into the line of its turn
+      shows ||= past.some(d => d.parentNode === log ? !d.hidden : d.closest('#log>.quiet:not([hidden])')); // not what went into the line of its turn, unless all of the turn is that line
     }
     return true;
   } catch (e) { note(e.message); return false }
@@ -3031,7 +3061,7 @@ function openLog(id, of = '') {
   const atLast = () => high ? log.scrollHeight - log.scrollTop - Math.max(high, log.clientHeight) < 80 : end;
   new ResizeObserver(() => { const typing = ses?.reply?.shown && ses.reply.d.contains(document.activeElement); high = log.clientHeight; if (ses?.below.left || log.querySelector('.told .ops:not([hidden])')) movedAt.log = movedAt.tray = performance.now(); if (ses?.under.all.size) movedAt.under = performance.now(); if (coordinating() && ses.wide !== log.clientWidth) tidy(); if (typing) { ses.reply.grow(); seeReply() } else if (end) log.scrollTop = log.scrollHeight }).observe(log);
   const part = el('div', {class: 'a', hidden: true}); log.append(part);
-  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, arrived() {}, marks: new Map, picks: new Map, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], below: {known: false, replies: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
+  ses = {id, of, key: of ? id + '/' + of : id, first: 1, last: 0, ended: 0, text: '', partial: part, tools: new Map, results: new Map, asks: new Map, stay: new Set, answers: new Map, said: new Map, waits: new Map, whys: new Map, undone: new Map, next: [], over: [], flow: [], lines: new Map, shown: new Set, named: new Set, whole: new Set, stays: new Set, judged: new Set, left: new Set, quiet: new Map, quietToo: false, holds: null, arrived() {}, marks: new Map, picks: new Map, under: {all: new Map, list: [], asked: 0, got: 0, key: '[]'}, boxes: new Map, reply: null, cards: [], below: {known: false, replies: false, list: [], all: new Map, left: 0, asked: 0, got: 0, last: -100, open: false}, reads() { end = atEnd(log) }, atLast, up: el('button', {class: 'row upto', hidden: true, onclick: goUp})};
   return log;
 }
 // firstSteps asks for the steps to begin with until they come. Without those the
@@ -3063,6 +3093,7 @@ async function givesTo(id, who, text, how) {
 async function openSession(id, back, from) {
   const log = openLog(id), mine = ses; mine.workers = workers(id);
   if (back) [mine.whole, mine.shown, mine.named] = (leftAt.get(id)?.open || [[], [], []]).map(l => new Set(l));
+  if (back) mine.quietToo = !!leftAt.get(id)?.open?.[3]?.length;
   const input = el('textarea', {placeholder: 'Message', 'aria-label': 'Message', rows: '1', enterkeyhint: matchMedia('(pointer:fine)').matches ? 'send' : 'enter',
     oninput: () => { grow(); keep('draft/' + id, input.value); hints.look(); showFit() },
     onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); send() } }});
@@ -3517,12 +3548,20 @@ function putAway(id) {
   const remove = el('button', {class: 'b', disabled: busy || !mayWipe(), onclick: () => confirm(`Delete "${s.title}"?\n\nThe conversation goes from Workmate for good. ${files}`) && attempt(async () => {
     await call('DELETE', `/api/sessions/${id}`); box.close(); if (ses?.id === id) { ses = null; go('', true) }
   }, remove)}, 'Delete');
-  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
+  box.append(el('h2', {}, s.title), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => { box.close(); go('d/' + id) }}, 'Diagnostics'), s.role === 'coordinator' ? el('button', {class: 'b', onclick: () => { box.close(); go('m/' + id) }}, 'What it remembers') : ''), ...quietKey(() => box.close(), id), busy ? el('p', {}, s.parked ? 'This session goes on after the update. Stop it first.' : 'This session is still at work. Stop it first.') : '',
     loose ? el('p', {}, looseSays(s)) : '',
     stuck ? '' : el('p', {class: 'dim sm'}, away ? loose ? 'Taking it back puts it with the one that leads it again.' : 'Taking it back puts it in the list again. A new message does that too.' : 'Archive takes it out of the lists. Everything stays, and you can take it back in Settings, under Archived sessions.'),
     el('p', {class: 'dim sm'}, 'Delete cannot be undone. ' + (mayWipe() ? files : alone() ? 'It does not work while a session uses the mouse of this computer, because that could press it too.' : 'It only works on a phone, because an agent on this computer could otherwise wipe out what it did.')),
     el('div', {class: 'ops'}, stuck ? '' : archive, remove), el('button', {class: 'b shut', onclick: () => box.close()}, 'Close'));
   document.body.append(box); box.showModal();
+}
+// quietKey is the way to the turns that a coordinator found to have nothing for the user.
+function quietKey(shut, id) {
+  if (!coordinating() || ses.id !== id) return [];
+  if (!focused()) return [el('p', {class: 'dim sm'}, 'Focus is off, so turns with nothing for you show too.')];
+  const none = ses.first <= 1 && !ses.quiet.size;
+  return [el('div', {class: 'ops'}, el('button', {class: 'b', disabled: none, onclick: () => { shut(); quietly(!ses.quietToo) }}, ses.quietToo ? 'Hide them again' : 'Show turns with nothing for you')),
+    el('p', {class: 'dim sm'}, 'Turns that only brought a good report, and that the coordinator marked as nothing for you, are not shown.' + (none ? ' This conversation has none.' : ''))];
 }
 const back = () => el('button', {class: 'i back', 'aria-label': 'Back to the list', onclick: () => go(upTo())}, '←');
 
@@ -6507,7 +6546,7 @@ const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question an
 const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
-const knew = new Map; // the last need of each session: its step, and which wait of its desktop
+const knew = new Map; // the last need of each session: its step, which wait of its desktop, and the step of the last ready
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows, all) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= !!all;
@@ -6516,9 +6555,11 @@ function needs(rows, all) {
   for (const s of [...rows, ...stuck]) {
     // A desktop can wait more than once in one step. An older server does not number that.
     const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
-    if (s.need && (!was || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq, wait}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
+    // An answer from before a turn with nothing for the user can be ready only now, while that turn needed somebody itself.
+    const late = was && s.need?.kind === 'ready' && seq === s.shown && seq < was.seq && seq > was.ready;
+    if (s.need && (!was || late || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq: late ? was.seq : seq, wait: late ? was.wait : wait, ready: s.need.kind === 'ready' ? seq : was ? was.ready : old ? s.last : 0}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
     // Of a session at work the last step can still turn out to need somebody.
-    else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0});
+    else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0, ready: s.last - (s.state === 'running')});
   }
   const {on, ready} = sound(), kind = ['ask', 'stuck', ready && 'ready'].find(k => fresh.includes(k));
   if (old || !on || !kind || !voice?.mine || Date.now() - sounded < 10000 && !(soft && kind !== 'ready')) return;

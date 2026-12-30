@@ -124,6 +124,8 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 		s.supervising.Lock()
 		defer s.supervising.Unlock()
 		return s.superviseChoice(me, l, q)
+	case "nothing":
+		return s.superviseNothing(me, q)
 	}
 	// The rest is about one session.
 	list := s.reached(me, l)
@@ -1832,6 +1834,7 @@ func (s *Server) tell(r ending) error {
 	out, err := s.write(r.supervisor, l, func(me wire.Session) wire.Event {
 		ev := reportOf(me, r)
 		ev.Under = s.deafTo(x.ID)
+		ev.Fine = s.reportFine(me, r, ev)
 		return ev
 	})
 	if err != nil {
