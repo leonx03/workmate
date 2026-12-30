@@ -120,6 +120,13 @@ func (a *App) helperOf(q *wire.KeyHelp, card string) (h keyHelp, err error) {
 	return keyHelp{Account: p.Account, Model: p.Model, Yes: p.Yes, On: p.computer(), Word: q.Word, Is: wire.HelpWaits}, nil
 }
 
+// helpsPrivately says whether a model chooses now in a thread that a person was told is Private.
+func (a *App) helpsPrivately() bool {
+	return slices.ContainsFunc(a.keys.list(), func(c keyChange) bool {
+		return c.Help.works() && c.Help.Thread != "" && c.Help.Word == wire.WordPrivate
+	})
+}
+
 // ticked says whether the yes to this model is still the same one.
 func (a *App) ticked(h keyHelp) bool {
 	p, _ := a.Config().Privates.of(h.Account, h.Model)

@@ -225,6 +225,10 @@ func TestAModelChoosesTheOldKey(t *testing.T) {
 	if err := h.a.SetMode(wire.ModeAsk, seen(h.a, wire.ModeAsk)); err != errHelpBusy {
 		t.Errorf("direct work goes on beside it: %v", err)
 	}
+	ok(t, h.a.saw(1)) // also not once a person confirmed what is here, as they can for other threads
+	if err := h.a.SetMode(wire.ModeAsk, seen(h.a, wire.ModeAsk)); err != errHelpBusy {
+		t.Errorf("direct work goes on beside it after a confirmation: %v", err)
+	}
 	if r := h.does(x, "choose_key", `{"key":1}`); !r.OK {
 		t.Fatal(r.Text)
 	}

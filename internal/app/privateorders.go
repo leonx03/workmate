@@ -446,6 +446,9 @@ func (a *App) mayOpen(old, now Config) (changed func(), err error) {
 			x.opens.Unlock()
 		}
 	}()
+	if a.helpsPrivately() { // nobody can confirm that one: it is over within minutes
+		return nil, errHelpBusy
+	}
 	ids := a.privatesHere()
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -516,12 +519,12 @@ func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, err
 		a.passPrivate(w, r, "word", b)
 	})
 	mux.HandleFunc("GET /app/privates/shielded", func(w http.ResponseWriter, r *http.Request) {
-		if open(w, wire.PrivateAny) {
+		if open(w, wire.PrivateReading) {
 			json.NewEncoder(w).Encode(map[string]any{"threads": len(a.privatesHere()), "closed": !a.Config().worksHere()})
 		}
 	})
 	mux.HandleFunc("POST /app/privates/shielded", func(w http.ResponseWriter, r *http.Request) {
-		if !open(w, wire.PrivateAny) {
+		if !open(w, wire.PrivateReading) {
 			return
 		}
 		var q struct{ Threads *int }
