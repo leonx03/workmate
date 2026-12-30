@@ -128,7 +128,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 #in>.dirs{flex:1 0 auto;margin-top:14px;padding-bottom:16px;background:var(--side);border-top:1px solid var(--line)}#in>:empty+.dirs{margin-top:0;border-top:0}
 #in .dirs>.fo:focus-visible{outline-offset:-2px}.dirs>.step{margin:4px var(--edge) 12px;background:var(--bg)}.dirs>.step input{border:1.5px solid var(--line);min-height:48px}.dirs>.step input[readonly]{color:var(--dim)}.dirs>.step .bad{margin-top:8px;overflow-wrap:anywhere}
 @media(max-width:700px),(pointer:coarse){.path>*{line-height:44px}.where .fold{height:44px}.ph .b{min-height:44px}}
-#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0}
+#list,#in,#crew{scrollbar-width:thin;scrollbar-color:var(--line) #0000}#list .none,#in .none,#crew .none{padding:12px var(--edge);margin:0;overflow-wrap:anywhere}
 #crew summary{padding:0 var(--edge);min-height:44px;font-size:13px}#crew summary:hover{background:var(--up)}#crew .hot>summary b{color:var(--hott)}
 /* In a sidebar a title gets two lines before it is cut off. */
 #in .row b,.job b,.pc>.row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
@@ -630,7 +630,10 @@ async function look(id, path, again) {
   if (!c.online || !c.looks || !rightsOf(c, path) || asked.has(key) && !again) return;
   asked.add(key);
   try { disk.set(key, {on: id, path, ...await call('GET', `/api/folders?computer=${encodeURIComponent(id)}&folder=${encodeURIComponent(path)}`)}) }
-  catch (e) { disk.set(key, {on: id, path, folders: disk.get(key)?.folders || [], problem: e.message}) }
+  catch (e) {
+    disk.set(key, {on: id, path, folders: disk.get(key)?.folders || [], problem: e.message});
+    if (/gets another place now/i.test(e.message)) setTimeout(() => disk.get(key)?.problem === e.message && look(id, path, true), 3000); // that ends by itself, so it does not stay there
+  }
   drawList(); hubNews();
 }
 // ---- Places ----
@@ -781,7 +784,8 @@ function follow() {
     for (const [k, l] of [...bags]) { const to = k.startsWith('c/') && place(m, k, 0); if (to) { bags.delete(k); bags.set(to, l) } }
     for (const [k, d] of [...disk]) {
       if (d.on !== m.computer) continue;
-      if (plain(d.path) === plain(aroundOf(m.from))) d.folders = d.folders.map(f => plain(join(d.path, f.name)) === plain(m.from) ? {...f, name: base(m.to)} : f);
+      if (plain(d.path) === plain(aroundOf(m.from))) d.folders = d.folders.flatMap(f => plain(join(d.path, f.name)) !== plain(m.from) ? [f] : intoOther(m) ? [] : [{...f, name: base(m.to)}]);
+      else if (plain(d.path) === plain(aroundOf(m.to))) d.folders = [...d.folders.filter(f => plain(join(d.path, f.name)) !== plain(m.to)), {name: base(m.to)}];
       else if (holds(m.from, d.path)) { disk.delete(k); d.path = shifted(m, d.path); disk.set(spot({id: d.on}, d.path), d) }
     }
   }
