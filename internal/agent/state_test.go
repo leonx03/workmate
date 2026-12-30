@@ -43,20 +43,25 @@ var places = map[reflect.Type]map[string]string{
 		"session": stored, "folder": stored, "account": stored, "notes": stored, "anew": stored, "tools": stored, "model": stored, "only": stored, "size": stored, "asks": stored, "stale": stored, "leaves": stored,
 		"turns": stored, "begun": stored, "now": stored, "context": stored, "told": stored, "low": stored, "over": stored, "began": stored, "halts": stored, "under": stored,
 		"p": stored, "gauge": stored, "pause": stored, "heard": stored,
-		"queue": again, // the server sends those messages again; only a summary that Workmate wants itself is stored
-		"host":  again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
+		"joined": stored, // what the agent has of it; the server sends the others again
+		"queue":  again,  // the server sends those messages again; only a summary that Workmate wants itself is stored
+		"host":   again, "group": again, "feed": again, "stdin": again, "idle": again, "mu": again, "work": again, "gone": again,
 		"upto": empty, "again": empty, // of no use any more, once the agent took all of the message
 		"latest": empty, // once the agent has its notes
 		"ending": empty, "ended": empty, "wrong": empty, "deaf": empty, "held": empty, "halted": empty, "box": empty,
 	},
 	reflect.TypeFor[turn](): {
-		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored,
-		"images": empty, "wakes": empty, // not of a turn that began
+		"id": stored, "text": stored, "model": stored, "effort": stored, "room": stored, "compact": stored, "own": stored, "since": stored, "said": stored, "with": stored,
+		"images": empty, "wakes": empty, // not of a turn that began; stored with a message that waits
+		"joins": again, "told": again, // for a message that waits
+		"shut":   empty, // while its end waits
 		"before": empty, // of no use any more, once the agent took all of the message
 		"job":    again, // with the message, if that comes again
 	},
+	reflect.TypeFor[waiting](): {"turn": stored, "name": stored, "has": stored, "now": stored, "stop": stored, "call": stored, "back": empty},
 	reflect.TypeFor[question](): {
-		"rest": stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
+		"helper": stored,
+		"rest":   stored, "raw": stored, "kinds": stored, "here": stored, "act": stored, "hash": stored, "got": stored, "ev": stored, "name": stored, "step": stored, "text": stored, "at": stored,
 		"no": stored, "alone": stored, "done": again, "after": again, "looks": empty, "within": empty,
 	},
 	reflect.TypeFor[request](): {"later": stored, "ask": stored, "again": again, "tool": again, "what": again, "begin": again, "used": again, "over": again, "yes": empty}, // or of a question that is not asked any more
@@ -65,11 +70,12 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[claude](): {
 		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "each": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
 		"at": stored, "shown": stored, "shells": stored, "behind": stored, "sent": stored, "tells": stored, "began": stored, "first": stored,
+		"older": stored, "now": stored, "over": stored, "problem": stored,
 		"r": again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,
-		"shown": stored, "ends": stored, "woken": stored, "own": stored,
+		"shown": stored, "ends": stored, "woken": stored, "own": stored, "open": stored, "cutting": stored,
 		"asides": stored, // that have their answer: their copy of the conversation still gets a no to all it asks
 		"r":      again, "job": empty, "waiting": empty, "summary": empty,
 	},
@@ -80,6 +86,7 @@ var places = map[reflect.Type]map[string]string{
 	},
 	reflect.TypeFor[step](): {
 		"id": stored, "tool": stored, "text": stored, "since": stored, "state": stored, "parent": stored, "helper": stored, "outer": stored, "left": stored, "output": stored,
+		"ran": stored, "moved": stored,
 	},
 	reflect.TypeFor[task](): {
 		"id": stored, "use": stored, "kind": stored, "text": stored, "parent": stored, "behind": stored, "since": stored, "output": stored, "recent": stored,
@@ -94,7 +101,7 @@ var places = map[reflect.Type]map[string]string{
 	reflect.TypeFor[Host](): {
 		"beside": stored,
 		"Claude": again, "Codex": again, "Env": again, "Emit": again, "Decide": again, "Kinds": again, "Why": again, "Real": again, "After": again, "Keeper": again, "Tools": again,
-		"Call": again, "Begin": again, "Dropped": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "holding": again,
+		"Call": again, "Begin": again, "Dropped": again, "Reach": again, "Read": again, "Back": again, "Mark": again, "Thinks": again, "Looks": again, "trial": again, "Holder": again, "Private": again, "holding": again,
 		"mu": again, "all": again, "talks": again, "stage": again, "since": again,
 		"closing": empty,
 	},
