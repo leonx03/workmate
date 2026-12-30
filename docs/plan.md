@@ -2192,8 +2192,8 @@ Until there are connectors, GitHub works through the sign-in that the computer h
 | --- | --- | --- |
 | Server program | 23 to 25 MB on Linux, measured on 28 December 2026 | 30 MB |
 | Server memory in use | 17 MB, in its container, on a made-up network | 50 MB |
-| App on Windows | 33.2 MB, measured on 29 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.4 MB | 40 MB |
-| App on Linux | 37.0 MB, measured on 28 December 2026. It was 38.9 MB with the parts below | 40 MB |
+| App on Windows | 34.3 MB, measured on 30 December 2026. 1.3 MB of it is the holder of agents, packed. The parts below would add 1.6 MB | 40 MB |
+| App on Linux | About 38.3 MB on 30 December 2026: 39.6 MB was measured before the last changes below, and these save 1.3 MB in a build without C. The parts below would add 2.1 MB | 40 MB |
 | Helper for Admin on Windows | 3.5 MB, measured on 28 December 2026 | 8 MB |
 | App memory on Linux | 400 MB with the window open, nearly all of it the browser engine of the system. Measured without a graphics card, which makes it higher | Set after measuring on a real computer |
 | [Keeper](#vaults), which the app fetches and does not carry | 26.0 MB on Windows and 25.6 MB on Linux, measured on 29 December 2026. 19 MB of it is the library of 1Password | 27 MB |
@@ -2209,6 +2209,13 @@ The app is built without the parts of Tailscale's library that it cannot reach. 
 
 `check/build.sh` also packs the page in the app, which saves 0.4 MB. Another build, such as one with the commands of the README, has the page as it is. It works the same and is that much larger.
 
+Two options of the compiler and the linker in that script make the app smaller too. Another build does not have them, and works the same.
+
+| Option | Saves on Linux | Saves on Windows | What it costs |
+| --- | --- | --- | --- |
+| `-gcflags=…/internal/...=-l`: our own small functions are called, and not copied to each place that uses them | 0.66 MB | 0.89 MB | A loop over each letter gets slower. So `internal/sift` is built as usual: it would take 1.7 times as long. Looking at commands (`internal/kinds`) took as long as before. A stack trace still names each function and line. The libraries are built as usual |
+| `-funcalign=16`: a function begins at a multiple of 16 bytes and not 32 | 0.39 MB | 0.27 MB | Nothing that was measured: JSON and TLS differed by 4% or less, in both directions |
+
 On Windows that script also leaves out one lookup of Wails, which saves 6.9 MB. Wails asks by reflection for the methods of each service that an app hands it. Workmate hands it none, but because of that one lookup the linker keeps every exported method of every type in the app. The script builds with the files of Wails as they are, but for that line; nothing of it is unpacked or slower at the start. Whoever hands Wails a service gets an error at the start of the app, and has to take `drop_methods` out of the script. The script stops if Wails changed that line, or if something else in the app looks up methods like this. On Linux it saves nothing, as the library for D-Bus has the same lookup.
 
 | Left out (`ts_omit_…`) | Why the app cannot miss it |
@@ -2218,8 +2225,11 @@ On Windows that script also leaves out one lookup of Wails, which saves 6.9 MB. 
 | `netlog` | Logs of connections for Tailscale. Workmate always has all logs to Tailscale switched off |
 | `debugeventbus`, `hujsonconf` | A debug page, and comments in a settings file. Only Tailscale's own service uses them |
 | `routecheck` | Which of several routers answers. Without a part that Workmate never had, the answer is the same |
+| `clientmetrics`, `usermetrics` | Counters of what the library did, such as packets and retries. They go to Tailscale with its logs, which are off, or to who asks the library for them, which Workmate never does. Saves 0.25 MB on Linux and 0.19 MB on Windows |
 
 Kept on purpose: all that makes or guards a connection, such as Tailnet Lock, certificates, ways through a router, proxies, DNS and health. Also signing in with a key from the environment (`oauthkey`), because the library reads that by itself. Using exit nodes and routes of others stays too: Workmate does not set them, and leaving them out was not needed. After an update of the library, look again if this still holds.
+
+`debug` stays as well, though it is 0.2 MB: with it the library names the maker of a firewall that breaks a connection, and writes down why a connection did not come about.
 
 ## Memory
 
