@@ -463,17 +463,22 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 		code int
 		text string
 	}
-	looked := make(chan answer, 1)
-	go func() {
-		resp := m.request(t.Context(), "tablet", "", "GET", look+"&name=store", nil)
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		looked <- answer{resp.StatusCode, string(b)}
-	}()
-	c := command(t, cmds)
-	for c.Type != wire.Look {
-		c = command(t, cmds)
+	looks := func() (string, chan answer) {
+		looked := make(chan answer, 1)
+		go func() {
+			resp := m.request(t.Context(), "tablet", "", "GET", look+"&name=store", nil)
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			looked <- answer{resp.StatusCode, string(b)}
+		}()
+		c := command(t, cmds)
+		for c.Type != wire.Look {
+			c = command(t, cmds)
+		}
+		return c.ID, looked
 	}
+	fine, looked := looks()
+	wrong, failed := looks()
 	addrs := func(list ...string) {
 		t.Helper()
 		if err := m.srv.devices.addrs(m.pc, list); err != nil {
@@ -488,9 +493,12 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 		return strings.Contains(text, "event: me\n") && strings.Contains(text, named)
 	})
 	all("the tablet that may not approve", ended(tablet, wish1))
-	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID, Rename: json.RawMessage(`{"inWay":[{"what":"window","text":"` + named + `"}]}`)})
-	if x := <-looked; x.code != 403 || strings.Contains(x.text, "secret") {
-		t.Errorf("a look that was going on: %d %s", x.code, x.text)
+	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: fine, Rename: json.RawMessage(`{"inWay":[{"what":"window","text":"` + named + `"}]}`)})
+	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: wrong, Problem: named + " cannot be looked at"})
+	for what, got := range map[string]chan answer{"a look": looked, "one that ends with a problem": failed} {
+		if x := <-got; x.code != 403 || strings.Contains(x.text, "secret") {
+			t.Errorf("%s that was going on: %d %s", what, x.code, x.text)
+		}
 	}
 	was = len(tablet.all())
 	addrs("addr-of-browser")
