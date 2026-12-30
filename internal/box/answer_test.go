@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -117,5 +118,30 @@ func TestOneCommandOfDocker(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if code, err := (&Engine{}).Docker(t.Context(), nil, nil, "version"); code != -1 || !errors.Is(err, ErrNone) {
 		t.Errorf("%d %v", code, err)
+	}
+}
+
+// However much a command says as its error, only the end is kept, because more never shows.
+func TestOnlyTheEndOfAProblemIsKept(t *testing.T) {
+	const floods = "WORKMATE_TEST_FLOODS"
+	if os.Getenv(floods) != "" {
+		for range 50 {
+			os.Stderr.WriteString(strings.Repeat("0123456789abcde\n", 1<<16))
+		}
+		os.Stderr.WriteString("this is why\n\n")
+		os.Exit(3)
+	}
+	c := exec.Command(os.Args[0], "-test.run=^TestOnlyTheEndOfAProblemIsKept$")
+	c.Env = append(os.Environ(), floods+"=1")
+	var from, to runtime.MemStats
+	runtime.ReadMemStats(&from)
+	_, err := run(c, nil)
+	runtime.ReadMemStats(&to)
+	if used := (to.TotalAlloc - from.TotalAlloc) >> 20; used > 5 {
+		t.Errorf("50 MB of errors took %d MB", used)
+	}
+	bad := (*exec.ExitError)(nil)
+	if !errors.As(err, &bad) || bad.ExitCode() != 3 || !strings.HasPrefix(err.Error(), "… ") || !strings.HasSuffix(err.Error(), "abcde\nthis is why (exit status 3)") || len(err.Error()) != len("… ")+1500+len(" (exit status 3)") {
+		t.Errorf("it says %d characters: %.80q", len(err.Error()), err)
 	}
 }
