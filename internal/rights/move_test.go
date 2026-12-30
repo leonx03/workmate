@@ -613,7 +613,16 @@ func TestMoveCopiesOfRepositories(t *testing.T) {
 			[]string{"a push me/one no yes more", "a merge me/one no ask more"}, nil},
 		{"the clone at the old place is closed to it", append(list(func(old, in, place *wire.Folder) {}),
 			wire.Folder{Path: "/w/old/one", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}, Set: map[string][]string{"a": {wire.Who}}}),
-			[]string{"a repo me/one no yes more", "a push me/one no yes more"}, nil},
+			[]string{"a begin no yes more", "a repo me/one no yes more", "a push me/one no yes more"}, nil},
+		{"a folder in the clone at the old place is closed to it", append(list(func(old, in, place *wire.Folder) {}),
+			wire.Folder{Path: "/w/old/one/secret", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.Asks}}, Set: map[string][]string{"a": {wire.Who}}}),
+			[]string{"a begin no yes more", "a all of the copy me/one no yes more"}, nil},
+		{"a folder in the clone at the new place is closed to it", append(list(func(old, in, place *wire.Folder) {}),
+			wire.Folder{Path: "/w/new/One/secret", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}, Set: map[string][]string{"a": {wire.Who}}}),
+			[]string{"a begin yes no", "a all of the copy me/one yes no"}, nil},
+		{"no repository at the new place, and the clone at the old one is closed", append(list(func(old, in, place *wire.Folder) { place.Repos = nil }),
+			wire.Folder{Path: "/w/old/one", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.Asks}}, Set: map[string][]string{"a": {wire.Who}}}),
+			[]string{"a begin no yes more"}, nil},
 		{"later ones could not come", list(func(old, in, place *wire.Folder) {
 			for id := range s.Accounts {
 				set(old, id, wire.Who, wire.Yes)
@@ -673,7 +682,7 @@ func TestMoveCopiesOfRepositories(t *testing.T) {
 	// A clone goes by the name of the repository as it is there, also in other capitals.
 	capitals := Fill(append(list(func(old, in, place *wire.Folder) {}),
 		wire.Folder{Path: "/w/new/One", Sandbox: true, Who: map[string]wire.Rule{"a": {Use: wire.No}}, Set: map[string][]string{"a": {wire.Who}}}), s)
-	if _, rows := goes(t, capitals, "/w/old/in", "/w/new/x", false, s); !slices.Equal(said(rows), []string{"/w/new/x a write yes yes more", "/w/new/x a repo me/one yes no"}) {
+	if _, rows := goes(t, capitals, "/w/old/in", "/w/new/x", false, s); !slices.Equal(said(rows), []string{"/w/new/x a begin yes no", "/w/new/x a write yes yes more", "/w/new/x a repo me/one yes no"}) {
 		t.Errorf("a clone in other capitals: %q", said(rows))
 	}
 	// An account that comes later gets them too, where one could not come before.
@@ -1569,6 +1578,116 @@ func TestMoveGoesOnSomewhere(t *testing.T) {
 	}
 }
 
+// Between the start and the first message a session can be refused by what is closed in the copies of
+// it, or in the folder itself if that is a repository. The table says that in words, and that it ends.
+func TestMoveSaysWhetherASessionBegins(t *testing.T) {
+	const cannot = " now. Until now it could not, because of what is closed in the repositories that it gets a copy of."
+	type rules struct {
+		repos  []string
+		closed map[string]string // folders in it that the account asks for first, or never may work in
+		away   bool              // from GitHub
+		change func(f *wire.Folder)
+	}
+	one := []string{"me/one"}
+	secret := map[string]string{"one/secret": wire.Asks}
+	for _, c := range []struct {
+		what            string
+		sandbox, direct bool
+		old, now        rules
+		never           string // what the folder that moves never may
+		want            []string
+		text            []string
+	}{
+		{"all repositories are closed, and the new place has none", true, true, rules{repos: one, closed: map[string]string{"one": wire.Asks}}, rules{}, "",
+			[]string{"begin no yes more"}, []string{"A session can begin here" + cannot}},
+		{"the same with a no", true, false, rules{repos: one, closed: map[string]string{"one": wire.No}}, rules{}, "",
+			[]string{"begin no yes more"}, []string{"A session can begin here" + cannot}},
+		{"a folder in the clone is closed, in the sandbox", true, false, rules{repos: one, closed: secret}, rules{repos: one}, "",
+			[]string{"begin no yes more", "all of the copy me/one no yes more"}, []string{"A session can begin here" + cannot, "A session can use all of its copy of me/one now. Until now a folder in it was closed."}},
+		{"the same with a no, directly on the computer", false, true, rules{repos: one, closed: map[string]string{"one/secret": wire.No}}, rules{repos: one}, "",
+			[]string{"all of the copy me/one no yes more"}, []string{"A session can use all of its copy of me/one now. Until now a folder in it was closed."}},
+		{"the same, in both", true, true, rules{repos: one, closed: secret}, rules{repos: one}, "",
+			[]string{"begin in the sandbox no yes more", "all of the copy me/one no yes more"}, []string{"A session can begin here in the sandbox" + cannot, "A session can use all of its copy of me/one now. Until now a folder in it was closed."}},
+		{"a folder in the clone is open", true, true, rules{repos: one, closed: map[string]string{"one/secret": wire.Yes}}, rules{repos: one}, "", nil, nil},
+		{"the files of the repository are gone", true, false, rules{repos: one, away: true, change: func(f *wire.Folder) { set(f, "a", wire.Push, wire.No) }}, rules{repos: one, change: func(f *wire.Folder) { set(f, "a", wire.Push, wire.No) }}, "",
+			[]string{"repo me/one yes yes more"}, []string{"If the files of this repository are gone here, a session gets them from GitHub again now."}},
+	} {
+		s := setting(wire.ModeAsk, true)
+		look := func(now rules) (Table, []Row) {
+			list := two(func(old, in, deep, place *wire.Folder) {
+				for f, x := range map[*wire.Folder]rules{old: c.old, place: now} {
+					f.Sandbox, f.Direct, f.Repos = c.sandbox, c.direct, x.repos
+					markPlace(f)
+					for _, what := range []string{wire.Who, wire.Write, wire.Run, wire.Push} {
+						set(f, "a", what, wire.Yes)
+						mark(f, "a", what)
+					}
+					if x.change != nil {
+						x.change(f)
+					}
+				}
+				if c.never != "" {
+					set(in, "a", c.never, wire.No)
+					mark(in, "a", c.never)
+				}
+			})
+			list = slices.Delete(list, 3, 4)
+			for top, x := range map[string]rules{"/w/old/": c.old, "/w/new/": now} {
+				if x.away {
+					list = append(list, wire.Folder{Path: top + "one", Sandbox: true, Local: true, Who: map[string]wire.Rule{}})
+				}
+				for _, p := range slices.Sorted(maps.Keys(x.closed)) {
+					list = append(list, wire.Folder{Path: top + p, Sandbox: true, Who: map[string]wire.Rule{"a": {Use: x.closed[p]}}, Set: map[string][]string{"a": {wire.Who}}})
+				}
+			}
+			_, table, err := Move(Fill(list, s), "/w/old/in", "/w/new/x", false, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return table, slices.DeleteFunc(slices.Clone(table.Rows), func(r Row) bool { return r.Account != "a" || !r.More })
+		}
+		shown, same := look(c.old)
+		fresh, rows := look(c.now)
+		if len(same) > 0 {
+			t.Errorf("%s: the new place is as the old one, and the table says %q", c.what, said(same))
+		}
+		got, text := []string{}, []string{}
+		for i, r := range said(rows) {
+			if r = strings.TrimPrefix(r, "/w/new/x a "); c.old.away && rows[i].What != wire.Repo {
+				continue // reading is of another test
+			}
+			got, text = append(got, r), append(text, rows[i].Text)
+		}
+		if !slices.Equal(got, c.want) || !slices.Equal(text, c.text) {
+			t.Errorf("%s:\n%s\n%s\nwant\n%s\n%s", c.what, strings.Join(got, "\n"), strings.Join(text, "\n"), strings.Join(c.want, "\n"), strings.Join(c.text, "\n"))
+		}
+		if unseen := Unseen(shown, fresh); unseen != (len(c.want) > 0) || unseen != newCount(shown.Counts, fresh.Counts) {
+			t.Errorf("%s: that comes after the look: noticed %v", c.what, unseen)
+		}
+	}
+	// A folder that opens in the one that moves, which can be a repository itself.
+	list := Fill(two(func(old, in, deep, place *wire.Folder) {
+		for _, f := range []*wire.Folder{old, place} {
+			set(f, "a", wire.Who, wire.Yes)
+			mark(f, "a", wire.Who)
+		}
+		set(in, "a", wire.Who, wire.Yes)
+		mark(in, "a", wire.Who)
+	}), setting(wire.ModeAsk, true))
+	shut := Clone(list)
+	set(&shut[3], "a", wire.Who, wire.Asks)
+	mark(&shut[3], "a", wire.Who)
+	_, was, _ := Move(shut, "/w/old/in", "/w/new/x", false, setting(wire.ModeAsk, true))
+	_, is, _ := Move(list, "/w/old/in", "/w/new/x", false, setting(wire.ModeAsk, true))
+	if can := func(t Table) bool {
+		return slices.ContainsFunc(t.Counts, func(c Count) bool {
+			return c.Folder == "/w/new/x" && c.Account == "a" && c.Can[Boxed+", "+asRepo] == wire.Yes
+		})
+	}; can(was) || !can(is) || !Unseen(was, is) {
+		t.Errorf("a repository itself, with a closed folder in it: %v, then %v", can(was), can(is))
+	}
+}
+
 // What somebody can do counts too, beside the rows. A repository that was not in it goes by what
 // counts for any.
 func TestUnseenInTheCounts(t *testing.T) {
@@ -1946,7 +2065,8 @@ func TestMoveByChance(t *testing.T) {
 		t.Errorf("it tests too little: %d", kept)
 	}
 	for _, what := range []string{"account no", "others no", Reads + " no", wire.Repo + " yes", wire.Push + " yes", "later yes", "unknown yes", "goes on yes",
-		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "something else was approved, and no row says it", "the new place changed, and nobody gets more", "covers yes", "an act goes better", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more", Hub + " from now on", Merge + " from now on"} {
+		"linkable yes", "sleeps yes", "merging from now on", "the new place changed, and it was not shown", "something else was approved, and no row says it", "the new place changed, and nobody gets more", "covers yes", "an act goes better", "somebody gets more", "nobody gets it", "a folder opens", "a later account gets more", Hub + " from now on", Merge + " from now on",
+		"begi: more yes", "begi: more no", "all : more yes", "all : more no"} {
 		if seen[what] < 50 {
 			t.Errorf("it tests too little of %q: %d", what, seen[what])
 		}
@@ -2049,7 +2169,7 @@ func exactly(list, now []wire.Folder, rows []Row, from, to string, s Setting) st
 		}) {
 			continue // the same, in a copy of one of those or without one
 		}
-		if r.More && r.Repo == "" && r.What != Hub && !strings.HasPrefix(r.Allow, kinds.Land) && !(r.Later && r.What == Reads) || r.Place != "" {
+		if r.More && r.Repo == "" && r.What != Hub && r.What != Begin && r.What != Boxed && !strings.HasPrefix(r.Allow, kinds.Land) && !(r.Later && r.What == Reads) || r.Place != "" {
 			return "somebody gets more"
 		}
 	}
@@ -2131,6 +2251,12 @@ const (
 	viewing = "look with a command at a pull request of "
 	tool    = "push with the tool from the copy of "
 	besides = "merge from another folder in "
+
+	// Before the first message. The last two are about the copy of a repository.
+	starts  = "begin a session"
+	itsOwn  = "begin a session in a folder that is a repository"
+	useAll  = "use all of the copy of "
+	refetch = "begin a session where the files are gone of "
 )
 
 // lasting has the acts that a lasting yes is about, for each kind that there is.
@@ -2158,7 +2284,7 @@ var landings = map[string][]string{
 // A person is a model of an account in a folder, with all that the app looks at.
 type person struct {
 	f           *wire.Folder
-	id          string
+	id, model   string
 	works       bool
 	whole       bool              // it works in copies, or no folder in it is hidden from it
 	free, looks bool              // commands go on directly, and what the sandbox asks about is looked at
@@ -2168,17 +2294,24 @@ type person struct {
 	copies      map[string]string // the same for the repositories of which it has a copy: mayPushCopy
 	merges      map[string]string // what mayMerge lets it do in a repository
 	lands, does map[string]bool
+
+	linked, none bool            // the folder gives repositories, and no folder in it is hidden
+	open, near   map[string]bool // of those copies: no folder in it is hidden, and it does not stay away from GitHub
 }
 
 func meets(list []wire.Folder, path, id, model string, own bool, mode string) *person {
 	f := Around(list, path)
-	p := &person{f: f, id: id, works: Reach(f, id, model) != wire.No, push: Least(Of(f, id).Push, Of(f, id).Write), copies: map[string]string{}, commits: map[string]bool{}, merges: map[string]string{}, lands: map[string]bool{}}
+	p := &person{f: f, id: id, model: model, works: Reach(f, id, model) != wire.No, push: Least(Of(f, id).Push, Of(f, id).Write), copies: map[string]string{}, commits: map[string]bool{}, merges: map[string]string{}, lands: map[string]bool{}, open: map[string]bool{}, near: map[string]bool{}}
 	if f.Local {
 		p.push = wire.No
 	}
-	p.whole = !slices.ContainsFunc(list, func(g wire.Folder) bool {
-		return g.Path != path && Within(path, g.Path) && Level(&g, id, model) != wire.Yes && !(own && JustAsks(list, &g, id, model))
-	})
+	all := func(at string) bool {
+		return !slices.ContainsFunc(list, func(g wire.Folder) bool {
+			return g.Path != at && Within(at, g.Path) && Level(&g, id, model) != wire.Yes && !(own && JustAsks(list, &g, id, model))
+		})
+	}
+	p.none, p.linked = all(path), ReposFor(list, path, id, model) != nil
+	p.whole = p.none
 	r := Of(f, id)
 	p.free = f.Direct && Free(f, id)
 	p.looks = p.free || mode == wire.ModeAuto || mode == wire.ModeSandbox || f.Direct && slices.Contains(f.Always[id], kinds.Any) && r.Write == wire.Yes && r.Run == wire.Yes && r.Net == wire.Yes && r.Push == wire.Yes
@@ -2189,6 +2322,8 @@ func meets(list []wire.Folder, path, id, model string, own bool, mode string) *p
 			from := ReposFor(list, path, id, model)
 			p.away = p.away || Local(list, from.Path) || Local(list, path2(from.Path, r))
 			p.whole, p.commits[r] = true, Least(Of(from, id).Write, wire.Yes) != wire.No
+			clone := path2(from.Path, r)
+			p.open[r], p.near[r] = all(clone), !Local(list, from.Path) && !Local(list, clone)
 		}
 	}
 	around := []*wire.Folder{}
@@ -2336,6 +2471,14 @@ func (p *person) may(direct bool, act string, only ...string) string {
 			return no
 		}
 		return goesIf(granted(kinds.Issues+repo) || granted(kinds.Comments+repo))
+	case starts, itsOwn, useAll, refetch: // copiesFor, boxable and hiddenCopies in the app
+		_, copy := p.copies[repo]
+		return map[bool]string{true: yes, false: no}[map[string]bool{
+			starts:  !p.linked || len(p.copies) > 0 && (direct || !slices.Contains(slices.Collect(maps.Values(p.open)), false)),
+			itsOwn:  direct || p.none,
+			useAll:  copy && p.open[repo],
+			refetch: copy && p.near[repo],
+		}[what]]
 	case commit:
 		if _, copy := p.copies[repo]; !copy || !direct && !p.commits[repo] {
 			return no
@@ -2459,6 +2602,9 @@ func gainsPart(before, after *person, what, repo string) bool {
 	case what == wire.Repo:
 		_, had := before.copies[repo]
 		_, has := after.copies[repo]
+		if had && better(refetch+repo) && !gains(before.copies[repo], after.copies[repo]) && !gainsPart(before, after, wire.Push, repo) { // else that row says it
+			return true
+		}
 		return has && (after.f.Direct || after.commits[repo]) && !(had && (before.f.Direct || before.commits[repo]))
 	case what == wire.Push && repo != "":
 		return could(after, viewing+repo) && !could(before, viewing+repo) || gains(before.best(false, tool+repo), after.best(false, tool+repo))
@@ -2494,8 +2640,10 @@ var reasons = func() map[string][]string {
 		visits: {wire.Who, wire.Direct, wire.Net}, finds: {wire.Who, wire.Direct, wire.Net}, files: {wire.Who, wire.Direct, wire.Write, wire.Auto}, calls: {wire.Who, wire.Direct}, notes: {wire.Who, wire.Direct, wire.Auto}, nets: {wire.Who, wire.Direct, wire.Net, wire.Auto},
 	}
 	out[release] = run
+	out[starts], out[itsOwn] = []string{wire.Who, wire.Direct, Begin}, []string{wire.Who, wire.Direct, Begin, Boxed}
 	for _, r := range everywhere {
 		out[issues+r], out[viewing+r], out[commit+r], out[tool+r] = hub, hub, hub, hub
+		out[useAll+r], out[refetch+r] = []string{wire.Who, wire.Direct, wire.Repo, Whole + " " + r}, []string{wire.Who, wire.Direct, wire.Repo}
 	}
 	for _, r := range append(others, everywhere...) {
 		out[besides+r] = append([]string{wire.Local, wire.Push, Merge + " " + r, Merge + " " + path.Base(r), Merge + " me/" + path.Base(r), wire.Always + " " + kinds.Land + r}, run...)
@@ -2519,6 +2667,10 @@ func does(list []wire.Folder, path, id, model string, own bool, p *person) map[s
 		out[wire.Desk] = wire.No
 	}
 	out[wire.Auto] = yesNo(GoesOn(f, id))
+	out[Begin], out[Boxed] = p.best(false, starts), p.may(false, starts)
+	for r := range p.copies {
+		out[Whole+" "+r] = p.best(false, useAll+r)
+	}
 	for _, all := range []map[string][]string{lasting, landings} {
 		for k, acts := range all {
 			lets := p.lets(k, acts)
@@ -2652,6 +2804,11 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 		}
 		find := func(id, model, thing string) int {
 			what, about, _ := strings.Cut(thing, " ")
+			if repo, all := strings.CutPrefix(thing, Whole+" "); all || thing == Boxed {
+				if what, about = Boxed, ""; all {
+					what, about = Whole, repo
+				}
+			}
 			found := -1
 			for i, r := range rows {
 				comes := id == "y" || id == "z"
@@ -2687,7 +2844,19 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 				things := maps.Clone(had)
 				maps.Copy(things, has)
 				gone := has[wire.Who] == wire.No && model != "later" // then the table has no rights of it
+				if problem := begun(then, there, comes || model == "later", func(thing string) *Row {
+					if i := find(id, model, thing); i >= 0 {
+						real[i] = real[i] || rows[i].More
+						return &rows[i]
+					}
+					return nil
+				}, seen); problem != "" {
+					return fmt.Sprintf("%s: %s with %q, %s", q, id, model, problem)
+				}
 				for thing := range things {
+					if thing == Begin || thing == Boxed || strings.HasPrefix(thing, Whole) {
+						continue // see begun
+					}
 					what, about, _ := strings.Cut(thing, " ")
 					perModel := what == wire.Who || what == Reads || what == wire.Repo || what == wire.Push && about != ""
 					land, wall := strings.HasPrefix(about, kinds.Land), what == wire.Direct || what == wire.VPN
@@ -2840,6 +3009,64 @@ func silent(list, now []wire.Folder, rows []Row, from, to string, keep bool, s S
 		}
 		if opened && slices.ContainsFunc(now, func(f wire.Folder) bool { return len(f.Always[""]) > 0 }) && row(wire.Always, func(r Row) bool { return strings.HasPrefix(r.Allow, kinds.Land) }) < 0 {
 			return q + ": it does not say that merging was approved"
+		}
+	}
+	return ""
+}
+
+// begun says what is wrong with the rows about how a session begins, and about what it has of a copy.
+func begun(before, after *person, always bool, find func(thing string) *Row, seen map[string]int) string {
+	if !after.works && !always { // then the table has no rights of it
+		return ""
+	}
+	type news struct {
+		had, has string
+		more     bool
+	}
+	is := func(act string, at func(p *person, act string) string) news {
+		x := news{had: at(before, act), has: at(after, act)}
+		x.more = gains(x.had, x.has)
+		return x
+	}
+	anywhere := func(p *person, act string) string { return p.best(false, act) }
+	boxed := func(p *person, act string) string { return p.may(false, act) }
+	who := gains(Reach(before.f, before.id, before.model), Reach(after.f, after.id, after.model))
+	check := func(thing string, x news, says bool) string {
+		switch r := find(thing); {
+		case r == nil && says && (x.more || x.had != x.has):
+			return fmt.Sprintf("%s: %s, and it was %s, more %v; no row says it", thing, x.has, x.had, x.more)
+		case r != nil && always && (before.id == "y" || before.id == "z"): // of these two only one can be in the row
+			if x.more && !r.More {
+				return thing + ": more, and the table does not say that"
+			}
+		case r != nil && (r.Was != x.had || r.To != x.has || r.More != x.more || (r.Text == "") != (r.Was == r.To && !r.More)):
+			return fmt.Sprintf("%s: %s, and it was %s, more %v; the table says %q", thing, x.has, x.had, x.more, said([]Row{*r}))
+		case r != nil:
+			seen[thing[:len(Begin)-1]+": more "+yesNo(r.More)]++
+		}
+		return ""
+	}
+	both := before.works && after.works
+	first, box := is(starts, anywhere), is(starts, boxed)
+	if own := is(itsOwn, anywhere); own.more && !who && (before.f.Direct || !after.f.Direct) {
+		first.more = true
+	}
+	if own := is(itsOwn, boxed); own.more && !who {
+		box.more = true
+	}
+	if problem := check(Begin, first, both); problem != "" {
+		return problem
+	}
+	if before.f.Sandbox && after.f.Sandbox {
+		if problem := check(Boxed, box, both && box != first); problem != "" {
+			return problem
+		}
+	}
+	for _, r := range everywhere {
+		_, had := before.copies[r]
+		_, has := after.copies[r]
+		if problem := check(Whole+" "+r, is(useAll+r, anywhere), had && has); problem != "" {
+			return problem
 		}
 	}
 	return ""

@@ -38,6 +38,14 @@ func LetsClone(list []wire.Folder, clone, path, account, model string) bool {
 	return in == nil || Lets(list, in, path, account, model)
 }
 
+// hidesIn reports whether a folder has another one in it that a model may not simply use. An own
+// model reads one where nobody set that. See hidden in the app.
+func hidesIn(list []wire.Folder, folder, account, model string, own bool) bool {
+	return slices.ContainsFunc(list, func(f wire.Folder) bool {
+		return Within(folder, f.Path) && !Within(f.Path, folder) && Level(&f, account, model) != wire.Yes && !(own && JustAsks(list, &f, account, model))
+	})
+}
+
 // cloneIn is where the clone of a repository is, for the paths of any system.
 func cloneIn(folder, repo string) string {
 	slash := "/"

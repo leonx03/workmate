@@ -90,6 +90,10 @@ type Row struct {
 	// With Auto: what auto mode does at GitHub from then on without a question, such as issues
 	// and pulls. The words are those of package kinds.
 	Covers []string `json:"covers,omitempty"`
+
+	// What the row says, in words for a person. Only where What and To do not say it: whether a
+	// session can begin, and what it has of a repository.
+	Text string `json:"text,omitempty"`
 }
 
 // A Table is what a person sees before a folder moves. Counts is all that somebody can do then
@@ -123,6 +127,13 @@ type Count struct {
 // of its clone. Both have a row if it was refused and is not any more, or the other way round,
 // and nothing else says that.
 //
+// Begin is the What of a row about whether a session can begin at all, and Boxed of one about the
+// sandbox alone, where that is on at both places. The model has to be allowed to work there, and
+// that has a row of its own. But no session begins if each repository of which it would get a copy
+// is closed to the model, and none in the sandbox if a part of one is. Whole is the What of a row
+// about the copy of a repository: whether the session may use all of it, or a folder in it stays
+// closed.
+//
 // With an Account, a row about Direct, VPN or merging is about one that could not do that
 // until now, where the folder itself stays the same. A model that may not work in the folder
 // has a row that says so, and none about the rights there.
@@ -130,6 +141,9 @@ const (
 	Reads = "read"
 	Hub   = "github"
 	Merge = "merge"
+	Begin = "begin"
+	Boxed = "begin in the sandbox"
+	Whole = "all of the copy"
 )
 
 // Move gives the rules after a folder got a place in another linked folder, and what is
@@ -385,6 +399,9 @@ const (
 	ofFolder = "folder"    // files of the folder itself, which come back from the sandbox if a session has no copies
 	commits  = "commits"   // that the session makes in a copy, which come to the branch of the repository
 	beside   = "beside"    // for a session in another folder, which merges here wherever those of this one run
+	asRepo   = "itself"    // for a session in a folder that is a repository, so without copies of others
+	ofOwn    = "own model" // for an account that comes later, if that is one
+	fetched  = "fetched"   // for a repository of which the files are gone here: it comes from GitHub again
 	byKind   = "by kind"   // an approved command that goes by its kind alone: auto mode looks at what it does too
 )
 
@@ -471,6 +488,33 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 			c.put(wire.Push+" "+r, sending, yes)
 		}
 	}
+	// Before the first message the app makes the copies, and that can refuse the start: without any of
+	// them, and in the sandbox also if a folder in one is closed to the model. Directly on the computer
+	// that folder stays closed in the copy.
+	hides := map[string]bool{"": own}
+	if account == comes { // it can be an own model, which reads more, or another one
+		hides = map[string]bool{"": false, ", " + ofOwn: true}
+	}
+	for suffix, own := range hides {
+		put := func(thing, part string, is bool) { c.put(thing, strings.TrimPrefix(part+suffix, ", "), yesNo(is)) }
+		starts, boxes := from == nil || copied, from == nil || copied
+		if from != nil {
+			for _, r := range from.Repos {
+				if clone := cloneIn(from.Path, r); LetsClone(list, clone, path, account, model) {
+					open := !hidesIn(list, clone, account, model, own)
+					boxes = boxes && open
+					put(Whole+" "+strings.ToLower(r), "", open)
+					c.put(wire.Repo+" "+strings.ToLower(r), fetched, yesNo(!Local(list, from.Path) && !Local(list, clone)))
+				}
+			}
+		}
+		none := !hidesIn(list, path, account, model, own)
+		put(Begin, "", starts && f.Direct || boxes && f.Sandbox)
+		put(Begin, asRepo, f.Direct || none)
+		put(Boxed, "", boxes && f.Sandbox)
+		put(Boxed, asRepo, none && f.Sandbox)
+	}
+
 	back := f.Sandbox && write != no && !copied
 	if f.Direct {
 		c.put(wire.Write, ofFolder, write)
@@ -487,9 +531,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 
 	// Directly on the computer an approved command still asks in a folder with one in it that the
 	// model may not simply read, unless the session works in copies; see nearby in the app.
-	whole := copied || !slices.ContainsFunc(list, func(g wire.Folder) bool {
-		return Within(path, g.Path) && !Within(g.Path, path) && Level(&g, account, model) != yes && !(own && JustAsks(list, &g, account, model))
-	})
+	whole := copied || !hidesIn(list, path, account, model, own)
 
 	// A lasting yes does something if what it is about can be done at all.
 	for _, k := range f.Always[account] {
@@ -687,6 +729,7 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 				return x
 			})
 		}
+		d.begins(to, was, f, id)
 		if ids[id] {
 			d.reads(to, was, f, id)
 		}
@@ -818,12 +861,13 @@ type one struct {
 	say             bool // it has a row, whatever is in it
 	none            bool // another row says it already
 	gone            bool // the model may not work there, so it has no row
+	text            string
 }
 
 func (x one) says() bool { return !x.none && (x.was != x.now || x.more || x.place != "" || x.say) }
 
 func (x one) same(y one) bool {
-	return x.was == y.was && x.now == y.now && x.more == y.more && x.sleeps == y.sleeps && x.covers == y.covers && x.place == y.place
+	return x.was == y.was && x.now == y.now && x.more == y.more && x.sleeps == y.sleeps && x.covers == y.covers && x.place == y.place && x.text == y.text
 }
 
 // right writes the rows of an account about one right, with what it says in a folder.
@@ -861,7 +905,7 @@ func (d *differ) models(account string) []string {
 // only the row of the account is right about each model without a row of its own.
 func (d *differ) perModel(c wire.Change, look func(model string) one) {
 	row := func(x one, model string, unknown bool) {
-		r := Row{Change: c, Was: x.was, More: x.more, Sleeps: x.sleeps, Place: x.place, Unknown: unknown}
+		r := Row{Change: c, Was: x.was, More: x.more, Sleeps: x.sleeps, Place: x.place, Unknown: unknown, Text: x.text}
 		if r.Model, r.To = model, x.now; x.covers {
 			for _, k := range atGitHub {
 				r.Covers = append(r.Covers, strings.TrimSpace(k))
@@ -877,6 +921,44 @@ func (d *differ) perModel(c wire.Change, look func(model string) one) {
 		if x := look(m); m != later && !x.gone && (all.says() && !x.same(all) || !all.says() && x.says()) {
 			row(x, m, m == "") // empty is one of which nobody knows the name
 		}
+	}
+}
+
+// begins writes whether a session can begin. The row about the sandbox is there where that is on at
+// both places, and only if the other one does not say the same.
+func (d *differ) begins(to string, was, f *wire.Folder, id string) {
+	look := func(what, m string) (x one, more []string) {
+		had, has, more := d.gets(wire.Change{Account: id, What: what}, m)
+		// That a folder which is a repository can begin in the sandbox is no news beside a row that lets
+		// the account in, or the folder work directly on the computer.
+		if had, has := d.had[id][m].level(wire.Who), d.has[id][m].level(wire.Who); !slices.ContainsFunc(more, func(part string) bool { return !strings.HasPrefix(part, asRepo) }) && (gains(had, has) || what == Begin && !was.Direct && f.Direct) {
+			more = nil
+		}
+		slices.Sort(more)
+		x = one{was: had, now: has, more: len(more) > 0, gone: Reach(f, id, m) == wire.No}
+		x.none = d.had[id][m].level(wire.Who) == wire.No || d.has[id][m].level(wire.Who) == wire.No // that row says it
+		in := map[string]string{Begin: "", Boxed: " in the sandbox"}[what]
+		switch {
+		case gains(had, has):
+			x.text = "A session can begin here" + in + " now. Until now it could not, because of what is closed in the repositories that it gets a copy of."
+		case gains(has, had):
+			x.text = "No session can begin here" + in + " any more, because of what is closed in the repositories that it gets a copy of."
+		case slices.Contains(more, ofOwn):
+			x.text = "An own model can begin a session here" + in + " now. Until now it could not, because of what is closed in the repositories that it gets a copy of."
+		case x.more:
+			x.text = "If this folder is a repository itself, a session can begin here in the sandbox now. Until now it could not, because of a closed folder in it."
+		}
+		return x, more
+	}
+	c := wire.Change{Folder: to, Account: id, What: Begin}
+	d.perModel(c, func(m string) one { x, _ := look(Begin, m); return x })
+	if c.What = Boxed; was.Sandbox && f.Sandbox {
+		d.perModel(c, func(m string) one {
+			x, more := look(Boxed, m)
+			y, also := look(Begin, m)
+			x.none = x.none || x.was == y.was && x.now == y.now && slices.Equal(more, also)
+			return x
+		})
 	}
 }
 
@@ -904,12 +986,45 @@ func readsIn(list []wire.Folder, path string, f *wire.Folder, account, model str
 func (d *differ) copies(to, id string, repos []string) {
 	for _, r := range repos {
 		c := wire.Change{Folder: to, Account: id, What: wire.Repo, Repo: r}
+		got, push := c, c
+		push.What = wire.Push
 		look := func(m string) one {
 			a, b, more := d.gets(c, m)
 			return one{was: a, now: b, more: len(more) > 0}
 		}
-		d.perModel(c, look)
-		got := c
+		d.perModel(got, func(m string) one {
+			x := look(m)
+			if _, _, more := d.gets(got, m); x.was == wire.Yes && slices.Contains(more, fetched) {
+				if x.text = "If the files of this repository are gone here, a session gets them from GitHub again now."; len(more) == 1 {
+					_, _, sends := d.gets(push, m)
+					x.more = len(sends) == 0 // else that row says that it is not away from GitHub any more
+				}
+			}
+			if !x.more {
+				x.text = ""
+			}
+			return x
+		})
+		c.What = Whole
+		d.perModel(c, func(m string) one {
+			x := look(m)
+			a, b, _ := d.gets(got, m)
+			x.none = a == wire.No || b == wire.No // then the row about the copy says it
+			switch {
+			case x.was == x.now && x.more:
+				x.text = "An own model can use all of its copy of " + r + " now. Until now a folder in it was closed."
+			case x.was == x.now:
+			case a == wire.No:
+				x.text = "A session gets a copy of " + r + " now, and nothing in it is closed."
+			case b == wire.No:
+				x.text = "A session gets no copy of " + r + " any more."
+			case x.more:
+				x.text = "A session can use all of its copy of " + r + " now. Until now a folder in it was closed."
+			default:
+				x.text = "A folder in the copy of " + r + " is closed to a session from now on."
+			}
+			return x
+		})
 		c.What = wire.Push
 		d.perModel(c, func(m string) one {
 			x := look(m)
