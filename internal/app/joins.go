@@ -144,11 +144,16 @@ func (a *App) order(ctx context.Context, c wire.Command) {
 		ok := len(c.Only) == 1 && a.givesBack(ctx, c.Session, c.Only[0])
 		a.mu.Lock()
 		if !ok && len(c.Only) == 1 && !a.taken[c.Session+c.Only[0]] {
-			// The server has it again. With the next link it either takes it back there, or
-			// sends it here, and then this once more.
-			delete(a.taken, c.Session+name)
-			a.mu.Unlock()
-			return
+			if a.comesAnew(c.Session) {
+				// The server has it again. With the next link it either takes it back there, or
+				// sends it here, and then this once more.
+				delete(a.taken, c.Session+name)
+				a.mu.Unlock()
+				return
+			}
+			// That link is there, and the message did not come before this. So no agent has it, and
+			// one that comes after all counts as carried out.
+			ok, a.taken[c.Session+c.Only[0]] = true, true
 		}
 		a.mu.Unlock()
 		if ctx.Err() == nil { // else the app stops, and the next one gets both again

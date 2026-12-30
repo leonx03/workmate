@@ -49,6 +49,7 @@ type privateShelf struct {
 	st       *store.Private // nothing as long as there is no folder, or it could not be opened
 	closed   bool
 	clearing bool                       // a goroutine is at it
+	more     chan struct{}              // says to that one that there is more, so that this does not wait for its next look
 	behind   bool                       // threads of computers that are not linked can still be there
 	removed  map[string]bool            // of those, the ones that were removed since the start
 	whose    map[store.PrivateID]string // the computers of threads, as far as those could be read since the start
@@ -558,12 +559,18 @@ func (s *Server) goOnClearing() {
 	p := &s.privates
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.clearing || !p.behind && len(p.book.Of(privateGoes)) == 0 {
+	if p.clearing {
+		select {
+		case p.more <- struct{}{}:
+		default:
+		}
+		return
+	} else if !p.behind && len(p.book.Of(privateGoes)) == 0 {
 		return
 	}
 	p.clearing = true
 	s.beside(func() {
-		for first := true; first || s.rests(clearAgain); first = false {
+		for first := true; first || s.restsUntil(clearAgain, p.more); first = false {
 			p.mu.Lock()
 			behind, removed := p.behind, maps.Clone(p.removed)
 			p.behind = false // before it looks: another computer can go meanwhile
@@ -574,7 +581,7 @@ func (s *Server) goOnClearing() {
 				for id := range removed {
 					p.asksAll(id)
 				}
-				err := s.endPrivates(func(x store.PrivateThread) bool { return removed[x.Computer] || known && !s.devices.has(x.Computer) })
+				err := s.putsOver(func(x store.PrivateThread) bool { return removed[x.Computer] || known && !s.devices.has(x.Computer) })
 				p.mu.Lock()
 				if err != nil {
 					p.behind = true
@@ -618,7 +625,13 @@ func (s *Server) endRemoved(now ...string) {
 // computers clear up. An error says that not all could be looked at now. One that is damaged or whose
 // key is away does not say of which computer it is. That is no error, because it can stay so for good:
 // the next start looks again, or a person deletes it.
-func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
+func (s *Server) endPrivates(is func(store.PrivateThread) bool) error {
+	defer s.goOnClearing()
+	return s.putsOver(is)
+}
+
+// putsOver is that without the deleting, for who does that next.
+func (s *Server) putsOver(is func(store.PrivateThread) bool) (err error) {
 	st, err := s.privates.open(false)
 	if err != nil || st == nil {
 		return err
@@ -644,7 +657,6 @@ func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
 			s.privateNews(x.Computer)
 		}
 	}
-	s.goOnClearing()
 	return err
 }
 

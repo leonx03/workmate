@@ -26,16 +26,14 @@ func first(args []string, data string) (bool, error) {
 	if err != nil {
 		return false, nil // then it opens as ever
 	}
-	programs, err1 := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DONT_VERIFY)
-	menu, err2 := windows.KnownFolderPath(windows.FOLDERID_Programs, windows.KF_FLAG_DONT_VERIFY)
 	removes := slices.Equal(args, []string{removeArg})
-	if err := errors.Join(err1, err2); err != nil {
+	p, err := here(data)
+	if err != nil {
 		if removes {
 			return true, err
 		}
 		return false, nil // it can open without them
 	}
-	p := &place{dir: filepath.Join(programs, "Programs", "Workmate"), data: data, sys: realSystem{filepath.Join(menu, "Workmate.lnk")}, copy: copyWhole}
 	switch {
 	case removes:
 		p.leaves(self)
@@ -46,6 +44,26 @@ func first(args []string, data string) (bool, error) {
 		return true, p.question(self)
 	}
 	return false, nil
+}
+
+// here is the place on this computer.
+func here(data string) (*place, error) {
+	programs, err1 := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DONT_VERIFY)
+	menu, err2 := windows.KnownFolderPath(windows.FOLDERID_Programs, windows.KF_FLAG_DONT_VERIFY)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, err
+	}
+	return &place{dir: filepath.Join(programs, "Programs", "Workmate"), data: data, sys: realSystem{filepath.Join(menu, "Workmate.lnk")}, copy: copyWhole, from: builtFrom}, nil
+}
+
+// installs is the row in Settings, or nothing.
+func installs(data string) *app.Installs {
+	self, err1 := os.Executable()
+	p, err2 := here(data)
+	if errors.Join(err1, err2) != nil {
+		return nil
+	}
+	return p.row(self, os.Getenv("WORKMATE_DIR"))
 }
 
 // question is a window with nothing but the question. No settings are opened or made, and
@@ -175,6 +193,30 @@ func (realSystem) Has(key string) bool {
 	return err == nil
 }
 
+func (realSystem) Get(key, name string) string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, key, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	text, kind, err := k.GetStringValue(name)
+	if err != nil {
+		return ""
+	}
+	if kind == registry.EXPAND_SZ {
+		return expanded(text)
+	}
+	return text
+}
+
+// expanded fills in what stands between two percent signs, such as %LocalAppData%.
+func expanded(text string) string {
+	if full, err := registry.ExpandString(text); err == nil {
+		return full
+	}
+	return text
+}
+
 // Open looks for the mark by which Wails knows that one runs already.
 func (realSystem) Open() bool {
 	name, err := windows.UTF16PtrFromString("wails-app-" + instance + "-sim")
@@ -196,7 +238,15 @@ func (s realSystem) Menu(program string) error {
 	if err := os.MkdirAll(filepath.Dir(s.menu), 0o755); err != nil {
 		return err
 	}
-	return shortcut(s.menu, program)
+	return writeLink(s.menu, program)
+}
+
+func (s realSystem) Opens() string {
+	program, err := readLink(s.menu)
+	if err == nil && program == "" {
+		return "something that is not a program" // such as a page or an app of the Store
+	}
+	return expanded(program)
 }
 
 var (
@@ -209,6 +259,9 @@ var (
 // object is one of COM: its first word leads to its methods.
 type object struct{ methods *[32]uintptr }
 
+// A pointer that goes along as a number has to stay where it is until Windows wrote there.
+//
+//go:uintptrescapes
 func (o *object) call(n int, args ...uintptr) error {
 	r, _, _ := syscall.SyscallN(o.methods[n], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	if int32(r) < 0 {
@@ -217,23 +270,25 @@ func (o *object) call(n int, args ...uintptr) error {
 	return nil
 }
 
-// shortcut writes a file that opens a program. Only Windows itself knows its form.
-func shortcut(file, program string) error {
+// Where the methods stand, in the order of Windows: of each object, of a shortcut, and of its file.
+const (
+	toQuery, toRelease             = 0, 2
+	toGetPath, toSetDir, toSetIcon = 3, 9, 17
+	toSetPath                      = 20
+	toLoad, toSave                 = 5, 6
+)
+
+// shortcut does something with one, and with its file. Only Windows itself knows the form.
+func shortcut(do func(link, disk *object) error) error {
 	done := make(chan error)
 	go func() {
 		runtime.LockOSThread() // it ends with this, so what COM sets there touches nothing else
-		done <- writeLink(file, program)
+		done <- withLink(do)
 	}()
 	return <-done
 }
 
-func writeLink(file, program string) error {
-	at, err1 := windows.UTF16PtrFromString(program)
-	dir, err2 := windows.UTF16PtrFromString(filepath.Dir(program))
-	to, err3 := windows.UTF16PtrFromString(file)
-	if err := errors.Join(err1, err2, err3); err != nil {
-		return err
-	}
+func withLink(do func(link, disk *object) error) error {
 	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != syscall.Errno(windows.S_FALSE) {
 		return err
 	}
@@ -242,19 +297,48 @@ func writeLink(file, program string) error {
 	if r, _, _ := createInstance.Call(uintptr(unsafe.Pointer(&shellLink)), 0, 1, uintptr(unsafe.Pointer(&isShellLink)), uintptr(unsafe.Pointer(&link))); int32(r) < 0 {
 		return syscall.Errno(uint32(r))
 	}
-	// Where these methods stand, in the order of Windows.
-	const query, release, setDir, setIcon, setPath, save = 0, 2, 9, 17, 20, 6
-	defer link.call(release)
-	if err := link.call(query, uintptr(unsafe.Pointer(&isPersistFile)), uintptr(unsafe.Pointer(&disk))); err != nil {
+	defer link.call(toRelease)
+	if err := link.call(toQuery, uintptr(unsafe.Pointer(&isPersistFile)), uintptr(unsafe.Pointer(&disk))); err != nil {
 		return err
 	}
-	defer disk.call(release)
-	err := inTurn(
-		func() error { return link.call(setPath, uintptr(unsafe.Pointer(at))) },
-		func() error { return link.call(setDir, uintptr(unsafe.Pointer(dir))) },
-		func() error { return link.call(setIcon, uintptr(unsafe.Pointer(at)), 0) },
-		func() error { return disk.call(save, uintptr(unsafe.Pointer(to)), 1) },
-	)
-	runtime.KeepAlive([]*uint16{at, dir, to})
-	return err
+	defer disk.call(toRelease)
+	return do(link, disk)
+}
+
+// writeLink writes a file that opens a program.
+func writeLink(file, program string) error {
+	at, err1 := windows.UTF16PtrFromString(program)
+	dir, err2 := windows.UTF16PtrFromString(filepath.Dir(program))
+	to, err3 := windows.UTF16PtrFromString(file)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return err
+	}
+	return shortcut(func(link, disk *object) error {
+		return inTurn(
+			func() error { return link.call(toSetPath, uintptr(unsafe.Pointer(at))) },
+			func() error { return link.call(toSetDir, uintptr(unsafe.Pointer(dir))) },
+			func() error { return link.call(toSetIcon, uintptr(unsafe.Pointer(at)), 0) },
+			func() error { return disk.call(toSave, uintptr(unsafe.Pointer(to)), 1) },
+		)
+	})
+}
+
+// readLink gives what such a file opens. One that cannot be read, such as one that was cut
+// off, opens nothing.
+func readLink(file string) (program string, err error) {
+	from, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return "", err
+	}
+	path := make([]uint16, 1<<15)
+	err = shortcut(func(link, disk *object) error {
+		const readOnly, asItIs = 0, 4 // the second gives the path as it is in the file
+		return inTurn(
+			func() error { return disk.call(toLoad, uintptr(unsafe.Pointer(from)), readOnly) },
+			func() error {
+				return link.call(toGetPath, uintptr(unsafe.Pointer(&path[0])), uintptr(len(path)), 0, asItIs)
+			},
+		)
+	})
+	return windows.UTF16ToString(path), err
 }

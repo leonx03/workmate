@@ -91,13 +91,31 @@ func (d *desktops) keep() {
 // keeps whether it has that. If a new line began since the caller looked, it goes there:
 // that one can have gone past this session before the Stop was on disk. Without a name it
 // could stop something newer there.
+//
+// A turn that the agent began by itself has no name. That Stop has the same ID each time, and
+// goes on being told until the app has it: before any newer message, and only after the app told
+// what ended.
 func (s *Server) stop(l *link, session string) {
 	c, d := wire.Command{Type: "stop", Session: session, Only: s.store.Halting(session)}, &s.desks
+	own := s.store.HaltsOwn(session)
 	d.mu.Lock()
-	if now := s.linkOf(l.id); now != nil && len(c.Only) > 0 {
+	if now := s.linkOf(l.id); now != nil && (len(c.Only) > 0 || own != "" && now.hello.Presses) {
 		l = now
 	}
 	old := d.stops[session]
+	if own != "" && l.hello.Presses {
+		x := wire.Command{Type: "stop", Session: session, ID: own}
+		if d.stops == nil {
+			d.stops = map[string]press{}
+		}
+		d.stops[session] = press{x, l.id, old.late && old.ID == own}
+		s.later(hearsIn, func() { s.stopIs(session, own, true) })
+		l.send(x)
+		if len(c.Only) == 0 {
+			d.mu.Unlock()
+			return
+		}
+	}
 	again := slices.Equal(old.Only, c.Only)
 	if l.hello.Presses && len(c.Only) > 0 && !(again && old.ID == "") {
 		c.ID = store.NewID()
@@ -135,7 +153,8 @@ func (s *Server) unstopped(session string) bool {
 	s.desks.mu.Lock()
 	turn, x := s.desks.stops[session], s.desks.pressed[session]
 	s.desks.mu.Unlock()
-	return x.late && x.Text == wire.DeskStop || turn.lateFor(s.store.Halting(session))
+	return x.late && x.Text == wire.DeskStop || turn.lateFor(s.store.Halting(session)) ||
+		turn.late && turn.ID != "" && turn.ID == s.store.HaltsOwn(session)
 }
 
 // press is what a person pressed. late is that the app should have had it by now.

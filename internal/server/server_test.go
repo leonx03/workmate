@@ -89,14 +89,30 @@ func (n *net) join(peer, key string) string {
 	return ""
 }
 
-// connect links a computer and waits until it is on.
+// connect links a computer and waits until it is on: the server has gone through the sessions
+// that were there. Its first line comes before that, and a session made in between gets its
+// message too, before what the test sends.
 func (n *net) connect(peer, key string, h wire.Hello) (commands *bufio.Reader, cut func()) {
+	n.t.Helper()
+	n.srv.mu.Lock()
+	before := maps.Clone(n.srv.computers)
+	n.srv.mu.Unlock()
 	b, _ := json.Marshal(h)
 	ctx, cancel := context.WithCancel(n.t.Context())
 	resp := n.request(ctx, peer, key, "GET", "/api/app/link?hello="+url.QueryEscape(string(b)), nil)
 	if resp.StatusCode != 200 {
 		n.t.Fatal(resp.Status)
 	}
+	n.until("the link of "+peer+" is open", func() bool {
+		n.srv.mu.Lock()
+		defer n.srv.mu.Unlock()
+		for id, l := range n.srv.computers {
+			if l != before[id] && l.open.Load() {
+				return true
+			}
+		}
+		return false
+	})
 	return bufio.NewReader(resp.Body), cancel
 }
 

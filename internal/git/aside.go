@@ -61,6 +61,8 @@ func signedIn(token string) []string { return with(signIn(token)) }
 type aside struct {
 	dir string
 	env []string
+	// Of the repository in the folder: where its objects are, and how it names them.
+	objects, format string
 }
 
 // besides makes one for one address. In temp it is there until done.
@@ -73,6 +75,7 @@ func besides(ctx context.Context, folder, temp, url, token string) (a aside, don
 	if len(at) != 3 {
 		return a, nil, errors.New("git gave an unknown answer")
 	}
+	a.objects, a.format = at[0], at[2]
 	if a.dir, err = os.MkdirTemp(temp, "git-"); err != nil {
 		return a, nil, err
 	}

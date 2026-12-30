@@ -30,9 +30,20 @@ const Dir = ".workmate"
 var copies sync.Map
 
 func turn(folder string) (done func()) {
-	m, _ := copies.LoadOrStore(filepath.Clean(folder), &sync.Mutex{})
-	m.(*sync.Mutex).Lock()
-	return m.(*sync.Mutex).Unlock
+	done, _ = turnUntil(context.Background(), folder)
+	return done
+}
+
+// turnUntil waits for its turn no longer than ctx.
+func turnUntil(ctx context.Context, folder string) (done func(), err error) {
+	x, _ := copies.LoadOrStore(filepath.Clean(folder), make(chan struct{}, 1))
+	held := x.(chan struct{})
+	select {
+	case held <- struct{}{}:
+		return func() { <-held }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 var (

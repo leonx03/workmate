@@ -148,6 +148,7 @@ type App struct {
 	vaults  vaults
 	keys    keychanges
 	orders  privateOrders
+	outs    privateOuts
 	yeses   yeses
 	threads privateThreads
 	ends    privateEnds
@@ -590,6 +591,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
+	hello.Takes = hello.Orders
 	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
@@ -763,6 +765,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	if c.Type == "stop" {
 		if c.ID != "" { // before the agent ends, which can take a while
 			a.confirm(c.Session, c.Type+":"+c.ID, false)
+		}
+		if c.ID != "" && len(c.Only) == 0 { // the server tells it until it has that answer, and by then this can do something newer
+			a.mu.Lock()
+			again := a.taken[c.Session+c.Type+":"+c.ID]
+			a.taken[c.Session+c.Type+":"+c.ID] = true
+			a.mu.Unlock()
+			if again {
+				return
+			}
 		}
 		a.halt(c.Session, c.Only...)
 		return

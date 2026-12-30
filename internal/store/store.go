@@ -475,6 +475,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		}
 	case wire.Got:
 		s.bare = false // what it tells of now came after that end
+		if stop, is := strings.CutPrefix(ev.ID, "stop:"); is && s.alone != nil && s.alone.stop == stop {
+			s.alone.stop = ""
+		}
 		if id, waits := strings.CutPrefix(ev.ID, wire.Has); waits {
 			if slices.ContainsFunc(s.pending, func(p wire.Event) bool { return CommandID(p) == id }) {
 				s.there[id] = true
@@ -604,6 +607,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Quiet:
 		s.hide(ev)
 	case wire.Halt:
+		if ev.ID != "" && s.alone != nil {
+			s.alone.stop = ev.ID
+		}
+		if ev.Alone {
+			break
+		}
 		s.sum.Halter, s.halt, s.shows.well = ev.By, ev.Seq, false
 		if s.wait != nil {
 			s.stopped(s.cut)
@@ -628,7 +637,7 @@ func (s *session) apply(ev wire.Event, size int64) {
 		if s.now != nil && s.now.unsure { // now it is certain
 			s.reopens(s.now.msg.Seq, ev.Seq)
 		}
-		s.end(ev)
+		s.end(ev, beside)
 		s.turned = nil
 		s.ended = ev.Seq
 		stays := func(id string) bool {

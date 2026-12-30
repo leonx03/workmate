@@ -66,6 +66,7 @@ type Server struct {
 	keyHelp  sync.Mutex // held while a private thread of a key change is made or ended
 	privates privateShelf
 	asks     privateAsks
+	outs     sync.Map // of what a person takes out of a private thread: an asksOut by its ID
 	notices  *noticeBook
 	nobody   nobodies
 	limits   limits
@@ -252,6 +253,7 @@ func New(opt Options) (_ *Server, err error) {
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
+	s.privates.more = make(chan struct{}, 1)
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
@@ -375,6 +377,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/key", s.computer(s.privateKey))
 	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
 	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
+	s.mux.HandleFunc("POST /api/app/private/out", s.computer(s.privateTook))
 	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))
 	s.mux.HandleFunc("POST /api/app/private/word", s.computer(s.sayPrivatesHere))
 	s.mux.HandleFunc("GET /api/privates", s.viewer(s.seePrivates))
@@ -1684,15 +1687,18 @@ func (s *Server) later(d time.Duration, f func()) {
 }
 
 // rests waits, and reports whether the server is still open after that.
-func (s *Server) rests(d time.Duration) bool {
+func (s *Server) rests(d time.Duration) bool { return s.restsUntil(d, nil) }
+
+// restsUntil is that, but it waits no longer once more says something.
+func (s *Server) restsUntil(d time.Duration, more <-chan struct{}) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return s.closing.life.Err() == nil
+	case <-more:
 	case <-s.closing.life.Done():
-		return false
 	}
+	return s.closing.life.Err() == nil
 }
 
 // WhileOpen lets requests through until Close. That ends those which wait for news, and
@@ -1792,10 +1798,11 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			continue
 		}
 		// What the app does not know any more was cut off by a restart. Only a
-		// message that it still has to get goes on.
+		// message that it still has to get goes on. A turn that the agent began by itself is
+		// gone too, and a Stop for that may not wait for what comes after it.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
 		live := slices.Contains(hello.Live, sum.ID)
-		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits) {
+		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits || s.store.HaltsOwn(sum.ID) != "") {
 			s.choosing.Lock()
 			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer", s.full(sum, s.store.Going(sum.ID))...)
 			s.choosing.Unlock()
@@ -1817,7 +1824,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
-		if live && len(s.store.Halting(sum.ID)) > 0 {
+		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
 		l.first.reaches(sum.ID)

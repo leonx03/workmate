@@ -557,6 +557,45 @@ func TestDeletingAPrivateThreadGoesOn(t *testing.T) {
 	}
 }
 
+// A thread that ends while the server is at work on others, or waits to try one again that the disk
+// holds on to, goes at once and not a minute later.
+func TestAThreadThatEndsDoesNotWaitForAnother(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	st, err := s.privates.open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := func(held bool) store.PrivateID {
+		t.Helper()
+		x, _, err := st.Create(store.PrivateAbout{Computer: "pc"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key := filepath.Join(dir, privateDir, privateKeys, x.ID.String()); held {
+			if err := errors.Join(os.Remove(key), os.MkdirAll(filepath.Join(key, "held"), 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.EndPrivate(x.ID); err != nil {
+			t.Fatal(err)
+		}
+		return x.ID
+	}
+	held, n := ends(true), &net{t: t, srv: s}
+	for range 5 { // after the first of these it is at the end of its list, or waits
+		id := ends(false)
+		n.until("it goes", func() bool { return s.privates.book.Is(id) == privateGone })
+	}
+	if s.privates.book.Is(held) != privateGoes {
+		t.Error("the one that the disk holds on to counts as gone")
+	}
+}
+
 func TestWhatGoesWithAPrivateThread(t *testing.T) {
 	n, pc, id, _ := privateNet(t)
 	is := func(what, word string) {

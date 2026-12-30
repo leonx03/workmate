@@ -37,6 +37,7 @@ type privateOrders struct {
 	waits  []*privateWaits
 	busy   map[string]int       // orders that are under way or wait, by thread
 	closes string               // the thread that is closed now, because another one waits
+	outOf  string               // the thread out of which something is taken now
 	seen   map[string]bool      // the threads of which a person knows that they become Shielded
 	picked []wire.PrivateChosen // the files that a person picked in the window here and that no thread has yet
 	asked  map[string]int64     // the threads that the server asks after, with their last step there
@@ -72,6 +73,10 @@ func (a *App) orderPrivate(o wire.PrivateOrder) {
 	switch o.Do {
 	case wire.PrivateLook:
 		go a.tellHow(id, o.Last)
+	case wire.PrivateTake:
+		if o.Out != nil {
+			go a.orderOut(id, *o.Out)
+		}
 	case wire.PrivateStop:
 		if t := a.threads.get(o.Thread); t != nil {
 			go t.Stop()
@@ -261,7 +266,7 @@ func (a *App) rested(t *PrivateThread) bool {
 	x := &a.orders
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.busy[t.id] > 0 || a.ends.book.Is(t.ID) == privateWorks {
+	if x.busy[t.id] > 0 || x.outOf == t.id || a.ends.book.Is(t.ID) == privateWorks {
 		return false
 	}
 	if len(x.waits) > 0 {
@@ -274,6 +279,13 @@ func (x *privateOrders) closing(thread string) bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return x.closes == thread
+}
+
+// held says whether a message has to wait for something that goes on with its thread.
+func (x *privateOrders) held(thread string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.closes == thread || x.outOf == thread
 }
 
 func (a *App) startOrdered(ctx context.Context, o *privateWaits) *PrivateThread {
@@ -300,7 +312,7 @@ func (a *App) startOrdered(ctx context.Context, o *privateWaits) *PrivateThread 
 }
 
 func (a *App) sayOrdered(ctx context.Context, id store.PrivateID, o wire.PrivateOrder) {
-	for ctx.Err() == nil && a.orders.closing(o.Thread) {
+	for ctx.Err() == nil && a.orders.held(o.Thread) {
 		pause(ctx, 20*time.Millisecond)
 	}
 	t, err := a.threads.get(o.Thread), error(nil)
@@ -591,7 +603,7 @@ func (a *App) orderRoutes(mux *http.ServeMux, d Desktop, fail func(http.Response
 				}
 			}
 			b, _ := json.Marshal(q)
-			a.passPrivate(w, r, "look", b)
+			a.passPrivate(w, r, "look", b, silence)
 		}
 	})
 	mux.HandleFunc("POST /app/privates", func(w http.ResponseWriter, r *http.Request) {
@@ -603,7 +615,11 @@ func (a *App) orderRoutes(mux *http.ServeMux, d Desktop, fail func(http.Response
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
-		a.passPrivate(w, r, "word", b)
+		wait, q := silence, struct{ Out json.RawMessage }{}
+		if json.Unmarshal(b, &q) == nil && q.Out != nil { // the answer is that of this app itself, and it can have much to read
+			wait = outTime + silence
+		}
+		a.passPrivate(w, r, "word", b, wait)
 	})
 	// The person picks a file in the window of the system. Its size and time go along with the yes.
 	mux.HandleFunc("POST /app/privates/file", func(w http.ResponseWriter, r *http.Request) {
@@ -623,6 +639,13 @@ func (a *App) orderRoutes(mux *http.ServeMux, d Desktop, fail func(http.Response
 		a.orders.pick(f)
 		w.Header().Set("Cache-Control", "no-store")
 		json.NewEncoder(w).Encode(f)
+	})
+	mux.HandleFunc("POST /app/privates/place", func(w http.ResponseWriter, r *http.Request) {
+		if open(w, wire.PrivateReading) {
+			if err := a.placeRoute(d, w, r); err != nil || w.Header().Get("Content-Type") == "" {
+				fail(w, err)
+			}
+		}
 	})
 	mux.HandleFunc("POST /app/privates/clear", func(w http.ResponseWriter, r *http.Request) {
 		if open(w, wire.PrivateReading) {
@@ -657,8 +680,8 @@ func (a *App) orderRoutes(mux *http.ServeMux, d Desktop, fail func(http.Response
 	})
 }
 
-func (a *App) passPrivate(w http.ResponseWriter, from *http.Request, what string, body []byte) {
-	ctx, cancel := context.WithTimeout(from.Context(), silence)
+func (a *App) passPrivate(w http.ResponseWriter, from *http.Request, what string, body []byte, wait time.Duration) {
+	ctx, cancel := context.WithTimeout(from.Context(), wait)
 	defer cancel()
 	away := func() { http.Error(w, errPrivateServer.Error(), http.StatusBadGateway) }
 	r, err := a.request(ctx, http.MethodPost, "/api/app/private/"+what, bytes.NewReader(body))

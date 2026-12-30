@@ -83,6 +83,29 @@ func actsForPrivate(here string, args []string) (code int, did bool) {
 		if _, err := os.Stat(at("volumes", boxIn(args)+"-login", "begun")); err != nil {
 			return 1, true
 		}
+	case args[0] == "exec" && (strings.Contains(all, "-printf") || strings.Contains(all, "O_NOFOLLOW") || strings.Contains(all, "rev-list")): // what a person takes out
+		os.WriteFile(at("reads"), nil, 0o600)
+		for _, err := os.Stat(at("holds")); err == nil; _, err = os.Stat(at("holds")) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if strings.Contains(all, "-printf") {
+			b, _ := os.ReadFile(at("list"))
+			os.Stdout.Write(b)
+			return 0, true
+		} else if strings.Contains(all, "rev-list") {
+			b, err := os.ReadFile(at("commits"))
+			if err != nil {
+				return 4, true
+			}
+			os.Stdout.Write(b)
+			return 0, true
+		}
+		path, _ := io.ReadAll(os.Stdin)
+		b, err := os.ReadFile(at("work", string(path)))
+		if err != nil {
+			return 3, true
+		}
+		os.Stdout.Write(b)
 	case args[0] == "exec" && strings.Contains(all, "realpath"):
 		b, _ := io.ReadAll(os.Stdin)
 		if string(b) == "/work/leak" {
@@ -133,6 +156,7 @@ type privateTest struct {
 	told   []string // the texts that the server took
 	asks   []string // the requests about private threads, in order
 	refuse string   // and the ones with this in it fail
+	swells string   // and the ones with this in it are too large for the server
 	uses   bool     // an ordinary session uses the server of the model
 	asked  string   // the last question about that
 	ended  []error  // why threads ended
@@ -208,7 +232,7 @@ func (p *privateTest) serve() {
 	line := httptest.NewServer(srv)
 	p.t.Cleanup(line.Close)
 	p.t.Cleanup(line.CloseClientConnections)
-	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
+	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Takes: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
 	r, _ = ask("/api/app/link?hello=" + url.QueryEscape(string(hello)))
 	r.Host, r.URL.Host = r.URL.Host, strings.TrimPrefix(line.URL, "http://")
 	resp, err := http.DefaultClient.Do(r)
@@ -253,6 +277,9 @@ func (p *privateTest) serve() {
 		p.mu.Unlock()
 		if p.away.Load() || refuse {
 			return nil, errors.New("no line")
+		}
+		if p.swells != "" && strings.Contains(string(b), p.swells) {
+			b = append(bytes.Repeat([]byte(" "), 3<<20), b...)
 		}
 		w := httptest.NewRecorder()
 		if what == "uses" {

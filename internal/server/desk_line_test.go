@@ -622,3 +622,69 @@ func TestALateStopSaysNothingOfTheNextOne(t *testing.T) {
 		}
 	})
 }
+
+// TestAStopOfATurnOfItsOwnIsToldAgain: a turn that the agent began by itself has no message that
+// a Stop can name. It is told again all the same, before all else on the next line, until the
+// app has it or that turn is over.
+func TestAStopOfATurnOfItsOwnIsToldAgain(t *testing.T) {
+	itself := func(t *testing.T, h wire.Hello) (*pressing, func() wire.Command, wire.Hello, wire.Command) {
+		p, next, h := newPressing(t).begins(h)
+		p.posts(wire.Event{Kind: wire.Done})
+		p.posts(wire.Event{Kind: wire.Text, Text: "I go on."})
+		if got := p.do("phone", "POST", "/api/sessions/"+p.id+"/stop", nil); got != 204 {
+			t.Fatal(got)
+		}
+		c := next()
+		if c.Type != "stop" || len(c.Only) != 0 || (c.ID != "") != h.Presses {
+			t.Fatalf("%+v", c)
+		}
+		return p, next, h, c
+	}
+	marks := func(t *testing.T, next func() wire.Command) {
+		t.Helper()
+		if c := next(); c.Type != wire.Mark {
+			t.Errorf("it comes again: %+v", c)
+		}
+	}
+	t.Run("until the app has it", func(t *testing.T) {
+		p, _, h, first := itself(t, wire.Hello{Presses: true})
+		p.soon("the page says it", func() bool { return p.row().Unheard })
+		next := p.line(h)
+		if c := next(); c.Type != "stop" || c.ID != first.ID || !p.row().Unheard {
+			t.Errorf("over a new line: %+v", c)
+		}
+		marks(t, next)
+		p.posts(wire.Event{Kind: wire.Got, ID: "stop:" + first.ID})
+		if x := p.row(); x.Unheard || x.State != wire.Running {
+			t.Errorf("the app has it: %+v", x)
+		}
+		marks(t, p.line(h))
+	})
+	t.Run("until that turn is over", func(t *testing.T) {
+		p, _, h, _ := itself(t, wire.Hello{Presses: true})
+		p.soon("the page says it", func() bool { return p.row().Unheard })
+		p.posts(wire.Event{Kind: wire.Done})
+		p.posts(wire.Event{Kind: wire.Text, Text: "And once more."})
+		if p.row().Unheard {
+			t.Error("the page says it of the next turn")
+		}
+		marks(t, p.line(h))
+	})
+	t.Run("not once the app started again", func(t *testing.T) {
+		p, _, h, _ := itself(t, wire.Hello{Presses: true})
+		if _, err := p.srv.store.Append(p.id, wire.Event{Kind: wire.User, ID: "next", Text: "and this", By: "phone"}); err != nil {
+			t.Fatal(err)
+		}
+		h.Live = nil
+		marks(t, p.line(h))
+		if x := p.srv.store.Pending(p.id); len(x) != 1 || x[0].ID != "next" || p.row().Unheard {
+			t.Errorf("the message after it: %+v, late %v", x, p.row().Unheard)
+		}
+		h.Live = []string{p.id} // that message is made ready
+		marks(t, p.line(h))
+	})
+	t.Run("an older app hears it once", func(t *testing.T) {
+		p, _, h, _ := itself(t, wire.Hello{})
+		marks(t, p.line(h))
+	})
+}

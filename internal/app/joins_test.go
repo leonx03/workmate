@@ -193,7 +193,7 @@ func (j *joiningCodex) takes(line []byte) bool {
 	for _, x := range m.Params.Input {
 		got = append(got, sentTo{m.Params.Client, x.Text})
 	}
-	if m.Method == "turn/start" || m.Method == "turn/steer" {
+	if m.Method == "turn/start" || m.Method == "turn/steer" && j.on { // else it refuses that, and does not have it
 		for _, x := range got {
 			hears(j.file+".all", x.text)
 		}
@@ -282,6 +282,14 @@ func (n *noted) does(what string) {
 	}
 }
 
+// reads lets the agent read what waits, once it has this message too. That one is given is written
+// down before its agent gets it, and an agent that reads just then reads nothing.
+func (n *noted) reads(text string) {
+	n.t.Helper()
+	eventually(n.t, "the agent has "+text, func() bool { return slices.Contains(n.lines(".all"), text) })
+	n.does(".reads")
+}
+
 // lines gives what the made-up agent wrote in one of its lists.
 func (n *noted) lines(what string) (list []string) {
 	b, _ := os.ReadFile(n.file() + what)
@@ -365,7 +373,7 @@ func TestTwoMessagesJoinATurn(t *testing.T) {
 	n.sends("b", "b (ends)")
 	n.sends("c", "c (ends)")
 	n.hears("given c ok cuts")
-	n.does(".reads")
+	n.reads("c (ends)")
 	n.hears("read c")
 	n.does(".goes")
 	n.rests()
@@ -502,7 +510,7 @@ func TestAMessageThatWasReadStays(t *testing.T) {
 	n.does(".keeps")
 	n.orders(wire.TakeBack, "one", "user:b")
 	n.hears("got back:one")
-	n.does(".reads")
+	n.reads("b (ends)")
 	n.hears("read b")
 	n.are("read", append(began, "got has:b", "given b ok cuts", "got back:one", "read b")...)
 }
@@ -540,17 +548,59 @@ func TestAMessageIsTakenBackInPreparation(t *testing.T) {
 // waits for that: with a no a person would hear that the model read it.
 func TestAnOrderForAMessageThatIsWithTheServer(t *testing.T) {
 	n := joinable(t)
-	n.a.held.join("s", "user:b", false)
-	n.a.mu.Lock()
-	n.a.taken["suser:b"] = true
-	n.a.mu.Unlock()
-	n.a.dropped("s", []string{"user:b"})
+	n.links()
+	n.goesBack("b")
 	n.orders(wire.TakeBack, "one", "user:b")
 	n.a.works.pending.Wait()
 	n.are("not here", began...)
+	n.links()
 	n.sends("b", "b (ends)") // it comes again, and the order after it
 	n.orders(wire.TakeBack, "one", "user:b")
 	n.hears("got back:one ok")
+}
+
+// The server keeps a message that a person takes back, also if the session is at work at the next
+// link. Then only the order comes, and it has an answer: no agent gets that message any more.
+func TestAnOrderForAMessageThatDoesNotComeAgain(t *testing.T) {
+	n := joinable(t)
+	n.links()
+	n.goesBack("b")
+	n.orders(wire.TakeBack, "one", "user:b") // on the line that is there still
+	n.links()
+	n.orders(wire.TakeBack, "one", "user:b")
+	n.orders(wire.TakeBack, "one", "user:b")
+	n.a.works.pending.Wait()
+	n.are("it is back, once", append(slices.Clone(began), "got back:one ok")...)
+	n.sends("b", "b (ends)") // too late
+	n.a.works.pending.Wait()
+	if got := n.lines(".all"); !slices.Equal(got, []string{"a (joins)"}) {
+		t.Errorf("the agent got %q", got)
+	}
+}
+
+// A Stop without names can come again with the same ID. By then the session can do something newer,
+// so it only gets its answer once more.
+func TestAStopWithoutNamesCountsOnce(t *testing.T) {
+	n := joinable(t)
+	stop := wire.Command{Type: "stop", Session: "s", ID: "x"}
+	n.a.do(t.Context(), stop)
+	n.hears("got stop:x")
+	n.hears("done")
+	n.rests()
+	n.sends("b", "b (joins)")
+	eventually(t, "it is at work again", func() bool { return len(n.heard()) == 2 })
+	n.a.do(t.Context(), stop)
+	n.sends("c", "c (ends)")
+	n.hears("given c ok cuts") // so the turn of b is not being stopped
+	count := 0
+	for _, x := range n.steps() {
+		if x == "got stop:x" {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Errorf("the Stop has %d answers", count)
+	}
 }
 
 func TestSendNowIsAnsweredOnce(t *testing.T) {
@@ -623,7 +673,7 @@ func TestSendNowWaitsForItsOwnMessage(t *testing.T) {
 	}
 	close(late)
 	n.hears("given f ok cuts")
-	n.does(".reads")
+	n.reads("f (ends)")
 	n.hears("read f")
 	n.does(".goes")
 	n.rests()
@@ -754,7 +804,7 @@ func TestNoMessageJoinsBeforeAnOlderOne(t *testing.T) {
 		n.sends(id, id+" (ends)")
 	}
 	n.hears("given d ok cuts")
-	n.does(".reads")
+	n.reads("d (ends)")
 	n.hears("read d")
 	if got := n.heard(); !slices.Equal(got, []string{"a (joins)", "b (ends)", "c (ends)", "d (ends)"}) {
 		t.Errorf("the model read %q", got)
@@ -778,7 +828,7 @@ func TestAMessageThatCameAgainIsTakenBack(t *testing.T) {
 	close(free)
 	n.hears("given b ok cuts")
 	n.a.works.pending.Wait()
-	n.does(".reads")
+	n.reads("b (ends)")
 	n.hears("read b")
 	n.does(".goes")
 	n.rests()

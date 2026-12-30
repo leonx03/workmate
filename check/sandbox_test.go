@@ -171,7 +171,7 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return r.picks, nil }})
+		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return r.picks, nil }, SaveFile: func(string, string) (string, error) { return r.picks, nil }})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { core.Run(ctx); close(done) }()

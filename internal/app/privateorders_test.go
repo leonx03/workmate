@@ -594,7 +594,7 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 	if text, good := a.supervise("s", privateTool.Name, []byte(`{"do":"ask","task":"x"}`)); good || text != "unknown tool" {
 		t.Errorf("by hand: %v %s", good, text)
 	}
-	for _, x := range [][2]string{{"GET", "/app/privates"}, {"POST", "/app/privates"}, {"GET", "/api/privates"}, {"POST", "/api/privates"}, {"GET", "/app/privates/shielded"}, {"POST", "/app/privates/shielded"}, {"POST", "/app/privates/file"}, {"POST", "/app/privates/clear"}, {"POST", "/api/app/private/word"}} {
+	for _, x := range [][2]string{{"GET", "/app/privates"}, {"POST", "/app/privates"}, {"GET", "/api/privates"}, {"POST", "/api/privates"}, {"GET", "/app/privates/shielded"}, {"POST", "/app/privates/shielded"}, {"POST", "/app/privates/file"}, {"POST", "/app/privates/place"}, {"POST", "/app/privates/clear"}, {"POST", "/api/app/private/word"}} {
 		if code, text := press(a, x[0], x[1], map[string]any{"do": "start"}); code != http.StatusForbidden {
 			t.Errorf("%s %s: %d %s", x[0], x[1], code, text)
 		}
@@ -609,6 +609,9 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 	}
 	ok(t, a.ends.book.Put(id, ""))
 	a.do(t.Context(), wire.Command{Type: wire.DoPrivate, Order: &wire.PrivateOrder{Do: wire.PrivateStart, Thread: id.String(), Account: "o", Model: local, Text: "x"}})
+	if _, err := a.takesOut(t.Context(), id, wire.PrivateOut{Do: wire.OutFiles}); err != errPrivateShut {
+		t.Errorf("something goes out: %v", err)
+	}
 	if a.orders.many() > 0 {
 		t.Error("an order of the server counts")
 	}
