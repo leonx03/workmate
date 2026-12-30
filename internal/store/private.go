@@ -131,8 +131,9 @@ type PrivateStop struct {
 }
 
 // PrivateJSON writes a private thread and steps of it for the page of a person who may read it. goes
-// is when it clears itself up, in Unix milliseconds, or nothing, and busy that a turn goes on.
-func PrivateJSON(x PrivateThread, steps []PrivateStep, goes int64, busy bool) ([]byte, error) {
+// is when it clears itself up, in Unix milliseconds, or nothing, busy that a turn goes on, and holds
+// that who asked did not hear its answer yet.
+func PrivateJSON(x PrivateThread, steps []PrivateStep, goes int64, busy, holds bool) ([]byte, error) {
 	x.Once, x.Talk = "", ""
 	return json.Marshal(struct {
 		ID string `json:"id"`
@@ -142,8 +143,9 @@ func PrivateJSON(x PrivateThread, steps []PrivateStep, goes int64, busy bool) ([
 		Last    int64         `json:"last"`
 		Goes    int64         `json:"goes,omitempty"`
 		Busy    bool          `json:"busy,omitempty"`
+		Holds   bool          `json:"holds,omitempty"`
 		Steps   []PrivateStep `json:"steps,omitempty"`
-	}{x.ID.id, keptAbout(x.PrivateAbout), x.Began, x.Updated, x.Last, goes, busy, steps})
+	}{x.ID.id, keptAbout(x.PrivateAbout), x.Began, x.Updated, x.Last, goes, busy, holds, steps})
 }
 
 // keptAbout is PrivateAbout as it is written in a part, before that is locked.

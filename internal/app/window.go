@@ -161,7 +161,7 @@ func (a *App) Window(d Desktop) http.Handler {
 			"link": a.LinkState(), "working": a.working(), "problem": a.LinkProblem(), "login": cfg.Home == HomeServer && d.LoginURL() != "", "accounts": a.accounts(), "starts": a.starts(), "renamed": a.canGoBack(), "moving": a.moves.underway(), "changed": a.files.waiting.Load(), "github": a.opt.GitHub.SignedIn(r.Context())}
 		out["ticks"] = a.privateState()
 		if wire.PrivatesOpen(wire.PrivateReading) {
-			out["privates"], out["privatesLeft"] = a.orders.knows.Load(), a.privatesLeftHere()
+			out["privates"], out["privatesLeft"] = a.orders.knows.Load(), len(a.leftHere())
 		}
 		a.homeState(out)
 		json.NewEncoder(w).Encode(out)

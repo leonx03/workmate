@@ -40,6 +40,7 @@ type room struct {
 	phone  func(method, path string, body, out any) (int, string)
 	seen   func() wire.State // as the phone sees it now
 	window http.Handler
+	picks  string // the file that a person picks there
 	folder string
 	pc     string
 	model  string
@@ -170,7 +171,7 @@ func (r *room) link(home string, accounts []agent.Account, opt app.Options) stri
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }})
+		r.core, r.window = core, core.Window(app.Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return r.picks, nil }})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { core.Run(ctx); close(done) }()

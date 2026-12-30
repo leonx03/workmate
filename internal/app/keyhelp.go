@@ -142,7 +142,7 @@ func (a *App) helpLeft() (ids []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, id := range e.book.Of(privateOver) {
-		if _, told := e.book.Whose(id); told == wire.WordPrivate && !e.here[id.String()] {
+		if e.wordOf(id) == wire.WordPrivate && !e.here[id.String()] {
 			ids = append(ids, id.String())
 		}
 	}

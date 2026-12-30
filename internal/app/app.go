@@ -564,6 +564,7 @@ func (a *App) connect(life, ctx context.Context) error {
 		return err
 	}
 	if me.Waiting {
+		a.notKnownAt(r.URL.Host)
 		a.setLink(Waiting)
 		return errNotApproved
 	}

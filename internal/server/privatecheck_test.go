@@ -28,8 +28,10 @@ var (
 
 type checked struct {
 	Goes  int64
+	Last  int64
 	Busy  bool
 	Keep  bool
+	Holds bool
 	Steps []store.PrivateStep
 }
 
@@ -67,23 +69,28 @@ func TestTheCheckBeforeAPersonReads(t *testing.T) {
 		wire.Event{Kind: wire.Tool, ID: "x", Tool: "zebratool " + aToken, Text: "x"},
 		wire.Event{Kind: wire.Tool, ID: aToken, Tool: "zebranumber", Text: "x"},
 		wire.Event{Kind: wire.Text, Text: aPDF},
+		wire.Event{Kind: wire.Result, ID: "itscall", Text: "zebraresult " + aToken},
+		wire.Event{Kind: wire.Result, ID: aToken, Text: "zebraresult"},
 	)
 	look := func(who, text string) {
 		t.Helper()
 		var x checked
-		if err := json.Unmarshal([]byte(text), &x); err != nil || len(x.Steps) != 7 {
+		if err := json.Unmarshal([]byte(text), &x); err != nil || len(x.Steps) != 9 {
 			t.Fatalf("%s: %v: %s", who, err, text)
 		}
-		for _, secret := range []string{aToken, aCard, "zebratoken", "zebraid", "zebracall", "zebracard", "zebratool", "zebranumber", "zebrapage"} {
+		for _, secret := range []string{aToken, aCard, "zebratoken", "zebraid", "zebracall", "zebracard", "zebratool", "zebranumber", "zebrapage", "zebraresult"} {
 			if strings.Contains(text, secret) {
 				t.Errorf("%s gets %s", who, secret)
 			}
 		}
-		want := []*store.PrivateStop{nil, nil, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 2}}}, {Found: []sift.Found{{Kind: sift.Card, Number: 1, Line: 1}}}, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 1}}}, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 2}}}, {Blind: true}}
+		want := []*store.PrivateStop{nil, nil, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 2}}}, {Found: []sift.Found{{Kind: sift.Card, Number: 1, Line: 1}}}, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 1}}}, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 2}}}, {Blind: true}, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 1}}}, {Found: []sift.Found{{Kind: sift.Token, Number: 1, Line: 2}}}}
 		for i, step := range x.Steps {
 			if !reflect.DeepEqual(step.Stop, want[i]) {
 				t.Errorf("%s: step %d: %+v", who, i, step.Stop)
 			}
+		}
+		if x.Steps[7].ID != "itscall" || x.Steps[8].ID != "" || x.Steps[3].ID != "" { // so that its call does not look as if it still waits
+			t.Errorf("%s: of a result that is held back it gets the call %q, and %q", who, x.Steps[7].ID, x.Steps[8].ID)
 		}
 		if x.Steps[0].Text != theTask || x.Steps[1].Text != "zebrafree" || x.Steps[3].Kind != wire.Tool {
 			t.Errorf("%s: what is free is not there: %s", who, text)
@@ -96,6 +103,9 @@ func TestTheCheckBeforeAPersonReads(t *testing.T) {
 	one, text := k.reads(id, fmt.Sprintf("&show=%d", x.Steps[3].Seq))
 	if len(one.Steps) != 1 || one.Steps[0].Detail != "zebracard "+aCard || one.Steps[0].Stop != nil || strings.Contains(text, aToken) {
 		t.Errorf("the one that a person asks for: %s", text)
+	}
+	if one, text = k.reads(id, fmt.Sprintf("&show=%d", x.Last+5)); len(one.Steps) != 1 || one.Steps[0].Stop == nil || strings.Contains(text, aToken) || strings.Contains(text, "zebraresult") {
+		t.Errorf("a number of no step shows the last one: %s", text)
 	}
 	_, text = k.reads(id, "")
 	look("a phone after that", text)
@@ -153,13 +163,18 @@ func TestWhenADayIsOver(t *testing.T) {
 }
 
 // A day after its end a thread is gone, also without an answer and after a new start of the server.
-// One that a person keeps stays, until they do not keep it any more.
+// One that a person keeps stays, until they do not keep it any more, and so does one at work.
 func TestAThreadClearsItselfUp(t *testing.T) {
 	k := newAskNet(t)
-	kept, plain := k.begun(), k.begun()
+	kept, plain, works := k.begun(wire.Event{Kind: wire.Done}), k.begun(wire.Event{Kind: wire.Done}), k.begun(wire.Event{Kind: wire.Text, Text: "x"})
 	asked := k.says(k.starts(k.asks()), 200)[0]
 	k.is(asked, wire.PrivateBegan, "")
 	k.hears("at work")
+	old := k.srv.linkOf(k.pc)
+	k.cut() // so nobody can ask for the answer that this turn did not give
+	k.until("the computer is off", func() bool { return k.srv.linkOf(k.pc) != old })
+	k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: asked, Steps: []wire.Event{{Src: "s", N: 1, Kind: wire.Done}}})
+	k.links()
 	waits := k.says(map[string]any{"do": "start", "once": "w", "word": wire.WordPrivate, "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x"}, 200)[0]
 	k.says(map[string]any{"do": "keep", "thread": kept, "keep": true}, 200)
 	if x, _ := k.reads(kept, ""); !x.Keep || x.Goes != 0 {
@@ -168,7 +183,10 @@ func TestAThreadClearsItselfUp(t *testing.T) {
 	if x, _ := k.reads(plain, ""); x.Keep || time.Until(time.UnixMilli(x.Goes)).Round(time.Hour) != 24*time.Hour {
 		t.Errorf("another one goes at %d", x.Goes)
 	}
-	if n := len(k.sees("phone").Threads); n != 4 {
+	if x, _ := k.reads(works, ""); !x.Busy || x.Goes != 0 {
+		t.Errorf("one at work goes at %d", x.Goes)
+	}
+	if n := len(k.sees("phone").Threads); n != 5 {
 		t.Fatalf("%d threads", n)
 	}
 
@@ -202,12 +220,24 @@ func TestAThreadClearsItselfUp(t *testing.T) {
 			}
 		}
 	}
-	eventually("after the new start", kept, waits)
+	eventually("after the new start", kept, waits, works)
 	if err := s.onPrivate(privateSays{Do: "keep", Thread: kept}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	s.privateNews("")
-	eventually("not kept any more", waits)
+	eventually("not kept any more", waits, works)
+	// Its computer is back and says that the turn is over. The day begins then.
+	st, _ := s.privates.open(false)
+	over, _ := store.ReadPrivateID(works)
+	if _, err := st.Append(over, wire.Event{Kind: wire.Stopped}); err != nil {
+		t.Fatal(err)
+	}
+	s.privateNews("")
+	time.Sleep(privateStays / 3)
+	if !slices.Contains(left(), works) {
+		t.Error("the day of one at work began before its end")
+	}
+	eventually("a day after its end", waits)
 	s.asks.mu.Lock()
 	defer s.asks.mu.Unlock()
 	if len(s.asks.all) != 1 {
@@ -215,6 +245,42 @@ func TestAThreadClearsItselfUp(t *testing.T) {
 	}
 	if text, over, _ := s.askNews(s.asks.all[0]); !over || text != "finished\nfinished without an answer" { // told once its computer is on
 		t.Errorf("who asked hears %q", text)
+	}
+}
+
+// An answer goes to who asked before its thread clears itself up, also if another file of the same task
+// takes longer than a day. A person can delete it before that, and then the answer goes too.
+func TestAThreadWaitsUntilItsAnswerIsTold(t *testing.T) {
+	was := privateStays
+	privateStays = 200 * time.Millisecond
+	t.Cleanup(func() { privateStays = was })
+	k := newAskNet(t)
+	ids := k.says(k.starts(k.asks(), "/f/1", "/f/2", "/f/3"), 200)
+	k.is(ids[0], wire.PrivateBegan, "")
+	k.is(ids[1], wire.PrivateBegan, "")
+	k.answers(ids[0], "letter", "no")
+	k.answers(ids[1], "invoice", "yes")
+	for _, id := range ids[:2] {
+		k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: id, Steps: []wire.Event{{Src: "s", N: 1, Kind: wire.Done}}})
+	}
+	time.Sleep(2 * privateStays)
+	k.srv.privateNews("")
+	time.Sleep(privateStays / 2)
+	if now := k.sees("phone").Threads; len(now) != 3 {
+		t.Fatalf("%d threads are left while who asked still waits", len(now))
+	}
+	if x, _ := k.reads(ids[0], ""); x.Goes != 0 || x.Busy || !x.Holds {
+		t.Errorf("it says that it goes at %d, and that it is held is %v", x.Goes, x.Holds)
+	}
+	k.says(map[string]any{"do": "delete", "thread": ids[1]}, 200)
+	k.says(map[string]any{"do": "keep", "thread": ids[0], "keep": true}, 200)
+	k.is(ids[2], wire.PrivateBegan, "")
+	k.answers(ids[2], "letter", "yes")
+	k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: ids[2], Steps: []wire.Event{{Src: "s", N: 1, Kind: wire.Done}}})
+	k.hears("finished\nfile 1: kind: letter; paid: no\nfile 2: finished without an answer\nfile 3: kind: letter; paid: yes")
+	k.until("after that they go", func() bool { return len(k.sees("phone").Threads) == 1 })
+	if x, _ := k.reads(ids[0], ""); x.Holds {
+		t.Error("the one that a person keeps still waits")
 	}
 }
 

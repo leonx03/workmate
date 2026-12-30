@@ -117,6 +117,7 @@ var (
 	errPrivateWord   = errors.New("unreadable request")
 	errPrivateOther  = errors.New("this is not what was asked, or it was answered already; look at it again")
 	errPrivateFiles  = fmt.Errorf("at most %d files can go with one task", wire.MostPrivateFiles)
+	errPrivateWindow = errors.New("only the Workmate window on that computer can choose files")
 	errPrivateSoon   = errors.New("this thread did not begin yet")
 	errPrivateOpen   = errors.New("agents may work directly there by now, so this thread would only be shielded; look at it again")
 	errPrivateClosed = errors.New("this thread would not only be shielded by now; look at it again")
@@ -445,8 +446,9 @@ func (s *Server) tellsAsks() {
 }
 
 // goesAt is when a thread clears itself up, or nothing if it does not. One that did not begin yet has
-// no end, and one for a key change ends in another way. Each step and each word of a person counts, so
-// one that is at work is never that old: it ends after an hour without a sign.
+// no end, and one for a key change ends in another way. Each step and each word of a person counts.
+// It does not look whether the thread is at work, which can be that old if its computer is away, or
+// whether its answer still has to be told: see goes.
 func goesAt(x store.PrivateThread) int64 {
 	if x.Waits || x.Keep || x.Key != "" {
 		return 0
@@ -454,23 +456,48 @@ func goesAt(x store.PrivateThread) int64 {
 	return x.Updated + privateStays.Milliseconds()
 }
 
-// atWork says whether a turn of a thread goes on. After its end the app can still send what was
-// measured and the like, so only a step of the turn itself or its end counts.
+// goes is that for one of which this is known. The caller has the lock of the asks.
+func (s *Server) goes(x store.PrivateThread, busy bool) int64 {
+	if busy || s.holds(x) {
+		return 0
+	}
+	return goesAt(x)
+}
+
+// holds says whether a thread has an answer that who asked did not hear yet, such as while another file
+// of the same task goes on. Only the thread has that answer, so it stays until then.
+func (s *Server) holds(x store.PrivateThread) bool {
+	return x.Ask != nil && len(x.Ask.Answer) > 0 && (s.asks.ready() != nil || s.asks.at(x.Ask.ID) >= 0)
+}
+
+// atWork says whether a turn of a thread goes on, as far as the server heard. If it cannot read that,
+// it counts as at work.
 func atWork(st *store.Private, x store.PrivateThread) bool {
+	if x.Waits {
+		return false
+	} else if !x.Ask.Over() && x.Ask.Asked { // also if a first message is sent again, which is no step
+		return true
+	}
+	ev, err := lastOfTurn(st, x)
+	return err != nil || ev.Kind != "" && ev.Kind != wire.Done && ev.Kind != wire.Stopped
+}
+
+// lastOfTurn gives the last step of a turn, or its end. After that the app can still send what was
+// measured and the like.
+func lastOfTurn(st *store.Private, x store.PrivateThread) (wire.Event, error) {
 	evs, err := st.Events(x.ID, 0, 0, 20)
 	for _, ev := range slices.Backward(evs) {
-		switch ev.Kind {
-		case wire.Done, wire.Stopped:
-			return false
-		case wire.User, wire.Text, wire.Tool, wire.Result:
-			return err == nil && !x.Waits
+		if slices.Contains([]string{wire.Done, wire.Stopped, wire.User, wire.Text, wire.Tool, wire.Result}, ev.Kind) {
+			return ev.Event, err
 		}
 	}
-	return false
+	return wire.Event{}, err
 }
 
 // clearOld ends the threads whose day is over, also those that gave no answer, and says when to look
-// again. The time of the last step is in the locked store, so this holds after a new start too.
+// again. One at work stays, however long its computer is away: once that is back the server hears
+// whether the turn goes on or is over, and the day begins at that end. The time of the last step is in
+// the locked store, so this holds after a new start too.
 func (s *Server) clearOld() time.Duration {
 	next := privateLookAgain
 	st, err := s.privates.open(false)
@@ -479,7 +506,10 @@ func (s *Server) clearOld() time.Duration {
 	}
 	s.asks.mu.Lock() // so that no word of a person comes in between, such as that it has to stay
 	defer s.asks.mu.Unlock()
-	s.asks.ends = slices.DeleteFunc(s.asks.ends, func(x privateEnd) bool { return time.Since(time.UnixMilli(x.At)) >= privateStays })
+	for len(s.asks.ends) > 0 && time.Since(time.UnixMilli(s.asks.ends[0].At)) >= privateStays { // the oldest is the first
+		s.asks.ends[0] = privateEnd{} // it has the name of a file
+		s.asks.ends = s.asks.ends[1:]
+	}
 	list, _ := st.List()
 	for _, x := range list {
 		at := goesAt(x)
@@ -488,6 +518,8 @@ func (s *Server) clearOld() time.Duration {
 		}
 		if left := time.Until(time.UnixMilli(at)); left > 0 {
 			next = min(next, left)
+		} else if s.goes(x, atWork(st, x)) == 0 {
+			continue // what ends that wakes this
 		} else if s.endPrivate(x.ID) != nil {
 			next = min(next, askAgain)
 		}
@@ -674,7 +706,8 @@ type shownAsk struct {
 
 // outward is what a page gets of a step: only what it shows, and of what the thread said nothing in
 // which the check finds something or at which it cannot look, until a person asks for that one step.
-// It says which kind, how many and on which line, and it keeps nothing of that.
+// It says which kind, how many and on which line, and it keeps nothing of that. Of a result it also
+// says of which call it is, if that has nothing in it either: else that call seems to wait for it.
 func outward(ev wire.Event, anyway bool) store.PrivateStep {
 	out := store.PrivateStep{Event: wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, OK: ev.OK}}
 	if ev.Kind != wire.User && !anyway {
@@ -686,7 +719,9 @@ func outward(ev wire.Event, anyway bool) store.PrivateStep {
 			}
 		}
 		if stop.Blind || len(stop.Found) > 0 {
-			out.Stop = &stop
+			if out.Stop = &stop; ev.Kind == wire.Result && !holdsValue(ev.ID) {
+				out.ID = ev.ID
+			}
 			return out
 		}
 	}
@@ -719,7 +754,11 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 		for _, ev := range evs {
 			steps = append(steps, outward(ev.Event, ev.Seq == q.Show))
 		}
-		b, err := store.PrivateJSON(x, steps, goesAt(x), atWork(st, x))
+		busy := atWork(st, x)
+		s.asks.mu.Lock()
+		goes, holds := s.goes(x, busy), s.holds(x)
+		s.asks.mu.Unlock()
+		b, err := store.PrivateJSON(x, steps, goes, busy, holds)
 		if err != nil {
 			refusePrivate(w, err)
 			return
@@ -781,7 +820,8 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 			if word, _ := s.privates.ended(x.ID); word != "" || only != "" && x.Computer != only || x.Key != "" {
 				continue
 			}
-			b, err := store.PrivateJSON(x, nil, goesAt(x), atWork(st, x))
+			busy := atWork(st, x)
+			b, err := store.PrivateJSON(x, nil, s.goes(x, busy), busy, s.holds(x))
 			if err != nil {
 				refusePrivate(w, err)
 				return
@@ -831,7 +871,7 @@ func (s *Server) doPrivates(w http.ResponseWriter, q privateSays, by, only strin
 		reply(w, map[string][]string{"threads": threads})
 	case errors.Is(err, errPrivateWord):
 		http.Error(w, err.Error(), http.StatusBadRequest)
-	case slices.ContainsFunc([]error{errPrivateOther, errPrivateFiles, errPrivateSoon, errPrivateApp, errPrivateNo, errPrivateOpen, errPrivateClosed}, func(x error) bool { return errors.Is(err, x) }):
+	case slices.ContainsFunc([]error{errPrivateOther, errPrivateFiles, errPrivateWindow, errPrivateSoon, errPrivateApp, errPrivateNo, errPrivateOpen, errPrivateClosed}, func(x error) bool { return errors.Is(err, x) }):
 		http.Error(w, err.Error(), http.StatusConflict)
 	default:
 		refusePrivate(w, err)
@@ -875,6 +915,8 @@ func (s *Server) startPrivates(q privateSays, by, only string) (ids []string, er
 		return nil, errPrivateWord
 	case len(q.Files) > wire.MostPrivateFiles:
 		return nil, errPrivateFiles
+	case only == "" && len(q.Files) > 0: // the app looks too, whether the person picked them there
+		return nil, errPrivateWindow
 	case slices.ContainsFunc(q.Files, func(f wire.PrivateChosen) bool {
 		return f.Path == "" || len(f.Path) > 4<<10 || strings.ContainsRune(f.Path, 0) || f.Size < 0 || f.At == 0
 	}):
@@ -1227,12 +1269,23 @@ func (s *Server) privateIs(w http.ResponseWriter, r *http.Request, c caller) {
 	case wire.PrivateBegan, wire.PrivateRests:
 		if x.Waits {
 			err = st.Change(id, func(a *store.PrivateAbout) { a.Waits = false })
+			x.Waits = false
 		}
-		if q.Word == wire.PrivateRests && err == nil {
+		if q.Word != wire.PrivateRests || err != nil {
+		} else if q.Last != x.Last { // something came in since the server asked, so this can be of before that
+			s.orders(x, wire.PrivateOrder{Do: wire.PrivateLook, Last: x.Last})
+		} else {
 			turn = q.Word
+			if lostSay(st, x) {
+				_, err = st.Append(id, wire.Event{Kind: wire.Stopped, At: time.Now().UnixMilli(), Text: "the last message did not arrive on that computer; send it again"})
+			}
 		}
 	case wire.PrivateFailed:
-		s.notBegun(x, q.Why)
+		if x.Waits {
+			s.notBegun(x, q.Why)
+		} else { // its app knows nothing of it any more
+			s.asks.ended(s.endOf(x, q.Why))
+		}
 		s.noticePrivate(noticeThreadFailed)
 		err = s.endPrivate(id)
 	case wire.PrivateSilent:
@@ -1252,6 +1305,16 @@ func (s *Server) privateIs(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// lostSay says of a thread that rests at its app whether the last message got lost with the connection.
+// One that owes an answer gets the word of Workmate again by itself, and so its task.
+func lostSay(st *store.Private, x store.PrivateThread) bool {
+	ev, err := lastOfTurn(st, x)
+	if x.Ask.Over() {
+		return err == nil && atWork(st, x)
+	}
+	return err == nil && ev.Kind == wire.User && ev.By != "Workmate" && x.Talk != ""
 }
 
 func (s *Server) privateOn(l *link, x store.PrivateThread) bool {
@@ -1316,8 +1379,8 @@ func (s *Server) privateLeaves(id store.PrivateID, st *store.Private) {
 	}
 }
 
-// askAfterPrivates asks an app that linked how its threads are that did not begin yet or owe an
-// answer. A word about those can have been lost with the connection before.
+// askAfterPrivates asks an app that linked how its threads are that did not begin yet, owe an answer or
+// are at work. A word to or about those can have been lost with the connection before.
 func (s *Server) askAfterPrivates(l *link) {
 	if !wire.PrivatesOpen(wire.PrivateReading) || !l.hello.Orders {
 		return
@@ -1325,8 +1388,8 @@ func (s *Server) askAfterPrivates(l *link) {
 	if st, err := s.privates.open(false); err == nil && st != nil {
 		list, _ := st.List()
 		for _, x := range list {
-			if x.Computer == l.id && (x.Waits || !x.Ask.Over()) {
-				s.orders(x, wire.PrivateOrder{Do: wire.PrivateLook})
+			if x.Computer == l.id && x.Key == "" && (x.Waits || !x.Ask.Over() || atWork(st, x)) {
+				s.orders(x, wire.PrivateOrder{Do: wire.PrivateLook, Last: x.Last})
 			}
 		}
 	}

@@ -771,6 +771,7 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.picks = file.Path
 	file.Size, file.At = st.Size(), fmt.Sprint(st.ModTime().UnixNano())
 
 	// The server knows a moment later that the model is on, and the tool is there from the next start
@@ -811,6 +812,9 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		var l list
 		r.until("the ask shows", func() bool { l = look(); return len(l.Asks) == 1 })
 		x := l.Asks[0]
+		if code := r.atWindow("/app/privates/file", nil); code != http.StatusOK { // the app takes no file that nobody picked
+			t.Fatalf("picking the file gets %d", code)
+		}
 		if code := r.atWindow("/app/privates", map[string]any{"do": "start", "once": x.ID, "ask": x.ID, "computer": x.Computer, "account": "own", "model": "own-model", "task": x.Task, "form": x.Form, "files": []any{file}, "word": l.Words[x.Computer]}); code != http.StatusOK {
 			t.Fatalf("the yes gets %d", code)
 		}

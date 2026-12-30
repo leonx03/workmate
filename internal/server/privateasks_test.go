@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ type askNet struct {
 	pc, other, boss string
 	hello           wire.Hello
 	line            *bufio.Reader
+	cut             func()
 	log             *bytes.Buffer
 }
 
@@ -63,7 +65,7 @@ func newAskNet(t *testing.T) *askNet {
 func (k *askNet) links() {
 	k.t.Helper()
 	old := k.srv.linkOf(k.pc)
-	k.line, _ = k.connect("pc", "key", k.hello)
+	k.line, k.cut = k.connect("pc", "key", k.hello)
 	k.until("the computer is on again", func() bool { l := k.srv.linkOf(k.pc); return l != nil && l != old })
 }
 
@@ -128,9 +130,18 @@ func filesAt(paths ...string) (files []wire.PrivateChosen) {
 	return files
 }
 
+// word says this on the phone, or in the window of the computer if it has files: only that can pick one.
+func (k *askNet) word(body map[string]any) (code int, text string) {
+	k.t.Helper()
+	if files := reflect.ValueOf(body["files"]); files.IsValid() && files.Len() > 0 {
+		return k.tells("pc", "key", "word", body)
+	}
+	return k.text("phone", "POST", "/api/privates", body)
+}
+
 func (k *askNet) says(body map[string]any, want int) (threads []string) {
 	k.t.Helper()
-	code, text := k.text("phone", "POST", "/api/privates", body)
+	code, text := k.word(body)
 	var x struct{ Threads []string }
 	if json.Unmarshal([]byte(text), &x); code != want {
 		k.t.Fatalf("%v: %d %s", body["do"], code, text)
@@ -140,7 +151,12 @@ func (k *askNet) says(body map[string]any, want int) (threads []string) {
 
 func (k *askNet) is(thread, word, why string) {
 	k.t.Helper()
-	if code, text := k.tells("pc", "key", "state", wire.PrivateState{Thread: thread, Word: word, Why: why}); code != http.StatusNoContent {
+	last := int64(0)
+	if word == wire.PrivateRests {
+		x, _ := k.reads(thread, "")
+		last = x.Last
+	}
+	if code, text := k.tells("pc", "key", "state", wire.PrivateState{Thread: thread, Word: word, Why: why, Last: last}); code != http.StatusNoContent {
 		k.t.Fatalf("%s: %d %s", word, code, text)
 	}
 }
@@ -306,8 +322,13 @@ func TestWhatAPersonCannotStart(t *testing.T) {
 		"a place for another thing":       {with("share", true), 400},
 		"a way to another model":          {map[string]any{"do": "model", "once": "x", "model": "big"}, 400},
 	} {
-		if code, text := k.text("phone", "POST", "/api/privates", c.body); code != c.want {
+		if code, text := k.word(c.body); code != c.want {
 			t.Errorf("%s: %d %s", what, code, text)
+		}
+	}
+	for what, q := range map[string]map[string]any{"for what was asked": with("files", filesAt("/f/1")), "without an ask": {"do": "start", "once": "z", "word": wire.WordPrivate, "computer": k.pc, "account": "o", "model": "zebramodel", "task": "x", "files": filesAt("/f/1")}} {
+		if code, text := k.text("phone", "POST", "/api/privates", q); code != 409 || !strings.Contains(text, "only the Workmate window") {
+			t.Errorf("a phone names a file, %s: %d %s", what, code, text)
 		}
 	}
 	// Also if the app would say that such a model is on.
@@ -517,6 +538,17 @@ func TestAPrivateTaskAfterALostConnection(t *testing.T) {
 	k.answers(ids[1], "letter", "yes")
 	k.hears("finished\nfile 1: did not start\nfile 2: kind: letter; paid: yes")
 
+	// One that began and of which its app knows nothing any more did not fail to start.
+	k.until("it can ask again", func() bool { return k.srv.askable(k.boss) })
+	id := k.says(k.starts(k.asks()), 200)[0]
+	k.is(id, wire.PrivateBegan, "")
+	k.hears("at work")
+	k.is(id, wire.PrivateFailed, "it is lost")
+	k.hears("finished\nfinished without an answer")
+	if ends := k.sees("phone").Ends; len(ends) != 2 || ends[1].Why != "it is lost" {
+		t.Errorf("a person sees %+v", ends)
+	}
+
 	// What a person deleted has no answer for anybody, also if it was given just before.
 	k.until("it can ask again", func() bool { return k.srv.askable(k.boss) })
 	ids = k.says(k.starts(k.asks(), "/f/1", "/f/2"), 200)
@@ -534,6 +566,80 @@ func TestAPrivateTaskAfterALostConnection(t *testing.T) {
 	}
 	if fresh = (&privateAsks{path: k.srv.asks.path}); fresh.ready() == nil {
 		t.Error("a damaged list is taken for an empty one")
+	}
+}
+
+// A message that got lost with the connection leaves no thread at work for ever. Its app says that it
+// rests, and then the person sees that the message did not arrive. If something came in meanwhile, the
+// server asks once more.
+func TestAMessageThatGotLost(t *testing.T) {
+	k := newAskNet(t)
+	stopped := func(id string) (n int, busy bool) {
+		x, _ := k.reads(id, "")
+		for _, s := range x.Steps {
+			if s.Kind == wire.Stopped && strings.Contains(s.Text, "send it again") {
+				n++
+			}
+		}
+		return n, x.Busy
+	}
+	rests := func(id string, last int64) {
+		if code, text := k.tells("pc", "key", "state", wire.PrivateState{Thread: id, Word: wire.PrivateRests, Last: last}); code != http.StatusNoContent {
+			t.Fatalf("%d %s", code, text)
+		}
+	}
+	without := k.begun(wire.Event{Kind: wire.Agent, ID: "talk"}, wire.Event{Kind: wire.Done})
+	asked := k.says(k.starts(k.asks()), 200)[0]
+	k.is(asked, wire.PrivateBegan, "")
+	k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: asked, Steps: []wire.Event{{Src: "s", N: 1, Kind: wire.Agent, ID: "talk"}}})
+	answered := k.says(map[string]any{"do": "stop", "thread": asked}, 200)
+	if len(answered) != 0 {
+		t.Fatal(answered)
+	}
+	k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: asked, Steps: []wire.Event{{Src: "s", N: 2, Kind: wire.Stopped}}})
+	for what, id := range map[string]string{"without an ask": without, "one that owes nothing any more": asked} {
+		k.links()
+		k.says(map[string]any{"do": "say", "once": store.NewID(), "thread": id, "text": "zebraone"}, 200)
+		k.order(wire.PrivateSay) // that never comes to the app
+		k.links()
+		o := k.order(wire.PrivateLook)
+		if x, _ := k.reads(id, ""); o.Thread != id || o.Last != x.Last || !x.Busy {
+			t.Fatalf("%s: it asks for %+v", what, o)
+		}
+		k.says(map[string]any{"do": "say", "once": store.NewID(), "thread": id, "text": "zebratwo"}, 200)
+		k.order(wire.PrivateSay)
+		rests(id, o.Last)
+		if n, busy := stopped(id); n != 0 || !busy {
+			t.Errorf("%s: a word of before the second message counts for that", what)
+		}
+		o = k.order(wire.PrivateLook)
+		rests(id, o.Last)
+		if n, busy := stopped(id); n != 1 || busy {
+			t.Errorf("%s: %d times that it did not arrive, and at work is %v", what, n, busy)
+		}
+	}
+	if _, err := k.srv.NewPrivate(store.PrivateAbout{Computer: k.pc, Account: "o", Model: "zebramodel", Key: "k"}, wire.Event{Kind: wire.User, Text: "x"}); err != nil { // that of a key change goes its own way
+		t.Fatal(err)
+	}
+	k.links()
+	k.srv.askAfterPrivates(k.srv.linkOf(k.pc)) // nobody waits for anything
+	k.says(map[string]any{"do": "stop", "thread": without}, 200)
+	k.order(wire.PrivateStop) // and not first to look
+
+	// One that owes an answer hears of that again, and the person that their message did not arrive.
+	k.until("it can ask again", func() bool { return k.srv.askable(k.boss) })
+	id := k.says(k.starts(k.asks()), 200)[0]
+	k.is(id, wire.PrivateBegan, "")
+	k.tells("pc", "key", "steps", wire.PrivateSteps{Thread: id, Steps: []wire.Event{{Src: "s", N: 1, Kind: wire.Agent, ID: "talk"}}})
+	k.links()
+	k.says(map[string]any{"do": "say", "once": store.NewID(), "thread": id, "text": "zebraone"}, 200)
+	k.is(id, wire.PrivateRests, "")
+	if n, busy := stopped(id); n != 1 || !busy {
+		t.Errorf("one that owes an answer: %d times, and at work is %v", n, busy)
+	}
+	k.is(id, wire.PrivateRests, "") // that of Workmate got lost: it only asks again
+	if n, _ := stopped(id); n != 1 {
+		t.Errorf("a message of Workmate is told as one of a person: %d", n)
 	}
 }
 
@@ -712,7 +818,7 @@ func TestAYesIsForTheWordThatWasShown(t *testing.T) {
 	k.says(with(wire.WordShielded), 409)
 	k.hello.Closed = false // direct work went on between the look and the press
 	k.links()
-	if code, text := k.text("phone", "POST", "/api/privates", with(wire.WordPrivate)); code != 409 || !strings.Contains(text, wire.WordShielded) {
+	if code, text := k.word(with(wire.WordPrivate)); code != 409 || !strings.Contains(text, wire.WordShielded) {
 		t.Errorf("%d %s", code, text)
 	}
 	if n := len(k.sees("phone").Threads); n != 0 {

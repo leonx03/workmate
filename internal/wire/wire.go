@@ -2332,6 +2332,7 @@ type PrivateOrder struct {
 	Word    string          `json:"word,omitempty"` // for a start: Private or Shielded, as that person saw it
 	Text    string          `json:"text,omitempty"`
 	Form    []laid.Question `json:"form,omitempty"` // that it can answer
+	Last    int64           `json:"last,omitempty"` // to look: the number of the last step that the server has
 }
 
 // PrivateChosen is a file as it was when a person chose it in the window of its computer.
@@ -2352,7 +2353,8 @@ const (
 type PrivateState struct {
 	Thread string `json:"thread"`
 	Word   string `json:"word"`
-	Why    string `json:"why,omitempty"` // only for a person
+	Why    string `json:"why,omitempty"`  // only for a person
+	Last   int64  `json:"last,omitempty"` // that of the PrivateLook that it answers
 }
 
 const (
