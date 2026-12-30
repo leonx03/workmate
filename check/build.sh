@@ -53,7 +53,7 @@ right_server() { # FILE
 # other build has the page as it is, and works the same.
 pack_page() {
   page=$(mktemp -d) # not in bin, as all in there is handed on
-  trap 'rm -r "$page"; [ ! -d wails ] || find wails -depth -type d -exec rmdir {} +' EXIT
+  trap 'rm -rf "$page" wails' EXIT # wails: see drop_methods
   page=$(cygpath -m "$page" 2>/dev/null || echo "$page") # go on Windows does not know /tmp
   gzip -9 -n -c web/index.html > "$page/index.html.gz"
   echo "{\"Replace\": {\"web/index.html\": \"$page/index.html.gz\"}}" > "$page/overlay.json"
@@ -90,9 +90,15 @@ drop_methods() { # SYSTEM
     # Those three. With nil something is only taken away.
     [ "$(grep -rhF 'conn.Export(' --include='*.go' --exclude='*_test.go' "$from/pkg" "$from/internal" | grep -cvF 'conn.Export(nil, ')" = 3 ] ||
       { echo "Wails hands something else to D-Bus than drop_methods knows" >&2; exit 1; }
-    # Files with C in them are built in their own folder, so that one has to be there. It
-    # stays empty, so git does not see it, and goes away at the end.
-    grep -rl --include='*.go' '^import "C"' "$from/pkg" "$from/internal" | sed "s|^$from/|wails/|; s|/[^/]*$||" | sort -u | xargs mkdir -p
+    # Files with C in them are built in their own folder, so that one has to be there. And go
+    # reads some files next to them past the overlay, such as a header with the system in its
+    # name. So all that is not Go is really there. Git ignores this folder, or the app would
+    # count as built with changes, and it goes away at the end.
+    grep -rl --include='*.go' '^import "C"' "$from/pkg" "$from/internal" | sed "s|^$from/||; s|/[^/]*$||" | sort -u > "$page/with_c"
+    while read -r c; do
+      mkdir -p "wails/$c"
+      find "$from/$c" -maxdepth 1 -type f ! -name '*.go' -exec cp {} "wails/$c/" \;
+    done < "$page/with_c"
 
     as_folder godbus github.com/godbus/dbus/v5 .
     change prop/prop.go 'conn.Export(p, ' "$table{\"Get\": p.Get, \"GetAll\": p.GetAll, \"Set\": p.Set}, "
