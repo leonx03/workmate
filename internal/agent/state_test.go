@@ -71,7 +71,8 @@ var places = map[reflect.Type]map[string]string{
 		"model": stored, "effort": stored, "conversation": stored, "brief": stored, "used": stored, "each": stored, "greeted": stored, "manual": stored, "unsized": stored, "asked": stored,
 		"at": stored, "shown": stored, "shells": stored, "behind": stored, "sent": stored, "tells": stored, "began": stored, "first": stored,
 		"older": stored, "now": stored, "over": stored, "problem": stored,
-		"r": again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
+		"still": empty, // only while a message whose files failed ends, and in a sandbox
+		"r":     again, "summary": empty, "guess": empty, "failed": empty, "end": empty,
 	},
 	reflect.TypeFor[codex](): {
 		"n": stored, "calls": stored, "thread": stored, "turn": stored, "edits": stored, "paths": stored, "totals": stored, "last": stored, "prefix": stored,

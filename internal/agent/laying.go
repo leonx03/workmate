@@ -54,7 +54,12 @@ func (r *run) lays(files func(context.Context, Place) error, unsent func()) {
 		}
 		r.finish(problem, r.emit)
 		if own {
-			r.itself()
+			r.itself() // unless the next message began
+			r.mu.Lock()
+			if c, ok := r.p.(*claude); ok {
+				c.still = false
+			}
+			r.mu.Unlock()
 		}
 		return nil
 	})
@@ -91,13 +96,14 @@ func (r *run) sendAfter(x *laying, v any) error {
 }
 
 // unsent takes back what begin noted of a message that did not go out. It reports whether
-// Claude Code is in a turn that it began by itself meanwhile. The caller holds the lock.
+// the agent is in a turn that it began by itself meanwhile. The caller holds the lock.
 func (r *run) unsent() (own bool) {
 	switch p := r.p.(type) {
 	case *claude:
 		own = p.first && !p.began
-		p.sent, p.first = "", false
+		p.sent, p.first, p.still = "", false, own
 	case *codex:
+		own = p.turn != ""
 		if p.waiting != nil { // its conversation did not begin yet, and that goes on without a message
 			p.waiting, p.woken = nil, true
 		}

@@ -3,10 +3,12 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -771,7 +773,9 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
 	const digits, small = "0123456789", "abcdefghijklmnopqrstuvwxyz"
 	capitals := strings.ToUpper(small)
-	for what, set := range map[string]string{"hex": digits + "abcdef", "small": digits + small, "all": digits + small + capitals, "with marks": digits + small + capitals + "-_", "base64": digits + small + capitals + "+/", "capitals": "234567" + capitals, "letters": small, "digits": digits} {
+	codes := map[string]string{"hex": digits + "abcdef", "small": digits + small, "all": digits + small + capitals, "with marks": digits + small + capitals + "-_", "base64": digits + small + capitals + "+/", "capitals": "234567" + capitals, "letters": small, "digits": digits}
+	for _, what := range slices.Sorted(maps.Keys(codes)) { // in order, so that each run draws the same
+		set := codes[what]
 		for range 3000 {
 			b := make([]byte, 40)
 			for i := range b {
@@ -805,8 +809,12 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 		}
 		return strings.Join(all, "-")
 	}
+	// Now and then a code with marks at any place has only words in one case and short numbers, such as
+	// PRODUCTION-WEBSITE-FORMS-2026. That is a name as far as anybody can see, so it is drawn again.
+	words := regexp.MustCompile(`^[-_/.]*((([a-z]{1,15}|[A-Z]{1,15})|[0-9]{1,4}|[A-Za-z][0-9]{1,2}|[0-9][A-Za-z][0-9])([-_/.]+|$))+$`)
 	sets := map[string]string{"base32": capitals + "234567", "hex": digits + "abcdef", "small": small, "capitals": capitals, "letters": small + capitals, "small and digits": small + digits, "all": small + capitals + digits, "digits": digits}
-	for what, set := range sets {
+	for _, what := range slices.Sorted(maps.Keys(sets)) {
+		set := sets[what]
 		drawn := func(n int) string {
 			b := make([]byte, n)
 			for i := range b {
@@ -820,13 +828,17 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 			"16 behind a name": func() string { return name + drawn(16) }, "20 behind a name": func() string { return name + drawn(20) }, "an ID of AWS": func() string { return name + "AKIA" + drawn(16) },
 			"20 behind Chinese": func() string { return "网站的表单和新闻通讯" + drawn(20) }, "20 before Chinese": func() string { return drawn(20) + "网站的表单和新闻通讯" },
 			"with any marks": func() string {
-				b := []byte(drawn(40))
-				for i := range b {
-					if r.Intn(16) == 0 {
-						b[i] = "-_/."[r.Intn(4)]
+				for {
+					b := []byte(drawn(40))
+					for i := range b {
+						if r.Intn(16) == 0 {
+							b[i] = "-_/."[r.Intn(4)]
+						}
+					}
+					if !words.Match(b) {
+						return string(b)
 					}
 				}
-				return string(b)
 			},
 		}
 		if what == "small" || what == "capitals" {
@@ -840,7 +852,8 @@ func TestWhatAModelReadsOfAKey(t *testing.T) {
 				forms[fmt.Sprintf("20 in groups of %d behind a name", size)] = func() string { return name + groups(drawn(20), size) }
 			}
 		}
-		for form, make := range forms {
+		for _, form := range slices.Sorted(maps.Keys(forms)) {
+			make := forms[form]
 			hid, shown, one := 0, 0, ""
 			for range 400 {
 				if x := make(); len(x) >= 32 {

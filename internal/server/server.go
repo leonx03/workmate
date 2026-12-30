@@ -1805,10 +1805,11 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			continue
 		}
 		// What the app does not know any more was cut off by a restart. Only a
-		// message that it still has to get goes on.
+		// message that it still has to get goes on. A turn that the agent began by itself is
+		// gone too, and a Stop for that may not wait for what comes after it.
 		waits := slices.ContainsFunc(s.store.Pending(sum.ID), func(ev wire.Event) bool { return store.ForAgent(ev.Kind) })
 		live := slices.Contains(hello.Live, sum.ID)
-		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits) {
+		if !live && (s.store.Busy(sum.ID, hello.Open...) || !waits || s.store.HaltsOwn(sum.ID) != "") {
 			s.choosing.Lock()
 			evs, err := s.store.CutOff(sum.ID, "Workmate restarted on this computer", s.full(sum, s.store.Going(sum.ID))...)
 			s.choosing.Unlock()
@@ -1830,7 +1831,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
-		if live && len(s.store.Halting(sum.ID)) > 0 {
+		if live && (len(s.store.Halting(sum.ID)) > 0 || hello.Presses && s.store.HaltsOwn(sum.ID) != "") {
 			s.stop(l, sum.ID)
 		}
 		l.first.reaches(sum.ID)

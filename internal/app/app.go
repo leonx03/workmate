@@ -764,6 +764,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		if c.ID != "" { // before the agent ends, which can take a while
 			a.confirm(c.Session, c.Type+":"+c.ID, false)
 		}
+		if c.ID != "" && len(c.Only) == 0 { // the server tells it until it has that answer, and by then this can do something newer
+			a.mu.Lock()
+			again := a.taken[c.Session+c.Type+":"+c.ID]
+			a.taken[c.Session+c.Type+":"+c.ID] = true
+			a.mu.Unlock()
+			if again {
+				return
+			}
+		}
 		a.halt(c.Session, c.Only...)
 		return
 	}

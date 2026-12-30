@@ -45,7 +45,8 @@ const (
 )
 
 // Halt is a person who stops what a session does. The server keeps it before the
-// computer hears of it, so that nothing of that goes on after a crash.
+// computer hears of it, so that nothing of that goes on after a crash. ID is that of the
+// Stop, if it is for a turn that the agent began by itself.
 const Halt = "halt"
 
 // Landing is a pull request that a session wants merged once its checks are green, or
@@ -414,7 +415,7 @@ type Event struct {
 	Faults   []Fault  `json:"faults,omitempty"`  // of a message about sessions that work for it: what is wrong with their pull requests
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
-	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along
+	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along. Of a Halt: it is only about such a turn, without a message
 	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`
