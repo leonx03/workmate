@@ -32,6 +32,7 @@ type device struct {
 	Left     []string  `json:"left,omitempty"`    // those of deleted sessions that stay; see wire.Computer
 	Afar     []string  `json:"afar,omitzero"`     // its accounts whose model can be on another computer, also while it is off
 	Seat     wire.Seat `json:"seat,omitzero"`     // the account for new sessions on it
+	Joins    bool      `json:"joins,omitempty"`   // its app lets a message join a turn, as it last said, also while it is off
 	Seen     time.Time `json:"seen,omitzero"`     // when its connection ended; empty while it has one, or if that is not known
 	Waiting  bool      `json:"-"`
 }
@@ -197,6 +198,34 @@ func (d *devices) reaches(id, account string) bool {
 	defer d.mu.Unlock()
 	x := d.all[id]
 	return x != nil && (x.Afar == nil || slices.Contains(x.Afar, account))
+}
+
+// joins remembers whether the app of a computer lets a message join a turn.
+func (d *devices) joins(id string, yes bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x := d.all[id]
+	if x == nil {
+		return errNoDevice
+	}
+	if x.Joins == yes {
+		return nil
+	}
+	x.Joins = yes
+	return d.saveLocked()
+}
+
+// joining gives the computers of which that is so.
+func (d *devices) joining() map[string]bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]bool{}
+	for id, x := range d.all {
+		if x.Joins {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // any says whether something is linked at all.
