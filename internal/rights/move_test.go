@@ -851,13 +851,18 @@ func TestMoveOpensGitHub(t *testing.T) {
 	if f := Find(now, "/w/new/x"); !f.Local || len(f.Always["a"]) != 3 || len(f.Always[""]) > 0 {
 		t.Errorf("%+v", f)
 	}
-	// In a folder that closes by the move, because the place is open for one repository, too.
-	only := Clone(list)
-	Find(only, "/w").Local, Find(only, "/w/new").OnlyFor = true, "me/shop"
-	Find(only, "/w/old/in/deep").Always["a"] = []string{kinds.Issues + "me/shop"}
-	now, _ = goes(t, slices.Delete(only, 2, 3), "/w/old/in", "/w/new/x", false, s)
-	if f := Find(now, "/w/new/x/deep"); !f.Local || !f.LocalAround || len(f.Always["a"]) != 1 {
-		t.Errorf("%+v", f)
+	// In a folder that closes by the move too, because one of the places is or was open for
+	// one repository. The one in it does not open on the way.
+	for _, one := range []string{"/w/old", "/w/new"} {
+		only := Clone(list)
+		if Find(only, one).OnlyFor = "me/shop"; one == "/w/new" {
+			Find(only, "/w").Local = true
+		}
+		Find(only, "/w/old/in/deep").Always["a"] = []string{kinds.Issues + "me/shop"}
+		now, _ = goes(t, slices.Delete(only, 2, 3), "/w/old/in", "/w/new/x", false, s)
+		if f := Find(now, "/w/new/x/deep"); !f.Local || !f.LocalAround || len(f.Always["a"]) != 1 {
+			t.Errorf("%s was for one repository: %+v", one, f)
+		}
 	}
 }
 
