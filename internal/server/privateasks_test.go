@@ -528,6 +528,7 @@ func TestAPrivateTaskAfterALostConnection(t *testing.T) {
 	k.answers(ids[1], "letter", "no")
 	k.hears("finished\nfile 1: finished without an answer\nfile 2: kind: letter; paid: no")
 
+	k.until("the server wrote that down", func() bool { return k.srv.askable(k.boss) })
 	if err := os.WriteFile(k.srv.asks.path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
