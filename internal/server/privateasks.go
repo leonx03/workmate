@@ -111,7 +111,7 @@ var (
 	errPrivateFiles  = fmt.Errorf("at most %d files can go with one task", wire.MostPrivateFiles)
 	errPrivateSoon   = errors.New("this thread did not begin yet")
 	errPrivateOpen   = errors.New("agents may work directly there by now, so this thread would only be shielded; look at it again")
-	errPrivateClosed = errors.New("this thread would be private by now, and not only shielded; look at it again")
+	errPrivateClosed = errors.New("this thread would not only be shielded by now; look at it again")
 )
 
 func privatesShut(w http.ResponseWriter) bool {
