@@ -13,7 +13,7 @@ import (
 
 // Somebody has the program in its place open, so it is not replaced under them.
 func TestInstallWhereItIsInUse(t *testing.T) {
-	p, m, self := download(t, true)
+	p, m, self := download(t)
 	writes(t, p.program(), "it runs")
 	name, _ := windows.UTF16PtrFromString(p.program())
 	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0) // as a program that runs
@@ -31,12 +31,12 @@ func TestInstallWhereItIsInUse(t *testing.T) {
 	if err := p.install(self); err != nil {
 		t.Fatal(err)
 	}
-	isWhole(t, p, m, true)
+	isWhole(t, p, m)
 }
 
 // The mark of a download would make Windows warn again at each start from the Start menu.
 func TestInstallLeavesTheMarkOfADownload(t *testing.T) {
-	p, _, self := download(t, false)
+	p, _, self := download(t)
 	writes(t, self+":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n")
 	if err := p.install(self); err != nil {
 		t.Fatal(err)

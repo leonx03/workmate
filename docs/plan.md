@@ -54,22 +54,22 @@ There is no installer. The program that somebody downloaded asks **Put Workmate 
 | What | Where |
 | --- | --- |
 | The program | `%LocalAppData%\Programs\Workmate\workmate.exe`, whatever the download was called |
-| The helper for [Admin](#administrator-rights-on-windows) | Beside it, if `workmate-admin.exe` lies beside the download. Nothing is fetched. Without it all works but the setup of Admin, which then says that this file is missing |
 | Start menu | `Workmate` |
 | App Paths | So `start workmate` in a terminal opens it too, and no path needs to change |
 | List of installed apps | Without a version or a size, because an update replaces only the program and would leave a wrong one there. Settings shows the version |
 
 - **Whole or not at all.** The files are first copied under another name. What fails is taken back, and one sentence says why: the disk is full, the Workmate in that place is in use, or the Start menu cannot be written. After a cut the question comes again, and Install makes it whole.
+- **Only the program that the person opened comes along.** A `workmate-admin.exe` beside the download is left where it is and not named: a web page can put a file in that folder, and the app starts [this helper](#administrator-rights-on-windows) as administrator. Without it all works but the setup of Admin, which says that the file is missing and what to do. An update from a release lays the proved one beside the app.
 - **The mark of a download stays behind**, so Windows warns at the first start and not at each one from the Start menu.
 - **One at a time.** The window of the question opens the other program with `-open` and closes. That one waits until the first has ended.
 - **Only open it** does the same with the program where it is, and installs nothing. After that there are settings, so the question does not come back.
 
-**Remove** is in the list of installed apps, which starts the program with `-remove`. It asks once and says where the settings, sign-ins, sessions and files stay: `%AppData%\workmate`. It takes away the entries, the program, the helper beside it, and what updates left there. Other files in that folder stay, and so does what the browser engine keeps of the window, in `%AppData%\workmate.exe`.
+**Remove** is in the list of installed apps, which starts the program with `-remove`. It asks once and says where the settings, sign-ins, sessions and files stay: `%AppData%\workmate`. It takes away the entries, the program, and what updates left there, such as the helper for Admin. Other files in that folder stay, and so does what the browser engine keeps of the window, in `%AppData%\workmate.exe`.
 
 - It refuses while Workmate is open, while an update is not over, and while the helper for Admin is set up: only the app can take that off, with **Remove the helper** in Settings.
 - Windows does not let a program delete itself. So it moves to the folder for temporary files, and `cmd.exe` deletes it there once it has ended.
 
-**What this does not do.** After removing, the settings are still there. So a new download opens without the question, and is not installed. There is no way yet to install a program that has settings already.
+**What this does not do.** After removing, the settings are still there, and after **Only open it** there are settings too. So in both cases a download opens without the question, and is not installed. There is no way yet to install a program that has settings already.
 
 The tests use a made-up place and registry. Only `TestRealInstall` does it for real: it presses the buttons of the program that people download, updates it with `workmate-update` and removes it. It runs in `windows-build` at GitHub, and nowhere without `WORKMATE_TEST_INSTALL=1`.
 

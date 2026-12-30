@@ -21,7 +21,8 @@ import (
 
 const (
 	programFile = "workmate.exe"
-	// The helper for Admin comes along if it lies beside the program that somebody opened.
+	// The helper for Admin never comes along with an install. An update can lay it beside the
+	// installed app, and then removing takes it away.
 	helperFile = "workmate-admin.exe"
 	freshExt   = ".install-new" // a copy that is not in its place yet
 	beforeExt  = ".install-old" // what stood there, until all of the install worked
@@ -86,19 +87,14 @@ func (p *place) asks(self, given string) bool {
 // install puts the program self in its place, with its entries in Windows. It is whole or
 // not there: what fails halfway is taken back, and after a cut the next try begins anew. An
 // error is a sentence for a person.
+//
+// It takes only the program that the person chose to open. What else lies in that folder,
+// a web page can have put there, also with the name of the helper that gets the rights of an
+// administrator.
 func (p *place) install(self string) (err error) {
-	names := []string{programFile}
-	from := func(name string) string {
-		if name == programFile {
-			return self // people rename what they download
-		}
-		return filepath.Join(filepath.Dir(self), name)
-	}
-	if _, err := os.Stat(from(helperFile)); err == nil {
-		names = append(names, helperFile)
-	}
+	at := p.program()
 	// Windows lets a program that runs be renamed, so without this it would be replaced.
-	if f, err := os.OpenFile(p.program(), os.O_RDWR, 0); err == nil {
+	if f, err := os.OpenFile(at, os.O_RDWR, 0); err == nil {
 		f.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return p.says(err, nil)
@@ -108,7 +104,7 @@ func (p *place) install(self string) (err error) {
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
 		return p.says(err, nil)
 	}
-	listed, moved, entered := p.sys.Has(uninstallKey), []string{}, false
+	listed, moved, entered := p.sys.Has(uninstallKey), false, false
 	defer func() {
 		if err == nil {
 			return
@@ -117,38 +113,30 @@ func (p *place) install(self string) (err error) {
 		if entered && !listed { // else the entries are those of what stands there again
 			left = p.leave()
 		}
-		for _, name := range moved {
-			at := filepath.Join(p.dir, name)
+		if moved {
 			left = errors.Join(left, gone(at))
 			if _, err := os.Stat(at + beforeExt); err == nil {
 				left = errors.Join(left, os.Rename(at+beforeExt, at))
 			}
 		}
-		for _, name := range names {
-			left = errors.Join(left, gone(filepath.Join(p.dir, name+freshExt)))
-		}
+		left = errors.Join(left, gone(at+freshExt))
 		if made {
 			os.Remove(p.dir)
 		}
 		err = p.says(err, left)
 	}()
-	for _, name := range names {
-		if err := p.copy(filepath.Join(p.dir, name+freshExt), from(name)); err != nil {
-			return err
-		}
+	if err := p.copy(at+freshExt, self); err != nil {
+		return err
 	}
-	for _, name := range names {
-		at := filepath.Join(p.dir, name)
-		if err := gone(at + beforeExt); err != nil { // of a try that was cut off
-			return err
-		}
-		if err := os.Rename(at, at+beforeExt); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		moved = append(moved, name)
-		if err := os.Rename(at+freshExt, at); err != nil {
-			return err
-		}
+	if err := gone(at + beforeExt); err != nil { // of a try that was cut off
+		return err
+	}
+	if err := os.Rename(at, at+beforeExt); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	moved = true
+	if err := os.Rename(at+freshExt, at); err != nil {
+		return err
 	}
 	entered = true
 	if err := p.enter(); errors.Is(err, errMenu) {
@@ -156,9 +144,7 @@ func (p *place) install(self string) (err error) {
 	} else if err != nil {
 		return fmt.Errorf("%w: %w", errEntry, err)
 	}
-	for _, name := range names {
-		os.Remove(filepath.Join(p.dir, name+beforeExt)) // if it stays, removing takes it
-	}
+	os.Remove(at + beforeExt) // if it stays, removing takes it
 	return nil
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -61,18 +62,19 @@ func (m *madeUp) Has(key string) bool    { return m.keys[key] != nil }
 func (m *madeUp) Open() bool             { return m.open }
 func (m *madeUp) Admin() bool            { return m.admin }
 
-// download is a computer on which somebody downloaded the program and opens it.
-func download(t *testing.T, helper bool) (p *place, m *madeUp, self string) {
+// download is a computer on which somebody downloaded the program and opens it. Beside it lies
+// what they did not choose: a file with the name of the helper for Admin, from a web page.
+func download(t *testing.T) (p *place, m *madeUp, self string) {
 	t.Helper()
 	dir := t.TempDir()
 	self = filepath.Join(dir, "Downloads", "workmate (1).exe")
 	writes(t, self, "the program")
-	if helper {
-		writes(t, filepath.Join(dir, "Downloads", helperFile), "the helper")
-	}
+	writes(t, filepath.Join(dir, "Downloads", helperFile), planted)
 	m = &madeUp{keys: map[string]map[string]any{}}
 	return &place{dir: filepath.Join(dir, "Local", "Programs", "Workmate"), data: filepath.Join(dir, "Roaming", "workmate"), sys: m, copy: copyWhole}, m, self
 }
+
+const planted = "not the helper"
 
 func writes(t *testing.T, path, text string) {
 	t.Helper()
@@ -99,12 +101,9 @@ func all(t *testing.T, dir string) map[string]string {
 	return out
 }
 
-func isWhole(t *testing.T, p *place, m *madeUp, helper bool) {
+func isWhole(t *testing.T, p *place, m *madeUp) {
 	t.Helper()
 	want := map[string]string{programFile: "the program"}
-	if helper {
-		want[helperFile] = "the helper"
-	}
 	if now := all(t, p.dir); !maps.Equal(now, want) {
 		t.Errorf("in its place are %q, and not %q", now, want)
 	}
@@ -135,7 +134,7 @@ func isNothing(t *testing.T, p *place, m *madeUp) {
 }
 
 func TestInstallAsksOnlyANewComputer(t *testing.T) {
-	p, _, self := download(t, false)
+	p, _, self := download(t)
 	is := func(what string, want bool, self, given string) {
 		t.Helper()
 		if p.asks(self, given) != want {
@@ -165,18 +164,57 @@ func TestInstallAsksOnlyANewComputer(t *testing.T) {
 }
 
 func TestInstall(t *testing.T) {
-	for _, helper := range []bool{false, true} {
-		p, m, self := download(t, helper)
-		if err := p.install(self); err != nil {
-			t.Fatal(err)
-		}
-		isWhole(t, p, m, helper)
-		if now := all(t, filepath.Dir(self)); now[filepath.Base(self)] != "the program" {
-			t.Errorf("the download is %q now", now)
-		}
-		if len(all(t, p.data)) > 0 {
-			t.Error("installing made settings")
-		}
+	p, m, self := download(t)
+	before := all(t, filepath.Dir(self))
+	if err := p.install(self); err != nil {
+		t.Fatal(err)
+	}
+	isWhole(t, p, m)
+	if now := all(t, filepath.Dir(self)); !maps.Equal(now, before) {
+		t.Errorf("the folder of the download has %q now", now)
+	}
+	if len(all(t, p.data)) > 0 {
+		t.Error("installing made settings")
+	}
+}
+
+// A web page can put a file in the folder for downloads, and the app starts its helper as
+// administrator. So nothing but the program that the person opened comes along, however
+// often it is tried and also where the install fails, and nothing names that file.
+func TestInstallTakesOnlyWhatWasOpened(t *testing.T) {
+	p, m, self := download(t)
+	beside := filepath.Join(filepath.Dir(self), helperFile)
+	copied := []string{}
+	p.copy = func(to, from string) error { copied = append(copied, from); return copyWhole(to, from) }
+	window := app.Placing{Place: p.dir, Install: func() error { return p.install(self) }}.Window()
+	ask := func(method, path, body string) string {
+		w := httptest.NewRecorder()
+		window.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w.Body.String()
+	}
+	says := ask(http.MethodGet, "/app/status", "")
+	m.fails = "menu"
+	says += ask(http.MethodPost, "/app/place", `{"install": true}`)
+	isNothing(t, p, m)
+	m.fails = ""
+	says += ask(http.MethodPost, "/app/place", `{"install": true}`)
+	isWhole(t, p, m)
+	if !slices.Equal(copied, []string{self, self}) {
+		t.Errorf("it copied %q", copied)
+	}
+	if says += fmt.Sprint(m.keys, m.menu); strings.Contains(strings.ToLower(says), "admin") {
+		t.Errorf("it names the helper: %s", says)
+	}
+	if b, err := os.ReadFile(beside); err != nil || string(b) != planted {
+		t.Errorf("the file beside the download is %q now: %v", b, err)
+	}
+	// Removing does not count on a helper, and leaves the one of the download alone.
+	if err := p.remove(os.Remove); err != nil {
+		t.Fatal(err)
+	}
+	isNothing(t, p, m)
+	if b, err := os.ReadFile(beside); err != nil || string(b) != planted {
+		t.Errorf("after removing, the file beside the download is %q: %v", b, err)
 	}
 }
 
@@ -184,14 +222,13 @@ func TestInstall(t *testing.T) {
 func TestInstallAfterACut(t *testing.T) {
 	for name, left := range map[string]map[string]string{
 		"while it copied":       {programFile + freshExt: "the pro"},
-		"before the helper":     {programFile: "the program", helperFile + freshExt: "the helper"},
-		"without entries":       {programFile: "the program", helperFile: "the helper"},
+		"without entries":       {programFile: "the program"},
 		"between two names":     {programFile + beforeExt: "older", programFile + freshExt: "the program"},
-		"before it cleaned up":  {programFile: "the program", programFile + beforeExt: "older", helperFile: "the helper"},
-		"an older one was here": {programFile: "older", helperFile: "older"},
+		"before it cleaned up":  {programFile: "the program", programFile + beforeExt: "older"},
+		"an older one was here": {programFile: "older"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p, m, self := download(t, true)
+			p, m, self := download(t)
 			for name, text := range left {
 				writes(t, filepath.Join(p.dir, name), text)
 			}
@@ -202,7 +239,7 @@ func TestInstallAfterACut(t *testing.T) {
 			if err := p.install(self); err != nil {
 				t.Fatal(err)
 			}
-			isWhole(t, p, m, true)
+			isWhole(t, p, m)
 		})
 	}
 }
@@ -222,15 +259,12 @@ func TestInstallThatFails(t *testing.T) {
 		{"no list of apps", "set " + uninstallKey, "Windows does not let Workmate make its entries, so nothing was installed", nil},
 	} {
 		t.Run(x.name, func(t *testing.T) {
-			p, m, self := download(t, true)
+			p, m, self := download(t)
 			m.fails = x.step
 			if x.copy != nil {
-				p.copy = func(to, from string) error { // the helper does not fit any more
-					if filepath.Base(from) == helperFile {
-						writes(t, to, "the h")
-						return &os.PathError{Op: "write", Path: to, Err: x.copy}
-					}
-					return copyWhole(to, from)
+				p.copy = func(to, _ string) error {
+					writes(t, to, "the p") // more does not fit
+					return &os.PathError{Op: "write", Path: to, Err: x.copy}
 				}
 			}
 			if err := p.install(self); err == nil || err.Error() != x.says {
@@ -242,11 +276,11 @@ func TestInstallThatFails(t *testing.T) {
 			if err := p.install(self); err != nil {
 				t.Fatal(err)
 			}
-			isWhole(t, p, m, true)
+			isWhole(t, p, m)
 		})
 	}
 	t.Run("what stood there comes back", func(t *testing.T) {
-		p, m, self := download(t, true)
+		p, m, self := download(t)
 		if err := p.install(self); err != nil {
 			t.Fatal(err)
 		}
@@ -255,10 +289,10 @@ func TestInstallThatFails(t *testing.T) {
 		if err := p.install(self); err == nil {
 			t.Fatal("it did not fail")
 		}
-		isWhole(t, p, m, true)
+		isWhole(t, p, m)
 	})
 	t.Run("a part stays, and it says so", func(t *testing.T) {
-		p, m, self := download(t, false)
+		p, m, self := download(t)
 		m.fails = "set " + appPathsKey
 		p.sys = stuck{m}
 		if err := p.install(self); err == nil || !strings.Contains(err.Error(), "A part could not be taken away again: "+errNo.Error()) {
@@ -273,7 +307,7 @@ type stuck struct{ *madeUp }
 func (stuck) NoMenu() error { return errNo }
 
 func TestRemove(t *testing.T) {
-	p, m, self := download(t, true)
+	p, m, self := download(t)
 	if err := p.install(self); err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +317,9 @@ func TestRemove(t *testing.T) {
 	}
 	for _, ext := range []string{".before", ".update-old", ".update-new", freshExt, beforeExt} { // of updates and installs
 		writes(t, p.program()+ext, "older")
+	}
+	for _, ext := range []string{"", ".update-new"} { // an update from a release lays the helper there
+		writes(t, filepath.Join(p.dir, helperFile+ext), "the helper of an update")
 	}
 	if err := p.mayLeave(p.program()); err != nil {
 		t.Fatal(err)
@@ -306,7 +343,7 @@ func TestRemove(t *testing.T) {
 }
 
 func TestRemoveLeavesWhatIsNotOfTheInstall(t *testing.T) {
-	p, _, self := download(t, false)
+	p, _, self := download(t)
 	if err := p.install(self); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +358,7 @@ func TestRemoveLeavesWhatIsNotOfTheInstall(t *testing.T) {
 }
 
 func TestRemoveNotNow(t *testing.T) {
-	p, m, self := download(t, true)
+	p, m, self := download(t)
 	if err := p.install(self); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +381,7 @@ func TestRemoveNotNow(t *testing.T) {
 
 func TestRemoveThatFails(t *testing.T) {
 	for _, step := range []string{"nomenu", "unset " + appPathsKey, "the program"} {
-		p, m, self := download(t, true)
+		p, m, self := download(t)
 		if err := p.install(self); err != nil {
 			t.Fatal(err)
 		}
@@ -398,7 +435,7 @@ func TestInstallOpensTheOtherOnceThisOneEnded(t *testing.T) {
 
 // The window of the question can do these two things, and nothing of an app.
 func TestInstallWindow(t *testing.T) {
-	p, m, self := download(t, false)
+	p, m, self := download(t)
 	opened := 0
 	window := app.Placing{Place: p.dir, Install: func() error { return p.install(self) }, Open: func() error { opened++; return nil }}.Window()
 	asks := func(method, path, body string, code int, has string) {
@@ -433,7 +470,7 @@ func TestInstallWindow(t *testing.T) {
 	window = app.Placing{Place: p.dir, Install: func() error { return p.install(self) }, Open: func() error { return errNo }}.Window()
 	asks(http.MethodPost, "/app/place", `{"install": false}`, 409, "Windows says no")
 	asks(http.MethodPost, "/app/place", `{"install": true}`, 204, "")
-	isWhole(t, p, m, false)
+	isWhole(t, p, m)
 	writes(t, p.program(), "it runs already")
 	asks(http.MethodPost, "/app/place", `{"install": true}`, 204, "") // a second press
 	if all(t, p.dir)[programFile] != "it runs already" {

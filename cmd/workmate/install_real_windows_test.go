@@ -35,7 +35,9 @@ func TestRealInstall(t *testing.T) {
 	c := newComputer(t)
 	download := filepath.Join(c.user, "Downloads", "workmate (1).exe") // as a second download is called
 	copies(t, download, filepath.Join(c.built, programFile))
-	copies(t, filepath.Join(filepath.Dir(download), helperFile), filepath.Join(c.built, helperFile))
+	// Even the real helper does not come along from there: nobody chose to open it.
+	beside, placed := filepath.Join(filepath.Dir(download), helperFile), filepath.Join(filepath.Dir(c.program), helperFile)
+	copies(t, beside, filepath.Join(c.built, helperFile))
 	if err := os.WriteFile(download+":Zone.Identifier", []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +89,9 @@ func TestRealInstall(t *testing.T) {
 		})
 		c.title(t, begins)
 		c.whole(t, c.built)
+		if _, err := os.Stat(placed); err == nil {
+			t.Error("the helper came along from the folder for downloads")
+		}
 		if _, err := os.Stat(c.program + ":Zone.Identifier"); err == nil {
 			t.Error("the mark of the download came along, so Windows would warn again")
 		}
@@ -124,7 +129,12 @@ func TestRealInstall(t *testing.T) {
 			t.Fatalf("it went %+v", went)
 		}
 		c.title(t, "Where is your work?") // with the same settings, and no question
-		c.whole(t, c.next, helperFile)
+		c.whole(t, c.next)
+		a, err1 := os.ReadFile(placed)
+		b, err2 := os.ReadFile(filepath.Join(c.next, helperFile))
+		if err := errors.Join(err1, err2); err != nil || !bytes.Equal(a, b) {
+			t.Errorf("the update did not lay its helper beside the app: %v", err)
+		}
 		if now := c.entries(t); now != entries {
 			t.Errorf("Windows has %s, and had %s", now, entries)
 		}
@@ -152,7 +162,7 @@ func TestRealInstall(t *testing.T) {
 	step(t, "not while it is open", func(t *testing.T) {
 		cmd := removes(t)
 		c.box(t, cmd, "Workmate is still open.", yes)
-		c.whole(t, c.next, helperFile)
+		c.whole(t, c.next)
 		c.ends(t)
 	})
 	before := all(t, c.data)
@@ -161,7 +171,7 @@ func TestRealInstall(t *testing.T) {
 		if now := c.entries(t); now != entries {
 			t.Error("Cancel took something away")
 		}
-		c.whole(t, c.next, helperFile)
+		c.whole(t, c.next)
 		c.box(t, removes(t), "stay in "+c.data, yes)
 		c.nothing(t)
 		if now := all(t, c.data); len(now) == 0 || !maps.Equal(now, before) {
@@ -171,6 +181,9 @@ func TestRealInstall(t *testing.T) {
 			left, _ := filepath.Glob(filepath.Join(c.user, "AppData", "Local", "Temp", "workmate-removed-*"))
 			return len(left) == 0
 		})
+		if _, err := os.Stat(beside); err != nil {
+			t.Errorf("the helper beside the download was taken too: %v", err)
+		}
 	})
 }
 
@@ -395,18 +408,13 @@ func (c *computer) press(t *testing.T, button string) {
 	c.until(t, "there is a button "+button, func() bool { return slices.Contains(c.reads(button), pressed) })
 }
 
-// whole looks whether all of an install is there, with the programs of the folder from.
-func (c *computer) whole(t *testing.T, from string, but ...string) {
+// whole looks whether all of an install is there, with the program of the folder from.
+func (c *computer) whole(t *testing.T, from string) {
 	t.Helper()
-	for _, name := range []string{programFile, helperFile} {
-		if slices.Contains(but, name) {
-			continue
-		}
-		a, err1 := os.ReadFile(filepath.Join(filepath.Dir(c.program), name))
-		b, err2 := os.ReadFile(filepath.Join(from, name))
-		if err := errors.Join(err1, err2); err != nil || !bytes.Equal(a, b) {
-			t.Errorf("%s in its place is not that of %s: %v", name, from, err)
-		}
+	a, err1 := os.ReadFile(c.program)
+	b, err2 := os.ReadFile(filepath.Join(from, programFile))
+	if err := errors.Join(err1, err2); err != nil || !bytes.Equal(a, b) {
+		t.Errorf("the program in its place is not that of %s: %v", from, err)
 	}
 	if _, err := os.Stat(c.menu); err != nil {
 		t.Error(err)
