@@ -28,6 +28,7 @@ var (
 
 type checked struct {
 	Goes  int64
+	Busy  bool
 	Keep  bool
 	Steps []store.PrivateStep
 }
@@ -254,6 +255,13 @@ func TestTheNoticesOfPrivateThreads(t *testing.T) {
 	next("one that ended", fails)
 	id := k.begun(wire.Event{Kind: wire.Agent, ID: "talk"}, wire.Event{Kind: wire.Done})
 	next("one without an ask", works)
+	if x, _ := k.reads(id, ""); x.Busy {
+		t.Error("a turn that ended goes on")
+	}
+	k.says(map[string]any{"do": "say", "once": "s", "thread": id, "text": "x"}, 200)
+	if x, _ := k.reads(id, ""); !x.Busy {
+		t.Error("nobody sees that it is at work")
+	}
 	k.says(map[string]any{"do": "stop", "thread": id}, 200)
 	k.until("it can ask again", func() bool { return k.srv.askable(k.boss) })
 	id = k.says(k.starts(k.asks()), 200)[0]

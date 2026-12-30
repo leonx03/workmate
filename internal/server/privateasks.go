@@ -454,6 +454,12 @@ func goesAt(x store.PrivateThread) int64 {
 	return x.Updated + privateStays.Milliseconds()
 }
 
+// atWork says whether a turn of a thread goes on: its last step is not the end of one.
+func atWork(st *store.Private, x store.PrivateThread) bool {
+	evs, err := st.Events(x.ID, 0, 0, 1)
+	return err == nil && !x.Waits && len(evs) > 0 && evs[0].Kind != wire.Done && evs[0].Kind != wire.Stopped
+}
+
 // clearOld ends the threads whose day is over, also those that gave no answer, and says when to look
 // again. The time of the last step is in the locked store, so this holds after a new start too.
 func (s *Server) clearOld() time.Duration {
@@ -704,7 +710,7 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 		for _, ev := range evs {
 			steps = append(steps, outward(ev.Event, ev.Seq == q.Show))
 		}
-		b, err := store.PrivateJSON(x, steps, goesAt(x))
+		b, err := store.PrivateJSON(x, steps, goesAt(x), atWork(st, x))
 		if err != nil {
 			refusePrivate(w, err)
 			return
@@ -766,7 +772,7 @@ func (s *Server) showPrivates(w http.ResponseWriter, q privateLooks, only string
 			if word, _ := s.privates.ended(x.ID); word != "" || only != "" && x.Computer != only || x.Key != "" {
 				continue
 			}
-			b, err := store.PrivateJSON(x, nil, goesAt(x))
+			b, err := store.PrivateJSON(x, nil, goesAt(x), atWork(st, x))
 			if err != nil {
 				refusePrivate(w, err)
 				return
