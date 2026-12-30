@@ -15,10 +15,9 @@ func by[T any](sort func([]*T, func(a, b *T) int), list []T, cmp func(a, b T) in
 	if len(list) < 2 {
 		return
 	}
-	was := slices.Clone(list)
-	at := make([]*T, len(was))
-	for i := range was {
-		at[i] = &was[i]
+	at := make([]*T, len(list))
+	for i, x := range list {
+		at[i] = &x // a copy, as the list itself is written below
 	}
 	sort(at, func(a, b *T) int { return cmp(*a, *b) })
 	for i, x := range at {
