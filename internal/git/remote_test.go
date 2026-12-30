@@ -67,9 +67,6 @@ func TestCloneAndFetch(t *testing.T) {
 // TestCloneTakesAsLongAsSomethingMoves holds the other side up. A clone that ends
 // leaves nothing of itself, and no program that goes on.
 func TestCloneTakesAsLongAsSomethingMoves(t *testing.T) {
-	old := still
-	still = 2 * time.Second
-	t.Cleanup(func() { still = old })
 	g := gitFor(t)
 	from := t.TempDir()
 	g(from, "init", "-q", "-b", "main")
@@ -82,12 +79,12 @@ func TestCloneTakesAsLongAsSomethingMoves(t *testing.T) {
 		stop bool
 		want error
 	}{
-		"it goes on":      {"for i in 1 2 3 4 5 6 7 8; do echo busy >&2; sleep 0.5; done", false, nil},
+		"it goes on":      {saysBusy, false, nil},
 		"it stands still": {waits, false, ErrStill},
 		"it is stopped":   {waits, true, context.Canceled},
 	} {
 		t.Run(name, func(t *testing.T) {
-			top := t.TempDir()
+			top, clock := t.TempDir(), newStillClock(t)
 			temp, to := filepath.Join(top, "tmp", "half"), filepath.Join(top, "to")
 			hook := func(text string) {
 				put(t, top, map[string]string{"hook": "(cd '" + filepath.ToSlash(top) + "'; " + text + ")\nexec \"$@\"\n"})
@@ -106,11 +103,15 @@ func TestCloneTakesAsLongAsSomethingMoves(t *testing.T) {
 					stop()
 				}()
 			}
-			begin := time.Now()
+			switch x.want {
+			case nil:
+				go clock.keepsBusy(ctx, top)
+			case ErrStill:
+				go clock.standsStill(ctx, filepath.Join(top, "began"))
+			}
 			err := Clone(ctx, fileURL(from), temp, to, "")
-			took := time.Since(begin)
-			if err != x.want || x.want == nil && took < still {
-				t.Fatalf("%v after %v", err, took)
+			if took := clock.time(); err != x.want || x.want == nil && took < still {
+				t.Fatalf("%v after %v on its clock", err, took)
 			}
 			if is("tmp/half") {
 				t.Error("half a clone stays")
