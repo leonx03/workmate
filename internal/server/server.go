@@ -636,7 +636,9 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.pushRow(id)
 	s.updateMoved(evs)
 	s.asksMoved(id, evs)
-	if slices.ContainsFunc(evs, func(ev wire.Event) bool { return ev.Kind == wire.TakeBack && ev.OK && ev.Why == "" }) {
+	if slices.ContainsFunc(s.store.Choices(id), func(c store.Choice) bool {
+		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(c.Anew, ev.Seq) })
+	}) {
 		s.choicesGone() // a choice that opened again can be about a session that was deleted meanwhile
 	}
 }

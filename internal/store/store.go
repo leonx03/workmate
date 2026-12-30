@@ -503,7 +503,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 				}
 				halted, first := s.halts[ev.ID] && !ev.OK, s.turns == 0
 				if halted && (knows || first) {
-					s.neverGot(p.Seq)
+					if s.neverGot(p.Seq); knows {
+						s.reopens(p.Seq, ev.Seq)
+					}
 				}
 				s.begin(p, ev.OK)
 				s.now.unsure = halted && !knows && first
@@ -615,6 +617,9 @@ func (s *session) apply(ev wire.Event, size int64) {
 		halted := s.now != nil && s.now.halt
 		ends := s.endsReplies(ev)
 		undone := s.undoes(ev)
+		if s.now != nil && s.now.unsure { // now it is certain
+			s.reopens(s.now.msg.Seq, ev.Seq)
+		}
 		s.end(ev)
 		s.turned = nil
 		s.ended = ev.Seq
@@ -893,8 +898,8 @@ func (s *Store) Say(id string, ev wire.Event) ([]wire.Event, error) {
 	if ev.Again > 0 && !ses.isUndone(ev.Again) {
 		return nil, ErrWentOn
 	}
-	if ev.Answers != nil && ev.Again == 0 { // sent again, it closed its choice already
-		if err := ses.isOpen(ev.Answers.ID); err != nil {
+	if ev.Answers != nil {
+		if err := ses.mayAnswer(ev); err != nil {
 			return nil, err
 		}
 	}
