@@ -253,6 +253,7 @@ func New(opt Options) (_ *Server, err error) {
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
+	s.privates.more = make(chan struct{}, 1)
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
 	s.closing.life, s.closing.end = context.WithCancel(context.Background())
@@ -1699,15 +1700,18 @@ func (s *Server) later(d time.Duration, f func()) {
 }
 
 // rests waits, and reports whether the server is still open after that.
-func (s *Server) rests(d time.Duration) bool {
+func (s *Server) rests(d time.Duration) bool { return s.restsUntil(d, nil) }
+
+// restsUntil is that, but it waits no longer once more says something.
+func (s *Server) restsUntil(d time.Duration, more <-chan struct{}) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return s.closing.life.Err() == nil
+	case <-more:
 	case <-s.closing.life.Done():
-		return false
 	}
+	return s.closing.life.Err() == nil
 }
 
 // WhileOpen lets requests through until Close. That ends those which wait for news, and
