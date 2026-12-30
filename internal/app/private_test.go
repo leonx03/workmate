@@ -547,10 +547,10 @@ func TestAPrivateThread(t *testing.T) {
 		t.Error("it is among the ordinary sandboxes or sessions")
 	}
 	for _, tool := range append(slices.Clone(tools), putTool, filesTool, computerTool, deskTool, adminTool) {
-		if r := p.call(id.String(), tool.Name, json.RawMessage(`{}`)); r.OK || r.Text != noTool(tool.Name) {
+		if r := p.call(id.String(), "", tool.Name, json.RawMessage(`{}`)); r.OK || r.Text != noTool(tool.Name) {
 			t.Errorf("%s: %+v", tool.Name, r)
 		}
-		if r := x.host.Call(id.String(), tool.Name, nil); r.OK || r.Text != noTool(tool.Name) {
+		if r := x.host.Call(id.String(), "", tool.Name, nil); r.OK || r.Text != noTool(tool.Name) {
 			t.Errorf("its agent has %s: %+v", tool.Name, r)
 		}
 	}

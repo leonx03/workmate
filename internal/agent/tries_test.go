@@ -286,11 +286,11 @@ func TestWhenASessionOnlyWaits(t *testing.T) {
 			p, more := partedOf(t, kind), make(chan struct{})
 			var n atomic.Int32
 			h := p.h
-			h.Call = func(session, _ string, _ json.RawMessage) Reply {
+			h.Call = func(session, _, _ string, _ json.RawMessage) Reply {
 				if int(n.Add(1)) == c.tools && c.run {
 					<-more
 				} else {
-					h.AnsweredOr(session, wire.Event{Tool: "Merge"}, c.no)
+					h.AnsweredOr(session, "", wire.Event{Tool: "Merge"}, c.no)
 				}
 				return Reply{Text: "done"}
 			}

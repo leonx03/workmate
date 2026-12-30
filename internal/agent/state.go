@@ -207,6 +207,7 @@ type codexState struct {
 	Asides       []asideState // that have their answer
 	Open         string       `json:",omitempty"`
 	Cutting      int          `json:",omitempty"`
+	Names, Older bool         `json:",omitempty"`
 }
 
 type asideState struct {
@@ -422,7 +423,7 @@ func (r *run) pack() (p parcel, back []string, err error) {
 			Older: c.older, Now: c.now, Over: c.over, Problem: c.problem}
 	case *codex:
 		s.Codex = &codexState{N: c.n, Calls: c.calls, Thread: c.thread, Turn: c.turn, Edits: c.edits, Paths: c.paths, Totals: c.totals, Last: c.last, Prefix: c.prefix,
-			Shown: c.shown, Ends: c.ends, Woken: c.woken, Own: c.own, Open: c.open, Cutting: c.cutting}
+			Shown: c.shown, Ends: c.ends, Woken: c.woken, Own: c.own, Open: c.open, Cutting: c.cutting, Names: c.names, Older: c.older}
 		for _, x := range c.asides {
 			s.Codex.Asides = append(s.Codex.Asides, asideState{x.id, x.question, x.call, x.thread, x.turn, x.text, x.over})
 		}
@@ -626,7 +627,7 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 	} else {
 		c := s.Codex
 		x := &codex{r: r, n: c.N, calls: c.Calls, thread: c.Thread, turn: c.Turn, edits: c.Edits, paths: c.Paths, totals: c.Totals, last: c.Last, prefix: c.Prefix,
-			shown: c.Shown, ends: c.Ends, woken: c.Woken, own: c.Own, open: c.Open, cutting: c.Cutting}
+			shown: c.Shown, ends: c.Ends, woken: c.Woken, own: c.Own, open: c.Open, cutting: c.Cutting, names: c.Names, older: c.Older}
 		for _, a := range c.Asides {
 			x.asides = append(x.asides, &aside{a.ID, a.Question, a.Call, a.Thread, a.Turn, a.Text, a.Over})
 		}

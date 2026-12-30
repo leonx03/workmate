@@ -94,7 +94,7 @@ func TestAloneATaskEndsForAPerson(t *testing.T) {
 	use := func(in map[string]any) chan agent.Reply {
 		out := make(chan agent.Reply, 1)
 		b, _ := json.Marshal(in)
-		go func() { out <- a.call(id, deskTool.Name, b) }()
+		go func() { out <- a.call(id, "", deskTool.Name, b) }()
 		return out
 	}
 	hears := func(out chan agent.Reply) agent.Reply {

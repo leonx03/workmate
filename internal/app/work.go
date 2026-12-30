@@ -73,6 +73,7 @@ type work struct {
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
 	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
+	use   string        // for a tool that is carried out: what the agent calls that; see agent.Host.AnsweredOr
 	only  bool          // for the turn that begins: its agent only uses this model; see agent.Job.Only
 }
 

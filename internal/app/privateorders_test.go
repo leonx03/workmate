@@ -509,7 +509,7 @@ func toolsOfLeads(t *testing.T, private bool) (all []string) {
 						in[name] = madeUpFor(fields[name], id)
 						b, _ := json.Marshal(in)
 						done := make(chan agent.Reply, 1)
-						go func() { done <- a.call(lead, tool.Name, b) }()
+						go func() { done <- a.call(lead, "", tool.Name, b) }()
 						select {
 						case got := <-done:
 							text := strings.ReplaceAll(anyTime.ReplaceAllString(anyID.ReplaceAllString(got.Text, "(id)"), "(time)"), home, "")

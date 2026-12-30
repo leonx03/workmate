@@ -246,7 +246,7 @@ func (l *lined) press(do string) {
 func (l *lined) uses(in map[string]any) chan agent.Reply {
 	out := make(chan agent.Reply, 1)
 	b, _ := json.Marshal(in)
-	go func() { out <- l.app.call(l.id, deskTool.Name, b) }()
+	go func() { out <- l.app.call(l.id, "", deskTool.Name, b) }()
 	return out
 }
 

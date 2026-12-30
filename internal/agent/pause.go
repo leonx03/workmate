@@ -323,7 +323,7 @@ func (h *Host) park(ended map[string][]string, atOnce bool) []*run {
 // that wants to reach something waits for it. The command gets the whole answer,
 // because it has to hear whether a person refused it or nobody answered.
 func (h *Host) AskWithin(session string, ev wire.Event) Said {
-	got, _ := h.askedIn(session, ev, true, "")
+	got, _ := h.askedIn(session, "", ev, true, "")
 	got.OK = got.OK && !got.Nobody
 	return got
 }
@@ -444,7 +444,7 @@ func (r *run) carry(x later, tool string, input json.RawMessage, say func(Reply)
 	y.begin = func(no *Reply) {
 		go func() {
 			if no == nil {
-				got := r.host.Call(r.session, tool, input)
+				got := r.host.Call(r.session, stepOf(x.line), tool, input)
 				no = &got
 			}
 			r.mu.Lock()

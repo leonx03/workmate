@@ -70,8 +70,8 @@ func (x *through) app() *agent.Host {
 		Real:  func(string, string) string { return "" },
 		Tools: []agent.Tool{{Name: "push", Description: "Pushes.", Always: true, Input: map[string]any{"type": "object", "properties": map[string]any{"branch": map[string]any{"type": "string"}}}}},
 	}
-	h.Call = func(session, _ string, input json.RawMessage) agent.Reply {
-		if got, _ := h.AnsweredOr(session, wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
+	h.Call = func(session, _, _ string, input json.RawMessage) agent.Reply {
+		if got, _ := h.AnsweredOr(session, "", wire.Event{Tool: "Push", Text: string(input)}, "refused"); !got.OK {
 			return agent.Reply{Text: "refused"}
 		}
 		var in struct{ Seconds float64 } // what a real one needs; TestRecorded waits for the answer in the recording

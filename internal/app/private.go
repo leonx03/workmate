@@ -201,7 +201,7 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 	// gets no address to ask something at by itself, and no key.
 	t.account = agent.Account{ID: x.ID, Name: x.Name, Kind: wire.Own, URL: at.Path}
 	t.host = &agent.Host{Private: true, Mark: a.opt.Agent.Mark, Tools: s.Tools, Decide: t.decide, Emit: t.heard,
-		Call: func(_, tool string, input json.RawMessage) agent.Reply {
+		Call: func(_, _, tool string, input json.RawMessage) agent.Reply {
 			if !slices.ContainsFunc(s.Tools, func(x agent.Tool) bool { return x.Name == tool }) {
 				return agent.Reply{Text: noTool(tool)}
 			}
