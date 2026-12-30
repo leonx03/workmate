@@ -549,8 +549,9 @@ const (
 // not known is refused, as a server could fetch something for it, or load or change a model.
 type asked struct {
 	model string
-	over  func() bool // nobody waits for the answer any more
-	deep  int         // the number of blocks around this one
+	over  func() bool     // nobody waits for the answer any more
+	deep  int             // the number of blocks around this one
+	kinds map[string]part // of blocks; here, as there can be blocks in blocks
 }
 
 type part func(*asked, json.RawMessage) error
@@ -560,40 +561,16 @@ func (q *asked) check(body []byte) error {
 	if levels(body) > maxLevels {
 		return errDeep
 	}
+	q.kinds = kinds
 	return top(q, body)
 }
 
-var (
-	top = object("model", "max_tokens stream temperature top_p top_k", map[string]part{
-		"model": func(q *asked, raw json.RawMessage) error {
-			if name, ok := word(raw); !ok || name != q.model {
-				return errModel
-			}
-			return nil
-		},
-		"messages":           list(object("", "role", map[string]part{"content": blocks})),
-		"system":             blocks,
-		"tools":              list(tool),
-		"stop_sequences":     list(plain),
-		"tool_choice":        object("", "type name disable_parallel_tool_use", nil),
-		"thinking":           object("", "type budget_tokens display", nil),
-		"output_config":      object("", "effort", map[string]part{"format": object("", "type", map[string]part{"schema": form})}),
-		"context_management": object("", "", map[string]part{"edits": list(edit)}),
-		"metadata":           object("", "user_id", nil),
-	})
+// The one table of what may be in a question: at its top, and in each kind of block.
+var top, kinds = table()
 
-	amount = either(object("", "type value", nil))
-	edit   = object("", "type", map[string]part{"keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))})
-	cache  = either(object("", "type ttl scope", nil))
-
-	// A tool with another type runs at the server.
-	tool = object("", "name description strict eager_input_streaming defer_loading", map[string]part{"type": oneOf("custom"), "input_schema": form, "cache_control": cache})
-
-	said  = list(block)
-	kinds = map[string]part{} // of blocks
-)
-
-func init() { // and not above, as there can be blocks in blocks
+func table() (top part, kinds map[string]part) {
+	kinds = map[string]part{}
+	cache := either(object("", "type ttl scope", nil))
 	source := object("type", "media_type data", map[string]part{"type": oneOf("base64", "text", "content"), "content": blocks})
 	kind := func(name, plains string, parts map[string]part) {
 		parts["type"], parts["cache_control"] = oneOf(name), cache // so there is no other type beside it
@@ -606,6 +583,27 @@ func init() { // and not above, as there can be blocks in blocks
 	kind("tool_result", "tool_use_id is_error", map[string]part{"content": blocks})
 	kind("thinking", "thinking signature", map[string]part{})
 	kind("redacted_thinking", "data", map[string]part{})
+
+	amount := either(object("", "type value", nil))
+	top = object("model", "max_tokens stream temperature top_p top_k", map[string]part{
+		"model": func(q *asked, raw json.RawMessage) error {
+			if name, ok := word(raw); !ok || name != q.model {
+				return errModel
+			}
+			return nil
+		},
+		"messages": list(object("", "role", map[string]part{"content": blocks})),
+		"system":   blocks,
+		// A tool with another type runs at the server.
+		"tools":              list(object("", "name description strict eager_input_streaming defer_loading", map[string]part{"type": oneOf("custom"), "input_schema": form, "cache_control": cache})),
+		"stop_sequences":     list(plain),
+		"tool_choice":        object("", "type name disable_parallel_tool_use", nil),
+		"thinking":           object("", "type budget_tokens display", nil),
+		"output_config":      object("", "effort", map[string]part{"format": object("", "type", map[string]part{"schema": form})}),
+		"context_management": object("", "", map[string]part{"edits": list(object("", "type", map[string]part{"keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))}))}),
+		"metadata":           object("", "user_id", nil),
+	})
+	return top, kinds
 }
 
 // blocks looks at what is said in a message. All that is in a block has to come with it, so
@@ -618,15 +616,15 @@ func blocks(q *asked, raw json.RawMessage) error {
 		return errDeep
 	}
 	defer func() { q.deep-- }()
-	return said(q, raw)
+	return list(block)(q, raw)
 }
 
 func block(q *asked, raw json.RawMessage) error {
 	var is struct{ Type string }
-	if json.Unmarshal(raw, &is) != nil || kinds[is.Type] == nil {
+	if json.Unmarshal(raw, &is) != nil || q.kinds[is.Type] == nil {
 		return errAsk
 	}
-	return kinds[is.Type](q, raw)
+	return q.kinds[is.Type](q, raw)
 }
 
 // form looks at the form of a tool or an answer. Its names are free, but it may not point to an
