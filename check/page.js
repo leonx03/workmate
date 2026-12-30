@@ -355,10 +355,32 @@ const whileItWorks = async (page, must, shot) => {
   await page.waitForTimeout(600); // a press right after something moved does nothing
   await strip.getByRole('button', {name: 'Remove: ' + gone}).click(); await strip.getByText('Not sent yet').waitFor();
   await until(page, 'the end of the turn that a message joined', async text => { const {events} = await call('GET', `/api/sessions/${ses.id}/events`); return rowOf(ses.id).state === 'idle' && events.slice(events.findLastIndex(e => e.kind === 'user' && e.text === text)).some(e => e.kind === 'done') }, reads, 60000);
-  const all = (await page.evaluate(() => call('GET', `/api/sessions/${ses.id}/events`))).events, turn = all.slice(all.findLastIndex(e => e.kind === 'user' && /echo held$/.test(e.text))), at = is => turn.findIndex(is), [id, back] = [reads, gone].map(text => turn.find(e => e.kind === 'user' && e.text === text).id);
+  const all = (await page.evaluate(() => call('GET', `/api/sessions/${ses.id}/events`))).events, turn = all.slice(all.findLastIndex(e => e.kind === 'user' && /echo held$/.test(e.text))), at = is => turn.findIndex(is), id = turn.find(e => e.kind === 'user' && e.text === reads).id, back = turn.find(e => e.kind === 'back')?.id;
   must(at(e => e.kind === 'result') < at(e => e.kind === 'read' && e.id === id) && at(e => e.kind === 'read' && e.id === id) < at(e => e.kind === 'done') && turn.filter(e => e.kind === 'done').length === 1, 'the model reads it right after the step, in the same turn');
-  must(turn.some(e => e.kind === 'back' && e.id === back && e.ok) && !turn.some(e => /^(read|got)$/.test(e.kind) && e.id === back), 'and what was taken back is never read');
+  must(turn.some(e => e.kind === 'back' && e.ok) && !turn.some(e => e.text === gone || /^(read|got)$/.test(e.kind) && e.id === back), 'and what was taken back is never read');
   for (const again of [false, true]) { if (again) await page.reload(); await page.locator('#log > .u:visible', {hasText: reads}).waitFor(); must(await shown(reads) === 1 && !await shown(gone) && !await strip.isVisible(), 'it stands in the conversation once' + (again ? ', also when the page loads again' : '')) }
+};
+// readNow sends two messages during a command and presses Send now. The model reads both at once, in the same turn, while
+// the command goes on. A small phone shows all that a person needs for that.
+const readNow = async (page, must, shot) => {
+  const strip = page.locator('.wm'), texts = ['read this at once', 'and this too'], button = strip.getByRole('button', {name: 'Send now'}), was = page.viewportSize();
+  await sends(page, 'run: for i in $(seq 25); do sleep 1; done; echo later');
+  await page.locator('.ask').getByText('May I use Bash?').waitFor(); await page.getByRole('button', {name: 'Approve', exact: true}).click();
+  await page.waitForFunction(() => /^Bash: /.test(document.querySelector('.now.busy')?.children[1]?.textContent));
+  for (const text of texts) await sends(page, text);
+  await strip.getByText('2 not sent yet').waitFor(); await button.waitFor();
+  await page.setViewportSize({width: 390, height: 400}); await page.waitForTimeout(600); // a press right after something moved does nothing
+  const boxes = await Promise.all([button, page.getByRole('textbox', {name: 'Message'}), page.getByRole('button', {name: 'Send', exact: true})].map(x => x.boundingBox()));
+  must(boxes.every(b => b && b.x >= 0 && b.y >= 0 && b.x + b.width <= 390.5 && b.y + b.height <= 400.5), 'on a phone of 390 by 400 Send now, the message box and Send are wholly there'); await shot(page, 'send-now-small');
+  await page.setViewportSize(was); await page.waitForTimeout(600); await button.click();
+  await until(page, 'both messages read', async texts => { const {events} = await call('GET', `/api/sessions/${ses.id}/events`), turn = events.slice(events.findLastIndex(e => e.kind === 'user' && /echo later$/.test(e.text))); return texts.every(t => turn.some(e => e.kind === 'read' && e.id === turn.find(u => u.kind === 'user' && u.text === t).id)) }, texts, 8000);
+  await until(page, 'the end of that turn', () => rowOf(ses.id).state === 'idle'); await shot(page, 'sent-now');
+  const of = async () => { const {events} = await page.evaluate(() => call('GET', `/api/sessions/${ses.id}/events`)); return events.slice(events.findLastIndex(e => e.kind === 'user' && /echo later$/.test(e.text))) }, turn = await of();
+  must(turn.filter(e => e.kind === 'done').length === 1 && !turn.some(e => e.kind === 'halt' || e.kind === 'stopped') && turn.some(e => e.kind === 'result' && /background/.test(e.text)), 'the model reads both at once, the turn has one end, and the command goes on');
+  for (const text of texts) must(await page.locator('#log > .u:visible', {hasText: text}).count() === 1, 'it stands in the conversation once: ' + text);
+  must(!await strip.isVisible(), 'and nothing waits any more');
+  for (const end = Date.now() + 60000; (await of()).filter(e => e.kind === 'done').length < 2; await page.waitForTimeout(500)) if (Date.now() > end) throw new Error('the end of the command never came'); // the agent hears of it, and says something then
+  await until(page, 'rest', () => rowOf(ses.id).state === 'idle');
 };
 const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' + what) };
 
@@ -472,6 +494,7 @@ const must = (ok, what) => { if (!ok) throw new Error(what); console.log('✓ ' 
   must(await p.locator('.fits').isHidden(), 'and says nothing when it fits');
   await withoutLine(p, must, shot, errors);
   await whileItWorks(p, must, shot);
+  await readNow(p, must, shot);
   await require('./files.js')(p, must, shot);
   // How full the conversation is, and compacting it.
   const meter = p.getByRole('button', {name: /^Context: \d+K of 66K$/});
