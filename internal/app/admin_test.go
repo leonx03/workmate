@@ -660,7 +660,7 @@ func TestNoFolderMovesWhileACommandRunsAsAdministrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	inWay := func() bool {
-		return slices.ContainsFunc(a.LookAtMove(t.Context(), other, "", "new").InWay, func(h Hurdle) bool { return h.What == wire.WayFar && h.ID == "boxed" })
+		return slices.ContainsFunc(a.LookAtMove(t.Context(), other, "", "new", false).InWay, func(h Hurdle) bool { return h.What == wire.WayFar && h.ID == "boxed" })
 	}
 	if err := a.SetAdmin(turn("on", "boxed"), "pc", true); err != nil {
 		t.Fatal(err)

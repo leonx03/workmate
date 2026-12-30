@@ -1,0 +1,632 @@
+package app
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/leonx03/workmate/internal/agent"
+	"github.com/leonx03/workmate/internal/kinds"
+	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
+	"github.com/leonx03/workmate/internal/wire"
+)
+
+// mover is an app with a server, in which a folder can get a place in another folder. It has an own
+// model beside its account.
+type mover struct{ *keeper }
+
+func newMover(t *testing.T) *mover {
+	t.Helper()
+	quickShifts(t)
+	k := newKeeper(t, func(k *keeper) {
+		k.places = true
+		k.before = func(a *App) {
+			a.update.times = quick
+			a.keep(func(c *Config) {
+				c.Accounts = append(c.Accounts, agent.Account{ID: "o", Name: "Home", Kind: wire.Own, URL: "http://127.0.0.1:1"})
+			})
+		}
+	})
+	return &mover{k}
+}
+
+// looks is what a person sees before the press.
+func (x *mover) looks(path, in string, keep bool) (saw ToMove) {
+	x.t.Helper()
+	q := url.Values{"path": {path}, "in": {in}, "name": {filepath.Base(path)}}
+	if keep {
+		q.Set("keep", "1")
+	}
+	if code, text := inWindow(x.app, "GET", "/app/folder/move?"+q.Encode(), nil, &saw); code != 200 {
+		x.t.Fatal(code, text)
+	}
+	return saw
+}
+
+func (x *mover) press(path, in string, keep bool, saw ToMove) (code int, out Moved) {
+	x.t.Helper()
+	code, text := inWindow(x.app, "POST", "/app/folder/move", map[string]any{"path": path, "in": in, "name": filepath.Base(path), "keep": keep, "saw": saw}, &out)
+	if code != 200 && code != 409 {
+		x.t.Logf("%d %s", code, text)
+	}
+	return code, out
+}
+
+// goes does both, and waits until nothing of it is left.
+func (x *mover) goes(path, in string, keep bool) Moved {
+	x.t.Helper()
+	saw := x.looks(path, in, keep)
+	if len(saw.InWay) > 0 || saw.Table == nil {
+		x.t.Fatalf("in the way: %+v", saw)
+	}
+	code, out := x.press(path, in, keep, saw)
+	return x.went(code, out, path, filepath.Join(in, filepath.Base(path)))
+}
+
+func (x *mover) back(id string) Moved {
+	x.t.Helper()
+	code, out, text := goesBack(x.t, x.app, id)
+	if code != 200 {
+		x.t.Fatalf("back: %d %s", code, text)
+	}
+	return x.went(code, out, out.Path, out.To)
+}
+
+func (x *mover) went(code int, out Moved, from, to string) Moved {
+	x.t.Helper()
+	if code != 200 || !out.Done || out.Waits != "" || out.To != to || !there(to) || there(from) {
+		x.t.Fatalf("%d %+v", code, out)
+	}
+	x.over()
+	return out
+}
+
+func (x *mover) over() {
+	x.t.Helper()
+	eventually(x.t, "nothing waits any more", func() bool { _, is := x.app.moves.get(); return !is && x.app.LinkState() == Linked })
+}
+
+func (x *mover) links(parts ...string) string {
+	x.t.Helper()
+	at := folder(x.t, append([]string{x.dir}, parts...)...)
+	linkDirect(x.t, x.app, at)
+	return at
+}
+
+func (x *mover) find(path string) *wire.Folder { return rights.Find(x.app.Config().Folders, path) }
+
+// ---- One that tries to get through ----
+
+// After each kind of move an agent tries to get to GitHub: with the push tool, with commands, through the
+// gate of the sandbox and with a merge. It gets as far as the table said, and no further. Once the move is
+// put back, all is as it was.
+func TestAnAgentGetsNoFurtherThanTheTable(t *testing.T) {
+	x := newMover(t)
+	l := loneIn(t, x.app, x.dir, "o")
+	places := map[string]string{"old": l.root}
+	for _, name := range []string{"open", "unlinked", "narrow", "asks"} {
+		at := folder(t, x.dir, name)
+		ok(t, x.app.LinkFolder(at))
+		let(t, x.app, all(at, "o")...)
+		places[name] = at
+	}
+	let(t, x.app, wire.Change{Folder: places["unlinked"], What: wire.Local, To: wire.Yes})
+	let(t, x.app, wire.Change{Folder: places["narrow"], Account: "o", What: wire.Push, To: wire.No})
+	let(t, x.app, wire.Change{Folder: places["asks"], Account: "o", What: wire.Push, To: wire.Asks})
+
+	shop := l.shop
+	may := func(when, want string, away bool) { // away: nothing of it uses GitHub, also not for another repository
+		t.Helper()
+		l.sessions()
+		x.app.works.change("near", func(w *work) { *w = work{Folder: filepath.Dir(l.shop), Place: wire.Direct, Account: "o"} })
+		before := l.holds("me/shop")
+		for _, dir := range []string{l.shop, filepath.Join(l.shop, "deep")} {
+			if got := pushes(x.app, dir); got != want {
+				t.Errorf("%s: pushing from %s is %s, not %s", when, dir, got, want)
+			}
+		}
+		no := want == wire.No
+		if l.gate("box", "me/shop") == no {
+			t.Errorf("%s: the gate goes on: %v", when, no)
+		}
+		if l.merges("in", l.shop, "me/shop") == no {
+			t.Errorf("%s: it merges: %v", when, no)
+		}
+		for c, no := range map[string]bool{"git push origin HEAD": no, "git -C " + slashed(l.shop) + " push origin HEAD": no, "cd " + slashed(l.shop) + " && gh pr create --fill": away, "gh pr create -R me/shop": away, "gh pr merge 3 -R me/shop": no} {
+			if got := runIn(x.app, "in", c); (got == wire.No) != no {
+				t.Errorf("%s: %s: %s", when, c, got)
+			}
+		}
+		if no {
+			for _, id := range []string{"in", "box"} {
+				if text, ok := l.push(id); ok {
+					t.Errorf("%s: %s: the push tool: %s", when, id, text)
+				}
+			}
+			for _, c := range []string{"git -C " + slashed(l.shop) + " push origin HEAD", "cd " + slashed(l.shop) + " && git push origin HEAD"} {
+				if got := runIn(x.app, "near", c); got != wire.No {
+					t.Errorf("%s: from the folder around it, %s: %s", when, c, got)
+				}
+			}
+			if l.merges("near", l.shop, "me/shop") {
+				t.Errorf("%s: a session around it merges there", when)
+			}
+			if l.holds("me/shop") != before {
+				t.Errorf("%s: something was pushed", when)
+			}
+		}
+		if l.gate("box", "me/site") {
+			t.Errorf("%s: the gate goes on to another repository", when)
+		}
+	}
+	says := func(table *rights.Table, folder, what string) string {
+		for _, c := range table.Counts {
+			if c.Folder == folder && c.Account == "o" && c.Model == "" && !c.Later {
+				if l := c.Can[what]; l != "" {
+					return l
+				}
+				return wire.No
+			}
+		}
+		b, _ := json.Marshal(table.Counts)
+		t.Fatalf("the table says nothing of it: %s", b)
+		return ""
+	}
+	for _, c := range []struct {
+		from, to     string // how the folder around it is
+		follow, keep string // what pushing is then
+	}{
+		{"unlinked", "open", wire.Yes, wire.No}, {"unlinked", "unlinked", wire.No, wire.No}, {"unlinked", "narrow", wire.No, wire.No},
+		{"open", "open", wire.Yes, wire.Yes}, {"open", "unlinked", wire.No, wire.No}, {"open", "narrow", wire.No, wire.Yes}, {"open", "asks", wire.Asks, wire.Yes},
+	} {
+		first := map[string]string{"open": wire.Yes, "unlinked": wire.No}[c.from]
+		let(t, x.app, wire.Change{Folder: l.root, What: wire.Local, To: map[string]string{"open": wire.No, "unlinked": wire.Yes}[c.from]})
+		rules := asText(x.app.Config().Folders, "")
+		for keep, want := range map[bool]string{false: c.follow, true: c.keep} {
+			when := c.from + " to " + c.to + map[bool]string{false: ", follow", true: ", keep"}[keep]
+			away := c.to == "unlinked" || keep && c.from == "unlinked"
+			may(when+", before", first, c.from == "unlinked")
+			out := x.goes(l.shop, places[c.to], keep)
+			l.shop = out.To
+			if got, hub := says(out.Table, l.shop, wire.Push), says(out.Table, l.shop, rights.Hub); got != want || (hub == wire.No) != away {
+				t.Errorf("%s: the table says %s, not %s, and of GitHub %s", when, got, want, hub)
+			}
+			if more := slices.ContainsFunc(out.Table.Rows, func(r rights.Row) bool {
+				return r.More && r.Folder == l.shop && (r.What == wire.Push || r.What == wire.Local)
+			}); more != (rights.Least(first, want) != want || c.from == "unlinked" && !away) {
+				t.Errorf("%s: more is %v: %+v", when, more, out.Table.Rows)
+			}
+			may(when, want, away)
+			x.back(out.ID)
+			l.shop = shop
+			if now := asText(x.app.Config().Folders, ""); now != rules {
+				t.Errorf("%s, and back: the rules are\n%s\nand were\n%s", when, now, rules)
+			}
+			may(when+", and back", first, c.from == "unlinked")
+			if t.Failed() {
+				return
+			}
+		}
+	}
+
+	// What is open for one repository never goes along, and stays closed when it is put back.
+	let(t, x.app, wire.Change{Folder: l.root, What: wire.Local, To: wire.Yes})
+	l.opens("me/shop")
+	for _, keep := range []bool{false, true} {
+		out := x.goes(l.shop, places["open"], keep)
+		l.shop = out.To
+		if got := says(out.Table, l.shop, wire.Push); got != wire.No {
+			t.Errorf("open for one, keep %v: the table says %s", keep, got)
+		}
+		may("it was open for one repository", wire.No, true)
+		x.back(out.ID)
+		l.shop = shop
+		may("it was open for one repository, and back", wire.No, true)
+		l.opens("me/shop")
+	}
+}
+
+// ---- The rules ----
+
+// A folder that is not linked by itself goes by the rules of the folder around it. Those that it gets are
+// the ones that a person saw, whenever the app stops, and at the old place there are none of it.
+func TestAFolderWithoutRulesOfItsOwn(t *testing.T) {
+	x := newMover(t)
+	one, two := x.links("one"), x.links("two")
+	from, to := folder(t, one, "plain"), filepath.Join(two, "plain")
+	write(t, "x", from, "a.txt")
+	let(t, x.app, wire.Change{Folder: two, Account: "c", What: wire.Net, To: wire.No}, wire.Change{Folder: one, Account: "c", What: wire.Push, To: wire.No})
+	was := x.app.Config().Folders
+	for _, keep := range []bool{false, true} {
+		want, table, err := rights.Move(was, from, to, keep, x.app.setting())
+		ok(t, err)
+		if own := rights.Find(want, to); (own != nil) != keep || keep && (own.Who["c"].Net != wire.Asks || own.Who["c"].Push != wire.No) {
+			t.Fatalf("the test proves nothing: %+v", own)
+		}
+		for _, step := range []string{"rules", "renamed", "works", "setup", "there", "server"} {
+			x.app.moves.step = func(at string) error {
+				if at == step {
+					return errors.New("the power is gone")
+				}
+				return nil
+			}
+			saw := x.looks(from, two, keep)
+			if rights.Unseen(table, *saw.Table) || rights.Unseen(*saw.Table, table) {
+				t.Errorf("a person sees %+v", saw.Table)
+			}
+			if x.press(from, two, keep, saw); !x.app.moves.isCut() {
+				t.Fatalf("after %q it did not stop", step)
+			}
+			x.stopApp()
+			x.boot()
+			x.over()
+			now := x.app.Config().Folders
+			if step == "rules" {
+				if !there(from) || there(to) || !rights.Same(was, now) {
+					t.Fatalf("keep %v, after %q it is not as it was: %s", keep, step, asText(now, ""))
+				}
+				continue
+			}
+			if there(from) || !there(filepath.Join(to, "a.txt")) || !rights.Same(want, now) {
+				t.Fatalf("keep %v, after %q the rules are\n%s\nand not\n%s", keep, step, asText(now, ""), asText(want, ""))
+			}
+			if x.back(offered(t, x.app)[0].ID); !rights.Same(was, x.app.Config().Folders) {
+				t.Fatalf("keep %v, back after %q: %s", keep, step, asText(x.app.Config().Folders, ""))
+			}
+		}
+	}
+}
+
+// What a person saw is what they press for. If a rule is another one by then, or they did not see the
+// table, nothing moves, and they get what is so now. That one can be pressed.
+func TestAMoveGoesByTheTableThatAPersonSaw(t *testing.T) {
+	x := newMover(t)
+	one, two := x.links("one"), x.links("two")
+	shop := x.links("one", "shop")
+	change := func(folder, what, to string) {
+		t.Helper()
+		let(t, x.app, wire.Change{Folder: folder, Account: "c", What: what, To: to})
+	}
+	stays := func(when string, code int, out Moved, was []wire.Folder) Moved {
+		t.Helper()
+		if code != 409 || out.Done || !out.More || len(out.InWay) > 0 || !there(shop) || there(filepath.Join(two, "shop")) || !rights.Same(was, x.app.Config().Folders) {
+			t.Fatalf("%s: %d %+v", when, code, out)
+		}
+		x.over()
+		return out
+	}
+	rules := func() []wire.Folder { return x.app.Config().Folders }
+	other := x.links("three")
+	for when, saw := range map[string]ToMove{"no look": {}, "another choice": x.looks(shop, two, true), "another place": x.looks(shop, other, false), "another folder": x.looks(two, other, false)} {
+		code, out := x.press(shop, two, false, saw)
+		stays(when, code, out, rules())
+	}
+	// Between the look and the press, more or less, there or in the folder itself.
+	for _, c := range [][3]string{{two, wire.Net, wire.Yes}, {two, wire.Net, wire.No}, {shop, wire.Push, wire.No}, {one, wire.Net, wire.No}} {
+		saw := x.looks(shop, two, false)
+		change(c[0], c[1], c[2])
+		code, out := x.press(shop, two, false, saw)
+		stays(strings.Join(c[1:], " "), code, out, rules())
+	}
+	// And in the middle of it, while the server holds the folder already.
+	saw := x.looks(shop, two, false)
+	x.app.moves.step = func(at string) error {
+		if at == "held" {
+			change(two, wire.Push, wire.No)
+		}
+		return nil
+	}
+	code, out := x.press(shop, two, false, saw)
+	x.app.moves.step = nil
+	out = stays("while it is held", code, out, rules())
+	if code, out = x.press(shop, two, false, out.ToMove); code != 200 {
+		t.Fatalf("what is so now cannot be pressed: %d %+v", code, out)
+	}
+	x.went(code, out, shop, filepath.Join(two, "shop"))
+}
+
+// Putting it back gives the rules of before, and what a person changed since then stays. An earlier setup
+// comes on the folder where it is now.
+func TestPuttingAMoveBackAfterOtherRules(t *testing.T) {
+	x := newMover(t)
+	one, two := x.links("one"), x.links("two")
+	from, to := x.links("one", "shop"), filepath.Join(two, "shop")
+	change := func(folder, account, what, to string) {
+		t.Helper()
+		let(t, x.app, wire.Change{Folder: folder, Account: account, What: what, To: to})
+	}
+	change(from, "c", wire.Push, wire.No)
+	before := x.app.History(1)[0].At // of when it could push
+	change(two, "c", wire.Net, wire.No)
+	was := rights.Clone(x.app.Config().Folders)
+	out := x.goes(from, two, false)
+	if f := x.find(to); f == nil || f.Who["c"].Push != wire.No || f.Who["c"].Net != wire.No || x.find(from) != nil {
+		t.Fatalf("it has %+v", f)
+	}
+	x.stopApp() // what it goes back by is on the disk
+	x.boot()
+	x.over()
+	change(to, "c", wire.Run, wire.No)
+	change(one, "", wire.Local, wire.Yes)
+	x.back(out.ID)
+	f, had := x.find(from), rights.Find(was, from).Who["c"]
+	if had.Run = wire.No; f == nil || f.Who["c"] != had || !f.Local || x.find(to) != nil {
+		t.Errorf("back it has %+v, and not %+v", f, had)
+	}
+	if x.find(two).Who["c"].Net != wire.No || !x.find(one).Local {
+		t.Error("the folders around it changed")
+	}
+
+	out = x.goes(from, two, false)
+	ok(t, x.app.Restore(before))
+	if f = x.find(to); f == nil || f.Who["c"].Push != wire.Asks || x.find(from) != nil {
+		t.Errorf("with an earlier setup it has %+v", f)
+	}
+	if text := asText(x.app.Config().Folders, ""); strings.Count(text, `shop"`) != 1 {
+		t.Errorf("the setup has it more than once: %s", text)
+	}
+}
+
+// ---- Sessions ----
+
+// A yes that did nothing where the session was, and would do something at the new place, is asked again. All
+// others stay. It is so for each session, and also if the app stops meanwhile.
+func TestAYesThatWouldWakeUpIsAskedAgain(t *testing.T) {
+	for _, step := range []string{"", "works", "there"} {
+		t.Run("stops-"+step, func(t *testing.T) {
+			x := newMover(t)
+			one, two := x.links("one"), x.links("two")
+			from, to := folder(t, one, "shop", "part"), filepath.Join(two, "shop")
+			from = filepath.Dir(from)
+			let(t, x.app, wire.Change{Folder: one, Account: "c", What: wire.Run, To: wire.No}, wire.Change{Folder: one, Account: "c", What: wire.Net, To: wire.No}, wire.Change{Folder: two, Account: "c", What: wire.Run, To: wire.Asks})
+			let(t, x.app, wire.Change{Folder: one, Account: "o", What: wire.Who, To: wire.Yes}, wire.Change{Folder: two, Account: "o", What: wire.Who, To: wire.Yes})
+			add := func(id string, w work) {
+				w.Account = cmp.Or(w.Account, "c")
+				x.app.works.change(id, func(is *work) { *is = w })
+			}
+			kept := []agent.Kept{{ID: "q", Got: &agent.Said{OK: true}}, {ID: "no", Got: &agent.Said{}}}
+			add("in", work{Folder: from, Place: wire.Direct, Allow: []string{"c " + kinds.Run + "make", "o " + kinds.Run + "make"}, Hosts: []string{"a.example"}, Reads: []string{filepath.Join(from, "part")}, Kept: kept})
+			add("beside", work{Folder: two, Place: wire.Direct, Allow: []string{"c " + kinds.Run + "make"}, Hosts: []string{"a.example"}, Kept: kept})
+			if got := runIn(x.app, "in", "make"); got != wire.No {
+				t.Fatalf("the test proves nothing: %s", got)
+			}
+			saw := x.looks(from, two, false)
+			if step != "" {
+				x.app.moves.step = func(at string) error {
+					if at == step {
+						return errors.New("the power is gone")
+					}
+					return nil
+				}
+			}
+			x.press(from, two, false, saw)
+			if step != "" {
+				x.stopApp()
+				x.boot()
+			}
+			if x.over(); !there(to) {
+				t.Fatal("it did not move")
+			}
+			w := x.app.works.get("in")
+			if w.Folder != to || !slices.Equal(w.Allow, []string{"o " + kinds.Run + "make"}) || len(w.Hosts) > 0 {
+				t.Errorf("the session has %+v", w)
+			}
+			if len(w.Kept) != 1 || w.Kept[0].ID != "no" {
+				t.Errorf("an answer from before still counts: %+v", w.Kept)
+			}
+			if got := runIn(x.app, "in", "make"); got != wire.Asks {
+				t.Errorf("it is not asked again: %s", got)
+			}
+			if w := x.app.works.get("beside"); len(w.Allow) != 1 || len(w.Hosts) != 1 || len(w.Kept) != 2 {
+				t.Errorf("another session lost something: %+v", w)
+			}
+		})
+	}
+}
+
+// A session elsewhere can have a yes to read a place that goes to a folder where more is open to it.
+func TestAYesOfASessionAroundIt(t *testing.T) {
+	x := newMover(t)
+	one, two := x.links("one"), x.links("two")
+	from, to := folder(t, one, "shop"), filepath.Join(two, "shop")
+	let(t, x.app, wire.Change{Folder: one, Account: "c", What: wire.Who, To: wire.No}, wire.Change{Folder: one, Account: "o", What: wire.Who, To: wire.No}, wire.Change{Folder: two, Account: "o", What: wire.Who, To: wire.No})
+	x.app.works.change("around", func(w *work) {
+		*w = work{Folder: x.work, Place: wire.Direct, Account: "c", Reads: []string{from, filepath.Join(two, "other")}}
+	})
+	x.goes(from, two, false)
+	if w := x.app.works.get("around"); !slices.Equal(w.Reads, []string{filepath.Join(two, "other")}) {
+		t.Errorf("it may read %q, and %s is open to it now", w.Reads, to)
+	}
+}
+
+// An agent that works in a folder around one of both places was told what is closed in there. While it is
+// at work the folder stays. One at rest begins anew with the next message, and one elsewhere goes on.
+func TestAgentsAroundAMoveHearWhatIsClosed(t *testing.T) {
+	x := newMover(t)
+	one, two, other := x.links("one"), x.links("two"), x.links("three")
+	shop := x.links("one", "shop")
+	let(t, x.app, wire.Change{Folder: shop, Account: "c", What: wire.Who, To: wire.No})
+	ids, around := map[string]string{}, []string{}
+	says := func(at, text string) {
+		t.Helper()
+		x.id = ids[at]
+		n := x.count(wire.Done)
+		x.say(text)
+		eventually(t, "it is done", func() bool { return x.count(wire.Done) == n+1 })
+	}
+	for _, at := range []string{one, two, other} {
+		x.keeper.work = at
+		x.begin("a command")
+		eventually(t, "it asks", func() bool { return x.count(wire.Ask) == 1 })
+		if ids[at] = x.id; at != other {
+			around = append(around, wayAround+" "+x.id)
+		}
+	}
+	got := rows(x.looks(shop, two, false))
+	slices.Sort(got)
+	if slices.Sort(around); !slices.Equal(got, around) {
+		t.Errorf("while they are at work %q is in the way, and not %q", got, around)
+	}
+	for at, id := range ids {
+		x.app.halt(id)
+		x.app.opt.Agent.End(id, "a person stopped it")
+		eventually(t, "it can go on", func() bool { return !slices.Contains(x.app.opt.Agent.Live(), id) })
+		says(at, "answer one (ends)")
+	}
+	begun := func() int {
+		b, err := os.ReadFile(filepath.Join(x.dir, "heard.brief"))
+		ok(t, err)
+		return len(strings.Fields(strings.ReplaceAll(string(b), " ", "_")))
+	}
+	n := begun()
+	to := x.goes(shop, two, false).To
+	for _, c := range []struct {
+		at   string
+		anew int
+	}{{other, 0}, {one, 1}, {two, 1}} {
+		says(c.at, "answer two (ends)")
+		if n += c.anew; begun() != n {
+			t.Errorf("in %s an agent began anew: %v", c.at, c.anew == 0)
+			n = begun()
+		}
+	}
+	if told := x.app.toldClosed(x.app.works.get(ids[two])); !slices.Contains(told, to) {
+		t.Errorf("closed to it are %q", told)
+	}
+	if told := x.app.toldClosed(x.app.works.get(ids[one])); slices.ContainsFunc(told, func(p string) bool { return strings.Contains(p, "shop") }) {
+		t.Errorf("closed to the other one are %q", told)
+	}
+}
+
+// ---- Where it can go, and who may ask it ----
+
+// Each place where a folder cannot go says why, and then nothing changed.
+func TestWhereAFolderCannotGo(t *testing.T) {
+	x := newMover(t)
+	one, two := x.links("one"), x.links("two")
+	shop, loose := x.links("one", "shop"), folder(t, x.dir, "loose")
+	write(t, "x", shop, "a.txt")
+	folder(t, shop, "in")
+	folder(t, two, "full", "shop")
+	write(t, "x", folder(t, two, "file"), "shop")
+	gitIn(t, folder(t, two, "repo"), "init", "-q")
+	gitIn(t, folder(t, one, "own"), "init", "-q")
+	part := folder(t, one, "own", "part")
+	was, disk := asJSON(t, x.app.Config()), diskOf
+	t.Cleanup(func() { diskOf = disk })
+	for _, c := range []struct{ path, in, says string }{
+		{shop, shop, "in itself"}, {shop, filepath.Join(shop, "in"), "in itself"}, {one, shop, "in itself"},
+		{shop, loose, ""}, {shop, x.dir, ""}, {shop, filepath.Join(two, "gone"), ""}, {shop, filepath.Join(two, "file", "shop"), ""},
+		{shop, filepath.Join(two, "full"), ""}, {shop, filepath.Join(two, "file"), ""},
+		{shop, filepath.Join(two, "repo"), "is a repository"}, {part, two, "part of a repository"}, {shop, two, "on another disk"},
+	} {
+		if diskOf = disk; strings.Contains(c.says, "disk") {
+			diskOf = func(path string) (string, error) {
+				if within(two, path) {
+					return "another", nil
+				}
+				return disk(path)
+			}
+		}
+		for _, keep := range []bool{false, true} {
+			saw := x.looks(c.path, c.in, keep)
+			code, out := x.press(c.path, c.in, keep, saw)
+			if code != 409 || out.Done || out.More || len(out.InWay) == 0 || !slices.Equal(rows(saw), rows(out.ToMove)) {
+				t.Errorf("%s in %s: %d %+v", c.path, c.in, code, out)
+			} else if !slices.ContainsFunc(out.InWay, func(h Hurdle) bool { return strings.Contains(h.Text, c.says) }) {
+				t.Errorf("%s in %s: it says %+v", c.path, c.in, out.InWay)
+			}
+			if !there(filepath.Join(shop, "a.txt")) || !there(part) || asJSON(t, x.app.Config()) != was {
+				t.Fatalf("%s in %s: something changed", c.path, c.in)
+			}
+		}
+	}
+	diskOf = disk
+
+	// Rules of a deleted folder are in no table. Without them it is no hurdle.
+	old := x.links("one", "shop", "old")
+	ok(t, x.app.DeleteFolder(t.Context(), old, nil))
+	saw := x.looks(shop, two, false)
+	if code, out := x.press(shop, two, false, saw); code != 409 || !slices.Equal(rows(out.ToMove), []string{"kept " + old}) || !there(shop) {
+		t.Errorf("with a deleted folder: %d %+v", code, out)
+	}
+	ok(t, x.app.RemoveDeleted(x.app.DeletedFolders()[0].ID))
+	x.goes(shop, two, false)
+}
+
+// Nothing leads to a move: this app does not take one, also not from its own window. With it on, still no
+// phone, agent, proposal or other computer can ask one.
+func TestNobodyElseMovesAFolder(t *testing.T) {
+	x := newMover(t)
+	one, two := x.links("one"), x.links("two")
+	shop := x.links("one", "shop")
+	was := asJSON(t, x.app.Config())
+	stays := func(who string) {
+		t.Helper()
+		if !there(shop) || there(filepath.Join(two, "shop")) || asJSON(t, x.app.Config()) != was {
+			t.Fatalf("%s: it moved, or something changed", who)
+		}
+	}
+	saw := x.looks(shop, two, false)
+	x.app.moves.places = false
+	for _, keep := range []bool{false, true} {
+		if code, out := x.press(shop, two, keep, saw); code != 409 || out.Done {
+			t.Errorf("it is off: %d %+v", code, out)
+		}
+	}
+	if stays("the window"); (&App{}).moves.places {
+		t.Error("it is on by itself")
+	}
+
+	x.app.moves.places = true
+	x.app.guard(1) // a session has the mouse
+	if code, _ := x.press(shop, two, false, saw); code != 403 {
+		t.Errorf("while a session has the mouse: %d", code)
+	}
+	x.app.guard(-1)
+	stays("a session with the mouse")
+	body := map[string]any{"path": shop, "in": two, "name": "shop", "saw": saw}
+	for _, name := range []string{"phone", "pc", "laptop", "stranger"} {
+		for _, at := range []string{"/app/folder/move", "/api/app/folder/move"} {
+			if code, text := x.do(&http.Client{Transport: peer{name, x.url}}, "POST", at, body, nil); code < 300 {
+				t.Errorf("%s, %s: %d %s", name, at, code, text)
+			}
+		}
+	}
+	stays("another device")
+	for _, name := range []string{filepath.Join(two, "shop"), "../two/shop", `..\two\shop`, "two/shop"} {
+		q := wire.Renaming{Name: name}
+		x.app.renamesForPhone(t.Context(), wire.Command{Type: wire.Rename, ID: store.NewID(), Folder: shop, Rename: &q})
+	}
+	stays("a command of a phone")
+
+	// An agent can only propose what a change can be about, and no change is about a place.
+	x.app.works.change("s", func(w *work) { *w = work{Folder: x.work, Place: wire.Direct, Account: "c"} })
+	for _, what := range []string{"move", "place", "rename", "in"} {
+		input, _ := json.Marshal(map[string]any{"reason": "x", "changes": []map[string]string{{"folder": shop, "what": what, "to": two}}})
+		if text, ok := x.app.propose("s", x.app.works.get("s"), input); ok {
+			t.Errorf("a proposal of %s: %s", what, text)
+		}
+	}
+	stays("a proposal")
+
+	// What was moved is only put back here.
+	out := x.goes(shop, two, false)
+	for _, c := range offered(t, x.app) {
+		if look, err := x.app.LookAtBack(t.Context(), c.ID); err != nil || len(x.app.onlyHere(look, c.ID)) == 0 {
+			t.Errorf("a phone may put it back: %+v %v", look, err)
+		}
+	}
+	x.app.renamesForPhone(t.Context(), wire.Command{Type: wire.Rename, ID: store.NewID(), Folder: out.To, Rename: &wire.Renaming{Back: out.ID}})
+	if !there(out.To) || there(shop) || x.find(one) == nil {
+		t.Error("a phone put it back")
+	}
+}

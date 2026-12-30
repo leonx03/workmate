@@ -819,9 +819,9 @@ func (s *Server) moveSessions(x move) error {
 	return nil
 }
 
-// endMoves is for a computer that is removed, so that nobody waits for its app. A folder that
-// is at its new place is finished. For one that was only held nobody knows whether it got
-// there: all that the server has stays under the old name, where it was.
+// endMoves is for a device that is removed, so that nobody waits for its app. A folder that is
+// at its new place is finished. For one that was only held nobody knows whether it got there:
+// all that the server has stays under the old name, where it was.
 func (s *Server) endMoves(computer string) {
 	s.moves.turn.Lock()
 	defer s.moves.turn.Unlock()
@@ -832,6 +832,12 @@ func (s *Server) endMoves(computer string) {
 	s.moves.changeWishes(func(all []wire.Wish) []wire.Wish {
 		return slices.DeleteFunc(all, func(w wire.Wish) bool { return w.Computer == computer })
 	})
+	// It can also be a phone that asked something elsewhere. What the app began with goes on.
+	for _, w := range s.moves.wished() {
+		if w.Device == computer && w.Phase == wire.WishAsked {
+			s.moves.endWish(w.ID, wire.WishNot, &wire.NotRenamed{Why: w.By + " is not linked any more. Nothing was renamed."})
+		}
+	}
 }
 
 // freeMoves is endMoves at the start, for what is only held by a computer that is not linked any
@@ -980,7 +986,7 @@ func slashOf(path string) string {
 // plainName reports whether something is a name and no way to another place. The app looks at
 // more than that, because it knows its system.
 func plainName(name string) bool {
-	return name != "" && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
+	return wire.Readable(name) && len(name) <= 100 && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
 }
 
 // rename takes the wish of a person on a phone for another name of a folder, or for its old one. The
@@ -1051,7 +1057,10 @@ func (s *Server) wish(c caller, x wire.Wish, saw string) (wire.Wish, error) {
 	if err := s.moves.at(x.Computer, x.Folder); err != nil {
 		return x, err
 	}
-	x.By, x.At, x.Phase = c.name, time.Now().UnixMilli(), wire.WishAsked
+	if !s.devices.has(c.id) { // it was removed just now, and that ends its wishes only once
+		return x, refusal{http.StatusForbidden, notRenamedHere}
+	}
+	x.By, x.Device, x.At, x.Phase = c.name, c.id, time.Now().UnixMilli(), wire.WishAsked
 	s.moves.mu.Lock()
 	for _, y := range s.moves.wishes {
 		if y.Computer == x.Computer && !wishOver(y) { // the app does one at a time

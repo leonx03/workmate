@@ -32,6 +32,7 @@ type toMove struct {
 	a                *App
 	home, root, shop string
 	path, in, name   string // what is asked
+	keep             bool
 }
 
 func newToMove(t *testing.T) *toMove {
@@ -48,7 +49,7 @@ func newToMove(t *testing.T) *toMove {
 	return x
 }
 
-func (x *toMove) look() ToMove { return x.a.LookAtMove(x.t.Context(), x.path, x.in, x.name) }
+func (x *toMove) look() ToMove { return x.a.LookAtMove(x.t.Context(), x.path, x.in, x.name, x.keep) }
 
 // links adds a linked folder without the checks of linking.
 func (x *toMove) links(path string, more ...string) string {
@@ -1039,7 +1040,7 @@ func TestAnAgentInTheWayOfAMove(t *testing.T) {
 	at := filepath.Join(u.keeper.dir, "work")
 	look := func() (out ToMove, text string) {
 		t.Helper()
-		out = u.app.LookAtMove(t.Context(), at, "", "job")
+		out = u.app.LookAtMove(t.Context(), at, "", "job", false)
 		b, err := json.Marshal(out)
 		ok(t, err)
 		return out, string(b)

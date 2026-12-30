@@ -40,7 +40,28 @@ type renaming struct {
 	copied   string            // the copy of the session, from the folder on
 	apart    string            // the copy of a person
 	less     bool              // a right was taken away
-	work     map[string]string // of each place with work, from the folder on, how git sees it
+	seenWork map[string]string // of each place with work, from the folder on, how git sees it
+	place    bool              // it gets a place in another folder, and not another name
+	outer    bool              // no linked folder is around it until then
+	keep     bool              // and keeps the rules that count now
+}
+
+// movesElsewhere has newRenaming make one for another place, and movesInside one that no linked folder is
+// around until then. Tests of a new name run once more with them.
+var movesElsewhere, movesInside = false, false
+
+func alsoElsewhere(t *testing.T, test func(*testing.T)) {
+	t.Helper()
+	t.Cleanup(func() { movesElsewhere = false }) // after its parts that go side by side
+	movesElsewhere = true
+	test(t)
+}
+
+func alsoInside(t *testing.T, test func(*testing.T)) {
+	t.Helper()
+	t.Cleanup(func() { movesInside = false })
+	movesInside = true
+	alsoElsewhere(t, test)
 }
 
 // quickShifts lets an app try a rename again soon. It changes nothing if that is so already.
@@ -53,13 +74,33 @@ func quickShifts(t *testing.T) {
 	t.Cleanup(func() { shiftAgain, shiftTry = was, was2 })
 }
 
+// sideBySide sets what the parts of a test share before they begin, as they go at the same time.
+func sideBySide(t *testing.T) {
+	t.Helper()
+	quickShifts(t)
+	ownHome(t)
+	t.Cleanup(func() { oneHome = false })
+	oneHome = true
+}
+
 func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 	t.Helper()
 	quickShifts(t)
+	place, outer := movesElsewhere, movesInside
 	k := newKeeper(t, append(change, func(k *keeper) {
 		k.before = func(a *App) { a.update.times = quick }
+		if k.places = place; place && !outer {
+			k.work = filepath.Join(k.dir, "one", "work")
+		}
 	})...)
-	x := &renaming{keeper: k, from: filepath.Join(k.dir, "work"), to: filepath.Join(k.dir, "job"), apart: filepath.Join(k.dir, "by-hand")}
+	x := &renaming{keeper: k, from: k.work, to: filepath.Join(k.dir, "job"), apart: filepath.Join(k.dir, "by-hand"), place: place, outer: outer, keep: outer}
+	if place {
+		x.to = filepath.Join(k.dir, "two", "work")
+		if !outer {
+			linkDirect(t, k.app, filepath.Join(k.dir, "one"))
+		}
+		linkDirect(t, k.app, folder(t, k.dir, "two"))
+	}
 	linkDirect(t, k.app, folder(t, k.dir, "workshop")) // it only begins with the same name
 	ok(t, k.app.LinkFolder(folder(t, x.from, "part", "deep")))
 	k.app.repos.pending.Wait()
@@ -100,10 +141,10 @@ func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 	})
 	ok(t, ready.Offer{ID: "o", App: ready.File{Path: filepath.Join(k.dir, "app", "workmate")}, New: ready.File{Path: filepath.Join(x.from, "bin", "new"), Sum: "1"},
 		Program: ready.File{Path: filepath.Join(x.from, "bin", "program"), Sum: "2"}, Dir: x.from}.Write(k.app.opt.Dir))
-	x.writes(wire.Note{Kind: wire.Instructions, Folder: "work", Text: "be kind"})
-	x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work", Name: "colour", About: "the colour", Text: "blue"})
+	x.writes(wire.Note{Kind: wire.Instructions, Folder: x.called(x.from), Text: "be kind"})
+	x.writes(wire.Note{Kind: wire.MemoryNote, Folder: x.called(x.from), Name: "colour", About: "the colour", Text: "blue"})
 	x.agree(x.from)
-	x.work = x.seen(x.from)
+	x.seenWork = x.seen(x.from)
 	return x
 }
 
@@ -151,7 +192,7 @@ func (x *renaming) seen(top string) map[string]string {
 func (x *renaming) sameWork(top string) {
 	x.t.Helper()
 	now := x.seen(top)
-	for name, was := range x.work {
+	for name, was := range x.seenWork {
 		if now[name] != was {
 			x.t.Errorf("the work in %q is\n%s\nand it was\n%s", name, now[name], was)
 		}
@@ -171,21 +212,86 @@ func (x *renaming) sameWork(top string) {
 // moves asks for the new name as the page will.
 func (x *renaming) moves() (code int, out Moved) {
 	x.t.Helper()
-	code, text := inWindow(x.app, "POST", "/app/folder/move", map[string]string{"path": x.from, "name": filepath.Base(x.to)}, &out)
+	code, text := inWindow(x.app, "POST", "/app/folder/move", x.wants(), &out)
 	if out.Path == "" {
 		x.t.Logf("%d %s", code, text)
 	}
 	return code, out
 }
 
+// wants is what the page sends. For another place it has what a person saw.
+func (x *renaming) wants() map[string]any {
+	x.t.Helper()
+	q := map[string]any{"path": x.from, "name": filepath.Base(x.to)}
+	if x.place {
+		q["in"], q["keep"] = filepath.Dir(x.to), x.keep
+		var saw ToMove
+		if code, _ := inWindow(x.app, "GET", "/app/folder/move?"+x.query(), nil, &saw); code == 200 {
+			q["saw"] = saw
+		}
+	}
+	return q
+}
+
+func (x *renaming) query() string {
+	q := url.Values{"path": {x.from}, "name": {filepath.Base(x.to)}}
+	if x.place {
+		q.Set("in", filepath.Dir(x.to))
+		if x.keep {
+			q.Set("keep", "1")
+		}
+	}
+	return q.Encode()
+}
+
+// called gives how the server names the folder at a place.
+func (x *renaming) called(top string) string {
+	if x.place && filepath.Dir(top) != x.dir {
+		return filepath.Base(filepath.Dir(top)) + "/" + filepath.Base(top)
+	}
+	return filepath.Base(top)
+}
+
+// gets is what the app says that the folder gets.
+func (x *renaming) gets() string { return shift{From: x.from, To: x.to}.gets() }
+
+// linked are the folders with rules once the folder is at that place.
+func (x *renaming) linked(top string) []string {
+	list := []string{top, filepath.Join(top, "part", "deep"), filepath.Join(x.dir, "workshop")}
+	if x.place {
+		list = append(list, filepath.Join(x.dir, "two"))
+	}
+	if x.place && !x.outer {
+		list = append(list, filepath.Join(x.dir, "one"))
+	}
+	slices.Sort(list)
+	return list
+}
+
 // looksAndMoves does what the page does: it looks, and sends with the press what it saw.
 func looksAndMoves(t *testing.T, a *App, path, name string, out *Moved) (int, string) {
 	t.Helper()
+	return looksAndGoes(t, a, path, filepath.Join(filepath.Dir(path), name), out)
+}
+
+// looksAndGoes is that for any place.
+func looksAndGoes(t *testing.T, a *App, path, to string, out *Moved) (int, string) {
+	t.Helper()
 	var saw ToMove
-	if code, text := inWindow(a, "GET", "/app/folder/move?"+url.Values{"path": {path}, "name": {name}}.Encode(), nil, &saw); code != 200 {
+	in, name := filepath.Dir(to), filepath.Base(to)
+	if code, text := inWindow(a, "GET", "/app/folder/move?"+url.Values{"path": {path}, "in": {in}, "name": {name}}.Encode(), nil, &saw); code != 200 {
 		return code, text
 	}
-	return inWindow(a, "POST", "/app/folder/move", map[string]any{"path": path, "name": name, "saw": saw}, out)
+	return inWindow(a, "POST", "/app/folder/move", map[string]any{"path": path, "in": in, "name": name, "saw": saw}, out)
+}
+
+// storeOf is what the tests with two computers give their folder shop: another name, or a place in the
+// folder shopping.
+func (x *twoApps) storeOf(home string) string {
+	if x.pc.moves.places = movesElsewhere; movesElsewhere {
+		return filepath.Join(home, "shopping", "shop")
+	}
+	return filepath.Join(home, "store")
 }
 
 // settled waits until nothing of a move is left, on both sides.
@@ -212,7 +318,7 @@ func (x *renaming) settled() {
 		slices.Sort(out)
 		return out
 	}
-	if a, b := paths(cfg.Folders), paths(x.app.Config().Folders); !slices.Equal(a, b) || len(a) != 3 {
+	if a, b := paths(cfg.Folders), paths(x.app.Config().Folders); !slices.Equal(a, b) || len(a) != len(x.linked(x.to)) {
 		x.t.Errorf("on the disk are the rules of %q, in memory of %q", a, b)
 	}
 }
@@ -228,14 +334,18 @@ func (x *renaming) is(top, not string) {
 	}
 	x.sameWork(top)
 	cfg := x.app.Config()
-	for _, p := range []string{top, filepath.Join(top, "part", "deep"), filepath.Join(x.dir, "workshop")} {
+	for _, p := range x.linked(top) {
 		if f := rights.Find(cfg.Folders, p); f == nil {
 			x.t.Errorf("%s has no rules", p)
 		} else if who := (wire.Rule{Write: wire.Yes, Run: wire.Yes, Net: wire.Asks, Push: wire.Asks}); p == top && (!f.Direct || f.Who["c"] != who && !x.less) {
 			x.t.Errorf("%s has other rules: %+v", p, f)
 		}
 	}
-	if d := cfg.Deleted; len(d) != 1 || d[0].Path != filepath.Join(top, "part", "old") || !within(top, d[0].Dir) || !there(filepath.Join(d[0].Dir, "old")) {
+	bin := top
+	if x.place && !x.outer { // the outermost folder has it, and that one stays
+		bin = filepath.Join(x.dir, "one")
+	}
+	if d := cfg.Deleted; len(d) != 1 || d[0].Path != filepath.Join(top, "part", "old") || !within(bin, d[0].Dir) || !there(filepath.Join(d[0].Dir, "old")) {
 		x.t.Errorf("deleted is %+v", d)
 	}
 	w := x.app.works.get(x.id)
@@ -251,12 +361,12 @@ func (x *renaming) is(top, not string) {
 	x.agree(top)
 	var list []wire.Note
 	for _, n := range x.notes() {
-		if n.Folder == filepath.Base(top) && !n.Gone {
+		if n.Folder == x.called(top) && !n.Gone {
 			list = append(list, n)
 		}
 	}
 	if len(list) != 2 {
-		x.t.Errorf("under %s are %+v", filepath.Base(top), list)
+		x.t.Errorf("under %s are %+v", x.called(top), list)
 	}
 	eventually(x.t, "the server has the folder and the session there", func() bool {
 		st := x.state()
@@ -316,7 +426,7 @@ func (x *renaming) goesOnIn(top string, told int) {
 	if w := x.app.works.get(x.id); w.Dir != filepath.Join(top, x.copied) || w.been("c") != "" {
 		x.t.Errorf("it works in %q, and was in %q", w.Dir, w.Been)
 	}
-	if got := x.times("the folder of this session another name"); got != told {
+	if got := x.times("the folder of this session another name or place"); got != told {
 		x.t.Errorf("it heard %d times of its new place, not %d", got, told)
 	}
 }
@@ -360,6 +470,8 @@ func TestAFolderGetsAnotherName(t *testing.T) {
 		ok(t, filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || d.Name() == "lock" { // that has nothing in it
 				return err
+			} else if strings.HasPrefix(d.Name(), ".new-") { // it is just being written, and takes the place of one that comes later here
+				return nil
 			}
 			b, err := os.ReadFile(p)
 			if err != nil {
@@ -451,7 +563,7 @@ func TestAMoveThatStops(t *testing.T) {
 			t.Fatalf("after %q", s.name)
 		}
 	}
-	x.goesOnIn(x.from, x.times("the folder of this session another name")+min(1, len(x.app.works.get(x.id).been("c"))))
+	x.goesOnIn(x.from, x.times("the folder of this session another name or place")+min(1, len(x.app.works.get(x.id).been("c"))))
 }
 
 // knownPlace checks that the disk says where the folder is, as long as move.json counts on that.
@@ -649,7 +761,7 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		for _, at := range []string{x.from, x.to, filepath.Join(x.to, "part")} {
-			if err := x.app.moves.heldAt(at); err == nil || !strings.Contains(err.Error(), "gets another name now") {
+			if err := x.app.moves.heldAt(at); err == nil || !strings.Contains(err.Error(), "gets "+x.gets()+" now") {
 				t.Errorf("%s, %s: %v", when, at, err)
 			}
 		}
@@ -661,7 +773,7 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 		}
 		for _, at := range []string{x.dir, x.from, x.to} {
 			os.MkdirAll(x.from, 0o700) // somebody makes a new one there
-			if err := x.app.LinkFolder(at); err == nil || !strings.Contains(err.Error(), "gets another name now") {
+			if err := x.app.LinkFolder(at); err == nil || !strings.Contains(err.Error(), "gets "+x.gets()+" now") {
 				t.Errorf("%s, linking %s: %v", when, at, err)
 			}
 			os.Remove(x.from)
@@ -671,7 +783,7 @@ func TestAMoveWaitsForTheServer(t *testing.T) {
 		}
 		var err error
 		eventually(t, "the app does not try to finish it just now", func() bool { // it does that all the time
-			_, err = x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other", ToMove{})
+			_, err = x.app.MoveFolder(t.Context(), filepath.Join(x.dir, "workshop"), "", "other", false, ToMove{})
 			return !errors.Is(err, errMoves)
 		})
 		if err == nil || !strings.Contains(err.Error(), "finished first") {
@@ -768,12 +880,14 @@ func TestTheDiskIsAwayInAMove(t *testing.T) {
 // still does when the folder got its new name or kept the old one. What cannot count is refused,
 // and says why.
 func TestAChangeWhileAMoveWaits(t *testing.T) {
+	sideBySide(t)
 	for _, c := range []struct {
 		step  string
 		there bool   // it gets its new name after that
-		shows string // the name that the window has for it meanwhile
-	}{{"rules", false, "work"}, {"renamed", true, "work"}, {"offer", true, "work"}, {"setup", true, "job"}, {"there", true, "job"}} {
+		shows string // which name the window has for it meanwhile
+	}{{"rules", false, "old"}, {"renamed", true, "old"}, {"offer", true, "old"}, {"setup", true, "new"}, {"there", true, "new"}} {
 		t.Run(c.step, func(t *testing.T) {
+			t.Parallel()
 			x := newRenaming(t)
 			x.less = true
 			f := &flaky{}
@@ -800,7 +914,7 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 			x.boot()
 			a := x.app
 			names := map[string]string{"old": old, "new": now}
-			top := filepath.Join(x.dir, c.shows)
+			top := names[c.shows]
 			look := func(when, sub string, good func(wire.Folder) bool) {
 				t.Helper()
 				list := a.Config().Folders
@@ -821,8 +935,7 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 					seen = append(seen, f.Path)
 				}
 				slices.Sort(seen)
-				want := []string{top, filepath.Join(top, "part", "deep"), filepath.Join(x.dir, "workshop")}
-				if slices.Sort(want); !slices.Equal(seen, want) {
+				if want := x.linked(top); !slices.Equal(seen, want) {
 					t.Errorf("%s: the window shows %q", when, seen)
 				}
 				if f := rights.Find(st.Folders, filepath.Join(top, sub)); f == nil || !good(*f) {
@@ -892,16 +1005,16 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 				a.narrow(wire.Cut{N: n, By: "phone", Folder: folder, Kind: wire.Claude, Account: "Seat", What: what, Model: model, To: wire.No, More: more})
 			}
 			for _, by := range []string{"old", "new"} {
-				if by == "new" && c.shows == "work" {
-					cut("job", wire.Net, "", 0) // that name is not told to anybody yet, and still it counts
+				if by == "new" && c.shows == "old" {
+					cut(x.called(now), wire.Net, "", 0) // that name is not told to anybody yet, and still it counts
 				} else {
-					cut(map[string]string{"old": "work", "new": "job"}[by], wire.Net, "", 0)
+					cut(x.called(names[by]), wire.Net, "", 0)
 				}
 				look("from the server by the "+by+" name", "", func(f wire.Folder) bool { return f.Who["c"].Net == wire.No })
 				says("back", "/app/folder/change", wire.Change{Folder: names[by], Account: "c", What: wire.Net, To: wire.Asks})
 			}
-			cut("work", wire.Who, "small-1", 1)
-			cut("work", wire.Who, "big-1", 0)
+			cut(x.called(old), wire.Who, "small-1", 1)
+			cut(x.called(old), wire.Who, "big-1", 0)
 			look("a choice from the server", "", func(f wire.Folder) bool {
 				return rights.Level(&f, "c", "small-1") == wire.No && rights.Level(&f, "c", "big-1") == wire.No
 			})
@@ -935,7 +1048,7 @@ func TestAChangeWhileAMoveWaits(t *testing.T) {
 					"/app/folder/change": wire.Change{Folder: p, What: wire.Link, To: wire.Yes}, "/app/folder/delete": map[string]string{"path": p},
 					"/app/setup/restore": map[string]int64{"at": history[len(history)-1].At},
 				} {
-					if code, text := inWindow(a, "POST", path, body, nil); code < 400 || !strings.Contains(text, "gets another name now") {
+					if code, text := inWindow(a, "POST", path, body, nil); code < 400 || !strings.Contains(text, "gets "+x.gets()+" now") {
 						t.Errorf("%s by the %s name: %d %s", path, name, code, text)
 					}
 				}
@@ -992,7 +1105,7 @@ func TestAFolderIsUnlinkedWhileAMoveWaits(t *testing.T) {
 	}
 	ok(t, os.Rename(parked, x.to))
 	eventually(t, "it is done", func() bool { _, is := x.app.moves.get(); return !is })
-	if list := x.app.Config().Folders; len(list) != 1 || list[0].Path != filepath.Join(x.dir, "workshop") {
+	if list := x.app.Config().Folders; len(list) != len(x.linked(x.to))-2 {
 		t.Errorf("the folders are %+v", list)
 	}
 }
@@ -1200,7 +1313,7 @@ func TestAMessageInAMove(t *testing.T) {
 	if w := x.app.works.get(x.id); w.Folder != x.to || w.Dir != filepath.Join(x.to, x.copied) {
 		t.Errorf("it works in %+v", w)
 	}
-	if x.times("the folder of this session another name") != 1 || there(x.from) {
+	if x.times("the folder of this session another name or place") != 1 || there(x.from) {
 		t.Error("it did not hear of the new place, or something was made at the old one")
 	}
 	x.is(x.to, x.from)
@@ -1248,7 +1361,7 @@ func TestANarrowingInAMove(t *testing.T) {
 				}
 			}
 			code, out := x.moves()
-			if code == 409 && slices.Equal(rows(out.ToMove), []string{"server"}) { // it came just before the last look
+			if code == 409 && (slices.Equal(rows(out.ToMove), []string{"server"}) || x.place && step == "held" && out.More) { // it came just before the last look
 				x.is(x.from, x.to)
 				code, out = x.moves()
 			}
@@ -1314,11 +1427,11 @@ func TestWhatIsAtWorkKeepsAFolder(t *testing.T) {
 	u.lets("a")
 	u.idle(id)
 	eventually(t, "only its command goes on", func() bool {
-		return slices.Equal(rows(u.app.LookAtMove(t.Context(), at, "", "job")), []string{"background " + id})
+		return slices.Equal(rows(u.app.LookAtMove(t.Context(), at, "", "job", false)), []string{"background " + id})
 	})
 	stays("with a command in the background", "background "+id)
 	u.lets("b")
-	eventually(t, "it is done", func() bool { return len(u.app.LookAtMove(t.Context(), at, "", "job").InWay) == 0 })
+	eventually(t, "it is done", func() bool { return len(u.app.LookAtMove(t.Context(), at, "", "job", false).InWay) == 0 })
 	for _, w := range []string{"slow a"} {
 		u.once(w)
 	}
@@ -1343,10 +1456,10 @@ func TestAQuestionKeepsAFolder(t *testing.T) {
 // either looks changed after that, and on the other one nothing changed at all.
 func TestAMoveWithTwoComputers(t *testing.T) {
 	x := newTwoApps(t)
-	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
+	shop, store := filepath.Join(x.home, "shop"), x.storeOf(x.home)
 	mine, theirs := x.files(shop), x.files(x.there)
 	var out Moved
-	if code, text := looksAndMoves(t, x.pc, shop, "store", &out); code != 200 || !out.Done || out.Waits != "" {
+	if code, text := looksAndGoes(t, x.pc, shop, store, &out); code != 200 || !out.Done || out.Waits != "" {
 		t.Fatal(code, text)
 	}
 	x.drafts(x.pc, 0)
@@ -1369,7 +1482,7 @@ func TestAMoveGoesByWhatAPersonSaw(t *testing.T) {
 	x := newTwoApps(t)
 	shop, store := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
 	was, all := x.files(x.home), asJSON(t, x.all())
-	look := func() ToMove { return x.pc.LookAtMove(t.Context(), shop, "", "store") }
+	look := func() ToMove { return x.pc.LookAtMove(t.Context(), shop, "", "store", false) }
 	links := func(yes bool) {
 		if yes {
 			if err := x.laptop.LinkFolder(x.there); err != nil {

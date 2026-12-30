@@ -1436,7 +1436,8 @@ type Wish struct {
 	Folder   string `json:"folder"`
 	Name     string `json:"name"`
 	Back     string `json:"back,omitempty"`
-	By       string `json:"by"` // the device
+	By       string `json:"by"`               // the device
+	Device   string `json:"device,omitempty"` // its ID: if it is removed, what did not begin yet ends
 	At       int64  `json:"at"`
 	Phase    string `json:"phase"`
 	Why      string `json:"why,omitempty"`  // of WishNot
