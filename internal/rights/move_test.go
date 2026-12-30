@@ -1459,7 +1459,7 @@ func TestMoveByItself(t *testing.T) {
 	})
 	for _, sandbox := range []bool{true, false} {
 		list[1].Sandbox = sandbox
-		if got := able(list, "/w/old", &list[1], "a", "", false, nil, nil, nil).level(wire.VPN); got != yesNo(sandbox) {
+		if got := able(list, "/w/old", &list[1], "a", "", false, true, nil, nil, nil).level(wire.VPN); got != yesNo(sandbox) {
 			t.Errorf("the sandbox is on: %v, and going around the VPN is %s", sandbox, got)
 		}
 	}

@@ -207,7 +207,7 @@ func Move(list []wire.Folder, from, to string, keep bool, s Setting) (now []wire
 		more.Accounts = map[string]bool{}
 	}
 	more.Accounts[comes] = false
-	d := differ{old: Fill(list, more), now: Fill(now, more), accounts: s.Accounts}
+	d := differ{old: Fill(list, more), now: Fill(now, more), accounts: s.Accounts, first: s.Mode != wire.ModeAuto && s.Mode != wire.ModeSandbox}
 	if !keep {
 		d.place = Around(d.now, place.Path)
 	}
@@ -320,6 +320,7 @@ type differ struct {
 	old, now []wire.Folder
 	place    *wire.Folder // the folder around the new place, if they follow it; none with keep
 	accounts map[string]bool
+	first    bool // see able
 	rows     []Row
 	counts   []Count
 
@@ -373,12 +374,18 @@ func (c can) level(thing string) string { return cmp.Or(c[thing][""], wire.No) }
 // The parts of a thing.
 const (
 	directly = "directly"  // on the computer
-	allOfIt  = "all of it" // directly in the folder itself, and not only in a copy for the session
+	allOfIt  = "all of it" // directly in a folder that is no repository itself: that works in all of it, or in copies
+	some     = "anywhere"  // there or in the sandbox
 	commands = "commands"  // of that kind, wherever they run
 	boxed    = "sandbox"   // the same in the sandbox
 	atHub    = "github"    // for auto mode; with a name of a repository behind it, in a copy of that one
+	sending  = "push"      // for auto mode, with the name of a repository: the tool for pushing
 	ofCopy   = "copy"      // for a repository of which the session gets a copy
 	ofLinked = "linked"    // directly on the computer, in a session with copies: all of those are linked too
+	ofFolder = "folder"    // files of the folder itself, which come back from the sandbox if a session has no copies
+	commits  = "commits"   // that the session makes in a copy, which come to the branch of the repository
+	beside   = "beside"    // for a session in another folder, which merges here wherever those of this one run
+	byKind   = "by kind"   // an approved command that goes by its kind alone: auto mode looks at what it does too
 )
 
 // thing gives the words of a row under which able has what it says. In the name of a
@@ -401,8 +408,9 @@ func thing(c wire.Change) string {
 // for merging.
 //
 // A folder that is a repository itself has no copies, and the list does not say which one is.
-// So what copies change is a part of its own, beside what the folder says.
-func able(list []wire.Folder, path string, f *wire.Folder, account, model string, own bool, repos, lands, merged []string) can {
+// So what copies change is a part of its own, beside what the folder says. With first agents ask
+// first on this computer.
+func able(list []wire.Folder, path string, f *wire.Folder, account, model string, own, first bool, repos, lands, merged []string) can {
 	c, no, yes := can{}, wire.No, wire.Yes
 	c.put(Reads, "", yesNo(own && readsIn(list, path, f, account, model)))
 	if Reach(f, account, model) == no || !f.Sandbox && !f.Direct {
@@ -450,19 +458,35 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 	} else if all {
 		c.put(Hub, "", wire.Asks)
 	}
-	copies := map[string]string{} // what may go to GitHub from each
+	copies, copied, from := map[string]string{}, false, ReposFor(list, path, account, model) // what may go to GitHub from each
 	for _, r := range repos {
 		to, got := pushes(list, path, account, model, r)
 		r = strings.ToLower(r)
-		copies[r] = to
+		copies[r], copied = to, copied || got
 		c.put(wire.Repo+" "+r, "", yesNo(got))
 		c.put(wire.Push+" "+r, "", to)
+		c.put(wire.Push+" "+r, commands, yesNo(all && to != no || hub(to)))
+		c.put(wire.Repo+" "+r, commits, yesNo(got && write != no && (f.Direct || Of(from, account).Write != no)))
 		c.put(wire.Auto, atHub+" "+r, yesNo(goes && hub(to) || free && all))
+		c.put(wire.Auto, sending+" "+r, yesNo(goes && to != no))
 	}
+	back := f.Sandbox && write != no && !copied
+	if f.Direct {
+		c.put(wire.Write, ofFolder, write)
+	} else if back {
+		c.put(wire.Write, ofFolder, Least(write, wire.Asks))
+	}
+	c.put(wire.Auto, ofFolder, yesNo(goes && back))
+
+	// Auto mode also looks at what a command does, and asks about some. So does the sandbox where that
+	// is on, or all that comes near it; see holds in the app.
+	looks := free || !first || f.Direct && slices.Contains(f.Always[account], kinds.Any) &&
+		!slices.ContainsFunc([]string{wire.Write, wire.Run, wire.Net, wire.Push}, func(what string) bool { return right(what) != yes })
+	c.put(wire.Run, byKind, yesNo(f.Sandbox && run == yes && !looks))
 
 	// Directly on the computer an approved command still asks in a folder with one in it that the
-	// model may not simply read; see nearby in the app.
-	whole := !slices.ContainsFunc(list, func(g wire.Folder) bool {
+	// model may not simply read, unless the session works in copies; see nearby in the app.
+	whole := copied || !slices.ContainsFunc(list, func(g wire.Folder) bool {
 		return Within(path, g.Path) && !Within(g.Path, path) && Level(&g, account, model) != yes && !(own && JustAsks(list, &g, account, model))
 	})
 
@@ -477,15 +501,27 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		case k == kinds.Any: // where commands go on, those that delete do too
 			does("", free)
 		case about(kinds.Run):
-			there := sleeps(k)
-			out, all := out, all
-			if !there {
-				out, all = f.Direct && run != no, f.Direct && run != no
+			// A repository itself has a copy for the session. In another folder it works in all of that, or
+			// in copies of its repositories.
+			there, itself, elsewhere := sleeps(k), out, out && whole
+			if copied {
+				elsewhere = all
 			}
-			does("", out || f.Sandbox && run != no && !there || hub(push))
-			does(directly, out)
-			does(allOfIt, out && whole)
-			does(directly+", "+ofLinked, all)
+			if !there {
+				itself = f.Direct && run != no
+				elsewhere = itself && whole
+			}
+			box := f.Sandbox && run != no && !there
+			does("", itself || box || hub(push))
+			does(directly, itself)
+			does(allOfIt, elsewhere)
+			does(some, elsewhere || box)
+			if !there {
+				does(byKind, itself && !free || box && !looks)
+				does(directly+", "+byKind, itself && !free)
+				does(allOfIt+", "+byKind, elsewhere && !free)
+				does(some+", "+byKind, elsewhere && !free || box && !looks)
+			}
 			for r, to := range copies {
 				does(ofCopy+" "+r, there && hub(to))
 			}
@@ -505,6 +541,7 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 			does(directly, write != no && f.Direct)
 		case k == kinds.Back:
 			does("", write != no && f.Sandbox)
+			does(ofFolder, back)
 		default: // a tool of a connected service, and what a later version brings
 			does("", true)
 		}
@@ -513,7 +550,9 @@ func able(list []wire.Folder, path string, f *wire.Folder, account, model string
 		k := wire.Always + " " + kinds.Land + strings.ToLower(r)
 		c.put(k, "", yesNo(free && push == yes))
 		c.put(k, ofLinked, yesNo(free && push == yes && all))
-		c.put(k, ofCopy, yesNo(free && merges(list, path, account, model, r) == yes))
+		l := merges(list, path, account, model, r)
+		c.put(k, ofCopy, yesNo(free && l == yes))
+		c.put(k, beside, yesNo(Free(f, account) && l == yes))
 	}
 	// Merging asks, but for what was approved for good. Here a no is written too: a repository
 	// that is not in it goes by the one without a name; see newCount.
@@ -579,8 +618,8 @@ func (d *differ) folder(from, to string, was, f *wire.Folder) {
 	for _, id := range sorted {
 		d.had[id], d.has[id] = map[string]can{}, map[string]can{}
 		for _, m := range d.models(id) {
-			d.had[id][m] = able(d.old, from, was, id, m, ids[id], repos, lands, merged)
-			d.has[id][m] = able(d.now, to, f, id, m, ids[id], repos, lands, merged)
+			d.had[id][m] = able(d.old, from, was, id, m, ids[id], d.first, repos, lands, merged)
+			d.has[id][m] = able(d.now, to, f, id, m, ids[id], d.first, repos, lands, merged)
 			some = some || d.has[id][m].level(wire.Who) != wire.No
 			d.count(to, id, m, d.has[id][m])
 		}
