@@ -32,7 +32,16 @@ type feed struct {
 
 // Write reports that the agent is gone if that shows at once. If it shows later, the
 // end of the agent itself tells it, and read looks what the agent did not get.
-func (f *feed) Write(b []byte) (int, error) {
+func (f *feed) Write(b []byte) (int, error) { return f.put(b, nil) }
+
+// unless is Write for what is left out if off says so once it is its turn. It counts as
+// taken then, because nobody has to send it again.
+func (f *feed) unless(off *atomic.Bool, b []byte) error {
+	_, err := f.put(b, off)
+	return err
+}
+
+func (f *feed) put(b []byte, off *atomic.Bool) (int, error) {
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
@@ -45,7 +54,12 @@ func (f *feed) Write(b []byte) (int, error) {
 	behind := f.busy != nil
 	b = append([]byte(nil), b...)
 	f.in += int64(len(b))
-	busy := f.addLocked(func() (int, error) { return f.to.Write(b) })
+	busy := f.addLocked(func() (int, error) {
+		if off != nil && off.Load() {
+			return len(b), nil
+		}
+		return f.to.Write(b)
+	})
 	f.mu.Unlock()
 	if behind || f.fresh.Load() { // behind: the one before this waited already
 		return len(b), nil

@@ -673,8 +673,11 @@ func TestTheFilesOfSkillsInTheSandbox(t *testing.T) {
 
 	d.put("fails")
 	n.brings("both", "4")
+	d.rests()
+	over := len(ends(d.App, "skills0001"))
 	say("model-c", "g (ends)")
-	if why := d.stopped("skills0001"); why != "the files of your skills could not be put in the sandbox; send this again" {
+	d.until("the turn ends", func() bool { return len(ends(d.App, "skills0001")) > over })
+	if why := ends(d.App, "skills0001")[over]; why != "the files of your skills could not be put in the sandbox; send this again" {
 		t.Errorf("the turn ends with %q", why)
 	}
 	told()

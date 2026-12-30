@@ -243,6 +243,9 @@ func stamp() int64 {
 }
 
 func (c *claude) interrupt() error {
+	if c.r.callsOff() {
+		return nil
+	}
 	if c.first && !c.began { // else it begins with the message once its own turn is stopped
 		if err := c.control(map[string]any{"subtype": "cancel_async_message", "message_uuid": c.sent}); err != nil {
 			return err

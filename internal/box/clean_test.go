@@ -56,4 +56,28 @@ func TestCleanSeesASubmoduleThatIsNotFilled(t *testing.T) {
 		t.Fatal(err)
 	}
 	says("a file in it", "")
+
+	// The same for one inside a submodule that is filled.
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+	top := repo
+	inner := filepath.Join(sub, "deep", "er")
+	if err := os.MkdirAll(inner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo = sub
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "inside")
+	git("update-index", "--add", "--cacheinfo", "160000,"+git("rev-parse", "HEAD")+",deep/er")
+	git("commit", "-q", "-m", "with one of its own")
+	at := git("rev-parse", "HEAD")
+	repo = top
+	git("update-index", "--cacheinfo", "160000,"+at+",lib/a sub")
+	git("commit", "-q", "-m", "filled")
+	says("one inside it that is not filled", "clean")
+	if err := os.WriteFile(filepath.Join(inner, "work.txt"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	says("a file in the one inside", "")
 }
