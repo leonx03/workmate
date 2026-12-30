@@ -1210,8 +1210,8 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - **Once, at its place.** With the step `read`, or `got` for a turn of its own, a message leaves the strip and stands in the conversation where that step is. That is so on each device and after loading again. The steps count for more than the row, so nothing shows twice or as read too early. If the words of a message are further back than what is loaded, the page fetches them.
 - **Send now** is one button for all that can go. While a question is open, the line says before the press that Send now withdraws it. **Change** and **Remove** stand with each message. Change puts the words, the files and the model at the message box, but only once the server says that the message is back. Until then the device keeps the words, because after that nobody gives them any more.
 - **What cannot be done has no button**, and the line says why: another model, a command, an update, or that the agent has it already. With an older app it only says that the message is read when the turn ends. An older server has no `unread`: then the message stands in the conversation at once, as before.
-- **Who was too late** sees that, and what is true. Right after the strip moved a tap does nothing, in the strip and on a question above it: it was meant for what stood there.
-- **On a phone** the messages take at most a fifth of the height. On a low screen, or with a reply to a thread open, the strip is one line with Send now, and unfolds.
+- **Who was too late** sees that, and what is true. Right after the strip or the line above it moved a tap does nothing, in the strip and on a question above it: it was meant for what stood there.
+- **On a phone** the messages take at most a fifth of the height. On a low screen, or with a reply to a thread open, the strip is one line with Send now, and unfolds. Why a message was refused, or that it is only on this device, stays in sight there.
 - **After a Stop** what waited stands at the end of the conversation, each with [Send again](#a-message-that-was-not-carried-out).
 
 **Without a connection**, also once that switch is on, a message stands in the same strip, and is only on that device.
@@ -1220,6 +1220,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - After loading the page again it is still there, and goes only after **Send again**. Its files do not outlive the page: the strip names what has to be added again.
 - If the server refuses one, it says why, and what came behind it waits for a person too.
 - While it is not known whether one arrived, it cannot be changed or removed. The page knows that as soon as it has all steps since it was written, and reads back for that.
+- Two pages of one browser share what the device keeps. What was removed, changed or sent in one does not go from the other. If the device could not keep a message, only the page that has it knows it.
 
 ### A message that was not carried out
 
