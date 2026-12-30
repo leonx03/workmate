@@ -492,7 +492,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 		return err.Error(), false
 	}
 	if p.level() == wire.No {
-		return "Pushing is not allowed in this folder." + a.wasOnly(at...), false
+		return "Pushing is " + wire.NotAllowed + "." + a.wasOnly(at...), false
 	}
 	if err := a.bring(ctx, session); err != nil {
 		return err.Error(), false

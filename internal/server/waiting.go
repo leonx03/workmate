@@ -187,7 +187,7 @@ func (s *Server) newMarks(id string) (evs []wire.Event, err error) {
 
 // forPage is what a page gets of the steps of a session. A mark gets the words of its
 // question or its message, or only that it was on a local model. How such a one ended is not
-// told either. It
+// told either. The mark that ends a reply gets the answer. It
 // also gets with which message a turn begins, and no more of that than the ID: a message that
 // waited has its place there, and not where it was sent.
 func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
@@ -216,7 +216,7 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 	for i := range out {
 		if m := out[i].Told; out[i].Kind == wire.Told && m != nil {
 			x, err := s.store.Session(m.Session)
-			text, own := s.store.ReplyText(*m)
+			text, name, own := s.store.ReplyText(*m)
 			if err == nil && private(me, x) || own && !me.Own {
 				less := wire.ReplyMark{Session: m.Session, Seq: m.Seq, Private: true}
 				if m.How != "" {
@@ -224,7 +224,11 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 				}
 				out[i].Told = &less
 			} else if m.How == "" {
-				out[i].Text = clip(text, 200)
+				more := *m
+				more.ID = name
+				out[i].Told, out[i].Text = &more, clip(text, 200)
+			} else if err == nil {
+				out[i].Told, out[i].Text, _ = s.answerTold(me, x, *m)
 			}
 			continue
 		}
@@ -244,6 +248,60 @@ func (s *Server) forPage(id string, evs []wire.Event) []wire.Event {
 		}
 	}
 	return out
+}
+
+// maxAnswer is how much of an answer to a reply a page gets. The thread has the rest.
+const maxAnswer, maxProblem = 8 << 10, 500
+
+// answerTold gives the mark that ends a reply as a page gets it, with the answer. Nothing is added if the
+// thread is not surely under this coordinator any more, and nothing of it is ever stored here. With it
+// comes the whole turn, for who compares it.
+func (s *Server) answerTold(me, x wire.Session, m wire.ReplyMark) (*wire.ReplyMark, string, turnSaid) {
+	if m.How == wire.ReplyUndone || s.coordinatorOver(x.ID) != me.ID || x.Asker != "" && x.Asker != me.ID && x.Asker != x.Parent {
+		return &m, "", turnSaid{}
+	}
+	t, sure := s.answered(me, x, m)
+	switch {
+	case t.own && !me.Own:
+		return &wire.ReplyMark{Session: m.Session, Seq: m.Seq, How: wire.ReplyDone, Private: true}, "", t
+	case !sure:
+		m.Says = wire.SaysUnsure
+		return &m, "", t
+	}
+	m.Says, m.Why = wire.SaysAll, clip(t.wrong, maxProblem)
+	switch {
+	case t.said == "":
+		m.Says = wire.SaysNothing
+	case len(t.said) > maxAnswer:
+		m.Says = wire.SaysPart
+		return &m, beginOf(t.said, maxAnswer), t
+	}
+	return &m, t.said, t
+}
+
+// seen reports whether the user sees the answer to each reply that a report tells of in the conversation
+// that gets the report: the same words, and no other turn of that reply since. A page from before that
+// was possible does not say with a reply that it shows the answer.
+func (s *Server) seen(me wire.Session, r ending) bool {
+	x, err := s.store.Session(r.work.ID)
+	if err != nil || me.Role != wire.Coordinator || private(me, x) {
+		return false
+	}
+	n := 0
+	for _, t := range r.turns {
+		if !t.reply {
+			continue
+		}
+		m := s.store.TellOf(me.ID, x.ID, t.first.Seq)
+		if t.again || t.via != me.ID || !t.first.Shows || m.How == "" {
+			return false
+		}
+		n++
+		if is, _, got := s.answerTold(me, x, m); is.Private || is.Says == "" || is.Says == wire.SaysUnsure || got.said != t.said || got.wrong != t.wrong {
+			return false
+		}
+	}
+	return n > 0
 }
 
 // waitsUnder tells a page what waits under a coordinator, the oldest first.

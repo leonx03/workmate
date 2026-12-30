@@ -971,6 +971,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Files                            []string // that the device brought
 		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
 		Via                              string   // the coordinator from whose conversation a person wrote this; it only ever refuses more
+		Shows                            string   // with Via: what that page shows of the answer, as wire.ShowsAnswers
 		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
 	}
 	if !read(w, r, maxMessage, &q) {
@@ -1086,7 +1087,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 				return nil, err
 			}
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Answers: to})
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Answers: to})
 	}()
 	if err != nil {
 		s.dropFiles(files)

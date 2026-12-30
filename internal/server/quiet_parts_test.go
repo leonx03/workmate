@@ -129,14 +129,36 @@ func TestEachPartOfTheRuleOnAReport(t *testing.T) {
 	if !saysFine(me, r(), wire.Event{}) {
 		t.Fatal("a good report is not fine")
 	}
+	if x := r(); true {
+		if x.seen, x.turns = true, []turnSaid{{said: "The work."}, {reply: true, said: "Yes."}}; !saysFine(me, x, wire.Event{}) {
+			t.Fatal("a good report on a reply is not fine")
+		}
+	}
 	for name, change := range map[string]func(*ending, *wire.Session, *wire.Event){
-		"to no coordinator":        func(_ *ending, me *wire.Session, _ *wire.Event) { me.Role = wire.Lead },
-		"of a lead":                func(r *ending, _ *wire.Session, _ *wire.Event) { r.work.Role = wire.Lead },
-		"it waits":                 func(r *ending, _ *wire.Session, _ *wire.Event) { r.wait = 3 },
-		"about nothing":            func(r *ending, _ *wire.Session, _ *wire.Event) { r.about = 0 },
-		"deleted":                  func(r *ending, _ *wire.Session, _ *wire.Event) { r.gone = true },
-		"with a reason":            func(r *ending, _ *wire.Session, _ *wire.Event) { r.why = "stopped" },
-		"with a reply":             func(r *ending, _ *wire.Session, _ *wire.Event) { r.turns = []turnSaid{} },
+		"to no coordinator":    func(_ *ending, me *wire.Session, _ *wire.Event) { me.Role = wire.Lead },
+		"of a lead":            func(r *ending, _ *wire.Session, _ *wire.Event) { r.work.Role = wire.Lead },
+		"it waits":             func(r *ending, _ *wire.Session, _ *wire.Event) { r.wait = 3 },
+		"about nothing":        func(r *ending, _ *wire.Session, _ *wire.Event) { r.about = 0 },
+		"deleted":              func(r *ending, _ *wire.Session, _ *wire.Event) { r.gone = true },
+		"with a reason":        func(r *ending, _ *wire.Session, _ *wire.Event) { r.why = "stopped" },
+		"with all left out":    func(r *ending, _ *wire.Session, _ *wire.Event) { r.turns = []turnSaid{} },
+		"with an unseen reply": func(r *ending, _ *wire.Session, _ *wire.Event) { r.turns = []turnSaid{{reply: true}} },
+		"with a turn that failed": func(r *ending, _ *wire.Session, _ *wire.Event) {
+			r.seen, r.turns = true, []turnSaid{{reply: true, wrong: "x"}}
+		},
+		"with a part left out": func(r *ending, _ *wire.Session, _ *wire.Event) {
+			r.seen, r.turns = true, []turnSaid{{reply: true, hid: true}}
+		},
+		"with a private turn": func(r *ending, _ *wire.Session, _ *wire.Event) { r.turns = []turnSaid{{own: true}} },
+		"with a reply that waits": func(r *ending, _ *wire.Session, _ *wire.Event) {
+			r.seen, r.turns = true, []turnSaid{{reply: true, undone: true}}
+		},
+		"with one that went on": func(r *ending, _ *wire.Session, _ *wire.Event) {
+			r.seen, r.turns = true, []turnSaid{{reply: true, again: true}}
+		},
+		"with one that shares": func(r *ending, _ *wire.Session, _ *wire.Event) {
+			r.seen, r.turns = true, []turnSaid{{reply: true, with: &turnSaid{}}}
+		},
 		"with something left out":  func(r *ending, _ *wire.Session, _ *wire.Event) { r.left = []leftStep{{}} },
 		"with something under it":  func(_ *ending, _ *wire.Session, ev *wire.Event) { ev.Under = []wire.Ending{{}} },
 		"with checks that failed":  func(_ *ending, _ *wire.Session, ev *wire.Event) { ev.Faults = []wire.Fault{{}} },
@@ -164,7 +186,10 @@ func TestEachPartOfTheRuleOnAStepOfWork(t *testing.T) {
 		"a message of a person":          {with(task, func(ev *wire.Event) { ev.From = "" }), false},
 		"a report of another session":    {wire.Event{Kind: wire.User, From: "z", By: "Workmate", About: 5}, false},
 		"what goes on after a cut":       {with(task, func(ev *wire.Event) { ev.Cut = "limit" }), false},
-		"a reply":                        {with(task, func(ev *wire.Event) { ev.Via = "b" }), false},
+		"a reply":                        {wire.Event{Kind: wire.User, Via: "b", Text: "Red?"}, true},
+		"a reply from elsewhere":         {wire.Event{Kind: wire.User, Via: "z"}, false},
+		"a private reply":                {wire.Event{Kind: wire.User, Via: "b", Own: true}, false},
+		"a task with a place":            {with(task, func(ev *wire.Event) { ev.Via = "b" }), false},
 		"an answer to a choice":          {with(task, func(ev *wire.Event) { ev.Answers = &wire.AnswerTo{ID: "c1"} }), false},
 		"a private message":              {with(task, func(ev *wire.Event) { ev.Own = true }), false},
 		"it begins":                      {wire.Event{Kind: wire.Got, ID: "user:3", OK: true}, true},
@@ -209,6 +234,9 @@ func TestEachPartOfTheRuleOnAStepOfWork(t *testing.T) {
 
 	// All of them together: what was asked got a yes, and what Workmate was asked to do happened.
 	ask, yes := wire.Event{Kind: wire.Ask, ID: "q", Tool: "Bash"}, wire.Event{Kind: wire.Answer, ID: "q", OK: true}
+	says := func(text string, ok bool) []wire.Event {
+		return []wire.Event{{Kind: wire.Tool, ID: "t", Tool: "Bash"}, {Kind: wire.Result, ID: "t", OK: ok, Text: text}}
+	}
 	tool := func(name string, ok bool) []wire.Event {
 		return []wire.Event{{Kind: wire.Tool, ID: "t", Tool: name}, {Kind: wire.Result, ID: "t", OK: ok}}
 	}
@@ -221,6 +249,11 @@ func TestEachPartOfTheRuleOnAStepOfWork(t *testing.T) {
 		"the answer to another question":       {[]wire.Event{ask, {Kind: wire.Answer, ID: "p", OK: true}}, false},
 		"one of two":                           {[]wire.Event{ask, {Kind: wire.Ask, ID: "p"}, yes}, false},
 		"a command that failed":                {tool("Bash", false), true}, // a test that fails before it is repaired is ordinary work
+		"a command that a rule refused":        {says("This is not allowed in this folder. Pushing is never allowed there.", false), false},
+		"the same with Codex":                  {says("declined", false), false},
+		"a file that it may not read":          {says("This is outside what this session may read. If the task needs it, ask the user with read_outside.", false), false},
+		"an address that it may not reach":     {says("Workmate: example.com is not allowed in this folder", false), false},
+		"a test that failed":                   {says("1 test failed", false), true},
 		"a tool of Workmate":                   {tool(own+"push", true), true},
 		"a tool of Workmate that is refused":   {tool(own+"push", false), false},
 		"the same with an agent that is Codex": {tool("workmate", false), false},
@@ -346,6 +379,22 @@ func TestWhatAReportIsAbout(t *testing.T) {
 			c.happen(c.kid, well("I painted it blue.")...)
 			c.goesOn()
 			c.happen(c.kid, well("I went on.")...)
+		}, true},
+		"a reply that the user sees the answer to": {func(c *calm) {
+			c.replies(c.boss, c.kid, "blue, please")
+			c.happen(c.kid, well("I painted it.")...)
+			c.takes(c.kid)
+			c.happen(c.kid, well("I painted it blue.")...)
+		}, true},
+		"a reply of which the answer is not certain": {func(c *calm) {
+			c.replies(c.boss, c.kid, "blue, please")
+			c.happen(c.kid, well("I painted it.")...)
+			c.takes(c.kid)
+			c.happen(c.kid, append([]wire.Event{{Kind: wire.Text, Text: "x", Alone: true}}, well("I painted it blue.")...)...)
+		}, false},
+		"a command that a rule refused": {func(c *calm) {
+			c.happen(c.kid, wire.Event{Kind: wire.Tool, ID: "p", Tool: "Bash", Text: "git push"}, wire.Event{Kind: wire.Result, ID: "p", Text: "This is not allowed in this folder. Pushing is never allowed there."})
+			c.happen(c.kid, well("I painted it.")...)
 		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {

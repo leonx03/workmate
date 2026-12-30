@@ -43,6 +43,7 @@ type turnSaid struct {
 	more         bool      // it said more than that
 	wrong        string    // how it went wrong
 	with         *turnSaid // it ended on a usage limit, and this one finished it too
+	shares       bool      // it finished more messages than the one that it began with
 	hid          bool      // a part of it is not certain, and left out
 
 	first wire.Event // the message that it began with
@@ -66,8 +67,17 @@ type goingOn struct {
 // may hear. Asked says of a question that it is certain too, and is nil if nobody ever replied. Left
 // says what is left out.
 func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) bool, left string) {
-	since, onward, wrote := s.store.Heard(x.Asker, x.ID), s.store.Onward(x.ID), s.store.Wrote(x.ID)
-	upto := s.store.HeardUpto(x.Asker, x.ID)
+	return s.turnsIn(x, span{since: s.store.Heard(x.Asker, x.ID), upto: s.store.HeardUpto(x.Asker, x.ID), last: x.Last})
+}
+
+// span is a part of a conversation: from behind the message that the last report was about, and behind
+// the last step that this can have in it, up to a last step. What began at from, before all that, can
+// still go on in it.
+type span struct{ since, upto, last, from int64 }
+
+// turnsIn does it for another part than what came since the last report.
+func (s *Server) turnsIn(x wire.Session, part span) (list []turnSaid, asked func(leftStep) bool, left string) {
+	since, upto, onward, wrote := part.since, part.upto, s.store.Onward(x.ID), s.store.Wrote(x.ID)
 	undone, replied, replies := map[int64]bool{}, false, s.store.Replies(x.ID)
 	leads := map[string]bool{x.Asker: true, x.Parent: true}
 	// The words of a reply are for who is between this session and the coordinator where they were typed.
@@ -105,6 +115,8 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 	begins, took := map[string]wire.Event{}, map[string]bool{}
 	var now goingOn
 	turned, refused := false, []*turnSaid{} // messages that no turn began with, before their end came
+	open := 0                               // turns that a message began, before their end came: more than one with an older app
+	var doubt *turnSaid                     // a turn of which the end can be the next one, or the one before that
 	sent, news, own, questions := []*turnSaid{}, since == 0 || upto > 0, false, map[string]bool{}
 	begin := func(ev wire.Event) *turnSaid {
 		t := &turnSaid{first: ev, reply: ev.Reply() && hears(ev.Via), via: ev.Via, self: ev.ByWorkmate() || ev.Cut != "", own: ev.Own, undone: undone[ev.Seq], again: ev.Seq <= since}
@@ -129,6 +141,9 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 	}
 	// What goes on since the last report can have begun long before it.
 	from := since
+	if part.from > 0 {
+		from = min(from, part.from)
+	}
 	for seq, of := range onward {
 		for _, first := range of {
 			if seq > since && first > 0 {
@@ -136,13 +151,13 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 			}
 		}
 	}
-	for after := max(from-1, 0); ; {
+	for after := max(from-1, 0); after < part.last; {
 		evs, err := s.store.Events(x.ID, after, after+501, 500)
 		if err != nil || len(evs) == 0 {
 			break
 		}
 		for _, ev := range evs {
-			if ev.Seq > x.Last { // the next report has that
+			if ev.Seq > part.last { // the next report has that
 				break
 			}
 			switch ev.Kind {
@@ -179,6 +194,12 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 					break
 				}
 				on := now.turnSaid != nil // rule 1
+				if on && !now.self {
+					now.hid = true // its end did not come, so it can say more
+				}
+				if known || strings.HasPrefix(ev.ID, wire.User+":") {
+					open++
+				}
 				if !known {
 					now = goingOn{turnSaid: &turnSaid{self: true}, news: news && ev.Seq > upto}
 					break
@@ -194,6 +215,7 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 				if t == nil { // the store does not know it either
 					t = begin(msg)
 				}
+				t.shares = t.shares || len(of) > 1
 				now = goingOn{turnSaid: t, sure: ev.OK && !on, news: msg.Seq > since && ev.Seq > upto}
 				own = msg.Own
 				for i, seq := range of {
@@ -275,9 +297,23 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 					if t := refused[0]; t != nil {
 						t.wrong = ev.Text
 					}
-					refused = refused[1:]
+					if doubt != nil && ev.Text != "" {
+						doubt.hid, hid = true, true
+					}
+					if refused = refused[1:]; len(refused) == 0 {
+						doubt = nil
+					}
 					now.sure = now.sure && ev.Text != "" // else it can be the end of that turn too
 					break
+				}
+				// With both, nobody knows which of the ends that come now is of which: no text goes to any of them.
+				both := len(refused) > 0 && turned && ev.Kind == wire.Done
+				if both {
+					clear(refused)
+					doubt = now.turnSaid
+					if ev.Text != "" && now.turnSaid != nil {
+						now.hid, hid = true, true
+					}
 				}
 				if turned = false; now.turnSaid != nil {
 					later(ev.Seq)
@@ -285,13 +321,14 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 						unsure = ev.Seq
 					}
 				}
-				if ev.Kind == wire.Stopped {
+				if open = max(open-1, 0); ev.Kind == wire.Stopped {
+					open = 0
 					if now.turnSaid == nil && len(refused) > 0 && refused[0] != nil {
 						refused[0].wrong = ev.Text
 					}
-					refused = nil
+					refused, doubt = nil, nil
 				}
-				if now.turnSaid != nil && now.news && (ev.Text != "" || ev.Cut != "") {
+				if !both && now.turnSaid != nil && now.news && (ev.Text != "" || ev.Cut != "") {
 					if !now.sure || now.mixed {
 						if ev.Text != "" {
 							leaves(now, ev.Seq)
@@ -300,10 +337,12 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 						now.said = now.before
 					}
 				}
-				if now.turnSaid == nil && ev.Kind == wire.Done && ev.Text != "" && ev.Seq > max(since, upto) {
+				if !both && now.turnSaid == nil && ev.Kind == wire.Done && ev.Text != "" && ev.Seq > max(since, upto) {
 					hid = true // of a turn that began before all this
 				}
-				now = goingOn{}
+				if now = (goingOn{}); open > 0 { // the turn of another message goes on, and nobody knows which
+					now = goingOn{turnSaid: &turnSaid{self: true, own: own, mixed: true, hid: true}, news: news && ev.Seq > upto}
+				}
 			}
 		}
 		after = evs[len(evs)-1].Seq
@@ -349,6 +388,29 @@ func (s *Server) turnsOf(x wire.Session) (list []turnSaid, asked func(leftStep) 
 		left = " A part of what it said is left out, because it is not certain that it belongs to this work."
 	}
 	return list, asked, left
+}
+
+// answered gives what a thread answered to a reply, for the page of the coordinator from where that
+// was sent. That is the last text of the turn of that reply, if it is certain that this is about nothing
+// else: so not if the turn finished another message too, also one that this coordinator may hear.
+func (s *Server) answered(me, x wire.Session, m wire.ReplyMark) (t turnSaid, sure bool) {
+	if m.End == 0 {
+		return t, false
+	}
+	part := span{since: m.Seq - 1, last: m.End}
+	for _, r := range s.store.Replies(x.ID) {
+		if r.Seq == m.Seq {
+			part.from = r.From
+		}
+	}
+	x.Asker = me.ID // who hears it, whoever that is by now
+	list, _, _ := s.turnsIn(x, part)
+	i := slices.IndexFunc(list, func(t turnSaid) bool { return t.first.Seq == m.Seq && t.reply })
+	if i < 0 {
+		return t, false
+	}
+	t = list[i]
+	return t, !t.hid && !t.mixed && !t.joins && !t.shares && !t.undone && t.with == nil
 }
 
 const userWrote = " The user wrote in this session in the meantime, and what it said to that is left out."
