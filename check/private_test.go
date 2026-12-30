@@ -310,7 +310,7 @@ func TestPrivateThread(t *testing.T) {
 	nothing := func(when string) { // is of it in the folder of the app, but its ID in one file, and none of what it says at the server
 		t.Helper()
 		disk(t, filepath.Join(home, "app"), func(path string, b []byte) {
-			if all := path + string(b); strings.Contains(all, "quince") || strings.Contains(all, id.String()) && filepath.Base(path) != "private.json" {
+			if all := path + string(b); strings.Contains(all, "quince") || strings.Contains(all, id.String()) && filepath.Base(path) != "private.json" && !strings.HasPrefix(filepath.Base(path), ".new-") { // that file while it is written
 				t.Errorf("%s: the folder of the app has something of it in %s", when, filepath.Base(path))
 			}
 		})
@@ -796,6 +796,11 @@ func TestPrivateThreadsThatRead(t *testing.T) {
 		_, text := r.peer("phone", "GET", "/api/sessions/"+boss.id+"/events", "")
 		return text
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the thread that asked: %.6000s", heard())
+		}
+	})
 	// A yes of the person in the window, and the thread that came of it, once it answered.
 	yes := func() (thread seen) {
 		t.Helper()
