@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
@@ -75,5 +76,34 @@ func TestInstallShortcut(t *testing.T) {
 	writes(t, filepath.Join(dir, "a file"), "")
 	if err := (realSystem{filepath.Join(dir, "a file", "Workmate.lnk")}).Menu(program); err == nil {
 		t.Error("a Start menu that cannot be written is no error")
+	}
+}
+
+// The program that removes itself leaves its place at once, and is deleted after it ended.
+func TestRemoveClearsItself(t *testing.T) {
+	dir := t.TempDir()
+	temp := filepath.Join(dir, "100% & (temporary) files")
+	program := filepath.Join(dir, "Programs", "Workmate", programFile)
+	writes(t, program, "the program")
+	if err := os.MkdirAll(temp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMP", temp)
+	before := len(held)
+	if err := shift(program); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(program); err == nil {
+		t.Error("it is still in its place")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if len(all(t, temp)) != 1 || len(held) != before+1 {
+		t.Fatalf("it did not wait: %q", all(t, temp))
+	}
+	held[before].Close() // as Windows does when this program ends
+	for end := time.Now().Add(time.Minute); len(all(t, temp)) > 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("there is still %q", all(t, temp))
+		}
 	}
 }

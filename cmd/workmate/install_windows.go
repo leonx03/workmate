@@ -30,7 +30,10 @@ func first(args []string, data string) (bool, error) {
 	menu, err2 := windows.KnownFolderPath(windows.FOLDERID_Programs, windows.KF_FLAG_DONT_VERIFY)
 	removes := slices.Equal(args, []string{removeArg})
 	if err := errors.Join(err1, err2); err != nil {
-		return removes, err
+		if removes {
+			return true, err
+		}
+		return false, nil // it can open without them
 	}
 	p := &place{dir: filepath.Join(programs, "Programs", "Workmate"), data: data, sys: realSystem{filepath.Join(menu, "Workmate.lnk")}, copy: copyWhole}
 	switch {
