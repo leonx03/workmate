@@ -146,6 +146,7 @@ type App struct {
 	through through
 	vaults  vaults
 	keys    keychanges
+	orders  privateOrders
 	yeses   yeses
 	threads privateThreads
 	ends    privateEnds
@@ -187,7 +188,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Admin == nil {
 		opt.Admin = realAdmin{}
 	}
-	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
 	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
@@ -380,6 +381,9 @@ func (a *App) keep(f func(*Config)) error {
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
 	a.yeses.only(a.cfg.Privates)
+	if wire.PrivatesOpen(wire.PrivateAny) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
+		a.relink()
+	}
 	return nil
 }
 
@@ -453,6 +457,7 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.sendPrivates(ctx) })
 	wg.Go(func() { a.clearsPrivates(ctx) })
+	wg.Go(func() { a.startsPrivates(ctx) })
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchLandings(ctx) })
@@ -547,9 +552,10 @@ func (a *App) connect(life, ctx context.Context) error {
 		return badStatus(resp.StatusCode)
 	}
 	var me struct {
-		ID      string
-		Waiting bool
-		Private bool
+		ID       string
+		Waiting  bool
+		Private  bool
+		Privates bool
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -580,6 +586,8 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
 	hello.Gets, hello.Renames, hello.Private = true, true, true
+	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
+	hello.Closed = wire.PrivatesOpen(wire.PrivateAny) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
@@ -610,6 +618,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.mu.Unlock()
 	a.setLink(Linked)
 	a.privateLine(true, me.ID, me.Private)
+	a.orders.knows.Store(me.Privates)
 	defer a.privateLine(false, "", false)
 	a.keys.anew.Store(true)
 	a.keys.ring()
@@ -678,6 +687,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	if c.Type == wire.LookPrivate {
 		a.looksPrivate()
 		a.ends.rings()
+		return
+	}
+	if c.Type == wire.DoPrivate && c.Order != nil {
+		a.orderPrivate(*c.Order)
 		return
 	}
 	if c.Type == wire.Narrow && c.Cut != nil {
@@ -751,7 +764,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.halt(c.Session, c.Only...)
 		return
 	}
-	id, keys := c.Type+":"+c.ID, a.keyTools(c.Role)
+	id, keys := c.Type+":"+c.ID, append(a.keyTools(c.Role), a.privateTools(c.Role)...)
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
