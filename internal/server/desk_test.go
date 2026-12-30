@@ -2,14 +2,19 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -175,5 +180,199 @@ func TestTheScreenOfASession(t *testing.T) {
 	n.connect("pc", "key", withFolder(&zero))
 	if got := n.srv.desks.list(); len(got) > 0 {
 		t.Errorf("the screen of before still shows: %+v", got)
+	}
+}
+
+// As long as a session uses the desktop of a computer, a browser there can only read and stop.
+// That holds for each route, so also for one that comes later: it goes in stopsThere, or it is shut.
+func TestInUseTakesOnlyStop(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	for _, x := range []string{"browser-on-pc", "phone"} {
+		n.join(x, "")
+	}
+	zero := int64(0)
+	hello := withFolder(&zero)
+	hello.Addrs = []string{"addr-of-browser-on-pc"}
+	n.connect("pc", "key", hello)
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/home/me/Shop", Account: "a"}, "hi", "me")
+	source, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := regexp.MustCompile(`HandleFunc\("([A-Z]+) (/api/[^"]*)", s\.(\w+)\(`).FindAllStringSubmatch(string(source), -1)
+	if len(routes) < 80 {
+		t.Fatalf("only %d routes", len(routes))
+	}
+	shut := func(peer, key, method, path string, body any) bool {
+		t.Helper()
+		resp := n.request(t.Context(), peer, key, method, path, body)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode == 403 && strings.TrimSpace(string(b)) == errInUse
+	}
+	open, reads := []string{}, map[string]int{}
+	at := func(used bool) {
+		for _, r := range routes {
+			route, path := r[1]+" "+r[2], strings.NewReplacer("{id}", "x", "{account}", "x", "{file}", "x").Replace(r[2])
+			switch {
+			case r[3] == "computer":
+				continue // only for an app, which has the key
+			case r[1] == "GET":
+				ctx, end := context.WithCancel(t.Context()) // a line stays open
+				got := n.request(ctx, "browser-on-pc", "", r[1], path, nil).StatusCode
+				end()
+				if used && got != reads[route] {
+					t.Errorf("%s there: %d, and %d while nothing uses the desktop", route, got, reads[route])
+				}
+				reads[route] = got
+				continue
+			}
+			got := shut("browser-on-pc", "", r[1], path, nil)
+			if used && !got {
+				open = append(open, route)
+			} else if !used && got {
+				t.Errorf("%s is shut while nothing uses the desktop", route)
+			}
+			if shut("phone", "", r[1], path, nil) {
+				t.Errorf("%s is shut for a phone", route)
+			}
+		}
+	}
+	at(false)
+	n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: wire.DeskLive, Program: "Notes"})
+	at(true)
+	slices.Sort(open)
+	if want := []string{"POST /api/computers/{id}/admin", "POST /api/landings/stop", "POST /api/sessions/{id}/desk", "POST /api/sessions/{id}/stop"}; !slices.Equal(open, want) {
+		t.Errorf("open there: %q, want %q", open, want)
+	}
+	// Of those, only what stops something.
+	web := "/api/sessions/" + id
+	for _, c := range []struct {
+		path string
+		body any
+		want int
+	}{{web + "/desk", map[string]string{"do": wire.DeskResume}, 403}, {web + "/desk", map[string]string{"do": wire.DeskTake}, 403},
+		{"/api/computers/" + pc + "/admin", wire.AdminWord{Do: wire.AdminTurnOn, Minutes: 60}, 403},
+		{web + "/desk", map[string]string{"do": wire.DeskStop}, 204}, {web + "/stop", nil, 204}} {
+		if got := n.do("browser-on-pc", "", "POST", c.path, c.body); got != c.want {
+			t.Errorf("%s %v there: %d, want %d", c.path, c.body, got, c.want)
+		}
+	}
+	// What the person does elsewhere, or in the window of that computer, goes on.
+	for _, x := range [][2]string{{"phone", ""}, {"pc", "key"}} {
+		if got := n.do(x[0], x[1], "POST", web+"/messages", map[string]string{"text": "more"}); got >= 300 {
+			t.Errorf("a message from %s: %d", x[0], got)
+		}
+	}
+	n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: wire.DeskEnded})
+	if got := n.do("browser-on-pc", "", "POST", web+"/messages", map[string]string{"text": "again"}); got >= 300 {
+		t.Errorf("a message there once it is over: %d", got)
+	}
+}
+
+// The desktop counts as used until the app says that it is not: also over a connection that
+// broke, for a session that is deleted, and not for good when the app does not come back.
+func TestInUseUntilTheAppSaysSo(t *testing.T) {
+	was := deskLeft
+	defer func() { deskLeft = was }()
+	deskLeft = time.Hour
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("browser-on-pc", "")
+	n.join("phone", "")
+	zero := int64(0)
+	hello := withFolder(&zero)
+	hello.Addrs = []string{"addr-of-browser-on-pc"}
+	id, _, _ := n.srv.store.Create(wire.Session{Title: "t", Computer: pc, Folder: "/home/me/Shop", Account: "a"}, "hi", "me")
+	free := func() bool { return n.do("browser-on-pc", "", "POST", "/api/rooms", nil) != 403 }
+	say := func(state string) {
+		n.do("pc", "key", "POST", "/api/app/sessions/"+id+"/desk", wire.Desktop{State: state})
+	}
+	off := func(cut func()) {
+		cut()
+		n.until("the computer is off", func() bool { return n.srv.linkOf(pc) == nil })
+	}
+	_, cut := n.connect("pc", "key", hello)
+	say(wire.DeskPaused)
+	off(cut)
+	if free() {
+		t.Error("the connection broke, and nobody said that it is over")
+	}
+	hello.Uses = []string{id}
+	n.connect("pc", "key", hello)
+	if free() {
+		t.Error("the app says that it goes on")
+	}
+	hello.Uses = nil
+	_, cut = n.connect("pc", "key", hello)
+	if !free() {
+		t.Error("the app says that there is nothing")
+	}
+	say(wire.DeskLive)
+	told := []wire.Posted{}
+	for _, ev := range n.srv.store.Pending(id) {
+		told = append(told, wire.Posted{Session: id, Event: wire.Event{Kind: wire.Got, ID: store.CommandID(ev), OK: true, Src: "r", N: int64(len(told) + 1)}})
+	}
+	n.do("pc", "key", "POST", "/api/app/events", append(told, wire.Posted{Session: id, Event: wire.Event{Kind: wire.Done, Src: "r", N: int64(len(told) + 1)}}))
+	if got := n.do("phone", "", "DELETE", "/api/sessions/"+id, nil); got != 204 {
+		t.Fatal(got)
+	}
+	if free() {
+		t.Error("the session is deleted, but the app did not end it yet")
+	}
+	say(wire.DeskEnded)
+	if !free() {
+		t.Error("the app ended it")
+	}
+	n.srv.desks.uses(pc, []string{"other"})
+	deskLeft = time.Millisecond
+	off(cut)
+	n.until("the app stays away", free)
+}
+
+// An address that a computer gets later counts at once, and one that it had until its next hello.
+func TestAddressesThatChange(t *testing.T) {
+	n := newNet(t)
+	pc := n.join("pc", "key")
+	n.join("browser-on-pc", "")
+	zero := int64(0)
+	hello := withFolder(&zero)
+	hello.Addrs = []string{"old"}
+	n.connect("pc", "key", hello)
+	may := func() bool {
+		resp := n.request(t.Context(), "browser-on-pc", "", "GET", "/api/me", nil)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return strings.Contains(string(b), `"mayApprove":true`)
+	}
+	if !may() {
+		t.Fatal("it is no browser of that computer yet")
+	}
+	if got := n.do("pc", "key", "POST", "/api/app/ping", wire.Ping{Addrs: []string{"addr-of-browser-on-pc"}}); got != 204 || may() {
+		t.Errorf("the new address does not count: %d", got)
+	}
+	if got := n.srv.devices.at("old"); !slices.Equal(got, []string{pc}) {
+		t.Errorf("the address of before: %q", got)
+	}
+	n.do("pc", "key", "POST", "/api/app/ping", nil)
+	if may() {
+		t.Error("a ping that says nothing of it took it away")
+	}
+	many := []string{}
+	for i := range 3 * mostAddrs {
+		many = append(many, string(rune('a'+i%26))+strings.Repeat("x", i))
+	}
+	n.do("pc", "key", "POST", "/api/app/ping", wire.Ping{Addrs: many[:2]})
+	for i := range many {
+		n.do("pc", "key", "POST", "/api/app/ping", wire.Ping{Addrs: many[i : i+1]})
+	}
+	if got := n.srv.devices.all[pc].Addrs; len(got) != mostAddrs || got[0] != many[len(many)-1] {
+		t.Errorf("%d addresses, and the newest is not the first", len(got))
+	}
+	hello.Addrs = []string{"new"}
+	n.connect("pc", "key", hello)
+	if got := n.srv.devices.all[pc].Addrs; !slices.Equal(got, hello.Addrs) || !may() {
+		t.Errorf("after the next hello: %q", got)
 	}
 }
