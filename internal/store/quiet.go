@@ -52,13 +52,14 @@ func (s *session) endsForSure(ev wire.Event) *Ended {
 	return &Ended{Msg: b.msg, first: b.got, last: ev.Seq}
 }
 
-// hide takes that the turn that ended just before this step does not show.
+// hide takes that the turn that ended just before this step does not show. An answer to a reply that
+// came since the last turn that shows is then the last thing that is new for the user.
 func (s *session) hide(ev wire.Event) {
 	if q := ev.Quiet; q == nil || q.Last != s.ended || q.Last != ev.Seq-1 || s.showed.end == 0 {
 		return
 	}
 	s.shows = s.showed
-	s.sum.Shown = s.shows.end
+	s.sum.Shown = max(s.shows.end, s.tellAt)
 }
 
 // AppendHiding is Append for steps of an app of which only the last one can end a turn. It asks

@@ -217,7 +217,20 @@ type ReplyMark struct {
 	End     int64  `json:"end,omitempty"`     // of the step there that ended its turn
 	How     string `json:"how,omitempty"`     // it ended; empty until then
 	Private bool   `json:"private,omitempty"` // a page only hears that something was written; never stored
+
+	// The rest is only made on the way to a page, and never stored. Event.Text is then the answer.
+	ID   string `json:"id,omitempty"`   // of the message, so that a page that lost the reply of the server knows that it went
+	Says string `json:"says,omitempty"` // what of the answer is there, once it ended
+	Why  string `json:"why,omitempty"`  // it went wrong, and how
 }
+
+// What a page gets of the answer to a reply, for ReplyMark.Says. An older server says nothing.
+const (
+	SaysAll     = "all"     // the last text of that turn
+	SaysPart    = "part"    // the begin of it, because it is long
+	SaysNothing = "nothing" // the turn had no text
+	SaysUnsure  = "unsure"  // it is not certain which words are the answer, so there are none
+)
 
 // How the turn of a reply ended, for ReplyMark.How.
 const (
@@ -419,6 +432,13 @@ func (ev Event) Unanswered() bool {
 	return !ev.OK && (ev.Nobody || ev.By == "cancelled" || ev.By == "the user")
 }
 
+// What an agent hears of a step that a rule refuses has one of these in it. The server knows such a step
+// by that, so that work with one in it is not taken for work in which all went well.
+const (
+	NotAllowed  = "not allowed in this folder"
+	NotReadable = "This is outside what this session may read"
+)
+
 // NobodyText is what an agent hears of a step that was left out because nobody
 // answered. It must never read as a word of the user.
 const NobodyText = "Nobody answered within 10 minutes, so this did not run. The user did not refuse it, and did not approve it. " +
@@ -502,7 +522,8 @@ type Session struct {
 	// that is about none. Never changed, only replaced.
 	Choices []string `json:"choices,omitempty"`
 
-	// Shown is the end of the last turn of a Coordinator that shows, if one after it is Quiet.
+	// Shown is the end of the last turn of a Coordinator that shows, if one after it is Quiet. If the
+	// answer to a reply came after that end, it is the place of the mark of that.
 	Shown int64 `json:"shown,omitempty"`
 
 	// Until says of each open question that does not wait without end when it is

@@ -103,10 +103,11 @@ type session struct {
 	ending        *Ended    // the turn that ended with the last step, if all of it is certain
 	halt          int64     // the last time that somebody stopped it
 
-	replies []*Reply            // that a person sent from the conversation of a coordinator
-	onward  map[int64][]int64   // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
-	wrote   []Writer            // everybody who gave work here, each with the first message
-	tells   map[replyKey]string // of a coordinator: how each of those ended, as its conversation says
+	replies []*Reply                    // that a person sent from the conversation of a coordinator
+	onward  map[int64][]int64           // by the message with which a turn goes on: the one that it began with, and then those that it finishes too
+	wrote   []Writer                    // everybody who gave work here, each with the first message
+	tells   map[replyKey]wire.ReplyMark // of a coordinator: how each of those ended, as its conversation says
+	tellAt  int64                       // of a coordinator: the place of the last of those that brought an answer, or an error
 }
 
 // landed is a pull request that waited for its checks, or still does.
@@ -563,9 +564,12 @@ func (s *session) apply(ev wire.Event, size int64) {
 	case wire.Told:
 		if m := ev.Told; m != nil {
 			if s.tells == nil {
-				s.tells = map[replyKey]string{}
+				s.tells = map[replyKey]wire.ReplyMark{}
 			}
-			s.tells[replyKey{m.Session, m.Seq}] = m.How
+			s.tells[replyKey{m.Session, m.Seq}] = *m
+			if m.How == wire.ReplyDone || m.How == wire.ReplyFailed {
+				s.tellAt = ev.Seq
+			}
 		}
 	case wire.PRs:
 		s.sum.PRs = fitting(ev.PRs)
@@ -1657,11 +1661,11 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 				continue
 			}
 			m, key := wire.ReplyMark{Session: thread, Seq: r.Seq}, replyKey{thread, r.Seq}
-			how, is := tells[key]
+			was, is := tells[key]
 			if !is {
 				list = append(list, told{m, r.At})
 			}
-			if m.End, m.How = r.End, r.How; how == "" && r.How != "" {
+			if m.End, m.How = r.End, r.How; was.How == "" && r.How != "" {
 				list = append(list, told{m, r.At})
 			}
 			delete(tells, key)
@@ -1669,8 +1673,8 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 		x.mu.Unlock()
 	}
 	s.mu.RUnlock()
-	for key, how := range tells {
-		if how == "" {
+	for key, m := range tells {
+		if m.How == "" {
 			list = append(list, told{wire.ReplyMark{Session: key.session, Seq: key.seq, How: wire.ReplyStopped}, 0})
 		}
 	}
@@ -1683,14 +1687,26 @@ func (s *Store) NewTells(id string) (out []wire.ReplyMark) {
 	return out
 }
 
+// TellOf gives what the conversation of a coordinator says of a reply. Without a How it does not say
+// yet how that ended.
+func (s *Store) TellOf(id, thread string, seq int64) wire.ReplyMark {
+	ses, err := s.get(id)
+	if err != nil {
+		return wire.ReplyMark{}
+	}
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.tells[replyKey{thread, seq}]
+}
+
 // ReplyText is what a person wrote in the message of a mark, and whether it went to a
 // private session. Not there any more, it is empty.
-func (s *Store) ReplyText(m wire.ReplyMark) (text string, own bool) {
+func (s *Store) ReplyText(m wire.ReplyMark) (text, id string, own bool) {
 	evs, err := s.Events(m.Session, m.Seq-1, m.Seq+1, 1)
 	if err != nil || len(evs) != 1 || evs[0].Seq != m.Seq || !evs[0].Reply() {
-		return "", false
+		return "", "", false
 	}
-	return evs[0].Text, evs[0].Own
+	return evs[0].Text, evs[0].ID, evs[0].Own
 }
 
 // Conversation returns the agent's own name for the conversation, if the last
