@@ -278,7 +278,7 @@ func hold(list []wire.Folder, from string, s Setting) {
 // setting. Which models a yes is for goes with that yes, unless it was given here.
 //
 // before are those of old that have what they had at the new place already, because they go
-// back there. Where no rule says something there, they get no more than that.
+// back there. Where no rule says something there, that stays as it is.
 func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting, before map[string]bool) {
 	up := Around(slices.DeleteFunc(slices.Clone(old), func(f wire.Folder) bool { return Within(from, f.Path) }), from)
 	comes := func(f *wire.Folder, account, what string) bool {
@@ -290,27 +290,27 @@ func follows(old, now []wire.Folder, from string, place *wire.Folder, s Setting,
 		if !Within(from, was.Path) {
 			continue
 		}
-		if comes(was, "", wire.Place) {
+		stays := func(account, what string) bool {
+			return before[was.Path] && RuleOf(now, place, account, what) == nil
+		}
+		if comes(was, "", wire.Place) && !stays("", wire.Place) {
 			f.Sandbox, f.Direct = place.Sandbox, place.Direct
-			if before[was.Path] && RuleOf(now, place, "", wire.Place) == nil {
-				f.Direct = f.Direct && was.Direct
-			}
 		}
 		for id := range s.Accounts {
 			for _, what := range marks { // auto is the last, because it goes by the others
-				if !comes(was, id, what) {
+				if !comes(was, id, what) || stays(id, what) {
 					continue
 				}
 				to := level(place, id, what)
-				if before[was.Path] && RuleOf(now, place, id, what) == nil {
-					to = Least(to, level(was, id, what))
-				}
 				if what == wire.Auto && asks(f, id) {
 					to = wire.No
 				}
 				set(f, id, what, to)
 				f.Who[id] = tidy(f.Who[id])
 				if what != wire.Who {
+					continue
+				}
+				if before[was.Path] { // it has the models of before the move; those around it do not change them either
 					continue
 				}
 				if had := f.Known[id]; len(had) == 0 || up != nil && slices.Equal(had, up.Known[id]) {

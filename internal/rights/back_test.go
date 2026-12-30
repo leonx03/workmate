@@ -48,13 +48,13 @@ func TestBackGivesWhatWasThere(t *testing.T) {
 		t.Run(string(rune('a'+part)), func(t *testing.T) {
 			t.Parallel()
 			r, done := rand.New(rand.NewPCG(seed, 9000+part)), 0
-			for i := range 100 {
+			for i := range 160 {
 				list, s := places(r)
 				way := ways[r.IntN(len(ways))]
 				if way[0] == "/w" || way[0] == "/x" { // so that the folder around it is not in the way
 					list = slices.DeleteFunc(list, func(f wire.Folder) bool { return Within(way[1], f.Path) })
 				}
-				if s.Chosen = i%5 > 0; s.Chosen { // before that, what nobody set can be less than it was
+				if s.Chosen = i%5 > 1; s.Chosen {
 					for _, f := range inward(list) { // one that follows has the models that its yes was for
 						for id := range s.Accounts {
 							if up := outward(list, f); len(up) > 0 && !Marked(f, id, wire.Who) {
@@ -102,8 +102,8 @@ func TestBackGivesWhatWasThere(t *testing.T) {
 					if own := Find(back, way[0]); own == nil || !own.Local {
 						t.Fatalf("list %d, %v: it goes to GitHub again: %+v", i, way, own)
 					}
-				} else if s.Chosen && !reflect.DeepEqual(a, b) {
-					t.Fatalf("list %d, %v, keep %v, %s:\n%s\nback\n%s", i, way, i%2 == 0, s.Mode, shown(a), shown(b))
+				} else if !reflect.DeepEqual(a, b) {
+					t.Fatalf("list %d, %v, keep %v, chosen %v, %s:\n%s\nback\n%s", i, way, i%2 == 0, s.Chosen, s.Mode, shown(a), shown(b))
 				}
 				if a, b := tidied(back), tidied(list); !Same(slices.DeleteFunc(a, func(f wire.Folder) bool { return Within(way[0], f.Path) }), slices.DeleteFunc(b, func(f wire.Folder) bool { return Within(way[0], f.Path) })) {
 					t.Fatalf("list %d, %v: another folder has other rules", i, way)
@@ -123,7 +123,7 @@ func TestBackGivesWhatWasThere(t *testing.T) {
 					t.Fatalf("list %d: a table is more than itself", i)
 				}
 			}
-			if done < 40 {
+			if done < 70 {
 				t.Errorf("only %d lists could move", done)
 			}
 		})

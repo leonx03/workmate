@@ -187,7 +187,9 @@ func since(w, a, n, place *wire.Folder) (*wire.Folder, closing) {
 					takes(r, id, what)
 				}
 			}
-			r.Who[id] = tidy(r.Who[id])
+			if x, in := r.Who[id]; in {
+				r.Who[id] = tidy(x)
+			}
 		}
 		if !maps.Equal(n.Models[id], a.Models[id]) {
 			if changed = true; len(n.Models[id]) == 0 {
