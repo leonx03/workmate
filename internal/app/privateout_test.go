@@ -249,13 +249,10 @@ func TestAFileThatIsNotWhatWasChecked(t *testing.T) {
 	look = check()
 	ok(t, os.WriteFile(filepath.Join(o.here, "holds"), nil, 0o600))
 	ok(t, os.Remove(filepath.Join(o.here, "reads")))
-	got := make(chan wire.PrivateOutcome, 1)
+	got := make(chan error, 1)
 	go func() {
-		x, err := o.takesOut(t.Context(), o.id, take(look))
-		if err != nil {
-			x.Problem = err.Error()
-		}
-		got <- x
+		_, err := o.takesOut(t.Context(), o.id, take(look))
+		got <- err
 	}()
 	o.until("it reads", func() bool { _, err := os.Stat(filepath.Join(o.here, "reads")); return err == nil })
 	o.wants("a second one at the same time", wire.PrivateOut{Do: wire.OutFiles}, errOutBusy)
@@ -265,8 +262,8 @@ func TestAFileThatIsNotWhatWasChecked(t *testing.T) {
 	go func() { o.deletes(); o.clearPrivates(t.Context()) }()
 	o.until("the app hears of it", func() bool { return o.ends.over(o.id) })
 	ok(t, os.Remove(filepath.Join(o.here, "holds")))
-	if x := <-got; x.Problem != errPrivateOver.Error() {
-		t.Errorf("%+v", x)
+	if err := <-got; err != errPrivateOver {
+		t.Errorf("it says %v", err)
 	}
 	none("it was deleted")
 	o.until("it is cleared up", func() bool { o.clearPrivates(t.Context()); return o.word(o.id) == "" && o.left() == "" })
@@ -277,7 +274,7 @@ func TestAThreadOutOfWhichNothingGoes(t *testing.T) {
 	p := readyForPrivate(t)
 	try := func(what string, id store.PrivateID, q wire.PrivateOut, why error) {
 		t.Helper()
-		if x, err := p.takesOut(t.Context(), id, q); !errors.Is(err, why) || x.Took || x.Look != "" {
+		if x, err := p.takesOut(t.Context(), id, q); !errors.Is(err, why) || x != nil {
 			t.Errorf("%s: %+v %v", what, x, err)
 		}
 	}

@@ -29,7 +29,7 @@ var (
 // asksOut is one question that is at an app.
 type asksOut struct {
 	computer string
-	answer   chan wire.PrivateOutcome
+	answer   chan *wire.PrivateOutcome
 }
 
 func (s *Server) takeOut(w http.ResponseWriter, r *http.Request, q privateSays, c caller, only string) {
@@ -40,13 +40,13 @@ func (s *Server) takeOut(w http.ResponseWriter, r *http.Request, q privateSays, 
 	}
 	o := *q.Out
 	o.ID = store.NewID()
-	ask := asksOut{x.Computer, make(chan wire.PrivateOutcome, 1)}
+	ask := asksOut{x.Computer, make(chan *wire.PrivateOutcome, 1)}
 	s.outs.Store(o.ID, ask)
 	defer s.outs.Delete(o.ID)
 	l.send(wire.Command{Type: wire.DoPrivate, Order: &wire.PrivateOrder{Do: wire.PrivateTake, Thread: x.ID.String(), Out: &o}})
 	late := time.NewTimer(outWaits)
 	defer late.Stop()
-	var got wire.PrivateOutcome
+	var got *wire.PrivateOutcome
 	select {
 	case got = <-ask.answer:
 	case <-l.stop:
@@ -119,7 +119,7 @@ func (s *Server) privateTook(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	if x, ok := s.outs.Load(q.ID); ok && x.(asksOut).computer == c.id {
 		select {
-		case x.(asksOut).answer <- q:
+		case x.(asksOut).answer <- &q:
 		default: // it came twice
 		}
 	}

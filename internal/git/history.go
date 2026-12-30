@@ -3,13 +3,14 @@ package git
 import (
 	"bufio"
 	"bytes"
-	"compress/zlib"
+	"compress/flate"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash/adler32"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,15 +27,10 @@ type History struct {
 	Commits int
 	Parts   []Part
 	// Sum is of every byte of it. The name of a commit is not enough: two can be made with the same one.
-	Sum [sha256.Size]byte
+	Sum string
 
-	all   map[string]object
-	order []string // what goes along, each once
-}
-
-type object struct {
-	kind string
-	data []byte
+	all   map[string][]byte // by name: what it is and how large, a new line, and then the object itself
+	order []string          // what goes along, each once
 }
 
 // Part is a text in a history that a person can want to know about, with the newest commit that has it.
@@ -69,88 +65,81 @@ const (
 // It works out each name anew, and keeps only what that commit leads to. It keeps parts of b.
 func ReadHistory(b []byte) (*History, error) {
 	tip, b, _ := bytes.Cut(b, []byte("\n"))
-	h := &History{Tip: string(tip), all: map[string]object{}}
+	h := &History{Tip: string(tip), all: map[string][]byte{}}
 	for len(b) > 0 {
 		line, rest, _ := bytes.Cut(b, []byte("\n"))
-		f := strings.Split(string(line[:min(len(line), 100)]), " ")
-		if len(f) != 3 {
+		id, about, _ := strings.Cut(string(line[:min(len(line), 100)]), " ")
+		_, n, _ := strings.Cut(about, " ")
+		size, err := strconv.Atoi(n)
+		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
 			return nil, errHistory
 		}
-		size, err := strconv.ParseUint(f[2], 10, 31)
-		if err != nil || int(size) >= len(rest) || rest[size] != '\n' {
+		name := sha1.New()
+		io.WriteString(name, about+"\x00")
+		name.Write(rest[:size])
+		if hex.EncodeToString(name.Sum(nil)) != id {
 			return nil, errHistory
 		}
-		x := object{f[1], rest[:size:size]}
-		if b = rest[size+1:]; nameOf(x) != f[0] {
-			return nil, errHistory
-		}
-		h.all[f[0]] = x
+		h.all[id], b = b[len(id)+1:len(line)+1+size], rest[size+1:]
 	}
 	return h, h.walk()
 }
 
-func nameOf(x object) string {
-	sum := sha1.New()
-	io.WriteString(sum, x.kind+" "+strconv.Itoa(len(x.data))+"\x00")
-	sum.Write(x.data)
-	return hex.EncodeToString(sum.Sum(nil))
-}
-
 // walk goes from the last commit to all that it leads to, always in the same order.
 func (h *History) walk() error {
-	sum, taken := sha256.New(), map[string]bool{}
-	take := func(id, kind string) ([]byte, bool) {
-		x, there := h.all[id]
-		if !there || x.kind != kind {
+	sum, commit, entries := sha256.New(), "", 0
+	seen := map[string]bool{}
+	first := func(what string) bool { // of its kind, which is the first letter
+		was := seen[what]
+		seen[what] = true
+		return !was
+	}
+	take := func(id, kind string) (b []byte, ok bool) {
+		x := h.all[id]
+		if !bytes.HasPrefix(x, []byte(kind+" ")) {
 			return nil, false
 		}
-		if !taken[id] {
-			taken[id] = true
+		if first("o" + id) {
 			h.order = append(h.order, id)
-			io.WriteString(sum, kind+" "+strconv.Itoa(len(x.data))+"\x00")
-			sum.Write(x.data)
+			sum.Write(x)
 		}
-		return x.data, true
+		_, b, _ = bytes.Cut(x, []byte("\n"))
+		return b, true
 	}
-	type folder struct{ id, name string }
-	folders, names, files, entries := map[folder]bool{}, map[string]bool{}, map[string]bool{}, 0
-	seen := map[string]bool{h.Tip: true}
+	add := func(is int, name string, text []byte) { h.Parts = append(h.Parts, Part{commit, is, name, text}) }
 	for next := []string{h.Tip}; len(next) > 0; next = next[1:] {
-		commit := next[0]
+		commit = next[0]
+		if !first("c" + commit) {
+			continue
+		}
 		b, ok := take(commit, "commit")
 		if !ok {
 			return errHistory
 		}
 		h.Commits++
+		about, message, _ := bytes.Cut(b, []byte("\n\n"))
 		root, people := "", []byte(nil)
-		for {
-			line, rest, more := bytes.Cut(b, []byte("\n"))
-			if !more && len(line) > 0 {
-				return errHistory
-			}
-			b = rest
-			if len(line) == 0 {
-				break
-			}
-			if id, is := strings.CutPrefix(string(line), "tree "); is && root == "" {
+		for line := range bytes.Lines(about) {
+			if is, id, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), " "); is == "tree" && root == "" {
 				root = id
-			} else if id, is := strings.CutPrefix(string(line), "parent "); is {
-				if !seen[id] {
-					seen[id] = true
-					next = append(next, id)
-				}
+			} else if is == "parent" {
+				next = append(next, id)
 			} else {
-				people = append(append(people, line...), '\n')
+				people = append(people, line...)
 			}
 		}
-		h.Parts = append(h.Parts, Part{Commit: commit, Is: PartMessage, Text: b}, Part{Commit: commit, Is: PartPeople, Text: people})
-		for in := []folder{{root, ""}}; len(in) > 0; {
+		if len(root) != 2*sha1.Size {
+			return errHistory
+		}
+		add(PartMessage, "", message)
+		add(PartPeople, "", people)
+		for in := []string{root + ":"}; len(in) > 0; { // the name of a folder, and where it is
 			at := in[len(in)-1]
-			if in = in[:len(in)-1]; folders[at] {
+			if in = in[:len(in)-1]; !first("t" + at) {
 				continue
 			}
-			folders[at] = true
-			b, ok := take(at.id, "tree")
+			id, where, _ := strings.Cut(at, ":")
+			b, ok := take(id, "tree")
 			if !ok {
 				return errHistory
 			}
@@ -161,30 +150,27 @@ func (h *History) walk() error {
 					return errHistory
 				}
 				id := hex.EncodeToString(rest[:sha1.Size])
-				b, name = rest[sha1.Size:], at.name+name
+				b, name = rest[sha1.Size:], where+name
 				if entries++; entries > mostEntries || len(name) >= mostName {
 					return errWide
 				}
-				if !names[name] {
-					names[name] = true
-					h.Parts = append(h.Parts, Part{Commit: commit, Is: PartName, Name: name, Text: []byte(name)})
+				if first("n" + name) {
+					add(PartName, name, []byte(name))
 				}
 				switch mode {
 				case "40000":
-					in = append(in, folder{id, name + "/"})
+					in = append(in, id+":"+name+"/")
 				case "160000":
-					if !files[id] {
-						files[id] = true
-						h.Parts = append(h.Parts, Part{Commit: commit, Is: PartModule, Name: name})
+					if first("m" + id) {
+						add(PartModule, name, nil)
 					}
 				case "100644", "100755", "100664", "120000":
 					data, ok := take(id, "blob")
 					if !ok {
 						return errHistory
 					}
-					if !files[id] {
-						files[id] = true
-						h.Parts = append(h.Parts, Part{Commit: commit, Is: PartFile, Name: name, Text: data})
+					if first("f" + id) {
+						add(PartFile, name, data)
 					}
 				default:
 					return errHistory
@@ -192,7 +178,7 @@ func (h *History) walk() error {
 			}
 		}
 	}
-	sum.Sum(h.Sum[:0])
+	h.Sum = string(sum.Sum(nil))
 	return nil
 }
 
@@ -200,27 +186,24 @@ func (h *History) walk() error {
 func (h *History) pack(to io.Writer) error {
 	sum := sha1.New()
 	w := bufio.NewWriter(io.MultiWriter(to, sum))
-	head := binary.BigEndian.AppendUint32([]byte("PACK\x00\x00\x00\x02"), uint32(len(h.order)))
-	w.Write(head)
-	z := zlib.NewWriter(w)
+	w.Write(binary.BigEndian.AppendUint32([]byte("PACK\x00\x00\x00\x02"), uint32(len(h.order))))
+	z, _ := flate.NewWriter(w, flate.DefaultCompression)
 	for _, id := range h.order {
-		x := h.all[id]
-		n, first := len(x.data), byte(map[string]int{"commit": 1, "tree": 2, "blob": 3}[x.kind])<<4
+		about, b, _ := bytes.Cut(h.all[id], []byte("\n"))
+		n, first := len(b), byte(1+strings.Index("ctb", string(about[:1])))<<4 // commit, tree, blob
 		first, n = first|byte(n&15), n>>4
 		for ; n > 0; n >>= 7 {
 			w.WriteByte(first | 0x80)
 			first = byte(n & 0x7f)
 		}
 		w.WriteByte(first)
+		w.WriteString("\x78\x9c") // each one in the form of zlib
 		z.Reset(w)
-		z.Write(x.data)
-		if err := z.Close(); err != nil {
-			return err
-		}
+		z.Write(b)
+		z.Close()
+		w.Write(binary.BigEndian.AppendUint32(nil, adler32.Checksum(b)))
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
+	w.Flush() // each error of before comes here again, or git misses the end
 	_, err := to.Write(sum.Sum(nil))
 	return err
 }
@@ -293,25 +276,19 @@ func (h *History) PutIn(ctx context.Context, repo, branch string, at func(dir st
 // already is the same, so that stays.
 func moveIn(from, to string) (moved []string, err error) {
 	list, err := os.ReadDir(from)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = os.MkdirAll(to, 0o777)
 	}
-	if err := os.MkdirAll(to, 0o777); err != nil {
-		return nil, err
-	}
-	slices.SortStableFunc(list, func(a, b os.DirEntry) int {
-		last := func(x os.DirEntry) int { return map[bool]int{true: 1}[filepath.Ext(x.Name()) == ".idx"] }
-		return last(a) - last(b)
-	})
-	for _, x := range list {
-		into := filepath.Join(to, x.Name())
-		if _, err := os.Lstat(into); err == nil {
-			continue
+	for _, last := range []bool{false, true} {
+		for _, x := range list {
+			into := filepath.Join(to, x.Name())
+			if _, none := os.Lstat(into); err != nil || none == nil || last != strings.HasSuffix(into, ".idx") {
+				continue
+			}
+			if err = os.Rename(filepath.Join(from, x.Name()), into); err == nil {
+				moved = append(moved, into)
+			}
 		}
-		if err := os.Rename(filepath.Join(from, x.Name()), into); err != nil {
-			return moved, err
-		}
-		moved = append(moved, into)
 	}
-	return moved, nil
+	return moved, err
 }

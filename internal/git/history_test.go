@@ -109,7 +109,10 @@ func TestAHistoryThatIsNotWhole(t *testing.T) {
 }
 
 func TestOnlyTheCommitsComeAlong(t *testing.T) {
-	from, to := repo(t), repo(t)
+	from, to := repo(t), filepath.Join(t.TempDir(), "a [b] * c")
+	if err := os.CopyFS(to, os.DirFS(repo(t))); err != nil {
+		t.Fatal(err)
+	}
 	command, ran := leaves(t)
 	loose := []string{}
 	keep := func(id string) { loose = append(loose, id) }

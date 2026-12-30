@@ -72,7 +72,7 @@ type outLook struct {
 	thread string
 	path   string // of a file in the sandbox; empty for commits
 	size   int64
-	sum    [sha256.Size]byte
+	sum    string
 	held   bool
 	at     time.Time
 
@@ -127,7 +127,7 @@ func (a *App) orderOut(id store.PrivateID, q wire.PrivateOut) {
 	defer cancel()
 	got, err := a.takesOut(ctx, id, q)
 	if err != nil {
-		got = wire.PrivateOutcome{Problem: whyShort(err)}
+		got = &wire.PrivateOutcome{Problem: whyShort(err)}
 	}
 	got.ID = q.ID
 	ctx, cancel = context.WithTimeout(a.orders.lives(), silence)
@@ -135,52 +135,64 @@ func (a *App) orderOut(id store.PrivateID, q wire.PrivateOut) {
 	a.tellPrivate(ctx, to, "out", got, nil) // if the line is gone, the person presses again
 }
 
-func (a *App) takesOut(ctx context.Context, id store.PrivateID, q wire.PrivateOut) (got wire.PrivateOutcome, err error) {
+func (a *App) takesOut(ctx context.Context, id store.PrivateID, q wire.PrivateOut) (*wire.PrivateOutcome, error) {
 	if !wire.PrivatesOpen(wire.PrivateReading) {
-		return got, errPrivateShut
+		return nil, errPrivateShut
 	}
-	o := &a.outs
+	o, got, l := &a.outs, &wire.PrivateOutcome{}, &outLook{thread: id.String()}
 	if !o.one.TryLock() {
-		return got, errOutBusy
+		return nil, errOutBusy
 	}
 	defer o.one.Unlock()
+	var err error
 	switch q.Do {
 	case wire.OutFiles:
-		var all bytes.Buffer
-		if err := a.inPrivate(ctx, id, func(b *box.Box) error { all.Reset(); return b.ListOut(ctx, &all) }, nil); err != nil {
-			return got, err
+		var list []*outFile
+		if list, err = a.filesOf(ctx, id, nil); err == nil {
+			outFiles(got, list)
 		}
-		got.Files, got.More = outFiles(all.Bytes())
 	case wire.OutFile:
-		return a.checkFile(ctx, id, q.File)
+		err = a.checkFile(ctx, id, q.File, got, l)
 	case wire.OutCommits:
-		return a.checkCommits(ctx, id)
+		err = a.checkCommits(ctx, id, got, l)
 	case wire.OutTake:
-		l, err := o.look(q.Look, a.ends.now())
-		if err != nil {
-			return got, err
-		} else if l.thread != id.String() {
-			return got, errOutLook
-		} else if l.did != nil { // the answer got lost
-			return *l.did, nil
-		} else if l.held && !q.Anyway {
-			return got, errOutFound
-		}
-		if l.path != "" {
-			err = a.takeOutFile(ctx, id, l)
-		} else {
-			got.Branch, err = a.takeCommits(ctx, id, l, q.Folder)
-		}
-		if err != nil {
-			return wire.PrivateOutcome{}, err
-		}
-		got.Took = true
-		o.mu.Lock()
-		l.did = &got
-		o.mu.Unlock()
+		return a.takeOut(ctx, id, q)
 	default:
-		return got, errPrivateBegin
+		err = errPrivateBegin
 	}
+	if err != nil {
+		return nil, err
+	} else if q.Do == wire.OutFiles {
+		return got, nil
+	}
+	l.held, l.at = len(got.Held) > 0, a.ends.now()
+	got.Look = o.keep(l)
+	return got, nil
+}
+
+func (a *App) takeOut(ctx context.Context, id store.PrivateID, q wire.PrivateOut) (*wire.PrivateOutcome, error) {
+	l, err := a.outs.look(q.Look, a.ends.now())
+	if err != nil {
+		return nil, err
+	} else if l.thread != id.String() {
+		return nil, errOutLook
+	} else if l.did != nil { // the answer got lost
+		return l.did, nil
+	} else if l.held && !q.Anyway {
+		return nil, errOutFound
+	}
+	got := &wire.PrivateOutcome{Took: true}
+	if l.path != "" {
+		err = a.takeOutFile(ctx, id, l)
+	} else {
+		got.Branch, err = a.takeCommits(ctx, id, l, q.Folder)
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.outs.mu.Lock()
+	defer a.outs.mu.Unlock()
+	l.did = got
 	return got, nil
 }
 
@@ -278,27 +290,20 @@ func sifts(b []byte) (found []sift.Found, blind bool) {
 	return found, err != nil
 }
 
-// holdsBack says whether a name does not show, because it has something in it or nobody can tell.
-func holdsBack(name string) bool {
-	found, blind := sifts([]byte(name))
-	return blind || len(found) > 0
-}
-
-// heldIn adds a place to an answer if there is something to say about it.
-func heldIn(got *wire.PrivateOutcome, at wire.PrivateHeld, text []byte) {
-	at.Found, at.Blind = sifts(text)
-	if len(at.Found) > 0 || at.Blind {
-		heldAt(got, at)
+// heldIn adds a place to an answer if there is something to say about it, and says whether there was.
+func heldIn(got *wire.PrivateOutcome, at wire.PrivateHeld, text []byte) bool {
+	if !at.Blind {
+		at.Found, at.Blind = sifts(text)
 	}
-}
-
-func heldAt(got *wire.PrivateOutcome, at wire.PrivateHeld) {
-	if len(got.Held) == mostHeld {
+	if len(at.Found) == 0 && !at.Blind {
+		return false
+	}
+	if at.Found = at.Found[:min(len(at.Found), mostHeld)]; len(got.Held) < mostHeld {
+		got.Held = append(got.Held, at)
+	} else {
 		got.More++
-		return
 	}
-	at.Found = at.Found[:min(len(at.Found), mostHeld)]
-	got.Held = append(got.Held, at)
+	return true
 }
 
 type outFile struct {
@@ -307,7 +312,7 @@ type outFile struct {
 }
 
 // readFiles reads the list of a sandbox. A path in it can have any byte but a zero.
-func readFiles(b []byte) (all []outFile) {
+func readFiles(b []byte) (all []*outFile) {
 	for {
 		line, rest, whole := bytes.Cut(b, []byte{0})
 		if !whole { // the last one can be cut off
@@ -321,22 +326,37 @@ func readFiles(b []byte) (all []outFile) {
 		size, _ := strconv.ParseInt(f[0], 10, 64)
 		at, _ := strconv.ParseFloat(f[1], 64)
 		sum := sha256.Sum256([]byte(f[2]))
-		all = append(all, outFile{wire.PrivateOutFile{ID: hex.EncodeToString(sum[:16]), Size: size, At: int64(at * 1000), Given: strings.HasPrefix(f[2], "files/")}, f[2]})
+		all = append(all, &outFile{wire.PrivateOutFile{ID: hex.EncodeToString(sum[:16]), Size: size, At: int64(at * 1000), Given: strings.HasPrefix(f[2], "files/")}, f[2]})
 	}
-	slices.SortStableFunc(all, func(a, b outFile) int { return cmp.Compare(b.At, a.At) })
+	slices.SortFunc(all, func(a, b *outFile) int { return cmp.Compare(b.At, a.At) })
 	return all
 }
 
 // outFiles gives those that were written last, with their names as far as those may show.
-func outFiles(b []byte) (list []wire.PrivateOutFile, more int) {
-	all := readFiles(b)
-	for _, x := range all[:min(len(all), mostFiles)] {
-		if !holdsBack(x.path) {
+func outFiles(got *wire.PrivateOutcome, all []*outFile) {
+	for i, x := range all {
+		if i == mostFiles {
+			got.More = len(all) - i
+			break
+		} else if found, blind := sifts([]byte(x.path)); len(found) == 0 && !blind {
 			x.Name = x.path
 		}
-		list = append(list, x.PrivateOutFile)
+		got.Files = append(got.Files, x.PrivateOutFile)
 	}
-	return list, len(all) - len(list)
+}
+
+// filesOf reads the list, and gives it to then while the sandbox is there.
+func (a *App) filesOf(ctx context.Context, id store.PrivateID, then func(*box.Box, []*outFile) error) (list []*outFile, err error) {
+	return list, a.inPrivate(ctx, id, func(b *box.Box) error {
+		var all bytes.Buffer
+		if err := b.ListOut(ctx, &all); err != nil {
+			return err
+		}
+		if list = readFiles(all.Bytes()); then != nil {
+			return then(b, list)
+		}
+		return nil
+	}, nil)
 }
 
 // weighs takes the fingerprint of what goes by, and keeps the first part for the check.
@@ -353,34 +373,30 @@ func (w *weighs) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (a *App) checkFile(ctx context.Context, id store.PrivateID, file string) (got wire.PrivateOutcome, err error) {
-	l, w := &outLook{thread: id.String()}, &weighs{}
-	err = a.inPrivate(ctx, id, func(b *box.Box) error {
-		var all bytes.Buffer
-		if err := b.ListOut(ctx, &all); err != nil {
-			return err
+func (a *App) checkFile(ctx context.Context, id store.PrivateID, file string, got *wire.PrivateOutcome, l *outLook) error {
+	var w *weighs
+	_, err := a.filesOf(ctx, id, func(b *box.Box, list []*outFile) error {
+		l.path, w = "", &weighs{sum: sha256.New()}
+		for _, x := range list {
+			if x.ID == file {
+				l.path = x.path
+			}
 		}
-		list := readFiles(all.Bytes())
-		i := slices.IndexFunc(list, func(x outFile) bool { return x.ID == file })
-		if i < 0 {
+		if l.path == "" {
 			return box.ErrNoFile
 		}
-		l.path, w = list[i].path, &weighs{sum: sha256.New()}
 		return b.FileOut(ctx, l.path, w)
-	}, nil)
+	})
 	if err != nil {
-		return got, err
+		return err
 	}
-	got.Size, l.size, l.name = w.n, w.n, "taken out"
-	w.sum.Sum(l.sum[:0])
-	heldIn(&got, wire.PrivateHeld{In: wire.HeldName}, []byte(l.path))
+	got.Size, l.size, l.sum, l.name = w.n, w.n, string(w.sum.Sum(nil)), "taken out"
+	heldIn(got, wire.PrivateHeld{In: wire.HeldName}, []byte(l.path))
 	if len(got.Held) == 0 {
 		got.Name, l.name = l.path, nameFor(path.Base(l.path))
 	}
-	heldIn(&got, wire.PrivateHeld{In: wire.HeldFile}, w.first)
-	l.held, l.at = len(got.Held) > 0, a.ends.now()
-	got.Look = a.outs.keep(l)
-	return got, nil
+	heldIn(got, wire.PrivateHeld{In: wire.HeldFile}, w.first)
+	return nil
 }
 
 // nameFor makes a name that each system takes as the name of a file and as nothing else.
@@ -413,62 +429,47 @@ func (a *App) commitsOf(ctx context.Context, id store.PrivateID, then func(*git.
 	})
 }
 
-func (a *App) checkCommits(ctx context.Context, id store.PrivateID) (got wire.PrivateOutcome, err error) {
-	l := &outLook{thread: id.String()}
-	err = a.commitsOf(ctx, id, func(h *git.History) error {
+var outIn = []string{git.PartMessage: wire.HeldMessage, git.PartPeople: wire.HeldPeople, git.PartName: wire.HeldName, git.PartFile: wire.HeldFile, git.PartModule: wire.HeldModule}
+
+func (a *App) checkCommits(ctx context.Context, id store.PrivateID, got *wire.PrivateOutcome, l *outLook) error {
+	got.Folders = a.projects()
+	return a.commitsOf(ctx, id, func(h *git.History) error {
 		got.Commits, l.sum = h.Commits, h.Sum
 		names := map[string]bool{} // those that do not show
 		for _, x := range h.Parts {
+			at := wire.PrivateHeld{In: outIn[x.Is], Commit: x.Commit[:7], Blind: x.Is == git.PartModule}
+			if x.Is != git.PartName && !names[x.Name] { // the name itself came before it
+				at.Name = x.Name
+			}
+			if heldIn(got, at, x.Text) && x.Is == git.PartName {
+				names[x.Name] = true
+			}
 			if ctx.Err() != nil {
 				return box.ErrNotRead
-			}
-			at := wire.PrivateHeld{In: []string{wire.HeldMessage, wire.HeldPeople, wire.HeldName, wire.HeldFile, wire.HeldModule}[x.Is], Commit: x.Commit[:7]}
-			was := len(got.Held) + got.More
-			switch x.Is {
-			case git.PartFile, git.PartModule: // its name came before it
-				if !names[x.Name] {
-					at.Name = x.Name
-				}
-				if x.Is == git.PartModule {
-					at.Blind = true
-					heldAt(&got, at)
-					continue
-				}
-			}
-			heldIn(&got, at, x.Text)
-			if x.Is == git.PartName && len(got.Held)+got.More > was {
-				names[x.Name] = true
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		return wire.PrivateOutcome{}, err
-	}
-	got.Folders = a.projects()
-	l.held, l.at = len(got.Held) > 0, a.ends.now()
-	got.Look = a.outs.keep(l)
-	return got, nil
 }
 
 // projects gives the folders with a repository that a person linked, or that are right in one.
 func (a *App) projects() (list []string) {
-	is := func(dir string) bool { _, err := os.Lstat(filepath.Join(dir, ".git")); return err == nil }
 	for _, f := range a.Config().Folders {
-		if is(f.Path) {
-			list = append(list, f.Path)
-			continue
-		}
+		all := []string{f.Path}
 		inside, _ := os.ReadDir(f.Path)
 		for _, x := range inside {
-			if dir := filepath.Join(f.Path, x.Name()); x.IsDir() && is(dir) && !slices.Contains(list, dir) {
-				list = append(list, dir)
+			all = append(all, filepath.Join(f.Path, x.Name()))
+		}
+		for i, dir := range all {
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && !slices.Contains(list, dir) && len(list) < mostFiles {
+				if list = append(list, dir); i == 0 {
+					break
+				}
 			}
 		}
 	}
 	slices.Sort(list)
-	list = slices.Compact(list)
-	return list[:min(len(list), mostFiles)]
+	return list
 }
 
 // ---- Taking it out ----
@@ -482,7 +483,7 @@ func (a *App) takeOutFile(ctx context.Context, id store.PrivateID, l *outLook) e
 	}
 	all := bytes.NewBuffer(make([]byte, 0, l.size+bytes.MinRead))
 	err := a.inPrivate(ctx, id, func(b *box.Box) error { all.Reset(); return b.FileOut(ctx, l.path, all) }, func() error {
-		if sha256.Sum256(all.Bytes()) != l.sum {
+		if sum := sha256.Sum256(all.Bytes()); string(sum[:]) != l.sum {
 			return errOutChanged
 		}
 		return writeNew(place, all.Bytes())
