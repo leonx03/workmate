@@ -42,17 +42,26 @@ type renaming struct {
 	less     bool              // a right was taken away
 	seenWork map[string]string // of each place with work, from the folder on, how git sees it
 	place    bool              // it gets a place in another folder, and not another name
+	outer    bool              // no linked folder is around it until then
 	keep     bool              // and keeps the rules that count now
 }
 
-// movesElsewhere has newRenaming make one for another place. Tests of a new name run once more with it.
-var movesElsewhere = false
+// movesElsewhere has newRenaming make one for another place, and movesInside one that no linked folder is
+// around until then. Tests of a new name run once more with them.
+var movesElsewhere, movesInside = false, false
 
 func alsoElsewhere(t *testing.T, test func(*testing.T)) {
 	t.Helper()
-	defer func() { movesElsewhere = false }()
+	t.Cleanup(func() { movesElsewhere = false }) // after its parts that go side by side
 	movesElsewhere = true
 	test(t)
+}
+
+func alsoInside(t *testing.T, test func(*testing.T)) {
+	t.Helper()
+	t.Cleanup(func() { movesInside = false })
+	movesInside = true
+	alsoElsewhere(t, test)
 }
 
 // quickShifts lets an app try a rename again soon. It changes nothing if that is so already.
@@ -68,17 +77,19 @@ func quickShifts(t *testing.T) {
 func newRenaming(t *testing.T, change ...func(*keeper)) *renaming {
 	t.Helper()
 	quickShifts(t)
-	place := movesElsewhere
+	place, outer := movesElsewhere, movesInside
 	k := newKeeper(t, append(change, func(k *keeper) {
 		k.before = func(a *App) { a.update.times = quick }
-		if k.places = place; place {
+		if k.places = place; place && !outer {
 			k.work = filepath.Join(k.dir, "one", "work")
 		}
 	})...)
-	x := &renaming{keeper: k, from: k.work, to: filepath.Join(k.dir, "job"), apart: filepath.Join(k.dir, "by-hand"), place: place}
+	x := &renaming{keeper: k, from: k.work, to: filepath.Join(k.dir, "job"), apart: filepath.Join(k.dir, "by-hand"), place: place, outer: outer}
 	if place {
 		x.to = filepath.Join(k.dir, "two", "work")
-		linkDirect(t, k.app, filepath.Join(k.dir, "one"))
+		if !outer {
+			linkDirect(t, k.app, filepath.Join(k.dir, "one"))
+		}
 		linkDirect(t, k.app, folder(t, k.dir, "two"))
 	}
 	linkDirect(t, k.app, folder(t, k.dir, "workshop")) // it only begins with the same name
@@ -226,7 +237,7 @@ func (x *renaming) query() string {
 
 // called gives how the server names the folder at a place.
 func (x *renaming) called(top string) string {
-	if x.place {
+	if x.place && filepath.Dir(top) != x.dir {
 		return filepath.Base(filepath.Dir(top)) + "/" + filepath.Base(top)
 	}
 	return filepath.Base(top)
@@ -239,7 +250,10 @@ func (x *renaming) gets() string { return shift{From: x.from, To: x.to}.gets() }
 func (x *renaming) linked(top string) []string {
 	list := []string{top, filepath.Join(top, "part", "deep"), filepath.Join(x.dir, "workshop")}
 	if x.place {
-		list = append(list, filepath.Join(x.dir, "one"), filepath.Join(x.dir, "two"))
+		list = append(list, filepath.Join(x.dir, "two"))
+	}
+	if x.place && !x.outer {
+		list = append(list, filepath.Join(x.dir, "one"))
 	}
 	slices.Sort(list)
 	return list
@@ -303,7 +317,7 @@ func (x *renaming) is(top, not string) {
 		}
 	}
 	bin := top
-	if x.place { // the outermost folder has it, and that one stays
+	if x.place && !x.outer { // the outermost folder has it, and that one stays
 		bin = filepath.Join(x.dir, "one")
 	}
 	if d := cfg.Deleted; len(d) != 1 || d[0].Path != filepath.Join(top, "part", "old") || !within(bin, d[0].Dir) || !there(filepath.Join(d[0].Dir, "old")) {
@@ -839,12 +853,17 @@ func TestTheDiskIsAwayInAMove(t *testing.T) {
 // still does when the folder got its new name or kept the old one. What cannot count is refused,
 // and says why.
 func TestAChangeWhileAMoveWaits(t *testing.T) {
+	quickShifts(t) // this and the home are set before they begin, as they go at the same time
+	ownHome(t)
+	t.Cleanup(func() { oneHome = false })
+	oneHome = true
 	for _, c := range []struct {
 		step  string
 		there bool   // it gets its new name after that
 		shows string // which name the window has for it meanwhile
 	}{{"rules", false, "old"}, {"renamed", true, "old"}, {"offer", true, "old"}, {"setup", true, "new"}, {"there", true, "new"}} {
 		t.Run(c.step, func(t *testing.T) {
+			t.Parallel()
 			x := newRenaming(t)
 			x.less = true
 			f := &flaky{}

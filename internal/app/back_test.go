@@ -101,6 +101,9 @@ func TestPuttingBackThatStops(t *testing.T) {
 		t.Fatal(code)
 	}
 	for _, s := range moveSteps {
+		if x.outer && !slices.Contains([]string{"rules", "renamed", "works", "setup", "there", "server"}, s.name) {
+			continue // the others are the same with a folder around it
+		}
 		x.cuts(s.name)
 		if code, _ := x.back(); code == 200 {
 			t.Fatalf("after %q it did not stop", s.name)
@@ -172,7 +175,8 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	x.app.halt(x.id)
 	x.app.opt.Agent.End(x.id, "a person stopped it")
 	eventually(t, "nothing is in the way", func() bool {
-		return len(x.app.LookAtMove(t.Context(), x.to, filepath.Dir(x.from), "work", false).InWay) == 0
+		look, err := x.app.LookAtBack(t.Context(), offered(t, x.app)[0].ID)
+		return err == nil && len(look.InWay) == 0
 	})
 
 	// The folder was deleted. Once it is back it can still get its name.

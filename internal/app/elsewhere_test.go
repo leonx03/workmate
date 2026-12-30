@@ -70,3 +70,13 @@ func TestNothingBeginsBeforeWhatWasTakenAwayElsewhere(t *testing.T) {
 func TestWhatCouldNotBeKeptComesAgainElsewhere(t *testing.T) {
 	alsoElsewhere(t, TestWhatCouldNotBeKeptComesAgain)
 }
+
+// The outermost linked folder that goes into another one, and comes out of it again. The server has another
+// name for it then.
+func TestAFolderGetsItsOldNameBackFromInside(t *testing.T) {
+	alsoInside(t, TestAFolderGetsItsOldNameBack)
+}
+func TestPuttingBackThatStopsFromInside(t *testing.T) { alsoInside(t, TestPuttingBackThatStops) }
+func TestWhatIsInTheWayOfPuttingBackFromInside(t *testing.T) {
+	alsoInside(t, TestWhatIsInTheWayOfPuttingBack)
+}

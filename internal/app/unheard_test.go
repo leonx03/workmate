@@ -183,7 +183,7 @@ func TestNothingBeginsBeforeWhatWasTakenAway(t *testing.T) {
 						if do != wire.MoveHold {
 							says("waits")
 						} else if c.after == "" { // something is in the way by now
-							x.writes(wire.Note{Kind: wire.Instructions, Folder: "job", Text: "be strict"})
+							x.writes(wire.Note{Kind: wire.Instructions, Folder: x.called(x.to), Text: "be strict"})
 						}
 						if takesAway(); c.after == "server" {
 							x.open()
