@@ -259,9 +259,11 @@ func TestWhatAlwaysShows(t *testing.T) {
 			c.finds()
 		},
 		"2 it is deleted before its report": func(c *calm) {
-			c.must("phone", "POST", "/api/sessions/"+c.kid+"/stop", nil)
+			if _, err := c.s.store.Append(c.kid, well("I painted it.")...); err != nil { // the server stopped just then
+				c.t.Fatal(err)
+			}
 			if code, text := c.do("phone", "DELETE", "/api/sessions/"+c.kid, nil); code != http.StatusNoContent {
-				c.t.Skip(text)
+				c.t.Fatal(code, text)
 			}
 			c.finds()
 		},
@@ -270,11 +272,19 @@ func TestWhatAlwaysShows(t *testing.T) {
 			c.happen(c.kid, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Out: 5}}, wire.Event{Kind: wire.Done})
 			c.finds()
 		},
-		"2 a person replied in it": func(c *calm) {
+		"2 a person replied in it, and which words are the answer is not certain": func(c *calm) {
 			c.replies(c.boss, c.kid, "make it red")
 			c.happen(c.kid, well("I painted it.")...)
 			c.takes(c.kid)
-			c.happen(c.kid, well("It is red.")...)
+			c.happen(c.kid, append([]wire.Event{{Kind: wire.Text, Text: "x", Alone: true}}, well("It is red.")...)...)
+			c.finds()
+		},
+		"2 the answer to a reply asks something": func(c *calm) {
+			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+			c.replies(c.boss, c.kid, "make it red")
+			c.takes(c.kid)
+			c.happen(c.kid, well("Which red?")...)
 			c.finds()
 		},
 		"2 a person wrote in it": func(c *calm) {
@@ -610,6 +620,13 @@ func TestWhatBreaksNothing(t *testing.T) {
 		"a step that a person approved": func(c *calm) {
 			c.must("phone", "POST", "/api/sessions/"+c.kid+"/answer", map[string]any{"id": c.asks(c.kid, "ls"), "ok": true})
 			c.happen(c.kid, well("I painted it.")...)
+			c.finds()
+		},
+		"a reply that the user sees the answer to": func(c *calm) {
+			c.replies(c.boss, c.kid, "make it red")
+			c.happen(c.kid, well("I painted it.")...)
+			c.takes(c.kid)
+			c.happen(c.kid, well("It is red.")...)
 			c.finds()
 		},
 		"a second piece of work": func(c *calm) {
