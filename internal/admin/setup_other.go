@@ -12,8 +12,8 @@ const Here = false
 
 func Folder() string                                                   { return "" }
 func Ready(app string, key ed25519.PublicKey) error                    { return ErrSystem }
-func Setup(helper, app string, key ed25519.PublicKey) error            { return ErrSystem }
-func Remove(helper string) error                                       { return ErrSystem }
+func Setup(helper, dir, app string, key ed25519.PublicKey) error       { return ErrSystem }
+func Remove(helper, dir string) error                                  { return ErrSystem }
 func Log(most int) ([]Line, error)                                     { return nil, nil }
 func Start(ctx context.Context, key ed25519.PrivateKey) (*Held, error) { return nil, ErrSystem }
 
