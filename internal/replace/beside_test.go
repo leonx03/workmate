@@ -121,7 +121,12 @@ func TestAHelperThatChangedIsNotPutThere(t *testing.T) {
 		p.update(exitDone, append(p.appArgs(), "-ready")...)
 		x := p.offer()
 		p.helper(p.fresh, "something else")
-		p.presses(exitCannot, x.ID)
+		if had != "" {
+			p.presses(exitCannot, x.ID)
+		} else { // only seen once it is laid ready
+			p.presses(exitDone, x.ID)
+			p.ends(outcomeNothing)
+		}
 		p.helps("helper 1")
 		if roleOf(p.app) != "old" {
 			t.Errorf("the app in %s was replaced", filepath.Base(p.app))
@@ -172,6 +177,7 @@ func TestAnAppThatNamesNoHelper(t *testing.T) {
 			if how == "ready" {
 				p.update(exitDone, append(p.appArgs(), "-ready")...)
 				p.presses(exitDone, p.offer().ID)
+				p.ends(outcomeNew)
 			} else if out := p.update(exitDone, p.appArgs()...); !strings.Contains(out, "does not come along") {
 				t.Errorf("it does not say so: %s", out)
 			}
