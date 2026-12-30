@@ -2092,6 +2092,10 @@ func turnsText(me wire.Session, list []turnSaid) (text string, wrote int) {
 			parts = append(parts, wentOnWith)
 		} else if t.reply {
 			wrote++
+			if t.never {
+				parts = append(parts, "The user wrote there, from "+conversationOf(me, t.via)+", and that was stopped before the session got it. So its words are not here.")
+				continue
+			}
 			text := t.wrote
 			if len(text) > maxReply {
 				text = beginOf(text, maxReply) + "\n\n(The rest of this message is left out.)"
