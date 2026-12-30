@@ -173,7 +173,7 @@ func lessens(f, n, a, b, w *wire.Folder) (took bool) {
 	}
 	direct, sandbox := f.Direct, f.Sandbox
 	if !n.Direct || a.Direct {
-		direct = direct && b.Direct && (n.Direct || w == nil || w.Direct)
+		direct = direct && b.Direct && (n.Direct || !a.Direct || w == nil || w.Direct)
 	}
 	if n.Sandbox || !a.Sandbox {
 		sandbox = sandbox || b.Sandbox || n.Sandbox && !a.Sandbox

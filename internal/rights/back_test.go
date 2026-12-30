@@ -598,3 +598,56 @@ func TestWhichYesesWakeUp(t *testing.T) {
 		t.Error("what is more is wrong")
 	}
 }
+
+// around gives a folder with a rule of its own in one of two folders, moved to the other one, and put back
+// after a person changed something around the old place. It also gives what the folder would have if it had
+// never moved.
+func around(t *testing.T, s Setting, since func(list []wire.Folder) []wire.Folder) (back, never []wire.Folder, rows []Row) {
+	t.Helper()
+	const from, to = "/w/old/in", "/w/new/in"
+	list := two(func(old, in, deep, place *wire.Folder) {
+		for _, f := range []*wire.Folder{old, in, deep, place} {
+			f.Who["a"] = wire.Rule{Net: wire.Asks, Push: wire.Asks}
+		}
+		set(in, "a", wire.Net, wire.No) // a rule of its own, about something else
+		mark(in, "a", wire.Net)
+	})
+	list = Fill(list, s)
+	there, _, err := Move(list, from, to, false, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, table, err := Back(since(Clone(there)), inOf(list, from), inOf(there, to), to, from, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return back, since(Clone(list)), table.Rows
+}
+
+// allowed is a yes of a person in the window for the folder around the old place, as App.plannedFrom does it.
+func allowed(t *testing.T, s Setting, c wire.Change) func(list []wire.Folder) []wire.Folder {
+	return func(list []wire.Folder) []wire.Folder {
+		c.Folder = "/w/old"
+		now, _, err := Apply(list, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Loosen(Fill(now, s), s, c)
+	}
+}
+
+// Direct work that a person allowed around the old place meanwhile counts for the folder that comes back,
+// as for one that never moved, and the folder gets no rule about it that nobody gave.
+func TestBackFollowsDirectWorkAllowedMeanwhile(t *testing.T) {
+	s := setting(wire.ModeAsk, true)
+	back, never, rows := around(t, s, allowed(t, s, wire.Change{What: wire.Direct, To: wire.Yes}))
+	f, want := Find(back, "/w/old/in"), Find(never, "/w/old/in")
+	if !want.Direct || !f.Direct || Marked(f, "", wire.Place) || Marked(f, "", wire.Direct) {
+		t.Errorf("it is %+v, and without the move it is %+v", f, want)
+	}
+	if !slices.ContainsFunc(rows, func(r Row) bool {
+		return r.Folder == "/w/old/in" && r.What == wire.Direct && r.To == wire.Yes && r.More
+	}) {
+		t.Errorf("the table does not say it: %q", said(rows))
+	}
+}
