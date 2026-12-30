@@ -417,7 +417,7 @@ func (x *renaming) goesOnIn(top string, told int) {
 	if w := x.app.works.get(x.id); w.Dir != filepath.Join(top, x.copied) || w.been("c") != "" {
 		x.t.Errorf("it works in %q, and was in %q", w.Dir, w.Been)
 	}
-	if got := x.times("the folder of this session "+x.gets()); got != told {
+	if got := x.times("the folder of this session " + x.gets()); got != told {
 		x.t.Errorf("it heard %d times of its new place, not %d", got, told)
 	}
 }
