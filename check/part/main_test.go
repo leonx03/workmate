@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,27 +56,70 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 	}
 }
 
+// On Windows a part runs as more than one program. Together those are the part, whatever is in it.
+func TestEveryTestIsInOneGroup(t *testing.T) {
+	pkgs := []string{"made/up/a", long, "made/up/none"}
+	some := []test{{"made/up/a", "TestOne"}, {"made/up/a", "TestTwo"}, {long, "TestTwo"}, {long, "TestTwo"}}
+	many := slices.Clone(some)
+	for i := range 41 {
+		many = append(many, test{long, fmt.Sprint("TestMore", i)})
+	}
+	for _, x := range []struct {
+		mine   []test
+		system string
+		groups int
+	}{{many, "linux", 1}, {many, "windows", 3}, {some, "windows", 2}, {some[:2], "windows", 1}, {some[2:], "windows", 2}} {
+		groups := divide(x.mine, pkgs, x.system)
+		if len(groups) != x.groups {
+			t.Errorf("%s: %d groups, not %d", x.system, len(groups), x.groups)
+		}
+		// What go test would run: in each package of a group, what its -run fits.
+		ran, compiled := []test{}, map[string]bool{}
+		for _, g := range groups {
+			names := regexp.MustCompile(g.names())
+			for _, p := range g.pkgs {
+				compiled[p] = true
+				for _, y := range x.mine {
+					if y.pkg == p && names.MatchString(y.name) {
+						ran = append(ran, y)
+					}
+				}
+			}
+		}
+		if err := same(x.mine, ran); err != nil || len(compiled) != len(pkgs) {
+			t.Errorf("%s, %d tests: %v, in %v", x.system, len(x.mine), err, compiled)
+		}
+		if x.groups == 3 && max(len(groups[0].tests), len(groups[1].tests)) > 23 {
+			t.Errorf("one has %d and the other %d", len(groups[0].tests), len(groups[1].tests))
+		}
+	}
+}
+
 // The parts together are all tests only if the workflow runs each of them, and nothing else decides
-// which part a job takes.
+// which part a job takes. That goes for the pictures too.
 func TestTheWorkflowRunsEveryPart(t *testing.T) {
 	b, err := os.ReadFile("../../.github/workflows/build.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(string(b), "\r", "")
-	for _, system := range []string{"linux", "windows"} {
-		_, job, _ := strings.Cut(text, "\n  "+system+"-test:\n")
+	const which = " $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}\n"
+	for name, run := range map[string]string{
+		"linux-test":   "\n      - run: go run ./check/part" + which,
+		"windows-test": "\n      - run: go run ./check/part" + which,
+		"linux-look":   "\n      - name: Look\n        run: NODE_PATH=$(npm root -g) node check/look.js --part" + which,
+	} {
+		_, job, _ := strings.Cut(text, "\n  "+name+":\n")
 		if next := regexp.MustCompile(`(?m)^  \S`).FindStringIndex(job); next != nil {
 			job = job[:next[0]]
 		}
 		if !regexp.MustCompile(`\n    strategy:\n      fail-fast: false\n      matrix:\n        part: \[1(, \d+)+\]\n    runs-on: `).MatchString(job) {
-			t.Errorf("the parts of %s are not a plain list, so one could be left out:\n%s", system, job)
+			t.Errorf("the parts of %s are not a plain list, so one could be left out:\n%s", name, job)
 		}
-		const run = "\n      - run: go run ./check/part $((${{ strategy.job-index }} + 1)) ${{ strategy.job-total }}\n"
 		_, step, ok := strings.Cut(job, run)
-		step, _, _ = strings.Cut(step, "\n      - ") // all that belongs to it, so also a condition at its end
-		if !ok || strings.Contains("\n"+step, "\n        if:") || strings.Contains(job, "continue-on-error") {
-			t.Errorf("%s does not run each part that it has, with%s", system, run)
+		step, _, _ = strings.Cut("\n"+step, "\n      - ") // all that belongs to it, so also a condition at its end
+		if !ok || strings.Contains(step, "\n        if:") || strings.Contains(job, "continue-on-error") {
+			t.Errorf("%s does not run each part that it has, with%s", name, run)
 		}
 	}
 }
@@ -99,7 +145,7 @@ func TestWhatRanIsWhatIsInThePart(t *testing.T) {
 
 func TestAFailureShowsAllOfIt(t *testing.T) {
 	var out strings.Builder
-	ran, err := follow(strings.NewReader(`{"Action":"output","Package":"p","Test":"TestGood","Output":"nobody reads this\n"}
+	ran, err := follow(&out, strings.NewReader(`{"Action":"output","Package":"p","Test":"TestGood","Output":"nobody reads this\n"}
 {"Action":"pass","Package":"p","Test":"TestGood","Elapsed":1}
 {"Action":"output","Package":"p","Test":"TestBad/deeper","Output":"what went wrong\n"}
 {"Action":"fail","Package":"p","Test":"TestBad/deeper"}
@@ -109,7 +155,7 @@ func TestAFailureShowsAllOfIt(t *testing.T) {
 {"Action":"fail","Package":"p"}
 {"Action":"build-output","ImportPath":"q","Output":"does not compile\n"}
 not JSON
-`), &out)
+`))
 	if err != nil || fmt.Sprint(ran) != "[p TestGood p TestBad]" {
 		t.Errorf("%v %v", ran, err)
 	}
@@ -123,6 +169,28 @@ not JSON
 	}
 }
 
+// Two programs run tests of the same package. When one of them fails, the other still goes on.
+func TestTwoOfOnePackage(t *testing.T) {
+	var out strings.Builder
+	first, more := io.Pipe()
+	second, late := io.Pipe()
+	go func() {
+		fmt.Fprintln(late, `{"Action":"output","Package":"p","Test":"TestSlow","Output":"half of it\n"}`)
+		fmt.Fprintln(more, `{"Action":"output","Package":"p","Test":"TestHangs","Output":"panic: test timed out\n"}`)
+		fmt.Fprintln(more, `{"Action":"fail","Package":"p"}`)
+		more.Close()
+		fmt.Fprintln(late, `{"Action":"pass","Package":"p","Test":"TestSlow","Elapsed":3}`)
+		late.CloseWithError(errors.New("cut off"))
+	}()
+	ran, err := follow(&out, first, second)
+	if err == nil || err.Error() != "cut off" || fmt.Sprint(ran) != "[p TestSlow]" {
+		t.Errorf("%v %v", ran, err)
+	}
+	if s := out.String(); !strings.Contains(s, "panic: test timed out\n") || strings.Contains(s, "half of it") {
+		t.Error(s)
+	}
+}
+
 func TestWhatWasSkippedAndWhy(t *testing.T) {
 	const other = `{"Action":"output","Package":"p","Test":"TestUnix","Output":"=== RUN   TestUnix\n"}
 {"Action":"output","Package":"p","Test":"TestUnix","Output":"    a_test.go:1: not on this system\n"}
@@ -130,15 +198,15 @@ func TestWhatWasSkippedAndWhy(t *testing.T) {
 {"Action":"skip","Package":"p","Test":"TestUnix"}
 `
 	var out strings.Builder
-	ran, err := follow(strings.NewReader(other), &out)
+	ran, err := follow(&out, strings.NewReader(other))
 	if err != nil || len(ran) != 1 || !strings.Contains(out.String(), "skipped: 1, of which for want of WORKMATE_TEST_LISTEN: 0\n  p TestUnix: a_test.go:1: not on this system\n") {
 		t.Errorf("%v %v\n%s", ran, err, &out)
 	}
 	for _, name := range []string{"TestNet", "TestNet/deeper"} {
-		_, err := follow(strings.NewReader(other+`{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:1: to run it: WORKMATE_TEST_LISTEN=1\n"}
+		_, err := follow(&out, strings.NewReader(other+`{"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:1: to run it: WORKMATE_TEST_LISTEN=1\n"}
 {"Action":"output","Package":"p","Test":"`+name+`","Output":"    b_test.go:9: cleaned up\n"}
 {"Action":"skip","Package":"p","Test":"`+name+`"}
-`), &out)
+`))
 		if err == nil || err.Error() != "p "+name+" was skipped, because WORKMATE_TEST_LISTEN is not 1" {
 			t.Errorf("%s: %v", name, err)
 		}

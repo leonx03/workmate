@@ -4,11 +4,13 @@
 //
 //	node check/look.js            all of it, with the pictures in look/
 //	node check/look.js signing    only the states with this in their name
+//	node check/look.js --part 1 2 the first of two parts, as the checks run it: a new state
+//	                              is in one of them by itself
 //
 // It needs Playwright and nothing else: no server, no Docker, no agent.
 const {chromium} = require('playwright');
 const fs = require('fs'), path = require('path');
-const out = process.env.LOOK || path.join(__dirname, '..', 'look'), only = process.argv[2] || '';
+const out = process.env.LOOK || path.join(__dirname, '..', 'look'), [part, of] = process.argv[2] === '--part' ? process.argv.slice(3).map(Number) : [1, 1], only = process.argv[2] === '--part' ? '' : process.argv[2] || '';
 const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
 
 // ---- Made-up data ----
@@ -5833,10 +5835,16 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
 }
 
 (async () => {
+  if (!(Number.isInteger(part) && Number.isInteger(of) && part >= 1 && part <= of)) throw new Error('there is no such part');
   fs.rmSync(out, {recursive: true, force: true}); fs.mkdirSync(out, {recursive: true});
-  const browser = await chromium.launch({args: ['--mute-audio', '--autoplay-policy=document-user-activation-required']}), wrong = [], jobs = [], took = {phone: [], window: []};
+  const browser = await chromium.launch({args: ['--mute-audio', '--autoplay-policy=document-user-activation-required']}), wrong = [], all = [], took = {phone: [], window: []};
   const looks = {phone: {viewport: {width: 360, height: 780}, colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2}, window: {viewport: {width: 1000, height: 780}, colorScheme: 'light', deviceScaleFactor: 1.5}};
-  for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) jobs.push([name, s, on]);
+  for (const [name, s] of Object.entries(states)) for (const on of Object.keys(looks)) if ((!s.on || s.on === on) && name.includes(only)) all.push([name, s, on]);
+  // Dealt out in turn, like cards. Whatever the rule is, the parts together are all pictures, each of them once.
+  const deal = n => all.filter((_, i) => i % of === n - 1), dealt = Array.from({length: of}, (_, i) => deal(i + 1)).flat(), jobs = deal(part);
+  for (const [name, s] of Object.entries(states)) if (s.on && !looks[s.on]) throw new Error(`${name} is on ${s.on}, so nobody looks at it`);
+  if (dealt.length !== all.length || new Set(dealt).size !== all.length) throw new Error(`the ${of} parts have ${dealt.length} pictures, and there are ${all.length}`);
+  if (of > 1 && !jobs.length) throw new Error('there are no pictures in this part');
   const shoot = async ([name, s, on]) => {
     const context = await browser.newContext({...looks[on], ...(s.width && (on === 'window' || s.on === 'phone') ? {viewport: {width: s.width, height: s.height || 950}} : {}), reducedMotion: 'reduce', locale: 'en-GB', timezoneId: s.zone || 'UTC'}), p = await context.newPage(), id = `${on}-${name}`;
     p.setDefaultTimeout(8000);
@@ -5882,6 +5890,6 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
   const where = {};
   for (const [id, w] of wrong.sort()) (where[w] ||= []).push(id);
   for (const [w, ids] of Object.entries(where)) console.error(`✗ ${w}\n    ${ids.slice(0, 4).join(', ')}${ids.length > 4 ? ` and ${ids.length - 4} more` : ''}`);
-  console.log(`${count} pictures in ${out}, ${Object.keys(where).length} wrong`);
+  console.log(`${of > 1 ? `part ${part} of ${of}: ${count} of the ${all.length}` : count} pictures in ${out}, ${Object.keys(where).length} wrong`);
   process.exit(wrong.length ? 1 : 0);
 })();

@@ -5,7 +5,8 @@
 // runs the first of three, with the tags of the app that people get. Which test is in which part follows from its name
 // alone, so a new test is in one of them by itself. What ran is compared with
 // what is in the part: a test that is left out is a failure, and so is a part
-// without tests. It says which tests skipped themselves and why, and a test that
+// without tests. On Windows a part runs the tests of internal/app as two programs beside
+// each other. It says which tests skipped themselves and why, and a test that
 // did so only for want of WORKMATE_TEST_LISTEN is a failure too.
 package main
 
@@ -13,6 +14,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,28 +69,80 @@ func run(args []string) error {
 	if len(mine) == 0 {
 		return errors.New("there are no tests in this part")
 	}
-	names := []string{}
-	for _, t := range mine {
-		names = append(names, regexp.QuoteMeta(t.name))
+	// As go test ./... finds them, so also those without a test in this part: they have to compile.
+	list = exec.Command("go", "list", with, "./...")
+	list.Stderr = os.Stderr
+	if out, err = list.Output(); err != nil {
+		return fmt.Errorf("listing the packages: %w", err)
 	}
-	slices.Sort(names)
-	// Without -count=1, Go looks up every file that a test touched, to see if it may keep
-	// the result. Those are millions, and on Windows that takes longer than the tests.
-	c := exec.Command("go", "test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-run", "^("+strings.Join(slices.Compact(names), "|")+")$", "./...")
-	c.Stderr = os.Stderr
-	pipe, err := c.StdoutPipe()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop() // if one of them does not start, the others end too
+	runs, pipes := []*exec.Cmd{}, []io.Reader{}
+	for _, g := range divide(mine, strings.Fields(string(out)), runtime.GOOS) {
+		// Without -count=1, Go looks up every file that a test touched, to see if it may keep
+		// the result. Those are millions, and on Windows that takes longer than the tests.
+		c := exec.CommandContext(ctx, "go", slices.Concat([]string{"test", with, "-json", "-count=1", "-timeout", limit(runtime.GOOS), "-p", strconv.Itoa(max(1, runtime.GOMAXPROCS(0)-g.beside)), "-run", g.names()}, g.pkgs)...)
+		c.Stderr = os.Stderr
+		pipe, err := c.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		if err := c.Start(); err != nil {
+			return err
+		}
+		runs, pipes = append(runs, c), append(pipes, pipe)
+	}
+	ran, err := follow(os.Stdout, pipes...)
+	for _, c := range runs {
+		err = errors.Join(err, c.Wait())
+	}
 	if err != nil {
-		return err
-	}
-	if err := c.Start(); err != nil {
-		return err
-	}
-	ran, readErr := follow(pipe, os.Stdout)
-	if err := errors.Join(readErr, c.Wait()); err != nil {
 		return fmt.Errorf("the tests: %w", err)
 	}
 	fmt.Printf("part %d of %d ran %d of the %d tests\n", part, of, len(ran), len(all))
 	return same(mine, ran)
+}
+
+// long is the package whose tests take most of the time on Windows. They wait and start
+// programs, one after another, so a computer has room for two of them.
+const long = "github.com/leonx03/workmate/internal/app"
+
+// group is what one go test runs: these tests of these packages, with so many others beside it.
+type group struct {
+	pkgs   []string
+	tests  []test
+	beside int
+}
+
+// names is the -run of a group.
+func (g group) names() string {
+	names := []string{}
+	for _, t := range g.tests {
+		names = append(names, regexp.QuoteMeta(t.name))
+	}
+	slices.Sort(names)
+	return "^(" + strings.Join(slices.Compact(names), "|") + ")$"
+}
+
+// divide gives the groups of one part that run beside each other. On Windows the long package
+// is dealt out over two of its own. The other packages leave room for those, so that no more
+// programs run at once than without them. A test that falls out here did not run, and same says so.
+func divide(mine []test, pkgs []string, system string) []group {
+	if system != "windows" {
+		return []group{{pkgs: pkgs, tests: mine}}
+	}
+	is := func(t test) bool { return t.pkg == long }
+	halves := []group{}
+	for i := range 2 {
+		if half := pick(slices.DeleteFunc(slices.Clone(mine), func(t test) bool { return !is(t) }), i+1, 2); len(half) > 0 {
+			halves = append(halves, group{pkgs: []string{long}, tests: half})
+		}
+	}
+	return append(halves, group{
+		pkgs:   slices.DeleteFunc(slices.Clone(pkgs), func(p string) bool { return p == long && len(halves) > 0 }),
+		tests:  slices.DeleteFunc(slices.Clone(mine), is),
+		beside: len(halves),
+	})
 }
 
 // limit is how long the tests of one package may take in one part. Windows starts
@@ -141,25 +195,47 @@ func pick(all []test, part, of int) (mine []test) {
 	return mine
 }
 
-// follow reads go test -json, and shows what go test shows without it: a line
+// follow reads go test -json, of one or more beside each other, and shows what go test shows without it: a line
 // for each package, and all of a test that failed. After that it names all that
 // ran, the slowest first; GitHub folds that, and what was skipped stands below
 // it. It gives the tests that ran.
-func follow(r io.Reader, w io.Writer) (ran []test, err error) {
-	said, took, how := map[test]*bytes.Buffer{}, map[test]float64{}, map[test]string{}
-	skipped, held := []string{}, []error{}
-	in := bufio.NewReader(r)
-	for {
-		line, err := in.ReadBytes('\n')
+func follow(w io.Writer, from ...io.Reader) (ran []test, err error) {
+	type line struct {
+		of   int
+		text []byte
+		err  error
+	}
+	lines := make(chan line)
+	for i, r := range from {
+		go func() {
+			in := bufio.NewReader(r)
+			for {
+				text, err := in.ReadBytes('\n')
+				lines <- line{i, text, err}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	// A package can be in two of them, and the end of one says nothing about the other.
+	type talk struct {
+		of int
+		test
+	}
+	said, took, how := map[talk]*bytes.Buffer{}, map[test]float64{}, map[test]string{}
+	skipped, held, unread := []string{}, []error{}, []error{}
+	for left := len(from); left > 0; {
+		l := <-lines
 		var ev struct {
 			Action, Package, Test, Output string
 			Elapsed                       float64
 		}
-		if len(line) > 0 && json.Unmarshal(line, &ev) != nil {
-			w.Write(line)
+		if len(l.text) > 0 && json.Unmarshal(l.text, &ev) != nil {
+			w.Write(l.text)
 		}
 		name, _, sub := strings.Cut(ev.Test, "/")
-		t := test{ev.Package, name}
+		t := talk{l.of, test{ev.Package, name}}
 		switch ev.Action {
 		case "build-output":
 			fmt.Fprint(w, ev.Output)
@@ -186,11 +262,11 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 				}
 			}
 			if name != "" && !sub {
-				ran, took[t], how[t] = append(ran, t), ev.Elapsed, ev.Action
+				ran, took[t.test], how[t.test] = append(ran, t.test), ev.Elapsed, ev.Action
 			}
 			if ev.Action == "fail" && !sub {
 				for x, text := range said { // of a package: also what had no end
-					if x == t || name == "" && x.pkg == t.pkg {
+					if x == t || name == "" && x.of == t.of && x.pkg == t.pkg {
 						w.Write(text.Bytes())
 						delete(said, x)
 					}
@@ -199,11 +275,11 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 				delete(said, t)
 			}
 		}
-		if err == io.EOF {
-			break
+		if l.err != nil {
+			left--
 		}
-		if err != nil {
-			return ran, err
+		if l.err != nil && l.err != io.EOF {
+			unread = append(unread, l.err)
 		}
 	}
 	slow := slices.Clone(ran)
@@ -217,7 +293,7 @@ func follow(r io.Reader, w io.Writer) (ran []test, err error) {
 	for _, s := range skipped {
 		fmt.Fprintln(w, "  "+s)
 	}
-	return ran, errors.Join(held...)
+	return ran, errors.Join(append(held, unread...)...)
 }
 
 // setting lets the tests run that listen on all addresses, see internal/madeup.
