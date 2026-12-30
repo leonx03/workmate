@@ -61,6 +61,13 @@ func (a *App) endsMain(r *http.Request, w work) (why string) {
 	return why
 }
 
+// goesAtGitHub reports whether what a command in the sandbox asks of GitHub goes on without a question.
+// Main is for what ends on the main branch, and speaks for what others read in the name of a person.
+func (a *App) goesAtGitHub(w work, level func() string, main, speaks bool, ks []string) bool {
+	goes := !main && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(w)
+	return goes || !speaks && level() == wire.Yes || a.granted(w, ks)
+}
+
 // gitHub answers what a command in the sandbox asks of GitHub. The app does it
 // with the sign-in of this computer, so that never gets into the sandbox. It
 // goes by the right to push, and only for the repositories of the folder.
@@ -111,8 +118,7 @@ func (a *App) gitHub(session string, w http.ResponseWriter, r *http.Request) {
 			}
 			why = a.whyPushes(x, from)
 		}
-		goes := main == "" && level() == wire.Yes && a.mode() == wire.ModeAuto && a.auto(x)
-		if !goes && (q.Speaks || level() != wire.Yes) && !a.granted(x, q.Kinds) {
+		if !a.goesAtGitHub(x, level, main != "", q.Speaks, q.Kinds) {
 			got := a.opt.Agent.AskWithin(session, wire.Event{Tool: "GitHub", Text: q.Does, Detail: q.Text(), Kinds: q.Kinds, Why: why, At: time.Now().UnixMilli()})
 			if got.Nobody {
 				refuse(http.StatusForbidden, wire.NobodyText)

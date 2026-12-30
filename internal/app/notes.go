@@ -444,6 +444,13 @@ func (a *App) readNote(session string, w work, input json.RawMessage) (string, b
 	return strings.Join(out, "\n\n"), true
 }
 
+// remembers reports whether a session changes a note without a question. In auto mode it can
+// remember things by itself. Skills and instructions tell others what to do, and one on a local
+// model tells outside models something, so those ask.
+func (a *App) remembers(w work, was, n wire.Note) bool {
+	return n.Kind == wire.MemoryNote && (was.N == 0 || was.Kind == wire.MemoryNote) && a.kindOf(w.Account) != wire.Own && a.auto(w)
+}
+
 // proposeNote shows a person the whole text that an agent wants to keep, and
 // keeps it after approval.
 func (a *App) proposeNote(session string, w work, input json.RawMessage) (string, bool) {
@@ -502,11 +509,7 @@ func (a *App) proposeNote(session string, w work, input json.RawMessage) (string
 	if a.kindOf(w.Account) == wire.Own && !n.Gone {
 		detail += "\n\nThis comes from a session on a local model. Outside models that work there will read it too."
 	}
-	// In auto mode a session can remember things by itself. Skills and
-	// instructions tell others what to do, and one on a local model tells outside
-	// models something, so those ask.
-	free := n.Kind == wire.MemoryNote && (was.N == 0 || was.Kind == wire.MemoryNote) && a.kindOf(w.Account) != wire.Own && a.auto(w)
-	if !free {
+	if !a.remembers(w, was, n) {
 		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Notes", Text: title, Detail: detail + because(q.Reason), Why: whyNotes, At: time.Now().UnixMilli()},
 			"The user did not approve this. Do not propose it again unless they ask."); no != "" {
 			return no, false

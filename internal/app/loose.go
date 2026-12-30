@@ -109,6 +109,11 @@ func (a *App) bringLoose(ctx context.Context, b *box.Box, session string) (strin
 	return now, nil
 }
 
+// putsBack reports whether that goes on without a question, with so many files that go.
+func (a *App) putsBack(w work, gone int) bool {
+	return a.approved(w, []string{kinds.Back}, a.auto(w) && gone <= mostGone)
+}
+
 // putBack carries out the tool of an agent: after a yes, what changed in the
 // sandbox changes in the folder.
 func (a *App) putBack(session string, w work, reason string) (string, bool) {
@@ -121,11 +126,7 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 	case w.Put == "" || b == nil:
 		return "This session has a repository. Commit your work there; it comes out by itself.", false
 	}
-	mayWrite := func() bool {
-		list := a.rules(w)
-		return may(list, w) == nil && rights.Least(rights.Of(rights.Around(list, w.Folder), w.Account).Write, wire.Yes) != wire.No
-	}
-	if !mayWrite() {
+	if !a.comesBack(w) {
 		return "This account may not change files in this folder.", false
 	}
 	a.boxes.give.Lock()
@@ -144,14 +145,13 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 	if text := p.check(ctx, b, session); text != "" {
 		return text, false
 	}
-	back := []string{kinds.Back}
 	gone := 0
 	for _, c := range p.list {
 		if c.New == "" {
 			gone++
 		}
 	}
-	if !a.approved(w, back, a.auto(w) && gone <= mostGone) {
+	if !a.putsBack(w, gone) {
 		detail, err := p.say(ctx, now)
 		if err != nil {
 			return err.Error(), false
@@ -161,13 +161,13 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		if a.auto(w) {
 			why = "This removes " + count(gone) + " from a folder without git"
 		}
-		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}, "The user did not allow this."); no != "" {
+		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: []string{kinds.Back}, Why: why, At: time.Now().UnixMilli()}, "The user did not allow this."); no != "" {
 			return no + " The changes are still in your copy.", false
 		}
 		var stop func() // the user could take their time
 		ctx, stop = context.WithTimeout(context.Background(), copyTime)
 		defer stop()
-		if !mayWrite() {
+		if !a.comesBack(w) {
 			return "This account may not change files in this folder any more.", false
 		}
 		if text := p.check(ctx, b, session); text != "" { // while the user was reading
