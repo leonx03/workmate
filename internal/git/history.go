@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // History is a commit with all that it leads to, as it came from somebody who is not trusted. It is
@@ -51,24 +52,41 @@ const (
 
 var (
 	errHistory = errors.New("these commits are not whole, or not in a form that Workmate knows")
-	errWide    = errors.New("these commits have more files or folders than Workmate can look through")
+	errWide    = errors.New("these commits have more files or folders, or longer names, than Workmate can look through")
 	errFormat  = errors.New("the repository of this project names its commits in another way, so they cannot go there")
 	errPut     = errors.New("git did not take these commits in that project")
+	errUnsure  = errors.New("git did not say in time whether the branch is there; look in that project before you do it again")
 )
 
 const (
-	mostEntries = 300000 // names in all folders of all commits together
-	mostName    = 4096   // characters, with its folders
+	// So it is known how much memory a history can take at most, whatever was sent.
+	mostEntries = 300000   // names in all folders of all commits together, and parents
+	mostObjects = 500000   // also those that nothing leads to
+	mostNames   = 32 << 20 // characters of all those names together, each with its folders
+	mostName    = 4096     // characters of one, with its folders. One that is longer is never cut, but refused
+	mostHead    = 100      // what stands before an object: its name, its kind and its size
+	idSize      = 2 * sha1.Size
 )
+
+// lastTime is what the last step gets, also if the time of all the rest is over.
+var lastTime = 8 * time.Second
 
 // ReadHistory reads what "git cat-file --batch" says of all objects, after a line with the last commit.
 // It works out each name anew, and keeps only what that commit leads to. It keeps parts of b.
 func ReadHistory(b []byte) (*History, error) {
 	tip, b, _ := bytes.Cut(b, []byte("\n"))
+	if len(tip) != idSize {
+		return nil, errHistory
+	}
 	h := &History{Tip: string(tip), all: map[string][]byte{}}
 	for len(b) > 0 {
 		line, rest, _ := bytes.Cut(b, []byte("\n"))
-		id, about, _ := strings.Cut(string(line[:min(len(line), 100)]), " ")
+		if len(line) > mostHead {
+			return nil, errHistory
+		} else if len(h.all) == mostObjects {
+			return nil, errWide
+		}
+		id, about, _ := strings.Cut(string(line), " ")
 		_, n, _ := strings.Cut(about, " ")
 		size, err := strconv.Atoi(n)
 		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
@@ -87,7 +105,7 @@ func ReadHistory(b []byte) (*History, error) {
 
 // walk goes from the last commit to all that it leads to, always in the same order.
 func (h *History) walk() error {
-	sum, commit, entries := sha256.New(), "", 0
+	sum, commit, entries, names := sha256.New(), "", 0, 0
 	seen := map[string]bool{}
 	first := func(what string) bool { // of its kind, which is the first letter
 		was := seen[what]
@@ -118,21 +136,21 @@ func (h *History) walk() error {
 		}
 		h.Commits++
 		about, message, _ := bytes.Cut(b, []byte("\n\n"))
-		root, people := "", []byte(nil)
-		for line := range bytes.Lines(about) {
-			if is, id, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), " "); is == "tree" && root == "" {
-				root = id
-			} else if is == "parent" {
-				next = append(next, id)
-			} else {
-				people = append(people, line...)
+		leads := func(is string) (id string) { // as git reads it: first the tree, then the parents, and no more of those
+			if line, rest, _ := bytes.Cut(about, []byte("\n")); len(line) == len(is)+idSize && bytes.HasPrefix(line, []byte(is)) {
+				id, about = string(line[len(is):]), rest
 			}
+			return id
 		}
-		if len(root) != 2*sha1.Size {
-			return errHistory
+		root := leads("tree ")
+		for id := leads("parent "); id != ""; id = leads("parent ") {
+			if entries++; entries > mostEntries {
+				return errWide
+			}
+			next = append(next, id)
 		}
 		add(PartMessage, "", message)
-		add(PartPeople, "", people)
+		add(PartPeople, "", about)
 		for in := []string{root + ":"}; len(in) > 0; { // the name of a folder, and where it is
 			at := in[len(in)-1]
 			if in = in[:len(in)-1]; !first("t" + at) {
@@ -145,19 +163,21 @@ func (h *History) walk() error {
 			}
 			for len(b) > 0 {
 				line, rest, _ := bytes.Cut(b, []byte{0})
-				mode, name, _ := strings.Cut(string(line[:min(len(line), mostName)]), " ")
-				if len(rest) < sha1.Size || name == "" || strings.Contains(name, "/") {
+				mode, last, _ := bytes.Cut(line, []byte(" "))
+				if len(rest) < sha1.Size || len(last) == 0 || bytes.IndexByte(last, '/') >= 0 {
 					return errHistory
 				}
-				id := hex.EncodeToString(rest[:sha1.Size])
-				b, name = rest[sha1.Size:], where+name
-				if entries++; entries > mostEntries || len(name) >= mostName {
+				long := len(where) + len(last)
+				entries, names = entries+1, names+long
+				if entries > mostEntries || long >= mostName || names > mostNames {
 					return errWide
 				}
+				id, name := hex.EncodeToString(rest[:sha1.Size]), where+string(last)
+				b = rest[sha1.Size:]
 				if first("n" + name) {
 					add(PartName, name, []byte(name))
 				}
-				switch mode {
+				switch string(mode) {
 				case "40000":
 					in = append(in, id+":"+name+"/")
 				case "160000":
@@ -225,21 +245,20 @@ func ClearAside(dir string) error {
 // nothing. The files, settings, hooks and other branches of that repository do not count and do not
 // change. Its errors have nothing of the history in them.
 func (h *History) PutIn(ctx context.Context, repo, branch string, at func(dir string) error) (err error) {
-	defer turn(repo)()
-	where, err := run(ctx, repo, "rev-parse", "--path-format=absolute", "--git-path", "objects", "--show-object-format")
+	over, err := turnUntil(ctx, repo)
 	if err != nil {
 		return err
 	}
-	objects, format, _ := strings.Cut(strings.ReplaceAll(where, "\r\n", "\n"), "\n")
-	if format != "sha1" {
-		return errFormat
-	}
+	defer over()
 	a, done, err := besides(ctx, repo, "", "", "")
 	if err != nil {
 		return err
 	}
 	defer done()
-	dir, err := os.MkdirTemp(objects, asideName)
+	if a.format != "sha1" {
+		return errFormat
+	}
+	dir, err := os.MkdirTemp(a.objects, asideName)
 	if err != nil {
 		return errPut
 	}
@@ -248,28 +267,50 @@ func (h *History) PutIn(ctx context.Context, repo, branch string, at func(dir st
 		return err
 	}
 	defer func() {
-		if ClearAside(dir) == nil {
-			at("")
-		}
+		ClearAside(dir)
+		at("")
 	}()
 	r, w := io.Pipe()
 	go func() { w.CloseWithError(h.pack(w)) }()
-	err = feedWith(ctx, append(slices.Clone(a.env), "GIT_OBJECT_DIRECTORY="+dir), a.dir, r, nil, "index-pack", "--stdin", "--strict")
+	// What git says of it can be long, and is not passed on.
+	err = start(ctx, append(slices.Clone(a.env), "GIT_OBJECT_DIRECTORY="+dir), a.dir, r, nil, nil, "index-pack", "--stdin", "--strict")
 	r.Close()
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return errPut
 	}
-	moved, err := moveIn(filepath.Join(dir, "pack"), filepath.Join(objects, "pack"))
+	moved, err := moveIn(filepath.Join(dir, "pack"), filepath.Join(a.objects, "pack"))
 	if err == nil {
-		_, err = run(ctx, repo, "update-ref", "refs/heads/"+branch, h.Tip, strings.Repeat("0", len(h.Tip)))
-	}
-	if err != nil {
-		for _, x := range moved {
-			os.Remove(x)
+		if err = h.names(ctx, repo, "refs/heads/"+branch); err == nil || err == errUnsure {
+			return err
 		}
-		return errPut
 	}
-	return nil
+	for _, x := range moved {
+		os.Remove(x)
+	}
+	return errPut
+}
+
+// names makes the branch. From here on nothing breaks it off but a short time of its own, because the
+// objects are there already. They have to stay with an errUnsure: then the branch can be there, or still
+// come, as a git that was ended can leave another one that goes on.
+func (h *History) names(ctx context.Context, repo, ref string) error {
+	last := func(args ...string) (said string, late bool, err error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastTime)
+		defer cancel()
+		said, err = run(ctx, repo, args...)
+		return said, ctx.Err() != nil, err
+	}
+	_, late, err := last("update-ref", ref, h.Tip, strings.Repeat("0", idSize))
+	if err == nil {
+		return nil
+	}
+	is, _, unknown := last("for-each-ref", "--format=%(objectname)", ref)
+	if is == h.Tip {
+		return nil
+	} else if late || unknown != nil {
+		return errUnsure
+	}
+	return err
 }
 
 // moveIn moves the files of a pack, and the one by which git finds it as the last. One that is there

@@ -2,13 +2,19 @@ package git
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // asRead gives what the sandbox of a private thread would say of the last commit of a repository.
@@ -265,5 +271,240 @@ func TestOnlyAFolderAsideIsCleared(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(other, "x")); err != nil {
 		t.Error("something else is gone")
+	}
+}
+
+// sent is what a sandbox can say without asking its git.
+type sent struct{ bytes.Buffer }
+
+func (s *sent) add(kind string, b []byte) (id string) {
+	head := fmt.Sprintf("%s %d", kind, len(b))
+	sum := sha1.New()
+	sum.Write([]byte(head + "\x00"))
+	sum.Write(b)
+	id = hex.EncodeToString(sum.Sum(nil))
+	fmt.Fprintf(s, "%s %s\n", id, head)
+	s.Write(b)
+	s.WriteByte('\n')
+	return id
+}
+
+func line(mode, name, id string) string {
+	raw, _ := hex.DecodeString(id)
+	return mode + " " + name + "\x00" + string(raw)
+}
+
+func (s *sent) commit(root, more string) (id string) {
+	return s.add("commit", []byte("tree "+root+"\n"+more+"author a <a@example.com> 1 +0000\ncommitter a <a@example.com> 1 +0000\n\nx\n"))
+}
+
+func (s *sent) from(tip string) []byte { return append([]byte(tip+"\n"), s.Bytes()...) }
+
+// What is looked at is all of what goes out, so what is too long is refused and never cut.
+func TestALongNameIsWholeOrRefused(t *testing.T) {
+	for _, n := range []int{4000, 4088, 4089, 4090, 4095, 4096, 4097, 5000} {
+		for _, folder := range []string{"", "deep"} {
+			for _, mode := range []string{"100644", "40000"} {
+				s, end := &sent{}, "-the-end"
+				name := strings.Repeat("x", n-len(end)) + end
+				what := s.add("blob", []byte("x"))
+				if mode == "40000" {
+					what = s.add("tree", []byte(line("100644", "x", what)))
+				}
+				all := name
+				if folder != "" {
+					name = name[len(folder)+1:]
+				}
+				root := s.add("tree", []byte(line(mode, name, what)))
+				if folder != "" {
+					root = s.add("tree", []byte(line("40000", folder, root)))
+					all = folder + "/" + name
+				}
+				h, err := ReadHistory(s.from(s.commit(root, "")))
+				if n >= 4096 || mode == "40000" && n >= 4094 { // with what is in the folder
+					if !errors.Is(err, errWide) {
+						t.Errorf("a name of %d (%s %s): %v", n, mode, folder, err)
+					}
+				} else if err != nil {
+					t.Errorf("a name of %d (%s %s): %v", n, mode, folder, err)
+				} else if !slices.ContainsFunc(h.Parts, func(p Part) bool { return p.Is == PartName && string(p.Text) == all }) {
+					t.Errorf("a name of %d (%s %s) is not looked at as a whole", n, mode, folder)
+				}
+			}
+		}
+	}
+	// The same for what stands in front of an object, and for a line of a commit that comes too late.
+	s := &sent{}
+	root := s.add("tree", nil)
+	tip := s.commit(root, "")
+	if _, err := ReadHistory(bytes.Replace(s.from(tip), []byte("tree 0\n"), []byte("tree "+strings.Repeat("0", 200)+"\n"), 1)); err == nil {
+		t.Error("a size of 200 characters passes")
+	}
+	late := "author a <a@example.com> 1 +0000\nparent the words of somebody\ntree more words\n"
+	if h, err := ReadHistory(s.from(s.commit(root, late))); err != nil {
+		t.Error(err)
+	} else if !slices.ContainsFunc(h.Parts, func(p Part) bool {
+		return p.Is == PartPeople && bytes.Contains(p.Text, []byte("the words of somebody\ntree more words\n"))
+	}) {
+		t.Error("a line that git does not read as a parent is not looked at")
+	}
+}
+
+// Whatever the sandbox sends, the app holds no more of it than the plan says.
+func TestAHistoryStaysSmallInMemory(t *testing.T) {
+	const most = 450 << 20 // beside what was sent
+	held := func(what string, b []byte, wide bool) {
+		t.Helper()
+		var from, to runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&from)
+		peak, stop, done := uint64(0), make(chan bool), make(chan bool)
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(10 * time.Millisecond):
+					var x runtime.MemStats
+					runtime.ReadMemStats(&x)
+					peak = max(peak, x.HeapAlloc)
+				}
+			}
+		}()
+		h, err := ReadHistory(b)
+		close(stop)
+		<-done
+		runtime.GC()
+		runtime.ReadMemStats(&to)
+		t.Logf("%s: %d MB came, %d MB more is held and %d MB at most, %v", what, len(b)>>20, int64(to.HeapAlloc-from.HeapAlloc)>>20, int64(peak-min(peak, from.HeapAlloc))>>20, err)
+		if wide != errors.Is(err, errWide) || !wide && err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		if peak > from.HeapAlloc+most {
+			t.Errorf("%s: it takes %d MB", what, (peak-from.HeapAlloc)>>20)
+		}
+		runtime.KeepAlive(b)
+		runtime.KeepAlive(h)
+	}
+	files := func(s *sent, id string, n int) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(line("100644", fmt.Sprintf("%06d", i), id))
+		}
+		return s.add("tree", []byte(b.String()))
+	}
+	s := &sent{}
+	held("a long name of a folder with many files", s.from(s.commit(s.add("tree", []byte(line("40000", strings.Repeat("x", 4000), files(s, s.add("blob", nil), 299000)))), "")), true)
+	s = &sent{}
+	var all strings.Builder
+	for i := range 145000 { // each its own folder and file, with names as long as may be
+		name := fmt.Sprintf("%06d", i) + strings.Repeat("x", 60)
+		all.WriteString(line("40000", name, s.add("tree", []byte(line("100644", name, s.add("blob", fmt.Appendf(nil, "%d", i)))))))
+	}
+	held("as many files and folders as pass", s.from(s.commit(s.add("tree", []byte(all.String())), "")), false)
+	s = &sent{}
+	root := s.add("tree", nil)
+	tip := s.commit(root, "")
+	for range 290000 {
+		tip = s.commit(root, "parent "+tip+"\n")
+	}
+	held("as many commits as pass", s.from(tip), false)
+	s = &sent{}
+	root = s.add("tree", nil)
+	first := s.commit(root, "")
+	held("many parents", s.from(s.commit(root, strings.Repeat("parent "+first+"\n", 400000))), true)
+	s = &sent{}
+	root = s.add("tree", nil)
+	for i := range 700000 {
+		s.add("blob", fmt.Appendf(nil, "%d", i))
+	}
+	held("many objects", s.from(s.commit(root, "")), true)
+}
+
+// allThere says whether a branch is there, and that all that it leads to is there too.
+func allThere(t *testing.T, dir, branch string) bool {
+	t.Helper()
+	if exec.Command("git", "-C", dir, "show-ref", "--quiet", "--verify", "refs/heads/"+branch).Run() != nil {
+		return false
+	}
+	in(t, dir, "rev-list", "--objects", branch)
+	return true
+}
+
+func packs(dir string) int {
+	list, _ := filepath.Glob(filepath.Join(dir, ".git", "objects", "pack", "*"))
+	return len(list)
+}
+
+func TestATakeThatIsBrokenOff(t *testing.T) {
+	was := lastTime
+	t.Cleanup(func() { lastTime = was })
+	from, to := repo(t), repo(t)
+	take := func(ctx context.Context, i int) (branch string, err error) {
+		in(t, from, "commit", "-q", "--allow-empty", "-m", fmt.Sprint(i))
+		branch = fmt.Sprintf("workmate/out-%d", i)
+		return branch, history(t, from).PutIn(ctx, to, branch, nothing)
+	}
+	// The time of all is over, or the app closes, once the commits are there or the branch is.
+	n := 0
+	for range 4 {
+		for _, sign := range []string{"objects/pack/*.idx", "refs/heads/workmate/*"} {
+			ctx, cancel := context.WithCancel(t.Context())
+			look := func() int { l, _ := filepath.Glob(filepath.Join(to, ".git", sign)); return len(l) }
+			before := look()
+			go func() {
+				for ctx.Err() == nil && look() == before {
+				}
+				cancel()
+			}()
+			n++
+			branch, err := take(ctx, n)
+			cancel()
+			if there := allThere(t, to, branch); !there || err != nil {
+				t.Errorf("broken off at %s: the branch is there: %v, and it says %v", sign, there, err)
+			}
+		}
+	}
+	// Before that nothing is there.
+	ctx, cancel := context.WithCancel(t.Context())
+	before := packs(to)
+	in(t, from, "commit", "-q", "--allow-empty", "-m", "early")
+	if err := history(t, from).PutIn(ctx, to, "workmate/out-early", func(string) error { cancel(); return nil }); err == nil || allThere(t, to, "workmate/out-early") || packs(to) != before {
+		t.Errorf("broken off early: %v, and %d files became %d", err, before, packs(to))
+	}
+	// The last step itself takes too long. Whatever git did by then, no branch is without its commits.
+	for _, last := range []time.Duration{1, 5 * time.Millisecond, 15 * time.Millisecond, 25 * time.Millisecond, 35 * time.Millisecond, 50 * time.Millisecond, 80 * time.Millisecond} {
+		lastTime = last
+		n++
+		before := packs(to)
+		branch, err := take(t.Context(), n)
+		if there := allThere(t, to, branch); err == nil && !there {
+			t.Errorf("after %s it says that the branch is there", last)
+		} else if last == 1 && (!errors.Is(err, errUnsure) || packs(to) == before) {
+			t.Errorf("nobody knows whether it is there, and the commits went: %v", err)
+		}
+	}
+	in(t, to, "fsck", "--no-dangling")
+}
+
+func TestWaitingForAProjectEnds(t *testing.T) {
+	r := repo(t)
+	h, done := history(t, r), turn(r)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	got := make(chan error, 1)
+	go func() { got <- h.PutIn(ctx, r, "workmate/out-one", nothing) }()
+	select {
+	case err := <-got:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it waits on after its time")
+	}
+	done()
+	if err := h.PutIn(t.Context(), r, "workmate/out-two", nothing); err != nil { // the turn is free
+		t.Error(err)
 	}
 }
