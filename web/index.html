@@ -152,7 +152,7 @@ summary{display:flex;align-items:center;gap:1ch;min-height:48px;cursor:pointer;l
 /* A key change: its question, its steps, and what stays of it. */
 .key .ask input:not([type=checkbox]),.key .ask select{background:var(--bg);color:var(--ink);border-color:var(--on)}.key .ask .lb{color:inherit}.key :is(.ask,.step)>:is(p,label,dl,details,[role=group],.said,.may){margin-top:10px}.key :is(.ask,.step)>b{display:block;font-size:15px;outline:0;overflow-wrap:anywhere}.key p,.key dd{overflow-wrap:anywhere}.key label>.sm{display:block;margin-top:4px}.key .step.no{border-color:var(--hott)}.key .step.you{border-color:var(--hot)}.key p+.said{margin-top:6px}.key .step.no>p:first-child{margin-top:0}
 .key dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 2ch}.key dt{font-size:13px;line-height:23px}.key dd{margin:0}.key .said{border-left:3px solid;padding-left:12px;white-space:pre-wrap;overflow-wrap:anywhere}.key .step .b,.key .ask .b{max-width:100%}.key .ask .opt{background:var(--bg);color:var(--ink);border-color:var(--on)}.key .ask .opt[aria-pressed=true]{background:var(--z);color:var(--on)}.key .opt b{overflow-wrap:anywhere}
-.key .ask ol{margin:10px 0 0;padding-left:3ch}.key .ask ol li+li{margin-top:4px}.key .ask details{border-color:var(--on)}.key .in ul{margin:0;padding-left:var(--in);font-size:13px;overflow-wrap:anywhere}.key .in li+li{margin-top:4px}.key .in>p{font-size:13px}.key .tick input{flex:none;width:20px;height:20px;min-height:0;margin:1px 0 0;accent-color:var(--on)}.key .wrong{font-weight:650}.key .step .wrong{color:var(--hott)}
+.key .ask ol{margin:10px 0 0;padding-left:3ch}.key .ask ol li+li{margin-top:4px}.key .ask details{border-color:var(--on)}.key .in ul{margin:0;padding-left:var(--in);font-size:13px;overflow-wrap:anywhere}.key .in li+li{margin-top:4px}.key .in>p{font-size:13px}.key .talk{white-space:pre-wrap;overflow-wrap:anywhere}.key pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow-y:auto;font:inherit;font-size:13px}.key .chip bdi{overflow-wrap:anywhere;padding-block:6px}.key .chip{color:var(--ink)}.key [role=group]>.sm{margin-top:10px}.key dl.over{grid-template-columns:minmax(0,1fr)}.key .over dd{margin-bottom:6px}.key .said>.dim{margin:0}.key .tick input{flex:none;width:20px;height:20px;min-height:0;margin:1px 0 0;accent-color:var(--on)}.key .wrong{font-weight:650}.key .step .wrong{color:var(--hott)}
 .stps{list-style:none;margin:0;padding:0}.stps li{padding:4px 0 4px 2.4ch;text-indent:-2.4ch;color:var(--dim)}.stps li::before{display:inline-block;width:2.4ch;text-indent:0;content:"·"}.stps .ok{color:var(--ink)}.stps .ok::before{content:"✓"}.stps :is(.on,.you){color:var(--ink);font-weight:650}.stps .on::before{content:"▸"}.stps .you::before{content:"!"}.vh{position:absolute;clip-path:inset(50%)}
 /* What is in a folder stands a step in under it. */
 .fo{min-height:44px;padding-block:6px;padding-left:calc(var(--edge) + var(--deep,0rem))}.d1{--deep:var(--in)}.d2{--deep:calc(2*var(--in))}.d3{--deep:calc(3*var(--in))}.fo b{font-weight:600}.fo>span{display:flex;gap:1ch;align-items:center}#list .fo[aria-current=true]{background:var(--bg);color:var(--ink);outline:1px solid var(--line);outline-offset:-1px}#list .fo[aria-current=true] .dim{color:var(--dim)}#list .fo[aria-current=true] .bad{color:var(--hott)}#list .fo:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
@@ -1034,7 +1034,7 @@ const openPlace = ({c, path}) => { const coordinator = coordinatorOf(c.id, path)
 function folderRows(all, joining, open) {
   const out = [];
   if (joining.length) out.push(el('button', {class: 'row', 'data-k': 'joining', onclick: () => go('settings')}, el('b', {}, joining.length === 1 ? 'A device wants to join' : joining.length + ' devices want to join'), el('span', {class: 'st asking'}, 'asks you'), el('small', {}, joining.map(d => d.name).join(', '))));
-  const change = keyRow(); if (change) out.push(change.row);
+  for (const x of [privRow(), keyRow()]) if (x) out.push(x.row);
   if (PHONE.matches) { const todo = stillToDo(); if (todo.length) out.push(el('div', {class: 'undone', 'data-k': 'undone'}, ...todo)) } // else the page beside the list has them
   if (!state.sessions.some(inSight) && !comings().length) out.push(el('div', {class: 'none', 'data-k': 'none'}, el('b', {}, state.sessions.length ? 'No open sessions' : 'No sessions yet'), el('p', {class: 'dim sm'}, 'Start one with the button below')));
   if (all.sites.length === 1) out.push(awayNote(all.sites[0].c)); // else the line under its name says it
@@ -1064,8 +1064,8 @@ function marked(all, open) {
 // The same rows in a strip: two letters for a folder, four for a computer.
 function folderMarks(all, open) {
   const letters = name => { const w = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase() }, {now, mine} = marked(all, open);
-  const change = keyRow();
-  return [change ? el('button', {class: 'mk', 'data-k': 'keys', title: 'Key change', 'aria-label': 'Key change' + (change.n ? ', waiting for human' : ''), onclick: () => change.row.click()}, 'KEY', change.n ? asksYou(change.n) : '') : '', ...all.rows.filter(e => !e.says).map(e => {
+  const mark = (x, k, name, short) => x ? el('button', {class: 'mk', 'data-k': k, title: name, 'aria-label': name + (x.n ? ', waiting for human' : ''), onclick: () => x.row.click()}, short, x.n ? asksYou(x.n) : '') : '';
+  return [mark(privRow(), 'privates', 'Private threads', 'PRI'), mark(keyRow(), 'keys', 'Key change', 'KEY'), ...all.rows.filter(e => !e.says).map(e => {
     const {c, f, bare} = e, n = needing(e.all), name = f ? (f.coordinator ? 'Coordinator of ' : '') + f.name : bare ? NOFOLDER : `${c.name}, ${howIs(c)}`;
     return el('button', {class: 'mk' + (f ? f.coordinator ? ' sup' : '' : bare ? '' : ' dev') + (mine === e ? ' in' : '') + ((f?.c || c).online ? '' : ' gone'), 'data-k': f ? 'folder/' + f.key : 'on/' + c.id, title: f && all.sites.length > 1 ? `${name} on ${f.c.name}` : name, 'aria-label': name + (n ? `, ${n} waiting for human` : ''),
       'aria-current': String(now === e && isOpen('b')), onclick: () => f ? openPlace(f) : choose(inFolder(c.id))}, f || bare ? letters(f ? f.name : name) : c.name.slice(0, 4), n ? el('span', {class: 'st asking'}, String(n)) : '');
@@ -5585,7 +5585,7 @@ function vaultPart() {
 // computer that has the model, and elsewhere only reads it.
 const TICKED = 'Local models that may work privately';
 let mayOpen = null; // the model that a person is asked about, with what the app says of it: {key, ...}
-const tickHead = (first, ...more) => el('div', {class: 'it'}, el('div', {}, el('b', {}, TICKED), ...[first, 'With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', ...more].filter(Boolean).map(t => el('div', {class: 'dim sm'}, t))));
+const tickHead = (first, ...more) => el('div', {class: 'it'}, el('div', {}, el('b', {}, TICKED), ...[first, 'With a vault you can let such a model choose the old key in a key change. ' + (privThere() ? 'And a private thread can work on it.' : 'Nothing else uses this yet.'), ...more].filter(Boolean).map(t => el('div', {class: 'dim sm'}, t))));
 const honestly = t => honest(t).map(x => x.textContent ?? x).join('');
 const UNSEEN = 'What Workmate cannot see: the program behind an address can pass on what it gets, also to a cloud. And another model can stand under the same name.';
 const tickOn = (on, here = 'this computer') => on ? `On another computer that you called your own: ${on}.` : `On ${here}.`;
@@ -5797,7 +5797,7 @@ function keyWaits(c) {
   const said = KEYWHY[c.why], title = keyAsks(c);
   return keyAsk(title, keyHelps(c, 'asks') ? el('p', {'data-k': 'chose'}, keyHelper(c), ' asks this, and Workmate itself did not see that it is so. You can choose now, or wait for the model.') : keyDid(c), said ? el('p', {}, said) : '', keyRolled(c), ...keyHint(c),
     list.length ? el('div', {class: 'may', role: 'group', 'aria-label': 'Keys at the service'}, ...list.map((k, i) => el('button', {class: 'opt', 'data-k': 'key/' + i, disabled: !!k.own || keyBusy(c), 'aria-pressed': String(k === chosen), onclick: () => keySet({number: k.number, wrong: ''})}, el('i', {'aria-hidden': 'true'}, k === chosen ? '✓' : ''), el('b', {}, theirs(k.name || 'without a name')),
-      el('small', {}, ...k.own ? ['This is the key that makes the others, so it cannot be replaced here.'] : [k.made ? 'Made ' : 'Not known when it was made', k.made ? keyDay(k.made) : '', k.used ? ', last used ' : ', not known when it was last used', k.used ? keyDay(k.used) : '', k.off ? ', switched off' : ''], ', number ', theirs(k.number, 80))))) : '',
+      el('small', {}, ...k.own ? ['This is the key that makes the others, so it cannot be replaced here'] : [k.made ? 'Made ' : 'Not known when it was made', k.made ? keyDay(k.made) : '', k.used ? ', last used ' : ', not known when it was last used', k.used ? keyDay(k.used) : '', k.off ? ', switched off' : ''], ', number ', theirs(k.number, 80))))) : '',
     ...needs.kids, keyUntil(c), el('div', {class: 'ops'}, list.length && !needs.no ? keyYes(c, needs, 'Replace this key', () => ({do: 'pick', number: chosen.number}), {main: true, off: !chosen}) : '', again && !needs.no ? keyYes(c, needs, 'Try again', {do: 'again'}, {main: !list.length}) : '', keyYes(c, null, 'Stop', {do: 'stop'})));
 }
 const KEYASKS = ['', 'More than one key fits. Which one is meant?', 'No key fits. Is it the right service?', 'The service refuses access. Is this the right account?', 'The service allows no more keys. Can another one go?', 'The new key does not work. Is something still needed at the service?', 'The vault cannot be reached', 'The vault refuses', 'The service wants a step that is not laid down'];
@@ -5850,6 +5850,13 @@ function keySteps(c) {
 // showKeys draws the page of all of them or of one. It is only drawn again if something in it
 // changed, so that who reads or types there is left alone.
 let keyShown = '';
+const DESKHELD = 'A session uses the desktop of this computer now, and could read or press this. It shows again after that, or look at it on a phone.';
+// holdFocus is for before anything is drawn: a field goes along to the new page, and loses the focus with that.
+// What it gives puts the focus back where it was, or with anew on what is new.
+function holdFocus(old) {
+  const on = document.activeElement, inside = !!old?.contains(on), k = inside && on.dataset.k, caret = inside && on.matches('input, textarea') && on.type !== 'checkbox' ? [on.selectionStart, on.selectionEnd] : null;
+  return (now, anew) => { if (!inside) return; const to = !anew && now.querySelector(`[data-k="${CSS.escape(k || '')}"]:not(:disabled)`) || now.querySelector('[data-k="ask"]'); to?.focus({preventScroll: true}); if (caret && to === on) on.setSelectionRange(...caret) };
+}
 function showKeys(changed) {
   const old = $('main').querySelector('.pg.key'), {id, change} = view === 'keys' ? {} : keyAt(view), c = change && change !== 'new' && keyAll().find(c => c.on === id && c.id === change), x = keys[id];
   const of = [view, c?.n, c?.state].join(), first = keyForm?.of !== of; if (first) { leaveKeys(); keyForm = {of, fields: new Map, had: new Set(keyAll().map(c => c.id))} }
@@ -5859,10 +5866,9 @@ function showKeys(changed) {
   const {fields, had, ...now} = keyForm, busy = keyBusy(c || {on: id}), says = JSON.stringify([view, now, busy, keysHere, keysWhy, deskHeld(), view === 'keys' ? keys : [c, x], sites().map(c => [c.id, c.name, c.online]), c?.session && rowOf(c.session)?.title]);
   if (!changed && old && says === keyShown) return;
   keyShown = says;
-  // Before anything is drawn: a field goes along to the new page, and loses the focus with that.
-  const on = document.activeElement, inside = old?.contains(on), k = inside && on.dataset.k, caret = inside && on.matches('input') && on.type !== 'checkbox' ? [on.selectionStart, on.selectionEnd] : null, top = !changed && old ? old.scrollTop : 0;
+  const focus = holdFocus(old), top = !changed && old ? old.scrollTop : 0;
   const held = APP && deskHeld(), empty = (t, ...more) => [el('p', {role: 'status'}, t), ...more], here = c?.on ?? id; let title = 'Key changes', kids;
-  if (held) kids = empty('A session uses the desktop of this computer now, and could read or press this. It shows again after that, or look at it on a phone.');
+  if (held) kids = empty(DESKHELD);
   else if (keysWhy) kids = empty(sentence(keysWhy));
   else if (!keysHere && (APP || me.mayApprove)) kids = empty('Looking…');
   else if (!APP && !me.mayApprove) kids = empty('This device cannot see key changes. Use a phone, or the Workmate window of the computer with the vault.');
@@ -5872,8 +5878,7 @@ function showKeys(changed) {
   else kids = empty(computer(id).online === false && computer(id).id ? awaySays(id, 'Its key changes show') : 'This key change is not there any more.', el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'all', onclick: () => go('keys')}, 'All key changes')));
   const pg = el('div', {class: 'pg key'}, ...kids.flat(9).filter(Boolean));
   $('main').replaceChildren(el('div', {class: 'head'}, view === 'keys' ? back() : el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('keys')}, '←'), el('h2', {}, title)), pg); pg.scrollTop = top;
-  if (inside && !(first && !changed)) { const to = pg.querySelector(`[data-k="${CSS.escape(k || '')}"]:not(:disabled)`) || pg.querySelector('[data-k="ask"]'); to?.focus({preventScroll: true}); if (caret && to === on) on.setSelectionRange(...caret) }
-  else if (inside) pg.querySelector('[data-k="ask"]')?.focus({preventScroll: true});
+  focus(pg, first && !changed);
   // A screen reader hears what it is now, once.
   if (first && !changed && c) $('told').textContent = `${keyTitle(c)}: ${keyLine(c)}`;
 }
@@ -5899,6 +5904,185 @@ function keyList() {
 }
 // keysPart is the way there from Settings, where a key can be changed.
 const keysPart = () => !keySpots().length ? '' : el('div', {class: 'it', 'data-k': 'keyspart'}, el('div', {}, el('b', {}, 'Key changes'), el('div', {class: 'dim sm'}, 'A new key at a service in the place of an old one, straight into your vault. No session sees it.')), el('button', {class: 'b', 'aria-label': 'Open key changes', onclick: () => go('keys')}, 'Open'));
+
+// ---- Private threads ----
+// A thread on a local model that reads what no other thread may see. The server has its words locked, and
+// shows them on a device that may approve and in the window of its own computer. This page has them in
+// memory alone: nothing of them goes in what a browser stores, in an address, or in what shows without a
+// connection. An address only has a number, which says nothing once this page is closed. All of it goes
+// when this device may not see it any more, and while a session uses the desktop of this computer.
+let privs = null, privsWhy = '', privAsked = 0, privNewest = 0, privSure = false; // what the server said; why this device may not see it; whether anybody knows if there is any of this
+let priv = null; // what is open: {at, kind, id, fields, files, steps, ...}
+let privShown = '', privEnds = 0; // what is drawn; when the last end that a person saw was
+const privNumbers = [], privHeard = new Set, MOSTFILES = 20;
+const privThere = () => APP ? !!app?.privates : !!me.privates, privMay = () => privThere() && (APP ? !deskHeld() : !!me.mayApprove && !me.waiting);
+const privPage = () => /^p(rivates$|\/)/.test(view || ''), privAt = () => APP ? '/app/privates' : '/api/privates';
+const privWay = (kind, id) => { const n = privNumbers.findIndex(x => x.id === id); return 'p/' + (n < 0 ? privNumbers.push({kind, id}) - 1 : n) }, privGo = (kind, id) => () => go(privWay(kind, id));
+async function readPrivs() {
+  if (!privMay()) return hidePrivs();
+  const n = ++privAsked; let got = null, why = '';
+  try { got = await call('GET', privAt()) } catch (e) { if (!e.status || e.status > 499) return; if (e.status === 403) why = e.message } // without an answer all stays as it was
+  if (n < privNewest) return;
+  if (!privMay()) return hidePrivs(); // that changed meanwhile
+  const first = !privs, fresh = (got?.asks || []).filter(x => !privHeard.has(x.id)), had = !!privs; privNewest = n; privs = got; privsWhy = why;
+  for (const x of fresh) privHeard.add(x.id); if (!first && fresh.length) needs([{id: privWay('ask', fresh[0].id), last: 0, need: {kind: 'ask', seq: 1}}]);
+  drawList(); if (privPage()) { await readPriv(); showPrivs() } else if (view === 'settings' && had !== !!privs && !typing()) again();
+}
+// hidePrivs takes all of it away at once, without asking anybody.
+function hidePrivs() { privNewest = ++privAsked; const had = privs || priv || privsWhy; privs = null; privsWhy = ''; leavePriv(); if (had) drawList(); if (privPage()) showPrivs() }
+function leavePriv() { for (const f of priv?.fields.values() || []) { f.value = ''; filled.delete(f) } priv = null; privShown = '' }
+addEventListener('pagehide', () => { privs = null; leavePriv(); if (privPage()) showPrivs() });
+// readPriv gets the steps of the thread that is open: what is new, or with before what was there earlier.
+async function readPriv(before) {
+  const p = priv; if (p?.kind !== 'thread') return;
+  for (;;) {
+    let x; try { x = await call('GET', `${privAt()}?thread=${p.id}${before ? '&before=' + p.steps[0].seq : p.last ? '&after=' + p.last : ''}`) } catch (e) { if (priv === p && e.status === 404) p.steps = []; return }
+    if (priv !== p || !privMay()) return;
+    const got = x.steps || []; if (before) return void p.steps.unshift(...got.filter(s => s.seq < p.steps[0].seq));
+    p.steps.push(...got.filter(s => s.seq > p.last)); p.last = Math.max(p.last, ...got.map(s => s.seq)); if (got.length < 200) return;
+  }
+}
+// privSay sends a word of a person. The same one that is sent again counts once.
+async function privSay(word) {
+  const p = priv, key = JSON.stringify(word), k = document.activeElement?.dataset.k; if (p.busy) return;
+  if (p.sent?.key !== key) p.sent = {key, once: newName()};
+  p.busy = true; p.wrong = ''; showPrivs();
+  try { const x = await call('POST', privAt(), {...word, once: p.sent.once}); p.sent = null; return x || {} } catch (e) { p.wrong = isLost(e) ? 'There was no answer. Try it again: it only counts once.' : sentence(e.message) } finally { p.busy = false; await readPrivs(); if (priv === p) { showPrivs(); if (k && document.activeElement === document.body) $('main').querySelector(`[data-k="${CSS.escape(k)}"]:not(:disabled)`)?.focus() } }
+}
+const privLine = (t, most) => honestly(keyCut(String(t || ''), most)); // for a line that is cut off
+const privSet = more => { Object.assign(priv, more); showPrivs() };
+const privStart = async word => { const x = await privSay({do: 'start', ...word}); if (x) go(x.threads?.length === 1 ? privWay('thread', x.threads[0]) : 'privates', true) };
+// A field stays the same one while the page is drawn again. The browser keeps nothing of it, and does not send it away to look for mistakes.
+function privField(name, more) {
+  let f = priv.fields.get(name);
+  if (!f) { f = el('textarea', {'aria-label': name, 'data-k': 'field/' + name, autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', 'data-1p-ignore': '', 'data-lpignore': 'true', ...more}); priv.fields.set(name, f) }
+  return f;
+}
+const privB = (k, text, onclick, more) => el('button', {class: 'b' + (more?.main ? ' main' : ''), 'data-k': k, disabled: !!priv.busy || !!more?.off, onclick, ...more?.has}, text);
+const PRIVFOUND = ['', 'private key', 'token', 'card number', 'bank account number'];
+// privFound says what the check found, how many, and on which lines.
+const privFound = found => andAll(PRIVFOUND.flatMap((name, kind) => { const all = found.filter(x => x.kind === kind), lines = [...new Set(all.map(x => x.line))]; return all.length ? [`${many(all.reduce((n, x) => n + x.number, 0), name)} on ${lines.length > 1 ? 'lines' : 'line'} ${andAll(lines.slice(0, 5).map(String))}${lines.length > 5 ? ' and more' : ''}`] : [] }));
+const privCheck = () => keyFold('privcheck', 'What Workmate looks for, and what it does not find', el('ul', {}, ...['Before this page gets what the thread said, Workmate looks in it for private keys, tokens, and the numbers of cards and bank accounts. What has one is held back until you ask for it here. Workmate does not keep what it found.', 'It does not find passwords, the secret keys of AWS, old tokens of Cloudflare, and values in an encoding such as base64. So free of these is not free of secrets.', 'In more than 16 MB, a PDF, an RTF, and what is not plain text in UTF-8 it could not look. That is held back too.', 'Any other word goes as it is. An answer to the thread that asked is only ever one of the choices, and never one with such a value in it.'].map(t => el('li', {}, t))));
+
+// ---- How a thread is ----
+const privWord = x => x.waits ? ['off', 'waits'] : x.busy ? ['running', 'at work'] : x.ask?.answer ? ['idle', 'answered'] : x.ask?.done ? ['failed', 'no answer'] : ['idle', 'done'], privSt = ([k, t]) => el('span', {class: 'st ' + k}, t);
+const privGoes = x => x.keep ? 'stays until you delete it' : x.goes ? 'goes ' + atTime(x.goes) : '', privOn = id => lone() ? '' : ' · ' + computer(id).name;
+// privRow stands in the first column as long as there is something.
+function privRow() {
+  if (!privs) return null; const {asks, threads, ends, refused} = privs, busy = threads.filter(x => x.busy || x.waits).length, news = ends.filter(x => x.at > privEnds).length; if (!asks.length && !threads.length && !news && !refused.length) return null;
+  const says = [asks.length && many(asks.length, 'question'), busy && busy + ' at work', threads.length > busy && threads.length - busy + ' finished', refused.length && refused.length + ' that cannot be opened', news && news + ' did not go on'].filter(Boolean).join(', ');
+  return {n: asks.length, row: el('button', {class: 'row', 'data-k': 'privates', 'aria-current': String(privPage()), onclick: () => go(asks.length === 1 ? privWay('ask', asks[0].id) : 'privates')}, el('b', {}, 'Private threads'), privSt(asks.length ? ['asking', 'asks you'] : busy ? ['running', 'at work'] : news || refused.length ? ['failed', 'look at it'] : ['idle', 'done']), el('small', {}, says))};
+}
+const privPart = () => !privMay() || privsWhy ? '' : el('div', {class: 'it', 'data-k': 'privpart'}, el('div', {}, el('b', {}, 'Private threads'), el('div', {class: 'dim sm'}, 'A local model reads files that no other thread may see. Only you read what it says.')), el('button', {class: 'b', 'aria-label': 'Open private threads', onclick: () => go('privates')}, 'Open'));
+// privLeft is for the window of a computer that was removed: its server cannot clear up here any more.
+const privLeft = () => APP && app?.privatesLeft ? [todoRow(`Something of ${many(app.privatesLeft, 'private thread')} is left here`, 'This computer was removed from its server, so that one cannot clear it up here any more. What is left are closed sandboxes, with the files that you gave them.', el('button', {class: 'b', 'data-k': 'privleft', onclick: e => attempt(async () => { try { await call('POST', '/app/privates/clear') } finally { await askApp(); view === 'settings' ? again() : draw() } }, e.currentTarget)}, 'Clear it up'))] : [];
+
+// ---- A start ----
+const privModels = id => accounts(computer(id)).filter(a => a.kind === 'own').flatMap(a => (a.private || []).map(m => ({account: a.id, name: a.name, model: m.model, on: m.on, id: a.id + '/' + m.model})));
+// privGives is what a person chooses for a start on a computer. Only its own window can pick a file there: that one sees its size and time, by which Workmate refuses one that changed since.
+function privGives(on) {
+  const models = privModels(on), here = APP && on === me.id, p = priv, m = models.length === 1 ? models[0] : models.find(x => x.id === p.model), same = f => p.files.filter(g => base(g.path) === base(f.path)).length > 1 ? f.path : base(f.path);
+  if (!privs.on.includes(on)) return {no: `${nameUp(computer(on))} is not reachable, or has a Workmate that is older. A private thread starts only there.`};
+  if (!models.length) return {no: `No local model may work privately there. Switch one on in Settings, in the Workmate window of ${ofComputer(on)}.`};
+  const pick = el('select', {'aria-label': 'Local model', 'data-k': 'pick/model', onchange: () => privSet({model: pick.value, wrong: ''})}, el('option', {value: ''}, 'Choose…'), ...models.map(x => el('option', {value: x.id}, keyCut(honestly(x.model), 60)))); pick.value = m?.id || '';
+  const add = () => attempt(async () => { p.picking = true; showPrivs(); try { const f = await call('POST', '/app/privates/file'); if (f && !p.files.some(g => g.path === f.path)) p.files.push(f); p.wrong = '' } catch (e) { p.wrong = sentence(e.message) } finally { p.picking = false; if (priv === p) showPrivs() } });
+  return {m, kids: [models.length > 1 ? el('label', {}, el('span', {class: 'lb'}, 'Local model'), pick) : el('p', {}, 'It works on ', theirs(m.model, 80), '.'), m?.on ? el('p', {class: 'sm'}, tickOn(m.on)) : '',
+    el('div', {role: 'group', 'aria-label': 'Files that it gets to read'}, el('span', {class: 'lb'}, 'It gets to read'), p.files.length ? el('div', {class: 'chips'}, ...p.files.map((f, i) => el('span', {class: 'chip'}, theirs(same(f), 80), el('button', {class: 'i', 'data-k': 'file/' + i, 'aria-label': 'Take away ' + honestly(same(f)), disabled: !!p.busy, onclick: () => { p.files.splice(i, 1); showPrivs() }}, '✕')))) : el('p', {}, 'No file yet.'),
+      here ? el('div', {class: 'ops'}, privB('add', p.files.length ? 'Add another file' : 'Add a file', add, {off: p.picking || p.files.length >= MOSTFILES})) : el('p', {class: 'sm'}, el('b', {}, `You pick files in the Workmate window of ${ofComputer(on)}.`), ' From here you can start it without one.'), here ? el('p', {class: 'sm'}, `Each file gets a thread of its own with this task, at most ${MOSTFILES}. One that changes before its turn is refused.`) : ''),
+    keyWord(privs.words[on], privs.closed.includes(on))], gives: () => ({computer: on, account: m.account, model: m.model, word: privs.words[on], ...(p.files.length && {files: p.files})})};
+}
+const privWrong = () => priv.wrong ? el('p', {class: 'wrong', role: 'alert'}, priv.wrong) : '';
+const privChoices = form => el('dl', {class: form.some(q => q.name.length > 12) ? 'over' : ''}, ...form.flatMap(q => [el('dt', {}, theirs(q.name, 60)), el('dd', {}, theirs([...q.choices, 'cannot tell'].join(' | '), 900))]));
+function privAsk(x) {
+  const g = privGives(x.computer), n = priv.files.length, s = rowOf(x.session), refuse = privB('refuse', 'Refuse', async () => { if (await privSay({do: 'refuse', ask: x.id})) go('privates', true) });
+  return [s ? el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'who', onclick: () => go('s/' + s.id)}, el('span', {class: 'cutoff'}, 'Open the session “' + called(s) + '”'))) : '', keyAsk('Start a private thread for this task?', el('p', {}, theirs(x.title || 'A session', 120), ` asks for it${lone() ? '' : ' on ' + computer(x.computer).name}. It cannot read along, and hears no name of a file. At the end it gets one choice for each question, once, and nothing else.`),
+    el('p', {}, el('b', {}, 'The whole task')), el('pre', {tabindex: '0'}, ...honest(x.task)), x.form?.length ? el('p', {}, el('b', {}, 'What it can answer')) : '', x.form?.length ? privChoices(x.form) : '', ...g.no ? [el('p', {}, el('b', {}, 'It cannot start now. '), g.no)] : g.kids, privWrong(),
+    el('div', {class: 'ops'}, g.no ? '' : privB('start', n > 1 ? `Start ${n} threads` : n ? 'Start' : 'Start without a file', () => privStart({ask: x.id, task: x.task, form: x.form, ...g.gives()}), {main: true, off: !g.m}), refuse)), privCheck()];
+}
+function privNew() {
+  const can = privs.on.filter(id => privModels(id).length && (!APP || id === me.id)), on = can.length === 1 || !can.includes(priv.on) ? can[0] : priv.on;
+  if (!on) return [el('p', {}, privs.on.length ? `No local model may work privately yet. Switch one on in Settings, in the Workmate window of ${APP || lone() ? 'the' : 'its'} computer.` : 'No computer is reachable on which one can start.'), el('div', {class: 'ops'}, el('button', {class: 'b', onclick: () => go('settings')}, 'Settings'))];
+  const pick = el('select', {'aria-label': 'Computer', 'data-k': 'pick/on', onchange: () => privSet({on: pick.value, model: '', files: [], wrong: ''})}, ...can.map(id => el('option', {value: id}, computer(id).name))); pick.value = on;
+  const g = privGives(on), n = priv.files.length, task = privField('Task'), start = () => { if (!task.value.trim()) { privSet({wrong: 'Write a task first.'}); return task.focus() } privStart({task: task.value.trim(), ...g.gives()}) };
+  return [el('div', {class: 'step', role: 'group', 'aria-label': 'New private thread'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'What does it have to do?'), can.length > 1 ? el('label', {}, el('span', {class: 'lb'}, 'Computer'), pick) : '', el('label', {}, el('span', {class: 'lb'}, 'Task'), task), ...g.kids, el('p', {class: 'sm'}, 'No other thread hears anything of it. This page does not keep what you type here.'), privWrong(),
+    el('div', {class: 'ops'}, privB('start', n > 1 ? `Start ${n} threads` : 'Start', start, {main: true, off: !g.m}), privB('cancel', 'Cancel', () => go('privates')))), privCheck()];
+}
+
+// ---- One thread ----
+// What a model wrote is only text here, without a link: an address could have what it read in it.
+const privText = t => el('div', {class: 'talk'}, ...honest(t));
+function privHeld(s) {
+  const found = s.stop.found?.length ? privFound(s.stop.found) : '';
+  return el('div', {class: 'step no', role: 'group', 'aria-label': 'Held back'}, el('b', {}, found ? 'Held back: ' + found : 'Held back: Workmate could not look in this'), el('p', {}, found ? 'It has the form of that, and it can also be another number. Do you want to see it here all the same?' : 'So nobody knows whether there is a key, a token or a number in it. Do you want to see it here all the same?'),
+    el('div', {class: 'ops'}, privB('show/' + s.seq, 'Show it here', async () => { const p = priv; try { const x = await call('GET', `${privAt()}?thread=${p.id}&show=${s.seq}`); if (priv === p && privMay() && x.steps?.[0]) { Object.assign(s, x.steps[0], {was: s.stop}); delete s.stop; p.n++ } } catch (e) { p.wrong = sentence(e.message) } if (priv === p) showPrivs() })));
+}
+function privStep(s, results) {
+  if (s.stop) return privHeld(s);
+  const hide = s.was ? el('div', {class: 'ops'}, privB('hide/' + s.seq, 'Hide it again', () => { for (const k of ['text', 'detail', 'tool', 'id']) delete s[k]; s.stop = s.was; delete s.was; priv.n++; showPrivs() })) : '';
+  if (s.kind === 'user') return el('div', {class: 'said'}, el('p', {class: 'dim sm'}, `${s.by ? s.seq === 1 ? 'The task, with a yes on' : 'From' : 'Workmate, not a person'}${s.by ? ' ' + s.by : ''} · ${dayTime(s.at)}`), ...honest(s.text || ''));
+  if (s.kind === 'text') return [privText(s.text || ''), hide];
+  if (s.kind === 'tool') { const r = results.get(s.id); return [keyFold('st/' + s.seq, theirs([s.tool, s.text].filter(Boolean).join(' '), 90), s.detail ? el('pre', {}, ...honest(s.detail)) : '', r?.text ? el('pre', {}, ...honest(r.text)) : r ? el('p', {}, r.ok ? 'It gave nothing back.' : 'It did not work.') : el('p', {}, 'Nothing came back yet.')), hide] }
+  if (s.kind === 'result') return s.was ? [el('pre', {}, ...honest(s.text || '')), hide] : '';
+  if (s.kind === 'done' || s.kind === 'stopped') return s.text || s.kind === 'stopped' ? el('p', {class: 'bad'}, 'The turn stopped' + (s.text ? ': ' : '.'), ...honest(s.text || '')) : '';
+  return '';
+}
+function privEnd(x) {
+  if (x.ask?.answer) return el('div', {class: 'step', role: 'group', 'aria-label': 'The answer'}, el('b', {}, 'This went to the thread that asked'), el('dl', {}, ...x.ask.answer.flatMap(a => [el('dt', {}, theirs(a.question, 60)), el('dd', {}, theirs(a.choice, 200))])), el('p', {class: 'sm'}, 'Once, and nothing else. What you write here from now on goes to no other thread.'));
+  return x.ask?.done ? el('div', {class: 'step no', role: 'group', 'aria-label': 'No answer'}, el('b', {}, 'No answer went out'), el('p', {}, 'The thread that asked only hears “finished without an answer”. You can go on here yourself.')) : '';
+}
+function privThread(x) {
+  const p = priv, results = new Map(p.steps.filter(s => s.kind === 'result' && s.id).map(s => [s.id, s])), word = more => () => privSay({thread: x.id, ...more});
+  const model = accounts(computer(x.computer)).find(a => a.id === x.account);
+  return [el('p', {class: 'dim sm'}, privSt(privWord(x)), ` · began ${atTime(x.began)}${privOn(x.computer)} · `, theirs(x.model, 60), ...(x.files?.length ? [' · reads ', theirs(x.files.join(', '), 90)] : []), model ? '' : ' · its account is gone'),
+    keyWord(privs.words[x.computer], privs.closed.includes(x.computer)), el('p', {}, x.ask ? 'The thread that asked gets one choice for each question, and cannot read this.' : 'No other thread hears anything of this.'),
+    p.steps[0]?.seq > 1 ? el('div', {class: 'ops'}, privB('older', 'Show what was before', async () => { await readPriv(true); showPrivs() })) : '', ...p.steps.map(s => privStep(s, results)), p.last ? '' : el('p', {class: 'spin sm', role: 'status'}, 'Looking…'),
+    x.waits ? el('p', {role: 'status'}, 'It did not begin yet. More than one file at a time goes in turns.') : x.busy ? el('p', {class: 'spin', role: 'status'}, 'At work') : '', privEnd(x), p.wrong ? el('div', {class: 'step no'}, privWrong()) : '',
+    p.sure ? el('div', {class: 'step no', role: 'group', 'aria-label': 'Delete this private thread?'}, el('b', {tabindex: '-1', 'data-k': 'ask'}, 'Delete this private thread?'), el('p', {}, 'The conversation, its files and its sandbox go, and the key they were locked with. This cannot be undone.'), el('p', {class: 'sm'}, (x.ask?.answer ? 'What the thread that asked got stays there. ' : '') + 'Workmate cannot clear what the program of the model keeps itself, or a picture of a screen.'), el('div', {class: 'ops'}, privB('not', 'Keep it', () => privSet({sure: false})), privB('delete', 'Delete', async () => { if (await privSay({do: 'delete', thread: x.id})) go('privates', true) })))
+      : [el('p', {class: 'sm dim'}, x.keep ? 'It stays until you delete it.' : x.goes ? `It clears itself up ${atTime(x.goes)}, a day after its last step.` : 'It clears itself up a day after its last step.'), el('div', {class: 'ops'}, x.busy ? privB('stop', 'Stop', word({do: 'stop'})) : '', x.waits ? '' : privB('keep', 'Keep', word({do: 'keep', keep: !x.keep}), {has: {'aria-pressed': String(!!x.keep)}}), privB('sure', 'Delete…', () => { privSet({sure: true}); $('main').querySelector('[data-k="ask"]')?.focus() }))], privCheck()];
+}
+function privBox(x) {
+  const send = async () => { const p = priv, text = f.value.trim(); if (!text || p.busy) return; if (await privSay({do: 'say', thread: x.id, text}) && priv === p) { f.value = ''; f.focus() } };
+  const f = privField('Message', {rows: '1', placeholder: x.waits ? 'It did not begin yet' : 'Message', onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); f.send() } }}); f.send = send; f.placeholder = x.waits ? 'It did not begin yet' : 'Message';
+  return el('div', {class: 'cmp'}, f, el('button', {'data-k': 'send', disabled: !!priv.busy || !!x.waits, onclick: send}, 'Send'));
+}
+// privList has all of them: what asks, what is there, and what did not start or ended by itself.
+function privList() {
+  const {asks, threads, ends, refused} = privs, part = (title, ...rows) => rows.length ? [el('h1', {}, title), el('div', {class: 'notes'}, ...rows)] : [];
+  privEnds = Math.max(privEnds, ...ends.map(x => x.at));
+  const row = (k, name, st, small, onclick) => el('button', {class: 'row', 'data-k': k, onclick}, el('b', {}, privLine(name, 90)), st, el('small', {}, small));
+  return [el('p', {class: 'dim sm'}, 'A private thread works on a local model, in a closed sandbox without internet. No other thread can read it. A day after its last step it clears itself up, unless you keep it.'),
+    el('div', {class: 'ops'}, el('button', {class: 'b main', 'data-k': 'new', onclick: () => go('p/new')}, 'New private thread')), priv.wrong ? el('div', {class: 'step no'}, privWrong()) : '',
+    ...part('Waits for your yes', ...asks.map(x => row('one/' + x.id, x.title || 'A session', privSt(['asking', 'asks you']), privLine(x.task, 200), privGo('ask', x.id)))),
+    ...part('Threads', ...[...threads].sort((a, b) => b.updated - a.updated).map(x => row('one/' + x.id, x.title || 'Private thread', privSt(privWord(x)), [x.ask && (x.ask.part > 1 || x.files) && 'file ' + x.ask.part, privGoes(x), dayTime(x.updated) + privOn(x.computer)].filter(Boolean).join(' · '), privGo('thread', x.id)))),
+    threads.length || asks.length ? '' : el('p', {class: 'dim'}, 'There are none now.'),
+    ...refused.length ? [el('h1', {}, 'Cannot be opened now'), ...refused.map((id, i) => el('div', {class: 'it'}, el('div', {}, el('b', {}, `Private thread ${i + 1}`), el('div', {class: 'dim sm'}, 'The key it was locked with cannot be read now. It can come back after a new start of the server.')), privB('gone/' + id, 'Delete', e => confirm('Delete this private thread? Nobody can read it any more then.') && privSay({do: 'delete', thread: id}), {has: {'aria-label': `Delete private thread ${i + 1}`}})))] : [],
+    ...ends.length ? [el('h1', {}, 'Did not start, or ended by itself'), ...[...ends].reverse().map(x => el('div', {class: 'it'}, el('div', {}, el('b', {}, x.file ? theirs(x.file, 90) : 'A private thread'), el('div', {}, theirs(sentence(x.why || 'nobody said why'), 400)), el('div', {class: 'dim sm'}, `${dayTime(x.at)}${privOn(x.computer)}${x.session && rowOf(x.session) ? ' · for “' + called(rowOf(x.session)) + '”' : ''}`))))] : [], privCheck()];
+}
+// showPrivs draws the page of all of them, of a question, or of one thread, and only if something changed.
+function showPrivs(changed) {
+  if (privSure && !privThere()) return go('', true); // nothing here says that there could be any
+  const at = view === 'privates' ? {kind: 'list'} : view === 'p/new' ? {kind: 'new'} : privNumbers[view.slice(2)]; if (!at) return go('privates', true); // a number of before this page was opened
+  const first = priv?.at !== view, main = $('main'), old = main.querySelector('.pg.key'); if (first) { leavePriv(); priv = {...at, at: view, fields: new Map, files: [], steps: [], last: 0, n: 0}; if (at.kind === 'thread' && privs) { const p = priv; readPriv().then(() => priv === p && showPrivs()) } }
+  const {fields, steps, ...now} = priv, x = at.kind === 'thread' ? privs?.threads.find(x => x.id === at.id) : at.kind === 'ask' ? privs?.asks.find(x => x.id === at.id) : null;
+  if (privs && at.kind === 'thread' && !x) steps.length = 0; // it is over, so its words go from here too
+  const says = JSON.stringify([view, now, steps.length, privs, privsWhy, privSure, privMay(), me.id, sites().map(c => [c.id, c.name, c.online]), state.computers.map(c => accounts(c).map(a => a.private))]);
+  if (!changed && old && says === privShown) return;
+  privShown = says;
+  const focus = holdFocus(main), end = old && atEnd(old), top = old?.scrollTop || 0, empty = t => [el('p', {role: 'status'}, t)], all = el('div', {class: 'ops'}, el('button', {class: 'b', 'data-k': 'all', onclick: () => go('privates')}, 'All private threads')); let title = 'Private threads', kids, foot = '';
+  if (APP && deskHeld()) kids = empty(DESKHELD);
+  else if (privsWhy) kids = empty(sentence(privsWhy));
+  else if (privSure && !privMay()) kids = empty('This device cannot see private threads. Use a phone that may approve, or the Workmate window of the computer that they are on.');
+  else if (!privs) kids = empty('Looking…');
+  else if (at.kind === 'list') kids = privList();
+  else if (at.kind === 'new') { title = 'New private thread'; kids = privNew() }
+  else if (!x) kids = [...empty(at.kind === 'ask' ? 'Nobody waits for this answer any more.' : 'This private thread is not there any more, and nothing of it is on this page.'), all];
+  else if (at.kind === 'ask') { title = 'Private thread'; kids = privAsk(x) }
+  else { title = privLine(x.title || 'Private thread', 90); kids = privThread(x); foot = privBox(x) }
+  const pg = el('div', {class: 'pg key'}, ...kids.flat(9).filter(Boolean));
+  main.replaceChildren(el('div', {class: 'head'}, view === 'privates' ? back() : el('button', {class: 'i', 'aria-label': 'Back', onclick: () => go('privates')}, '←'), el('h2', {}, title)), pg, ...foot ? [foot] : []);
+  pg.scrollTop = at.kind === 'thread' && !priv.sure && (first || end || !priv.seen) ? pg.scrollHeight : first ? 0 : top; if (steps.length) priv.seen = true; focus(pg.parentElement, first && !changed);
+  if (x && at.kind === 'thread') { const is = privWord(x)[1]; if (priv.is && priv.is !== is) $('told').textContent = 'Private thread: ' + is; priv.is = is }
+}
 
 // ---- Sessions without a folder, on this computer ----
 // Only this window switches them on, for the accounts that a person ticks. What is
@@ -6579,7 +6763,7 @@ function openSettings() {
   if (APP && app?.mode) pg.append(...modeCard());
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Instructions, skills and memory'), el('div', {class: 'dim sm'}, app?.changed ? (app.changed === 1 ? 'One file waits' : app.changed + ' files wait') + ' for you.' : 'What every model gets to know from you.')), el('button', {class: 'b', onclick: () => go('notes')}, 'Open')));
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Archived sessions'), el('div', {class: 'dim sm', id: 'pasts'}, pastSays())), el('button', {class: 'b', onclick: () => { past.most = 50; past.top = 0; go('archived') }}, 'Open')));
-  pg.append(keysPart());
+  pg.append(...privLeft(), keysPart(), privPart());
   const look = el('select', {'aria-label': 'Light or dark', onchange: () => { keep('scheme', look.value); scheme(look.value) }}, ...[['', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => el('option', {value: v}, n)));
   look.value = document.documentElement.style.colorScheme;
   pg.append(el('div', {class: 'it'}, el('div', {}, el('b', {}, 'Light or dark'), el('div', {class: 'dim sm'}, 'Only on this device. Automatic does as the device does.')), look), ...soundCard(), ...noticeCard());
@@ -6893,9 +7077,9 @@ function drawFirst() {
 }
 // stillToDo is what the first start left for later, in an app alone.
 function stillToDo() {
-  if (!alone()) return [];
+  if (!alone()) return privLeft();
   const none = app.accounts.length && app.accounts.every(a => !a.signedIn && a.kind !== 'own' && (a.checked || a.problem));
-  return [!app.chosen && !state.sessions.length && todoRow('How agents work', 'Until you choose, sessions ask first.', el('button', {class: 'b', onclick: () => go('settings')}, 'Choose')),
+  return [...privLeft(), !app.chosen && !state.sessions.length && todoRow('How agents work', 'Until you choose, sessions ask first.', el('button', {class: 'b', onclick: () => go('settings')}, 'Choose')),
     none && todoRow('No account yet', 'A session needs one.', el('button', {class: 'b', onclick: () => { keep('first', 'account'); draw() }}, 'Sign in'))].filter(Boolean);
 }
 
@@ -6931,7 +7115,7 @@ function draw() {
   if (changed || returns) putMark();
   if (changed && $('threads').dataset.of) crewAt.set($('threads').dataset.of, $('crew').scrollTop);
   view = v; if (changed) { hub = wentTo = null; known.clear(); fresh = isForm(v) ? freshIn(v) : {}; if (v !== 'settings') ticked = null } else hold(); drawPage(over);
-  if (changed) { arrive(); leaveKeys() }
+  if (changed) { arrive(); leaveKeys(); leavePriv() }
   if ((returns || !begun) && !SUBS.test(v)) unstamp();
   begun = true;
   document.body.classList.toggle('desk', over === 'desk' && v.startsWith('s/') && DESK.includes(deskOf(v.slice(2))?.state));
@@ -6954,6 +7138,7 @@ function draw() {
   else if (v.startsWith('d/')) { if (changed) openDiagnostics(v.slice(2)); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openDiagnostics(v.slice(2), true) } }
   else if (v.startsWith('m/')) { if (changed) openKept(v.slice(2), false, back); else if (bare && state.sessions.some(s => s.id === v.slice(2))) { bare = false; openKept(v.slice(2), true) } }
   else if (keyPage()) showKeys(changed);
+  else if (privPage()) showPrivs(changed);
   else if (v === 'diagnostics') { if (changed || bare && state.computers.length) openFleet() }
   else if (/^(rn|pb)\//.test(v)) { if (changed || naming?.at !== v) openName(); else naming.fill() }
   else if (setting()) { if (changed) redraw(); else if (!typing()) again(); else showUses() }
@@ -7066,10 +7251,10 @@ document.addEventListener('visibilitychange', soundOn); // a phone can take the 
 addEventListener('storage', e => { if (e.key === 'sound') { soundOn(); soundIs(); if (view === 'settings' && !typing()) again() } });
 
 // ---- Notices ----
-// A notice about a key change reaches a device on which Workmate is closed. The server sends one of
-// three texts, and worker.js shows it. This only switches that on, for this browser, once somebody
+// A notice about a key change or a private thread reaches a device on which Workmate is closed. The server
+// sends one of its fixed texts, and worker.js shows it. This only switches that on, for this browser, once somebody
 // asks for it. Without a computer on which a key can be changed nothing of it shows.
-const NOTICES = ['A key change worked.', 'A key change did not work.', 'A key change needs you.'];
+const NOTICES = ['worked.', 'did not work.', 'needs you.'], noticesOf = () => [keysMay() && 'key change', privMay() && 'thread'].filter(Boolean);
 const TAB = Math.random().toString(36).slice(2); // so that the server knows which page is in sight
 let notices = null, noticesAt = 0; // {key, mark, failed, on} from the server; when it was asked
 let noticing = '', noticeWrong = ''; // what is being done, and what went wrong
@@ -7077,7 +7262,7 @@ const noticeWay = async () => (await navigator.serviceWorker?.getRegistration('/
 // addressMark is how the server names an address, which itself never comes back.
 const addressMark = async address => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(address)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 async function readNotices() {
-  if (APP || !keysMay() || noticing || Date.now() - noticesAt < 10000) return;
+  if (APP || !noticesOf().length || noticing || Date.now() - noticesAt < 10000) return;
   noticesAt = Date.now(); let x = null;
   try {
     x = await call('GET', '/api/notices'); const way = x.key && await noticeWay().catch(() => null), mine = load('notices', '');
@@ -7114,10 +7299,10 @@ async function setNotices(on) {
 }
 document.addEventListener('visibilitychange', () => { if (!APP && load('notices', '')) fetch('/api/notices/shown', {method: 'POST', keepalive: true, headers: {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({tab: TAB, shown: !document.hidden})}).catch(() => {}) });
 function noticeCard() {
-  readNotices(); if (APP || !keysMay() || !notices?.key) return [];
-  const on = notices.on, not = noticeNot(), name = 'Notices about key changes', bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
-  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, 'You also get them while Workmate is closed, and not while you have it open here. A notice says one of three things, and never which key, service or session it is about:'),
-    el('ul', {class: 'dim sm'}, ...NOTICES.map(t => el('li', {}, t))),
+  readNotices(); if (APP || !noticesOf().length || !notices?.key) return [];
+  const on = notices.on, not = noticeNot(), name = 'Notices about ' + noticesOf().map(t => t + 's').join(' and '), bad = noticeWrong || not || on && notices.failed && 'The last one did not arrive at the company of this phone or browser. If that goes on, switch it off and on again.';
+  return [el('h1', {}, 'Notices on this device'), el('p', {class: 'dim sm'}, 'You also get them while Workmate is closed, and not while you have it open here. A notice says one of these things, and never which key, service or session it is about:'),
+    el('ul', {class: 'dim sm'}, ...noticesOf().flatMap(k => NOTICES.map(t => el('li', {}, `A ${k} ${t}`)))),
     el('p', {class: 'dim sm'}, el('b', {}, 'What others see: '), 'a notice goes through the company that made this phone or browser. It cannot read the text. It does see that Workmate sent one, and when.'),
     el('div', {class: 'it bell'}, el('div', {}, el('b', {}, name), noticing ? el('div', {class: 'spin sm', role: 'status'}, noticing) : bad ? el('div', {class: 'bad sm', role: 'status'}, bad) : el('div', {class: 'dim sm', role: 'status'}, on ? 'On, in this browser.' : 'Off. The browser asks you too, once you switch it on.')),
       not && !on ? '' : el('button', {class: 'b', 'data-k': 'notices', 'aria-label': name, 'aria-pressed': String(on), disabled: !!noticing, onclick: () => setNotices(!on)}, on ? 'On' : 'Off'))];
@@ -7281,12 +7466,13 @@ const on = {
   },
   update(u) { update = u; drawUpdate() },
   keys() { readKeys() },
+  privates() { readPrivs() },
   desk(m) {
     state.desktops ||= {};
     const was = state.desktops[m.session];
     if (m.desk.state) state.desktops[m.session] = m.desk; else delete state.desktops[m.session];
     if (ses?.id === m.session) { if (was?.state !== m.desk.state || was?.until !== m.desk.until || was?.program !== m.desk.program || was?.unheard !== m.desk.unheard) draw(); else drawDesk(); showNow() }
-    if (was?.state !== m.desk.state) { redrawAsks(); if (APP) deskHeld() ? hideKeys() : readKeys() }
+    if (was?.state !== m.desk.state) { redrawAsks(); if (APP) { deskHeld() ? hideKeys() : readKeys(); readPrivs() } }
   },
   steps(m) { if (ses && m.session === ses.id && ses.last) add(m.events); else if (coordinating() && m.events.some(e => /^(ask|answer|done|stopped)$/.test(e.kind)) && isBelow(m.session)) lookBelow() },
   delta(m) { if (ses && m.session === ses.id && !ses.of) { ses.text += m.text; paint() } },
@@ -7355,12 +7541,12 @@ setInterval(() => { if (looks() && online && Date.now() - heard > 25000) { setOn
 const mayHere = () => /^(new|[gs]\/|rn\/|pb\/)/.test(view || '');
 async function whoami() {
   const was = me.waiting, old = JSON.stringify(me);
-  try { me = await call('GET', '/api/me'); keep('me', me) } catch {}
+  try { me = await call('GET', '/api/me'); keep('me', me); privSure ||= !APP } catch {}
   if (!APP) renew(me.page);
   if (/^new/.test(view || '')) showRuns();
   if ((setting() || view === 'notes' || mayHere() || alone()) && old !== JSON.stringify(me)) draw();
   if (was !== me.waiting) { if (me.waiting) { update = null; state = {sessions: [], computers: [], devices: []}; keep('state', state); if (view) go('', true) } drawList() }
-  redrawAsks(); drawUpdate(); keysMay() ? readKeys() : hideKeys();
+  redrawAsks(); drawUpdate(); keysMay() ? readKeys() : hideKeys(); readPrivs();
   showLink();
 }
 // An answer that was asked for earlier can come in later. It is older, so it does not count.
@@ -7369,7 +7555,7 @@ let appAsked = 0, appNewest = 0;
 // are not in there, and drawing again would lose what somebody typed.
 // The usage has its own place on the page, so new numbers do not draw it again.
 const appSays = () => JSON.stringify({...app, problem: null, working: null, accounts: app?.accounts?.map(a => a.signedIn && !a.runs ? {...a, limits: null, checked: null, problem: null, plan: null} : a)});
-async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page); if (!keysHere) readKeys() } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
+async function askApp() { const old = appSays(), own = alone(), n = ++appAsked; try { const x = await call('GET', '/app/status'); if (n > appNewest) { appNewest = n; app = x; renew(x.page); if (!keysHere) readKeys(); privSure = true; if (!privs !== !privMay()) readPrivs() } } catch {} showLink(); if (old !== appSays() && setting() && !typing()) again(); else showUses(); if (own !== alone() || old !== appSays() && (mayHere() || alone() && !view) || firstPage() || intro.page) draw() }
 // whyNot is why there is no connection, once that lasts. In an app alone the window still reaches
 // what it keeps while a full disk stops the work.
 const whyNot = () => app?.problem && (!online || alone()) && Date.now() - app.problem.since > 15000 ? app.problem.text : '';

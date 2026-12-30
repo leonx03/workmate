@@ -111,6 +111,20 @@ var allowed = []struct{ file, text, why string }{
 	{"web/index.html", "word === 'private'", "what a private thread is called on that computer, and why"},
 	{"web/index.html", "'Private: ' : 'Shielded, not private: '", "the same"},
 	{"web/index.html", "looks at the names and dates of the keys in a private thread.", "a private thread, in which a local model chooses a key"},
+	{"web/index.html", "'private key'", "what the check on the way out finds"},
+	{"web/index.html", "for private keys, tokens", "the same"},
+	{"web/index.html", "No local model may work privately", "the setting which local models may work privately, which is about no session of now"},
+	{"web/index.html", "'/app/privates'", "the address of private threads in the app and at the server"},
+	{"web/index.html", "/app/privates/", "the same"},
+	{"web/index.html", "'/api/privates'", "the same"},
+	{"web/index.html", "'privates'", "the address of their list in the page"},
+	{"web/index.html", "/^p(rivates$", "the same"},
+	{"web/index.html", "privates() {", "the sign that there is news of those"},
+	{"web/index.html", "app?.privates", "the field that says whether one can start, and how many are left"},
+	{"web/index.html", "me.privates", "the same"},
+	{"web/index.html", "app.privatesLeft", "the same"},
+	{"web/index.html", "private thread", "a private thread, which is no session"},
+	{"web/index.html", "Private thread", "the same"},
 }
 
 var (
