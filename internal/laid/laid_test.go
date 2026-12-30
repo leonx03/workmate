@@ -112,6 +112,8 @@ func TestLookTheSame(t *testing.T) {
 	for _, c := range [][2]string{
 		{"invoice", "invoice"}, {"invoice", "Invoice"}, {"INVOICE", "invoice"}, {"bill", "biIl"}, {"bill", "bi1l"}, {"other", "0ther"},
 		{"not paid", "not  paid"}, {"not paid", "not-paid"}, {"not paid", "notpaid"},
+		{"modern", "modem"}, {"flavvor", "flawor"}, {"vvater", "water"}, {"sent", "5ent"}, {"bill", "8ill"}, {"Rn first", "m first"},
+		{"under -5 degrees", "under - 5 degrees"}, {"1-10 euro", "1 - 10 euro"},
 	} {
 		_, err := Read(with(c[0], "letter", c[1]))
 		if !errors.Is(err, errSame) {
@@ -122,12 +124,13 @@ func TestLookTheSame(t *testing.T) {
 			t.Errorf("the questions %q and %q: %v", c[0], c[1], err)
 		}
 	}
-	for _, own := range []string{"cannot tell", "Cannot Tell", "cannot-tell", "cann0t te1l"} {
+	for _, own := range []string{"cannot tell", "Cannot Tell", "cannot-tell", "cann0t te1l", "cannot tell?", "(cannot tell)", "cannot/tell"} {
 		if _, err := Read(with("invoice", own)); !errors.Is(err, errOwn) {
 			t.Errorf("%q beside the one of Workmate: %v", own, err)
 		}
 	}
-	for _, c := range [][2]string{{"under 10", "under 100"}, {"<100 euro", ">100 euro"}, {"invoice", "invoices"}} {
+	for _, c := range [][2]string{{"under 10", "under 100"}, {"<100 euro", ">100 euro"}, {"invoice", "invoices"},
+		{"under -5 degrees", "under 5 degrees"}, {"1-10 euro", "110 euro"}, {"over 5", "over 8"}} {
 		if _, err := Read(with(c[0], c[1])); err != nil {
 			t.Errorf("%q beside %q: %v", c[0], c[1], err)
 		}

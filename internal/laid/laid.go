@@ -33,7 +33,8 @@ var (
 	errMany      = errors.New("together there are more than 4,096 different answers")
 )
 
-// The errors of Compare do not even say the place.
+// The errors of Compare do not even say the place. They are only for the thread that answers: the
+// one that asked never hears which of them it was, or that would be an answer too.
 var (
 	errNone    = errors.New("no questions were laid down")
 	errOther   = errors.New("there is an answer to a question that was not asked")
@@ -80,7 +81,7 @@ func Read(asked []Question) (Form, error) {
 		choices := map[string]bool{}
 		for j, c := range q.Choices {
 			err := check(c, choices)
-			if err == nil && look(c) == look(CannotTell) {
+			if err == nil && letters(look(c)) == letters(look(CannotTell)) {
 				err = errOwn
 			}
 			if err != nil {
@@ -127,10 +128,28 @@ func check(s string, before map[string]bool) error {
 	return nil
 }
 
-// look is the same for texts that a person can take for each other: capitals,
-// spaces and dashes do not count, and neither do 0 for o, and 1 or i for l.
+// look is the same for texts that a person can take for each other: capitals and spaces do not
+// count, and neither do 0 for o, 1 or i for l, 5 for s, 8 for b, rn for m and vv for w. A dash
+// counts only before a digit, where it can be a minus or stand between two numbers.
 func look(s string) string {
-	return strings.NewReplacer(" ", "", "-", "", "0", "o", "1", "l", "i", "l").Replace(strings.ToLower(s))
+	s = strings.ReplaceAll(strings.ToLower(s), " ", "")
+	var b strings.Builder
+	for i, r := range s {
+		if r != '-' || i+1 < len(s) && '0' <= s[i+1] && s[i+1] <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return strings.NewReplacer("rn", "m", "vv", "w", "0", "o", "1", "l", "i", "l", "5", "s", "8", "b").Replace(b.String())
+}
+
+// letters leaves out all else.
+func letters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'a' <= r && r <= 'z' {
+			return r
+		}
+		return -1
+	}, s)
 }
 
 // Questions gives what was laid down, without CannotTell. Read takes it again.
@@ -143,7 +162,8 @@ func (f Form) Questions() []Question {
 }
 
 // Compare takes one answer to each question, in any order, and gives the texts
-// that were laid down, in their own order. All of it fits, or nothing comes back.
+// that were laid down, in their own order. All of it fits, or nothing comes back. Its error goes
+// to the thread that answered, and nowhere else.
 func (f Form) Compare(given []Answer) ([]Answer, error) {
 	if len(f.questions) == 0 {
 		return nil, errNone
