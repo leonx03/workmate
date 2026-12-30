@@ -1483,7 +1483,11 @@ func TestPrivateIsNoJSONByAccident(t *testing.T) {
 			t.Errorf("%T becomes %d bytes", v, len(b))
 		}
 	}
-	b, err := PrivateJSON(x, evs)
+	steps := []PrivateStep{}
+	for _, ev := range evs {
+		steps = append(steps, PrivateStep{Event: ev.Event})
+	}
+	b, err := PrivateJSON(x, steps, 0, false, false)
 	for _, want := range []string{id.String(), "zebratitle", "zebrasecond", "zebratext 5", `"last":5`} {
 		if err != nil || !strings.Contains(string(b), want) {
 			t.Errorf("the page does not get %q: %v", want, err)

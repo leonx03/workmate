@@ -47,10 +47,16 @@ const (
 	noticeWorked notice = iota + 1
 	noticeFailed
 	noticeNeeds
+
+	// The same three for a private thread. They do not say what kind of thread it is.
+	noticeThreadWorked
+	noticeThreadFailed
+	noticeThreadNeeds
 )
 
 // web/worker.js has the same ones, and shows nothing else.
-var noticeTexts = [...]string{noticeWorked: "A key change worked.", noticeFailed: "A key change did not work.", noticeNeeds: "A key change needs you."}
+var noticeTexts = [...]string{noticeWorked: "A key change worked.", noticeFailed: "A key change did not work.", noticeNeeds: "A key change needs you.",
+	noticeThreadWorked: "A thread worked.", noticeThreadFailed: "A thread did not work.", noticeThreadNeeds: "A thread needs you."}
 
 // noticeOf says what a person hears of how a key change is, if anything. asked is for what a
 // session can bring about without a person.
@@ -619,10 +625,20 @@ func (s *Server) showsWorkmate(device string) bool {
 // tellNotices says what is new of the key changes of a computer to who asked for that.
 func (s *Server) tellNotices(computer string, now wire.KeyState) {
 	s.notices.saidAt(computer, now.Spoke)
-	news := s.notices.hear(computer, now)
-	if len(news) == 0 {
-		return
+	if news := s.notices.hear(computer, now); len(news) > 0 {
+		s.notify(news)
 	}
+}
+
+// noticePrivate says something of a private thread. It counts as brought about by a session, so it
+// never takes the place of a notice about a key change, and the next one waits until a person looked.
+func (s *Server) noticePrivate(what notice) {
+	if wire.PrivatesOpen(wire.PrivateReading) {
+		s.beside(func() { s.notify(map[notice]bool{what: true}) })
+	}
+}
+
+func (s *Server) notify(news map[notice]bool) {
 	s.siftNotices()
 	s.notices.mu.Lock()
 	var devices []string
@@ -699,6 +715,14 @@ func (s *Server) keysSomewhere() bool {
 	return wire.KeyChangesOpen() && len(s.keys.all) > 0
 }
 
+// privatesSomewhere says the same of private threads that read files.
+func (s *Server) privatesSomewhere() bool {
+	return wire.PrivatesOpen(wire.PrivateReading) && slices.ContainsFunc(s.devices.list(), func(d wire.Device) bool {
+		l := s.linkOf(d.ID)
+		return l != nil && l.hello.Orders
+	})
+}
+
 // noticeMark is by what a page sees that the notices of its device come to this browser, and not
 // to another one there. The address itself never goes back.
 func noticeMark(address string) string {
@@ -709,7 +733,7 @@ func noticeMark(address string) string {
 // readNotice says how it is for the device that asks, and nothing if there is no such thing here.
 func (s *Server) readNotice(w http.ResponseWriter, _ *http.Request, c caller) {
 	to, on := s.notices.to(c.id)
-	if !on && !s.keysSomewhere() {
+	if !on && !s.keysSomewhere() && !s.privatesSomewhere() {
 		reply(w, map[string]any{})
 		return
 	}
@@ -744,7 +768,7 @@ func (s *Server) askNotices(w http.ResponseWriter, r *http.Request, c caller) {
 	if !readStrictly(w, r, &q) {
 		return
 	}
-	if !s.keysSomewhere() {
+	if !s.keysSomewhere() && !s.privatesSomewhere() {
 		http.Error(w, errNoNotices.Error(), http.StatusConflict)
 		return
 	}

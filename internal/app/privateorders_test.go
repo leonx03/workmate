@@ -34,10 +34,33 @@ func (p *privateTest) takesOrders() {
 	p.set(func() { p.App.orders.knows.Store(true); p.orders = p.orderPrivate })
 }
 
+// picked lets a person pick files in the window of the system. One that is not there goes right after.
+func (p *privateTest) picked(paths ...string) (files []wire.PrivateChosen) {
+	p.t.Helper()
+	for _, path := range paths {
+		_, none := os.Stat(path)
+		if none != nil {
+			writeAt(p.t, path, "x")
+		}
+		w, f := httptest.NewRecorder(), wire.PrivateChosen{}
+		p.App.Window(Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return path, nil }}).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/app/privates/file", nil))
+		if json.Unmarshal(w.Body.Bytes(), &f) != nil || f.Path != path {
+			p.t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if none != nil {
+			ok(p.t, os.Remove(path))
+		}
+		files = append(files, f)
+	}
+	return files
+}
+
 type shownThreads struct {
 	Threads []struct {
 		ID, Title string
 		Waits     bool
+		Busy      bool
+		Last      int64
 		Steps     []wire.Event
 	}
 	Ends  []struct{ Why, File string }
@@ -83,7 +106,7 @@ func TestAPersonStartsPrivateThreads(t *testing.T) {
 	p.takesOrders()
 	dir := t.TempDir()
 	one, two := writeAt(t, filepath.Join(dir, "a-secret-one.txt"), "x"), writeAt(t, filepath.Join(dir, "a-secret-two.txt"), "x")
-	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "a-secret-task", "files": []string{one, filepath.Join(dir, "gone.txt"), two}})
+	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "a-secret-task", "files": p.picked(one, filepath.Join(dir, "gone.txt"), two)})
 	if len(ids) != 3 {
 		t.Fatalf("%d threads", len(ids))
 	}
@@ -146,7 +169,7 @@ func TestAFileThatChangesBeforeItsTurn(t *testing.T) {
 	p.takesOrders()
 	dir := t.TempDir()
 	files := []string{writeAt(t, filepath.Join(dir, "a-secret-one.txt"), "x"), writeAt(t, filepath.Join(dir, "a-secret-two.txt"), "x")}
-	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "think", "files": files})
+	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "think", "files": p.picked(files...)})
 	first, _ := store.ReadPrivateID(ids[0])
 	p.until("the first one is at work", func() bool { return p.word(first) == privateWorks && p.App.orders.many() == 1 })
 	writeAt(t, files[1], "y")
@@ -162,6 +185,228 @@ func TestAFileThatChangesBeforeItsTurn(t *testing.T) {
 	}
 }
 
+// Only a file that a person picked in the window here goes into a thread, and once for each time. That
+// the rest of the request is right, or that the server passes it on, is not enough.
+func TestAFileThatNobodyPicked(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	p.takesOrders()
+	dir := t.TempDir()
+	one, two := writeAt(t, filepath.Join(dir, "a-secret-one.txt"), "x"), writeAt(t, filepath.Join(dir, "a-secret-two.txt"), "x")
+	never, err := lookPrivateFile(two)
+	ok(t, err)
+	good := p.picked(one)[0]
+	other := good
+	other.Path = two
+	start := func(f wire.PrivateChosen) string {
+		return p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "x", "files": []wire.PrivateChosen{f}})[0]
+	}
+	n := 0
+	refused := func(what string) {
+		t.Helper()
+		n++
+		p.until(what+" is refused", func() bool { ends := p.window().Ends; return len(ends) == n && ends[n-1].Why == errNotPicked.Error() })
+	}
+	start(never)
+	refused("one typed in the request of the window")
+	start(other)
+	refused("the name of another one with what was picked")
+	x, err := p.srv.NewPrivate(store.PrivateAbout{Computer: p.pc, Account: "o", Model: local, Waits: true})
+	ok(t, err)
+	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateStart, Thread: x.ID.String(), Account: "o", Model: local, Text: "x", File: &never})
+	refused("one that only the server names")
+	id, _ := store.ReadPrivateID(start(good))
+	p.until("the one that was picked begins", func() bool { return p.word(id) == privateRests })
+	start(good)
+	refused("the same one again, for which nobody pressed")
+	if p.called("docker volume create") != 2 {
+		t.Error("something was made for a file that nobody picked")
+	}
+	for range mostPicked + 5 {
+		p.App.orders.pick(good)
+		good.At++
+	}
+	if len(p.App.orders.picked) != mostPicked {
+		t.Errorf("it keeps %d", len(p.App.orders.picked))
+	}
+}
+
+// After a new connection the server asks how a thread is that it takes for one at work. If its last
+// message got lost, the person hears that, also if the app still had something to tell first.
+func TestAMessageThatTheAppNeverGot(t *testing.T) {
+	p := newPrivateTest(t)
+	mustTick(t, p.App, local, false)
+	p.takesOrders()
+	id := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "x"})[0]
+	x, _ := store.ReadPrivateID(id)
+	p.until("it rests", func() bool { return p.word(x) == privateRests && !p.window().Threads[0].Busy })
+	lost := func() int64 {
+		p.set(func() { p.orders = nil })
+		p.says(map[string]any{"do": "say", "thread": id, "text": "a-secret-question"})
+		now := p.window().Threads[0]
+		if !now.Busy {
+			t.Fatal("the server does not wait for it")
+		}
+		p.set(func() { p.orders = p.orderPrivate })
+		return now.Last
+	}
+	told := func(n int) func() bool {
+		return func() bool {
+			many := 0
+			for _, ev := range p.steps(id) {
+				many += map[bool]int{true: 1}[ev.Kind == wire.Stopped]
+			}
+			return many == n && !p.window().Threads[0].Busy
+		}
+	}
+	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateLook, Thread: id, Last: lost()})
+	p.until("the person hears that", told(1))
+
+	last := lost()
+	ok(t, p.ends.book.Put(x, privateWorks)) // as with a step that still has to be told
+	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateLook, Thread: id, Last: last - 1})
+	p.orderPrivate(wire.PrivateOrder{Do: wire.PrivateLook, Thread: id, Last: last})
+	time.Sleep(50 * time.Millisecond)
+	if told(2)() {
+		t.Error("it is told while the app is at work")
+	}
+	ok(t, p.ends.book.Put(x, privateRests))
+	p.until("the person hears that too", told(2))
+}
+
+// The window of the system gives a file with its size and time, and only the very same one is taken later.
+func TestAFileAsThePersonPickedIt(t *testing.T) {
+	wire.OpenPrivates(t)
+	a, _ := newApp(t)
+	picks, wrong := "", error(nil)
+	h := a.Window(Desktop{LoginURL: func() string { return "" }, PickFile: func(string) (string, error) { return picks, wrong }})
+	pick := func() (code int, f wire.PrivateChosen, text string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/app/privates/file", nil))
+		text = w.Body.String()
+		json.Unmarshal([]byte(text), &f)
+		return w.Code, f, text
+	}
+	if code, _, text := pick(); code != http.StatusNoContent || text != "" {
+		t.Errorf("nothing picked: %d %s", code, text)
+	}
+	picks = writeAt(t, filepath.Join(t.TempDir(), "a-secret-one.txt"), "x")
+	was := time.Unix(1<<30, 123456700) // smaller than a number of a page can hold
+	ok(t, os.Chtimes(picks, was, was))
+	code, f, text := pick()
+	if code != 200 || f.Path != picks || f.Size != 1 || f.At != was.UnixNano() || !strings.Contains(text, `"at":"`) {
+		t.Fatalf("%d %s", code, text)
+	}
+	if _, err := choseThen(f); err != nil {
+		t.Errorf("the same file: %v", err)
+	}
+	for what, change := range map[string]func(){
+		"written again, as large": func() { writeAt(t, picks, "y") },
+		"larger, at the old time": func() { writeAt(t, picks, "xx"); ok(t, os.Chtimes(picks, was, was)) },
+	} {
+		change()
+		if got, err := choseThen(f); err != errAnotherFile || got.Open != nil {
+			t.Errorf("%s: %s, %v", what, got.Name, err)
+		}
+	}
+	ok(t, os.Remove(picks))
+	if _, err := choseThen(f); err != errNoFile {
+		t.Errorf("gone: %v", err)
+	}
+	if code, _, text := pick(); code < 400 || strings.Contains(text, "a-secret") {
+		t.Errorf("gone, in the window: %d %s", code, text)
+	}
+}
+
+// Once a computer was removed its server says nothing about its threads any more. The window says what
+// is left of them, and a person clears it up there.
+func TestWhatIsLeftAfterARemoval(t *testing.T) {
+	p := readyForPrivate(t)
+	p.takesOrders()
+	x := p.starts()
+	left := func() int {
+		var is struct{ PrivatesLeft int }
+		if code, text := press(p.App, http.MethodGet, "/app/status", nil); code != 200 || json.Unmarshal([]byte(text), &is) != nil {
+			t.Fatalf("%d %s", code, text)
+		}
+		return is.PrivatesLeft
+	}
+	linked := func(state string) {
+		p.App.mu.Lock()
+		defer p.App.mu.Unlock()
+		p.App.link = state
+	}
+	was := p.opt.Client.Transport
+	p.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/me" {
+			return was.RoundTrip(r)
+		}
+		w := httptest.NewRecorder()
+		io.WriteString(w, `{"id":"x","waiting":true}`)
+		return w.Result(), nil
+	})
+	unknown := func() { // the server that the app points at now says that it does not know this computer
+		t.Helper()
+		if err := p.connect(t.Context(), t.Context()); err != errNotApproved {
+			t.Fatal(err)
+		}
+	}
+	first := p.Config().Server
+	points := func(to string) { ok(t, p.App.keep(func(c *Config) { c.Server = to })) }
+	clear := func(want string) {
+		t.Helper()
+		if code, text := press(p.App, http.MethodPost, "/app/privates/clear", nil); (code == http.StatusNoContent) != (want == "") || !strings.Contains(text, want) {
+			t.Errorf("%d %s, and not %q", code, text, want)
+		}
+	}
+	linked(Linked)
+	if left() != 0 {
+		t.Error("it says so while its server clears up")
+	}
+	if clear(errPrivateLinked.Error()); p.left() == "" {
+		t.Error("it was cleared up all the same")
+	}
+	unknown()
+	if left() != 1 {
+		t.Errorf("%d are left", left())
+	}
+	none := func(what string) {
+		t.Helper()
+		if left() != 0 {
+			t.Errorf("%s: %d are left", what, left())
+		}
+		if clear(""); p.word(x.ID) != privateRests || !p.threads.has(x.id) || p.left() == "" {
+			t.Errorf("%s: it was cleared up all the same", what)
+		}
+	}
+	points("another")
+	none("the first server said it, and the app points at another one now")
+	unknown()
+	none("another server never knew this computer")
+	points(first)
+	none("only the other server said it")
+	unknown()
+	ok(t, p.ends.book.PutOf(x.ID, privateRests, "")) // as an older app wrote it
+	none("nobody knows of which server it is")
+	ok(t, p.ends.book.PutOf(x.ID, privateRests, besides("", first)))
+	if left() != 1 {
+		t.Errorf("back at the first server %d are left", left())
+	}
+	ok(t, os.WriteFile(filepath.Join(p.here, "breaks"), []byte("volume rm"), 0o600))
+	if clear(errPrivateStays.Error()); left() != 1 {
+		t.Error("it says that nothing is left, and Docker did not remove it")
+	}
+	ok(t, os.Remove(filepath.Join(p.here, "breaks")))
+	if clear(""); left() != 0 || p.left() != "" || p.threads.has(x.id) {
+		t.Errorf("%d are left, with %q in Docker", left(), p.left())
+	}
+	clear("") // and nothing to do
+
+	// Let in again, the server hears of it.
+	linked(Linked)
+	p.until("the server has nothing of it", func() bool { p.clearPrivates(t.Context()); return p.srv.Empty() })
+}
+
 // With more files waiting a thread is closed once it rests. A message that comes just then waits, and
 // opens it again.
 func TestAMessageWhileAThreadCloses(t *testing.T) {
@@ -169,7 +414,7 @@ func TestAMessageWhileAThreadCloses(t *testing.T) {
 	mustTick(t, p.App, local, false)
 	p.takesOrders()
 	dir := t.TempDir()
-	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "x", "files": []string{writeAt(t, filepath.Join(dir, "one"), "x"), writeAt(t, filepath.Join(dir, "two"), "x")}})
+	ids := p.says(map[string]any{"do": "start", "computer": p.pc, "account": "o", "model": local, "task": "x", "files": p.picked(writeAt(t, filepath.Join(dir, "one"), "x"), writeAt(t, filepath.Join(dir, "two"), "x"))})
 	var first *PrivateThread
 	p.until("the first one is there", func() bool { first = p.threads.get(ids[0]); return first != nil })
 	select {
@@ -349,12 +594,20 @@ func TestTheDoorOfPrivateThreadsIsShut(t *testing.T) {
 	if text, good := a.supervise("s", privateTool.Name, []byte(`{"do":"ask","task":"x"}`)); good || text != "unknown tool" {
 		t.Errorf("by hand: %v %s", good, text)
 	}
-	for _, x := range [][2]string{{"GET", "/app/privates"}, {"POST", "/app/privates"}, {"GET", "/api/privates"}, {"POST", "/api/privates"}, {"GET", "/app/privates/shielded"}, {"POST", "/app/privates/shielded"}, {"POST", "/api/app/private/word"}} {
+	for _, x := range [][2]string{{"GET", "/app/privates"}, {"POST", "/app/privates"}, {"GET", "/api/privates"}, {"POST", "/api/privates"}, {"GET", "/app/privates/shielded"}, {"POST", "/app/privates/shielded"}, {"POST", "/app/privates/file"}, {"POST", "/app/privates/clear"}, {"POST", "/api/app/private/word"}} {
 		if code, text := press(a, x[0], x[1], map[string]any{"do": "start"}); code != http.StatusForbidden {
 			t.Errorf("%s %s: %d %s", x[0], x[1], code, text)
 		}
 	}
 	id := newID(t)
+	ok(t, a.ends.book.Put(id, privateRests)) // as if something was left of when it was open
+	a.mu.Lock()
+	a.link = Waiting
+	a.mu.Unlock()
+	if _, text := press(a, http.MethodGet, "/app/status", nil); strings.Contains(text, `"privates`) {
+		t.Errorf("the window hears of it: %s", text)
+	}
+	ok(t, a.ends.book.Put(id, ""))
 	a.do(t.Context(), wire.Command{Type: wire.DoPrivate, Order: &wire.PrivateOrder{Do: wire.PrivateStart, Thread: id.String(), Account: "o", Model: local, Text: "x"}})
 	if a.orders.many() > 0 {
 		t.Error("an order of the server counts")

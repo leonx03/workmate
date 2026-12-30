@@ -283,6 +283,9 @@ func New(opt Options) (_ *Server, err error) {
 		s.beside(func() { s.watchUpdate(x.ID) })
 	}
 	s.endRemoved() // and what a stop left halfway
+	if wire.PrivatesOpen(wire.PrivateReading) {
+		s.asks.loop.Do(func() { s.beside(s.tellsAsks) }) // the day of a thread can be over
+	}
 	return s, nil
 }
 

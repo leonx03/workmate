@@ -28,9 +28,8 @@ import (
 // thread" in the plan.
 //
 // The app keeps a book on disk: the random IDs of its own private threads, each under one of the
-// words below, and with the word that the person saw if that holds until all of it is gone: see
-// PrivateStart.Told. So it knows after a crash which ones have to go, and it never touches one of
-// another app that uses the same Docker.
+// words below, and with its server and the word that the person saw: see besides. So it knows after a
+// crash which ones have to go, and it never touches one of another app that uses the same Docker.
 const (
 	privateRests = "rests" // it waits for a message, and the server has all that it said
 	privateWorks = "works" // it is at work, or not all is told. After a crash it is over
@@ -59,6 +58,8 @@ var (
 	errPrivateEnded  = errors.New("the server does not have this thread any more")
 	errPrivateHalt   = errors.New("a person stopped it")
 	errPrivateBook   = errors.New("Workmate cannot read its list of these threads on this computer, so it does not know what is left of them")
+	errPrivateLinked = errors.New("this computer is linked, so Workmate clears these up by itself")
+	errPrivateStays  = errors.New("their sandboxes could not be removed now; start Docker and try it again")
 	errPrivateRest   = errors.New("not all of this thread is gone yet; Workmate goes on with it")
 )
 
@@ -83,6 +84,8 @@ type privateEnds struct {
 	here  map[string]bool // over, and nothing is left on this computer
 	read  bool            // the book was read since this start
 	looks time.Time
+
+	unknown string // the last server that said that it does not know this computer
 }
 
 func (a *App) openPrivates(path string) {
@@ -167,11 +170,22 @@ func (t *PrivateThread) begins() error {
 	was := e.book.Is(t.ID)
 	if e.over(t.ID) || t.closed() {
 		return errPrivateOver
-	} else if e.book.PutOf(t.ID, privateWorks, t.word) != nil {
+	} else if e.book.PutOf(t.ID, privateWorks, besides(t.word, t.to.host)) != nil {
 		e.book.Put(t.ID, was)
 		return errPrivateNote
 	}
 	return nil
+}
+
+// besides is what the book has with the word of a thread: the word that the person saw, if that holds
+// until all of it is gone (see PrivateStart.Told), and a mark of the server that has its conversation.
+// An older app wrote no mark.
+func besides(told, server string) string { return told + "@" + hashOf(server) }
+
+func (e *privateEnds) wordOf(id store.PrivateID) string {
+	_, with := e.book.Whose(id)
+	told, _, _ := strings.Cut(with, "@")
+	return told
 }
 
 // neverHere is after Docker had something of another one under the ID of a new thread.
@@ -633,6 +647,74 @@ func (a *App) DropPrivate(ctx context.Context, id store.PrivateID) error {
 	}
 	defer a.update.leave(privateStep)
 	return a.clearPrivate(ctx, id)
+}
+
+// notKnownAt notes that a server does not know this computer: it was removed there, or never let in.
+func (a *App) notKnownAt(server string) {
+	a.ends.mu.Lock()
+	defer a.ends.mu.Unlock()
+	a.ends.unknown = server
+}
+
+// leftHere gives the threads that this computer still has something of after it was removed at their
+// server. That one deletes their conversations, and cannot say here any more which are over. Only those
+// of the server that says so now count, and not one of which the book does not know the server.
+func (a *App) leftHere() []store.PrivateID {
+	e, server := &a.ends, a.Config().host()
+	e.mu.Lock()
+	says := e.unknown == server
+	e.mu.Unlock()
+	if a.LinkState() != Waiting || !says || a.privateBook() != nil {
+		return nil
+	}
+	return slices.DeleteFunc(e.book.Of(privateRests, privateWorks, privateOver), func(id store.PrivateID) bool {
+		_, with := e.book.Whose(id)
+		return !strings.HasSuffix(with, besides("", server))
+	})
+}
+
+// clearLeft is a person who clears those up. If this computer is let in again, the server hears that
+// they are over.
+func (a *App) clearLeft(ctx context.Context) error {
+	e := &a.ends
+	if err := a.privateBook(); err != nil {
+		return err
+	} else if a.LinkState() != Waiting {
+		return errPrivateLinked
+	}
+	ids := a.leftHere()
+	for _, id := range ids {
+		if t := a.threads.get(id.String()); t != nil {
+			t.over(errPrivateHalt)
+		}
+		a.privateOver(id)
+	}
+	defer e.rings()
+	e.clearing.Lock()
+	defer e.clearing.Unlock()
+	if !a.update.passes(a.opt.Dir, privateStep) {
+		return errPrivateUpdate
+	}
+	defer a.update.leave(privateStep)
+	for _, id := range ids {
+		if e.book.Is(id) != privateOver { // that was done meanwhile
+			continue
+		}
+		a.runs.ends()
+		if t := a.threads.get(id.String()); t != nil {
+			t.Close()
+		}
+		if err := a.clearHere(ctx, id); err != nil {
+			return errPrivateStays
+		}
+		if err := e.book.Put(id, privateNever); err != nil {
+			return errPrivateNote
+		}
+		e.mu.Lock()
+		delete(e.here, id.String())
+		e.mu.Unlock()
+	}
+	return nil
 }
 
 // ---- The server of a model ----

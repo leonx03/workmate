@@ -218,7 +218,7 @@ func TestClearingUpThatBreaksOff(t *testing.T) {
 			if at != "the server is away" && !p.srv.Empty() {
 				t.Errorf("%s: the conversation waits for that", at)
 			}
-			if b, _ := os.ReadFile(filepath.Join(p.opt.Dir, privateBookFile)); string(b) != `{"`+p.word(x.ID)+`":["`+x.id+`"]}` {
+			if b, _ := os.ReadFile(filepath.Join(p.opt.Dir, privateBookFile)); string(b) != `{"`+p.word(x.ID)+" "+besides("", p.Config().Server)+`":["`+x.id+`"]}` {
 				t.Errorf("%s: the book has %s", at, b)
 			}
 			if crash {
