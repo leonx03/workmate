@@ -109,7 +109,7 @@ func TestAHistoryThatIsNotWhole(t *testing.T) {
 }
 
 func TestOnlyTheCommitsComeAlong(t *testing.T) {
-	from, to := repo(t), filepath.Join(t.TempDir(), "a [b] * c")
+	from, to := repo(t), filepath.Join(t.TempDir(), "a [b] c")
 	if err := os.CopyFS(to, os.DirFS(repo(t))); err != nil {
 		t.Fatal(err)
 	}

@@ -129,10 +129,11 @@ func (a *App) orderOut(id store.PrivateID, q wire.PrivateOut) {
 	if err != nil {
 		got = &wire.PrivateOutcome{Problem: whyShort(err)}
 	}
-	got.ID = q.ID
+	said := *got // the app can keep the other one
+	said.ID = q.ID
 	ctx, cancel = context.WithTimeout(a.orders.lives(), silence)
 	defer cancel()
-	a.tellPrivate(ctx, to, "out", got, nil) // if the line is gone, the person presses again
+	a.tellPrivate(ctx, to, "out", said, nil) // if the line is gone, the person presses again
 }
 
 func (a *App) takesOut(ctx context.Context, id store.PrivateID, q wire.PrivateOut) (*wire.PrivateOutcome, error) {

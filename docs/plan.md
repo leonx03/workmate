@@ -1659,7 +1659,7 @@ They go to a new branch, `workmate/out-` with eight random letters, in a project
 
 **From then on it is an ordinary file or branch.** Other agents on that computer can read it, and nobody can take that back. The page says so before the yes.
 
-**What stays.** Nothing at the server: it passes the question and the answer on from memory, and neither is in the thread, a file, a log or an error. The app keeps of a check the fingerprint, the path and the place in memory. The one thing on the disk is `private-out`, with the folder aside in which git has the commits of now. That goes at the end, and after a crash at the next start of the app.
+**What stays.** Nothing at the server: it passes the question and the answer on from memory, and neither is in the thread, a file, a log or an error. The app keeps of a check the fingerprint, the path and the place in memory. The one thing on the disk is `private-out`, with the folder aside in which git has the commits of now. That goes at the end, and after a crash at the next start of the app. If the project moved in between, git clears that folder by itself some weeks later. An app that takes over at an update knows no check of the one before, so the person looks once more.
 
 **It holds up nothing for long.** A thread at work is refused: the person waits or stops it first. A message, an update and the clearing up wait while something is read, at most three minutes. If the thread was deleted meanwhile, nothing comes out. Taking something out is no step, so the day until it clears itself up does not begin anew. If its sandbox went already, the app starts one in which nothing runs and that reaches nothing, also not its model, and ends it right after.
 
