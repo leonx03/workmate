@@ -385,15 +385,15 @@ func (m *moving) hears(by, key string) *heard {
 	return h
 }
 
-// Why a folder kept its name can name other folders. A device that may not approve hears only that
-// it was not renamed and where the reason is, in whatever the server sends to it.
+// Every linked device reads why a folder kept its name, with the name that was asked and those of other
+// folders in the reason, also one that may not approve. Asking for another name, or looking what is in
+// the way of one, stays for who may.
 func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 	const asked, named = "secret-shop", "secret-other"
 	m, cmds := phoned(t)
 	m.join("tablet", "")
 	m.connect("laptop", "kl", wire.Hello{Renames: true})
-	reads := map[string]*heard{"the phone": m.hears("phone", ""), "the computer itself": m.hears("pc", "key")}
-	not := map[string]*heard{"a browser beside an agent": m.hears("browser", ""), "another computer": m.hears("laptop", "kl")}
+	reads := map[string]*heard{"the phone": m.hears("phone", ""), "the computer itself": m.hears("pc", "key"), "a browser beside an agent": m.hears("browser", ""), "another computer": m.hears("laptop", "kl")}
 	ended := func(h *heard, id string) (w wire.Wish) {
 		t.Helper()
 		m.until("it hears how it ended", func() bool {
@@ -413,19 +413,14 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 		t.Fatal(code, text)
 	}
 	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: wish1, Not: &wire.NotRenamed{Why: why}})
-	for who, h := range reads {
-		if w := ended(h, wish1); w.Why != why || w.Name != asked {
-			t.Errorf("%s: %+v", who, w)
-		}
-	}
-	bare := func(who string, w wire.Wish) {
+	all := func(who string, w wire.Wish) {
 		t.Helper()
-		if w.Why != "You can read why in the Workmate window on pc." || w.Name != "" || w.More || w.Folder != shop {
+		if w.Why != why || w.Name != asked || w.Folder != shop {
 			t.Errorf("%s: %+v", who, w)
 		}
 	}
-	for who, h := range not {
-		bare(who, ended(h, wish1))
+	for who, h := range reads {
+		all(who, ended(h, wish1))
 	}
 
 	// That more is lost than somebody saw is a reason too.
@@ -434,20 +429,17 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 		t.Fatal(code, text)
 	}
 	m.must(wire.MoveAsk{Do: wire.MoveLetGo, ID: wish2, Not: &wire.NotRenamed{More: true}})
-	if w := ended(reads["the phone"], wish2); !w.More {
-		t.Errorf("%+v", w)
-	}
-	for who, h := range not {
-		bare(who, ended(h, wish2))
+	for who, h := range reads {
+		if w := ended(h, wish2); !w.More || w.Name != asked {
+			t.Errorf("%s: %+v", who, w)
+		}
 	}
 
 	// A page that opens later, also after a new start of the server, and the other ways to ask.
 	look := "/api/folders?about=rename&computer=" + m.pc + "&folder=" + url.QueryEscape(shop)
 	later := func(who, by, key string) {
 		t.Helper()
-		h := m.hears(by, key)
-		bare(who+" later", ended(h, wish1))
-		not[who+" later"] = h
+		all(who+" later", ended(m.hears(by, key), wish1))
 		if code, text := m.wishes(by, key, ask); code != 403 || strings.Contains(text, "secret") {
 			t.Errorf("%s asks: %d %s", who, code, text)
 		}
@@ -466,9 +458,7 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 
 	// The tablet turns out to be a browser beside an agent while its page is open and a look goes on.
 	tablet := m.hears("tablet", "")
-	if w := ended(tablet, wish1); w.Why != why {
-		t.Errorf("the tablet: %+v", w)
-	}
+	all("the tablet", ended(tablet, wish1))
 	type answer struct {
 		code int
 		text string
@@ -493,25 +483,16 @@ func TestWhoReadsWhyAFolderKeptItsName(t *testing.T) {
 	}
 	was := len(tablet.all())
 	addrs("addr-of-browser", "addr-of-tablet")
-	m.until("the tablet hears less", func() bool { return strings.Count(tablet.all()[was:], "event: state") > 0 })
-	bare("the tablet", ended(tablet, wish1))
-	if text := tablet.all()[was:]; strings.Contains(text, "secret") || !strings.Contains(text, "event: me\n") {
-		t.Errorf("the tablet got %s", text)
-	}
+	m.until("the tablet hears that it may not approve", func() bool {
+		text := tablet.all()[was:]
+		return strings.Contains(text, "event: me\n") && strings.Contains(text, named)
+	})
+	all("the tablet that may not approve", ended(tablet, wish1))
 	m.do("pc", "key", "POST", "/api/app/looked", wire.Looked{ID: c.ID, Rename: json.RawMessage(`{"inWay":[{"what":"window","text":"` + named + `"}]}`)})
 	if x := <-looked; x.code != 403 || strings.Contains(x.text, "secret") {
 		t.Errorf("a look that was going on: %d %s", x.code, x.text)
 	}
 	was = len(tablet.all())
 	addrs("addr-of-browser")
-	m.until("the tablet hears it again", func() bool { return strings.Contains(tablet.all()[was:], named) })
-	if text := tablet.all()[was:]; !strings.Contains(text, "event: me\n") || ended(tablet, wish1).Why != why {
-		t.Errorf("the tablet got %s", text)
-	}
-
-	for who, h := range not {
-		if text := h.all(); strings.Contains(text, "secret") || !strings.Contains(text, wish1) {
-			t.Errorf("%s got %s", who, text)
-		}
-	}
+	m.until("the tablet hears that it may again", func() bool { return strings.Contains(tablet.all()[was:], "event: me\n") })
 }

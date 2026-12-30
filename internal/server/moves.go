@@ -873,34 +873,6 @@ var errTookBack = refusal{http.StatusConflict, "this took too long, so it was ta
 
 func (m *moves) wishesFile() string { return filepath.Join(filepath.Dir(m.path), "wishes.json") }
 
-// wishFor is what a device reads of a wish. Why a folder kept its name can name other folders. So
-// only a device that may approve reads that, and the computer itself, whose app said it. Any other
-// one hears that the folder was not renamed, and where the reason is. The name that was asked can
-// be in the reason, so that one gets it once the folder has it.
-//
-// This is the only place that decides it, and each way out of the server goes through it. It is
-// provisional: to let every linked device read the reason, return x here.
-func (s *Server) wishFor(c caller, x wire.Wish) wire.Wish {
-	if s.mayApproveNow(c) || c.isComputer && c.id == x.Computer {
-		return x
-	}
-	if x.Phase != wire.WishDone {
-		x.Name = ""
-	}
-	if x.Phase == wire.WishNot {
-		x.Why, x.More = "You can read why in the Workmate window on "+s.nameOf(x.Computer)+".", false
-	}
-	return x
-}
-
-func (s *Server) wishesFor(c caller, all []wire.Wish) []wire.Wish {
-	out := make([]wire.Wish, 0, len(all))
-	for _, x := range all {
-		out = append(out, s.wishFor(c, x))
-	}
-	return out
-}
-
 // changeWishes keeps another list. If the disk does not take it that is no harm: a server that
 // starts takes back what did not begin, and knows from the moves what became of the rest.
 func (m *moves) changeWishes(f func([]wire.Wish) []wire.Wish) {
@@ -1030,7 +1002,7 @@ func (s *Server) rename(w http.ResponseWriter, r *http.Request, c caller) {
 		refuse(w, err)
 		return
 	}
-	reply(w, s.wishFor(c, x))
+	reply(w, x)
 }
 
 const notRenamedHere = "you rename a folder on a linked phone, or in the Workmate window on its computer"
