@@ -10,8 +10,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -50,6 +52,7 @@ type room struct {
 	data   string // the folder of that
 	start  func() // the app, again on the same folder
 	stop   func()
+	sites  box.Net // in place of the internet for a site that a person opens in a private thread
 }
 
 // newRoom makes one. With before, what that gives is the address of the model instead.
@@ -101,7 +104,9 @@ func newRoom(t *testing.T, before ...func(model string) string) *room {
 	r.hub = &github.Client{URL: r.gitHub(), Token: func(context.Context) (string, error) { return "the-sign-in-of-github", nil }}
 	r.link(home, []agent.Account{
 		{ID: "own", Name: "Home", Kind: wire.Own, Dir: t.TempDir(), URL: r.model, Key: "the-key-of-the-model"},
-		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}, app.Options{Agent: &agent.Host{}, Sandbox: engine, GitHub: r.hub})
+		{ID: "gpt", Name: "ChatGPT", Kind: wire.OpenAI, Dir: t.TempDir(), URL: r.model, Sandbox: true}}, app.Options{Agent: &agent.Host{}, Sandbox: engine, GitHub: r.hub, Sites: box.Net{
+		Look: func(ctx context.Context, host string) ([]netip.Addr, error) { return r.sites.Look(ctx, host) },
+		Dial: func(ctx context.Context, to netip.Addr) (net.Conn, error) { return r.sites.Dial(ctx, to) }}})
 	if err := r.core.LinkFolder(r.folder); err != nil {
 		t.Fatal(err)
 	}
