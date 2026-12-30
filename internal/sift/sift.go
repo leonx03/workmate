@@ -2,6 +2,22 @@
 // text for private keys, tokens, numbers of cards and numbers of bank accounts.
 // It says what kind, how many and on which line, and never the value, also not
 // in an error.
+//
+// It knows values by their form, so it does not find all that is secret. Whoever
+// says something about a text after this has to say that too. It misses:
+//
+//   - what has no form of its own: passwords, the secret keys of AWS (the ID in
+//     front of one is found), and tokens of Cloudflare from before those had a
+//     prefix;
+//   - values in an encoding, such as base64, hex or a packed file in a mail. Only
+//     the escapes that coded names are read, and those once;
+//   - a token or bank account with a letter or digit of something else right
+//     before it, and a card with a digit there;
+//   - tokens of services that are not in forms, and some that are broken at more
+//     than one place and have few digits, such as 6 in 100 of the IDs of AWS.
+//
+// It could not look at a text of more than 16 MB, a PDF, PostScript, an RTF, and
+// all that is not UTF-8.
 package sift
 
 import (
@@ -59,9 +75,10 @@ var (
 	errText = errors.New("could not look: it is not plain text in UTF-8")
 )
 
-// Look reads a text to its end and says what is in it. An error means that it
-// could not look, and says nothing about what is in there: whoever calls it stops
-// then too.
+// Look reads a text to its end and says what is in it. No find means that it saw no
+// form that it knows, and not that nothing secret is in there. An error means that
+// it could not look, and says nothing about what is in there. So both a find and an
+// error mean stop.
 func Look(r io.Reader) ([]Found, error) {
 	b, err := io.ReadAll(io.LimitReader(r, most+1))
 	if err != nil {
@@ -71,7 +88,7 @@ func Look(r io.Reader) ([]Found, error) {
 		return nil, errSize
 	}
 	var cut []Found
-	if bytes.ContainsRune(b, escape) || bytes.ContainsRune(b, escape8) {
+	if bytes.ContainsRune(b, escape) || bytes.ContainsRune(b, escape8) || slices.ContainsFunc(escapes, func(s string) bool { return bytes.Contains(b, []byte(s)) }) {
 		// An order to a terminal that is cut off seems to go on in what comes
 		// behind it. So look once more, with all orders left in.
 		t, ok := clean(bytes.Clone(b), false)
@@ -116,6 +133,52 @@ const (
 	escape8 = 0x9b // the same as escape and [
 	bell    = 0x07 // ends a title or a link
 )
+
+// escapes are ways to write the first of those with plain characters.
+var escapes = []string{`\u001b`, `\u001B`, `\x1b`, `\x1B`, `\u009b`, `\u009B`, `\x9b`, `\x9B`, "%1B", "%1b", "=1B"}
+
+// coded reads a character that stands at i as an escape of plain ones: \u003d or
+// \x3d as in JSON and code, %3D as in an address, =3D as in a saved mail. It gives
+// its length, or 0. After = and % a value can also begin at once, such as
+// =4111 or =DE89. Then none is read, and a value can begin behind it too: at cut.
+func coded(b []byte, i int) (c rune, size, cut int) {
+	number := func(from, n int) rune {
+		if len(b)-from < n {
+			return -1
+		}
+		v := rune(0)
+		for _, c := range b[from : from+n] {
+			if !is(c, hex) {
+				return -1
+			}
+			if v = v<<4 | rune(c&15); c >= 'A' {
+				v += 9
+			}
+		}
+		return v
+	}
+	switch {
+	case b[i] == '\\' && i+1 < len(b) && b[i+1] == 'u':
+		if c = number(i+2, 4); c >= 0 {
+			return c, 6, 0
+		}
+	case b[i] == '\\' && i+1 < len(b) && b[i+1] == 'x':
+		if c = number(i+2, 2); c >= 0 {
+			return c, 4, 0
+		}
+	case b[i] == '%' || b[i] == '=':
+		if c = number(i+1, 2); c < 0 {
+			return 0, 0, 0
+		}
+		if c == ' ' || digit(b[i+1]) && !digit(b[i+2]) { // no value begins like this
+			return c, 3, 0
+		}
+		if !digit(b[i+1]) || b[i] == '%' && (c > ' ' && c < '0' || c == '@' || c == '`') {
+			return 0, 0, i + 3
+		}
+	}
+	return 0, 0, 0
+}
 
 // order gives where the order ends of which the text goes on at i, after escape.
 // One that is cut off ends before the first character that does not fit. If it
@@ -190,8 +253,9 @@ func clean(b []byte, out bool) (text, bool) {
 	seams := make([]byte, len(b)/8+1)
 	loose := -1 // up to here each character can be the first after a cut order
 	ring := -1  // a bell that belongs to an order
+	split := -1 // here a value can begin behind what may be an escape
 	for i := 0; i < len(b); {
-		if i <= loose {
+		if i <= loose || i == split {
 			seams[len(t)/8] |= 1 << (len(t) % 8)
 		}
 		c, size := rune(b[i]), 1
@@ -200,12 +264,28 @@ func clean(b []byte, out bool) (text, bool) {
 				return text{}, false
 			}
 		}
+		written := false // as an escape
+		if c == '\\' || c == '%' || c == '=' {
+			x, n, cut := coded(b, i)
+			if n > 0 {
+				c, size, written = x, n, true
+			} else if cut > 0 {
+				split = cut
+			}
+		}
 		next := byte(0)
 		if i+size < len(b) {
 			next = b[i+size]
 		}
 		i += size
 		switch {
+		case written && (c < ' ' || c == 0x7f) && c != escape:
+			if '\t' <= c && c <= '\r' {
+				t = append(t, ' ') // it is no line of this text
+			} else {
+				t = append(t, 0)
+			}
+		case c == '=' && !written && (next == '\n' || next == '\r'): // a line of a saved mail goes on
 		case c == '\r' && next == '\n':
 		case c == '\r' || c == '\n':
 			t = append(t, '\n')
@@ -215,6 +295,8 @@ func clean(b []byte, out bool) (text, bool) {
 			i++
 		case c == '\t' || c == '\v' || c == '\f':
 			t = append(t, ' ')
+		case written && c == escape && i < len(b) && strings.IndexByte("]PX^_", b[i]) >= 0:
+			t = append(t, 0) // a title: its end is written too, so that is not looked for, and all of it stays
 		case c == escape || c == escape8:
 			end, title := 0, false
 			if c == escape {
@@ -283,6 +365,15 @@ func (t text) all() []Found {
 		}
 		if end == 0 {
 			kind, end = Card, t.card(i, digits)
+		}
+		if end == 0 { // it can stand right behind a word, such as VISA4111
+			j := i
+			for j < len(t.b) && is(t.b[j], plain) && !digit(t.b[j]) && (j == i || !t.seam(j)) {
+				j++
+			}
+			if j > i && j < len(t.b) && digit(t.b[j]) {
+				end = t.card(j, behindWord)
+			}
 		}
 		if end == 0 {
 			kind, end = 0, i
@@ -423,7 +514,7 @@ type form struct {
 }
 
 var forms = []form{
-	{kind: PrivateKey, set: upper, least: 58, prefixes: "AGE-SECRET-KEY-1"},
+	{kind: PrivateKey, set: upper, least: 58, prefixes: "AGE-SECRET-KEY-1 AGE-SECRET-KEY-PQ-1"},
 	{kind: PrivateKey, set: upper, least: 1, prefixes: "PuTTY-User-Key-File-", whole: true},
 	{kind: Token, set: plain, least: 36, prefixes: "ghp_ gho_ ghu_ ghr_ npm_"},
 	{kind: Token, set: dotted, least: 36, prefixes: "ghs_"},
@@ -489,9 +580,10 @@ func (t text) token(i int) (Kind, int) {
 
 // body looks at what comes after a prefix. If separators are in it, it could also
 // be a sentence about the prefix. So then it has to look drawn by lot: digits and
-// capitals in the middle of the letters, much more than words have.
+// capitals in the middle of the letters, much more than words have. A form of only
+// capitals can be without a digit, so that one may be broken at one place anyway.
 func (t text) body(i int, f *form) int {
-	n, changes, broken := 0, 0, false
+	n, changes, breaks := 0, 0, 0
 	last := byte(' ')
 	for n < f.least {
 		if i < len(t.b) && is(t.b[i], f.set) {
@@ -508,9 +600,9 @@ func (t text) body(i int, f *form) int {
 		if i, _ = t.gap(i); i < 0 || f.whole {
 			return 0
 		}
-		broken = true
+		breaks++
 	}
-	if broken && changes*8 < n {
+	if (breaks > 1 || breaks == 1 && f.set != upper) && changes*8 < n {
 		return 0
 	}
 	for i < len(t.b) && is(t.b[i], f.set) && !t.seam(i) {
@@ -607,14 +699,18 @@ func fours(sizes []int) bool {
 	return true
 }
 
+// behindWord is for card: letters stand right before it.
+const behindWord = -2
+
 // card needs to know where a number just before this one ended, or -1. One in ten
 // rows of digits passes Luhn, so digits in odd groups only count if no other
-// numbers are beside them.
+// numbers are beside them, no word is right before them, and no date is in them.
 func (t text) card(i, before int) int {
 	if i > 1 && t.b[i-1] == '.' && digit(t.b[i-2]) && !t.seam(i) {
 		return 0 // the end of a fraction
 	}
-	alone, first := true, true // nothing before it, at all or on its line
+	alone := before != behindWord
+	first := alone // nothing before it, at all or on its line
 	if before >= 0 {
 		if next, line := t.gap(before); next == i {
 			alone, first = false, line
@@ -646,7 +742,7 @@ func (t text) card(i, before int) int {
 		more := next >= 0 && digit(t.b[next])
 		if issued(b[:n]) && luhn(b[:n]) {
 			usual := fours(sizes) || len(sizes) == 3 && sizes[0] == 4 && sizes[1] == 6
-			if len(sizes) == 1 || usual || alone && !more || !lines && first && (!more || line) {
+			if len(sizes) == 1 || usual || (alone && !more || !lines && first && (!more || line)) && !dated(b[:n], sizes) {
 				return i
 			}
 		}
@@ -656,6 +752,38 @@ func (t text) card(i, before int) int {
 		lines = lines || line
 		i = next
 	}
+}
+
+// dated says whether a date with a whole year is in these groups, such as those of
+// 24-12-2026 - 30-12-2026, or whether they all are one without marks.
+func dated(b []byte, sizes []int) bool {
+	at, whole := 0, 0
+	for i, n := range sizes {
+		if i+2 < len(sizes) && sizes[i+2] == 4 && date(b[at:], n, sizes[i+1]) {
+			return true
+		}
+		if n == 8 && date(b[at:], 2, 2) {
+			whole++
+		}
+		at += n
+	}
+	return whole == len(sizes)
+}
+
+// date looks at a day, a month and a year of four digits. In some countries the
+// month comes first.
+func date(b []byte, day, month int) bool {
+	if day > 2 || month > 2 {
+		return false
+	}
+	number := func(b []byte) (n int) {
+		for _, d := range b {
+			n = n*10 + int(d)
+		}
+		return n
+	}
+	d, m, y := number(b[:day]), number(b[day:day+month]), number(b[day+month:day+month+4])
+	return min(d, m) > 0 && min(d, m) <= 12 && max(d, m) <= 31 && y >= 1900 && y < 2100
 }
 
 // issued says whether cards of this length begin like this.
