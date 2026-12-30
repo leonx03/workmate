@@ -3221,6 +3221,10 @@ const states = {
     await box.getByRole('button', {name: 'Update now'}).click(); await p.locator('#up').waitFor({state: 'hidden'}); await box.getByRole('alert').getByText('this version is not ready any more').waitFor();
     if (await box.getByRole('button', {name: 'Update'}).count()) throw new Error('what is gone can be started'); if (/2026|Docker/.test(await box.innerText())) throw new Error('it still says what is gone');
   }},
+  // Another page of the window can open the choices while an update goes on already.
+  'update-news-opened-late': {on: 'window', data: d => { brings()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
+    await p.evaluate(() => openUp()); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready.').waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
   'update-news-elsewhere': {on: 'window', data: d => { brings()(d); Object.assign(d.state.computers[1], {online: true, offer: d.here.offer}); d.here = null }, act: async p => {
     await p.locator('#up').click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready on laptop. Start it there').waitFor(); await box.getByText('The server in Docker on laptop is replaced too.').waitFor();
     if (await box.locator('.news li').count() !== 4 || await box.getByRole('button').count() !== 1) throw new Error('wrong about a release of another computer');

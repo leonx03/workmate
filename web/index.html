@@ -7182,7 +7182,7 @@ function openUp() {
   const after = o => [!released(o) || here.work !== 0 ? AFTER : '', released(o) ? 'If something does not work, the old version comes back by itself.' : ''].filter(Boolean).join(' ');
   box.refused = () => wrong.textContent;
   box.fill = () => swap(box, [el('h2', {'data-k': 'head'}, 'Update Workmate'),
-    update && goesOn(update) || !here?.offer && wrong.textContent ? wrong : here?.offer ? [p('what', version(here.offer) + '.'), newsOf('here', here.offer), here.failed && !here.starting ? p('failed', `The last try did not work: ${full(here.failed)}`) : '', here.starting ? p('starts', 'The update is being started.') : '',
+    wrong.textContent && (!here?.offer || update && goesOn(update)) ? wrong : here?.offer ? [p('what', version(here.offer) + '.'), newsOf('here', here.offer), here.failed && !here.starting ? p('failed', `The last try did not work: ${full(here.failed)}`) : '', here.starting ? p('starts', 'The update is being started.') : '',
       p('work', cutSays()), p('after', after(here.offer), true), docker('docker', here.offer, 'this computer'), wrong,
       el('div', {class: 'ops', 'data-k': 'ops'}, here.starting ? '' : here.work === 0 ? b('start', 'Update', true) : b('start', 'Update when the steps are done', true), here.starting || here.work !== 0 ? b('now', 'Update now') : '')] : here?.starting ? p('starts', 'The update is being started.') : '',
     elsewhere().map(c => [p('on/' + c.id, `${version(c.offer)} on ${c.name}. Start it there, in the window of Workmate.`), newsOf(c.id, c.offer), docker('docker/' + c.id, c.offer, c.name)]),
