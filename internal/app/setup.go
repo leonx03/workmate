@@ -557,14 +557,15 @@ func (a *App) replace(by, session string, now []wire.Folder, text []string) erro
 // put does that with the setting of the computer as well.
 func (a *App) put(by, session string, next setup, text []string) error {
 	old, now := a.Config(), rights.Clone(next.Folders) // it can be the list that others read now
-	now = a.moves.beside(old.Folders, now)
+	to := old
+	to.Mode, to.Chosen, to.Direct = next.Mode, next.Chosen, next.Direct
+	now = a.moves.beside(old.Folders, now, a.settingOf(to))
 	rights.KeepWho(old.Folders, now)
 	same := old.Mode == next.Mode && old.Chosen == next.Chosen && old.Direct == next.Direct && old.Far == next.Far && slices.Equal(old.Apart, next.Apart)
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
-	to := old
-	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	to.Far, to.Apart, to.Folders = next.Far, next.Apart, now
 	changed, err := a.mayOpen(old, to)
 	if err != nil && session != "" { // its agent hears this, and not why
 		return errWider

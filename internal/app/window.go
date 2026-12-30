@@ -501,15 +501,16 @@ func (a *App) Window(d Desktop) http.Handler {
 			json.NewEncoder(w).Encode(x)
 			return
 		}
-		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name")))
+		json.NewEncoder(w).Encode(a.LookAtMove(r.Context(), q.Get("path"), q.Get("in"), q.Get("name"), q.Has("keep")))
 	})
 	mux.HandleFunc("POST /app/folder/move", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
 			Path, In, Name string
+			Keep           bool   // in another folder: with the rules that count now
 			Back           string // alone it puts an earlier one back
 			Saw            ToMove // the look that the page showed
 		}
-		if json.NewDecoder(r.Body).Decode(&q) != nil || (q.Path == "" || q.Name == "") == (q.Back == "") || q.Back != "" && q.Path+q.In+q.Name != "" {
+		if json.NewDecoder(r.Body).Decode(&q) != nil || (q.Path == "" || q.Name == "") == (q.Back == "") || q.Back != "" && (q.Path+q.In+q.Name != "" || q.Keep) {
 			http.Error(w, "unreadable request", http.StatusBadRequest)
 			return
 		}
@@ -518,7 +519,7 @@ func (a *App) Window(d Desktop) http.Handler {
 		if q.Back != "" {
 			x, err = a.PutNameBack(r.Context(), q.Back, q.Saw)
 		} else {
-			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name, q.Saw)
+			x, err = a.MoveFolder(r.Context(), q.Path, q.In, q.Name, q.Keep, q.Saw)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)

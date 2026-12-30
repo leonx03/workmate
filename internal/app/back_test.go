@@ -2,7 +2,6 @@ package app
 
 import (
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -147,20 +146,20 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	ok(t, os.Remove(x.from))
 
 	// Somebody wrote another text under the old name meanwhile. Nothing is written over.
-	x.writes(wire.Note{Kind: wire.Instructions, Folder: "work", Text: "be strict"})
-	stays("another text", "note", "There are other instructions for work already")
+	x.writes(wire.Note{Kind: wire.Instructions, Folder: x.called(x.from), Text: "be strict"})
+	stays("another text", "note", "There are other instructions for "+x.called(x.from)+" already")
 	texts := map[string]string{}
 	for _, n := range x.notes() {
 		if n.Kind == wire.Instructions && !n.Gone {
 			texts[n.Folder] = n.Text
 		}
 	}
-	if texts["work"] != "be strict" || texts["job"] != "be kind" {
+	if texts[x.called(x.from)] != "be strict" || texts[x.called(x.to)] != "be kind" {
 		t.Errorf("the texts are %q", texts)
 	}
 	for _, n := range x.notes() {
-		if n.Folder == "work" && !n.Gone {
-			if code, text := x.do(x.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: n.Kind, Folder: "work", Gone: true}, Was: n.N}, nil); code != 200 {
+		if n.Folder == x.called(x.from) && !n.Gone {
+			if code, text := x.do(x.phone, "POST", "/api/notes", wire.NoteChange{Note: wire.Note{Kind: n.Kind, Folder: n.Folder, Gone: true}, Was: n.N}, nil); code != 200 {
 				t.Fatal(code, text)
 			}
 		}
@@ -173,7 +172,7 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	x.app.halt(x.id)
 	x.app.opt.Agent.End(x.id, "a person stopped it")
 	eventually(t, "nothing is in the way", func() bool {
-		return len(x.app.LookAtMove(t.Context(), x.to, "", "work").InWay) == 0
+		return len(x.app.LookAtMove(t.Context(), x.to, filepath.Dir(x.from), "work", false).InWay) == 0
 	})
 
 	// The folder was deleted. Once it is back it can still get its name.
@@ -188,7 +187,7 @@ func TestWhatIsInTheWayOfPuttingBack(t *testing.T) {
 	bin := x.app.Config().Deleted
 	_, err := x.app.PutBack(bin[len(bin)-1].ID)
 	ok(t, err)
-	x.work = x.seen(x.to)
+	x.seenWork = x.seen(x.to)
 	if code, out := x.back(); code != 200 || !out.Done {
 		t.Fatalf("%d %+v", code, out)
 	}
@@ -678,7 +677,7 @@ func TestEachConversationHearsOfTheNewPlace(t *testing.T) {
 		return strings.Contains(text, "It was "+old+" and it is "+now)
 	}
 	goes := func(from, to string) {
-		ok(t, a.works.rebase(func(p string) string { return rights.Rebase(from, to, p) }))
+		ok(t, a.works.rebase(func(p string) string { return rights.Rebase(from, to, p) }, func(_ string, w *work) *work { return w }))
 	}
 	goes(old, now)
 	for _, c := range []struct {
@@ -816,7 +815,7 @@ func TestAListOfNamesThatCannotBeRead(t *testing.T) {
 	for _, bad := range []string{"\x00\x00\x00\x00", "", `[1,`} {
 		ok(t, os.WriteFile(x.app.namesFile(), []byte(bad), 0o600))
 		var look ToMove
-		if code, text := inWindow(x.app, "GET", "/app/folder/move?name=job&path="+url.QueryEscape(x.from), nil, &look); code != 200 {
+		if code, text := inWindow(x.app, "GET", "/app/folder/move?"+x.query(), nil, &look); code != 200 {
 			t.Fatal(code, text)
 		}
 		code, out := x.moves()

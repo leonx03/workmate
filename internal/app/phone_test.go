@@ -369,7 +369,7 @@ func TestAPhoneAndTheNamesOfAnotherComputer(t *testing.T) {
 	shop, now := filepath.Join(x.home, "shop"), filepath.Join(x.home, "store")
 	theirs := x.files(x.there)
 	ok(t, x.laptop.LinkFolder(folder(t, x.there, "taken")))
-	eventually(t, "the server knows it", func() bool { return len(x.pc.LookAtMove(t.Context(), shop, "", "taken").Joined) > 0 })
+	eventually(t, "the server knows it", func() bool { return len(x.pc.LookAtMove(t.Context(), shop, "", "taken", false).Joined) > 0 })
 	p.refuses("a folder elsewhere", x.pc, shop, wire.Renaming{Name: "taken"}, "there is a folder with the name taken already")
 	x.writes(wire.Note{Kind: wire.MemoryNote, Folder: "work/left", Name: "size", About: "the size", Text: "small"})
 	p.refuses("a note from before", x.pc, shop, wire.Renaming{Name: "left"}, "there is a folder with the name left already")
@@ -530,7 +530,7 @@ func TestAPhoneAndTheWindowAtOnce(t *testing.T) {
 	for i, first := range []string{"phone", "window", "both"} {
 		phoneName, windowName := "p"+string(rune('0'+i)), "w"+string(rune('0'+i))
 		_, look, _ := p.looks(at, wire.Renaming{Name: phoneName})
-		saw := x.pc.LookAtMove(t.Context(), at, "", windowName)
+		saw := x.pc.LookAtMove(t.Context(), at, "", windowName, false)
 		if first == "phone" { // the window comes while the server holds the folder for the phone
 			x.pc.moves.step = func(step string) error {
 				if step == "held" {

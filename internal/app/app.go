@@ -374,7 +374,7 @@ func (a *App) keep(f func(*Config)) error {
 	old := a.cfg
 	a.cfg.Folders = rights.Clone(a.cfg.Folders)
 	f(&a.cfg)
-	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders)
+	a.cfg.Folders = a.moves.beside(old.Folders, a.cfg.Folders, a.settingOf(a.cfg))
 	a.cfg.Vaults = vaultsAfter(old, a.cfg)
 	a.cfg.Privates = privatesAfter(a.cfg)
 	if err := a.save(); err != nil {
