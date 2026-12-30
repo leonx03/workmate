@@ -92,8 +92,8 @@ type Row struct {
 	Covers []string `json:"covers,omitempty"`
 
 	// What the row says, in words for a person. Only where What and To do not say it: whether a
-	// session can begin, what it has of a repository, and what a person allowed since a move that
-	// is put back. Of that Was can be what it was before the move; see withSince.
+	// session can begin, what it has of a repository, what a person allowed since a move that is put
+	// back, and where the folder has less then than the one around it, though no rule says so. Of that Was can be what it was before the move; see withSince.
 	Text string `json:"text,omitempty"`
 }
 
