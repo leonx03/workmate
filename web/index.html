@@ -6546,18 +6546,20 @@ const soundSays = () => !sound().on ? 'Off. Once on, it sounds for a question an
 const soundLook = () => (sound().on && !allowed() ? 'bad' : 'dim') + ' sm';
 // needs gets each list and row that comes in, and decides whether to sound. That
 // starts from the message itself: timers of a hidden page can wait a minute.
-const knew = new Map; // the last need of each session: its step, which wait of its desktop, and the step of the last ready
+const knew = new Map; // of each session: the step of its last need, which wait of its desktop that was, and the step of its last ready
 let listed = false, sounded = 0, soft = false; // when the last sound began, and whether that was only for ready
 function needs(rows, all) {
   const old = !listed || Date.now() - woke < 2000, fresh = []; listed ||= !!all;
   // A start that cannot go on needs somebody too, but not where a person stopped it.
   const stuck = all ? comings().map(x => ({id: 'g/' + x.id, last: 0, need: x.problem && x.problem.kind !== 'stopped' ? {kind: 'stuck', seq: x.n} : undefined})) : [];
   for (const s of [...rows, ...stuck]) {
-    // A desktop can wait more than once in one step. An older server does not number that.
-    const {seq, wait = 0} = s.need || {}, was = knew.get(s.id);
-    // An answer from before a turn with nothing for the user can be ready only now, while that turn needed somebody itself.
-    const late = was && s.need?.kind === 'ready' && seq === s.shown && seq < was.seq && seq > was.ready;
-    if (s.need && (!was || late || seq > was.seq && !(wait && wait === was.wait) || seq === was.seq && wait > was.wait)) { knew.set(s.id, {seq: late ? was.seq : seq, wait: late ? was.wait : wait, ready: s.need.kind === 'ready' ? seq : was ? was.ready : old ? s.last : 0}); if (!((ses?.id === s.id || view === s.id || s.need.kind === 'key' && keyPage()) && atHand())) fresh.push(s.need.kind === 'key' ? 'ask' : s.need.kind) }
+    // A desktop can wait more than once in one step. An older server does not number that. What is ready only
+    // counts against what was ready before: it can have waited behind a turn that needed somebody itself.
+    const {kind, seq, wait = 0} = s.need || {}, was = knew.get(s.id), first = old ? s.last : 0, {seq: at, wait: nth, ready} = was || {seq: first, wait: 0, ready: first};
+    if (kind && (!was || (kind === 'ready' ? seq > ready : seq > at && !(wait && wait === nth) || seq === at && wait > nth))) {
+      knew.set(s.id, kind !== 'ready' ? {seq, wait, ready} : seq > at ? {seq: seq - .5, wait: 0, ready: seq} : {seq: at, wait: nth, ready: seq}); // that step itself can still need somebody
+      if (!((ses?.id === s.id || view === s.id || kind === 'key' && keyPage()) && atHand())) fresh.push(kind === 'key' ? 'ask' : kind);
+    }
     // Of a session at work the last step can still turn out to need somebody.
     else if (old && !knew.has(s.id)) knew.set(s.id, {seq: s.last - (s.state === 'running'), wait: 0, ready: s.last - (s.state === 'running')});
   }
