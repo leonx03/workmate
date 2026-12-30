@@ -65,17 +65,29 @@ type place struct {
 
 func (p *place) program() string { return filepath.Join(p.dir, programFile) }
 
-// holds reports whether a program stands in this place.
-func (p *place) holds(self string) bool { return isSame(filepath.Dir(self), p.dir) }
+// holds reports whether a program stands in this place, also if a link opened it.
+func (p *place) holds(self string) bool {
+	return isSame(filepath.Dir(self), p.dir) || isSame(self, p.program())
+}
 
-// isSame reports whether two paths lead to the same file or folder.
+// isSame reports whether two paths lead to the same file or folder. Windows writes one place
+// in more than one way, such as with a short name (RUNNER~1), so what is there is compared
+// itself. Of what is not there only the name counts, without capitals, in the nearest folder
+// that is.
 func isSame(one, other string) bool {
-	if strings.EqualFold(filepath.Clean(one), filepath.Clean(other)) {
-		return true
-	}
+	one, other = filepath.Clean(one), filepath.Clean(other)
 	a, err1 := os.Stat(one)
 	b, err2 := os.Stat(other)
-	return err1 == nil && err2 == nil && os.SameFile(a, b)
+	switch {
+	case err1 == nil && err2 == nil:
+		return os.SameFile(a, b)
+	case err1 == nil && errors.Is(err2, os.ErrNotExist), err2 == nil && errors.Is(err1, os.ErrNotExist):
+		return false
+	case strings.EqualFold(one, other):
+		return true
+	}
+	up1, up2 := filepath.Dir(one), filepath.Dir(other)
+	return up1 != one && up2 != other && strings.EqualFold(filepath.Base(one), filepath.Base(other)) && isSame(up1, up2)
 }
 
 // asks reports whether a person is asked to put the program self in its place. given is
@@ -120,9 +132,10 @@ func (p *place) there() bool {
 func (p *place) free(self string) error {
 	for _, x := range []struct{ what, leads, own string }{
 		{"the Start menu", p.sys.Opens(), p.program()},
-		{"App Paths of Windows", strings.Trim(p.sys.Get(appPathsKey, ""), `"`), p.program()},
+		{"App Paths of Windows", p.sys.Get(appPathsKey, ""), p.program()},
 		{"the list of installed apps", p.sys.Get(uninstallKey, "InstallLocation"), p.dir},
 	} {
+		x.leads = strings.Trim(x.leads, `"`)
 		if x.leads != "" && !isSame(x.leads, x.own) {
 			return fmt.Errorf("%s has a Workmate already, which leads to %s. That stays as it is, so nothing was installed. Take that entry away first if you want this one", x.what, x.leads)
 		}

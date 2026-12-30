@@ -204,9 +204,15 @@ func (realSystem) Get(key, name string) string {
 		return ""
 	}
 	if kind == registry.EXPAND_SZ {
-		if full, err := registry.ExpandString(text); err == nil {
-			return full
-		}
+		return expanded(text)
+	}
+	return text
+}
+
+// expanded fills in what stands between two percent signs, such as %LocalAppData%.
+func expanded(text string) string {
+	if full, err := registry.ExpandString(text); err == nil {
+		return full
 	}
 	return text
 }
@@ -240,7 +246,7 @@ func (s realSystem) Opens() string {
 	if err == nil && program == "" {
 		return "something that is not a program" // such as a page or an app of the Store
 	}
-	return program
+	return expanded(program)
 }
 
 var (

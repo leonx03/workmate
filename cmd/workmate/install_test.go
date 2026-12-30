@@ -685,3 +685,23 @@ func TestInstallKnowsNoTimeOfWhatIsNoBuild(t *testing.T) {
 		t.Errorf("it is from %v", at)
 	}
 }
+
+// Two files whose names differ only in capitals are two, on a disk that keeps them apart.
+func TestInstallKeepsTwoFilesApart(t *testing.T) {
+	dir := t.TempDir()
+	one, other := filepath.Join(dir, "Workmate"), filepath.Join(dir, "workmate")
+	writes(t, one, "one")
+	if isSame(one, filepath.Join(dir, "another")) {
+		t.Error("what is there is the same as what is not")
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Skip("this disk does not keep names apart by their capitals")
+	}
+	if isSame(one, other) {
+		t.Error("only one of the two is there, and they are the same")
+	}
+	writes(t, other, "other")
+	if isSame(one, other) {
+		t.Error("two files are the same")
+	}
+}
