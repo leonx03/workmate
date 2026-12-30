@@ -680,10 +680,14 @@ func (b *Box) Begun(ctx context.Context) error {
 	return err
 }
 
-// HasBegun reports whether that was noted.
-func (b *Box) HasBegun(ctx context.Context) bool {
+// HasBegun reports whether that was noted. Only the test itself says no, and it says that without a
+// word. When Docker says that something is wrong, nobody knows.
+func (b *Box) HasBegun(ctx context.Context) (bool, error) {
 	_, err := run(b.exec(ctx, "login", "/", nil, "/usr/bin/test", "-f", begun))
-	return err == nil
+	if bad := (*exec.ExitError)(nil); errors.As(err, &bad) && bad.ExitCode() == 1 && err.Error() == fmt.Sprintf(" (%v)", bad) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Over reports whether the sandbox ended.

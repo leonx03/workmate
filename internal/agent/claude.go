@@ -96,6 +96,12 @@ type claude struct {
 	tells bool   // it says when it begins with a message
 	began bool   // it did with the last one, or never will
 	first bool   // a turn of its own goes before that one
+
+	// For messages that join a turn; see join.go. The lock of the run is for these too.
+	older   bool   // it does not say when it begins with a message
+	now     bool   // it can let go of a step for one
+	over    bool   // its turn ended, but it has a message that it did not read, and begins with that
+	problem string // of that end
 }
 
 // newName gives a message a name of its own, in the form that Claude Code asks for.
@@ -122,15 +128,21 @@ func (c *claude) alone() bool {
 }
 
 // ownEnd reports whether what ended is a turn of its own, and the message still waits. An
-// answer to a message has no origin.
+// answer to a message has no origin, or that of the message.
 func (c *claude) ownEnd(l line) bool {
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	if !c.tells || c.began || c.sent == "" || len(l.Origin) == 0 || string(l.Origin) == "null" {
 		return false
 	}
+	var by struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(l.Origin, &by); by.Kind == "human" {
+		return false
+	}
 	c.first = false
-	c.r.forget()
+	c.r.aside(c.r.forget)
 	return true
 }
 
@@ -210,7 +222,7 @@ func (c *claude) begin(t turn) error {
 		text = strings.TrimSpace("/compact " + strings.Join(strings.Fields(t.text), " "))
 	}
 	c.sent, c.began, c.first = newName(), false, false
-	return c.r.sendTurn(map[string]any{"type": "user", "uuid": c.sent, "message": map[string]any{"role": "user", "content": text}})
+	return c.r.sendTurn(c.message(c.sent, text))
 }
 
 func (c *claude) control(request map[string]any) error {
@@ -235,6 +247,14 @@ func (c *claude) interrupt() error {
 		if err := c.control(map[string]any{"subtype": "cancel_async_message", "message_uuid": c.sent}); err != nil {
 			return err
 		}
+	}
+	if c.r.host.joins() {
+		for _, x := range c.r.joined { // also in one that does not know the next word
+			if x.call == "" {
+				c.unjoin(x)
+			}
+		}
+		return c.control(map[string]any{"subtype": "interrupt", "cancel_queued": true})
 	}
 	return c.control(map[string]any{"subtype": "interrupt"})
 }
@@ -276,6 +296,7 @@ type line struct {
 	Origin    json.RawMessage `json:"origin"` // of a result: what began that turn, if no message did
 	About     string          `json:"command_uuid"`
 	State     string          `json:"state"` // of the message with that name
+	Can       []string        `json:"capabilities"`
 
 	CompactResult string `json:"compact_result"`
 	CompactError  string `json:"compact_error"`
@@ -409,18 +430,16 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			c.first = c.tells && !c.began && c.sent != ""
 			r.mu.Unlock()
 			r.itself()
+			c.greets(l)
 		}
 		c.tasks(l.Subtype, raw, emit)
 		// Claude Code can put any tool in the background by itself.
 		c.behind = c.behind || l.Subtype == "task_started" && string(l.Behind) == "true" || l.Subtype == "background_tasks_changed" && len(l.Tasks) > len("[]")
 		c.system(l, raw, emit)
 	case "command_lifecycle":
-		r.mu.Lock()
-		if c.tells = true; l.About == c.sent && l.State != "queued" {
-			c.began = true
-		}
-		r.mu.Unlock()
+		c.lives(l, emit)
 	case "control_response":
+		c.late(l)
 		c.usage(l, emit)
 		c.heard(l)
 	case "user":
@@ -451,7 +470,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 	case "control_cancel_request":
 		r.withdraw(l.RequestID, emit)
 	case "result":
-		clear(c.shown)
+		c.forgets()
 		c.count(raw)
 		if c.ownEnd(l) {
 			c.failed = ""
@@ -459,7 +478,7 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 			return
 		}
 		problem := ""
-		if l.IsError {
+		if l.IsError && !c.letsGo() {
 			problem = wire.Problem(l.Result)
 			if problem == "" {
 				if r.host.Private { // broken would write those down
@@ -467,6 +486,11 @@ func (c *claude) handle(raw []byte, emit func(wire.Event)) {
 				}
 				problem = broken(l.Subtype, l.Errors)
 			}
+		}
+		if c.goesOn(problem) {
+			c.failed = ""
+			c.measure()
+			return
 		}
 		c.ended(problem, emit)
 	}

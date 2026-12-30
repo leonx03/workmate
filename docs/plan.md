@@ -1237,6 +1237,8 @@ What a person ended or refused gives none. Each thing is told once, also after a
 
 **An open page loads itself again after an update.** It waits until nobody did anything for ten seconds or the page is out of sight, and until nothing is on its way, no question is open, no model is chosen, no file waits to be sent, and no field is filled in, except a message that the device keeps. A [sound](#a-sound) that just began comes to its end first. Then it stands where it was. It does this once for each new page, and not twice within five minutes. While it waits for a message, a file or a field, one line on top says so, with a button that loads it at once and what that loses.
 
+**Private threads are the exception**, because what they say is never on the disk of the app: see [what can be lost](#what-happens-at-the-end-of-a-private-thread).
+
 This is about what stops halfway. It is no copy: who loses the disk of the server loses the sessions.
 
 ### Archiving and deleting
@@ -1404,17 +1406,53 @@ The list of processes of the computer shows what runs in the sandbox as long as 
 
 **The name of a conversation** comes from the agent. Workmate takes it only in the form of a UUID, and does not pass on or use another one.
 
-**When something breaks off.** A new thread gets a mark in its own volume once all of it is there. Without that mark it never goes on, and a new thread never takes what is there under its ID. If the start fails, all of it is removed. After a crash, `PrivatesLeft` names each thread of which Docker still has something, and `DropPrivate` removes it: the container and both volumes. `PrivatePlaces` names all that belongs to one thread. A sandbox that a crash left running is taken away before its thread goes on. Without Docker each of these is an error, never "there is nothing".
+**When something breaks off.** A new thread gets a mark in its own volume once all of it is there. Without that mark it never goes on, and a new thread never takes what is there under its ID. Only the test for that mark can say that it is not there: when Docker gives an error, nobody knows, and nothing is removed for it. If the start fails, the thread is over and [all of it goes](#what-happens-at-the-end-of-a-private-thread). `PrivatePlaces` names all that belongs to one thread. `PrivatesLeft` names each thread of this app that is not open and of which Docker still has something, also after a crash. A sandbox that a crash left running is taken away before its thread goes on. Without Docker each of these is an error, never "there is nothing".
 
-**It ends** when it is closed, when the app stops, and when the yes to its model goes. It is never handed on to another app, as a session is at an update. Its volumes stay until it is deleted. Workmate does not start the server of a model for it.
+It is never handed on to another app, as a session is at an update: the code that packs a session refuses it. Workmate does not start the server of a model for it.
 
 `go test -tags check -run TestPrivateThread ./check` lets the real agent try to get out in a real Docker, also with the secret that the agent itself uses at the gate. It also looks in the events of Docker for made-up words from the name of a file and a path, during the work and after the deleting.
 
+### What happens at the end of a private thread
+
+**Not in use yet**, as the rest of private threads: `Server.NewPrivate` makes one, and no request, page or session leads to it. The code is in `internal/app/privateends.go` and `internal/server/private.go`.
+
+**What it says goes to its own store, by requests of their own** (`/api/app/private/…`). Only the app on the computer that the thread runs on may send them, and only for that thread. A page and a window get a refusal. Another computer and an ordinary session get the same answer as for an ID that was never given, also after the end of the thread. As long as the disk holds on to a thread of which nobody knows the computer, each of them hears that it has to wait. Of a thread that is damaged nobody knows the computer: whoever is linked and knows its random ID can delete it, and do nothing else with it. That does not hold for [a key that is away](#where-private-threads-are-kept), because that can come back. The requests name a `thread` and refuse one that names a `session`; those for sessions do not know a private thread. The app takes no command for a session whose ID is that of a private thread, and sends only to the server that had the thread at its start.
+
+**It waits in memory alone**, never in the list of steps on disk. What that means:
+
+- When the line is gone, the thread works on and its steps wait. After an hour without the server it ends. The same goes when 16 MB waits, of all private threads together.
+- **When the key of a thread is away at the server**, and that was started since, nobody knows whose thread it is. A step for it gets the same answer as an ID that was never given, so the app waits as if the server were away: a step ends a thread only if the server says that it is over. A computer that wants to delete it hears `later`, and so does each one that asks that for an ID that the server does not know. The server writes down who asked, and who was removed meanwhile. Once a start finds the key, the thread goes if it was of one of those, and else it stays and that is forgotten. A person can delete it without the key. Other threads do not wait for any of this, also if the key never comes back.
+- When the app stops or crashes while a thread is at work, or before the server has all that it said, that thread is over. What was not sent is lost, and the rest is cleared up at the next start. A thread that rests, with all of it at the server, goes on after a start.
+- Pieces of an answer that is not finished are not sent.
+
+**The app and the server each keep a small file**, `private.json`, with random IDs and one word for each: that it rests, is at work, has to go, never began here, or is gone. That of the server has the threads that are over, each with the ID of its computer, so that no other one hears of them. Besides those it has only the ones whose key is away and that a computer asked to delete, with who asked. It has nothing else in it, and it is there only as long as there is an ID in it. The app writes the ID down before it makes anything. So it knows after a crash what has to go, and it never touches a thread of another app that uses the same Docker. If such a file is damaged, nothing begins, nothing is deleted, and each question about these threads gives that as its error. A person has to put the file right or aside.
+
+**Besides that the app keeps**, in `servers.json`, of a model server that it started itself, that a private thread used it and whether one ended since then. That is under the account and names no thread, and it goes when that server stops.
+
+**It ends** when a person deletes or stops it, when the yes to its model goes (the server ends those that are not open then), when its model gives no sign for an hour within an answer, when the server was away for an hour, when the app stops while it is at work, and when its account or its computer goes. If the server cannot read a conversation at that moment, it looks again each minute and at its next start. If it knows no linked device at all, it ends nothing for that: then the list of those can be lost. Closing a thread is no end. Then it rests as soon as its agent is gone and the server has all of it, and what comes later does not count. Time that the computer slept does not count. A private thread has no folder, so nothing happens to it when a folder goes. After each of these, in this order:
+
+| Place | What Workmate does | If that cannot be done now |
+| --- | --- | --- |
+| The app | Writes down that it has to go, with nothing but the ID. What waited in memory is dropped, its agent and sandbox end | If the disk is full, the app knows it as long as it runs |
+| The conversation at the server | Deleted, [its key first](#where-private-threads-are-kept) | The server writes down the ID and tries again each minute, also after a new start |
+| The sandbox and both volumes | Removed | Tried again: after 5 seconds, then ever less often up to 5 minutes, when the line is back, and at the next start |
+| The server of its model | Stopped if Workmate started it and nobody else uses it, also while another private thread rests that is not open | It stays on as long as nobody knows, and that is asked again |
+| The IDs | The server forgets its ID when the app says that all is gone, and then the app does too | Both keep it |
+
+- **It is only told as done when it is.** `DropPrivate` gives an error as long as something is left, and `PrivatesToClear` says of how many threads. A thread that did not begin on this computer is written down in the same way, and then only its conversation has to go: Docker is not needed for that, and what that has under the same ID is of another app. A server that says that it does not know a thread which did begin here is no proof that it was deleted, so that stays an error. If a key is away at the server, one that did not begin here gives an error once, and then only the server goes on with it. After the data of the server was put back to an older time or thrown away, such an ID can stay in the file of the app.
+- **At a start** the app first clears up what was left, as far as it can, and only then another private thread begins.
+- **The server of a model** is used by all accounts of this computer with the same address: same port, and not surely on another computer. It counts as used if a private thread is open with one of those, if an agent of an ordinary session is there, or if a session works or has a message that waits. Sessions on other computers count too, unless the model of their account is on that computer itself. An app says so of its own accounts (`here`), and says nothing else of the address; without that word nobody knows, and the session counts. If it is used, it stays on, and is not stopped later for this end. What somebody else started is never stopped.
+- **A thread that rests and is not open uses no model.** So the server of its model can go off when another one ends. When it goes on, Workmate starts that server again and waits until it answers. It does not start one of which the file changed.
+- **An update** waits until a private thread rests, and while something is cleared up. It says at most that one private thread is at work, does not hold the sessions for it, and a person can stop it. An update at once ends it. During an update no private thread begins or gets a message, and nothing is cleared up; the app that comes does that.
+- **An older app or server** gets nothing: each says that it knows private threads, and without that the other sends nothing about them. An older app leaves its file, sandbox and volumes alone, and a newer one goes on with them.
+- **No log, error, report or measurement** has something of a private thread, nor its ID. Diagnostics look only at the ordinary sessions.
+- **What stays:** what Docker noted, as above; memory of a model server that Workmate did not start or that others use; and blocks on a disk.
+
 ### Where private threads are kept
 
-**Not in use yet.** The store is built, in `internal/store/private.go`, and the server does not open it: no request, page or session can make a private thread.
+**Not in use yet.** The store is in `internal/store/private.go`. The server opens it with the first private thread, and no request, page or session can make one. If it cannot be opened, the rest of the server works.
 
-Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
+Private threads have a folder of their own and types of their own in the code. The compiler refuses a private thread for each function of ordinary sessions, so the ordinary list, search, diagnostics and reports do not have it. Nor do they become JSON by accident: one function writes them out for a page. Where Workmate looks whether there is still work in a data folder, private threads count, also those that are refused or half deleted. A server from before this store starts beside that folder, shows nothing of it and leaves it alone.
 
 | File | What it has |
 | --- | --- |
@@ -1425,6 +1463,8 @@ Private threads have a folder of their own and types of their own in the code. T
 
 **What can be seen without a key:** how many private threads there are, the random ID of each, the times of the files, how many parts a thread has, and how large each one is, rounded up to 256 bytes. **All the rest is locked:** steps, title, names of files, the choices that were laid down, account, model and computer. No error or log line has any of it, nor the place of the folder.
 
+The keys are in a folder that the code is given apart from that of the text. For now that is the folder `keys` in it.
+
 **What opens the keys**
 
 | The server runs | What opens a key | What that does not stop |
@@ -1434,6 +1474,7 @@ Private threads have a folder of their own and types of their own in the code. T
 
 - **A key that does not open**, for example for another user of Windows, refuses that thread. The others go on. Nothing is removed or made anew over it, so it works again if the sign-in does. A person can delete it.
 - **A key file that is gone** refuses that thread too, and nothing of it is removed. From the next start of the server after the file came back, the thread is there again.
+- **What the disk could not give for a moment** is tried again at each question. What is damaged stays refused until a start.
 - **Without `keys/user`** all threads are refused, and no new file is made as long as there is one that needs the old one.
 - **Moving the server:** private threads that were locked on Windows open only there. Those of Linux come along with the whole folder.
 
@@ -1444,7 +1485,8 @@ Private threads have a folder of their own and types of their own in the code. T
 **Deleting** cannot be undone. It first writes a mark over the key, then removes the text, and the file with the mark last. After a crash in between, the next start finishes it, because of that mark. Nothing else makes Workmate remove a thread.
 
 - **If the mark cannot be written**, Workmate removes the file of the key instead. After a crash in between, the thread is then refused as one without a key, and a person deletes it once more.
-- **If another program holds the text**, the key goes all the same, and the rest is tried again. If it holds the key and lets nobody write or remove it, deleting fails and the thread is still there.
+- **If another program holds the text**, the key goes all the same, and the rest is tried again. If it holds the key and lets nobody write or remove it, deleting fails and the thread is still there. The server has written down that it has to go, so it tries again until it works.
+- **While a disk is slow with one thread** the others go on.
 - **What a disk can keep:** Workmate writes over the locked key in its place. An SSD, or a file system that writes changes elsewhere, such as Btrfs or ZFS, can keep the old blocks for a while, and so does a snapshot. On Windows such a rest still needs the sign-in of that user, on Linux `keys/user`.
 - **A backup** of the whole folder has the locked keys too. One from before deleting still opens where the keys open. Leave the folder `keys` out of a backup, and it cannot open anything, also not after a restore.
 
@@ -1478,6 +1520,7 @@ For each session you can see what every turn took and why it was slow, dear or w
 
 - **Only measurements.** Numbers, names of tools and models, and one of a few words for what went wrong. No message, command, path or text of an error. **Copy measurements** therefore gives something that you can show to others, and a test holds it to that. The conversation itself stays where it was.
 - **They stay on your own server**, with the session, and go when the session is deleted. Nothing is sent anywhere.
+- **Private threads are not in here**, also not as a number.
 - **Clicks on the desktop are not in here.** They name the program, so they stay on the computer itself: see [The desktop](#the-desktop).
 - **Nothing is kept twice.** The app adds one line of some 300 bytes to each turn. The server makes the rest from the steps of the session, when somebody looks: 6 milliseconds for a session of 1,000 steps, and 0.9 seconds for a week with 200 of those.
 - Not everything is known. Codex does not tell of each time that it tries again. The first turn after Claude Code restarts leaves out the tokens of its helpers. Turns from before this version have no times, only how they ended.
