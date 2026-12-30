@@ -24,6 +24,7 @@ type carded struct {
 	front desk.Window
 	state string
 	yes   chan bool // the click
+	over  chan bool // nobody clicked in time, so the card goes
 	got   []string  // the program that was in front, for each letter, key or drag
 	ends  int       // drivers that closed or were killed
 	next  int       // times that another driver was asked for, or a window raised
@@ -99,6 +100,9 @@ func (d *cardDriver) Do(_ context.Context, s desk.Step) error {
 		defer close(d.idle)
 		select {
 		case <-d.gone:
+			return
+		case <-d.c.over:
+			d.c.set(func() { d.c.state = desk.Expired })
 			return
 		case <-d.c.yes:
 		}
@@ -209,7 +213,7 @@ func waitsAt(t *testing.T, s deskStep, pace time.Duration) (*carded, chan agent.
 func calls(t *testing.T, pace time.Duration, do func(context.Context, *carded, *task) (error, string)) (*carded, chan agent.Reply, context.CancelFunc) {
 	t.Helper()
 	looksFast(t, pace)
-	c := &carded{front: notesOpen, yes: make(chan bool, 1)}
+	c := &carded{front: notesOpen, yes: make(chan bool, 1), over: make(chan bool, 1)}
 	c.drive = newCard(c)
 	task, ctx, stop := c.begins(t, c, c.drive)
 	out := make(chan agent.Reply, 1)

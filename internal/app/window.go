@@ -416,6 +416,10 @@ func (a *App) Window(d Desktop) http.Handler {
 		json.NewEncoder(w).Encode(a.clicks.sums(time.Now()))
 	})
 	mux.HandleFunc("DELETE /app/desk/clicks", func(w http.ResponseWriter, r *http.Request) { fail(w, a.clicks.clear()) })
+	mux.HandleFunc("GET /app/desk/halts", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(a.halts.sums(time.Now()))
+	})
+	mux.HandleFunc("DELETE /app/desk/halts", func(w http.ResponseWriter, r *http.Request) { fail(w, a.halts.clear()) })
 	mux.HandleFunc("POST /app/file", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Session, ID, Name string }
 		json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&q)

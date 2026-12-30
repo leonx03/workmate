@@ -463,6 +463,41 @@ func TestAnOrderWhateverStops(t *testing.T) {
 	}
 }
 
+// A look at an account goes on until the app stops, and then its settings can still change. The
+// app has not stopped before that is on disk, or it writes in a folder that somebody else has by then.
+func TestAnAppThatStoppedWritesNoSettings(t *testing.T) {
+	c := newChainOf(t, wire.Claude, otherAsks)
+	known := func() map[string][]string { return c.a.Config().Folders[0].Known }
+	if len(known()["c"]) > 0 {
+		t.Fatalf("it knows the models already: %v", known())
+	}
+	over := make(chan struct{})
+	ended := func() bool {
+		select {
+		case <-over:
+			return true
+		default:
+			return false
+		}
+	}
+	c.a.setup.Lock() // so the settings have to wait
+	go func() { c.stop(); close(over) }()
+	eventually(t, "it has settings to write", func() bool {
+		u := &c.a.works.pending
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		return ended() || noAgents(c.a) && u.n > 0
+	})
+	if ended() {
+		t.Error("it stopped, and its settings are still to be written")
+	}
+	c.a.setup.Unlock()
+	<-over
+	if len(known()["c"]) == 0 {
+		t.Error("it stopped, and does not know the models yet")
+	}
+}
+
 // otherAsks lets the model "other" ask first in the folder.
 func otherAsks(c *chain, work string) {
 	c.a.mu.Lock()
