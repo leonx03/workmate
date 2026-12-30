@@ -157,12 +157,28 @@ const worded = async (p, want) => { const got = await p.evaluate(() => window.wo
 const offer = {id: 'o1', version: '4f2a9c1d7e', at: NOW - 40 * MIN};
 const ready = more => d => { d.here = {offer, starting: false, work: 3, ...more}; d.state.computers[0].offer = offer };
 // chosen opens the choices in the window. A phone reads there where it can be started.
-const chosen = (has, not = []) => async p => {
+const TWO = ['Update when the steps are done', 'Update now'];
+const chosen = (has, keys = TWO) => async p => {
   await p.getByRole('button', {name: 'Update', exact: true}).last().click();
   const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.waitFor();
-  const app = await p.evaluate(() => APP), names = ['Update when the steps are done', 'Update now'];
-  for (const name of names) if (await box.getByRole('button', {name, exact: true}).count() !== (app && !not.includes(name) ? 1 : 0)) throw new Error('wrong about the button ' + name);
+  const app = await p.evaluate(() => APP), got = (await box.getByRole('button').allInnerTexts()).join(), want = [...app ? keys : [], 'Close'].join();
+  if (got !== want) throw new Error(`its buttons are ${got}, not ${want}`);
   for (const text of app ? [has].flat() : ['on desktop. Start it there']) await box.getByText(text).waitFor();
+  return box;
+};
+// A release says more of itself, out of its signed list. What is new is text of others.
+const NEWS = ['A session can begin in a repository from GitHub', 'A message that was not sent says so, with Send again', 'On a phone, Send is always in reach'], DOCKER = 'The server in Docker on this computer is replaced too.';
+const HOSTILE = ['<img src=x onerror="document.title=1"> <b>bold</b> **bold** [press here](https://example.com) `code`', 'x'.repeat(159) + '…', ('A line that goes on for as long as a line may ' + 'and then some more '.repeat(9)).slice(0, 159) + '…'];
+const brings = (more, of) => d => { const o = {...offer, name: '2026.12.28', news: NEWS, more: 4, docker: true, ...of}; ready({offer: o, ...more})(d); d.state.computers[0].offer = o };
+// brought opens the choices of a release, and holds them to each line of what is new, the link, and the server.
+const brought = (has = [], keys = TWO, {news = NEWS, link = '4 more, on GitHub', docker = true} = {}) => async p => {
+  const app = await p.evaluate(() => APP), box = await chosen(app ? ['Version 2026.12.28 is ready.', ...[has].flat()] : [], keys)(p), text = await box.innerText();
+  if (!app && !text.includes('Version 2026.12.28 is ready on desktop. Start it there, in the window of Workmate.')) throw new Error('a phone does not say what is ready, and where: ' + text);
+  const got = await box.locator('.news li').allInnerTexts(); if (got.join('|') !== [...news, link].join('|')) throw new Error('what is new is ' + got.join('|'));
+  const to = await box.locator('a').evaluateAll(all => all.map(a => a.getAttribute('href') + ' ' + a.target + ' ' + a.rel).join('|')); if (to !== 'https://github.com/leonx03/workmate/releases/tag/2026.12.28 _blank noopener noreferrer') throw new Error('it leads to ' + to);
+  if (await box.locator('img, .news b, .news code').count()) throw new Error('what is new is more than text');
+  if (text.includes(app ? DOCKER : 'The server in Docker on desktop is replaced too.') !== docker || !docker && text.includes('Docker')) throw new Error('wrong about the server: ' + text);
+  if (await box.evaluate(e => e.scrollWidth > e.clientWidth)) throw new Error('something sticks out of the choices');
   return box;
 };
 const after = (id, state, why) => ({session: id, title: 'an older title', state, why});
@@ -3238,7 +3254,7 @@ const states = {
     await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await chosen([])(p);
   }},
   'update-choices-one': {on: 'window', data: ready({work: 1}), act: chosen('1 session is at work: “Update now” cuts off the step that it runs.')},
-  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'])},
+  'update-choices-failed': {data: ready({work: 0, failed: 'the new version did not start, so the old one is there again'}), act: chosen(['The last try did not work: the new version did not start', 'No session is at work now.'], ['Update'])},
   'update-choices-late': {on: 'window', data: ready({refuses: 'no new version is ready here any more'}), act: async p => {
     const box = await chosen([])(p); await box.getByRole('button', {name: 'Update now'}).click(); await box.getByRole('alert').getByText('no new version is ready here any more').waitFor();
   }},
@@ -3247,6 +3263,42 @@ const states = {
     if (await box.getByRole('button', {name: 'Update when'}).count()) throw new Error('it can be started twice');
     await box.getByRole('button', {name: 'Update now'}).waitFor();
   }},
+  'update-news': {width: 1360, both: true, data: brings(), act: brought(['3 sessions are at work: “Update now” cuts off the step that each of them runs.', 'After that all sessions go on by themselves'])},
+  'update-news-alone': {both: true, data: brings({work: 1}, {docker: false, news: NEWS.slice(0, 1), more: 0}), act: brought('1 session is at work', TWO, {docker: false, news: NEWS.slice(0, 1), link: 'This version on GitHub'})},
+  'update-news-none': {data: brings({}, {news: undefined, more: undefined}), act: brought([], TWO, {news: [], link: 'This version on GitHub'})},
+  'update-news-long': {both: true, data: brings({}, {news: HOSTILE, more: 1234}), act: brought([], TWO, {news: HOSTILE, link: '1234 more, on GitHub'})},
+  'update-news-long-small': {on: 'phone', app: true, width: 320, height: 480, data: brings({failed: 'the new version did not start, so the old one is there again'}, {news: HOSTILE, more: 1234}), act: async p => {
+    const box = await brought('The last try did not work', TWO, {news: HOSTILE, link: '1234 more, on GitHub'})(p); await box.getByRole('button', {name: 'Update now'}).scrollIntoViewIfNeeded();
+  }},
+  'update-news-one': {width: 1360, both: true, data: brings({work: 0}), act: async p => {
+    const box = await brought('No session is at work now.', ['Update'])(p); if (!await p.evaluate(() => APP)) return;
+    await box.getByRole('button', {name: 'Update', exact: true}).click(); await p.waitForFunction(() => window.words?.length); await worded(p, '/app/update:start:o1');
+    await box.waitFor({state: 'detached'}); await p.evaluate(() => note('')); await brought([], ['Update'])(p);
+  }},
+  'update-news-failed': {both: true, data: brings({failed: 'the new version did not start, so the old one is there again'}), act: brought('The last try did not work: the new version did not start, so the old one is there again.')},
+  'update-news-starts': {on: 'window', both: true, data: brings({starting: true}), act: async p => {
+    await p.getByRole('button', {name: 'Update starts…'}).click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('The update is being started.').waitFor();
+    await box.getByRole('button', {name: 'Update now'}).waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
+  // What the app says to a press stays in the choices, also if the version is gone after that.
+  'update-news-refused': {on: 'window', both: true, data: brings({work: 0, refuses: 'another version is being put ready, or this one is taken away; look once more in a moment'}), act: async p => {
+    const box = await brought([], ['Update'])(p); await box.getByRole('button', {name: 'Update', exact: true}).click(); await box.getByRole('alert').getByText('another version is being put ready').waitFor();
+  }},
+  'update-news-refused-gone': {on: 'window', both: true, data: brings({refuses: 'this version is not ready any more, or another one was put ready since; look once more'}), act: async p => {
+    const box = await brought()(p); await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => { const r = await real(url, o); if (url === '/app/update' && o?.body) window.here = {offer: null, starting: false, work: 3}; return r } });
+    await box.getByRole('button', {name: 'Update now'}).click(); await p.locator('#up').waitFor({state: 'hidden'}); await box.getByRole('alert').getByText('this version is not ready any more').waitFor();
+    if (await box.getByRole('button', {name: 'Update'}).count()) throw new Error('what is gone can be started'); if (/2026|Docker/.test(await box.innerText())) throw new Error('it still says what is gone');
+  }},
+  // Another page of the window can open the choices while an update goes on already.
+  'update-news-opened-late': {on: 'window', data: d => { brings()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
+    await p.evaluate(() => openUp()); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready.').waitFor(); await box.getByText(DOCKER).waitFor();
+  }},
+  'update-news-elsewhere': {on: 'window', data: d => { brings()(d); Object.assign(d.state.computers[1], {online: true, offer: d.here.offer}); d.here = null }, act: async p => {
+    await p.locator('#up').click(); const box = p.getByRole('dialog', {name: 'Update Workmate'}); await box.getByText('Version 2026.12.28 is ready on laptop. Start it there').waitFor(); await box.getByText('The server in Docker on laptop is replaced too.').waitFor();
+    if (await box.locator('.news li').count() !== 4 || await box.getByRole('button').count() !== 1) throw new Error('wrong about a release of another computer');
+  }},
+  // Not the name of a release: no link and no news, as with an own build.
+  'update-news-no-name': {data: brings({}, {name: '../../../example/other', docker: false}), act: async p => { const box = await chosen('Version 4f2a9c1 was put ready today at')(p); if (await box.locator('a, .news').count()) throw new Error('a wrong name leads somewhere') }},
   // While one goes on the same button leads to the line that says how far it is.
   'update-runs': {width: 1360, both: true, data: d => { ready()(d); updating('gathering', {steps: longWork})(d) }, act: async p => {
     if (await p.locator('#updin').isVisible()) throw new Error('it was open already');
@@ -5411,6 +5463,21 @@ const states = {
     await box.getByRole('button', {name: 'Go on'}).click(); await p.getByText('This changed since you looked, so nothing is opened yet.').waitFor(); await p.getByText('personal, agents').last().waitFor(); if (sent.length !== 1) throw new Error('it goes on by itself: ' + sent);
   })},
   'mode-ask-after-auto-goes': {at: 'settings', on: 'window', data: chooses('auto', true, null, autoFor('a1')), act: listed([shop + ': personal'], ['It opens for'], {press: 'Ask first', sent: pressed([], [{folder: shop, accounts: ['a1']}])})},
+  // Something of a model that chose a key is still there. A person can confirm that, with its number.
+  'mode-ask-left-private': {at: 'settings', on: 'window', both: true, data: chooses('sandbox', true), act: async p => {
+    p.on('dialog', d => d.accept());
+    await p.evaluate(text => { const real = fetch; window.went = []; let yes = false; window.fetch = async (url, o) => {
+      if (url === '/app/privates/shielded') { went.push((o?.method || 'GET') + ' ' + (o?.body || '')); if (o?.method !== 'POST') return new Response('{"threads":1,"closed":true}'); yes = true; return new Response(null, {status: 204}) }
+      if (url !== '/app/mode') return real(url, o);
+      went.push('mode'); return yes ? real(url, o) : new Response(text, {status: 400});
+    } }, 'private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer');
+    const press = p.getByRole('button', {name: 'Ask first', exact: true}), box = p.locator('dialog[open]'), sent = async want => { const is = await p.evaluate(() => went.splice(0).join(', ')); if (is !== want) throw new Error('sent: ' + is) };
+    await press.click(); await box.getByText('not cleared up yet: 1.').waitFor(); await box.getByText('Go on confirms that for 1.').waitFor(); await box.getByRole('button', {name: 'Cancel'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET ');
+    if (await p.locator('dialog[open]').count()) throw new Error('it asks again after a no');
+    await press.click(); await box.getByRole('button', {name: 'Go on'}).click(); await box.waitFor({state: 'detached'}); await p.waitForTimeout(100); await sent('mode, GET , POST {"threads":1}, mode');
+    await p.evaluate(() => { window.fetch = (real => async (url, o) => url === '/app/mode' ? new Response('private threads on this computer in which a local model chose a key, and that are not cleared up yet: 1. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer', {status: 400}) : real(url, o))(window.fetch) });
+    await press.click(); await box.waitFor();
+  }},
   'mode-ask-after-auto': {at: 'settings', on: 'window', data: chooses('auto', true), act: asked([], [['Ask first', pressed([])]])},
   'mode-sandbox': {at: 'settings', on: 'window', data: chooses('sandbox', true, null, onlyPersonal)},
   'mode-sandbox-folder': {at: 'settings', on: 'window', data: chooses('sandbox', true), act: async p => { await unfold('webshop')(p); await to('That is chosen on top of Settings')(p) }},
@@ -5775,7 +5842,7 @@ const states = {
   'settings-vault-none': {at: 'settings', on: 'window', act: async p => { if (await p.getByText('Vaults for new keys').count()) throw new Error('it shows vaults before there is a program for them') }},
   // ---- Which local models may work privately ----
   ...Object.fromEntries(Object.entries({
-    list: [{}, ['Nothing uses this yet', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
+    list: [{}, ['With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'own server · http://localhost:8080 On this computer.', 'Off until you switch it on.', 'Its address changed since you switched it on, so it is off again.', 'On another computer that you called your own: models.example.net.', 'It may not work privately now: the file that starts this model cannot be read.', 'What starts it changed', 'Its address came to lead to another computer or network since you switched it on, so it is off again.']],
     here: [{url: 'http://localhost:8081', seen: 'x'}, ['This address is on this computer', 'can pass on what it gets'], 'example-12b-q8', ['Switch on', 'Cancel']],
     away: [{url: 'https://models.example.net', on: 'models.example.net', seen: 'x'}, ['This is another computer: models.example.net', 'Go on only if that computer is your own.', 'checks its certificate'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
     near: [{url: 'http://tower:8080', on: 'tower', seen: 'x'}, ['This is another computer: tower', 'only over its own network, and never another computer that gets this name or address later.'], 'example-12b-q8', ['It is my own, switch on', 'Cancel']],
@@ -5805,13 +5872,22 @@ const states = {
     await p.keyboard.press('Enter'); await focused('example-12b-q8 may work privately'); await sent('POST /app/accounts/a4/private {"model":"example-12b-q8","on":false}'); await pressed(false);
     await key.evaluate(e => e.scrollIntoView({block: 'center'}));
   }},
+  // Two names that differ only by a character without width do not look the same, also not in the question.
+  ...Object.fromEntries(['window', 'phone'].map(on => ['settings-private-alike-' + on, {at: 'settings', on, both: true, data: d => {
+    const two = ['example-12b-q8', 'example-12b\u200b-q8', 'example-12b\u034f-q8']; d.app.ticks = two.map(model => ({...PRIVATES.find(x => x.model === two[0]), model}));
+    Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: two.map(id => ({id, name: id})), private: []});
+  }, act: async p => {
+    if (on === 'window') { await privateApp(p, {url: 'http://localhost:8081', seen: 'x'}); await maySwitch(p, 'example-12bU+200B-q8').click(); await p.getByRole('group', {name: 'May example-12bU+200B-q8 work privately?'}).waitFor() }
+    const names = await p.locator('.it b').allInnerTexts(); if (!names.includes('example-12b-q8') || !names.includes('example-12bU+200B-q8') || !names.includes('example-12bU+034F-q8')) throw new Error('the names are ' + names);
+    await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
+  }}])),
   'settings-private-off': {at: 'settings', on: 'window', data: d => { d.app.ticks = [] }, act: async p => { await says(p, 'main', 'No model shows now. Start its server to see it here.'); await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView()) }},
   'settings-private-none': {at: 'settings', on: 'window', data: d => { d.app.ticks = []; d.app.accounts = d.app.accounts.filter(a => a.kind !== 'own') }, act: async p => { if (await p.getByText(PRIVATELY).count()) throw new Error('it shows without a local model') }},
   // Another device reads it, and has nothing to press.
   ...Object.fromEntries([['', undefined], ['-narrow', 340]].map(([more, width]) => ['settings-private-phone' + more, {at: 'settings', on: 'phone', both: true, width, data: d => {
     Object.assign(d.state.computers[0].accounts.find(a => a.id === 'a4'), {models: PRIVATES.filter(x => x.model !== 'example-gone').map(x => ({id: x.model, name: x.model})), private: PRIVATES.filter(x => x.on).map(x => ({model: x.model, on: x.computer}))});
   }, act: async p => {
-    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'Nothing uses this yet', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
+    await says(p, 'main', 'Only to read here. You change it in the Workmate window on desktop itself.', 'With a vault you can let such a model choose the old key in a key change. Nothing else uses this yet.', 'What Workmate cannot see', 'example-30b-q4 own server On desktop. On', 'example-12b-q8 own server Off', 'example-70b own server On another computer that you called your own: models.example.net. On', 'example-gone own server On desktop. On');
     if (await p.locator('.it', {hasText: /^example-/}).getByRole('button').count() || await p.getByRole('button', {name: 'may work privately'}).count()) throw new Error('a phone can press it');
     await p.getByText(PRIVATELY).evaluate(e => e.scrollIntoView());
   }}])),
@@ -5881,6 +5957,9 @@ const states = {
   'keychange-helper-chooses': {at: KEYPAGE, both: true, data: onKeys([keyIs('work', {step: 2, help: helps('chooses')})], keyHelpers), act: async p => { await onKey('At work: A local model chooses the old key')(p); await says(p, '.step', 'example-30b-q4 looks at the names', 'Private: '); await p.getByRole('button', {name: 'Stop', exact: true}).waitFor(); await pressKey(p, 'I choose myself'); await p.getByText('Passed on.').waitFor(); if (await p.getByRole('button', {name: 'I choose myself'}).isEnabled()) throw new Error('it can go twice') }},
   'keychange-helper-asks': {at: KEYPAGE, both: true, data: onKeys([whichKey({ask: 4, help: helps('asks')})], keyHelpers), act: async p => { await onKey('The service allows no more keys. Can another one go?')(p); await says(p, '.ask', 'example-30b-q4 asks this, and Workmate itself did not see that it is so.', 'number n1'); if (await p.getByRole('button', {name: 'Try again'}).count()) throw new Error('its question can be tried again') }},
   'keychange-helper-left': {at: KEYPAGE, both: true, data: onKeys([whichKey({help: helps('left', {why: 'it took too long'})})], keyHelpers), act: async p => { await onKey('More than one key fits. Which one is meant?')(p); await says(p, '.ask', 'example-30b-q4 did not choose: it took too long.') }},
+  'keychange-helper-kept': {at: KEYPAGE, both: true, on: 'phone', data: onKeys([whichKey({help: helps('left', {why: 'Workmate did not let a question of its agent through, as can happen with a newer agent'})})], keyHelpers), act: async p => { await says(p, '.ask', 'example-30b-q4 did not choose: Workmate did not let a question of its agent through') }},
+  // A question that comes after its choice, where no key shows.
+  'keychange-helper-chose-then': {at: KEYPAGE, both: true, data: onKeys([keyIs('waits', {step: 3, ask: 4, why: 'the service allows no more keys', until: NOW + 40 * MIN, help: helps('chose')})], keyHelpers), act: async p => { await onKey('The service allows no more keys. Can another one go?')(p); await says(p, '.ask', 'example-30b-q4 chose the old key.'); await saysNot(p, 'this key', 'both keys work') }},
   'keychange-helper-chose': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: theKeys[0], help: helps('chose')})], keyHelpers), act: async p => { await onKey('Revoke the old key?')(p); await says(p, '.ask', 'example-30b-q4 chose this key.', 'then both keys work'); if (await p.getByRole('button', {name: 'Revoke the old key'}).isEnabled()) throw new Error('it can be revoked without a tick') }},
   'keychange-helper-long': {at: KEYPAGE, both: true, data: onKeys([keyIs('revokes', {end: 2, old: {number: 'n1', name: LONGHINT}, help: helps('chose', {model: LONGHINT})})], keyHelpers), act: async p => { await untrusted(p) }},
   'keychange-helper-off': {at: KEYPAGE, on: 'phone', data: onKeys([keyIs('over', {step: 2, end: 6, why: 'it was stopped', help: helps('left', {why: 'it may not work privately any more, so Workmate stopped this'})})]), act: onKey('did not choose: it may not work privately any more')},

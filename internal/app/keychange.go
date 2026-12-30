@@ -453,6 +453,9 @@ func (c *keyChange) to(state string) {
 	if c.State != state {
 		c.State, c.Since = state, time.Now().UnixMilli()
 	}
+	if state == wire.KeyClears || state == wire.KeyOver {
+		c.Help.passes(8) // it ended before anybody had to choose
+	}
 	if c.Rest == 0 && (state == wire.KeyClears || state == wire.KeyRevokes) {
 		c.Rest = c.Since // each try to clear up is a new Since
 	}

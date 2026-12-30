@@ -411,6 +411,35 @@ func Build() release.Build {
 	return release.Of(Release, info)
 }
 
+// ShortOffer is what goes on of an Offer: no more, and no longer, than a window has room
+// for. The app uses it for what it sends, and the server for what another computer sent.
+func ShortOffer(x *wire.Offer) *wire.Offer {
+	if x == nil {
+		return nil
+	}
+	cut := func(s string, most int) string {
+		s = release.Line(s)
+		if r := []rune(s); len(r) > most {
+			return strings.TrimSpace(string(r[:most-1])) + "…"
+		}
+		return s
+	}
+	out := &wire.Offer{ID: cut(x.ID, 64), Version: cut(x.Version, 40), At: x.At, Docker: x.Docker}
+	if _, err := release.Number(x.Name); err != nil {
+		return out // the link to GitHub is made from the name
+	}
+	out.Name, out.More = x.Name, min(max(x.More, 0), 9999)
+	for _, s := range x.News {
+		if len(out.News) == wire.OfferLines {
+			break
+		}
+		if s = cut(s, wire.OfferLetters); s != "" {
+			out.News = append(out.News, s)
+		}
+	}
+	return out
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.WhileOpen(http.HandlerFunc(s.serve)).ServeHTTP(w, r)
 }
@@ -1729,6 +1758,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	s.siftNotices() // a device can turn out to be a browser on this computer
+	hello.Offer = ShortOffer(hello.Offer)
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	l.first.begins()
 	s.mu.Lock()

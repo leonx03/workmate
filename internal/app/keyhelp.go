@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/leonx03/workmate/internal/agent"
 	speak "github.com/leonx03/workmate/internal/keeper/talk"
@@ -47,7 +48,7 @@ type keyHelp struct {
 
 func (h keyHelp) works() bool { return wire.KeyHelp{Is: h.Is}.Works() }
 
-// passes is for a step of the keeper: from the third on nobody has to choose any more.
+// passes is for a step of the keeper, or the end: from the third on nobody has to choose any more.
 func (h *keyHelp) passes(step int) {
 	if step > 2 && h.Is == wire.HelpWaits {
 		*h = keyHelp{}
@@ -60,6 +61,7 @@ const (
 	helpSlow  = "it took too long"
 	helpAway  = "it did not answer"
 	helpEnded = "its private thread ended"
+	helpKept  = "Workmate did not let a question of its agent through, as can happen with a newer agent"
 	helpNot   = "its private thread did not start; look whether Docker runs on that computer"
 	helpNew   = "the server of Workmate made no private thread for it"
 	helpOff   = "it may not work privately any more, so Workmate stopped this"
@@ -70,12 +72,14 @@ const (
 	helpTurns = 3   // without a choice; then a person does it
 	mostHelp  = 200 // keys in the list
 	helpName  = 100 // characters of a name
+
+	newKeys = "workmate-" // begins the name of each key that the keeper makes, with 26 letters and digits behind it
 )
 
 var (
 	errHelpHand = errors.New("at this service a person makes the key, so a model has nothing to choose")
 	errHelpWord = errors.New("whether that is private or shielded changed since you looked; look at it again")
-	errHelpBusy = errors.New("a local model chooses a key in a private thread on this computer now, and that would only be shielded once agents may work directly here. Wait until it is done, or choose the key yourself")
+	errHelpBusy = errors.New("a local model chooses a key in a private thread on this computer now, or that thread is being cleared up. It would only be shielded once agents may work directly here. Wait until it is done, or choose the key yourself")
 )
 
 // ---- Who can choose ----
@@ -120,11 +124,29 @@ func (a *App) helperOf(q *wire.KeyHelp, card string) (h keyHelp, err error) {
 	return keyHelp{Account: p.Account, Model: p.Model, Yes: p.Yes, On: p.computer(), Word: q.Word, Is: wire.HelpWaits}, nil
 }
 
-// helpsPrivately says whether a model chooses now in a thread that a person was told is Private.
+// helpsPrivately says whether a model chooses now in a thread that a person was told is Private, or
+// whether that thread is being cleared up for the first time. What is left after that is in helpLeft.
 func (a *App) helpsPrivately() bool {
-	return slices.ContainsFunc(a.keys.list(), func(c keyChange) bool {
-		return c.Help.works() && c.Help.Thread != "" && c.Help.Word == wire.WordPrivate
+	x := &a.keys
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return slices.ContainsFunc(x.all, func(c keyChange) bool {
+		return (c.Help.works() || x.helping[c.ID]) && c.Help.Thread != "" && c.Help.Word == wire.WordPrivate
 	})
+}
+
+// helpLeft are the threads of models that are over, that a person was told are Private, and of which
+// the sandbox or a volume can still be here. The book knows that, so it does not go with the key change.
+func (a *App) helpLeft() (ids []string) {
+	e := &a.ends
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, id := range e.book.Of(privateOver) {
+		if _, told := e.book.Whose(id); told == wire.WordPrivate && !e.here[id.String()] {
+			ids = append(ids, id.String())
+		}
+	}
+	return ids
 }
 
 // ticked says whether the yes to this model is still the same one.
@@ -279,12 +301,19 @@ func listKeys(c keyChange) string {
 }
 
 // helpClean is a text of a service for the model: on one line, not too long, and without what could
-// be a key that somebody typed as its name.
+// be a key that somebody typed as its name. What has no width goes first, so that it hides no key.
 func helpClean(s string) string {
-	s = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(s, ""), func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }), " ")
-	words := strings.Split(s, " ")
+	words := strings.Fields(strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r), unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, "")))
 	for i, w := range words {
-		if len(w) >= 32 && !strings.HasPrefix(w, "workmate-") {
+		if likeKey(w) {
 			words[i] = "(a long code)"
 		}
 	}
@@ -293,6 +322,86 @@ func helpClean(s string) string {
 		l = append(l[:helpName], '…')
 	}
 	return string(l)
+}
+
+// likeKey says whether a word can be a key, and in doubt that it is one. Of 32 bytes or more it is
+// only shown if it looks like a name: words and short numbers with a mark between them, and not two
+// words of one size beside each other, because a code can stand there in groups. A shorter one is
+// hidden if letters and digits, or small letters and capitals, take turns as in a code. Codes have no
+// letters of another script, so those are never one and end a word.
+func likeKey(w string) bool {
+	if len(w) == len(newKeys)+26 && strings.HasPrefix(w, newKeys) && w == strings.ToLower(w) {
+		return false // Workmate itself made that name
+	}
+	const digit, small, capital = 1, 2, 3
+	long := len(w) >= 32
+	if long && strings.Contains(w, "AKIA") { // the ID of a key of AWS, also with a mark in it
+		return true
+	}
+	var letters, digits, turns, last int // of the piece
+	var capitals, humps, first int       // the same; a hump is a capital behind a small letter, first is one at the start
+	pieces, size, row := 0, 0, 0         // of all; the last row pieces have this size
+	ends := func() (code bool) {
+		n := letters + digits
+		if n == 0 {
+			return false
+		}
+		if pieces++; n != size {
+			size, row = n, 0
+		}
+		row++
+		switch {
+		case !long:
+			code = n >= 16 && turns*4 >= n
+		case row > 1 && row*n >= 8 && (row > 2 || n > 10 || pieces > 2): // the first one is often a word
+			code = true
+		case digits == 0: // a word has all capitals, or only at its start and at one hump, such as GitHub
+			code = n >= 16 || humps > 1 || capitals < n && (capitals > humps+first || last == capital)
+		case letters > 0:
+			code = letters > 1 || digits > 2 || last != digit // such as v2
+		default:
+			code = n > 4
+		}
+		letters, digits, turns, last, capitals, humps, first = 0, 0, 0, 0, 0, 0, 0
+		return code
+	}
+	for _, r := range w {
+		now := 0
+		switch {
+		case '0' <= r && r <= '9':
+			now = digit
+			digits++
+		case 'a' <= r && r <= 'z':
+			now = small
+			letters++
+		case 'A' <= r && r <= 'Z':
+			now = capital
+			letters++
+			capitals++
+			if last == 0 {
+				first = 1
+			}
+		case unicode.IsMark(r): // it stands on the letter before it
+			continue
+		case long && r < utf8.RuneSelf && !strings.ContainsRune("-_./", r):
+			return true
+		default:
+			if ends() {
+				return true
+			} else if r >= utf8.RuneSelf {
+				pieces++
+			}
+			continue
+		}
+		if last == small && now == capital {
+			humps++
+			turns++
+		} else if last != 0 && (now == digit) != (last == digit) {
+			turns++
+		}
+		last = now
+	}
+	return ends()
 }
 
 // ---- Its thread ----
@@ -361,9 +470,9 @@ func (a *App) helps(id string) {
 		last := ""
 		for ; ctx.Err() == nil; pause(ctx, x.times.Look) {
 			c, _ := x.get(id)
-			if !c.Help.works() || !a.ticked(c.Help) {
+			if !c.Help.works() {
 				cancel()
-			} else if c.Help.Is == wire.HelpChooses && x.now().UnixMilli()-c.Help.At >= x.times.Help.Milliseconds() {
+			} else if x.now().UnixMilli()-c.Help.At >= x.times.Help.Milliseconds() {
 				close(slow)
 				cancel()
 			} else if h := c.names.Hint; h != last {
@@ -387,11 +496,7 @@ func (a *App) helps(id string) {
 	if x.life.Err() != nil {
 		return // the next start sees that its thread goes
 	}
-	if c, _ := x.get(id); c.Help.works() && !a.ticked(c.Help) {
-		x.word.Lock()
-		a.helpGoes(id)
-		x.word.Unlock()
-	}
+	a.helpGoes(id, true) // that is why its thread ended then
 	a.handOver(id, why)
 	a.dropHelp(x.life, id)
 }
@@ -400,13 +505,20 @@ func (a *App) helps(id string) {
 func (a *App) helpTalk(ctx context.Context, id string, hints <-chan string) (why string) {
 	x, o := &a.keys, &a.orders
 	c, _ := x.get(id)
+	open := func() bool { return c.Help.Word == wire.WordPrivate && a.Config().worksHere() }
+	if open() {
+		return helpOpen
+	}
 	thread, err := a.helpThread(ctx, c)
 	if err != nil {
+		if open() { // that is why the server refused it
+			return helpOpen
+		}
 		return helpNew
 	}
 	s := thread.String()
 	o.opens.Lock() // from here on it counts for who lets agents work directly here
-	if c.Help.Word == wire.WordPrivate && a.Config().worksHere() {
+	if open() {
 		why = helpOpen
 	} else {
 		o.begins(s)
@@ -420,12 +532,12 @@ func (a *App) helpTalk(ctx context.Context, id string, hints <-chan string) (why
 		return why
 	}
 	turned, over := make(chan bool, 1), make(chan struct{})
-	t, err := a.StartPrivate(ctx, PrivateStart{ID: thread, Account: c.Help.Account, Model: c.Help.Model, Key: true, Tools: keyHelpTools,
+	t, err := a.StartPrivate(ctx, PrivateStart{ID: thread, Account: c.Help.Account, Model: c.Help.Model, Key: true, Told: c.Help.Word, Tools: keyHelpTools,
 		Call: func(tool string, in json.RawMessage) agent.Reply { return a.helpCall(id, tool, in) },
 		Hear: func(ev wire.Event) { // with the lock of its agent
 			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
 				select {
-				case turned <- ev.Kind == wire.Done:
+				case turned <- ev.Kind == wire.Done && ev.Text == "": // else it says why it broke off
 				default:
 				}
 			}
@@ -450,6 +562,8 @@ func (a *App) helpTalk(ctx context.Context, id string, hints <-chan string) (why
 			switch {
 			case !c.Help.works():
 				return ""
+			case !whole && t.refused.Load(): // and it would be refused again
+				return helpKept
 			case c.Help.Is == wire.HelpAsks: // the question waits for somebody
 				continue
 			case turns == helpTurns && whole:
@@ -513,17 +627,28 @@ func (a *App) handOver(id, why string) {
 }
 
 // helpGoes stops a key change of which the model may not work privately any more. What came after
-// its choice is no work of the model, so that goes on. Only who holds word calls it.
-func (a *App) helpGoes(id string) {
+// its choice is no work of the model, so that goes on. Without waits it leaves that to the next
+// look if the word of a person is being carried out.
+func (a *App) helpGoes(id string, waits bool) {
+	x := &a.keys
+	if c, _ := x.get(id); c.Help.Is != wire.HelpWaits && !c.Help.works() || c.State == wire.KeyAlone || a.ticked(c.Help) {
+		return
+	}
+	if waits {
+		x.word.Lock()
+	} else if !x.word.TryLock() {
+		return
+	}
+	defer x.word.Unlock()
 	goes := false
-	a.keys.came(id, func(c *keyChange) {
+	x.came(id, func(c *keyChange) {
 		if goes = c.Help.Is == wire.HelpWaits || c.Help.works(); !goes {
 			c.N--
 			return
 		}
 		c.Help.Is, c.Help.Why = wire.HelpLeft, helpOff
 	})
-	if c, ok := a.keys.get(id); goes && ok && (c.State == wire.KeyAtWork || c.State == wire.KeyWaits) {
+	if c, ok := x.get(id); goes && ok && (c.State == wire.KeyAtWork || c.State == wire.KeyWaits) {
 		a.stopNow(c)
 	}
 }
@@ -547,10 +672,7 @@ func (a *App) dropHelp(ctx context.Context, id string) {
 // lookAtHelp is at each look: at a tick that went, and at a thread of before the app started again.
 func (a *App) lookAtHelp(c keyChange) {
 	x := &a.keys
-	if (c.Help.Is == wire.HelpWaits || c.Help.works()) && c.State != wire.KeyAlone && !a.ticked(c.Help) && x.word.TryLock() {
-		a.helpGoes(c.ID)
-		x.word.Unlock()
-	}
+	a.helpGoes(c.ID, false)
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if c.Help.Thread != "" && !x.helping[c.ID] && x.now().After(x.dropped) {

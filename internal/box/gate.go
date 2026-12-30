@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -45,6 +44,7 @@ type Gate struct {
 	// model, over an OwnWay that is a Way and ends with the yes of a person, and without
 	// such a way nothing. All else is refused, whatever the other fields say.
 	Private *Answers
+	Refused func() // hears that a question of a private thread was not let through, and nothing of it
 	once    sync.Once
 	now     chan struct{} // a place for each question of a private thread that is under way
 
@@ -503,6 +503,9 @@ func (g *Gate) answer(way *Way, w http.ResponseWriter, r *http.Request) {
 	}
 	gone := func() bool { return way.over() || r.Context().Err() != nil }
 	if err := (&asked{model: g.Private.Model, over: gone}).check(body); err != nil {
+		if err != errOver && g.Refused != nil {
+			g.Refused()
+		}
 		http.Error(w, "Workmate: "+err.Error(), http.StatusForbidden)
 		return
 	}
@@ -546,8 +549,9 @@ const (
 // not known is refused, as a server could fetch something for it, or load or change a model.
 type asked struct {
 	model string
-	over  func() bool // nobody waits for the answer any more
-	deep  int         // the number of blocks around this one
+	over  func() bool     // nobody waits for the answer any more
+	deep  int             // the number of blocks around this one
+	kinds map[string]part // of blocks; here, as there can be blocks in blocks
 }
 
 type part func(*asked, json.RawMessage) error
@@ -557,34 +561,50 @@ func (q *asked) check(body []byte) error {
 	if levels(body) > maxLevels {
 		return errDeep
 	}
-	return object(map[string]part{
+	q.kinds = kinds
+	return top(q, body)
+}
+
+// The one table of what may be in a question: at its top, and in each kind of block.
+var top, kinds = table()
+
+func table() (top part, kinds map[string]part) {
+	kinds = map[string]part{}
+	cache := either(object("", "type ttl scope", nil))
+	source := object("type", "media_type data", map[string]part{"type": oneOf("base64", "text", "content"), "content": blocks})
+	kind := func(name, plains string, parts map[string]part) {
+		parts["type"], parts["cache_control"] = oneOf(name), cache // so there is no other type beside it
+		kinds[name] = object("type", plains, parts)
+	}
+	kind("text", "text", map[string]part{"citations": none})
+	kind("image", "", map[string]part{"source": source})
+	kind("document", "title context", map[string]part{"source": source, "citations": either(object("", "enabled", nil))})
+	kind("tool_use", "id name", map[string]part{"input": free, "caller": either(object("", "", map[string]part{"type": oneOf("direct")}))})
+	kind("tool_result", "tool_use_id is_error", map[string]part{"content": blocks})
+	kind("thinking", "thinking signature", map[string]part{})
+	kind("redacted_thinking", "data", map[string]part{})
+
+	amount := either(object("", "type value", nil))
+	top = object("model", "max_tokens stream temperature top_p top_k", map[string]part{
 		"model": func(q *asked, raw json.RawMessage) error {
 			if name, ok := word(raw); !ok || name != q.model {
 				return errModel
 			}
 			return nil
 		},
-		"messages":   list(object(map[string]part{"role": plain, "content": blocks})),
-		"system":     blocks,
-		"tools":      list(tool),
-		"max_tokens": plain, "stream": plain, "temperature": plain, "top_p": plain, "top_k": plain, "stop_sequences": list(plain),
-		"tool_choice":        object(map[string]part{"type": plain, "name": plain, "disable_parallel_tool_use": plain}),
-		"thinking":           object(map[string]part{"type": plain, "budget_tokens": plain, "display": plain}),
-		"output_config":      object(map[string]part{"effort": plain, "format": object(map[string]part{"type": plain, "schema": form})}),
-		"context_management": object(map[string]part{"edits": list(edit)}),
-		"metadata":           object(map[string]part{"user_id": plain}),
-	}, "model")(q, body)
+		"messages": list(object("", "role", map[string]part{"content": blocks})),
+		"system":   blocks,
+		// A tool with another type runs at the server.
+		"tools":              list(object("", "name description strict eager_input_streaming defer_loading", map[string]part{"type": oneOf("custom"), "input_schema": form, "cache_control": cache})),
+		"stop_sequences":     list(plain),
+		"tool_choice":        object("", "type name disable_parallel_tool_use", nil),
+		"thinking":           object("", "type budget_tokens display", nil),
+		"output_config":      object("", "effort", map[string]part{"format": object("", "type", map[string]part{"schema": form})}),
+		"context_management": object("", "", map[string]part{"edits": list(object("", "type", map[string]part{"keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))}))}),
+		"metadata":           object("", "user_id", nil),
+	})
+	return top, kinds
 }
-
-var (
-	amount = either(object(map[string]part{"type": plain, "value": plain}))
-	edit   = object(map[string]part{"type": plain, "keep": amount, "trigger": amount, "clear_at_least": amount, "exclude_tools": list(plain), "clear_tool_inputs": either(list(plain))})
-	cache  = either(object(map[string]part{"type": plain, "ttl": plain, "scope": plain}))
-
-	// A tool with another type runs at the server.
-	tool = object(map[string]part{"type": oneOf("custom"), "name": plain, "description": plain, "input_schema": form, "cache_control": cache,
-		"strict": plain, "eager_input_streaming": plain, "defer_loading": plain})
-)
 
 // blocks looks at what is said in a message. All that is in a block has to come with it, so
 // there is no address of a file or a page.
@@ -600,57 +620,55 @@ func blocks(q *asked, raw json.RawMessage) error {
 }
 
 func block(q *asked, raw json.RawMessage) error {
-	source := object(map[string]part{"type": oneOf("base64", "text", "content"), "media_type": plain, "data": plain, "content": blocks}, "type")
-	kinds := map[string]map[string]part{
-		"text":              {"text": plain, "citations": none},
-		"image":             {"source": source},
-		"document":          {"source": source, "title": plain, "context": plain, "citations": either(object(map[string]part{"enabled": plain}))},
-		"tool_use":          {"id": plain, "name": plain, "input": free, "caller": either(object(map[string]part{"type": oneOf("direct")}))},
-		"tool_result":       {"tool_use_id": plain, "is_error": plain, "content": blocks},
-		"thinking":          {"thinking": plain, "signature": plain},
-		"redacted_thinking": {"data": plain},
-	}
-	var is struct{ Type json.RawMessage }
-	if json.Unmarshal(raw, &is) != nil {
+	var is struct{ Type string }
+	if json.Unmarshal(raw, &is) != nil || q.kinds[is.Type] == nil {
 		return errAsk
 	}
-	kind, _ := word(is.Type)
-	parts := kinds[kind]
-	if parts == nil {
-		return errAsk
-	}
-	parts["type"], parts["cache_control"] = oneOf(kind), cache // so there is no other type beside it
-	return object(parts, "type")(q, raw)
+	return q.kinds[is.Type](q, raw)
 }
 
 // form looks at the form of a tool or an answer. Its names are free, but it may not point to an
 // address, as a server could fetch that.
 func form(_ *asked, raw json.RawMessage) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	for {
+	if t, err := d.Token(); err != nil || points(d, t) {
+		return errAsk
+	}
+	return nil
+}
+
+// points says whether a name in the value that begins with t has an address behind it. A text that
+// is only a value, such as in a list of names, points nowhere. What is not whole counts too.
+func points(d *json.Decoder, t json.Token) bool {
+	open, _ := t.(json.Delim)
+	if open == 0 {
+		return false
+	}
+	for d.More() {
 		t, err := d.Token()
-		if err == io.EOF {
-			return nil
+		if name, _ := t.(string); err == nil && open == '{' {
+			if t, err = d.Token(); leads(name, t) {
+				return true
+			}
 		}
-		name, _ := t.(string)
-		if err != nil {
-			return errAsk
-		}
-		points := false
-		for _, n := range []string{"$ref", "$dynamicRef", "$recursiveRef", "$id", "$schema"} {
-			points = points || strings.EqualFold(n, name)
-		}
-		if !points {
-			continue
-		}
-		if t, err = d.Token(); err != nil {
-			return errAsk
-		}
-		_, standard, _ := strings.Cut(fmt.Sprint(t), "://")
-		if at, ok := t.(string); ok && !strings.HasPrefix(at, "#") && !(strings.EqualFold(name, "$schema") && strings.HasPrefix(standard, "json-schema.org/")) {
-			return errAsk
+		if err != nil || points(d, t) {
+			return true
 		}
 	}
+	_, err := d.Token()
+	return err != nil
+}
+
+func leads(name string, value json.Token) bool {
+	at, ok := value.(string)
+	if !ok || strings.HasPrefix(at, "#") {
+		return false
+	}
+	if strings.EqualFold(name, "$schema") {
+		_, at, _ = strings.Cut(at, "://")
+		return !strings.HasPrefix(at, "json-schema.org/")
+	}
+	return slices.ContainsFunc([]string{"$ref", "$dynamicRef", "$recursiveRef", "$id"}, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 func free(*asked, json.RawMessage) error { return nil }
@@ -700,9 +718,16 @@ func list(each part) part {
 	}
 }
 
-// object is one with these names and no others, each of them once. Servers differ in which of
-// two they take, and in whether capitals count, so neither may be in doubt.
-func object(parts map[string]part, needed ...string) part {
+// object is one with these names and no others, each of them once: plains has those of plain
+// values, with spaces between. Needed has to be there, unless it is empty. Servers differ in which
+// of two they take, and in whether capitals count, so neither may be in doubt.
+func object(needed, plains string, parts map[string]part) part {
+	if parts == nil {
+		parts = map[string]part{}
+	}
+	for _, name := range strings.Fields(plains) {
+		parts[name] = plain
+	}
 	return func(q *asked, raw json.RawMessage) error {
 		if q.over != nil && q.over() {
 			return errOver
@@ -734,10 +759,8 @@ func object(parts map[string]part, needed ...string) part {
 		if _, err := d.Token(); err != io.EOF {
 			return errAsk
 		}
-		for _, name := range needed {
-			if !seen[name] {
-				return errAsk
-			}
+		if needed != "" && !seen[needed] {
+			return errAsk
 		}
 		return nil
 	}
