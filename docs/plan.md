@@ -69,9 +69,16 @@ There is no installer. The program that somebody downloaded asks **Put Workmate 
 - It refuses while Workmate is open, while an update is not over, and while the helper for Admin is set up: only the app can take that off, with **Remove the helper** in Settings.
 - Windows does not let a program delete itself. So it moves to the folder for temporary files, and `cmd.exe` deletes it there once it has ended.
 
-**What this does not do.** After removing, the settings are still there, and after **Only open it** there are settings too. So in both cases a download opens without the question, and is not installed. There is no way yet to install a program that has settings already.
+**Who has settings already** is never asked: after **Only open it**, after removing, and with a build of their own. For them Settings has a row **Put Workmate on this computer** under This computer, with **Install**. It does the same install, and stands there only in the window of the app, on Windows, while the program that runs is not in its place, none is installed, and there is no `WORKMATE_DIR`. No server has the route, so no phone and no other computer can press it. While a session has the mouse, the app refuses it.
 
-The tests use a made-up place and registry. Only `TestRealInstall` does it for real: it presses the buttons of the program that people download, updates it with `workmate-update` and removes it. It runs in `windows-build` at GitHub, and nowhere without `WORKMATE_TEST_INSTALL=1`.
+- **Nothing stops.** The row copies the program and makes the entries, and the window that is open goes on, with its sessions. It then says to quit Workmate in its tray, when no session is at work, and to open it from the Start menu. Until then the Start menu shows the window that is open: there is never more than one, so never two on the same settings.
+- **There are two copies after it**, and the row says so. The entries of Windows belong to the installed one. A link, a script or a start at sign-in that somebody made goes on with the other one. An update goes to the one that is open, and that of an own script to the one that it names.
+- **What a person made stays.** If the Start menu, App Paths or the list of installed apps has a Workmate that leads elsewhere, nothing is installed and the row says where it leads.
+- **Never over a newer one.** If a program stands in the place that was not installed, the times of the commits decide, as for [an own build](#the-proof-of-a-release). If one of them has no time and they are not the same file, nothing is installed.
+- The helper for Admin works with one program. If it is set up, the row says to remove it before going on with the installed one.
+- What only the window keeps, such as Light or dark, is by the name of the program file. So it begins anew if the download had another name than `workmate.exe`.
+
+The tests use a made-up place and registry. Only `TestRealInstall` does it for real: it presses the buttons of the program that people download, also the one in Settings, updates it with `workmate-update` and removes it. It runs in `windows-build` at GitHub, and nowhere without `WORKMATE_TEST_INSTALL=1`.
 
 ### The intended setup
 
