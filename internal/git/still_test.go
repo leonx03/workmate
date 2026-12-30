@@ -82,7 +82,10 @@ func (c *stillClock) keepsBusy(ctx context.Context, dir string) {
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
 		if !comesTrue(ctx, func() bool { return isThere(filepath.Join(dir, "busy"+n)) && c.fresh() }) {
-			c.passes(still) // so that a git that nobody sees moving ends, and the test fails
+			c.passes(still)    // so that a git that nobody sees moving ends, and the test fails
+			for ; i < 3; i++ { // the other side of a sending goes on by itself, so it has to end too
+				os.WriteFile(filepath.Join(dir, "go"+strconv.Itoa(i+1)), nil, 0o600)
+			}
 			return
 		}
 		c.passes(still * 3 / 4)
