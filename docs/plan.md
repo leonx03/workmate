@@ -1218,7 +1218,7 @@ What a person ended or refused gives none. Each thing is told once, also after a
 - It gets its name when it is written, and goes with that name each time. So the server takes it once, also if only the answer got lost. They go one by one, in their order, once there is a connection. What is written meanwhile goes behind them.
 - After loading the page again it is still there, and goes only after **Send again**. Its files do not outlive the page: the strip names what has to be added again.
 - If the server refuses one, it says why, and what came behind it waits for a person too.
-- While it is not known whether one arrived, it cannot be changed or removed. The page knows that as soon as it has all steps again.
+- While it is not known whether one arrived, it cannot be changed or removed. The page knows that as soon as it has all steps since it was written, and reads back for that.
 
 ### A message that was not carried out
 

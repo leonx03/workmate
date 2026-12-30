@@ -1006,7 +1006,8 @@ const stripIs = async (p, head, ...rows) => {
 };
 const stripHas = async (p, ...want) => { const is = await strip(p).locator('button:not(.t)').evaluateAll(l => l.filter(b => b.checkVisibility()).map(b => b.title || b.textContent)); if (is.join() !== want.join()) throw new Error(`the strip has the buttons ${is.join() || 'none'}, not ${want.join() || 'none'}`) };
 // The strip rests once it was drawn (before that, since is below zero) and stood still for as long as the page ignores a press.
-const stripRests = p => p.waitForFunction(() => ses?.wm?.since > 0 && performance.now() - ses.wm.since > 520);
+// What changed just now counts from the next picture of the screen, so that comes first.
+const stripRests = async p => { await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await p.waitForFunction(() => ses?.wm?.since > 0 && performance.now() - ses.wm.since > 520) };
 const inStrip = async (p, name, n = 0) => { await stripRests(p); await strip(p).getByRole('button', {name}).nth(n).click() };
 // waitsNext gives the page what the server says then: first the steps, each after the one before, and then the row.
 const waitsNext = (p, more, ...events) => p.evaluate(([more, events]) => { const at = ses.last; if (events.length) on.steps({session: ses.id, events: events.map(([kind, x], i) => ({seq: at + i + 1, at: Date.now(), kind, ...x}))}); on.session({...rowOf(ses.id), ...more, unread: more.unread || undefined}) }, [more, events]);
@@ -1016,6 +1017,15 @@ const inLog = async (p, text, times, after) => {
   await calm(p); const all = await p.locator('#log > .u').evaluateAll((l, text) => l.filter(e => e.checkVisibility() && e.textContent.includes(text)).map(e => { let x = e.previousElementSibling; while (x && !x.checkVisibility()) x = x.previousElementSibling; return x?.textContent || '' }), text);
   if (all.length !== times || after && !all[0].includes(after)) throw new Error(`“${text}” shows ${all.length} times in the conversation, after “${all[0]}”`);
 };
+// holdsAnswer holds the first message until failsNow, as if only its answer gets lost, and takes each one after that. names has the name of each.
+const holdsAnswer = p => p.evaluate(() => { const real = fetch; window.names = []; window.fetch = (u, o) => { if (!/\/messages$/.test(u)) return real(u, o); names.push(JSON.parse(o.body).id); return names.length > 1 ? Promise.resolve(new Response(null, {status: 204})) : new Promise((_, no) => { window.failsNow = () => no(new TypeError('Failed to fetch')) }) } });
+// sameName lets that first answer get lost, waits until all that goes went, and looks that it was one message each time.
+const sameName = async (p, least = 1) => { await p.evaluate(() => failsNow()); await p.waitForTimeout(1400); const is = await p.evaluate(() => names); if (is.length < least || new Set(is).size !== 1) throw new Error('the same message went as ' + is) };
+const storesNothing = p => p.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('full') } });
+const leavesTo = async (p, id) => { await p.evaluate(id => go('s/' + id), id); await p.waitForFunction(id => ses?.id === id && ses.last, id); await calm(p) };
+// far is a session where SAT was sent, and so much came after it that its step is not loaded at first, also not to fill the screen.
+const manyMore = Array.from({length: 60}, (_, i) => ['text', {text: `Part ${i} is done.\n\nIt has a few lines.\n\nSo it takes room.`}]);
+const far = (then, more) => ({at: 's/s3', strip: true, page: 20, talk: [...talk, ['user', {id: 'w1', text: SAT, by: 'phone'}], ...manyMore, ...then], data: d => { const s = d.state.sessions[2], end = talk.length + 1 + manyMore.length + then.length; Object.assign(s, {prs: [], state: 'running', now: doing(6, 'Read', 'part-39.md', 4)}); more?.(s, end) }});
 // asBefore looks for anything of the strip, on the page and in what the device keeps.
 const asBefore = async (p, planted) => { const is = await p.evaluate(() => [document.querySelectorAll('.wm, .tell').length, ...Object.keys(localStorage).filter(k => /^(joins|out\/|change\/)/.test(k))]); if (is[0] || is.length > 1 && !planted) throw new Error('something of the strip is there: ' + is) };
 const offLine = p => p.evaluate(() => { setOnline(false); window.sendsNow = 'lost' }), typed = async (p, text) => { await p.getByLabel('Message', {exact: true}).fill(text); await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.waitForFunction(() => !document.querySelector('.cmp textarea').value) };
@@ -2641,6 +2651,40 @@ const states = {
     const left = await p.evaluate(() => { keep('unsure', [[keyOf(`/api/sessions/${ses.id}/messages`, {text: 'go on'}, []), 'itarrived1', Date.now()]]); ses.said.set('itarrived1', {text: 'go on'}); ses.arrived(); return [load('unsure', []).length, document.querySelector('.cmp textarea').value].join() });
     if (left !== '0,') throw new Error('a message that did arrive stays: ' + left);
   }},
+  // A message keeps the name that it went with, also if another view of the session cleared what the device kept, or nothing could be kept.
+  'waiting-lost-elsewhere': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await leavesTo(p, 's2'); await leavesTo(p, 's3');
+    await p.evaluate(text => on.steps({session: 's3', events: [{seq: ses.last + 1, at: Date.now(), kind: 'user', id: names[0], text, by: 'phone'}]}), PHONE); if (await p.evaluate(() => load('unsure', []).length)) throw new Error('the name is still kept, so this proves nothing');
+    await sameName(p); await inLog(p, PHONE, 1); await inBox(p, ''); if (await strip(p).isVisible()) throw new Error('it still waits');
+  }},
+  'waiting-lost-unstored': {...unreadBy([]), act: async p => {
+    await storesNothing(p); await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await sameName(p, 2); await inBox(p, '');
+  }},
+  // It is sent once more in the other view while the first answer is still out: one message, with one name.
+  'waiting-lost-again': {...unreadBy([]), act: async p => {
+    await holdsAnswer(p); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.names.length === 1); await leavesTo(p, 's2'); await leavesTo(p, 's3');
+    await p.evaluate(() => setOnline(false)); await inBox(p, PHONE); await press('Send')(p); await strip(p).waitFor(); await p.evaluate(() => failsNow()); await calm(p); await stripIs(p, 'Not sent yet | No connection. It is only on this device. It goes by itself once there is one.', PHONE); await stripHas(p);
+    await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 2); await sameName(p, 2);
+  }},
+  // What is known of the conversation since then counts only if the message was not on its way any more.
+  'waiting-lost-late': {...unreadBy([]), act: async p => {
+    await offLine(p); await typed(p, PHONE); await stripHas(p, 'Change', 'Remove'); await holdsAnswer(p); await p.evaluate(() => setOnline(true)); await p.waitForFunction(() => window.names.length === 1);
+    await p.evaluate(() => { on.partial({session: 's3', text: ''}); failsNow() }); await calm(p); await stripHas(p); await sameName(p, 2);
+  }},
+  // It arrived, and the page was loaded again before it knew that. So many steps later it reads back, and does not offer the words as new.
+  'waiting-arrived-far': {...far([]), act: async p => {
+    await p.evaluate(([text, last]) => keep('out/s3', [{id: 'w1', body: {text}, at: Date.now(), last, tried: 5, files: []}]), [SAT, talk.length]); await p.reload(); await p.waitForFunction(() => ses?.synced); await p.waitForTimeout(600); await inLog(p, SAT, 1); if (await strip(p).isVisible()) throw new Error('it is offered as not sent');
+  }},
+  // After a Stop it stands in the conversation, also if its own step is further back than what is loaded.
+  'waiting-stopped-far': {...far([['halt', {by: 'phone'}], ['done', {ms: 9000}], ['back', {id: 'w1', ok: true, why: 'stopped'}]], (s, end) => { Object.assign(s, {state: 'idle', now: undefined, undone: [{seq: talk.length + 1, end, by: 'phone'}]}) }), act: async p => {
+    const is = async () => { await p.locator('.fell').waitFor(); await inLog(p, SAT, 1, 'Stopped after 9s'); const under = await p.locator('.fell').evaluateAll(l => l.map(d => d.previousElementSibling.textContent)); if (under.join() !== SAT) throw new Error('Not sent stands under ' + under); if (await strip(p).isVisible()) throw new Error('it still waits') };
+    await is(); await leavesTo(p, 's2'); await leavesTo(p, 's3'); await is();
+  }},
+  // Change was pressed, and it came back while nobody looked. Its words are in the box then, also if the device could not keep them.
+  'waiting-change-far': {...far([['back', {id: 'w1', ok: true, by: 'phone'}], ...manyMore]), on: 'phone', act: async p => {
+    await p.evaluate(text => keep('change/s3', {w1: {text, files: []}}), SAT); await p.reload(); await p.waitForFunction(() => document.querySelector('.cmp textarea')?.value); await inBox(p, SAT); await inLog(p, SAT, 0);
+  }},
+  'waiting-change-unstored': {...unreadBy([[SAT]]), act: async p => { await storesNothing(p); await inStrip(p, 'Change: ' + SAT); await calm(p); await strippedAre(p, 'back w1'); await waitsNext(p, {unread: []}, ['back', {id: 'w1', ok: true, by: await p.evaluate(() => me.name)}]); await calm(p); await inBox(p, SAT); await inLog(p, SAT, 0) }},
   // With the switch off all is as before: a message stands in the conversation at once, whatever the row says of it.
   'waiting-off': {...unreadBy([[SAT]]), strip: false, act: async p => {
     await inLog(p, SAT, 1, 'npm test'); await p.getByLabel('Message', {exact: true}).fill(PHONE); await press('Send')(p); await p.waitForFunction(() => window.wrote); await calm(p); await inBox(p, '');

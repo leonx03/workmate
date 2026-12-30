@@ -408,9 +408,11 @@ async function callOnce(method, path, body) {
   const once = method === 'POST' && /^\/api\/(sessions(\/\w+\/messages)?|arrivals)$/.test(path) && !body.kept && namely(path, body);
   if (body?.kept) { body = {...body}; delete body.kept } // a message that this device keeps has its name already
   if (once) body = once.body;
-  const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
+  // An error has the name that the message went with. What the device keeps of it can be gone by then.
+  const sent = once ? {sent: body.id} : {}, named = e => { throw Object.assign(e, sent) };
+  const r = await fetch(path, {method, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)}).catch(named);
   if (once && r.status < 500) once.known();
-  if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status, arrival: r.headers.get('X-Workmate-Arrival')});
+  if (!r.ok) throw Object.assign(new Error((await r.text().catch(named)).trim() || r.statusText), {...sent, status: r.status, arrival: r.headers.get('X-Workmate-Arrival')});
   return r.status === 204 || r.status === 202 ? null : r.json(); // 202 is passed on, and says no more
 }
 // lostWay says of a message that did not go what is known of it. Without a clear answer of the
@@ -2017,15 +2019,15 @@ function hasPlace(e) {
 // cameBack takes in how a message was taken back. After a Stop it stays, with Send again under it. Of one that
 // a person took back nothing stays, and who pressed Change on this device gets it in the message box.
 function cameBack(e) {
-  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), to = w.changes()[id];
+  const mine = ses, w = ses.wm, id = e.id, d = ses.own.get(id), stopped = e.why === 'stopped', {files, to = w.changes()[id]} = taken.get(id) || {};
   if (!e.ok) { w.change(id, null); if (w.asked.delete(id)) tooLate(id); return null }
-  w.change(id, null); w.asked.delete(id); ses.places.set(id, -1);
-  if (e.why === 'stopped') { d?.classList.remove('raw'); return d || null }
+  w.change(id, null); w.asked.delete(id); ses.places.set(id, stopped ? e.seq : -1); // so that the words of a stopped one are fetched, if they are further back
+  if (stopped) { w.stopped.add(id); d?.classList.remove('raw'); return d || null }
   d?.remove(); ses.own.delete(id);
-  if (to && (!e.by || e.by === me.name)) setTimeout(() => { const files = taken.get(id); taken.delete(id); inTheBox(mine, to, files) });
+  if (to && (!e.by || e.by === me.name)) setTimeout(() => inTheBox(mine, to, files));
   return null;
 }
-const taken = new Map; // the files of a message that is being changed, as long as the page is open
+const taken = new Map; // what is being changed, with its files, as long as the page is open. So it is not lost if the device keeps nothing
 // inTheBox gives a message back to who wants to change it, also if they went to another session meanwhile.
 function inTheBox(mine, to, files) {
   if (ses?.id !== mine.id || !ses.inBox) { const now = load('draft/' + mine.id, ''); return now.includes(to.text) || keep('draft/' + mine.id, [to.text, now].filter(x => x.trim()).join('\n\n')) }
@@ -2041,8 +2043,10 @@ function tellWait(text) {
   w.tell.textContent = text; w.tell.hidden = !text; if (text) w.timer = setTimeout(() => { w.tell.hidden = true; w.late = '' }, 9000);
 }
 const unreadAs = (s, seq) => !WAITS ? undefined : s?.unread?.find(x => x.seq === seq);
-// lacksOne says that something was read here of which the words are further back.
-const lacksOne = () => !!ses && !ses.of && ses.first > 1 && [...ses.places].some(([id, at]) => at > 0 && !ses.said.has(id));
+// lacksOne says that the page has to read further back: for the words of something that was read or stopped here,
+// for what became of a message that somebody wanted to change, or to know whether one arrived.
+const lacksOne = () => WAITS && !!ses && !ses.of && ses.first > 1 && ([...ses.places].some(([id, at]) => at > 0 && !ses.said.has(id))
+  || Object.keys(ses.wm.changes?.() || {}).some(id => !ses.places.has(id) && !rowOf(ses.id)?.unread?.some(x => x.id === id)) || outOf(ses.id).some(x => x.held && x.tried && !showsOut(x)));
 // learnsJoins keeps of each computer whether a message can be read before the end of a turn there. Only a server
 // that says what waits tells that, so of a computer that is not in it nothing is known.
 function learnsJoins(s) {
@@ -2062,11 +2066,11 @@ function stripOf(log) {
   w.t = el('button', {class: 't', type: 'button', 'aria-controls': 'waitlist', onclick: flips}); w.why = el('div', {class: 'why', id: 'waitwhy'});
   w.go = el('button', {class: 'b main', type: 'button', 'aria-describedby': 'waitwhy', onclick: ev => { if (!w.early(ev)) w.act() }});
   w.list = el('ul', {class: 'wl', id: 'waitlist'}); w.box = el('section', {class: 'wm', 'aria-label': 'Not sent yet', hidden: true}, el('div', {class: 'wt'}, w.t, w.go, w.why), w.list);
-  w.tell = el('div', {class: 'tell', role: 'status', hidden: true}); w.asked = new Set; w.hid = new Set; w.since = -1000;
+  w.tell = el('div', {class: 'tell', role: 'status', hidden: true}); w.asked = new Set; w.hid = new Set; w.stopped = new Set; w.since = -1000;
   // Right after the strip moved a press does nothing: it was meant for what stood there. A key is no such press.
   w.early = ev => !!ev.detail && performance.now() - w.since < 500;
   // What somebody wants to change is kept until it is back, because after that nobody gives the words any more.
-  w.changes = () => load(key, {}); w.change = (id, to) => { const all = w.changes(); if (!to && !all[id]) return; if (to) all[id] = to; else delete all[id]; if (Object.keys(all).length) keep(key, all); else localStorage.removeItem(key) };
+  w.changes = () => load(key, {}); w.change = (id, to) => { if (!to) taken.delete(id); const all = w.changes(); if (!to && !all[id]) return; if (to) all[id] = to; else delete all[id]; if (Object.keys(all).length) keep(key, all); else localStorage.removeItem(key) };
   let high = 0; new ResizeObserver(() => { const now = w.box.offsetHeight; if (ses !== mine) return; if (now !== high) { high = now; movedAt.strip = w.since = performance.now() } w.t.setAttribute('aria-expanded', String(w.list.checkVisibility())) }).observe(w.box);
   new ResizeObserver(() => { w.since = performance.now() }).observe(log);
   return [w.tell, w.box];
@@ -2115,7 +2119,7 @@ function drawWaits(s = ses && rowOf(ses.id)) {
       change: e && x.back && free(x) && (() => changesIt(mine, x.id, e)), remove: x.back && free(x) && (() => { w.change(x.id, null); w.asked.add(x.id); return asksWait('back', [x.id]) })});
   }
   for (const x of here) {
-    const own = !x.busy && !x.went && (!x.tried || online && ses.synced > x.tried); // else it can be at the server
+    const own = !x.busy && !x.went && (!x.tried || online && ses.synced > x.tried && showsOut(x)); // else it can be at the server
     row(x.id, {text: x.body.text, files: x.files, bad: !!x.no || wants(x).length > 0, note: alike ? '' : saysOut(x), again: x === again[0] && now.length > 0 && againOut,
       change: own && (() => { dropOut(mine.id, x); inTheBox(mine, {text: x.body.text, gone: x.files.filter(f => !f.file).map(f => f.name), pick: x.body}, x.files.filter(f => f.file).map(f => f.file)); drawWaits() }), remove: own && (() => { dropOut(mine.id, x); drawWaits() })});
   }
@@ -2168,10 +2172,10 @@ async function changesIt(mine, id, e) {
   const w = mine.wm; w.pressed.set(id, {what: 'back', row: rowOf(mine.id)}); drawWaits(); let got;
   try { got = await mine.filesOf(e) } catch (err) { w.pressed.delete(id); if (ses === mine) { tellWait(err.message); drawWaits() } return }
   if (ses !== mine) return;
-  if (ses.places.has(id)) { w.pressed.delete(id); return tooLate(id) }
-  taken.set(id, got.back); w.asked.add(id);
-  w.change(id, {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}});
-  if (await asksWait('back', [id]) === false) { w.change(id, null); taken.delete(id) }
+  if (ses.places.has(id)) { w.pressed.delete(id); return w.stopped.has(id) || tooLate(id) } // a stopped one says that itself
+  const to = {text: e.text || '', files: (e.files || []).map(f => f.name), gone: got.gone, answers: e.answers?.id, pick: e.model && {account: e.account, model: e.model, effort: e.effort || '', auto: e.auto}};
+  taken.set(id, {files: got.back, to}); w.asked.add(id); w.change(id, to);
+  if (await asksWait('back', [id]) === false) w.change(id, null);
 }
 // ---- Messages without a connection ----
 // A message of which no answer came stays on this device, in the strip, with the name that it went with. So the
@@ -2185,6 +2189,8 @@ function outOf(id) {
   if (!outbox.has(id)) outbox.set(id, load('out/' + id, []).map(x => ({...x, held: !x.no, tried: x.tried && 1})));
   return outbox.get(id);
 }
+// showsOut says that the page has all steps since this one was written. Only then it is sure that it did not arrive.
+const showsOut = x => ses.first <= (x.last || 0) + 1;
 function saysOut(x, more) {
   const it = more ? 'They are' : 'It is', files = wants(x);
   return {no: `Not sent. ${sentence(x.no)}`, files: `Only on this device. ${andAll(files)} ${files.length > 1 ? 'have' : 'has'} to be added again. Press Change for that.`, held: `${online ? '' : 'No connection. '}${it} only on this device, until you press Send again.`,
@@ -2193,17 +2199,20 @@ function saysOut(x, more) {
 // saveOut keeps them as a draft is kept. Another page of this browser can have some of its own there.
 function saveOut(id) {
   const all = outOf(id), theirs = load('out/' + id, []).filter(x => !sentOut.has(x.id) && !all.some(y => y.id === x.id));
-  const list = [...theirs, ...all.filter(x => !x.went).map(({id, body, at, tried, no, files}) => ({id, body, at, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
+  const list = [...theirs, ...all.filter(x => !x.went).map(({id, body, at, last, tried, no, files}) => ({id, body, at, last, tried, no, files: files.map(({name, size, type, given}) => ({name, size, type, given}))}))];
   if (list.length) keep('out/' + id, list); else localStorage.removeItem('out/' + id);
 }
 // wentOut leaves one that the server took in sight until the conversation has it, which can take a new connection.
 function wentOut(id, x) { x.went = true; sentOut.add(x.id); saveOut(id); setTimeout(() => { dropOut(id, x); if (ses?.id === id) drawWaits() }, ses?.id === id ? 5000 : 0) }
 function dropOut(id, x) { const all = outOf(id), i = all.indexOf(x); if (i >= 0) all.splice(i, 1); x.went = true; sentOut.add(x.id); saveOut(id) }
-// keepsOut takes a message in. If it went already, that was under the name that the device kept for it.
-function keepsOut(id, {files: given = [], ...body}, list) {
-  const name = wentAs(`/api/sessions/${id}/messages`, body, list.map(x => fileKey(x.file))), files = list.map((x, i) => ({name: x.file.name, size: x.file.size, type: x.file.type, file: x.file, given: given[i] || x.id}));
-  if (name) keep('unsure', load('unsure', []).filter(x => x[1] !== name)); // the same words later are a new message
-  outOf(id).push({id: name || newName(), body, at: Date.now(), tried: name ? performance.now() : 0, lost: name ? 1 : 0, files}); saveOut(id); drawWaits(); sendOut(id);
+// keepsOut takes a message in. sent is the name that it went with, if it went already. Who sent it knows that, and
+// it is never looked up here: another view of the session can have cleared what the device kept. last is the
+// number of the last step before it, so if it arrived, it comes after that.
+function keepsOut(id, {files: given = [], ...body}, list, last, sent) {
+  if (sent) keep('unsure', load('unsure', []).filter(x => x[1] !== sent)); // the same words later are a new message
+  if (sent && (sentOut.has(sent) || outOf(id).some(x => x.id === sent))) return; // another view took it in, or knows what became of it
+  const files = list.map((x, i) => ({name: x.file.name, size: x.file.size, type: x.file.type, file: x.file, given: given[i] || x.id}));
+  outOf(id).push({id: sent || newName(), body, at: Date.now(), last, tried: sent ? performance.now() : 0, lost: sent ? 1 : 0, files}); saveOut(id); drawWaits(); sendOut(id);
 }
 function againOut() { for (const x of outOf(ses.id)) if ((x.held || x.no) && !wants(x).length) { x.held = false; x.no = ''; x.lost = 0 } saveOut(ses.id); drawWaits(); sendOut(ses.id) }
 // inTime gives up on an answer, so that a dead connection does not hold up what waits.
@@ -2224,7 +2233,7 @@ async function sendOut(id) {
     x.busy = false;
     if (x.went) continue; // the conversation has it already
     if (!no) { wentOut(id, x); wait = 1000; draws(); continue }
-    if (posts ? isLost(no) : no instanceof TypeError) { x.lost = (x.lost || 0) + 1; saveOut(id); draws(); await new Promise(r => { all.wake = r; setTimeout(r, wait) }); wait = Math.min(wait * 2, 15000); continue }
+    if (posts ? isLost(no) : no instanceof TypeError) { if (posts) x.tried = performance.now(); x.lost = (x.lost || 0) + 1; saveOut(id); draws(); await new Promise(r => { all.wake = r; setTimeout(r, wait) }); wait = Math.min(wait * 2, 15000); continue }
     // It was refused. What came after it was written with it in mind, so that waits for a person too.
     x.no = no.message; x.tried = 0; for (const f of x.files) if (f.file) f.given = undefined; for (const y of all) if (y !== x && !y.no) y.held = true;
     saveOut(id);
@@ -3367,7 +3376,7 @@ function mayGo(id, who, text) {
 // givesTo sends something to the model that is chosen for a session, once a person agrees with that.
 async function givesTo(id, who, text, how) {
   const to = mayGo(id, who, text); if (!to) return false;
-  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true, status: e.status, unsure: isLost(e) && {...body, ...to}}) }))
+  await how(body => call('POST', `/api/sessions/${id}/messages`, {...body, ...to}).catch(e => { throw Object.assign(new Error(lostWay(e)), {told: true, status: e.status, sent: e.sent, unsure: isLost(e) && {...body, ...to}}) }))
     .catch(e => { throw e.told ? e : new Error('Not sent. ' + (e instanceof TypeError ? 'The server gave no answer.' : sentence(e.message))) }); // a file that did not get there
   return true;
 }
@@ -3413,6 +3422,8 @@ async function openSession(id, back, from) {
   // A command is for this page; it does not go to the agent.
   const send = () => /^\s*\.?\/focus\s*$/i.test(input.value) ? focus() : (input.value.trim() || files.list.length) && !button.disabled && attempt(async () => {
     const said = input.value, to = aboutWhat();
+    // The same words can have gone already, from a page that was left before the answer came. Then they can be anywhere in the conversation.
+    const sent = WAITS && !to && wentAs(`/api/sessions/${id}/messages`, {text: said}, files.list.map(x => fileKey(x.file))), last = sent ? 0 : mine.last;
     if (to && !said.trim()) throw new Error('Write your answer too, and not only a file.');
     if (to && to.boss !== id) {
       if (files.list.length) throw new Error('A file cannot go with this answer. Take it out first, or press ✕ to write to this thread.');
@@ -3421,11 +3432,11 @@ async function openSession(id, back, from) {
       moves(drawUnder); lookUnder(true);
     } else if (WAITS && !to && (!online || outLive(id).length)) { // it waits on this device, behind what waits there already
       const more = mayGo(id, who, said); if (!more) return;
-      keepPick(who.now()); who.touched = false; keepsOut(id, {text: said, ...more}, files.list); files.empty();
+      keepPick(who.now()); who.touched = false; keepsOut(id, {text: said, ...more}, files.list, last, sent); files.empty();
     } else {
       const now = [...files.list];
       try { if (!await gives(said, give => files.send(ids => give({text: said, files: ids, ...(to && {answers: to.id})})))) return }
-      catch (e) { if (!WAITS || to || !e.unsure) throw e; keepsOut(id, e.unsure, now); files.empty() } // no answer came, so it goes once more, under the same name
+      catch (e) { if (!WAITS || to || !e.unsure) throw e; keepsOut(id, e.unsure, now, last, e.sent); files.empty() } // no answer came, so it goes once more, under the same name
     }
     if (to) drops(to);
     for (const x of new Set([mine, ses?.id === id ? ses : mine])) x.went?.(said);
