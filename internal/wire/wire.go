@@ -1147,7 +1147,19 @@ type Offer struct {
 	ID      string `json:"id"`
 	Version string `json:"version,omitempty"` // its commit, if that is known
 	At      int64  `json:"at"`                // Unix milliseconds
+
+	// Only of a release, and only once its signature was right. An older app sends none of it.
+	Name   string   `json:"name,omitempty"`   // such as 2026.12.28
+	News   []string `json:"news,omitempty"`   // the first of what is new since the version that runs: text of others
+	More   int      `json:"more,omitempty"`   // how many lines there are besides those
+	Docker bool     `json:"docker,omitempty"` // the server in Docker on that computer is replaced too
 }
+
+// What an Offer says at most of what is new: the lines, and the letters of each.
+const (
+	OfferLines   = 3
+	OfferLetters = 160
+)
 
 // EndedText comes before the long work that was ended for an update, for the agent
 // that began it.
