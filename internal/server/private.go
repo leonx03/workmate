@@ -17,7 +17,7 @@ import (
 )
 
 // Private threads at the server: see "What happens at the end of a private thread" in the plan.
-// Nothing can start one yet: no request leads to NewPrivate.
+// Who starts and reads one is in privateasks.go.
 //
 // They are not in s.store, so nothing that goes over the ordinary sessions meets one. The requests
 // here are for the app on the computer that a thread runs on, and for nobody else. Each other one
@@ -262,13 +262,20 @@ func (p *privateShelf) leaveOut(q *wire.Paused) {
 // mayPrivately says whether a model is on for private work, by the accounts that its app told.
 func mayPrivately(accounts []wire.Account, account, model string) bool {
 	return slices.ContainsFunc(accounts, func(a wire.Account) bool {
-		return a.ID == account && slices.ContainsFunc(a.Private, func(p wire.Privately) bool { return p.Model == model })
+		return a.ID == account && a.Kind == wire.Own && slices.ContainsFunc(a.Private, func(p wire.Privately) bool { return p.Model == model })
 	})
 }
 
 // NewPrivate makes a private thread for a computer that is linked and knows them, with a model that
-// is on there. No request leads to it yet.
-func (s *Server) NewPrivate(about store.PrivateAbout) (store.PrivateThread, error) {
+// is on there, with its first steps. A model of a service never is.
+func (s *Server) NewPrivate(about store.PrivateAbout, first ...wire.Event) (store.PrivateThread, error) {
+	kind := wire.PrivateReading
+	if about.Key != "" {
+		kind = wire.PrivateKeys
+	}
+	if !wire.PrivatesOpen(kind) || about.Key != "" && (len(about.Files) > 0 || about.Ask != nil) {
+		return store.PrivateThread{}, errPrivateShut
+	}
 	if l := s.linkOf(about.Computer); l == nil || !l.hello.Private {
 		return store.PrivateThread{}, errPrivateApp
 	}
@@ -286,7 +293,7 @@ func (s *Server) NewPrivate(about store.PrivateAbout) (store.PrivateThread, erro
 	if err != nil {
 		return store.PrivateThread{}, err
 	}
-	x, _, err := st.Create(about)
+	x, _, err := st.Create(about, first...)
 	if err == nil {
 		s.privates.thread(st, x.ID)
 	}
@@ -302,6 +309,10 @@ func readPrivate(w http.ResponseWriter, r *http.Request, c caller, limit int64, 
 		http.Error(w, "only for the app", http.StatusForbidden)
 		return false
 	}
+	return strictly(w, r, limit, v)
+}
+
+func strictly(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
@@ -390,13 +401,43 @@ func (s *Server) privateSteps(w http.ResponseWriter, r *http.Request, c caller) 
 			steps = append(steps, ev)
 		}
 	}
-	if _, err := st.Append(id, steps...); errors.Is(err, store.ErrUnknown) { // it was deleted just now
+	kept, err := st.Append(id, steps...)
+	if err == nil {
+		err = keepTalk(st, id, steps)
+	}
+	if errors.Is(err, store.ErrUnknown) { // it was deleted just now
 		refusePrivate(w, errPrivateGone)
+		return
 	} else if err != nil {
 		refusePrivate(w, err)
-	} else {
-		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	if slices.ContainsFunc(kept, func(ev store.PrivateEvent) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped }) {
+		how := ""
+		for _, ev := range kept {
+			if ev.Kind == wire.Done || ev.Kind == wire.Stopped {
+				how = ev.Kind
+			}
+		}
+		s.privateTurn(id, how)
+	} else if len(kept) > 0 {
+		s.privateNews(c.id)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// keepTalk keeps how the agent of a thread calls the conversation, to go on with it later.
+func keepTalk(st *store.Private, id store.PrivateID, steps []wire.Event) error {
+	for _, ev := range slices.Backward(steps) {
+		if ev.Kind != wire.Agent {
+			continue
+		}
+		if x, err := st.Thread(id); err != nil || x.Talk == ev.ID {
+			return err
+		}
+		return st.Change(id, func(a *store.PrivateAbout) { a.Talk = ev.ID })
+	}
+	return nil
 }
 
 // privateOver is the end of a thread at the app. The conversation goes, and the answer says whether
@@ -408,7 +449,7 @@ func (s *Server) privateOver(w http.ResponseWriter, r *http.Request, c caller) {
 	if !readPrivate(w, r, c, 4<<10, &q) {
 		return
 	}
-	id, _, err := s.privateOf(q.Thread, c)
+	id, st, err := s.privateOf(q.Thread, c)
 	if q.Last {
 		if errors.Is(err, errPrivateGone) && s.privates.book.Is(id) == privateGone {
 			err = s.privates.book.Put(id, "")
@@ -434,7 +475,9 @@ func (s *Server) privateOver(w http.ResponseWriter, r *http.Request, c caller) {
 		reply(w, wire.PrivateDone{Later: true})
 		return
 	}
+	defer s.privateNews(c.id)
 	if !errors.Is(err, errPrivateGone) {
+		s.privateLeaves(id, st)
 		s.privates.book.PutOf(id, privateGoes, c.id) // also if the disk does not take that, it goes now
 	}
 	done := s.privates.clear(id)
@@ -594,7 +637,11 @@ func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
 				err = no
 				continue
 			}
+			s.asks.mu.Lock()
+			s.partGoes(x)
+			s.asks.mu.Unlock()
 			s.lookPrivate(x.Computer)
+			s.privateNews(x.Computer)
 		}
 	}
 	s.goOnClearing()
@@ -602,8 +649,15 @@ func (s *Server) endPrivates(is func(store.PrivateThread) bool) (err error) {
 }
 
 // EndPrivate ends one thread because a person deletes it, also one that cannot be opened. All of it
-// is gone once the app says so too. No request leads to it yet.
+// is gone once the app says so too.
 func (s *Server) EndPrivate(id store.PrivateID) error {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	return s.endPrivate(id)
+}
+
+// endPrivate is that for who has the lock of the asks.
+func (s *Server) endPrivate(id store.PrivateID) error {
 	if word, _ := s.privates.ended(id); word != "" {
 		return nil
 	}
@@ -613,13 +667,15 @@ func (s *Server) EndPrivate(id store.PrivateID) error {
 	} else if st == nil {
 		return store.ErrUnknown
 	}
-	_, computer, err := s.privates.thread(st, id)
+	x, computer, err := s.privates.thread(st, id)
 	if errors.Is(err, store.ErrUnknown) {
 		return err
 	}
 	if err := s.privates.book.PutOf(id, privateGoes, computer); err != nil {
 		return err // else a crash would forget that it has to go
 	}
+	s.partGoes(x)
+	s.privateNews(computer)
 	if computer != "" {
 		s.lookPrivate(computer)
 	} else { // it does not say where it is

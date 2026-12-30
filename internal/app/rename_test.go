@@ -280,17 +280,23 @@ func (x *renaming) notes() []wire.Note {
 	return all.Notes
 }
 
-func (x *renaming) state() (s wire.State) {
+func (x *renaming) state() wire.State {
 	x.t.Helper()
+	return liveState(x.t, x.phone)
+}
+
+// liveState is what a page gets when it opens.
+func liveState(t *testing.T, phone *http.Client) (s wire.State) {
+	t.Helper()
 	r, _ := http.NewRequest("GET", "http://workmate/api/live", nil)
 	r.Header.Set("X-Workmate", "1")
-	resp, err := x.phone.Do(r)
-	ok(x.t, err)
+	resp, err := phone.Do(r)
+	ok(t, err)
 	defer resp.Body.Close()
 	in := bufio.NewReader(resp.Body)
 	for kind := ""; ; {
 		l, err := in.ReadString('\n')
-		ok(x.t, err)
+		ok(t, err)
 		if v, ok := strings.CutPrefix(l, "event: "); ok {
 			kind = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(l, "data: "); ok && kind == "state" {

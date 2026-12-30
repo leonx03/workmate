@@ -73,6 +73,9 @@ func (s *Server) supervised(me wire.Session, l *link, q wire.SupervisorAsk) (wir
 	if wire.KeyChangesOpen() && slices.Contains([]string{wire.AskKey, wire.HintKey, wire.StopKey}, q.Do) {
 		return wire.SupervisorAnswer{}, fitsKey(q)
 	}
+	if wire.PrivatesOpen(wire.PrivateReading) && (q.Do == wire.AskPrivate || q.Do == wire.StopPrivate) {
+		return wire.SupervisorAnswer{}, s.asksPrivate(me, q)
+	}
 	switch q.Do {
 	case "look":
 		return s.superviseLook(me, l)
@@ -261,12 +264,16 @@ func (s *Server) away(computer string) bool {
 func (s *Server) onlyWaits(id string, q wire.SupervisorAsk) bool {
 	var known, began, before string // the commit: as last heard, and at the start of this turn and of the one before
 	open, behind := false, false    // a turn goes on; something may run in the background
+	opener := ""                    // the message that opened it, until the agent does something
 	steps, asks := map[string]wire.Event{}, map[string]wire.Event{}
 	err := s.store.Walk(id, func(ev wire.Event) {
 		if !open && (ev.Kind == wire.Ask || (ev.Kind == wire.Text || ev.Kind == wire.Tool) && ev.Tool != wire.Self) {
 			// A turn without a new message: that one waited already, or the agent
 			// began by itself.
 			open, began = true, known
+		}
+		if ev.Kind == wire.Text || ev.Kind == wire.Tool {
+			opener = ""
 		}
 		behind = behind || ev.Behind
 		switch ev.Kind {
@@ -281,8 +288,12 @@ func (s *Server) onlyWaits(id string, q wire.SupervisorAsk) bool {
 			if open {
 				break
 			}
-			if open, began = true, known; ev.Cut != "" { // the turn before goes on
+			if open, began, opener = true, known, store.CommandID(ev); ev.Cut != "" { // the turn before goes on
 				began = before
+			}
+		case wire.TakeBack:
+			if ev.OK && ev.ID == opener { // no turn began with it, so none ends
+				open, opener = false, ""
 			}
 		case wire.Tool:
 			steps[ev.ID] = ev
@@ -1122,7 +1133,7 @@ func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.S
 		return wire.SupervisorAnswer{Text: "It was not at work."}, nil
 	}
 	if busy(x) || x.Limit != nil {
-		if s.halt(l, x.ID, me.Role) != nil {
+		if s.haltTurn(l, x.ID, me.Role) != nil {
 			return wire.SupervisorAnswer{}, errStorage
 		}
 	} else { // it waits, and has to stay so
@@ -1134,7 +1145,7 @@ func (s *Server) superviseStop(me wire.Session, l *link, x wire.Session) (wire.S
 	}
 	s.unland(x)
 	for _, y := range list {
-		if s.halt(l, y.ID, me.Role) != nil {
+		if s.haltTurn(l, y.ID, me.Role) != nil {
 			return wire.SupervisorAnswer{}, errStorage
 		}
 	}
@@ -1451,9 +1462,12 @@ func (s *Server) endingOf(x wire.Session, about int64, why string) ending {
 		work, left = about, userWrote
 	}
 	r.why = strings.TrimSpace(why + left)
-	if turns != nil {
+	me, err := s.store.Session(x.Asker)
+	coordinates := err == nil && me.Role == wire.Coordinator
+	// A lead hears all that was said, unless a reply is in it or something has to be left out.
+	if turns != nil && (coordinates || left != "" || slices.ContainsFunc(turns, func(t turnSaid) bool { return t.reply })) {
 		r.turns = turns
-	} else if me, err := s.store.Session(x.Asker); err == nil && me.Role == wire.Coordinator {
+	} else if coordinates {
 		r.said = s.ending(x.ID, work)
 	} else {
 		r.said = s.said(x.ID, maxReport)
@@ -1563,6 +1577,7 @@ type ending struct {
 	work       wire.Session
 	said       string
 	turns      []turnSaid // instead of said, if the user replied from the conversation of the coordinator
+	seen       bool       // there are answers to the user in it, and that conversation shows them all
 	left       []leftStep
 	why        string // it ends here, if the session itself does not say so
 	gone       bool   // the session is deleted
@@ -1829,6 +1844,7 @@ func (s *Server) tell(r ending) error {
 		return err
 	}
 	out, err := s.write(r.supervisor, l, func(me wire.Session) wire.Event {
+		r.seen = s.seen(me, r)
 		ev := reportOf(me, r)
 		ev.Under = s.deafTo(x.ID)
 		ev.Fine = s.reportFine(me, r, ev)
@@ -1911,6 +1927,9 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	if me.Role == wire.Lead {
 		text += "\n\n" + taskList(me.Tasks)
 	}
+	if r.seen && r.turns[len(r.turns)-1].reply { // else the last words in it are others
+		text += "\n\n" + userSees
+	}
 	ev := wire.Event{Text: text, From: x.ID, Threads: []string{x.ID}, About: r.about, Upto: r.upto}
 	for _, p := range x.PRs { // the row says these
 		if f, is := p.Fault(); is {
@@ -1919,6 +1938,9 @@ func reportOf(me wire.Session, r ending) wire.Event {
 	}
 	return ev
 }
+
+// userSees ends a report of which the last words are an answer that the user got already.
+const userSees = "The user sees this answer in this conversation. Do not repeat it. Say only what it changes."
 
 // spoken is one text of an agent, or how its work went wrong.
 type spoken struct {
@@ -2078,6 +2100,10 @@ func turnsText(me wire.Session, list []turnSaid) (text string, wrote int) {
 			parts = append(parts, wentOnWith)
 		} else if t.reply {
 			wrote++
+			if t.never {
+				parts = append(parts, "The user wrote there, from "+conversationOf(me, t.via)+", and that was stopped before the session got it. So its words are not here.")
+				continue
+			}
 			text := t.wrote
 			if len(text) > maxReply {
 				text = beginOf(text, maxReply) + "\n\n(The rest of this message is left out.)"

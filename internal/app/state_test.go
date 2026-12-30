@@ -40,6 +40,7 @@ var statePlaces = map[string]string{
 	"yeses":   isAgain, // on disk; each way asks for its own
 	"threads": isAgain, // these are no sessions and are never handed on: they close with the app, and what stays of them is in Docker
 	"ends":    isAgain, // on disk is which of those rest or have to go. What they said and the server does not have is lost on purpose, and an update waits for it
+	"orders":  isAgain, // no session asks for anything in it. What did not begin yet is lost, and the server hears that when it asks
 }
 
 func TestEveryFieldOfTheAppHasAPlace(t *testing.T) {

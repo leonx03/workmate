@@ -331,8 +331,18 @@ func TestAStoppedMessageIsNeverSent(t *testing.T) {
 				} else if app == silent {
 					links()
 				}
-				if x := p.session(id); busy(x) || len(x.Undone) != 1 || x.Undone[0].Sent || x.Undone[0].By != "phone" {
-					t.Errorf("it does not end: %s %+v", x.State, x.Undone)
+				want := []int64{2, 6}    // the turn, and what waited for it
+				if way == "given back" { // the first stop was about the turn alone, so that message still went on then
+					want = want[1:]
+				}
+				x, left := p.session(id), []int64{}
+				for _, u := range x.Undone {
+					if left = append(left, u.Seq); u.Sent != (u.Seq == 2) || u.By != "phone" {
+						t.Errorf("%+v", u)
+					}
+				}
+				if busy(x) || !slices.Equal(left, want) {
+					t.Errorf("it does not end: %s, and %v can be sent again, not %v", x.State, left, want)
 				}
 				p.updated()
 				p.s.deliverAll(p.pc)

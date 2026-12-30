@@ -20,13 +20,53 @@ var reposTime = 30 * time.Second
 
 // look tells which folders are in a folder on a computer, and what else the page
 // of it asks.
-func (s *Server) look(w http.ResponseWriter, r *http.Request, _ caller) {
+func (s *Server) look(w http.ResponseWriter, r *http.Request, by caller) {
 	q := r.URL.Query()
+	if q.Get("about") == wire.AskRename {
+		s.lookToRename(w, r, by)
+		return
+	}
 	c := wire.Command{Type: wire.Look, Folder: q.Get("folder")}
 	if about := q.Get("about"); about == wire.AskGitHub || about == wire.AskUnsent {
 		c.Text = about
 	}
 	s.askDisk(w, r, q.Get("computer"), c)
+}
+
+// lookToRename asks what another name of a folder means there, for who may ask that name too.
+func (s *Server) lookToRename(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.mayApprove || c.isComputer {
+		http.Error(w, notRenamedHere, http.StatusForbidden)
+		return
+	}
+	q := r.URL.Query()
+	ask := wire.Renaming{Name: q.Get("name"), Back: q.Get("back")} // no name yet: what goes along with any
+	if ask.Name != "" && (!plainName(ask.Name) || ask.Back != "") || len(ask.Back) > 100 {
+		http.Error(w, "unreadable request", http.StatusBadRequest)
+		return
+	}
+	l := s.linkOf(q.Get("computer"))
+	if l == nil {
+		http.Error(w, "this computer is not reachable", http.StatusConflict)
+		return
+	}
+	s.mu.Lock()
+	renames := l.hello.Renames
+	s.mu.Unlock()
+	if !renames {
+		http.Error(w, "Update Workmate on "+s.nameOf(l.id)+" first.", http.StatusConflict)
+		return
+	}
+	x, err := s.asksDisk(r.Context(), l.id, wire.Command{Type: wire.Look, Folder: q.Get("folder"), Text: wire.AskRename, Rename: &ask})
+	if err != nil {
+		refuse(w, err)
+		return
+	}
+	if !s.mayApproveNow(c) { // the app can look for minutes, and says what is in the way
+		http.Error(w, notRenamedHere, http.StatusForbidden)
+		return
+	}
+	reply(w, x)
 }
 
 // makeFolder makes a folder in another one.

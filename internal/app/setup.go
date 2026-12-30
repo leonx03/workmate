@@ -563,6 +563,15 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	if same && rights.Same(old.Folders, now) {
 		return nil
 	}
+	to := old
+	to.Mode, to.Chosen, to.Direct, to.Far, to.Apart, to.Folders = next.Mode, next.Chosen, next.Direct, next.Far, next.Apart, now
+	changed, err := a.mayOpen(old, to)
+	if err != nil && session != "" { // its agent hears this, and not why
+		return errWider
+	} else if err != nil {
+		return err
+	}
+	defer changed()
 	at := time.Now().UnixMilli()
 	who := by
 	if session != "" {
@@ -579,6 +588,7 @@ func (a *App) put(by, session string, next setup, text []string) error {
 	}); err != nil {
 		return unsaved{err}
 	}
+	changed()
 	a.enforce(old.Folders, now)
 	a.recheckDesk()
 	if known(old.Mode) != wire.ModeSandbox && known(next.Mode) == wire.ModeSandbox {
@@ -1048,11 +1058,12 @@ var tools = []agent.Tool{
 			"repo": map[string]any{"type": "string", "description": "Which repository, as owner/name. Only needed if this session has more than one; each is in a folder of its own."}}}},
 }
 
-func (a *App) call(session, tool string, input json.RawMessage) agent.Reply {
+func (a *App) call(session, use, tool string, input json.RawMessage) agent.Reply {
 	if a.threads.has(session) { // it has tools of its own, see PrivateStart
 		return agent.Reply{Text: noTool(tool)}
 	}
 	w := a.works.get(session)
+	w.use = use
 	if err := may(a.rules(w), w); err != nil {
 		return agent.Reply{Text: err.Error()}
 	}
@@ -1201,7 +1212,7 @@ func (a *App) propose(session string, w work, input json.RawMessage) (string, bo
 		return "nothing would change: it is like that already", true
 	}
 	detail := strings.Join(text, "\n") + because(q.Reason)
-	if _, no := a.asksOr(session, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()},
+	if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Setup", Text: text[0], Detail: detail, Why: whyRights, Here: wider, At: time.Now().UnixMilli()},
 		"The user did not approve this change. Do not propose it again unless they ask."); no != "" {
 		return no, false
 	}

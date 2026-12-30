@@ -26,7 +26,7 @@ import (
 const mostNamed = 100 // messages in one request
 
 var (
-	errNoJoins  = refusal{http.StatusConflict, "Workmate on that computer is older, or was not reachable since the server started, so this message waits for the end of the turn"}
+	errNoJoins  = refusal{http.StatusConflict, "Workmate on that computer is older, so this message waits for the end of the turn"}
 	errNotNow   = refusal{http.StatusConflict, "Workmate is being updated on that computer, so nothing is sent now. The message goes on its way after that"}
 	errNotTheir = refusal{http.StatusForbidden, "a computer that runs agents cannot do this in a browser; use a phone or that computer's Workmate window"}
 	errUsesIt   = refusal{http.StatusForbidden, "a session uses this computer now and could press this itself; do it on another device"}
@@ -102,9 +102,7 @@ func (s *Server) pressWaiting(w http.ResponseWriter, r *http.Request, c caller, 
 // letsJoin reports whether the app of a computer lets a message join a turn, as it said when it
 // last linked. Then it also knows these orders.
 func (s *Server) letsJoin(computer string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.joiners[computer]
+	return s.devices.joining()[computer]
 }
 
 // expects gives the app a moment to answer orders. One that is not in fresh is late, so after
@@ -187,4 +185,5 @@ func (s *Server) rested(id string) {
 		}
 	}
 	s.report(id)
+	s.newFaults(x.Computer) // after the report, which can say the same
 }

@@ -27,8 +27,7 @@ import (
 )
 
 // The closed sandbox of a private thread: see "The sandbox of a private thread" in the plan.
-// Nothing asks for one yet: no request of the server, page or window, and no tool, leads to
-// StartPrivate.
+// Who asks for one is in privateorders.go.
 //
 // A private thread is no session of this app. It is not in works, boxes or the agents of
 // Options.Agent, and it has no folder, rules or notes. What it says waits in memory alone, in
@@ -49,8 +48,14 @@ type PrivateStart struct {
 	Tools []agent.Tool
 	Call  func(tool string, input json.RawMessage) agent.Reply
 
+	// Key is for a key change. Then the tools are all that its agent has, and there are no files.
+	Key bool
+
 	// Hear can hear what happens in it, besides the server. The app writes none of that down.
 	Hear func(wire.Event)
+	// Told is the word that a person saw, if that has to count until its sandbox and both volumes are
+	// gone and not only until it is over: see helpLeft.
+	Told string
 	// Over hears why it ended for good, once. By then it is written down that all of it has to go.
 	// When the app stops nobody hears that.
 	Over func(why error)
@@ -104,6 +109,9 @@ type PrivateThread struct {
 	box    *box.Box // the last one
 	unused bool     // no agent is in it yet
 	talk   string
+
+	word    string      // Told of its start
+	refused atomic.Bool // its gate did not let a question through since the last message
 }
 
 // privateThreads are those that are open, by ID.
@@ -162,7 +170,14 @@ func (p *privateThreads) close() {
 // off, and waits until it answers. If a new one fails halfway, it is over and all of it goes; before
 // that point nothing is here, and who made it at the server tries again or calls DropPrivate.
 func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread, error) {
-	if s.ID.String() == "" || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
+	kind := wire.PrivateReading
+	if s.Key {
+		kind = wire.PrivateKeys
+	}
+	if !wire.PrivatesOpen(kind) {
+		return nil, errPrivateShut
+	}
+	if s.Key && (len(s.Files) > 0 || s.Again || len(s.Tools) == 0) || s.ID.String() == "" || s.Again && len(s.Files) > 0 || s.Talk != "" && !(s.Again && aTalk.MatchString(s.Talk)) || len(s.Tools) > 0 && s.Call == nil {
 		return nil, errPrivateBegin
 	}
 	x, err := a.accountOf(s.Account)
@@ -194,12 +209,12 @@ func (a *App) StartPrivate(ctx context.Context, s PrivateStart) (*PrivateThread,
 		return nil, ctx.Err()
 	}
 	t := &PrivateThread{On: on, ID: s.ID, to: to, ends: s.Over, app: a, id: s.ID.String(), model: s.Model, path: at.Path, key: x.Key, size: a.holdsOf(s.Account, s.Model),
-		way: way, hear: s.Hear, talk: s.Talk, done: make(chan struct{})}
+		way: way, word: s.Told, hear: s.Hear, talk: s.Talk, done: make(chan struct{})}
 	// The agent asks for its model at the gate, which knows where that is. So what runs it
 	// gets no address to ask something at by itself, and no key.
 	t.account = agent.Account{ID: x.ID, Name: x.Name, Kind: wire.Own, URL: at.Path}
-	t.host = &agent.Host{Private: true, Mark: a.opt.Agent.Mark, Tools: s.Tools, Decide: t.decide, Emit: t.heard,
-		Call: func(_, tool string, input json.RawMessage) agent.Reply {
+	t.host = &agent.Host{Private: true, Bare: s.Key, Mark: a.opt.Agent.Mark, Tools: s.Tools, Decide: t.decide, Emit: t.heard,
+		Call: func(_, _, tool string, input json.RawMessage) agent.Reply {
 			if !slices.ContainsFunc(s.Tools, func(x agent.Tool) bool { return x.Name == tool }) {
 				return agent.Reply{Text: noTool(tool)}
 			}
@@ -323,7 +338,8 @@ func (t *PrivateThread) start(ctx context.Context) (*box.Box, error) {
 
 // gate is the only way out of its sandbox: the answers of its model.
 func (t *PrivateThread) gate() *box.Gate {
-	return &box.Gate{Private: &box.Answers{Path: t.path, Model: t.model}, Own: t.way.To, OwnKey: t.key, OwnWay: t.way}
+	return &box.Gate{Private: &box.Answers{Path: t.path, Model: t.model}, Own: t.way.To, OwnKey: t.key, OwnWay: t.way,
+		Refused: func() { t.refused.Store(true) }}
 }
 
 // end ends its sandbox, and waits until it is gone. Its files stay.
@@ -368,6 +384,7 @@ func (t *PrivateThread) Say(ctx context.Context, text string) error {
 		return err
 	}
 	defer leave()
+	t.refused.Store(false)
 	t.says.Add(1)
 	if err := t.begins(); err != nil { // after a crash nobody would know that its answer is not whole
 		return err
@@ -504,6 +521,9 @@ func (t *PrivateThread) heard(_ string, ev wire.Event) {
 // decide says what its agent may do. In the sandbox that is all, except where the agent keeps
 // its own things. Nobody is asked anything: what would need that is refused.
 func (t *PrivateThread) decide(_ string, act agent.Action) string {
+	if t.host.Bare {
+		return wire.No
+	}
 	switch act.What {
 	case wire.Run:
 		return wire.Yes

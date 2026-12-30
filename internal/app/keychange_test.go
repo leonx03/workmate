@@ -170,7 +170,7 @@ type keyTest struct {
 	later     *atomic.Int64 // how far its clock is ahead
 }
 
-var quickKeys = keyTimes{Answer: time.Hour, Near: time.Hour, Look: 10 * time.Millisecond, Again: 20 * time.Millisecond, Tell: time.Hour}
+var quickKeys = keyTimes{Answer: time.Hour, Near: time.Hour, Help: time.Hour, Look: 10 * time.Millisecond, Again: 20 * time.Millisecond, Tell: time.Hour}
 
 // newKeyTest has an app with a vault and no server. Agents may work directly there if direct.
 func newKeyTest(t *testing.T, direct bool, times ...keyTimes) *keyTest {

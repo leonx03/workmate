@@ -23,6 +23,7 @@ var withPrivates = wire.Hello{Run: "r1", Pauses: true, Private: true, Accounts: 
 
 // privateNet has a computer "pc" with a private thread, and an ordinary session on it.
 func privateNet(t *testing.T) (n *net, pc string, id store.PrivateID, line *bufio.Reader) {
+	wire.OpenPrivates(t)
 	n = newNet(t)
 	n.join("phone", "")
 	pc = n.join("pc", "key")
@@ -609,6 +610,7 @@ func TestWhatGoesWithAPrivateThread(t *testing.T) {
 }
 
 func TestAnOlderAppGetsNothingPrivate(t *testing.T) {
+	wire.OpenPrivates(t)
 	n := newNet(t)
 	pc := n.join("pc", "key")
 	n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true})

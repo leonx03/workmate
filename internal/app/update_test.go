@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1553,7 +1554,10 @@ func TestTheWindowPassesOnAWordAboutAnUpdate(t *testing.T) {
 
 // puts makes a version ready, as the program that updates does it. That program itself
 // is made up here: it only begins the update.
-func (u *updater) puts() ready.Offer {
+func (u *updater) puts() ready.Offer { u.t.Helper(); return u.putsWith(func(*ready.Offer) {}) }
+
+// putsWith does so with something more in it. Each has an ID of its own from the start.
+func (u *updater) putsWith(more func(*ready.Offer)) ready.Offer {
 	u.t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -1568,6 +1572,7 @@ func (u *updater) puts() ready.Offer {
 		u.t.Fatal(err)
 	}
 	x := ready.Offer{ID: store.NewID(), Version: "1234567", At: 5, App: ready.File{Path: self}, New: f, Program: f, Dir: u.work}
+	more(&x)
 	if err := x.Write(u.app.opt.Dir); err != nil {
 		u.t.Fatal(err)
 	}
@@ -1725,47 +1730,16 @@ func TestTheWindowShowsOnlyAReleaseThatIsProved(t *testing.T) {
 	const text = "A line that the owner signed"
 	signs := func(version string, key ed25519.PrivateKey) []byte {
 		t.Helper()
-		n, err := release.Number(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum, err := ready.Sum(filepath.Join(u.work, "a new version"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		is := release.Content{Size: 3, Sum: sum}
-		l := release.List{Repo: release.Repo, Version: version, Number: n, Commit: strings.Repeat("c", 40), Time: time.Now(), News: []release.News{{Version: version, New: []string{text}}}}
-		for _, use := range []string{ready.ForApp, ready.ForUpdate} {
-			l.Files = append(l.Files, release.File{Name: use + ".zst", For: use, System: ready.System, Content: is, Unpacked: &is})
-		}
-		b, err := release.Sign(l, "test", key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
+		return u.signs(key, version, release.News{Version: version, New: []string{text}})
 	}
 	at := filepath.Join(u.work, release.Signed)
-	// puts makes a release ready, with the hash that its list has now.
-	puts := func(list []byte) ready.Offer {
-		t.Helper()
-		x := u.puts()
-		if err := os.WriteFile(at, list, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f, err := ready.Of(at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		x.Release = &f
-		if err := x.Write(u.app.opt.Dir); err != nil {
-			t.Fatal(err)
-		}
-		return x
-	}
+	puts := func(list []byte) ready.Offer { t.Helper(); return u.putsRelease(list, true) }
 	shown := func(what string, x ready.Offer) {
 		t.Helper()
 		if got := u.shows().Offer; got == nil || got.ID != x.ID {
 			t.Errorf("%s: there is no button: %+v", what, got)
+		} else if (got.Name != "" && slices.Equal(got.News, []string{text}) && got.Docker) != (x.Release != nil) {
+			t.Errorf("%s: it says %+v", what, got)
 		}
 	}
 	hidden := func(what string, x ready.Offer) {
@@ -1774,9 +1748,13 @@ func TestTheWindowShowsOnlyAReleaseThatIsProved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range []string{x.ID, x.Version, text, "2026.12"} {
-			if strings.Contains(string(b), s) {
-				t.Errorf("%s: the window shows %q: %s", what, s, b)
+		s, err := json.Marshal(u.app.offerSays()) // what the server hears, and each phone from there
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, no := range []string{x.ID, x.Version, text, "2026.12", "docker"} {
+			if strings.Contains(string(b)+string(s), no) {
+				t.Errorf("%s: %q shows: %s %s", what, no, b, s)
 			}
 		}
 		u.presses(409, wire.UpdateNow, "", x.ID)
@@ -1821,6 +1799,116 @@ func TestTheWindowShowsOnlyAReleaseThatIsProved(t *testing.T) {
 	noKey.Store(true)
 	hidden("a build without a key", puts(signs("2026.12.29", key)))
 	shown("an own build, in a build without a key", u.puts())
+}
+
+// signs makes the list of a release with the programs of puts, as the owner signs it.
+func (u *updater) signs(key ed25519.PrivateKey, version string, news ...release.News) []byte {
+	u.t.Helper()
+	n, err := release.Number(version)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	sum, err := ready.Sum(filepath.Join(u.work, "a new version"))
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	is := release.Content{Size: 3, Sum: sum}
+	l := release.List{Repo: release.Repo, Version: version, Number: n, Commit: strings.Repeat("c", 40), Time: time.Now(), News: news}
+	for _, use := range []string{ready.ForApp, ready.ForUpdate} {
+		l.Files = append(l.Files, release.File{Name: use + ".zst", For: use, System: ready.System, Content: is, Unpacked: &is})
+	}
+	b, err := release.Sign(l, "test", key)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	return b
+}
+
+// putsRelease makes a release ready, with the hash that its list has now.
+func (u *updater) putsRelease(list []byte, docker bool) ready.Offer {
+	u.t.Helper()
+	at := filepath.Join(u.work, release.Signed)
+	if err := os.WriteFile(at, list, 0o600); err != nil {
+		u.t.Fatal(err)
+	}
+	f, err := ready.Of(at)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	return u.putsWith(func(x *ready.Offer) { x.Release, x.Docker = &f, docker })
+}
+
+// Before a person presses, the window and each phone say what a release brings since the
+// version that runs, and whether the server in Docker goes along.
+func TestTheUpdateSaysWhatIsNew(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, running := ready.Keys, server.Release
+	t.Cleanup(func() { ready.Keys, server.Release = keys, running }) // once the app is closed
+	ready.Keys = func() (release.Keys, error) { return release.Keys{"test": pub}, nil }
+	server.Release = "2026.12.25"
+	u := newUpdater(t, quick, server.UpdateTimes{})
+	told := func(x ready.Offer) (o *wire.Offer) {
+		t.Helper()
+		eventually(t, "the phone hears of it", func() bool {
+			var s wire.State
+			u.hears("state", &s)
+			o = s.Computers[0].Offer
+			return o != nil && o.ID == x.ID
+		})
+		return o
+	}
+	long, html := strings.Repeat("long", 100), `<img src=x onerror=alert(1)> **bold** [a](https://example.com)`
+	all := []release.News{{Version: "2026.12.28", New: []string{html}, Fixed: []string{"repaired"}}, {Version: "2026.12.26", New: []string{long, "third", "fourth"}},
+		{Version: "2026.12.25", New: []string{"what runs has this"}}, {Version: "2026.12.24", New: []string{"and this"}}}
+	u.puts()
+	for _, docker := range []bool{true, false} {
+		x := u.putsRelease(u.signs(key, "2026.12.28", all...), docker)
+		want := wire.Offer{ID: x.ID, Version: strings.Repeat("c", 7), At: x.At, Name: "2026.12.28", News: []string{html, long[:wire.OfferLetters-1] + "…", "third"}, More: 2, Docker: docker}
+		if got := u.shows().Offer; got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("the window hears %+v, not %+v", got, want)
+		}
+		if got := told(x); !reflect.DeepEqual(*got, want) {
+			t.Errorf("the phone hears %+v, not %+v", got, want)
+		}
+	}
+	// What a person built says no more than it did.
+	x := u.puts()
+	if b, _ := json.Marshal(told(x)); string(b) != fmt.Sprintf(`{"id":%q,"version":"1234567","at":5}`, x.ID) {
+		t.Errorf("of an own build the phone hears %s", b)
+	}
+}
+
+func TestNewsSinceTheVersionThatRuns(t *testing.T) {
+	l := &release.List{Version: "2026.12.28.2", Number: 2026122802}
+	for _, v := range []string{"2026.12.28.2", "2026.12.28", "2026.12.27", "2026.12.26"} {
+		l.News = append(l.News, release.News{Version: v, New: []string{"new " + v}, Fixed: []string{"fixed " + v}})
+	}
+	for _, c := range []struct {
+		what string
+		now  release.Build
+		want string // of what is new; the same is repaired
+	}{
+		{"the release before it", release.Build{Number: 2026122801}, "2026.12.28.2"},
+		{"two were skipped", release.Build{Number: 2026122701}, "2026.12.28.2 2026.12.28"},
+		{"older than all in the list", release.Build{Number: 2026120101}, "2026.12.28.2 2026.12.28 2026.12.27 2026.12.26"},
+		{"going back from it stopped halfway", release.Build{Number: 2026122802}, "2026.12.28.2"},
+		{"an own build: the release of that day may hold more", release.Build{Time: time.Date(2026, 12, 27, 23, 0, 0, 0, time.UTC)}, "2026.12.28.2 2026.12.28 2026.12.27"},
+		{"an own build, by the day of a release", release.Build{Time: time.Date(2026, 12, 28, 1, 0, 0, 0, time.FixedZone("", 2*3600))}, "2026.12.28.2 2026.12.28 2026.12.27"},
+		{"an own build of a day after it", release.Build{Time: time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)}, "2026.12.28.2"},
+	} {
+		var want []string
+		for _, kind := range []string{"new ", "fixed "} {
+			for _, v := range strings.Fields(c.want) {
+				want = append(want, kind+v)
+			}
+		}
+		if got := newsSince(l, c.now); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, not %q", c.what, got, want)
+		}
+	}
 }
 
 func TestAPersonBeginsAnUpdate(t *testing.T) {

@@ -117,6 +117,7 @@ func boxIn(args []string) string {
 }
 
 type privateTest struct {
+	own string
 	*dockerTest
 	file string // that starts the model
 	srv  *server.Server
@@ -135,6 +136,7 @@ type privateTest struct {
 	uses   bool     // an ordinary session uses the server of the model
 	asked  string   // the last question about that
 	ended  []error  // why threads ended
+	orders func(wire.PrivateOrder)
 }
 
 type lockedText struct {
@@ -160,13 +162,20 @@ const (
 )
 
 func newPrivateTest(t *testing.T) *privateTest {
+	wire.OpenPrivates(t)
+	return newPrivateWorld(t, "")
+}
+
+// newPrivateWorld has the door as it is. Own is the computer whose app has the server in it, if one has.
+func newPrivateWorld(t *testing.T, own string) *privateTest {
+	t.Helper()
 	d := newDockerTest(t)
 	d.put("image")
 	home := t.TempDir()
 	ok(t, os.WriteFile(filepath.Join(d.here, "agent"), []byte(filepath.Join(home, "hears")), 0o600))
 	_, file := withLocal(t, d.App, home)
 	setLocal(t, d.App, func(x *agent.Account) { x.Key, x.URL = madeUpKey, x.URL+"/base" })
-	p := &privateTest{dockerTest: d, file: file, data: t.TempDir(), logs: &lockedText{}}
+	p := &privateTest{own: own, dockerTest: d, file: file, data: t.TempDir(), logs: &lockedText{}}
 	p.now.Store(time.Now().UnixNano())
 	was := log.Writer()
 	log.SetOutput(p.logs)
@@ -181,7 +190,7 @@ func newPrivateTest(t *testing.T) *privateTest {
 // about private threads. Of all else it knows nothing.
 func (p *privateTest) serve() {
 	p.t.Helper()
-	srv, err := server.New(server.Options{Dir: p.data, HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
+	srv, err := server.New(server.Options{Dir: p.data, Own: p.own, HostOK: func(string) bool { return true }, Identify: func(*http.Request) (wire.Peer, error) {
 		return wire.Peer{ID: "pc", Name: "pc", Owner: "me", Addr: "pc"}, nil
 	}})
 	ok(p.t, err)
@@ -199,18 +208,41 @@ func (p *privateTest) serve() {
 	line := httptest.NewServer(srv)
 	p.t.Cleanup(line.Close)
 	p.t.Cleanup(line.CloseClientConnections)
-	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
+	hello, _ := json.Marshal(wire.Hello{Run: "r", Private: true, Orders: true, Closed: true, Accounts: []wire.Account{{ID: "o", Kind: wire.Own, Private: []wire.Privately{{Model: local}}}}})
 	r, _ = ask("/api/app/link?hello=" + url.QueryEscape(string(hello)))
 	r.Host, r.URL.Host = r.URL.Host, strings.TrimPrefix(line.URL, "http://")
 	resp, err := http.DefaultClient.Do(r)
 	ok(p.t, err)
 	p.t.Cleanup(func() { resp.Body.Close() })
-	if first, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil { // by then it is on
+	from := bufio.NewReader(resp.Body)
+	if first, err := from.ReadString('\n'); err != nil { // by then it is on
 		p.t.Fatal(first, err)
 	}
+	go func() {
+		for {
+			l, err := from.ReadString('\n')
+			if err != nil {
+				return
+			}
+			var c wire.Command
+			if v, is := strings.CutPrefix(l, "data: "); is && json.Unmarshal([]byte(v), &c) == nil && c.Type == wire.DoPrivate {
+				p.mu.Lock()
+				do := p.orders
+				p.mu.Unlock()
+				if do != nil {
+					do(*c.Order)
+				}
+			}
+		}
+	}()
 	else404 := p.opt.Client.Transport
 	p.opt.Client.Transport = trip(func(r *http.Request) (*http.Response, error) {
 		what, private := strings.CutPrefix(r.URL.Path, "/api/app/private/")
+		if r.URL.Path == "/api/app/keychanges" && !p.away.Load() {
+			w := httptest.NewRecorder()
+			p.srv.ServeHTTP(w, r)
+			return w.Result(), nil
+		}
 		if !private {
 			return else404.RoundTrip(r)
 		}
@@ -527,14 +559,14 @@ func TestAPrivateThread(t *testing.T) {
 		t.Error("it is among the ordinary sandboxes or sessions")
 	}
 	for _, tool := range append(slices.Clone(tools), putTool, filesTool, computerTool, deskTool, adminTool) {
-		if r := p.call(id.String(), tool.Name, json.RawMessage(`{}`)); r.OK || r.Text != noTool(tool.Name) {
+		if r := p.call(id.String(), "", tool.Name, json.RawMessage(`{}`)); r.OK || r.Text != noTool(tool.Name) {
 			t.Errorf("%s: %+v", tool.Name, r)
 		}
-		if r := x.host.Call(id.String(), tool.Name, nil); r.OK || r.Text != noTool(tool.Name) {
+		if r := x.host.Call(id.String(), "", tool.Name, nil); r.OK || r.Text != noTool(tool.Name) {
 			t.Errorf("its agent has %s: %+v", tool.Name, r)
 		}
 	}
-	if r := x.host.Call(id.String(), "choose", nil); !r.OK || called != "choose" {
+	if r := x.host.Call(id.String(), "", "choose", nil); !r.OK || called != "choose" {
 		t.Errorf("a tool of its own: %+v", r)
 	}
 	for _, kind := range []string{wire.User, wire.Forget, wire.Compact, "stop"} {
@@ -894,6 +926,26 @@ func TestAYesThatCannotBeWrittenDown(t *testing.T) {
 	}
 	if p, _ := a.Config().Privates.of("o", local); !p.On {
 		t.Error("it was written down, so this tests nothing")
+	}
+}
+
+// Off by a person is off for what goes on now, also if the disk does not take that.
+func TestOffThatCannotBeWrittenDown(t *testing.T) {
+	a, home := newApp(t)
+	withLocal(t, a, home)
+	mustTick(t, a, local, false)
+	way, _, err := a.privateWay("o", local)
+	ok(t, err)
+	settings := filepath.Join(a.opt.Dir, "config.json")
+	ok(t, os.Remove(settings))
+	ok(t, os.MkdirAll(filepath.Join(settings, "x"), 0o700))
+	if err := a.SetPrivate(t.Context(), "o", local, false, false, ""); err == nil {
+		t.Fatal("it was written down, so this tests nothing")
+	}
+	select {
+	case <-way.Over:
+	default:
+		t.Error("the way goes on")
 	}
 }
 

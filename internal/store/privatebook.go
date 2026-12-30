@@ -160,13 +160,13 @@ func (b *PrivateBook) Whose(id PrivateID) (word, computer string) {
 func (b *PrivateBook) Of(words ...string) (list []PrivateID) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for id, x := range b.all {
-		if len(words) == 0 || slices.Contains(words, x.word) {
-			list = append(list, id)
+	return inOrder(func(yield func(PrivateID) bool) {
+		for id, x := range b.all {
+			if (len(words) == 0 || slices.Contains(words, x.word)) && !yield(id) {
+				return
+			}
 		}
-	}
-	slices.SortFunc(list, func(x, y PrivateID) int { return strings.Compare(x.id, y.id) })
-	return list
+	})
 }
 
 // Err says why the file could not be read.

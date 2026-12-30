@@ -635,6 +635,8 @@ func TestAPrivateGateIsClosed(t *testing.T) {
 func TestAPrivateGateAsksOneModel(t *testing.T) {
 	at, came, _ := model(t, false, nil)
 	g := closed(t, at, make(chan struct{}))
+	var refused atomic.Int32
+	g.Refused = func() { refused.Add(1) }
 	with := func(more string) string { return `{"model":"ticked","messages":[],` + more + `}` }
 	says := func(blocks string) string {
 		return `{"model":"ticked","messages":[{"role":"user","content":[` + blocks + `]}]}`
@@ -646,17 +648,28 @@ func TestAPrivateGateAsksOneModel(t *testing.T) {
 		says(`{"type":"tool_use","id":"a","name":"Read","input":{"model":"other","source":{"type":"url","url":"http://x"}}}`),
 		says(`{"type":"tool_result","tool_use_id":"a","is_error":false,"content":[{"type":"text","text":"x"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}`),
 		with(`"system":[{"type":"text","text":"x"}],"tools":[{"name":"a","description":"b","input_schema":{"type":"object"}},{"type":"custom","name":"c"}],"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"context_management":{"edits":[]},"metadata":{"user_id":"x"},"max_tokens":1,"stream":false`),
+		says(`{"type":"tool_result","tool_use_id":"a","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AA=="}}],"cache_control":{"type":"ephemeral"}}`),
+		says(`{"type":"document","title":"x","source":{"type":"content","content":[{"type":"text","text":"x"}]}},{"type":"thinking","thinking":"x","signature":""},{"type":"redacted_thinking","data":"x"}`),
+		says(`{"type":"tool_use","id":"a","name":"x","input":` + strings.Repeat(`{"$ref":`, 40) + `"http://x"` + strings.Repeat("}", 40) + `}`),
+		with(`"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"},{"type":"clear_tool_uses_20250919","keep":{"type":"tool_uses","value":3},"exclude_tools":["a"]}]},"thinking":{"type":"enabled","budget_tokens":9},"tool_choice":{"type":"tool","name":"a"},"stop_sequences":["x"]`),
+		with(`"tools":[{"name":"a","input_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"$ref":{"type":"string"},"b":{"$ref":"#/$defs/c"}},"$defs":{"c":{}}},"cache_control":{"type":"ephemeral","ttl":"1h"}}],"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}`),
+		// Only a name can point to an address, and not a value that is called like one.
+		with(`"tools":[{"name":"a","input_schema":{"required":["$id","name"],"enum":["$ref","http://x"],"description":"$schema","title":"http://x","$dynamicRef":"#x","properties":{"$id":{"const":"$ref"},"name":{}}}}]`),
 	} {
 		before := came.Load()
 		if code, said := asks(t, g, true, false, "POST", answers, body); code != 200 || came.Load() != before+1 {
 			t.Errorf("%s: %d %s", body, code, said)
 		}
 	}
+	if refused.Load() != 0 {
+		t.Errorf("the app hears that %d were refused", refused.Load())
+	}
 	came.Store(0)
 	for _, body := range []string{
 		"", "null", "[]", `"ticked"`, "{", `{"model":"ticked"`, question + question, question + "x", "\ufeff" + question, "// x\n" + question,
 		`{"messages":[]}`, `{"model":"other","messages":[]}`, `{"model":"Ticked","messages":[]}`, `{"model":"ticked ","messages":[]}`, `{"model":"","messages":[]}`,
 		`{"model":null,"messages":[]}`, `{"model":["ticked"],"messages":[]}`, `{"model":{"id":"ticked"},"messages":[]}`,
+		`{"model":"ticked","model":"ticked","messages":[]}`, says(`{"type":"text","text":"x","text":"x"}`), says(`{"type":"text","type":"text","text":"x"}`),
 		`{"model":"other","model":"ticked","messages":[]}`, `{"model":"ticked","model":"other","messages":[]}`, `{"model":"ticked","\u006dodel":"other","messages":[]}`,
 		`{"model":"ticked","Model":"other","messages":[]}`, `{"MODEL":"ticked","messages":[]}`, `{"model":"ticked","model\u0000":"other","messages":[]}`,
 		with(`"model_id":"other"`), with(`"models":["other"]`), with(`"fallback_model":"other"`), with(`"lora":[{"id":0,"scale":1}]`), with(`"keep_alive":0`), with(`"options":{"num_ctx":9}`),
@@ -669,14 +682,98 @@ func TestAPrivateGateAsksOneModel(t *testing.T) {
 		says(`{"type":"tool_result","tool_use_id":"a","content":[{"type":"image","source":{"type":"url","url":"http://x"}}]}`),
 		says(`{"type":"image_url","image_url":{"url":"http://x"}}`), says(`{"type":"container_upload","file_id":"x"}`), says(`{"text":"x"}`), says(`"x"`), says(`{"type":"text","type":"image_url"}`),
 		`{"model":"ticked","messages":"hello"}`, `{"model":"ticked","messages":[{"role":"user","content":"a","content":[{"type":"image_url"}]}]}`, `{"model":"ticked","messages":[{"role":"user","content":7}]}`,
+		// Names below the top that are not known, and addresses in what is free.
+		`{"model":"ticked","messages":[{"role":"user","content":"a","images":["http://x"]}]}`, `{"model":"ticked","messages":[{"role":{"x":1},"content":"a"}]}`, `{"model":"ticked","messages":[{"role":"user","content":"a","tool_calls":[]}]}`,
+		says(`{"type":"image","source":{"type":"base64","data":"AA=="},"image_url":{"url":"http://x"}}`), says(`{"type":"text","text":"x","image_url":"http://x"}`), says(`{"type":"text","text":{"url":"http://x"}}`),
+		says(`{"type":"text","text":"x","citations":[{"url":"http://x"}]}`), says(`{"type":"text","text":"x","cache_control":{"type":"ephemeral","url":"http://x"}}`), says(`{"type":"tool_use","id":"a","name":"b","input":{},"caller":{"type":"code_execution_20250825","tool_id":"x"}}`),
+		says(`{"type":"image","source":{"type":"base64","data":{"url":"http://x"}}}`), says(`{"type":"text","text":"x","source":{"type":"base64","data":""}}`),
+		with(`"tools":[{"name":"a","url":"http://x"}]`), with(`"tools":[{"name":"a","function":{"name":"a"}}]`), with(`"tools":[{"name":"a","cache_control":{"url":"http://x"}}]`),
+		with(`"tools":[{"name":"a","input_schema":{"properties":{"b":{"$ref":"http://x"}}}}]`), with(`"tools":[{"name":"a","input_schema":{"$REF":"file:///x"}}]`), with(`"tools":[{"name":"a","input_schema":{"\u0024ref":"http://x","$ref":"#"}}]`),
+		with(`"tools":[{"name":"a","input_schema":{"required":["$id","name"],"allOf":[{},{"properties":{"$id":{"$id":"http://x"}}}]}}]`), with(`"tools":[{"name":"a","input_schema":{"default":{"$ref":"http://x"}}}]`), with(`"tools":[{"name":"a","input_schema":{"$dynamicRef":"http://x"}}]`),
+		with(`"tools":[{"name":"a","input_schema":{"$id":"http://x"}}]`), with(`"tools":[{"name":"a","input_schema":{"$schema":"http://x/json-schema.org/"}}]`),
+		with(`"output_config":{"format":{"type":"json_schema","schema":{"$ref":"http://x"}}}`), with(`"output_config":{"url":"http://x"}`), with(`"tool_choice":{"type":"auto","url":"http://x"}`), with(`"thinking":{"type":"adaptive","model":"other"}`),
+		with(`"metadata":{"model":"other"}`), with(`"metadata":{"user_id":"x","api_base":"http://x"}`), with(`"metadata":{"user_id":{"api_base":"http://x"}}`), with(`"context_management":{"edits":[{"type":"x","model":"other"}]}`), with(`"max_tokens":{"model":"other"}`), with(`"stop_sequences":[{"model":"other"}]`),
+		nested(maxBlocks + 1), with(`"tools":[{"name":"a","input_schema":` + strings.Repeat("[", maxLevels) + strings.Repeat("]", maxLevels) + `}]`),
 	} {
-		if code, said := asks(t, g, true, false, "POST", answers, body); code != http.StatusForbidden || came.Load() != 0 {
-			t.Fatalf("%s: %d %s, %d came", body, code, said, came.Load())
+		before := refused.Load()
+		if code, said := asks(t, g, true, false, "POST", answers, body); code != http.StatusForbidden || came.Load() != 0 || refused.Load() != before+1 {
+			t.Errorf("%.90s: %d %s, %d came, and the app hears of %d", body, code, said, came.Load(), refused.Load()-before)
 		}
+	}
+	// If the way ends while a question is looked at, that is no fault of the question.
+	over, before, w := make(chan struct{}), refused.Load(), httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/base/v1/messages", io.MultiReader(strings.NewReader(question), endsAt(func() { close(over) })))
+	if g.answer(&Way{To: at, Over: over}, w, r); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), errOver.Error()) || refused.Load() != before {
+		t.Errorf("after the end of the way: %d %s, and the app hears of %d", w.Code, w.Body, refused.Load()-before)
 	}
 	g.Private.Model = ""
 	if code, _ := asks(t, g, true, false, "POST", answers, `{"model":"","messages":[]}`); code != http.StatusForbidden || came.Load() != 0 {
 		t.Errorf("without the name of a model: %d", code)
+	}
+}
+
+// endsAt does something once all before it was read.
+type endsAt func()
+
+func (f endsAt) Read([]byte) (int, error) { f(); return 0, io.EOF }
+
+// nested is a question with blocks in blocks.
+func nested(deep int) string {
+	return `{"model":"ticked","messages":[{"role":"user","content":` + strings.Repeat(`[{"type":"tool_result","tool_use_id":"a","content":`, deep-1) + `[]` + strings.Repeat(`}]`, deep-1) + `}]}`
+}
+
+// A question costs no more time than its length, however it is made, and only a few of a thread
+// are there at a time.
+func TestAPrivateGateReadsAQuestionOnce(t *testing.T) {
+	hangs, on := make(chan struct{}, 9), make(chan struct{})
+	at, came, _ := model(t, false, func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		hangs <- struct{}{}
+		select {
+		case <-on:
+		case <-r.Context().Done():
+		}
+	})
+	over := make(chan struct{})
+	g := closed(t, at, over)
+	begin := time.Now()
+	for _, body := range []string{nested(4900) + strings.Repeat(" ", 1<<20), nested(maxBlocks + 1), strings.Repeat("[", 1<<20)} {
+		if code, said := asks(t, g, true, false, "POST", answers, body); code != http.StatusForbidden {
+			t.Errorf("many levels: %d %s", code, said)
+		}
+	}
+	if took := time.Since(begin); took > 5*time.Second || came.Load() != 0 {
+		t.Errorf("it took %v, and %d came", took, came.Load())
+	}
+	codes := make(chan int, maxAsks+2)
+	for range maxAsks + 1 {
+		go func() { code, _ := asks(t, g, true, false, "POST", answers, nested(maxBlocks)); codes <- code }()
+	}
+	for range maxAsks {
+		<-hangs
+	}
+	time.Sleep(50 * time.Millisecond)
+	if came.Load() != maxAsks {
+		t.Errorf("%d questions at a time", came.Load())
+	}
+	on <- struct{}{}
+	<-hangs // the next one gets its place
+	if code := <-codes; code != 200 {
+		t.Errorf("an answer: %d", code)
+	}
+	go func() { code, _ := asks(t, g, true, false, "POST", answers, question); codes <- code }()
+	time.Sleep(50 * time.Millisecond)
+	close(over) // ends those under way and the one that waits
+	for range maxAsks + 1 {
+		if code := <-codes; code != http.StatusForbidden {
+			t.Errorf("once its way is over: %d", code)
+		}
+	}
+	if came.Load() != maxAsks+1 {
+		t.Errorf("%d came", came.Load())
+	}
+	if err := (&asked{model: "ticked", over: func() bool { return true }}).check([]byte(question)); err != errOver {
+		t.Errorf("a question that nobody waits for is read: %v", err)
 	}
 }
 

@@ -69,8 +69,8 @@ type Host struct {
 	// Keeper writes down what is asked, for an update. Without it such questions close.
 	Keeper Keeper
 
-	Tools []Tool // of Workmate itself
-	Call  func(session, tool string, input json.RawMessage) Reply
+	Tools []Tool                                                       // of Workmate itself
+	Call  func(session, use, tool string, input json.RawMessage) Reply // use names it, for AnsweredOr
 
 	// Begin is called when the turn of a message begins, before the agent can
 	// have it. What it gives comes before the message. With an error the agent does
@@ -102,6 +102,8 @@ type Host struct {
 	// Private says that these are the agents of private threads. They hear what their sandbox
 	// is, and nothing that they say goes to the log.
 	Private bool
+	// Bare agents have the tools of Workmate and none of their own: no commands and no files.
+	Bare bool
 
 	Thinks, Looks time.Duration // for tests: instead of thinkTime and lookEvery
 	trial         *trial        // for tests
@@ -607,6 +609,9 @@ func (h *Host) start(j Job) (*run, error) {
 		}
 		r.p = c
 		args = claudeArgs(j)
+		if h.Bare {
+			args = append(args, "--tools", "")
+		}
 		if j.Account.Kind == wire.Own {
 			more, size := ownModel(j.Account, j.Model, j.Room.Size)
 			env = append(env, more...)
@@ -849,7 +854,7 @@ func (r *run) finish(problem string, emit func(wire.Event)) {
 	// the questions before it, so none of the next turn may come first.
 	emit(wire.Event{Kind: wire.Turned, Turn: &spent})
 	if !own {
-		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem})
+		emit(wire.Event{Kind: wire.Done, MS: took, Text: problem, Asks: r.stillAsks()})
 	}
 	r.began = time.Now()
 	if r.turns == 0 {
@@ -1097,18 +1102,19 @@ func (h *Host) Ask(session string, ev wire.Event) bool {
 // with it, or that nobody was there in time. A turn that ends takes its questions
 // back, and one can be lost; then there is no answer at all.
 func (h *Host) Answered(session string, ev wire.Event) (got Said, answered bool) {
-	return h.AnsweredOr(session, ev, "")
+	return h.AnsweredOr(session, "", ev, "")
 }
 
 // AnsweredOr is Answered for a tool that does nothing after a no but give the agent
-// these words. Then another app can do that for it.
-func (h *Host) AnsweredOr(session string, ev wire.Event, no string) (got Said, answered bool) {
-	got, answered = h.askedIn(session, ev, false, no)
+// these words. Then another app can do that for it. Use is what Call got, so that a question
+// of a subagent is known as one: that stays open when the turn ends.
+func (h *Host) AnsweredOr(session, use string, ev wire.Event, no string) (got Said, answered bool) {
+	got, answered = h.askedIn(session, use, ev, false, no)
 	got.OK, got.Rest = got.OK && !got.Nobody, got.Rest && ev.Keep == wire.ThisSession
 	return got, answered
 }
 
-func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (got Said, answered bool) {
+func (h *Host) askedIn(session, use string, ev wire.Event, within bool, no string) (got Said, answered bool) {
 	r := h.get(session)
 	if r == nil {
 		return Said{}, false
@@ -1123,7 +1129,10 @@ func (h *Host) askedIn(session string, ev wire.Event, within bool, no string) (g
 		r.mu.Unlock()
 		return Said{}, false
 	}
-	q.helper = h.joins() && !within && r.helperAsks()
+	if h.joins() && !within {
+		ev.Parent = r.helperAsks(use)
+		q.helper, q.ev = ev.Parent != "", ev
+	}
 	if got, ok := r.said(q.hash); ok {
 		r.mu.Unlock()
 		return got, true
@@ -1358,14 +1367,15 @@ func (r *run) isStale() bool {
 
 // asksChanged keeps the time that the agent waits for a person out of the
 // time that a turn took.
-func (r *run) asksChanged() {
-	n := 0
+func (r *run) asksChanged() { r.gauge.asking(r.waitsForPerson()) }
+
+func (r *run) waitsForPerson() (n int) {
 	for _, q := range r.asks {
 		if !q.looks {
 			n++
 		}
 	}
-	r.gauge.asking(n)
+	return n
 }
 
 // withdraw closes a question that the agent does not need any more.
@@ -1766,6 +1776,7 @@ func (r *run) read(out io.Reader) {
 	r.host.mu.Lock()
 	r.mu.Lock()
 	busy, why := r.begun, r.ended
+	rests := !busy
 	r.loses("The agent stopped by itself.") // unless that was told already
 	own := r.now.own
 	again := r.again
@@ -1815,6 +1826,11 @@ func (r *run) read(out io.Reader) {
 		}
 		if busy {
 			why = "Workmate was updated at once, so this summary was not made. Ask for it again if you still want it."
+		}
+	}
+	if rests && !r.host.closing.Load() { // no end of a turn closes these
+		for _, id := range r.stillAsks() {
+			r.host.Emit(r.session, wire.Event{Kind: wire.Answer, ID: id, By: "cancelled"})
 		}
 	}
 	r.dropAsks()
@@ -1907,13 +1923,20 @@ const privateNote = `You work in a closed sandbox that Workmate made: a containe
 	`If the user chose files, they are in ` + box.Files + `, each in a folder with its number. ` +
 	`Do not try to install, download, push or share something: that cannot work here.`
 
+// bareNote is for one without tools of its own.
+const bareNote = `You work in a closed sandbox that Workmate made. You have only the tools of Workmate that you see, and no files, no commands and no internet. ` +
+	`Do what the first message asks with those tools, and nothing else.`
+
 // brief is what an agent gets to know on top of what it knows itself.
 func (r *run) brief() string {
 	if r.box == nil {
 		return r.notes
 	}
 	note := boxNote
-	if r.host.Private {
+	switch {
+	case r.host.Bare:
+		note = bareNote
+	case r.host.Private:
 		note = privateNote
 	}
 	return strings.TrimSpace(note + "\n\n" + r.notes)

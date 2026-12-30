@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,6 +55,7 @@ type world struct {
 	unhappy atomic.Value // the branch on which its reviewer asks for changes
 	merged  atomic.Value // what it was asked to merge
 	merges  atomic.Int32 // how often
+	deaf    atomic.Bool  // the server does not hear that a folder has its new name
 	web     string       // its repositories, each in a folder
 }
 
@@ -123,6 +125,12 @@ func (w *world) startApp(unlinked ...<-chan struct{}) {
 				case <-r.Context().Done():
 					return nil, r.Context().Err()
 				}
+			}
+		}
+		if r.URL.Path == "/api/app/move" && w.deaf.Load() {
+			b, _ := io.ReadAll(r.Body)
+			if r.Body = io.NopCloser(bytes.NewReader(b)); bytes.Contains(b, []byte(`"do":"done"`)) {
+				return nil, errors.New("the server does not hear this")
 			}
 		}
 		return network.RoundTrip(r)
@@ -1069,9 +1077,33 @@ func (w *world) page(id string, phone *tsnet.Server) {
 		}}
 	}
 	w.holds("someone/tides")
-	c := exec.Command("node", "page.js", serve(through(phone)), serve(w.window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder, w.web)
+	// The page can close the app and open it again. That happens here, and it waits for it.
+	asks, did := make(chan string), make(chan bool)
+	turns := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { asks <- r.URL.Path; <-did })
+	window := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { w.window.ServeHTTP(rw, r) })
+	c := exec.Command("node", "page.js", serve(through(phone)), serve(window), serve(through(w.node("tablet", w.t.TempDir()))), id, w.folder, w.web, serve(turns))
 	c.Env = append(os.Environ(), "SHOTS="+os.Getenv("CHECK_SHOTS"))
-	out, err := c.CombinedOutput()
+	var out []byte
+	var err error
+	ends := make(chan bool)
+	go func() { out, err = c.CombinedOutput(); close(ends) }()
+	for on := true; on; {
+		select {
+		case what := <-asks:
+			switch what {
+			case "/deaf": // the server does not hear that a folder has its new name
+				w.deaf.Store(true)
+			case "/close":
+				w.stopApp()
+			case "/open":
+				w.deaf.Store(false)
+				w.startApp()
+			}
+			did <- true
+		case <-ends:
+			on = false
+		}
+	}
 	w.t.Logf("%s", bytes.TrimSpace(out))
 	if err != nil {
 		w.t.Fatal("the page: ", err)

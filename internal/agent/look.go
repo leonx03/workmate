@@ -444,6 +444,7 @@ func (c *codex) unlook(id string) {
 		}
 		if x.turn != "" {
 			c.call("turn/interrupt", map[string]any{"threadId": x.thread, "turnId": x.turn})
+			delete(c.calls, fmt.Sprint(c.n)) // a refusal is not about the turn of the session
 		}
 		c.close(x, "")
 	}

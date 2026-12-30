@@ -92,6 +92,7 @@ func answersAsAgent() {
 		}
 	}
 	packed := false // it made a summary, and Workmate did not hear the new size yet
+	joins := &joiningAgent{file: os.Getenv(actsAsAgent)}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
 	for in.Scan() {
@@ -108,6 +109,9 @@ func answersAsAgent() {
 			continue
 		}
 		model = cmp.Or(m.Request.Model, model)
+		if joins.takes(in.Bytes()) {
+			continue
+		}
 		if packed && strings.HasPrefix(m.ID, "get_context_usage") {
 			packed = false
 			fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"totalTokens":2000,"rawMaxTokens":200000}}}`+"\n", m.ID)
@@ -127,6 +131,12 @@ func answersAsAgent() {
 			fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", cmp.Or(os.Getenv(actsAsAgent+"_TALK"), "talk"))
 			hears(file, text)
 			if _, err := os.Stat(file + ".hangs"); err == nil {
+				go func() { // until a test lets it end its turn
+					for !gone(file + ".turn") {
+						time.Sleep(10 * time.Millisecond)
+					}
+					fmt.Println(`{"type":"result"}`)
+				}()
 				continue
 			}
 		}
@@ -216,6 +226,7 @@ func waitsFor(file string) {
 // answersAsCodex is answersAsAgent for the other kind of agent, as far as the tests of
 // notes need it.
 func answersAsCodex(file string) {
+	joins := &joiningCodex{joiningAgent: joiningAgent{file: file}}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(nil, 1<<20)
 	for in.Scan() {
@@ -228,6 +239,9 @@ func answersAsCodex(file string) {
 			}
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil || len(m.ID) == 0 {
+			continue
+		}
+		if joins.takes(in.Bytes()) {
 			continue
 		}
 		ends := func(more string) {

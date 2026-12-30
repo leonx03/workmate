@@ -146,6 +146,7 @@ type App struct {
 	through through
 	vaults  vaults
 	keys    keychanges
+	orders  privateOrders
 	yeses   yeses
 	threads privateThreads
 	ends    privateEnds
@@ -187,7 +188,7 @@ func Open(opt Options) (*App, error) {
 	if opt.Admin == nil {
 		opt.Admin = realAdmin{}
 	}
-	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}}
+	a := &App{opt: opt, link: Connecting, down: time.Now(), journal: journal{path: filepath.Join(opt.Dir, "workmate.log")}, taken: map[string]bool{}, held: held{all: map[string]func(*work){}}, lives: map[string]*liveFeed{}, asks: map[string]question{}, usage: map[string]wire.Account{}, stale: map[string]string{}, look: make(chan struct{}, 1), relink: func() {}, orders: privateOrders{wake: make(chan struct{}, 1)}}
 	a.update.open()
 	a.homes.open = openInside
 	a.lands.wake, a.lands.now, a.lands.ask = make(chan struct{}, 1), time.Now, opt.Agent.Answered
@@ -305,6 +306,7 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
 	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
+	opt.Agent.Reach, opt.Agent.Read, opt.Agent.Back = a.reaches, a.isRead, a.isBack
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
@@ -380,6 +382,9 @@ func (a *App) keep(f func(*Config)) error {
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
 	a.yeses.only(a.cfg.Privates)
+	if wire.PrivatesOpen(wire.PrivateReading) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
+		a.relink()
+	}
 	return nil
 }
 
@@ -453,6 +458,7 @@ func (a *App) Run(ctx context.Context) {
 	})
 	wg.Go(func() { a.sendPrivates(ctx) })
 	wg.Go(func() { a.clearsPrivates(ctx) })
+	wg.Go(func() { a.startsPrivates(ctx) })
 	wg.Go(func() { a.watchUsage(ctx) })
 	wg.Go(func() { a.watchPRs(ctx) })
 	wg.Go(func() { a.watchLandings(ctx) })
@@ -547,9 +553,10 @@ func (a *App) connect(life, ctx context.Context) error {
 		return badStatus(resp.StatusCode)
 	}
 	var me struct {
-		ID      string
-		Waiting bool
-		Private bool
+		ID       string
+		Waiting  bool
+		Private  bool
+		Privates bool
 	}
 	err = json.NewDecoder(resp.Body).Decode(&me)
 	resp.Body.Close()
@@ -570,7 +577,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
 	a.settlesFirst(ctx)
-	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
+	live = slices.Concat(live, a.preparing(), a.opt.Agent.Live(), a.opt.Agent.Asking()) // a question at rest is not cut off either
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
@@ -579,7 +586,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
-	hello.Gets, hello.Private = true, true
+	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
+	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
+	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
@@ -610,6 +619,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	a.mu.Unlock()
 	a.setLink(Linked)
 	a.privateLine(true, me.ID, me.Private)
+	a.orders.knows.Store(me.Privates)
 	defer a.privateLine(false, "", false)
 	a.keys.anew.Store(true)
 	a.keys.ring()
@@ -680,6 +690,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.ends.rings()
 		return
 	}
+	if c.Type == wire.DoPrivate && c.Order != nil {
+		a.orderPrivate(*c.Order)
+		return
+	}
 	if c.Type == wire.Narrow && c.Cut != nil {
 		a.narrow(*c.Cut)
 		return
@@ -689,6 +703,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	if c.Type == wire.Look || c.Type == wire.Make {
 		go a.lookIn(ctx, c) // a disk can be slow
+		return
+	}
+	if c.Type == wire.Rename && c.Rename != nil {
+		go a.renamesForPhone(ctx, c)
 		return
 	}
 	if c.Type == wire.Repos {
@@ -747,11 +765,15 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.halt(c.Session, c.Only...)
 		return
 	}
-	id, keys := c.Type+":"+c.ID, a.keyTools(c.Role)
+	if c.Type == wire.TakeBack || c.Type == wire.SendNow {
+		a.order(ctx, c)
+		return
+	}
+	id, keys := c.Type+":"+c.ID, append(a.keyTools(c.Role), a.privateTools(c.Role)...)
 	a.mu.Lock()
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -790,6 +812,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		}
 	case wire.User, wire.Compact:
 		a.held.join(c.Session, id, c.On)
+		if job.Joins {
+			a.held.may(c.Session, id)
+		}
 		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct

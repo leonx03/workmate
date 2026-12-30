@@ -170,7 +170,12 @@ func (s *Server) appKeys(w http.ResponseWriter, r *http.Request, c caller) {
 	if s.linkOf(c.id) == nil { // it went just before
 		s.forgetKeys(c.id)
 	}
-	w.WriteHeader(http.StatusNoContent)
+	s.endHelpers(c.id, now)
+	if len(now.Helpers) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	reply(w, wire.KeyState{Word: s.keyWordOf(c.id, now)})
 }
 
 // readKeys gives them to a device that may approve.
@@ -185,13 +190,16 @@ func (s *Server) readKeys(w http.ResponseWriter, r *http.Request, c caller) {
 	s.keys.mu.Lock()
 	out := map[string]wire.KeyState{}
 	for id, x := range s.keys.all {
+		if x.Word = ""; len(x.Helpers) > 0 {
+			x.Word = s.keyWordOf(id, x)
+		}
 		out[id] = x
 	}
 	s.keys.mu.Unlock()
 	reply(w, map[string]any{"computers": out})
 }
 
-var keyWords = []string{wire.KeyStart, wire.KeyRefuse, wire.KeyPick, wire.KeyAgain, wire.KeyStop, wire.KeyDrop, wire.KeyClear, wire.KeyLeave, wire.KeyRevoke, wire.KeyKeep, wire.KeyForget}
+var keyWords = []string{wire.KeyStart, wire.KeyRefuse, wire.KeyPick, wire.KeyMyself, wire.KeyAgain, wire.KeyStop, wire.KeyDrop, wire.KeyClear, wire.KeyLeave, wire.KeyRevoke, wire.KeyKeep, wire.KeyForget}
 
 // keyWord passes on what a person says. The app looks at all of it again.
 func (s *Server) keyWord(w http.ResponseWriter, r *http.Request, c caller) {
@@ -229,6 +237,19 @@ func (s *Server) keyWord(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		if q.Do == wire.KeyRevoke && (now.State != wire.KeyRevokes || now.Old != nil && (q.Yes == nil || *q.Yes != *now.Old)) {
 			http.Error(w, "this is not the key that was shown", http.StatusConflict)
+			return
+		}
+	}
+	if q.Help != nil {
+		s.keys.mu.Lock()
+		now := s.keys.all[q.Computer]
+		s.keys.mu.Unlock()
+		switch {
+		case q.Do != wire.KeyStart || !wire.PrivatesOpen(wire.PrivateKeys):
+			http.Error(w, "unreadable request", http.StatusBadRequest)
+			return
+		case q.Help.Word != s.keyWordOf(q.Computer, now): // it changed since this person looked
+			http.Error(w, errKeyStale.Error(), http.StatusConflict)
 			return
 		}
 	}

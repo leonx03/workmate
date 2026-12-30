@@ -161,7 +161,7 @@ func (a *App) putBack(session string, w work, reason string) (string, bool) {
 		if a.auto(w) {
 			why = "This removes " + count(gone) + " from a folder without git"
 		}
-		if _, no := a.asksOr(session, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}, "The user did not allow this."); no != "" {
+		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Files", Text: count(len(p.list)), Detail: detail, Kinds: back, Why: why, At: time.Now().UnixMilli()}, "The user did not allow this."); no != "" {
 			return no + " The changes are still in your copy.", false
 		}
 		var stop func() // the user could take their time

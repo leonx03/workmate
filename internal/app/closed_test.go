@@ -101,7 +101,7 @@ func answersTo(a *App, path string) (out [4]string) {
 		out[i] = a.decide("s", agent.Action{What: what, Paths: []string{path}})
 	}
 	in, _ := json.Marshal(map[string]string{"path": path})
-	out[3] = a.call("s", "read_outside", in).Text
+	out[3] = a.call("s", "", "read_outside", in).Text
 	return out
 }
 

@@ -668,9 +668,9 @@ func waited(input json.RawMessage) json.RawMessage {
 func refusal(tool string) string {
 	switch tool {
 	case "Read", "Glob", "Grep":
-		return "This is outside what this session may read. If the task needs it, ask the user with read_outside."
+		return wire.NotReadable + ". If the task needs it, ask the user with read_outside."
 	}
-	return "This is not allowed in this folder."
+	return "This is " + wire.NotAllowed + "."
 }
 
 // action translates a tool of Claude Code.

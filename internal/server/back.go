@@ -180,7 +180,7 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 	each := func(t told) { flush(); every(t) }
 	defer flush()
 	var end wire.Event
-	waits, stops := s.waits(me.ID), s.store.Stops(me.ID)
+	waits, stops, never, void := s.waits(me.ID), s.store.Stops(me.ID), s.store.Never(me.ID), s.store.Withdrawn(me.ID)
 	asks, own := map[string]wire.Event{}, false // own: the model was an own one at that step
 	return s.store.Walk(me.ID, func(ev wire.Event) {
 		if ev.Seq > me.Last {
@@ -198,10 +198,14 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 			return
 		case wire.User:
 			own = ev.Own
-			t.who, t.text = s.backMessage(me, ev)
+			if t.who, t.text = s.backMessage(me, ev); never[ev.Seq] {
+				t.text = neverTold
+			}
 		case wire.Compact: // what has to stay, in the words of a person
 			if t.who, t.text = "the user, who asked for a summary", ev.Text; ev.Text == "" {
 				return
+			} else if never[ev.Seq] {
+				t.text = neverTold
 			}
 		case wire.Text:
 			if ev.Parent != "" {
@@ -239,6 +243,9 @@ func (s *Server) back(me wire.Session, every func(told)) error {
 				return
 			}
 			var is bool
+			if void[ev.Seq] != 0 { // you never heard it, and it counts for nothing
+				ev = wire.Event{By: "cancelled"}
+			}
 			if t.who, t.text, is = backAnswer(ask, ev); !is {
 				return
 			}
@@ -270,6 +277,9 @@ func usedFor(me wire.Session, ev wire.Event, own bool, most int) string {
 	}
 	return clip(what, most)
 }
+
+// neverTold stands for the words of a message that was stopped before a model got them.
+const neverTold = "(You never got this, so its words are not here.)"
 
 // stopNote says of a message that a person stopped the work on it, so that it does not
 // read as an order that is still open.

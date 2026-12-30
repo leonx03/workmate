@@ -69,6 +69,10 @@ func (a *App) workable(path string) error {
 // lookIn tells the server which folders are in a folder, and makes one first if
 // a person asked for that.
 func (a *App) lookIn(ctx context.Context, c wire.Command) {
+	if c.Type == wire.Look && c.Text == wire.AskRename && c.Rename != nil {
+		a.looksForPhone(ctx, c)
+		return
+	}
 	out := wire.Looked{ID: c.ID, Folders: []wire.Entry{}}
 	var err error
 	if c.Type == wire.Make {

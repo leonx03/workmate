@@ -492,7 +492,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 		return err.Error(), false
 	}
 	if p.level() == wire.No {
-		return "Pushing is not allowed in this folder." + a.wasOnly(at...), false
+		return "Pushing is " + wire.NotAllowed + "." + a.wasOnly(at...), false
 	}
 	if err := a.bring(ctx, session); err != nil {
 		return err.Error(), false
@@ -515,7 +515,7 @@ func (a *App) push(session string, w work, input json.RawMessage) (string, bool)
 		return err.Error(), false
 	}
 	if p.level() == wire.Asks && !a.auto(a.works.get(session)) {
-		if _, no := a.asksOr(session, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
+		if _, no := a.asksOr(session, w.use, wire.Event{Tool: "Push", Text: p.branch, At: time.Now().UnixMilli(), Why: a.whyPushes(w, p.folder),
 			Detail: "branch: " + p.branch + "\ncommit: " + commit + "\nto: " + origin}, "The user did not approve this push."); no != "" {
 			return no, false
 		}

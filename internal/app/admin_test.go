@@ -129,7 +129,7 @@ func withAdmin(t *testing.T) (*App, *madeAdmin) {
 
 func asAdmin(a *App, session, command string) agent.Reply {
 	b, _ := json.Marshal(map[string]string{"command": command, "reason": "a test"})
-	return a.call(session, adminTool.Name, b)
+	return a.call(session, "", adminTool.Name, b)
 }
 
 func turn(do, session string, minutes ...int) wire.AdminWord {
@@ -413,9 +413,9 @@ func TestNoToolSwitchesAdminOn(t *testing.T) {
 		}
 	}
 	for _, in := range []string{`{"command":"on"}`, `{"do":"on"}`, `{"do":"on","command":"x","session":"direct"}`} {
-		a.call("direct", adminTool.Name, json.RawMessage(in))
+		a.call("direct", "", adminTool.Name, json.RawMessage(in))
 	}
-	a.call("direct", "propose_setup", json.RawMessage(`{"reason":"x","changes":[{"what":"admin","to":"yes"}]}`))
+	a.call("direct", "", "propose_setup", json.RawMessage(`{"reason":"x","changes":[{"what":"admin","to":"yes"}]}`))
 	if a.hasAdmin("direct") {
 		t.Error("it is on")
 	}

@@ -493,6 +493,18 @@ func (s *Server) choiceStep(me wire.Session, ev wire.Event) []wire.Event {
 	return []wire.Event{ev}
 }
 
+// openedBy gives the choice that waits again since this step, as it is now: a person took their
+// answer back, or stopped it before a model got it.
+func (s *Server) openedBy(me wire.Session, step int64) *wire.Choice {
+	for _, c := range s.store.Choices(me.ID) {
+		if slices.Contains(c.Anew, step) {
+			x := s.choiceFor(me, c.Choice)
+			return &x
+		}
+	}
+	return nil
+}
+
 // choicesLeft is for a session that is deleted next: only now it is known that it was on an
 // outside model, so that what was decided about it can still be told.
 func (s *Server) choicesLeft(x wire.Session) {

@@ -474,7 +474,8 @@ func TestReportsInManyOrders(t *testing.T) {
 			for seed := part * runs; seed < (part+1)*runs; seed++ {
 				p, replies := playOrder(t, seed)
 				count["joined"] += strings.Count(strings.Join(p.steps, " | "), "joins ")
-				for _, x := range p.judge(replies, count) {
+				count["answers on the page"] += p.answers()
+				for _, x := range append(p.judge(replies, count), p.answered()...) {
 					t.Errorf("seed %d: %s\n%s", seed, x, strings.Join(p.steps, " | "))
 				}
 			}
@@ -484,6 +485,44 @@ func TestReportsInManyOrders(t *testing.T) {
 }
 
 const byItself, fromWorkmate, otherWork = "After that it went on by itself, and said:", "After that it heard something from Workmate, and said:", "After that it went on with other work, and said:"
+
+func (p *played) answers() (n int) {
+	for _, ev := range p.endMarks(p.boss) {
+		if ev.Text != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// answered says what is wrong with the answers that a page of the coordinator gets: words of a turn that was
+// not only of that reply, or that no report on it has.
+func (p *played) answered() (wrong []string) {
+	wrote := func(seq int64) string { return p.turnAt(seq).words }
+	for _, ev := range p.endMarks(p.boss) {
+		for _, x := range p.said {
+			if strings.Contains(ev.Text+ev.Told.Why, x.word) && (x.secret || x.doubt || x.playedTurn != p.turnAt(ev.Told.Seq)) {
+				wrong = append(wrong, fmt.Sprintf("the answer to %q has %q", wrote(ev.Told.Seq), x.word))
+			}
+		}
+	}
+	return append(wrong, p.leftOut(p.boss, p.kid, wrote, func(seq int64) (list []string) {
+		for _, x := range p.said {
+			if x.playedTurn == p.turnAt(seq) {
+				list = append(list, x.word)
+			}
+		}
+		return list
+	})...)
+}
+
+// turnAt is the turn of the reply at this place.
+func (p *played) turnAt(seq int64) *playedTurn {
+	if t := p.from[seq]; t != nil {
+		return t
+	}
+	return &playedTurn{kind: "reply", words: "a reply that no turn began with"}
+}
 
 // judge says what is wrong with the reports.
 func (p *played) judge(replies bool, count map[string]int) (wrong []string) {
