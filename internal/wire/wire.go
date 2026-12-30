@@ -420,7 +420,7 @@ type Event struct {
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
-	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on
+	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on, or if no agent got the message, of what goes on beside it
 	Under    []Ending `json:"under,omitempty"`   // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
@@ -1147,7 +1147,19 @@ type Offer struct {
 	ID      string `json:"id"`
 	Version string `json:"version,omitempty"` // its commit, if that is known
 	At      int64  `json:"at"`                // Unix milliseconds
+
+	// Only of a release, and only once its signature was right. An older app sends none of it.
+	Name   string   `json:"name,omitempty"`   // such as 2026.12.28
+	News   []string `json:"news,omitempty"`   // the first of what is new since the version that runs: text of others
+	More   int      `json:"more,omitempty"`   // how many lines there are besides those
+	Docker bool     `json:"docker,omitempty"` // the server in Docker on that computer is replaced too
 }
+
+// What an Offer says at most of what is new: the lines, and the letters of each.
+const (
+	OfferLines   = 3
+	OfferLetters = 160
+)
 
 // EndedText comes before the long work that was ended for an update, for the agent
 // that began it.
@@ -2263,7 +2275,7 @@ const LookPrivate = "look private"
 // PrivateDoor is the door of private threads: for which work one can start. As long as a kind is not
 // in it, the server and the app refuse each start and each other request for that, and no agent gets or
 // hears of the tool. Who finishes a kind adds it here.
-const PrivateDoor = 0
+const PrivateDoor = PrivateKeys
 
 const (
 	PrivateKeys    = 1 << iota // choosing while a key changes (task 14 of #343)
@@ -2490,6 +2502,41 @@ type KeyChange struct {
 	End  laid.End `json:"end,omitempty"`
 	Says string   `json:"says,omitempty"` // End in words
 	Left bool     `json:"left,omitempty"` // something may still be at the service or in the vault
+
+	Help *KeyHelp `json:"help,omitempty"` // the local model that a person let choose the old key
+}
+
+// KeyHelp is a local model that chooses in a key change, in a private thread of its own. It only
+// does so if Workmate asks which key it is, and only until a person takes that over.
+type KeyHelp struct {
+	Account string `json:"account"`
+	Model   string `json:"model"`          // its full name, which a person switched on
+	On      string `json:"on,omitempty"`   // the other computer that it is on
+	Word    string `json:"word,omitempty"` // Private or Shielded, as the person saw it who let it choose
+
+	// In a KeyChange: how far it is, and if it stopped without a choice why. The model wrote none of that.
+	Is  string `json:"is,omitempty"`
+	Why string `json:"why,omitempty"`
+}
+
+const (
+	HelpWaits   = "waits"   // nobody has to choose yet
+	HelpChooses = "chooses" // the model looks at the keys now
+	HelpAsks    = "asks"    // the question that is open is one of the model. Workmate itself saw no such thing
+	HelpChose   = "chose"   // the old key is the one that it chose
+	HelpLeft    = "left"    // it does not choose any more, so a person does
+)
+
+// Works says whether its private thread can be there.
+func (h KeyHelp) Works() bool { return h.Is == HelpChooses || h.Is == HelpAsks }
+
+// PrivateKey asks the server for the private thread of a key change, which has to be one where that
+// model chooses now. The answer is a PrivateOver with its ID.
+type PrivateKey struct {
+	Change  string `json:"change"`
+	Account string `json:"account"`
+	Model   string `json:"model"`
+	Word    string `json:"word"`
 }
 
 // What can be under the Name of a key change.
@@ -2511,6 +2558,7 @@ const (
 	KeyStart  = "start"  // yes, with Card, Vault and Item; without an ID it is a new one
 	KeyRefuse = "refuse" // no
 	KeyPick   = "pick"   // Number is the key to replace
+	KeyMyself = "myself" // the model stops choosing, and a person does it
 	KeyAgain  = "again"  // try once more
 	KeyStop   = "stop"
 	KeyDrop   = "drop"   // throw away the only copy of the new key; Loses said what that does
@@ -2539,6 +2587,8 @@ type KeyWord struct {
 
 	Number string    `json:"number,omitempty"`
 	Yes    *talk.Key `json:"yes,omitempty"`
+
+	Help *KeyHelp `json:"help,omitempty"` // with a KeyStart: a local model chooses the old key, and not this person
 }
 
 // KeyState is all that a computer has of this.
@@ -2549,6 +2599,13 @@ type KeyState struct {
 	Problem  string       `json:"problem,omitempty"` // why the last start of a person, that no thread asked for, did not begin
 	Spoke    int64        `json:"spoke,omitempty"`   // when a person last said something in the window there, in Unix milliseconds, since the app started
 	Late     string       `json:"late,omitempty"`    // the app cannot write down how far it is, or read what there is, and goes on trying
+
+	// Helpers are the local models that a person can let choose. Closed says that no agent may work
+	// directly on that computer. Word is what a private thread there would be by that: the server
+	// says it, because it also counts where that one is.
+	Helpers []KeyHelp `json:"helpers,omitempty"`
+	Closed  bool      `json:"closed,omitempty"`
+	Word    string    `json:"word,omitempty"`
 }
 
 type KeyVault struct {

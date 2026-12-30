@@ -18,6 +18,7 @@ import (
 
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/ready"
+	"github.com/leonx03/workmate/internal/release"
 	"github.com/leonx03/workmate/internal/server"
 	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
@@ -1026,12 +1027,38 @@ func (a *App) offered() *ready.Offer {
 	return x
 }
 
+// offerSays is what the window and each other device hear of it. What a release says
+// comes only out of the list that was proved.
 func (a *App) offerSays() *wire.Offer {
 	x := a.offered()
 	if x == nil {
 		return nil
 	}
-	return &wire.Offer{ID: x.ID, Version: x.Version, At: x.At}
+	out := wire.Offer{ID: x.ID, Version: x.Version, At: x.At, Docker: x.Docker}
+	if l := x.List; l != nil {
+		news := newsSince(l, server.Build())
+		n := min(len(news), wire.OfferLines)
+		out.Version, out.Name, out.News, out.More = l.Commit[:7], l.Version, news[:n], len(news)-n
+	}
+	return server.ShortOffer(&out)
+}
+
+// newsSince is each line of what is new since this build, and then of what was repaired.
+// An own build has only a time. A release of that day can be from before or after it, so
+// its lines are there too: better one too many than one that nobody hears.
+func newsSince(l *release.List, now release.Build) (lines []string) {
+	last := now.Number
+	if day := now.Time.UTC(); last == 0 && !now.Time.IsZero() {
+		last, _ = release.Number(day.Format("2006.01.02"))
+		last-- // the first one of that day counts
+	}
+	var fixed []string
+	for _, x := range l.News {
+		if n, err := release.Number(x.Version); x.Version == l.Version || err == nil && n > last {
+			lines, fixed = append(lines, x.New...), append(fixed, x.Fixed...)
+		}
+	}
+	return append(lines, fixed...)
 }
 
 // offersTo is offerSays for the server, and keeps that it heard this.

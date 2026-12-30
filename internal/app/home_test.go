@@ -108,6 +108,25 @@ func talksHere(t *testing.T, a *App) string {
 	return made.ID
 }
 
+// live gives the sessions and the desktops as a page in the window sees them.
+func live(t *testing.T, a *App) ([]wire.Session, map[string]wire.Desktop) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // it goes on without an end
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, "GET", "/api/live", nil)
+	r.Header.Set("X-Workmate", "1")
+	page := httptest.NewRecorder()
+	a.Window(Desktop{LoginURL: func() string { return "" }}).ServeHTTP(page, r)
+	var got struct {
+		Sessions []wire.Session
+		Desktops map[string]wire.Desktop
+	}
+	_, list, _ := strings.Cut(page.Body.String(), "event: state\ndata: ")
+	list, _, _ = strings.Cut(list, "\n")
+	json.Unmarshal([]byte(list), &got)
+	return got.Sessions, got.Desktops
+}
+
 const oldSettings = `{"server":"box","name":"pc","key":"a-made-up-key","accounts":[{"id":"default","name":"Claude","kind":"claude","dir":""}],"folders":null,"asking":true,"mode":"ask","chosen":true,"direct":true,"cut":7}`
 
 func TestWhereTheWorkIsAtAStart(t *testing.T) {
@@ -695,10 +714,9 @@ func TestTheWindowIsNoPersonWhileAnAgentHasTheMouse(t *testing.T) {
 	id := talksHere(t, a)
 	var me struct{ MayApprove, Window bool }
 	inWindow(a, "POST", "/api/sessions/"+id+"/stop", nil, nil)
-	eventually(t, "it stopped", func() bool {
-		var got struct{ Events []wire.Event }
-		inWindow(a, "GET", "/api/sessions/"+id+"/events", nil, &got)
-		return slices.ContainsFunc(got.Events, func(ev wire.Event) bool { return ev.Kind == wire.Done || ev.Kind == wire.Stopped })
+	eventually(t, "it is at rest", func() bool { // the Stop can come before a turn began, and then no turn ends
+		list, _ := live(t, a)
+		return slices.ContainsFunc(list, func(x wire.Session) bool { return x.ID == id && (x.State == wire.Idle || x.State == wire.Failed) })
 	})
 	a.guard(1)
 	if inWindow(a, "GET", "/api/me", nil, &me); me.MayApprove || me.Window {

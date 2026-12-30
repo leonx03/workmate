@@ -2349,6 +2349,25 @@ func TestWhenNobodyHearsOfAFault(t *testing.T) {
 		}, func(m withLead, one string) {
 			m.finish(m.session(one).Work.With[0].ID, "looks good")
 		}},
+		"a helper has a message that comes back after its turn": {func(m withLead, one string) {
+			id := helper(m, one)
+			begins(m, id)
+			m.srv.devices.joins(m.pc, true)
+			m.write(id, "and me?")
+			if got := m.do("phone", "", "POST", "/api/sessions/"+id+"/back", map[string]any{"ids": []string{m.srv.store.Pending(id)[0].ID}}); got != 202 {
+				m.t.Fatal(got)
+			}
+			m.happen(id, wire.Event{Kind: wire.Done})
+			fail(m, one)
+		}, func(m withLead, one string) { // no turn ends with this
+			id := m.session(one).Work.With[0].ID
+			for _, x := range m.srv.store.Orders(id) {
+				m.happen(id, wire.Event{Kind: wire.Got, ID: x.Type + ":" + x.ID, OK: true})
+			}
+			if x := m.session(id); x.State != wire.Idle {
+				m.t.Errorf("it is %s", x.State)
+			}
+		}},
 		"a helper stopped": {func(m withLead, one string) {
 			id := helper(m, one)
 			begins(m, id)
@@ -3055,7 +3074,10 @@ func inOrder(t *testing.T, what, text string, parts ...string) {
 	}
 }
 
-const wroteThere = "The user wrote there, from this conversation:\n\n"
+const (
+	wroteThere   = "The user wrote there, from this conversation:\n\n"
+	stoppedThere = "The user wrote there, from this conversation, and that was stopped before the session got it. So its words are not here."
+)
 
 // However the thread is, the text gets there as it was typed, the thread stays led, and one report
 // comes, with the work and with the answer.
@@ -3297,8 +3319,68 @@ func TestAReportOnReplies(t *testing.T) {
 		q.happen(id, wire.Event{Kind: wire.Got, ID: store.CommandID(ev)}, wire.Event{Kind: wire.Done})
 	}
 	list = q.reports(q.boss, id)
-	if len(list) != 2 || !strings.HasSuffix(list[1], wroteThere+"sixth\n\n(It ended before it did anything with that message.)") {
+	if len(list) != 2 || !strings.HasSuffix(list[1], stoppedThere) || strings.Contains(list[1], "sixth") {
 		t.Errorf("one that no agent got: %q", list)
+	}
+}
+
+// A person stops a reply before the thread got it. That there was one is told, but its words come to no
+// model: not with the report, whoever hears that, nor with what a coordinator can look up later, nor
+// to the thread itself with another account.
+func TestTheWordsOfAStoppedReplyGoToNoModel(t *testing.T) {
+	for _, how := range []string{"at rest", "during a turn", "deleted after the Stop"} {
+		for _, led := range []bool{false, true} {
+			q := newQuiet(t)
+			q.lets(true)
+			over := q.boss
+			if led {
+				over = q.begin(q.boss, wire.Lead, "/w", "c")
+			}
+			id := q.begin(over, "", "/w", "c")
+			if how == "at rest" {
+				q.speaks(id, "THEWORK")
+			} else {
+				q.happen(id, wire.Event{Kind: wire.Text, Text: "THEWORK"})
+			}
+			q.replies(q.boss, id, "SECRET words")
+			wait := q.s.store.Pending(id)
+			name := store.CommandID(wait[len(wait)-1])
+			q.happen(id, wire.Event{Kind: wire.Got, ID: wire.Has + name, Cuts: true})
+			q.must("phone", "POST", "/api/sessions/"+id+"/stop", nil)
+			switch how {
+			case "at rest":
+				q.happen(id, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
+			case "during a turn":
+				q.happen(id, wire.Event{Kind: wire.TakeBack, ID: name}, wire.Event{Kind: wire.Turned, Turn: &wire.Turn{Halted: true}}, wire.Event{Kind: wire.Done})
+			default: // the report waits for the computer
+				q.off()
+				q.must("phone", "DELETE", "/api/sessions/"+id, nil)
+				q.on()
+			}
+			what := fmt.Sprintf("%s, under a lead %v", how, led)
+			if led && strings.HasPrefix(how, "deleted") { // a lead under a coordinator hears nothing of that
+				lacks(t, what, strings.Join(q.reports(q.boss, over), "\n"), "SECRET")
+				continue
+			}
+			if list := q.reports(over, id); len(list) == 0 || !strings.Contains(list[len(list)-1], "The user wrote there, from ") || !strings.Contains(list[len(list)-1], ", and that was stopped before the session got it. So its words are not here.") {
+				t.Errorf("%s: %q", what, list)
+			}
+			all := strings.Join(append(q.reports(over, id), q.reports(q.boss, over)...), "\n")
+			for _, who := range []string{q.boss, over} {
+				q.ends(who)
+				me := q.session(who)
+				all += q.s.recall(q.l, me, wire.Event{Seq: me.Last + 1, Account: "d", Model: "m"}).text + q.s.store.History(who, me.Last+1, store.MaxHistory)
+				for _, ask := range []wire.SupervisorAsk{{Do: "look"}, {Do: "read", To: id}, {Do: "back"}, {Do: "back", From: 1}, {Do: "back", Find: "SECRET"}} {
+					got, err := q.s.supervised(me, q.l, ask)
+					all += fmt.Sprint(got.Text, err)
+				}
+			}
+			all += q.s.store.History(id, 1000, store.MaxHistory)
+			if !strings.Contains(all, "THEWORK") {
+				t.Errorf("%s: without the work:\n%s", what, all)
+			}
+			lacks(t, what, all, "SECRET")
+		}
 	}
 }
 

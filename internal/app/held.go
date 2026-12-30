@@ -18,6 +18,10 @@ type held struct {
 	all map[string]func(*work) // by session and message: what its turn changes in the session, if that is known
 	on  map[string]bool        // of those, the ones with which a turn goes on that was stopped
 
+	joins map[string]bool // of those, the ones that may join a turn
+	given map[string]bool // of those, the ones that an agent has, or gets now
+	stops map[string]bool // of those, the ones that a person stopped, by name
+
 	news  map[string]func(first *string) string // of those, what comes before the message when its turn begins; see App.news
 	still map[string]func(first *string) error  // of those, whether the skills in the message may still go to its model; directly on the computer it then puts the files of its skills ready
 }
@@ -97,6 +101,9 @@ func (h *held) leave(session, id string) (was bool) {
 	delete(h.on, session+id)
 	delete(h.news, session+id)
 	delete(h.still, session+id)
+	delete(h.joins, session+id)
+	delete(h.given, session+id)
+	delete(h.stops, session+id)
 	return was
 }
 
@@ -139,8 +146,8 @@ func (a *App) begins(session, id string, first *string) (before string, err erro
 			return "", err
 		}
 	}
-	if was, back := a.works.takes(&a.held, session, id); back {
-		return "", agent.Refused{Why: errGivenBack}
+	if was, again := a.works.begins(&a.held, session, id); again {
+		return "", agent.Refused{Why: errComesAgain}
 	} else if !was {
 		// The agent before this one stopped just when it got it.
 		if x, is := a.hears.Load(session); is && x.(hearing).id == id {
@@ -169,28 +176,32 @@ func (a *App) settle(session, id string) {
 	}
 }
 
-// settles is settle for who makes a message ready. It says no if no end may follow, because the
-// message was given back and comes again.
-func (a *App) settles(mine *halting) bool {
-	a.works.mu.Lock()
-	was := !mine.back && a.held.leave(mine.session, mine.message)
-	back := mine.back
-	a.works.mu.Unlock()
-	if was {
-		a.confirm(mine.session, mine.message, false)
-	}
-	return !back
-}
-
 // refuse ends a message that no agent gets. A turn before it goes on, and so does what runs in
 // the background: with a Stopped the server would count that as gone.
 func (a *App) refuse(session, id, why string) {
-	end := wire.Event{Kind: wire.Stopped, Text: why, At: time.Now().UnixMilli()}
 	if slices.Contains(append(a.opt.Agent.Live(), a.opt.Agent.AtWork()...), session) {
-		end.Kind = wire.Done
+		a.endsBeside(session, id, why)
+		return
 	}
 	a.settle(session, id)
-	a.record(session, end)
+	a.record(session, wire.Event{Kind: wire.Stopped, Text: why, At: time.Now().UnixMilli()})
+}
+
+// endsBeside does that beside what goes on. It names the questions that are open there: this end is not
+// theirs.
+func (a *App) endsBeside(session, id, why string) {
+	a.opt.Agent.Open(session, func(asks []string) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for id, q := range a.asks {
+			if q.session == session {
+				asks = append(asks, id)
+			}
+		}
+		slices.Sort(asks)
+		a.settle(session, id)
+		a.record(session, wire.Event{Kind: wire.Done, Text: why, Asks: asks, At: time.Now().UnixMilli()})
+	})
 }
 
 // comesAnew reports whether messages of a session were given back on this line, so that all that
@@ -202,7 +213,7 @@ func (a *App) comesAnew(session string) bool {
 
 // returns gives back what is still being made ready. The caller holds the lock.
 func (a *App) returns(session string) {
-	for _, id := range a.works.givesBack(&a.held, session) {
+	for _, id := range a.works.sendsBack(&a.held, session) {
 		delete(a.taken, session+id)
 	}
 }

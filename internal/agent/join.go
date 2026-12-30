@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -207,7 +208,7 @@ func (r *run) fits(t *turn, first bool) (why string, ok bool) {
 		return WaitsCompact, false
 	case !first:
 		return WaitsBehind, false
-	case r.halted || r.now.shut || !can:
+	case r.halted || r.now.shut || !can || r.laying != nil: // without the files the agent does not get the message of this turn, and this one joins once they are there
 		return "", false
 	}
 	return p.can()
@@ -248,7 +249,6 @@ func (r *run) more() {
 	if !r.host.joins() || r.stdin == nil {
 		return
 	}
-	var lost []string
 	for i := 0; i < len(r.queue); {
 		t := r.queue[i]
 		if t.own {
@@ -260,22 +260,29 @@ func (r *run) more() {
 		}
 		r.queue = slices.Delete(r.queue, i, i+1)
 		r.turns--
-		if r.join(t) != nil {
-			lost = append(lost, t.id)
+		if err := r.join(t); err != nil {
+			r.denied(t, err)
 		}
 	}
-	r.drops(lost)
 	r.reaches()
 	if c, ok := r.p.(*codex); ok {
 		c.slow()
 	}
 }
 
-// drops gives messages back that the agent does not get.
-func (r *run) drops(ids []string) {
-	if len(ids) > 0 && r.host.Dropped != nil && !r.host.closing.Load() {
-		go r.host.Dropped(r.session, ids)
+// denied takes a message that the app does not let join this turn. It waits for the end of
+// that, where Begin is asked, unless the app refuses it for good. Once more in this turn the answer
+// would be the same, without an end. The caller holds the lock.
+func (r *run) denied(t turn, err error) {
+	if no := (Refused{}); errors.As(err, &no) && no.Tell != nil {
+		if !r.host.closing.Load() {
+			go no.Tell()
+		}
+		return
 	}
+	t.joins = false
+	r.reach(&t, Reach{Back: true}) // as far as the app can still note that
+	r.keepsFor(t)
 }
 
 // reads is told that the model reads a message now. It is about the turn from here on, also
@@ -320,19 +327,25 @@ func (r *run) returns(x *waiting) {
 		}
 		return
 	}
-	at := slices.IndexFunc(r.queue, func(t turn) bool { return !t.own && t.said.After(x.said) })
+	r.keepsFor(x.turn)
+}
+
+// keepsFor gives a message a turn of its own, before what came after it. The caller holds the lock.
+func (r *run) keepsFor(t turn) {
+	at := slices.IndexFunc(r.queue, func(y turn) bool { return !y.own && y.said.After(t.said) })
 	if at < 0 {
 		at = len(r.queue)
 	}
-	r.queue = slices.Insert(r.queue, at, x.turn)
+	r.queue = slices.Insert(r.queue, at, t)
 	r.turns++
 }
 
-// stops takes a Stop for what waits for the turn: all of it, or only what has one of these
-// names. It gives back what the agent does not have, and says whether it has others.
+// stops takes a Stop for what waits for the turn and has one of these names. It gives back what
+// the agent does not have, and says whether it has others. A Stop without names is only about
+// the turn.
 func (r *run) stops(only []string) (back []string, has bool) {
 	for _, x := range slices.Clone(r.joined) {
-		if len(only) > 0 && !slices.Contains(only, x.id) {
+		if !slices.Contains(only, x.id) {
 			continue
 		}
 		if x.has {
@@ -413,16 +426,19 @@ func (r *run) ofHelper(x *request) bool {
 	return s != nil && s.outer != ""
 }
 
-// helperAsks reports whether a question that comes now surely is of a tool that a subagent
-// uses. A question does not say which tool it is of, so it is one if each tool of the
-// agent itself has its question already.
-func (r *run) helperAsks() bool {
-	own, helps := 0, false
+// helperAsks gives the step that began the subagent whose tool asks this, or nothing if the agent
+// itself asks. A question that does not say which use of a tool it is of, is of a subagent if each
+// tool of the agent itself has its question already.
+func (r *run) helperAsks(use string) string {
+	if s := r.pause.steps[use]; s != nil {
+		return s.outer
+	}
+	own, helps := 0, ""
 	for i := range r.under {
 		if x := &r.under[i]; x.begin != nil || x.over {
 			continue
 		} else if r.ofHelper(x) {
-			helps = true
+			helps = r.pause.steps[stepOf(x.line)].outer
 		} else {
 			own++
 		}
@@ -432,7 +448,10 @@ func (r *run) helperAsks() bool {
 			own--
 		}
 	}
-	return helps && own <= 0
+	if own > 0 {
+		return ""
+	}
+	return helps
 }
 
 // helped reports whether a subagent goes on beside the conversation.
@@ -479,11 +498,10 @@ func (r *run) aside(forget func()) {
 	}
 	p := &r.pause
 	of := func(line []byte) bool { return p.stays(p.steps[stepOf(line)]) }
-	long := len(r.long()) > 0
 	asks := pick(r.asks, func(id string, q question) bool {
 		switch x := r.asker(id); {
-		case q.within:
-			return long
+		case q.within: // the server closes it with the turn
+			return false
 		case x != nil:
 			return of(x.line)
 		case q.done != nil:
@@ -512,6 +530,34 @@ func (r *run) aside(forget func()) {
 	r.under = append(under, r.under...)
 	p.later = append(p.later, held...)
 	p.tasks, p.steps = putBack(p.tasks, tasks), putBack(p.steps, steps)
+	r.gauge.still(r.waitsForPerson())
+}
+
+// stillAsks names the questions that are open. After the end of a turn all of those are of subagents.
+func (r *run) stillAsks() []string { return slices.Sorted(maps.Keys(r.asks)) }
+
+// Asking lists the sessions without a turn in which a subagent still waits for a person.
+func (h *Host) Asking() (out []string) {
+	for _, r := range h.runs() {
+		r.mu.Lock()
+		if r.turns == 0 && len(r.asks) > 0 {
+			out = append(out, r.session)
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
+// Open gives tell the questions of a session that are open. None comes or goes until it returns.
+// It may not call the Host.
+func (h *Host) Open(session string, tell func(asks []string)) {
+	r := h.locked(session)
+	if r == nil {
+		tell(nil)
+		return
+	}
+	defer r.mu.Unlock()
+	tell(r.stillAsks())
 }
 
 // pick takes some out of a map.
@@ -706,11 +752,28 @@ const cutShort = "This was cut off, because the user sent a message that had to 
 
 const goesBehind = "This goes on in the background, because the user sent a message that had to be read at once."
 
-func (c *codex) can() (why string, ok bool) { return "", true }
-func (c *codex) early() bool                { return false }
-func (c *codex) cuts() bool                 { return true }
-func (c *codex) unjoin(*waiting) error      { return nil } // nor can it be asked
-func (c *codex) join(*waiting) error        { c.slow(); return nil }
+func (c *codex) early() bool           { return false }
+func (c *codex) cuts() bool            { return true }
+func (c *codex) unjoin(*waiting) error { return nil } // nor can it be asked
+func (c *codex) join(*waiting) error   { c.slow(); return nil }
+
+// can goes by the first message of a turn. A Codex that does not say which one it read would never
+// confirm one that joined, and then that would be carried out twice.
+func (c *codex) can() (why string, ok bool) {
+	if c.older {
+		return WaitsOlder, false
+	}
+	return "", c.names
+}
+
+// named takes whether Codex says which message it reads. The caller holds the lock.
+func (c *codex) named(does bool) {
+	if c.names || !does && c.older {
+		return
+	}
+	c.names, c.older = does, !does
+	c.r.more()
+}
 
 func (c *codex) cut() error {
 	if c.cutting == cutNone {
@@ -783,20 +846,29 @@ func (c *codex) steers() {
 // not want to be given any more is not in it.
 func (c *codex) gives() (list []*waiting) {
 	r := c.r
-	var lost []string
+	behind := false
 	for _, x := range slices.Clone(r.joined) {
 		if x.has {
 			continue
 		}
-		if r.reach(&x.turn, Reach{Given: true, Cuts: r.cuts()}) != nil {
+		if behind { // one before it waits
 			r.unwait(x)
-			lost = append(lost, x.id)
+			r.keepsFor(x.turn)
+			continue
+		}
+		if err := r.reach(&x.turn, Reach{Given: true, Cuts: r.cuts()}); err != nil {
+			n := len(r.queue)
+			r.unwait(x)
+			r.denied(x.turn, err)
+			behind = len(r.queue) > n
 			continue
 		}
 		x.has = true
 		list = append(list, x)
 	}
-	r.drops(lost)
+	if behind {
+		r.reaches()
+	}
 	return list
 }
 
@@ -832,9 +904,13 @@ func (c *codex) follows(i codexItem, done bool) {
 		c.steers()
 	case done:
 	case i.Type != "userMessage":
+		if c.open != "" {
+			c.named(false)
+		}
 		c.open = "" // this comes after it, also in a Codex that does not name it
 		c.lets()
 	default:
+		c.named(i.Client != "")
 		if c.open == i.Client {
 			c.open = ""
 		}
@@ -859,6 +935,13 @@ func (c *codex) goesOn(off bool, emit func(wire.Event)) (goes, broke bool) {
 	was := c.cutting
 	c.cutting, c.open = cutNone, ""
 	broke = off && was == cutAsked
+	if was != cutNone {
+		for _, x := range slices.Clone(r.joined) {
+			if x.stop { // else Codex would get it once more
+				r.returns(x)
+			}
+		}
+	}
 	if was == cutNone || r.halted || r.host.stage.Load() == holds || len(r.joined) == 0 && !broke {
 		r.mu.Unlock()
 		return false, broke

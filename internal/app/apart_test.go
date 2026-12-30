@@ -247,7 +247,7 @@ func TestOnlyTheWindowLetsWorkGoWithoutAFolder(t *testing.T) {
 		`{"reason":"x","changes":[{"what":"apart","to":"yes","account":"Claude"}]}`,
 		`{"reason":"x","apart":["c"],"accounts":["c"],"changes":[{"what":"apart","to":"yes","folder":""}]}`,
 	} {
-		if got := a.call("s", "propose_setup", json.RawMessage(input)); got.OK {
+		if got := a.call("s", "", "propose_setup", json.RawMessage(input)); got.OK {
 			t.Errorf("an agent could propose it: %s", got.Text)
 		}
 	}
@@ -619,7 +619,7 @@ func TestWhoWasNotChosenWorksNowhereWithoutAFolder(t *testing.T) {
 				t.Errorf("%s: %s: %s", when, act.What, got)
 			}
 		}
-		if got := a.call(apartID, "read_outside", json.RawMessage(`{"path":"`+slash(home, "x")+`"}`)); got.OK || got.Text != errApart.Error() {
+		if got := a.call(apartID, "", "read_outside", json.RawMessage(`{"path":"`+slash(home, "x")+`"}`)); got.OK || got.Text != errApart.Error() {
 			t.Errorf("%s: a tool says %s", when, got.Text)
 		}
 		if a.mayPush(w) != wire.No || a.goesOut(w) || a.hasRights(w) || a.startable(wire.Command{Session: apartID, Folder: own, Account: w.Account, Place: wire.Direct, Apart: true}) != errApart {
@@ -1048,7 +1048,7 @@ func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
 		if slices.Contains(apartTools, tool.Name) {
 			continue
 		}
-		got := a.call(apartID, tool.Name, json.RawMessage(cmp.Or(inputs[tool.Name], "{}")))
+		got := a.call(apartID, "", tool.Name, json.RawMessage(cmp.Or(inputs[tool.Name], "{}")))
 		if got.OK || !strings.Contains(got.Text, "no linked folder") && !strings.Contains(got.Text, "no repository of its own") {
 			t.Errorf("%s: %+v", tool.Name, got)
 		}
@@ -1061,13 +1061,13 @@ func TestTheToolsOfASessionWithoutAFolder(t *testing.T) {
 	if len(a.History(100)) != before {
 		t.Error("the setup changed")
 	}
-	a.call(apartID, "read_note", json.RawMessage(`{"kind":"skill","name":"x"}`))
+	a.call(apartID, "", "read_note", json.RawMessage(`{"kind":"skill","name":"x"}`))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !slices.Equal(p.folder, []string{"abcdefgh"}) { // only what counts everywhere is for a name like that
 		t.Errorf("notes were asked for %q", p.folder)
 	}
-	if got := a.call(apartID, "show_setup", nil); !got.OK || strings.Contains(got.Text, "thisSession") || strings.Contains(got.Text, apartDir) || !strings.Contains(got.Text, "no linked folder") {
+	if got := a.call(apartID, "", "show_setup", nil); !got.OK || strings.Contains(got.Text, "thisSession") || strings.Contains(got.Text, apartDir) || !strings.Contains(got.Text, "no linked folder") {
 		t.Errorf("show_setup: %s", got.Text)
 	}
 }

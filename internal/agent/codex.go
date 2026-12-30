@@ -58,6 +58,8 @@ type codex struct {
 	// For messages that join a turn; see join.go. The lock of the run is for these.
 	open    string // what the message of this turn is called, until it is in the conversation
 	cutting int    // how far a Send now is
+	names   bool   // it says which message it reads
+	older   bool   // it does not
 }
 
 // alone reports whether it began this turn by itself, before the message came.

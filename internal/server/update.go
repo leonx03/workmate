@@ -584,9 +584,9 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 		phase = wire.UpdateReady
 	}
 	s.privates.leaveOut(&q)
-	ok := false
-	was := s.updates.get()
+	ok, was := false, update{}
 	x, _ := s.updates.change(q.ID, func(x *update) {
+		was = *x
 		if ok = x.active() && x.Computer == c.id && x.Run == q.Run; !ok {
 			return
 		}
@@ -612,8 +612,21 @@ func (s *Server) paused(w http.ResponseWriter, r *http.Request, c caller) {
 	if was.holds() && !x.holds() { // in vain, so what was held back goes on its way
 		s.deliverAll(c.id)
 	}
+	if was.holds() != x.holds() { // at its end the pages get every row
+		s.pushUnread(c.id)
+	}
 	s.pushUpdate()
 	reply(w, map[string]any{"far": far})
+}
+
+// pushUnread gives every page the rows of a computer in which something waits, because that waits for
+// another reason now.
+func (s *Server) pushUnread(computer string) {
+	for _, x := range s.store.List() {
+		if x.Computer == computer && len(x.Unread) > 0 {
+			s.pushRow(x.ID)
+		}
+	}
 }
 
 // supervisorFor answers who leads a session that cannot tell of its long work, with all

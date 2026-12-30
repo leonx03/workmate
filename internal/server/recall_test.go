@@ -409,7 +409,7 @@ func TestAShortAnswerHasItsQuestion(t *testing.T) {
 				p.decide("number 12", "1a")
 			}
 			me, _ := p.srv.store.Session(p.id)
-			r, err := p.srv.remember(me, me.Last+1, 0, 0, 0)
+			r, err := p.srv.remember(me, me.Last+1, 0, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -574,13 +574,59 @@ func TestNothingIsDoneTwice(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 
-	// What the user stopped is no order any more.
+	// What the user stopped is no order any more, and what never got to a model keeps its words.
 	p = newMover(t)
 	p.turn(p.send(at("c", "big", "begin")), "t0", wire.Event{Kind: wire.Done})
 	c = p.send(at("c", "big", "merge all of it"))
 	p.add(wire.Event{Kind: wire.Halt, By: "phone"})
 	p.app(wire.Event{Kind: wire.Got, ID: "user:" + c.ID}, wire.Event{Kind: wire.Done})
-	with(t, "stopped", p.send(at("d", "big", "go on")).History, "the user (the user stopped this before you began with it, so it is no order any more):\nmerge all of it")
+	got := p.send(at("d", "big", "go on")).History
+	with(t, "stopped", got, "the user (the user stopped this before you began with it, so it is no order any more):\n"+neverTold)
+	if strings.Contains(got, "merge all of it") {
+		t.Errorf("a later model gets what was stopped before its turn:\n%s", got)
+	}
+}
+
+// A turn goes on with another account just after a message joined it. The one that it began with is
+// not in the text that goes on, because the agent worked on it, so the new conversation has it. The one
+// that joined is in that text, and only there.
+func TestATurnOfTwoMessagesGoesOnInANewConversation(t *testing.T) {
+	for _, cut := range []string{wire.CutLimit, wire.CutOff} {
+		for _, worked := range []bool{true, false} {
+			p := newMover(t)
+			p.turn(p.send(at("c", "big", "older")), "t0", said("Fine."), wire.Event{Kind: wire.Done})
+			p.turn(p.send(at("c", "big", "THE FIRST")), "t0")
+			if worked {
+				p.app(said("I begin."))
+			}
+			c := p.send(at("c", "big", "THE SECOND"))
+			p.app(wire.Event{Kind: wire.Given, ID: "user:" + c.ID}, wire.Event{Kind: wire.Read, ID: "user:" + c.ID})
+			var evs []wire.Event
+			var err error
+			if cut == wire.CutLimit {
+				if _, err = p.srv.store.EndAtLimit(p.id, wire.Event{Kind: wire.Done, Text: hitLimit}, wire.AtLimit{Account: "c", At: 1}); err != nil {
+					t.Fatal(err)
+				}
+				me, _ := p.srv.store.Session(p.id)
+				evs, err = p.srv.store.GoOnLimited(p.id, me.Limit.Seq, "phone", "d", false)
+			} else {
+				p.add(wire.Event{Kind: wire.Agent, ID: "elsewhere", Account: "x"}) // so that c begins anew
+				evs, err = p.srv.store.CutOff(p.id, "Workmate restarted on this computer")
+			}
+			if err != nil || len(evs) == 0 {
+				t.Fatal(evs, err)
+			}
+			c = p.deliver(evs[len(evs)-1:])
+			if !c.On || c.Agent != "" || strings.Contains(c.Text, "THE FIRST") == worked || !strings.Contains(c.Text, "THE SECOND") || !strings.Contains(c.History, "older") {
+				t.Errorf("%s, worked on %v: %+v", cut, worked, c)
+			}
+			for _, x := range []string{"THE FIRST", "THE SECOND"} {
+				if n := strings.Count(c.Text+c.History, x); n != 1 {
+					t.Errorf("%s, worked on %v: %s is there %d times:\n%s\n%s", cut, worked, x, n, c.Text, c.History)
+				}
+			}
+		}
+	}
 }
 
 // A report can move a coordinator, while the server holds the lock on reports. It comes

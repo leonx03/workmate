@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -836,5 +837,31 @@ func TestAComputerSaysWhichVersionIsReady(t *testing.T) {
 	n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true, Offer: &wire.Offer{ID: "o", Version: "1234567", At: 5}})
 	if c := n.srv.state().Computers; len(c) != 1 || c[0].Offer == nil || c[0].Offer.ID != "o" {
 		t.Errorf("%+v", c)
+	}
+}
+
+// What a computer says of a version comes from elsewhere, so the server takes no more of
+// it than an app sends.
+func TestTheServerLimitsWhatIsNew(t *testing.T) {
+	long, html := strings.Repeat("é", 5000), "<b>bold</b> [a](https://example.com)"
+	for _, c := range []struct {
+		what      string
+		has, want wire.Offer
+	}{
+		{"an app from before this", wire.Offer{ID: "o", Version: "1234567", At: 5}, wire.Offer{ID: "o", Version: "1234567", At: 5}},
+		{"a release", wire.Offer{ID: "o", Name: "2026.12.28.2", News: []string{html}, More: 4, Docker: true}, wire.Offer{ID: "o", Name: "2026.12.28.2", News: []string{html}, More: 4, Docker: true}},
+		{"too much", wire.Offer{ID: long, Version: long, Name: "2026.12.28", News: []string{long, " \n\u202e ", "two\nlines", "3", "4"}, More: 1 << 40},
+			wire.Offer{ID: strings.Repeat("é", 63) + "…", Version: strings.Repeat("é", 39) + "…", Name: "2026.12.28", News: []string{strings.Repeat("é", wire.OfferLetters-1) + "…", "two lines", "3"}, More: 9999}},
+		{"less than nothing", wire.Offer{ID: "o", Name: "2026.12.28", More: -1}, wire.Offer{ID: "o", Name: "2026.12.28"}},
+		{"no name of a release", wire.Offer{ID: "o", Name: "../../../example/other", News: []string{"a"}, More: 1, Docker: true}, wire.Offer{ID: "o", Docker: true}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			n := newNet(t)
+			n.join("pc", "key")
+			n.connect("pc", "key", wire.Hello{Run: "r1", Pauses: true, Offer: &c.has})
+			if got := n.srv.state().Computers; len(got) != 1 || got[0].Offer == nil || !reflect.DeepEqual(*got[0].Offer, c.want) {
+				t.Errorf("%+v", got[0].Offer)
+			}
+		})
 	}
 }

@@ -28,8 +28,9 @@ import (
 // thread" in the plan.
 //
 // The app keeps a book on disk: the random IDs of its own private threads, each under one of the
-// words below. So it knows after a crash which ones have to go, and it never touches one of another
-// app that uses the same Docker.
+// words below, and with the word that the person saw if that holds until all of it is gone: see
+// PrivateStart.Told. So it knows after a crash which ones have to go, and it never touches one of
+// another app that uses the same Docker.
 const (
 	privateRests = "rests" // it waits for a message, and the server has all that it said
 	privateWorks = "works" // it is at work, or not all is told. After a crash it is over
@@ -166,7 +167,7 @@ func (t *PrivateThread) begins() error {
 	was := e.book.Is(t.ID)
 	if e.over(t.ID) || t.closed() {
 		return errPrivateOver
-	} else if e.book.Put(t.ID, privateWorks) != nil {
+	} else if e.book.PutOf(t.ID, privateWorks, t.word) != nil {
 		e.book.Put(t.ID, was)
 		return errPrivateNote
 	}

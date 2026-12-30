@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,7 +280,7 @@ func TestANewerMessageWaitsForTheOlder(t *testing.T) {
 	h, end, heard, say, leave := halfway(t)
 	h.Dropped = func(_ string, ids []string) { // the server sends those again
 		for _, id := range ids {
-			say(id)
+			go say(id) // they come over a line, and Dropped may not call the Host
 		}
 	}
 	three := Job{Session: "s", Message: "three", Folder: os.TempDir(), Account: Account{ID: "x", Kind: wire.Claude}}
@@ -488,5 +489,37 @@ func TestAWriteToAnAgentThatIsGone(t *testing.T) {
 		if _, err := f.Write([]byte("hello")); err == nil {
 			t.Error("a write to an agent that is gone went well")
 		}
+	}
+}
+
+// When an agent ends by itself, what waited for it goes back to the app. A newer message can
+// stand in line just then, and may not begin before the app knows that.
+func TestNothingBeginsBeforeWhatWaitedIsBack(t *testing.T) {
+	h, end, _, say, leave := halfway(t)
+	var mu sync.Mutex
+	var steps []string
+	step := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, s)
+	}
+	h.Begin = func(_, id string, _ *string) (string, error) { step("begins " + id); return "", nil }
+	h.Dropped = func(_ string, ids []string) {
+		go say("four")
+		time.Sleep(200 * time.Millisecond)
+		step("back " + strings.Join(ids, " "))
+	}
+	say("three")
+	h.Renew("s", "") // so that the message of this turn goes to no new agent
+	leave()
+	for _, want := range []string{wire.Stopped + " " + wire.CutOff, wire.Done} {
+		if got := end(); got != want {
+			t.Errorf("a turn ended with %q, want %q", got, want)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"back three", "begins four"}; !slices.Equal(steps, want) {
+		t.Errorf("in this order: %q, want %q", steps, want)
 	}
 }

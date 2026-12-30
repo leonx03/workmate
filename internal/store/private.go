@@ -86,6 +86,7 @@ type PrivateAbout struct {
 	Waits    bool            `json:"waits,omitempty"`   // the app did not say yet that it began
 	Talk     string          `json:"talk,omitempty"`    // how its agent calls the conversation
 	Ask      *PrivateAsk     `json:"ask,omitempty"`     // if another thread asked for it
+	Key      string          `json:"key,omitempty"`     // the key change in which it chooses, if it is for that
 	Once     string          `json:"once,omitempty"`    // of the press that started it, so that one that is sent again does not
 }
 

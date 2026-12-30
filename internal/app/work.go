@@ -73,6 +73,7 @@ type work struct {
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
 	waits bool          // for one that asks before each thing it does here
 	now   []wire.Folder // for one without a linked folder: the rules of one judgement; see judging
+	use   string        // for a tool that is carried out: what the agent calls that; see agent.Host.AnsweredOr
 	only  bool          // for the turn that begins: its agent only uses this model; see agent.Job.Only
 }
 
@@ -319,6 +320,10 @@ func (a *App) working() []string {
 	return slices.Compact(all)
 }
 
+// errDropped is why the preparation of a message ends when a person takes it back or stops it, or
+// when the server has it again, and not because the app stops.
+var errDropped = errors.New("a person took this back or stopped it, or it comes again")
+
 // halting takes a message back that is on its way to an agent.
 type halting struct {
 	session string
@@ -326,20 +331,26 @@ type halting struct {
 	folder  string // where it will work; a new session has nothing else yet
 	apart   bool   // that is no linked folder
 	cancel  context.CancelFunc
-	remains bool // it is never given back
-	back    bool // it was given back, so it comes again and nothing of this one counts
+
+	begun   bool          // its turn came, after what was asked before it
+	back    bool          // a person takes it back, so nothing is told of an end
+	kept    bool          // that worked: no agent has it, or gets it
+	again   bool          // the server has it again and sends it once more, so nothing of this one counts
+	remains bool          // it never goes back to the server, because its end is told here
+	over    chan struct{} // closed when it is with an agent, or ended
 }
 
-// errGivenBack is for a message that was given back while it was made ready. Nobody hears it.
-var errGivenBack = errors.New("this message comes again")
+// errComesAgain is for a message that went back to the server while it was made ready. Nobody hears it.
+var errComesAgain = errors.New("this message comes again")
 
-// givesBack gives back the messages of a session that are still being made ready, and names them.
-func (w *works) givesBack(all *held, session string) (ids []string) {
+// sendsBack leaves the messages of a session that are still being made ready to the server, and
+// names them. What a person has back already does not come again.
+func (w *works) sendsBack(all *held, session string) (ids []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, h := range w.halts {
-		if h.session == session && !h.remains && all.leave(session, h.message) {
-			h.back = true
+		if h.session == session && !h.remains && !h.kept && all.leave(session, h.message) {
+			h.again = true
 			h.cancel()
 			ids = append(ids, h.message)
 		}
@@ -347,18 +358,25 @@ func (w *works) givesBack(all *held, session string) (ids []string) {
 	return ids
 }
 
-// takes takes a message off the list of what waits here, unless it was given back. The same one
-// can be there twice then; the first is the one that is being made ready now.
-func (w *works) takes(all *held, session, id string) (was, back bool) {
+// begins takes a message off the list of what waits here, unless the server has it again.
+func (w *works) begins(all *held, session, id string) (was, again bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if h := w.first(session, id); h != nil && h.back {
+	if h := w.first(session, id); h != nil && h.again {
 		return false, true
 	}
 	return all.leave(session, id), false
 }
 
-// remains keeps a message from being given back.
+// comesAgain reports whether the server has a message again that an agent would get now.
+func (w *works) comesAgain(session, id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	h := w.first(session, id)
+	return h != nil && h.again
+}
+
+// remains keeps a message here, because its end is told now.
 func (w *works) remains(session, id string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -367,7 +385,17 @@ func (w *works) remains(session, id string) {
 	}
 }
 
-// first finds who makes a message ready now. The caller holds the lock.
+// ends is that for who makes it ready. It says no if the server has the message again: then
+// nothing is told of an end.
+func (w *works) ends(h *halting) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	h.remains = !h.again
+	return h.remains
+}
+
+// first finds who makes a message ready now. The same one can be there twice, once the server sent
+// it again, and they go in order. The caller holds the lock.
 func (w *works) first(session, id string) *halting {
 	for _, h := range w.halts {
 		if h.session == session && h.message == id {
@@ -375,12 +403,6 @@ func (w *works) first(session, id string) *halting {
 		}
 	}
 	return nil
-}
-
-func (w *works) wentBack(h *halting) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return h.back
 }
 
 // prepare gives the session its own copy of the folder, and then the message to
@@ -399,8 +421,9 @@ func (a *App) prepareFor(life context.Context, c wire.Command, job agent.Job, wo
 // prepareSince is that for a message that came when so many folders had got another name. With
 // later nobody looked yet whether it may start in its folder.
 func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, woke func(error), since int, later bool) {
-	ctx, cancel := context.WithCancel(life)
-	mine := &halting{session: c.Session, message: job.Message, folder: c.Folder, apart: c.Apart, cancel: cancel}
+	ctx, ends := context.WithCancelCause(life)
+	cancel := func() { ends(errDropped) }
+	mine := &halting{session: c.Session, message: job.Message, folder: c.Folder, apart: c.Apart, cancel: cancel, over: make(chan struct{})}
 	a.works.mu.Lock()
 	a.works.halts = append(a.works.halts, mine)
 	a.works.mu.Unlock()
@@ -415,15 +438,19 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			a.works.halts = slices.DeleteFunc(a.works.halts, func(h *halting) bool { return h == mine })
 			a.works.mu.Unlock()
 			cancel()
+			close(mine.over)
 		}()
+		if !a.works.comes(mine) {
+			return
+		}
 		// halted tells that a person stopped this before the agent had the
 		// message. If it is the app that stops, the server still has it, and
 		// sends it again.
 		halted := func() {
 			if woke != nil {
 				woke(context.Canceled)
-			} else if life.Err() == nil && a.settles(mine) {
-				a.record(c.Session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+			} else if life.Err() == nil && !a.works.keeps(mine, true) && a.works.ends(mine) {
+				a.stopped(c.Session, job.Message)
 			}
 		}
 		refuse := func(why string) {
@@ -431,7 +458,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				woke(errors.New(why))
 				return
 			}
-			if a.settles(mine) {
+			if a.works.ends(mine) {
 				a.refuse(c.Session, job.Message, why)
 			}
 		}
@@ -533,7 +560,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if woke != nil { // a person is not asked for this
 			letIn = func(_ context.Context, _ string, w work) error { return may(a.rules(w), w) }
 		}
-		if err := letIn(ctx, c.Session, then()); err != nil && life.Err() != nil {
+		if err := letIn(ctx, c.Session, then()); err != nil && ctx.Err() != nil {
 			halted()
 			return
 		} else if err != nil {
@@ -679,7 +706,12 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 			woke(nil)
 			return
 		}
-		if ctx.Err() != nil && life.Err() == nil && !a.works.wentBack(mine) { // stopped just as the agent got it
+		if a.works.comesAgain(c.Session, job.Message) {
+			// It went back just before the agent got it, so there it can only wait for a turn.
+			a.opt.Agent.TakeBack(ctx, c.Session, job.Message)
+			return
+		}
+		if ctx.Err() != nil && life.Err() == nil && !a.works.wants(mine) { // stopped just as the agent got it
 			a.interrupt(c.Session, job.Message)
 		}
 	})
@@ -702,13 +734,14 @@ func (a *App) halt(session string, only ...string) {
 		}
 	}
 	a.mu.Unlock()
+	a.held.halt(session, only)
 	has := a.has(session, only...) // before they are taken back
 	a.takeBack(session, only...)
 	busy := slices.Contains(append(a.preparing(), a.opt.Agent.Live()...), session)
 	a.interruptIf(session, has, only...)
 	for _, id := range gone {
-		a.confirm(session, id, false)
-		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})
+		a.held.join(session, id, false)
+		a.endsBeside(session, id, "")
 	}
 	if !busy && (len(only) == 0 || len(gone) < len(only)) {
 		a.record(session, wire.Event{Kind: wire.Done, At: time.Now().UnixMilli()})

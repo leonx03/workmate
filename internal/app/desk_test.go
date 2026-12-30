@@ -267,7 +267,7 @@ func TestDeskStaysInside(t *testing.T) {
 	if s := c.m.done(); len(s) != 3 || s[0].X != 5 || s[2].Delta != -3 {
 		t.Fatalf("%+v", s)
 	}
-	got := c.a.call(c.id, deskTool.Name, json.RawMessage(`{"do":"look"}`))
+	got := c.a.call(c.id, "", deskTool.Name, json.RawMessage(`{"do":"look"}`))
 	if !got.OK || !strings.HasPrefix(string(got.Image), screenText) {
 		t.Errorf("no picture: %+v", got)
 	}

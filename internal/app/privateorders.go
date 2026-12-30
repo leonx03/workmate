@@ -415,8 +415,10 @@ func (a *App) threadPrivate(session string, in json.RawMessage) (string, bool) {
 
 // ---- The window ----
 
-// privatesHere counts the threads of this computer that are not over, also those that still have to begin.
+// privatesHere counts the threads of this computer that are not over, also those that still have to
+// begin, and what is left of a model that chose a key.
 func (a *App) privatesHere() (ids []string) {
+	ids = a.helpLeft()
 	for _, id := range a.ends.book.Of(privateRests, privateWorks) {
 		ids = append(ids, id.String())
 	}
@@ -446,10 +448,18 @@ func (a *App) mayOpen(old, now Config) (changed func(), err error) {
 			x.opens.Unlock()
 		}
 	}()
-	ids := a.privatesHere()
+	if a.helpsPrivately() { // nobody can confirm that one: it is over within minutes
+		return nil, errHelpBusy
+	}
+	ids, left := a.privatesHere(), len(a.helpLeft())
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if slices.ContainsFunc(ids, func(id string) bool { return !x.seen[id] }) {
+		if len(ids) == left {
+			return nil, fmt.Errorf("private threads on this computer in which a local model chose a key, and that are not cleared up yet: %d. Once agents may work directly here, what is left of those is only shielded: such an agent could read it. Start Docker and wait until it is gone, or confirm that in the Workmate window on this computer", left)
+		} else if !wire.PrivatesOpen(wire.PrivateReading) { // the window shows none of the others
+			return nil, errHelpBusy
+		}
 		return nil, fmt.Errorf("private threads on this computer: %d. Once agents may work directly here, those are only shielded: such an agent could read what is in them. Delete them first, or confirm that in the Workmate window on this computer", len(ids))
 	}
 	x.seen = nil // that was for this time
@@ -512,13 +522,20 @@ func (a *App) orderRoutes(mux *http.ServeMux, fail func(http.ResponseWriter, err
 		}
 		a.passPrivate(w, r, "word", b)
 	})
+	// With only the door for keys open, this is there for what is left of a model that chose one.
+	left := func() int {
+		if len(a.helpLeft()) > 0 {
+			return wire.PrivateAny
+		}
+		return wire.PrivateReading
+	}
 	mux.HandleFunc("GET /app/privates/shielded", func(w http.ResponseWriter, r *http.Request) {
-		if open(w, wire.PrivateAny) {
+		if open(w, left()) {
 			json.NewEncoder(w).Encode(map[string]any{"threads": len(a.privatesHere()), "closed": !a.Config().worksHere()})
 		}
 	})
 	mux.HandleFunc("POST /app/privates/shielded", func(w http.ResponseWriter, r *http.Request) {
-		if !open(w, wire.PrivateAny) {
+		if !open(w, left()) {
 			return
 		}
 		var q struct{ Threads *int }

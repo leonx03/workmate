@@ -63,6 +63,7 @@ type Server struct {
 	arrivals *arrivals
 	updates  *updates
 	keys     keyBook
+	keyHelp  sync.Mutex // held while a private thread of a key change is made or ended
 	privates privateShelf
 	asks     privateAsks
 	notices  *noticeBook
@@ -85,7 +86,6 @@ type Server struct {
 	hushed    map[string]*hush    // sessions whose agent gives no sign of life
 	nothing   map[string]proposal // coordinators that find that the turn that goes on has nothing for the user
 	fresh     map[string]bool     // orders about waiting messages that the app may still take a moment to answer; see sendnow.go
-	joiners   map[string]bool     // the computers whose app lets a message join a turn, also while that is away
 
 	supervising sync.Mutex        // held while a session gives work to another
 	unsaid      map[string]bool   // sessions on a local model whose last question did not say that an outside model hears it; needs supervising
@@ -250,7 +250,7 @@ func New(opt Options) (_ *Server, err error) {
 		return nil, unreadable("added/list.json", err)
 	}
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
-		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}, joiners: map[string]bool{}}
+		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
 	s.closing.unlock = unlock
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)
@@ -369,6 +369,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/private/over", s.computer(s.privateOver))
 	s.mux.HandleFunc("POST /api/app/private/here", s.computer(s.privateHere))
 	s.mux.HandleFunc("POST /api/app/private/uses", s.computer(s.privateUses))
+	s.mux.HandleFunc("POST /api/app/private/key", s.computer(s.privateKey))
 	s.mux.HandleFunc("POST /api/app/private/state", s.computer(s.privateIs))
 	s.mux.HandleFunc("POST /api/app/private/answer", s.computer(s.privateAnswer))
 	s.mux.HandleFunc("POST /api/app/private/look", s.computer(s.seePrivatesHere))
@@ -408,6 +409,35 @@ var Release string
 func Build() release.Build {
 	info, _ := debug.ReadBuildInfo()
 	return release.Of(Release, info)
+}
+
+// ShortOffer is what goes on of an Offer: no more, and no longer, than a window has room
+// for. The app uses it for what it sends, and the server for what another computer sent.
+func ShortOffer(x *wire.Offer) *wire.Offer {
+	if x == nil {
+		return nil
+	}
+	cut := func(s string, most int) string {
+		s = release.Line(s)
+		if r := []rune(s); len(r) > most {
+			return strings.TrimSpace(string(r[:most-1])) + "…"
+		}
+		return s
+	}
+	out := &wire.Offer{ID: cut(x.ID, 64), Version: cut(x.Version, 40), At: x.At, Docker: x.Docker}
+	if _, err := release.Number(x.Name); err != nil {
+		return out // the link to GitHub is made from the name
+	}
+	out.Name, out.More = x.Name, min(max(x.More, 0), 9999)
+	for _, s := range x.News {
+		if len(out.News) == wire.OfferLines {
+			break
+		}
+		if s = cut(s, wire.OfferLetters); s != "" {
+			out.News = append(out.News, s)
+		}
+	}
+	return out
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -636,6 +666,11 @@ func (s *Server) pushEvents(id string, evs []wire.Event) {
 	s.pushRow(id)
 	s.updateMoved(evs)
 	s.asksMoved(id, evs)
+	if slices.ContainsFunc(s.store.Choices(id), func(c store.Choice) bool {
+		return slices.ContainsFunc(evs, func(ev wire.Event) bool { return slices.Contains(c.Anew, ev.Seq) })
+	}) {
+		s.choicesGone() // a choice that opened again can be about a session that was deleted meanwhile
+	}
 }
 
 // visible leaves out what is only for Workmate itself. The page still learns
@@ -1267,6 +1302,18 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 func (s *Server) halt(l *link, id, by string) error {
 	was, _ := s.store.Session(id)
 	evs, err := s.haltFor(was, by)
+	return s.halted(l, was, evs, err)
+}
+
+// haltTurn is that for another session that leads this one. What a person wrote there stays.
+func (s *Server) haltTurn(l *link, id, by string) error {
+	was, _ := s.store.Session(id)
+	evs, err := s.store.HaltTurn(id, by)
+	return s.halted(l, was, evs, err)
+}
+
+func (s *Server) halted(l *link, was wire.Session, evs []wire.Event, err error) error {
+	id := was.ID
 	if err != nil {
 		return err
 	}
@@ -1706,15 +1753,15 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		http.Error(w, "unreadable request", http.StatusBadRequest)
 		return
 	}
-	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders), s.devices.afar(c.id, hello.Accounts)); err != nil {
+	if err := errors.Join(s.devices.addrs(c.id, hello.Addrs), s.devices.linked(c.id, hello.Folders), s.devices.afar(c.id, hello.Accounts), s.devices.joins(c.id, hello.Joins)); err != nil {
 		fail(w, err)
 		return
 	}
 	s.siftNotices() // a device can turn out to be a browser on this computer
+	hello.Offer = ShortOffer(hello.Offer)
 	l := &link{id: c.id, hello: hello, out: make(chan wire.Command, 256), stop: make(chan struct{}), heard: time.Now(), since: s.now()}
 	l.first.begins()
 	s.mu.Lock()
-	s.joiners[c.id] = hello.Joins
 	if old := s.computers[c.id]; old != nil {
 		old.close()
 	}

@@ -1504,7 +1504,7 @@ func (x *seen) watch() {
 		defer x.mu.Unlock()
 		x.events = append(x.events, ev)
 	}
-	x.h.Call = func(session, _ string, _ json.RawMessage) Reply {
+	x.h.Call = func(session, _, _ string, _ json.RawMessage) Reply {
 		x.mu.Lock()
 		x.calls++
 		ask, comes := x.ask, x.comes
@@ -1512,7 +1512,7 @@ func (x *seen) watch() {
 		if comes != nil {
 			<-comes
 		}
-		if got, _ := x.h.AnsweredOr(session, ask, "refused"); got.Nobody {
+		if got, _ := x.h.AnsweredOr(session, "", ask, "refused"); got.Nobody {
 			return Reply{Text: wire.NobodyText}
 		} else if !got.OK {
 			return Reply{Text: "refused"}

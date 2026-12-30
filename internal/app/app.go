@@ -307,6 +307,7 @@ func Open(opt Options) (*App, error) {
 	opt.Agent.Decide, opt.Agent.Kinds, opt.Agent.Why, opt.Agent.Tools, opt.Agent.Call = a.decide, a.kindsOf, a.why, tools, a.call
 	opt.Agent.Real, opt.Agent.After = a.really, a.after
 	opt.Agent.Begin, opt.Agent.Dropped, opt.Agent.Keeper = a.begins, a.dropped, keeps{&a.works}
+	opt.Agent.Reach, opt.Agent.Read, opt.Agent.Back = a.reaches, a.isRead, a.isBack
 	opt.Agent.Emit = func(session string, ev wire.Event) {
 		if ev.Turn != nil {
 			ev.Turn.Memory = a.memory.peak(session)
@@ -382,7 +383,7 @@ func (a *App) keep(f func(*Config)) error {
 		a.works.pending.Go(a.closeFiles) // see App.opens
 	}
 	a.yeses.only(a.cfg.Privates)
-	if wire.PrivatesOpen(wire.PrivateAny) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
+	if wire.PrivatesOpen(wire.PrivateReading) && old.worksHere() != a.cfg.worksHere() { // without a connection each thread here is Shielded
 		a.relink()
 	}
 	return nil
@@ -577,7 +578,7 @@ func (a *App) connect(life, ctx context.Context) error {
 	live := append(a.preparing(), a.opt.Agent.Live()...)
 	a.outbox.drained(ctx)
 	a.settlesFirst(ctx)
-	live = append(append(live, a.preparing()...), a.opt.Agent.Live()...)
+	live = slices.Concat(live, a.preparing(), a.opt.Agent.Live(), a.opt.Agent.Asking()) // a question at rest is not cut off either
 	slices.Sort(live)
 	cfg := a.Config()
 	hello := wire.Hello{Name: cfg.Name, OS: runtime.GOOS, Version: a.opt.Version, Folders: []string{}, Live: slices.Compact(live), Addrs: a.addrs(), Accounts: a.accounts(), Memory: a.Memory()}
@@ -586,9 +587,9 @@ func (a *App) connect(life, ctx context.Context) error {
 	hello.Run, hello.Pauses, hello.Paused = a.update.run, true, a.update.id()
 	hello.Keeps, hello.Open, hello.Nobody, hello.Offer = true, a.askedFirst(), true, a.offersTo()
 	hello.Presses, hello.Keys = true, wire.KeyChangesOpen() && a.hasKeeper() // a vault can come later
-	hello.Gets, hello.Renames, hello.Private = true, true, true
+	hello.Gets, hello.Renames, hello.Private, hello.Joins = true, true, true, true
 	hello.Orders = wire.PrivatesOpen(wire.PrivateReading)
-	hello.Closed = wire.PrivatesOpen(wire.PrivateAny) && !cfg.worksHere()
+	hello.Closed = wire.PrivatesOpen(wire.PrivateReading) && !cfg.worksHere()
 	hello.Admin = a.AdminState()
 	hello.Apart = &wire.Apart{In: apartIn(), Accounts: cfg.apart()}
 	if hello.Rights == nil {
@@ -765,6 +766,10 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		a.halt(c.Session, c.Only...)
 		return
 	}
+	if c.Type == wire.TakeBack || c.Type == wire.SendNow {
+		a.order(ctx, c)
+		return
+	}
 	id, keys := c.Type+":"+c.ID, append(a.keyTools(c.Role), a.privateTools(c.Role)...)
 	a.mu.Lock()
 	if store.ForAgent(c.Type) && a.comesAnew(c.Session) {
@@ -773,7 +778,7 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 	}
 	again := a.taken[c.Session+id]
 	a.taken[c.Session+id] = true
-	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys)}
+	job := agent.Job{Session: c.Session, Message: id, Folder: c.Folder, Model: c.Model, Effort: c.Effort, Conversation: c.Agent, History: c.History, Since: time.Now(), Tools: slices.Concat(roleTools(c.Role), keys), Joins: c.Type == wire.User && c.Joins}
 	if c.Room != nil {
 		job.Room = *c.Room
 	}
@@ -812,6 +817,9 @@ func (a *App) do(ctx context.Context, c wire.Command) {
 		}
 	case wire.User, wire.Compact:
 		a.held.join(c.Session, id, c.On)
+		if job.Joins {
+			a.held.may(c.Session, id)
+		}
 		a.confirm(c.Session, wire.Has+id, false)
 		if c.Place == "" {
 			c.Place = wire.Direct

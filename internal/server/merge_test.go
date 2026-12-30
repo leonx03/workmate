@@ -168,6 +168,7 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 	}
 	done, step, asks := wire.Event{Kind: wire.Done}, wire.Event{Kind: wire.Tool, ID: "e", Tool: "Edit", Text: "a.go"}, wire.Event{Kind: wire.Ask, ID: "q", Tool: "Edit", Text: "a.go"}
 	next, more, third := wire.Event{Kind: wire.User, ID: "next", Text: "and now this"}, wire.Event{Kind: wire.User, ID: "more", Text: "more"}, wire.Event{Kind: wire.User, ID: "third", Text: "again"}
+	back := wire.Event{Kind: wire.TakeBack, ID: wire.User + ":next", OK: true, Why: wire.OrderStopped}
 	tool := func(id, name, parent string) wire.Event {
 		return wire.Event{Kind: wire.Tool, ID: id, Tool: name, Parent: parent}
 	}
@@ -224,6 +225,9 @@ func TestAMergeDoesNotWaitForOneThatDoesNothing(t *testing.T) {
 		{"a subagent asks, and the other one has ended", []wire.Event{next, tool("a", wire.Subagent, ""), tool("b", wire.Subagent, ""), tool("t", "Edit", "a"), ask("tq", "Edit", "a"), tool("u", "Bash", "b"), result("b")}, "new", true},
 		{"a command of the turn before still runs in the background", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), done, third, step, asks}, "new", false},
 		{"that command went with its agent", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Behind: true}, result("t"), {Kind: wire.Stopped}, third, step, asks}, "new", true},
+		{"a message was stopped before its turn began, and it sent something in the next", []wire.Event{next, back, at("newer"), third, step, asks}, "newer", true},
+		{"that one was only asked back", []wire.Event{next, {Kind: wire.TakeBack, ID: wire.User + ":next"}, at("newer"), third, step, asks}, "newer", false},
+		{"it did something before that one came back", []wire.Event{next, {Kind: wire.Text, Text: "the tests ended"}, back, at("newer"), third, step, asks}, "newer", false},
 		{"it asks to push", []wire.Event{next, {Kind: wire.Tool, ID: "t", Tool: "Bash", Text: "git push"}, {Kind: wire.Ask, ID: "tq", Tool: "Bash", Text: "git push"}}, "new", false},
 		{"it asks for a command that can push without saying so", []wire.Event{next, tool("t", "Command", ""), ask("tq", "Command", "")}, "new", false},
 		{"it asks for a tool that the server does not know", []wire.Event{next, tool("t", "github", ""), ask("tq", "github", "")}, "new", false},
