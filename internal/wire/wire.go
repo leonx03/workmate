@@ -77,6 +77,30 @@ const (
 	Read = "read"
 )
 
+// What a person asks about messages that wait, in the log and as a Command. The server writes it
+// down first. As a Command it has an ID of its own, and Only names the messages. The app answers
+// with a Got: that kind, a colon and that ID, and OK if it did it. The server asks it again over
+// each new line until then, so the app does it once for each ID. It comes after those messages.
+const (
+	// TakeBack takes the message ID back. In the log it is asked with an Order, and ends with OK, or
+	// with OrderLate as Why. Of a message that a person stopped, the app says it by itself, with the
+	// ID of the message: the model never gets that.
+	TakeBack = "back"
+
+	// SendNow lets the model read the messages in Names at once.
+	SendNow = "now"
+)
+
+// Why of a TakeBack or SendNow.
+const (
+	OrderLate    = "late"    // the app did not do it: the model read the message just before, or it was not there
+	OrderStopped = "stopped" // nobody took the message back by itself: a Stop did, so it can be sent again
+)
+
+// Past is what a step is to this version that only a server from before Read has to see; see
+// Event.Past. It is also what stays of a message that a person took back: nobody gets its words.
+const Past = "past"
+
 // Unread is a waiting message, as the glossary calls it: a person sent it while the session is
 // at work, and the model has not read it yet. The server makes the list, in the order in which they are read.
 type Unread struct {
@@ -86,6 +110,13 @@ type Unread struct {
 	Given bool   `json:"given,omitempty"` // the agent has it
 	Back  bool   `json:"back,omitempty"`  // it can be taken back, so also changed
 	Now   bool   `json:"now,omitempty"`   // Send now can let the model read it at once
+
+	// Somebody pressed already, on whatever device, so Back and Now are off.
+	Taking  bool `json:"taking,omitempty"`  // it is being taken back, and the app has to say whether that is in time
+	Sending bool `json:"sending,omitempty"` // Send now was asked, and the model did not read it yet
+	Late    bool `json:"late,omitempty"`    // the app should have answered that by now; the server goes on trying
+
+	Order string `json:"-"` // of the two, what the app did not answer yet
 }
 
 // Why a message waits for the end of the turn, for Unread.Why. The app can say it too, in the
@@ -360,7 +391,7 @@ type Event struct {
 	Tasks    []Task   `json:"tasks,omitempty"`
 	Work     *Work    `json:"work,omitempty"`
 	Files    []File   `json:"files,omitempty"`   // that a person added to a message
-	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update: the questions that this does not close
+	Asks     []string `json:"asks,omitempty"`    // of a Stopped for an update, or a Done: the questions that this does not close. After a Done those are of subagents that go on
 	Under    []Ending `json:"under,omitempty"`   // of a report: what From could not hear itself, so this is for that too
 	Lands    []string `json:"lands,omitempty"`   // of a message about a Land that ended: the ID of each that it tells of
 	Threads  []string `json:"threads,omitempty"` // of a message by Workmate: every session that it is about, for the page; From is only one of them
@@ -375,6 +406,13 @@ type Event struct {
 	Told     *ReplyMark `json:"told,omitempty"`
 	Choice   *Choice    `json:"choice,omitempty"`
 	Answers  *AnswerTo  `json:"answers,omitempty"` // of a message of a person
+
+	Order string   `json:"order,omitempty"` // of a TakeBack or SendNow: the ID with which the app gets it
+	Names []string `json:"names,omitempty"` // of a SendNow, or of a Halt: the messages that wait and that it is about, each as in a Got
+
+	// Past is of a Got and a Done that follow a Read or a TakeBack in the same write. A server from
+	// before those knows only so that the message was dealt with, and does not send it again.
+	Past bool `json:"past,omitempty"`
 
 	// Raw is the whole step, if the server did not know its kind.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -970,7 +1008,7 @@ const Forget = "forget"
 
 // Command goes from the server to the app.
 type Command struct {
-	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey or "stop"
+	Type    string   `json:"type"` // User, Compact, Answer, Narrow, Forget, Look, Make, Repos, Arrive, Arrivals, Serve, Pausing, Landing, ChangeKey, TakeBack, SendNow or "stop"
 	Session string   `json:"session"`
 	ID      string   `json:"id,omitempty"`
 	Folder  string   `json:"folder,omitempty"`
@@ -991,7 +1029,7 @@ type Command struct {
 	Cut     *Cut     `json:"cut,omitempty"`
 	Far     *Far     `json:"far,omitempty"`
 	Role    string   `json:"role,omitempty"`  // of the session
-	Only    []string `json:"only,omitempty"`  // of a stop: the messages that it is about, each as in a Got; empty is all that the session does
+	Only    []string `json:"only,omitempty"`  // of a stop, a TakeBack or a SendNow: the messages that it is about, each as in a Got; of a stop, empty is all that the session does
 	Files   []File   `json:"files,omitempty"` // with a message; the app fetches what is in them
 	Pause   *Pause   `json:"pause,omitempty"`
 	On      bool     `json:"on,omitempty"`    // of a message: a turn that was cut off or stopped for an update goes on with it
@@ -1576,7 +1614,7 @@ type Hello struct {
 
 	Presses bool `json:"presses,omitempty"` // it confirms a UseDesk and a "stop", and knows what About is
 
-	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read
+	Joins bool `json:"joins,omitempty"` // it can let a message join the turn that runs, and tells of it with Given and Read. It knows TakeBack and SendNow
 }
 
 // Admin is how administrator rights stand on a computer with Windows.

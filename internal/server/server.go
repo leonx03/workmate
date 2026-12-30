@@ -80,6 +80,7 @@ type Server struct {
 	spent     map[seat][]hit   // limits that a turn ended on
 	untold    map[string]int64 // sessions that ended without a supervisor that hears it, with Ended; below 0 if the one above that hears it
 	hushed    map[string]*hush // sessions whose agent gives no sign of life
+	fresh     map[string]bool  // orders about waiting messages that the app may still take a moment to answer; see sendnow.go
 	joiners   map[string]bool  // the computers whose app lets a message join a turn, also while that is away
 
 	supervising sync.Mutex        // held while a session gives work to another
@@ -289,6 +290,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/diagnostics", s.viewer(s.fleet))
 	s.mux.HandleFunc("POST /api/sessions", s.viewer(s.create))
 	s.mux.HandleFunc("POST /api/sessions/{id}/messages", s.viewer(s.message))
+	s.mux.HandleFunc("POST /api/sessions/{id}/back", s.viewer(s.takeBack))
+	s.mux.HandleFunc("POST /api/sessions/{id}/now", s.viewer(s.sendNow))
 	s.mux.HandleFunc("POST /api/sessions/{id}/answer", s.viewer(s.answer))
 	s.mux.HandleFunc("POST /api/sessions/{id}/here", s.viewer(s.here))
 	s.mux.HandleFunc("POST /api/sessions/{id}/go-on", s.viewer(s.goOn))
@@ -582,11 +585,14 @@ func visible(evs []wire.Event) []wire.Event {
 			out = append(out, wire.Event{Seq: ev.Seq, At: ev.At, Kind: ev.Kind, Turn: &wire.Turn{Others: ev.Turn.Others}})
 			continue
 		}
-		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given}, ev.Kind) {
-			if ev.Kind == wire.Read { // as the page names a message
+		if !slices.Contains([]string{wire.Got, wire.Agent, wire.Created, wire.Measured, wire.Turned, wire.Compact, wire.Compacting, wire.Branch, wire.PRs, wire.Archive, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Landing, wire.Moved, wire.LeftChoice, wire.Given, wire.SendNow, wire.Past}, ev.Kind) {
+			if ev.Kind == wire.TakeBack && !ev.OK && ev.Why == "" { // only asked; the row says so
+				continue
+			}
+			if ev.Kind == wire.Read || ev.Kind == wire.TakeBack { // as the page names a message
 				ev.ID = strings.TrimPrefix(ev.ID, wire.User+":")
 			}
-			ev.Src, ev.N = "", 0
+			ev.Src, ev.N, ev.Order, ev.Names = "", 0, "", nil
 			out = append(out, ev)
 		}
 	}
@@ -1181,6 +1187,7 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 	if far == "" {
 		s.deliver(id, evs)
 		s.answeredParked(id)
+		s.rested(id)
 		return
 	}
 	for _, ev := range evs {
@@ -1196,7 +1203,7 @@ func (s *Server) passAnswer(id, far string, evs []wire.Event) {
 // is the end at once.
 func (s *Server) halt(l *link, id, by string) error {
 	was, _ := s.store.Session(id)
-	evs, err := s.store.Halt(id, by)
+	evs, err := s.haltFor(was, by)
 	if err != nil {
 		return err
 	}
@@ -1205,9 +1212,17 @@ func (s *Server) halt(l *link, id, by string) error {
 		s.report(id)
 		return nil
 	}
+	if was.Parked { // what others sent goes on its way
+		defer s.deliverAgain(id)
+	}
+	return s.endStopped(l, id)
+}
+
+// endStopped ends the messages that were stopped: here, or by telling the computer.
+func (s *Server) endStopped(l *link, id string) error {
 	// What never left the server, because of an update for example, ends here. Its
 	// computer has nothing to say of it, and could stop something else.
-	if evs, err = s.store.SettleHere(id); err != nil {
+	if evs, err := s.store.SettleHere(id); err != nil {
 		return err
 	} else if len(evs) > 0 {
 		s.pushEvents(id, evs)
@@ -1235,13 +1250,22 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request, c caller) {
 	}
 	defer s.unland(sum)
 	if sum.Parked || sum.Limit != nil { // it has no agent that has to hear of it
-		evs, err := s.store.Halt(sum.ID, c.name)
+		evs, err := s.haltFor(sum, c.name)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 		if len(evs) > 1 {
 			s.pushEvents(sum.ID, evs)
+			if sum.Parked { // something can wait behind it, and that goes nowhere by itself
+				if len(s.store.Halting(sum.ID)) > 0 {
+					if err := s.endStopped(l, sum.ID); err != nil {
+						fail(w, err)
+						return
+					}
+				}
+				s.deliverAgain(sum.ID)
+			}
 			s.report(sum.ID)
 			if sum.Role != "" { // what waited for it can be told now
 				s.tellHeld(sum.Computer)
@@ -1680,6 +1704,10 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 			log.Printf("storage: %v", err)
 		}
 		s.pushEvents(sum.ID, evs)
+		if evs, err = s.store.SettleOrders(sum.ID, hello.Joins); err != nil {
+			log.Printf("storage: %v", err)
+		}
+		s.pushEvents(sum.ID, evs)
 		// Perhaps it did not hear of a stop. That comes before the messages: an
 		// older app stops all that it has.
 		if live && len(s.store.Halting(sum.ID)) > 0 {
@@ -1687,6 +1715,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		l.first.reaches(sum.ID)
 		s.deliverAgain(sum.ID)
+		s.passOrders(sum.ID)
 		if sum.Archived { // one that asks is in sight again, now that its computer is there
 			s.markAsks(s.coordinatorOver(sum.ID))
 		}
@@ -1695,6 +1724,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, c caller) {
 	for _, sum := range s.store.List() { // what came for the others meanwhile
 		if sum.Computer == c.id && !past[sum.ID] {
 			s.deliverAgain(sum.ID)
+			s.passOrders(sum.ID)
 		}
 	}
 	s.lookLimits(c.id)
@@ -1802,8 +1832,8 @@ func (s *Server) clearPartial(id string) {
 // messages, for example, come from people. Of a kind that is in neither, a newer
 // app tells something that this server does not know yet. That is kept as it came.
 var (
-	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
-	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice}
+	fromApp    = []string{wire.Text, wire.Tool, wire.Result, wire.Ask, wire.Answer, wire.Done, wire.Stopped, wire.Agent, wire.Got, wire.Given, wire.Read, wire.TakeBack, wire.Branch, wire.PRs, wire.Measured, wire.Turned, wire.Compacting, wire.Compacted, wire.Landing}
+	notFromApp = []string{"", wire.Created, wire.User, wire.Compact, wire.Archive, wire.Shared, wire.Tasks, wire.Stands, wire.KeptState, wire.Decided, wire.Lost, wire.Halt, wire.Limited, wire.Moved, wire.Asked, wire.Told, wire.LeftChoice, wire.SendNow, wire.Past}
 )
 
 // newer reports whether this server does not know a kind of step.
@@ -1815,7 +1845,7 @@ func newer(p wire.Posted) bool {
 // parts that have no place in an Event.
 func keepNewer(batch []wire.Posted, body []byte) {
 	for i := range batch {
-		batch[i].Event.Raw = nil // only the server says that
+		batch[i].Event.Raw, batch[i].Event.Past = nil, false // only the server says that
 	}
 	if !slices.ContainsFunc(batch, newer) {
 		return
@@ -1885,10 +1915,7 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 				if ev.Kind == wire.Tool && sum.Role == wire.Coordinator && strings.HasSuffix(ev.Tool, leaveChoice) {
 					ev.Text, ev.Detail = "", "" // the step of the choice has them, and who may see that can change
 				}
-				if ev.Kind == wire.Given || ev.Kind == wire.Read { // it names a message, and says nothing of who sent that
-					ev = wire.Event{At: ev.At, Kind: ev.Kind, ID: ev.ID, OK: ev.OK, Cuts: ev.Cuts, Why: ev.Why, Src: ev.Src, N: ev.N}
-				}
-				evs = append(evs, ev)
+				evs = append(evs, s.aboutWaiting(id, ev))
 				if ev.Kind == wire.Ask || endsAtLimit(ev) {
 					i++
 					break
@@ -1950,6 +1977,10 @@ func (s *Server) posted(w http.ResponseWriter, r *http.Request, c caller) {
 		}
 		if ends {
 			s.report(id)
+		} else if slices.ContainsFunc(kept, func(ev wire.Event) bool {
+			return ev.Kind == wire.TakeBack && ev.OK || ev.Kind == wire.Answer
+		}) {
+			s.rested(id)
 		}
 		if slices.ContainsFunc(kept, func(ev wire.Event) bool {
 			return ev.Kind == wire.PRs || ev.Kind == wire.Landing || ev.Kind == wire.Done || ev.Kind == wire.Stopped

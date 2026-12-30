@@ -471,10 +471,7 @@ func (s *session) stop() {
 	}
 	for _, p := range s.pending {
 		if ForAgent(p.Kind) {
-			if s.halts == nil {
-				s.halts = map[string]bool{}
-			}
-			s.halts[CommandID(p)] = true
+			s.halting(CommandID(p))
 		}
 	}
 }
@@ -482,26 +479,33 @@ func (s *session) stop() {
 // Halt keeps that a person stopped what a session does, if it does something
 // that was not stopped yet. A pull request that waits for its checks counts too, and
 // so does one that may begin to.
-func (s *Store) Halt(id, by string) ([]wire.Event, error) {
+func (s *Store) Halt(id, by string) ([]wire.Event, error) { return s.halt(id, by, false) }
+
+// HaltAll is that for an app that lets messages join. It also takes back what waits for the
+// turn: with an older app each of those has a turn of its own, that nobody stopped.
+func (s *Store) HaltAll(id, by string) ([]wire.Event, error) { return s.halt(id, by, true) }
+
+func (s *Store) halt(id, by string, all bool) ([]wire.Event, error) {
 	ses, err := s.get(id)
 	if err != nil {
 		return nil, err
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
+	halt := wire.Event{Kind: wire.Halt, By: by, Names: ses.stoppable(all)}
 	if ses.sum.Parked || ses.sum.Limit != nil { // no agent has to hear of it
-		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}, {Kind: wire.Done}})
+		return ses.addLocked([]wire.Event{halt, {Kind: wire.Done}})
 	}
 	if ses.wait != nil || slices.ContainsFunc(ses.lands, landed.open) {
-		return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
+		return ses.addLocked([]wire.Event{halt})
 	} else if ses.turns > 0 {
-		if ses.now == nil || ses.now.halt {
+		if (ses.now == nil || ses.now.halt) && len(halt.Names) == 0 {
 			return nil, nil
 		}
 	} else if !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return ForAgent(p.Kind) && !ses.halts[CommandID(p)] }) {
 		return nil, nil
 	}
-	return ses.addLocked([]wire.Event{{Kind: wire.Halt, By: by}})
+	return ses.addLocked([]wire.Event{halt})
 }
 
 // Halting names the messages that were stopped, and of which the end did not
@@ -546,7 +550,11 @@ func (s *Store) Settle(id string, known bool) ([]wire.Event, error) {
 func (s *session) settle(rule func(name string) bool) ([]wire.Event, error) {
 	var evs []wire.Event
 	for _, p := range s.pending {
-		if name := CommandID(p); s.halts[name] && rule(name) {
+		if name := CommandID(p); !s.halts[name] || !rule(name) {
+			continue
+		} else if p.Kind == wire.User && (s.turns > 0 || s.sum.Parked) { // an end would be that of the turn
+			evs = append(evs, wire.Event{Kind: wire.TakeBack, ID: name, OK: true, Why: wire.OrderStopped})
+		} else {
 			evs = append(evs, wire.Event{Kind: wire.Got, ID: name}, wire.Event{Kind: wire.Done})
 		}
 	}
@@ -557,7 +565,8 @@ func (s *session) settle(rule func(name string) bool) ([]wire.Event, error) {
 }
 
 // Leaves reports whether a message may go to the computer now, and keeps that it does, so
-// that the agent can get it. One that a person stopped never goes.
+// that the agent can get it. One that a person stopped, or
+// takes back, never goes.
 func (s *Store) Leaves(id, name string) bool {
 	ses, err := s.get(id)
 	if err != nil {
@@ -565,7 +574,7 @@ func (s *Store) Leaves(id, name string) bool {
 	}
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	if ses.halts[name] || !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return CommandID(p) == name }) {
+	if _, takes := ses.taking[name]; takes || ses.halts[name] || !slices.ContainsFunc(ses.pending, func(p wire.Event) bool { return CommandID(p) == name }) {
 		return false
 	}
 	if _, is := ses.gave[name]; !is { // else it went before, and the app tells of it only once
@@ -590,8 +599,7 @@ func (s *Store) SettleHere(id string) ([]wire.Event, error) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	return ses.settle(func(name string) bool {
-		_, gave := ses.gave[name]
-		return !gave && !ses.there[name]
+		return ses.here(name)
 	})
 }
 
