@@ -1518,17 +1518,68 @@ function threadCard(id) {
 }
 
 // ---- Files with a message ----
-// The server has the same limits; here they only save a wait.
-const MOST = 10, LARGEST = 10 * 1048576, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+// A person can add files of any size. Only an older server and a browser beside agents have a limit; that one
+// is of the server, and here it only saves a wait.
+const MOST = 10, LARGEST = 10 * 1048576, anySize = () => me.anyFiles === true, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const bags = new Map; // what is not sent yet, by session, until the page loads again
-// patience is how long one file may take: a minute, and as long as a really slow phone needs for its size.
-const patience = file => 6e4 + file.size / 25;
-async function bring(file, signal) {
+const isImage = x => IMAGES.includes(x.file.type), DRAWS = 25e6; // a larger image shows as a file
+// patience is how long so many bytes may take: a minute, and as long as a really slow phone needs for them.
+const patience = bytes => 6e4 + bytes / 25;
+// bring gets the file of x to the server and gives its name there. far hears how much of it is there.
+async function bring(x, signal, far = () => {}) {
   calls++;
-  try { const id = await bringOnce(file, signal); brought.set(id, fileKey(file)); return id } finally { calls-- }
+  try { const id = await (anySize() ? bringParts(x, signal, far) : bringOnce(x.file, signal)); brought.set(id, fileKey(x.file)); return id } finally { calls-- }
 }
+// within ends a request that takes too long, or that a person stops.
+async function within(signal, bytes, f) {
+  const one = new AbortController, stop = () => one.abort(signal.reason), late = setTimeout(() => one.abort(new TypeError('it takes too long')), patience(bytes));
+  const over = new Promise((_, no) => one.signal.addEventListener('abort', () => no(one.signal.reason))); over.catch(() => {});
+  signal.addEventListener('abort', stop); if (signal.aborted) stop();
+  try { return await Promise.race([f(one.signal), over]) } finally { clearTimeout(late); signal.removeEventListener('abort', stop) }
+}
+// bringParts sends a file piece by piece, so it never is in memory as a whole. A piece takes about a second or two. After
+// a break it asks how far it came and goes on there, also when a person tries it again: x.part is its name at the server.
+const PIECE = [2 ** 17, 2 ** 20, 2 ** 23], TRIES = [1, 2, 5, 10, 20, 30];
+async function bringParts(x, signal, far) {
+  const {file} = x, says = why => new Error(`${file.name}: ${why}`);
+  const ask = (path, method = 'GET', body) => within(signal, body?.byteLength || 0, async signal => {
+    const r = await fetch('/api/added/parts' + path, {method, signal, headers: method === 'GET' ? {} : {'X-Workmate': '1', 'Content-Type': 'application/octet-stream'}, body});
+    if (!r.ok) throw Object.assign(new Error((await r.text()).trim() || r.statusText), {status: r.status});
+    return r.json();
+  });
+  for (let size = PIECE[1], tries = 0, anew = 0;;) try {
+    let now = x.part ? await ask('/' + x.part) : await ask('?' + new URLSearchParams({name: file.name, size: file.size}), 'POST');
+    for (x.part = now.id; !now.done;) {
+      far(now.got);
+      let body; // not a piece of the file itself: the window of the app cannot pass that on
+      try { body = await within(signal, size, () => file.slice(now.got, now.got + size).arrayBuffer()) } catch (e) { if (signal.aborted) throw e; letGo(x); throw Object.assign(new Error(`${file.name} cannot be read any more. Remove it and add it again.`), {told: true}) }
+      const began = performance.now(); now = await ask(`/${x.part}?at=${now.got}`, 'POST', body); tries = 0;
+      const took = performance.now() - began; size = took < 1000 ? Math.min(size * 2, PIECE[2]) : took > 4000 ? Math.max(size / 2, PIECE[0]) : size;
+    }
+    return x.part;
+  } catch (e) {
+    if (signal.aborted) throw signal.reason;
+    if (e.told) throw e;
+    const lost = isLost(e) || e.status === 409; // 409: a part came that this page heard nothing of
+    if (!x.part) throw lost ? new TypeError(e.message) : [404, 405].includes(e.status) ? new Error('Your Workmate server is too old to take files in parts. Load this page again.') : says(e.message);
+    if (e.status === 404 && anew++ < 3) { x.part = ''; continue } // the server started again, and has nothing of it
+    if (!lost) { letGo(x); throw says(e.message) }
+    if (tries >= TRIES.length) throw new TypeError(e.message);
+    far(-1); size = Math.max(size / 4, PIECE[0]);
+    await within(signal, 0, () => new Promise(r => { setTimeout(r, TRIES[tries++] * 1000); addEventListener('online', r, {once: true}) }));
+  }
+}
+// farOf says on the file itself how far it is. -1 is that the connection broke.
+function farOf(x, got) {
+  if (got >= 0) x.got = got;
+  const at = Math.floor(x.got / x.file.size * 100) + '%';
+  return got < 0 ? 'waits' + (x.got ? ', ' + at : '') : x.got ? `${at} of ${sizeOf(x.file.size)}` : 'sending…';
+}
+// letGo takes what there is of a file off the server, because no message gets it.
+function letGo(x) { if (x.part) fetch('/api/added/parts/' + x.part, {method: 'DELETE', headers: {'X-Workmate': '1'}}).catch(() => {}); x.part = '' }
+// bringOnce sends a small file as a whole, to a server that takes no other.
 async function bringOnce(file, signal) {
-  const over = new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))); over.catch(() => {}); // reading a file can hang too
+  const over = new Promise((_, no) => { signal.addEventListener('abort', () => no(signal.reason)); setTimeout(no, patience(file.size), new Error(`${file.name} takes too long. Look at your connection.`)) }); over.catch(() => {}); // reading a file can hang too
   let body; // not the file itself: the window of the app cannot pass that on
   try { body = await Promise.race([file.arrayBuffer(), over]) } catch (e) { if (signal.aborted) throw e; throw new Error(`${file.name} cannot be read any more. Remove it and add it again.`) }
   const r = await Promise.race([fetch('/api/added?name=' + encodeURIComponent(file.name), {method: 'POST', headers: {'X-Workmate': '1', 'Content-Type': 'application/octet-stream'}, body, signal}), over]);
@@ -1549,24 +1600,26 @@ function bag(key, text, chosen, near, go) {
     const gone = () => { list.wrong = null; list.box.draw() };
     list.wrong = text && el('div', {class: 'no bad sm', role: 'alert'}, el('span', {}, text), again ? el('button', {class: 'b', type: 'button', onclick: () => { gone(); list.box.go() }}, 'Try again') : '', el('button', {class: 'i', type: 'button', 'aria-label': 'Remove this line', title: 'Remove', onclick: gone}, '✕'));
   };
-  const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); if (x.url && !x.id) URL.revokeObjectURL(x.url) }; // one with an ID is at the server already
+  const drop = x => { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); letGo(x); if (x.url && !x.id) URL.revokeObjectURL(x.url) }; // one with an ID is at the server already
   const box = list.box = {list, row, input, go, open: () => input.click(), empty() { [...list].forEach(drop); wrong(); box.draw() }, without(some) { some.forEach(drop); list.box.draw() },
     add(files) {
       const no = [];
       for (const file of files) {
-        if (file.size > LARGEST) { no.push(`${file.name} is too large; at most 10 MB.`); continue }
-        if (list.length >= MOST) { no.push('At most 10 files in one message.'); break }
-        list.push({file, url: IMAGES.includes(file.type) ? URL.createObjectURL(file) : ''});
+        if (!anySize() && !file.id && file.size > LARGEST) { no.push(`${file.name} is too large; at most 10 MB ${me.anyFiles === false ? 'in a browser on a computer that runs agents. The Workmate window there takes files of any size' : 'until your Workmate server is updated'}.`); continue }
+        if (!anySize() && list.length >= MOST) { no.push('At most 10 files in one message.'); break }
+        list.push(file.id ? file : {file, url: IMAGES.includes(file.type) && file.size <= DRAWS ? URL.createObjectURL(file) : ''}); // with an ID the session has it already
       }
       wrong(no.join(' ')); list.box.draw();
       const all = list.box.row.firstChild; all.scrollLeft = all.scrollWidth; // the newest is in sight
     },
     draw() {
-      const m = chosen(), blind = list.some(x => x.url) && m && (m.images === 'no' ? `${m.name} cannot see images. Choose another model or remove them.` : m.own && m.images !== 'yes' ? `Workmate does not know whether ${m.name} can see images. If it cannot, the answer may be wrong or an error.` : '');
+      const m = chosen(), blind = list.some(isImage) && m.id && (m.images === 'no' ? `${m.name} cannot see images. Choose another model or remove them.` : m.own && m.images !== 'yes' ? `Workmate does not know whether ${m.name} can see images. If it cannot, the answer may be wrong or an error.` : '');
+      // As the app does: an agent that gets the images themselves only gets those that fit.
+      let sum = 0; const unseen = m.kind !== 'openai' || blind ? [] : list.filter(x => isImage(x) && (x.file.size > LARGEST || sum + x.file.size > 4 * LARGEST || !(sum += x.file.size)));
       const at = row.firstChild?.scrollLeft; row.hidden = !list.length && !list.wrong; row.inert = !!list.busy;
-      row.replaceChildren(el('div', {class: 'chips'}, ...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), el('span', {class: 'dim'}, x.says || sizeOf(x.file.size)),
+      row.replaceChildren(el('div', {class: 'chips'}, ...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), x.line = el('span', {class: 'dim'}, x.says || sizeOf(x.file.size)),
         list.stop ? el('button', {class: 'i', type: 'button', 'aria-label': 'Stop sending ' + x.file.name, title: 'Stop sending', onclick: () => list.stop?.abort(new Error('You stopped it.'))}, '✕')
-          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); if (x.id) list.mine = true; box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '',
+          : el('button', {class: 'i', type: 'button', 'aria-label': 'Remove ' + x.file.name, title: 'Remove', onclick: () => { drop(x); if (x.id && key.startsWith('g/')) list.mine = true; box.draw(); text.focus() }}, '✕')))), list.wrong || '', blind ? el('p', {class: 'bad sm'}, blind) : '', unseen.length ? el('p', {class: 'dim sm'}, `${andAll(unseen.map(x => x.file.name))} ${unseen.length > 1 ? 'are' : 'is'} too large for ${m.name || 'this model'} to see in the message. The agent gets ${unseen.length > 1 ? 'them as files' : 'it as a file'}.`) : '',
         near() ? el('p', {class: 'dim sm'}, 'Other sessions that work directly in this folder can read these files.') : '');
       if (at) row.firstChild.scrollLeft = at;
     },
@@ -1574,13 +1627,14 @@ function bag(key, text, chosen, near, go) {
     // there it can be stopped; the files stay, so it can be tried again.
     async send(message) {
       if (list.stop || list.busy) throw Object.assign(new Error('Not sent. The files of this message are still on their way.'), {told: true});
-      const now = [...list], ids = [], stop = list.stop = now.length ? new AbortController : null, draw = () => list.box.draw(); wrong();
+      const now = [...list], ids = [], {on} = chosen(), stop = list.stop = now.length ? new AbortController : null, draw = () => list.box.draw(); wrong();
       try {
+        if (on?.online && !on.anyFiles && (now.length > MOST || now.some(x => x.file.size > LARGEST))) throw new Error(`Workmate on ${nameOf(on)} is too old for files above 10 MB, or for more than 10 in one message. Update it there first.`);
         for (const x of now) {
           if (x.id) { ids.push(x.id); continue }
-          x.says = 'sending…'; draw();
-          const late = setTimeout(() => stop.abort(new Error(`${x.file.name} takes too long. Look at your connection.`)), patience(x.file));
-          try { ids.push(await bring(x.file, stop.signal)) } finally { clearTimeout(late) }
+          x.says = farOf(x, 0); draw(); const all = list.box.row.firstChild, chip = all.children[list.indexOf(x)]; if (chip) all.scrollLeft = chip.offsetLeft - all.offsetLeft; // in sight, on a phone too
+          // From here on only the words change, so that Stop keeps its focus.
+          ids.push(await bring(x, stop.signal, got => { x.says = farOf(x, got); if (x.line) x.line.textContent = x.says }));
           if (stop.signal.aborted) throw stop.signal.reason;
           x.says = 'sent';
         }
@@ -1591,7 +1645,7 @@ function bag(key, text, chosen, near, go) {
         throw Object.assign(new Error(why), {told: true, holds: true, shown: list.box.row.getClientRects().length > 0}); // who went to another page hears it there
       }
       list.stop = null; list.busy = now.length > 0; draw();
-      try { const r = await message(ids); now.forEach(drop); return r } finally { for (const x of now) x.says = ''; list.busy = false; draw() }
+      try { const r = await message(ids); for (const x of now) x.part = ''; now.forEach(drop); return r } finally { for (const x of now) x.says = ''; list.busy = false; draw() }
     }};
   // Text wins: a table or a page also comes with a picture of itself.
   text.addEventListener('paste', e => {
@@ -1602,20 +1656,21 @@ function bag(key, text, chosen, near, go) {
   return box;
 }
 const plus = files => el('button', {'aria-label': 'Add files', title: 'Add files', onclick: files.open}, '+');
-// seeing is what is known of the model that a picker stands on.
-function seeing(c, who) { const now = who.now(), m = modelsOf(c, now.account).find(m => m.id === now.model); return m && {...m, own: kindOf(c, now.account) === 'own'} }
+// seeing is what is known of the model that a picker stands on, and on is its computer.
+function seeing(c, who) { const now = who.now(), m = modelsOf(c, now.account).find(m => m.id === now.model), kind = kindOf(c, now.account); return {...m, on: c, kind, own: !!m && kind === 'own'} }
 // added shows the files that came with a message: the images in a row, and the
 // rest under it.
 function added(files, id = ses.id) {
+  const pic = f => f.type && f.size <= DRAWS;
   const show = f => {
     const at = `/api/sessions/${id}/files/${f.id}`, way = {href: at, download: f.name, title: 'Save ' + f.name,
       ...(APP && {onclick: e => { e.preventDefault(); attempt(async () => note('Saved as ' + (await call('POST', '/app/file', {session: id, id: f.id, name: f.name})).path)) }})};
     const row = () => el('a', {class: 'chip', ...way}, el('b', {}, f.name), el('span', {class: 'dim'}, sizeOf(f.size)));
-    if (!f.type) return row();
+    if (!pic(f)) return row();
     const a = el('a', way, el('img', {src: at, alt: f.name, onerror: () => a.replaceWith(row())}));
     return a;
   };
-  return [files.filter(f => f.type), files.filter(f => !f.type)].filter(l => l.length).map(l => el('div', {class: 'fl'}, ...l.map(show)));
+  return [files.filter(pic), files.filter(f => !pic(f))].filter(l => l.length).map(l => el('div', {class: 'fl'}, ...l.map(show)));
 }
 
 // ---- One session ----
@@ -2140,10 +2195,10 @@ function drawWaits(s = ses && rowOf(ses.id)) {
       change: e && x.back && free(x) && (() => changesIt(mine, x.id, e)), remove: x.back && free(x) && (() => { w.change(x.id, null); w.asked.add(x.id); return asksWait('back', [x.id]) })});
   }
   for (const x of here) {
-    const mayOwn = () => !x.busy && !x.went && (!x.tried || online && ses.synced > x.tried && showsOut(x)), own = mayOwn(); // else it can be at the server
-    const takes = act => () => { hearsOut(mine.id); if (mayOwn()) { dropOut(mine.id, x); act?.() } drawWaits() };
+    const mayOwn = () => (!x.busy || x.stop) && !x.went && (!x.tried || online && ses.synced > x.tried && showsOut(x)), own = mayOwn(); // else it can be at the server
+    const takes = act => () => { hearsOut(mine.id); if (mayOwn()) { x.stop?.abort(new Error('You stopped it.')); dropOut(mine.id, x); x.files.forEach(letGo); act?.() } drawWaits() };
     row(x.id, {text: x.body.text, files: x.files, bad: !!x.no || wants(x).length > 0, note: alike ? '' : saysOut(x), again: x === again[0] && now.length > 0 && againOut,
-      change: own && takes(() => inTheBox(mine, {text: x.body.text, gone: x.files.filter(f => !f.file).map(f => f.name), pick: x.body}, x.files.filter(f => f.file).map(f => f.file))), remove: own && takes()});
+      change: own && takes(() => inTheBox(mine, {text: x.body.text, gone: x.files.filter(f => !f.file && !f.was).map(f => f.name), pick: x.body}, x.files.filter(f => f.file || f.was).map(f => f.file || f.was))), remove: own && takes()});
   }
   for (const [id, r] of w.rows) if (!ids.includes(id)) { r.gone(); w.rows.delete(id) }
   ids.forEach((id, i) => { const d = w.rows.get(id).d; if (w.list.children[i] !== d) w.list.insertBefore(d, w.list.children[i] || null) });
@@ -2217,7 +2272,7 @@ const showsOut = x => ses.last > 0 && ses.first <= (x.last || 0) + 1;
 function saysOut(x, more) {
   const it = more ? 'They are' : 'It is', files = wants(x);
   return {no: `Not sent. ${sentence(x.no)}`, files: `Only on this device. ${andAll(files)} ${files.length > 1 ? 'have' : 'has'} to be added again. Press Change for that.`, held: `${online ? '' : 'No connection. '}${it} only on this device, until you press Send again.`,
-    line: `No connection. ${it} only on this device. ${more ? 'They go by themselves' : 'It goes by itself'} once there is one.`, lost: `The server gives no answer. ${it} only known to be on this device. Workmate goes on trying, and ${more ? 'each' : 'it'} goes only once.`, way: `${it} on ${more ? 'their' : 'its'} way.`}[howOut(x)];
+    line: `No connection. ${it} only on this device. ${more ? 'They go by themselves' : 'It goes by itself'} once there is one.`, lost: `The server gives no answer. ${it} only known to be on this device. Workmate goes on trying, and ${more ? 'each' : 'it'} goes only once.`, way: `${it} on ${more ? 'their' : 'its'} way.${x.far ? ' ' + x.far : ''}`}[howOut(x)];
 }
 // hearsOut takes in what another page of this browser did with them. One that was removed, changed or sent there has
 // a mark in its place, so it does not go from here. Without one somebody cleared what the device keeps, and it is kept again.
@@ -2248,7 +2303,8 @@ function dropOut(id, x) { const all = outOf(id), i = all.indexOf(x); if (i >= 0)
 function keepsOut(id, {files: given = [], ...body}, list, last, sent) {
   if (sent) keep('unsure', load('unsure', []).filter(x => x[1] !== sent)); // the same words later are a new message
   if (sent && (sentOut.has(sent) || outOf(id).some(x => x.id === sent))) return; // another view took it in, or knows what became of it
-  const files = list.map((x, i) => ({name: x.file.name, size: x.file.size, type: x.file.type, file: x.file, given: given[i] || x.id}));
+  const files = list.map((x, i) => ({name: x.file.name, size: x.file.size, type: x.file.type, ...(x.id ? {id: x.id, was: x} : {file: x.file, part: x.part, got: x.got}), given: given[i] || x.id}));
+  for (const x of list) x.part = ''; // it goes on from here
   outOf(id).push({id: sent || newName(), body, at: Date.now(), last, tried: sent ? performance.now() : 0, lost: sent ? 1 : 0, files}); saveOut(id); drawWaits(); sendOut(id);
 }
 function againOut() { for (const x of outOf(ses.id)) if ((x.held || x.no) && !wants(x).length) { x.held = false; x.no = ''; x.lost = 0 } saveOut(ses.id); drawWaits(); sendOut(ses.id) }
@@ -2261,8 +2317,8 @@ async function sendOut(id) {
     let no = null, posts = false; x.busy = true; draws();
     try {
       for (const f of x.files) if (!f.given) {
-        const stop = new AbortController, late = setTimeout(() => stop.abort(new TypeError('it takes too long')), patience(f.file));
-        try { f.given = await bring(f.file, stop.signal) } finally { clearTimeout(late) }
+        x.stop = new AbortController; draws();
+        try { f.given = await bring(f, x.stop.signal, got => { x.far = `${f.name}: ${farOf(f, got)}`; draws() }) } finally { x.stop = null; x.far = '' }
       }
       hearsOut(id); if (x.went) continue; // its files took a while
       x.tried = performance.now(); posts = true; saveOut(id);
@@ -3547,15 +3603,17 @@ async function openSession(id, back, from) {
     const gone = [], back = [];
     for (const f of e.files || []) {
       if (files.list.some(x => x.file.name === f.name && x.file.size === f.size)) continue;
-      const r = await fetch(`/api/sessions/${id}/files/${f.id}`);
-      if (r.ok) back.push(new File([await r.blob()], f.name, {type: f.type || '', lastModified: e.at})); else if (r.status === 404) gone.push(f.name); else throw new Error(`${f.name} cannot be read now. Try it again.`);
+      const at = `/api/sessions/${id}/files/${f.id}`, stays = me.anyFiles !== undefined, r = await fetch(at, stays ? {method: 'HEAD'} : {});
+      // It is at the server already and can go from there. Only an older one wants it once more.
+      if (r.ok && stays) { const file = {name: f.name, size: f.size, type: f.type || ''}; brought.set(f.id, fileKey(file)); back.push({id: f.id, file, url: f.type && f.size <= DRAWS ? at : ''}) }
+      else if (r.ok) back.push(new File([await r.blob()], f.name, {type: f.type || '', lastModified: e.at})); else if (r.status === 404) gone.push(f.name); else throw new Error(`${f.name} cannot be read now. Try it again.`);
     }
     return {gone, back};
   };
   mine.inBox = (text, {gone = [], back = []} = {}) => {
     if (text && !input.value.includes(text)) { input.value = [text, input.value].filter(x => x.trim()).join('\n\n'); input.dispatchEvent(new Event('input')) }
     files.add(back); input.focus();
-    const out = back.filter(f => !files.list.some(x => x.file === f)).map(f => f.name);
+    const out = back.filter(f => !files.list.some(x => x === f || x.file === f)).map(f => f.name || f.file.name);
     if (gone.length || out.length) throw new Error((gone.length ? `${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} not on the server any more. ` : '') + (out.length ? `Left out: ${out.join(', ')}, because a message takes at most ${MOST} files. ` : '') + 'The rest is in the box.');
   };
   const row = () => state.sessions.find(x => x.id === id) || {};

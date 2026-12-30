@@ -20,6 +20,7 @@ import (
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
 	"github.com/leonx03/workmate/internal/rights"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -46,6 +47,10 @@ func (a *App) fetch(ctx context.Context, method, path string, body io.Reader) (*
 	if err != nil {
 		return nil, 0, err
 	}
+	return a.does(r)
+}
+
+func (a *App) does(r *http.Request) (*http.Response, int, error) {
 	resp, err := a.client().Do(r)
 	if err != nil {
 		return nil, 0, a.noServer()
@@ -176,19 +181,25 @@ var plainExt = regexp.MustCompile(`^\.[A-Za-z0-9]{1,5}$`)
 // keepAt writes a file in a folder that may not be a link to elsewhere. A link
 // with the name of the file is replaced, not followed.
 func keepAt(dir, name string, from io.Reader) error {
+	return keepWith(dir, name, func(out *os.File) error { _, err := io.Copy(out, from); return err })
+}
+
+const newFile = ".new-*" // of what is not whole yet
+
+// keepWith is keepAt for who writes the file in more than one step.
+func keepWith(dir, name string, write func(*os.File) error) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	if now, err := filepath.EvalSymlinks(dir); err != nil || now != dir {
 		return errors.New("the folder for shared files is a link to another one")
 	}
-	f, err := os.CreateTemp(dir, ".new-*")
+	f, err := os.CreateTemp(dir, newFile)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = io.Copy(f, from)
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err := errors.Join(write(f), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), filepath.Join(dir, name))
@@ -283,8 +294,10 @@ func (a *App) saveFile(ctx context.Context, session, id, name string) (string, e
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, fileTime)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quiet := time.AfterFunc(fileTime, cancel) // one of a message can be large, so this is about silence
+	defer quiet.Stop()
 	from := "/api/files/" + id
 	if session != "" {
 		from = "/api/sessions/" + session + "/files/" + id
@@ -294,6 +307,9 @@ func (a *App) saveFile(ctx context.Context, session, id, name string) (string, e
 		return "", err
 	}
 	defer resp.Body.Close()
+	if err := store.Fits(store.DiskOf, dir, resp.ContentLength); err != nil {
+		return "", fmt.Errorf("the disk with your downloads %w", err)
+	}
 	ext := filepath.Ext(name)
 	for n := 1; ; n++ {
 		path := filepath.Join(dir, name)
@@ -306,9 +322,12 @@ func (a *App) saveFile(ctx context.Context, session, id, name string) (string, e
 		} else if err != nil {
 			return "", err
 		}
-		_, err = io.Copy(f, resp.Body)
+		_, err = io.Copy(f, flowing{resp.Body, quiet})
 		if err = errors.Join(err, f.Close()); err != nil {
 			os.Remove(path)
+			if store.Full(err) {
+				err = errors.New("the disk with your downloads is full; make room")
+			}
 			return "", err
 		}
 		return path, nil

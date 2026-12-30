@@ -16,6 +16,7 @@ import (
 	"github.com/leonx03/workmate/internal/agent"
 	"github.com/leonx03/workmate/internal/box"
 	"github.com/leonx03/workmate/internal/git"
+	"github.com/leonx03/workmate/internal/store"
 	"github.com/leonx03/workmate/internal/wire"
 )
 
@@ -43,12 +44,24 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 	if len(c.Files) == 0 {
 		return nil, done, nil
 	}
-	if !goodID.MatchString(c.Session) || len(c.Files) > wire.MostAdded {
+	if !goodID.MatchString(c.Session) {
 		return nil, done, errors.New("these are not files of this session")
 	}
-	ctx, cancel := context.WithTimeout(ctx, fileTime)
-	defer cancel()
+	// There is no time limit on the whole: a large file can take hours, and a person can stop it.
 	var dir string
+	need := int64(0)
+	for _, f := range c.Files {
+		if !goodID.MatchString(f.ID) || f.Size < 0 {
+			return nil, done, errors.New("these are not files of this session")
+		}
+		need += f.Size
+	}
+	if c.Place == wire.Sandbox {
+		need *= 2 // on its way it is there twice
+	}
+	if err := a.diskFits(c, need); err != nil {
+		return nil, done, err
+	}
 	if c.Place == wire.Sandbox {
 		a.sweepAdded()
 		if dir, err = os.MkdirTemp(a.opt.Dir, addedTemp); err == nil {
@@ -57,7 +70,8 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 		if err != nil {
 			return nil, done, err
 		}
-		done = func() { os.RemoveAll(dir) }
+		a.adding.Store(dir, true)
+		done = func() { os.RemoveAll(dir); a.adding.Delete(dir) }
 	} else {
 		if dir, err = takenAt(c.Folder, c.Session); err != nil {
 			return nil, done, err
@@ -66,11 +80,6 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 			if err := git.Hide(ctx, c.Folder); err != nil {
 				return nil, done, err
 			}
-		}
-	}
-	for _, f := range c.Files {
-		if !goodID.MatchString(f.ID) {
-			return nil, done, errors.New("these are not files of this session")
 		}
 	}
 	// Before they are there, so that none is forgotten.
@@ -87,19 +96,45 @@ func (a *App) bringAdded(ctx context.Context, c wire.Command, in *box.Box) (list
 			x.Path = boxShared + f.ID + "/" + f.Name
 			err = putAdded(ctx, in, x)
 		}
+		if store.Full(err) || err != nil && strings.Contains(err.Error(), "No space left on device") { // the second is from the sandbox
+			err = errors.New("The disk is full; make room first.")
+		}
 		if err != nil {
 			return nil, done, fmt.Errorf("the file %q did not reach the agent, so it did not start; send this again. %w", f.Name, err)
 		}
 		list = append(list, x)
 	}
+	if a.brought != nil {
+		a.brought()
+	}
 	return list, done, nil
+}
+
+// diskFits says before anything comes in that this computer has no room for the files of a message.
+func (a *App) diskFits(c wire.Command, need int64) error {
+	dir := c.Folder
+	if c.Place == wire.Sandbox {
+		dir = a.opt.Dir
+	}
+	look := a.diskOf
+	if look == nil {
+		look = store.DiskOf
+	}
+	if err := store.Fits(look, dir, need); err != nil {
+		return fmt.Errorf("the files of this message did not reach the agent, so it did not start. The disk of %s %w, and send this again", a.Config().Name, err)
+	}
+	return nil
 }
 
 // sweepAdded removes what a crash left of files on their way to a sandbox.
 func (a *App) sweepAdded() {
 	left, _ := filepath.Glob(filepath.Join(a.opt.Dir, addedTemp))
 	for _, dir := range left {
-		if st, err := os.Stat(dir); err == nil && time.Since(st.ModTime()) > time.Hour { // longer than any message takes
+		real, err := filepath.EvalSymlinks(dir)
+		if _, now := a.adding.Load(real); err != nil || now { // that can take hours
+			continue
+		}
+		if st, err := os.Stat(dir); err == nil && time.Since(st.ModTime()) > time.Hour {
 			os.RemoveAll(dir)
 		}
 	}
@@ -113,17 +148,29 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 		return x, errors.New("this name cannot be used here")
 	}
 	at := filepath.Join(dir, f.ID)
-	again, err := a.tryAdded(ctx, session, at, f)
-	for _, wait := range addedWaits {
-		if err == nil || !again {
-			break
+	err := keepWith(at, f.Name, func(out *os.File) error {
+		half, _ := filepath.Glob(filepath.Join(at, newFile)) // of a start that broke off
+		for _, old := range half {
+			if old != out.Name() {
+				os.Remove(old)
+			}
 		}
-		pause(ctx, wait)
-		if ctx.Err() != nil {
-			break
+		far, most, tries := int64(0), int64(0), 0
+		for {
+			now, again, err := a.tryAdded(ctx, session, out, far, f)
+			if err == nil || !again || ctx.Err() != nil {
+				return err
+			}
+			if far = now; far > most { // it gets on, so a break costs nothing of the tries
+				most, tries = far, 0
+			}
+			if tries == len(addedWaits) {
+				return err
+			}
+			pause(ctx, addedWaits[tries])
+			tries++
 		}
-		again, err = a.tryAdded(ctx, session, at, f)
-	}
+	})
 	if err != nil {
 		return x, err
 	}
@@ -138,7 +185,7 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 	if err != nil {
 		return x, err
 	}
-	if x.Size = st.Size(); x.Size != f.Size || x.Size > wire.MaxAdded {
+	if x.Size = st.Size(); x.Size != f.Size {
 		os.Remove(x.Path)
 		return x, errors.New("it is not complete")
 	}
@@ -148,7 +195,7 @@ func (a *App) fetchAdded(ctx context.Context, session, dir string, f wire.File) 
 	return x, nil
 }
 
-// addedWaits are the pauses before a file is fetched again. The page has
+// addedWaits are the pauses before a file is fetched again from where it was. The page has
 // cleared the message by then, so a short break must not lose it.
 var addedWaits = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
 
@@ -156,21 +203,42 @@ var addedWaits = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 
 // limit on the whole, because a slow connection needs long for a large file.
 var addedQuiet = 20 * time.Second
 
-// tryAdded fetches a file once. again says that the connection or the server
-// failed, so that another try can help.
-func (a *App) tryAdded(ctx context.Context, session, at string, f wire.File) (again bool, err error) {
+// tryAdded fetches a file, or the rest of it from a byte on, and says how far it came. again
+// says that the connection or the server failed, so that another try can help.
+func (a *App) tryAdded(ctx context.Context, session string, out *os.File, from int64, f wire.File) (far int64, again bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	quiet := time.AfterFunc(addedQuiet, cancel)
 	defer quiet.Stop()
-	resp, code, err := a.fetch(ctx, http.MethodGet, "/api/sessions/"+session+"/files/"+f.ID, nil)
+	r, err := a.request(ctx, http.MethodGet, "/api/sessions/"+session+"/files/"+f.ID, nil)
 	if err != nil {
-		return code == 0 || code >= 500 || code == http.StatusTooManyRequests, err
+		return from, false, err
+	}
+	if from > 0 {
+		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+	}
+	resp, code, err := a.does(r)
+	if err != nil {
+		return from, code == 0 || code >= 500 || code == http.StatusTooManyRequests, err
 	}
 	defer resp.Body.Close()
-	body := &heard{from: io.LimitReader(resp.Body, wire.MaxAdded+1), quiet: quiet}
-	err = keepAt(at, f.Name, body)
-	return body.broke, err
+	if resp.StatusCode != http.StatusPartialContent { // an older server begins anew
+		from = 0
+	} else if !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", from)) {
+		return 0, false, errors.New("the server gave another part of it")
+	}
+	if _, err := out.Seek(from, io.SeekStart); err != nil {
+		return from, false, err
+	}
+	if err := out.Truncate(from); err != nil {
+		return from, false, err
+	}
+	body := &heard{from: io.LimitReader(resp.Body, f.Size-from+1), quiet: quiet}
+	n, err := io.Copy(out, body)
+	if from += n; body.broke && from == f.Size { // it broke after the last byte
+		return from, false, nil
+	}
+	return from, body.broke, err
 }
 
 // heard remembers whether reading failed, and not the writing after it. The
@@ -246,7 +314,22 @@ func putAdded(ctx context.Context, b *box.Box, x agent.File) error {
 		return err
 	}
 	defer in.Close()
-	return b.Put(ctx, path.Dir(x.Path), path.Base(x.Path), in)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	quiet := time.AfterFunc(fileTime, cancel) // of no byte that goes in, whatever the size
+	defer quiet.Stop()
+	return b.PutWhole(ctx, path.Dir(x.Path), path.Base(x.Path), x.Size, flowing{in, quiet})
+}
+
+// flowing begins the time of a timer again at each part that is read.
+type flowing struct {
+	io.Reader
+	quiet *time.Timer
+}
+
+func (g flowing) Read(p []byte) (int, error) {
+	g.quiet.Reset(fileTime)
+	return g.Reader.Read(p)
 }
 
 // tookIn reports whether a path in the sandbox is a file that the session was

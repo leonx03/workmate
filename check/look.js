@@ -37,7 +37,7 @@ const long = 'Make the order button work on small screens and check that the car
 const pr = (number, state, title, checks) => ({repo: 'example/webshop', number, state, title, checks});
 const session = (id, title, state, minutes, more) => ({id, title, state, computer: 'c1', folder: shop, account: 'a1', model: 'm1', effort: 'high', updated: NOW - minutes * MIN, last: 40, ...more});
 const full = {
-  me: {id: 'p1', name: 'phone', mayApprove: true, version: '0.0'},
+  me: {id: 'p1', name: 'phone', mayApprove: true, anyFiles: true, version: '0.0'},
   app: {name: 'desktop', server: 'workmate', link: 'linked', mode: 'ask', chosen: true, direct: true, accounts, folders: rights, github: true, repos: {[shop]: {'example/webshop': {}, 'example/a-repository-with-a-name-that-is-really-too-long-for-a-phone': {busy: true}, 'example/gone': {problem: 'example/gone could not be fetched from GitHub. git: remote: Repository not found.'}}}, sandbox: {ready: true, signing: {}}},
   state: {
     sessions: [
@@ -50,7 +50,7 @@ const full = {
       session('s7', 'Sort the photos', 'running', 40, {computer: 'c2', account: 'b1', model: '', effort: '', folder: '/home/me/photos'}),
     ],
     computers: [
-      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, gets: true, renames: true, accounts, rights, seat: {}},
+      {id: 'c1', name: 'desktop', os: 'windows', online: true, folders: [root, shop, notes], looks: true, gets: true, renames: true, anyFiles: true, accounts, rights, seat: {}},
       {id: 'c2', name: 'laptop', os: 'linux', online: false, seen: NOW - 100 * MIN, folders: [], accounts: [{id: 'b1', name: 'Claude', kind: 'claude', signedIn: false, models: []}], rights: [], seat: {}},
     ],
     devices: [{id: 'c1', name: 'desktop', owner: 'me@example.com', computer: true}, {id: 'p1', name: 'phone', owner: 'me@example.com'}],
@@ -240,6 +240,8 @@ const deskScreen = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height=
 const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const picture = {id: 'i1', name: 'image.png', size: 48000, type: 'image/png'}, papers = [picture, {id: 'i2', name: 'the-minutes-of-the-meeting-about-the-order-button-on-small-screens.pdf', size: 2.4e6}, {id: 'i3', name: 'numbers.csv', size: 900}];
 const NEAR = 'Other sessions that work directly in this folder can read these files.';
+// addLarge adds a file that is only large in what it says.
+const addLarge = (p, name, size, type = '') => p.evaluate(([name, size, type]) => bags.get(ses.id).box.add([aLarge(name, size, type)]), [name, size, type]);
 const choose = async (p, n) => {
   await p.locator('main input[type=file]').setInputFiles(Array.from({length: n}, (_, i) => ({name: papers[i % 3].name, mimeType: papers[i % 3].type || 'text/plain', buffer: i % 3 ? Buffer.alloc(papers[i % 3].size) : pixels})));
   await p.locator('.chip').nth(n - 1).waitFor();
@@ -2532,14 +2534,14 @@ const states = {
     await p.getByLabel('Message', {exact: true}).fill('What is wrong here?'); await choose(p, 2); await press('Send')(p); await p.getByText('sending…').waitFor();
     await p.getByRole('button', {name: 'Stop sending image.png'}).click(); await p.locator('.att [role=alert]', {hasText: 'Not sent. You stopped it.'}).waitFor(); await p.evaluate(() => showLink());
     if (await p.locator('.chip').count() !== 2 || !await p.getByRole('button', {name: 'Send', exact: true}).isEnabled()) throw new Error('it cannot be sent again'); await inBox(p, 'What is wrong here?');
-    await p.evaluate(() => { window.went = []; const real = fetch; let n = 0; window.fetch = async (u, o) => /added/.test(u) ? new Response(JSON.stringify({id: 'f' + ++n})) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : real(u, o) });
+    await p.evaluate(() => { window.went = []; const real = fetch; let n = 0; window.fetch = async (u, o) => /added/.test(u) ? new Response(JSON.stringify({id: 'f' + ++n, done: true})) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : real(u, o) });
     const again = p.getByRole('button', {name: 'Try again'}); await p.screenshot({path: path.join(out, `files-stuck-${await p.evaluate(() => innerWidth)}.png`)}); await again.click();
     await p.waitForFunction(() => window.went.length); await p.locator('.chip').first().waitFor({state: 'detached'}); await inBox(p, ''); if (await p.evaluate(() => went.join(' ')) !== 'f1,f2') throw new Error('sent: ' + await p.evaluate(() => went.join(' ')));
     if (await p.locator('.att').isVisible()) throw new Error('the line stays after it was sent');
   }},
   // Files can take minutes. What somebody types meanwhile, in the box that they come back to, does not go and is not lost.
   'files-meanwhile': {at: 's/s2', act: async p => {
-    await p.evaluate(() => { window.went = []; const real = fetch; window.fetch = async (u, o) => /added/.test(u) ? (await new Promise(r => { window.arrives = r }), new Response(JSON.stringify({id: 'f1'}))) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).text), new Response(null, {status: 204})) : real(u, o) });
+    await p.evaluate(() => { window.went = []; const real = fetch; window.fetch = async (u, o) => /added/.test(u) ? (await new Promise(r => { window.arrives = r }), new Response(JSON.stringify({id: 'f1', done: true}))) : /messages$/.test(u) ? (went.push(JSON.parse(o.body).text), new Response(null, {status: 204})) : real(u, o) });
     const leave = async () => { await p.evaluate(() => { location.hash = 's/s3' }); await p.locator('main .head h2', {hasText: 'Look at the slow'}).waitFor(); await p.evaluate(() => { location.hash = 's/s2' }); await p.locator('main .head h2', {hasText: 'Write a file'}).waitFor() }, box = p.getByLabel('Message', {exact: true});
     await box.fill('one'); await choose(p, 1); await press('Send')(p); await p.getByText('sending…').waitFor(); await leave(); await p.getByText('sending…').waitFor(); await box.fill('one and two');
     await p.getByRole('button', {name: 'Send', exact: true}).click(); await p.locator('#note', {hasText: 'still on their way'}).waitFor(); await p.evaluate(() => arrives()); await p.locator('.chip').waitFor({state: 'detached'}); await calm(p); await inBox(p, 'one and two');
@@ -2557,16 +2559,55 @@ const states = {
     await note.waitFor(); await p.evaluate(() => { const was = online; online = false; showLink(); online = true; showLink(); online = was }); if (!await note.isVisible()) throw new Error('the connection takes the note away'); await p.screenshot({path: path.join(out, `files-left-${name}-${await p.evaluate(() => innerWidth)}.png`)}); await goes(at); await line.waitFor(); if (await p.locator('main .chip').count() !== 1) throw new Error('the file is gone');
   }}])),
   // Without a hand it ends by itself, after more time than a slow phone needs for the largest file.
-  'files-late': {at: 's/s2', data: d => { d.adding = 'wait' }, act: async p => {
-    const [small, most] = await p.evaluate(() => [patience({size: 0}), patience({size: LARGEST})]); if (small < 3e4 || most < 3e5 || most > 6e5) throw new Error(`it waits ${small} to ${most} ms`);
+  'files-late': {at: 's/s2', data: d => { d.adding = 'wait'; d.me.anyFiles = undefined }, act: async p => {
+    const [small, most] = await p.evaluate(() => [patience(0), patience(LARGEST)]); if (small < 3e4 || most < 3e5 || most > 6e5) throw new Error(`it waits ${small} to ${most} ms`);
     await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 6e4 && ms < 6e5 ? 50 : ms, ...x) });
     await choose(p, 1); await press('Send')(p); await p.locator('.att [role=alert]', {hasText: 'Image.png takes too long. Look at your connection.'}).waitFor(); await p.getByRole('button', {name: 'Try again'}).waitFor();
   }},
-  // Why a file did not come along stays until somebody takes it away.
-  'files-large': {at: 's/s2', act: async p => {
+  // Where there still is a limit, why a file did not come along stays until somebody takes it away.
+  'files-large': {at: 's/s2', data: d => { d.me.anyFiles = undefined }, act: async p => {
     await p.locator('main input[type=file]').setInputFiles([{name: 'photo.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1048576 + 1)}, {name: 'image.png', mimeType: 'image/png', buffer: pixels}]);
-    const why = p.locator('.att [role=alert]', {hasText: 'photo.png is too large; at most 10 MB.'}); await why.waitFor(); await p.evaluate(() => { note(''); showLink(); draw() }); if (!await why.isVisible() || await p.locator('.chip').count() !== 1) throw new Error('it is gone');
+    const why = p.locator('.att [role=alert]', {hasText: 'photo.png is too large; at most 10 MB until your Workmate server is updated.'}); await why.waitFor(); await p.evaluate(() => { note(''); showLink(); draw() }); if (!await why.isVisible() || await p.locator('.chip').count() !== 1) throw new Error('it is gone');
     await p.getByRole('button', {name: 'Remove this line'}).click(); await why.waitFor({state: 'detached'}); await p.locator('main input[type=file]').setInputFiles({name: 'photo.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1048576 + 1)}); await why.waitFor();
+  }},
+  'files-beside': {at: 's/s2', data: d => { Object.assign(d.me, {anyFiles: false, mayApprove: false}) }, act: async p => { await addLarge(p, 'plants.json', 24e6); await p.locator('.att [role=alert]', {hasText: 'The Workmate window there takes files of any size.'}).waitFor() }},
+  // A person adds files of any size and number. It goes in pieces, says how far it is, and only then the message goes.
+  'files-any': {at: 's/s2', act: async p => { await choose(p, 12); if (await p.locator('.att [role=alert]').count()) throw new Error('there is still a limit') }},
+  'files-far': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { window.partHolds = 45 * 12e6 }); await p.getByLabel('Message', {exact: true}).fill('What grows here?'); await addLarge(p, 'plants of the whole country, with their places.json', 12e8); await choose(p, 2); await press('Send')(p);
+    await p.locator('.chip', {hasText: '44% of 1.2 GB'}).waitFor(); if (!await p.locator('.chip').first().evaluate(e => e.getBoundingClientRect().left >= e.parentNode.getBoundingClientRect().left - 1)) throw new Error('what is sent is out of sight'); const stop = p.getByRole('button', {name: /^Stop sending plants/}); await stop.focus();
+    if (await p.evaluate(() => partMost) > 2 ** 23) throw new Error('it takes too large a piece in memory');
+    await p.evaluate(() => { bags.get('s2')[0].line.textContent = '45% of 1.2 GB' }); if (!await stop.evaluate(e => e === document.activeElement)) throw new Error('Stop loses its focus');
+  }},
+  // After a break it goes on where it was. Also a try of a person does, and a server that started again gets it anew.
+  'files-goes-on': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 1000 && ms <= 30000 ? 5 : ms, ...x); window.went = []; const was = fetch; window.fetch = async (u, o) => /messages$/.test(u) ? (went.push(JSON.parse(o.body).files.join()), new Response(null, {status: 204})) : was(u, o);
+      let n = 0; window.partNo = x => { n++; if (n === 3) { x.got += 1000; return new TypeError('Failed to fetch') } if (n === 5) return new Response('no way', {status: 502}); if (n === 7) { delete partsNow[x.id]; return new Response('gone', {status: 404}) } } });
+    await addLarge(p, 'plants.json', 60e6); await press('Send')(p); await p.waitForFunction(() => window.went.length); const all = await p.evaluate(() => [went.join(' '), ...Object.values(partsNow).map(x => x.got)].join());
+    if (all !== 'i2,60000000') throw new Error('sent: ' + all); await p.locator('.chip').waitFor({state: 'detached'}); if (await p.evaluate(() => window.partsGone)) throw new Error('it takes away what is in a message');
+  }},
+  'files-break': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { window.partNo = x => x.got > 45e6 && new TypeError('Failed to fetch') }); await addLarge(p, 'plants.json', 1e8); await press('Send')(p); await p.locator('.chip', {hasText: /waits, \d+%/}).waitFor();
+  }},
+  'files-break-again': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { const real = setTimeout; window.setTimeout = (f, ms, ...x) => real(f, ms >= 1000 && ms <= 30000 ? 5 : ms, ...x); window.partNo = x => x.got > 45e6 && new TypeError('Failed to fetch') }); await addLarge(p, 'plants.json', 1e8); await press('Send')(p); await notSent(p).waitFor();
+    await p.evaluate(() => { window.partNo = null; window.partHolds = 8e7; window.began = partsNow.i1.got }); await p.screenshot({path: path.join(out, `files-break-again-line-${await p.evaluate(() => innerWidth)}.png`)}); await p.getByRole('button', {name: 'Try again'}).click(); await p.locator('.chip', {hasText: /\d+% of/}).waitFor();
+    await p.waitForFunction(() => partsNow.i1.got >= 8e7); if (await p.evaluate(() => Object.keys(partsNow).join()) !== 'i1') throw new Error('it begins anew');
+    await p.getByRole('button', {name: 'Stop sending plants.json'}).click(); await p.locator('.att [role=alert]', {hasText: 'You stopped it.'}).waitFor(); await p.getByRole('button', {name: 'Remove plants.json'}).click(); await p.waitForFunction(() => window.partsGone?.join() === 'i1');
+    if (await p.locator('.chip').count()) throw new Error('it stays');
+  }},
+  'files-full': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { window.partNo = x => x.got && new Response('the disk with the data of Workmate has room for 2.1 GB, and this needs 5.0 GB; make room', {status: 507}) }); await addLarge(p, 'plants.json', 5e9); await press('Send')(p);
+    await p.locator('.att [role=alert]', {hasText: 'Not sent. Plants.json: the disk with the data of Workmate has room for 2.1 GB'}).waitFor(); if (await p.locator('.chip').count() !== 1) throw new Error('the file is lost');
+  }},
+  'files-older-app': {at: 's/s2', data: d => { d.state.computers[0].anyFiles = undefined }, act: async p => { await addLarge(p, 'plants.json', 24e6); await press('Send')(p); await p.locator('.att [role=alert]', {hasText: 'is too old for files above 10 MB'}).waitFor(); if (await p.evaluate(() => window.partsNow)) throw new Error('it sends all of it first') }},
+  // Only the message has a limit there: the file goes all the same.
+  'files-unseen': {at: 's/s2', data: d => { Object.assign(d.state.sessions.find(s => s.id === 's2'), {account: 'a3', model: 'g1'}) }, act: async p => { await addLarge(p, 'field.png', 24e6, 'image/png'); await p.getByText('field.png is too large for GPT-A to see in the message. The agent gets it as a file.').waitFor() }},
+  'files-sent-large': {at: 's/s2', talk: [['user', {text: 'What grows here?', files: [{...picture, name: 'field.png', size: 3e8}, {id: 'l1', name: 'plants.json', size: 12e8}]}]], act: async p => { await p.locator('.fl .chip').nth(1).waitFor(); if (await p.locator('.fl img').count()) throw new Error('the page loads all of a large image') }},
+  // It waits on the device behind a message without an answer, and can be taken away while it goes.
+  'files-out': {at: 's/s2', act: async p => {
+    await p.evaluate(() => { window.partHolds = 45e6; keepsOut('s2', {text: 'What grows here?'}, [{file: aLarge('plants.json', 1e8)}], ses.last) }); const row = p.locator('.wr', {hasText: 'What grows here?'}); await p.getByText(/plants\.json: \d+% of 100\.0 MB/).waitFor();
+    await p.screenshot({path: path.join(out, `files-out-far-${await p.evaluate(() => innerWidth)}.png`)}); await p.waitForTimeout(700); await row.getByRole('button', {name: /^Remove/}).click(); await row.waitFor({state: 'detached'}); await p.waitForFunction(() => window.partsGone?.join() === 'i1');
   }},
   // News comes in while somebody chooses a file: it comes in sight all the same.
   ...Object.fromEntries([['files-news-new', newIn(shop)], ['files-news-coordinator', coordinatorAt(shop)]].map(([name, at]) => [name, {at, act: async p => {
@@ -2713,7 +2754,7 @@ const states = {
     if (await p.evaluate(() => JSON.parse(localStorage.getItem('draft/s3'))) !== WISH[1].text + '\n\nOnly on a small one.') throw new Error('the device does not keep it');
   }},
   // With too many files in the box already, the line under the message names those that did not come back.
-  'undone-edit-full': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [1, 2, 3, 4].map(n => ({id: 'f' + n, name: `list-${n}.txt`, size: 7}))}], byPhone, ['done', {}]], {by: 'phone'}), act: async p => {
+  'undone-edit-full': {...undone([...talk, ['user', {id: 'm1', text: WISH[1].text, files: [1, 2, 3, 4].map(n => ({id: 'f' + n, name: `list-${n}.txt`, size: 7}))}], byPhone, ['done', {}]], {by: 'phone'}, d => { d.me.anyFiles = false }), act: async p => {
     await p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => /files\/f\d$/.test(u) ? new Response('made up') : real(u, o) });
     await p.getByLabel('Files to add').setInputFiles([1, 2, 3, 4, 5, 6, 7, 8].map(n => ({name: `note-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('made up')})));
     const edit = p.getByRole('button', {name: 'Edit', exact: true}), says = p.locator('.fell [role=alert]'); await edit.click();
@@ -6408,6 +6449,7 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
   const heard = new Set;
   // What a folder has to do with GitHub. An older app does not tell a phone.
   const tells = (all, as = x => x) => (all ? only : folder) === 'wait' ? null : folder === 'old' ? answer({folders: []}) : answer(as({...folder || {git: false}, ...(all && only !== 'none' && {only: only || {}})}));
+  window.aLarge = (name, size, type = '') => { const f = new File(['x'], name, {type}); Object.defineProperty(f, 'size', {value: size}); f.slice = (a, b) => ({arrayBuffer: async () => new ArrayBuffer(Math.min(b, size) - a)}); return f };
   window.fetch = async (url, opts) => {
     const at = String(url).split('?')[0];
     if (starts) { // the first start: no server before somebody chose one, and what is pressed counts
@@ -6422,6 +6464,20 @@ function stand({waits, choices, replies = true, starts, update, here, keeps, fai
       }
     }
     if (at === '/api/added') return adding === 'wait' ? new Promise(() => {}) : adding ? new Response(adding, {status: 413}) : answer({id: 'i1'});
+    if (at.startsWith('/api/added/parts')) { // as the server: a part has to begin where the file ends
+      const q = new URL(url, location).searchParams, all = window.partsNow ??= {}, id = at.split('/')[4], x = all[id], says = x => answer({id: x.id, got: x.got, done: x.got === x.size && x.did});
+      if (adding === 'wait') return new Promise(() => {});
+      if (adding && !id) return new Response(adding, {status: 413});
+      if (!id) { const x = {id: 'i' + (window.partN = (window.partN || 0) + 1), name: q.get('name'), size: +q.get('size'), got: 0}; all[x.id] = x; return says(x) }
+      if (opts.method === 'DELETE') { (window.partsGone ||= []).push(id); delete all[id]; return new Response(null, {status: 204}) }
+      if (!x) return new Response('this file is not on the server any more; send it again', {status: 404});
+      if (opts.method === 'GET') return says(x);
+      const no = window.partNo?.(x); if (no) { if (no.status) return no; throw no }
+      if (+q.get('at') !== x.got) return new Response('this part does not begin where the file ends', {status: 409});
+      window.partMost = Math.max(window.partMost || 0, opts.body.byteLength); x.got += opts.body.byteLength; x.did = true;
+      if (window.partHolds && x.got >= window.partHolds) return new Promise((yes, no) => opts.signal?.addEventListener('abort', () => no(opts.signal.reason)));
+      return says(x);
+    }
     if (at === '/api/me') return answer(window.meNow || me);
     if (/^\/(api|app)\/keychanges$/.test(at)) { // the window asks its own computer, and any other page asks the server
       const here = at.startsWith('/app'), now = window.keysNow ??= keychanges;
