@@ -16,7 +16,7 @@ const (
 // The images that an agent gets in the message itself, if it cannot open them by their
 // path. A larger one, or one more than fits together, only goes as a file. The page says so.
 const (
-	MaxSeen  = 10 << 20 // bytes in one image
+	MaxSeen  = 20 << 20 // bytes in one image; TestAgents gives Codex one of 17 MB
 	MostSeen = 40 << 20 // bytes together; the holder of agents takes a message of 64 MB
 )
 

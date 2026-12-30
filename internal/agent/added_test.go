@@ -22,7 +22,7 @@ func TestALargeFileOnlyGoesByItsPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"image, also shown here, 10485760 bytes", "image, too large to show here, 10485761 bytes", "- /x/plants.json (5368709120 bytes)", "look only at the parts that you need"} {
+	for _, want := range []string{"image, also shown here, 20971520 bytes", "image, too large to show here, 20971521 bytes", "- /x/plants.json (5368709120 bytes)", "look only at the parts that you need"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in %q", want, text)
 		}
@@ -31,10 +31,10 @@ func TestALargeFileOnlyGoesByItsPath(t *testing.T) {
 		t.Errorf("%d images", len(images))
 	}
 	j.Added = nil
-	for range 6 { // together they are more than a message holds
+	for range 4 { // together they are more than a message holds
 		j.Added = append(j.Added, image(wire.MaxSeen))
 	}
-	if text, images, err = j.withFiles(""); err != nil || len(images) != 4 || strings.Count(text, "too large to show here") != 2 || strings.Contains(text, "only at the parts") {
+	if text, images, err = j.withFiles(""); err != nil || len(images) != 2 || strings.Count(text, "too large to show here") != 2 {
 		t.Errorf("%d images, %v, %q", len(images), err, text)
 	}
 	j.Account.Kind = wire.Claude

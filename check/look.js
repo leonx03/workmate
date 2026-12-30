@@ -651,7 +651,7 @@ const own = {place: 'direct', role: 'manager', kind: 'claude', model: 'm2', effo
 const midway = async (p, act) => {
   await p.exposeFunction('sent', x => { p.sent = JSON.parse(x) });
   await p.evaluate(() => { const real = fetch; window.fetch = async (url, o) => {
-    if (String(url).startsWith('/api/added')) await new Promise(r => { window.arrives = r });
+    if (/parts\/.+at=/.test(url)) await new Promise(r => { window.arrives = r }); // the file itself, and not the question before it
     if (url === '/api/sessions' && o?.method === 'POST') { await window.sent(o.body); return new Response('not now', {status: 409}) }
     return real(url, o);
   } });
@@ -854,9 +854,9 @@ const stuck = (kind, text, more) => ({step: '', problem: {kind, text}, ...more})
 // newsOf is that something changed at the server.
 const newsOf = (p, more) => p.evaluate(({more, w}) => { window.arrivalNow(more, w); on.state({...state, arrivals: more ? [w] : []}) }, {more, w: more && partOf(waitFor(more))});
 const sentNow = async (p, n = 1) => { await p.waitForFunction(n => window.sent?.length >= n, n).catch(() => { throw new Error('nothing is sent') }); await calm(p); const all = await p.evaluate(() => sent); if (all.length !== n) throw new Error(`it sends ${all.length} times`); return all.at(-1) };
-// breaksFiles lets no file arrive while window.broken, and holdsFiles keeps one until arrives().
+// breaksFiles lets no file arrive while window.broken, and holdsFiles keeps what is in one until arrives().
 const breaksFiles = p => p.evaluate(() => { window.broken = true; const real = fetch; window.fetch = (u, o) => window.broken && /added/.test(u) ? Promise.reject(new TypeError('Failed to fetch')) : real(u, o) });
-const holdsFiles = p => p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => { if (/added/.test(u)) await new Promise(r => { window.arrives = r }); return real(u, o) } });
+const holdsFiles = p => p.evaluate(() => { const real = fetch; window.fetch = async (u, o) => { if (/parts\/.+at=/.test(u)) await new Promise(r => { window.arrives = r }); return real(u, o) } });
 const notSent = p => p.locator('.att [role=alert]', {hasText: 'Not sent. The server gave no answer.'});
 const same = (now, want) => { for (const [k, v] of Object.entries(want)) if (JSON.stringify(now[k]) !== JSON.stringify(v)) throw new Error(`${k} is ${JSON.stringify(now[k])}, not ${JSON.stringify(v)}`) };
 const wayDo = (p, name) => p.locator('.hub').getByRole('button', {name, exact: true}).click(), task = p => p.getByRole('textbox', {name: 'Message'});

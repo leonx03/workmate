@@ -1520,7 +1520,7 @@ function threadCard(id) {
 // ---- Files with a message ----
 // A person can add files of any size. Only an older server and a browser beside agents have a limit; that one
 // is of the server, and here it only saves a wait.
-const MOST = 10, LARGEST = 10 * 1048576, anySize = () => me.anyFiles === true, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const MOST = 10, LARGEST = 10 * 1048576, SEEN = 20 * 1048576, anySize = () => me.anyFiles === true, IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const bags = new Map; // what is not sent yet, by session, until the page loads again
 const isImage = x => IMAGES.includes(x.file.type), DRAWS = 25e6; // a larger image shows as a file
 // patience is how long so many bytes may take: a minute, and as long as a really slow phone needs for them.
@@ -1615,7 +1615,7 @@ function bag(key, text, chosen, near, go) {
     draw() {
       const m = chosen(), blind = list.some(isImage) && m.id && (m.images === 'no' ? `${m.name} cannot see images. Choose another model or remove them.` : m.own && m.images !== 'yes' ? `Workmate does not know whether ${m.name} can see images. If it cannot, the answer may be wrong or an error.` : '');
       // As the app does: an agent that gets the images themselves only gets those that fit.
-      let sum = 0; const unseen = m.kind !== 'openai' || blind ? [] : list.filter(x => isImage(x) && (x.file.size > LARGEST || sum + x.file.size > 4 * LARGEST || !(sum += x.file.size)));
+      let sum = 0; const unseen = m.kind !== 'openai' || blind ? [] : list.filter(x => isImage(x) && (x.file.size > SEEN || sum + x.file.size > 2 * SEEN || !(sum += x.file.size)));
       const at = row.firstChild?.scrollLeft; row.hidden = !list.length && !list.wrong; row.inert = !!list.busy;
       row.replaceChildren(el('div', {class: 'chips'}, ...list.map(x => el('div', {class: 'chip'}, x.url ? el('img', {src: x.url, alt: ''}) : '', el('b', {title: x.file.name}, x.file.name), x.line = el('span', {class: 'dim'}, x.says || sizeOf(x.file.size)),
         list.stop ? el('button', {class: 'i', type: 'button', 'aria-label': 'Stop sending ' + x.file.name, title: 'Stop sending', onclick: () => list.stop?.abort(new Error('You stopped it.'))}, '✕')
