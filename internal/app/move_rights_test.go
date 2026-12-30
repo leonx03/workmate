@@ -457,7 +457,7 @@ func (q *quest) commands() {
 	q.put("push in the folder in it", q.command("git -C "+deep+"/gone push origin x", inHub...))
 }
 
-// reaches is what a command that runs reaches. Nothing holds it directly on the computer.
+// reaches is what a command that runs reaches. Directly on the computer it goes as that command does.
 func (q *quest) reaches() got {
 	runs := q.command(doesMake)
 	if q.direct {
@@ -670,7 +670,7 @@ func (q *quest) gitHub() {
 			default:
 				g = got{wire.Asks, hubAsks, by()}
 			}
-			for _, c := range []string{doesMake, x.with} { // a script can do it too
+			for _, c := range []string{doesMake, x.with} { // with any command, and with one for GitHub
 				if act := x.does + " in " + r + " with " + c; q.direct {
 					q.put(act, runs[c])
 				} else {
