@@ -5370,7 +5370,7 @@ const keyWord = (word, closed) => el('p', {}, el('b', {}, word === 'private' ? '
 function keyWho(x, s) {
   const list = x.helpers || [], form = keyForm; if (!list.length || !s || s.hand) return [];
   const id = h => h.account + '/' + h.model, h = list.find(h => id(h) === form.help), who = (k, t, on) => el('button', {class: 'b', 'data-k': 'who/' + k, 'aria-pressed': String(on), onclick: () => keySet({help: k, wrong: ''})}, t);
-  return [el('div', {role: 'group', 'aria-label': 'Who chooses the old key'}, el('span', {class: 'lb'}, 'Who chooses the old key, if more than one fits'), el('div', {class: 'ops'}, who('', 'I do', !h), ...list.map(y => who(id(y), el('span', {style: 'white-space:normal;overflow-wrap:anywhere'}, theirs(y.model, 60)), y === h)))),
+  return [el('div', {role: 'group', 'aria-label': 'Who chooses the old key'}, el('span', {class: 'lb'}, 'Who chooses the old key, if more than one fits'), el('div', {class: 'ops'}, who('', 'I do', !h), ...list.map(y => who(id(y), el('span', {style: 'padding:8px 0;white-space:normal;overflow-wrap:anywhere'}, theirs(y.model, 60)), y === h)))),
     ...h ? [keyWord(x.word, x.closed), el('p', {class: 'sm'}, (h.on ? tickOn(h.on) + ' ' : '') + 'The model gets the names and dates of the keys, and never a key. You see what it chose before the old key goes.')] : []];
 }
 const keyHelpOf = x => { const h = (x.helpers || []).find(h => h.account + '/' + h.model === keyForm.help); return h && {help: {account: h.account, model: h.model, word: x.word}} };
