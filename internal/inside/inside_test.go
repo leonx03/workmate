@@ -184,6 +184,13 @@ func TestOnlyTheWindowIsThePerson(t *testing.T) {
 		{handler: "chooseModels", method: "POST", person: 204, path: func() (string, string) {
 			return "/api/folders/models", `{"computer":"` + pc + `","folder":"/x","picks":{"a":["m"]}}`
 		}},
+		// The window has a way of its own, that asks no server: see TestNoPageLooksAtAMove.
+		{handler: "rename", method: "POST", person: 403, path: func() (string, string) {
+			return "/api/folders/rename", `{"id":"arenameofatest","computer":"` + pc + `","folder":"/x","name":"y"}`
+		}},
+		{handler: "lookToRename", method: "GET", person: 403, path: func() (string, string) {
+			return "/api/folders?about=rename&name=y&folder=/x&computer=" + pc, ""
+		}},
 		{handler: "deleteFile", method: "DELETE", person: 204, path: func() (string, string) {
 			code, text := h.do(h.App(), "POST", "/api/files?folder=/x&name=x.txt&computer="+pc, "x")
 			var x wire.File

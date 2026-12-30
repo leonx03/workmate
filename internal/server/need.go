@@ -30,7 +30,7 @@ func need(x wire.Session, screen int64, quiet hush, untold, supervises bool) *wi
 	case ask > 0: // also of one that is led: only a person can answer
 		return &wire.Need{Kind: wire.NeedAsk, Seq: ask}
 	case x.State == wire.Idle && x.Chosen > 0: // whatever else goes on, and the same choice is news only once
-		return &wire.Need{Kind: wire.NeedReady, Seq: x.Chosen}
+		return &wire.Need{Kind: wire.NeedReady, Seq: max(x.Chosen, x.Answered)} // the answer to a reply is news too, and no turn after that
 	case x.Halter != "": // who stopped it knows that
 		return nil
 	case quiet.since > 0 && x.State == wire.Running: // also of one that is led, because that is no end that is reported

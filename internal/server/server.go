@@ -105,8 +105,9 @@ type watcher struct {
 	stop chan struct{} // closed when it cannot keep up or may no longer look
 	once sync.Once
 	id   string
+	who  caller // when it opened; see mayApproveNow
 
-	approves bool // when it opened
+	approves bool // as the page knows it; needs mu of the server
 
 	tab   string // by which the page names itself; empty for one that does not say whether it is shown
 	shown bool   // somebody has it in sight; needs mu of the server
@@ -265,6 +266,7 @@ func New(opt Options) (_ *Server, err error) {
 	st.Shut, book.may, start.may, shared.may = places.at, places.named, places.named, places.since
 	s.freeMoves()
 	s.finishMoves("")
+	s.settleWishes()
 	s.siftNotices()
 	s.routes()
 	for _, x := range st.List() { // what was asked before this start
@@ -343,6 +345,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/app/update", s.computer(s.updateHere))
 	s.mux.HandleFunc("GET /api/folders", s.viewer(s.look))
 	s.mux.HandleFunc("POST /api/folders/new", s.viewer(s.makeFolder))
+	s.mux.HandleFunc("POST /api/folders/rename", s.viewer(s.rename))
 	s.mux.HandleFunc("GET /api/repos", s.viewer(s.repos))
 	s.mux.HandleFunc("POST /api/arrivals", s.viewer(s.arrive))
 	s.mux.HandleFunc("GET /api/arrivals/{id}", s.viewer(s.oneArrival))
@@ -468,8 +471,18 @@ func (s *Server) who(r *http.Request) (caller, error) {
 	if d.Waiting {
 		return caller{id: d.ID, name: d.Name}, errWaiting
 	}
-	return caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, mayApprove: p.Person || !d.Computer && !s.devices.runsAgents(p.Addr), person: p.Person}, nil
+	c := caller{id: d.ID, name: d.Name, addr: p.Addr, isComputer: d.Computer, person: p.Person}
+	c.mayApprove = s.mayApprove(c)
+	return c, nil
 }
+
+func (s *Server) mayApprove(c caller) bool {
+	return c.person || !c.isComputer && !s.devices.runsAgents(c.addr)
+}
+
+// mayApproveNow is for what a device gets later than it asked: a page stays open for days, and
+// meanwhile the device can be removed, or turn out to be a browser beside an agent.
+func (s *Server) mayApproveNow(c caller) bool { return s.devices.has(c.id) && s.mayApprove(c) }
 
 func (s *Server) guard(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -526,6 +539,8 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 
 // ---- What the page asks ----
 
+// state is how things are now, for every device. What people asked on a phone is not in it,
+// because not every device may read all of that: see stateFor.
 func (s *Server) state() wire.State {
 	st := wire.State{Sessions: s.allWithNeeds(), Computers: []wire.Computer{}, Devices: s.devices.list(), Files: s.files.all(), Rooms: s.rooms.list(), Starts: s.starts.list(), Notes: s.notes.titles(), Desktops: s.desks.list(), Arrivals: s.arrivals.shown(), Moves: s.moves.shown()}
 	s.mu.Lock()
@@ -539,12 +554,19 @@ func (s *Server) state() wire.State {
 		c.Seat = s.devices.seat(d.ID)
 		if l := s.computers[d.ID]; l != nil {
 			c.OS, c.Online, c.Folders, c.Accounts, c.Rights, c.Memory, c.Looks, c.Far, c.VPN, c.Apart = l.hello.OS, true, l.hello.Folders, l.hello.Accounts, l.hello.Rights, l.hello.Memory, l.hello.Looks, l.hello.Far, l.hello.VPN, l.hello.Apart
-			c.Offer, c.Gets, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Admin
+			c.Offer, c.Gets, c.Renames, c.Admin = l.hello.Offer, l.hello.Gets, l.hello.Renames, l.hello.Admin
 		} else if at := s.devices.seen(d.ID); !at.IsZero() {
 			c.Seen = at.UnixMilli()
 		}
 		st.Computers = append(st.Computers, c)
 	}
+	return st
+}
+
+// stateFor is that for one device.
+func (s *Server) stateFor(c caller) wire.State {
+	st := s.state()
+	st.Wishes = s.wishesFor(c, s.moves.wished())
 	return st
 }
 
@@ -561,11 +583,15 @@ func (s *Server) push(msg []byte) {
 
 func (s *Server) pushLocked(msg []byte) {
 	for w := range s.watchers {
-		select {
-		case w.out <- msg:
-		default: // too slow; the page connects again and catches up
-			w.close()
-		}
+		w.tell(msg)
+	}
+}
+
+func (w *watcher) tell(msg []byte) {
+	select {
+	case w.out <- msg:
+	default: // too slow; the page connects again and catches up
+		w.close()
 	}
 }
 
@@ -574,7 +600,26 @@ func (s *Server) pushLocked(msg []byte) {
 func (s *Server) pushState() {
 	s.latest.Lock()
 	defer s.latest.Unlock()
-	s.push(sse("state", s.state()))
+	s.pushStateLocked()
+}
+
+// pushStateLocked needs latest. Devices that may read the same get the same bytes.
+func (s *Server) pushStateLocked() {
+	st, wishes, made := s.state(), s.moves.wished(), map[string][]byte{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for w := range s.watchers {
+		if now := s.mayApproveNow(w.who); now != w.approves {
+			w.approves = now
+			w.tell(sse("me", 0)) // the page asks once more what it may do
+		}
+		st.Wishes = s.wishesFor(w.who, wishes)
+		key, _ := json.Marshal(st.Wishes)
+		if made[string(key)] == nil {
+			made[string(key)] = sse("state", st)
+		}
+		w.tell(made[string(key)])
+	}
 }
 
 type stepMsg struct {
@@ -635,7 +680,7 @@ func stream(w http.ResponseWriter) func([]byte) bool {
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 	q := r.URL.Query()
-	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
+	me := &watcher{out: make(chan []byte, 256), stop: make(chan struct{}), id: c.id, who: c, approves: c.mayApprove, tab: clip(q.Get("tab"), 40), shown: q.Get("tab") != "" && q.Get("shown") == "1"}
 	s.noticesLook(c, me.shown)
 	s.mu.Lock()
 	s.watchers[me] = true
@@ -646,7 +691,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, c caller) {
 		s.mu.Unlock()
 	}()
 	send := stream(w)
-	if !send(sse("state", s.state())) || !send(sse("update", s.updateShown())) {
+	if !send(sse("state", s.stateFor(c))) || !send(sse("update", s.updateShown())) {
 		return
 	}
 	// Catch up on the open session. Steps that also arrive live are the same
@@ -929,6 +974,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 		Files                            []string // that the device brought
 		Again                            int64    // the Seq of a message that was not carried out: that one, with its files
 		Via                              string   // the coordinator from whose conversation a person wrote this; it only ever refuses more
+		Shows                            string   // with Via: what that page shows of the answer, as wire.ShowsAnswers
 		Answers                          string   // the ID of a choice: Text is one of its options, or words of their own
 	}
 	if !read(w, r, maxMessage, &q) {
@@ -1044,7 +1090,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, c caller) {
 				return nil, err
 			}
 		}
-		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Answers: to})
+		return s.store.Say(id, wire.Event{Kind: wire.User, ID: store.Named(q.ID), Text: text, Files: with, By: c.name, Account: acc.ID, Model: q.Model, Effort: q.Effort, Auto: auto, Own: acc.Kind == wire.Own, Again: q.Again, Via: q.Via, Shows: q.Via != "" && q.Shows == wire.ShowsAnswers, Answers: to})
 	}()
 	if err != nil {
 		s.dropFiles(files)
