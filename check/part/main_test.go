@@ -33,7 +33,7 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 	for of := 1; of <= 5; of++ {
 		count, most := map[test]int{}, 0
 		for part := 1; part <= of; part++ {
-			mine := pick(all, nil, part, of)
+			mine := pick(all, part, of)
 			most = max(most, len(mine))
 			for _, x := range mine {
 				count[x]++
@@ -48,45 +48,8 @@ func TestEveryTestIsInOnePart(t *testing.T) {
 			t.Errorf("of %d: one part has %d of the %d tests", of, most, len(all))
 		}
 	}
-	if got := pick(all[:1], nil, 2, 2); len(got) != 0 {
+	if got := pick(all[:1], 2, 2); len(got) != 0 {
 		t.Error(got)
-	}
-}
-
-// What takes long is dealt out by its time, and that loses nothing either: not a test with the same
-// name in two packages, one that is not in the list, or a name in the list that is no test any more.
-func TestSlowTestsAreSpread(t *testing.T) {
-	all := []test{{"app", "TestA"}, {"app", "TestB"}, {"other", "TestB"}, {"app", "TestC"}, {"app", "TestD"}}
-	for i := range 40 {
-		all = append(all, test{"app", fmt.Sprint("TestMore", i)})
-	}
-	slow := map[string]int{"TestA": 90, "TestB": 50, "TestC": 45, "TestD": 9, "TestGone": 500}
-	for of := 1; of <= 6; of++ {
-		ran, most, least := []test{}, 0, len(all)
-		for part := 1; part <= of; part++ {
-			mine := pick(all, slow, part, of)
-			ran, most, least = append(ran, mine...), max(most, len(mine)), min(least, len(mine))
-			if of == 2 {
-				took := 0
-				for _, x := range mine {
-					if x.pkg == "app" {
-						took += slow[x.name]
-					}
-				}
-				if took < 95 || took > 99 {
-					t.Errorf("part %d has %d of the 194 seconds", part, took)
-				}
-			}
-		}
-		if err := same(all, ran); err != nil || most-least > 5 {
-			t.Errorf("of %d: %v, and between %d and %d tests", of, err, least, most)
-		}
-	}
-	if slow, err := slowOn("windows"); err != nil || len(slow) < 20 {
-		t.Error(len(slow), err)
-	}
-	if slow, err := slowOn("linux"); err != nil || len(slow) != 0 {
-		t.Error(slow, err)
 	}
 }
 

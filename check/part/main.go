@@ -3,7 +3,7 @@
 //	go run ./check/part 1 3
 //
 // runs the first of three, with the tags of the app that people get. Which test is in which part follows from its name
-// and from windows.txt, and a new test is in one of them by itself. What ran is compared with
+// alone, so a new test is in one of them by itself. What ran is compared with
 // what is in the part: a test that is left out is a failure, and so is a part
 // without tests. It says which tests skipped themselves and why, and a test that
 // did so only for want of WORKMATE_TEST_LISTEN is a failure too.
@@ -13,7 +13,6 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,11 +63,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	slow, err := slowOn(runtime.GOOS)
-	if err != nil {
-		return err
-	}
-	mine := pick(all, slow, part, of)
+	mine := pick(all, part, of)
 	if len(mine) == 0 {
 		return errors.New("there are no tests in this part")
 	}
@@ -128,55 +123,18 @@ func listed(out string) (all []test, err error) {
 	return all, nil
 }
 
-//go:embed windows.txt
-var onWindows string
-
-// slowOn gives the seconds of the tests that take long on a system, by name. Only Windows has a list:
-// there the tests of internal/app, one after another, decide how long a part takes.
-func slowOn(system string) (map[string]int, error) {
-	slow := map[string]int{}
-	if system != "windows" {
-		return slow, nil
-	}
-	for line := range strings.Lines(onWindows) {
-		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		took, name, _ := strings.Cut(line, " ")
-		n, err := strconv.Atoi(took)
-		if err != nil || n < 1 || name == "" || slow[name] > 0 {
-			return nil, fmt.Errorf("windows.txt: unreadable, or there twice: %s", line)
-		}
-		slow[name] = n
-	}
-	return slow, nil
-}
-
-// pick gives the tests of one part. The slow ones go first, the slowest in front, each to the part
-// that has the least to do until then. All other names are dealt out in turn, like cards. A name in
-// slow that is no test any more counts for nothing. Tests with the same name in several packages are
-// in the same part, because one -run counts for all packages.
-func pick(all []test, slow map[string]int, part, of int) (mine []test) {
+// pick gives the tests of one part. All names are dealt out in turn, like cards.
+// Tests with the same name in several packages are in the same part, because one
+// -run counts for all packages.
+func pick(all []test, part, of int) (mine []test) {
 	names := []string{}
 	for _, t := range all {
 		names = append(names, t.name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(slow[b], slow[a]) })
-	in, load, turn := map[string]int{}, make([]int, of), 0
-	for _, name := range names {
-		to := turn % of
-		if slow[name] > 0 {
-			to = slices.Index(load, slices.Min(load))
-			load[to] += slow[name]
-		} else {
-			turn++
-		}
-		in[name] = to
-	}
 	for _, t := range all {
-		if in[t.name] == part-1 {
+		if i, _ := slices.BinarySearch(names, t.name); i%of == part-1 {
 			mine = append(mine, t)
 		}
 	}

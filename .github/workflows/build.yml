@@ -290,13 +290,12 @@ jobs:
     if: ${{ !cancelled() && needs.green.outputs.run == '' }}
     # The tests of internal/app wait and start programs a lot, one after another.
     # So all tests are dealt out over these parts, by a rule that a new test
-    # follows by itself. For one part more, add a number here. How long the slow
-    # ones take is in check/part/windows.txt, so that the parts end at about the same time.
+    # follows by itself. For one part more, add a number here.
     name: windows-test (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
