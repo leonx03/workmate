@@ -88,7 +88,7 @@ func TestAloneATaskEndsForAPerson(t *testing.T) {
 		return code == 200
 	})
 	id := made.ID
-	eventually(t, "it is at work", func() bool { return a.atWork(id) && a.opt.Agent.Ready(id, "c", "") })
+	eventually(t, "it is at work", func() bool { return a.atWork(id) && a.opt.Agent.Ready(id, "c", "", nil) })
 
 	use := func(in map[string]any) chan agent.Reply {
 		out := make(chan agent.Reply, 1)

@@ -44,6 +44,7 @@ type Options struct {
 	Update   UpdateTimes            // for tests; empty means the usual ones
 	Nobody   NobodyTimes            // the same
 	Own      string                 // the peer of the computer that this server is in, if it is in the app there
+	ToolWay  *toolbox.Way           // for tests; empty means the usual one
 }
 
 // Server is the whole server. It is an http.Handler.
@@ -256,7 +257,7 @@ func New(opt Options) (_ *Server, err error) {
 	}
 	s := &Server{arrivals: comes, updates: last, opt: opt, store: st, devices: dev, cuts: cut, files: shared, added: added, rooms: room, starts: start, notes: book, moves: places, notices: bell, mux: http.NewServeMux(),
 		watchers: map[*watcher]bool{}, computers: map[string]*link{}, left: map[string]time.Time{}, began: time.Now(), partial: map[string]string{}, looking: map[string]chan wire.Looked{}, untold: map[string]int64{}, hushed: map[string]*hush{}}
-	s.closing.unlock, s.tools = unlock, openTools(opt.Dir)
+	s.closing.unlock, s.tools = unlock, openTools(opt)
 	s.privates.more = make(chan struct{}, 1)
 	s.privates.dir, s.privates.book = filepath.Join(opt.Dir, privateDir), store.OpenPrivateBook(filepath.Join(opt.Dir, privateBookFile))
 	s.asks.path, s.asks.wake = filepath.Join(opt.Dir, privateAsksFile), make(chan struct{}, 1)

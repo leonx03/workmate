@@ -71,7 +71,7 @@ func (n *network) sessionOf(phone *http.Client, a *App, dir, account, model stri
 		return code == 200
 	})
 	eventually(n.t, "at work: "+text, func() bool {
-		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "")
+		return len(a.opt.Agent.Live()) > 0 && a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "", nil)
 	})
 	return made.ID
 }

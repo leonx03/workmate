@@ -50,7 +50,8 @@ type state struct {
 	Session, Folder string
 	Account, Kind   string // only its ID
 	Notes           string
-	Tools           []string // their names
+	Tools           []string          // their names
+	Sums            map[string]string // of those that can change, by name
 	Model           string
 	Only            bool // an older app did not know this: then its next message gets a new agent where that counts
 	Size            int
@@ -383,6 +384,12 @@ func (r *run) pack() (p parcel, back []string, err error) {
 		Context: r.context, Told: r.told, Low: r.low, Over: r.over, Began: r.began, Halts: r.halts, Beside: r.host.beside.Load()}
 	for _, t := range r.tools {
 		s.Tools = append(s.Tools, t.Name)
+		if t.Sum != "" {
+			if s.Sums == nil {
+				s.Sums = map[string]string{}
+			}
+			s.Sums[t.Name] = t.Sum
+		}
 	}
 	for _, x := range r.joined {
 		if x.has {
@@ -635,7 +642,7 @@ func (h *Host) unpack(p parcel, accounts []Account, more []Tool, agent process) 
 	}
 	all := slices.Concat(h.Tools, more)
 	for _, name := range s.Tools {
-		t := Tool{Name: name} // the agent knows it, also if this version does not
+		t := Tool{Name: name, Sum: s.Sums[name]} // the agent knows it, also if this version does not
 		if i := slices.IndexFunc(all, func(t Tool) bool { return t.Name == name }); i >= 0 {
 			t = all[i]
 		}

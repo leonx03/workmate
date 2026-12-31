@@ -247,3 +247,6 @@ func (t *toolCalls) steps() (out []wire.Step) {
 	}
 	return out
 }
+
+// ToolSteps are the calls of tools that go on now.
+func (s *Server) ToolSteps() []wire.Step { return s.toolCalls.steps() }

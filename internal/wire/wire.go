@@ -431,6 +431,7 @@ type Event struct {
 	Cut      string   `json:"cut,omitempty"`     // of a Stopped: a turn was cut off, and how; of a User: that turn goes on with this
 	Behind   bool     `json:"behind,omitempty"`  // of a Tool or Result: a command that goes on in the background
 	Alone    bool     `json:"alone,omitempty"`   // of a Text, Tool or Ask: in a turn that the agent began by itself while a message waited for it, also if it took that along. Of a Halt: it is only about such a turn, without a message
+	Of       string   `json:"of,omitempty"`      // of an Ask about a tool of outside: its ID and the sum of the action, so that a yes is for exactly that
 	Cuts     bool     `json:"cuts,omitempty"`    // of a Got with Has, or a Given: the agent can let go of its step for this message, so Send now works
 	Parent   string   `json:"parent,omitempty"`  // of a Tool, Result or Ask: the step that began the subagent it is of, always the outermost one
 	Tasks    []Task   `json:"tasks,omitempty"`

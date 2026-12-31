@@ -80,6 +80,9 @@ func clean(s string) string {
 	return b.String()
 }
 
+// Visible is clean for who shows something to a person.
+func Visible(s string) string { return clean(s) }
+
 // outside puts what a service said between two lines with a mark that is new each time, so that
 // nothing in it can look like the end of it. That helps a model, and is not a wall.
 func outside(name, text, more string, most int, values []Secret) string {

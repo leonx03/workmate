@@ -30,7 +30,7 @@ func (n *network) supervisor(phone *http.Client, a *App, dir, account string) st
 		code, _ := n.do(phone, "POST", "/api/sessions", map[string]string{"computer": id, "folder": dir, "account": account, "model": "m", "place": wire.Direct, "role": wire.Coordinator, "text": "hello"}, &made)
 		return code == 200
 	})
-	eventually(n.t, "at work", func() bool { return a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "") })
+	eventually(n.t, "at work", func() bool { return a.works.get(made.ID).Folder != "" && a.opt.Agent.Ready(made.ID, account, "", nil) })
 	return made.ID
 }
 

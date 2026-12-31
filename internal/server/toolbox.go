@@ -12,12 +12,13 @@ import (
 	"github.com/leonx03/workmate/internal/wire"
 )
 
-// toolWay is another way to connect to a service, for tests only: see toolbox.Way.
+// toolWay is another way to connect to a service, for a program that is built for tests only: see
+// toolbox.Way.
 var toolWay *toolbox.Way
 
-func openTools(dir string) *toolbox.Box {
-	at := filepath.Join(dir, "tools")
-	return toolbox.Open(toolbox.Options{Dir: at, Keys: filepath.Join(at, "keys"), Way: toolWay})
+func openTools(opt Options) *toolbox.Box {
+	at := filepath.Join(opt.Dir, "tools")
+	return toolbox.Open(toolbox.Options{Dir: at, Keys: filepath.Join(at, "keys"), Way: cmp.Or(opt.ToolWay, toolWay)})
 }
 
 // maySetTools says who may add a tool, or change what may use it. That is a window, and never a

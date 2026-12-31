@@ -69,6 +69,8 @@ type work struct {
 	Was    string            `json:"was,omitempty"`    // the same of one from before this went by account; open makes it Been
 	Lands  []toLand          `json:"lands,omitempty"`  // pull requests that it wants merged once their checks are green; never changed, only replaced
 
+	Tools []sessionTool `json:"tools,omitempty"` // of outside, that a person let it use
+
 	Outside bool `json:"outside,omitempty"` // its conversation surely never had an own model; not known of one from before this was kept
 
 	list  []wire.Folder // of who comes from another computer: the folders here, with its rights in them
@@ -590,13 +592,16 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 		if a.mayDesk(then()) == nil {
 			job.Tools = append(slices.Clone(job.Tools), deskTool)
 		}
+		if err == nil {
+			job.Tools = append(slices.Clone(job.Tools), a.toolsFor(ctx, c.Session, then(), job.Room.Size)...)
+		}
 		letGo := func() {}
-		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+		if err == nil && len(c.Files) > 0 && a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			// An idle agent stays while its files come in, and so does its sandbox.
 			letGo = a.opt.Agent.Hold(c.Session)
 			defer letGo()
 		}
-		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+		if err == nil && !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			change() // a new agent starts with it; one at work refuses the message below
 			if woke != nil {
 				if why := a.noRoom(ctx, job.Boxed); why != "" {
@@ -638,7 +643,7 @@ func (a *App) prepareSince(life context.Context, c wire.Command, job agent.Job, 
 				}
 			}
 			job.Hidden = append(job.Hidden, a.hiddenCopies(then())...)
-		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes) {
+		} else if !a.opt.Agent.Ready(c.Session, c.Account, job.Notes, job.Tools) {
 			b, job.Folder, err = a.openBox(ctx, c, job)
 		}
 		if err == nil && job.Boxed && len(c.Files) > 0 && b == nil && a.boxOf(c.Session) == nil { // it stopped just now
@@ -872,6 +877,7 @@ func (a *App) forget(ctx context.Context, c wire.Command) {
 			return
 		}
 		a.works.drop(c.Session)
+		a.toolLists.drop(c.Session)
 		if w.Apart {
 			go a.tellMissing(context.Background(), false) // its folder can stay, and then the person hears where that is
 		}

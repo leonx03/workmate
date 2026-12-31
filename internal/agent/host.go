@@ -156,6 +156,8 @@ type Tool struct {
 	Brief string // a line on when to use it, which the agent gets at its start, beside its notes
 
 	Say func(input json.RawMessage) string // what a person sees of a use, if not the usual
+
+	Sum string // of what it is, for one that can change under the same name
 }
 
 // Reply is what a tool of Workmate answers. A picture only goes to the agent,
@@ -570,7 +572,7 @@ func (h *Host) giveLocked(j Job, t turn) error {
 		r = nil
 	}
 	// Neither does an agent hear later of a tool that came or went.
-	if r != nil && !slices.EqualFunc(r.tools, slices.Concat(h.Tools, j.Tools), func(a, b Tool) bool { return a.Name == b.Name }) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
+	if r != nil && !r.hasTools(j.Tools) && j.Boxed == (j.Box != nil) && r.rest(startsAnew) {
 		r = nil
 	}
 	if r != nil && j.Account.Kind == wire.Own && j.Conversation != "" && (r.size != j.Room.Size || r.model != j.Model) && r.rest(startsAnew) {
@@ -1166,7 +1168,11 @@ func (h *Host) askedIn(session, use string, ev wire.Event, within bool, no strin
 	ev.Kind, ev.ID, ev.Alone = wire.Ask, newAsk(), r.p != nil && r.p.alone()
 	q := question{ev: ev, here: ev.Here, kinds: ev.Kinds, rest: ev.Keep == wire.ThisSession, done: make(chan Said, 1), within: within, no: no, text: ev.Tool + ": " + ev.Text, at: time.Now()}
 	if !within {
-		q.hash = r.same(ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here))
+		shown := []string{ev.Tool, ev.Text, ev.Detail, ev.Why, ev.Keep, fmt.Sprint(ev.Here)}
+		if ev.Of != "" { // else it is the same as before there was one, for a question that was kept
+			shown = append(shown, ev.Of)
+		}
+		q.hash = r.same(shown...)
 	}
 	r.mu.Lock()
 	if r.stdin == nil || r.turns == 0 && (within || !h.joins() || !r.helped()) {
@@ -1258,15 +1264,20 @@ func (h *Host) KindsOf(session, id string) []string {
 }
 
 // Ready reports whether the agent of a session runs and can take a message, with
-// these notes or while it is at work.
-func (h *Host) Ready(session, account, notes string) bool {
+// these notes and tools or while it is at work. An agent hears of its tools only at its start.
+func (h *Host) Ready(session, account, notes string, tools []Tool) bool {
 	r := h.get(session)
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes)
+	return r.stdin != nil && !r.stale && r.account.ID == account && (r.turns > 0 || r.notes == notes && r.hasTools(tools))
+}
+
+// hasTools reports whether an agent has these tools beside those of each session, as they are now.
+func (r *run) hasTools(tools []Tool) bool {
+	return slices.EqualFunc(r.tools, slices.Concat(r.host.Tools, tools), func(a, b Tool) bool { return a.Name == b.Name && a.Sum == b.Sum })
 }
 
 // ErrOther says that a message has to wait for the agent of another account.
