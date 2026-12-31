@@ -560,6 +560,7 @@ func (n *noted) boot() {
 		n.t.Fatal(err)
 	}
 	n.a.boxes.ready = true // no Docker
+	stopsItself(n.t, n.a)
 	n.a.relink = func() {}
 	other := wire.OpenAI
 	if n.kind == other {

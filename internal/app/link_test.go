@@ -95,7 +95,7 @@ func TestTheLastErrorIsKeptUntilThereIsALink(t *testing.T) {
 	go func() { a.Run(ctx); close(done) }()
 	until := func(what string, ok func() bool) {
 		t.Helper()
-		for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		for end := time.Now().Add(inTime); !ok(); time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatal("waited in vain: " + what)
 			}

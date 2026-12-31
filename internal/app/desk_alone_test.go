@@ -101,7 +101,7 @@ func TestAloneATaskEndsForAPerson(t *testing.T) {
 		select {
 		case r := <-out:
 			return r
-		case <-time.After(10 * time.Second):
+		case <-time.After(inTime):
 			t.Fatal("the model hears nothing")
 			return agent.Reply{}
 		}
