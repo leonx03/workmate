@@ -384,6 +384,22 @@ const cases = {
     const [was, now] = await t.do(async () => { W.end(); await W.frame(); const was = W.middle(W.approve(0)); W.kid(0, {updated: Date.now()}); await W.freed(4); await new Promise(r => setTimeout(r, 60)); return [was, W.middle(W.approve(1))] });
     await press(...was); await press(...now); await none('a press right after the list got longer');
   }, {row: {role: 'coordinator'}, talk: [...talk, ...leads], touch: by === 'touch'}]])),
+  // What does not fit in a box that kept its height is out of reach too: for Tab and Enter, and for who hears the page.
+  'held-keys': [async t => {
+    await t.do(async () => { W.kid(0, {}); W.kid(1, {}); await W.listed(); W.more(); await W.seen(); await W.calm(); W.posts = []; W.approve(0).focus() }); const seen = [];
+    const open = await t.do(() => { const d = document.querySelector('#log > .wfy.fixed'); return [...d.querySelectorAll('button')].filter(e => e.getBoundingClientRect().bottom > d.getBoundingClientRect().bottom + 1 && !e.closest('[inert]')).map(e => e.textContent).join() }); t.must(!open, `cut off, and still there for who hears the page: ${open}`);
+    if (t.p.context().browser().browserType().name() === 'chromium') { // that one tells what a screen reader gets
+      const all = (await (await t.p.context().newCDPSession(t.p)).send('Accessibility.getFullAXTree')).nodes.filter(n => !n.ignored && n.role?.value === 'button').map(n => n.name?.value); t.must(all.filter(n => n === 'Approve').length === 1 && !all.some(n => /^(Ask again|Blue)$/.test(n)), `a screen reader meets ${all.join()}`);
+    }
+    for (let i = 0; i < 14; i++) {
+      await t.p.keyboard.press('Tab');
+      const [name, cut] = await t.do(() => { const e = document.activeElement, box = e.closest('#log > .fixed'); return [e.textContent.slice(0, 20), !!box && e.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom + 1] });
+      seen.push(name); if (!cut) continue; t.must(false, `Tab goes to ${name}, which nobody sees`); if (name === 'Approve') await t.p.keyboard.press('Enter'); await t.settle();
+    }
+    t.must(seen.includes('Refuse'), `Tab does not go to what is in sight: ${seen.join()}`); const did = await t.do(() => W.posts.join()); t.must(!did, `the keyboard did ${did}`);
+    // Free again all of it is there.
+    await t.do(async () => { W.end(); await W.freed(7); await W.calm() }); t.must(await t.do(() => !document.querySelector('#log [inert]')), 'something stays out of reach'); await t.do(() => W.approve(1).focus()); await t.p.keyboard.press('Enter'); await t.settle(); t.must(await t.do(() => W.posts.join()) === 'w1/answer', 'the second question cannot be answered later');
+  }, {row: {role: 'coordinator'}, talk: [...talk, ...leads]}],
   // A question of the coordinator itself stands under such a box, and moves with it.
   'held-own': [async t => {
     const press = () => t.do(() => { [...document.querySelectorAll('#log > .ask .b')].find(b => b.textContent === 'Approve').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, detail: 1})); return W.frames(3).then(() => W.posts.join()) }), at = () => t.do(() => document.querySelector('#log > .ask').getBoundingClientRect().top);

@@ -3798,7 +3798,14 @@ function readsOn(log) {
 // under it to move. Its buttons can move when it is freed, so that only happens inside moves.
 const BOXES = '.by:has(>.th), .askq, .told, .wfy, .cq';
 const readsNow = () => new Set(ses.keeping && !ses.goes ? ses.sight : []);
-function frees(d) { if (ses.fixed.delete(d)) { d.classList.remove('fixed'); d.style.height = d.style.marginBottom = '' } }
+function frees(d) { if (ses.fixed.delete(d)) { d.classList.remove('fixed'); d.style.height = d.style.marginBottom = ''; for (const e of d.querySelectorAll('[inert]')) e.inert = false } }
+// cuts puts out of reach what does not fit in such a box, also for the keyboard and for who hears the page: nobody
+// answers what they cannot see. Of the list that is a whole row, elsewhere each button.
+function cuts(d) {
+  const end = d.getBoundingClientRect().bottom + 1, on = document.activeElement;
+  for (const e of d.querySelectorAll('.wfy > div > *, button, a, summary, textarea')) e.inert = e.getBoundingClientRect().bottom > end;
+  if (d.contains(on) && on.closest('[inert]')) $('log').focus({preventScroll: true});
+}
 function holdsBoxes(sizes) {
   for (const [d, high, under] of sizes) {
     if (!d.isConnected || !d.checkVisibility() || d.contains(ses.pressed) || d.contains(ses.reply?.d) || Math.abs(d.getBoundingClientRect().height - high) < .5 && getComputedStyle(d).marginBottom === under) continue;
@@ -3817,7 +3824,7 @@ function keepsIt(f, how) {
   mine.keeping = true; mine.goes = along && how !== 'stay'; mine.aim = how === 'stay' ? how : null; mine.became = null; mine.unfolds = false; let out;
   const sizes = mine.goes ? [] : mine.sight.slice(1).filter(d => d.matches(BOXES) && !mine.fixed.has(d)).map(d => [d, d.getBoundingClientRect().height, getComputedStyle(d).marginBottom]);
   for (const d of mine.fixed) if (mine.goes || mine.presses === d || !inUse(d, log)) frees(d);
-  try { out = f(); if (ses === mine && !mine.unfolds) holdsBoxes(sizes) } finally { mine.keeping = false }
+  try { out = f(); if (ses === mine && !mine.unfolds) holdsBoxes(sizes); if (ses === mine) mine.fixed.forEach(cuts) } finally { mine.keeping = false }
   if (ses !== mine || !log.isConnected) return out;
   const {aim} = mine, top = e => e.getBoundingClientRect().top, now = ([e]) => e === mine.partial && mine.became || e, one = was.find(x => now(x).isConnected && now(x).checkVisibility()), by = one ? top(now(one)) - one[1] : 0;
   if (aim?.isConnected) { roomFor(log, 0); log.scrollTop += top(aim) - top(log) - 8; mine.reads() }
